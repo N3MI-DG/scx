@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_bodyq::{Kept, nurbs_twin};
+use scx_bodyq::{Kept, nurbs_twin, nurbs_twin_of};
 use scx_brep::{Brep, Document};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -78,4 +78,31 @@ fn asked_faces_stay_and_a_twin_s_nurbs_faces_stay_as_they_are() {
     assert_eq!(again.rewritten, vec![m.faces.top]);
     assert_eq!(again.kept.len(), m.body.faces().len() - 1);
     assert!(again.kept.iter().all(|(_, k)| *k == Kept::Nurbs));
+}
+
+/// PF5451: the three test-local conversions share the twin; one face put on NURBS alone keeps
+/// the rest of the body as made, with every id.
+#[test]
+fn a_twin_of_one_face_rewrites_that_face_only() {
+    let doc = Document::default();
+    let m = cylinder(&Frame::WORLD, mm(3.0), mm(7.0), &doc).unwrap();
+    let t = nurbs_twin_of(&m.body, &[m.faces.wall]).unwrap();
+    assert_eq!(t.rewritten, vec![m.faces.wall]);
+    assert_eq!(t.kept.len(), m.body.faces().len() - 1);
+    assert!(t.kept.iter().all(|(_, k)| *k == Kept::Asked));
+    for f in t.body.faces() {
+        let nurbs = matches!(f.surface(), Surface::Nurbs(_));
+        assert_eq!(nurbs, f.id() == m.faces.wall, "face {:?}", f.id());
+    }
+    let ids = |b: &Brep| b.edges().map(scx_brep::Edge::id).collect::<Vec<_>>();
+    assert_eq!(ids(&m.body), ids(&t.body));
+    same_points(&m.body, &t.body, 1e-12);
+    // the wall goes all round: its image is one whole turn from the surface's start, so it
+    // closes on itself (its box runs a rounding past the turn)
+    let turn = m.body.face(m.faces.wall).unwrap().surface().domain().u;
+    let Some(Surface::Nurbs(n)) = t.body.face(m.faces.wall).map(|f| f.surface().clone()) else {
+        panic!("the wall is not NURBS");
+    };
+    let u = n.domain().x_interval();
+    assert_eq!((u.min(), u.max()), (0.0, turn.period().unwrap()));
 }

@@ -11,12 +11,16 @@
 //!
 //! **The box.** The image is taken over the face's [`uv_box`](scx_brep::Face::uv_box),
 //! intersected with the surface's domain: a bounded direction (a procedural surface's
-//! generator, a cone's apex side) is cut to its ends. A periodic direction is not cut: a face
-//! whose loops cross a seam has a box that starts or ends a rounding past the turn, which the
-//! kinds' images take within their turn's slack (PF3011). A box the kind refuses as more than
-//! one turn keeps its face ([`Kept::PastTurn`]): cutting it to one period would leave the
-//! loops past the cut off the image (PF4789: a cone's full turn ending past its domain, a
-//! pipe's face whose loops sit either side of the seam).
+//! generator, a cone's apex side) is cut to its ends. A face that goes all round a periodic
+//! direction once has a box a rounding past the turn; its image is taken over the one whole
+//! period from a start of the surface's periods inside that box, so the image closes on
+//! itself as the surface does (PF5451; a second image, taken once the kind has accepted the
+//! box). Any other periodic box is not cut: a face whose
+//! loops cross a seam has a box that starts or ends a rounding past the turn, which the
+//! kinds' images take within their turn's slack (PF3011). A box the kind refuses as more
+//! than one turn keeps its face ([`Kept::PastTurn`]): cutting it to one period would leave
+//! the loops past the cut off the image (PF4789: a cone's full turn ending past its domain,
+//! a pipe's face whose loops sit either side of the seam).
 //!
 //! **What stays.** A NURBS face stays (it is its own image); a procedural surface with no
 //! exact net (a sweep: [`ProceduralError::Inexact`](scx_surface::ProceduralError)) stays and
@@ -115,7 +119,21 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
             continue;
         };
         match s.to_nurbs(&over) {
-            Ok(n) => swaps.push((id, Surface::Nurbs(Arc::new(n)))),
+            Ok(n) => {
+                // The kind took the box, so it is at most one turn past by a rounding. Where
+                // it goes all round, the image is taken again over the whole turn, which
+                // closes (PF5451). perf: a second image for such a face; the twin is for
+                // test modes and runners only, never product code.
+                let n = match whole_turns(s, over) {
+                    Some(turn) => s.to_nurbs(&turn).map_err(|cause| TwinError::Image {
+                        face: id,
+                        over: turn,
+                        cause,
+                    })?,
+                    None => n,
+                };
+                swaps.push((id, Surface::Nurbs(Arc::new(n))));
+            }
             Err(SurfaceError::Procedural(ProceduralError::Inexact { .. })) => {
                 kept.push((id, Kept::Inexact));
             }
@@ -148,6 +166,20 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
     })
 }
 
+/// The twin of `body` with only `faces` rewritten: [`nurbs_twin`] keeping every other face
+/// (a test's support on its NURBS image while the rest of the body stays as made).
+///
+/// # Errors
+///
+/// As [`nurbs_twin`].
+pub fn nurbs_twin_of(body: &Brep, faces: &[FaceId]) -> Result<Twin, TwinError> {
+    let keep: Vec<FaceId> = body
+        .faces()
+        .filter_map(|f| Some(f.id()).filter(|id| !faces.contains(id)))
+        .collect();
+    nurbs_twin(body, &keep)
+}
+
 /// `b` cut to `s`'s domain: a bounded end taken in, a periodic direction left as it is
 /// (module docs). `None` when nothing bounded is left.
 fn in_domain(s: &Surface, b: Extent2d) -> Option<Extent2d> {
@@ -168,6 +200,31 @@ fn cut(d: ParamDomain, x: Extent1d) -> Option<Extent1d> {
         ParamDomain::AtLeast { from, .. } => Extent1d::new(lo.max(from), hi),
         ParamDomain::AtMost { to, .. } => Extent1d::new(lo, hi.min(to)),
     }
+}
+
+/// `over` with each periodic direction it spans whole (a face that goes all round once,
+/// whose box is one period plus the rounding of its loops' ends, PF3011) taken as the one
+/// period from a start of the surface's periods inside the box, so the image closes on
+/// itself as the surface does (PF5451). `None` when no direction is changed. Called only on
+/// a box the kind took, so it is at most a rounding past one turn (a box of more is kept,
+/// PF4789).
+fn whole_turns(s: &Surface, over: Extent2d) -> Option<Extent2d> {
+    let d = s.domain();
+    let turn = |x: Extent1d, d: ParamDomain| match d {
+        ParamDomain::Periodic { period, base, .. } if x.length() >= period => {
+            let start = base + period * ((x.min() - base) / period).ceil();
+            Extent1d::new(start, start + period).filter(|t| t.max() <= x.max())
+        }
+        _ => None,
+    };
+    let (u, v) = (turn(over.x_interval(), d.u), turn(over.y_interval(), d.v));
+    if u.is_none() && v.is_none() {
+        return None;
+    }
+    Some(Extent2d::from_intervals(
+        u.unwrap_or_else(|| over.x_interval()),
+        v.unwrap_or_else(|| over.y_interval()),
+    ))
 }
 
 /// Whether `s` is periodic along `axis`.
