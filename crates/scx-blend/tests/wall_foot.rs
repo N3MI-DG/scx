@@ -109,3 +109,46 @@ fn a_rim_round_past_its_annulus_stops_on_the_boss_carried_down() {
         assert!(rel(v, want) < 1e-9, "d {d}: volume {v} against {want}");
     }
 }
+
+/// t2's review 1218zz7: an R10 cylinder from z 0 to 5 under an R7 cylinder from z 5 to 10
+/// on the parallel axis through `(d, 0)`, the outer top rim rounded at R4. Its contact
+/// circle is R6, and at every offset here the boss's whole foot (radii `7 - |d|` to
+/// `7 + |d|` from the rim's axis) lies inside the band 6..10: the material under the foot
+/// stays, the round stopping on the boss carried down (before, every offset off zero took
+/// the unrestricted rim cut, 2144.021105411, with six faces). The volumes are t2's: the
+/// unrestricted cut plus what lies under the foot, for angle `theta` out to
+/// `rho = d cos theta + sqrt(49 - d^2 sin^2 theta)`,
+/// `int_0^2pi int_6^rho r (4 - sqrt(16 - (r - 6)^2)) dr dtheta`, by the radial
+/// antiderivative at 4096 angular stations (cross-checked by the covered angle at each
+/// radius within 2e-10), and the pin's (6ead6f50ca: five faces and these volumes at every
+/// offset).
+#[test]
+fn an_off_axis_boss_on_a_rounded_rim_keeps_its_foot() {
+    let side = |o: [f64; 3], pts: &[[f64; 2]]| {
+        revolve_in(&frame(o, [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]), polygon(pts))
+    };
+    let base = side(
+        [0.0; 3],
+        &[[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]],
+    );
+    for (d, want) in [
+        (0.0, 2145.805411363),
+        (0.0001, 2145.805411391),
+        (0.01, 2145.805695268),
+        (0.1, 2145.833807942),
+        (0.5, 2146.519027211),
+        (-0.5, 2146.519027211),
+    ] {
+        let boss = side(
+            [d, 0.0, 0.0],
+            &[[0.0, 5.0], [7.0, 5.0], [7.0, 10.0], [0.0, 10.0]],
+        );
+        let body = union(&base, &boss);
+        let e = edge_at(&body, [10.0, 0.0, 5.0]);
+        let got = round(&body, &[e], 4.0).unwrap_or_else(|err| panic!("d {d}: {err:?}"));
+        sound(&format!("off-axis boss d {d}"), &got);
+        let v = vol(&got);
+        assert!((v - want).abs() < 1e-8, "d {d}: volume {v} against {want}");
+        assert_eq!(got.faces().count(), 5, "d {d}");
+    }
+}

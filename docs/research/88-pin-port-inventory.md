@@ -137597,3 +137597,23 @@ halves_along_a_span_are_not_built_by_the_toes_yet (closed forms derived in each)
   judgement). retries: none new (PF5313's PinRetry, now reached on these cases). slow-downs: the changed cases build by
   `round_into_wall` (two prisms and three Booleans) or `keep_features`' Booleans; every Off overflow of a rim reads one
   contact; not measured. pin-shape: none. splits: none.
+
+### PF5551 slice 2 (12-18): off-axis boss, turned support
+
+- t2's hold (review 1218zz7 section 2): an R10 cylinder z 0..5 under an R7 cylinder z 5..10 on the parallel axis
+  through (d, 0), outer top rim rounded R4 (contact circle R6, band 6..10). At every d off zero the boss's foot was
+  skipped (only coaxial circles were read), so the round took the unrestricted rim cut 2144.021105411 with six faces.
+- `WallBand::holds` now reads a circle about an axis parallel to the ring's, centre `d` off it: wholly in the band when
+  `|d - r| > lo` and `d + r < hi` (the existing inset limits; coaxial is `d` = 0). Where that full-circle test fails, a
+  part arc is read by its own radial extremes (its ends, and the nearest and farthest points along the centre's offset
+  where the arc holds them). A circle that reaches the band without lying in it is not judged here, as before.
+- A rim's ring rests on one contact (read at the edge's middle) only where the other support turns about the rim's
+  axis (`meridian::coaxial`: a coaxial cylinder or cone, or a square plane), so the contact radius is the same all round.
+- A band passed by unread for a station not solved (`trace::contact`'s PinRetry, or a refused station) hands its owed
+  proof up through `into_material` to `once`, which notes it on the operation (`cx.scratch.owe`).
+- Truth (t2, cross-checked by two integrals within 2e-10; pin 6ead6f50ca five faces and the same volumes): d 0, 0.0001,
+  0.01, 0.1, +-0.5 = 2145.805411363, 2145.805411391, 2145.805695268, 2145.833807942, 2146.519027211, five faces, Full clean.
+- Test: `wall_foot::an_off_axis_boss_on_a_rounded_rim_keeps_its_foot`.
+- sampled: none new. retries: none new (the unsolved-station PinRetry is the pin's swallow already tagged in
+  `trace::contact`; now recorded on a result that passes the band by). slow-downs: the turned-support test reads one face
+  per rim; the off-axis cases now build through `round_into_wall` (not measured). splits: none.
