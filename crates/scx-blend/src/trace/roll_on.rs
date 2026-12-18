@@ -149,8 +149,13 @@ pub(crate) fn piece(
     let kept_end = pick(&run.ends(), keep).get(at.end).copied();
     let side_end = matches!(kept_end, Some(TraceEnd::Boundary { .. }))
         && kept_leaves_at_end_side(body, run, next, keep, at, budget, stop)?;
+    let leave = if side_end {
+        KeptLeave::EndSide
+    } else {
+        KeptLeave::Stays
+    };
     match march_piece(
-        body, run, size, at, swap, side, tol, scale, side_end, budget, stop,
+        body, run, size, at, swap, side, tol, scale, leave, budget, stop,
     )? {
         Some(p) if p.whole => Ok(Some(p.run)),
         Some(p) if side_end && p.left == Some(keep) => Ok(Some(p.run)),
@@ -358,17 +363,52 @@ pub(crate) struct Marched {
     pub(crate) left: Option<usize>,
 }
 
+/// Row `PF5535`: whether a piece's feet at its end `end`, at the join `vertex`, are link
+/// `r`'s at its end there, face by face within `tol`: the link may hold the two faces in the
+/// other slots. False where `r`'s edge does not end at `vertex`.
+fn feet_meet(body: &Brep, piece: &Run, end: usize, r: &Run, vertex: VertexId, tol: f64) -> bool {
+    let (Some(edge), Some(p)) = (body.edge(r.edge()), piece.feet_at(end)) else {
+        return false;
+    };
+    edge.ends()
+        .iter()
+        .enumerate()
+        .filter(|&(_, v)| *v == vertex)
+        .filter_map(|(far, _)| r.feet_at(far))
+        .any(|q| {
+            piece.faces().iter().zip(p).all(|(f, pf)| {
+                r.faces()
+                    .iter()
+                    .zip(q)
+                    .any(|(g, qg)| g == f && (pf - qg).length() <= tol)
+            })
+        })
+}
+
+/// Whether a roll-on piece's kept rail may leave its face before the join ([`march_piece`]),
+/// and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptLeave {
+    /// It runs on its face to the join.
+    Stays,
+    /// Row `PF4438`: across a side edge of the chain's end corner past the next link.
+    EndSide,
+    /// Row `PF1929`: across its own side's seam, on a roll-on across both seams at a join.
+    AcrossBoth,
+}
+
 /// The piece of `run` past `at` with slot `swap`'s support swapped for the face `at.onto`'s
 /// surface on `side`, marched to the join (the module docs). `None` where it is not a
 /// roll-on piece: `run`'s kept rail does not run on to the join, the first ball is not the
 /// run's, a foot starts off its face, or the march leaves the faces otherwise than by the
 /// rolled-on rail alone.
 ///
-/// With `kept_may_leave` (row `PF1929`, a roll-on across both seams at a join, [`chained`]),
-/// the kept rail may leave its face before the join instead, across the seam of its own side
-/// that `run`'s kept rail crossed too: the piece runs from `at` to the join all the same (its
-/// kept face's surface continued past that seam), and is not whole; the rail's own crossing
-/// on the piece is read after ([`crate::leave::leaves_in`]).
+/// Where `leave` lets it (a roll-on across both seams at a join, row `PF1929`, [`chained`], or
+/// across a side edge of the chain's end corner, row `PF4438`), the kept rail may leave its
+/// face before the join instead, across the seam of its own side that `run`'s kept rail
+/// crossed too: the piece runs from `at` to the join all the same (its kept face's surface
+/// continued past that seam), and is not whole; the rail's own crossing on the piece is read
+/// after ([`crate::leave::leaves_in`]).
 #[allow(clippy::too_many_arguments)]
 fn march_piece(
     body: &Brep,
@@ -379,10 +419,11 @@ fn march_piece(
     side: Side,
     tol: f64,
     scale: f64,
-    kept_may_leave: bool,
+    leave: KeptLeave,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Marched>, TraceError> {
+    let kept_may_leave = leave != KeptLeave::Stays;
     let e = run.edge();
     let keep = 1 - swap;
     let kept = *pick(&run.faces(), keep);
@@ -557,8 +598,8 @@ fn march_piece(
     } else {
         [round_s, kept_s]
     };
-    // row `PF5535`: a piece toward a join across both seams (row PF1929, `kept_may_leave`)
-    // runs on its own supports' centre curve, from the run's station plane at the crossing to
+    // row `PF5535`: a piece toward a join across both seams (row PF1929, not the end corner's
+    // side edge of row PF4438) runs on its own supports' centre curve, from the run's station plane at the crossing to
     // the run's station plane at the join, the one holding the next link's ball (row PF1001):
     // the pin retraces the new pair's intersection after a rollover (`Recovery::segments` ->
     // `re_calc_fillet_geom`, from the start point in the original rail's direction). There the
@@ -567,11 +608,15 @@ fn march_piece(
     // planes need not cross that ball's path once each. At hex_nut's corner the seam between
     // two r 1 rounds runs almost along the ball's path past its crossing onto the cylinder, and
     // those planes fold about it within 3e-4 of the crossing (the foot on the cylinder runs
-    // back off it). A chamfer held from the edge has no ball path: it keeps the run's spine
+    // back off it). The centre curve is at the run's offsets at the crossing, so only a size
+    // whose offsets hold along it takes it: a ball of one radius or a chamfer of fixed
+    // offsets. A chord width, a law or held setbacks change their offsets with the wedge or
+    // along the spine, and a chamfer held from the edge has no such offsets: those keep the
+    // run's spine
     let refold = at.to == Toward::Join
-        && kept_may_leave
+        && leave == KeptLeave::AcrossBoth
         && at.beyond.is_none()
-        && !matches!(size, Size::Chords(_));
+        && matches!(size, Size::Constant(_) | Size::Offsets(_));
     // row `PF1568`: a piece to the End's plane off a run on a centre spine (not the edge's own
     // curve: the run's supports' centre curve, rows `PF1087`, `PF1144`) runs on its own
     // supports' centre curve, from the run's station plane at the crossing to the End's plane,
@@ -930,7 +975,11 @@ pub(crate) fn chained(
             side,
             tol,
             scale,
-            across,
+            if across {
+                KeptLeave::AcrossBoth
+            } else {
+                KeptLeave::Stays
+            },
             budget,
             stop,
         )?
@@ -941,14 +990,22 @@ pub(crate) fn chained(
             let faces = m.run.faces();
             let [f0, f1] = faces;
             let next = runs.iter().enumerate().position(|(i, r)| {
-                // row PF5535: either slot order, as the two links' edges may run either way
-                // into the join (the piece keeps the run's slots, the link has its own)
+                // row PF5535: across both seams, either slot order, as the two links' edges
+                // may run either way into the join (the piece keeps the run's slots, the link
+                // has its own), the piece's feet there the link's face by face; elsewhere the
+                // order is the link's, as the plan reads it (`plan`'s `meets` compares the
+                // faces in order)
                 i != k
                     && r.edge() != first.edge()
-                    && (r.faces() == faces || r.faces() == [f1, f0])
-                    && body
-                        .edge(r.edge())
-                        .is_some_and(|x| x.ends().contains(&at.vertex))
+                    && if across {
+                        (r.faces() == faces || r.faces() == [f1, f0])
+                            && feet_meet(body, &m.run, at.end, r, at.vertex, tol)
+                    } else {
+                        r.faces() == faces
+                            && body
+                                .edge(r.edge())
+                                .is_some_and(|x| x.ends().contains(&at.vertex))
+                    }
             });
             // row PF2010: across both seams, the kept rail may reach its own seam exactly at
             // the join (an inner corner round whose tangent seam ends at the join's vertex):
@@ -1155,7 +1212,17 @@ pub(crate) fn to_end(
     };
     let size = run.blend().size();
     match march_piece(
-        body, run, size, at, swap, side, tol, scale, false, budget, stop,
+        body,
+        run,
+        size,
+        at,
+        swap,
+        side,
+        tol,
+        scale,
+        KeptLeave::Stays,
+        budget,
+        stop,
     )? {
         Some(p) if p.whole => Ok(Some(p.run)),
         _ => Ok(None),
