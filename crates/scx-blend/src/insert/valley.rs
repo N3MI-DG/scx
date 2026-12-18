@@ -33,11 +33,11 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::blend::ValleyLune;
-use scx_surface::{Plane, Sphere, Surface, pcurve_of};
+use scx_surface::blend::{LuneSide, ValleyLune};
+use scx_surface::{Plane, Sphere, Surface, SurfaceError, pcurve_of};
 
 use super::{ABOVE, Insert, InsertError, fit_loop, on_net, turn_outer};
-use crate::{BlendFace, FaceEnd, Rib};
+use crate::{BlendFace, CapPiece, FaceEnd, GeomError, Rib, ValleyCap};
 
 /// A valley's lune as made ([`Insert::valley_vertex`]): the edge and station it is at, the
 /// lune, its vertices (`w`, `pa`, `pb`), each piece's section (the near piece's, then the
@@ -53,6 +53,32 @@ pub(super) struct ValleyMade {
     agrees: Option<bool>,
     arc: Option<EdgeId>,
     sliver: Option<Sliver>,
+    /// Row PF5338 s4e3b: the cap that cuts the lune in part ([`CapPiece`]), and what it
+    /// adds once made ([`Insert::valley_cap`]). The cut side's slot in `verts` holds the
+    /// cap's cut `a` of that section, its foot being cut away.
+    cap: Option<(Box<CapPiece>, Option<CapMade>)>,
+}
+
+/// Row PF5338 s4e3b (review-pf5338-capvalley-1218-response.md, construction step 3): what
+/// a cap on a plane that cuts a lune in part adds (E10 and E7 on the folded block). The cap
+/// keeps the apex `w`, the kept piece's section whole and its foot, and cuts the cap-side
+/// piece's section at `a` and the base at `bc`; the fold `k` lies on the cap. Made: the
+/// vertices `e0` (the kept rail's end on the cap), `bc` and `k` (the first and last at the
+/// cap's vertex, so its spokes start there); the cap-side piece's rail (`e0` to `w`), its
+/// section's sub-arc (`w` to `a`) and the cap's cut of its net (`e0` to `a`); the cap's arc
+/// on the sphere (`a` to `bc`); the base kept (`bc` to the kept foot); and the sliver's
+/// lines, on the cap (`bc` to `k`) and on the folded support (`k` to the kept foot).
+struct CapMade {
+    e0: VertexId,
+    k: VertexId,
+    rail: EdgeId,
+    section: EdgeId,
+    cut: EdgeId,
+    arc: EdgeId,
+    base: EdgeId,
+    lines: [EdgeId; 2],
+    /// The rail's use on its support and the line's on the folded support, along the run.
+    uses: [EdgeUse; 2],
 }
 
 /// The sliver between the arc and the folded support (ruling a2): the fold's vertex `k`,
@@ -81,6 +107,35 @@ pub(super) fn valley_end(f: &BlendFace, k: usize) -> Option<(f64, ValleyLune)> {
     }
 }
 
+/// The cap that cuts the lune of face `f`'s end `k` in part, where it is a valley's
+/// ([`CapPiece`]).
+pub(super) fn valley_cap(f: &BlendFace, k: usize) -> Option<&CapPiece> {
+    match f.ends().get(k)? {
+        FaceEnd::Valley { cap: Some(c), .. } => Some(c),
+        _ => None,
+    }
+}
+
+/// Where the straight run in the folded support's uv between `uv` crosses the lune's knot
+/// line (the fold), as a fraction of the run; `None` where it does not cross between them.
+fn fold_at(lune: &ValleyLune, uv: [Point2; 2]) -> Option<Point2> {
+    let [a, b] = [along(uv[0], lune.line.axis), along(uv[1], lune.line.axis)];
+    let s = (lune.line.knot - a) / (b - a);
+    (s > 0.0 && s < 1.0).then(|| {
+        Point2::new(
+            uv[0].x + (uv[1].x - uv[0].x) * s,
+            uv[0].y + (uv[1].y - uv[0].y) * s,
+        )
+    })
+}
+
+/// The vertex of `ids` whose point in `at` is nearest `p`.
+fn nearest(ids: &[(VertexId, Point3)], p: Point3) -> Option<VertexId> {
+    ids.iter()
+        .min_by(|x, y| x.1.distance(p).total_cmp(&y.1.distance(p)))
+        .map(|x| x.0)
+}
+
 /// The parameter of `uv` along `axis`.
 const fn along(uv: Point2, axis: ParamAxis) -> f64 {
     match axis {
@@ -92,12 +147,9 @@ const fn along(uv: Point2, axis: ParamAxis) -> f64 {
 impl Insert<'_> {
     /// The index of the lune made at edge `edge`'s station `t`, its vertices made the first
     /// time.
-    fn valley_made(
-        &mut self,
-        edge: EdgeId,
-        t: f64,
-        lune: ValleyLune,
-    ) -> Result<usize, InsertError> {
+    fn valley_made(&mut self, f: &BlendFace, k: usize) -> Result<usize, InsertError> {
+        let (t, lune) = valley_end(f, k).ok_or(InsertError::Full)?;
+        let edge = f.edge();
         if let Some(k) = self
             .valleys
             .iter()
@@ -105,8 +157,21 @@ impl Insert<'_> {
         {
             return Ok(k);
         }
+        let cap = valley_cap(f, k).cloned().map(Box::new);
+        // a cap cutting the lune in part: its cut `a` in place of the cut side's foot
+        let mut corners = [lune.other, lune.feet[0], lune.feet[1]];
+        if let Some(c) = &cap {
+            let slot = match c.side() {
+                LuneSide::Near => 1,
+                LuneSide::Far => 2,
+                LuneSide::Base => return Err(InsertError::Full),
+            };
+            if let Some(q) = corners.get_mut(slot) {
+                *q = c.a();
+            }
+        }
         let mut verts = Vec::with_capacity(3);
-        for p in [lune.other, lune.feet[0], lune.feet[1]] {
+        for p in corners {
             let id = self.draft.add_vertex(VertexRecord::new(p))?;
             self.draft.derive(id, Origin::Edge(edge))?;
             verts.push(id);
@@ -123,6 +188,7 @@ impl Insert<'_> {
             agrees: None,
             arc: None,
             sliver: None,
+            cap: cap.map(|c| (c, None)),
         });
         Ok(self.valleys.len() - 1)
     }
@@ -141,9 +207,15 @@ impl Insert<'_> {
         let Some((t, lune)) = valley_end(f, k) else {
             return Ok(None);
         };
-        let i = self.valley_made(f.edge(), t, lune)?;
-        // the near piece ends on the valley (its end 1), the far one starts there
-        let foot = usize::from(k == 0);
+        let i = self.valley_made(f, k)?;
+        // the near piece ends on the valley (its end 1), the far one starts there; where a
+        // cap cuts the lune, the one piece left keeps the foot the cap keeps, whichever
+        // way the march ran (t2's boundary for s4e3b: march and spine order can reverse)
+        let foot = match valley_cap(f, k).map(CapPiece::side) {
+            Some(LuneSide::Near) => 1,
+            Some(_) => 0,
+            None => usize::from(k == 0),
+        };
         let (id, at) = {
             let v = self.valleys.get(i).ok_or(InsertError::Full)?;
             let [w, pa, pb] = v.verts;
@@ -181,8 +253,8 @@ impl Insert<'_> {
         k: usize,
         rib: &Rib,
     ) -> Result<EdgeId, InsertError> {
-        let (t, lune) = valley_end(f, k).ok_or(InsertError::Full)?;
-        let i = self.valley_made(f.edge(), t, lune)?;
+        let (_, lune) = valley_end(f, k).ok_or(InsertError::Full)?;
+        let i = self.valley_made(f, k)?;
         let over = rib.over();
         let [a, b] = [over.min(), over.max()].map(|s| rib.curve().point(s));
         let ends = [
@@ -218,6 +290,292 @@ impl Insert<'_> {
             v.agrees = Some(agrees);
         }
         Ok(id)
+    }
+
+    /// Row PF5338 s4e3b: makes what the cap that cuts face `f`'s valley's lune in part adds
+    /// ([`CapMade`]), the first time; `None` where `f`'s valley end carries no such cap.
+    /// Returns the lune's index. Refused by name ([`ValleyCap::Uninserted`]) where the cut
+    /// is not the pattern built here: the cap keeps one section whole, cuts the other from
+    /// the apex once and the base once, crosses the sphere in one arc between those cuts,
+    /// and the fold `k` stands off the ball by more than the resolution on the cap (on E10
+    /// and E7 the knot line lies in the cap's plane).
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn valley_cap(
+        &mut self,
+        chain: usize,
+        f: &BlendFace,
+        budget: &mut Budget,
+    ) -> Result<Option<usize>, InsertError> {
+        let Some(end) = (0..2).find(|&k| valley_cap(f, k).is_some()) else {
+            return Ok(None);
+        };
+        let i = self.valley_made(f, end)?;
+        let v = self.valleys.get(i).ok_or(InsertError::Full)?;
+        let Some((piece, None)) = &v.cap else {
+            return Ok(Some(i));
+        };
+        let piece = piece.clone();
+        let (lune, [w, va, vb], edge, t) = (v.lune, v.verts, v.edge, v.t);
+        let refuse = || InsertError::Geom {
+            chain,
+            cause: GeomError::ValleyInCap {
+                edge,
+                t,
+                end: piece.end(),
+                cause: ValleyCap::Uninserted,
+            },
+        };
+        let clip = piece.clip();
+        let (s, o) = (piece.support(), piece.support() ^ 1);
+        let cut_near = piece.side() == LuneSide::Near;
+        // the kept foot's vertex and point, and the cap's cut `a`
+        let (a_v, foot_v, foot) = if cut_near {
+            (va, vb, lune.feet[1])
+        } else {
+            (vb, va, lune.feet[0])
+        };
+        let [near, far, base] = &clip.sides;
+        let (cut_kept, whole) = if cut_near { (near, far) } else { (far, near) };
+        let (&[[c0, _]], &[[h0, h1]], &[[b0, b1]], &[[v0, v1]], Some(circle)) = (
+            &cut_kept[..],
+            &whole[..],
+            &base[..],
+            &clip.cap[..],
+            clip.circle,
+        ) else {
+            return Err(refuse());
+        };
+        // the family built here (t2's boundary for s4e3b, review-batch-1218l-response.md):
+        // the cut section kept in one piece from `w`, the other section whole, the base kept
+        // in one piece from its cut to the kept foot, one cap arc between the cuts
+        let [span_near, span_far, span_base] = clip.arcs.map(|x| x.span);
+        let span_whole = if cut_near { span_far } else { span_near };
+        let base_to_foot = if cut_near { b1 == span_base } else { b0 == 0.0 };
+        if !(c0 == 0.0 && h0 == 0.0 && h1 == span_whole && base_to_foot) {
+            return Err(refuse());
+        }
+        // the base kept from its cut to the kept foot
+        let ub = if cut_near { b0 } else { b1 };
+        let bc = clip.side_point(&lune, LuneSide::Base, ub);
+        let at = piece.vertex.ok_or_else(refuse)?;
+        let res = self.res.zone().mm();
+        let (origin, normal) = piece.plane;
+        let n = normal.normalized().ok_or_else(refuse)?.as_vec();
+        // and the cap-side piece a straight translation (its kept rail a line), so the cap's
+        // signed distance is linear along it: the rail from its end on the cap to `w` kept,
+        // the absent rail's foot at the station strictly past the cap and the section's cut
+        // the only crossing. Any other piece keeps the guard.
+        let h = |q: Point3| (q - origin).dot(n);
+        let rail = piece.rail();
+        let straight = crate::flat::line_of(rail.curve(), rail.over(), res).is_some();
+        let cut_foot_h = h(if cut_near { lune.feet[0] } else { lune.feet[1] });
+        let at_cap = h(rail.end_point(piece.end()));
+        let at_w = h(rail.end_point(piece.end() ^ 1));
+        if !(straight && at_cap.abs() <= res && at_w < -res && cut_foot_h > res) {
+            return Err(refuse());
+        }
+        // the fold, where the run in the folded support's uv between the feet crosses its
+        // knot line, as for an uncut lune ([`Insert::valley_gap`])
+        let [r_s, r_o] = [s, o].map(|j| f.rails().get(j));
+        let (Some(r_s), Some(r_o)) = (r_s, r_o) else {
+            return Err(refuse());
+        };
+        let (face_s, face_o) = (r_s.face(), r_o.face());
+        let folded = self
+            .draft
+            .face(face_o)
+            .ok_or_else(refuse)?
+            .record()
+            .surface
+            .clone();
+        let ro = r_o.over();
+        let uv_foot = r_o
+            .on_support()
+            .point(if end == 0 { ro.min() } else { ro.max() });
+        let cut_foot = if cut_near { lune.feet[0] } else { lune.feet[1] };
+        let uv_cut = match folded.invert(cut_foot, Some(uv_foot), None, budget, self.stop) {
+            Ok(inv) => inv.foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Err(refuse()),
+        };
+        let k = folded.point(fold_at(&lune, [uv_foot, uv_cut]).ok_or_else(refuse)?);
+        let side_n = lune.side_normal().ok_or_else(refuse)?;
+        if !((k - origin).dot(n).abs() <= res
+            && (k - lune.centre).dot(side_n).abs() <= res
+            && lune.off(k) > res
+            && k.distance(bc) > res)
+        {
+            return Err(refuse());
+        }
+        // the vertices at the cap's vertex (its spokes start there) and the base's cut
+        let e0p = piece.rail().end_point(piece.end());
+        let e0 = self.vertex_at(at, e0p, Some(face_s))?;
+        let kv = self.vertex_at(at, k, Some(face_o))?;
+        let bcv = self.draft.add_vertex(VertexRecord::new(bc))?;
+        self.draft.derive(bcv, Origin::Edge(edge))?;
+        let a = piece.a();
+        let pts = [
+            (w, lune.other),
+            (a_v, a),
+            (foot_v, foot),
+            (e0, e0p),
+            (bcv, bc),
+            (kv, k),
+        ];
+        // an edge on `curve` over `over`, its ends the vertices nearest its ends
+        let add = |me: &mut Self, curve: Curve, over: Extent1d| -> Result<EdgeId, InsertError> {
+            let ends =
+                [over.min(), over.max()].map(|x| nearest(&pts, curve.point(x)).ok_or_else(refuse));
+            let [Ok(p), Ok(q)] = ends else {
+                return Err(refuse());
+            };
+            if p == q {
+                return Err(refuse());
+            }
+            let id = me.draft.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve,
+                    interval: over,
+                },
+                [p, q],
+            ))?;
+            me.draft.derive(id, Origin::Edge(edge))?;
+            Ok(id)
+        };
+        let rail_id = add(self, piece.rail().curve().clone(), piece.rail().over())?;
+        let section = piece.section();
+        let section_id = add(self, section.curve().clone(), section.over())?;
+        self.sampled(section_id, section);
+        let cut = piece.cut();
+        let cut_id = add(self, cut.curve().clone(), cut.over())?;
+        self.sampled(cut_id, cut);
+        let circle_frame = Frame::new(circle.centre, n, circle.x).ok_or_else(refuse)?;
+        let arc = Circle::new(circle_frame, Length::from_mm(circle.radius), Sense::Forward)
+            .map_err(|_| refuse())?;
+        let arc_id = add(
+            self,
+            Curve::Circle(arc),
+            Extent1d::new(v0, v1).ok_or_else(refuse)?,
+        )?;
+        let [_, _, b] = clip.arcs;
+        let base_frame = Frame::new(lune.centre, b.x.cross(b.y), b.x).ok_or_else(refuse)?;
+        let base_circle = Circle::new(base_frame, Length::from_mm(lune.radius), Sense::Forward)
+            .map_err(|_| refuse())?;
+        let base_id = add(
+            self,
+            Curve::Circle(base_circle),
+            Extent1d::new(b0, b1).ok_or_else(refuse)?,
+        )?;
+        let unit = Extent1d::new(0.0, 1.0).ok_or_else(refuse)?;
+        let on_cap = Curve::Line(Line::through(bc, k).map_err(|_| refuse())?);
+        let on_cap_id = add(self, on_cap, unit)?;
+        // the line on the folded support and the rail, along the run
+        let (p, q) = if end == 0 { (k, foot) } else { (foot, k) };
+        let line = Curve::Line(Line::through(p, q).map_err(|_| refuse())?);
+        let line_id = add(self, line.clone(), unit)?;
+        let mut uses = Vec::with_capacity(2);
+        for (face, id, curve, over) in [
+            (
+                face_s,
+                rail_id,
+                piece.rail().curve().clone(),
+                piece.rail().over(),
+            ),
+            (face_o, line_id, line, unit),
+        ] {
+            let surface = self
+                .draft
+                .face(face)
+                .ok_or(InsertError::Loop { face })?
+                .record()
+                .surface
+                .clone();
+            let (geom, bound) = on_net(
+                &surface, &curve, over, self.res, self.tol, budget, self.stop,
+            )
+            .ok_or(InsertError::Loop { face })??;
+            let mut u = EdgeUse::new(id, Sense::Forward, geom);
+            u.bound = bound;
+            uses.push(u);
+        }
+        let [Some(u_rail), Some(u_line)] = [uses.first().cloned(), uses.get(1).cloned()] else {
+            return Err(refuse());
+        };
+        let made = CapMade {
+            e0,
+            k: kv,
+            rail: rail_id,
+            section: section_id,
+            cut: cut_id,
+            arc: arc_id,
+            base: base_id,
+            lines: [on_cap_id, line_id],
+            uses: [u_rail, u_line],
+        };
+        if let Some(v) = self.valleys.get_mut(i)
+            && let Some((_, slot)) = &mut v.cap
+        {
+            *slot = Some(made);
+        }
+        Ok(Some(i))
+    }
+
+    /// Row PF5338 s4e3b: the use face `f`'s rail `j` adds to its support beside the lune
+    /// a cap cuts in part ([`CapMade`]), with its end vertices along the run, and whether it
+    /// comes before the face's own (the cap at the run's start): the cap-side piece's rail
+    /// on the kept rail's support, the line from the fold to the kept foot on the folded
+    /// one. `None` where `f` has no such end.
+    pub(super) fn valley_cap_use(
+        &mut self,
+        chain: usize,
+        f: &BlendFace,
+        j: usize,
+        budget: &mut Budget,
+    ) -> Result<Option<(EdgeUse, [VertexId; 2], bool)>, InsertError> {
+        let Some(i) = self.valley_cap(chain, f, budget)? else {
+            return Ok(None);
+        };
+        let v = self.valleys.get(i).ok_or(InsertError::Full)?;
+        let Some((piece, Some(made))) = &v.cap else {
+            return Err(InsertError::Full);
+        };
+        let kept = usize::from(piece.side() == LuneSide::Near) + 1;
+        let (w, foot) = (
+            v.verts[0],
+            v.verts.get(kept).copied().ok_or(InsertError::Full)?,
+        );
+        let before = piece.end() == 0;
+        let (u, [x, y]) = if j == piece.support() {
+            (&made.uses[0], [made.e0, w])
+        } else {
+            (&made.uses[1], [made.k, foot])
+        };
+        let ends = if before { [x, y] } else { [y, x] };
+        Ok(Some((u.clone(), ends, before)))
+    }
+
+    /// Row PF5338 s4e3b: each cap that cuts a lune in part: its vertex, the round's edge,
+    /// its chain of ribs from the kept rail's end (the cap's cut of the cap-side piece, the
+    /// cap's arc on the sphere, the sliver's line on the cap to the fold) and its spokes'
+    /// feet in the run's support order (the rail's end and the fold).
+    pub(super) fn valley_cap_chains(&self) -> Vec<(VertexId, EdgeId, [EdgeId; 3], [Point3; 2])> {
+        let point = |id: VertexId| self.draft.vertex(id).map(scx_brep::Vertex::point);
+        self.valleys
+            .iter()
+            .filter_map(|v| {
+                let (piece, Some(m)) = v.cap.as_ref()? else {
+                    return None;
+                };
+                let (e0, k) = (point(m.e0)?, point(m.k)?);
+                let feet = if piece.support() == 0 {
+                    [e0, k]
+                } else {
+                    [k, e0]
+                };
+                Some((piece.vertex?, v.edge, [m.cut, m.arc, m.lines[0]], feet))
+            })
+            .collect()
     }
 
     /// Puts each support's held uses ([`HeldUses`]) in place of its one use of the old
@@ -294,15 +652,7 @@ impl Insert<'_> {
         let (arc, over) = self.valley_arc(i)?;
         // the fold: where the straight run in the support's uv from foot to foot crosses
         // the knot line
-        let [a, b] = [along(uv[0], lune.line.axis), along(uv[1], lune.line.axis)];
-        let s = (lune.line.knot - a) / (b - a);
-        if !(s > 0.0 && s < 1.0) {
-            return Err(bad);
-        }
-        let k_uv = Point2::new(
-            uv[0].x + (uv[1].x - uv[0].x) * s,
-            uv[0].y + (uv[1].y - uv[0].y) * s,
-        );
+        let k_uv = fold_at(&lune, uv).ok_or_else(|| bad.clone())?;
         let k = surface.point(k_uv);
         let mut out = Vec::with_capacity(2);
         if lune.off(k) > res_mm {
@@ -401,6 +751,10 @@ impl Insert<'_> {
         let mut made = Vec::with_capacity(self.valleys.len());
         for i in 0..self.valleys.len() {
             budget.charge(1)?;
+            if self.valleys.get(i).is_some_and(|v| v.cap.is_some()) {
+                made.extend(self.capped_lune(i, budget)?);
+                continue;
+            }
             let (arc, arc_over) = self.valley_arc(i)?;
             let v = self.valleys.get(i).ok_or(InsertError::Full)?;
             let (lune, [w, pa, pb], edge) = (v.lune, v.verts, v.edge);
@@ -489,6 +843,112 @@ impl Insert<'_> {
                 self.draft.derive(id, Origin::Edge(edge))?;
             }
         }
+        Ok(made)
+    }
+
+    /// Row PF5338 s4e3b: lune `i`'s faces where a cap cuts it in part ([`CapMade`]): the
+    /// lune clipped, on the ball's sphere (the kept section from `w` to the kept foot, the
+    /// base on to its cut, the cap's arc to `a`, the cut section back to `w`); the sliver
+    /// clipped, on the base's plane (the base, the line on the cap to the fold, the line on
+    /// the folded support back to the kept foot); and the cap-side piece, on its net (its
+    /// rail from the cap to `w`, its section to `a`, the cap's cut back to the rail's end).
+    /// Returns the lune's face and the piece's, each with its edge.
+    fn capped_lune(
+        &mut self,
+        i: usize,
+        budget: &mut Budget,
+    ) -> Result<Vec<(FaceId, EdgeId)>, InsertError> {
+        let v = self.valleys.get(i).ok_or(InsertError::Full)?;
+        let (lune, [w, ..], edge) = (v.lune, v.verts, v.edge);
+        let bad = InsertError::Rib { vertex: w };
+        let Some((piece, Some(m))) = &v.cap else {
+            return Err(bad);
+        };
+        // the kept face's own section ([`Insert::valley_rib`]: the slot of its end's piece)
+        let kept = v.ribs.get(usize::from(piece.end() == 0)).copied().flatten();
+        let (Some(kept), Some(agrees)) = (kept, v.agrees) else {
+            return Err(bad);
+        };
+        let (surface, ids) = (piece.surface().clone(), [m.rail, m.section, m.cut]);
+        let (lune_ids, sliver_ids) = (
+            [kept, m.base, m.arc, m.section],
+            [m.base, m.lines[0], m.lines[1]],
+        );
+        let kept_face = self
+            .draft
+            .edge(kept)
+            .and_then(|e| e.fins().next().map(|f| f.face))
+            .ok_or_else(|| bad.clone())?;
+        let [front, back] = self
+            .draft
+            .face(kept_face)
+            .ok_or_else(|| bad.clone())?
+            .record()
+            .sides;
+        // the sphere as for an uncut lune ([`Insert::add_lunes`])
+        let mid = (lune.other - lune.centre) + (lune.feet[0] - lune.centre);
+        let chord = lune.feet[1] - lune.feet[0];
+        let frame = Frame::new(lune.centre, chord, -mid).ok_or_else(|| bad.clone())?;
+        let sphere = Surface::Sphere(
+            Sphere::new(frame, Length::from_mm(lune.radius), Sense::Forward)
+                .map_err(|_| bad.clone())?,
+        );
+        let mut made = Vec::with_capacity(2);
+        for (on, ids, sides) in [
+            (
+                &sphere,
+                &lune_ids[..],
+                if agrees { [front, back] } else { [back, front] },
+            ),
+            (&surface, &ids[..], [front, back]),
+        ] {
+            let mut pieces = Vec::with_capacity(ids.len());
+            for &id in ids {
+                let (curve, over, ends) = self.edge_parts(id).ok_or_else(|| bad.clone())?;
+                let (geom, bound) = on_net(on, &curve, over, self.res, self.tol, budget, self.stop)
+                    .ok_or_else(|| bad.clone())??;
+                pieces.push((id, ends, geom, bound));
+            }
+            let mut uses = walk(pieces, w).ok_or_else(|| bad.clone())?;
+            if !fit_loop(&mut uses, 0, &on.domain()) {
+                return Err(InsertError::Loop { face: kept_face });
+            }
+            turn_outer(&mut uses, on, kept_face)?;
+            let id = self.draft.add_face(FaceRecord::new(
+                on.clone(),
+                sides,
+                vec![LoopRecord::new(uses)],
+            ))?;
+            self.draft.derive(id, Origin::Edge(edge))?;
+            made.push((id, edge));
+        }
+        // the sliver: on the base's plane, its normal toward `w` (the lune's sides there)
+        let mut n = lune.side_normal().ok_or_else(|| bad.clone())?;
+        if (lune.other - lune.centre).dot(n) < 0.0 {
+            n = -n;
+        }
+        let frame =
+            Frame::new(lune.centre, n, lune.feet[0] - lune.centre).ok_or_else(|| bad.clone())?;
+        let plane = Surface::Plane(Plane::new(frame));
+        let mut pieces = Vec::with_capacity(3);
+        let mut from = None;
+        for id in sliver_ids {
+            let (curve, over, ends) = self.edge_parts(id).ok_or_else(|| bad.clone())?;
+            let pc = pcurve_of(&curve, &plane, over, self.res).map_err(|_| bad.clone())?;
+            from = from.or(Some(ends[0]));
+            let geom = UseGeom::Pcurve {
+                curve: pc,
+                interval: over,
+            };
+            pieces.push((id, ends, geom, None));
+        }
+        let mut uses = walk(pieces, from.ok_or_else(|| bad.clone())?).ok_or_else(|| bad.clone())?;
+        turn_outer(&mut uses, &plane, kept_face)?;
+        let sides = if agrees { [front, back] } else { [back, front] };
+        let id = self
+            .draft
+            .add_face(FaceRecord::new(plane, sides, vec![LoopRecord::new(uses)]))?;
+        self.draft.derive(id, Origin::Edge(edge))?;
         Ok(made)
     }
 

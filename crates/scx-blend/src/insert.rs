@@ -12243,7 +12243,15 @@ impl Insert<'_> {
                 local: None,
             });
         }
-        let is_capped = |v: VertexId| capped.iter().any(|c: &(VertexId, _, _, _, _)| c.0 == v);
+        // row PF5338 s4e3b: a cap that cuts a valley's lune is capped too ([`Self::valley_cap`])
+        let valley_capped: Vec<VertexId> = all
+            .iter()
+            .flatten()
+            .flat_map(|f| (0..2).filter_map(|k| valley::valley_cap(f, k)?.vertex))
+            .collect();
+        let is_capped = |v: VertexId| {
+            capped.iter().any(|c: &(VertexId, _, _, _, _)| c.0 == v) || valley_capped.contains(&v)
+        };
         for &v in &corners {
             if is_capped(v) {
                 continue;
@@ -12478,7 +12486,7 @@ impl Insert<'_> {
         let mut cap_faces = Vec::new();
         // two caps at one vertex (row BL38b) share the spoke on their supports' common edge
         let mut shared = Vec::new();
-        for &(v, e, rib, over, wall) in &capped {
+        for &(v, e, rib, _, wall) in &capped {
             let all_caps = self.caps;
             let at: Vec<&Cap> = all_caps.iter().filter(|c| c.vertex == v).collect();
             let cap = match at.as_slice() {
@@ -12492,9 +12500,31 @@ impl Insert<'_> {
             spend(budget, self.stop)?;
             self.add_cap(
                 cap,
-                rib,
-                over,
+                &[rib],
                 wall,
+                &mut shared,
+                &mut cap_edges,
+                &mut cap_faces,
+                budget,
+            )?;
+        }
+        // row PF5338 s4e3b: each cap that cuts a valley's lune in part, on its chain of ribs
+        // from the kept rail's end to the fold, its spokes from there to the vertex
+        for (v, e, ribs, feet) in self.valley_cap_chains() {
+            let all_caps = self.caps;
+            let mut cap = all_caps
+                .iter()
+                .find(|c| c.vertex == v && c.edge == e)
+                .cloned()
+                .ok_or(InsertError::Rib { vertex: v })?;
+            for (s, p) in cap.spokes.iter_mut().zip(feet) {
+                s.foot = p;
+            }
+            spend(budget, self.stop)?;
+            self.add_cap(
+                &cap,
+                &ribs,
+                None,
                 &mut shared,
                 &mut cap_edges,
                 &mut cap_faces,
@@ -12553,7 +12583,12 @@ impl Insert<'_> {
                 let blends = blends_of.get(chain)?;
                 got.iter()
                     .zip(blends)
-                    .find(|(f, _)| f.edge() == edge && valley::valley_end(f, 1).is_some())
+                    .find(|(f, _)| {
+                        // the near piece's, or the one piece a cap leaves (row PF5338 s4e3b)
+                        f.edge() == edge
+                            && (valley::valley_end(f, 1).is_some()
+                                || valley::valley_cap(f, 0).is_some())
+                    })
                     .map(|(_, b)| (chain, b))
             });
             let (chain, blend) = near.ok_or(InsertError::Full)?;
@@ -13468,13 +13503,33 @@ impl Insert<'_> {
                 // row PF5338 s4d: a piece of a round split at a valley puts its rail in its
                 // support with the other pieces', and the lune's feet between them
                 if f.ends().iter().any(|e| matches!(e, FaceEnd::Valley { .. })) {
-                    held.push(valley::HeldUses {
-                        support: r.face(),
+                    let support = r.face();
+                    let own = valley::HeldUses {
+                        support,
                         old,
                         against,
                         news,
                         ends: [first, last],
-                    });
+                    };
+                    // s4e3b: beside a lune a cap cuts in part, the cap-side piece's rail or
+                    // the line from the fold to the kept foot, at the cap's end of the run
+                    match self.valley_cap_use(chain, f, j, budget)? {
+                        Some((u, ends, before)) => {
+                            let cap = valley::HeldUses {
+                                support,
+                                old,
+                                against,
+                                news: vec![u],
+                                ends,
+                            };
+                            if before {
+                                held.extend([cap, own]);
+                            } else {
+                                held.extend([own, cap]);
+                            }
+                        }
+                        None => held.push(own),
+                    }
                     continue;
                 }
                 self.replace_use(r.face(), old, &news, against)?;
@@ -16020,8 +16075,7 @@ impl Insert<'_> {
     fn add_cap(
         &mut self,
         cap: &Cap,
-        rib: EdgeId,
-        over: Extent1d,
+        ribs: &[EdgeId],
         wall: Option<FaceId>,
         shared: &mut Vec<(VertexId, EdgeId, EdgeId, VertexId)>,
         edges: &mut Vec<EdgeId>,
@@ -16057,6 +16111,25 @@ impl Insert<'_> {
             }
         };
         let plane = &plane;
+        // the rib, or (row PF5338 s4e3b) the chain of ribs from one spoke's foot to the
+        // other's where the cap cuts a valley's lune: each on the cap
+        let mut pieces = Vec::with_capacity(ribs.len() + 2);
+        for &id in ribs {
+            let g = self.draft.edge(id).ok_or_else(|| bad.clone())?.geometry();
+            let EdgeShape::Curve { curve, interval } = &g.shape else {
+                return Err(bad);
+            };
+            let on_cap =
+                pcurve_of(curve, plane, *interval, self.res).map_err(|_| InsertError::Loop {
+                    face: cap.spokes[0].face,
+                })?;
+            pieces.push((id, g.ends, on_cap, *interval));
+        }
+        let (&rib, one) = match ribs {
+            [one] => (one, true),
+            [first, ..] => (first, false),
+            [] => return Err(bad),
+        };
         let rib_geom = self
             .draft
             .edge(rib)
@@ -16066,10 +16139,6 @@ impl Insert<'_> {
         let EdgeShape::Curve { curve, .. } = &rib_geom.shape else {
             return Err(bad);
         };
-        let on_cap = pcurve_of(curve, plane, over, self.res).map_err(|_| InsertError::Loop {
-            face: cap.spokes[0].face,
-        })?;
-        let mut pieces = vec![(rib, rib_geom.ends, on_cap, over)];
         // the wall the cap is built into, once its spoke there is found
         let mut into = None;
         // the step face a spoke's edge bounds, cut by the rib ([`Self::step_wall`]): the
@@ -16289,6 +16358,7 @@ impl Insert<'_> {
             // end face's plane, built into it, whose step face lies beneath that wall (row
             // PF3985, `free_cap::step`)
             if s.kind == SpokeKind::Split
+                && one
                 && (wall.is_none() || cap.on.is_some())
                 && stepped.is_none()
                 && let Some(cross) = self.step_wall(v, chain, host, rib, plane, budget)?
@@ -23742,27 +23812,6 @@ fn same_circle(a: &Circle, b: &Circle) -> f64 {
 /// chain `chain`'s faces `got` are refused over the first edge with such a lune's
 /// change-overs (lowest and highest), the pin's Defect at a valley.
 fn refuse_lunes(chain: usize, got: &[BlendFace], res: f64) -> Result<(), InsertError> {
-    // s4e3: a lune a cap cuts in part has its cap-side piece built (`CapPiece`), but the
-    // clipped lune, that piece's face and the cap's chain through their cuts are not
-    // inserted yet
-    for f in got {
-        for e in f.ends() {
-            if let FaceEnd::Valley {
-                t, cap: Some(cap), ..
-            } = e
-            {
-                return Err(InsertError::Geom {
-                    chain,
-                    cause: GeomError::ValleyInCap {
-                        edge: f.edge(),
-                        t: *t,
-                        end: cap.end(),
-                        cause: crate::ValleyCap::Uninserted,
-                    },
-                });
-            }
-        }
-    }
     let lunes = |f: &BlendFace| -> Vec<f64> {
         f.ends()
             .iter()
