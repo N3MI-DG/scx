@@ -450,3 +450,33 @@ fn natural_closes_a_full_turn_on_an_edge_rows_circle() {
     let plain = SideRows::of(&surface(None), Boundary::UMax).unwrap();
     assert_eq!(plain.natural_turn().unwrap(), None);
 }
+
+/// A cubic-by-linear strip: the same four-point cubic row (in u) repeated at `n` stations
+/// along z, 120 apart in all (SolidCraft #32920's lofted-sheet shape).
+fn strip(n: usize) -> NurbsSurface<3> {
+    let rows = [[0.0, 0.0], [30.0, 8.0], [60.0, -4.0], [100.0, 2.4]];
+    let mut pts = Vec::new();
+    for [x, y] in rows {
+        for j in 0..n {
+            pts.push([x, y, 120.0 * j as f64 / (n - 1) as f64]);
+        }
+    }
+    let mut v = vec![0.0];
+    v.extend((0..n).map(|j| j as f64 / (n - 1) as f64));
+    v.push(1.0);
+    let u = kv(3, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    NurbsSurface::new(u, kv(1, &v), Net::new(4, n, pts).unwrap(), None).unwrap()
+}
+
+/// Ported from the pin (#32926, `curvature_s_bound_does_not_grow_with_the_rows_across_the_side`):
+/// Curvature's rounding bound is each row's own. A row's second point past the joint is solved
+/// from that row's points only, so the same cubic row repeated across the side has the bound of
+/// two rows however many there are. Compounded across the rows (threefold a row), the bound of
+/// ten rows was some 5e4 times two rows', past `1e-6 d` for most distances on a lofted sheet.
+#[test]
+fn curvature_s_bound_does_not_grow_with_the_rows_across_the_side() {
+    let bound =
+        |n: usize| grown(&strip(n), Boundary::UMax, ExactContinuity::Curvature, 0.1).extension;
+    let (two, ten) = (bound(2), bound(10));
+    assert!(two > 0.0 && ten <= two, "{two:e} against {ten:e}");
+}

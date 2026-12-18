@@ -1194,7 +1194,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, probe of `solidcore_ops::surface_cvs::move_face_cvs`): its fold test (`face_spline_sheet`, the normal at a 5 by 5 grid of the box) misses the fold, so every edit builds and its check passes; raising the reflex corner gives -7.733333333 at t = 1.7 and -8.266666667 at t = 1.8 (the closed form's magnitude, the wrong sign).
 - scx: the patch's normal at each corner of its net is decided from three net points (`scx_make::editable` `corner_faces_away`); a corner facing away by more than the zone refuses `EditableUnsupported::Folds` without sampling. Tests: `crates/scx-make/tests/editable_sheet.rs` `a_shallow_dart_whose_patch_folds_at_its_reflex_corner_is_refused`, `crates/scx-local/tests/net_edit_plane.rs` `a_shallow_darts_folded_spline_is_refused_and_a_convex_one_builds`.
 - Evidence: research 88, "PF2987 review fixes as built".
-- Seen: current pin.
+- Seen: pin 8bab5bcad1 and earlier. Fixed in the pin at #33814 (pin 3c52d2d4a3): its fold test also reads the normal 1e-4 in from each corner of the box, which finds the dart's fold (refused "a planar face whose Coons patch folds"). scx's sampled fallback (`sampled_faces_front`) takes the same corner points; the pin's cases (t = 1.5, 1.95, 1.99 refused; 2.05, 2.5, 3 built) are in scx-local `net_edit_plane.rs` `a_shallow_darts_folded_spline_is_refused_and_a_convex_one_builds`.
 
 ### `sheet-sweep-drops-leg-along-path`
 

@@ -350,22 +350,34 @@ fn spline_sheet(
     })
 }
 
-/// The pin's fold test: the patch's normal faces `front` at every point of a 5 by 5 grid
-/// inside its box `bx`, else [`EditableUnsupported::Folds`].
+/// How far in from each corner of a Coons patch's box (a fraction of each side) its normal is
+/// read for a fold: the pin's `CORNER_IN` (`topology::brep::sheet`, #33814).
+const CORNER_IN: f64 = 1e-4;
+
+/// The pin's fold test (`face_spline_sheet`): the patch's normal faces `front` at every point
+/// of a 5 by 5 grid inside its box `bx` and next to each of its corners ([`CORNER_IN`] in from
+/// each side: a dart's patch folds only near its reflex corner, which the grid misses; a corner
+/// itself, where a three-sided patch collapses, has no normal to read), else
+/// [`EditableUnsupported::Folds`].
 fn sampled_faces_front(patch: &Surface, bx: Extent2d, front: Vec3) -> Result<(), EditableError> {
     let (lo, hi) = (bx.min(), bx.max());
-    for i in 1..=5 {
-        for j in 1..=5 {
-            let uv = Point2::new(
-                lo.x + (hi.x - lo.x) * f64::from(i) / 6.0,
-                lo.y + (hi.y - lo.y) * f64::from(j) / 6.0,
-            );
-            let faces = patch
-                .normal(uv, [Approach::Above; 2])
-                .is_some_and(|n| n.dot(front) > 0.0);
-            if !faces {
-                return Err(EditableUnsupported::Folds.into());
-            }
+    let steps = (1..=5).map(|i| f64::from(i) / 6.0);
+    let grid = steps
+        .clone()
+        .flat_map(|fu| steps.clone().map(move |fv| (fu, fv)));
+    let corners = [
+        (CORNER_IN, CORNER_IN),
+        (1.0 - CORNER_IN, CORNER_IN),
+        (CORNER_IN, 1.0 - CORNER_IN),
+        (1.0 - CORNER_IN, 1.0 - CORNER_IN),
+    ];
+    for (fu, fv) in grid.chain(corners) {
+        let uv = Point2::new(lo.x + (hi.x - lo.x) * fu, lo.y + (hi.y - lo.y) * fv);
+        let faces = patch
+            .normal(uv, [Approach::Above; 2])
+            .is_some_and(|n| n.dot(front) > 0.0);
+        if !faces {
+            return Err(EditableUnsupported::Folds.into());
         }
     }
     Ok(())
