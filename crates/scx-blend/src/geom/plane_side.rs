@@ -29,6 +29,13 @@
 //! where `u*` exists are their intersection, one interval: one arc, no other component.
 //! t2's three cases (a quadratic in `v` cut twice, a coplanar patch, a range past the net's
 //! end) are refused.
+//!
+//! Uniqueness is not existence (t2, review 1218zu): a run whose high end is strictly kept is
+//! a miss on the kept side (`Clear`), one whose low end is strictly outside is no cut, and a
+//! cut is claimed only where two of the run's four corners (the end rows read at the net's
+//! two `v` ends, evaluated by the `v` basis) are strictly opposite past their bounds. t2's
+//! bilinear nets (an outside miss, a kept miss within the allowance, a trim short of the
+//! net's cut, a contact at one corner) are not cuts.
 
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::{Point3, Vec3};
@@ -41,10 +48,14 @@ const EPS: f64 = f64::EPSILON;
 /// How the plane meets a net's trim ([`along_u`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
-    /// Every span the range reads is kept by more than the allowance: a proved miss.
+    /// A proved miss on the kept side: every span the range reads is kept by more than the
+    /// allowance, or the run's highest end along `v` is strictly kept (`N < 0` past its
+    /// bound), so `h < 0` over the whole trim (t2 1218zu: a miss kept within the allowance).
     Clear,
-    /// The plane's zeros over the trim are one connected arc (a graph over one interval of
-    /// `v`), no other component: a cap's cut, where one is required, is that arc.
+    /// The plane's zeros over the trim are one connected arc of positive length (a graph
+    /// over one interval of `v`), no other component: a cap's cut, where one is required, is
+    /// that arc. Its existence is witnessed on the trim itself (t2 1218zu: an outside miss,
+    /// a miss kept within the allowance and a contact at one corner were read as cuts).
     OneCut,
 }
 
@@ -246,7 +257,7 @@ pub(crate) fn along_u(
             Some(_) => return None,
         };
     }
-    let Some((a, b, _)) = run else {
+    let Some((a, b, rising)) = run else {
         return Some(Side::Clear);
     };
     let (ka, kb) = (*spans.get(a)?, *spans.get(b)?);
@@ -255,10 +266,53 @@ pub(crate) fn along_u(
     let f0 = co.at_u(net, ua, Approach::Above)?;
     let f1 = co.at_u(net, ub, Approach::Below)?;
     let signs = |f: &[(f64, f64)]| f.iter().map(|&x| sign(x)).collect::<Vec<_>>();
+    // N strictly monotone in u over the run: on every iso-v line its largest value is at the
+    // run's high end (ub rising, ua falling) and its least at the other. The high end's
+    // coefficients all strictly negative: N < 0 over the run (a convex combination), a
+    // proved miss on the kept side. The low end's all strictly positive: no zero, and the
+    // trim is outside the cap, never a cut (t2 1218zu, z = 1 + u)
+    let (high, low) = if rising { (&f1, &f0) } else { (&f0, &f1) };
+    if high.iter().all(|&x| sign(x) == Some(false)) {
+        return Some(Side::Clear);
+    }
+    if low.iter().all(|&x| sign(x) == Some(true)) {
+        return None;
+    }
+    // existence on the trim (t2 1218zu): two of the run's four corners strictly opposite,
+    // past their enclosed errors. The segment between them crosses N = 0 inside the trim
+    // (continuity), and where it does, N's strictly positive u derivative gives a root
+    // u*(v) on a neighbourhood of that v (implicit function): an arc of positive length. A
+    // contact at one corner (z = u + v) or a miss within the allowance has no such pair
+    let (vk, q) = (net.knot_vector(ParamAxis::V), net.degree(ParamAxis::V));
+    let tv = net.knots(ParamAxis::V);
+    let (lo_v, hi_v) = (*tv.get(q)?, *tv.get(cols)?);
+    let corner = |f: &[(f64, f64)], v: f64, side: Approach| -> Option<Option<bool>> {
+        let basis = vk.basis(v, side).ok()?;
+        let (first, vals) = (basis.first(), basis.values());
+        let (mut d, mut e) = (0.0_f64, 0.0_f64);
+        #[allow(clippy::cast_precision_loss)]
+        let r = 8.0 * (q as f64 + 2.0) * EPS;
+        for (k, &b) in vals.iter().enumerate() {
+            if !(b.is_finite() && (-EPS..=1.0 + EPS).contains(&b)) {
+                return None;
+            }
+            let (c, ec) = *f.get(first + k)?;
+            d += b * c;
+            e += b.abs() * ec + r * c.abs();
+        }
+        (d.is_finite() && e.is_finite()).then_some(sign((d, e)))
+    };
+    let mut corners = Vec::with_capacity(4);
+    for f in [&f0, &f1] {
+        corners.push(corner(f, lo_v, Approach::Above)?);
+        corners.push(corner(f, hi_v, Approach::Below)?);
+    }
+    let exists = corners.contains(&Some(true)) && corners.contains(&Some(false));
     // N(ua, .) and N(ub, .) each change sign at most once along v, however their undecided
     // coefficients read: {N >= 0} and {N <= 0} along each are intervals, so the v where the
     // root u*(v) exists ({f0 <= 0} and {f1 >= 0} rising, the reverse falling) are one
-    (most_changes(&signs(&f0)) <= 1 && most_changes(&signs(&f1)) <= 1).then_some(Side::OneCut)
+    (exists && most_changes(&signs(&f0)) <= 1 && most_changes(&signs(&f1)) <= 1)
+        .then_some(Side::OneCut)
 }
 
 #[cfg(test)]
@@ -359,6 +413,75 @@ mod tests {
         let past = Extent1d::new(0.0, 2.0).unwrap();
         let x = (Point3::new(1.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
         assert_eq!(along_u(&bowl(), past, x, 1e-5), None);
+    }
+
+    /// t2 1218zu's bilinear nets `S = (u, v, z(u, v))` over the unit square, against
+    /// `z = 0` (normal `+z`, origin zero, allowance 1e-5): `z` at the corners `(0, 0)`,
+    /// `(0, 1)`, `(1, 0)`, `(1, 1)`.
+    fn bilinear(z: [f64; 4]) -> NurbsSurface<3> {
+        let [z00, z01, z10, z11] = z;
+        patch(
+            2,
+            2,
+            vec![
+                [0.0, 0.0, z00],
+                [0.0, 1.0, z01],
+                [1.0, 0.0, z10],
+                [1.0, 1.0, z11],
+            ],
+            None,
+        )
+    }
+
+    fn up() -> (Point3, Vec3) {
+        (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0))
+    }
+
+    /// `z = 1 + u`: wholly outside the cap, no zero. Monotone, one sign along each end, but
+    /// no cut: never `OneCut`.
+    #[test]
+    fn a_net_wholly_outside_the_cap_is_no_cut() {
+        assert_eq!(
+            along_u(&bilinear([1.0, 1.0, 2.0, 2.0]), unit(), up(), 1e-5),
+            None
+        );
+    }
+
+    /// `z = -1 + 0.999999 u`: wholly kept, within the allowance of the plane at `u = 1`: no
+    /// zero, a proved miss on the kept side, not a cut.
+    #[test]
+    fn a_net_kept_within_the_allowance_is_clear() {
+        let s = bilinear([-1.0, -1.0, -1e-6, -1e-6]);
+        assert_eq!(along_u(&s, unit(), up(), 1e-5), Some(Side::Clear));
+    }
+
+    /// `z = 2u - 1` over the trim `u` in `[0, 1/4]`: kept by at least 0.5 there, though the
+    /// whole net crosses at `u = 1/2`. The trim decides: `Clear`, never the net's cut.
+    #[test]
+    fn a_trim_short_of_the_nets_cut_is_clear() {
+        let s = bilinear([-1.0, -1.0, 1.0, 1.0]);
+        let quarter = Extent1d::new(0.0, 0.25).unwrap();
+        assert_eq!(along_u(&s, quarter, up(), 1e-5), Some(Side::Clear));
+    }
+
+    /// `z = u + v`: the plane touches the net at the corner `(0, 0)` only, an isolated
+    /// contact, not an arc: not proved.
+    #[test]
+    fn a_contact_at_one_corner_is_no_cut() {
+        assert_eq!(
+            along_u(&bilinear([0.0, 1.0, 1.0, 2.0]), unit(), up(), 1e-5),
+            None
+        );
+    }
+
+    /// The positive control: `z = 2u - 1` over the whole net, cut once along `u = 1/2`.
+    #[test]
+    fn a_net_crossed_once_on_its_trim_is_one_cut() {
+        let s = bilinear([-1.0, -1.0, 1.0, 1.0]);
+        assert_eq!(along_u(&s, unit(), up(), 1e-5), Some(Side::OneCut));
+        // and on a trim around the cut
+        let mid = Extent1d::new(0.25, 0.75).unwrap();
+        assert_eq!(along_u(&s, mid, up(), 1e-5), Some(Side::OneCut));
     }
 
     fn plane_x(at: f64) -> (Point3, Vec3) {

@@ -759,10 +759,10 @@ pub struct NextValley {
 pub struct SharedFoot {
     /// The merged foot: halfway between the two sections' cuts.
     pub(crate) at: Point3,
-    /// How far each cut moves to it: half their distance.
+    /// How far each cut moves to it: half their distance. (No area is kept: half the
+    /// distance times the section's chord underestimates the spherical sliver, t2 1218zu;
+    /// the removal record takes its bound where it is made.)
     pub(crate) moved: f64,
-    /// A bound on the sliver's area, mm²: half the cuts' distance times the section's chord.
-    pub(crate) area: f64,
 }
 
 impl FarCut {
@@ -3829,6 +3829,9 @@ struct NextCut {
     clip: LuneClip,
     side: LuneSide,
     b: Point3,
+    /// The next lune's other cut: the next piece's `a`, checked at the join
+    /// ([`Ctx::attach_chain`]).
+    other: Point3,
     section: Rib,
     shared: Option<SharedFoot>,
 }
@@ -5966,7 +5969,6 @@ impl Ctx<'_> {
                 let shared = (apart <= res).then(|| SharedFoot {
                     at: b + (other - b) * 0.5,
                     moved: 0.5 * apart,
-                    area: 0.5 * apart * b.distance(nw),
                 });
                 Some(NextCut {
                     t: nv.t,
@@ -5974,6 +5976,7 @@ impl Ctx<'_> {
                     clip: nc.clip.clone(),
                     side: nside,
                     b,
+                    other,
                     section,
                     shared,
                 })
@@ -6020,6 +6023,26 @@ impl Ctx<'_> {
         }
         for mut c in back {
             let cut = c.next.take().ok_or(empty)?;
+            // t2 1218zu: each piece's side at a join is chosen on its own section
+            // ([`Self::cut_on_rib`]); the two must be the lune's two sections, the piece
+            // past the join starting at the very cut the piece before it names as the other
+            // (a shared foot too: its two uses are the two sections' cuts)
+            let opposite = match cut.side {
+                LuneSide::Near => Some(LuneSide::Far),
+                LuneSide::Far => Some(LuneSide::Near),
+                LuneSide::Base => None,
+            };
+            if !(opposite == Some(acc.piece.side)
+                && acc.v.t == cut.t
+                && acc.piece.a.distance(cut.other) <= self.tol)
+            {
+                return Err(GeomError::ValleyInCap {
+                    edge: self.edge(),
+                    t: cut.t,
+                    end: acc.c.end,
+                    cause: ValleyCap::Partial,
+                });
+            }
             c.piece.next = Some(Box::new(NextValley {
                 t: cut.t,
                 lune: cut.lune,
@@ -6119,12 +6142,19 @@ impl Ctx<'_> {
             .iter()
             .skip(1)
             .all(|p| crosses_once(&p.surface, p.rail.over));
-        let far_ok = match crosses(&face.surface, far_over) {
-            Some(plane_side::Side::OneCut) => true,
-            Some(plane_side::Side::Clear) => c.both.is_none(),
-            None => false,
-        };
-        if !(crosses_once(&piece.surface, near_over) && past && far_ok) {
+        // the far piece: cut where the cap cuts its section too; else it is kept untrimmed,
+        // so the plane must miss it on the kept side (t2 1218zu: a cut there was taken as
+        // retained, `Clear` now a proved `h < 0` over its trim)
+        let far_ok = matches!(
+            (crosses(&face.surface, far_over), c.both),
+            (Some(plane_side::Side::OneCut), Some(_)) | (Some(plane_side::Side::Clear), None)
+        );
+        // each cap-side piece's traced cut is the arc proved on its trim (t2 1218zu: the
+        // trace runs over the whole net and takes any piece with ends in reach)
+        let bound = std::iter::once((piece, near_over))
+            .chain(pieces.iter().skip(1).map(|p| (*p, p.rail.over)))
+            .all(|(p, over)| bound_to_trim(&p.cut, over));
+        if !(crosses_once(&piece.surface, near_over) && past && far_ok && bound) {
             return Err(refuse(ValleyCap::Crosses));
         }
         let Some(uf) = c.both else {
@@ -6143,7 +6173,6 @@ impl Ctx<'_> {
         let shared = (apart <= res).then(|| SharedFoot {
             at: b + (piece.a - b) * 0.5,
             moved: 0.5 * apart,
-            area: 0.5 * apart * b.distance(v.lune.other),
         });
         let fold = piece.support ^ 1;
         let k = usize::from(c.end == 1);
@@ -6185,6 +6214,9 @@ impl Ctx<'_> {
         let (net, re) = exact_net(&face.surface).ok_or_else(|| refuse(ValleyCap::Partial))?;
         let cut =
             self.square_cut_between(&net, Some(re), [b, end_at_cap], (c.face, c.frame), budget)?;
+        if !bound_to_trim(&cut, far_over) {
+            return Err(refuse(ValleyCap::Crosses));
+        }
         Ok(Some(FarCut {
             b,
             section,
@@ -10105,6 +10137,23 @@ pub(crate) fn facing(
 /// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
 /// surface the intersectors read, over its domain: the same points at the same `uv`, so a
 /// cut traced on it and its pcurve there are the cut and pcurve on the round (row `BL7p`).
+/// Row PF5338 s4e3c (t2 1218zu): whether the traced cut `cut` on a piece's net is the arc
+/// [`plane_side::along_u`] proved on the trim `over` (the net's `u`): its pcurve's `u` stays
+/// within the trim, widened only to its own ends (each within the rib's reach of its
+/// boundary hit, [`Ctx::cut_through_on`]). A segment of the plane's cut elsewhere on the
+/// net, whose ends happen to lie within reach of the hits, fails.
+fn bound_to_trim(cut: &Rib, over: Extent1d) -> bool {
+    let o = cut.over();
+    let ends = [o.min(), o.max()].map(|t| cut.on_blend.point(t).x);
+    let lo = over.min().min(ends[0]).min(ends[1]);
+    let hi = over.max().max(ends[0]).max(ends[1]);
+    // the box's sides lie within `tol` of the true extremes
+    let tol = 1e-9 * (hi - lo).abs().max(f64::MIN_POSITIVE);
+    cut.on_blend
+        .extent_over(o.min(), o.max(), tol)
+        .is_some_and(|b| b.x_min() >= lo - tol && b.x_max() <= hi + tol)
+}
+
 pub(crate) fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     let Surface::Procedural(p) = round else {
         return None;
