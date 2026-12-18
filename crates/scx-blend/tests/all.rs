@@ -137,6 +137,7 @@ mod groove_overflow;
 mod hair_off_end;
 mod hell_chamfer;
 mod hell_rim_chamfer;
+mod hex_nut_corner;
 mod hole_rim;
 mod hole_rim_mitre;
 mod hole_rim_on_chamfer;
