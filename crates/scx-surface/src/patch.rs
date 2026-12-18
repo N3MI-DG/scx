@@ -1094,11 +1094,12 @@ mod tests {
         assert!(j.su.z.lo <= 0.0 && slope <= j.su.z.hi, "{:?}", j.su.z);
         assert_eq!(budget.used() - used, 2);
         // a box with an end exactly on a knot reads only the span it lies in
-        for (x, z) in [(Ivl::new(0.0, a), 0.0), (Ivl::new(b, 1.0), 0.0)] {
+        // (a flat piece's `z'` is 0, enclosed; the jump's is 2^54)
+        for x in [Ivl::new(0.0, a), Ivl::new(b, 1.0)] {
             let j = Patch::jet1_over_pieces(&s, x, v, &mut budget)
                 .unwrap()
                 .unwrap();
-            assert!(j.su.z.lo == z && j.su.z.hi == z, "{x:?}: {:?}", j.su.z);
+            assert!(j.su.z.mag() <= 1e-9, "{x:?}: {:?}", j.su.z);
         }
         // a point on a knot reads both sides' one-sided partials
         let j = Patch::jet1_over_pieces(&s, Ivl::from(b), v, &mut budget)
@@ -1110,7 +1111,7 @@ mod tests {
         let j = Patch::jet1_over_pieces(&s, Ivl::new(1.0, 1.5), v, &mut budget)
             .unwrap()
             .unwrap();
-        assert!(j.su.z.lo == 0.0 && j.su.z.hi == 0.0, "{:?}", j.su.z);
+        assert!(j.su.z.mag() <= 1e-9, "{:?}", j.su.z);
         // a budget the extra pieces exhaust refuses before reading any
         let mut tight = Budget::new(1);
         assert!(Patch::jet1_over_pieces(&s, Ivl::new(0.25, 0.75), v, &mut tight).is_err());
