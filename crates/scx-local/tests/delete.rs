@@ -1512,6 +1512,41 @@ fn a_hole_beside_a_round_deleted_closes_whatever_its_seam() {
     }
 }
 
+/// Row PF5621: the block of [`a_hole_beside_a_round_deleted_closes_whatever_its_seam`], its hole's
+/// seam turned 35 degrees, moved rigidly (`pi/4` about world x, and 0.7 about the generic axis
+/// (1, 2, 3) through (10, -20, 30)). A rigid motion changes nothing the deletion reads: the
+/// hole closes to the block with the round, `8000 - (9 - 9 pi / 4) 20`, as it does unturned.
+/// The heal's reach is held along the block's own faces; held in the hole's own frame (its seam
+/// 35 degrees off the block's) the round's box reached the patch.
+#[test]
+fn a_hole_beside_a_round_deleted_closes_however_the_block_is_turned() {
+    let round = (9.0 - std::f64::consts::PI * 9.0 / 4.0) * 20.0;
+    let (body, _) = holed_beside_a_round(f64::to_radians(35.0));
+    let turns = [
+        scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::X, std::f64::consts::FRAC_PI_4),
+        scx_num::math::Affine::rotation(
+            Point3::new(10.0, -20.0, 30.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            0.7,
+        ),
+    ];
+    for (i, a) in turns.iter().enumerate() {
+        let a = a.as_ref().unwrap();
+        let turned = with_cx(|cx| {
+            let mut draft = body.edit();
+            draft.transform(a, cx.doc).unwrap();
+            draft.finish(cx.doc).unwrap().0
+        });
+        let wall = turned
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 1.65).abs() < 1e-9))
+            .unwrap()
+            .id();
+        let done = healed(&turned, &[wall], 8000.0 - round);
+        assert_eq!(counts(&done.body), [7, 15, 10], "turn {i}");
+    }
+}
+
 #[test]
 fn a_window_under_its_plate_s_top_deleted_closes() {
     // PF1485 (rig ladder 011-part-shell #3): a window through a plate, its arch a cubic
