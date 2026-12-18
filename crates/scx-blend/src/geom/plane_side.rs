@@ -523,10 +523,10 @@ pub(crate) fn boundary_root(
             (Some(x), Some(y)) if x != y => break (ua, ub, x),
             // both ends on one side: the root lies on toward the other's sign
             (Some(x), Some(_)) => {
-                if x != rising {
-                    b += 1;
-                } else {
+                if x == rising {
                     a = a.checked_sub(1)?;
+                } else {
+                    b += 1;
                 }
             }
             _ => return None,
@@ -1156,7 +1156,9 @@ mod tests {
             ] {
                 let u = boundary_root(&net, v0, plane, u0, over).unwrap();
                 assert!(u.min() <= 0.3 && 0.3 <= u.max(), "{v0} {u0}: {u:?}");
-                assert!(u.max() - u.min() <= 4.0 * 0.3 * EPS, "{v0} {u0}: {u:?}");
+                // the zone the rounding leaves undecided: `h`'s bound, 8 (1 + 2) EPS of a
+                // magnitude under 1.3, each side of the root at unit slope
+                assert!(u.max() - u.min() <= 64.0 * EPS, "{v0} {u0}: {u:?}");
             }
         }
     }

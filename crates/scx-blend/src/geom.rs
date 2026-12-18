@@ -3763,7 +3763,7 @@ fn build_face(
             };
             let net = exact_net(&face.surface).ok_or(refuse)?.0;
             let r = face.rails.get_mut(s).ok_or(refuse)?;
-            r.over = on.rail_on_cap(r, &net, c).ok_or(refuse)?;
+            r.over = Ctx::rail_on_cap(r, &net, c).ok_or(refuse)?;
         }
         // row PF5338 s4d: the trace's rail on a support runs through the change-over as one
         // curve, its station there the near foot, so past it (on the far piece) it stands off
@@ -6060,7 +6060,7 @@ impl Ctx<'_> {
     /// bound are made over the span returned; the end is checked once the rail is final
     /// ([`Self::meets_cap`]). The new span, `None` where the root is not isolated or the
     /// rail's curve is not defined over it: the caller refuses ([`ValleyCap::Crosses`]).
-    fn rail_on_cap(&self, rail: &FaceRail, net: &Surface, c: &Capping) -> Option<Extent1d> {
+    fn rail_on_cap(rail: &FaceRail, net: &Surface, c: &Capping) -> Option<Extent1d> {
         let Surface::Nurbs(n) = net else {
             return None;
         };
