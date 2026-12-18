@@ -137934,3 +137934,34 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - Offsets compared in the size's order: `wedge::first_offset` reads each link's offset on the face the size names first (the pin's `unanchored_chain_offsets_vary` reads `[r, _]` in requested order before the support swap), so links of reversed fin order do not read as varying.
 - Tests: `wedge::tests::the_two_distance_gate_holds_a_tangent_rim_where_both_offsets_stay_positive` (closed tangent rim of `closed_tangent_rim::holed(1.0, 1.66)`: 0.2/0.16 and 0.2/0.19 hold and vary; 0.2/0.02, a distance and angle and offsets keep one wedge), `wedge::tests::links_of_reversed_fins_compare_the_side_the_size_names_first`, `creased_island::a_distance_and_angle_round_the_creased_island_is_not_held_at_every_station`.
 - sampled: none. retries: none. slow-downs: none added (one extra match per link in the gate).
+
+## PF5563 (held-bound-2) as built (12-18): a held chamfer's foot rolled off past its end, both arms
+
+- **Asked.** PF5550 slice 1 reported (leaning wall, lean +1.5 / +3 under Prove, the round link whose foot rolls off the
+  round onto the top past its end) a proved station (`station::solve`) putting the foot 0.038 / 0.13 further along than
+  the sampled one and the net (y 1.038 against 1.000 at t -1.60).
+- **Cause.** Not the proof: the two arms share Newton (`root_near`) and read the feet at its root (`value_at`), so at
+  one `t` and one seed they give the same feet, and they did (bit for bit, wrong alike). The foot was wrong at the
+  stations whose plane goes through one of `led_arc`'s sixteen samples of the seam's span (lean 1.5, t -1.6017: the
+  seam's sample at y 0.625 in the plane, `g = 0.0` exactly). The bracket was read by signs, and `0.0`'s sign is `+`:
+  the interval ending at the sample was missed, the one starting there taken, and its bisection read the zero at its
+  start as the far side's sign and ran to its other end, a seam point 0.094 off the plane. The section's length to the
+  foot came out 0.038 short, so the foot stood 1.038 along. Other stations (61 a run, rail and previous-station seeds)
+  were right to 2e-13 of the length measured independently, which is why the report looked like an arm difference:
+  it was one station of the grid the report read.
+- **Fix.** `led_arc` takes a sample where `(C(s) - c) . d` is zero as the crossing itself (an interval of no width)
+  and brackets the others by `g < 0` on each side. One behaviour (a crossing is a crossing wherever it falls); no
+  retry, no constant.
+- **Seen, not changed.** From a seed of the rails 0.02 or more further along the run (t0 + 0.02 at t0), Newton diverges
+  in both arms (residuals 1e1 .. 1e8, Krawczyk undecided): the held length is read at each iterate and left out of the
+  Jacobian. No caller seeds so far off (the trace and the nets seed at the rails or the previous station).
+- **Pin.** No such law in the pin (`Owed::ChamferAlong`: pin method none; its held chamfer measures setbacks in the
+  tangent planes at its feet), so no pin route to port.
+- **Test.** scx-blend `roll_on::a_held_chamfers_foot_rolled_off_onto_the_top_stands_its_length_along_in_both_arms`:
+  leans 1.5 / 3, Prove and Sample bodies, 48 spine parameters on the rolled-off run (the 18th through the seam's
+  sample); the proved and the sampled feet are bit for bit the same, the foot lies on the round, and its length along
+  the section (straight to the seam at the closed-form `y_s`, Simpson's rule over the round's section on its angle) is
+  1 within the body's approximation tolerance. Failed before the fix (1.5: 1.0379 along; 3: the foot 2.9e-4 off the
+  round).
+- sampled: none new (`ChamferAlong` pending, unchanged). retries: none. slow-downs: none (a zero test per sample).
+  pin-shape: none. splits: none.
