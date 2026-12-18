@@ -12,7 +12,9 @@
 //!   surface intersection undecided, `SsiRefused`, so it is not claimed Full clean), and is
 //!   tangent (G1) across every edge between a round and the patch; the rounds outside the
 //!   corner's setback cube are the straight rounds' closed form, so the corner alone holds
-//!   the difference. Rounds of both convexities keep Auto's two passes under `Setback`.
+//!   the difference. Rounds of both convexities keep Auto's two passes under `Setback`. A
+//!   turn under `TurnChoice::MitreFirst` (SolidCraft's default) is set back as under Auto
+//!   (row `PF5594`); an explicitly asked mitre stays a mitre.
 //! - `RollingBall` builds the ball's own corners as Auto does and refuses the rest by name,
 //!   decided on the corner as planned before any pass takes it apart, under the blend's
 //!   style and under a pick at the vertex alike: a sharp edge entering (D65), unequal radii
@@ -577,6 +579,58 @@ fn an_asked_mitre_turn_stays_a_mitre_under_setback() {
     assert!(got.fills.is_empty());
     assert_eq!(got.done.body.faces().count(), 8);
     assert!((vol(&got.done.body) - 7868.790526).abs() < 2e-6);
+}
+
+/// SolidCraft's default turn, `MitreFirst`, takes the setback style at a two-edge turn as Auto
+/// does (row `PF5594`): the cube's two top rounds (r 3) turning about the upright left sharp,
+/// set back under `MitreFirst`, are the body Auto's turn sets back, to the bit, and the body
+/// `MitreFirst` builds with the style's setbacks (1.5 r on the three edges) asked, the mitre
+/// pass taking an asked setback as the pin's does. Without the style `MitreFirst` keeps its
+/// mitre: 8 faces and the closed form, the two rounds' `(1 - pi/4) r^2` each along the 20
+/// edge less the two spandrel pieces past the bisector, `r^3 (10 - 3 pi) / 12` each.
+#[test]
+fn a_mitre_first_turn_is_set_back_as_auto() {
+    let r = 3.0;
+    let body = cube();
+    let edges = three([r; 3])[..2].to_vec();
+    let first = |corner| BlendOptions {
+        turn: TurnChoice::MitreFirst,
+        corner,
+        ..BlendOptions::default()
+    };
+    let mitred = blended(&body, &edges, &first(CornerChoice::Auto)).unwrap();
+    assert!(mitred.fills.is_empty());
+    assert_eq!(mitred.done.body.faces().count(), 8);
+    let closed = 8000.0 - 40.0 * (1.0 - PI / 4.0) * r * r + r * r * r * (10.0 - 3.0 * PI) / 6.0;
+    assert!((vol(&mitred.done.body) - closed).abs() < 2e-6, "{closed}");
+
+    let got = blended(&body, &edges, &first(CornerChoice::Setback)).unwrap();
+    let b = &got.done.body;
+    assert!(!got.fills.is_empty(), "no fill");
+    assert_ne!(b.faces().count(), 8);
+    let auto = blended(&body, &edges, &style(CornerChoice::Setback)).unwrap();
+    assert_eq!(auto.done.body.faces().count(), b.faces().count());
+    assert_eq!(vol(&auto.done.body).to_bits(), vol(b).to_bits());
+    let v = vertex(&body, C);
+    let asked = BlendOptions {
+        setbacks: three([r; 3])
+            .iter()
+            .map(|&(a, z, _)| SetBack {
+                edge: edge(&body, a, z),
+                vertex: Some(v),
+                distance: mm(1.5 * r),
+            })
+            .collect(),
+        ..first(CornerChoice::Auto)
+    };
+    let set = blended(&body, &edges, &asked).unwrap();
+    assert_eq!(set.done.body.faces().count(), b.faces().count());
+    assert_eq!(vol(&set.done.body).to_bits(), vol(b).to_bits());
+    let outside = outside_corner(b, 1.5 * r);
+    assert!(
+        (outside - outside_closed(&[r; 2], 1.5 * r)).abs() < 1e-6,
+        "{outside}"
+    );
 }
 
 /// The L prism's top rounds turning about its concave upright (Auto's swept horn torus), set
