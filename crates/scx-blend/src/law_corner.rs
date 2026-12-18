@@ -638,6 +638,7 @@ fn net_crossing(
             [mid, (x, [ua, ub])],
             tol,
             reach,
+            None,
             budget,
             stop,
         )

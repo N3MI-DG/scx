@@ -559,7 +559,8 @@ impl Rib {
 /// The rib of `a` and `b` from `ends[0]` to `ends[1]`, each given with its parameters on
 /// `a` then `b`. `dom` bounds the parameters on each surface (`None`: unbounded); `tol` is
 /// the most the polyline may stand from either surface; `reach` is how far a corrected end
-/// may stand from its given point.
+/// may stand from its given point; `round`, where `a` is the round, is its box, whose
+/// section parameter sets the way the march leaves its start ([`heading`]).
 ///
 /// # Errors
 ///
@@ -573,6 +574,7 @@ pub(crate) fn between(
     ends: [(Point3, [Point2; 2]); 2],
     tol: f64,
     reach: f64,
+    round: Option<&Extent2d>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, Miss> {
@@ -605,7 +607,8 @@ pub(crate) fn between(
                 return Err(Miss::Declined);
             }
             let pair = pair.widened([&first, &last]);
-            let rib = march(&pair, first, last, false, len, budget, stop)?;
+            let along = heading(a, round, &first, last.uv[0], chord).ok_or(Miss::Declined)?;
+            let rib = march(&pair, first, last, along, false, len, budget, stop)?;
             polyline(&rib, false).ok_or(Miss::Declined)
         }
         (Some(t0), None) => {
@@ -614,7 +617,8 @@ pub(crate) fn between(
             if (first.p - p0).length() > reach {
                 return Err(Miss::Declined);
             }
-            let rib = march(&pair, first, last, true, len, budget, stop)?;
+            let along = heading(a, round, &first, last.uv[0], chord).ok_or(Miss::Declined)?;
+            let rib = march(&pair, first, last, along, true, len, budget, stop)?;
             polyline(&rib, true).ok_or(Miss::Declined)
         }
         (None, Some(t1)) => {
@@ -623,7 +627,9 @@ pub(crate) fn between(
             if (last.p - p1).length() > reach {
                 return Err(Miss::Declined);
             }
-            let rib = march(&pair, last, first, true, len, budget, stop)?;
+            let back = chord * -1.0;
+            let along = heading(a, round, &last, first.uv[0], back).ok_or(Miss::Declined)?;
+            let rib = march(&pair, last, first, along, true, len, budget, stop)?;
             polyline(&rib.reversed(), true).ok_or(Miss::Declined)
         }
         (None, None) => Err(Miss::Declined),
@@ -797,6 +803,45 @@ pub(crate) fn between_touching(
         standoff: None,
         corner: Some(corner),
     })
+}
+
+/// The side of its tangent the rib leaves `from` on toward the end at `to` (its parameters on
+/// the round `a`): along `chord`, the straight line to that end, unless the round's section
+/// parameter ([`section_of`] over its box `round`) would then run measurably away from
+/// `to`'s (by more than a millionth of the box across the chord's length; a rib setting out
+/// along a rail keeps the chord). A rib crosses the band between the rails toward the far
+/// end's section. The pin's two-point trace (`two_pnts_intersection`) heads along the chord
+/// too, but over its fillet surface's domain, which ends at the rails; an analytic round
+/// here is a whole surface, and where the end face cuts its tube obliquely the cut is a loop
+/// whose tangent at a rail end stands nearly square to the chord, its chord side the loop's
+/// long way round, off the round (row PF5466: a bore's rim round ended by a screw blade's
+/// helicoid flank about 28 degrees off it, marched three quarters of the way round the
+/// tube). Decided at the start from the geometry; `None` where the surfaces touch there.
+fn heading(
+    a: &Surface,
+    round: Option<&Extent2d>,
+    from: &State,
+    to: Point2,
+    chord: Vec3,
+) -> Option<Vec3> {
+    let t = from.tangent(chord)?;
+    let (Some(round), Some(&f0)) = (round, from.uv.first()) else {
+        return Some(t);
+    };
+    let f1 = turned_to(a, f0, to);
+    let Some(k) = section_of(a, round, f0, f1) else {
+        return Some(t);
+    };
+    let Some(rate) = from.at.first().and_then(|e| e.rates(t)) else {
+        return Some(t);
+    };
+    let (r, want, across) = if k == 0 {
+        (rate.x, f1.x - f0.x, round.x_max() - round.x_min())
+    } else {
+        (rate.y, f1.y - f0.y, round.y_max() - round.y_min())
+    };
+    let moves = r.abs() * t.length() * chord.length() > 1e-6 * across.abs();
+    Some(if moves && r * want < 0.0 { t * -1.0 } else { t })
 }
 
 /// The section parameter of the round `a` over `round` (0 or 1), from the ends' parameters
@@ -2160,24 +2205,26 @@ fn close_in(
     Some(out)
 }
 
-/// The march from `first` to `last`. With `tangent`, `last` is a tangent end: the march
-/// closes on it by a chord ([`close`]) where a step fails or comes within reach of it, rather
-/// than landing by the tangent there, which does not exist.
+/// The march from `first` to `last`, leaving `first` on the side of `along` ([`heading`]).
+/// With `tangent`, `last` is a tangent end: the march closes on it by a chord ([`close`])
+/// where a step fails or comes within reach of it, rather than landing by the tangent there,
+/// which does not exist.
+#[allow(clippy::too_many_arguments)]
 fn march(
     pair: &Pair<'_>,
     first: State,
     last: State,
+    along: Vec3,
     tangent: bool,
     len: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Rib, Miss> {
     let tol = pair.tol;
-    let chord = last.p - first.p;
     let hmax = len / 8.0;
     let mut h = len / 32.0;
     let mut cur = first;
-    let mut t = cur.tangent(chord).ok_or(Miss::Declined)?;
+    let mut t = cur.tangent(along).ok_or(Miss::Declined)?;
     let mut rib = Rib {
         states: vec![cur],
         middles: Vec::new(),
@@ -2558,6 +2605,7 @@ mod tests {
             ends,
             TOL,
             1e-6,
+            None,
             &mut budget,
             &Stop::new(),
         )
@@ -2617,6 +2665,7 @@ mod tests {
             ends,
             tol,
             1e-6,
+            None,
             &mut budget,
             &Stop::new(),
         )
@@ -2695,6 +2744,7 @@ mod tests {
             ends,
             TOL,
             1e-6,
+            None,
             &mut Budget::new(1_000_000),
             &Stop::new(),
         )
@@ -2756,6 +2806,7 @@ mod tests {
                 ends,
                 TOL,
                 1e-6,
+                None,
                 &mut budget,
                 &Stop::new(),
             )
@@ -2802,6 +2853,7 @@ mod tests {
             ends,
             TOL,
             1e-6,
+            None,
             &mut budget,
             &Stop::new(),
         );
@@ -2866,6 +2918,7 @@ mod tests {
             ends,
             TOL,
             1e-6,
+            None,
             &mut budget,
             &Stop::new(),
         );
@@ -3191,7 +3244,17 @@ mod tests {
             &stop,
         );
         match got {
-            Err(Miss::Declined) => between(a, b, [None, None], ends, tol, 1e-6, &mut budget, &stop),
+            Err(Miss::Declined) => between(
+                a,
+                b,
+                [None, None],
+                ends,
+                tol,
+                1e-6,
+                None,
+                &mut budget,
+                &stop,
+            ),
             got => got,
         }
         .unwrap_or_else(|e| panic!("{e:?}"))
@@ -3611,6 +3674,7 @@ mod tests {
             ends,
             tol,
             4.0 * tol,
+            None,
             &mut budget,
             &stop,
         )

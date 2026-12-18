@@ -6474,9 +6474,17 @@ impl Ctx<'_> {
                 )
             });
             match solved {
-                Err(Miss::Declined) => {
-                    crate::rib_march::between(surface, fs, dom, ends, tol, reach, budget, self.stop)
-                }
+                Err(Miss::Declined) => crate::rib_march::between(
+                    surface,
+                    fs,
+                    dom,
+                    ends,
+                    tol,
+                    reach,
+                    Some(re),
+                    budget,
+                    self.stop,
+                ),
                 got => got,
             }
         };

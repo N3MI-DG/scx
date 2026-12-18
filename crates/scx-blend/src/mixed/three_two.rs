@@ -1810,6 +1810,7 @@ fn rib(
                 [(ends[0], [uv_b[0], uv_p[0]]), (ends[1], [uv_b[1], uv_p[1]])],
                 res.approx().mm(),
                 reach,
+                None,
                 budget,
                 stop,
             );
