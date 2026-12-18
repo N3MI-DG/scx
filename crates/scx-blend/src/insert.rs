@@ -4616,10 +4616,12 @@ fn blend_turned(
         // rollover failing, then `refuse_rollover_past_its_fit`, #15767): refused as too large
         // where its fit on its own faces names a size, else as it is (row `PF1143`); a rail that
         // crosses another edge of its support partway along (row `PF4241`, the pin's
-        // `RailLeavesFace`) the same way
+        // `RailLeavesFace`) the same way; and a station along the edge that does not settle (row
+        // PF5557: a screw blade's round past where its bore rail reaches the far edge, the
+        // pin's fit named on a failed blend)
         Err(
             e @ (InsertError::Plan(PlanError::Trace {
-                cause: crate::TraceError::RollOn { .. },
+                cause: crate::TraceError::RollOn { .. } | crate::TraceError::Station { .. },
                 ..
             })
             | InsertError::Geom {
@@ -5137,10 +5139,11 @@ fn faces_fit(
     }
     // under `OffKept`, the edges that do not roll over, sized only where none does (sizing
     // them while one rolls is wasted: the rolled edges alone are named)
-    let any_rolled = sized.iter().any(|(_, s)| s.rolled.is_some());
+    let rolls = |s: &EdgeSizing<'_>| s.rolled.as_ref().is_some_and(crate::fit::Rolled::rolls);
+    let any_rolled = sized.iter().any(|(_, s)| rolls(s));
     let searched: Vec<&(EdgeId, EdgeSizing<'_>)> = sized
         .iter()
-        .filter(|(_, s)| !matches!(scope, FitScope::OffKept) || s.rolled.is_some() || !any_rolled)
+        .filter(|(_, s)| !matches!(scope, FitScope::OffKept) || rolls(s) || !any_rolled)
         .collect();
     let surfaces: Vec<&Surface> = searched.iter().flat_map(|(_, s)| s.ball.surfaces).collect();
     let zone = body.resolution().zone().mm();
@@ -5666,15 +5669,21 @@ fn edge_sizing<'b>(
             *was = Some(side.off);
         }
     }
-    let rolled = off.iter().any(Option::is_some).then(|| crate::fit::Rolled {
-        off,
-        // the ball's radius: a round's, or an equal chamfer's one offset
-        radius: if kind == FitKind::Radius { size } else { own },
-        tolerance: tolerance.mm(),
-        accuracy: body
-            .edge(e)
-            .map_or(0.0, |edge| crate::chain::accuracy(body, edge)),
-    });
+    // a ball's radius is confirmed on the blend's own section whether or not a rail rolled
+    // over (row PF5557: a ball through a boundary point may touch the other face's surface
+    // on another sheet, as a blade's ball through its tip touches the bore beneath it, where
+    // the blend's ball never rolls); the pin confirms only a rolled rail's (docs/12
+    // `fit-unrolled-ball-not-confirmed`)
+    let rolled =
+        (kind == FitKind::Radius || off.iter().any(Option::is_some)).then(|| crate::fit::Rolled {
+            off,
+            // the ball's radius: a round's, or an equal chamfer's one offset
+            radius: if kind == FitKind::Radius { size } else { own },
+            tolerance: tolerance.mm(),
+            accuracy: body
+                .edge(e)
+                .map_or(0.0, |edge| crate::chain::accuracy(body, edge)),
+        });
     let only = match scope {
         FitScope::OnFace { face, .. } => Some(face),
         FitScope::All | FitScope::OffKept | FitScope::Asked => None,

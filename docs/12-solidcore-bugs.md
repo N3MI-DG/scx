@@ -4674,6 +4674,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore: refused from r 0.5 (the user case's survey on the pin).
 - scx: builds r 0.1 to 1.15 on the blade at -y at the truth (`screw_blade_one_edge::one_inner_edge_rounds_past_where_both_meet`, r 1.15 to 1e-9); r 1.5 and 2 are refused `geom_run_out` (the run-out's support is not carried past its domain, PF5464).
 - Row: none for the pin; scx's r 1.5 and 2 are PF5464's (C1). Evidence: the derivation above and the scx test.
+### `fit-unrolled-ball-not-confirmed`
+
+**solidcore's fit of a round on its faces (`largest_size_on_its_faces`) confirms the ball through a boundary point on the round's own section only where a rail rolled over (`rolls_through`, solidcore-native); an unrolled round's fit takes any ball that touches both faces' surfaces, including one the round never rolls, and can name a size below one that builds.**
+
+- Input: the screw blade of `screw-blade-inner-helix-round-refused`, edge A (no seam) rounded r 2.5, past its bound.
+- Truth: the round's bore rail reaches the far inner edge B at r 2.443232 (that entry's z-slice derivation); r 2.4 and 2.42 build at the closed form.
+- solidcore: no figure on this input (it refuses the edge from r 0.5). By its code, the unrolled fit sizes the ball through the flank's major tip that touches the bore beneath it, r 1.99, which is not the round's ball (scx with the pin's rule named exactly that, refusing r 2.5 as "builds up to 1.99" while 2.42 builds).
+- scx (row `PF5557`): every ball's radius fit is confirmed on the round's own section (`fit::rolls_through`), so the tip's ball bounds nothing; the fit is the ball through B, 2.443232, named less the fit margin (scx-blend `tests/screw_blade_runout.rs` `the_fit_past_edge_a_is_where_its_bore_rail_reaches_the_far_edge`).
+- Row: `PF5557`. Evidence: the test above; the derivation in `screw-blade-inner-helix-round-refused`.
+
 ### `side-cut-end-off-its-side-surface-refused`
 
 **solidcore refuses a round of a dimple's rim across a crease because its side-face cut asks for a curve on the side surface between two ends that are not both on it: the start is taken at the other corner and the end lies off that surface. The cut it needs exists; scx builds both corners.**

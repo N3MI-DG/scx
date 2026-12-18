@@ -277,6 +277,44 @@ fn a_helical_edge_rounds_up_to_where_its_bore_rail_reaches_the_far_edge() {
         ),
         other => assert_eq!(other.name(), "trace_station", "{other}"),
     }
+
+/// Edge A at r 2.5, past the bound (row PF5557): the fit on its faces is the ball through a
+/// point of edge B that touches the flank where the round's own ball does, r 2.443232 (row
+/// PF5521's z-slice derivation, docs/12 `screw-blade-inner-helix-round-refused`), named less
+/// the fit margin (1000 accuracies, 0.01 mm here). The ball's foot on the flank follows its
+/// sheet from radius to radius, as the pin's drop from a guess does: the nearest point jumped
+/// to the blade's tip at r 2.288 and named that. A ball through the flank's tip touching the
+/// bore beneath it, r 1.99, is not the round's and is not named. Asked to name the estimate
+/// unbuilt: the round at the fit is not built yet (a row of its own), so the refusal as built
+/// names none.
+#[test]
+fn the_fit_past_edge_a_is_where_its_bore_rail_reaches_the_far_edge() {
+    let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
+    let b = blades(0.0);
+    let edges = chain(&b, edges_at(&b, a));
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = Proofs::Sample;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(2.5)),
+        section: Section::Circle,
+    }];
+    let opts = BlendOptions {
+        named_fit: scx_blend::NamedFit::Estimated,
+        ..BlendOptions::default()
+    };
+    let refused = format!("{}", blend_with(&b, &asks, &opts, &mut cx).unwrap_err());
+    let named: f64 = refused
+        .split_once("builds up to ")
+        .and_then(|(_, w)| w.split(' ').next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no size named: {refused}"));
+    // the bound less the margin, within the fit's sampling (its golden-section search along
+    // B to 1e-6 of the bound)
+    let bound = 2.443_232 - 0.01;
+    assert!((named - bound).abs() <= 1e-5, "{named} against {bound}");
 }
 
 /// Edge B, cut by the bore's seam 1.86 mm below the top cap (the bore's seam on +x): at r 1

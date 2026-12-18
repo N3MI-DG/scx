@@ -165,6 +165,81 @@ fn foot_by(
     }
 }
 
+/// [`foot_by`] from `guess`, the foot of a nearby point, as the pin's drop takes a guess
+/// (`Surface::drop_point` with `guess_uv`, `drop_point_from`): on a NURBS or procedural
+/// surface Newton from `guess` alone first ([`Surface::point_near`]), its foot kept where it
+/// is one ([`is_foot`], the pin's `drop_result_verdict`), else [`foot_by`]'s search. So a
+/// ball's foot follows the sheet of the surface it touched at the last radius, as the pin's
+/// does: the nearest point can jump to another sheet (a ball near one flank of a blade
+/// nearer the blade's tip past some radius), where the touching function is not continuous
+/// and its sign change is no touching ball (row PF5557). Every other kind's foot is its
+/// closed form, the nearest, as the pin's fast drop is.
+fn foot_from(
+    feet: Feet<'_, '_>,
+    surface: &Surface,
+    p: Point3,
+    guess: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point2>, InsertError> {
+    if matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        budget.charge(1)?;
+        match surface.point_near(p, guess, budget, stop) {
+            Ok(Some(uv)) if is_foot(surface, p, guess, uv) => return Ok(Some(uv)),
+            Ok(_) => {}
+            Err(e) => {
+                if let Some(stopped) = surface_stop(e) {
+                    return Err(stopped);
+                }
+            }
+        }
+    }
+    foot_by(feet, surface, p, Some(guess), budget, stop)
+}
+
+/// The pin's `drop_result_verdict` (`surface/surface/p7.rs`) of a local foot `uv` of `p`
+/// found from `guess`: a foot where it lies on `p` or no more than half the domain's length
+/// from `guess` in each parameter, and `p` lies square to the surface there (the gradient of
+/// the distance within the pin's tight tolerance, `EFF_ZERO (1 + |p|)`), or, at a bounded
+/// end of the domain, points out of it in that parameter.
+fn is_foot(surface: &Surface, p: Point3, guess: Point2, uv: Point2) -> bool {
+    use scx_num::domain::ParamDomain;
+    use scx_num::math::EFF_ZERO;
+    let on = surface.point(uv);
+    if (p - on).length() < EFF_ZERO {
+        return true;
+    }
+    let domain = surface.domain();
+    let span = |d: &ParamDomain| match d {
+        ParamDomain::Bounded(e) => Some((e.min(), e.max())),
+        _ => None,
+    };
+    let (su, sv) = (span(&domain.u), span(&domain.v));
+    let far = |s: Option<(f64, f64)>, step: f64| s.is_some_and(|(a, b)| step.abs() > 0.5 * (b - a));
+    if far(su, uv.x - guess.x) || far(sv, uv.y - guess.y) {
+        return false;
+    }
+    let jet = surface.jet::<1>(uv, [Approach::Above, Approach::Above]);
+    let (Some(du), Some(dv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+        return false;
+    };
+    let (Some(du), Some(dv)) = (du.normalized(), dv.normalized()) else {
+        return false;
+    };
+    let gap = p - on;
+    let (fu, fv) = (gap.dot(du.as_vec()), gap.dot(dv.as_vec()));
+    let tight = EFF_ZERO * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()));
+    if fu.abs() + fv.abs() < tight {
+        return true;
+    }
+    let side = |s: Option<(f64, f64)>, x: f64, f: f64| match s {
+        Some((a, _)) if x < a + EFF_ZERO => f <= EFF_ZERO,
+        Some((_, b)) if x > b - EFF_ZERO => f >= -EFF_ZERO,
+        _ => f.abs() <= tight,
+    };
+    side(su, uv.x, fu) && side(sv, uv.y, fv)
+}
+
 /// A fit over balls of `body`'s edges whose feet are found as [`Feet`] says, run through
 /// decision site `FitFoot` (row PF3745, research 105): under `Proofs::Sample` and where
 /// one of `surfaces` (the balls' surfaces, read before the fit) is NURBS, `fit` with the
@@ -263,7 +338,11 @@ pub(crate) fn ball_through(
     let mut guess: Option<Point2> = Some(at_q);
     let mut h = |rho: f64, budget: &mut Budget| -> Result<Option<(f64, Point3)>, InsertError> {
         let c = q + n * (rho * ratio_k);
-        let Some(uv) = foot_by(feet, sj, c, guess, budget, stop)? else {
+        let dropped = match guess {
+            Some(g) => foot_from(feet, sj, c, g, budget, stop)?,
+            None => foot_by(feet, sj, c, None, budget, stop)?,
+        };
+        let Some(uv) = dropped else {
             return Ok(None);
         };
         guess = Some(uv);
@@ -399,9 +478,11 @@ pub(crate) fn ball_gap(
     Ok(inside.then_some((c - f).dot(nj) - rho))
 }
 
-/// A ball whose rails rolled over a smooth far edge of their faces the whole length
+/// How a ball's fit is confirmed on the blend's own section ([`rolls_through`]), and which of
+/// its rails rolled over a smooth far edge of their faces the whole length
 /// ([`crate::tangent_roll`], the pin's `rolled_faces`): the ball's faces and surfaces are the
-/// faces it rolls on, and this says which it rolled off, with what [`rolls_through`] reads.
+/// faces it rolls on, and this says which it rolled off (none for a ball that rolls on the
+/// faces it was asked on, confirmed all the same: row PF5557).
 pub(crate) struct Rolled {
     /// For each rail, the face it rolled off, where it rolled.
     pub(crate) off: [Option<FaceId>; 2],
@@ -411,6 +492,13 @@ pub(crate) struct Rolled {
     pub(crate) tolerance: f64,
     /// The blended edge's accuracy: a section settles to a share of it.
     pub(crate) accuracy: f64,
+}
+
+impl Rolled {
+    /// Whether a rail rolled over onto the face beyond.
+    pub(crate) fn rolls(&self) -> bool {
+        self.off.iter().any(Option::is_some)
+    }
 }
 
 /// The pin's `largest_size_on_its_faces` (`SmFilletSolver::LargestSizeOnItsFaces`): the
@@ -426,11 +514,14 @@ pub(crate) struct Rolled {
 /// on the face beyond, which is the ball's face for it: that face's boundary bounds it, less
 /// the edges it rolled over (those it shares with the face rolled off that are smooth), whose
 /// vertices are taken as the rail's ends, as the blended edge's are. The face rolled off lies
-/// inside the band and does not bound it. With a rolled rail, each boundary point sizes the
-/// ball only where the blend's own ball of that size touches it, or where that cannot be told
-/// ([`rolls_through`]): the ball through it may touch the surface rolled onto on another
-/// sheet (beyond a boss, against the other face's surface extended), where the blend's ball
-/// never rolls. Only a ball's radius is sized so ([`FitKind::Radius`]; `None` otherwise).
+/// inside the band and does not bound it. With `rolled` (every ball's radius, rolled or
+/// not: row PF5557), each boundary point sizes the ball only where the blend's own ball of
+/// that size touches it, or where that cannot be told ([`rolls_through`]): the ball through
+/// it may touch the surface rolled onto on another sheet (beyond a boss, against the other
+/// face's surface extended), or touch both faces' surfaces where the blend's ball never
+/// rolls (a blade's ball through its tip, touching the bore beneath it). The pin confirms
+/// only a rolled rail's. Only a ball's radius is sized so ([`FitKind::Radius`]; `None`
+/// otherwise).
 ///
 /// With `only` (the pin's `pOnly`), only the rail on that face is sized: the rails stay on
 /// that face (the pin's `NoteFitOnFace`, a crease across a tangent edge off that face).

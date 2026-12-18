@@ -138175,3 +138175,23 @@ Review 1218zz68 held slice 2: a seam was "the same `Surface` value" and was aske
 - sampled: none new (TraceAlongKnot unchanged). retries: none. slow-downs: none measured; per piece the order-2 series
   over a box replaces the order-5 knot series and its contraction probe (less work). pin-shape: none (the pin has no
   runs_along; it samples). splits: none.
+## PF5557 as built (2026-12-18)
+
+- Pin route: `fit_size.rs` `ball_touching` drops the ball's centre on the other face's surface with the last foot as its
+  guess (`Surface::drop_point` with `guess_uv`, `drop_point_from`: a local solve first, kept where
+  `drop_result_verdict` calls it a foot, else the global solve). scx's `fit::ball_through` took the global nearest
+  each time, which on the screw blade jumped from the flank by edge A to the blade's tip at r 2.288 (h steps from
+  +0.21 to -0.57 there: no touching ball), named that. Ported: `fit::foot_from` (Newton from the guess,
+  `Surface::point_near`) and `fit::is_foot` (the verdict), on NURBS and procedural surfaces; every other kind's foot
+  is its closed form. The fit now finds the ball through edge B at 2.443232, the derived bound.
+- Not the pin's: every ball's radius fit is confirmed on the blend's own section (`fit::rolls_through`), not only a
+  rolled rail's (docs/12 `fit-unrolled-ball-not-confirmed`): the ball through the flank's tip touching the bore
+  beneath it, r 1.99, is not the round's.
+- A round refused along the edge at a station (`trace_station`) is refused as too large where its fit on its faces
+  names a size, as a rail rolling on partway is (`insert::blend_turned`).
+- Left: the round at the fit, 2.4332 (2.443232 less the margin), is refused `trace_station` at t 14.995 (the top
+  end; residual 5.7), 2.43 builds; so the refusal as built (`NamedFit::Built`) names no size. Follow-up row.
+- Tests: scx-blend `screw_blade_runout::the_fit_past_edge_a_is_where_its_bore_rail_reaches_the_far_edge`.
+- sampled: no new site (fits are sampled already, `FIT_BASIS`, `Owed::FitSize`). retries: `fit::foot_from`'s local
+  foot then the search is the pin's drop with a guess, declared. slow-downs: a section solve per boundary point of
+  every unrolled ball's fit (not measured on the corpora).
