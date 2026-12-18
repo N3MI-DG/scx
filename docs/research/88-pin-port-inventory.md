@@ -137754,3 +137754,30 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - Not done: a rail that comes onto a line mid-march and runs along it (the march's `knot_free` refusal still goes to the joint); the Prove arm (an invariant common section with matching contact geometry on both pieces, or the support enclosed across the knot).
 - hell.sc Fillet5 (5 picks, r 6.1, Sample): `runs_along` is never reached; the plan refuses `Order` at E128 t 9.40999968550189 (zero-width span) as before. This row does not decide it.
 - Tests: `station::tests::a_translated_or_compressed_crossing_is_still_crossed` (t2's plate: k 0.5 / 2e6, s 1 / 1e-6, not along, joint proved at 0.5), `a_rail_touching_a_knot_line_is_not_crossed_to_first_order` (a parabola knot line touching the rail, a = 0.1 departs at second order, a = 0 runs along; along, no joint, the departing foot's v closed form), the L-block twin (vol/area against the analytic block's round within 1e-9). retries: none. sampled: TraceAlongKnot (pending; Prove takes the sampled arm too). slow-downs: two stations and rail knots per piece where a first station is on a knot line (charged 4); an along run is sampled (cheaper than certified); not measured. pin-shape: the pin's sampled trace with its feet-on-knots reading, in place of a certified along route. forgone: the certified along run (Prove arm above). splits: none.
+
+## PF4587 slice 2 as built (12-18): the wall reading
+- New: `scx_bodyq::wall_read` (re-exported at the crate root): `Side`, `wall_side`, `Ball`, `medial_ball`, `Relation`,
+  `analytic_thickness`, `offset_relation` (closed form), `WallLimits`, `SideReading`, `WallReading`, `ball_clear_of`,
+  `boundary_edges`, `face_edge_points`, `on_face_within`, `wall_candidates`, `read_wall`, `offset_wall_holds`,
+  `OffsetWall`, `offset_walls`. `face_pair::material_sense` split out of `outward_of` (one reading of the outward sense).
+- Pin route kept: the pin's grid (17, coarse 3), edge points (8 an edge, cap 4096), clear balls (25), field (256),
+  `MAX_BALL_STEPS` 60, `SQUARE_SINE` 1e-6, the bracketed Newton ball search and every count of `read_points`.
+- Differences, by design: the ball's foot is the surface's own inversion (the whole-surface nearest; closed form on the
+  analytic kinds, certified on NURBS) where the pin's `fe::nearest` is a Newton search clamped to the uv box; so the
+  pin's `ball_at` re-seed (from the box's middle and the global nearest point) is not ported: with a global foot a
+  re-seed changes nothing. A point with no normal (a pole) has no ball, as the pin's swallowed `Degenerate` gave; any
+  other refusal inside a pair is the pair's (`offset_walls` lists it as its typed error), not a missed point. The
+  analytic gates read parallel and coincident lines as `Near` (body coincidence over the wall's span), as `face_pair`.
+  `point_on_face(.., tol)` (classification zone = tol) is `on_face_within`: the foot within tol, inside the loops or
+  within tol of one of the face's edges.
+- Relation: the closed form only (`Exact`); the definition and proof routes and `prove_kept_bound` are slice 3, so a
+  free-form wall reads `Unproved` until then.
+- sampled: `scx_bodyq::wall_read::read_wall` (every `WallReading`), `Owed::WallReading` (207), pending (no Prove arm;
+  the pin samples here too). The closed-form relation is proved.
+- retries: none (the pin's `ball_at` re-seed is not ported; `offset_walls` lists a refused pair, as the pin's ops do,
+  and returns Cancelled and Exhausted). slow-downs: new op, not measured against the pin (the pin recorder has no
+  offset_wall case). splits: none. solidcore bugs: none.
+- Tests: scx-bodyq `tests/wall_read.rs` (14) and the in-module `spread` test. Pin tests ported: the plane, tilted-plane,
+  concentric-sphere (a hemispherical bowl), cone/torus closed-form cases of `surface::offset_wall_tests`; every
+  `query::offset_wall_tests` case but `openings_that_do_not_lie_across_from_each_other_are_not_one_wall` (needs a
+  Boolean, not a scx-bodyq dev dependency: test gap). The void case is the testkit cavity block.

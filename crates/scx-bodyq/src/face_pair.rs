@@ -354,15 +354,20 @@ pub(crate) fn outward_of(body: &Brep, face: FaceId) -> Result<(f64, &Surface), B
         .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
             entity: scx_brep::Entity::Face(face),
         }))?;
+    let sense =
+        material_sense(f).ok_or(BodyqError::Refused(BodyqRefusal::NoMaterialSide { face }))?;
+    Ok((sense, f.surface()))
+}
+
+/// `1.0` where face `f`'s outward normal is its surface's natural one, `-1.0` where it runs the
+/// other way; `None` for a face with material on both sides or neither.
+pub(crate) fn material_sense(f: scx_brep::Face<'_>) -> Option<f64> {
     let (front, back) = (
         f.shell(FaceSide::Front).region().is_solid(),
         f.shell(FaceSide::Back).region().is_solid(),
     );
-    if front == back {
-        return Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { face }));
-    }
     // The natural normal points into the front side: out of the material when that is air.
-    Ok((if front { -1.0 } else { 1.0 }, f.surface()))
+    (front != back).then_some(if front { -1.0 } else { 1.0 })
 }
 
 /// The plane of planar face `face` of `body` with the normal out of its material.
