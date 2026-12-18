@@ -228,6 +228,7 @@ mod pocket_floor_corner_nets;
 mod pocket_rims;
 mod pole_chamfer;
 mod pole_rim;
+mod polyline_rim_round;
 mod pot_handle_round;
 mod probe3_a2_support;
 mod probe3_c_round_seam_section;

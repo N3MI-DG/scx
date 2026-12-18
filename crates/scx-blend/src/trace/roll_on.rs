@@ -899,6 +899,8 @@ fn march_piece(
             stalls: [None; 2],
             // a roll-on piece is the roll-on's own (its rails the march past the rollover)
             rolls_on: [true; 2],
+            // the piece toward a join runs on into the next link there
+            chain_on: [0, 1].map(|x| join.is_some() && x == at.end),
             retried: run.retried(),
             join_cuts: [None; 2],
             feet: [None; 2],

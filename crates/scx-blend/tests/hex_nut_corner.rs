@@ -236,13 +236,13 @@ fn removed_per_corner(picks: &[[f64; 3]], corners: f64, full: bool) -> (usize, f
 /// from the rounds onto the cylinder and then onto the box's plane, both seams before the
 /// join; those pieces run on their own supports' centre curves (the seam's station planes
 /// fold about the ball's path there). The two links' edges run opposite ways into that join.
-/// 26 faces, as on the pin probe. The body is not Full clean yet (row PF5581: a crease and
-/// folds on the corner's round, both rails kinked at one parameter, two near-zero-speed edges
-/// and undecided radial orders); the Full check is the slow tier's
-/// ([`the_corner_rounds_build_under_sample`]).
+/// 26 faces, as on the pin probe. Row PF5581: the seam is a polyline turning 1.2e-3 to
+/// 1.8e-3 at each vertex, so the round runs on its centre curve (on the edge's planes the
+/// stations jumped at each vertex: a crease, folds and rail kinks), and the body is Full
+/// clean (removed 0.0262669 against the truth's 0.0262668; 0.0262629 on the edge's planes).
 #[test]
 fn one_corner_rounds_under_sample() {
-    let (faces, removed) = removed_per_corner(&CORNER_EDGES[..3], 1.0, false);
+    let (faces, removed) = removed_per_corner(&CORNER_EDGES[..3], 1.0, true);
     assert_eq!(faces, 26);
     assert!(
         (removed - CORNER_TRUTH).abs() <= CORNER_TRUTH_BOUND,
@@ -251,9 +251,9 @@ fn one_corner_rounds_under_sample() {
 }
 
 /// Row PF5535: all 24 picks (SolidCraft's `hex_nut` Fillet1) under Sample: each of the 8
-/// corners as [`one_corner_rounds_under_sample`], the body Full clean (not yet: row PF5581).
+/// corners as [`one_corner_rounds_under_sample`], the body Full clean.
 #[test]
-#[ignore = "over 15 min in a debug build (the blend and its Full check): CI's slow tier; not Full clean yet, row PF5581"]
+#[ignore = "over 15 min in a debug build (the blend and its Full check): CI's slow tier"]
 fn the_corner_rounds_build_under_sample() {
     let (_, removed) = removed_per_corner(&CORNER_EDGES, 8.0, true);
     assert!(

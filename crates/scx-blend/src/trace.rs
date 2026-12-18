@@ -231,6 +231,8 @@ pub struct Run {
     stalls: [Option<[f64; 2]>; 2],
     /// Per end, whether it belongs to a roll-on to an End ([`Run::rolls_on`]).
     rolls_on: [bool; 2],
+    /// Per end, whether the chain runs on there into its next link ([`Run::chain_on`]).
+    chain_on: [bool; 2],
     /// The proof owed for a retry its trace took ([`Run::retried`]); `None` where none was.
     retried: Option<Owed>,
     /// Per end, the plane of the Join section the run ends on where that is another link's
@@ -318,6 +320,15 @@ impl Run {
     #[must_use]
     pub(crate) fn rolls_on(&self, end: usize) -> bool {
         self.rolls_on.get(end).copied().unwrap_or(false)
+    }
+
+    /// Row `PF5581`: whether the chain runs on at end `end` into its next link (the trace
+    /// was asked to join it there), whatever the rails' own ends there: across both seams
+    /// before a join both rails leave their faces ([`crate::TraceEnd::Boundary`]), and the
+    /// chain still runs on.
+    #[must_use]
+    pub(crate) fn chain_on(&self, end: usize) -> bool {
+        self.chain_on.get(end).copied().unwrap_or(false)
     }
 
     /// Where the march toward end `end` stalled after a rail had already left its face
@@ -5187,6 +5198,7 @@ fn run<R: Reach>(
                 ruled: tracer.ruled,
                 stalls: [None; 2],
                 rolls_on: [false; 2],
+                chain_on: joins.map(|j| j.is_some()),
                 retried: None,
                 join_cuts: [None; 2],
                 feet: [None; 2],
@@ -5496,9 +5508,13 @@ fn run<R: Reach>(
         )
         .ok()?;
         let mut lims = lims.unwrap_or(centres.lims);
-        // the spine runs on past a rolled-onto join; the run ends where it was asked to
-        for (((l, asked), j), rolls) in lims.iter_mut().zip(asked_lims).zip(joins).zip(rolls) {
-            if j.is_some() && rolls {
+        // the spine runs on past a rolled-onto join; the run ends where it was asked to. Row
+        // PF5581: so at every join of a link with an open end too (its spine's own limits
+        // taken otherwise): the section there that holds the next link's ball
+        // ([`closed::still::held`], read on this spine) is where the run ends, as on the
+        // edge's march; a join left where it was is the edge's end, the spine's limit there
+        for ((l, asked), j) in lims.iter_mut().zip(asked_lims).zip(joins) {
+            if j.is_some() {
                 *l = asked;
             }
         }
@@ -5827,6 +5843,36 @@ fn moving(blend: &Blend, [a, b]: [f64; 2], tol: f64) -> ([f64; 2], bool) {
     } else {
         ([a, a], false)
     }
+}
+
+/// Row `PF5581`: whether the edge's curve turns a corner within the run `over` that moves
+/// the stations' feet by more than `tol`: an inner knot of a spline held at least its degree
+/// times (a polyline's every vertex) where the tangents either side stand at an angle `θ`
+/// with `far sin θ > tol`. There the stations' planes either side tilt by `θ` about the edge,
+/// so the ball's centre `far` from it, and its feet, stand that far apart: the rails jump at
+/// the knot. The certified march refuses such a knot (`RailError::SpineKink`, the rails'
+/// jump over the tolerance); the sampled one joined both sides' spans across the jump, the
+/// one-sided derivative below the knot reading it as a speed of hundreds, and its rails
+/// and surface folded back there (`hex_nut`'s corner round: the seam between two r1 rounds a
+/// polyline turning 1.2e-3 to 1.8e-3 at each vertex, the centre 0.8 off, teeth of 2e-3 at
+/// four vertices). The centre curve meets no such knot: its own planes are the ball path's,
+/// whatever the edge's vertices (the pin marches every constant-radius round on it,
+/// `fillet_solver` `surfaces.rs`). A route choice, decided from the geometry up front.
+fn turns_corners(curve: &Curve, over: Extent1d, far: f64, tol: f64) -> bool {
+    let Curve::Nurbs(n) = curve else {
+        return false;
+    };
+    let kv = n.knot_vector();
+    let mut last = f64::NAN;
+    kv.knots().iter().copied().any(|k| {
+        let fresh = k != last;
+        last = k;
+        fresh && over.min() < k && k < over.max() && kv.multiplicity(k) >= kv.degree() && {
+            let lo = curve.jet::<1>(k, Approach::Below).d[0];
+            let hi = curve.jet::<1>(k, Approach::Above).d[0];
+            far * lo.cross(hi).length() > tol * lo.length() * hi.length()
+        }
+    })
 }
 
 /// Row `PF3857`: whether the edge is of one curvature all along, so that its planes never fold
@@ -6256,6 +6302,11 @@ fn planes_may_fold(
     let Some(over) = Extent1d::new(a, b).filter(|o| o.length() > 0.0) else {
         return Ok((false, false));
     };
+    // row PF5581: an edge that turns a corner within the run, its stations' feet a jump
+    // apart there, is no route either (the centre curve's is, decided as for a fold)
+    if turns_corners(curve, over, far, tol) {
+        return Ok((true, false));
+    }
     // the run-on's spine: a spline's end pieces continued; a continuation refused (a weight
     // that turns non-positive) leaves the edge's own route, as before this row
     let continued = match curve {
@@ -7369,6 +7420,7 @@ fn march_run<R: Reach>(
         ruled: tracer.ruled,
         stalls: [bwd.stall, fwd.stall],
         rolls_on: tracer.runs_out,
+        chain_on: joins.map(|j| j.is_some()),
         retried: None,
         join_cuts: [None; 2],
         feet: [None; 2],
@@ -8090,9 +8142,18 @@ fn open_centre_spine(
             }
             break;
         }
-        let (y, t1) = centre_on(
+        // row PF5581: where the supports touch at the end, their offsets meet tangentially at
+        // the touching ball, so the centre curve has no corner to correct onto within a step
+        // of it: the march ends on that ball there, as it does where the step crosses the
+        // end plane within a step of it (above)
+        let Some((y, t1)) = centre_on(
             supports, &mut uv, offsets, pred, pred, tan, scale, aim, budget, stop,
-        )?;
+        ) else {
+            let c = touching.filter(|c| (*c - x).length() <= h)?;
+            s += (c - x).length();
+            path.push((s, c, end.d[0] * (1.0 / end.d[0].length())));
+            break;
+        };
         let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
         s += (y - x).length();
         x = y;
