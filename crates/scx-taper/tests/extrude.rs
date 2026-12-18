@@ -34,7 +34,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_taper::{
@@ -756,4 +756,99 @@ fn a_drafted_extrusions_direction_only_picks_its_side() {
     assert!(oblique(Vec3::ZERO).is_nan());
     assert!(oblique(Vec3::new(f64::NAN, 0.0, 1.0)).is_nan());
     assert!(oblique(Vec3::X).abs() < 1e-15);
+}
+
+/// The body passes the full check with nothing found.
+fn full_clean(b: &Brep) {
+    let doc = Document::default();
+    let r = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(r.is_clean() && r.class == Class::Solid, "{r:?}");
+}
+
+/// A whole circle seamed at `deg` degrees: its seam at `centre + radius (cos, sin)`.
+fn seamed_circle(centre: Point2, radius: f64, deg: f64, sense: Sense) -> Segment {
+    let seam = UnitVec2::from_angle(deg.to_radians()).unwrap();
+    Segment::circle_from(centre, radius, seam, sense)
+}
+
+/// PF5640 (Brett's user case `extrude_fail`): a whole circle's wall is seamed where the
+/// circle is, its top vertex too. The disc of radius 10 tapered in at 5 degrees over 20 is
+/// the frustum `pi h / 3 (R^2 + R r + r^2)`, `r = 10 - 20 tan 5°` = 8.2502, 5247.894567706,
+/// whatever the seam: three faces, and the wall's seam edge runs from `centre + R seam` at
+/// the base to `centre + r seam` at the top, on the cone.
+#[test]
+fn a_tapered_circle_is_the_same_frustum_wherever_its_seam() {
+    let (big, h) = (10.0, 20.0);
+    let top = big - h * fmath::tan(5.0_f64.to_radians());
+    let want = PI * h / 3.0 * (big * big + big * top + top * top);
+    close(want, 5_247.894_567_706, 1e-12);
+    for deg in [0.0, 45.0, 90.0, 180.0, 270.0] {
+        let r = region(
+            vec![seamed_circle(p(0.0, 0.0), big, deg, Sense::Forward)],
+            vec![],
+        );
+        let (b, _) = built(&r, &plain(), [0.0, h], 5.0, Corner::Extend);
+        full_clean(&b);
+        assert_eq!(b.faces().len(), 3, "seam {deg}");
+        close(volume(&b, Point3::new(0.0, 0.0, h / 2.0)), want, 1e-9);
+        let (c, s) = (fmath::cos(deg.to_radians()), fmath::sin(deg.to_radians()));
+        let mut seen = [false; 2];
+        for v in b.vertices() {
+            let at = v.point();
+            let rho = if at.z.abs() < 1e-9 { big } else { top };
+            let k = usize::from(at.z.abs() >= 1e-9);
+            assert!(
+                (at.x - rho * c).abs() < 1e-9 && (at.y - rho * s).abs() < 1e-9,
+                "seam {deg}: vertex {at:?} off the seam"
+            );
+            seen[k] = true;
+        }
+        assert_eq!(seen, [true, true], "seam {deg}");
+    }
+}
+
+/// PF5640, the user case as drawn: a circle of radius 10 about the origin with a sketch line
+/// tangent to it at `(0, 10)`, which splits the circle there, so the profile is the disc
+/// seamed at 90 degrees. Extruded 20 with a 5 degree taper inward (SolidCraft's -5) it is the
+/// frustum of [`a_tapered_circle_is_the_same_frustum_wherever_its_seam`]; drawn clockwise, and
+/// tapered outward, it is the same disc and the frustum widening to `10 + 20 tan 5°`.
+#[test]
+fn the_disc_split_by_a_tangent_line_tapers_both_ways() {
+    let (big, h) = (10.0, 20.0);
+    for (sense, deg) in [
+        (Sense::Forward, 5.0),
+        (Sense::Reversed, 5.0),
+        (Sense::Forward, -5.0),
+    ] {
+        let disc = seamed_circle(p(0.0, 0.0), big, 90.0, sense);
+        let r = region(vec![disc], vec![]);
+        let (b, _) = built(&r, &plain(), [0.0, h], deg, Corner::Extend);
+        full_clean(&b);
+        assert_eq!(b.faces().len(), 3);
+        let top = big - h * fmath::tan(f64::to_radians(deg));
+        let want = PI * h / 3.0 * (big * big + big * top + top * top);
+        close(volume(&b, Point3::new(0.0, 0.0, h / 2.0)), want, 1e-9);
+    }
+}
+
+/// PF5640: a round hole seamed off angle 0 in a square, tapered both ways and on a tilted
+/// frame: the hole's frustum comes off the square's.
+#[test]
+fn a_seamed_round_hole_tapers_as_its_frustum() {
+    let (a, rho, h) = (20.0, 4.0, 5.0);
+    for deg in [45.0, 90.0, 180.0, 270.0] {
+        let hole = vec![seamed_circle(p(10.0, 10.0), rho, deg, Sense::Reversed)];
+        let r = region(square(a), vec![hole]);
+        for t in [10.0, -10.0] {
+            let s = fmath::tan(f64::to_radians(t));
+            // the hole widens by `z s`: `pi ∫ (rho + z s)^2 dz` comes off
+            let frustum = PI * (rho * rho * h + rho * s * h * h + s * s * h * h * h / 3.0);
+            let want = rectangle_volume(a, a, h, s) - frustum;
+            let (b, _) = built(&r, &plain(), [0.0, h], t, Corner::Extend);
+            full_clean(&b);
+            close(volume(&b, Point3::new(10.0, 10.0, h / 2.0)), want, 1e-9);
+            let (b, _) = built(&r, &tilted(), [0.0, h], t, Corner::Extend);
+            close(volume(&b, tilted().origin()), want, 1e-8);
+        }
+    }
 }

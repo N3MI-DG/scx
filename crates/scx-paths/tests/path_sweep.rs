@@ -940,6 +940,54 @@ fn a_circle_along_tangent_3d_arcs_with_a_tiny_rounded_bridge_is_a_tube() {
 }
 
 /// The body is one solid with no finding at all (`Scope::Full`, nothing undecided).
+/// PF5640's sweep: a whole circle seamed off angle 0 (PF1043) sweeps as the circle seamed at
+/// angle 0, along a straight span and round a closed loop in a plane and in space (the same
+/// point set, so the same volume; the closing test reads the circle's seam where its vertex
+/// is), each body Full-clean along the line.
+#[test]
+fn a_seamed_circle_sweeps_as_the_plain_one() {
+    let seamed = |deg: f64| {
+        let seam = scx_num::vector2d::UnitVec2::from_angle(deg.to_radians()).unwrap();
+        let c = Segment::circle_from(Point2::new(0.0, 0.0), 0.5, seam, Sense::Forward);
+        Region::new(vec![c], Vec::new(), doc().resolution()).unwrap()
+    };
+    let line = PointPath::polyline(vec![p3(0.0, 0.0, 0.0), p3(0.0, 0.0, 5.0)]);
+    let upright = plane(Point3::ORIGIN, Vec3::Z);
+    let flat = ring(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(10.0, 0.0, 0.0),
+        p3(10.0, 10.0, 0.0),
+        p3(0.0, 10.0, 0.0),
+        p3(0.0, 0.0, 0.0),
+    ]);
+    let space = ring(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(10.0, 0.0, 8.0),
+        p3(12.0, 10.0, 0.0),
+        p3(0.0, 12.0, 8.0),
+        p3(-4.0, 5.0, 3.0),
+        p3(0.0, 0.0, 0.0),
+    ]);
+    let cases = [
+        ("line", &line, &upright),
+        ("flat ring", &flat.0, &flat.1),
+        ("space ring", &space.0, &space.1),
+    ];
+    for (what, path, start) in cases {
+        let (b0, _, _) = sweep(&seamed(0.0), start, path, Shape::PLAIN).unwrap();
+        let v0 = volume(&b0);
+        for deg in [45.0, 90.0, 180.0, 270.0] {
+            let (b, _, _) = sweep(&seamed(deg), start, path, Shape::PLAIN)
+                .unwrap_or_else(|e| panic!("{what}, seam {deg}: {e:?}"));
+            near(volume(&b), v0, 1e-6, what);
+            if what == "line" {
+                full(&b, what);
+                near(volume(&b), PI * 0.25 * 5.0, 1e-9, what);
+            }
+        }
+    }
+}
+
 fn full(body: &Brep, what: &str) {
     let d = doc();
     let mut plain = scx_brep::op::PlainCx::new();

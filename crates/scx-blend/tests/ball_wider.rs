@@ -20,6 +20,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -204,5 +205,100 @@ fn a_ball_wider_than_a_bore_is_refused_naming_no_size() {
         let (offset, fits) = too_tight(run(&b, e, r));
         assert!((offset - r).abs() <= 1e-12, "{r}: {offset}");
         assert_eq!(fits, 0.0, "{r}: names no size");
+    }
+}
+
+/// The refusal's offset, the size it names (0: none) and its open bound.
+fn too_tight_below(got: Result<Blended, InsertError>) -> (f64, f64, Option<f64>) {
+    match got {
+        Err(InsertError::Plan(PlanError::Trace {
+            cause:
+                TraceError::TooTight {
+                    offset,
+                    fits,
+                    below,
+                    ..
+                },
+            ..
+        })) => (offset, fits, below),
+        other => panic!("{:?}", other.map(|_| "built")),
+    }
+}
+
+/// Row PF5624: a face wider than the ball found where no station is (the pin's
+/// `ball_wider_than_a_face_along_the_edge`) names its size through the same reading as the
+/// scan's refusal (`refuse_irregular_balls`, `p3.rs`): the face's radius is the radius that
+/// works, read with the ball's zone at it, and kept as the open bound (the pin's
+/// `fit_open_limit`). Each of these edges is a whole circle, so the zone is closed there and
+/// no fit margin comes off; the size named is built and refused (row PF3315), so none is
+/// named, but the bound stays: the bowl's 4, the trough's tube 2 and the bore's 3. Before,
+/// these refusals kept no bound. (Pin ca90a33b45 keeps the same bound: on a bore of radius 2,
+/// 2 deep, rounded at 2.5 and 4.5, 1.9999999999998, its cylinder's radius as it reads it.)
+#[test]
+fn a_ball_wider_than_a_closed_face_keeps_the_face_s_radius_as_its_bound() {
+    for ((b, e), radius, r) in [
+        (bowl(4.0), 4.0, 6.0),
+        (trough(2.0), 2.0, 2.5),
+        (bore(3.0), 3.0, 3.5),
+        (bore(3.0), 3.0, 5.0),
+    ] {
+        let (offset, fits, below) = too_tight_below(run(&b, e, r));
+        assert!((offset - r).abs() <= 1e-12, "{r}: {offset}");
+        assert_eq!(fits, 0.0, "{r}: names no size");
+        let below = below.unwrap_or_else(|| panic!("{r}: no bound"));
+        assert!((below - radius).abs() <= 1e-9, "{r}: {below}");
+        // no radius at or past the bound fits
+        assert!(run(&b, e, below).is_err(), "{r}: built at {below}");
+    }
+}
+
+/// A plate (top at z = 0) with a bore of radius `big` about the vertical line through
+/// (0, -10), on the plate's side y = -10, floor at z = -2: half a bore open on the side, its
+/// floor edge a half circle ending on the side face.
+fn half_bore(big: f64) -> (Brep, EdgeId) {
+    let plate = block([-10.0, -10.0, -8.0], [20.0, 20.0, 8.0]);
+    let hole = scx_make::cylinder(
+        &frame([0.0, -10.0, -2.0]),
+        mm(big),
+        mm(3.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let b = op(&plate, &hole, BooleanOp::Subtract);
+    let e = edge_at(&b, [0.0, -10.0 + big, -2.0]);
+    (b, e)
+}
+
+/// Row PF5624: the same reading where the zone is open. Half a bore of radius 2 open on the
+/// plate's side, its floor rounded wider than the bore: at the bore's radius the ball's zone
+/// is open at the side (pin #18190: the round's ends would run down to the floor's point under
+/// the axis), so the size named is 2 less the fit margin, and it builds; the bound stays 2,
+/// and the bound itself is refused. Pin ca90a33b45 at r 2.5, 3, 4.5, 8: names 1.999 (its
+/// margin), which builds, bound 1.9999999999998.
+#[test]
+fn a_ball_wider_than_a_half_bore_names_a_size_below_the_bore_s_radius() {
+    let (b, e) = half_bore(2.0);
+    // the pin's fit margin: a thousand of the edge's accuracy, no less than the part's zone
+    let zone = b.resolution().zone().mm();
+    let acc = b.edge(e).unwrap().accuracy();
+    let margin = 1e3 * acc.map_or(zone, |r| r.acc.length().mm().max(zone));
+    for r in [2.5, 4.5] {
+        let (offset, fits, below) = too_tight_below(run(&b, e, r));
+        assert!((offset - r).abs() <= 1e-12, "{r}: {offset}");
+        assert!(
+            fits < 2.0 && fits >= 2.0 - 1.01 * margin,
+            "{r}: {fits} ({margin})"
+        );
+        let below = below.unwrap_or_else(|| panic!("{r}: no bound"));
+        assert!((below - 2.0).abs() <= 1e-9, "{r}: {below}");
+        assert!(run(&b, e, below).is_err(), "{r}: built at {below}");
+        let made = run(&b, e, fits).unwrap_or_else(|e| panic!("{r} {fits}: {e:?}"));
+        let class = with_cx(|cx| {
+            scx_check::check(&made.done.body, cx, Scope::Import)
+                .unwrap()
+                .class
+        });
+        assert_eq!(class, Class::Solid, "{r}");
     }
 }

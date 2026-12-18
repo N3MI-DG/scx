@@ -138353,3 +138353,48 @@ t2 review 1218zz55 held three points; each is fixed here.
   closed form in `tau` (same partials, no second series to port).
 - sampled: none (an `f64` evaluation of the definition at a point, as the pin's; no Basis is claimed by a curvature
   read). retries: none (a definition not read gives `None` / bodyq `Singular`; no fall back to the net). splits: none.
+## PF5599 as built (drop-select-1, 12-18): the pin's global drop selection
+
+- Pin route: `Surface::drop_point_from` (pin ca90a33b45 `surface/surface/p5.rs:1338-1420`) picks, among its global
+  solve's solutions, the one nearest the guess in parameters. For a minimise on a NURBS or procedural surface the global
+  solve is `global_point_solve_1` (`SurfPtGlobalSolver::solve_body`, `surface_point_solve/p2.rs:1038`): one candidate,
+  the nearest (rough guess, refined, local solve, `nearer_net_minimum`), answered with its copies across each seam it
+  lies on (`check_seams`, p2.rs:849; "every request is answered with that one candidate"). The fast drop
+  (`drop_point_fast`) answers only planes, cones, spheres and tori. So the selection is among the copies of the nearest
+  point, never between feet on different sheets.
+- Ported: `fit::copy_nearest`, applied to the search's foot in `fit::foot_from`'s fall-back. scx's closed directions are
+  periodic (`NurbsSurface::with_period`, the pin's `is_closed`); a foot within 0.001 of the domain's diagonal of a
+  periodic end is moved onto it where no farther, and of it and its copy at the other end the one nearest the guess is
+  taken (lower parameter on a tie, the solve's sorted order). Bounded directions have no copies.
+- Screw blade edge A r 2.5 (row PF5557): unchanged. Probe (debug prints on
+  `past_edge_a_no_size_is_named_while_the_bound_is_unresolved`, Sample): 13986 fall-backs to the search, all on the
+  procedural flank (u [0, 10], v [0, 2], both bounded: no copies). The pin's gradient-only verdict equals scx's on every
+  one (13768 Refused, 218 Moved), and in 304 the search's foot is nearer than the local one (the jump to the tip). The
+  pin's drop takes the same global nearest there, so porting its selection does not keep the steps on the flank's sheet,
+  and the 2.4332 estimate stays withheld. Following the sheet past the jump is beyond the pin (its global solve has no
+  all-feet answer).
+- Tests: `fit::tests::a_global_foot_on_a_seam_is_the_copy_nearest_the_guess` (NURBS unit cylinder, u periodic: the
+  seam foot of (2, 0, 1/2) answers 2 pi from a guess at 6 and 0 from 0.2, a foot 1e-5 short of the seam is moved
+  onto it, an off-seam foot and a bounded patch have no copy). Pin tests: the pin has none on the guess choice itself
+  (`fork_b518bbe_cover_wraps_seam_on_trims_only.rs`'s `coaxial_face_uv_box` uses it through a cover merge: not portable,
+  scx has no such cover); `issue_2405`'s stalled local solve and p5.rs's intersect-tolerance test are covered by
+  PF5557's foot_from tests.
+- sampled: unchanged (FitSheet 223 pending; FitFoot prove+sample). retries: none new (RD106 unchanged). slow-downs: one
+  domain read per fall-back, two point evaluations where a foot lies on a periodic seam. splits: none.
+## PF5624 as built (12-18)
+
+- **What.** scx-blend `trace.rs`: every TooTight refusal of a whole run names its size through one reading,
+  `TightZone::named` (the pin's `refuse_irregular_balls` naming, `fillet_executive/p3.rs` ~5110-5145): a partial
+  open zone below the radius that works caps it; otherwise the zone is read at that radius and, open, the fit margin
+  comes off the size named; the open bound (`below`, the pin's `fit_open_limit`) is that radius. The scan's NotEnclosed
+  refusal (row PF5595) moved into it unchanged; the first station's focal test (`first_reads`) and a face wider than the
+  ball where no station is found (`wider_than_a_face`, the pin's `ball_wider_than_a_face_along_the_edge`, which feeds
+  the same naming in the pin) now go through it via `TightZone::name` at their four call sites in `run`. Probes that
+  stop at their first station (`Reach::JUDGES` false) name nothing, as before.
+- **Effect.** No case found where the size named changes (the reachable cases have closed zones: bowl, ring trough,
+  blind bore, the still-ball corner); those refusals now keep the face's radius as their open bound, as the pin does
+  (pin ca90a33b45, blind bore r 2 at 2.5 and 4.5: bound 1.9999999999998).
+- **Not done.** `trace/roll_on.rs` (a rolled-on piece's focal test) still names `1 / k` raw: its piece has no edge zone.
+  Unequal offsets that the scan refuses keep the radius reading (the pin names a scale factor there, `note_open_fit`).
+- sampled: none new (TooTight keeps `Owed::BallNotEnclosed`). retries: none. slow-downs: on a whole run's TooTight
+  refusal from these sites, one Blend build and up to two zone reads (refusal path only). pin-shape: none. splits: none.
