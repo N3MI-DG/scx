@@ -137561,6 +137561,62 @@ halves_along_a_span_are_not_built_by_the_toes_yet (closed forms derived in each)
 - sampled: none. retries: none. slow-downs: a singular cell composes two triangles and reads their first rows; where a pin
   row is point sized it composes two more (four compositions instead of two; not measured). pin-shape: none. splits: none.
 
+## PF5551 as built (12-18)
+
+- Row: one behaviour for the material under a wall's foot that a convex round's band reaches (PRD1 follow-up; t2 review
+  1218zl section PF5551). Rule for rounds: the material under the foot stays; the round stops on the wall carried on
+  down through the face it rolls on (as `round_into_wall`, `keep_features`, PRD1's plate and the pin build it).
+  Chamfers keep the owner's ruling d7 (2026-10-30): built as if the walls went on, what they take cut from the body
+  (`every-chamfer-pocket-rim-5-5-past-the-floor`, rig truth). A first cut of this row also stopped chamfers on the wall
+  (WR-631 bar 1550 against the pin's 1540, as t2 asked); CI showed it breaks ruling d7's pocket floor, the joined-bar
+  refusal (#29384) and `4055-chamfer-bar-edge-over-joined-pin`, so it was taken out and left to a decision.
+- Truths (section integrals / Pappus, built Full clean in scx at 1e-9):
+  - PF1559 block, 4 x 4 x 5 boss at y 6..10 astride the R8 contact line: `rounded + 80 + 4 int_0^2 (8 - sqrt(64 - u^2)) du`
+    = 23531.292359, 12 faces, at boss x 14, 15.9, 16.1, 18 (was 23530.619298, 13 faces, where the boss covered the edge's
+    middle: t2's position-dependent result). Its chamfer of 8 stays 22800 (ruling d7, the pin's figure).
+  - stepped cylinder (the bar's profile turned about z; curved rim edge, plane annulus, boss cylinder foot): rim round 3.5
+    and 4 = 2188.480849 and 2145.805411 (were 2188.223 and 2144.021, under the boss).
+  - stepped bar (WR-631) rounds and the shaft's end rim round already met the rule; unchanged.
+  - L sheet (sheet_l_fit): a free edge has one face, no material past it, so it stands no wall; the band test skips it by
+    definition and the pin's TooLarge 9.99 stands (not a split).
+- Code: `insert::off_into_material` judges every loop of the face (a boss's foot inside it) and rims (`WallBand::Ring`: a
+  closed circle on a plane square to its axis, the band the ring between the edge's circle and the contact's, read by
+  `trace::contact` at the edge's middle; foot edges in closed form: straight edges by their distance from the axis,
+  coaxial circles by radius). The refusal sends the round to `round_into_wall` (PinRetry of PF5313). `keep_features::ahead`
+  keeps a footprint astride a convex constant round's contact line as a law's band already did (the boss on its column);
+  a convex chamfer's astride footprint is taken as before.
+- Pin 6ead6f50ca (12-18 probe of every case): astride boss round 23531.292359, 12 faces at every position (parity fix);
+  its chamfer 22800, 13 faces (scx 22800 at x 18 but 22808 at x 14: the chamfer stays position-dependent, part of the decision); rim rounds 2188.480849 / 2145.805411 (parity fix), rim chamfers refused (status
+  1001); bar chamfers 1577.5 / 1540 / 1450 (= scx, ruling d7), bar rounds refused TooLarge; shaft round and chamfer refused.
+- Not covered: whether chamfers should also stop on the wall (WR-631 1550, t2) against ruling d7 (a decision). The
+  run-out under a wall at an edge's end (crease.rs PF899/PF984) is a wall's foot left undercut at an end; not judged here.
+- Tests: scx-blend `tests/wall_foot.rs` (2 tests: the astride boss round at four positions; the rim's round
+  at 3.5 and 4); `keep_features::a_boss_astride_the_contact_line_stands_whole_over_the_round` renamed
+  `..._stands_whole_on_its_column`, +0.673061, 13 -> 12 faces.
+- sampled: none new (closed-form band; the rim's contact is `trace::contact`, whose unsolved station skips the
+  judgement). retries: none new (PF5313's PinRetry, now reached on these cases). slow-downs: the changed cases build by
+  `round_into_wall` (two prisms and three Booleans) or `keep_features`' Booleans; every Off overflow of a rim reads one
+  contact; not measured. pin-shape: none. splits: none.
+
+### PF5551 slice 2 (12-18): off-axis boss, turned support
+
+- t2's hold (review 1218zz7 section 2): an R10 cylinder z 0..5 under an R7 cylinder z 5..10 on the parallel axis
+  through (d, 0), outer top rim rounded R4 (contact circle R6, band 6..10). At every d off zero the boss's foot was
+  skipped (only coaxial circles were read), so the round took the unrestricted rim cut 2144.021105411 with six faces.
+- `WallBand::holds` now reads a circle about an axis parallel to the ring's, centre `d` off it: wholly in the band when
+  `|d - r| > lo` and `d + r < hi` (the existing inset limits; coaxial is `d` = 0). Where that full-circle test fails, a
+  part arc is read by its own radial extremes (its ends, and the nearest and farthest points along the centre's offset
+  where the arc holds them). A circle that reaches the band without lying in it is not judged here, as before.
+- A rim's ring rests on one contact (read at the edge's middle) only where the other support turns about the rim's
+  axis (`meridian::coaxial`: a coaxial cylinder or cone, or a square plane), so the contact radius is the same all round.
+- A band passed by unread for a station not solved (`trace::contact`'s PinRetry, or a refused station) hands its owed
+  proof up through `into_material` to `once`, which notes it on the operation (`cx.scratch.owe`).
+- Truth (t2, cross-checked by two integrals within 2e-10; pin 6ead6f50ca five faces and the same volumes): d 0, 0.0001,
+  0.01, 0.1, +-0.5 = 2145.805411363, 2145.805411391, 2145.805695268, 2145.833807942, 2146.519027211, five faces, Full clean.
+- Test: `wall_foot::an_off_axis_boss_on_a_rounded_rim_keeps_its_foot`.
+- sampled: none new. retries: none new (the unsolved-station PinRetry is the pin's swallow already tagged in
+  `trace::contact`; now recorded on a result that passes the band by). slow-downs: the turned-support test reads one face
+  per rim; the off-axis cases now build through `round_into_wall` (not measured). splits: none.
 ## PF5550 slice 1 (held-bound-1) as built (12-18): false bounds of held chamfers' nets
 
 Audit of every site that builds a certified net of a chamfer held from the edge (`Size::Chords`,

@@ -339,18 +339,22 @@ fn a_widening_boss_is_kept_whole_on_its_footprint_s_column() {
     }
 }
 
-/// A box boss astride the round's contact line (y 6..10, the band 0..8) is not kept by this
-/// row: the blend builds the round as if the boss were not there and leaves the boss whole,
-/// standing over the round where the band takes the top (13 faces): the block less its round
-/// plus the boss's 80. The pin refuses it (`TooLarge` 5.99, its `!on_face` `RoundIntoMaterial`);
-/// scx builds it on purpose by the cliff overflow's rule, as the stepped bar's round into its
-/// wall (docs/12 `cliff-overflow-round-into-wall-refused`, PF1559).
+/// A box boss astride the round's contact line (y 6..10, the band 0..8) is kept as a boss in
+/// the band is: whole on the column under its footprint, its front wall carried down to the
+/// round (12 faces): the block less its round, the boss's 80, and the column between the
+/// round and the top over y 6..8, `4 int_0^2 (8 - sqrt(64 - u^2)) du` (row PF5551, t2's
+/// review 1218zl; supersedes the 12-06 PF1559 ruling, which left the boss standing over the
+/// round with 0.673 under its footprint taken off, 13 faces, and only where the boss covered
+/// the edge's middle). The pin at 6ead6f50ca builds the same (23531.292358869618, 12 faces,
+/// at the boss's every position; it refused it earlier, `TooLarge` 5.99, docs/12
+/// `cliff-overflow-round-into-wall-refused`).
 #[test]
-fn a_boss_astride_the_contact_line_stands_whole_over_the_round() {
+fn a_boss_astride_the_contact_line_stands_whole_on_its_column() {
     let boss = with(&block([18.0, 6.0, 20.0], [4.0, 4.0, 5.0]), BooleanOp::Union);
     let (v, n) = rounded(&boss, 8.0).unwrap();
-    assert_near_closed_form(v, rounded_r8() + 80.0);
-    assert_eq!(n, 13);
+    let f = |u: f64| 0.5 * u * (64.0 - u * u).sqrt() + 32.0 * fmath::asin(u / 8.0);
+    assert_near_closed_form(v, rounded_r8() + 80.0 + 4.0 * (16.0 - f(2.0)));
+    assert_eq!(n, 12);
 }
 
 /// A pocket astride the contact line: the blend as it was builds the pin's figure (its cliff

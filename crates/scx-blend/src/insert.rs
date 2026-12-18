@@ -109,6 +109,7 @@ use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::geom::chain_faces;
 use crate::keep_features::KeepError;
 use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, plan_overflow};
+use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
 use crate::touch::TouchError;
 use crate::turned_back::TurnedBack;
@@ -9504,9 +9505,9 @@ fn into_material(
     asks: &[BlendAsk],
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<(), InsertError> {
+) -> Result<Option<Owed>, InsertError> {
     // a rail off its face from the start whose band runs over a wall's foot (row PF5527)
-    off_into_material(body, plan, asks, budget, cx)?;
+    let owed = off_into_material(body, plan, asks, budget, cx)?;
     // the pin's zero angular tolerance: the least angle the reading takes (its band is open
     // at zero); a smooth crossing is passed over before it is read
     let smooth = f64::MIN_POSITIVE;
@@ -9564,14 +9565,14 @@ fn into_material(
             });
         }
     }
-    Ok(())
+    Ok(owed)
 }
 
 /// [`into_material`] for a rail off its face ([`Overflow::Off`], no trace to leave from: the
-/// plan finds it off its face where the trace starts): the band a convex round of a straight
-/// edge between two planes lays on the face it is off (from the edge to its rail,
-/// `r / tan(half the faces' angle)` in, along the whole edge) holding, inside it, part of a
-/// straight edge of that face's outer loop sharp and concave there (a wall the face ends at).
+/// plan finds it off its face where the trace starts): the band a convex constant round of a
+/// straight edge between two planes, or of a rim on a plane, lays on the face it is off (from
+/// the edge to its rail, `r / tan(half the faces' angle)` in, along the whole edge) holding, inside it, part of a straight edge of any loop of that face sharp
+/// and concave there (a wall the face ends at, or a boss's foot inside it).
 /// The rail then crosses that edge, or lies past it, inside the material the wall stands on
 /// (the pin's `leaves_into_material` and, for a rail nowhere on its face, `inside_material`,
 /// in `rails_fit_their_faces_with_crossings_with_ops`, both judged at its sampled stations;
@@ -9580,18 +9581,21 @@ fn into_material(
 /// PF5527: a plate's top front edge rounded where its top narrows to a wall's foot); the round
 /// into the wall builds it stopped at the wall carried down. An edge of the face through an
 /// end of the asked edge is the end's (a face closing to a point, a side wall), not judged
-/// here. Not judged either, each kept as built before: a chamfer (the pin's chamfer past a
-/// step's foot takes off its whole `d^2 / 2`, WR-631) and a boss's foot inside the face (an
-/// inner loop: the boss stands whole over the round, PF1559).
+/// here; nor a sheet's free edge (one face: no material past it, so no wall). One rule for
+/// every wall's foot in a round's band (row PF5551): the material under the foot stays, the
+/// round stopping on the wall carried down, as the pin's rim round past an annulus builds. A
+/// chamfer keeps the owner's ruling d7 (2026-10-30): built as if the walls went on, what it
+/// takes cut from the body (a pocket's rim past its floor, the pin's WR-631 step).
 fn off_into_material(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<(), InsertError> {
+) -> Result<Option<Owed>, InsertError> {
     use scx_surface::blend::Section;
     let tol = cx.doc.resolution().approx().mm();
+    let mut owed = None;
     for o in plan.overflows() {
         let Overflow::Off { chain, edge, face } = *o else {
             continue;
@@ -9605,55 +9609,35 @@ fn off_into_material(
         if planned.bend() != Bend::Convex {
             continue;
         }
+        // a constant round (`r / tan(half angle)` in); a chamfer past a wall's foot keeps
+        // the owner's ruling d7 (2026-10-30): built as if the walls went on, what it takes cut
+        // from the body (the pocket rim past its floor, the pin's WR-631 step)
         let (crate::Size::Radius(r), Section::Circle) = (&ask.size, ask.section) else {
             continue;
         };
         let size = r.mm();
-        let Some(w) = crate::carry_on::wedge(body, edge, size, budget, cx)? else {
+        let read = WallBand::of(body, edge, face, ask, size, budget, cx)?;
+        // a band passed by unread for a station not solved: what passes owes its retry
+        owed = owed.or(read.retried);
+        let Some(band) = read.value else {
             continue;
         };
-        if w.concave {
-            continue;
-        }
-        let Some(i) = w.faces.iter().position(|&f| f == face) else {
-            continue;
-        };
-        let Some(&into) = w.into.get(i) else {
-            continue;
-        };
-        let [a, b] = w.into;
-        let tan_h = scx_num::fmath::tan(0.5 * scx_num::fmath::acos(a.dot(b).clamp(-1.0, 1.0)));
-        if !(tan_h > 0.0 && tan_h.is_finite()) {
-            continue;
-        }
-        let back = size / tan_h;
-        let length = (w.end - w.start).dot(w.along);
         let Some(f) = body.face(face) else {
             continue;
         };
-        let Some(outer) = f.loops().next() else {
-            continue;
-        };
-        for u in outer.uses() {
+        for u in f.loops().flat_map(scx_brep::Loop::uses) {
             let g = u.edge();
             // a sheet's boundary edge (one face) stands no wall
             if g.id() == edge
                 || g.uses().len() != 2
-                || g.ends().iter().any(|v| w.vertices.contains(v))
+                || g.ends().iter().any(|v| band.ends().contains(v))
             {
                 continue;
             }
             let EdgeShape::Curve { curve, interval } = g.shape() else {
                 continue;
             };
-            if crate::flat::line_of(curve, *interval, tol).is_none() {
-                continue;
-            }
-            // the edge's ends in the band's frame: along the asked edge from its start, and in
-            // along the face from the edge
-            let seen = |p: Point3| ((p - w.start).dot(w.along), (p - w.start).dot(into));
-            let (a, b) = (seen(g.start().point()), seen(g.end().point()));
-            if !crosses_band(a, b, length, back, tol) {
+            if !band.holds(curve, *interval, [g.start().point(), g.end().point()], tol) {
                 continue;
             }
             let character = crate::plan::character(body, g.id(), size, budget, cx.stop)
@@ -9667,7 +9651,261 @@ fn off_into_material(
             }
         }
     }
-    Ok(())
+    Ok(owed)
+}
+
+/// The band a convex blend lays on the face its rail is off ([`off_into_material`]), read in
+/// closed form: along a straight edge between two planes, the strip from the edge to the rail
+/// along the whole edge; along a closed circle on a plane square to its axis whose other face
+/// turns about that axis (a rim: so the contact's radius is the same all round, read at one
+/// station), the ring between the edge's circle and the contact's.
+enum WallBand {
+    /// Along a straight edge: its start, direction, the in direction on the face, its length
+    /// and the band's depth.
+    Strip {
+        start: Point3,
+        along: Vec3,
+        into: Vec3,
+        length: f64,
+        back: f64,
+        ends: [VertexId; 2],
+    },
+    /// About a rim: the axis's point and direction, the contact's and the edge's radii (either
+    /// order), and the rim's one vertex.
+    Ring {
+        centre: Point3,
+        axis: Vec3,
+        radii: [f64; 2],
+        ends: [VertexId; 2],
+    },
+}
+
+impl WallBand {
+    /// The band `ask` (a round of radius `size`) lays on `face` along `edge`; `None` where it
+    /// is not read in closed form. A ring rests on one contact, read at the edge's middle:
+    /// the proof owed where that station was not solved ([`crate::trace::contact`]'s
+    /// [`Owed::PinRetry`]) comes back with the answer, since the caller's success then rests
+    /// on passing the band by unread.
+    #[allow(clippy::too_many_arguments)]
+    fn of(
+        body: &Brep,
+        edge: EdgeId,
+        face: FaceId,
+        ask: &BlendAsk,
+        size: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Retried<Option<Self>>, InsertError> {
+        let none = || Ok(Retried::clean(None));
+        if let Some(w) = crate::carry_on::wedge(body, edge, size, budget, cx)? {
+            if w.concave {
+                return none();
+            }
+            let Some(i) = w.faces.iter().position(|&f| f == face) else {
+                return none();
+            };
+            let Some(&into) = w.into.get(i) else {
+                return none();
+            };
+            let [a, b] = w.into;
+            let tan_h = scx_num::fmath::tan(0.5 * scx_num::fmath::acos(a.dot(b).clamp(-1.0, 1.0)));
+            if !(tan_h > 0.0 && tan_h.is_finite()) {
+                return none();
+            }
+            return Ok(Retried::clean(Some(Self::Strip {
+                start: w.start,
+                along: w.along,
+                into,
+                length: (w.end - w.start).dot(w.along),
+                back: size / tan_h,
+                ends: w.vertices,
+            })));
+        }
+        // a rim: a closed circle on a plane (`face`) square to its axis
+        let Some(e) = body.edge(edge) else {
+            return none();
+        };
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = e.shape()
+        else {
+            return none();
+        };
+        let ends = e.ends();
+        if ends[0] != ends[1] {
+            return none();
+        }
+        let (centre, axis) = (c.frame().origin(), Vec3::from(c.frame().z()));
+        let radius = c.radius().mm();
+        let zone = body.resolution().zone().mm();
+        let square = body.face(face).is_some_and(|f| match f.surface() {
+            Surface::Plane(p) => Vec3::from(p.frame().z()).cross(axis).length() <= zone / radius,
+            _ => false,
+        });
+        if !square {
+            return none();
+        }
+        // one contact stands for the whole rim only where its radius is the same all round:
+        // the other support turned about the rim's axis (a coaxial cylinder or cone, or a
+        // plane square to it), so the ball's section is the same at every station. A closed
+        // circle on a square plane alone does not make the other support turn about its axis.
+        let turned = crate::tight::faces_of(body, edge)
+            .and_then(|fs| fs.into_iter().find(|&f| f != face))
+            .and_then(|other| body.face(other))
+            .is_some_and(|f| crate::meridian::coaxial(f.surface(), centre, axis, zone));
+        if !turned {
+            return none();
+        }
+        // the contact on the face, at the edge's middle
+        let read = crate::trace::contact(
+            body,
+            edge,
+            &ask.size,
+            ask.section,
+            cx.doc.resolution().approx(),
+            budget,
+            cx.stop,
+        );
+        let read = match read {
+            Ok(read) => read,
+            Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+            // the station refused: not solved there, as [`crate::trace::At::Unsolved`]
+            Err(_) => Retried {
+                value: None,
+                retried: Some(Owed::PinRetry),
+            },
+        };
+        let retried = read.retried;
+        let band = read.value.and_then(|contact| {
+            let feet = contact.station.feet();
+            let foot = *contact
+                .faces
+                .iter()
+                .position(|&f| f == face)
+                .and_then(|i| feet.get(i))?;
+            let off = foot - centre;
+            let rho = (off - axis * off.dot(axis)).length();
+            Some(Self::Ring {
+                centre,
+                axis,
+                radii: [rho, radius],
+                ends,
+            })
+        });
+        Ok(Retried {
+            value: band,
+            retried,
+        })
+    }
+
+    /// The asked edge's vertices.
+    const fn ends(&self) -> &[VertexId; 2] {
+        match self {
+            Self::Strip { ends, .. } | Self::Ring { ends, .. } => ends,
+        }
+    }
+
+    /// Whether an edge of the face along `curve` over `interval`, from `ends[0]` to
+    /// `ends[1]`, runs inside the band more than `tol` from its sides: a straight edge in
+    /// either band, or in the ring a circle about an axis parallel to the ring's (a boss's
+    /// foot, coaxial or off the axis), wholly inside it: the full circle where its nearest
+    /// and farthest points from the axis are, else a part arc by its own (row PF5551, t2's
+    /// review 1218zz7). Any other edge is not read: a wall it stands is not judged here.
+    fn holds(&self, curve: &Curve, interval: Extent1d, [p, q]: [Point3; 2], tol: f64) -> bool {
+        let straight = crate::flat::line_of(curve, interval, tol).is_some();
+        match *self {
+            Self::Strip {
+                start,
+                along,
+                into,
+                length,
+                back,
+                ..
+            } => {
+                if !straight {
+                    return false;
+                }
+                // the edge's ends in the band's frame: along the asked edge from its start,
+                // and in along the face from the edge
+                let seen = |x: Point3| ((x - start).dot(along), (x - start).dot(into));
+                crosses_band(seen(p), seen(q), length, back, tol)
+            }
+            Self::Ring {
+                centre,
+                axis,
+                radii,
+                ..
+            } => {
+                let (lo, hi) = (radii[0].min(radii[1]) + tol, radii[0].max(radii[1]) - tol);
+                if lo >= hi {
+                    return false;
+                }
+                let from_axis = |x: Point3| {
+                    let d = x - centre;
+                    (d - axis * d.dot(axis)).length()
+                };
+                if straight {
+                    // the distance from the axis along the segment: greatest at an end,
+                    // least at the foot of the axis's perpendicular where that is on it
+                    let (a, b) = (from_axis(p), from_axis(q));
+                    let (pp, qq) = (p - centre, q - centre);
+                    let (pp, qq) = (pp - axis * pp.dot(axis), qq - axis * qq.dot(axis));
+                    let d = qq - pp;
+                    let dd = d.dot(d);
+                    let t = if dd > 0.0 {
+                        (-pp.dot(d) / dd).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let least = (pp + d * t).length();
+                    return least < hi && a.max(b) > lo;
+                }
+                let Curve::Circle(g) = curve else {
+                    return false;
+                };
+                // a circle about an axis parallel to the ring's, its centre `d` off it: its
+                // points stand from the axis between `|d - r|` and `d + r` (coaxial: `d` = 0)
+                if Vec3::from(g.frame().z()).cross(axis).length() > tol {
+                    return false;
+                }
+                let o = g.frame().origin() - centre;
+                let out = o - axis * o.dot(axis);
+                let (d, r) = (out.length(), g.radius().mm());
+                if (d - r).abs() > lo && d + r < hi {
+                    return true;
+                }
+                // not wholly in the band as a full circle: a part arc by its own extremes,
+                // its ends and the nearest and farthest points (along `out`) where it holds them
+                let full = interval.length() >= TAU - tol / r;
+                if full || d <= tol {
+                    return false;
+                }
+                let u = out * (1.0 / d);
+                let (x, y) = (Vec3::from(g.frame().x()), Vec3::from(g.frame().y()));
+                let mut t = scx_num::fmath::atan2(u.dot(y), u.dot(x));
+                if g.sense() == Sense::Reversed {
+                    t = -t;
+                }
+                let on_arc = |t: f64| {
+                    let s = t + TAU * ((interval.min() - t) / TAU).ceil();
+                    s <= interval.max()
+                };
+                let (mut least, mut most) = {
+                    let (a, b) = (from_axis(p), from_axis(q));
+                    (a.min(b), a.max(b))
+                };
+                if on_arc(t) {
+                    most = d + r;
+                }
+                if on_arc(t + core::f64::consts::PI) {
+                    least = (d - r).abs();
+                }
+                least > lo && most < hi
+            }
+        }
+    }
 }
 
 /// Whether the segment from `a` to `b` (each `(along, in)`) passes inside the band
@@ -9717,7 +9955,9 @@ fn once(
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
     // a convex round whose rail leaves its face into the material, beyond a wall (the pin's
     // `RoundIntoMaterial`, PF1375): refused before any overflow is built
-    into_material(body, plan, asks, budget, cx)?;
+    if let Some(owed) = into_material(body, plan, asks, budget, cx)? {
+        cx.scratch.owe(owed, None);
+    }
     // a concave round wider than the face it rolls off, whose far edge is sharp and convex:
     // the ball rolls on that edge (row LP1-NG2), built whole; a decided roll whose region is
     // refused falls through to the routed path owing ScxRetry (RD72, `on_edge` module docs)
