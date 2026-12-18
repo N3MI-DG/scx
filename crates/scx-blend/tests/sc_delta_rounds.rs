@@ -211,31 +211,61 @@ fn added(body: &Brep, picks: &[[f64; 3]], r: f64, case: &str) -> f64 {
 }
 
 /// `crates/kernel-solidcore/src/fillet_hole_corner_tests.rs::rounds_picked_with_a_corner_over_a_hole_build_as_each_alone`:
-/// the window's floor corner over the bore, rounded 16, carries on past the bore (less than a
-/// whole round, more than half); picked with the window's other floor corner, and with its
-/// other three corners, each adds what it adds alone: the others a whole round each,
-/// `16^2 (1 - pi/4)` over the plate's 20.
+/// the window's floor corner over the bore, rounded 16, carries the bore up through its fill:
+/// it adds a whole round, `16^2 (1 - pi/4)` over the plate's 20, less the fill over the bore's
+/// disc (the fill's height `16 - sqrt(16^2 - (56 - x)^2)` at `x`, integrated over the disc).
+/// Picked with the window's other floor corner, with the ceiling corner above it (row PF5094:
+/// the bore's walls ran on across the window and cut that round's fill too) and with its other
+/// three corners, each adds what it adds alone: the others a whole round each.
 #[test]
-#[ignore = "PF5094: four window corners with one over the bore add less than each alone"]
 fn rounds_picked_with_a_corner_over_a_hole_build_as_each_alone() {
     let body = plate_with_hole_by_a_corner();
     let r = 16.0;
     let by_hole = [40.0, 5.0, 25.0];
     let whole = (1.0 - FRAC_PI_4) * r * r * 20.0;
+    // x = 45.54 + 3.4 sin(t): the chord 2 (3.4 cos t), dx = 3.4 cos t dt; Simpson's rule
+    // on the smooth integrand over -pi/2..pi/2
+    let (c, a) = (45.54, 3.4);
+    let height = |x: f64| {
+        let across = 40.0 + r - x;
+        r - (r * r - across * across).sqrt()
+    };
+    let n = 2000;
+    let step = PI / f64::from(n);
+    let over_bore = (0..=n)
+        .map(|i| {
+            let t = -FRAC_PI_2 + step * f64::from(i);
+            let w = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            let cos = fmath::cos(t);
+            w * height(c + a * fmath::sin(t)) * 2.0 * a * a * cos * cos
+        })
+        .sum::<f64>()
+        * step
+        / 3.0;
     let alone = added(&body, &[by_hole], r, "alone");
     assert!(
-        alone > 0.5 * whole && alone < whole - 1.0,
-        "{alone} of {whole}"
+        (alone - (whole - over_bore)).abs() < 1e-6 * vol(&body),
+        "alone {alone}, expected {whole} - {over_bore}"
     );
     let others = [[170.0, 5.0, 25.0], [40.0, 5.0, 100.0], [170.0, 5.0, 100.0]];
-    for n in [1, 3] {
+    for (case, picked) in [
+        ("floor corner", &others[..1]),
+        ("ceiling corner above", &others[1..2]),
+        ("three corners", &others[..]),
+    ] {
         let mut picks = vec![by_hole];
-        picks.extend(others.iter().take(n));
-        let got = added(&body, &picks, r, &format!("{n} others"));
-        let want = alone + whole * n as f64;
+        picks.extend_from_slice(picked);
+        let got = added(&body, &picks, r, case);
+        let want = alone + whole * picked.len() as f64;
         assert!(
             (got - want).abs() < 1e-6 * vol(&body),
-            "{n}: added {got}, expected {want}"
+            "{case}: added {got}, expected {want}"
         );
     }
 }

@@ -77,8 +77,10 @@
 //! cut filled (as the pin fills it) is the kept feature, a hole open to the outside. A cut
 //! that runs on through the body (its faces reach the support again, a hole through the
 //! floor) is not sealed: its walls, upright on a plane, run on through the fill, as
-//! `R0 \ (C \ B)` with `C` its footprint's prism through everything ([`Through`], row
-//! `PF2614`; the pin sections its sheet by a cut's walls whatever lies past them). A constant
+//! `R0 \ (C \ B)` with `C` its footprint's prism through the body and, on the fill's side,
+//! just past the fills of the rounds rolling on its support ([`Through`], row `PF2614`; the
+//! pin sections those rounds' sheets by a cut's walls whatever lies past them, and no other
+//! round's: a round across the air the hole opens into keeps its fill, row `PF5094`). A constant
 //! round's through cut astride its contact line, its near side inside the strip, is kept the
 //! same way (row `PF2660`): the walls section the sheet wherever they cross it, so the set is
 //! the round less its fill over the part of the footprint short of the contact line. Any other
@@ -193,7 +195,8 @@ struct Feature {
 /// A cut in a concave round's band that runs on through the body (a hole whose faces, from
 /// its walls, reach the support again; PF2614): its walls, planes and cylinders along the
 /// support's normal, continued through the round's fill. The kept set is `R0 \ (C \ B)`,
-/// `C` the footprint's prism through everything: the round less its fill over the cut, the
+/// `C` the footprint's prism through the body and past the fills of the rounds rolling on the
+/// support (no further, row `PF5094`): the round less its fill over the cut, the
 /// pin's sheet sectioned by the cut's walls (`keep_features_in_bands` takes every inner loop
 /// of a cut, its walls alone).
 struct Through {
@@ -1958,9 +1961,31 @@ pub(crate) fn blend_kept(
             .map(|c| (c - o).dot(up).abs())
             .fold(0.0, f64::max)
             + whole.max_length();
+        // on the fill's side the prism ends past the fills of the rounds that roll on the
+        // support, not past the body: the pin sections only their sheets by the cut's walls,
+        // and a round on another face across the air the cut opens into keeps its fill
+        // (row PF5094: a hole through a window's floor under the floor corner's round, the
+        // ceiling corner above it rounded too)
+        let heights: Vec<f64> = made
+            .iter()
+            .filter(|m| {
+                body.edge(m.edge())
+                    .is_some_and(|e| e.fins().any(|fin| fin.face == f.support))
+            })
+            .filter_map(|m| at.face(m.face()).and_then(scx_brep::Face::bounding_box))
+            .flat_map(corners)
+            .map(|c| (c - o).dot(up))
+            .collect();
+        let (lo, hi) = heights.iter().fold((0.0, 0.0), |(lo, hi): (f64, f64), &h| {
+            (lo.min(h), hi.max(h))
+        });
+        let span = if hi + lo >= 0.0 {
+            Span::new(Length::from_mm(-reach), Length::from_mm(hi))
+        } else {
+            Span::new(Length::from_mm(lo), Length::from_mm(reach))
+        };
         let region = Region::new(segs.clone(), Vec::new(), cx.doc.resolution())
             .map_err(|e| refuse(f.support)(KeepError::Make(e.into())))?;
-        let span = Span::new(Length::from_mm(-reach), Length::from_mm(reach));
         let column = extrude(&region, frame, span, cx)
             .map_err(|e| refuse(f.support)(KeepError::Make(e)))?
             .body;
