@@ -137983,3 +137983,13 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - sampled: none. retries: none. slow-downs: none added (a law screw's carry adds no more spans than the step route
   plus one per law angle crossed; not measured: no corpus case carries a law screw). splits: none (the law/no-law choice is
   made up front from the definition; both are the screw's definition exactly).
+- Slice 6 (review 1218zz63): a span is read on the law stretch after its lower station (`RadialLaw::segment_after`),
+  which holds only where every law angle inside the turn is a station. `Screw::new` and `turned_by_law` station them,
+  but a stored screw is read through `Screw::stationed` with its stations as written: stations
+  `[0.125.next_down(), 0.126]` under a law rising 0.001 over [0.125, 0.126] read the endpoint at radius 5 where the
+  law gives 5.001. `Unstationed::stationed` now refuses a law angle strictly inside the turn that no station equals
+  (`ProceduralError::UnstationedBreak { angle }`, `procedural_unstationed_break`, `Refused`): one walk over the two
+  sorted lists, exact equality (`-0.0` holds `0.0`), angles at or outside the turn's ends free; never inserted (that
+  would change a stored turn's parameterization). Tests: scx-surface `stored_stations_missing_a_law_break_are_refused`,
+  scx-record `a_stored_screw_missing_a_law_break_is_refused` (the record refused; `[lo, 0.125, 0.126]` reads in text
+  and binary with the endpoint at `5 + offset(0.126)`, lo one float below 0.125 or 0.12499999).

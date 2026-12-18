@@ -526,6 +526,28 @@ struct Unstationed {
     radial: Vec3,
 }
 
+/// The first of the law's ascending `angles` strictly inside the ascending `stations`' turn
+/// that no station equals (exactly, so `-0.0` holds `0.0`): a span over it would read the
+/// law's two stretches as one ([`RadialLaw::segment_after`]). Angles outside the turn are
+/// free. One walk over both lists.
+fn unstationed_break(angles: &[f64], stations: &[f64]) -> Option<f64> {
+    let (&lo, &hi) = (stations.first()?, stations.last()?);
+    let mut at = stations.iter().copied().peekable();
+    for &a in angles {
+        if a <= lo {
+            continue;
+        }
+        if a >= hi {
+            break;
+        }
+        while at.next_if(|&t| t < a).is_some() {}
+        if at.peek() != Some(&a) {
+            return Some(a);
+        }
+    }
+    None
+}
+
 impl Unstationed {
     /// The checked motion.
     fn new(
@@ -597,6 +619,11 @@ impl Unstationed {
             return Err(ProceduralError::TooFine {
                 spans: stations.len() - 1,
             });
+        }
+        if let Some(angle) =
+            (self.law.as_ref()).and_then(|l| unstationed_break(l.angles(), &stations))
+        {
+            return Err(ProceduralError::UnstationedBreak { angle });
         }
         let gap = self.gap(&stations);
         if !gap.total.is_finite() {
@@ -1862,6 +1889,68 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Review 1218zz63: stored stations `[0.125.next_down(), 0.126]` leave out the law's
+    /// break at 0.125, where its rise of 0.001 over `[0.125, 0.126]` starts; the one span
+    /// read from its lower station was held, so the endpoint's radius was 5, not the law's
+    /// 5.001. `Screw::stationed` refuses such stations, naming the angle (a law angle in the
+    /// turn compared exactly, `-0.0` holding `0.0`; angles at or outside the turn's ends are
+    /// free). With the break stationed (`[lo, 0.125, 0.126]`, `lo` one float below or
+    /// `0.12499999`) the endpoint's radius is `5 + law.offset(0.126)`.
+    #[test]
+    fn stored_stations_missing_a_law_break_are_refused() {
+        let b = 0.125_f64;
+        let law = RadialLaw::new(Vec3::X, vec![b, 0.126], vec![0.0, 0.001]).unwrap();
+        let at = |law: &RadialLaw, stations: Vec<f64>| {
+            Screw::stationed(
+                Point3::ORIGIN,
+                UnitVec3::Z,
+                2.0,
+                Some(law.clone()),
+                stations,
+            )
+        };
+        assert_eq!(
+            at(&law, vec![b.next_down(), 0.126]).unwrap_err(),
+            ProceduralError::UnstationedBreak { angle: b }
+        );
+        let e = at(&law, vec![0.124_999_99, 0.126]).unwrap_err();
+        assert_eq!(
+            (e.name(), e.kind()),
+            (
+                "procedural_unstationed_break",
+                scx_num::error::ErrorKind::Refused
+            )
+        );
+        let p = Point3::new(5.0, 0.0, 0.0);
+        let want = 5.0 + law.offset(0.126);
+        assert!((want - 5.001).abs() <= 1e-12, "{want}");
+        for lo in [b.next_down(), 0.124_999_99] {
+            let s = at(&law, vec![lo, b, 0.126]).unwrap();
+            let q = s.eval(0.126, p);
+            let r = fmath::hypot(q.x, q.y);
+            assert!((r - want).abs() <= 1e-12, "{lo}: {r} against {want}");
+            let q = s.eval(b, p);
+            assert!((fmath::hypot(q.x, q.y) - 5.0).abs() <= 1e-12, "{lo}");
+        }
+        // angles at or outside the turn's ends are free; a negative zero holds a zero angle
+        let wide = RadialLaw::new(Vec3::X, vec![-1.0, 0.0, 0.5, 1.0], vec![0.0; 4]).unwrap();
+        for ok in [
+            vec![-0.0, 0.25, 0.5],
+            vec![0.0, 0.5, 0.75],
+            vec![-0.5, -0.0, 0.5],
+        ] {
+            assert!(at(&wide, ok.clone()).is_ok(), "{ok:?}");
+        }
+        assert_eq!(
+            at(&wide, vec![-0.5, -0.25, 0.25]).unwrap_err(),
+            ProceduralError::UnstationedBreak { angle: 0.0 }
+        );
+        assert_eq!(
+            at(&wide, vec![-0.0, 0.25, 0.75]).unwrap_err(),
+            ProceduralError::UnstationedBreak { angle: 0.5 }
+        );
     }
 
     /// Review 1218zz48: the cap holds across every stretch of both ends before any span is

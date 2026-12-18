@@ -190,6 +190,12 @@ pub enum ProceduralError {
     Law,
     /// A screw of no pitch and no law: that is a [`Revolution`]. `Refused`.
     ZeroPitch,
+    /// A screw's stations leave out an angle of its radial law inside its turn, so a span
+    /// would run across the law's break on one stretch. `Refused`.
+    UnstationedBreak {
+        /// The law's angle, strictly inside the turn, that no station holds.
+        angle: f64,
+    },
     /// The resolution needs more spans of a screw's turn, or more control points of its
     /// net, than are built. `Exhausted`.
     TooFine {
@@ -297,6 +303,7 @@ impl ProceduralError {
             | Self::Flat
             | Self::Law
             | Self::ZeroPitch
+            | Self::UnstationedBreak { .. }
             | Self::Corner { .. }
             | Self::EndScale { .. }
             | Self::NotAsStated { .. }
@@ -326,6 +333,7 @@ impl ProceduralError {
             Self::Net(_) => "procedural_net",
             Self::Law => "procedural_law",
             Self::ZeroPitch => "procedural_zero_pitch",
+            Self::UnstationedBreak { .. } => "procedural_unstationed_break",
             Self::TooFine { .. } => "procedural_too_fine",
             Self::Inexact { .. } => "procedural_not_exact",
             Self::Fit(_) => "procedural_fit",
@@ -365,6 +373,10 @@ impl fmt::Display for ProceduralError {
             Self::Net(_) => f.write_str("the procedural surface's net could not be built"),
             Self::Law => f.write_str("the radial law is not a usable law for the screw"),
             Self::ZeroPitch => f.write_str("a screw with no pitch and no law is a revolution"),
+            Self::UnstationedBreak { angle } => write!(
+                f,
+                "the screw's stations leave out its radial law's angle {angle} inside the turn"
+            ),
             Self::TooFine { spans } => {
                 write!(
                     f,

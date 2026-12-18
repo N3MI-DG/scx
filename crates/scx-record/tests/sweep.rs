@@ -35,7 +35,10 @@ use scx_record::{
     ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer, encode,
     write_text,
 };
-use scx_surface::{Definition, Motion, NetProof, Procedural, RadialLaw, Screw, Surface, Sweep};
+use scx_surface::{
+    Definition, Motion, NetProof, Procedural, ProceduralError, RadialLaw, Screw, Surface,
+    SurfaceError, Sweep,
+};
 use scx_testkit::bodies::Kind;
 
 fn bin<T: Record>(v: &T) -> Vec<u8> {
@@ -274,6 +277,58 @@ fn a_definition_that_does_not_build_is_refused() {
             e.cause
         );
         assert_eq!(e.kind(), ErrorKind::Refused, "{what}");
+    }
+}
+
+/// Review 1218zz63's record: the line sweep on a screw whose law rises 0.001 over
+/// `[0.125, 0.126]`, its stations `0.125.next_down()` and 0.126 leaving out the break at
+/// 0.125. It read back with the endpoint's radius 5, where the law gives 5.001; it is
+/// refused, naming the angle. The same record with the break stationed (`lo` one float
+/// below it, or 0.12499999) reads, in text and binary, with the endpoint at the law's radius.
+#[test]
+fn a_stored_screw_missing_a_law_break_is_refused() {
+    let (g, range) = line();
+    let law = RadialLaw::new(Vec3::X, vec![0.125, 0.126], vec![0.0, 0.001]).unwrap();
+    let want = 5.0 + law.offset(0.126);
+    assert!((want - 5.001).abs() <= 1e-12, "{want}");
+    for lo in [0.125_f64.next_down(), 0.124_999_99] {
+        let stationed = Screw::stationed(
+            Point3::ORIGIN,
+            scx_num::vector3d::UnitVec3::Z,
+            2.0,
+            Some(law.clone()),
+            vec![lo, 0.125, 0.126],
+        )
+        .unwrap();
+        let s = surface(&g, range, stationed);
+        let text = txt(&s);
+        let (head, last) = text.trim_end().rsplit_once('\n').unwrap();
+        assert_eq!(last, format!("3 {lo:?} 0.125 0.126"), "{lo}");
+        let missing = format!("{head}\n2 {lo:?} 0.126\n");
+        let e = from_txt::<Surface>(&missing).unwrap_err();
+        assert!(
+            matches!(
+                &e.cause,
+                ReadCause::Surface(b) if **b == SurfaceError::Procedural(
+                    ProceduralError::UnstationedBreak { angle: 0.125 }
+                )
+            ),
+            "{lo}: {:?}",
+            e.cause
+        );
+        assert_eq!(e.kind(), ErrorKind::Refused, "{lo}");
+        for read in [
+            from_txt::<Surface>(&text).unwrap(),
+            from_bin::<Surface>(&bin(&s)).unwrap(),
+        ] {
+            let Surface::Procedural(p) = read else {
+                unreachable!()
+            };
+            // `theta(t_i) = t_i`: the net's parameter at the last station is its angle
+            let q = p.point(Point2::new(0.126, 0.0));
+            let r = scx_num::fmath::hypot(q.x, q.y);
+            assert!((r - want).abs() <= 1e-12, "{lo}: {r} against {want}");
+        }
     }
 }
 
