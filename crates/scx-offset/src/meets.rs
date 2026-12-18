@@ -409,13 +409,43 @@ pub(crate) fn meet_surface(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Meet, OffsetSurfaceError> {
-    let s = face.surface();
+    // A torus whose neighbour's offset parts from its own past a side of its tube's end (a `v`
+    // side) continues Ruled there, as a net does: the pin continues every face it extends Ruled
+    // (`extended_by_margin`) and keeps a torus as itself only for a Natural ask
+    // (`analytic_extended_sides`). Asked Ruled, the pin turns a torus's sides round its axis on
+    // the torus itself (`revolution_turned_on`, the `u` sides) and extends only its tube's
+    // sides as asked, straight along their end tangents (`Surface::extended_in_turn`, #32441).
+    // So a torus parted only round its axis stays the exact torus below; one parted past its
+    // tube's end takes the net's route on its exact NURBS image, in the same `uv` (row PF5101:
+    // a hole's rim round that takes up the hole's side continues straight down past its tube's
+    // end to the offset floor), its `u` sides on the torus: over a whole turn where the face
+    // spans more than half of one ([`round_the_axis`]), else grown by at most a quarter of the
+    // turn it leaves open (below).
+    let torus_net;
+    let ruled_torus = matches!(face.surface(), Surface::Torus(_))
+        && along.mm() != 0.0
+        && !ruled
+        && extension_margins(face, distances, zone).is_some_and(|m| m.parted[2] || m.parted[3]);
+    let s = if ruled_torus {
+        let fb = round_the_axis(face.uv_box().ok_or(OffsetSurfaceError::NoBox)?);
+        let net = face.surface().to_nurbs(&fb).map_err(surface_error)?;
+        // a whole turn keeps its period, so the face's seam lies on the net's: proved on the
+        // net's own end rows ([`NurbsSurface::with_period`]), since the face's box spans a turn
+        // only to its rounding (1 + 2e-15 on row PF5101's rim round), not the domain's exact
+        // length [`closed_where_base_is`] asks for
+        let closed = closed_where_closes(net, [true; 2]);
+        torus_net = Surface::Nurbs(Arc::new(closed));
+        &torus_net
+    } else {
+        face.surface()
+    };
     // The executive lets in no other procedural face (`join::kinds`).
     if matches!(s, Surface::Procedural(_)) {
         let made = moved_round(face, along, distances, aim, budget, stop)?;
         return Ok(made.map_or_else(Meet::No, Meet::Round));
     }
     if let Surface::Nurbs(n) = s
+        && !ruled_torus
         && along.mm() != 0.0
         && let Some((net, bound)) = canal_offset(face, n, along, distances, (zone, ruled, room))
     {
@@ -430,14 +460,14 @@ pub(crate) fn meet_surface(
         });
     }
     let (base, over, regular, owed) = match s {
-        Surface::Nurbs(_) if along.mm() != 0.0 => {
+        Surface::Nurbs(n) if along.mm() != 0.0 => {
             let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
             // A net its certificate proves a plane, cylinder, cone, sphere or torus over its
             // box continues as itself, whatever is asked (row PF1512, the pin's
             // `analytic_extended_sides`): decided once, before anything is extended.
             let acc = Accuracy::new(Length::from_mm(zone)).ok_or(OffsetSurfaceError::NoBox)?;
-            let analytic =
-                scx_surface::continuation_for(s, fb, ContinueAs::Ruled, acc, budget, stop)
+            let analytic = !ruled_torus
+                && scx_surface::continuation_for(s, fb, ContinueAs::Ruled, acc, budget, stop)
                     .map_err(surface_error)?
                     == ContinueAs::Natural;
             let (base, to, owed) = if analytic {
@@ -488,9 +518,60 @@ pub(crate) fn meet_surface(
                 // shell (PF3232). Over the gap's width (6.8e-4 there) the two continuations
                 // were measured to differ by up to 3.3e-7, under the zone; the carried edge's
                 // record is measured off the grown net either way (`crate::stations`).
-                let parted = m.map_or([false; 4], |m| m.parted);
-                let (grown, to, mut owed) =
-                    scx_surface::extend_ruled_past(s, fb, margins, parted, budget, stop);
+                let mut parted = m.map_or([false; 4], |m| m.parted);
+                // a torus's sides round its axis are turned on the torus, never Ruled (the
+                // pin's `revolution_turned_on`): Natural growth of its exact image stays on it,
+                // row by row. A whole turn has no side there: the net repeats along it, and its
+                // seam is no edge to continue past
+                let mut margins = margins;
+                if ruled_torus {
+                    (parted[0], parted[1]) = (false, false);
+                    if n.param_domain(ParamAxis::U).period().is_some() {
+                        (margins.u_min, margins.u_max) = (0.0, 0.0);
+                    }
+                    if n.param_domain(ParamAxis::V).period().is_some() {
+                        (margins.v_min, margins.v_max) = (0.0, 0.0);
+                        (parted[2], parted[3]) = (false, false);
+                    }
+                }
+                // a torus widened to a whole turn round its axis is grown from that turn
+                let grow = if ruled_torus { round_the_axis(fb) } else { fb };
+                let (mut grown, mut to, mut owed) =
+                    scx_surface::extend_ruled_past(s, grow, margins, parted, budget, stop);
+                // a partial turn round the axis (half a turn or less: a wider face is a whole
+                // turn, [`round_the_axis`]) is turned on by at most a quarter of the turn it
+                // leaves open, each side (the pin's `revolution_turned_on`, `Frame::quarter`),
+                // so the grown image never wraps onto itself: grown by the side margins alone
+                // a lobe's rim torus (0.854 of a turn, 1.89 past each side) went round more
+                // than once and its edges found the other turn
+                if ruled_torus && n.param_domain(ParamAxis::U).period().is_none() {
+                    let quarter = 0.25 * (1.0 - (fb.x_max() - fb.x_min())).max(0.0);
+                    to = Extent2d::from_bounds(
+                        to.x_min().max(fb.x_min() - quarter),
+                        to.y_min(),
+                        to.x_max().min(fb.x_max() + quarter),
+                        to.y_max(),
+                    )
+                    .unwrap_or(fb);
+                    // and the grown image is cut there (an exact split): its Natural rows
+                    // round the axis run on past the box, round the turn again and again
+                    // (row PF5101's lobes, before they were a whole turn: u -2.4..4.5), where the new edges would
+                    // find a second turn
+                    if let Surface::Nurbs(g) = &grown {
+                        let d = g.domain();
+                        let keep = Extent2d::from_bounds(
+                            to.x_min().max(d.x_min()),
+                            d.y_min(),
+                            to.x_max().min(d.x_max()),
+                            d.y_max(),
+                        )
+                        .unwrap_or(d);
+                        let cut = g
+                            .restrict(&keep)
+                            .map_err(|e| surface_error(SurfaceError::from(e)))?;
+                        grown = Surface::Nurbs(Arc::new(cut));
+                    }
+                }
                 // The parted sides are read at stations, not proved (row PF2977).
                 if m.is_some_and(|m| m.parted_read) {
                     owed.push(Owed::PartedSampled);
@@ -542,7 +623,16 @@ pub(crate) fn meet_surface(
     if !(taken && o.bound() <= aim) {
         return Ok(Meet::No(NetWhy::Uncertified));
     }
-    let net = Surface::Nurbs(Arc::new(closed_where_base_is(o.net(), &base, o.over())));
+    // a torus's fitted net closes where its exact image does (proved on the fitted net's own
+    // end rows, as above)
+    let net = match (ruled_torus, s) {
+        (true, Surface::Nurbs(n)) => closed_where_closes(
+            o.net().clone(),
+            [ParamAxis::U, ParamAxis::V].map(|a| n.param_domain(a).period().is_some()),
+        ),
+        _ => closed_where_base_is(o.net(), &base, o.over()),
+    };
+    let net = Surface::Nurbs(Arc::new(net));
     Ok(Meet::Net {
         net,
         exact: made.surface.clone(),
@@ -658,6 +748,37 @@ fn closed_where_base_is(net: &NurbsSurface<3>, base: &Surface, over: Extent2d) -
         let whole = own.period() == Some(len);
         if net.period(axis).is_none()
             && whole
+            && let Ok(closed) = net.clone().with_period(axis)
+        {
+            net = closed;
+        }
+    }
+    net
+}
+
+/// A parted torus face's box `fb` round its axis (`u`) as the pin's shell takes it: a face
+/// spanning more than half a turn is widened to a whole turn, its ends in the middle of the
+/// turn it leaves open (`shell_seams::placement_with`: an open revolution of more than 180
+/// degrees has its domain widened to 360 and its seam turned into the middle of the gap its
+/// loops leave, #25686), so `revolution_turned_on` finds its sides round the axis closed and
+/// grows them not at all; a narrower face keeps its box (its sides grown by at most a quarter
+/// of the turn it leaves open, `Frame::quarter`). The pin's own test, on the face's span, so
+/// chosen up front. A box a turn wide (to its rounding) is `fb`.
+fn round_the_axis(fb: Extent2d) -> Extent2d {
+    let open = 1.0 - (fb.x_max() - fb.x_min());
+    if open <= 0.0 || open >= 0.5 {
+        return fb;
+    }
+    let to = fb.x_max() + 0.5 * open;
+    Extent2d::from_bounds(to - 1.0, fb.y_min(), to, fb.y_max()).unwrap_or(fb)
+}
+
+/// `net` with a period along each axis `along` names where [`NurbsSurface::with_period`]
+/// proves its two end rows one curve; elsewhere as it is.
+fn closed_where_closes(mut net: NurbsSurface<3>, along: [bool; 2]) -> NurbsSurface<3> {
+    for (axis, ask) in [ParamAxis::U, ParamAxis::V].into_iter().zip(along) {
+        if ask
+            && net.period(axis).is_none()
             && let Ok(closed) = net.clone().with_period(axis)
         {
             net = closed;
