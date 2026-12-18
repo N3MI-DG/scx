@@ -9,8 +9,8 @@
 //!
 //! - **A.** The determinant in floats, its sign returned when it clears the static bound
 //!   (`ccwerrboundA`, `iccerrboundA`, `o3derrboundA`). The bound assumes no product
-//!   underflows, so a determinant whose magnitude sum is below [`FILTER_FLOOR`] skips this
-//!   stage.
+//!   underflows. Skip this stage below [`FILTER_FLOOR`], scaled by the possible
+//!   amplification of underflow in an intermediate product.
 //! - **B.** The determinant of the rounded coordinate differences, exactly, in double
 //!   expansions on the stack; its sign when it clears `ccwerrboundB` / `iccerrboundB` /
 //!   `o3derrboundB`, or when every difference was exact.
@@ -41,6 +41,17 @@ const EPS: f64 = f64::EPSILON / 2.0;
 /// Below this magnitude sum a product may have underflowed, so the static filter's bound
 /// does not hold and the exact path decides.
 pub const FILTER_FLOOR: f64 = 1e-250;
+
+/// Minimum permanent for a filter that multiplies two products together
+/// or a product by another difference. An underflow can lose at most a
+/// least subnormal in a product. In either determinant, even 64 such errors
+/// multiplied by twice this scale are below EPS^2 times the accepted
+/// permanent (128 * 2^-1074 < 1e-250 * 2^-106). The extra 32 EPS^2 in
+/// each bound leaves room for this in both the determinant and permanent.
+/// Overflow of the scale sends the decision to the exact path.
+fn product_floor(a: f64, b: f64, c: f64) -> f64 {
+    FILTER_FLOOR * (1.0 + a + b + c)
+}
 
 /// The sign of the orientation of `a`, `b`, `c`: `Greater` when `c` lies left of the
 /// directed line from `a` to `b` (the three counter-clockwise), `Less` when right, `Equal`
@@ -121,8 +132,13 @@ pub fn incircle(a: Point2, b: Point2, c: Point2, d: Point2) -> Ordering {
     let permanent = (bdxcdy.abs() + cdxbdy.abs()) * alift
         + (cdxady.abs() + adxcdy.abs()) * blift
         + (adxbdy.abs() + bdxady.abs()) * clift;
-    let bound = (10.0 + 96.0 * EPS) * EPS * permanent;
-    if permanent >= FILTER_FLOOR && permanent.is_finite() {
+    // A cross product can underflow before multiplication by a lift.
+    // The converse matters too: a square can underflow before multiplication
+    // by a cross product. The sum of lifts bounds either multiplier (use
+    // 2 |xy| <= x^2 + y^2). See `product_floor`.
+    let floor = product_floor(alift, blift, clift);
+    let bound = (10.0 + 128.0 * EPS) * EPS * permanent;
+    if permanent >= floor && permanent.is_finite() {
         if det > bound {
             return Ordering::Greater;
         }
@@ -214,8 +230,10 @@ pub fn orient3d(a: Point3, b: Point3, c: Point3, d: Point3) -> Ordering {
     let permanent = (bdxcdy.abs() + cdxbdy.abs()) * adz.abs()
         + (cdxady.abs() + adxcdy.abs()) * bdz.abs()
         + (adxbdy.abs() + bdxady.abs()) * cdz.abs();
-    let bound = (7.0 + 56.0 * EPS) * EPS * permanent;
-    if permanent >= FILTER_FLOOR && permanent.is_finite() {
+    // Here a rounded xy product is multiplied by a z difference.
+    let floor = product_floor(adz.abs(), bdz.abs(), cdz.abs());
+    let bound = (7.0 + 88.0 * EPS) * EPS * permanent;
+    if permanent >= floor && permanent.is_finite() {
         if det > bound {
             return Ordering::Greater;
         }
@@ -905,5 +923,26 @@ mod tests {
         assert!(cross_is_zero(o, o, Vec3::new(1.0, 2.0, 3.0)));
         assert!(cross_is_zero(o, tiny, Vec3::new(0.0, 0.0, 0.0)));
         assert_eq!(dot_sign(o, o, Vec3::new(1.0, 2.0, 3.0)), Ordering::Equal);
+    }
+
+    #[test]
+    fn a_tiny_product_can_decide_the_sign_after_scaling() {
+        let pow = |e| crate::fmath::powi(2.0, e);
+        let s = pow(-600);
+        // s*s rounds to zero. The first term is 2^-400, larger than
+        // the negative third term -2^-600. The second is positive.
+        let (a, b, c, d) = (p(0.0, pow(400)), p(s, 0.0), p(pow(-200), s), p(0.0, 0.0));
+        assert_eq!(incircle_exact(a, b, c, d), Ordering::Greater);
+        assert_eq!(incircle(a, b, c, d), Ordering::Greater);
+        assert_eq!(incircle(a, c, b, d), Ordering::Less);
+
+        // The determinant is 2^700 * s*s - s = 2^-500 - 2^-600.
+        let a = q3(0.0, 1.0, pow(700));
+        let b = q3(s, 0.0, 0.0);
+        let c = q3(0.0, s, 1.0);
+        let d = q3(0.0, 0.0, 0.0);
+        assert_eq!(orient3d_exact(a, b, c, d), Ordering::Greater);
+        assert_eq!(orient3d(a, b, c, d), Ordering::Greater);
+        assert_eq!(orient3d(a, c, b, d), Ordering::Less);
     }
 }
