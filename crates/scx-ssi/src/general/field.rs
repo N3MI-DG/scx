@@ -165,7 +165,11 @@
 //!   zeros are. The quotient alone would read that second zero as a crossing (rig 1207's
 //!   corner fill beside F10's pole). Where the proofs do not certify the piece, it is traced
 //!   by the quotient as above, its ends proved or refused; the route is chosen once, by the
-//!   proofs, never after a trace.
+//!   proofs, never after a trace. A square with another edge on the field side to its
+//!   rounding (a net side's rim or meridian lying in the field side, as a revolution cut by
+//!   a plane through its axis along a meridian) is not: that edge is a curve of both
+//!   surfaces, with length, which the rim run answers (row PF1859); the valley proofs would
+//!   read it as a strip along a rim, at the depth limit, collapsed into the pole.
 //!
 //! Every other square within the coincidence that is not a graph (the surfaces run tangent
 //! within it, or touch to a higher order) is [`SsiError::Unresolved`].
@@ -5450,8 +5454,12 @@ pub(super) fn traced(
         // Settling a flat edge raises the bound by what it moved (`flat.rs`).
         let settled = g.err.to_bits() != err.to_bits();
         // PF5474: a square on a net pole whose pole lies on the field side is classified on
-        // the undivided field first (module docs, "Net pole").
-        let undivided = at_poles(&uv).any(|k| zero_edge(&g, k)).then(|| g.clone());
+        // the undivided field first (module docs, "Net pole"), where the pole is the only
+        // edge of the square on the field side: an edge with length there (a rim or meridian
+        // on both surfaces) is a curve the rim run answers, as before.
+        let undivided = (at_poles(&uv).any(|k| zero_edge(&g, k))
+            && (0..4).all(|k| at_poles(&uv).any(|p| p == k) || !zero_edge(&g, k)))
+        .then(|| g.clone());
         let pole_h = at_poles(&uv).find_map(|k| {
             let (h, runs) = off_pole(&g, k)?;
             (runs || run_to(k)).then_some(h)

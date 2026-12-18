@@ -138,3 +138,114 @@ fn a_crossing_through_a_pole_on_the_field_side_stays_a_crossing() {
         }
     }
 }
+
+/// The points of every branch at 201 parameters.
+fn points(t: &Traced) -> Vec<[f64; 3]> {
+    t.branches
+        .iter()
+        .flat_map(|b| {
+            let (lo, hi) = b.curve.knot_vector().ends();
+            let over = Extent1d::new(lo, hi).unwrap();
+            (0..=200).map(move |i| {
+                let p = b
+                    .curve
+                    .point(over.evaluate(f64::from(i) / 200.0), Approach::Above)
+                    .unwrap();
+                [p[0], p[1], p[2]]
+            })
+        })
+        .collect()
+}
+
+/// The fan's point at `x` along its far segment and `d` from the pole.
+fn at(x: f64, d: f64) -> [f64; 3] {
+    [d * x, d, 0.0]
+}
+
+fn dist(p: [f64; 3], q: [f64; 3]) -> f64 {
+    let [a, b, c] = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    (a * a + b * b + c * c).sqrt()
+}
+
+/// A rim of the fan lying on the plane beside the pole (`z = d (x + 1) / 2`: the side x = -1
+/// on the plane, as a revolution's bounding meridian on a plane through its axis, the
+/// joined sweep past a bend's axis): that side is a curve of both surfaces, the rim run from
+/// the pole to (-1, 1, 0), never a strip collapsed into the pole. Every other column rises
+/// from the pole, so the rim is the whole answer.
+#[test]
+fn a_rim_on_the_field_side_beside_a_pole_is_its_rim_run() {
+    for flip in [false, true] {
+        let t = cut(&fan(|x, d| 0.5 * d * (x + 1.0), flip));
+        let ps = points(&t);
+        assert!(!ps.is_empty(), "flip {flip}: {t:?}");
+        for p in &ps {
+            assert!(
+                p[2].abs() < 1e-6 && (p[0] + p[1]).abs() < 1e-6,
+                "flip {flip}: {p:?}"
+            );
+        }
+        // The run reaches the far corner, not only the pole.
+        assert!(
+            ps.iter().any(|p| dist(*p, [-1.0, 1.0, 0.0]) < 1e-6),
+            "flip {flip}: {ps:?}"
+        );
+    }
+}
+
+/// The second zero near the far edge (t2's low-`u` far-edge zero, rig 1207's u = 1/64 column
+/// with its off-pole zero at d ~ 0.85): `z = k d (d - c)` with `c` from 0.8 to 0.9 and
+/// `k = 1e-6` (a dip of at most 2.1e-7 mm against the tolerance 1e-6 mm): a contact, answered
+/// by the floor at `d = c / 2` (y in [0.4, 0.45]), every point on the plane within the
+/// tolerance, never the zero at `d = c` traced as a crossing.
+#[test]
+fn a_shallow_zero_near_the_far_edge_beside_a_pole_is_a_contact() {
+    let k = 1e-6;
+    let c = |x: f64| 0.85 + 0.05 * x;
+    for flip in [false, true] {
+        let t = cut(&fan(|x, d| k * d * (d - c(x)), flip));
+        let ps = points(&t);
+        assert!(!ps.is_empty(), "flip {flip}: {t:?}");
+        for p in &ps {
+            assert!(p[2].abs() < 1e-6, "flip {flip}: {p:?}");
+            assert!(
+                (0.4 - 1e-6..0.45 + 1e-6).contains(&p[1]),
+                "flip {flip}: {p:?}"
+            );
+        }
+    }
+}
+
+/// The transition (t2 1218k: rig 1207's columns turn from concave to convex across `u`, the
+/// far edge changing sign apart from that turn): `z = k d (d x - 1/10)`, `k = 1e-7`. Columns
+/// with x < 0 are concave and negative off the pole; with x > 1/10 they hold a second zero
+/// `d* = 1 / (10 x)`, which leaves the far edge at x = 1/10; between, the far edge is
+/// negative. Every column lies within the tolerance (least value `-k (1 - x) / 10 >= -2.2e-7`
+/// mm), so it is a contact: the fan builds, every point of the answer lies on the plane
+/// within the tolerance, its far-edge end joined (the answer reaches the far edge near
+/// x = 1/10 or is one piece with the pole), and the band bound holds: each exact zero
+/// `(x, d*)` lies within its own column's distance from the floor `d* / 2` (in space,
+/// `d* / 2 |S_d|`, `|S_d| = sqrt(1 + x^2)`) of a point of the answer.
+#[test]
+fn a_contact_across_the_transition_beside_a_pole_keeps_its_band() {
+    let k = 1e-7;
+    for flip in [false, true] {
+        let t = cut(&fan(|x, d| k * d * (d * x - 0.1), flip));
+        let ps = points(&t);
+        assert!(!ps.is_empty(), "flip {flip}: {t:?}");
+        for p in &ps {
+            assert!(p[2].abs() < 1e-6, "flip {flip}: {p:?}");
+        }
+        for i in 1..=9 {
+            let x = 0.1 + 0.1 * f64::from(i);
+            let ds = 0.1 / x;
+            let zero = at(x, ds);
+            let band = 0.5 * ds * (1.0 + x * x).sqrt();
+            let near = ps
+                .iter()
+                .map(|&p| dist(p, zero))
+                .fold(f64::INFINITY, f64::min);
+            // 201 points per branch: half a spacing of slack along the answer.
+            assert!(near <= band + 0.01, "flip {flip}: x {x}, {near} > {band}");
+        }
+    }
+}
