@@ -137528,3 +137528,35 @@ halves_along_a_span_are_not_built_by_the_toes_yet (closed forms derived in each)
 - **bt/20980 capped-tube foot r1#10 and pt-e384466ab08f4ae5#0 (refuses geom_overflows_side_edge -> invalid).** From the flat reading (off: back to the refusal). The twin's rails on edges 20 and 22 now leave onto the plane twin face 5 at t = pi/2 as on the analytic body (main: `NoCrossing` on face 6, then the side-edge refusal). The twin's result has the base's 15 faces and 41 edges and its measures agree with the base's (`relations::agree`, no slack); only the Full check is undecided: `SsiRefused` Unresolved between face 9 (the sphere's NURBS twin) and face 14 (the new round, a blend on NURBS supports), PF4782's class. A gain in construction; the check gap is PF4782's.
 - Tests: the surface assertion above; the four keys are the form-twin gate's (both rank drops held again in a keyed run). No plain-value test reproduces a last-digit end on a twin.
 - retries: none. sampled: none. slow-downs: the foot reads one jet per extra piece a box meets (charged, as the jacobian's); a widened net per end-face mitre on a net round (one extension); not measured. pin-shape: none. forgone: none. splits: none.
+## PF2551 as built (12-18): the rechart's pole atlas chooses its cut from the first rows
+
+- `scx_make::rechart`'s pole atlas (SolidCraft's kernel crate `fill/rechart.rs` `pole_atlas`) cuts a Bézier cell with a
+  singular corner `a` into two Duffy triangles. `cut` chooses, per cell and before any sewing, between the pin's cut
+  (`[a, a+1, a+3]`, `[a+2, a+3, a+1]`) and the cut through the corner (`[a, a+1, a+2]`, `[a, a+2, a+3]`, both poles at `a`),
+  from the first control row of each triangle read as the health check reads it (Euclidean box per direction against
+  `NET_TOL`, now public in `scx-surface`), with a bound on the composition's rounding: `Resolved`, `PointSized` or `Unsure`.
+  Rule: the pin's cut where both its rows are resolved; the corner cut where a pin row is point sized and both corner rows
+  are resolved; else `Cut::Undecided`, which keeps the pin's cut (the pin builds it; nothing shows the other better).
+- Why: a Duffy triangle `a, b, c` has homogeneous radial derivative `A(b - a) + t A(c - b)` at its pole. For a polynomial
+  cell the first row is one point where `A(c - b) = 0`; for the pin's first triangle that is a corner whose tangents are
+  parallel and of equal length (the pin's own patch and the dissolved-cube fits). Weights change this: review 1218zv's
+  rational corner (`cusped_by(0.25)`, control (0, 1) weight 2) collapses the corner cut's first row exactly (all seven
+  controls (0.5, 0, 0)) while the pin's rows are resolved, so a fixed corner cut (d4a33a8bb0, held) was wrong there. The
+  claim is limited to: the chosen cut has resolved first rows wherever one of the two cuts has; where neither has, the pin's
+  chart and its finding stay.
+- One behaviour: one rule for every singular cell, decided from the cell's own rows; no cut is built, checked and replaced
+  (no retry). Recorded cases: the dissolved-cube patches' 4 singular cells take the corner cut; the sculpted, raised and
+  thickened patches' cells the pin's cut (as on main); no recorded cell is undecided.
+- Trade-off: where the corner cut is taken, its two charts meet along the diagonal into the cusp; the Full check's corner
+  ball does not settle that pair, one undecided `SsiRefused` `Unresolved` item within 2e-5 of the cusp (the test bounds the
+  count at one). The pin's cut gives the same patch a `DegenerateRow` finding. Deciding the cusp meeting is scx-check work
+  (follow-up row asked by area-pole-chart-1).
+- Tests: `rechart::tests::the_first_rows_choose_the_cut` (half, opposite, equal, rational and 3e-7-tangent corners: Pin,
+  Pin, Corner, Pin, Undecided; the rational corner cut's row is the derived one point); `tests/rechart.rs`
+  `a_singular_corner_takes_two_exact_pole_charts` (half, opposite and rational: pin cut, Full clean; equal: corner cut,
+  both poles at the corner, at most the one cusp item), every chart `on_source` (certified foot within 1e-9; where the source
+  has a normal the chart must have one, pointing the same way within 1e-7); the dissolved patches and the 38-face solid
+  without their old `DegenerateRow`s.
+- Picture: coord `pictures/PF2551/rational-cut.png`, `cusp.png`.
+- sampled: none. retries: none. slow-downs: a singular cell composes two triangles and reads their first rows; where a pin
+  row is point sized it composes two more (four compositions instead of two; not measured). pin-shape: none. splits: none.

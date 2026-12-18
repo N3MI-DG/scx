@@ -214,9 +214,9 @@ pub use geodesic_offset::{
     geodesic_end, geodesic_from, geodesic_offset, geodesic_offset_between,
 };
 pub use health::{
-    Flaw, Health, SECTION_TOL, crease, creased_at, flat_corners, internal_pole_of, net_turns_back,
-    nurbs_health, partials_flat, procedural_health, step_has_direction, step_rounding,
-    step_turns_back,
+    Flaw, Health, NET_TOL, SECTION_TOL, crease, creased_at, flat_corners, internal_pole_of,
+    net_turns_back, nurbs_health, partials_flat, procedural_health, step_has_direction,
+    step_rounding, step_turns_back,
 };
 pub use hull::{BezierPatch, Hull, Hulls};
 pub use intersect::{
