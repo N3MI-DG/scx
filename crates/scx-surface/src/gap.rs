@@ -4554,7 +4554,7 @@ fn farthest_pair(pairs: impl Iterator<Item = ([Ivl; 3], [Ivl; 3])>) -> Option<f6
 /// The Bezier segments of a polynomial NURBS curve (or one stored rational with one weight
 /// throughout) over `(lo, hi)`, in order, each raised to degree `to` ([`segment_bound`]):
 /// each span of positive length within the range, cut at the range's ends, as its Bezier
-/// net, blossomed from the span's own `p + 1` points in intervals ([`blossom`]). `None`
+/// net, blossomed from the span's own `p + 1` points in intervals ([`blossoms`]). `None`
 /// where the knots are not clamped, the range runs past the domain, a weight differs, or
 /// `to` is below the degree.
 ///
@@ -4598,10 +4598,8 @@ fn segments(c: &NurbsCurve<3>, (lo, hi): (f64, f64), to: usize) -> Option<Vec<Ve
         let k1 = knots.get(i + 1)?.min(hi);
         if k1 > k0 {
             let net = pts.get(i - p..=i)?;
-            let bezier: Option<Vec<[Ivl; 3]>> = (0..=p)
-                .map(|j| blossom(p, knots, net, i, k0, k1, j, w))
-                .collect();
-            out.push(elevated(p, to, bezier?)?);
+            let bezier = blossoms(p, knots, net, i, k0, k1, w)?;
+            out.push(elevated(p, to, bezier)?);
             k0 = k1;
         }
         i += 1;
@@ -4609,34 +4607,31 @@ fn segments(c: &NurbsCurve<3>, (lo, hi): (f64, f64), to: usize) -> Option<Vec<Ve
     Some(out)
 }
 
-/// The Bezier point `j` of span `i` over `[k0, k1]` (within the span) of a degree-`p` B-spline
-/// with these `knots`, `net` its points `i - p ..= i` (each over the weight `w`): the
-/// blossom at `k0` taken `p - j` times and `k1` taken `j` times, by de Boor's corner cutting
+/// The Bezier points of span `i` over `[k0, k1]` (within the span) of a degree-`p` B-spline
+/// with these `knots`, `net` its points `i - p ..= i` (each over the weight `w`): point `j` is
+/// the blossom at `k0` taken `p - j` times and `k1` taken `j` times, by de Boor's corner cutting
 /// in intervals (Boehm's insertion of `k0` and `k1` up to the degree, done on the span's own
 /// points): each new point a convex combination of enclosed points, so it encloses the exact
 /// one. Against Boehm's insertion over the whole net the enclosures are narrower in total
 /// (about 0.6 times the summed width over random curves, review gh-review-1), not point by
 /// point: about a quarter of the coordinates come out wider, up to 22 times.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the span and its net, as de Boor reads them"
-)]
-fn blossom(
+fn blossoms(
     p: usize,
     knots: &[f64],
     net: &[[f64; 3]],
     i: usize,
     k0: f64,
     k1: f64,
-    j: usize,
     w: Ivl,
-) -> Option<[Ivl; 3]> {
-    let mut d: Vec<[Ivl; 3]> = net.iter().map(|q| q.map(|x| Ivl::from(x) / w)).collect();
-    for r in 1..=p {
-        let u = Ivl::from(if r <= p - j { k0 } else { k1 });
-        // d[m] stands for the point of index `i - p + m`
-        for m in (r..=p).rev() {
-            let g = i - p + m;
+) -> Option<Vec<[Ivl; 3]>> {
+    let mut left: Vec<_> = net.iter().map(|q| q.map(|x| Ivl::from(x) / w)).collect();
+    let mut out = left.clone();
+    // At level r, entry m combines the previous entries m and m + 1. Read
+    // left to right so both still hold their values from level r - 1.
+    let level = |d: &mut [[Ivl; 3]], r: usize, u: f64| -> Option<()> {
+        let u = Ivl::from(u);
+        for m in 0..=p - r {
+            let g = i - p + r + m;
             let (ug, ugp) = (*knots.get(g)?, *knots.get(g + p + 1 - r)?);
             if ugp <= ug {
                 return None;
@@ -4644,15 +4639,27 @@ fn blossom(
             let span = Ivl::from(ugp) - Ivl::from(ug);
             let alpha = (u - Ivl::from(ug)) / span;
             let beta = (Ivl::from(ugp) - u) / span;
-            let ([ix, iy, iz], [mx, my, mz]) = (*d.get(m)?, *d.get(m - 1)?);
+            let ([ix, iy, iz], [mx, my, mz]) = (*d.get(m + 1)?, *d.get(m)?);
             *d.get_mut(m)? = [
                 alpha * ix + beta * mx,
                 alpha * iy + beta * my,
                 alpha * iz + beta * mz,
             ];
         }
+        Some(())
+    };
+    // Share the levels at k0. After r of them the first j + 1 entries are
+    // live. Finish j at k1, keeping the points to its right untouched.
+    for r in 0..p {
+        let j = p - r;
+        for k in r + 1..=p {
+            level(&mut out, k, k1)?;
+        }
+        *out.get_mut(j)? = *out.first()?;
+        level(&mut left, r + 1, k0)?;
+        out.get_mut(..j)?.copy_from_slice(left.get(..j)?);
     }
-    d.get(p).copied()
+    Some(out)
 }
 
 /// A Bezier net of degree `from` raised to degree `to` (at least `from`), a degree at a
