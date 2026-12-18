@@ -138537,9 +138537,12 @@ On slice 1 (t2 1218zzA0: slice 1 held for its sense past a quarter turn; option 
   509.914856, lower 659.256842, both and both reversed 1169.171698, one shell each, in all three.
 - **Tests.** scx-blend sc_delta_rounds `a_bore_exiting_through_a_ball_adds_the_same_however_turned` (t2's case at
   pi/4 about x and the generic turn: the as-built closed forms, one lump, the witness in the bore outside; the as-built
-  test now shares the body); scx-local tests/delete.rs `a_hole_beside_a_round_deleted_closes_however_the_block_is_turned`
-  (the minimal case: PF1485's block with a round and a hole, seam 35 degrees, turned both ways, the hole deleted closes
-  to `8000 - (9 - 9 pi / 4) 20`, counts [7, 15, 10]).
+  test now shares the body); scx-local tests/delete.rs `a_bore_into_a_ball_deleted_closes_however_the_plate_is_turned`
+  (the minimal case, the deletion alone: plate, ball-ceilinged window, bore with a turned seam, as built and turned
+  both ways; the wall deleted adds `13 pi 3.4^2 + (2 pi / 3) (20^3 - (400 - 3.4^2)^(3/2))`; on main it refuses
+  `PatchIntersectsFace { face: 1 }` as t2 saw) and `a_hole_beside_a_round_deleted_closes_however_the_block_is_turned`
+  (PF1485's block turned both ways, closes to `8000 - (9 - 9 pi / 4) 20`, counts [7, 15, 10]; passes on main too, an
+  invariance check only).
 - sampled: none. retries: none. splits: none. pin-shape: none. solidcore bugs: none (the pin builds every case).
   slow-downs: not measured op-only; added work is one pass over the body's faces (a dot product each) per deleted
   lone round with no square direction among the deleted faces.
