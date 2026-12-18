@@ -326,6 +326,7 @@ fn chamfer_nets(body: &Brep, d: f64) -> Vec<scx_nurbs_surface::NurbsSurface<3>> 
 /// triple point also comes at the opposite angle.
 #[test]
 fn the_g2_rim_chamfers_double_curve_matches_the_seeds() {
+    use scx_num::interval::Ivl;
     use scx_nurbs_surface::ParamAxis;
     use scx_nurbs_surface::ruled::{ArcEnd, Event, double_curve};
     let body = rounded(G2, Proofs::Prove);
@@ -344,6 +345,8 @@ fn the_g2_rim_chamfers_double_curve_matches_the_seeds() {
     for (d, pinch_seeds, triple_seed) in seeds {
         let mut pinches = Vec::new();
         let mut triples = Vec::new();
+        // the joint (rail-meets) events over the distance's nets, each with its exit
+        let mut joints = 0usize;
         let nets = chamfer_nets(&body, d);
         for s in nets {
             assert!(
@@ -409,12 +412,33 @@ fn the_g2_rim_chamfers_double_curve_matches_the_seeds() {
                 assert_eq!(meets.len(), 2, "{d}: {e:?}");
                 assert_ne!(meets[0].bound, meets[1].bound, "{d}: {e:?}");
                 for m in meets {
-                    let strict = |a: scx_num::interval::Ivl, b: scx_num::interval::Ivl| {
-                        b.lo < a.lo && a.hi < b.hi
-                    };
+                    let strict = |a: Ivl, b: Ivl| b.lo < a.lo && a.hi < b.hi;
                     assert!(strict(m.at.u, at.u) && strict(m.at.w, at.w), "{d}: {e:?}");
                 }
-                assert!(e.exit().is_some(), "{d}: no certified exit {e:?}");
+                let exit = e
+                    .exit()
+                    .unwrap_or_else(|| panic!("{d}: no certified exit {e:?}"));
+                joints += 1;
+                // row PF5619 controls: the exit does not hang on the order of the hits (the
+                // same meet with the hits reversed), and a hit whose other fraction straddles
+                // a bound is no certified exit (the event stays boxed)
+                let mut reversed = meets.clone();
+                reversed.reverse();
+                let flipped = Event::RailMeets {
+                    at: *at,
+                    meets: reversed,
+                };
+                assert_eq!(flipped.exit(), Some(exit), "{d}: {e:?}");
+                for straddle in [Ivl::new(-0.5, 0.5), Ivl::new(0.5, 1.5)] {
+                    let mut meets = meets.clone();
+                    for m in &mut meets {
+                        if *m == *exit {
+                            m.fraction = straddle;
+                        }
+                    }
+                    let straddling = Event::RailMeets { at: *at, meets };
+                    assert_eq!(straddling.exit(), None, "{d}: {straddle:?} {e:?}");
+                }
             }
             for t in &dc.triples {
                 let mut a: Vec<(f64, f64)> =
@@ -440,6 +464,8 @@ fn the_g2_rim_chamfers_double_curve_matches_the_seeds() {
                 );
             }
         }
+        // row PF5619: the joint checks above ran, four times (two on each symmetric half)
+        assert_eq!(joints, 4, "{d}: joint events");
         assert_eq!(triples.len(), 2, "{d}: {triples:?}");
         // one triple on each signed half of the symmetric body
         for side in [-1.0, 1.0] {
