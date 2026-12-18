@@ -124,13 +124,13 @@ fn blade(steps: usize, tol: f64) -> Result<Made<LoftFaces>, MakeError> {
     )
 }
 
-/// The tapering square: side 30 at z = 0 to side 10 at z = 40, a half turn.
-fn tapering(steps: usize, tol: f64) -> Result<Made<LoftFaces>, MakeError> {
+/// The tapering square: side 30 at z = 0 to side 10 at z = 40, turned by `turn`.
+fn tapering_by(turn: f64, steps: usize, tol: f64) -> Result<Made<LoftFaces>, MakeError> {
     let c = 15.0;
     twisted(
         &[[-c, -c], [c, -c], [c, c], [-c, c]],
         40.0,
-        PI,
+        turn,
         1.0 / 3.0,
         steps,
         tol,
@@ -167,12 +167,20 @@ fn a_blade_turned_a_whole_turn_on_spirals_holds_its_closed_forms() {
 
 #[test]
 fn a_half_turn_tapering_square_is_refused_by_name() {
-    // The ruled first guess between a square and its half-turned copy passes every corner
-    // through the axis at three quarters height, so the stations there are points in a line.
-    assert!(matches!(
-        refusal(tapering(1, 2e-5)),
-        LoftRefusal::RailsInLine { .. }
-    ));
+    // The far square (side 10, turned a half turn, or within 0.01 of one) meets each corner's
+    // spiral at the corner opposite where the near one does, round the sections' own loops:
+    // every rail is half a loop on, and the two ways round tie, so nothing in the rails' ends
+    // says which way the stations turn (PF5446, t2's review F2 (a)). Built with either sense
+    // the warped stations bulge through a plain loft whose rows pass the corners through the
+    // axis (27132.74 against the twisted frustum's 40 (30^2 + 30 x 10 + 10^2) / 3); refused
+    // by name, the span and its undecided turn.
+    for turn in [PI, PI - 0.01, PI + 0.01] {
+        assert_eq!(
+            refusal(tapering_by(turn, 1, 2e-5)),
+            LoftRefusal::TurnUndecided { span: 0 },
+            "{turn}"
+        );
+    }
 }
 
 #[test]

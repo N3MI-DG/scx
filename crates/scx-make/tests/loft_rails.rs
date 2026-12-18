@@ -899,7 +899,7 @@ fn rails_that_cross_on_to_the_apex_refuse_the_folded_station() {
 // middle stations inside out: refused by name. Rails whose places move round the sections
 // are another matter: two diagonals of the front wall cross on it, and the box is the loft
 // they guide (built, its volume 16000, as main); opposite corners' straight rails through
-// the axis stay main's RailsInLine (the middle station's guided points meet).
+// the axis are each half a loop on, the turn undecided (PF5446).
 #[test]
 fn rails_that_cross_between_sections_refuse_the_folded_station() {
     let sections = [
@@ -951,7 +951,13 @@ fn rails_that_cross_between_sections_refuse_the_folded_station() {
         1e-3,
     )
     .unwrap_err();
-    assert_eq!(e, LoftError::Refused(LoftRefusal::RailsInLine { span: 0 }));
+    // Opposite corners swapping through the axis are each half a loop round the sections from
+    // where they left: neither way round is the shorter, refused by name before any station
+    // (main refused them later, RailsInLine, at the middle station's guided points in line).
+    assert_eq!(
+        e,
+        LoftError::Refused(LoftRefusal::TurnUndecided { span: 0 })
+    );
 }
 
 // `PF3317`'s built side (helix-review-1's probes): rails that do not cross keep building, the
@@ -1622,8 +1628,12 @@ const GRID: usize = 32;
 /// The body is Full clean, nothing undecided, a solid.
 fn full_clean(body: &Brep, what: &str) {
     assert_valid(body);
-    let report =
-        scx_check::check(body, &mut PlainCx::new().cx(&fine()), scx_check::Scope::Full).unwrap();
+    let report = scx_check::check(
+        body,
+        &mut PlainCx::new().cx(&fine()),
+        scx_check::Scope::Full,
+    )
+    .unwrap();
     assert!(report.is_clean(), "{what}: {report:?}");
     assert_eq!(report.class, scx_check::Class::Solid, "{what}");
 }
@@ -1815,6 +1825,75 @@ fn rails_swapping_places_build_the_box_in_every_order() {
         assert_valid(&m.body);
         let v = volume_of(&m.body);
         assert!((v - 16000.0).abs() <= 1e-6 * 16000.0, "{order:?}: {v}");
+    }
+}
+
+// PF5446 D1's positive control (t2's review): the box's front diagonals cross on the front
+// wall, and the back rails bow the back out, `y = 10 + 8 f (1 - f)` (the quadratics through
+// `(x, 10, 0)`, `(x, 14, 20)`, `(x, 10, 40)`, x = +-10), so the plain loft misses them and the
+// guide builds a station: the rails' crossing is met there, the front ones asking for one
+// point. The volume is `20 x 40 x (20 + 8 / 6)`, Full clean, three wires, in either order of
+// the rails; the same with the front rails crossing at three eighths of the way up (`x`
+// from -10 to 10 and from 2 to -10), away from the middle.
+#[test]
+fn rails_swapping_places_on_a_bowed_box_meet_on_its_front_wall() {
+    let sections = [
+        Section::new(level(0.0), square(10.0)),
+        Section::new(level(40.0), square(10.0)),
+    ];
+    let back = |x: f64| bezier(vec![[x, 10.0, 0.0], [x, 14.0, 20.0], [x, 10.0, 40.0]]);
+    let front = |x0: f64, x1: f64| bezier(vec![[x0, -10.0, 0.0], [x1, -10.0, 40.0]]);
+    let truth = 20.0 * 40.0 * (20.0 + 8.0 / 6.0);
+    for (a, b) in [
+        ((-10.0, 10.0), (10.0, -10.0)),
+        ((-10.0, 10.0), (2.0, -10.0)),
+    ] {
+        let rails = [front(a.0, a.1), front(b.0, b.1), back(10.0), back(-10.0)];
+        let reversed: Vec<NurbsCurve<3>> = rails.iter().rev().cloned().collect();
+        let mut bodies = Vec::new();
+        for given in [rails.to_vec(), reversed] {
+            let what = format!("{a:?} {b:?} {}", bodies.len());
+            let m = railed(&sections, &given, 1e-3).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(m.faces.certificate.wires, 3, "{what}");
+            assert_certified(&m, 4, 1e-3);
+            let v = volume_of(&m.body);
+            assert!((v - truth).abs() <= 1e-6 * truth, "{what}: {v} vs {truth}");
+            full_clean(&m.body, &what);
+            bodies.push(m.body);
+        }
+    }
+}
+
+// PF5446 D1's conflicting control: rails swapping places meet where their `u` round the
+// sections agree, but there they must ask for one point. A front rail bowed out of the wall
+// (through `(0, -14, 20)` where the straight one is at `(0, -10, 20)`) asks for a point 4 off
+// the other's: refused by name, the span, where across it and which rails, in either order.
+#[test]
+fn rails_swapping_places_but_apart_where_they_meet_are_refused_by_name() {
+    let sections = [
+        Section::new(level(0.0), square(10.0)),
+        Section::new(level(40.0), square(10.0)),
+    ];
+    let up = |x: f64, y: f64| bezier(vec![[10.0 * x, 10.0 * y, 0.0], [10.0 * x, 10.0 * y, 40.0]]);
+    let straight = bezier(vec![[-10.0, -10.0, 0.0], [10.0, -10.0, 40.0]]);
+    let bowed = bezier(vec![
+        [10.0, -10.0, 0.0],
+        [0.0, -18.0, 20.0],
+        [-10.0, -10.0, 40.0],
+    ]);
+    let rails = [straight, bowed, up(1.0, 1.0), up(-1.0, 1.0)];
+    for (given, pair) in [
+        (rails.to_vec(), [0, 1]),
+        (rails.iter().rev().cloned().collect::<Vec<_>>(), [2, 3]),
+    ] {
+        match railed(&sections, &given, 1e-3).unwrap_err() {
+            LoftError::Refused(LoftRefusal::RailsMeetApart { span, at, rails }) => {
+                assert_eq!(span, 0);
+                assert!((at - 0.5).abs() < 1e-9, "{at}");
+                assert!(rails == pair || rails == [pair[1], pair[0]], "{rails:?}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
 
