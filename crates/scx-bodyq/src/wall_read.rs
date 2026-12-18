@@ -30,14 +30,14 @@
 //!
 //! | pin (`surface::offset_wall`, `query::offset_wall`, ops `offset_wall`) | here |
 //! |---|---|
-//! | `fe::nearest`: Newton from a guess, clamped to the face's uv box | the surface's own inversion ([`Surface::invert`]): the nearest point of the whole surface, closed form on the analytic kinds, certified on NURBS; the guess changes only the work |
-//! | `Ball::square`: false where the clamped search is held on a side of the box | the same test ([`touches_square`]); with a whole-surface foot a contact past the face's edge is square and judged by the on-face test within one wall, as the pin intends |
-//! | `ball_at`: a ball not square, or none, searched again from the box's middle and from the global nearest point (a re-seed) | one search: the foot is already the global nearest, so a re-seed changes nothing (no retry) |
-//! | a refused search or evaluation is no ball (`Err(_) => None`) | a point with no normal (a pole) has no ball; any other refusal is the pair's ([`offset_walls`] lists it) |
-//! | `NotConverged` past [`MAX_BALL_STEPS`] | [`BodyqError::Exhausted`] with that limit |
+//! | `fe::nearest`: Newton from a guess, clamped to the face's uv box | the same search, ported (`Side::nearest_in_box`, [`MAX_NEAREST_STEPS`]): a local nearest point within the box, a foot held on a side of it giving a ball that is not square |
+//! | `Ball::square`: false where the clamped search is held on a side of the box | the same test ([`touches_square`]); a point whose ball is held at the other face's edge meets without a thickness where it lies within one wall of its own face's edge (a rim crossed at a slant) |
+//! | `ball_at`: a ball not square, or none, searched again from the box's middle and from the global nearest point (a re-seed) | the same re-seed, the pin's retry ([`Owed::PinRetry`], counted in [`SideReading::reseeded`], [`WallReading::retried`]); the global nearest point is [`Surface::invert`]'s (closed form on the analytic kinds, certified on NURBS, a net's foot polished on the definition on the procedural kinds) |
+//! | a refused search or evaluation is no ball (`Err(_) => None`) | a search that does not settle ([`BodyqUnsupported::NotSettled`]) is no ball at that point, as is a point with no normal (a pole); any other refusal is the pair's ([`offset_walls`] lists it); the budget running out and cancelling stop the whole reading |
+//! | `NotConverged` past [`MAX_BALL_STEPS`] | [`BodyqUnsupported::NotSettled`]: the point's, never the budget's |
 //! | `analytic_wall`: parallel within the kernel's angle, on one line within the zone | one line within the body's coincidence over the wall's span ([`Near`]), as [`crate::face_pair`] reads walls |
-//! | `offset_relation`: closed form, by definition, or by proof (`certified_offset`) | the closed form; the definition and proof routes are slice 3 (PF4587): [`Relation::Unproved`] there |
-//! | `point_on_face(.., tolerance)`: the drop within `tolerance`, classified face, edge or vertex within `tolerance` | [`on_face_within`]: the foot within it, inside the face's loops or within it of one of the face's edges |
+//! | `offset_relation`: closed form, by definition, or by proof (`certified_offset`) | the closed form, its thickness and bound read over the two patches, not at the frames' origins (docs/12 `offset-bound-at-origins`); the definition and proof routes are slice 3 (PF4587): [`Relation::Unproved`] there |
+//! | `point_on_face(.., tolerance)`: the drop within `tolerance`, classified face, edge or vertex within `tolerance` | [`on_face_within`]: the foot within it, inside the face's loops or within it of one of the face's edges, a collapsed edge read as its vertex |
 //! | `wall_holds`, `offset_wall_holds` (ops: record indices) | [`offset_wall_holds`] on face ids |
 //! | `offset_walls`: record indices, a refusal as its words | [`offset_walls`]: indices into the caller's faces, a refusal as its typed error |
 //!
@@ -56,16 +56,20 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
+use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::face_pair::material_sense;
 use crate::geom::{ABOVE, coincidence};
 use crate::reach::{Near, finite_point};
-use crate::reads::{edge_closest_point, face_uv};
+use crate::reads::{edge_distance, face_uv};
 use crate::tight::tight_box_charged;
 
 /// The most steps [`medial_ball`] takes (the pin's `MAX_BALL_STEPS`): each a Newton step
 /// inside the bracket or a bisection of it.
 pub const MAX_BALL_STEPS: u32 = 60;
+
+/// The most steps of a ball's nearest-point search on the other face (the pin's
+/// `face_evaluation::MAX_NEAREST_STEPS`).
+pub const MAX_NEAREST_STEPS: u32 = 64;
 
 /// The sine of the largest angle between a ball's radius at its contact and the surface's
 /// normal there for the ball to touch the surface square (the pin's `SQUARE_SINE`).
@@ -116,8 +120,10 @@ impl Side<'_> {
             .map(|n| n.as_vec() * self.outward)
     }
 
-    /// The nearest point of the surface to `p` (module docs), one unit of work.
-    fn nearest(
+    /// The nearest point of the whole surface to `p` ([`Surface::invert`]: closed form on the
+    /// analytic kinds, certified on NURBS, a net's foot polished on the definition on the
+    /// procedural kinds), one unit of work.
+    fn foot(
         &self,
         p: Point3,
         near: Point2,
@@ -130,6 +136,83 @@ impl Side<'_> {
             .invert(p, Some(near), Some(&self.domain), budget, stop)
             .map_err(|e| BodyqError::of_surface(e, self.face))?
             .into_foot())
+    }
+
+    /// The point of the surface nearest `p` within the face's uv box, searched from `guess`
+    /// (the pin's `face_evaluation::nearest`): Newton on the squared distance where its
+    /// Hessian is positive, else Gauss-Newton (the first fundamental form), the guess and
+    /// every step clamped to the box, at most [`MAX_NEAREST_STEPS`] steps; settled when a
+    /// step moves `(u, v)` by no more than `4 eps` of `1 + |u|` (or `|v|`), or by no more
+    /// than `sqrt(eps)` of it and at least half the step before. A local search: a foot held
+    /// on a side of the box is that side's nearest point found, not the surface's, and the
+    /// ball it gives is not square (module docs). One unit of work.
+    ///
+    /// # Errors
+    ///
+    /// [`BodyqUnsupported::NotSettled`] past the steps, where the metric is singular or the
+    /// partials are not finite; Exhausted; Cancelled.
+    fn nearest_in_box(
+        &self,
+        p: Point3,
+        guess: Point2,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Foot<Point2>, BodyqError> {
+        budget.charge(1)?;
+        stop.check()?;
+        let unsettled = BodyqError::Unsupported(BodyqUnsupported::NotSettled { face: self.face });
+        let d = self.domain;
+        let mut uv = d.clamp_point(guess);
+        let mut last = f64::INFINITY;
+        for _ in 0..MAX_NEAREST_STEPS {
+            let j = self.surface.jet::<2>(uv, ABOVE);
+            let s = j.point();
+            let (Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) = (
+                j.get(1, 0),
+                j.get(0, 1),
+                j.get(2, 0),
+                j.get(1, 1),
+                j.get(0, 2),
+            ) else {
+                return Err(unsettled);
+            };
+            let r = s - p.to_vec();
+            let (fu, fv) = (r.dot(su), r.dot(sv));
+            let (guu, guv, gvv) = (su.dot(su), su.dot(sv), sv.dot(sv));
+            let (a, b, c) = (guu + r.dot(suu), guv + r.dot(suv), gvv + r.dot(svv));
+            let det = a * c - b * b;
+            // Newton where the Hessian is positive, else Gauss-Newton
+            let (a, b, c, det) = if det > 0.0 && a > 0.0 && det.is_finite() {
+                (a, b, c, det)
+            } else {
+                (guu, guv, gvv, guu * gvv - guv * guv)
+            };
+            if !(det > 0.0 && det.is_finite()) {
+                return Err(unsettled);
+            }
+            let du = -(c * fu - b * fv) / det;
+            let dv = -(a * fv - b * fu) / det;
+            let next = d.clamp_point(Point2::new(uv.x + du, uv.y + dv));
+            let size = ((next.x - uv.x).abs() / (1.0 + uv.x.abs()))
+                .max((next.y - uv.y).abs() / (1.0 + uv.y.abs()));
+            let settled =
+                size <= 4.0 * f64::EPSILON || (size <= f64::EPSILON.sqrt() && size >= 0.5 * last);
+            last = size;
+            uv = next;
+            if settled {
+                let point = self.surface.point(uv);
+                let distance = (point - p).length();
+                if !distance.is_finite() {
+                    return Err(unsettled);
+                }
+                return Ok(Foot {
+                    at: uv,
+                    point,
+                    distance,
+                });
+            }
+        }
+        Err(unsettled)
     }
 }
 
@@ -194,7 +277,9 @@ fn touches_square(c: Point3, contact: Point3, n: Vec3) -> bool {
 /// The ball inside the wall that touches `a` at `uv` from the material side and touches `b`
 /// (module docs): the root of `g(r) = d(p - r n, b) - r` in `(0, reach]` by Newton steps kept
 /// inside a bracket that each step narrows (a bisection where Newton would leave it), the
-/// search on `b` warm-started at `guess`.
+/// distance to `b` the nearest point of its surface within its uv box, searched from `guess`
+/// and then from the last foot (the pin's local search: a foot held on a side of the box
+/// gives a ball that is not square).
 ///
 /// `Ok(None)` is an answer: `p` lies on `b` within `slack` (no wall), no ball of radius up to
 /// `reach` touches `b`, or a normal is missing at `p` or at the contact (a pole or an apex).
@@ -202,8 +287,9 @@ fn touches_square(c: Point3, contact: Point3, n: Vec3) -> bool {
 /// # Errors
 ///
 /// Refused for a `reach` or `slack` that is not finite and positive, a side whose `outward` is
-/// not `1` or `-1`, or a `uv` not finite; [`BodyqError::Exhausted`] past [`MAX_BALL_STEPS`];
-/// those of the inversions.
+/// not `1` or `-1`, or a `uv` not finite; [`BodyqUnsupported::NotSettled`] past
+/// [`MAX_BALL_STEPS`] or where a nearest-point search on `b` does not settle; Exhausted;
+/// Cancelled.
 #[allow(clippy::too_many_arguments)]
 pub fn medial_ball(
     a: &Side<'_>,
@@ -240,12 +326,12 @@ pub fn medial_ball(
         return Ok(None);
     };
     let inward = n * -1.0;
-    let mut foot = b.nearest(p, guess, budget, stop)?;
+    let mut foot = b.nearest_in_box(p, guess, budget, stop)?;
     if foot.distance <= slack {
         return Ok(None);
     }
     // g at the far end of the bracket: still positive, no ball within reach touches b
-    let far = b.nearest(p + inward * reach, foot.at, budget, stop)?;
+    let far = b.nearest_in_box(p + inward * reach, foot.at, budget, stop)?;
     if far.distance - reach > 0.0 {
         return Ok(None);
     }
@@ -256,7 +342,7 @@ pub fn medial_ball(
     for _ in 0..MAX_BALL_STEPS {
         stop.check()?;
         let c = p + inward * r;
-        foot = b.nearest(c, foot.at, budget, stop)?;
+        foot = b.nearest_in_box(c, foot.at, budget, stop)?;
         let g = foot.distance - r;
         if g > 0.0 {
             lo = r;
@@ -294,9 +380,10 @@ pub fn medial_ball(
             0.5 * (lo + hi)
         };
     }
-    Err(BodyqError::Exhausted {
-        limit: u64::from(MAX_BALL_STEPS),
-    })
+    // the cap is this point's, not the budget's: the caller reads the next point
+    Err(BodyqError::Unsupported(BodyqUnsupported::NotSettled {
+        face: b.face,
+    }))
 }
 
 /// How a wall's two faces relate ([`offset_relation`]).
@@ -384,27 +471,83 @@ fn kind_of(s: &Surface) -> Option<Kind> {
     })
 }
 
+impl Kind {
+    /// The point the kind is placed by: a plane's or a cone's frame origin, a sphere's or a
+    /// torus's centre.
+    const fn origin(&self) -> Point3 {
+        match *self {
+            Self::Plane { origin, .. } | Self::Cone { origin, .. } => origin,
+            Self::Sphere { centre, .. } | Self::Torus { centre, .. } => centre,
+        }
+    }
+}
+
 /// The distance between two analytic surfaces that are offsets of one another, in closed
 /// form (the pin's `analytic_thickness`): parallel planes, coaxial cones of one half-angle
 /// (cylinders among them, `|r_b - r_a| / sqrt(1 + tan^2)` at one point of the axis),
 /// concentric spheres (`|R_a - R_b|`) and tori of one centre, axis and major radius
 /// (`|r_a - r_b|`). Parallel and on one line or point as `near` reads it (coincidence over its
 /// reach). `None` for two surfaces that are not, or not both analytic, or one on the other.
+///
+/// Read at `a`'s own origin (its frame's, or its centre): for two surfaces not exactly
+/// aligned the distance differs from place to place, and [`offset_relation`] reads it over
+/// the wall's patches.
 #[must_use]
 pub fn analytic_thickness(a: &Surface, b: &Surface, near: &Near) -> Option<f64> {
-    analytic_wall(a, b, near).map(|(t, _)| t)
+    let at = kind_of(a)?.origin();
+    analytic_wall(a, b, near, at, 0.0).map(|(t, _)| t)
 }
 
-/// [`analytic_thickness`], with how far the two are from exactly aligned as the terms of a
-/// bound on the thickness over a span `s`: `offset + slope s` (both 0 for surfaces aligned
-/// exactly).
-fn analytic_wall(a: &Surface, b: &Surface, near: &Near) -> Option<(f64, [f64; 2])> {
+/// [`analytic_thickness`] read over the points within `within` of `at` (the wall's two
+/// patches, `at` their box's centre): the thickness at the point of `a` nearest `at` (on a
+/// cone, the point of its axis), and a bound on how far the distance between the two
+/// surfaces departs from it at any point of either surface within `within` of `at`, to the
+/// rounding of the coordinates (0 for surfaces aligned exactly).
+///
+/// The bound moves `b` onto `a`'s alignment by a rigid motion: no point within `D` of the
+/// anchor moves farther than the anchors' offset plus `D` times the chord `|a_axis - b_axis|`
+/// of the turn between them, and a distance changes by no more than the motion. Two aligned
+/// kinds then differ only in size, read in closed form:
+///
+/// - planes, normals `n_a`, `n_b`, `s = |n_a × n_b|`: the anchor `q` is `at` dropped onto
+///   `a`; a point `x` of `a` lies `(q - o_b) · n_b + (x - q) · n_b` from `b`, and `x - q` lies
+///   in `a`, so the second term is at most `s |x - q|`; a point of `b` within `D` of `q` lies
+///   within `t |n_a · n_b|` plus `s (D + t)` of `t` from `a`. Bound `s (D + 2 t)`.
+/// - cones (cylinders among them), axes `a_a`, `a_b`, `σ` the sign of `a_a · a_b`, slopes
+///   `k_a`, `σ k_b` differing by `δ`: the anchor `q` is `at` dropped onto `a`'s axis, `e` its
+///   distance from `b`'s axis; once aligned, the radii at height `z` from `q` differ by
+///   `Δ(z) = Δ(0) + δ z`, a point of either lies `|Δ(z)| / sqrt(1 + k^2)` from the other (`k`
+///   the other's slope), and `|1 / sqrt(1 + k_a^2) - 1 / sqrt(1 + k_b^2)| <= δ`. Bound
+///   `e + (|a_a - σ a_b| + δ) D + δ t sqrt(1 + k_a^2)`.
+/// - spheres: a point of `a` lies `| |x - c_b| - R_b |` from `b`, and `|x - c_b|` is within
+///   `|c_a - c_b|` of `R_a`. Bound `|c_a - c_b|`, with no `D`.
+/// - tori: centres `c_a`, `c_b`, the anchor `c_a`, `D` the farthest point from it; once
+///   aligned, a point of `a`'s tube lies within `|R_a - R_b|` of `r_a` from `b`'s core
+///   circle. Bound `|c_a - c_b| + |a_a - σ a_b| D + |R_a - R_b|`.
+///
+/// The pin reads the same classes with the terms at the frames' origins and the patches'
+/// diameter (docs/12 `offset-bound-at-origins`), which misses where the patches lie far
+/// from the origins.
+fn analytic_wall(
+    a: &Surface,
+    b: &Surface,
+    near: &Near,
+    at: Point3,
+    within: f64,
+) -> Option<(f64, f64)> {
     let (ka, kb) = (kind_of(a)?, kind_of(b)?);
     let zone = near.coincidence().mm();
     let parallel = |x: Vec3, y: Vec3| near.one_line(x, y);
     // the angle the reach turns a coincidence into: the cones' tangents compared alike
     let sin_tol = zone / near.reach().mm();
-    let (t, terms) = match (ka, kb) {
+    // the chord of the turn from x to y (or to -y), and its sign
+    let turn = |x: Vec3, y: Vec3| {
+        let sign = if x.dot(y) < 0.0 { -1.0 } else { 1.0 };
+        ((x - y * sign).length(), sign)
+    };
+    // the farthest the points read lie from `q`
+    let reach_of = |q: Point3| (q - at).length() + within;
+    let (t, bound) = match (ka, kb) {
         (
             Kind::Plane {
                 origin: oa,
@@ -414,7 +557,11 @@ fn analytic_wall(a: &Surface, b: &Surface, near: &Near) -> Option<(f64, [f64; 2]
                 origin: ob,
                 normal: nb,
             },
-        ) if parallel(na, nb) => ((ob - oa).dot(na).abs(), [0.0, na.cross(nb).length()]),
+        ) if parallel(na, nb) => {
+            let q = at - na * (at - oa).dot(na);
+            let t = (q - ob).dot(nb).abs();
+            (t, na.cross(nb).length() * (reach_of(q) + 2.0 * t))
+        }
         (
             Kind::Cone {
                 origin: oa,
@@ -428,20 +575,22 @@ fn analytic_wall(a: &Surface, b: &Surface, near: &Near) -> Option<(f64, [f64; 2]
                 radius: rb,
                 tan: tb,
             },
-        ) if parallel(aa, ab) && (ob - oa).cross(aa).length() <= zone => {
-            // b's radius at a's origin along a's axis
-            let s = if aa.dot(ab) < 0.0 { -1.0 } else { 1.0 };
-            if (s * tb - ta).abs() > sin_tol {
+        ) if parallel(aa, ab) => {
+            let (chord, s) = turn(aa, ab);
+            let q = oa + aa * (at - oa).dot(aa);
+            // the anchor's distance from b's axis: the two axes on one line there
+            let e = (q - ob).cross(ab).length();
+            let delta = (s * tb - ta).abs();
+            if e > zone || delta > sin_tol {
                 return None;
             }
-            let rb_at_oa = rb + tb * (oa - ob).dot(ab);
-            (
-                (rb_at_oa - ra).abs() / (1.0 + ta * ta).sqrt(),
-                [
-                    (ob - oa).cross(aa).length(),
-                    aa.cross(ab).length() + (s * tb - ta).abs(),
-                ],
-            )
+            // both radii at the anchor
+            let ra_q = ra + ta * (q - oa).dot(aa);
+            let rb_q = rb + tb * (q - ob).dot(ab);
+            let lean = (1.0 + ta * ta).sqrt();
+            let t = (rb_q - ra_q).abs() / lean;
+            let d = reach_of(q);
+            (t, e + (chord + delta) * d + delta * t * lean)
         }
         (
             Kind::Sphere {
@@ -452,7 +601,7 @@ fn analytic_wall(a: &Surface, b: &Surface, near: &Near) -> Option<(f64, [f64; 2]
                 centre: cb,
                 radius: rb,
             },
-        ) if (ca - cb).length() <= zone => ((ra - rb).abs(), [(ca - cb).length(), 0.0]),
+        ) if (ca - cb).length() <= zone => ((ra - rb).abs(), (ca - cb).length()),
         (
             Kind::Torus {
                 centre: ca,
@@ -466,32 +615,36 @@ fn analytic_wall(a: &Surface, b: &Surface, near: &Near) -> Option<(f64, [f64; 2]
                 major: mb,
                 minor: nb,
             },
-        ) if (ca - cb).length() <= zone && parallel(aa, ab) && (ma - mb).abs() <= zone => (
-            (na - nb).abs(),
-            [(ca - cb).length() + (ma - mb).abs(), aa.cross(ab).length()],
-        ),
+        ) if (ca - cb).length() <= zone && parallel(aa, ab) && (ma - mb).abs() <= zone => {
+            let (chord, _) = turn(aa, ab);
+            (
+                (na - nb).abs(),
+                (ca - cb).length() + chord * reach_of(ca) + (ma - mb).abs(),
+            )
+        }
         _ => return None,
     };
-    (t.is_finite() && t > zone).then_some((t, terms))
+    (t.is_finite() && t > zone && bound.is_finite()).then_some((t, bound))
 }
 
-/// The diagonal of the certified box holding both sides' surfaces over their uv boxes: no
-/// two points of the wall lie farther apart. `None` where a box is refused.
-fn span(a: &Side<'_>, b: &Side<'_>) -> Option<f64> {
+/// The certified box holding both sides' surfaces over their uv boxes: every point of the
+/// wall lies in it. `None` where a box is refused or not finite.
+fn patches(a: &Side<'_>, b: &Side<'_>) -> Option<Extent3d> {
     let both = a
         .surface
         .box_over(a.domain)?
         .union(b.surface.box_over(b.domain)?);
     let d = (both.max() - both.min()).length();
-    d.is_finite().then_some(d)
+    d.is_finite().then_some(both)
 }
 
 /// Whether the wall between `a` and `b` is an offset wall in closed form (the pin's
 /// `offset_relation`, its analytic route): `thickness` is the wall's thickness as its balls
 /// read it; the closed form replaces it, taken only within `budget` of it and with its
-/// alignment bound within `budget`. Analytic surfaces are aligned as `coincidence` over the
-/// wall's span reads them. Every other pair is [`Relation::Unproved`] (the definition and
-/// proof routes: PF4587 slice 3).
+/// bound within `budget`. The closed form and its bound are read over the two patches
+/// (their certified box, [`analytic_wall`]), not at the surfaces' origins. Analytic surfaces
+/// are aligned as `coincidence` over the wall's span reads them. Every other pair is
+/// [`Relation::Unproved`] (the definition and proof routes: PF4587 slice 3).
 ///
 /// # Errors
 ///
@@ -508,15 +661,18 @@ pub fn offset_relation(
             return Err(BodyqError::Refused(BodyqRefusal::BadOption { name }));
         }
     }
-    let Some(d) = span(a, b).filter(|d| *d > 0.0) else {
+    let Some(both) = patches(a, b) else {
         return Ok(Relation::Unproved);
     };
-    let near = Near::new(Length::from_mm(coincidence), Length::from_mm(d))?;
-    let Some((t, [offset, slope])) = analytic_wall(a.surface, b.surface, &near) else {
+    let diagonal = (both.max() - both.min()).length();
+    if diagonal <= 0.0 {
+        return Ok(Relation::Unproved);
+    }
+    let near = Near::new(Length::from_mm(coincidence), Length::from_mm(diagonal))?;
+    let Some((t, bound)) = analytic_wall(a.surface, b.surface, &near, both.mid(), 0.5 * diagonal)
+    else {
         return Ok(Relation::Unproved);
     };
-    // exactly aligned: bound 0; aligned within coincidence: their effect over the wall
-    let bound = offset + slope * d;
     Ok(if (t - thickness).abs() <= budget && bound <= budget {
         Relation::Exact {
             thickness: t,
@@ -617,6 +773,9 @@ pub struct SideReading {
     /// The largest angle between the two normals over the points that met or were steep,
     /// from straight apart (degrees).
     pub draft_degrees: f64,
+    /// Points, inside or on an edge, whose first ball was not square or was none and that
+    /// were searched again (the pin's retry, [`Owed::PinRetry`]).
+    pub reseeded: usize,
 }
 
 impl SideReading {
@@ -660,6 +819,17 @@ pub struct WallReading {
 }
 
 impl WallReading {
+    /// [`Owed::PinRetry`] where a point of either face was searched again (the pin's
+    /// `ball_at`, [`SideReading::reseeded`]); `None` where none was.
+    #[must_use]
+    pub const fn retried(&self) -> Option<Owed> {
+        if self.sides[0].reseeded + self.sides[1].reseeded > 0 {
+            Some(Owed::PinRetry)
+        } else {
+            None
+        }
+    }
+
     /// The diameter of the first ball found ([`WallReading::first`]).
     #[must_use]
     pub fn nearest(&self) -> Option<f64> {
@@ -766,7 +936,8 @@ pub fn face_edge_points(body: &Brep, face: FaceId) -> Result<(Vec<Point3>, usize
     Ok((points, holes))
 }
 
-/// Whether `p` lies within `reach` of one of `edges`.
+/// Whether `p` lies within `reach` of one of `edges` ([`edge_distance`]: a collapsed edge, a
+/// sphere's or cone's pole, is its vertex).
 fn near_boundary(
     body: &Brep,
     edges: &[EdgeId],
@@ -776,7 +947,7 @@ fn near_boundary(
     stop: &Stop,
 ) -> Result<bool, BodyqError> {
     for &e in edges {
-        if edge_closest_point(body, e, p, budget, stop)?.distance.mm() <= reach {
+        if edge_distance(body, e, p, budget, stop)?.mm() <= reach {
             return Ok(true);
         }
     }
@@ -955,6 +1126,62 @@ impl Run<'_, '_> {
         Ok((out, unread))
     }
 
+    /// The ball at `uv` of `a` that touches `other` ([`medial_ball`]), searched from `guess`
+    /// on `other` (the pin's `ball_at`). One that does not touch square (its contact held on a
+    /// side of `other`'s uv box, as a local search can be where the faces' parameters run
+    /// differently, across a seam), or no ball, is searched again from the middle of
+    /// `other`'s box and from the nearest point of its whole surface to the point; the first
+    /// square ball is taken, else the first found. A search that does not settle is no ball.
+    ///
+    /// The second and third searches are the pin's retry ([`Owed::PinRetry`], RD row asked
+    /// for in PF4587's hand-back): each point searched again is counted in
+    /// [`SideReading::reseeded`].
+    fn ball_at(
+        &mut self,
+        a: &Side<'_>,
+        uv: Point2,
+        other: &Side<'_>,
+        guess: Point2,
+        limits: &WallLimits,
+        side: &mut SideReading,
+    ) -> Result<Option<Ball>, BodyqError> {
+        let solve = |seed: Point2, budget: &mut Budget| match medial_ball(
+            a,
+            uv,
+            other,
+            seed,
+            limits.max_thickness,
+            limits.slack,
+            budget,
+            self.stop,
+        ) {
+            Err(BodyqError::Unsupported(BodyqUnsupported::NotSettled { .. })) => Ok(None),
+            found => found,
+        };
+        let first = solve(guess, self.budget)?;
+        if first.is_some_and(|ball| ball.square) {
+            return Ok(first);
+        }
+        side.reseeded += 1;
+        let global = other
+            .foot(
+                a.surface.point(uv),
+                other.domain.mid(),
+                self.budget,
+                self.stop,
+            )?
+            .at;
+        let mut found = first;
+        for seed in [other.domain.mid(), global] {
+            match solve(seed, self.budget)? {
+                Some(ball) if ball.square => return Ok(Some(ball)),
+                Some(ball) if found.is_none() => found = Some(ball),
+                _ => {}
+            }
+        }
+        Ok(found)
+    }
+
     /// Reads the points `uvs` of the pair's first face against its second, into `read`.
     fn read_points(
         &mut self,
@@ -979,17 +1206,7 @@ impl Run<'_, '_> {
                 read.side.interior += 1;
             }
             let guess = read.guess.unwrap_or(middle);
-            let Some(ball) = medial_ball(
-                a,
-                uv,
-                other,
-                guess,
-                limits.max_thickness,
-                limits.slack,
-                self.budget,
-                self.stop,
-            )?
-            else {
+            let Some(ball) = self.ball_at(a, uv, other, guess, limits, &mut read.side)? else {
                 if !on_edge {
                     read.side.missed += 1;
                 }
@@ -1140,7 +1357,7 @@ impl Run<'_, '_> {
             finite_point(p)?;
             let mut sum = 0.0;
             for s in sides {
-                let foot = s.nearest(p, s.domain.mid(), self.budget, self.stop)?;
+                let foot = s.foot(p, s.domain.mid(), self.budget, self.stop)?;
                 if self.on_face(s.face, foot.point, past)?.is_none() {
                     return Ok(false);
                 }
@@ -1237,10 +1454,18 @@ pub fn read_wall(
         )));
     }
     let mut ra = run.read_inside(ab, GRID)?;
+    // the coarse reading's searches again count with the full reading's
+    ra.side.reseeded += ca.side.reseeded;
     if ra.side.met == 0 {
         let holes = [holes_of(body, fa)?, holes_of(body, fb)?];
         return Ok(Some(no_wall(
-            [ra.side, SideReading::default()],
+            [
+                ra.side,
+                SideReading {
+                    reseeded: cb.side.reseeded,
+                    ..SideReading::default()
+                },
+            ],
             ra.first.or(cb.first),
             holes,
             limits,
@@ -1248,6 +1473,7 @@ pub fn read_wall(
     }
     let holes_a = run.read_edges(ab, &mut ra)?;
     let mut rb = run.read_inside(ba, GRID)?;
+    rb.side.reseeded += cb.side.reseeded;
     let holes_b = run.read_edges(ba, &mut rb)?;
     let balls: Vec<f64> = ra
         .met

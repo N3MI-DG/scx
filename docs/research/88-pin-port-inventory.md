@@ -137781,3 +137781,27 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
   concentric-sphere (a hemispherical bowl), cone/torus closed-form cases of `surface::offset_wall_tests`; every
   `query::offset_wall_tests` case but `openings_that_do_not_lie_across_from_each_other_are_not_one_wall` (needs a
   Boolean, not a scx-bodyq dev dependency: test gap). The void case is the testkit cavity block.
+
+### PF4587 slice 2, t2 hold 1218zz10 met (12-18, area-mid-wall-3)
+- The ball's foot is the pin's: `fe::nearest` ported whole as `Side::nearest_in_box` (Newton on the squared distance,
+  Gauss-Newton where the Hessian is not positive, the guess and every step clamped to the uv box, `MAX_NEAREST_STEPS`
+  64, the pin's settle test), and `ball_at` ported whole (`Run::ball_at`): a ball not square, or none, searched again
+  from the box's middle and from the whole surface's nearest point (`Surface::invert`); the first square ball, else the
+  first found. The re-seed is the pin's retry: `Owed::PinRetry`, counted in `SideReading::reseeded`, returned by
+  `WallReading::retried`. t2's wedge (0,0),(11,0),(10,3),(0,2), largest thickness 3: 289/289 met, whole (the whole-
+  surface foot gave 272/289, 17 too thick). This replaces the "differences, by design" foot paragraph above.
+- A search that does not settle (`MAX_BALL_STEPS`, `MAX_NEAREST_STEPS`, a singular metric, partials not finite) is
+  `BodyqUnsupported::NotSettled`, the point's: `ball_at` reads it as no ball (the pin's `Err(_) => None` for that
+  cause), never `Exhausted`, so it no longer stops `offset_walls`. The budget and cancelling stay global.
+- `offset_relation`'s closed form is read over the two patches (`analytic_wall` anchored at their certified box; the
+  bound derived per kind in its docs): the pin's origin-and-diameter bound certified a false `Exact` for patches far
+  from the frames' origins (docs/12 `offset-bound-at-origins`). The cone gate is the axes' distance at the anchor.
+  `analytic_thickness` keeps the pin's reading at `a`'s origin.
+- `on_face_within` / the rim tests read an edge's distance with `edge_distance` (a collapsed edge is its vertex): the
+  18/20 bowl's (0,0,19) is `Ok(false)`, not `Refused(Collapsed)`; (0,0,-19) stays true.
+- Tests (scx-bodyq `tests/wall_read.rs`): `a_floor_running_past_the_roofs_end_meets_it_at_the_rim`,
+  `an_offset_bound_is_read_over_the_patches_not_at_the_origins` (far trim and its reparameterisation),
+  `a_leaning_tube_far_up_its_axis_claims_no_tighter_bound_than_its_lean`,
+  `a_point_over_a_bowls_missing_half_is_not_in_its_wall`, `a_search_that_does_not_settle_is_unsupported_not_exhausted`.
+- retries: the pin's `ball_at` re-seed, `Owed::PinRetry` (RD row asked for). sampled: unchanged (`Owed::WallReading`
+  207, pending). slow-downs: not measured (no pin recorder case). solidcore bugs: `offset-bound-at-origins`.

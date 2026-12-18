@@ -280,6 +280,14 @@ pub enum BodyqUnsupported {
         /// The face.
         face: FaceId,
     },
+    /// The pin's local search on `face` did not settle (row PF4587, the wall reading's
+    /// [`medial_ball`](crate::medial_ball)): its steps ran out, or it stood where the surface's
+    /// metric is singular or its partials are not finite. Local to the point asked: the
+    /// reading counts that point as finding no ball and goes on.
+    NotSettled {
+        /// The face searched.
+        face: FaceId,
+    },
 }
 
 /// The query's own failure on a valid body.
@@ -414,6 +422,7 @@ impl BodyqError {
             Self::Unsupported(BodyqUnsupported::NoClearSide { .. }) => "no_clear_side",
             Self::Unsupported(BodyqUnsupported::Probe) => "probe",
             Self::Unsupported(BodyqUnsupported::ProbeCurve) => "probe_curve",
+            Self::Unsupported(BodyqUnsupported::NotSettled { .. }) => "not_settled",
             Self::Unsupported(BodyqUnsupported::NeedsFitter { .. }) => "needs_fitter",
             Self::Unsupported(BodyqUnsupported::Fitter { .. }) => "fitter",
             Self::Defect(BodyqDefect::Moved) => "moved",
@@ -583,6 +592,9 @@ impl fmt::Display for BodyqError {
             Self::Unsupported(BodyqUnsupported::ProbeCurve) => {
                 f.write_str("the probe curve's nearest points are not searched")
             }
+            Self::Unsupported(BodyqUnsupported::NotSettled { face }) => {
+                write!(f, "{face}: the local search did not settle")
+            }
             Self::Defect(BodyqDefect::Moved) => {
                 f.write_str("the body could not be moved into the seat's frame")
             }
@@ -749,7 +761,8 @@ impl scx_brep::Located for BodyqUnsupported {
             Self::NoClearSide { face, other } => [face.loci(), other.loci()].concat(),
             Self::NeedsFitter { face, .. }
             | Self::Fitter { face, .. }
-            | Self::ExtentUndecided { face } => face.loci(),
+            | Self::ExtentUndecided { face }
+            | Self::NotSettled { face } => face.loci(),
             Self::Probe | Self::ProbeCurve => Vec::new(),
         }
     }

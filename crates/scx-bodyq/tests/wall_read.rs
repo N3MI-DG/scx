@@ -30,7 +30,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_surface::{Cone, Sphere, Surface, Torus};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::bodies::made::{Hole, Span, bowl, extrude, plate};
 use scx_testkit::bodies::{Kind, generate};
 
@@ -177,18 +177,12 @@ fn concentric_spheres_give_balls_on_the_mean_sphere() {
     let d = so.domain;
     for (s, t) in [(0.3, 0.5), (0.9, 0.2), (0.6, 0.8)] {
         let uv = Point2::new(d.x_min() + s * d.x_length(), d.y_min() + t * d.y_length());
-        let ball = medial_ball(
-            &so,
-            uv,
-            &si,
-            si.domain.mid(),
-            5.0,
-            1e-9,
-            &mut budget(),
-            &Stop::new(),
-        )
-        .unwrap()
-        .unwrap();
+        // the search on the seat is local (the pin's): seeded, as the pin's test seeds it, at
+        // the seat's point across from uv
+        let across = uv_of(&si, so.surface.point(uv));
+        let ball = medial_ball(&so, uv, &si, across, 5.0, 1e-9, &mut budget(), &Stop::new())
+            .unwrap()
+            .unwrap();
         assert!((ball.radius - 1.0).abs() <= 1e-10, "{ball:?}");
         assert!(((ball.centre - centre).length() - 19.0).abs() <= 1e-10);
     }
@@ -567,4 +561,178 @@ fn a_plates_walls_hold_its_top_and_bottom() {
     );
     let twice = [faces[0], faces[0]];
     assert!(offset_walls(&m.body, &twice, &[], &LIMITS, &mut cx).is_err());
+}
+
+/// t2's wedge (review 1218zz10): the profile (0, 0), (11, 0), (10, 3), (0, 2) in (x, z),
+/// extruded 10 along -y, read floor against roof with the largest thickness 3. The floor's
+/// last grid column (x = 10.676...) lies past the roof's end (x = 10): its ball, searched
+/// within the roof's uv box, is held at the roof's edge, not square, and meets as a rim
+/// crossed at a slant (no thickness). The whole-surface foot touched the roof's plane square
+/// past its end with a ball 3.06 across and counted those 17 points too thick.
+#[test]
+fn a_floor_running_past_the_roofs_end_meets_it_at_the_rim() {
+    let doc = Document::default();
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let at = |x: f64, y: f64| Point2::new(x, y);
+    let corners = [at(0.0, 0.0), at(11.0, 0.0), at(10.0, 3.0), at(0.0, 2.0)];
+    let outer = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+    let m = extrude(&region, &frame, Span::new(mm(0.0), mm(10.0)), &doc).unwrap();
+    let (floor, roof) = (m.faces.walls[0][0], m.faces.walls[0][2]);
+    let limits = WallLimits {
+        max_thickness: 3.0,
+        ..LIMITS
+    };
+    let r = read(&m.body, floor, roof, &limits);
+    let f = r.sides[0];
+    assert_eq!((f.interior, f.met, f.too_thick), (289, 289, 0), "{f:?}");
+    assert!(r.whole(), "{r:?}");
+    // the held balls were searched again (the pin's retry), and say so
+    assert!(f.reseeded > 0);
+    assert_eq!(r.retried(), Some(scx_num::cert::Owed::PinRetry));
+}
+
+/// Two planes whose patches lie far from their frames' origins (t2's probe, review
+/// 1218zz10): the floor z = 0 and a roof through (0, 0, 2) leaning 1e-7 along x, both read
+/// over u in [100000, 100010]. The gap there is 2.0100005, not the 2 at the origin; the
+/// closed form is read over the patches, and every point of either lies within its bound of
+/// its thickness from the other. The same patches with their frames moved to them read alike.
+#[test]
+fn an_offset_bound_is_read_over_the_patches_not_at_the_origins() {
+    let (_, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    let lean = Vec3::new(-1e-7, 0.0, 1.0);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let floor_at = |o: Point3| Surface::Plane(Plane::new(Frame::new(o, Vec3::Z, x).unwrap()));
+    let roof_at = |o: Point3| Surface::Plane(Plane::new(Frame::new(o, lean, x).unwrap()));
+    let roof_z = |x: f64| 2.0 + 1e-7 * x;
+    let box_of = |u0: f64| {
+        scx_num::extent2d::Extent2d::from_corners(
+            Point2::new(u0, 0.0),
+            Point2::new(u0 + 10.0, 10.0),
+        )
+        .unwrap()
+    };
+    let check = |floor: &Surface, roof: &Surface, u0: f64| {
+        let (sf, sr) = (
+            Side {
+                face: bottom,
+                surface: floor,
+                domain: box_of(u0),
+                outward: -1.0,
+            },
+            Side {
+                face: top,
+                surface: roof,
+                domain: box_of(u0),
+                outward: 1.0,
+            },
+        );
+        let Relation::Exact { thickness, bound } =
+            offset_relation(&sf, &sr, 2.0100004999999896, 0.04, 1e-5).unwrap()
+        else {
+            panic!("not exact");
+        };
+        assert!(bound < 1e-5, "{bound}");
+        // every corner of either patch: its distance from the other plane
+        let n = lean * (1.0 / lean.length());
+        for s in [0.0, 10.0] {
+            for t in [0.0, 10.0] {
+                let p = floor.point(Point2::new(u0 + s, t));
+                let q = roof.point(Point2::new(u0 + s, t));
+                let from_floor = (p - Point3::new(0.0, 0.0, 2.0)).dot(n).abs();
+                let from_roof = q.z;
+                for d in [from_floor, from_roof] {
+                    assert!((d - thickness).abs() <= bound, "{d} {thickness} {bound}");
+                }
+            }
+        }
+        thickness
+    };
+    let far = check(
+        &floor_at(Point3::ORIGIN),
+        &roof_at(Point3::new(0.0, 0.0, 2.0)),
+        100_000.0,
+    );
+    assert!((far - roof_z(100_005.0)).abs() <= 1e-6, "{far}");
+    // the same patches, their frames moved onto them
+    let moved = check(
+        &floor_at(Point3::new(100_000.0, 0.0, 0.0)),
+        &roof_at(Point3::new(100_000.0, 0.0, roof_z(100_000.0))),
+        0.0,
+    );
+    assert!((moved - far).abs() <= 1e-9, "{moved} {far}");
+}
+
+/// Two cylinders, radii 10 and 12, whose axes part by 1e-7 rad at the origin, read over
+/// heights [100000, 100010]: there the axes lie 0.01 apart, and the wall runs from 1.99 to
+/// 2.01 thick round the tube. No bound below that departure is claimed.
+#[test]
+fn a_leaning_tube_far_up_its_axis_claims_no_tighter_bound_than_its_lean() {
+    let (_, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let cyl = |axis: Vec3, r: f64, sense: Sense| {
+        Surface::Cylinder(
+            Cylinder::new(Frame::new(Point3::ORIGIN, axis, x).unwrap(), mm(r), sense).unwrap(),
+        )
+    };
+    let (inner, outer) = (
+        cyl(Vec3::Z, 10.0, Sense::Reversed),
+        cyl(Vec3::new(1e-7, 0.0, 1.0), 12.0, Sense::Forward),
+    );
+    let domain = scx_num::extent2d::Extent2d::from_corners(
+        Point2::new(0.0, 100_000.0),
+        Point2::new(2.0 * PI, 100_010.0),
+    )
+    .unwrap();
+    let (si, so) = (
+        Side {
+            face: bottom,
+            surface: &inner,
+            domain,
+            outward: 1.0,
+        },
+        Side {
+            face: top,
+            surface: &outer,
+            domain,
+            outward: 1.0,
+        },
+    );
+    match offset_relation(&si, &so, 2.0, 0.04, 1e-5).unwrap() {
+        Relation::Unproved => {}
+        Relation::Exact { bound, .. } => assert!(bound >= 0.0099, "{bound}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The 18/20 bowl about the origin (t2's pole controls, review 1218zz10): a point of the
+/// wall under the pole lies in it; a point over the missing upper hemisphere does not, and
+/// asking is no error though the sphere faces' edges include a collapsed one at the pole.
+#[test]
+fn a_point_over_a_bowls_missing_half_is_not_in_its_wall() {
+    let doc = Document::default();
+    let m = bowl(&frame_at(Point3::ORIGIN), mm(18.0), mm(20.0), &doc).unwrap();
+    let faces = [m.faces.outside, m.faces.seat];
+    let holds =
+        |p: Point3| offset_wall_holds(&m.body, faces, 2.0, &[p], 1e-6, &mut budget(), &Stop::new());
+    assert_eq!(holds(Point3::new(0.0, 0.0, -19.0)), Ok(true));
+    assert_eq!(holds(Point3::new(0.0, 0.0, 19.0)), Ok(false));
+}
+
+/// A search that does not settle is its point's typed reason, never the budget's: it is
+/// Unsupported (`not_settled`), which [`offset_walls`] lists against its pair, not Exhausted,
+/// which stops the whole reading.
+#[test]
+fn a_search_that_does_not_settle_is_unsupported_not_exhausted() {
+    let (_, top, _) = slab([10.0, 10.0], 2.0, &[]);
+    let e = BodyqError::Unsupported(scx_bodyq::BodyqUnsupported::NotSettled { face: top });
+    assert_eq!(e.name(), "not_settled");
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Unsupported);
 }
