@@ -246,7 +246,6 @@ fn blossoms<const D: usize>(
         };
         Some(Homog { p, w: Ivl::from(w) })
     };
-    let mut q = [Homog::<D>::ZERO; MAX_DEGREE + 1];
     let mut d = [Homog::<D>::ZERO; MAX_DEGREE + 1];
     let (count, lead) = if derivative { (p, 1) } else { (p + 1, 0) };
     for i in 0..=p {
@@ -274,20 +273,25 @@ fn blossoms<const D: usize>(
     // difference over the knot interval (`alpha = 1 / span`, `beta = -1 / span`). Every
     // blossom's levels up to `p - j` take `a` alike, so the triangle at `a` is run once and
     // each blossom goes on from its row there, the same operations on the same values.
-    let mut rows = Vec::with_capacity(p + 1);
-    rows.push(d);
-    for r in 1..=p {
-        level(&mut d, r, a)?;
-        rows.push(d);
-    }
-    for j in 0..count {
-        let mut e = *rows.get(p - j)?;
-        for r in (p - j + 1)..=p {
-            level(&mut e, r, b)?;
+    // Visit the answers in reverse order. After r levels at a, only d[r..=p] is
+    // live. Finish point p - r at b from a copy of that slice before advancing d.
+    // The hodograph always takes the direction first, so it skips the initial row.
+    let mut q = vec![Homog::<D>::ZERO; count];
+    let mut e = [Homog::<D>::ZERO; MAX_DEGREE + 1];
+    for r in 0..=p {
+        if r > 0 {
+            level(&mut d, r, a)?;
         }
-        *q.get_mut(j)? = *e.get(p)?;
+        if r < lead {
+            continue;
+        }
+        e.get_mut(r..=p)?.copy_from_slice(d.get(r..=p)?);
+        for k in r + 1..=p {
+            level(&mut e, k, b)?;
+        }
+        *q.get_mut(p - r)? = *e.get(p)?;
     }
-    Some(q.get(..count)?.to_vec())
+    Some(q)
 }
 
 /// The power of two that brings the largest of `ws` into `[1, 2)`, or 1 where that is not
@@ -1217,6 +1221,20 @@ mod tests {
             v.extend([h.w.lo.to_bits(), h.w.hi.to_bits()]);
             v
         };
+        let check = |c: &NurbsCurve<2>, s, a, b| {
+            for derivative in [false, true] {
+                let got = blossoms(c, s, a, b, None, derivative).unwrap();
+                let want = each_triangle(c, s, a, b, derivative);
+                assert_eq!(got.len(), want.len());
+                for (g, w) in got.iter().zip(&want) {
+                    assert_eq!(
+                        bits(g),
+                        bits(w),
+                        "span {s} [{a}, {b}] derivative {derivative}"
+                    );
+                }
+            }
+        };
         let kv = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0]).unwrap();
         let pts = vec![[0.0, 0.0], [1.0, 3.0], [2.0, -1.0], [4.0, 2.0], [5.0, 0.0]];
         let poly = NurbsCurve::<2>::new(kv(), pts.clone(), None).unwrap();
@@ -1229,19 +1247,16 @@ mod tests {
                 (4, 0.4, 0.9),
                 (4, 0.45, 0.4500001),
             ] {
-                for derivative in [false, true] {
-                    let got = blossoms(c, s, a, b, None, derivative).unwrap();
-                    let want = each_triangle(c, s, a, b, derivative);
-                    assert_eq!(got.len(), want.len());
-                    for (g, w) in got.iter().zip(&want) {
-                        assert_eq!(
-                            bits(g),
-                            bits(w),
-                            "span {s} [{a}, {b}] derivative {derivative}"
-                        );
-                    }
-                }
+                check(c, s, a, b);
             }
+        }
+        // The shortest hodograph (one point) and the longest live row.
+        for p in [1, MAX_DEGREE] {
+            let mut knots = vec![0.0; p + 1];
+            knots.extend(std::iter::repeat_n(1.0, p + 1));
+            let pts = (0..=p).map(|i| [i as f64, (i % 3) as f64]).collect();
+            let c = NurbsCurve::new(KnotVector::new(p, knots).unwrap(), pts, None).unwrap();
+            check(&c, p, 0.125, 0.875);
         }
     }
 }
