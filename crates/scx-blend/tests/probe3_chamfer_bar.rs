@@ -9,6 +9,7 @@
     clippy::cast_precision_loss
 )]
 
+use scx_blend::{InsertError, RollWhy};
 use scx_brep::Brep;
 
 use crate::probe3_support::{at, block, chamfer, cut, edge_at, inside, mm, union, vol, with_cx};
@@ -42,7 +43,7 @@ fn tube_with_a_bar_on_top() -> Brep {
 /// The pin asserts for d in 0.5 and 0.99: the body's top is still z = 14, the point
 /// (0, -1.6, 12) in the bar is inside, and the volume is below the body's and above it less the
 /// triangle d^2/2 round the rim (`0.5 d^2 2 pi 5`); for d in 1.0 and 1.2 an error saying "would
-/// take off part of the body beyond its sheet" (scx's refusal is only asserted to be one).
+/// take off part of the body beyond its sheet" (scx's: the roll is blocked, `RollWhy::Blocked`).
 #[test]
 fn probe3_chamfer_never_removes_a_joined_bar() {
     let body = tube_with_a_bar_on_top();
@@ -58,7 +59,14 @@ fn probe3_chamfer_never_removes_a_joined_bar() {
         assert!(v < before && v > before - most, "{d}: {v} of {before}");
     }
     for d in [1.0, 1.2] {
-        let made = chamfer(&body, &[rim], d);
-        assert!(made.is_err(), "{d}: built, the pin refuses it");
+        // refused for the bar: the roll's new boundary would cross the bar's feet (review
+        // 1218zz35: the reason is checked, not any error)
+        match crate::sc::chamfer(&body, &[rim], d) {
+            Err(InsertError::Unrolled {
+                why: RollWhy::Blocked { .. },
+                ..
+            }) => {}
+            other => panic!("{d}: {other:?}, the pin refuses it as blocked by the bar"),
+        }
     }
 }

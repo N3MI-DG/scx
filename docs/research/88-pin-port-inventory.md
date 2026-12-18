@@ -137856,3 +137856,31 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - sampled: none new. retries: none new (fewer chamfers reach the PF5313 PinRetry route). slow-downs: one foot and one
   point-in-face test each way per closed-form run starting on a boundary crossing (not measured; such runs fell to the
   general trace before). pin-shape: none. splits: none added.
+
+## PF5564 slice 2 as built (12-18, area-boss-chamfer-2): d7 on a cone, whole-ring checks, review 1218zz35
+
+- **d7 where a chamfer ends on a cone (coordinator ruling 12-18 under D69 A, provisional with D69).** A chamfer is built
+  as if the walls beside its edge went on below the face it ends on, whatever that face is: a plane, or a cone as at
+  the 20516 key's foot on the shaft's shoulder chamfer. Each of the key's outer upright edges chamfered 1.2 takes its
+  whole triangular prism, `1.2^2 / 2 * 30` = 21.6, with the prism's tip that lies in the shoulder cone's ring near
+  z = 0 (`int_0.3^1.5 dx int_(13.3 - x)^13 max(12 - rho, 0) dy` = 0.000223980534 each). The case's own figure
+  (25490.949376675 for both edges) keeps the tips; the pin refuses both calls (status 1001). difftest
+  `20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2` #10 25490.948928714 and #13 25512.548928714 are
+  listed in `t_fillets.rs` TRUTHS (`built sampled`, the NurbsEdgeFoot site; was `built MISSED`).
+- **20515 bore chamfer, whole ring.** #7 (d 2), #22, #25, #28, #31 (d 1.505, 1.501, 1.503, 1.504) are listed in TRUTHS
+  at `ACCURACY`, `9472 - 25 pi - 2 pi (R^3 / 6 - 3.125 R + 2.5^3 / 3)`, `R = 2.5 + d`. Only #7 separates the whole
+  ring from the ring cut off under the pocket's sides (1.0994 apart); for the four sizes just past 1.5 the two differ by
+  1.1e-5 .. 1.9e-7, under ACCURACY, so the pin's builds of #25 and #28 meet these too. #22..#31: `built truth` (were
+  `built -`, no volume check).
+- **The rail starting through a vertex.** `closed::run`: where two crossings at the run's start go onto different faces
+  (the rail's first foot at a vertex of its face's boundary), which face it leaves onto was decided by the face's edge
+  order alone (the first crossing found won, and the through-vertex comparison never saw the other). Now the general
+  trace takes the edge there. One behaviour for every boundary order: test below.
+- **Tests.** scx-blend `key_on_shoulder_chamfer::a_key_ending_on_a_shoulder_cone_takes_its_whole_chamfer_prism` (43.2 and
+  21.6 removed to 1e-6, so the 0.000224 tips are told; Full clean; a point in a tip is outside after);
+  `boss_chamfer_position::a_rail_starting_through_a_slanted_corner_takes_one_volume_whatever_the_outline_order`
+  (a four-sided boss, corner (20, 8) at the edge's middle, sides slanted, both outline turns and all four starts:
+  22785 to 1e-12, Full clean); the boss test also at y 8..12 (corner on the contact line), x 14/16/18/20;
+  `probe3_chamfer_bar` checks the refusal's reason (`InsertError::Unrolled` with `RollWhy::Blocked`), not any error.
+- sampled: none new. retries: none. slow-downs: none (a run that starts through a vertex goes to the general trace, as
+  such runs did before slice 1). pin-shape: none. splits: none.

@@ -316,9 +316,33 @@ const DIFFERS: [(&str, &str); 11] = [
 /// case gives no volume; the pin refuses the call, docs/12
 /// `side-cut-end-off-its-side-surface-refused`).
 ///
+/// `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7, #22, #25, #28, #31 (row `PF5564`,
+/// the owner's ruling d7 kept by D69 A: a chamfer is built as if the walls beside its edge went
+/// on below the face, review 1218zz35). The 40 x 40 x 6 plate less the 8 x 8 x 2 pocket about
+/// (20, 20) and the bore r 2.5 through its floor (z = 4), `9472 - 25 pi` = 9393.460183660; the
+/// bore's floor edge chamfered `d` takes the whole ring of the cone, `R = 2.5 + d`:
+/// `2 pi int_2.5^R rho (R - rho) drho = 2 pi (R^3 / 6 - 3.125 R + 2.5^3 / 3)`, the pocket's sides
+/// standing whole over it. d = 2 (#7) 9353.666676715, the case's own 9353.6667; 1.505, 1.501,
+/// 1.503, 1.504 (#22, #25, #28, #31) 9372.100966316, 9372.223790153, 9372.162428538,
+/// 9372.131710006. The ring past the pocket's half width 4 under its sides (`8 int_4^R (R - rho)
+/// rho acos(4 / rho) drho`) is 1.0994 at d = 2 and 1.1e-5 .. 1.9e-7 for the four sizes just past
+/// the floor's width 1.5, under [`ACCURACY`] there: the pin's builds of #25 and #28 (which keep
+/// the material under the sides) agree with these to that, and #7 tells the two apart.
+///
+/// `20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2` #10, #13 (row `PF5564`,
+/// coordinator ruling 12-18 on review 1218zz35: d7 under D69 A holds for a chamfer ending on a
+/// cone too). The key's two outer upright edges (#10) and the one at x = 1.5 (#13) chamfered 1.2
+/// each take the whole triangular prism `1.2^2 / 2 * 30` = 21.6, the tips of the prisms in the
+/// shoulder cone's ring near z = 0 with them. The case's figure for #10, 25490.949376675, keeps
+/// those tips: each `int_0.3^1.5 dx int_(13.3 - x)^13 max(12 - rho, 0) dy` = 0.000223980534 (the
+/// inner integral in closed form, midpoints in x, 2e5 steps). So #10 is 25490.949376675 - 2 x
+/// 0.000223980534 = 25490.948928714 and #13 21.6 more, 25512.548928714 (the case's body before
+/// the chamfers, 25534.148928714 by its own method, less one prism). The pin refuses both
+/// (status 1001); scx-blend `key_on_shoulder_chamfer`.
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 31] = [
+const TRUTHS: [(&str, usize, f64, f64); 38] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -429,6 +453,48 @@ const TRUTHS: [(&str, usize, f64, f64); 31] = [
         8,
         DIMPLE_R4_VOLUME,
         DIMPLE_R4_BOUND / DIMPLE_R4_VOLUME,
+    ),
+    (
+        "20515-chamfer-bore-edge-under-a-square-pocket-d2",
+        7,
+        9353.666676715,
+        ACCURACY,
+    ),
+    (
+        "20515-chamfer-bore-edge-under-a-square-pocket-d2",
+        22,
+        9372.100966316,
+        ACCURACY,
+    ),
+    (
+        "20515-chamfer-bore-edge-under-a-square-pocket-d2",
+        25,
+        9372.223790153,
+        ACCURACY,
+    ),
+    (
+        "20515-chamfer-bore-edge-under-a-square-pocket-d2",
+        28,
+        9372.162428538,
+        ACCURACY,
+    ),
+    (
+        "20515-chamfer-bore-edge-under-a-square-pocket-d2",
+        31,
+        9372.131710006,
+        ACCURACY,
+    ),
+    (
+        "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2",
+        10,
+        25490.948928714,
+        ACCURACY,
+    ),
+    (
+        "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2",
+        13,
+        25512.548928714,
+        ACCURACY,
     ),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
