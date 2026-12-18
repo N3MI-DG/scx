@@ -89,7 +89,7 @@ pub(crate) struct Ball<'a> {
     /// surface lies on it ([`ball_through`]), and a ball touches it within this.
     pub(crate) zone: f64,
     /// What the balls' drops owe so far ([`FitOwes`]), noted by the caller holding `cx`.
-    pub(crate) owes: std::cell::Cell<FitOwes>,
+    pub(crate) owes: Owing,
 }
 
 /// A ball through a point found by [`ball_through`]: one whose last drop confirms it touches
@@ -218,6 +218,40 @@ impl FitOwes {
         }
         if self.retried {
             cx.scratch.owe(Owed::PinRetry, None);
+        }
+    }
+}
+
+/// What a [`Ball`]'s drops owe so far ([`FitOwes`]), gathered through a shared reference.
+#[derive(Debug, Default)]
+pub(crate) struct Owing {
+    sheet: std::sync::atomic::AtomicBool,
+    retried: std::sync::atomic::AtomicBool,
+}
+
+impl Owing {
+    /// `owes` added.
+    fn add(&self, owes: FitOwes) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.sheet.fetch_or(owes.sheet, Relaxed);
+        self.retried.fetch_or(owes.retried, Relaxed);
+    }
+
+    /// What is owed so far.
+    pub(crate) fn get(&self) -> FitOwes {
+        use std::sync::atomic::Ordering::Relaxed;
+        FitOwes {
+            sheet: self.sheet.load(Relaxed),
+            retried: self.retried.load(Relaxed),
+        }
+    }
+
+    /// What is owed so far, cleared.
+    pub(crate) fn take(&self) -> FitOwes {
+        use std::sync::atomic::Ordering::Relaxed;
+        FitOwes {
+            sheet: self.sheet.swap(false, Relaxed),
+            retried: self.retried.swap(false, Relaxed),
         }
     }
 }
@@ -553,7 +587,7 @@ pub(crate) fn ball_through(
         Ok(Some(((c - f).dot(nj) - rho * ratio_j, f)))
     };
     let found = search(&mut h, &mut owes, max, budget);
-    ball.owes.set(ball.owes.get().and(owes));
+    ball.owes.add(owes);
     let Some((rho, f)) = found? else {
         return Ok(None);
     };

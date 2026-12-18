@@ -5788,7 +5788,7 @@ pub(crate) fn edge_ball<'b>(
         sides,
         spine: (curve, interval, closed),
         zone: body.resolution().zone().mm(),
-        owes: std::cell::Cell::default(),
+        owes: crate::fit::Owing::default(),
     };
     Ok(Some((ball, m)))
 }

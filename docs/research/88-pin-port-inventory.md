@@ -138195,3 +138195,30 @@ Review 1218zz68 held slice 2: a seam was "the same `Surface` value" and was aske
 - sampled: no new site (fits are sampled already, `FIT_BASIS`, `Owed::FitSize`). retries: `fit::foot_from`'s local
   foot then the search is the pin's drop with a guess, declared. slow-downs: a section solve per boundary point of
   every unrolled ball's fit (not measured on the corpora).
+
+## PF5557 review fixes as built (2026-12-18, runout-size-2)
+
+t2's 1218zz30 hold on PF5557's first slice, three points:
+- Foot proof status. The route of a fit ball's centre drop is chosen before the search from the other surface's kind
+  (`fit::DropRoute`): from the last foot on a NURBS or procedural surface (`fit::foot_from`), the nearest otherwise.
+  It runs in every mode (requiring the global nearest under Prove would bring back the sheet jump), and each drop so
+  taken owes `Owed::FitSheet` (223, pending: the contact on the continuing sheet is not bounded yet). The owes gather
+  on the fit's `Ball` (`FitOwes`) and are noted on the operation by every caller holding `cx`: `fit_feet` (faces,
+  reaching face and corners fits) and `taken_whole`. `room_on_asked_faces` has no `cx`; its asks
+  (`two_distance_conic`) are on planes and cylinders, whose drops are closed forms, so it owes nothing more.
+  `fit::verdict` is the pin's `drop_result_verdict` with its three answers (Foot, MovedFoot, Refused). A square point
+  is a foot only where the distance's second derivatives along the free parameters are not negative (beyond the pin,
+  docs/12 `drop-verdict-takes-a-saddle`).
+- Retry. A local drop that is refused or moved falls back to the search. This is the pin's `drop_point_from`
+  (6ead6f50ca p5.rs:1217-1305), tagged `Owed::PinRetry` (RD106). The pin's MovedFoot handling is ported: a moved
+  foot is a candidate, and the search's answer is kept unless the search finds none or the candidate is nearer
+  (`keep_moved`). Deviation, for review: the pin's global solve returns every foot and takes the one nearest the
+  guess in parameters, while scx's search returns the nearest only.
+- Positive confirmation. `ball_through` returns `Touch::Ball` only where the centre lies its offset from its last
+  foot within the zone. The check uses the distance, not the normal component, so it covers a foot at a domain end.
+  A failed check is `Touch::Unresolved`. In `largest_size_on_its_faces` a point bounds only where shown: the ball
+  touches and, with a confirming section, the section is found and touches. A section that is found and does not
+  touch bounds nothing. Every other point is unresolved, and where the least unresolved size lies below the least
+  bound shown, the fit is `Sized::Withheld` and no size is named (`LeastFit::withhold`). The pin takes an unfound
+  section as a bound. So a station refusal keeps its `Station` error unless a fit shown to bound explains it. Other
+  `ball_through` callers (reaching face, corners, taken whole) read `Touch::through` as before (follow-up).

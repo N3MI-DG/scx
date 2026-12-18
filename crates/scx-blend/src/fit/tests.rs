@@ -315,9 +315,12 @@ fn a_ball_s_centre_follows_its_sheet_in_every_mode() {
             surfaces[j] = &nurbs;
         }
         let ball = super::Ball {
+            faces: plain.faces,
             surfaces,
-            owes: std::cell::Cell::default(),
-            ..plain
+            sides: plain.sides,
+            spine: plain.spine,
+            zone: plain.zone,
+            owes: super::Owing::default(),
         };
         let doc = Document::default();
         let settings = Settings::new().with_proofs(proofs);
