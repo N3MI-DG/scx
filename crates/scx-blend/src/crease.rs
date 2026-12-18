@@ -196,6 +196,7 @@ use crate::crease_end::{Band, EndSolid, EndWall, Foot};
 use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
 use crate::region_writer::RegionError;
+use crate::room::{touched, went_to};
 use crate::trace::in_cusp;
 use crate::{
     Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeFace, MadeFill, Overflow, Plan,
@@ -5289,8 +5290,8 @@ fn changed_on(step: (&Brep, Option<&Changes>), g: FaceId, changes: &Changes) -> 
 /// `body` to `at`; `None`: `at` is `body`): its pieces, the face it merged into and the new
 /// faces naming it as origin, and the survivors whose `taken` names it (a piece of `f` made
 /// within `so_far` and merged on into a survivor, `f`'s own id gone: review 1218zz82), those
-/// live in `at`, each once (row PF5598). Only `f` as a face of `body` counts in `taken`, not an
-/// operand's face of the same number.
+/// live in `at`, each once (row PF5598): [`went_to`], the lineage the room check reads too
+/// (row PF5617).
 fn now_in((at, so_far): (&Brep, Option<&Changes>), f: FaceId) -> Vec<FaceId> {
     let Some(c) = so_far else {
         return if at.face(f).is_some() {
@@ -5299,32 +5300,9 @@ fn now_in((at, so_far): (&Brep, Option<&Changes>), f: FaceId) -> Vec<FaceId> {
             Vec::new()
         };
     };
-    let mut out: Vec<FaceId> = Vec::new();
-    let taken = c
-        .faces
-        .merged
-        .iter()
-        .filter(|m| m.taken.contains(&Origin::Face(f)))
-        .map(|m| m.survivor);
-    for g in c.faces.kept(f).into_iter().chain(taken) {
-        if at.face(g).is_some() && !out.contains(&g) {
-            out.push(g);
-        }
-    }
+    let mut out = went_to(&c.faces, f);
+    out.retain(|g| at.face(*g).is_some());
     out
-}
-
-/// The faces of a step's input that the step `changes` replaced, split, removed or merged
-/// into a survivor (`absorbed`, not listed as removed: losing a face to a merge changes it,
-/// review 1218zz82).
-fn touched(changes: &Changes) -> impl Iterator<Item = FaceId> + '_ {
-    let f = &changes.faces;
-    f.replaced
-        .iter()
-        .map(|(id, _)| *id)
-        .chain(f.split.iter().map(|s| s.from))
-        .chain(f.removed.iter().copied())
-        .chain(f.merged.iter().flat_map(|m| m.absorbed.iter().copied()))
 }
 
 /// Whether every edge at `v` other than `rounded` is convex, or smooth with neither face
