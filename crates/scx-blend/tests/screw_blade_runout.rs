@@ -188,6 +188,10 @@ fn truth(r: f64) -> f64 {
         // area-sharp-spiral-c2-1's independent z-slice derivation (PF5463)
         1.5 => 237.787_574,
         2.0 => 212.453_775,
+        // row PF5521's re-derivation by the same method (it gives r 1.5 and 2 within 5e-6):
+        // the bore rail reaches the far helical edge at r 2.443232
+        2.4 => 185.603_769,
+        2.42 => 184.026_716,
         _ => unreachable!("no closed form for r {r}"),
     }
 }
@@ -240,6 +244,29 @@ fn a_helical_edge_rounds_through_its_oblique_caps_on_its_flank_carried_past_its_
     let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
     rounds_at_truth(0.0, a, 1.5);
     rounds_at_truth(0.0, a, 2.0);
+}
+
+/// Edge A at r 2.4 and 2.42 (row PF5521): the bore rail lies 1.72 and 0.93 degrees short of
+/// edge B, so the bore face keeps a strip and the round builds at the closed form; past
+/// 2.443232 the rail lies past B and the ball touches no part of the bore face: r 2.5 is
+/// refused, naming no size yet (the fit finds no ball through B's points; it must not name
+/// the ball through the flank's major tip, r 1.99, which is not the blend's).
+#[test]
+fn a_helical_edge_rounds_up_to_where_its_bore_rail_reaches_the_far_edge() {
+    let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
+    rounds_at_truth(0.0, a, 2.4);
+    rounds_at_truth(0.0, a, 2.42);
+    let b = blades(0.0);
+    let edges = chain(&b, edges_at(&b, a));
+    let refused = round(&b, edges, 2.5).unwrap_err();
+    // no size below the bound may be named: 2.42 builds
+    let named: Option<f64> = refused
+        .split_once("builds up to ")
+        .and_then(|(_, w)| w.split(' ').next()?.parse().ok());
+    assert!(
+        named.is_none_or(|n| (2.42..=2.443_232).contains(&n)),
+        "a false bound: {refused}"
+    );
 }
 
 /// Edge B, cut by the bore's seam 1.86 mm below the top cap (the bore's seam on +x): at r 1

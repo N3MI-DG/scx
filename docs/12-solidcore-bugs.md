@@ -4665,10 +4665,10 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 ### `screw-blade-inner-helix-round-refused`
 
-**solidcore refuses a round of a screw blade's inner helix edge from r 0.5 ("SMLib Fillet Surface Computation Failure") where a round of up to r 2.412371 fits.**
+**solidcore refuses a round of a screw blade's inner helix edge from r 0.5 ("SMLib Fillet Surface Computation Failure") where a round of up to r 2.443232 fits.**
 
 - Input: an ellipse (semi-axes 5 and 10) swept 10 mm up Z with a 270 degree twist, bored by an r 6 cylinder about Z (two congruent blades); one inner edge (the bore against the helicoid flank, a helix of radius 6 rising 19.47 degrees) rounded alone, r 0.5 to 2 (SolidCraft user case; the blade at -y, both its inner edges).
-- Truth: the blade is screw-invariant, so the round takes 10 times the area of its z slice: the slice of the pipe of radius r about the centres' helix between the bore and the ellipse. r 1: 256.1687436, r 1.15: 251.3366256 (blade 272.6228735). A single edge's round fits until its bore rail reaches the other inner edge, at r 2.412371; the rounds of both inner edges together overlap past r* = 1.144767.
+- Truth: the blade is screw-invariant, so the round takes 10 times the area of its z slice: the slice of the pipe of radius r about the centres' helix between the bore and the ellipse. r 1: 256.1687436, r 1.15: 251.3366256 (blade 272.6228735). A single edge's round fits until its bore rail reaches the other inner edge, at r 2.443232 (re-derived by row `PF5521`, which found 2.412371 here before: the bore rail lies 1.72 and 0.93 degrees short of that edge at r 2.4 and 2.42, which build at 185.603769 and 184.026716); the rounds of both inner edges together overlap past r* = 1.144767.
 - solidcore: refused from r 0.5 (the user case's survey on the pin).
 - scx: builds r 0.1 to 1.15 on the blade at -y at the truth (`screw_blade_one_edge::one_inner_edge_rounds_past_where_both_meet`, r 1.15 to 1e-9); r 1.5 and 2 are refused `geom_run_out` (the run-out's support is not carried past its domain, PF5464).
 - Row: none for the pin; scx's r 1.5 and 2 are PF5464's (C1). Evidence: the derivation above and the scx test.
@@ -4684,7 +4684,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 ### `screw-blade-helical-edge-round-refused`
 
-**solidcore refuses a round on a screw blade's helical inner edge at most radii (the round runs out obliquely through both flat caps), and which radii it builds depends on where the bore's seam cuts the edge; scx builds edge A and edge B (seam 1.86 below the cap) at the closed form up to r 1; larger radii are open (row `PF5521`).**
+**solidcore refuses a round on a screw blade's helical inner edge at most radii (the round runs out obliquely through both flat caps), and which radii it builds depends on where the bore's seam cuts the edge; scx builds edge A at the closed form up to r 2.42 (its bound is 2.443232; past it scx refuses, naming no size yet) and edge B (seam 1.86 below the cap) up to r 1 (row `PF5521`).**
 
 - Input: SolidCraft user case (row `PF5464`): an ellipse (semi-axes 10 along y, 5 along x) swept 10 mm up Z with a 270 degree twist, cut by an r 6 cylinder about Z (two congruent blades, each 272.6228735); one helical inner edge (r 6, pitch 40/3, 29.99 mm) between the bore and the twisted flank, rounded r.
 - Truth: the bore leaves the blade screw-invariant, so the round is a helical sweep of one section cut square by the caps and takes the same area from every z-slice: V = 272.6228735 - 10 A(r): r 0.25 271.382950, r 0.5 268.050466, r 1 256.168741 (the user case's derivation; every congruent edge scx builds agrees within 4e-5).

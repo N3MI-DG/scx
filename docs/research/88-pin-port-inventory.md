@@ -137265,7 +137265,7 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
 - Left (next slice): edge B with SolidCraft's seam at r 0.5 and 1, `blend_unrolled` "the edge is not a line": the top
   link (0.56 mm of rise) has its bore rail past the cap at every station, so it starts outside (`Overflow::Off`); a
   link split on its own faces starts at its join in closed form only (`started`, PF1906), which a twisted flank has
-  not. r 1.5 and 2 refuse `geom_run_out` (BL35); the single-edge bound is 2.412371 (1.1448 is the paired-edge
+  not. r 1.5 and 2 refuse `geom_run_out` (BL35); the single-edge bound is 2.443232 (re-derived in PF5521; 1.1448 is the paired-edge
   limit, C3). Review 1218zc: the closing limit switches back on at r ~ 1.37910 (the 12.739443 mm between the end
   tangents equals `2 (2 d + r)` = 9.237475 r there), so r 1.375 to 1.5 also stop 2.09 mm past each end.
 - Tests: scx-blend `tests/screw_blade_runout.rs` (three cases at the closed form), trace.rs unit
