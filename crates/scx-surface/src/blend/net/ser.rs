@@ -146,6 +146,19 @@ impl Ser {
         out
     }
 
+    /// Multiply by a constant interval, skipping exact zeros as in the Cauchy product.
+    /// A known constant (e.g. a Taylor coefficient) needs no series of its own.
+    pub(super) fn scaled(mut self, d: Ivl) -> Self {
+        for x in self.c.iter_mut().take(self.n) {
+            *x = if is_zero(*x) || is_zero(d) {
+                zero()
+            } else {
+                *x * d
+            };
+        }
+        self
+    }
+
     /// Every coefficient held is an exact zero: the series of a quantity that is zero at
     /// every point of the run (a partial in a variable it does not depend on).
     fn is_exact_zero(&self) -> bool {
@@ -226,15 +239,7 @@ impl Mul for Ser {
         // coefficient, each product rounded outward
         for (a, b) in [(&self, &o), (&o, &self)] {
             if b.c.iter().take(n).skip(1).all(|&x| is_zero(x)) {
-                let d = b.value();
-                let c = a.c.map(|x| {
-                    if is_zero(x) || is_zero(d) {
-                        zero()
-                    } else {
-                        x * d
-                    }
-                });
-                return Self { c, n }.to_order(n);
+                return a.to_order(n).scaled(b.value());
             }
         }
         let mut c = [zero(); K];
