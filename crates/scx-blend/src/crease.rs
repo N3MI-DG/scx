@@ -7369,8 +7369,9 @@ fn turned_region(
     if let Some(p) = foot {
         w_body = less_foot(w_body, p, cx)?;
     }
-    // the round's face: the torus (or the chord's cone, plane or cylinder) through the feet
-    // and the section's middle, each taken at another angle
+    // the round's face: the torus (the sphere where the ball's centre is on the axis, row
+    // PF5630; or the chord's cone, plane or cylinder) through the feet and the section's
+    // middle, each taken at another angle
     let middle = match r.circle {
         Some((c, rad)) => {
             let m = unit((fa + fb) * 0.5 - c).unwrap_or(fa);
@@ -7385,7 +7386,7 @@ fn turned_region(
         let s = f.surface();
         let kind = matches!(
             (s, r.circle),
-            (Surface::Torus(_), Some(_))
+            (Surface::Torus(_) | Surface::Sphere(_), Some(_))
                 | (
                     Surface::Cone(_) | Surface::Plane(_) | Surface::Cylinder(_),
                     None
