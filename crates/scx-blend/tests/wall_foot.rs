@@ -1,0 +1,111 @@
+// Written for solidcorex. Apache-2.0.
+//! Row `PF5551`: one rule for the material under a wall's foot that a convex round's band
+//! reaches. The round stops on the wall carried on down through the face it rolls on; the
+//! material under the wall's foot stays (as `round_into_wall` and `keep_features` build it,
+//! as the plate's round of PF5527, and as the pin builds each case here). A chamfer keeps the
+//! owner's ruling d7 (2026-10-30): built as if the walls went on, what it takes cut from the
+//! body. Each case is the minimal solid built from plain
+//! values, asserted against its section integral (Pappus for the turned ones), Full clean.
+//!
+//! - The PF1559 block 40 x 30 x 20 with a 4 x 4 x 5 boss at y 6..10 astride the contact line
+//!   of the front top edge's round of 8 (band y 0..8): the block less its round, the boss's
+//!   80, and the column under the boss's footprint between the round and the top,
+//!   `4 int_6^8 (8 - sqrt(64 - (8 - y)^2)) dy`, wherever the boss stands along x (t2's
+//!   review 1218zl: before, 0.673 short where the boss covered the edge's middle). Its
+//!   chamfer of 8 is left out: still 22808 at x 14 and 22800 at x 18, waiting on the chamfer
+//!   decision (ruling d7 against the wall-whole rule).
+//! - The stepped bar's profile turned about z (a cylinder of radius 10, 5 high, with a boss of
+//!   radius 7 on it, 10 high in all): the rim's round `d` past the 3 wide annulus, stopped on
+//!   the boss's cylinder carried down. By Pappus, what goes is
+//!   `int_7^10 2 pi rho (5 - z(rho)) drho` with `z` the section's arc; the integral is taken
+//!   by the midpoint rule, checked on the chamfer's line against its closed form.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+use core::f64::consts::PI;
+use scx_num::fmath;
+
+use crate::sc::{block, edge_at, frame, polygon, rel, revolve_in, round, sound, union, vol};
+
+/// The stepped profile turned about z (WR-631's bar's).
+const STEP: [[f64; 2]; 6] = [
+    [0.0, 0.0],
+    [10.0, 0.0],
+    [10.0, 5.0],
+    [7.0, 5.0],
+    [7.0, 10.0],
+    [0.0, 10.0],
+];
+
+/// `int_0^u (8 - sqrt(64 - s^2)) ds`: the depth the round of 8 takes off the top, `u` in from
+/// its contact line.
+fn depth_under(u: f64) -> f64 {
+    8.0 * u - (0.5 * u * (64.0 - u * u).sqrt() + 32.0 * fmath::asin(u / 8.0))
+}
+
+#[test]
+fn a_boss_astride_the_contact_line_keeps_its_column_wherever_it_stands() {
+    let rounded = 24000.0 - 40.0 * (1.0 - PI / 4.0) * 64.0 + 80.0 + 4.0 * depth_under(2.0);
+    let top = block([0.0; 3], [40.0, 30.0, 20.0]);
+    for x in [14.0, 15.9, 16.1, 18.0] {
+        let boss = union(&top, &block([x, 6.0, 20.0], [4.0, 4.0, 5.0]));
+        let e = edge_at(&boss, [2.0, 0.0, 20.0]);
+        let got = round(&boss, &[e], 8.0).unwrap_or_else(|err| panic!("x {x}: {err:?}"));
+        sound(&format!("boss at {x}"), &got);
+        let v = vol(&got);
+        assert!(
+            rel(v, rounded) < 1e-9,
+            "x {x}: volume {v} against {rounded}"
+        );
+        assert_eq!(got.faces().count(), 12, "x {x}");
+    }
+}
+
+/// What the rim's blend of `d` takes off the stepped cylinder, the boss's foot kept: by
+/// Pappus over `7 <= rho <= 10`, the section's height `5 - z(rho)` above its line (a chamfer)
+/// or arc (a round about `(10 - d, 5 - d)`), by the midpoint rule over 200000 spans.
+fn rim_taken(d: f64, chamfered: bool) -> f64 {
+    let z = |rho: f64| {
+        if chamfered {
+            15.0 - d - rho
+        } else {
+            5.0 - d
+                + (d * d - (rho - 10.0 + d) * (rho - 10.0 + d))
+                    .max(0.0)
+                    .sqrt()
+        }
+    };
+    let n = 200_000;
+    let h = 3.0 / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let rho = 7.0 + h * (f64::from(i) + 0.5);
+            2.0 * PI * rho * (5.0 - z(rho)).max(0.0) * h
+        })
+        .sum()
+}
+
+#[test]
+fn a_rim_round_past_its_annulus_stops_on_the_boss_carried_down() {
+    let cyl = revolve_in(
+        &frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        polygon(&STEP),
+    );
+    let whole = PI * (100.0 + 49.0) * 5.0;
+    let e = edge_at(&cyl, [10.0, 0.0, 5.0]);
+    // the chamfer's in closed form: int_7^10 2 pi rho (rho - 10 + d) drho
+    let closed = |d: f64| 2.0 * PI * ((1000.0 - 343.0) / 3.0 + (d - 10.0) * (100.0 - 49.0) / 2.0);
+    for d in [3.5, 4.0] {
+        assert!(
+            rel(rim_taken(d, true), closed(d)) < 1e-9,
+            "d {d}: quadrature"
+        );
+        let got = round(&cyl, &[e], d).unwrap_or_else(|err| panic!("d {d}: {err:?}"));
+        sound(&format!("rim round {d}"), &got);
+        let (v, want) = (vol(&got), whole - rim_taken(d, false));
+        assert!(rel(v, want) < 1e-9, "d {d}: volume {v} against {want}");
+    }
+}

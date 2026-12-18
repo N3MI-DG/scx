@@ -9568,10 +9568,10 @@ fn into_material(
 }
 
 /// [`into_material`] for a rail off its face ([`Overflow::Off`], no trace to leave from: the
-/// plan finds it off its face where the trace starts): the band a convex round of a straight
-/// edge between two planes lays on the face it is off (from the edge to its rail,
-/// `r / tan(half the faces' angle)` in, along the whole edge) holding, inside it, part of a
-/// straight edge of that face's outer loop sharp and concave there (a wall the face ends at).
+/// plan finds it off its face where the trace starts): the band a convex constant round of a
+/// straight edge between two planes, or of a rim on a plane, lays on the face it is off (from
+/// the edge to its rail, `r / tan(half the faces' angle)` in, along the whole edge) holding, inside it, part of a straight edge of any loop of that face sharp
+/// and concave there (a wall the face ends at, or a boss's foot inside it).
 /// The rail then crosses that edge, or lies past it, inside the material the wall stands on
 /// (the pin's `leaves_into_material` and, for a rail nowhere on its face, `inside_material`,
 /// in `rails_fit_their_faces_with_crossings_with_ops`, both judged at its sampled stations;
@@ -9580,9 +9580,11 @@ fn into_material(
 /// PF5527: a plate's top front edge rounded where its top narrows to a wall's foot); the round
 /// into the wall builds it stopped at the wall carried down. An edge of the face through an
 /// end of the asked edge is the end's (a face closing to a point, a side wall), not judged
-/// here. Not judged either, each kept as built before: a chamfer (the pin's chamfer past a
-/// step's foot takes off its whole `d^2 / 2`, WR-631) and a boss's foot inside the face (an
-/// inner loop: the boss stands whole over the round, PF1559).
+/// here; nor a sheet's free edge (one face: no material past it, so no wall). One rule for
+/// every wall's foot in a round's band (row PF5551): the material under the foot stays, the
+/// round stopping on the wall carried down, as the pin's rim round past an annulus builds. A
+/// chamfer keeps the owner's ruling d7 (2026-10-30): built as if the walls went on, what it
+/// takes cut from the body (a pocket's rim past its floor, the pin's WR-631 step).
 fn off_into_material(
     body: &Brep,
     plan: &Plan,
@@ -9605,55 +9607,32 @@ fn off_into_material(
         if planned.bend() != Bend::Convex {
             continue;
         }
+        // a constant round (`r / tan(half angle)` in); a chamfer past a wall's foot keeps
+        // the owner's ruling d7 (2026-10-30): built as if the walls went on, what it takes cut
+        // from the body (the pocket rim past its floor, the pin's WR-631 step)
         let (crate::Size::Radius(r), Section::Circle) = (&ask.size, ask.section) else {
             continue;
         };
         let size = r.mm();
-        let Some(w) = crate::carry_on::wedge(body, edge, size, budget, cx)? else {
+        let Some(band) = WallBand::of(body, edge, face, ask, size, budget, cx)? else {
             continue;
         };
-        if w.concave {
-            continue;
-        }
-        let Some(i) = w.faces.iter().position(|&f| f == face) else {
-            continue;
-        };
-        let Some(&into) = w.into.get(i) else {
-            continue;
-        };
-        let [a, b] = w.into;
-        let tan_h = scx_num::fmath::tan(0.5 * scx_num::fmath::acos(a.dot(b).clamp(-1.0, 1.0)));
-        if !(tan_h > 0.0 && tan_h.is_finite()) {
-            continue;
-        }
-        let back = size / tan_h;
-        let length = (w.end - w.start).dot(w.along);
         let Some(f) = body.face(face) else {
             continue;
         };
-        let Some(outer) = f.loops().next() else {
-            continue;
-        };
-        for u in outer.uses() {
+        for u in f.loops().flat_map(scx_brep::Loop::uses) {
             let g = u.edge();
             // a sheet's boundary edge (one face) stands no wall
             if g.id() == edge
                 || g.uses().len() != 2
-                || g.ends().iter().any(|v| w.vertices.contains(v))
+                || g.ends().iter().any(|v| band.ends().contains(v))
             {
                 continue;
             }
             let EdgeShape::Curve { curve, interval } = g.shape() else {
                 continue;
             };
-            if crate::flat::line_of(curve, *interval, tol).is_none() {
-                continue;
-            }
-            // the edge's ends in the band's frame: along the asked edge from its start, and in
-            // along the face from the edge
-            let seen = |p: Point3| ((p - w.start).dot(w.along), (p - w.start).dot(into));
-            let (a, b) = (seen(g.start().point()), seen(g.end().point()));
-            if !crosses_band(a, b, length, back, tol) {
+            if !band.holds(curve, *interval, [g.start().point(), g.end().point()], tol) {
                 continue;
             }
             let character = crate::plan::character(body, g.id(), size, budget, cx.stop)
@@ -9668,6 +9647,204 @@ fn off_into_material(
         }
     }
     Ok(())
+}
+
+/// The band a convex blend lays on the face its rail is off ([`off_into_material`]), read in
+/// closed form: along a straight edge between two planes, the strip from the edge to the rail
+/// along the whole edge; along a closed circle on a plane square to its axis whose other face
+/// turns about that axis (a rim), the ring between the edge's circle and the contact's.
+enum WallBand {
+    /// Along a straight edge: its start, direction, the in direction on the face, its length
+    /// and the band's depth.
+    Strip {
+        start: Point3,
+        along: Vec3,
+        into: Vec3,
+        length: f64,
+        back: f64,
+        ends: [VertexId; 2],
+    },
+    /// About a rim: the axis's point and direction, the contact's and the edge's radii (either
+    /// order), and the rim's one vertex.
+    Ring {
+        centre: Point3,
+        axis: Vec3,
+        radii: [f64; 2],
+        ends: [VertexId; 2],
+    },
+}
+
+impl WallBand {
+    /// The band `ask` (a round of radius `size`) lays on `face` along `edge`; `None` where it is not read in closed form.
+    #[allow(clippy::too_many_arguments)]
+    fn of(
+        body: &Brep,
+        edge: EdgeId,
+        face: FaceId,
+        ask: &BlendAsk,
+        size: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Self>, InsertError> {
+        if let Some(w) = crate::carry_on::wedge(body, edge, size, budget, cx)? {
+            if w.concave {
+                return Ok(None);
+            }
+            let Some(i) = w.faces.iter().position(|&f| f == face) else {
+                return Ok(None);
+            };
+            let Some(&into) = w.into.get(i) else {
+                return Ok(None);
+            };
+            let [a, b] = w.into;
+            let tan_h = scx_num::fmath::tan(0.5 * scx_num::fmath::acos(a.dot(b).clamp(-1.0, 1.0)));
+            if !(tan_h > 0.0 && tan_h.is_finite()) {
+                return Ok(None);
+            }
+            return Ok(Some(Self::Strip {
+                start: w.start,
+                along: w.along,
+                into,
+                length: (w.end - w.start).dot(w.along),
+                back: size / tan_h,
+                ends: w.vertices,
+            }));
+        }
+        // a rim: a closed circle on a plane (`face`) square to its axis
+        let Some(e) = body.edge(edge) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = e.shape()
+        else {
+            return Ok(None);
+        };
+        let ends = e.ends();
+        if ends[0] != ends[1] {
+            return Ok(None);
+        }
+        let (centre, axis) = (c.frame().origin(), Vec3::from(c.frame().z()));
+        let radius = c.radius().mm();
+        let zone = body.resolution().zone().mm();
+        let square = body.face(face).is_some_and(|f| match f.surface() {
+            Surface::Plane(p) => Vec3::from(p.frame().z()).cross(axis).length() <= zone / radius,
+            _ => false,
+        });
+        if !square {
+            return Ok(None);
+        }
+        // the contact on the face, at the edge's middle
+        let read = crate::trace::contact(
+            body,
+            edge,
+            &ask.size,
+            ask.section,
+            cx.doc.resolution().approx(),
+            budget,
+            cx.stop,
+        );
+        let contact = match read {
+            Ok(read) => read.value,
+            Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => None,
+        };
+        let Some(contact) = contact else {
+            return Ok(None);
+        };
+        let feet = contact.station.feet();
+        let Some(&foot) = contact
+            .faces
+            .iter()
+            .position(|&f| f == face)
+            .and_then(|i| feet.get(i))
+        else {
+            return Ok(None);
+        };
+        let off = foot - centre;
+        let rho = (off - axis * off.dot(axis)).length();
+        Ok(Some(Self::Ring {
+            centre,
+            axis,
+            radii: [rho, radius],
+            ends,
+        }))
+    }
+
+    /// The asked edge's vertices.
+    const fn ends(&self) -> &[VertexId; 2] {
+        match self {
+            Self::Strip { ends, .. } | Self::Ring { ends, .. } => ends,
+        }
+    }
+
+    /// Whether an edge of the face along `curve` over `interval`, from `ends[0]` to
+    /// `ends[1]`, runs inside the band more than `tol` from its sides: a straight edge in
+    /// either band, or a circle about the ring's axis in the ring; any other edge is not read.
+    fn holds(&self, curve: &Curve, interval: Extent1d, [p, q]: [Point3; 2], tol: f64) -> bool {
+        let straight = crate::flat::line_of(curve, interval, tol).is_some();
+        match *self {
+            Self::Strip {
+                start,
+                along,
+                into,
+                length,
+                back,
+                ..
+            } => {
+                if !straight {
+                    return false;
+                }
+                // the edge's ends in the band's frame: along the asked edge from its start,
+                // and in along the face from the edge
+                let seen = |x: Point3| ((x - start).dot(along), (x - start).dot(into));
+                crosses_band(seen(p), seen(q), length, back, tol)
+            }
+            Self::Ring {
+                centre,
+                axis,
+                radii,
+                ..
+            } => {
+                let (lo, hi) = (radii[0].min(radii[1]) + tol, radii[0].max(radii[1]) - tol);
+                if lo >= hi {
+                    return false;
+                }
+                let from_axis = |x: Point3| {
+                    let d = x - centre;
+                    (d - axis * d.dot(axis)).length()
+                };
+                if straight {
+                    // the distance from the axis along the segment: greatest at an end,
+                    // least at the foot of the axis's perpendicular where that is on it
+                    let (a, b) = (from_axis(p), from_axis(q));
+                    let (pp, qq) = (p - centre, q - centre);
+                    let (pp, qq) = (pp - axis * pp.dot(axis), qq - axis * qq.dot(axis));
+                    let d = qq - pp;
+                    let dd = d.dot(d);
+                    let t = if dd > 0.0 {
+                        (-pp.dot(d) / dd).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let least = (pp + d * t).length();
+                    return least < hi && a.max(b) > lo;
+                }
+                match curve {
+                    Curve::Circle(g) => {
+                        let o = g.frame().origin() - centre;
+                        let coaxial = Vec3::from(g.frame().z()).cross(axis).length() <= tol
+                            && (o - axis * o.dot(axis)).length() <= tol;
+                        let r = g.radius().mm();
+                        coaxial && r > lo && r < hi
+                    }
+                    _ => false,
+                }
+            }
+        }
+    }
 }
 
 /// Whether the segment from `a` to `b` (each `(along, in)`) passes inside the band

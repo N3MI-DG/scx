@@ -45,10 +45,10 @@
 //! edge, inside the law's greatest width over the footprint's span along the edge (a bound
 //! from the law's certified range there) and runs on past the contact line as it likes:
 //! astride the contact line, as the pin's sections keep it whatever the size (PF1076; where
-//! the band misses the footprint the Boolean's set is the blend's). A constant round's
-//! footprint astride its contact line takes the blend as it is, the cliff overflow's route
-//! (the pin builds an astride pocket and refuses an astride boss in its overflow, before its
-//! sections). Any other law's band (on a rim, on a curved support, or along an edge
+//! the band misses the footprint the Boolean's set is the blend's). A boss astride a convex
+//! constant round's contact line, its near side inside the strip, is kept the same way, whole
+//! on its column (row PF5551, the pin's figure at 6ead6f50ca); a cut astride it, or anything
+//! astride a convex chamfer's, takes the blend as it is. Any other law's band (on a rim, on a curved support, or along an edge
 //! `LawWidth` does not read) is read per footprint as the band of the round of the law's
 //! greatest value over the footprint's span (along a straight edge, or of angle about a rim's
 //! axis; [`widest`]: the band widens with the size), its contact read at the edge as for one
@@ -442,10 +442,13 @@ pub(crate) fn ahead(
                     };
                     let rim: Vec<_> = l.uses().map(|u| u.edge().id()).collect();
                     let concave = bend == Bend::Concave;
-                    // a constant concave round's strip also reads a footprint astride its
-                    // contact line, its near side inside: kept only as a through cut (PF2660)
+                    // a constant round's strip also reads a footprint astride its contact line,
+                    // its near side inside: a convex round keeps a boss as a law's band does
+                    // (whole on its footprint's column: row PF5551, the pin's figure); a concave one only as a through
+                    // cut (PF2660); a convex chamfer takes it (ruling d7, as the pin)
+                    let round = matches!(ask.section, scx_surface::blend::Section::Circle);
                     let astride_band = match (along, normal) {
-                        (Along::Line(dir), Some(_)) if concave && law.is_none() => {
+                        (Along::Line(dir), Some(_)) if law.is_none() && (concave || round) => {
                             Some(Band::strip(a, b, dir, foot, Across::Near(false)))
                         }
                         _ => None,
@@ -477,8 +480,15 @@ pub(crate) fn ahead(
                     else {
                         continue;
                     };
-                    // astride, anything but a through cut takes the blend as it is
-                    if astride && feature.through.is_none() {
+                    // astride a concave round anything but a through cut, astride a convex
+                    // one anything but a boss, takes the blend as it is (a cut there is the
+                    // same body either way)
+                    let kept = if concave {
+                        feature.through.is_some()
+                    } else {
+                        feature.column.is_some()
+                    };
+                    if astride && !kept {
                         continue;
                     }
                     if concave && feature.column.is_none() && feature.through.is_none() {
