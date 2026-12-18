@@ -1914,14 +1914,22 @@ fn orders(n: usize) -> Vec<Vec<usize>> {
 }
 
 // PF5446: SolidCraft's #25084 fuselage (PF5416) is one solid whatever order its four rails are
-// given in.
+// given in: reversed, each cyclic shift and two swaps (each loft takes about 10 s in a debug
+// build; the turns' order-independence over all 24 orders is the unit tests' in rails.rs).
 #[test]
 fn a_fuselage_along_four_rails_is_one_solid_in_every_order_of_them() {
     let rails = fuselage_rails();
     let tol = 1e-4 * (350.0f64 * 350.0 + 80.0 * 80.0 + 80.0 * 80.0).sqrt();
     let sections = fuselage_sections(true);
     let given = railed(&sections, &rails, tol).unwrap();
-    for order in orders(4).into_iter().skip(1) {
+    for order in [
+        [3, 2, 1, 0],
+        [1, 2, 3, 0],
+        [2, 3, 0, 1],
+        [3, 0, 1, 2],
+        [1, 0, 2, 3],
+        [0, 2, 1, 3],
+    ] {
         let r: Vec<NurbsCurve<3>> = order.iter().map(|&k| rails[k].clone()).collect();
         let m = railed(&sections, &r, tol).unwrap_or_else(|e| panic!("{order:?}: {e}"));
         same_solid(&given.body, &m.body, 400.0, &format!("{order:?}"));

@@ -698,6 +698,9 @@ pub(super) struct Railed<'a> {
     /// One rail, guiding each section at its middle: the stations move with it
     /// ([`guided_at_the_middles`]).
     centred: bool,
+    /// The sections met; a wire past them (the apex of a loft to a point) carries each rail's
+    /// `u` on from the section before, not met there.
+    sections: usize,
     /// For a closed loop, per span, how far each rail's `u` goes round it ([`Railed::ways`]),
     /// decided once before any station is built.
     ways: Vec<Vec<f64>>,
@@ -896,6 +899,7 @@ impl<'a> Railed<'a> {
             within,
             held,
             centred,
+            sections,
             ways: Vec::new(),
         };
         if railed.closed {
@@ -941,8 +945,13 @@ impl<'a> Railed<'a> {
     }
 
     /// How far the `u` of a rail meeting section `k` at `u` may be off: the resolution over
-    /// the section's speed there (the faster side at a corner), none where it has no speed.
+    /// the section's speed there (the faster side at a corner), none where it has no speed,
+    /// nor at a wire past the sections met (the apex: the `u` is carried on, not met, and the
+    /// collapsed row's rounding speed would read as a slack of many loops).
     fn u_slack(&self, k: usize, u: f64) -> Result<f64, LoftError> {
+        if k >= self.sections {
+            return Ok(0.0);
+        }
         let Some(&v) = self.v.get(k) else {
             return Err(LoftError::Refused(LoftRefusal::Guide { wire: k }));
         };
