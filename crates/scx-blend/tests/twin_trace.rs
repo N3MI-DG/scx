@@ -68,3 +68,23 @@ fn two_top_edges_of_a_blocks_twin_round_as_the_block() {
     let e = edges_at(&b, &[[15.0, 0.0, 10.0], [30.0, 10.0, 10.0]]);
     same_on_twin("two edges", &b, &e, 2.0);
 }
+
+/// Every edge of an L block rounded R2, on its twin: the inner corner's rails cross the
+/// knot lines of the earlier rounds' nets.
+#[test]
+fn every_edge_of_an_l_blocks_twin_rounds_as_the_block() {
+    let l = crate::sc::extrude_xy(
+        crate::sc::polygon(&[
+            [0.0, 0.0],
+            [60.0, 0.0],
+            [60.0, 8.0],
+            [8.0, 8.0],
+            [8.0, 40.0],
+            [0.0, 40.0],
+        ]),
+        vec![],
+        0.0,
+        20.0,
+    );
+    same_on_twin("L block", &l, &all_edges(&l), 2.0);
+}
