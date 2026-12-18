@@ -7517,8 +7517,11 @@ const CENTRE_STEPS: f64 = 256.0;
 /// the corner is read again: its own feet and normals, each foot moved out by its offset
 /// within `aim` (the caller's accuracy) of it, and the corner within `aim` of the station
 /// plane. The feet are world points known only to that same rounding, `4 * EPSILON * |x|`,
-/// so it is counted against `aim`: where the coordinates are too coarse for the caller's
-/// accuracy the stop is not established (review 1218zz59). Then it is returned with those
+/// or to their support's evaluation where that is coarser (a frame or control points far
+/// from the foot, whose coordinates cancel: review 1218zz84), bounded by the box the
+/// kind's formula holds the foot in, in intervals ([`Surface::box_over`]); the larger is
+/// counted against `aim`: where the coordinates are too coarse for the caller's accuracy
+/// the stop is not established (review 1218zz59). Then it is returned with those
 /// feet and the tangent of those normals; else it is corrected again. After 32 corrections
 /// it is refused.
 #[allow(clippy::too_many_arguments)]
@@ -7588,6 +7591,21 @@ fn centre_on(
                 let (at, f, mk) = foot(k, x, *slot, budget)?;
                 *slot = at;
                 *mx.get_mut(k)? = mk;
+                // and only to the rounding of the support's own evaluation there, which
+                // cancels its frame's or control points' coordinates (an axis far from a
+                // foot near the origin, review 1218zz84): the box the kind's formula
+                // holds the foot's point in, in intervals, bounds it for every kind. The
+                // larger of the two is counted, not their sum: each bounds the foot's
+                // own error
+                let held_in = supports
+                    .get(k)?
+                    .surface()
+                    .box_over(Extent2d::from_point(at)?);
+                let Some(held_in) = held_in else {
+                    held = false;
+                    continue;
+                };
+                let slack = slack.max((held_in.max() - held_in.min()).length());
                 held &= ((f - x) + mk * *o.get(k)?).length() + slack <= aim;
             }
             if held {
@@ -12573,8 +12591,25 @@ mod tests {
         station: Vec3,
         aim: f64,
     ) -> Option<(Point3, Vec3, f64)> {
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        let across = if normal.dot(x).abs() > 0.5 { y } else { x };
+        let plane = Frame::new(axis, normal, across).unwrap();
+        centre_off_plane_and_cylinder(plane, axis, r, o, start, station, aim)
+    }
+
+    /// [`plane_and_cylinder_centre`] with the plane's own frame `plane`, through any point.
+    fn centre_off_plane_and_cylinder(
+        plane: Frame,
+        axis: Point3,
+        r: f64,
+        o: f64,
+        start: Point3,
+        station: Vec3,
+        aim: f64,
+    ) -> Option<(Point3, Vec3, f64)> {
         use scx_curve::{Curve2, Line2};
-        use scx_num::frame::{Frame, Sense};
+        use scx_num::frame::Sense;
         use scx_num::vector2d::Vec2;
         use scx_surface::{Cylinder, Plane};
         let on = |s: Surface| {
@@ -12583,8 +12618,7 @@ mod tests {
         };
         let x = Vec3::new(1.0, 0.0, 0.0);
         let y = Vec3::new(0.0, 1.0, 0.0);
-        let across = if normal.dot(x).abs() > 0.5 { y } else { x };
-        let plane = Plane::new(Frame::new(axis, normal, across).unwrap());
+        let plane = Plane::new(plane);
         let radius = Length::from_mm(r);
         let cylinder = Cylinder::new(Frame::new(axis, x, y).unwrap(), radius, Sense::Forward);
         let supports = [
@@ -12751,6 +12785,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Row PF5535 (review 1218zz84): a centre stopped at its rounding counts the rounding of
+    /// its supports' own evaluation. A cylinder of radius 2^38 along x through
+    /// (0, -164926743142.4, -219902323507.2) passes near (2048, 1024, 2048), where its
+    /// point is the axis origin plus a radius-long vector: both 2^38 long, so the foot near
+    /// the origin is known to about 6e-5, while the centre's own coordinates are fine. With a
+    /// plane through 3 below the start, normal (1, 1/64, -1), both offsets 3, the station
+    /// normal (0, 1, -0.875) and accuracy 1e-5, the corrector stopped at its rounding with a
+    /// centre 1.22e-5 inside the cylinder's offset (exactly: its float gap read 2.9e-13). The
+    /// accuracy cannot be established there, so the centre is refused; checked independently
+    /// in exact arithmetic on the stored floats: the centre's distance from the axis, less
+    /// `r + 3`, within the accuracy wherever one is returned.
+    #[test]
+    fn a_centre_stopped_at_its_rounding_counts_its_supports_evaluation() {
+        use scx_num::expansion::Expansion;
+        let (r, o, aim) = (274_877_906_944.0, 3.0, 1e-5); // 2^38
+        let axis = Point3::new(0.0, -164_926_743_142.4, -219_902_323_507.2);
+        let start = Point3::new(2048.0, 1_025.799_969_482_421_9, 2050.4);
+        let m = Vec3::new(1.0, 1.0 / 64.0, -1.0)
+            .normalized()
+            .unwrap()
+            .as_vec();
+        let plane = Frame::new(start - m * o, m, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        let station = Vec3::new(0.0, 1.0, -0.875);
+        let got = centre_off_plane_and_cylinder(plane, axis, r, o, start, station, aim);
+        if let Some((c, _, _)) = got {
+            // (cy - ay)^2 + (cz - az)^2 - (r + 3)^2, exactly, over about 2 (r + 3)
+            let (dy, dz) = (
+                Expansion::difference(c.y, axis.y),
+                Expansion::difference(c.z, axis.z),
+            );
+            let ro = Expansion::of(r).add(&Expansion::of(o));
+            let e = dy.mul(&dy).add(&dz.mul(&dz)).sub(&ro.mul(&ro));
+            let miss = e.enclosure().mag() / (2.0 * (r + o));
+            assert!(miss <= aim, "{c:?} off the cylinder's offset by {miss:e}");
+        }
+        assert!(
+            got.is_none(),
+            "{got:?}: a centre the coordinates cannot hold to {aim:e}"
+        );
     }
 
     /// A ball of 0.1 in the corner of the floor and a wall, its foot on the floor the first
