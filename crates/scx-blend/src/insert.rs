@@ -6456,7 +6456,10 @@ fn off_not_line(body: &Brep, plan: &Plan, asks: &[BlendAsk], e: &InsertError) ->
     let [one] = plan.chains() else {
         return false;
     };
-    one.bend() == Bend::Convex
+    // a closed chain has no end faces to cut the trim's region at: it is
+    // [`leaves_closed_not_line`]'s (row PF5366)
+    !one.chain().is_closed()
+        && one.bend() == Bend::Convex
         && chord_ask(asks, one.ask())
         && matches!(
             e,
@@ -6469,6 +6472,61 @@ fn off_not_line(body: &Brep, plan: &Plan, asks: &[BlendAsk], e: &InsertError) ->
             Overflow::Off { face, .. } => along_every_link(body, one.chain(), *face),
             _ => false,
         })
+}
+
+/// Whether `e` is the crease's refusal of a closed convex chain whose rails leave their face
+/// partway (row `PF5366`, Brett's `the_toilet`: a hole's rim through a round, chamfered past the
+/// foot of the hole's wall), on a plan of that one chain whose every overflow is a
+/// [`Overflow::Leaves`] off a face of every link (the wall), across an edge of it. The
+/// pin's route for such a chain is its crease trim of the sheet traced past the face
+/// (`trim_at_creases`, [`crate::crease_sheet::sheet_trim`]): the sheet keeps the blend's
+/// definition and is cut where it leaves the material. Decided from the plan and the
+/// crease's typed refusal, as [`off_not_line`] is, before anything is built.
+fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
+    let [one] = plan.chains() else {
+        return false;
+    };
+    let chain = one.chain();
+    chain.is_closed()
+        && one.bend() == Bend::Convex
+        && matches!(
+            e,
+            InsertError::Unrolled {
+                why: RollWhy::NotLine { .. },
+                ..
+            }
+        )
+        && !plan.overflows().is_empty()
+        && plan.overflows().iter().all(|o| match o {
+            Overflow::Leaves { leave, .. } => body.edge(leave.edge).is_some_and(|x| {
+                x.fins()
+                    .any(|f| f.face != leave.onto && along_every_link(body, chain, f.face))
+            }),
+            Overflow::Off { face, .. } => along_every_link(body, chain, *face),
+            _ => false,
+        })
+}
+
+/// The face a [`leaves_closed_not_line`] chain's rails leave (row `PF5366`): the face of
+/// every link that holds the edge the first leave crosses, with the point where the rail
+/// leaves it and the face it leaves onto (`None` for a rail off the face from the start).
+/// `None` for any other plan.
+fn left_face(body: &Brep, plan: &Plan) -> Option<(FaceId, Option<Point3>, Option<FaceId>)> {
+    let [one] = plan.chains() else {
+        return None;
+    };
+    plan.overflows().iter().find_map(|o| match o {
+        Overflow::Leaves { leave, .. } => body
+            .edge(leave.edge)?
+            .fins()
+            .map(|f| f.face)
+            .find(|&f| f != leave.onto && along_every_link(body, one.chain(), f))
+            .map(|f| (f, Some(leave.point), Some(leave.onto))),
+        Overflow::Off { face, .. } => {
+            along_every_link(body, one.chain(), *face).then_some((*face, None, None))
+        }
+        _ => None,
+    })
 }
 
 /// Whether `face` is a face of every link of `chain`: the face the chain runs off, whose
@@ -8832,6 +8890,25 @@ fn passes(
                 match trimmed(body, asks, tolerance, budget, cx)? {
                     Some(made) => made,
                     None => return Err(e),
+                }
+            }
+            // row PF5366: a closed convex chain whose rails leave a face of every link
+            // partway is the pin's crease trim of its sheet traced past that face; a plan the
+            // trim does not take is refused naming the face that runs out
+            Err(e) if leaves_closed_not_line(body, plan, &e) => {
+                match crate::crease_sheet::sheet_trim(body, asks, budget, cx)? {
+                    Some(made) => made,
+                    None => {
+                        return Err(match (left_face(body, plan), e) {
+                            (Some((face, at, onto)), InsertError::Unrolled { overflow, .. }) => {
+                                InsertError::Unrolled {
+                                    overflow,
+                                    why: RollWhy::RunsOff { face, at, onto },
+                                }
+                            }
+                            (_, e) => e,
+                        });
+                    }
                 }
             }
             Err(e) => {

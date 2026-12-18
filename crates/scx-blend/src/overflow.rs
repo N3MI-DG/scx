@@ -305,6 +305,19 @@ pub enum RollWhy {
         /// The wall's face.
         face: FaceId,
     },
+    /// The rails of a closed chain leave `face`, a face of every link (a hole's wall under
+    /// a rim chamfered past the wall's foot), partway round the chain at `at` onto `onto`,
+    /// or off it from the start (`None` for both, [`Overflow::Off`]) (row `PF5366`): the
+    /// crease trim of the sheet traced past `face` ([`crate::crease_sheet::sheet_trim`]) does
+    /// not take it.
+    RunsOff {
+        /// The face the rails leave.
+        face: FaceId,
+        /// Where a rail leaves it, where it leaves partway.
+        at: Option<Point3>,
+        /// The face it leaves onto, where it leaves partway.
+        onto: Option<FaceId>,
+    },
     /// An edge the roll trims or checks against is not a line.
     NotLine {
         /// The edge.
@@ -459,6 +472,17 @@ impl fmt::Display for RollWhy {
             Self::TracedWall { .. } => {
                 write!(f, "the round on the wall along the edge is not built")
             }
+            Self::RunsOff { at: Some(at), .. } => write!(
+                f,
+                "a rail runs off the face of every edge of the chain at ({:.3}, {:.3}, {:.3}) \
+                 onto the face beyond, and the trim there is not built",
+                at.x, at.y, at.z
+            ),
+            Self::RunsOff { at: None, .. } => write!(
+                f,
+                "a rail runs off the face of every edge of the chain, and the trim there is not \
+                 built"
+            ),
             Self::NotLine { .. } => write!(f, "the edge is not a line"),
             Self::NotStrip { .. } => write!(f, "the face is not a strip along the edge"),
             Self::Crowded { .. } => {
@@ -2827,6 +2851,9 @@ impl scx_brep::Located for RollWhy {
             | Self::Folds { face }
             | Self::OffFace { face } => face.loci(),
             Self::ConeWall { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::RunsOff { face, onto, .. } => {
+                [face.loci(), onto.map_or_else(Vec::new, |g| g.loci())].concat()
+            }
             Self::NotLine { edge }
             | Self::Short { edge }
             | Self::Rollover { edge }

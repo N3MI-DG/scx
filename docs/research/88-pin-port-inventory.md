@@ -137329,3 +137329,40 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   plus a pick past a cylinder cap's round rim (5 - reach along the pick's radius).
 - sampled: none (the answer's clearance is read on the exact edges; the choice of clear point past a corner that is
   not square is the pin's rule, not a bound). retries: none. slow-downs: none known. pin-shape: none.
+
+## PF5366 (toilet-overflow-1) as built (12-18)
+
+- Case (Brett's `the_toilet`): plate `[0,50]^2 x [0,10]`, top edge at x = 0 rounded r 10, through hole r 5
+  about the vertical at (10, 25), equal chamfer d (Chord, D59 along) on the hole's top rim (closed tangent
+  chain of three edges). Under the round the wall is `sqrt(100 - (x - 10)^2)` tall, least sqrt(75) = 8.660
+  at (5, 25). Past that the wall's rail leaves the wall partway (`Overflow::Leaves` onto the bottom face);
+  from about 10 it is off the wall along the whole round link (`Overflow::Off`). Main refused both
+  "the overflow is not built: the edge is not a line (row BL16)". The pin builds to 8.05 only.
+- Route: the pin's crease trim of the sheet traced past the face (`fillet_executive::session::trim_at_creases`,
+  `trim_sheet_into`), already ported for open chains as `crease_sheet::sheet_trim` (PF2558), taken here
+  round a closed chain: `insert::leaves_closed_not_line` (one closed convex chain, the crease's typed
+  `NotLine` refusal, every overflow a Leaves or Off of a face of every link) sends the plan there, as
+  `off_not_line` sends open chains to `crease_trim`; `off_not_line` no longer takes closed chains (no end
+  faces). The sheet of a closed chain is a ring (`crease_sheet::written`, `closed`): the last piece ends on
+  the first piece's start section; no end faces are cut.
+- Fixes on the way: a run's piece of no length (a support swap at the run's reach) is in order
+  (`trace::pieces`) and dropped by the sheet as before; a piece's middle station is seeded at both
+  supports' rails (`crease_sheet::place`), not both at the first; each piece's net is fitted within
+  `(zone - tol) / 2`, so its rails lie on their supports within the zone the imprint needs (a rail foot
+  stands up to `tol` off its support; at 8.7 the round's rail was 9.5e-6 off with a net of 4.7e-6 and was
+  refused off the face).
+- Built: d 8.7 = 21392.036619, Full check Solid clean, 11 faces, the crease on the bottom face outside
+  the hole near (5, 25, 0). Truth 21392.036492 (body 23154.281761 less the wedge by the toilet's section
+  integrator with each section's polygon clipped to z >= 0: 1762.170037 / 1762.226461 at 20/32 and 40/64,
+  Richardson 1762.245269); 1.3e-4 off.
+- Refused, naming the wall: d 9 (the sheet's rail on the round is laid 1.005e-5 off the round by the
+  station's own foot, past the zone: the imprint refuses it), d 10 (the split of the sheet by the body's
+  faces refuses an edge-NURBS-surface meeting), d 10.6 (no trace past the wall: the hole breaks out at
+  10*pi/3 = 10.472, a refusal is right). New `RollWhy::RunsOff { face, at, onto }`: "a rail runs off the
+  face of every edge of the chain at (x, y, z) onto the face beyond, and the trim there is not built".
+- Tests (scx-blend toilet_rim_chamfer): `the_toilet_rim_chamfer_past_the_wall_foot_is_trimmed_by_the_bottom`
+  (8.7: Full clean, V within 2e-3 of the truth, a crease edge on the bottom outside the hole),
+  `the_toilet_rim_chamfer_off_the_wall_names_the_wall` (9: RunsOff at a point of the bottom circle).
+- sampled: none new (the sheet's nets are certified). retries: none; the route is chosen from the crease's
+  typed refusal and the plan, as BL63c's. slow-downs: nets of every sheet trim fitted to (zone - tol)/2
+  (half the tolerance at the default resolution): more spans, not measured. pin-shape: none.

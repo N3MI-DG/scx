@@ -317,3 +317,91 @@ fn a_plate_hole_rim_chamfer_is_a_cone() {
         "only the chamfer may be a net"
     );
 }
+
+/// The chamfer of size `d` on the toilet's rim, as [`blended`] asks it but keeping the refusal.
+fn rim_chamfer(d: f64) -> Result<Brep, scx_blend::InsertError> {
+    let (b, rim) = toilet();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(
+        &b,
+        &[BlendAsk {
+            edges: rim,
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        }],
+        &BlendOptions::default(),
+        &mut cx,
+    )
+    .map(|done| done.done.body)
+}
+
+/// Row `PF5366` (Brett's `the_toilet`): the rim chamfer past the foot of the hole's wall. Under
+/// the round the wall is `sqrt(100 - (x - 10)^2)` tall, least at `(5, 25)`: `sqrt(75)` =
+/// 8.660. A chamfer of 8.7 keeps its definition (each foot 8.7 along its face's section, D59)
+/// on the wall continued below the bottom, and the bottom face trims it: the pin's crease trim
+/// of the sheet traced past the wall (`trim_at_creases`), here round the closed rim. The rail
+/// on the wall leaves it at two points of the bottom circle either side of `y = 25`, and the
+/// chamfer meets the bottom face along a short crease between them, outside the hole. Truth:
+/// the body less the round and the hole, 23154.281761, less the chamfer's wedge cut at `z = 0`,
+/// by the toilet's section integrator with each section's polygon clipped to the material
+/// (research 88, "PF5366 as built"). The pin builds to 8.05 only.
+#[test]
+fn the_toilet_rim_chamfer_past_the_wall_foot_is_trimmed_by_the_bottom() {
+    let made = rim_chamfer(8.7).unwrap();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    let v = vol(&made);
+    assert!((v - TRUTH_8_7).abs() < 2e-3, "{v} {TRUTH_8_7}");
+    // the crease: an edge on the bottom face outside the hole, near the wall's foot at
+    // `(5, 25, 0)`, between the two points where the wall's rail leaves the wall
+    let crease = edges(&made, |q| {
+        q.z.abs() < 1e-6
+            && off_axis(q) > 5.0 - 1e-6
+            && (q.x - 5.0).abs() < 1.0
+            && (q.y - 25.0).abs() < 2.0
+    });
+    assert!(
+        crease.iter().any(|&e| {
+            let EdgeShape::Curve { curve, interval } = made.edge(e).unwrap().shape() else {
+                return false;
+            };
+            let q = curve.point(interval.mid());
+            off_axis(q) > 5.0 + 1e-3
+        }),
+        "no crease on the bottom face"
+    );
+}
+
+/// The distance of `q` from the hole's axis, the vertical line through `(10, 25)`.
+fn off_axis(q: Point3) -> f64 {
+    ((q.x - 10.0) * (q.x - 10.0) + (q.y - 25.0) * (q.y - 25.0)).sqrt()
+}
+
+/// [`the_toilet_rim_chamfer_past_the_wall_foot_is_trimmed_by_the_bottom`]'s truth.
+/// Sections at 20 and 40 Gauss intervals per quarter with 32 and 64 chords per face section
+/// removed 1762.170037 and 1762.226461; Richardson (second order, as at d 8) 1762.245269, so
+/// the body 23154.281761 less that.
+const TRUTH_8_7: f64 = 21_392.036_492;
+
+/// Row `PF5366`: where the trim of the sheet traced past the wall is not built yet (a chamfer
+/// of 9: the rail on the round is not laid on it within the zone), the refusal names the wall
+/// it runs off and where, on the bottom face, not "the edge is not a line".
+#[test]
+fn the_toilet_rim_chamfer_off_the_wall_names_the_wall() {
+    let got = rim_chamfer(9.0);
+    let Err(scx_blend::InsertError::Unrolled {
+        why: scx_blend::RollWhy::RunsOff { at: Some(at), .. },
+        ..
+    }) = got
+    else {
+        panic!("{got:?}");
+    };
+    assert!(at.z.abs() < 1e-6, "{at:?}");
+    assert!((off_axis(at) - 5.0).abs() < 1e-6, "{at:?}");
+}
