@@ -2632,7 +2632,7 @@ fn a_wedge_against_its_wall_is_rounded_into_the_wall() {
 fn a_wedge_on_a_floor_is_rounded_into_the_floor() {
     for (r, keep) in [(16.0, true), (16.0, false), (21.0, false), (25.0, false)] {
         for sample in [false, true] {
-            let (v, want) = floor_wedge(r, keep, sample);
+            let (v, want) = floor_wedge(r, keep, sample, 5.0);
             assert!(
                 (v - want).abs() < 1e-6 * want,
                 "r {r} keep {keep} sample {sample}: {v} vs {want}"
@@ -2641,30 +2641,142 @@ fn a_wedge_on_a_floor_is_rounded_into_the_floor() {
     }
 }
 
-/// The floor wedge's round at r 25 keeping the edges: the round's own circle cut by the
-/// floor's top, as rolling past (coordinator 12-18, PF5452 option c: the answer does not
-/// depend on the floor's thickness). scx gives the circle through the front carried down to
-/// the floor's underside (the into-wall part keeps the floor under the wedge), row PF5459.
+/// The floor wedge's round keeping the edges past the floor's top: the round's own circle
+/// cut by the floor's top, as rolling past (coordinator 12-18, PF5452 option c, row PF5459:
+/// the answer does not depend on the floor's thickness). The into-wall part keeps the floor
+/// under the wedge, so its front face ended at the floor's underside, and kept there the
+/// round followed a circle through that edge (20574.830332853 at r 25 for 20395.803789097).
+/// The column is filled past the underside where the round's contact line on the front runs
+/// below it (r 25: at z -10), and the floor given back. Both proofs, both overflows, at 20.01
+/// and 25; a floor 6 thick adds its 3600 exactly at 25, the wedge's round unchanged.
 #[test]
-#[ignore = "PF5459: keeping the edges, the floor wedge at r 25 follows the floor's underside"]
 fn a_wedge_on_a_floor_kept_past_the_top_is_its_own_circle() {
+    for r in [20.01, 25.0] {
+        for keep in [true, false] {
+            for sample in [false, true] {
+                let (v, want) = floor_wedge(r, keep, sample, 5.0);
+                assert!(
+                    (v - want).abs() < 1e-6 * want,
+                    "r {r} keep {keep} sample {sample}: {v} vs {want}"
+                );
+                if r == 25.0 && keep {
+                    let (thick, _) = floor_wedge(r, keep, sample, 6.0);
+                    assert!(
+                        (thick - v - 3600.0).abs() < 1e-6 * want,
+                        "r {r} sample {sample}: 6 thick {thick}, 5 thick {v}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The free wedge of [`a_wedge_on_a_floor_is_rounded_into_the_floor`], no floor, rounded at
+/// r 25: a cap its rail misses with no wall (row PF5459, t2 12-18). The front's foot is the
+/// body's own bottom edge, so the into-wall rule finds no wall and is not taken: keeping the
+/// edges the circle passes through the foot, `c = sqrt(r^2 - (r - 15)^2)` from the front;
+/// rolling past it is the round's own circle, `c = r`, cut by the bottom (the law of
+/// [`a_wedge_against_its_wall_is_rounded_into_the_wall`]; the pin's free wedge r 25:
+/// 3183.931836 keeping, 2395.803789 rolling past, pin 8bab5bcad1). Both proofs.
+#[test]
+fn a_free_wedge_past_its_front_keeps_its_own_foot() {
+    let r: f64 = 25.0;
+    let foot = (r * r - (r - 15.0) * (r - 15.0)).sqrt();
+    let f = |v: f64| {
+        0.5 * (v * (r * r - v * v).max(0.0).sqrt() + r * r * fmath::asin((v / r).clamp(-1.0, 1.0)))
+    };
+    let section = |keep: bool, w: f64| {
+        let (c, y0) = if keep { (foot, 0.0) } else { (r, r - foot) };
+        let s = c.min(w);
+        if s <= y0 {
+            15.0 * s
+        } else {
+            15.0 * y0 + r * (s - y0) - (f(c - y0) - f(c - s))
+        }
+    };
+    let n = 200_000;
+    for keep in [true, false] {
+        let removed = (0..n)
+            .map(|i| section(keep, 20.0 * (1.0 - (f64::from(i) + 0.5) / f64::from(n))))
+            .sum::<f64>()
+            * 40.0
+            / f64::from(n);
+        let want = 6000.0 - removed;
+        for sample in [false, true] {
+            let wedge = prism(&[[0.0, 0.0], [40.0, 0.0], [0.0, 20.0]], 0.0, 15.0);
+            let doc = Document::default();
+            let settings = if sample {
+                Settings::new().with_proofs(scx_brep::op::Proofs::Sample)
+            } else {
+                Settings::new()
+            };
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let e = edge_at(&wedge, Point3::new(20.0, 0.0, 15.0));
+            let opts = BlendOptions {
+                edge_overflow: if keep {
+                    EdgeOverflow::KeepEdges
+                } else {
+                    EdgeOverflow::RollPast
+                },
+                ..BlendOptions::default()
+            };
+            let got = blend_with(&wedge, &[edge_ask(e, Size::Radius(mm(r)))], &opts, &mut cx)
+                .unwrap_or_else(|e| panic!("keep {keep} sample {sample}: {e}"));
+            let out = solid(got.done.body);
+            let v = volume(
+                &out,
+                RelAccuracy::new(1e-9).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            assert!(
+                (v - want).abs() < 1e-6 * want,
+                "keep {keep} sample {sample}: {v} vs {want}"
+            );
+        }
+    }
+}
+
+/// The floor wedge rounded at the top's full width (row PF5469): at `r = 20` the round's
+/// contact line on the top meets the top's far corner at `x = 0` and runs off the top past
+/// it, and its contact line on the front lies at the floor's underside, `z = -5`. Prove built
+/// it directly, its round dug through the floor down to `z = -5` (`125 / 3` too little,
+/// 21333.333 for 21375, the check clean), where 19.99 and 20.01 were the closed form. Both
+/// proofs, both overflows, at 19.99 and 20, the closed form; a floor 6 thick adds its 3600.
+#[test]
+fn a_wedge_on_a_floor_rounded_at_the_top_s_full_width() {
+    for r in [19.99, 20.0] {
+        for keep in [true, false] {
+            for sample in [false, true] {
+                let (v, want) = floor_wedge(r, keep, sample, 5.0);
+                assert!(
+                    (v - want).abs() < 1e-6 * want,
+                    "r {r} keep {keep} sample {sample}: {v} vs {want}"
+                );
+            }
+        }
+    }
     for sample in [false, true] {
-        let (v, want) = floor_wedge(25.0, true, sample);
+        let (v, want) = floor_wedge(20.0, true, sample, 6.0);
         assert!(
             (v - want).abs() < 1e-6 * want,
-            "keep sample {sample}: {v} vs {want}"
+            "6 thick sample {sample}: {v} vs {want}"
         );
     }
 }
 
 /// The floor wedge of [`a_wedge_on_a_floor_is_rounded_into_the_floor`] rounded at `r`,
 /// keeping the edges or rolling past, in Sample or Prove, checked as a solid: its volume and
-/// the closed form.
-fn floor_wedge(r: f64, keep: bool, sample: bool) -> (f64, f64) {
+/// the closed form; the floor `thick` deep.
+fn floor_wedge(r: f64, keep: bool, sample: bool, thick: f64) -> (f64, f64) {
     let wedge = prism(&[[0.0, 0.0], [40.0, 0.0], [0.0, 20.0]], 0.0, 15.0);
     let floor = prism(
         &[[-10.0, -20.0], [50.0, -20.0], [50.0, 40.0], [-10.0, 40.0]],
-        -5.0,
+        -thick,
         0.0,
     );
     let doc = Document::default();
@@ -2714,5 +2826,5 @@ fn floor_wedge(r: f64, keep: bool, sample: bool) -> (f64, f64) {
     )
     .unwrap()
     .value;
-    (v, 24000.0 - removed)
+    (v, 3600.0 * thick + 6000.0 - removed)
 }

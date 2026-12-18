@@ -57,10 +57,10 @@
 //! `SurfOfExtrusion` kind, so it is a NURBS wall whose net is one (`net_is_extrusion`), its foot
 //! cut into the segments of its spans.
 
-use scx_bodyq::closest_to_point;
+use scx_bodyq::{PointClass, closest_to_point};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, settle};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, RegionId, VertexId};
 use scx_curve::Curve;
 use scx_num::cert::Owed;
 use scx_num::frame::{Frame, Sense};
@@ -71,11 +71,11 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Segment, nurbs_segments};
 use scx_surface::Surface;
 
-use crate::carry_on::{asked, concave_edge, own, stopped, stops};
+use crate::carry_on::{Kind, asked, concave_edge, own, stopped, stops, wedge};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::past_opening::{edge_middle, edges_through, faces_of, op, prism, then};
-use crate::{BlendAsk, BlendOptions};
+use crate::{BlendAsk, BlendOptions, EdgeOverflow};
 
 /// How far past a picked edge, in blend sizes, a wall's foot can be for the blend to run into
 /// it (the pin's `REACH`): the contact line on the face lies the size times the cotangent of
@@ -833,6 +833,63 @@ fn plan(
     Ok(columns)
 }
 
+/// Whether the contact line of the blend of `kind` and `size` on a picked edge's flat face runs,
+/// within the column `above` (the column's prism), past what the part `without` the walls'
+/// solid carries on of that face (row PF5459): a point of it in the column's region on the
+/// face's plane that is outside the part. Read on each picked edge that is straight between
+/// planes ([`crate::carry_on::wedge`]), at [`SAMPLES`] spans along it; `false` on any other.
+fn runs_past_part(
+    without: &Brep,
+    above: &Brep,
+    picked: &[EdgeId],
+    kind: Kind,
+    size: f64,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    for &e in picked {
+        let mut budget = cx.budget();
+        let w = wedge(without, e, size, &mut budget, cx);
+        cx.scratch.note_charged(budget.used());
+        let Some(w) = w? else {
+            continue;
+        };
+        // the contact line's distance from the edge on each face: the size along both faces
+        // for an equal chamfer, the size over the tangent of half the faces' angle for a round
+        let back = match kind {
+            Kind::Chamfer => size,
+            Kind::Round => {
+                let half = 0.5 * scx_num::fmath::acos(w.into[0].dot(w.into[1]).clamp(-1.0, 1.0));
+                let tan_h = scx_num::fmath::tan(half);
+                if !(tan_h > 0.0 && tan_h.is_finite()) {
+                    continue;
+                }
+                size / tan_h
+            }
+        };
+        for into in w.into {
+            for i in 0..=SAMPLES {
+                let t = f64::from(i) / f64::from(SAMPLES);
+                let p = w.start + (w.end - w.start) * t + into * back;
+                let mut budget = cx.budget();
+                let column = scx_bodyq::classify_point(above, p, &mut budget, cx.stop);
+                cx.scratch.note_charged(budget.used());
+                if !matches!(column, Ok(PointClass::On(_))) {
+                    continue;
+                }
+                let mut budget = cx.budget();
+                let part = scx_bodyq::classify_point(without, p, &mut budget, cx.stop);
+                cx.scratch.note_charged(budget.used());
+                match part {
+                    Ok(PointClass::In(r)) if r == RegionId::OUTSIDE => return Ok(true),
+                    Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The convex blend `asks` (one size, an equal chamfer or a constant round, no setbacks or
 /// turn rules) refused as running into a wall standing on a face beside it, built as the
 /// module says (the pin's `blend_into_walls`). `None`, the refusal standing, where no wall is
@@ -852,7 +909,7 @@ pub(crate) fn blend_into_walls(
     if !opts.edge_turns.is_empty() {
         return Ok(None);
     }
-    let Some((_, each)) = asked(asks, opts) else {
+    let Some((kind, each)) = asked(asks, opts) else {
         return Ok(None);
     };
     let Some(&(_, size)) = each.first() else {
@@ -887,6 +944,7 @@ pub(crate) fn blend_into_walls(
     let mut without = body.clone();
     let mut cuts: Option<Changes> = None;
     let mut back = Vec::with_capacity(2 * columns.len());
+    let mut aboves = Vec::with_capacity(columns.len());
     for column in &columns {
         let [c0, c1, c2, c3] = column.box_corners;
         let rect = vec![
@@ -918,6 +976,32 @@ pub(crate) fn blend_into_walls(
         };
         if let Some(over) = op(body, &above, BooleanOp::Intersect, cx)? {
             back.push(over.body);
+        }
+        aboves.push(above);
+    }
+    // keeping the edges, a column the contact line on its face runs through past the part's
+    // own material (the floor under a wedge rounded deeper than the floor is thick, row
+    // PF5459): the column filled, so the face is carried on through it and the round keeps
+    // its own section there, not the edge where the part's face ends (an edge of the part
+    // without the walls only, beneath the feature: the answer would follow the floor's
+    // thickness); the fill cut away again before the part's material is given back
+    // perf: PF5459: keeping the edges, on a straight picked edge between planes, a point
+    // classification against the column and one against the part without the walls at each
+    // of 17 points of the contact line; where one runs past the part, a Boolean before the
+    // blend and one after (rolling past leaves the face at that edge along its own circle,
+    // the same round, so it is not read)
+    let mut filled = Vec::new();
+    if opts.edge_overflow == EdgeOverflow::KeepEdges {
+        for above in &aboves {
+            if !runs_past_part(&without, above, &picked, kind, size, cx)? {
+                continue;
+            }
+            let Some(fill) = op(&without, above, BooleanOp::Union, cx)? else {
+                return Ok(None);
+            };
+            cuts = Some(then(cuts, fill.changes, &fill.body));
+            without = fill.body;
+            filled.push(above);
         }
     }
     let before = cuts.unwrap_or_default();
@@ -952,9 +1036,17 @@ pub(crate) fn blend_into_walls(
     let Blended { done, made, .. } = blended;
     let mut changes = before.clone().then(done.changes, &done.body, |o| o);
     let mut work = done.report.work;
-    // the part's material within each column given back
+    // the part's material within each column given back, each fill cut away first
     let mut out = done.body;
     let mut joins: Option<Changes> = None;
+    for fill in filled {
+        let Some(cut) = op(&out, fill, BooleanOp::Subtract, cx)? else {
+            return Ok(None);
+        };
+        joins = Some(then(joins, cut.changes, &cut.body));
+        work += cut.report.work;
+        out = cut.body;
+    }
     for kept in &back {
         let Some(joined) = op(&out, kept, BooleanOp::Union, cx)? else {
             return Ok(None);
