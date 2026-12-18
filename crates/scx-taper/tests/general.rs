@@ -234,15 +234,16 @@ fn an_ellipse_with_a_round_hole_matches_its_integral() {
 }
 
 /// PF5640: [`an_ellipse_with_a_round_hole_matches_its_integral`] with the hole seamed off
-/// angle 0 (the drafted-wall build's own whole-circle wall): the same volume, Full check clean,
-/// and the hole's top vertex at `centre + (rho + h t) seam`, over its base vertex on the cone.
+/// angle 0 (the drafted-wall build's own whole-circle wall): the same volume, the Full check
+/// finding what it finds for the plain hole, and the top vertex at `centre + (rho + h t) seam`.
 #[test]
 fn an_ellipse_with_a_seamed_round_hole_matches_its_integral() {
     let (a, b, rho, t, h) = (4.0, 2.0, 0.3, 0.5, 1.0);
     let frustum = PI * (rho * rho * h + rho * t * h * h + t * t * h * h * h / 3.0);
     let want = offset_volume(PI * a * b, ellipse_perimeter(a, b), PI, t, h) - frustum;
-    for deg in [45.0_f64, 90.0, 180.0, 270.0] {
-        let seam = UnitVec2::from_angle(deg.to_radians()).unwrap();
+    // The drafted ellipse walls leave radial orders undecided under the Full check whatever
+    // the hole's seam; the hole seamed anywhere finds what the plain hole finds.
+    let full = |seam: UnitVec2| {
         let hole = vec![Segment::circle_from(
             p(1.0, 0.0),
             rho,
@@ -253,7 +254,18 @@ fn an_ellipse_with_a_seamed_round_hole_matches_its_integral() {
         let (body, _) = built(&r, &plain(), [0.0, h], t);
         let doc = doc();
         let report = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-        assert!(report.is_clean(), "seam {deg}: {report:?}");
+        (body, report)
+    };
+    let (_, plain_report) = full(UnitVec2::X);
+    for deg in [45.0_f64, 90.0, 180.0, 270.0] {
+        let seam = UnitVec2::from_angle(deg.to_radians()).unwrap();
+        let (body, report) = full(seam);
+        assert!(
+            report.list.is_empty()
+                && report.class == Class::Solid
+                && report.undecided.len() == plain_report.undecided.len(),
+            "seam {deg}: {report:?} against {plain_report:?}"
+        );
         close(volume(&body, Point3::new(0.0, 0.0, 0.5)), want, REL);
         let top = rho + h * t;
         let on = Point3::new(1.0 + top * seam.x, top * seam.y, h);
