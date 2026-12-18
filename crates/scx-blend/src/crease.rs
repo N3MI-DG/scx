@@ -1876,6 +1876,8 @@ fn take(
         // a region capped on one end face alone beside a curved one, decided from that face's
         // tangent plane at the vertex: had the round met the curved face, the Boolean would
         // have changed it, and the end is crowded after all (row `LB54`)
+        // `g` is `body`'s, `done.changes` names faces of this step's input `at`: `g` is read
+        // there as what it went to through the steps so far (row PF5610, as [`changed_off`])
         for (g, v) in besides_of
             .get(i)
             .copied()
@@ -1883,14 +1885,7 @@ fn take(
             .into_iter()
             .flatten()
         {
-            let f = &done.changes.faces;
-            if f.replaced
-                .iter()
-                .map(|(id, _)| *id)
-                .chain(f.split.iter().map(|s| s.from))
-                .chain(f.removed.iter().copied())
-                .any(|id| id == g)
-            {
+            if changed_on((&at, changes.as_ref()), g, &done.changes) {
                 return Err(refuse(RollWhy::Crowded { vertex: v }));
             }
         }
@@ -5236,35 +5231,51 @@ fn ran_past(
 /// round's own faces, made by its region) is none of these checks' business, as before.
 fn changed_off(
     body: &Brep,
-    (at, so_far): (&Brep, Option<&Changes>),
+    step: (&Brep, Option<&Changes>),
     ok: &[FaceId],
     changes: &Changes,
 ) -> Option<FaceId> {
-    // what a face of `body` went to in `at`
-    let now = |f: FaceId| -> Vec<FaceId> {
-        so_far
-            .map_or_else(|| vec![f], |c| c.faces.kept(f))
-            .into_iter()
-            .filter(|g| at.face(*g).is_some())
-            .collect()
-    };
-    let ok_now: BTreeSet<FaceId> = ok.iter().flat_map(|f| now(*f)).collect();
+    let ok_now: BTreeSet<FaceId> = ok.iter().flat_map(|f| now_in(step, *f)).collect();
     // the face of `body` a face of `at` came from
-    let from = |g: FaceId| match so_far {
+    let from = |g: FaceId| match step.1 {
         None => body.face(g).map(|_| g),
         Some(_) => body
             .faces()
             .map(scx_brep::Face::id)
-            .find(|f| now(*f).contains(&g)),
+            .find(|f| now_in(step, *f).contains(&g)),
     };
+    touched(changes)
+        .filter(|id| !ok_now.contains(id))
+        .find_map(from)
+}
+
+/// Whether a step (`changes`, an edit of its input `at`) changed face `g` of `body`, or any
+/// piece or new face of `at` it went to through the steps so far (`so_far`; `None`: `at` is
+/// `body`): the `besides_of` reading in [`take`] (row PF5610, the lineage of [`changed_off`]).
+fn changed_on(step: (&Brep, Option<&Changes>), g: FaceId, changes: &Changes) -> bool {
+    let now = now_in(step, g);
+    touched(changes).any(|id| now.contains(&id))
+}
+
+/// What face `f` of `body` went to in a step's input `at`, through `so_far` (the edit from
+/// `body` to `at`; `None`: `at` is `body`): its pieces, the face it merged into and the new
+/// faces naming it as origin, those live in `at` (row PF5598).
+fn now_in((at, so_far): (&Brep, Option<&Changes>), f: FaceId) -> Vec<FaceId> {
+    so_far
+        .map_or_else(|| vec![f], |c| c.faces.kept(f))
+        .into_iter()
+        .filter(|g| at.face(*g).is_some())
+        .collect()
+}
+
+/// The faces of a step's input that the step `changes` replaced, split or removed.
+fn touched(changes: &Changes) -> impl Iterator<Item = FaceId> + '_ {
     let f = &changes.faces;
     f.replaced
         .iter()
         .map(|(id, _)| *id)
         .chain(f.split.iter().map(|s| s.from))
         .chain(f.removed.iter().copied())
-        .filter(|id| !ok_now.contains(id))
-        .find_map(from)
 }
 
 /// Whether every edge at `v` other than `rounded` is convex, or smooth with neither face
@@ -7872,14 +7883,7 @@ mod tests {
         let c = b.min().to_vec() + (b.max() - b.min()) * 0.5;
         let (_, step) = minus(&at, &cuboid([c.x - 1.0, c.y - 1.0, 4.0], [2.0, 2.0, 1.5]));
         // the notch changed the new piece only, not the ceiling's old id
-        let changed: Vec<FaceId> = step
-            .faces
-            .replaced
-            .iter()
-            .map(|(id, _)| *id)
-            .chain(step.faces.split.iter().map(|s| s.from))
-            .chain(step.faces.removed.iter().copied())
-            .collect();
+        let changed: Vec<FaceId> = touched(&step).collect();
         assert!(changed.contains(&piece), "{changed:?}");
         assert!(!changed.contains(&ceiling), "{changed:?}");
         (body, r, plan, ceiling, (at, so_far), step)
@@ -7924,5 +7928,21 @@ mod tests {
             ran_past(&body, (&at, Some(&so_far)), &plan, &r, &[None; 2], &step),
             None
         );
+    }
+
+    /// Row PF5610: a region capped beside a curved end face `g` is crowded when the Boolean
+    /// changed `g`; after an earlier step split `g`, a change to its piece under a new id is a
+    /// change to `g`. Read on `body` alone (the old reading: `g`'s id among the step's changes)
+    /// the piece was missed. A step changing only the round's own face leaves `g` alone.
+    #[test]
+    fn a_change_to_a_piece_an_earlier_step_split_off_the_face_besides_is_seen() {
+        let (body, _, _, ceiling, (at, so_far), step) = split_then_notched();
+        assert!(changed_on((&at, Some(&so_far)), ceiling, &step));
+        assert!(!changed_on((&body, None), ceiling, &step));
+        let (_, own) = minus(&at, &cuboid([5.0, -1.0, 14.0], [2.0, 3.0, 2.0]));
+        assert!(!changed_on((&at, Some(&so_far)), ceiling, &own));
+        // the ceiling's old-id piece changed by a step on `body` itself: seen either way
+        let (_, direct) = minus(&body, &cuboid([16.0, 11.0, 4.0], [2.0, 2.0, 1.5]));
+        assert!(changed_on((&body, None), ceiling, &direct));
     }
 }
