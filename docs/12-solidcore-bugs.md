@@ -4731,3 +4731,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: the closed form and its bound are read over the two patches (`analytic_wall` anchored at their box): the planes `Exact { thickness: 2.0100005, bound: ~1.2e-6 }` with every corner of either patch within the bound; the same patches with the frames moved onto them read alike; the cylinders `Unproved` (the axes lie 0.01 apart at the patches, past the coincidence).
 - Row: `PF4587` slice 2 (t2 hold 2). Evidence: scx-bodyq `tests/wall_read.rs` `an_offset_bound_is_read_over_the_patches_not_at_the_origins`, `a_leaning_tube_far_up_its_axis_claims_no_tighter_bound_than_its_lean`.
 - Seen: pin 6ead6f50ca.
+
+### `offset-bound-past-the-apex`
+
+**solidcore's analytic offset relation reads two coaxial cones of one half-angle as an offset wall of thickness `|r_b - r_a| cos α` everywhere, with bound 0, though a patch that runs past the other cone's apex has points whose nearest point on that cone is the apex, farther than the generator distance: a false `Exact` bound.**
+
+- Input (review 1218zz18, t2's apex control): two cones about z at half-angle π/4, radius 3 and 1 at z = 0, whole turns; the outer over heights [-2.5, 3], the inner over [-0.99, 3]; thickness √2, budget 0.04. In a solid: the polygon (0.9, -2.1), (6, 3), (5, 4), (0.01, -0.99) revolved about z, faces 0 and 2.
+- Truth (closed form): the inner's apex is at z = -1; the outer's point (0.5, 0, -2.5) has its foot on the inner's generator at a negative radius, so its nearest point on the inner cone is the apex, √2.5 = 1.581 away, not √2. The wall is not √2 thick over the outer patch's lowest metre.
+- solidcore (pin 6ead6f50ca, `surface::offset_wall::analytic_wall` and `offset_relation`, run in a pin probe): `Exact { thickness: 1.4142135623730951, bound: 0.0 }`. With the outer from z = -1.5 (every foot on the nappe): `Exact { thickness: 1.414..., bound: 3.9e-15 }`, which is right.
+- scx: `offset_relation` takes the generator distance only where every point of both patches has its foot on the other cone's nappe past the alignment motion (`on_nappes`), else `Unproved`: the outer from z = -2.5 is `Unproved`; from z = -1.5 `Exact √2`, bound under 1e-12.
+- Row: `PF4587` slice 2 (t2 1218zz18). Evidence: scx-bodyq `tests/wall_read.rs` `a_cone_read_past_the_others_apex_is_not_an_offset_wall`; scx-make `tests/wall_of_revolved_cones.rs` `a_wall_running_past_the_inner_cones_apex_is_not_an_offset_wall`.
+- Seen: pin 6ead6f50ca.

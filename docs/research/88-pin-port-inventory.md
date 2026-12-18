@@ -137755,6 +137755,7 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - hell.sc Fillet5 (5 picks, r 6.1, Sample): `runs_along` is never reached; the plan refuses `Order` at E128 t 9.40999968550189 (zero-width span) as before. This row does not decide it.
 - Tests: `station::tests::a_translated_or_compressed_crossing_is_still_crossed` (t2's plate: k 0.5 / 2e6, s 1 / 1e-6, not along, joint proved at 0.5), `a_rail_touching_a_knot_line_is_not_crossed_to_first_order` (a parabola knot line touching the rail, a = 0.1 departs at second order, a = 0 runs along; along, no joint, the departing foot's v closed form), the L-block twin (vol/area against the analytic block's round within 1e-9). retries: none. sampled: TraceAlongKnot (pending; Prove takes the sampled arm too). slow-downs: two stations and rail knots per piece where a first station is on a knot line (charged 4); an along run is sampled (cheaper than certified); not measured. pin-shape: the pin's sampled trace with its feet-on-knots reading, in place of a certified along route. forgone: the certified along run (Prove arm above). splits: none.
 
+
 ## PF4587 slice 2 as built (12-18): the wall reading
 - New: `scx_bodyq::wall_read` (re-exported at the crate root): `Side`, `wall_side`, `Ball`, `medial_ball`, `Relation`,
   `analytic_thickness`, `offset_relation` (closed form), `WallLimits`, `SideReading`, `WallReading`, `ball_clear_of`,
@@ -137805,3 +137806,17 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
   `a_point_over_a_bowls_missing_half_is_not_in_its_wall`, `a_search_that_does_not_settle_is_unsupported_not_exhausted`.
 - retries: the pin's `ball_at` re-seed, `Owed::PinRetry` (RD row asked for). sampled: unchanged (`Owed::WallReading`
   207, pending). slow-downs: not measured (no pin recorder case). solidcore bugs: `offset-bound-at-origins`.
+
+## PF4587 slice 2 cone certificate as built (12-18, area-mid-wall-4, t2 1218zz18)
+- `kind_of` reads a cylinder's, cone's and torus's axis as the frame's z times its sense (the direction `v` runs, a
+  cone's radius `r + k v` along it). A reversed cone's stored slope has the other sign physically; along the frame's
+  z two cones of opposite physical slope looked parallel and t2's tapered wall gave `Exact 2, bound 0`.
+- `analytic_wall` with the patches' `v` spans gates the cone closed form on `on_nappes`: every point of both patches has
+  its foot on the other cone's generator on that cone's nappe (foot radius `(R(z) + k^2 rho) / (1 + k^2)`, linear in
+  `z` on a patch, so read at the span's ends), clearing `(|k| + k^2)` times the alignment motion; else `None`
+  (`Unproved`). `analytic_thickness` (the pin's point reading) is unchanged but for the physical axis.
+- pin: the same apex gap, a false bound (docs/12 `offset-bound-past-the-apex`, run in a pin probe). The pin has no
+  sense field on its cone record, so the axis fix is scx's own representation, not a pin bug.
+- tests: scx-bodyq `a_reversed_cone_is_read_along_its_physical_axis` (slopes 0.001-0.003 Unproved, the reversed-sense
+  parallel pair Exact), `a_cone_read_past_the_others_apex_is_not_an_offset_wall` (from z -2.5 Unproved, from -1.5
+  Exact); scx-make `tests/wall_of_revolved_cones.rs` (t2's tapered solids, the apex solid, a parallel revolved wall).
