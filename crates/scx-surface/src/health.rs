@@ -64,7 +64,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis, Regularity};
 
 /// The pin's tolerance for the net tests, `SM_ZONE_TOL_3D / 10` (upstream: "need a real
 /// tolerance here - this one is just made up").
-pub(crate) const NET_TOL: f64 = ZONE_DEFAULT / 10.0;
+pub const NET_TOL: f64 = ZONE_DEFAULT / 10.0;
 
 /// The pin's section tolerance of the default zone, `2 SM_ZONE_TOL_3D` (the zones of two
 /// boundaries summed): two sides of an open direction that run together within it overlap
