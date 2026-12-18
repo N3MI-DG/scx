@@ -286,7 +286,10 @@ fn a_wall_block_and_two_pins_close_both_crevices_in_turned_frames() {
 /// `Defect(Build)` in the axis frame and `p1 u q` itself in the turned frame before PF3538's
 /// plane merge at a line. Both orders of `p1 u q` share the line (two solids, D5) and every
 /// order closes both crevices into one solid of the volume `blk, p1, q, p2` gives, in the axis
-/// frame and the turned ones.
+/// frame and the turned ones. Its `blk, p2, (p1 u q)` in the axis frame is the pin's
+/// `a_union_whose_face_loops_would_touch_is_refused_not_returned_invalid` (#34139), which
+/// takes a refusal or a valid body: the pin refuses it (docs/12
+/// `pins-beside-block-union-turned-frame-wrong`), scx builds the one valid solid.
 #[test]
 fn a_pin_and_its_beside_block_united_last_close_both_crevices_in_every_frame() {
     let r = 0.07;

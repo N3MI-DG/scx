@@ -1709,3 +1709,64 @@ fn an_apex_cone_with_its_apex_off_the_axis_is_still_a_certified_cone() {
         );
     }
 }
+
+/// SolidCraft's `cubic_extruded_arc` (#32365): the homogeneous quadratic quarter circle of
+/// radius 7 in the x, z plane elevated to degree three (`Q0 = P0`, `Q1 = (P0 + 2 P1) / 3`,
+/// `Q2 = (2 P1 + P2) / 3`, `Q3 = P2`), extruded 3 along y. `non_circular` scales the two inner
+/// weights by 1.01: the ends and the symmetry stay, the inner points move off the circle.
+fn cubic_extruded_arc(non_circular: bool) -> (Surface, Extent2d) {
+    let r = 7.0;
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let q = [
+        [r, 0.0, 0.0, 1.0],
+        [r * w, 0.0, r * w, w],
+        [0.0, 0.0, r, 1.0],
+    ];
+    let mut row = [
+        q[0],
+        core::array::from_fn(|k| (q[0][k] + 2.0 * q[1][k]) / 3.0),
+        core::array::from_fn(|k| (2.0 * q[1][k] + q[2][k]) / 3.0),
+        q[2],
+    ];
+    if non_circular {
+        row[1][3] *= 1.01;
+        row[2][3] *= 1.01;
+    }
+    let rows: Vec<Vec<[f64; 4]>> = row
+        .iter()
+        .map(|&[x, y, z, w]| vec![[x, y, z, w], [x, y + 3.0 * w, z, w]])
+        .collect();
+    homogeneous(
+        &rows,
+        (3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
+        (1, vec![0.0, 0.0, 3.0, 3.0]),
+    )
+}
+
+/// Ported from SolidCraft (#32365, `a_non_circular_symmetric_rational_cubic_extrusion_stays_a_spline`):
+/// a rational cubic whose angles advance as a circle's but whose inner points are off it is no
+/// cylinder; scx proves membership over the whole form, not at stations.
+#[test]
+fn a_non_circular_symmetric_rational_cubic_extrusion_stays_a_spline() {
+    let (s, over) = cubic_extruded_arc(true);
+    let r = rec(&s, &over, 1e-6);
+    assert!(
+        !matches!(r.as_ref().map(|r| &r.surface), Some(Surface::Cylinder(_))),
+        "{r:?}"
+    );
+}
+
+/// Ported from SolidCraft (#32365, `a_degree_elevated_circular_cubic_extrusion_is_its_cylinder`):
+/// the degree-elevated quarter circle extruded is the cylinder of radius 7 about y.
+#[test]
+fn a_degree_elevated_circular_cubic_extrusion_is_its_cylinder() {
+    let (s, over) = cubic_extruded_arc(false);
+    assert_cylinder(
+        "cubic quarter",
+        &s,
+        &over,
+        1e-8,
+        Vec3::Y,
+        Some((7.0, core::f64::consts::FRAC_PI_4)),
+    );
+}

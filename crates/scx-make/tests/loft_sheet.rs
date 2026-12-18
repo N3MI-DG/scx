@@ -22,7 +22,7 @@ use scx_check::{Class, Finding, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
     DraftMiss, End, Loft, LoftEnd, LoftError, LoftRefusal, LoftSheet, MAX_SECTION_CURVES, Section,
-    SectionCurve, loft, loft_open, loft_sheet, loft_sheet_with_ends,
+    SectionCurve, loft, loft_open, loft_sheet, loft_sheet_with_ends, loft_strip_without_area,
 };
 use scx_make::{Made, MakeError, PatchSide, Span};
 use scx_mass::{RelAccuracy, area};
@@ -1404,4 +1404,81 @@ fn a_loft_sheet_round_its_seam_stitches_to_the_extrusion_of_its_section() {
     // two faces, each with its seam; the joined circle and the two open ends
     assert_eq!(counts(body), ([2, 5, 3], 2));
     near(area_of(body), area_of(&wall) + area_of(&loft), 1e-10);
+}
+
+/// Ported from the pin (#32997, `loft_strip_without_area_finds_curves_on_one_line`): a sheet
+/// loft's strip has no area where a curve and the matched curve of the next section lie on one
+/// straight line: an L moved along its first leg (that leg's copies both on the x axis), found
+/// as section 0, curve 0, also as a degree-1 spline and with the copies overlapping or apart
+/// along the line, and within the tolerance of it. Moved along z, just past the tolerance, or
+/// an arc (never on a line, even twice the same), every strip has area. Skinned at a higher
+/// degree, only a whole column on the line has none. The loft itself refuses the first.
+#[test]
+fn loft_strip_without_area_finds_curves_on_one_line() {
+    let ell = |dx: f64| {
+        open(&[
+            [dx, 0.0, 0.0],
+            [dx + 10.0, 0.0, 0.0],
+            [dx + 10.0, 10.0, 0.0],
+        ])
+    };
+    let up = |z: f64| open(&[[0.0, 0.0, z], [10.0, 0.0, z], [10.0, 10.0, z]]);
+    for dx in [10.0, 3.0, 30.0] {
+        assert_eq!(
+            loft_strip_without_area(&[ell(0.0), ell(dx)], 1, 1e-6),
+            Some((0, 0)),
+            "{dx}"
+        );
+    }
+    let ruled = loft_sheet(
+        &[ell(0.0), ell(10.0)],
+        1,
+        [scx_make::loft::Leave::default(); 2],
+        &mut PlainCx::new().cx(&Document::default()),
+    );
+    assert!(ruled.is_err(), "{ruled:?}");
+    assert_eq!(loft_strip_without_area(&[up(0.0), up(30.0)], 1, 1e-6), None);
+    // Ruled, the second strip of three sections: sections 1 and 2. Skinned at degree 2 across
+    // all three, the first section's leg 30 above the others bends that strip off the line: it
+    // has area. Three copies of the leg on the x axis: the whole column, section 0.
+    assert_eq!(
+        loft_strip_without_area(&[up(30.0), ell(0.0), ell(10.0)], 1, 1e-6),
+        Some((1, 0))
+    );
+    assert_eq!(
+        loft_strip_without_area(&[up(30.0), ell(0.0), ell(10.0)], 2, 1e-6),
+        None
+    );
+    assert_eq!(
+        loft_strip_without_area(&[ell(0.0), ell(10.0), ell(20.0)], 2, 1e-6),
+        Some((0, 0))
+    );
+    let nurbs = |dx: f64| {
+        spline(
+            1,
+            &[0.0, 0.0, 1.0, 1.0],
+            &[[dx, 0.0, 0.0], [dx + 10.0, 0.0, 0.0]],
+        )
+    };
+    assert_eq!(
+        loft_strip_without_area(&[vec![nurbs(0.0)], vec![nurbs(10.0)]], 1, 1e-6),
+        Some((0, 0))
+    );
+    // Within the tolerance of the line, and just past it.
+    for (y, want) in [(5e-7, Some((0, 0))), (4e-6, None)] {
+        assert_eq!(
+            loft_strip_without_area(
+                &[
+                    vec![line([0.0, 0.0, 0.0], [10.0, 0.0, 0.0])],
+                    vec![line([10.0, y, 0.0], [20.0, y, 0.0])]
+                ],
+                1,
+                1e-6
+            ),
+            want,
+            "{y}"
+        );
+    }
+    let half = || vec![arc(1.0, 0.0, 0.0, PI)];
+    assert_eq!(loft_strip_without_area(&[half(), half()], 1, 1e-6), None);
 }

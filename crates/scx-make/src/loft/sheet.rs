@@ -960,7 +960,8 @@ fn turn(chains: &mut [Chain], starts: Starts, zone: f64) -> Result<(), LoftError
         }
         // A section that is one closed curve has no joint to say where it starts: its seam is
         // where its curve was begun (a circle's frame), so it is started nearest the one
-        // before on parallel sections too (PF1705; the pin keeps it, twisting the walls).
+        // before on parallel sections too (PF1705; the pin turns a full circle after a full
+        // circle the same way since #34340).
         let seam_only = now.pieces.len() == 1;
         if starts == Starts::Nearest && (back || seam_only || n0.cross(n).length() > PARALLEL) {
             // a full circle starts at its point nearest the one before's start, exactly
