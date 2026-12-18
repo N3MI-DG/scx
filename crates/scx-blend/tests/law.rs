@@ -2613,3 +2613,106 @@ fn a_wedge_against_its_wall_is_rounded_into_the_wall() {
         );
     }
 }
+
+/// The wedge of [`a_wedge_against_its_wall_is_rounded_into_the_wall`] on a floor (row PF5452,
+/// the box from (-10, -20, -5) 60 x 60 x 5 joined under it), its top front edge rounded past
+/// the front's height: the round's rail on the front runs below the front's foot, into the
+/// floor. The round meets the floor as the into-wall rule meets a wall (D-WT1): the round of
+/// the wedge, the floor kept whole. At `x` the round takes, from the `w x 15` section (`w = 20
+/// (1 - x / 40)`), the corner outside the round's own circle about `(r, 15 - r)` as far as `s =
+/// min(r, w)` from the front, never below the floor's top: `15 s1 + r (s - s1) - (F(r - s1) -
+/// F(r - s))`, `s1 = min(r - sqrt(r^2 - (r - 15)^2), s)` where the circle crosses the floor's
+/// top, `F(v) = (v sqrt(r^2 - v^2) + r^2 asin(v / r)) / 2`; the body is `24000` less its
+/// integral along 40 (the pin's free wedge round plus the floor: 4195.578820867683 at r 16,
+/// 2395.8037890974297 rolling past at r 25, pin 8bab5bcad1, which refuses the floor wedge
+/// itself as too large past 14.99). Rolling past and keeping the edges agree at 16; at 25 the
+/// round past the floor's top in Prove was refused (a cap its rail misses) where Sample built
+/// it, now both build it. Keeping the edges at 25 is [`a_wedge_on_a_floor_kept_past_the_top_is_its_own_circle`].
+#[test]
+fn a_wedge_on_a_floor_is_rounded_into_the_floor() {
+    for (r, keep) in [(16.0, true), (16.0, false), (21.0, false), (25.0, false)] {
+        for sample in [false, true] {
+            let (v, want) = floor_wedge(r, keep, sample);
+            assert!(
+                (v - want).abs() < 1e-6 * want,
+                "r {r} keep {keep} sample {sample}: {v} vs {want}"
+            );
+        }
+    }
+}
+
+/// The floor wedge's round at r 25 keeping the edges: the round's own circle cut by the
+/// floor's top, as rolling past (coordinator 12-18, PF5452 option c: the answer does not
+/// depend on the floor's thickness). scx gives the circle through the front carried down to
+/// the floor's underside (the into-wall part keeps the floor under the wedge), row PF5459.
+#[test]
+#[ignore = "PF5459: keeping the edges, the floor wedge at r 25 follows the floor's underside"]
+fn a_wedge_on_a_floor_kept_past_the_top_is_its_own_circle() {
+    for sample in [false, true] {
+        let (v, want) = floor_wedge(25.0, true, sample);
+        assert!(
+            (v - want).abs() < 1e-6 * want,
+            "keep sample {sample}: {v} vs {want}"
+        );
+    }
+}
+
+/// The floor wedge of [`a_wedge_on_a_floor_is_rounded_into_the_floor`] rounded at `r`,
+/// keeping the edges or rolling past, in Sample or Prove, checked as a solid: its volume and
+/// the closed form.
+fn floor_wedge(r: f64, keep: bool, sample: bool) -> (f64, f64) {
+    let wedge = prism(&[[0.0, 0.0], [40.0, 0.0], [0.0, 20.0]], 0.0, 15.0);
+    let floor = prism(
+        &[[-10.0, -20.0], [50.0, -20.0], [50.0, 40.0], [-10.0, 40.0]],
+        -5.0,
+        0.0,
+    );
+    let doc = Document::default();
+    let settings = if sample {
+        Settings::new().with_proofs(scx_brep::op::Proofs::Sample)
+    } else {
+        Settings::new()
+    };
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(&wedge, &floor, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let section = |w: f64| {
+        let (s, t) = (r.min(w), 15.0);
+        let f = |v: f64| {
+            0.5 * (v * (r * r - v * v).max(0.0).sqrt()
+                + r * r * fmath::asin((v / r).clamp(-1.0, 1.0)))
+        };
+        let s1 = (r - (r * r - (r - t) * (r - t)).sqrt()).min(s);
+        t * s1 + r * (s - s1) - (f(r - s1) - f(r - s))
+    };
+    let n = 200_000;
+    let removed = (0..n)
+        .map(|i| section(20.0 * (1.0 - (f64::from(i) + 0.5) / f64::from(n))))
+        .sum::<f64>()
+        * 40.0
+        / f64::from(n);
+    let e = edge_at(&body, Point3::new(20.0, 0.0, 15.0));
+    let opts = BlendOptions {
+        edge_overflow: if keep {
+            EdgeOverflow::KeepEdges
+        } else {
+            EdgeOverflow::RollPast
+        },
+        ..BlendOptions::default()
+    };
+    let got = blend_with(&body, &[edge_ask(e, Size::Radius(mm(r)))], &opts, &mut cx)
+        .unwrap_or_else(|e| panic!("r {r} keep {keep} sample {sample}: {e}"));
+    let out = solid(got.done.body);
+    let v = volume(
+        &out,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    (v, 24000.0 - removed)
+}

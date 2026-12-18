@@ -3046,7 +3046,7 @@ fn blend_uncut(
             // perf: PF5313: on a corner refusal, the naming's tangent reads at its vertex; on
             // such a refusal only, a read of the picked edges' flat faces'
             // concave edges and their walls (PF5420: also on a roll refused at a crowded
-            // vertex); where a wall loop is planned, two prisms and three
+            // vertex; PF5452: and at a cap its rail misses); where a wall loop is planned, two prisms and three
             // Booleans per loop, the blend on the part without the walls and the joins back
             // scx refuses at a corner where the pin names the face closing to a point there:
             // named first (the naming the refusal gets on its way out, row NG8)
@@ -3104,6 +3104,11 @@ fn blend_uncut(
 /// names a size. Also scx's roll refused at a vertex of more than three edges
 /// ([`RollWhy::Crowded`]): a wall's foot meeting the picked edge where the face closes to a
 /// point (a wedge against its wall, row PF5420), where the plan decides as for the others.
+/// And scx's roll refused as a rail crossing its end face's plane off the face
+/// ([`RollWhy::Cap`]): a round past a face's height into a floor it stands on (the wedge on a
+/// floor, row PF5452), where Prove reaches the roll and refuses so while Sample's judgement of
+/// the rails names the rail into the floor's material; the plan decides as for the others, so
+/// both modes build the same round.
 const fn into_wall_refusal(e: &InsertError) -> bool {
     matches!(
         e,
@@ -3111,7 +3116,7 @@ const fn into_wall_refusal(e: &InsertError) -> bool {
             | InsertError::IntoMaterial { .. }
             | InsertError::FaceClosesToPoint { .. }
             | InsertError::Unrolled {
-                why: RollWhy::Crowded { .. },
+                why: RollWhy::Crowded { .. } | RollWhy::Cap { .. },
                 ..
             }
     )
