@@ -286,7 +286,7 @@ fn a_helical_edge_rounds_up_to_where_its_bore_rail_reaches_the_far_edge() {
 /// to the blade's tip at r 2.288 and named that. A ball through the flank's tip touching the
 /// bore beneath it, r 1.99, is not the round's and is not named. Asked to name the estimate
 /// unbuilt: the round at the fit is not built yet (a row of its own), so the refusal as built
-/// names none.
+/// (the default) names none, which is asserted too.
 #[test]
 fn the_fit_past_edge_a_is_where_its_bore_rail_reaches_the_far_edge() {
     let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
@@ -315,6 +315,13 @@ fn the_fit_past_edge_a_is_where_its_bore_rail_reaches_the_far_edge() {
     // B to 1e-6 of the bound)
     let bound = 2.443_232 - 0.01;
     assert!((named - bound).abs() <= 1e-5, "{named} against {bound}");
+    // as built (the default): the round at the estimate is refused (a row of its own), so
+    // no size is named, never one not shown to build
+    let built = format!(
+        "{}",
+        blend_with(&b, &asks, &BlendOptions::default(), &mut cx).unwrap_err()
+    );
+    assert!(!built.contains("builds up to"), "{built}");
 }
 
 /// Edge B, cut by the bore's seam 1.86 mm below the top cap (the bore's seam on +x): at r 1
