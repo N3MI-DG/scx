@@ -14,7 +14,7 @@
     clippy::float_cmp
 )]
 
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Cx, NoTrace, Outcome, PlainCx, Scratch, Settings, WarningKind};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 use std::sync::Arc;
 
@@ -26,6 +26,7 @@ use scx_make::loft::{
 };
 use scx_make::{Made, MakeError, PatchSide, RailFault, RailFit};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -709,7 +710,7 @@ fn capped_circles_along_a_rail_close_the_cylinder() {
     let volume = scx_mass::volume(
         &made.body,
         scx_mass::RelAccuracy::new(1e-10).unwrap(),
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -844,4 +845,89 @@ fn a_rail_through_the_sections_middles_moves_them_along_it() {
         "{found:?}"
     );
     assert_eq!(found.class, scx_check::Class::Sheet);
+}
+
+/// The debts `m`, as returned, carries: its warnings' Sampled debts, each matched by a
+/// `Basis::Sampled` note on its body and every such note warned of (PF5455).
+fn sampled_on(m: &Made<SpaceLoft>) -> Vec<Owed> {
+    let mut warned: Vec<_> = m
+        .warnings()
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::Sampled { owed } => Some(owed),
+            _ => None,
+        })
+        .collect();
+    let mut noted: Vec<_> = m
+        .body
+        .noted()
+        .iter()
+        .filter_map(|b| match *b {
+            Basis::Sampled { owed } => Some(owed),
+            _ => None,
+        })
+        .collect();
+    warned.sort_unstable();
+    warned.dedup();
+    noted.sort_unstable();
+    noted.dedup();
+    assert_eq!(warned, noted, "warnings and body notes");
+    warned
+}
+
+/// The open sheet through the segments from (-1, 0, z) to (1, 0, z) at z = 0 and 10, each in
+/// the plane z = const, along a rail from each end `x` (= +-1) through `(x, 0, 0)`,
+/// `(mid * x, 0, 5)` and `(x, 0, 10)`; Scale at 1e-3 under `proofs`, with the Sampled debts
+/// of the result as returned.
+fn segment_sheet(mid: f64, proofs: Proofs) -> (Made<SpaceLoft>, Vec<Owed>) {
+    let segment = |z: f64| CurveSection {
+        curve: bezier(vec![[-1.0, 0.0, z], [1.0, 0.0, z]]),
+        plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+    };
+    let rail = |x: f64| bezier(vec![[x, 0.0, 0.0], [mid * x, 0.0, 5.0], [x, 0.0, 10.0]]);
+    let doc = fine();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let m = loft_rails_space(
+        &[segment(0.0), segment(10.0)],
+        &[rail(-1.0), rail(1.0)],
+        RailFit::Scale,
+        Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+        SpaceEnds::Open,
+        &mut cx,
+    )
+    .unwrap();
+    let owed = sampled_on(&m);
+    (m, owed)
+}
+
+/// PF5455 (t2's space reproducer): the segment sheet widened to twice its width at its middle
+/// by two quadratic rails keeps its station at f = 0.5 in the sections' plane on the sampled
+/// decision; the returned sheet carries that debt (warned and noted) in both modes, where it
+/// once was lost with the guides. Its straight-railed control keeps nothing and owes nothing.
+#[test]
+fn a_kept_station_in_space_is_the_returned_sheets_debt() {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (m, owed) = segment_sheet(2.0, proofs);
+        assert!(owed.contains(&Owed::KeptSpan), "{proofs:?}: {owed:?}");
+        // the kept station holds the sheet in the plane y = 0 of its sections and rails
+        let s = sheet(&m);
+        let d = s.domain();
+        for (u, v) in [
+            (d.x_min(), 0.5),
+            (0.5 * (d.x_min() + d.x_max()), 0.5),
+            (d.x_max(), 0.25),
+        ] {
+            let v = d.y_min() + v * (d.y_max() - d.y_min());
+            let p = at(&s, u, v);
+            assert!(p.y.abs() <= 1e-9, "{proofs:?}: {p:?}");
+        }
+        let (plain, owed) = segment_sheet(1.0, proofs);
+        assert!(!owed.contains(&Owed::KeptSpan), "{proofs:?}: {owed:?}");
+        assert!(plain.body.noted().is_empty(), "{proofs:?}");
+    }
 }

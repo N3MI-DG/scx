@@ -16,6 +16,7 @@
 
 use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
+use scx_brep::op::{Cx, NoTrace, Outcome, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
     Loft, LoftError, LoftFaces, LoftRefusal, MAX_RAILS, Section, WireAt, loft_rails,
@@ -25,6 +26,7 @@ use scx_make::{Made, MakeError};
 use scx_make::{RailFault, RailFit};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -738,10 +740,40 @@ fn a_half_nose_along_two_rails_keeps_its_symmetry_plane_and_its_flat_bottom() {
         );
         assert!(volume(&m.body) > 0.0);
     }
-    // PF5455: every span keeps its planes, decided once per span (sampled): the debt is
-    // recorded.
-    let (_, owed) = railed_owing(&sections, &rails, 1e-3);
+    // PF5455: every span keeps its planes, decided once per span (sampled): the returned
+    // result carries the debt, warned and noted, in both modes, and keeps it through the
+    // binary and the text record.
+    let (m, owed) = railed_owing(&sections, &rails, 1e-3);
     assert!(owed.contains(&scx_num::cert::Owed::KeptSpan), "{owed:?}");
+    let kept = Basis::Sampled {
+        owed: scx_num::cert::Owed::KeptSpan,
+    };
+    let doc = fine();
+    let limits = scx_record::Limits::default();
+    let bytes = scx_record::encode(&m.body).unwrap();
+    let back = scx_record::decode(&bytes, &doc, limits).unwrap();
+    assert!(back.noted().contains(&kept), "binary: {:?}", back.noted());
+    let text = scx_record::write_text(&m.body).unwrap();
+    assert!(text.contains("sampled kept_span"), "text record");
+    let back = scx_record::read_text(&text, &doc, limits).unwrap();
+    assert!(back.noted().contains(&kept), "text: {:?}", back.noted());
+}
+
+/// PF5455's plain control: a square lofted up two straight rails along two of its corners
+/// keeps its sides in their planes with no kept station on a sampled decision, so the result
+/// owes nothing for it.
+#[test]
+fn a_square_up_straight_corner_rails_owes_no_kept_span() {
+    let sections = [
+        Section::new(level(0.0), square(1.0)),
+        Section::new(level(10.0), square(1.0)),
+    ];
+    let a = bezier(vec![[1.0, 1.0, 0.0], [1.0, 1.0, 10.0]]);
+    let b = bezier(vec![[1.0, -1.0, 0.0], [1.0, -1.0, 10.0]]);
+    let (m, owed) = railed_owing(&sections, &[a, b], 1e-3);
+    assert!(!owed.contains(&scx_num::cert::Owed::KeptSpan), "{owed:?}");
+    let v = volume_of(&m.body);
+    assert!((v - 40.0).abs() <= 1e-6 * 40.0, "{v} vs 40");
 }
 
 /// The half disc of radius `r` on the plane y = `y`, its flat side on x = 0: the half circle
@@ -1741,31 +1773,65 @@ fn two_rails_on_a_square_loft_give_one_solid_in_either_order() {
     }
 }
 
-/// The loft `railed` makes, Scale, at `tolerance`, with the kinds of debt it records.
+/// The loft `railed` makes, Scale, at `tolerance`, with the kinds of Sampled debt its
+/// returned result carries ([`sampled_on`]), alike under Sample and Prove.
 fn railed_owing(
     sections: &[Section],
     rails: &[NurbsCurve<3>],
     tolerance: f64,
 ) -> (Made<LoftFaces>, Vec<scx_num::cert::Owed>) {
-    let (doc, mut plain) = (fine(), PlainCx::new());
-    let mut cx = plain.cx(&doc);
-    let mark = cx.scratch.owed_mark();
-    let m = loft_rails(
-        sections,
-        &Loft::new(),
-        rails,
-        RailFit::Scale,
-        tol(tolerance),
-        &mut cx,
-    )
-    .unwrap();
-    let owed = cx
-        .scratch
-        .take_owed(mark)
-        .into_iter()
-        .map(|o| o.owed)
+    let doc = fine();
+    let made = [Proofs::Sample, Proofs::Prove].map(|proofs| {
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let m = loft_rails(
+            sections,
+            &Loft::new(),
+            rails,
+            RailFit::Scale,
+            tol(tolerance),
+            &mut cx,
+        )
+        .unwrap();
+        // PF5455: read off the result as returned, before anything settles the scratch
+        let owed = sampled_on(&m);
+        (m, owed)
+    });
+    let [(m, sample), (_, prove)] = made;
+    assert_eq!(sample, prove, "Sample and Prove owe alike");
+    (m, sample)
+}
+
+/// The debts the returned result `m` carries: its warnings' Sampled debts, each matched by
+/// a `Basis::Sampled` note on its body and every such note warned of (PF5455).
+fn sampled_on(m: &Made<LoftFaces>) -> Vec<scx_num::cert::Owed> {
+    let mut warned: Vec<_> = m
+        .warnings()
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::Sampled { owed } => Some(owed),
+            _ => None,
+        })
         .collect();
-    (m, owed)
+    let mut noted: Vec<_> = m
+        .body
+        .noted()
+        .iter()
+        .filter_map(|b| match *b {
+            Basis::Sampled { owed } => Some(owed),
+            _ => None,
+        })
+        .collect();
+    warned.sort_unstable();
+    warned.dedup();
+    noted.sort_unstable();
+    noted.dedup();
+    assert_eq!(warned, noted, "warnings and body notes");
+    warned
 }
 
 // PF5455: kept and turned spans meeting at a shared section. Three unit squares at z = 0, 10

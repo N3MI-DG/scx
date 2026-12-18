@@ -82,7 +82,7 @@ use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, heading, in_slab, loft_side, met_on,
-    middle, one_way, section_normals, slab_between,
+    middle, one_way, owe_kept, section_normals, slab_between,
 };
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
@@ -133,21 +133,25 @@ pub fn loft_rails_space(
 ) -> Result<Made<SpaceLoft>, MakeError> {
     let mut budget = cx.budget();
     let doc = *cx.doc;
-    let made =
-        held(sections, rails, fit, tolerance, ends, cx, &mut budget).and_then(|(done, shape)| {
-            if let Shape::Closed(caps) = shape {
-                tube(done, caps, doc)
+    let made = held(sections, rails, fit, tolerance, ends, cx, &mut budget).and_then(
+        |(done, shape, kept)| {
+            let mut made = if let Shape::Closed(caps) = shape {
+                tube(done, caps, doc)?
             } else {
                 let Made { body, faces } = sheet(done, doc)?;
-                Ok(Made {
+                Made {
                     body,
                     faces: SpaceLoft {
                         skin: SpaceSkin::Sheet(faces.face),
                         certificate: faces.certificate,
                     },
-                })
-            }
-        });
+                }
+            };
+            // a station kept on the sampled decision is the finished sheet's or tube's debt
+            owe_kept(kept, &mut made.body, cx);
+            Ok(made)
+        },
+    );
     cx.scratch.note_charged(budget.used());
     made
 }
@@ -257,7 +261,8 @@ fn tube(done: Rounds, caps: Option<[Cap; 2]>, doc: Document) -> Result<Made<Spac
 
 /// The held rounds of [`loft_rails_space`] under the caller's `budget`, and the [`Shape`]:
 /// open or closed sections (the first one's ends within the resolution; every other alike),
-/// and for [`SpaceEnds::Capped`] the caps.
+/// and for [`SpaceEnds::Capped`] the caps; and whether a station was built kept on the
+/// sampled decision ([`Railed::kept`]), which the finished result owes (PF5455).
 #[allow(clippy::too_many_arguments)]
 fn held(
     sections: &[CurveSection],
@@ -267,7 +272,7 @@ fn held(
     ends: SpaceEnds,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<(Rounds, Shape), MakeError> {
+) -> Result<(Rounds, Shape, bool), MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
     let refused = |r| LoftError::Refused(r);
@@ -510,7 +515,7 @@ fn held(
         (true, SpaceEnds::Open) => Shape::Closed(None),
         (true, SpaceEnds::Capped) => Shape::Closed(Some(caps(sections, &done.skinned.surface)?)),
     };
-    Ok((done, shape))
+    Ok((done, shape, guides.kept()))
 }
 
 /// The pin's floor on the length of a unit facing turned square to a straight section's line

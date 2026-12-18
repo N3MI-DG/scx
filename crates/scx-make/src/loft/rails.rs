@@ -55,7 +55,8 @@
 //! middle, or two rails meeting); three or more
 //! rails along one line, or too close for the field's solve; and [`loft`](super::loft)'s own.
 
-use scx_brep::op::Cx;
+use scx_brep::Brep;
+use scx_brep::op::{Cx, record_owed};
 use std::sync::{Arc, OnceLock};
 
 use scx_curve::Curve;
@@ -158,8 +159,8 @@ pub(super) fn loft_rails_within(
     let res = doc.resolution().zone().mm();
     let reach = Reach::new(res, tolerance);
     let guides = Railed::new(&plan, rails, crossed, fit, reach, budget, stop)?;
-    let made = guided(&plan, &guides, tolerance, cx, budget)?;
-    guides.owe(cx);
+    let mut made = guided(&plan, &guides, tolerance, cx, budget)?;
+    guides.owe(&mut made.body, cx);
     Ok(made)
 }
 
@@ -235,9 +236,24 @@ fn loft_rails_to_point_within(
     let res = doc.resolution().zone().mm();
     let reach = Reach::new(res, tolerance);
     let guides = Railed::new(&plan, rails, crossed, fit, reach, budget, stop)?;
-    let made = guided(&plan, &guides, tolerance, cx, budget)?;
-    guides.owe(cx);
+    let mut made = guided(&plan, &guides, tolerance, cx, budget)?;
+    guides.owe(&mut made.body, cx);
     Ok(made)
+}
+
+/// Records [`Owed::KeptSpan`] on `body`, a rail loft's finished result, when it was built
+/// with a station kept on the sampled decision (`kept`, [`Railed::kept`]): the result's
+/// [`Brep::noted`] carries the `Basis::Sampled` note and its warnings the matching
+/// `WarningKind::Sampled` (PF5455; owed in the scratch alone, a caller that never settles
+/// its scratch lost it).
+pub(super) fn owe_kept(kept: bool, body: &mut Brep, cx: &mut Cx<'_>) {
+    if kept {
+        let mark = cx.scratch.owed_mark();
+        // Sampled: Owed::KeptSpan (the pin decides per station, side_planes::kept_map).
+        cx.scratch.owe(Owed::KeptSpan, None);
+        // a body with edges records the note itself: nothing is left to warn of apart
+        let _ = record_owed(body, cx.scratch, mark);
+    }
 }
 
 /// The rails as their crossings are found.
@@ -1154,14 +1170,16 @@ impl<'a> Railed<'a> {
         Some(out)
     }
 
-    /// Records [`Owed::KeptSpan`] on `cx` when a station was built kept on the sampled
-    /// decision ([`Railed::keeps`]); a skin the loop accepted with no station of a kept span
-    /// does not depend on it.
-    fn owe(&self, cx: &mut Cx<'_>) {
-        if self.kept_built.get().is_some() {
-            // Sampled: Owed::KeptSpan (the pin decides per station, side_planes::kept_map).
-            cx.scratch.owe(Owed::KeptSpan, None);
-        }
+    /// Whether a station was built kept on the sampled decision ([`Railed::keeps`]); a skin
+    /// the loop accepted with no station of a kept span does not depend on it.
+    pub(super) fn kept(&self) -> bool {
+        self.kept_built.get().is_some()
+    }
+
+    /// Records [`Owed::KeptSpan`] on `body`, the loft's result, when a station was built kept
+    /// ([`Railed::kept`]): [`owe_kept`].
+    fn owe(&self, body: &mut Brep, cx: &mut Cx<'_>) {
+        owe_kept(self.kept(), body, cx);
     }
 
     fn row(&self, v: f64) -> Result<NurbsCurve<3>, LoftError> {
