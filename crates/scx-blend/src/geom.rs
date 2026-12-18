@@ -717,6 +717,124 @@ pub struct CapPiece {
     /// clipped lune a triangle at `w`, both sections cut, the base gone), the far piece's
     /// end at the change-over ([`FarCut`]).
     pub(crate) far: Option<FarCut>,
+    /// Row PF5338 s4e3c-2: where the same cap cuts the lune of a further valley between this
+    /// piece and the cap (F21's end 1: 15.67923, then 15.81116), this piece ends at that
+    /// valley's change-over too: `rail` runs between the two stations, `cut` from the next
+    /// valley's cut of this piece's section ([`NextValley`]) to `a`, and the piece past it is
+    /// the next valley's own cap-side piece.
+    pub(crate) next: Option<Box<NextValley>>,
+}
+
+/// Row PF5338 s4e3c-2: the next valley inside one cap past a [`CapPiece`] (toward the cap):
+/// its lune clipped by the same cap, the piece's section at its station kept from its apex
+/// to `b` (where the cap's plane cuts it), and the piece on the cap's side of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NextValley {
+    /// The change-over's spine parameter: it names the lune.
+    pub(crate) t: f64,
+    /// The ball's lune there.
+    pub(crate) lune: ValleyLune,
+    /// The lune clipped by the cap's plane.
+    pub(crate) clip: LuneClip,
+    /// Which of the lune's sections is the piece's (before it, the far side of the next).
+    pub(crate) side: LuneSide,
+    /// Where the cap's plane cuts that section.
+    pub(crate) b: Point3,
+    /// That section from the lune's apex to `b`, on the piece's net.
+    pub(crate) section: Rib,
+    /// D64 (mixed): where the two sections' cuts lie within the resolution of each other,
+    /// the lune is not a face: both pieces share one section ending at one foot
+    /// ([`SharedFoot`]).
+    pub(crate) shared: Option<SharedFoot>,
+    /// The piece on the cap's side of the next valley.
+    pub(crate) piece: Box<CapPiece>,
+}
+
+/// D64 (mixed, coord/decisions/D64): a valley's lune clipped by a cap no wider than the
+/// resolution where the cap cuts it (15.81116 on F21: its two sections' cuts 3.9e-6 apart,
+/// 0.062 from the apex). The two pieces share one section from the apex, the cap-side
+/// piece's ([`CapPiece::section`]), ending at one foot halfway between the two cuts; the
+/// sliver of sphere between them goes, a sub-resolution removal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SharedFoot {
+    /// The merged foot: halfway between the two sections' cuts.
+    pub(crate) at: Point3,
+    /// How far each cut moves to it: half their distance. (No area is kept: half the
+    /// distance times the section's chord underestimates the spherical sliver, t2 1218zu;
+    /// the removal record takes its bound where it is made.)
+    pub(crate) moved: f64,
+}
+
+impl FarCut {
+    /// Where the cap's plane cuts the far piece's section.
+    #[must_use]
+    pub const fn b(&self) -> Point3 {
+        self.b
+    }
+
+    /// The far piece's section from `w` to `b`.
+    #[must_use]
+    pub const fn section(&self) -> &Rib {
+        &self.section
+    }
+
+    /// The cap's cut of the far piece's net from `b` to its rail's end on the cap.
+    #[must_use]
+    pub const fn cut(&self) -> &Rib {
+        &self.cut
+    }
+
+    /// D64's shared foot, where the lune clipped is no wider than the resolution.
+    #[must_use]
+    pub const fn shared(&self) -> Option<&SharedFoot> {
+        self.shared.as_ref()
+    }
+}
+
+impl NextValley {
+    /// The section of the piece before it from the lune's apex to [`NextValley::b`].
+    #[must_use]
+    pub const fn section(&self) -> &Rib {
+        &self.section
+    }
+
+    /// The change-over's spine parameter.
+    #[must_use]
+    pub const fn t(&self) -> f64 {
+        self.t
+    }
+
+    /// The piece on the cap's side of the next valley.
+    #[must_use]
+    pub fn piece(&self) -> &CapPiece {
+        &self.piece
+    }
+
+    /// D64's shared foot, where the lune clipped is no wider than the resolution.
+    #[must_use]
+    pub const fn shared(&self) -> Option<&SharedFoot> {
+        self.shared.as_ref()
+    }
+
+    /// Where the cap's plane cuts the section of the piece before it.
+    #[must_use]
+    pub const fn b(&self) -> Point3 {
+        self.b
+    }
+}
+
+impl SharedFoot {
+    /// The merged foot.
+    #[must_use]
+    pub const fn at(&self) -> Point3 {
+        self.at
+    }
+
+    /// How far each cut moves to the merged foot.
+    #[must_use]
+    pub const fn moved(&self) -> f64 {
+        self.moved
+    }
 }
 
 /// Row PF5338 s4e3c: the far piece's end where the cap cuts both sections of a valley's lune
@@ -733,6 +851,9 @@ pub struct FarCut {
     pub(crate) section: Rib,
     /// The cap's cut of the far piece's net from `b` to its rail's end on the cap.
     pub(crate) cut: Rib,
+    /// D64 (mixed): where `b` and the cap-side piece's `a` lie within the resolution of each
+    /// other, the lune is no face and the two pieces share one foot ([`SharedFoot`]).
+    pub(crate) shared: Option<SharedFoot>,
 }
 
 impl CapPiece {
@@ -740,6 +861,12 @@ impl CapPiece {
     #[must_use]
     pub const fn far(&self) -> Option<&FarCut> {
         self.far.as_ref()
+    }
+
+    /// Row PF5338 s4e3c-2: the next valley inside the same cap past this piece.
+    #[must_use]
+    pub fn next(&self) -> Option<&NextValley> {
+        self.next.as_deref()
     }
 
     /// The run's end whose cap cuts the lune.
@@ -3337,8 +3464,8 @@ pub enum ValleyCap {
     /// The cap cuts the lune in part, keeping its apex and the far piece's section whole,
     /// but where it cuts the cap-side piece's section lies within the resolution of the apex
     /// or of the piece's rail's end ([`CapPiece`]): the piece is thinner than an edge may be.
-    /// Also (s4e3c) where it cuts both sections within the resolution of each other: D64's
-    /// shared foot for a lune no wider than the resolution is not built yet.
+    /// (Where it cuts both sections within the resolution of each other the pieces share one
+    /// foot, D64's [`SharedFoot`], s4e3c-2.)
     Thin,
     /// The pieces of a lune the cap cuts in part are built ([`CapPiece`]) but the cut is
     /// outside the family insert builds (row PF5338 s4e3b, t2's boundary): one section kept
@@ -3507,17 +3634,20 @@ fn build_face(
     let [mut first, mut last] = ends.map(Some);
     let n = valleys.len();
     let mut out: Vec<BlendFace> = Vec::with_capacity(n + 1);
-    let mut held: Option<Box<CapPiece>> = None;
+    // s4e3c-2: the cap-side pieces of the valleys one end's cap cuts in part, as built (up
+    // the spine), each with its valley and the next valley toward the cap it ends at
+    let mut chain: Vec<Chained<'_>> = Vec::new();
     for k in 0..=n {
         let below = k.checked_sub(1).and_then(|i| valleys.get(i));
         let above = valleys.get(k);
-        // s4e3: the run's end piece on the side of a cap that cuts its valley's lune in part
+        // s4e3: a piece on the side of a cap that cuts its valley's lune in part: its own
+        // valley (toward the far piece) and, s4e3c-2, the next valley toward the cap that the
+        // same cap cuts, where the piece ends between two of them (F21's end 1)
         let capped = match (below, above) {
-            (None, Some((v, Some(c)))) if c.end == 0 => Some((v, c)),
-            (Some((v, Some(c))), None) if c.end == 1 => Some((v, c)),
+            (Some((v, Some(c))), next) if c.end == 1 => Some((v, c, next)),
+            (next, Some((v, Some(c)))) if c.end == 0 => Some((v, c, next)),
             _ => None,
         };
-        let below_valley = below.map(|(v, c)| (v, c.as_ref()));
         // s4e3c: the far piece beside a cap that cuts both sections (E134): its rail on the
         // support that folds starts on the cap past the station (its foot there is past the
         // cap), so each rail keeps its own span over the piece, not run back to the station
@@ -3545,7 +3675,7 @@ fn build_face(
         else {
             return Err(GeomError::Empty { edge: run.edge() });
         };
-        let (rails, ends, kept) = if let Some((v, c)) = capped {
+        let (rails, ends, kept) = if let Some((v, c, next)) = capped {
             // the rail kept is the one on the support that does not fold, its foot at the
             // station the lune's apex; the other's span over the piece is only the net's
             // (its rail lies past the cap, [`CapPiece`]), and the end at the cap a section
@@ -3572,10 +3702,20 @@ fn build_face(
             if let Some(r) = rails.get_mut(s) {
                 *r = overs.get(s).copied().map(piece).ok_or(refuse)??;
             }
+            // the next valley toward the cap is cut by the same cap ([`cap_rule`])
+            let next = match next {
+                None => None,
+                Some((nv, Some(nc))) if nc.end == c.end && nc.face == c.face => Some((nv, nc)),
+                Some(_) => return Err(refuse),
+            };
             let cap_t = if c.end == 0 { span.min() } else { span.max() };
             let dummy = EndAt::Valley(v.t, cap_t, v.lune);
-            let ends = if c.end == 0 { [dummy, e1] } else { [e0, dummy] };
-            (rails, ends, Some((v, c, s)))
+            let ends = match (c.end, next) {
+                (_, Some(_)) => [e0, e1],
+                (0, None) => [dummy, e1],
+                _ => [e0, dummy],
+            };
+            (rails, ends, Some((v, c, s, next)))
         } else {
             let own = |o: Extent1d| {
                 let x = piece(o)?;
@@ -3598,7 +3738,7 @@ fn build_face(
         // that has no closed form is dropped onto its support instead, as the pin drops its
         // row (`SmSurface::DropCurve`, [`projected`]), its gap recorded
         for (j, (r, s)) in face.rails.iter_mut().zip(on.blend.supports()).enumerate() {
-            if r.closed_form || r.pole || kept.is_some_and(|(_, _, s)| s != j) {
+            if r.closed_form || r.pole || kept.is_some_and(|(_, _, s, _)| s != j) {
                 continue;
             }
             let first = r.bound.unwrap_or(on.tol).max(on.tol);
@@ -3627,31 +3767,28 @@ fn build_face(
             r.on_support = pc;
             r.bound = Some(gap);
         }
-        if let Some((v, c, s)) = kept {
+        if let Some((v, c, s, next)) = kept {
             let vertex = caps_at.get(c.end).copied().flatten();
-            let mut piece = on.cap_piece(face, v, c, s, vertex, budget)?;
-            if c.end == 0 {
-                held = Some(Box::new(piece));
-            } else if let Some(far) = out.last_mut() {
-                piece.far = on.far_cut(far, v, c, &piece, budget)?;
-                match far.ends.get_mut(1) {
-                    Some(FaceEnd::Valley { cap, .. }) => *cap = Some(Box::new(piece)),
-                    _ => return Err(GeomError::Empty { edge: run.edge() }),
-                }
-            } else {
-                return Err(GeomError::Empty { edge: run.edge() });
+            let (piece, cut) = on.cap_piece(face, v, c, s, vertex, next, budget)?;
+            chain.push(Chained {
+                v,
+                c,
+                piece,
+                next: cut,
+            });
+            // end 1's chain ends at the run's last piece; the far piece is the face before it
+            if c.end == 1 && k == n {
+                let far = out
+                    .last_mut()
+                    .ok_or_else(|| GeomError::Empty { edge: run.edge() })?;
+                on.attach_chain(far, 1, std::mem::take(&mut chain), budget)?;
             }
             continue;
         }
-        if let Some(mut p) = held.take() {
-            let Some((v, Some(c))) = below_valley else {
-                return Err(GeomError::Empty { edge: run.edge() });
-            };
-            p.far = on.far_cut(&face, v, c, &p, budget)?;
-            match face.ends.get_mut(0) {
-                Some(FaceEnd::Valley { cap, .. }) => *cap = Some(p),
-                _ => return Err(GeomError::Empty { edge: run.edge() }),
-            }
+        if !chain.is_empty() {
+            // end 0's chain, built from the cap toward this, its far piece
+            chain.reverse();
+            on.attach_chain(&mut face, 0, std::mem::take(&mut chain), budget)?;
         }
         out.push(face);
     }
@@ -3676,6 +3813,29 @@ struct Capping {
     both: Option<f64>,
 }
 
+/// s4e3c-2: a cap-side piece as built ([`Ctx::cap_piece`]) with its valley and capping, and
+/// the next valley toward the cap it ends at, if any ([`Ctx::attach_chain`]).
+struct Chained<'a> {
+    v: &'a crate::trace::Valley,
+    c: &'a Capping,
+    piece: CapPiece,
+    next: Option<NextCut>,
+}
+
+/// s4e3c-2: a [`NextValley`] before the piece past it is built.
+struct NextCut {
+    t: f64,
+    lune: ValleyLune,
+    clip: LuneClip,
+    side: LuneSide,
+    b: Point3,
+    /// The next lune's other cut: the next piece's `a`, checked at the join
+    /// ([`Ctx::attach_chain`]).
+    other: Point3,
+    section: Rib,
+    shared: Option<SharedFoot>,
+}
+
 /// s4e3c: the pattern where `clip` cuts both sections once from the apex, the base wholly
 /// cut away and the cap at most one arc between the two cuts (E134 on F21): the near and
 /// far sections' cut angles.
@@ -3688,7 +3848,7 @@ fn cut_both(clip: &LuneClip) -> Option<[f64; 2]> {
     };
     // one cap arc between the cuts, or none where the two cuts lie closer than the clip
     // resolves an arc (t 15.81116 on E134: the cuts 0.062 from `w`, the arc between them
-    // about 4e-6 long), which D64 merges into one shared foot ([`ValleyCap::Thin`] here)
+    // about 4e-6 long), which D64 merges into one shared foot ([`SharedFoot`])
     if !(base.is_empty() && clip.cap.len() <= 1 && clip.circle.is_some()) {
         return None;
     }
@@ -3849,11 +4009,19 @@ fn cap_rule(
     }
     // a lune removed at end 0 past one kept before it leaves that one outside the face
     out.retain(|(v, _)| v.pieces.iter().all(|&t| inside(t, *keep)));
-    // a capping's piece is the run's end piece on its cap's side
+    // a capping's piece lies between its valley and its cap's end of the run: every valley
+    // past it toward that end is cut by the same cap (s4e3c-2: F21's end 1 cuts the lunes at
+    // 15.67923 and 15.81116 both, the piece between them on the cap's side of the first)
     let n = out.len();
+    let capped_at = |k: usize, end: usize| {
+        out.get(k)
+            .and_then(|(_, c)| c.as_ref())
+            .is_some_and(|c| c.end == end)
+    };
     for (k, (v, c)) in out.iter().enumerate() {
         if let Some(c) = c
-            && !((c.end == 0 && k == 0) || (c.end == 1 && k + 1 == n))
+            && !((c.end == 0 && (0..k).all(|j| capped_at(j, 0)))
+                || (c.end == 1 && (k + 1..n).all(|j| capped_at(j, 1))))
         {
             return Err(GeomError::ValleyInCap {
                 edge,
@@ -5627,6 +5795,70 @@ impl Ctx<'_> {
         self.cut_through_on(surface, &re, f, (&plane, raw), p, None, true, budget)
     }
 
+    /// Where valley `v`'s lune clipped by `c` is cut on `rib` (a piece's section at its
+    /// station, over `o`): of the cap's cuts of the lune's sections (`c.u`, and `c.both`'s
+    /// where it cuts both), the one within the rib's reach of it. Its side, point, parameter
+    /// on the rib and distance from it; `None` where neither lies on the rib.
+    fn cut_on_rib(
+        &self,
+        rib: &Rib,
+        v: &ValleyLune,
+        c: &Capping,
+        budget: &mut Budget,
+    ) -> Result<Option<(LuneSide, Point3, f64, f64)>, GeomError> {
+        let o = rib.over();
+        let reach = self.rib_reach();
+        let sides = match c.both {
+            None => vec![(c.side, c.u)],
+            Some(uf) => vec![(LuneSide::Near, c.u), (LuneSide::Far, uf)],
+        };
+        let mut fits: Vec<(LuneSide, Point3, f64, f64)> = Vec::with_capacity(2);
+        for (side, u) in sides {
+            let a = c.clip.side_point(v, side, u);
+            let at = match rib.curve().invert_within(a, Some(&o), budget, self.stop) {
+                Ok(at) => at,
+                Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+                Err(_) => return Ok(None),
+            };
+            if at.foot().distance <= reach {
+                fits.push((side, a, at.foot().at, at.foot().distance));
+            }
+        }
+        // both cuts within reach of the rib (t2 1218zj: the first fit was taken). The rib
+        // follows its own side's great arc within the trace's tolerance, so the side is the
+        // one whose cut lies within it where the other's does not (E134 at 13.95889: the
+        // other section 1.14e-5 off at the cut); where both cuts lie within the resolution of
+        // each other either serves (D64's shared foot, the nearer taken); else undecided
+        let tol = self.tol;
+        Ok(match fits[..] {
+            [one] => Some(one),
+            [x, y] if x.3 <= tol && y.3 > tol => Some(x),
+            [x, y] if y.3 <= tol && x.3 > tol => Some(y),
+            [x, y] if x.1.distance(y.1) <= self.res.zone().mm() => {
+                Some(if y.3 < x.3 { y } else { x })
+            }
+            _ => None,
+        })
+    }
+
+    /// The part of `rib` (a section at a station, its apex `w` at one end) from `w` to its
+    /// parameter `at`.
+    fn from_apex(rib: &Rib, w: Point3, at: f64) -> Option<Rib> {
+        let o = rib.over();
+        let [p0, p1] = [o.min(), o.max()].map(|t| rib.curve().point(t));
+        let from_w = if p0.distance(w) <= p1.distance(w) {
+            o.min()
+        } else {
+            o.max()
+        };
+        let over = Extent1d::new(from_w.min(at), from_w.max(at))?;
+        Some(Rib {
+            over,
+            ..rib.clone()
+        })
+    }
+
     /// Row PF5338 s4e3: the cap-side piece `face` of the round split at valley `v`, whose lune
     /// `c`'s cap cuts in part, as built over the piece with its rail on support `s` and a
     /// section at each end ([`build_face`]): the rail kept, the section at the station cut
@@ -5634,6 +5866,13 @@ impl Ctx<'_> {
     /// net from the rail's end to `a` ([`CapPiece`]). Refused by name
     /// ([`ValleyCap::Thin`]) where `a` lies within the resolution of the apex or of the rail's
     /// end: the piece is thinner than an edge may be (review step 4, not merged here).
+    ///
+    /// s4e3c-2: where the piece ends at the `next` valley toward the cap, whose lune the same
+    /// cap cuts on both sections (F21's end 1), its other end is that valley's section, cut
+    /// back from its apex to `b` ([`NextValley`]), and the net's cut runs from `b` to `a`.
+    /// D64 (mixed): where `b` and the next lune's other cut lie within the resolution of each
+    /// other, the two pieces share one foot halfway between them ([`SharedFoot`]).
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn cap_piece(
         &self,
         face: BlendFace,
@@ -5641,8 +5880,9 @@ impl Ctx<'_> {
         c: &Capping,
         s: usize,
         vertex: Option<VertexId>,
+        next: Option<(&crate::trace::Valley, &Capping)>,
         budget: &mut Budget,
-    ) -> Result<CapPiece, GeomError> {
+    ) -> Result<(CapPiece, Option<NextCut>), GeomError> {
         budget.charge(1)?;
         let e = self.edge();
         let refuse = |cause: ValleyCap| GeomError::ValleyInCap {
@@ -5660,60 +5900,92 @@ impl Ctx<'_> {
         } = face;
         let [r0, r1] = rails;
         let rail = if s == 0 { r0 } else { r1 };
-        // the station's end: the piece's far end from the cap
+        // the station's end: the piece's far end from the cap; the other, the next valley's
         let [end0, end1] = ends;
-        let FaceEnd::Valley { rib, .. } = (if c.end == 0 { end1 } else { end0 }) else {
+        let (own, toward) = if c.end == 0 {
+            (end1, end0)
+        } else {
+            (end0, end1)
+        };
+        let FaceEnd::Valley { rib, .. } = own else {
             return Err(refuse(ValleyCap::Partial));
         };
         let w = rail.end_point(usize::from(c.end == 0));
-        let o = rib.over();
-        let reach = self.rib_reach();
         // the piece's section is the one cut (s4e3b); where the cap cuts both (s4e3c) it is
         // the one whose cut lies on the piece's own section
-        let sides = match c.both {
-            None => vec![(c.side, c.u)],
-            Some(uf) => vec![(LuneSide::Near, c.u), (LuneSide::Far, uf)],
-        };
-        let mut found = None;
-        for (side, u) in sides {
-            let a = c.clip.side_point(&v.lune, side, u);
-            let at = rib
-                .curve()
-                .invert_within(a, Some(&o), budget, self.stop)
-                .map_err(|x| match x {
-                    CurveError::Exhausted(x) => GeomError::Exhausted(x),
-                    CurveError::Stopped => GeomError::Stopped,
-                    _ => refuse(ValleyCap::Partial),
-                })?;
-            if at.foot().distance <= reach {
-                found = Some((side, a, at.foot().at, at.foot().distance));
-                break;
-            }
-        }
-        let Some((side, a, va, gap)) = found else {
+        let Some((side, a, va, gap)) = self.cut_on_rib(&rib, &v.lune, c, budget)? else {
             return Err(refuse(ValleyCap::Partial));
-        };
-        let [p0, p1] = [o.min(), o.max()].map(|t| rib.curve().point(t));
-        let from_w = if p0.distance(w) <= p1.distance(w) {
-            o.min()
-        } else {
-            o.max()
         };
         let res = self.res.zone().mm();
         let end_at_cap = rail.end_point(c.end);
-        if !(gap <= reach) {
+        if !(gap <= self.rib_reach()) {
             return Err(refuse(ValleyCap::Partial));
         }
         if !(a.distance(w) > res && a.distance(end_at_cap) > res) {
             return Err(refuse(ValleyCap::Thin));
         }
-        let over =
-            Extent1d::new(from_w.min(va), from_w.max(va)).ok_or_else(|| refuse(ValleyCap::Thin))?;
-        let section = Rib { over, ..rib };
+        let section = Self::from_apex(&rib, w, va).ok_or_else(|| refuse(ValleyCap::Thin))?;
+        // s4e3c-2: the next valley's end, its section cut back to `b`
+        let next = match next {
+            None => None,
+            Some((nv, nc)) => {
+                let refuse_next = |cause: ValleyCap| GeomError::ValleyInCap {
+                    edge: e,
+                    t: nv.t,
+                    end: nc.end,
+                    cause,
+                };
+                // both lunes cut on both sections from the apex, the base gone (E134's end 1):
+                // the cap's cut crosses the piece from one valley's section to the other's
+                let (FaceEnd::Valley { rib: nrib, .. }, Some(_), Some(_)) =
+                    (toward, c.both, nc.both)
+                else {
+                    return Err(refuse_next(ValleyCap::Partial));
+                };
+                let Some((nside, b, vb, ngap)) = self.cut_on_rib(&nrib, &nv.lune, nc, budget)?
+                else {
+                    return Err(refuse_next(ValleyCap::Partial));
+                };
+                let nw = nv.lune.other;
+                if !(ngap <= self.rib_reach()) {
+                    return Err(refuse_next(ValleyCap::Partial));
+                }
+                if !(b.distance(nw) > res && b.distance(a) > res) {
+                    return Err(refuse_next(ValleyCap::Thin));
+                }
+                let section =
+                    Self::from_apex(&nrib, nw, vb).ok_or_else(|| refuse_next(ValleyCap::Thin))?;
+                // the next lune's other cut: the next piece's `a`
+                let other = match nside {
+                    LuneSide::Near => nc
+                        .both
+                        .map(|uf| nc.clip.side_point(&nv.lune, LuneSide::Far, uf)),
+                    LuneSide::Far => Some(nc.clip.side_point(&nv.lune, LuneSide::Near, nc.u)),
+                    LuneSide::Base => None,
+                }
+                .ok_or_else(|| refuse_next(ValleyCap::Partial))?;
+                let apart = b.distance(other);
+                // D64: no wider than the resolution, one shared foot halfway
+                let shared = (apart <= res).then(|| SharedFoot {
+                    at: b + (other - b) * 0.5,
+                    moved: 0.5 * apart,
+                });
+                Some(NextCut {
+                    t: nv.t,
+                    lune: nv.lune,
+                    clip: nc.clip.clone(),
+                    side: nside,
+                    b,
+                    other,
+                    section,
+                    shared,
+                })
+            }
+        };
         let (net, re) = exact_net(&surface).ok_or_else(|| refuse(ValleyCap::Partial))?;
-        let cut =
-            self.square_cut_between(&net, Some(re), [end_at_cap, a], (c.face, c.frame), budget)?;
-        Ok(CapPiece {
+        let from = next.as_ref().map_or(end_at_cap, |n| n.b);
+        let cut = self.square_cut_between(&net, Some(re), [from, a], (c.face, c.frame), budget)?;
+        let piece = CapPiece {
             end: c.end,
             vertex,
             plane: (c.frame.origin(), c.normal),
@@ -5727,7 +5999,71 @@ impl Ctx<'_> {
             cut,
             sampled,
             far: None,
-        })
+            next: None,
+        };
+        Ok((piece, next))
+    }
+
+    /// Row PF5338 s4e3c-2: hangs the cap-side pieces `chain` of one end's cap (from the far
+    /// piece's side toward the cap, each but the last ending at the next one's valley) on
+    /// the far piece `far`'s end `k`: each piece's [`NextValley`] holds the next, and the
+    /// first gets the far piece's end where the cap cuts both its sections ([`FarCut`]).
+    fn attach_chain(
+        &self,
+        far: &mut BlendFace,
+        k: usize,
+        chain: Vec<Chained<'_>>,
+        budget: &mut Budget,
+    ) -> Result<(), GeomError> {
+        let empty = GeomError::Empty { edge: self.edge() };
+        let mut back = chain.into_iter().rev();
+        let mut acc = back.next().ok_or(empty)?;
+        if acc.next.is_some() {
+            return Err(empty);
+        }
+        for mut c in back {
+            let cut = c.next.take().ok_or(empty)?;
+            // t2 1218zu: each piece's side at a join is chosen on its own section
+            // ([`Self::cut_on_rib`]); the two must be the lune's two sections, the piece
+            // past the join starting at the very cut the piece before it names as the other
+            // (a shared foot too: its two uses are the two sections' cuts)
+            let opposite = match cut.side {
+                LuneSide::Near => Some(LuneSide::Far),
+                LuneSide::Far => Some(LuneSide::Near),
+                LuneSide::Base => None,
+            };
+            if !(opposite == Some(acc.piece.side)
+                && acc.v.t == cut.t
+                && acc.piece.a.distance(cut.other) <= self.tol)
+            {
+                return Err(GeomError::ValleyInCap {
+                    edge: self.edge(),
+                    t: cut.t,
+                    end: acc.c.end,
+                    cause: ValleyCap::Partial,
+                });
+            }
+            c.piece.next = Some(Box::new(NextValley {
+                t: cut.t,
+                lune: cut.lune,
+                clip: cut.clip,
+                side: cut.side,
+                b: cut.b,
+                section: cut.section,
+                shared: cut.shared,
+                piece: Box::new(acc.piece),
+            }));
+            acc = c;
+        }
+        let Chained {
+            v, c, mut piece, ..
+        } = acc;
+        piece.far = self.far_cut(far, v, c, &piece, budget)?;
+        match far.ends.get_mut(k) {
+            Some(FaceEnd::Valley { cap, .. }) => *cap = Some(Box::new(piece)),
+            _ => return Err(empty),
+        }
+        Ok(())
     }
 
     /// Row PF5338 s4e3c: the far piece `face`'s end at valley `v` where the cap cuts both
@@ -5735,8 +6071,8 @@ impl Ctx<'_> {
     /// section's cut, `piece` holding the cap-side one's), and the cap's cut of its net from
     /// `b` to its rail on the support `fold` that folds, whose span starts on the cap. D64
     /// (mixed): the clipped lune is built as a sphere face only where it is wider than the
-    /// resolution, `a` and `b` apart by more than it; below, the shared foot is not built
-    /// here and the piece is refused by name ([`ValleyCap::Thin`]). Each piece's net is
+    /// resolution, `a` and `b` apart by more than it; below, the pieces share one foot
+    /// ([`SharedFoot`]). Each piece's net, every cap-side piece of the chain (s4e3c-2), is
     /// proved to cross the cap's plane once ([`plane_side::along_u`]), else refused
     /// ([`ValleyCap::Crosses`]).
     fn far_cut(
@@ -5759,24 +6095,44 @@ impl Ctx<'_> {
         // the allowance: the tolerance plus the fit error the pieces carry (the largest
         // certified rail bound, t2 1218zc: the trimmed nets bounded against the cap with
         // their fit error); an uncertified rail proves nothing
+        // every cap-side piece, toward the cap (s4e3c-2: several inside one cap)
+        let pieces: Vec<&CapPiece> =
+            std::iter::successors(Some(piece), |p| p.next().map(NextValley::piece)).collect();
         let fit = face
             .rails
             .iter()
-            .chain([&piece.rail])
+            .chain(pieces.iter().map(|p| &p.rail))
             .map(|r| r.bound)
             .try_fold(0.0_f64, |m, b| b.map(|b| m.max(b)));
         let Some(fit) = fit else {
             return Err(refuse(ValleyCap::Crosses));
         };
         let on = self.tol + fit;
-        // the cap's signed distance over both pieces' nets: one cut each, nothing past it
-        // coming back across (t2's torus, review-batch-1218l-response.md)
-        let crosses_once = |surface: &Surface, over: Extent1d| {
-            exact_net(surface).is_some_and(|(net, _)| {
+        // the cap's signed distance over both pieces' nets: each net's zeros one connected
+        // arc, no other component (t2's torus, review-batch-1218l-response.md). A proved
+        // miss is no cut (t2 1218zj: `Clear` was taken as one): a cut is required on every
+        // cap-side piece (its rail ends on the cap) and on the far piece where the cap cuts
+        // its section too (its rail on the support that folds starts on the cap); only the
+        // far piece of a lune cut on one section, its section kept whole, may miss
+        let crosses = |surface: &Surface, over: Extent1d| {
+            exact_net(surface).and_then(|(net, _)| {
                 let Surface::Nurbs(n) = &net else {
-                    return false;
+                    return None;
                 };
-                plane_side::along_u(n, over, plane, c.end == 0, on).is_some()
+                plane_side::along_u(n, over, plane, on)
+            })
+        };
+        let crosses_once = |surface: &Surface, over: Extent1d| {
+            crosses(surface, over) == Some(plane_side::Side::OneCut)
+        };
+        // the band a piece's traced cut may fill: its trim, widened by the ends' rounding
+        // only where the cut over the widened trim is proved one arc too (t2 1218zz13)
+        let band = |surface: &Surface, over: Extent1d| {
+            exact_net(surface).and_then(|(net, _)| {
+                let Surface::Nurbs(n) = &net else {
+                    return None;
+                };
+                plane_side::trace_band(n, over, plane, on)
             })
         };
         let [lo, hi] = v.pieces;
@@ -5791,7 +6147,24 @@ impl Ctx<'_> {
         let (Some(near_over), Some(far_over)) = (near_over, far_over) else {
             return Err(refuse(ValleyCap::Crosses));
         };
-        if !(crosses_once(&piece.surface, near_over) && crosses_once(&face.surface, far_over)) {
+        // the pieces past the first, each over its kept rail's span between its stations
+        let past = pieces
+            .iter()
+            .skip(1)
+            .all(|p| crosses_once(&p.surface, p.rail.over));
+        // the far piece: cut where the cap cuts its section too; else it is kept untrimmed,
+        // so the plane must miss it on the kept side (t2 1218zu: a cut there was taken as
+        // retained, `Clear` now a proved `h < 0` over its trim)
+        let far_ok = matches!(
+            (crosses(&face.surface, far_over), c.both),
+            (Some(plane_side::Side::OneCut), Some(_)) | (Some(plane_side::Side::Clear), None)
+        );
+        // each cap-side piece's traced cut is the arc proved on its trim (t2 1218zu: the
+        // trace runs over the whole net and takes any piece with ends in reach)
+        let bound = std::iter::once((piece, near_over))
+            .chain(pieces.iter().skip(1).map(|p| (*p, p.rail.over)))
+            .all(|(p, over)| bound_to_trim(&p.cut, band(&p.surface, over)));
+        if !(crosses_once(&piece.surface, near_over) && past && far_ok && bound) {
             return Err(refuse(ValleyCap::Crosses));
         }
         let Some(uf) = c.both else {
@@ -5804,10 +6177,13 @@ impl Ctx<'_> {
         };
         let b = c.clip.side_point(&v.lune, side, u);
         let res = self.res.zone().mm();
-        // D64: the clipped lune wider than the resolution
-        if !(b.distance(piece.a) > res) {
-            return Err(refuse(ValleyCap::Thin));
-        }
+        // D64 (mixed): a clipped lune no wider than the resolution is no face, the pieces
+        // share one foot halfway between the cuts
+        let apart = b.distance(piece.a);
+        let shared = (apart <= res).then(|| SharedFoot {
+            at: b + (piece.a - b) * 0.5,
+            moved: 0.5 * apart,
+        });
         let fold = piece.support ^ 1;
         let k = usize::from(c.end == 1);
         let Some(FaceEnd::Valley { rib, .. }) = face.ends.get(k) else {
@@ -5848,7 +6224,15 @@ impl Ctx<'_> {
         let (net, re) = exact_net(&face.surface).ok_or_else(|| refuse(ValleyCap::Partial))?;
         let cut =
             self.square_cut_between(&net, Some(re), [b, end_at_cap], (c.face, c.frame), budget)?;
-        Ok(Some(FarCut { b, section, cut }))
+        if !bound_to_trim(&cut, band(&face.surface, far_over)) {
+            return Err(refuse(ValleyCap::Crosses));
+        }
+        Ok(Some(FarCut {
+            b,
+            section,
+            cut,
+            shared,
+        }))
     }
 
     /// The rib of a Join across a sharp side edge between two cones of one quadratic form
@@ -9758,6 +10142,17 @@ pub(crate) fn facing(
         return Ok(Procedural::new(Definition::Blend(s))?);
     }
     Ok(probe)
+}
+
+/// Row PF5338 s4e3c (t2 1218zu, 1218zz6, 1218zz13): whether the traced cut `cut` on a
+/// piece's net is the arc [`plane_side::along_u`] proved on its trim: its pcurve's `u`,
+/// ends and every point between, stays within the trim's band
+/// ([`plane_side::trace_band`], [`plane_side::within_trim`]), `None` (no band) failing. The
+/// band is the proof's alone: a segment of the plane's cut elsewhere on the net, whose ends
+/// happen to lie within reach of the boundary hits, a trace leaving the trim between valid
+/// ends, or one in a neighbouring span inside the ends' rounding, fails.
+fn bound_to_trim(cut: &Rib, band: Option<Extent1d>) -> bool {
+    band.is_some_and(|band| plane_side::within_trim(&cut.on_blend, cut.over(), band))
 }
 
 /// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
