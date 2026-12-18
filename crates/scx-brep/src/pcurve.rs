@@ -229,6 +229,14 @@ pub enum PcurveWriteError {
         /// The certified gap.
         gap: Bracket,
     },
+    /// The use of collapsed edge `edge`, given a pcurve, would be moved across a seam the
+    /// writer inferred from a closed net with no period, and nothing proves where the moved
+    /// pcurve's image stands against the edge's vertex: the move is withheld. Unlike
+    /// [`Self::Pending`], the edge is finished.
+    MovedUnproved {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 impl PcurveWriteError {
@@ -243,7 +251,8 @@ impl PcurveWriteError {
             | Self::NoCurveUse { .. }
             | Self::CollapsedRun { .. }
             | Self::PoleTurnUndecided { .. }
-            | Self::PastReach { .. } => ErrorKind::Unsupported,
+            | Self::PastReach { .. }
+            | Self::MovedUnproved { .. } => ErrorKind::Unsupported,
             Self::Pcurve { cause, .. } => cause.kind(),
             Self::Gap { cause, .. } => cause.kind(),
             Self::Fit { cause, .. } => cause.kind(),
@@ -279,6 +288,7 @@ impl PcurveWriteError {
             Self::PoleTurnUndecided { .. } => "pcurve_pole_turn_undecided",
             Self::Gap { .. } => "pcurve_gap_unbounded",
             Self::PastReach { .. } => "pcurve_past_reach",
+            Self::MovedUnproved { .. } => "pcurve_moved_unproved",
             Self::Fit { cause, .. } => cause.name(),
         }
     }
@@ -340,6 +350,11 @@ impl fmt::Display for PcurveWriteError {
                 gap.upper()
             ),
             Self::Fit { edge, cause } => write!(f, "edge {edge}: no fitted pcurve: {cause}"),
+            Self::MovedUnproved { edge } => write!(
+                f,
+                "edge {edge}: collapsed, its given pcurve moved across an inferred seam with \
+                 no proof of where it stands"
+            ),
         }
     }
 }
@@ -1556,9 +1571,9 @@ fn place_items(
 /// a pole turns by one, and the loop is moved back onto the domain. The pin's closed surfaces
 /// are periodic (PR #19561's `is_closed`), so this is the placement it makes.
 ///
-/// A procedural surface (a blend's face, an offset, a sweep) is its exact net
-/// ([`scx_surface::Procedural::net`], in the surface's own `uv`), so where that net closes
-/// with no period it has the same seams: a whole-turn round between a cylinder and a slanted
+/// A blend's face is its exact net ([`scx_surface::Procedural::exact_net`], in the
+/// surface's own `uv`; no other procedural definition is), so where that net closes with no
+/// period it has the same seams: a whole-turn round between a cylinder and a slanted
 /// top, rebuilt face by face (PF5393, SolidCraft's wrap of an emboss onto such a post). A
 /// seam use may come as a fitted pcurve on that end ([`seam_iso_at`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1665,23 +1680,39 @@ impl Seams {
 }
 
 /// The bound of `u`, a use [`place_items`] moved across a seam that [`Seams`] inferred from
-/// the net's closure: its pcurve's gap from its edge's curve proved over the whole interval
-/// ([`standing_off`]), its record kept where that gap is within the use's reach (its bound, or
-/// the zone where it has none), the proved gap recorded where it is past that but within the
-/// edge's reach, and refused past that ([`PcurveWriteError::PastReach`]). A seam is read from
-/// the uv of the uses and the closure of the net's two end curves; neither bounds where an
-/// interior point of a moved use lands in 3-D: on a net stretched hard near its end (a knot
-/// span of 2^-36) a seam use within one rounding of the end in uv stands 1/256 mm off its edge
-/// once moved, the rounding of the shift dropping the offset (t2 1218zzA6). So the moved use
-/// is placed only where its image is proved on its edge.
+/// the net's closure. A seam is read from the uv of the uses and the closure of the net's two
+/// end curves; neither bounds where an interior point of a moved use lands in 3-D: on a net
+/// stretched hard near its end (a knot span of 2^-36) a seam use within one rounding of the
+/// end in uv stands 1/256 mm off its edge once moved, the rounding of the shift dropping the
+/// offset (t2 1218zzA6). So the moved pcurve's gap from its edge's curve is proved over the
+/// whole interval ([`standing_off_bracket`]) and:
+///
+/// - placement is decided by the allowed reach: the edge's reach (its accuracy off its
+///   surfaces, at least the zone) or the use's own (its record, at least the zone), the
+///   larger. Taking the larger keeps an allowance the use already has past the edge's; the
+///   edge caps a new increase, not every existing record. A gap whose bracket is not proved
+///   within that reach is refused [`PcurveWriteError::PastReach`] with the bracket the search
+///   ended at, which holds the gap (never its upper end alone: a narrow bracket straddling
+///   the reach, t2 1218zzB1);
+/// - the record is the use's own where that covers the proved upper end (its accuracy, and
+///   for a certificate its own claim, `|S(p(t)) - C(t)|`, and bound, are at least that end);
+///   none where the use has none and the gap is exact to rounding (within the thousandth of
+///   the zone [`Between::Exact`] is); else a fresh certificate of the proved upper end. The
+///   zone justifies placing a use; it does not certify a smaller number recorded for the
+///   pcurve before it moved (t2 1218zzB1: a moved use 3.8e-6 mm off kept `None`, or a
+///   certified 1e-9).
+///
+/// A collapsed edge given a pcurve has no curve to prove the moved one against; its move is
+/// withheld ([`PcurveWriteError::MovedUnproved`]).
 ///
 /// perf: one certified gap search per use the placing moves, only on a face with an inferred
 /// seam (a closed net with no period).
 ///
 /// # Errors
 ///
-/// [`PcurveWriteError::PastReach`] past the edge's reach, [`PcurveWriteError::Gap`] with no
-/// bound, and [`Absent`] or [`PcurveWriteError::Pending`] for an edge the draft lacks.
+/// [`PcurveWriteError::PastReach`] past the allowed reach, [`PcurveWriteError::Gap`] with no
+/// bound, [`PcurveWriteError::MovedUnproved`] for a collapsed edge, and [`Absent`] or
+/// [`PcurveWriteError::Pending`] for an edge the draft lacks or whose curve is not attached.
 fn seam_moved_bound(
     draft: &Draft,
     surface: &Surface,
@@ -1695,28 +1726,40 @@ fn seam_moved_bound(
     else {
         return Ok(u.bound.clone());
     };
-    let view = draft.edge(u.edge).ok_or_else(|| Absent {
-        entity: u.edge.into(),
+    let edge = u.edge;
+    let view = draft.edge(edge).ok_or_else(|| Absent {
+        entity: edge.into(),
     })?;
-    let Some(EdgeShape::Curve { curve, .. }) = view.shape() else {
-        return Err(PcurveWriteError::Pending { edge: u.edge });
+    let curve = match view.shape() {
+        Some(EdgeShape::Curve { curve, .. }) => curve,
+        Some(EdgeShape::Collapsed) => return Err(PcurveWriteError::MovedUnproved { edge }),
+        None => return Err(PcurveWriteError::Pending { edge }),
     };
     let own = reach(u.bound.as_deref(), zone);
     let re = reach(off_surfaces(view.accuracy()), zone).max(own);
-    let gap = standing_off(u.edge, surface, pc, curve, *interval, zone, re)?;
-    if gap.mm() <= own {
-        return Ok(u.bound.clone());
+    let gap = standing_off_bracket(edge, surface, pc, curve, *interval, zone, re)?;
+    let up = gap.upper();
+    if up > re {
+        return Err(PcurveWriteError::PastReach { edge, gap });
     }
-    if gap.mm() <= re {
-        return Ok(certified(gap));
-    }
-    // a finite gap is a bracket of itself; one that is not leaves no use to place
-    let edge = u.edge;
-    Err(
-        Bracket::new(gap.mm(), gap.mm()).map_or(PcurveWriteError::NeedsFit { edge }, |gap| {
-            PcurveWriteError::PastReach { edge, gap }
-        }),
-    )
+    let covers = |r: &Recorded| {
+        r.acc.length().mm() >= up
+            && match &r.basis {
+                Basis::Certified(c) | Basis::Unproven(c) => {
+                    c.claim == Claim::PcurveOnSurface && c.bound.mm() >= up
+                }
+                Basis::Measured
+                | Basis::Stated
+                | Basis::Sampled { .. }
+                | Basis::Deferred { .. }
+                | Basis::Decided { .. } => true,
+            }
+    };
+    Ok(match u.bound.as_deref() {
+        Some(r) if covers(r) => u.bound.clone(),
+        None if up <= zone / 1024.0 => None,
+        _ => certified(Length::from_mm(up)),
+    })
 }
 
 /// PF801 (Option B): where two uses of a loop meet at a vertex that records an accuracy and
@@ -2234,6 +2277,27 @@ fn standing_off(
     zone: f64,
     re: f64,
 ) -> Result<Length, PcurveWriteError> {
+    standing_off_bracket(edge, surface, pc, curve, interval, zone, re)
+        .map(|gap| Length::from_mm(gap.upper()))
+}
+
+/// [`standing_off`]'s search, giving the bracket it took. A narrow bracket whose lower end is
+/// within `re` is taken whole even where its upper end is past `re` (the gap is recorded as
+/// that upper end, all the search can prove of it); a caller that must hold the gap within a
+/// reach reads the bracket, never its upper end as the gap itself.
+///
+/// # Errors
+///
+/// As [`standing_off`].
+fn standing_off_bracket(
+    edge: EdgeId,
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    interval: Extent1d,
+    zone: f64,
+    re: f64,
+) -> Result<Bracket, PcurveWriteError> {
     let work = gap_work(pc, curve);
     let spline = matches!(curve, Curve::Nurbs(_))
         || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
@@ -2278,7 +2342,7 @@ fn standing_off(
             gap = search(Aim::Width(fine))?;
         }
         return if gap.upper() <= reach {
-            Ok(Length::from_mm(gap.upper()))
+            Ok(gap)
         } else {
             Err(PcurveWriteError::PastReach { edge, gap })
         };
@@ -2286,7 +2350,7 @@ fn standing_off(
     if !spline {
         let gap = search(Aim::Width(zone / 1024.0))?;
         return if gap.upper() <= zone || (gap.lower() <= re && gap.width() <= fine) {
-            Ok(Length::from_mm(gap.upper()))
+            Ok(gap)
         } else {
             Err(PcurveWriteError::PastReach { edge, gap })
         };
@@ -2338,7 +2402,7 @@ fn standing_off(
         gap = both;
     }
     if gap.upper() <= zone || (gap.lower() <= re && gap.width() <= fine) {
-        Ok(Length::from_mm(gap.upper()))
+        Ok(gap)
     } else {
         Err(PcurveWriteError::PastReach { edge, gap })
     }
@@ -4737,7 +4801,8 @@ impl crate::Located for PcurveWriteError {
             | Self::Pcurve { edge, .. }
             | Self::Fit { edge, .. }
             | Self::Gap { edge, .. }
-            | Self::PastReach { edge, .. } => edge.loci(),
+            | Self::PastReach { edge, .. }
+            | Self::MovedUnproved { edge } => edge.loci(),
             Self::LoopOpen { .. }
             | Self::PoleNeedsEdge { .. }
             | Self::PoleEdgeOffPole { .. }

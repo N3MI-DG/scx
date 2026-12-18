@@ -22,7 +22,7 @@ use std::sync::Arc;
 use scx_brep::pcurve::shifted;
 use scx_brep::{
     Between, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FitCause,
-    Given, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
+    Given, LoopRecord, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
     VertexRecord, between_samples, undecided, within_reach,
 };
 use scx_curve::arcs::Arcs;
@@ -2606,60 +2606,56 @@ fn half_a_cone_round_its_apex_closes_with_a_half_turn_pole_pass() {
     }
 }
 
-/// t2 1218zzA6's reproducer (PF5531): a seam use within one rounding of a closed net's end in
-/// uv is placed across the seam only where its image stays on its edge. The net is degree
-/// (1, 1), closed across `u` with no period, its first knot span `k = 2^-36` long, so `u`
-/// near 0 is stretched: `X = 1024 u / k` there. The third edge runs up the seam, its middle
-/// control at `X = 1024 h / k`, and its given pcurve `(0,0), (h,0.5), (0,1)` lies exactly on it
-/// (at the middle `u = h / 2`, `X = 512 h / k`). Moved one turn, `1 + h` rounds to 1 and the
-/// image is the line `X = 0`: 1/256 mm off the edge for `h = 2^-53` and 1/128 mm for `h = 2^-52`
-/// (the zone is 1e-5 mm), so those refuse; `h = 0` is the exact seam, placed. Whatever is
-/// written lifts onto its edges within each use's reach at dense samples.
-#[test]
-fn a_seam_use_moved_across_a_stretched_closed_net_stays_on_its_edge() {
-    let k = 1.0 / 68_719_476_736.0; // 2^-36
-    let u = KnotVector::new(1, vec![0.0, 0.0, k, 0.5, 0.75, 1.0, 1.0]).unwrap();
-    let lin = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-    let square = [
-        [0.0, 0.0],
-        [1024.0, 0.0],
-        [1024.0, 1024.0],
-        [0.0, 1024.0],
-        [0.0, 0.0],
-    ];
-    let net: Vec<[f64; 3]> = square
-        .iter()
-        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
-        .collect();
-    let s = Surface::Nurbs(
-        NurbsSurface::new(u.clone(), lin(), Net::new(5, 2, net).unwrap(), None)
-            .unwrap()
-            .into(),
-    );
-    let rim = |z: f64| {
-        let pts = square.iter().map(|&[x, y]| [x, y, z]).collect();
-        Curve::Nurbs(NurbsCurve::new(u.clone(), pts, None).unwrap().into())
-    };
-    let uv_line = |v: f64| {
-        Curve2::Nurbs(
-            NurbsCurve::new(lin(), vec![[0.0, v], [1.0, v]], None)
+/// t2 1218zzA6's net (PF5531): degree (1, 1), closed across `u` with no period, its first knot
+/// span `k = 2^-36` long, so `u` near 0 is stretched: `X = 1024 u / k` there. Rims at `z = 0`
+/// and 1, and a third edge up the seam, its middle control at `X = 1024 h / k`, whose given
+/// pcurve `(0,0), (h,0.5), (0,1)` lies exactly on it (at the middle `u = h / 2`,
+/// `X = 512 h / k`). Moved one turn, `1 + h` rounds to 1 and the image is the line `X = 0`, so
+/// the moved use stands `512 h / k` off its edge at the middle, its largest gap.
+struct StretchedNet {
+    d: Draft,
+    s: Surface,
+    low: VertexId,
+    bottom: EdgeId,
+    top: EdgeId,
+    third: EdgeId,
+    up: Curve,
+    gifts: Vec<Given>,
+    lp: Vec<(EdgeId, Sense)>,
+}
+
+const STRETCH_K: f64 = 1.0 / 68_719_476_736.0; // 2^-36
+
+impl StretchedNet {
+    /// The net and its loop for the seam offset `h`, the seam uses given `seam_bound`, the
+    /// third edge recorded `third_acc`.
+    fn new(h: f64, seam_bound: Option<Arc<Recorded>>, third_acc: Option<Arc<Recorded>>) -> Self {
+        let k = STRETCH_K;
+        let u = Self::knots();
+        let lin = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net: Vec<[f64; 3]> = Self::SQUARE
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        let s = Surface::Nurbs(
+            NurbsSurface::new(u, lin(), Net::new(5, 2, net).unwrap(), None)
                 .unwrap()
                 .into(),
-        )
-    };
-    let quad = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
-    let zone = doc().resolution().zone().mm();
-    for (name, h, placed) in [
-        ("h = 0", 0.0, true),
-        ("h = 2^-53", 0.5 * f64::EPSILON, false),
-        ("h = 2^-52", f64::EPSILON, false),
-    ] {
+        );
+        let uv_line = |v: f64| {
+            Curve2::Nurbs(
+                NurbsCurve::new(lin(), vec![[0.0, v], [1.0, v]], None)
+                    .unwrap()
+                    .into(),
+            )
+        };
+        let quad = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let (mut d, _) = solid();
         let low = vertex(&mut d, Point3::new(0.0, 0.0, 0.0));
         let high = vertex(&mut d, Point3::new(0.0, 0.0, 1.0));
         let all = span(0.0, 1.0);
-        let bottom = edge(&mut d, rim(0.0), all, [low, low]);
-        let top = edge(&mut d, rim(1.0), all, [high, high]);
+        let bottom = edge(&mut d, Self::rim(0.0), all, [low, low]);
+        let top = edge(&mut d, Self::rim(1.0), all, [high, high]);
         let up = Curve::Nurbs(
             NurbsCurve::new(
                 quad(),
@@ -2670,39 +2666,85 @@ fn a_seam_use_moved_across_a_stretched_closed_net_stays_on_its_edge() {
             .into(),
         );
         let third = edge(&mut d, up.clone(), all, [low, high]);
+        d.edge_mut(third).unwrap().accuracy = third_acc;
         let seam = Curve2::Nurbs(
             NurbsCurve::new(quad(), vec![[0.0, 0.0], [h, 0.5], [0.0, 1.0]], None)
                 .unwrap()
                 .into(),
         );
-        let given = |edge, sense, pcurve| Given {
+        let given = |edge, sense, pcurve, bound| Given {
             edge,
             sense,
             pcurve,
             interval: all,
-            bound: None,
+            bound,
         };
-        let gifts = [
-            given(bottom, FWD, uv_line(0.0)),
-            given(third, FWD, seam.clone()),
-            given(top, REV, uv_line(1.0)),
-            given(third, REV, seam.clone()),
+        let gifts = vec![
+            given(bottom, FWD, uv_line(0.0), None),
+            given(third, FWD, seam.clone(), seam_bound.clone()),
+            given(top, REV, uv_line(1.0), None),
+            given(third, REV, seam, seam_bound),
         ];
         let lp = vec![(bottom, FWD), (third, FWD), (top, REV), (third, REV)];
-        let got = d.fitted_loops(
-            &s,
-            &[lp],
-            &gifts,
-            &doc(),
-            scx_brep::op::Proofs::Prove,
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        );
-        let recs = match (got, placed) {
-            (Ok((recs, _)), true) => recs,
-            (Err(PcurveWriteError::PastReach { edge, .. }), false) if edge == third => continue,
-            (got, _) => panic!("{name}: {got:?}"),
-        };
+        Self {
+            d,
+            s,
+            low,
+            bottom,
+            top,
+            third,
+            up,
+            gifts,
+            lp,
+        }
+    }
+
+    const SQUARE: [[f64; 2]; 5] = [
+        [0.0, 0.0],
+        [1024.0, 0.0],
+        [1024.0, 1024.0],
+        [0.0, 1024.0],
+        [0.0, 0.0],
+    ];
+
+    fn knots() -> KnotVector {
+        KnotVector::new(1, vec![0.0, 0.0, STRETCH_K, 0.5, 0.75, 1.0, 1.0]).unwrap()
+    }
+
+    fn rim(z: f64) -> Curve {
+        let pts = Self::SQUARE.iter().map(|&[x, y]| [x, y, z]).collect();
+        Curve::Nurbs(NurbsCurve::new(Self::knots(), pts, None).unwrap().into())
+    }
+
+    fn written(&self) -> Result<Vec<LoopRecord>, PcurveWriteError> {
+        self.d
+            .fitted_loops(
+                &self.s,
+                core::slice::from_ref(&self.lp),
+                &self.gifts,
+                &doc(),
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .map(|(recs, _)| recs)
+    }
+
+    /// The curve of the edge `e` of the loop.
+    fn curve(&self, e: EdgeId) -> Curve {
+        if e == self.bottom {
+            Self::rim(0.0)
+        } else if e == self.top {
+            Self::rim(1.0)
+        } else {
+            self.up.clone()
+        }
+    }
+
+    /// Every use of `recs` lifts within its reach (its record, at least the zone) of its edge
+    /// at 1001 samples.
+    fn assert_on_edges(&self, name: &str, recs: &[LoopRecord]) {
+        let zone = doc().resolution().zone().mm();
         for u in &recs[0].uses {
             let UseGeom::Pcurve {
                 curve: pc,
@@ -2711,22 +2753,172 @@ fn a_seam_use_moved_across_a_stretched_closed_net_stays_on_its_edge() {
             else {
                 panic!("{name}: {u:?}");
             };
-            let c = if u.edge == bottom {
-                rim(0.0)
-            } else if u.edge == top {
-                rim(1.0)
-            } else {
-                up.clone()
-            };
+            let c = self.curve(u.edge);
             let reach = u
                 .bound
                 .as_ref()
                 .map_or(zone, |r| r.acc.length().mm().max(zone));
             for i in 0..=1000 {
                 let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 1000.0;
-                let off = s.point(pc.point(t)).distance(c.point(t));
+                let off = self.s.point(pc.point(t)).distance(c.point(t));
                 assert!(off <= reach, "{name}: edge {:?} at {t}: {off}", u.edge);
             }
         }
     }
+
+    /// The record of the use of the third edge in `sense`.
+    fn third_bound(recs: &[LoopRecord], third: EdgeId, sense: Sense) -> Option<Arc<Recorded>> {
+        recs[0]
+            .uses
+            .iter()
+            .find(|u| u.edge == third && u.sense == sense)
+            .unwrap()
+            .bound
+            .clone()
+    }
+}
+
+fn measured(r: f64) -> Option<Arc<Recorded>> {
+    Accuracy::new(mm(r)).map(|acc| {
+        let basis = Basis::Measured;
+        Arc::new(Recorded { acc, basis })
+    })
+}
+
+/// t2 1218zzA6's reproducer (PF5531): a seam use within one rounding of a closed net's end in
+/// uv is placed across the seam only where its image stays on its edge ([`StretchedNet`]):
+/// 1/256 mm off the edge for `h = 2^-53` and 1/128 mm for `h = 2^-52` (the zone is 1e-5 mm),
+/// so those refuse; `h = 0` is the exact seam, placed. Whatever is written lifts onto its
+/// edges within each use's reach at dense samples.
+#[test]
+fn a_seam_use_moved_across_a_stretched_closed_net_stays_on_its_edge() {
+    for (name, h, placed) in [
+        ("h = 0", 0.0, true),
+        ("h = 2^-53", 0.5 * f64::EPSILON, false),
+        ("h = 2^-52", f64::EPSILON, false),
+    ] {
+        let n = StretchedNet::new(h, None, None);
+        match (n.written(), placed) {
+            (Ok(recs), true) => n.assert_on_edges(name, &recs),
+            (Err(PcurveWriteError::PastReach { edge, .. }), false) if edge == n.third => {}
+            (got, _) => panic!("{name}: {got:?}"),
+        }
+    }
+}
+
+/// t2 1218zzB1 item 1 (PF5531): a moved seam use inside the zone records its own gap, not the
+/// record it was given. With `h = 2^-63` the forward seam use, moved one turn, stands
+/// `512 h / k = 2^-18 = 3.814697265625e-6` mm off its edge at the middle (inside the zone of
+/// 1e-5 mm, so it is placed). Given no bound, or a certified 1e-9 mm, it must record a
+/// certificate of at least that gap (the search's upper end, within a millionth of it); the
+/// reversed use is not moved and keeps what it was given.
+#[test]
+fn a_seam_use_moved_inside_the_zone_records_its_proved_gap() {
+    let truth = 3.814_697_265_625e-6; // 2^-18
+    let tiny = Accuracy::new(mm(1e-9)).map(|acc| {
+        let basis = Basis::Certified(Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: mm(1e-9),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        });
+        Arc::new(Recorded { acc, basis })
+    });
+    for (name, given) in [("given None", None), ("given certified 1e-9", tiny)] {
+        let n = StretchedNet::new(1.0 / 9_223_372_036_854_775_808.0, given.clone(), None);
+        let recs = n.written().unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        n.assert_on_edges(name, &recs);
+        let fwd = StretchedNet::third_bound(&recs, n.third, FWD)
+            .unwrap_or_else(|| panic!("{name}: the moved use records nothing"));
+        let Basis::Certified(c) = &fwd.basis else {
+            panic!("{name}: {fwd:?}");
+        };
+        assert_eq!(c.claim, Claim::PcurveOnSurface, "{name}");
+        let got = fwd.acc.length().mm();
+        assert!(
+            got >= truth && got <= truth * (1.0 + 1e-6) && c.bound.mm() >= truth,
+            "{name}: recorded {got}, the gap {truth}"
+        );
+        assert_eq!(
+            StretchedNet::third_bound(&recs, n.third, REV),
+            given,
+            "{name}: the reversed use"
+        );
+    }
+}
+
+/// t2 1218zzB1 item 2 (PF5531): with `h = 2^-60` the moved use's largest gap is exactly
+/// `2^-15 = 3.0517578125e-5` mm (at the middle). On a seam edge recorded `2^-15` measured, the
+/// search ends at a narrow bracket straddling that reach: the move is refused with that
+/// bracket, which holds `2^-15`, never its upper end as an exact gap. On an edge recorded 4e-5
+/// mm the use is placed and records the gap (within a millionth above it), the edge's record
+/// unchanged.
+#[test]
+fn a_seam_use_moved_to_its_edges_reach_refuses_with_the_bracket() {
+    let h = 1.0 / 1_152_921_504_606_846_976.0; // 2^-60
+    let truth = 3.051_757_812_5e-5; // 2^-15
+    let n = StretchedNet::new(h, None, measured(truth));
+    match n.written() {
+        Err(PcurveWriteError::PastReach { edge, gap }) if edge == n.third => assert!(
+            gap.lower() <= truth && truth <= gap.upper(),
+            "[{}, {}] does not hold {truth}",
+            gap.lower(),
+            gap.upper()
+        ),
+        got => panic!("{got:?}"),
+    }
+    let n = StretchedNet::new(h, None, measured(4e-5));
+    let recs = n.written().unwrap();
+    n.assert_on_edges("edge 4e-5", &recs);
+    let fwd = StretchedNet::third_bound(&recs, n.third, FWD).unwrap();
+    assert!(matches!(fwd.basis, Basis::Certified(_)), "{fwd:?}");
+    let got = fwd.acc.length().mm();
+    assert!(
+        got >= truth && got <= truth * (1.0 + 1e-6),
+        "recorded {got}"
+    );
+    assert_eq!(
+        n.d.edge(n.third).unwrap().accuracy(),
+        measured(4e-5).as_deref()
+    );
+}
+
+/// t2 1218zzB1 (PF5531): a collapsed edge given a pcurve is read as a curve use; moved across
+/// the inferred seam it has no curve to be proved against, so the move is withheld with its
+/// own refusal, not read as an unfinished edge ([`PcurveWriteError::Pending`]). On the
+/// stretched net's exact seam (`h = 0`), a collapsed edge at the bottom vertex whose given
+/// pcurve is the point `(0, 0)` follows the bottom rim, which ends at `u = 1`: it is moved one
+/// turn.
+#[test]
+fn a_collapsed_use_moved_across_an_inferred_seam_is_withheld() {
+    let mut n = StretchedNet::new(0.0, None, None);
+    let low = n.low;
+    let point =
+        n.d.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [low, low]))
+            .unwrap();
+    let still = Curve2::Nurbs(
+        NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0], [0.0, 0.0]],
+            None,
+        )
+        .unwrap()
+        .into(),
+    );
+    n.gifts.push(Given {
+        edge: point,
+        sense: FWD,
+        pcurve: still,
+        interval: span(0.0, 1.0),
+        bound: None,
+    });
+    n.lp.insert(1, (point, FWD));
+    let got = n.written();
+    assert!(
+        matches!(got, Err(PcurveWriteError::MovedUnproved { edge }) if edge == point),
+        "{got:?}"
+    );
+    let err = got.unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    assert_ne!(err.name(), PcurveWriteError::Pending { edge: point }.name());
 }
