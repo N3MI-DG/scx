@@ -8872,10 +8872,19 @@ fn saddle_first(
             }
         }
     }
-    let chain_of = |ask: usize| plan.chains().iter().position(|c| c.ask() == ask);
+    // the plan chain of the asked edge `edge` in ask `ask`: the chain of that ask with a link
+    // along the edge (the pin's `origin_pick`), else that ask's first chain; never the chain a
+    // pass's own plan numbered (each pass plans its asks again)
+    let chain_of = |edge: EdgeId, ask: usize| {
+        let chains = plan.chains();
+        chains
+            .iter()
+            .position(|c| c.ask() == ask && c.chain().links().iter().any(|l| l.edge() == edge))
+            .or_else(|| chains.iter().position(|c| c.ask() == ask))
+    };
     let named = |mut m: MadeFace, places: &[usize]| {
         m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
-        m.chain = chain_of(m.ask).unwrap_or(m.chain);
+        m.chain = chain_of(m.edge, m.ask).unwrap_or(m.chain);
         m
     };
     let Blended {
@@ -8905,11 +8914,7 @@ fn saddle_first(
                 Some(&(_, asked, i)) => {
                     m.edge = asked;
                     m.ask = i;
-                    m.chain = plan
-                        .chains()
-                        .iter()
-                        .position(|c| c.chain().links().iter().any(|l| l.edge() == asked))
-                        .unwrap_or(m.chain);
+                    m.chain = chain_of(asked, i).unwrap_or(m.chain);
                     m
                 }
                 None => named(m, &places),

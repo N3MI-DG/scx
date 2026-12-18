@@ -143,14 +143,23 @@ fn built(body: &Brep, asks: &[BlendAsk], name: &str) -> Brep {
 }
 
 /// `asks` blended on `body`, with its records: every made face is a face of the result, rounds
-/// an edge of its own ask and keeps one chain per ask (each ask here one edge, a chain of its
-/// own); a made cylinder stands along the edge it names (row `PF5591` review: the second pass
-/// carries the first pass's faces it keeps and names its own by the asked edges, the pin's
-/// `take_first_pass_faces` and `origin_pick`).
-fn blended(body: &Brep, asks: &[BlendAsk], name: &str) -> Brep {
+/// an edge of its own ask, and names the chain of `body`'s own plan that holds that edge as a
+/// link of that ask; a made cylinder stands along the edge it names (row `PF5591` review: the
+/// second pass carries the first pass's faces it keeps and both passes name their faces by the
+/// asked edges' own plan links, the pin's `take_first_pass_faces` and `origin_pick`). Returns
+/// the result and the asked edges some made face names.
+fn blended_named(body: &Brep, asks: &[BlendAsk], name: &str) -> (Brep, Vec<EdgeId>) {
     let out = with_cx(|cx| blend(body, asks, cx)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let plan = scx_blend::plan(
+        body,
+        asks,
+        Document::default().resolution().approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{name}: plan {e:?}"));
     let result = &out.done.body;
-    let mut chain_of: Vec<Option<usize>> = vec![None; asks.len()];
+    let mut named = Vec::new();
     for m in &out.made {
         let face = result
             .face(m.face())
@@ -162,8 +171,24 @@ fn blended(body: &Brep, asks: &[BlendAsk], name: &str) -> Brep {
             m.edge(),
             m.ask()
         );
-        let seen = chain_of[m.ask()].get_or_insert_with(|| m.chain());
-        assert_eq!(*seen, m.chain(), "{name}: ask {} on two chains", m.ask());
+        let chain = plan
+            .chains()
+            .get(m.chain())
+            .unwrap_or_else(|| panic!("{name}: face {:?} names no plan chain", m.face()));
+        assert_eq!(
+            chain.ask(),
+            m.ask(),
+            "{name}: face {:?} chain's ask",
+            m.face()
+        );
+        assert!(
+            chain.chain().links().iter().any(|l| l.edge() == m.edge()),
+            "{name}: face {:?} names chain {} without its edge {:?}",
+            m.face(),
+            m.chain(),
+            m.edge()
+        );
+        named.push(m.edge());
         if let Surface::Cylinder(cy) = face.surface() {
             let Some(EdgeShape::Curve { curve, interval }) =
                 body.edge(m.edge()).map(scx_brep::Edge::shape)
@@ -180,16 +205,11 @@ fn blended(body: &Brep, asks: &[BlendAsk], name: &str) -> Brep {
             );
         }
     }
-    let chains: Vec<usize> = chain_of.iter().flatten().copied().collect();
-    let mut distinct = chains.clone();
-    distinct.sort_unstable();
-    distinct.dedup();
-    assert_eq!(
-        distinct.len(),
-        chains.len(),
-        "{name}: two asks on one chain"
-    );
-    out.done.body
+    (out.done.body, named)
+}
+
+fn blended(body: &Brep, asks: &[BlendAsk], name: &str) -> Brep {
+    blended_named(body, asks, name).0
 }
 
 const L: f64 = 30.0;
@@ -645,5 +665,58 @@ fn a_saddle_corner_does_not_carry_a_crowded_corner_beside_it() {
             e.as_ref().is_some_and(|e| e.kind() == ErrorKind::Refused),
             "{name}: {e:?}"
         );
+    }
+}
+
+/// Row `PF5591` review (t2 1218zzAD): the three edges at the `10 x 10 x 3` block's corner in ONE
+/// ask, in every order, name their faces by their own plan chains ([`blended_named`]) as they do
+/// in three asks; just below the thickness (`2.999955`) the upright keeps a sliver of its
+/// cylinder, named by the upright's chain, and at the thickness (`3`) it keeps none.
+#[test]
+fn a_corner_asked_as_one_names_each_face_by_its_own_chain() {
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    // whether the upright keeps a face: no matter below, a sliver just under, none at it
+    for (r, keeps) in [
+        (2.0_f64, None),
+        (2.9, None),
+        (2.999_955, Some(true)),
+        (3.0, Some(false)),
+    ] {
+        let b = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 3.0]);
+        let e = [
+            edge_at(&b, p(5.0, 0.0, 3.0)),
+            edge_at(&b, p(0.0, 5.0, 3.0)),
+            edge_at(&b, p(0.0, 0.0, 1.5)),
+        ];
+        let upright = e[2];
+        let want = plate_corner(10.0, 10.0, 3.0, r);
+        for order in orders {
+            let name = format!("r {r} order {order:?}");
+            let one = BlendAsk {
+                edges: order.iter().map(|&k| e[k]).collect(),
+                ..ask(e[0], r)
+            };
+            let (out, named) = blended_named(&b, &[one], &name);
+            assert_clean(&out, &name);
+            assert!(
+                rel(vol(&out), want) < 1e-9,
+                "{name}: {} vs {want}",
+                vol(&out)
+            );
+            if let Some(keeps) = keeps {
+                assert_eq!(
+                    named.contains(&upright),
+                    keeps,
+                    "{name}: the upright's record (a sliver below the thickness, none at it)"
+                );
+            }
+        }
     }
 }
