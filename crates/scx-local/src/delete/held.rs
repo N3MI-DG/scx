@@ -13,6 +13,10 @@
 //! the axes), the reach is held in world coordinates and every box is the one it was, bit for
 //! bit. Any frame is correct: each box holds what it bounds in its own frame, and every test
 //! reads points and boxes in the same frame. The choice only makes the boxes tight.
+//!
+//! A lone round's axis (a hole) is completed by the body's own kept faces square to it (row
+//! PF5621), never by the world first, so a body moved rigidly holds its reach in the same frame
+//! moved with it, and deletes as it does unmoved.
 
 use scx_brep::{Brep, Face, FaceId, Finished};
 use scx_curve::Curve;
@@ -49,6 +53,47 @@ fn shared(frames: Vec<[Vec3; 3]>, dirs: &[Vec3]) -> Option<[Vec3; 3]> {
         .find(|axes| dirs.iter().all(|d| axes.iter().any(|a| parallel(a, d))))
 }
 
+/// The direction of a surface's own frame that fixes it: a plane's normal, a cylinder's,
+/// cone's or torus's axis; none for a sphere, a NURBS or procedural surface.
+fn direction(s: &Surface) -> Option<Vec3> {
+    match s {
+        Surface::Plane(s) => Some(*s.frame().z()),
+        Surface::Cylinder(s) => Some(*s.frame().z()),
+        Surface::Cone(s) => Some(*s.frame().z()),
+        Surface::Torus(s) => Some(*s.frame().z()),
+        _ => None,
+    }
+}
+
+/// The body's own turn about the axis `z` of a deleted round (row PF5621): of the directions
+/// of the faces kept (not in `faces`) square to `z`, the frame about `z` most of them lie along
+/// (each counted along its x or y), the first met on a tie; its x axis. Read from the body
+/// alone, so a body moved rigidly takes the same frame moved with it: a hole in a block turned
+/// in space is held along the block's faces, as it is unturned (along the world axes, there
+/// the world). `None` where no kept face has a direction square to `z` (a body of revolution
+/// about the axis).
+fn body_square(body: &Brep, faces: &[FaceId], z: Vec3) -> Option<Vec3> {
+    let square = |a: &Vec3, b: &Vec3| a.dot(*b).abs() <= ALONG_AXES;
+    let parallel = |a: &Vec3, b: &Vec3| (1.0 - a.dot(*b).abs()).abs() <= ALONG_AXES;
+    // each frame about `z` met: its x axis and how many directions lie along its x or y
+    let mut met: Vec<(Vec3, usize)> = Vec::new();
+    for f in body.faces().filter(|f| !faces.contains(&f.id())) {
+        let Some(d) = direction(f.surface()).filter(|d| square(d, &z)) else {
+            continue;
+        };
+        if let Some(m) = met
+            .iter_mut()
+            .find(|(x, _)| parallel(x, &d) || square(x, &d))
+        {
+            m.1 += 1;
+        } else if let Some(x) = (d - z * d.dot(z)).normalized().map(|u| *u) {
+            met.push((x, 1));
+        }
+    }
+    // the first of the most held: `max_by_key` keeps the last of equals, so run it reversed
+    met.iter().rev().max_by_key(|m| m.1).map(|m| m.0)
+}
+
 /// A rotation about the origin and its inverse.
 #[derive(Debug, Clone, Copy)]
 struct Turn {
@@ -65,9 +110,10 @@ impl Held {
     /// the origin, along whose axes every face's own direction lies (a plane's normal, a
     /// cylinder's, cone's or torus's axis; a sphere, a NURBS or procedural surface has none).
     /// A surface of revolution is the same turned about its axis, so its frame's other axes
-    /// are not its own: they are taken from another face's direction square to the axis where
-    /// one is, else from the world where the axis lies along a world axis (a hole whose seam
-    /// is turned in a body built along the axes, PF1485), else its frame as made.
+    /// are not its own: they are taken from another deleted face's direction square to the
+    /// axis where one is, else from the body's kept faces ([`body_square`]: a hole whose seam is
+    /// turned in a block, however the block is turned, PF1485 and PF5621), else from the world
+    /// where the axis lies along a world axis (a body of revolution), else its frame as made.
     /// Where no frame holds them all (mitred chamfers deleted together), the first round's axis
     /// completed by another face's direction turned square to it (row PF4092: a chamfer run
     /// round rounded corners, its cones' axis and its strips' normals); world coordinates where
@@ -112,6 +158,13 @@ impl Held {
                     if let Some(x) = (*d - z * d.dot(z)).normalized().map(|u| *u) {
                         frames.push([x, z.cross(x), z]);
                     }
+                }
+                // No deleted face turns the frame about the axis: the body's own faces do
+                // (PF5621), so the body turned in space holds its reach as it did unturned.
+                if !dirs.iter().any(|d| square(d, &z))
+                    && let Some(x) = body_square(body, faces, z)
+                {
+                    frames.push([x, z.cross(x), z]);
                 }
                 if along(&z) {
                     frames.push([Vec3::X, Vec3::Y, Vec3::Z]);
