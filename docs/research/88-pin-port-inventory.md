@@ -137613,3 +137613,51 @@ D59; equal setbacks on a bending chain become it in `trace.rs`) and claims a bou
   record `ChamferAlong`), `Ctx::held_along` and `crease_sheet::place` (`ChamferAlong`, pending),
   widened to rolled-off feet. retries: none. slow-downs: none expected (sampled fit replaces span
   certificates; not measured).
+
+## PF5550 slice 2 (held-bound-2) as built (12-18): a held chamfer's record, and no certified held net read
+
+Review 1218zz4 held slice 1 for two paths back to certification. Both closed here.
+
+- (a) A support's lead in its record (scx-record, format version 21). `Support::lead` (the face
+  a chamfer held from the edge rolled off, row `PF5145`) is an input of its stations and of
+  `Blend::held_along`, but the support record wrote only surface, side and rail, and its reader
+  built `Support::new` (no lead): the leaning wall's top link (two planes, foot rolled off the
+  round) read back as a straight chamfer, at -3 its rows 3.1e-5 off the read definition's feet
+  (6.0e-7 before writing) and a net built again from it certified 1.66e-7. Now a led support
+  writes the side tag 2 or 3 (`front_led`, `back_led`) and, after its rail, the lead: its
+  surface, the seam's curve, the seam's interval (inverted refused, `BadInterval`), the seed's
+  uv, then whether it is rolled off only past a joint and that joint and direction. A lead
+  whose surface or seam has no record refuses the write with `NoRecord` (the interim review
+  named, by construction). `Size::Chords` is written as the size tag 7 (`chords_led`).
+- Version 20's `chords` (tag 6) wrote no lead, and its bytes cannot tell a led support from a
+  plain one, so a v20 held chamfer is refused on read (`ReadCause::UnledChords`, Refused),
+  its blend and any face of it, whether the net was certified or sampled: a sampled net read
+  would keep its points but an edit or a rebuild would read the other definition. Caches
+  replay. The two-plane straight case is not established from the bytes (the stored net is
+  within a re-proof's bound of either definition: -1.5 re-proved 2.27e-6), so it is refused
+  too; chords exists only since v20 (12-17), so only caches written since are touched.
+- (b) `BlendNet::from_parts` refuses a held chamfer's net decided as certified (`how_of` gives
+  `How::Certified` for a span claimed certified and for every span unproven by budget, floor,
+  no series or a break), `PartsCause::Proof`, where slice 1 caught only a span claimed
+  certified. Every other constructor already builds a held net sampled (`Blend::certified`),
+  so with reconstruction closed no held net is certified and `edited` / `held_at` never cut
+  certified spans on one. Genuine sampled and deferred spans read as before.
+- Tests: scx-record `a_held_chamfers_lead_round_trips_and_the_plain_one_stays_certified` (a
+  led support on the square's chamfer, past a joint and not, back to the bit in both
+  encodings, still held along; the plain two-plane chamfer, the control, round-trips its
+  certified net), `a_held_chamfer_of_version_20_is_refused` (blend, certified face and sampled
+  face with the tag spelled `chords`); scx-blend
+  `a_held_chamfer_rolled_off_the_round_reads_back_with_its_lead` (the leaning bodies at -3 and
+  -1.5 under Prove through `encode`/`decode`: same bytes again, same supports leads included,
+  held along, no certified span, rows off the feet unchanged and within the tolerance, a net
+  built again from the read blend sampled) and
+  `a_held_chamfers_net_decided_certified_is_refused_and_a_sampled_one_edits_sampled` (the
+  review's edit regression on the toilet rim's round link at 9: claims unproven by budget,
+  floor, no series, break refused; sampled claims read and the middle 80% of span 2 edits to
+  no certified span, rows within the tolerance).
+- sampled: no new site. retries: none. slow-downs: a led support's record is longer by its
+  lead (one surface, one curve, 6-8 numbers); no op changed; not measured. pin-shape: none (the
+  pin has no held-from-edge chamfer or lead record). splits: none. forgone: none.
+- Not changed, seen on the way: `Support::analytic` (`standing_for`) is not recorded either;
+  a support read stands for no quadric. It decides `Blend::exact`'s class, not the stations:
+  a question for its own row.

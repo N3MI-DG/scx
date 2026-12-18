@@ -4526,8 +4526,9 @@ pub enum PartsCause {
     /// Not one claim a span.
     ProofCount,
     /// A claim's number is negative or not a number, or a closing piece's gap is infinite; or
-    /// certified and sampled spans are mixed; or a span of a chamfer held along its sections
-    /// ([`Blend::held_along`], row `PF5550`) is claimed certified.
+    /// certified and sampled spans are mixed; or the net of a chamfer held along its sections
+    /// ([`Blend::held_along`], row `PF5550`) is decided as certified: a span claimed
+    /// certified, or every span unproven for a certified build's reason.
     Proof,
     /// The joints are out of order, overlap, lie off the run or are not at a span's end.
     Joint,
@@ -4613,8 +4614,8 @@ impl BlendNet {
     /// # Errors
     ///
     /// [`NetError::Refused`] and [`NetError::ContactNeedsExact`] as [`Blend::to_nurbs`];
-    /// [`NetError::Parts`] where the net is not one a build gives (a span claimed certified
-    /// on a chamfer held along its sections, [`Blend::held_along`], among them);
+    /// [`NetError::Parts`] where the net is not one a build gives (a net of a chamfer held
+    /// along its sections, [`Blend::held_along`], decided as certified among them);
     /// [`NetError::NotProved`]
     /// where a certified span, or a joint beside one, is not proved.
     pub fn from_parts(parts: NetParts) -> Result<Self, NetError> {
@@ -4671,10 +4672,12 @@ impl BlendNet {
             return Err(NetError::Parts(PartsCause::ProofCount));
         }
         let how = how_of(&claims).ok_or(NetError::Parts(PartsCause::Proof))?;
-        // a held chamfer's net is sampled whoever builds it (row PF5550): a span of one
-        // claimed certified is no build's, and its proof again would read the same series
-        // that holds the feet's lengths still
-        if blend.held_along() && claims.contains(&SpanClaim::Certified) {
+        // a held chamfer's net is sampled whoever builds it (row PF5550): a net of one
+        // decided as certified is no build's, whether a span claims a certificate or every
+        // span is unproven for a certified build's reason (budget, floor, series, break), and
+        // either would restart the certified fitter on an edit (`edited` cuts new spans by
+        // the net's own method), whose series holds the feet's lengths still
+        if blend.held_along() && how == How::Certified {
             return Err(NetError::Parts(PartsCause::Proof));
         }
         // the proofs are the last part: until then a certified span's bound is not known

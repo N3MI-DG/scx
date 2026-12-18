@@ -564,3 +564,88 @@ fn a_held_chamfers_net_on_the_toilet_round_claims_no_bound() {
         ))
     );
 }
+
+/// Row `PF5550` (review 1218zz4's edit regression): a record of a held chamfer's net whose
+/// spans are all unproven for a certified build's reason (budget, floor, no series, a break)
+/// decides the net certified, and an edit cuts its new spans by that method, restarting the
+/// certified fitter on the series that holds the feet's lengths still: on the toilet rim's
+/// round link at 9, the middle 80% of span 2 re-edited claimed 8.1e-8 with its rows 1.5e-7
+/// from the feet. Such a record is no build's and is refused; the same net with its spans
+/// sampled, as built, reads back and edits as the sampled fit, its rows within the tolerance.
+#[test]
+fn a_held_chamfers_net_decided_certified_is_refused_and_a_sampled_one_edits_sampled() {
+    use scx_surface::blend::{BlendNet, NetError, NetParts, PartsCause, SpanClaim, Undecided};
+    let body = rim_chamfer(9.0).unwrap();
+    let nets = held_nets(&body);
+    let round = nets
+        .iter()
+        .find(|n| {
+            n.blend()
+                .supports()
+                .iter()
+                .all(|s| matches!(s.surface(), Surface::Cylinder(_)))
+        })
+        .unwrap();
+    let (along, tol) = (round.along(), round.tolerance());
+    let net = round
+        .blend()
+        .to_nurbs(
+            along,
+            tol,
+            scx_surface::blend::NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let parts = |why: Option<Undecided>| NetParts {
+        blend: net.blend().clone(),
+        tolerance: tol,
+        fit: net.fit(),
+        joints: net.joints().to_vec(),
+        claims: net
+            .spans()
+            .iter()
+            .map(|s| match (SpanClaim::from(s.proof()), why) {
+                (SpanClaim::Unproven { sampled, .. }, Some(why)) => {
+                    SpanClaim::Unproven { sampled, why }
+                }
+                (c, _) => c,
+            })
+            .collect(),
+        net: net.hermite().clone(),
+        revolved: None,
+        reserve: None,
+    };
+    for why in [
+        Undecided::Budget,
+        Undecided::Floor,
+        Undecided::NoSeries,
+        Undecided::Break,
+    ] {
+        assert_eq!(
+            BlendNet::from_parts(parts(Some(why))).err(),
+            Some(NetError::Parts(PartsCause::Proof)),
+            "{why:?}"
+        );
+    }
+    let read = BlendNet::from_parts(parts(None)).unwrap();
+    let span = read.spans()[2].along();
+    let cut = scx_num::extent1d::Extent1d::new(
+        span.min() + 0.1 * span.length(),
+        span.max() - 0.1 * span.length(),
+    )
+    .unwrap();
+    let edited = read
+        .edited(cut, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    assert!(
+        edited
+            .spans()
+            .iter()
+            .all(|s| !matches!(s.proof(), scx_surface::blend::SpanProof::Certified { .. })),
+        "{:?}",
+        edited.bound()
+    );
+    let off = rows_off_feet(&edited);
+    assert!(off <= tol, "rows {off} off the feet, over {tol}");
+}
