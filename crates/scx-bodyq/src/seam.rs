@@ -22,6 +22,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
+use scx_surface::datum::{Analytic, analytic_of};
 
 use crate::face_pair::material_sense;
 
@@ -135,13 +136,20 @@ impl Outward {
             },
             Surface::Cone(k) => {
                 // the pin's `Surf::cone`: the apex where the radius runs out, the axis into
-                // the cone
-                let (o, z) = axis(k.frame());
-                let half = k.half_angle();
+                // the cone, both read along the kind's axis (frame z times its sense: a
+                // reflected cone keeps its frame z and reverses its sense)
+                let Ok(Analytic::Cone {
+                    apex,
+                    axis: into,
+                    half_angle,
+                }) = analytic_of(f.surface())
+                else {
+                    return None;
+                };
                 Self::Cone {
-                    v: o + z * (-k.radius().mm() / k.slope()),
-                    a: if half > 0.0 { z } else { -z },
-                    half: half.abs(),
+                    v: apex,
+                    a: into.as_vec(),
+                    half: half_angle,
                     convex: convex(k.sense().sign()),
                 }
             }

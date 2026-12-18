@@ -511,3 +511,71 @@ fn a_join_cut_near_its_top_is_kept_while_the_rest_of_it_bends() {
         }
     }
 }
+
+/// Two R8-R4 frustums of height 10 on the R8 rim at z = 0, one up (axis +z) and one down,
+/// less the half x < 0 (the block (-15, -15, -15) to (0, 15, 15)). The lower frustum is built
+/// downwards (axis -z) or as the upper one's reflection in z = 0, which keeps the frame's
+/// z (+z) and reverses the cone's sense.
+fn double_frustum(mirrored: bool) -> Brep {
+    with_proofs(Proofs::Prove, |cx| {
+        let len = Length::from_mm;
+        let radii = [len(8.0), len(4.0)];
+        let up = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let upper = scx_make::cone(&up, radii, len(10.0), cx).unwrap().body;
+        let lower = if mirrored {
+            let place = scx_num::math::Affine::reflection(
+                Point3::new(0.0, 0.0, 0.0),
+                scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap();
+            let mut d = upper.edit();
+            d.transform(&place, cx.doc).unwrap();
+            d.finish(cx.doc).unwrap().0
+        } else {
+            let down = frame([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+            scx_make::cone(&down, radii, len(10.0), cx).unwrap().body
+        };
+        let both = scx_boolean::boolean(&upper, &lower, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let corner = frame([-15.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let half = scx_make::block(&corner, [len(15.0), len(30.0), len(30.0)], cx)
+            .unwrap()
+            .body;
+        scx_boolean::boolean(&both, &half, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// Review 1218zz81's mirrored cones: the R8 crease between the two frustums is sharp, their
+/// walls' outward normals across it differing by 2 atan(0.4) = 0.761 rad (each wall leans
+/// atan(4 / 10) off the axis), so it is no seam and no smooth join. A pick 1e-6 mm off the
+/// crease's end at (0, 8, 0) is nearest the crease and as near the cut's straight edge from
+/// (0, 8, 0) to (0, 4, 10): the crease is the pick, the lower frustum built downwards or
+/// mirrored. The seam test reads each cone's apex and opening axis along its kind's axis (frame
+/// z times its sense): read off the frame z alone, the mirrored lower cone's apex is put at
+/// z = +20 with the upper one's (its own is at z = -20), the two cones read as one, and the
+/// crease was hidden as a seam.
+#[test]
+fn a_crease_between_a_frustum_and_its_mirror_image_is_no_seam() {
+    for mirrored in [false, true] {
+        let b = double_frustum(mirrored);
+        let crease = b
+            .edges()
+            .find(|e| {
+                e.ends().iter().all(|v| {
+                    let p = b.vertex(*v).unwrap().point();
+                    p.z.abs() < 1e-9 && (p.x * p.x + p.y * p.y - 64.0).abs() < 1e-7
+                }) && e
+                    .fins()
+                    .all(|f| matches!(b.face(f.face).unwrap().surface(), Surface::Cone(_)))
+            })
+            .map(scx_brep::Edge::id)
+            .unwrap();
+        let shown = hidden(&b, crease, &[]);
+        assert!(!shown.hidden, "mirrored {mirrored}: {shown:?}");
+        let (e, _) = blend_pick(&b, Point3::new(1e-6, 8.0, 0.0), &[]);
+        assert_eq!(e, crease, "mirrored {mirrored}");
+    }
+}
