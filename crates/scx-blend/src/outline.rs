@@ -554,8 +554,8 @@ pub(crate) fn keep(
         return Ok(None);
     };
     let (done, changes, rounds, round) = built;
-    // a region that opened a closed hollow: refused as the room check refuses a round built
-    // on its faces (row PF5554)
+    // a region that opened other air (a closed hollow, or past a sealed cavity's walls):
+    // refused as the room check refuses a round built on its faces (row PF5554)
     if let Some(refused) = crate::room::opened(body, (e, 0), Some(r), &done, &changes) {
         return Err(refused);
     }

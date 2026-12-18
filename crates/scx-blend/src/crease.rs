@@ -1850,8 +1850,8 @@ fn take(
         ) {
             return Err(refuse(RollWhy::Blocked { face }));
         }
-        // a convex region that opened a closed hollow: refused as the room check refuses
-        // a round built on its faces (row PF5554, [`crate::room::opened`])
+        // a convex region that opened other air (a closed hollow, or past a sealed cavity's
+        // walls): refused as the room check refuses a round built on its faces (row PF5554, [`crate::room::opened`])
         if !fill
             && r.turned.is_none()
             && let Some(refused) = crate::room::opened(

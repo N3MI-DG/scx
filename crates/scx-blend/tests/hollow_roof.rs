@@ -16,6 +16,11 @@
 //! rounds build as before: the ball tangent to the front through the strip's rim `(3, 15)`,
 //! its section's area `3 h - (F(r) - F(r - 3))`, `h = sqrt(6 r - 9)`, `F(u) = u/2 sqrt(r^2 -
 //! u^2) + r^2/2 asin(u / r)`, along 40 (the pin's volumes).
+//!
+//! What is refused is joining the round's own air to other air. The same lip inside a sealed
+//! cavity (review 1218zz20) rounds into its own cavity and builds as the vented and outer lips
+//! do; with the hollow behind its roof (a second cavity), or run out to the outside, it is
+//! refused alike.
 
 #![allow(
     clippy::unwrap_used,
@@ -28,7 +33,7 @@ use scx_blend::{BlendAsk, BlendOptions, Breaker, EdgeOverflow, InsertError, Size
 use scx_brep::Brep;
 use scx_surface::blend::Section;
 
-use crate::probe3_support::{block, cut, edge_at, mm, round, sound, vol, with_cx};
+use crate::probe3_support::{block, cut, edge_at, mm, round, sound, union, vol, with_cx};
 
 /// The block, with the closed hollow and the trench as asked.
 fn plate(hollow: bool, trench: bool) -> Brep {
@@ -122,5 +127,80 @@ fn a_round_wider_than_its_strip_with_no_hollow_builds() {
         let want = 40.0 * (3.0 * h - (f(r, r) - f(r, r - 3.0)));
         let got = vol(&b) - vol(&out);
         assert!((got - want).abs() < 1e-6, "R{r}: {got} vs {want}");
+    }
+}
+
+/// t2's sealed-lip fixture (review 1218zz20): the same lip and 3-wide strip as [`plate`]'s
+/// trench, with no material in front of or above it, inside a cavity sealed in a stock block.
+/// `vent` opens the cavity to the outside up a chimney far from the lip; `hollow` cuts the
+/// hollow behind the lip's roof, `5 <= x <= to` (past the stock's side `x = 50`: open to the
+/// outside).
+fn lip(vent: bool, hollow: Option<f64>) -> Brep {
+    let stock = block([-10.0, -20.0, -10.0], [60.0, 60.0, 50.0]);
+    let blank = block([0.0, -10.0, 0.0], [40.0, 35.0, 30.0]);
+    let ledge = block([-1.0, 0.0, -1.0], [42.0, 30.0, 16.0]);
+    let trench = block([-2.0, 3.0, 10.0], [44.0, 1.0, 6.0]);
+    let mut cavity = cut(&blank, &cut(&ledge, &trench));
+    if vent {
+        cavity = union(&cavity, &block([10.0, 10.0, 25.0], [8.0, 8.0, 20.0]));
+    }
+    let mut b = cut(&stock, &cavity);
+    if let Some(to) = hollow {
+        b = cut(&b, &block([5.0, 1.0, 10.0], [to - 5.0, 1.5, 4.5]));
+    }
+    b
+}
+
+/// The removals of the lip's rounds, R2 to R7, by either overflow, Full clean: the same as
+/// the outer strip's and the pin's (R2 the plain quarter; R2.8 the pin's; R4 and R7 under
+/// `KeepEdges` the trench-only rounds of [`a_round_wider_than_its_strip_with_no_hollow_builds`],
+/// the pin's too).
+fn lip_rounds_build(b: &Brep, case: &str) {
+    for (r, overflow, want) in [
+        (2.0, EdgeOverflow::KeepEdges, plain(2.0)),
+        (2.0, EdgeOverflow::RollPast, plain(2.0)),
+        (2.8, EdgeOverflow::KeepEdges, 67.299_135_959),
+        (2.8, EdgeOverflow::RollPast, 67.299_135_959),
+        (4.0, EdgeOverflow::KeepEdges, 120.420_525_540),
+        (7.0, EdgeOverflow::KeepEdges, 205.612_796_381),
+        (4.0, EdgeOverflow::RollPast, 135.662_523_995),
+        (7.0, EdgeOverflow::RollPast, 356.265_278_796),
+    ] {
+        let out =
+            rounded(b, r, overflow).unwrap_or_else(|e| panic!("{case} R{r} {overflow:?}: {e}"));
+        sound(&format!("{case} R{r} {overflow:?}"), &out);
+        let got = vol(b) - vol(&out);
+        assert!(
+            (got - want).abs() < 1e-6,
+            "{case} R{r} {overflow:?}: {got} vs {want}"
+        );
+    }
+}
+
+/// A lip inside a sealed cavity: its faces already border the cavity, so the region a wide
+/// round takes past the strip joins only the cavity's own air (the trench is part of it) and
+/// builds, as the vented control and the outer strip do (row PF5554, review 1218zz20: the
+/// changed-face test refused R4 and R7 here).
+#[test]
+fn a_wide_round_of_a_lip_inside_a_sealed_cavity_builds_as_a_vented_one() {
+    lip_rounds_build(&lip(false, None), "sealed lip");
+    lip_rounds_build(&lip(true, None), "vented lip");
+}
+
+/// The sealed lip with a closed hollow behind its roof (a second cavity), or with that hollow
+/// run out through the stock's side (the outside): the round would join the lip's cavity to
+/// other air, refused as the outer lip's is, naming the same 2.5.
+#[test]
+fn a_round_inside_a_sealed_cavity_that_would_open_other_air_is_refused() {
+    for (to, case) in [(35.0, "second cavity"), (65.0, "outside")] {
+        let b = lip(false, Some(to));
+        for overflow in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+            for r in [2.8, 4.0, 7.0] {
+                breaks_through(&b, r, overflow);
+            }
+        }
+        let out = round(&b, &[edge_at(&b, TOP)], 2.0).unwrap();
+        sound(case, &out);
+        assert!((vol(&b) - vol(&out) - plain(2.0)).abs() < 1e-6, "{case}");
     }
 }

@@ -88,8 +88,8 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FaceRecord, FaceSide, LoopRecord, UseGeom,
-    UvSide, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FaceRecord, FaceSide, LoopRecord, Region,
+    RegionId, UseGeom, UvSide, VertexId,
 };
 use scx_check::{CheckError, Finding};
 use scx_curve::Curve;
@@ -188,16 +188,24 @@ impl BreaksThrough {
 }
 
 /// Row PF5554: the break-through of a convex round built whole by a Boolean (`B \\ W`: the
-/// crease trim, [`crate::crease`], and the kept outline, [`crate::outline`]) into a closed
-/// hollow. The Boolean takes everything in the region `W`, so where `W` reaches past a wall
-/// into a hollow sealed inside the part the result is built with the hollow opened, and the
-/// crossing test above finds nothing to cross (the region's faces are new). A round asked on
-/// faces that fit is refused there ([`room`]: its new face crosses the hollow's wall); one
-/// wider than a face beside it is refused alike here, as the pin refuses both
-/// (`section_breaks_through`). The hollow's faces are read off the Boolean: a face of `body`
-/// that `changes` changed (replaced, split or removed) and that bounds a void region other
-/// than the outside. `None` where none is. (A region that reaches an open pocket or a face
-/// at the edge's ends is the overflow rows' own matter and is not judged here.)
+/// crease trim, [`crate::crease`], and the kept outline, [`crate::outline`]) into air that
+/// material kept apart from the round's own. The Boolean takes everything in the region `W`,
+/// so where `W` reaches past a wall into another void (a hollow sealed inside the part, or,
+/// for an edge inside a sealed cavity, the outside or a second cavity) the result is built
+/// with the two joined, and the crossing test above finds nothing to cross (the region's
+/// faces are new). A round asked on faces that fit is refused there ([`room`]: its new face
+/// crosses the wall); one wider than a face beside it is refused alike here, as the pin
+/// refuses both (`section_breaks_through`).
+///
+/// The round's own air is the non-solid region on the far side of the picked edge's faces
+/// (the outside for an outer edge, the cavity for an edge inside one): the air `W` is added
+/// to. The faces opened are read off the Boolean: a face of `body` that `changes` changed
+/// (replaced, split or removed) and that bounds a non-solid region other than the round's
+/// own. Faces of the round's own air change as rounding needs (the support and end faces, a
+/// lip's wall inside its own cavity) and open nothing. `None` where no other region is
+/// reached. `body` is the body the Boolean was applied to, so its regions are those left by
+/// every earlier step. (A region that reaches an open pocket or a face at the edge's ends is
+/// the overflow rows' own matter and is not judged here.)
 ///
 /// The refusal names the round of `edge` (ask `ask`) and a point of the opening (the vertex of
 /// an opened face's piece in `out` nearest the edge). For a circular round of constant radius
@@ -214,12 +222,28 @@ pub(crate) fn opened(
     changes: &Changes,
 ) -> Option<InsertError> {
     let e = body.edge(edge)?;
-    // a face of a closed hollow: one side bounds a void region other than the outside
+    // the round's own air: the non-solid side of the picked edge's faces (the outside when
+    // the edge has none, as for an edge on a sheet)
+    let mut air: BTreeSet<RegionId> = e
+        .uses()
+        .flat_map(|u| {
+            let f = u.face();
+            FaceSide::BOTH
+                .into_iter()
+                .map(move |side| f.shell(side).region())
+        })
+        .filter(|r| !r.is_solid())
+        .map(Region::id)
+        .collect();
+    if air.is_empty() {
+        air.insert(RegionId::OUTSIDE);
+    }
+    // a wall of other air: one side bounds a non-solid region other than the round's own
     let walls_a_hollow = |id: FaceId| {
         body.face(id).is_some_and(|f| {
             FaceSide::BOTH.into_iter().any(|side| {
                 let r = f.shell(side).region();
-                !r.is_solid() && !r.is_outside()
+                !r.is_solid() && !air.contains(&r.id())
             })
         })
     };
