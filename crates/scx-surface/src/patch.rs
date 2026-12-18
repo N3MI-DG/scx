@@ -205,6 +205,56 @@ impl<'s> Patch<'s> {
         j.is_finite().then_some(j)
     }
 
+    /// The point and first partials of `surface` over `u x v` through every piece the box
+    /// meets (row `PF4778`): each NURBS knot span the box reaches, each enclosed over the
+    /// whole box from its own home as [`Patch::jet1`] continues it, hulled (the two pieces
+    /// of a knot line's straddle, as the blend station's crossing feet read them). The
+    /// surface is continuous and piecewise smooth, so at every point of the box its point
+    /// and partials (one-sided at a knot line) are those of the piece holding it, and the
+    /// hull holds them all: a mean-value enclosure over the box for a Krawczyk test, though
+    /// no one piece's formula holds the surface over the whole box. Only knots inside the
+    /// domain part pieces: past the domain's ends the end spans continue as [`Patch`]
+    /// continues them. Another kind is one piece, [`Patch::at`]'s at the box's middle.
+    /// `None` where a piece cannot be enclosed.
+    #[must_use]
+    pub fn jet1_over_pieces(surface: &Surface, u: Ivl, v: Ivl) -> Option<Jet1> {
+        let mid = Point2::new(u.mid(), v.mid());
+        let Surface::Nurbs(n) = surface else {
+            return Patch::at(surface, mid)?.jet1(u, v);
+        };
+        // the middles of the parts of `x` between the domain's inner knots it holds
+        let parts = |axis: ParamAxis, x: Ivl| -> Vec<f64> {
+            let kv = n.knot_vector(axis);
+            let d = kv.domain();
+            let mut cuts: Vec<f64> = kv
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&k| d.min() < k && k < d.max() && x.lo < k && k < x.hi)
+                .collect();
+            cuts.dedup();
+            let ends: Vec<f64> = core::iter::once(x.lo)
+                .chain(cuts)
+                .chain(core::iter::once(x.hi))
+                .collect();
+            ends.windows(2)
+                .filter_map(|w| match w {
+                    [a, b] => Some(0.5 * (a + b)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (us, vs) = (parts(ParamAxis::U, u), parts(ParamAxis::V, v));
+        let mut hull: Option<Jet1> = None;
+        for &a in &us {
+            for &b in &vs {
+                let j = Patch::at(surface, Point2::new(a, b))?.jet1(u, v)?;
+                hull = Some(hull.map_or(j, |h| h.hull(&j)));
+            }
+        }
+        hull
+    }
+
     /// [`Patch::jet`], a NURBS piece's met with its Bernstein form
     /// ([`NurbsSurface::partials_over_piece_tight`]): no wider, and on a wide box of a rational
     /// piece much narrower, at the Bernstein form's cost. An analytic kind's is [`Patch::jet`]'s.
