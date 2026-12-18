@@ -3125,7 +3125,7 @@ fn ready(
                 let t = if end == 0 { along.min() } else { along.max() };
                 if matches!(kind, Some(CornerKind::End(_)))
                     && one_station
-                    && chain_past(body, spine, t, end, chain)
+                    && chain_past(body, spine, t, end, chain, tol)
                 {
                     return true;
                 }
@@ -3940,12 +3940,12 @@ fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64, leader: Leader) -> Ex
 
 /// Whether every shared edge of the end faces' `chain` at end `end` lies wholly past the
 /// rails' ends along the spine (row `PF2359`): strictly ahead of the plane square to `spine`
-/// at `t` (the rails' farthest end there) on the end's side, by a segment's ends, a NURBS
+/// at `t` (the rails' farthest end there) on the end's side, or on it within `tol`, by a segment's ends, a NURBS
 /// curve's control points (its hull), else its box's corners over its own interval. The
 /// round then crosses the chain only on its continuation past the end (the octahedron's upper chamfer `x + z = 8`, ending on the equator chamfers' ridge
 /// `x = 8, y = 0`, which runs from `sqrt 2` to `3 sqrt 2` past its rails' ends). `false`
 /// where an edge has no curve or the spine no direction at `t`.
-fn chain_past(body: &Brep, spine: &Spine, t: f64, end: usize, chain: &Chain) -> bool {
+fn chain_past(body: &Brep, spine: &Spine, t: f64, end: usize, chain: &Chain, tol: f64) -> bool {
     let (side, sign) = if end == 0 {
         (Approach::Above, -1.0)
     } else {
@@ -3955,7 +3955,11 @@ fn chain_past(body: &Brep, spine: &Spine, t: f64, end: usize, chain: &Chain) -> 
         return false;
     };
     let (p, out) = (spine.point(t), d.as_vec() * sign);
-    let past = |q: Point3| (q - p).dot(out) > 0.0;
+    // a point within `tol` of the plane is on it: an edge from the rails' end station runs
+    // on past it (row `PF4778`: a twin's corner, the shared edge starting at the station a
+    // last digit either side of it, and the net then built over the run only, its crossing
+    // past the net's end missed)
+    let past = |q: Point3| (q - p).dot(out) > -tol;
     chain.edges().iter().all(|&x| {
         let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
             body.edge(x).map(scx_brep::Edge::shape)

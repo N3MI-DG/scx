@@ -238,12 +238,18 @@ fn inside_face(
 /// domain: where the round is exact, across it from rail to rail (each rail of an exact round
 /// is a line of its parameters, so its across parameter is the one its run keeps; the box of
 /// the rails' ends there) and along it over the run continued on past the rails' ends as
-/// [`crate::turn::face_box`] continues it (the pin's rounds run on past the vertex); else its
-/// net over the net's domain.
+/// [`crate::turn::face_box`] continues it (the pin's rounds run on past the vertex). A round
+/// that is not exact is its net, over the same box, each line continued past the net's ends
+/// as its end piece's polynomial ([`crate::turn::widen`]): the net ends where the trace left,
+/// on the end face, so the crease's end there stood on the net's rim, inside or out by the
+/// last digit of the leave's parameter (row `PF4778`, a four-edge corner's mitre on a twin).
 fn patch(f: &BlendFace) -> Result<(Surface, Extent2d), CornerError> {
-    if f.exact.is_none() {
-        return crate::turn::net_of(f);
-    }
+    let net = f.exact.is_none();
+    let surface = if net {
+        crate::turn::net_of(f)?.0
+    } else {
+        f.surface.clone()
+    };
     let ends: Vec<[scx_num::vector2d::Point2; 2]> = f
         .rails
         .iter()
@@ -260,7 +266,11 @@ fn patch(f: &BlendFace) -> Result<(Surface, Extent2d), CornerError> {
     } else {
         Extent2d::from_intervals(run_on.x_interval(), hull.y_interval())
     };
-    Ok((f.surface.clone(), d))
+    if net {
+        let wide = crate::turn::widen(&surface, d).ok_or(CornerError::NotNet { edge: f.edge })?;
+        return Ok((wide, d));
+    }
+    Ok((surface, d))
 }
 
 /// Whether `uv` lies strictly inside `d` (the pin's `strictly_inside`).
