@@ -1528,7 +1528,8 @@ fn ball_exit_bore_deleted(turn: Option<&scx_num::math::Affine>) {
         BooleanOp::Subtract,
     );
     let ball = with_cx(|cx| {
-        let f = Frame::new(Point3::new(45.54, 40.0, 12.0), Vec3::Z, Vec3::X).unwrap();
+        // its poles along x, off the bore
+        let f = Frame::new(Point3::new(45.54, 40.0, 12.0), Vec3::X, Vec3::Z).unwrap();
         scx_make::sphere(&f, mm(20.0), cx).unwrap().body
     });
     let window = combine(
@@ -1548,13 +1549,16 @@ fn ball_exit_bore_deleted(turn: Option<&scx_num::math::Affine>) {
         .unwrap()
         .body;
     let built = combine(&lower, &bore, BooleanOp::Subtract);
-    let body = turn.map_or(built.clone(), |a| {
-        with_cx(|cx| {
-            let mut draft = built.edit();
-            draft.transform(a, cx.doc).unwrap();
-            draft.finish(cx.doc).unwrap().0
-        })
-    });
+    let body = turn.map_or_else(
+        || built.clone(),
+        |a| {
+            with_cx(|cx| {
+                let mut draft = built.edit();
+                draft.transform(a, cx.doc).unwrap();
+                draft.finish(cx.doc).unwrap().0
+            })
+        },
+    );
     let walls: Vec<FaceId> = body
         .faces()
         .filter(
@@ -1564,7 +1568,7 @@ fn ball_exit_bore_deleted(turn: Option<&scx_num::math::Affine>) {
         .collect();
     assert!(!walls.is_empty());
     let (pi, r2) = (std::f64::consts::PI, 3.4_f64 * 3.4);
-    let plug = 13.0 * pi * r2 + 2.0 * pi / 3.0 * (8000.0 - (400.0 - r2).powf(1.5));
+    let plug = 13.0 * pi * r2 + 2.0 * pi / 3.0 * (8000.0 - (400.0 - r2) * (400.0 - r2).sqrt());
     healed(&body, &walls, vol(&body) + plug);
 }
 
