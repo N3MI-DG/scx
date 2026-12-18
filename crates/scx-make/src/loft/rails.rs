@@ -1003,7 +1003,7 @@ impl<'a> Railed<'a> {
                 continue;
             };
             let apart = qi.distance(*qj);
-            if !(apart <= self.within) {
+            if apart.is_nan() || apart > self.within {
                 return Err(LoftError::Refused(LoftRefusal::RailsMeetApart {
                     span,
                     at: f,
@@ -1605,7 +1605,6 @@ fn turn_map(
 
 #[cfg(test)]
 mod tests {
-    use scx_num::expansion::Expansion;
     use scx_num::fmath;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
