@@ -2313,6 +2313,7 @@ fn marched_mitre(
         ends,
         tol,
         reach,
+        None,
         budget,
         stop,
     ) {
@@ -4126,7 +4127,7 @@ fn march_on(
         }
     }
     let tol = res.approx().mm();
-    let m = match crate::rib_march::between(s[0], s[1], dom, at, tol, reach, budget, stop) {
+    let m = match crate::rib_march::between(s[0], s[1], dom, at, tol, reach, None, budget, stop) {
         Ok(m) => m,
         Err(Miss::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
         Err(Miss::Stopped) => return Err(CornerError::Stopped),

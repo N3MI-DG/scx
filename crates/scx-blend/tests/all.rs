@@ -341,6 +341,7 @@ mod sc_smlib_blend;
 mod sc_step_round;
 mod sc_variable;
 mod sc_vertex_chamfer;
+mod screw_blade_cap_arc;
 mod seam_at_joint;
 mod seam_band;
 mod seam_neighbour;
