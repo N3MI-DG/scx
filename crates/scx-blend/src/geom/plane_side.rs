@@ -1202,10 +1202,10 @@ mod tests {
     /// and a bound read off its magnitude certified rounding residue as a sign: with a, b = 3,
     /// 7 the evaluator gave +4.4e-16 at the float above 3/10 (true -1.1e-16), with 5, 105
     /// -8.9e-16 at the float below 1/22 (true +1.4e-16), each exact zero outside the
-    /// enclosure. Now the enclosure holds the zero (the true height, `u (a + b) - a` with one
-    /// rounding, nonpositive at its lower end and nonnegative at its upper, both lines), and a
-    /// range ending at the binary64 quotient short of the zero (`[0, u0]` for 3/10, `[u0, 1]`
-    /// for 1/22) is no bracket: `None`.
+    /// enclosure. Now the enclosure holds the zero (the true height `u (a + b) - a`, signed
+    /// exactly, is nonpositive at its lower end and nonnegative at its upper) on both boundary
+    /// lines and an interior one, and a range ending at the binary64 quotient short of the
+    /// zero (`[0, u0]` for 3/10, `[u0, 1]` for 1/22) is no bracket: `None`.
     #[test]
     fn a_boundary_crossing_is_enclosed_where_its_line_cancels() {
         let plane = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
@@ -1215,7 +1215,12 @@ mod tests {
                 None,
             );
             let u0 = a / (a + b);
-            let height = |u: f64| u.mul_add(a + b, -a);
+            // `u (a + b) - a` exactly signed: the product split exactly, its high part
+            // within a factor 2 of `a` (Sterbenz: the difference is exact)
+            let height = |u: f64| {
+                let (p, e) = eft::two_prod(u, a + b);
+                (p - a) + e
+            };
             for v0 in [0.0, 1.0, 0.5] {
                 let all = Extent1d::new(0.0, 1.0).unwrap();
                 let u = boundary_root(&net, v0, plane, u0, all).unwrap();
