@@ -2740,7 +2740,7 @@ fn section(
             let onto = |v: &mut Vec3| {
                 let d = t.radius + v.dot(x0);
                 if d.abs() <= tol {
-                    *v = *v - x0 * d;
+                    *v -= x0 * d;
                 }
             };
             feet.iter_mut().for_each(onto);
@@ -2785,11 +2785,11 @@ fn section(
                     Closest::One(f) => crate::closed::constant2(f.at),
                     _ => None,
                 },
-                (Some(_), ..) => None,
                 (None, _, Some((c, Some(over)))) => {
                     pcurve_of(&c, s, over, cx.doc.resolution()).ok()
                 }
-                (None, ..) => None,
+                // a pole on a curved support, or no rail
+                _ => None,
             };
             let Some(pc) = pc else {
                 return Ok(Err(RollWhy::NotExact));
