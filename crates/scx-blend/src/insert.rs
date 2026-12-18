@@ -689,14 +689,6 @@ pub enum InsertError {
         /// Why.
         why: crate::SweptRefusal,
     },
-    /// A corner style asked at `vertex` ([`BlendOptions::corner_at`], row `PF5508`) that the
-    /// blend cannot resolve: the caller's to fix, refused before anything is built.
-    CornerPick {
-        /// The vertex.
-        vertex: VertexId,
-        /// Why.
-        why: CornerPickWhy,
-    },
     /// The chain ends on a face at a vertex of more than three edges: row `BL14g`.
     Crowded {
         /// The vertex.
@@ -1084,9 +1076,7 @@ impl InsertError {
                 ..
             }
             // the flat corner deleted, but its sides not meeting in one edge (row PF3962)
-            | Self::FlatCornerNoEdge { .. }
-            // a corner style picked where it does not resolve (row PF5508)
-            | Self::CornerPick { .. } => ErrorKind::Unsupported,
+            | Self::FlatCornerNoEdge { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -1150,7 +1140,6 @@ impl InsertError {
             Self::MixedRounds { .. } => "blend_mixed_rounds",
             Self::MixedOfFourEdges { .. } => "blend_mixed_of_four_edges",
             Self::TurnRefused { .. } => "blend_turn_refused",
-            Self::CornerPick { why, .. } => why.code(),
             Self::Crowded { .. } => "blend_crowded",
             Self::ViaSetback { .. } => "blend_via_setback",
             Self::WrapSeam { .. } => "blend_wrap_seam",
@@ -1235,7 +1224,6 @@ impl InsertError {
                 ..
             } => Some("PF1631"),
             Self::TurnRefused { .. } => Some("PT8b"),
-            Self::CornerPick { .. } => Some("PF5508"),
             Self::Geom {
                 cause: GeomError::NeedsFitter { .. },
                 ..
@@ -1329,9 +1317,6 @@ impl fmt::Display for InsertError {
                 after_roll(f, rolled.as_deref())
             }
             Self::TurnRefused { why, .. } => write!(f, "at the vertex: {why}"),
-            Self::CornerPick { why, .. } => {
-                write!(f, "the corner style asked at the vertex: {why}")
-            }
             Self::Crowded { .. } => write!(
                 f,
                 "the chain ends on a face at the vertex, a vertex of more than three edges (row BL14g)"
@@ -1655,8 +1640,6 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   the pass's own refusal its cause. A corner
 ///   on NURBS planes put on their planes (row `BL60`) whose flat pass is refused, or whose
 ///   flat corner does not close, answers its [`SetbackWhy::NotPlanar`], as before the row.
-/// - [`InsertError::CornerPick`] for a corner style asked at a vertex that does not resolve
-///   on `body` (row `PF5508`).
 /// - [`InsertError::Plan`] and [`InsertError::Geom`] for the plan's and the faces' causes;
 ///   [`InsertError::Fill`] for a setback corner's hole or fill refused other than by name;
 ///   [`InsertError::Unbounded`] for a rail with no certified bound.
@@ -1696,8 +1679,6 @@ pub fn blend_with(
     } else {
         opts
     };
-    // the corner styles resolved on the body as given, before any pass splits it (row PF5508)
-    corner_picks_checked(body, asks, opts)?;
     blend_given(body, asks, opts, cx)
         .map_err(|refused| cap_refused_as_too_large(body, asks, refused, cx))
         .map_err(|refused| match opts.named_fit {
@@ -2004,92 +1985,6 @@ pub(crate) fn blend_given(
     blend_picked_once(body, &once.asks, opts, cx)
         .map(|made| once.made_as_given(made))
         .map_err(|e| once.error_as_given(e))
-}
-
-/// Why a corner style asked at a vertex is refused ([`InsertError::CornerPick`], row
-/// `PF5508`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum CornerPickWhy {
-    /// The vertex is listed twice in [`BlendOptions::corner_at`].
-    Twice,
-    /// No blended edge ends at the vertex: there is no corner there to style.
-    NotACorner,
-    /// The rolling ball's corner is asked there along with a setback, which it does not read.
-    RollingBallSetback,
-}
-
-impl CornerPickWhy {
-    /// The stable code.
-    #[must_use]
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::Twice => "blend_corner_pick_twice",
-            Self::NotACorner => "blend_corner_pick_not_a_corner",
-            Self::RollingBallSetback => "blend_corner_pick_rolling_ball_setback",
-        }
-    }
-}
-
-impl fmt::Display for CornerPickWhy {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Twice => "the vertex is picked twice",
-            Self::NotACorner => "no blended edge ends there",
-            Self::RollingBallSetback => "the rolling ball's corner reads no setback asked there",
-        })
-    }
-}
-
-/// The corner styles asked per vertex, resolved on the body as given, before it is split or
-/// any edge consumed (row `PF5508`): each vertex in the body, listed once and an end of a
-/// blended edge; and no vertex whose style is the rolling ball's (its own or the blend's)
-/// with a setback asked there.
-///
-/// # Errors
-///
-/// [`PlanError::NoVertex`] for a vertex not in the body, else [`InsertError::CornerPick`].
-fn corner_picks_checked(
-    body: &Brep,
-    asks: &[BlendAsk],
-    opts: &BlendOptions,
-) -> Result<(), InsertError> {
-    let ends_at = |e: EdgeId, v: VertexId| body.edge(e).is_some_and(|x| x.ends().contains(&v));
-    for (k, pick) in opts.corner_at.iter().enumerate() {
-        let vertex = pick.vertex;
-        if body.vertex(vertex).is_none() {
-            return Err(InsertError::Plan(PlanError::NoVertex { vertex }));
-        }
-        let refuse = |why| Err(InsertError::CornerPick { vertex, why });
-        if opts.corner_at.iter().take(k).any(|p| p.vertex == vertex) {
-            return refuse(CornerPickWhy::Twice);
-        }
-        if !asks
-            .iter()
-            .flat_map(|a| &a.edges)
-            .any(|&e| ends_at(e, vertex))
-        {
-            return refuse(CornerPickWhy::NotACorner);
-        }
-    }
-    for s in &opts.setbacks {
-        let at: Vec<VertexId> = match (s.vertex, body.edge(s.edge)) {
-            (Some(v), _) => vec![v],
-            (None, Some(edge)) => edge.ends().to_vec(),
-            (None, None) => Vec::new(),
-        };
-        if let Some(&vertex) = at
-            .iter()
-            .find(|&&v| opts.corner_style(v) == crate::CornerChoice::RollingBall)
-            && s.distance.mm() > 0.0
-        {
-            return Err(InsertError::CornerPick {
-                vertex,
-                why: CornerPickWhy::RollingBallSetback,
-            });
-        }
-    }
-    Ok(())
 }
 
 /// [`blend_with`] on asks that pick each edge once.
@@ -8621,7 +8516,7 @@ fn saddle_first(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
-    let Some(saddle) = corner::saddle::saddle(body, plan, asks, opts) else {
+    let Some(saddle) = corner::saddle::saddle(body, plan, asks) else {
         return Ok(None);
     };
     // the asks split by edge: the odd edges first, each part keeping its ask's size and section
@@ -10864,15 +10759,6 @@ fn refuse_corners(
                 return Err(InsertError::TurnRefused {
                     vertex: *vertex,
                     why: *why,
-                });
-            }
-            CornerRoute::RollingBallRefused(why) => {
-                return Err(InsertError::Fill {
-                    vertex: *vertex,
-                    cause: FillError::RollingBall {
-                        vertex: *vertex,
-                        why: *why,
-                    },
                 });
             }
             CornerRoute::ViaSetback { .. }
@@ -23127,8 +23013,7 @@ impl scx_brep::Located for InsertError {
             | Self::Crowded { vertex }
             | Self::WrapSeam { vertex }
             | Self::Rib { vertex }
-            | Self::NearStraight { vertex, .. }
-            | Self::CornerPick { vertex, .. } => vertex.loci(),
+            | Self::NearStraight { vertex, .. } => vertex.loci(),
             Self::NoHeight { vertex, at } => [vertex.loci(), at.loci()].concat(),
             Self::CliffTouch { vertex, cliff } => [vertex.loci(), cliff.loci()].concat(),
             Self::RailsCross { vertex, edges, .. }

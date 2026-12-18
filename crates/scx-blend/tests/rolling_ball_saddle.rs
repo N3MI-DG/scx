@@ -5,12 +5,6 @@
 //! The pin refuses the corner (`CornerUnsupported`); the setback corner stays the default
 //! (`tests/setback_saddle.rs`).
 //!
-//! **Refused since row `PF5508`** (Brett D65 12-18): the rolling ball's corner is refused by
-//! name where a sharp edge of the rounds' convexity enters it, and here: the closing's sheets
-//! meet its cylinders at about 54 degrees, the sharp edges carried on into the corner. The
-//! build below (25 faces, the volume to the corner term, PF5190) is no longer reached; the
-//! corner term is kept as the truth for an explicitly creased option, should Brett ask one.
-//!
 //! **Faces.** 12 planes, 3 rounds each cut at its setback and its last piece up to the
 //! corner's cut (two faces of one cylinder), 6 pipe sheets and the corner sphere: 25.
 //!
@@ -39,17 +33,19 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI};
 
-use scx_blend::rolling_corner::RollingBallWhy;
-use scx_blend::{BlendAsk, BlendOptions, CornerChoice, FillError, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, CornerChoice, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
-use scx_num::budget::Stop;
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
@@ -119,7 +115,19 @@ fn edge(body: &Brep, a: Point3, b: Point3) -> EdgeId {
         .map_or_else(|| panic!("no edge {a:?} {b:?}"), scx_brep::Edge::id)
 }
 
-fn rolled(body: &Brep, r: f64) -> Result<scx_blend::Blended, InsertError> {
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn rolled(body: &Brep, r: f64) -> Brep {
     let at = p(25.0, 25.0, 20.0);
     let asks: Vec<BlendAsk> = [p(25.0, 25.0, 0.0), p(25.0, 0.0, 20.0), p(50.0, 25.0, 20.0)]
         .into_iter()
@@ -134,6 +142,9 @@ fn rolled(body: &Brep, r: f64) -> Result<scx_blend::Blended, InsertError> {
         ..BlendOptions::default()
     };
     with_cx(|cx| blend_with(body, &asks, &opts, cx))
+        .unwrap()
+        .done
+        .body
 }
 
 // ---- the corner term, from the closing's geometry (unit radius; module docs) ----
@@ -351,29 +362,52 @@ fn corner_term() -> f64 {
     (3.0 * (cyl + 2.0 * sheet) + sphere) / 3.0
 }
 
-/// The rolling ball's corner asked at the saddle (three concave rounds, the three convex
-/// edges between them sharp) is refused by name before anything is built (Brett D65 12-18):
-/// the exact closing's sheets meet its cylinders at about 54 degrees, the sharp edges carried
-/// on into the corner. The setback corner stays the default there
-/// (`tests/setback_saddle.rs`). The closing's corner term is kept, derived independently, as
-/// the truth for an explicitly creased option should one be asked.
+fn faces_by_kind(b: &Brep) -> [usize; 4] {
+    let mut n = [0; 4];
+    for f in b.faces() {
+        let i = match f.surface() {
+            Surface::Plane(_) => 0,
+            Surface::Cylinder(_) => 1,
+            Surface::Sphere(_) => 2,
+            _ => 3,
+        };
+        n[i] += 1;
+    }
+    n
+}
+
 #[test]
-fn three_concave_rounds_at_the_saddle_refuse_the_rolling_ball() {
+fn three_concave_rounds_meet_in_the_rolling_balls_corner() {
     let c = corner_term();
     // the closing's corner takes a little off the three rounds run on to the vertex
     assert!(c < 0.0 && c > -0.01, "corner term {c}");
     let body = three_square();
     for r in [1.0, 2.0, 3.0] {
-        match rolled(&body, r) {
-            Err(InsertError::Fill {
-                vertex,
-                cause:
-                    FillError::RollingBall {
-                        why: RollingBallWhy::SharpEdge,
-                        ..
-                    },
-            }) => assert_eq!(body.vertex(vertex).unwrap().point(), p(25.0, 25.0, 20.0)),
-            other => panic!("r = {r}: {other:?}"),
-        }
+        let name = format!("r = {r}");
+        let b = rolled(&body, r);
+        // 12 planes; 3 rounds, each in two pieces of one cylinder; the sphere; 6 sheets
+        assert_eq!(faces_by_kind(&b), [12, 6, 1, 6], "{name}");
+        let want = 50_000.0 + 70.0 * (1.0 - PI / 4.0) * r * r + c * r * r * r;
+        let got = vol(&b);
+        assert!(
+            (got - want).abs() < 1e-6,
+            "{name}: {got} against {want} (c = {c})"
+        );
+        with_cx(|cx| {
+            let rep = scx_check::check(&b, cx, Scope::Full).unwrap();
+            assert_eq!(rep.class, Class::Solid, "{name}");
+            // open (PF5190): at the three rail ends `X` the sheets close to a point where the
+            // pipe passes its ridge's focus, and their creases with the cylinders leave `X`
+            // as `theta^(3/2)` (no finite radius there); the check names just those: the six
+            // sheets' folds, the three sharp edges' speed and the six creases' radius at `X`
+            let at_x = |f: &String| {
+                (f.starts_with("SurfaceFlaw") && f.contains("Folds"))
+                    || (f.starts_with("CurveShape")
+                        && (f.contains("Speed") || f.contains("Radius")))
+            };
+            let list: Vec<String> = rep.list.iter().map(|f| format!("{f:?}")).collect();
+            assert_eq!(list.len(), 15, "{name}: {list:?}");
+            assert!(list.iter().all(at_x), "{name}: {list:?}");
+        });
     }
 }
