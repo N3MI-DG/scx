@@ -360,7 +360,6 @@ diff!(
 diff!(
     gu_best_fit_plane,
     recorded,
-    pin_defect = crate::pin_defects::gu_best_fit_plane,
     |pts: Pts, tol: f64| {
         let p: Vec<XP> = pts.0.iter().map(|&q| xpt(q)).collect();
         xfit::best_fit_plane(&p, tol).ok().map(|f| -> FitOut {

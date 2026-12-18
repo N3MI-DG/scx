@@ -2707,14 +2707,15 @@ pub fn gu_parallelogram_cross_vectors() -> PinDefect<(V, V, f64), Option<(XV3, X
     }
 }
 
-/// `best_fit_plane` where the pin's gap misses the points below the plane.
+/// `best_fit_plane`'s truth check, which the point-set defects below use.
 ///
-/// `smgu_BestFitPlaneToPoints` keeps the largest signed distance `n · (p - c)`, so a set
-/// bent to one side of its plane passes for planar however far it bends below; scx keeps
-/// the largest absolute one. The check: scx's gap is the largest `|n · (p - c)|` over the
-/// points for scx's own point and normal, the set is "Planar" exactly when that gap is
-/// within the tolerance, and everything else (point, normal, centroid gap) is the pin's
-/// to the bit, since the defect is in the gap alone.
+/// `smgu_BestFitPlaneToPoints` kept the largest signed distance `n · (p - c)` up to pin
+/// 3c52d2d4a3, so a set bent to one side of its plane passed for planar however far it
+/// bent below; scx keeps the largest absolute one, and the pin does too since #33700
+/// (pin 6ead6f50ca), so `gu_best_fit_plane` itself now agrees with the pin on every input.
+/// The check: scx's gap is the largest `|n · (p - c)|` over the points for scx's own point
+/// and normal, the set is "Planar" exactly when that gap is within the tolerance, and the
+/// largest signed distance differs from it.
 /// `bug:best-fit-plane-ignores-points-below`.
 pub fn gu_best_fit_plane() -> PinDefect<(Pts, f64), Option<FitOut>> {
     PinDefect {
