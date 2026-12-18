@@ -5134,3 +5134,49 @@ fn a_piece_too_narrow_to_cut_leaves_the_pieces_under_it_to_meet_the_aim() {
     assert_eq!((reached.lower, reached.upper), (0.0, 1.0));
     assert_eq!(budget.used(), 4, "the four ends alone");
 }
+
+/// `d = 0` on `[0, 1]`, every piece there bounded by `0.75` however it is cut (a bound
+/// at rounding that never falls), beside `[2, next_up(2)]` bounded by 1 (row PF5628).
+struct Stalled;
+
+impl Field for Stalled {
+    type Mark = ();
+    fn at(&self, _: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        Ok((
+            Bracket {
+                lower: 0.0,
+                upper: 0.0,
+            },
+            (),
+        ))
+    }
+    fn over(&self, a: (f64, ()), _: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(if a.0 >= 2.0 { 1.0 } else { 0.75 })
+    }
+}
+
+/// Held under a narrow piece's bound, a search whose pieces keep their bound over the
+/// allowance however they are cut, and whose lower end never rises, ends undecided once
+/// its work has doubled without getting on ([`Held`]), not on the budget (row PF5628: a
+/// join's column on a curved wall ran ten million units so).
+#[test]
+fn a_held_search_that_stops_getting_on_ends_undecided() {
+    let stop = Stop::new();
+    let mut budget = Budget::new(10_000_000);
+    let got = search_from(
+        &Stalled,
+        &[&[0.0, 1.0][..], &[2.0, 2.0f64.next_up()][..]],
+        None,
+        Aim::Against(0.5),
+        &mut budget,
+        &stop,
+    );
+    let Err(GapError::Undecided { reached, why }) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(why, Short::Precision);
+    assert_eq!((reached.lower, reached.upper), (0.0, 1.0));
+    // the four ends, then cuts until the work has doubled: 4 more
+    assert_eq!(budget.used(), 8, "{} units", budget.used());
+}

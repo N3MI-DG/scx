@@ -727,6 +727,29 @@ struct Search<F: Field> {
     watch: Option<(Aim, Option<(Bracket, f64)>)>,
     /// Where set, a carried run's check that its bracket narrows ([`Narrowing`]).
     narrowing: Option<Narrowing>,
+    /// The budget's units used when the search began.
+    began: u64,
+    /// Once the bracket's upper end is held ([`Search::run`]), the check that the search
+    /// still gets on toward a lower end that meets the aim ([`Held`]).
+    held: Option<Held>,
+}
+
+/// A held search's guard (row PF5628): once no piece left is bounded above an upper end no
+/// cut lowers, the aim is met, if at all, by a lower end rising toward the largest bound
+/// left. Each time the work since the search began has doubled, the search must have got
+/// on: that largest bound fallen or the lower end risen since the last time, else it ends
+/// [`Short::Precision`], as [`Narrowing`] ends a bracket that stopped narrowing. A piece
+/// bounded at rounding over the allowance is cut into pieces bounded the same (a join's
+/// column on a curved wall held every bound at 1.0000000135e-5 against an allowance of
+/// 1.0000000107e-5 through ten million units); a piece holding a lower end past it gives
+/// one up as its top pieces are cut, which costs no more than the work that made them.
+#[derive(Clone, Copy)]
+struct Held {
+    /// The budget's units used at which the search is next compared.
+    next: u64,
+    /// The largest bound left and the lower end when last compared.
+    largest: f64,
+    lower: f64,
 }
 
 /// A carried run's guard ([`staged`], row PF3550): each time the work since the search
@@ -767,6 +790,7 @@ impl<F: Field> Search<F> {
             lower = (b.lower, t);
             upper_pts = b.upper;
         }
+        let began = budget.used();
         let stuck = f64::NEG_INFINITY;
         let mut heap = BinaryHeap::new();
         for cuts in runs {
@@ -819,6 +843,8 @@ impl<F: Field> Search<F> {
             heap,
             watch: None,
             narrowing: None,
+            began,
+            held: None,
         })
     }
 
@@ -838,6 +864,8 @@ impl<F: Field> Search<F> {
             heap,
             watch,
             narrowing,
+            began,
+            held: held_since,
         } = self;
         loop {
             let top = heap
@@ -888,6 +916,30 @@ impl<F: Field> Search<F> {
                 };
                 if !aim.met(best) {
                     return Err(undecided(Short::Precision));
+                }
+                // perf: none; the search ends where it stopped getting on ([`Held`]), not
+                // later on the budget.
+                let used = budget.used();
+                let next = used.saturating_add(used.saturating_sub(*began).max(1));
+                match held_since {
+                    None => {
+                        *held_since = Some(Held {
+                            next,
+                            largest,
+                            lower: lower.0,
+                        });
+                    }
+                    Some(h) if used >= h.next => {
+                        if largest >= h.largest && lower.0 <= h.lower {
+                            return Err(undecided(Short::Precision));
+                        }
+                        *h = Held {
+                            next,
+                            largest,
+                            lower: lower.0,
+                        };
+                    }
+                    Some(_) => {}
                 }
             }
             if let Some(n) = narrowing
