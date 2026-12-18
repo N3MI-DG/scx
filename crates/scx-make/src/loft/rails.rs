@@ -60,6 +60,7 @@ use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
@@ -689,11 +690,17 @@ pub(super) struct Railed<'a> {
     /// The planes the stations keep ([`side_planes`]): none for three or more rails.
     planes: Vec<SidePlane>,
     res: f64,
+    /// The larger of the resolution and the loft's tolerance: how far two rails meeting on
+    /// the skin may ask for different points ([`Railed::meetings`]).
+    within: f64,
     /// The rails held through a section's point past the resolution.
     held: Vec<RailHeld>,
     /// One rail, guiding each section at its middle: the stations move with it
     /// ([`guided_at_the_middles`]).
     centred: bool,
+    /// For a closed loop, per span, how far each rail's `u` goes round it ([`Railed::ways`]),
+    /// decided once before any station is built.
+    ways: Vec<Vec<f64>>,
 }
 
 /// What a [`Railed`] is made of, past its anchors.
@@ -710,6 +717,8 @@ pub(super) struct Parts<'a> {
     /// The sections met: two rails within the resolution on one of these is refused.
     pub(super) sections: usize,
     pub(super) res: f64,
+    /// The larger of the resolution and the loft's tolerance ([`Reach::within`]).
+    pub(super) within: f64,
     /// The rails held through a section's point past the resolution.
     pub(super) held: Vec<RailHeld>,
 }
@@ -819,6 +828,7 @@ impl<'a> Railed<'a> {
                 closed: true,
                 sections: plan.placed.len(),
                 res: reach.res,
+                within: reach.within,
                 held,
             },
             &plan.curves,
@@ -840,6 +850,7 @@ impl<'a> Railed<'a> {
             closed,
             sections,
             res,
+            within,
             held,
         } = parts;
         for (r, a) in anchors.iter().enumerate() {
@@ -869,7 +880,7 @@ impl<'a> Railed<'a> {
             Vec::new()
         };
         let centred = guided_at_the_middles(&plain, &v, &anchors, sections, size)?;
-        Ok(Self {
+        let mut railed = Self {
             rails,
             crossed,
             plain,
@@ -882,62 +893,125 @@ impl<'a> Railed<'a> {
             size,
             planes,
             res,
+            within,
             held,
             centred,
-        })
+            ways: Vec::new(),
+        };
+        if railed.closed {
+            let spans = railed.v.len().saturating_sub(1);
+            railed.ways = (0..spans)
+                .map(|span| railed.ways(span))
+                .collect::<Result<_, _>>()?;
+            for span in 0..spans {
+                railed.meetings(span)?;
+            }
+        }
+        Ok(railed)
     }
 
     /// How far each rail's `u` goes round the closed loop across `span`, signed, chosen for all
     /// the rails together ([`turns`], PF5446): where the rails come round the far section in the
     /// order they leave the near one, every rail takes the one whole turn that keeps that order
-    /// throughout and moves the rails least (each the shorter way where those keep the order),
-    /// two such turns moving them equally told apart by the rails themselves
-    /// ([`Railed::off_rails`]); where they come round in another order, each goes the shorter
-    /// way (the pin's `interpolate_g`) and the warp refuses a station they fold. The choice does
-    /// not depend on the order the rails are given in.
+    /// throughout and moves the rails least (each the shorter way where those keep the order);
+    /// where they come round in another order, each goes the shorter way (the pin's
+    /// `interpolate_g`), and where they meet on the skin they must ask for one point
+    /// ([`Railed::meetings`]). Two turns moving the rails equally (within where the rails meet
+    /// the sections), or a rail in another order half a loop on, are refused by name: nothing
+    /// in the rails' ends says which way the sections turn. The choice does not depend on the
+    /// order the rails are given in, nor on the sections' seams.
     fn ways(&self, span: usize) -> Result<Vec<f64>, LoftError> {
         let bad = LoftError::Refused(LoftRefusal::Guide { wire: span });
         let n = self.pieces as f64;
-        let ends = self
-            .anchors
-            .iter()
-            .map(|a| Some((a.get(span)?.u, a.get(span + 1)?.u)))
-            .collect::<Option<Vec<_>>>()
-            .ok_or(bad)?;
-        match turns(&ends, n) {
-            Turns::One(d) => Ok(d),
-            Turns::Crossed => Ok(ends.iter().map(|&(u0, u1)| around(u0, u1, n)).collect()),
-            Turns::Tie(a, b) => {
-                let (da, db) = (self.off_rails(span, &a)?, self.off_rails(span, &b)?);
-                if (da - db).abs() <= self.res {
-                    Err(LoftError::Refused(LoftRefusal::Guide { wire: span }))
-                } else if da < db {
-                    Ok(a)
-                } else {
-                    Ok(b)
-                }
+        let mut ends = Vec::with_capacity(self.anchors.len());
+        let mut slack = Vec::with_capacity(self.anchors.len());
+        for a in &self.anchors {
+            let (Some(a0), Some(a1)) = (a.get(span), a.get(span + 1)) else {
+                return Err(bad);
+            };
+            ends.push((a0.u, a1.u));
+            slack.push(self.u_slack(span, a0.u)? + self.u_slack(span + 1, a1.u)?);
+        }
+        match turns(&ends, &slack, n) {
+            Turns::One(d) | Turns::Crossed(d) => Ok(d),
+            Turns::Tie(..) | Turns::Half(_) => {
+                Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }))
             }
         }
     }
 
-    /// How far the points the rails would guide half way across `span`, going `ways` round the
-    /// loop, are from the rails' own middles there, summed: the geometry that tells two whole
-    /// turns of [`turns`] moving the rails equally apart.
-    fn off_rails(&self, span: usize, ways: &[f64]) -> Result<f64, LoftError> {
-        let bad = LoftError::Refused(LoftRefusal::Guide { wire: span });
-        let (Some(&v0), Some(&v1)) = (self.v.get(span), self.v.get(span + 1)) else {
-            return Err(bad);
+    /// How far the `u` of a rail meeting section `k` at `u` may be off: the resolution over
+    /// the section's speed there (the faster side at a corner), none where it has no speed.
+    fn u_slack(&self, k: usize, u: f64) -> Result<f64, LoftError> {
+        let Some(&v) = self.v.get(k) else {
+            return Err(LoftError::Refused(LoftRefusal::Guide { wire: k }));
         };
-        let row = self.row(0.5 * (v0 + v1))?;
-        let mut off = 0.0;
-        for ((rail, anchors), &d) in self.rails.iter().zip(&self.anchors).zip(ways) {
-            let (Some(a0), Some(a1)) = (anchors.get(span), anchors.get(span + 1)) else {
-                return Err(bad);
-            };
-            let at = point_at(&row, (a0.u + 0.5 * d).rem_euclid(self.pieces as f64))?;
-            off += at.distance(point_at(rail, 0.5 * (a0.t + a1.t))?);
+        let row = self.row(v)?;
+        let speed = |side: Approach| -> Result<f64, LoftError> {
+            let [_, d] = row.derivs::<2>(u.clamp(row.domain().min(), row.domain().max()), side)?;
+            Ok(Vec3::new(d[0], d[1], d[2]).length())
+        };
+        let fastest = speed(Approach::Above)?.max(speed(Approach::Below)?);
+        Ok(if fastest > 0.0 && fastest.is_finite() {
+            self.res / fastest
+        } else {
+            0.0
+        })
+    }
+
+    /// Checks where two rails' guided points meet across `span` (rails in another order round
+    /// the far section than the near one, D1 of PF5446): each pair's `u` differ by an affine
+    /// amount `a + f b`, so they meet at the fractions `f` in `(0, 1)` where it is a whole
+    /// number of loops, read straight off. At each the two rails must ask for one point, within
+    /// [`Railed::within`]: a station cannot put one point of it in two places. The stations the
+    /// guide builds meet the warp's own refusals (rails in line, too close, folds) and the
+    /// final body its rail certificates; these meetings are checked whether or not a station
+    /// falls on them.
+    ///
+    /// # Errors
+    ///
+    /// [`LoftRefusal::RailsMeetApart`] for two rails asking for points farther apart.
+    fn meetings(&self, span: usize) -> Result<(), LoftError> {
+        let Some(ways) = self.ways.get(span) else {
+            return Ok(());
+        };
+        let n = self.pieces as f64;
+        let mut at: Vec<(f64, [usize; 2])> = Vec::new();
+        for (i, (ai, &di)) in self.anchors.iter().zip(ways).enumerate() {
+            for (j, (aj, &dj)) in self.anchors.iter().zip(ways).enumerate().skip(i + 1) {
+                let (Some(pi), Some(pj)) = (ai.get(span), aj.get(span)) else {
+                    continue;
+                };
+                let (a, b) = (pi.u - pj.u, di - dj);
+                if b == 0.0 {
+                    continue;
+                }
+                let (lo, hi) = if b > 0.0 { (a, a + b) } else { (a + b, a) };
+                let mut k = (lo / n).floor();
+                while k * n <= hi {
+                    let f = (k * n - a) / b;
+                    if f > 0.0 && f < 1.0 {
+                        at.push((f, [i, j]));
+                    }
+                    k += 1.0;
+                }
+            }
         }
-        Ok(off)
+        for (f, [i, j]) in at {
+            let p = self.placing(span, f)?;
+            let (Some(qi), Some(qj)) = (p.targets.get(i), p.targets.get(j)) else {
+                continue;
+            };
+            let apart = qi.distance(*qj);
+            if !(apart <= self.within) {
+                return Err(LoftError::Refused(LoftRefusal::RailsMeetApart {
+                    span,
+                    at: f,
+                    rails: [i, j],
+                }));
+            }
+        }
+        Ok(())
     }
 
     /// The plain loft's row at `v`.
@@ -962,7 +1036,11 @@ impl<'a> Railed<'a> {
             .normalized()
             .ok_or(LoftError::Refused(LoftRefusal::Turning { span }))?;
         let count = self.crossed.len();
-        let ways = self.closed.then(|| self.ways(span)).transpose()?;
+        let ways = if self.closed {
+            Some(self.ways.get(span).ok_or(bad)?)
+        } else {
+            None
+        };
         let (mut us, mut ts, mut targets) = (
             Vec::with_capacity(count),
             Vec::with_capacity(count),
@@ -1152,67 +1230,149 @@ fn around(u0: f64, u1: f64, n: f64) -> f64 {
 /// How the rails go round a closed loop across a span ([`turns`]).
 #[derive(Debug, PartialEq)]
 enum Turns {
-    /// Each rail's travel, in the rails' order.
+    /// Each rail's travel, in the rails' order: the rails keep their order round the loop.
     One(Vec<f64>),
-    /// Two whole turns moving the rails equally: each one's travels, in the rails' order.
+    /// The rails keep their order, but two whole turns move them equally, or too nearly so
+    /// for where they meet the sections to tell: each one's travels, in the rails' order.
     Tie(Vec<f64>, Vec<f64>),
     /// The rails come round the far end in another order than round the near one, or two meet
-    /// at an end.
-    Crossed,
+    /// at an end: each rail's shorter way, in the rails' order.
+    Crossed(Vec<f64>),
+    /// As [`Turns::Crossed`], but this rail goes half a loop round (within where it meets the
+    /// sections): it has no shorter way.
+    Half(usize),
+}
+
+/// Whether the exact value `x` is above (`1`), below (`-1`) or within `slack` of zero (`0`).
+fn sign_beyond(x: &Expansion, slack: f64) -> i32 {
+    if x.sub(&Expansion::of(slack)).sign() > 0 {
+        1
+    } else if x.add(&Expansion::of(slack)).sign() < 0 {
+        -1
+    } else {
+        0
+    }
 }
 
 /// How far each rail goes round a closed loop of `n` pieces from `u0` to `u1` (`ends`, per
 /// rail), all chosen together so the rails never pass one another (PF5446). Sorted by where
 /// they leave, the rails' arrivals are unwrapped in that cyclic order, each the first beyond
 /// the one before; they keep the order only if the last is within a loop of the first, and
-/// every way that keeps it is then this one moved a whole number of loops. Of those the one
-/// with the least total squared travel is taken: each rail's shorter way whenever those keep
-/// the order. The answer is the same for the rails in any order.
-fn turns(ends: &[(f64, f64)], n: f64) -> Turns {
-    let mut order: Vec<(f64, f64, usize)> = ends
+/// every way that keeps it is then this one moved a whole number `k` of loops. Of those the
+/// one with the least total squared travel is taken: each rail's shorter way whenever those
+/// keep the order.
+///
+/// With `m` rails of travels `d` (at `k = 0`) the cost of `k + 1` less that of `k` is `n`
+/// times `2 sum(d) + m (2k + 1) n`, increasing in `k`; its sign is read exactly
+/// ([`Expansion`]) on the travels as whole loops plus the ends' own values, so it does not
+/// hang on the order a rounded sum is taken in. `slack` (per rail, by the rails' order; none
+/// given is none) bounds how far each rail's travel may be off through where it meets the
+/// sections: a sign within twice their sum of zero is not decided, a [`Turns::Tie`]. Rails
+/// in another order each go the shorter way, but one within its slack of half a loop has
+/// none ([`Turns::Half`]). The answer is the same for the rails in any order.
+fn turns(ends: &[(f64, f64)], slack: &[f64], n: f64) -> Turns {
+    let slack_of = |r: usize| slack.get(r).copied().unwrap_or(0.0);
+    // (leaves, arrives, whole loops added to the arrival, rail)
+    let mut order: Vec<(f64, f64, i64, usize)> = ends
         .iter()
         .enumerate()
-        .map(|(r, &(u0, u1))| (u0.rem_euclid(n), u1.rem_euclid(n), r))
+        .map(|(r, &(u0, u1))| (u0.rem_euclid(n), u1.rem_euclid(n), 0, r))
         .collect();
-    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
-    let mut travel = vec![0.0; ends.len()];
-    let (mut first, mut last): (Option<f64>, Option<(f64, f64)>) = (None, None);
-    for &(s, t, r) in &order {
+    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.3.cmp(&b.3)));
+    let mut crossed = false;
+    let mut first: Option<f64> = None;
+    let mut last: Option<(f64, f64)> = None;
+    for item in &mut order {
+        let (s, t) = (item.0, item.1);
         let e = match last {
             None => t,
             Some((s_before, e_before)) => {
                 if s <= s_before {
-                    return Turns::Crossed;
+                    crossed = true;
+                    break;
                 }
-                let e = t + n * ((e_before - t) / n).ceil();
+                let loops = ((e_before - t) / n).ceil();
+                let e = t + n * loops;
                 if e <= e_before {
-                    return Turns::Crossed;
+                    crossed = true;
+                    break;
                 }
+                // Whole loops of a loop's length at most a few rails long: exact.
+                item.2 = loops as i64;
                 e
             }
         };
         let e0 = *first.get_or_insert(e);
         if e >= e0 + n {
-            return Turns::Crossed;
+            crossed = true;
+            break;
         }
         last = Some((s, e));
-        if let Some(x) = travel.get_mut(r) {
-            *x = e - s;
+    }
+    if crossed {
+        let mut ways = vec![0.0; ends.len()];
+        for (r, &(u0, u1)) in ends.iter().enumerate() {
+            let (s, t) = (u0.rem_euclid(n), u1.rem_euclid(n));
+            let d = Expansion::difference(t, s);
+            for c in [-n, 0.0, n] {
+                let y = d.add(&Expansion::of(c));
+                if sign_beyond(&y.sub(&Expansion::of(0.5 * n)), slack_of(r)) == 0
+                    || sign_beyond(&y.add(&Expansion::of(0.5 * n)), slack_of(r)) == 0
+                {
+                    return Turns::Half(r);
+                }
+            }
+            if let Some(w) = ways.get_mut(r) {
+                *w = around(s, t, n);
+            }
+        }
+        return Turns::Crossed(ways);
+    }
+    let m = ends.len();
+    if m == 0 {
+        return Turns::One(Vec::new());
+    }
+    // The exact sum of the travels at `k = 0`, and its bound through the ends.
+    let mut sum = Expansion::of(0.0);
+    let mut bound = 0.0;
+    for &(s, t, loops, r) in &order {
+        sum = sum
+            .add(&Expansion::difference(t, s))
+            .add(&Expansion::of(n * loops as f64));
+        bound += slack_of(r);
+    }
+    // The cost of `k + 1` less that of `k`, over `n`: `2 sum + m (2k + 1) n`, exact for the
+    // few whole loops near the least cost.
+    let step = |k: i64| {
+        sum.add(&sum)
+            .add(&Expansion::of(m as f64 * (2 * k + 1) as f64 * n))
+    };
+    let side = |k: i64| sign_beyond(&step(k), 2.0 * bound);
+    // Start at the rounded least cost and walk to the first `k` whose step is not down.
+    let rough = sum.quotient(&Expansion::of(m as f64 * n));
+    let mut k = (-rough).floor() as i64;
+    for _ in 0..8 {
+        if side(k) < 0 {
+            k += 1;
+        } else if side(k - 1) >= 0 {
+            k -= 1;
+        } else {
+            break;
         }
     }
-    let m = ends.len().max(1) as f64;
-    // The whole turn `k` minimising the sum of `(d + k n)^2`: about `-mean(d) / n`.
-    let best = -travel.iter().sum::<f64>() / (m * n);
-    let below = best.floor();
-    let moved = |k: f64| travel.iter().map(|d| d + k * n).collect::<Vec<_>>();
-    let x = best - below;
-    // The sum is a quadratic in `k`: its two whole neighbours tie only at `x = 1/2`.
-    if (x - 0.5).abs() <= 1e-9 {
-        Turns::Tie(moved(below), moved(below + 1.0))
-    } else if x < 0.5 {
-        Turns::One(moved(below))
+    let moved = |k: i64| {
+        let mut out = vec![0.0; m];
+        for &(s, t, loops, r) in &order {
+            if let Some(x) = out.get_mut(r) {
+                *x = (t - s) + n * (loops + k) as f64;
+            }
+        }
+        out
+    };
+    if side(k) == 0 {
+        Turns::Tie(moved(k), moved(k + 1))
     } else {
-        Turns::One(moved(below + 1.0))
+        Turns::One(moved(k))
     }
 }
 
@@ -1445,6 +1605,7 @@ fn turn_map(
 
 #[cfg(test)]
 mod tests {
+    use scx_num::expansion::Expansion;
     use scx_num::fmath;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
@@ -1673,15 +1834,15 @@ mod tests {
     // for either order of the two.
     #[test]
     fn rails_turn_together_whatever_order_they_are_given_in() {
-        assert_eq!(one(turns(&[(0.0, 1.5), (1.0, 1.0)], 4.0)), [-2.5, 0.0]);
-        assert_eq!(one(turns(&[(1.0, 1.0), (0.0, 1.5)], 4.0)), [0.0, -2.5]);
+        assert_eq!(one(turns(&[(0.0, 1.5), (1.0, 1.0)], &[], 4.0)), [-2.5, 0.0]);
+        assert_eq!(one(turns(&[(1.0, 1.0), (0.0, 1.5)], &[], 4.0)), [0.0, -2.5]);
         // Four rails on a loop of 16, one crossing the seam backwards, two the other way: every
         // order gives each rail the same travel, and the rails never pass one another.
         let ends = [(0.5, 15.2), (4.0, 3.0), (7.5, 9.0), (12.0, 13.0)];
-        let want = one(turns(&ends, 16.0));
+        let want = one(turns(&ends, &[], 16.0));
         for o in orders(4) {
             let given: Vec<(f64, f64)> = o.iter().map(|&r| ends[r]).collect();
-            let got = one(turns(&given, 16.0));
+            let got = one(turns(&given, &[], 16.0));
             for (k, &r) in o.iter().enumerate() {
                 assert!(
                     (got[k] - want[r]).abs() < 1e-12,
@@ -1714,14 +1875,14 @@ mod tests {
     fn rails_keeping_their_order_the_short_way_go_the_short_way() {
         let ends = [(0.2, 3.8), (1.0, 1.3), (2.5, 2.2)];
         let short: Vec<f64> = ends.iter().map(|&(a, b)| around(a, b, 4.0)).collect();
-        let got = one(turns(&ends, 4.0));
+        let got = one(turns(&ends, &[], 4.0));
         assert!(
             got.iter().zip(&short).all(|(g, s)| (g - s).abs() < 1e-12),
             "{got:?}"
         );
-        let want = one(turns(&[(0.0, 1.5), (1.0, 1.0)], 4.0));
+        let want = one(turns(&[(0.0, 1.5), (1.0, 1.0)], &[], 4.0));
         for (a, b) in [(0.7, 0.0), (0.0, 2.3), (3.1, 1.9)] {
-            let got = one(turns(&[(a, 1.5 + b), (1.0 + a, 1.0 + b)], 4.0));
+            let got = one(turns(&[(a, 1.5 + b), (1.0 + a, 1.0 + b)], &[], 4.0));
             for (g, w) in got.iter().zip(&want) {
                 let k = (g - w - (b - a)) / 4.0;
                 assert!((k - k.round()).abs() < 1e-12, "{a} {b}: {got:?}");
@@ -1731,14 +1892,99 @@ mod tests {
     }
 
     // Rails arriving in another order (two swapping places), or meeting at an end, are left
-    // to go the shorter way, for the warp to build them meeting on the skin or refuse the
-    // station they fold; one rail half a loop on is a tie for the rails themselves to settle.
+    // to go the shorter way, for the skin to build them meeting (one point asked for there)
+    // or the warp to refuse the station they fold; one rail of those half a loop on has no
+    // shorter way, nor has one keeping its order alone half a loop on (two turns tie).
     #[test]
     fn rails_swapping_places_or_half_a_loop_on_are_not_turned_together() {
         let swap = [(0.0, 1.0), (1.0, 0.0), (2.0, 2.0), (3.0, 3.0)];
-        assert_eq!(turns(&swap, 4.0), Turns::Crossed);
-        assert_eq!(turns(&[(0.0, 1.0), (2.0, 1.0)], 4.0), Turns::Crossed);
-        assert_eq!(turns(&[(0.0, 2.0)], 4.0), Turns::Tie(vec![-2.0], vec![2.0]));
-        assert_eq!(turns(&[], 4.0), Turns::One(Vec::new()));
+        assert_eq!(
+            turns(&swap, &[], 4.0),
+            Turns::Crossed(vec![1.0, -1.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            turns(&[(0.0, 1.0), (2.0, 1.0)], &[], 4.0),
+            Turns::Crossed(vec![1.0, -1.0])
+        );
+        // Two swapping, a third half a loop on (3.5 to 1.5): whichever seam the loop has.
+        for seam in [0.0, 0.5, 1.0, 3.25] {
+            let at = |u: f64| (u + seam).rem_euclid(4.0);
+            let ends = |late: f64| {
+                [
+                    (at(0.0), at(1.0)),
+                    (at(1.0), at(0.0)),
+                    (at(2.0), at(2.0)),
+                    (at(3.5), at(1.5) + late),
+                ]
+            };
+            assert_eq!(turns(&ends(0.0), &[], 4.0), Turns::Half(3), "{seam}");
+            // ... and within the slack of where it meets the sections; past it, the shorter way.
+            let slack = [0.0, 0.0, 0.0, 2e-7];
+            assert_eq!(turns(&ends(1e-7), &slack, 4.0), Turns::Half(3), "{seam}");
+            match turns(&ends(1e-7), &[], 4.0) {
+                Turns::Crossed(d) => assert!((d[3] + 2.0 - 1e-7).abs() < 1e-12, "{seam}: {d:?}"),
+                other => panic!("{seam}: {other:?}"),
+            }
+        }
+        assert_eq!(
+            turns(&[(0.0, 2.0)], &[], 4.0),
+            Turns::Tie(vec![-2.0], vec![2.0])
+        );
+        assert_eq!(turns(&[], &[], 4.0), Turns::One(Vec::new()));
+    }
+
+    // t2's counterexample (PF5446 review, n = 4): the rounded sum of the travels in one order
+    // of the rails read as a tie and in another as one turn. The cost's step is now read
+    // exactly on the rails sorted round the loop: one turn, the same in every order and with
+    // every seam (a unique near-tie, 1.2e-8 of a piece from the tie).
+    #[test]
+    fn a_near_tie_is_one_turn_in_every_order_and_seam() {
+        let ends = [(0.0, 0.56), (1.0, 3.89), (2.0, 0.549_999_987_999_999_7)];
+        let want = one(turns(&ends, &[], 4.0));
+        for (w, d) in want.iter().zip([0.56, 2.89, 2.549_999_987_999_999_7]) {
+            assert!((w - d).abs() < 1e-12, "{want:?}");
+        }
+        for o in orders(3) {
+            for seam in [0.0, 0.25, 1.0, 3.5] {
+                let given: Vec<(f64, f64)> = o
+                    .iter()
+                    .filter_map(|&r| ends.get(r))
+                    .map(|&(a, b)| ((a + seam).rem_euclid(4.0), (b + seam).rem_euclid(4.0)))
+                    .collect();
+                let got = one(turns(&given, &[], 4.0));
+                for (k, &r) in o.iter().enumerate() {
+                    assert!((got[k] - want[r]).abs() < 1e-9, "{o:?} {seam}: {got:?}");
+                }
+            }
+        }
+        // Within a slack of where the rails meet the sections that covers the gap, undecided.
+        assert!(matches!(
+            turns(&ends, &[1e-8, 1e-8, 1e-8], 4.0),
+            Turns::Tie(..)
+        ));
+    }
+
+    // A tie need not be a rail half a loop on: (0 -> 1.5, 2 -> 0.5) on four pieces moves the
+    // rails 1.5 and 2.5 one way or 2.5 and 1.5 the other, each costing 8.5. Every order and
+    // every cyclic shift of the loop ties; one a little off the tie is one turn.
+    #[test]
+    fn a_tie_of_unequal_travels_is_a_tie_in_every_order_and_shift() {
+        for shift in [0.0, 0.5, 1.0, 1.75, 3.0] {
+            let at = |u: f64| (u + shift).rem_euclid(4.0);
+            let ends = [(at(0.0), at(1.5)), (at(2.0), at(0.5))];
+            for given in [ends, [ends[1], ends[0]]] {
+                match turns(&given, &[], 4.0) {
+                    Turns::Tie(a, b) => {
+                        let cost = |d: &[f64]| d.iter().map(|x| x * x).sum::<f64>();
+                        assert!((cost(&a) - 8.5).abs() < 1e-12, "{shift}: {a:?}");
+                        assert!((cost(&b) - 8.5).abs() < 1e-12, "{shift}: {b:?}");
+                    }
+                    other => panic!("{shift}: {other:?}"),
+                }
+            }
+            let off = [(at(0.0), at(1.5 - 1e-6)), (at(2.0), at(0.5))];
+            let d = one(turns(&off, &[], 4.0));
+            assert!(d.iter().all(|&x| x > 0.0), "{shift}: {d:?}");
+        }
     }
 }

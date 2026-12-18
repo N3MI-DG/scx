@@ -482,6 +482,7 @@ fn held(
             closed,
             sections: sections.len(),
             res,
+            within: reach.within,
             held,
         },
         &compatible,
