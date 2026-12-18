@@ -27,7 +27,7 @@
 //! section's edge is proved within the tolerance of the later piece's net at its pcurve
 //! ([`crate::geom::on_surfaces`], [`scx_surface::pcurve_edge_gap`]), which it records on
 //! that use. Sampled only where the blend is: a chamfer held along its faces' sections
-//! ([`crate::geom::held_along`], row `PF5366`) has no enclosure of its feet, so each of its
+//! ([`Blend::held_along`], row `PF5366`) has no enclosure of its feet, so each of its
 //! pieces is the blend's sampled net ([`Blend::to_nurbs_sampled`]) in every mode, as a run's
 //! net of it is, and the trim's faces record [`Owed::ChamferAlong`].
 //!
@@ -1452,7 +1452,7 @@ fn place(
     // with no enclosure, and the certified net's series holds them still along the spine,
     // so its rows leave the supports by more than its bound (row PF5366: the_toilet's rail
     // on the round 1.006e-5 off it at d 9 under a bound of 2.1e-6)
-    let owed = crate::geom::held_along(&piece.blend).then_some(Owed::ChamferAlong);
+    let owed = piece.blend.held_along().then_some(Owed::ChamferAlong);
     let built = match owed {
         Some(_) => {
             piece

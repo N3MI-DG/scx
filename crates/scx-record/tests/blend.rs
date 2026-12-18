@@ -33,7 +33,8 @@ use scx_record::{
 };
 use scx_surface::blend::{
     Blend, BlendNet, Fullness, Law, LawRound, Measure, NetError, NetFit, NetParts, PartsCause, Rho,
-    Section, Side, Size, SmoothOrder, SpanClaim, SpanProof, StationCache, Support, Undecided,
+    RolledOff, Section, Side, Size, SmoothOrder, SpanClaim, SpanProof, StationCache, Support,
+    Undecided,
 };
 use scx_surface::{
     BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, Surface,
@@ -324,6 +325,147 @@ fn a_chamfer_of_two_held_setbacks_round_trips() {
     for (a, b) in [(0.3, 1.0), (2.0, 1.0), (2.5e-9, 1e12), (0.1 + 0.2, 0.3)] {
         round_trip(&square(Size::Setbacks([mm(a), mm(b)]), Section::Chord));
     }
+}
+
+/// The square's chamfer held from the edge (`Size::Chords`) of 1 on each face, its first
+/// support led by a face rolled off where `lead` is given: a plane through the edge, tilted, its seam the
+/// edge's line, rolled off past spine parameter 5 where `past`. A record's case: whether the
+/// lead's stations solve is no matter here (the bodies of `scx-blend`'s `roll_on` tests carry
+/// real ones through a record).
+fn held(lead: Option<bool>) -> Blend {
+    // each rail on its foot, 1 from the edge (`(t, 1, 0)` and `(t, 0, 1)`): a held station's
+    // Newton seed at the spine's point has no gradient
+    let o = Point3::ORIGIN;
+    let rail = |v: f64| line_rail(Point2::new(0.0, v), Vec2::new(1.0, 0.0));
+    let plain = Blend::new(
+        [
+            support(plane(o, Vec3::new(0.0, 0.0, 1.0)), Side::Front, rail(1.0)),
+            support(plane(o, Vec3::new(0.0, 1.0, 0.0)), Side::Front, rail(-1.0)),
+        ],
+        x_line(o),
+        Size::Chords([mm(1.0), mm(1.0)]),
+        Section::Chord,
+    )
+    .unwrap();
+    let Some(past) = lead else {
+        return plain;
+    };
+    let [a, b] = plain.supports().clone();
+    let off = RolledOff {
+        surface: Arc::new(plane(Point3::ORIGIN, Vec3::new(0.0, 1.0, 1.0))),
+        seam: x_line(Point3::ORIGIN),
+        span: [-2.0, 12.0],
+        seed: Point2::new(0.25, -0.5),
+        past: past.then_some((5.0, true)),
+    };
+    Blend::new(
+        [a.led_by(off), b],
+        plain.spine().clone(),
+        plain.size(),
+        plain.section(),
+    )
+    .unwrap()
+}
+
+/// The face of `blend`'s net over `[0, 1.2]` to 1e-6, built as [`Blend::to_nurbs`] builds
+/// it, and that face written and read back in both encodings, each the face written.
+fn face_round_trip(blend: &Blend) -> (Surface, BlendNet) {
+    let along = Extent1d::new(0.0, 1.2).unwrap();
+    let net = blend
+        .to_nurbs(
+            along,
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let face = BlendSurface::placed(net.clone(), &Affine::IDENTITY, [false, false]).unwrap();
+    let s = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
+    let b = bin(&s);
+    let back: Surface = from_bin(&b).unwrap();
+    assert!(s == back && format!("{s:?}") == format!("{back:?}"));
+    assert_eq!(bin(&back), b);
+    let t = txt(&s);
+    let back: Surface = from_txt(&t).unwrap();
+    assert!(s == back && format!("{s:?}") == format!("{back:?}"));
+    assert_eq!(txt(&back), t);
+    (s, net)
+}
+
+/// Row `PF5550`: a support led across a seam ([`Support::lead`]: the face a chamfer held
+/// from the edge rolled off) keeps its lead through a record (format version 21), so the
+/// blend read is the blend built: its stations, and whether a net of it may be certified
+/// ([`Blend::held_along`]), are the same. Before, the lead was dropped: a leaning wall's top
+/// link between two planes read back as a straight chamfer and was re-proved against that
+/// other definition. The plain two-plane chamfer, no lead, is the control: certified both
+/// before and after its round trip.
+#[test]
+fn a_held_chamfers_lead_round_trips_and_the_plain_one_stays_certified() {
+    let plain = held(None);
+    round_trip(&plain);
+    assert!(!plain.held_along());
+    let (_, net) = face_round_trip(&plain);
+    assert!(
+        net.spans()
+            .iter()
+            .all(|s| matches!(s.proof(), SpanProof::Certified { .. })),
+        "{:?}",
+        net.bound()
+    );
+    for past in [false, true] {
+        let led = held(Some(past));
+        round_trip(&led);
+        let back: Blend = from_bin(&bin(&led)).unwrap();
+        assert_eq!(back.supports()[0].lead(), led.supports()[0].lead());
+        assert!(
+            back.supports()[0].lead().is_some() && back.held_along(),
+            "{past}"
+        );
+    }
+}
+
+/// Row `PF5550`: format version 20 wrote a held chamfer (`Size::Chords`, size tag 6) with no
+/// support's lead, so its bytes do not tell a led support from a plain one, nor the
+/// definition its net was built from. Its blend and its face are refused, the net sampled or
+/// certified, rather than read as another definition or relabelled.
+#[test]
+fn a_held_chamfer_of_version_20_is_refused() {
+    let unled = |t: String| {
+        assert_eq!(t.matches("chords_led").count(), 1, "{t}");
+        t.replace("chords_led", "chords")
+    };
+    for blend in [held(None), held(Some(true))] {
+        let e = from_txt::<Blend>(&unled(txt(&blend))).unwrap_err();
+        assert!(matches!(e.cause, ReadCause::UnledChords), "{e:?}");
+        assert_eq!(e.name(), "unled_chords");
+    }
+    // the plain chamfer's face, its net certified, and the same net claimed sampled
+    let (face, net) = face_round_trip(&held(None));
+    let e = from_txt::<Surface>(&unled(txt(&face))).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::UnledChords), "{e:?}");
+    let sampled = net
+        .blend()
+        .to_nurbs_sampled(
+            net.along(),
+            &[],
+            &[],
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert!(
+        sampled
+            .spans()
+            .iter()
+            .all(|s| !matches!(s.proof(), SpanProof::Certified { .. }))
+    );
+    let face = BlendSurface::placed(sampled, &Affine::IDENTITY, [false, false]).unwrap();
+    let face = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
+    let e = from_txt::<Surface>(&unled(txt(&face))).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::UnledChords), "{e:?}");
 }
 
 /// A small bilinear patch with weights: a NURBS support.

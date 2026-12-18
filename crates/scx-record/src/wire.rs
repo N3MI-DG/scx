@@ -76,7 +76,13 @@ use crate::tag::{SlotKind, Tag};
 /// - 20: adds the blend size tag 6, `chords` (row PF4992: a chamfer held by its feet's
 ///   straight distances from the spine, `Size::Chords`). Earlier versions wrote none (no
 ///   such size existed), so their layout is the same.
-pub const FORMAT_VERSION: u16 = 20;
+/// - 21: records a support's lead (row PF5550: the face a chamfer held from the edge rolled
+///   off, `Support::lead`), after its rail, behind the side tags 2 and 3 (`front_led`,
+///   `back_led`); and writes `Size::Chords` as the size tag 7, `chords_led`. Earlier versions
+///   wrote neither, so their layout is the same; but version 20's `chords` (tag 6) wrote no
+///   lead, so a held chamfer of it is refused (`ReadCause::UnledChords`) rather than read as
+///   another definition.
+pub const FORMAT_VERSION: u16 = 21;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

@@ -18,7 +18,7 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI};
 use scx_brep::op::{NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, Entity, FaceId};
 use scx_check::{Class, Scope, Undecided, Why};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, OffsetError, WallLimit, shell};
 
 use crate::sc_b11::{
     block, cut, cylinder, extrude_in, face_at, frame, mm, polygon, sound, vol, with_cx,
@@ -101,6 +101,7 @@ fn refused(case: &str, rod: &Brep, open: &[FaceId], w: f64) {
             face: Some(_),
             room,
             asked,
+            limit: WallLimit::Room,
         }) => {
             assert_eq!(asked.mm(), w, "{case}");
             assert!(room.mm() < w, "{case}: room {} vs {w}", room.mm());

@@ -34,7 +34,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, OffsetError, WallLimit, shell};
 use scx_repair::{Continuity, patch_loop};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -186,10 +186,13 @@ fn a_shell_under_a_g2_corner_past_the_fill_s_least_radius_is_a_fold_naming_the_w
     let b = g2_corner();
     let open = bottom(&b);
     let e = with_cx(|cx| shell(&b, &[open], mm(-2.0), Join::Extend, cx)).unwrap_err();
+    // a fold of the fill, as the pin names it (`WallFolds`), not the body's room: SolidCraft
+    // words it "would fold" (PF5384)
     let OffsetError::WallTooThin {
         face: Some(face),
         room,
         asked,
+        limit: WallLimit::Fold,
     } = e
     else {
         panic!("not a fold naming the wall: {e:?}");

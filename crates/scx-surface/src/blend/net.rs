@@ -3279,7 +3279,10 @@ impl Blend {
     /// `u` the spine parameter and `v` the section's on `[0, 1]`, each span certified
     /// within its `fit`'s allowance (`tolerance` for [`NetFit::Exact`]) or
     /// [`SpanProof::Unproven`] by name (module docs). The budget is
-    /// charged one unit per span certificate tried; spans past it are unproven.
+    /// charged one unit per span certificate tried; spans past it are unproven. A chamfer
+    /// held along its sections ([`Blend::held_along`]) has no certified net: its net is the
+    /// sampled fit of [`Blend::to_nurbs_sampled`], every span unproven, whoever asks (row
+    /// `PF5550`).
     ///
     /// # Errors
     ///
@@ -3295,7 +3298,20 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendNet, NetError> {
-        self.nurbs(along, &[], tolerance, fit, budget, stop, How::Certified)
+        self.nurbs(along, &[], tolerance, fit, budget, stop, self.certified())
+    }
+
+    /// How a certified net of this blend is built: [`How::Certified`], but the sampled fit
+    /// for a chamfer held along its sections ([`Blend::held_along`], row `PF5550`), whose
+    /// station series holds the feet's lengths still along the spine, so its span
+    /// certificates bound another surface (the toilet rim's round link: rows 1.0e-5 off
+    /// the round under a claimed 7.6e-7).
+    fn certified(&self) -> How {
+        if self.held_along() {
+            How::Sampled
+        } else {
+            How::Certified
+        }
     }
 
     /// [`Blend::to_nurbs_across`] by the pin's sampled fit (`blend::fillet_solver`, its
@@ -3481,7 +3497,8 @@ impl Blend {
     /// support read through the hull of its pieces' jets), and with `dX`, `dw` their widths,
     /// `R` their reach from the box's centre and `w~` their least weight, two sections are
     /// within `(max dX_j + R max dw_j) / w~` (step 5's bound). Joints outside the run are
-    /// not read; with none inside it this is [`Blend::to_nurbs`].
+    /// not read; with none inside it this is [`Blend::to_nurbs`]. A chamfer held along its
+    /// sections ([`Blend::held_along`]) is sampled here as there (row `PF5550`).
     ///
     /// [`RailJoint`]: super::RailJoint
     ///
@@ -3508,7 +3525,7 @@ impl Blend {
             fit,
             budget,
             stop,
-            How::Certified,
+            self.certified(),
         )
     }
 
@@ -4509,7 +4526,9 @@ pub enum PartsCause {
     /// Not one claim a span.
     ProofCount,
     /// A claim's number is negative or not a number, or a closing piece's gap is infinite; or
-    /// certified and sampled spans are mixed.
+    /// certified and sampled spans are mixed; or the net of a chamfer held along its sections
+    /// ([`Blend::held_along`], row `PF5550`) is decided as certified: a span claimed
+    /// certified, or every span unproven for a certified build's reason.
     Proof,
     /// The joints are out of order, overlap, lie off the run or are not at a span's end.
     Joint,
@@ -4595,7 +4614,9 @@ impl BlendNet {
     /// # Errors
     ///
     /// [`NetError::Refused`] and [`NetError::ContactNeedsExact`] as [`Blend::to_nurbs`];
-    /// [`NetError::Parts`] where the net is not one a build gives; [`NetError::NotProved`]
+    /// [`NetError::Parts`] where the net is not one a build gives (a net of a chamfer held
+    /// along its sections, [`Blend::held_along`], decided as certified among them);
+    /// [`NetError::NotProved`]
     /// where a certified span, or a joint beside one, is not proved.
     pub fn from_parts(parts: NetParts) -> Result<Self, NetError> {
         let NetParts {
@@ -4651,6 +4672,14 @@ impl BlendNet {
             return Err(NetError::Parts(PartsCause::ProofCount));
         }
         let how = how_of(&claims).ok_or(NetError::Parts(PartsCause::Proof))?;
+        // a held chamfer's net is sampled whoever builds it (row PF5550): a net of one
+        // decided as certified is no build's, whether a span claims a certificate or every
+        // span is unproven for a certified build's reason (budget, floor, series, break), and
+        // either would restart the certified fitter on an edit (`edited` cuts new spans by
+        // the net's own method), whose series holds the feet's lengths still
+        if blend.held_along() && how == How::Certified {
+            return Err(NetError::Parts(PartsCause::Proof));
+        }
         // the proofs are the last part: until then a certified span's bound is not known
         let spans = ends
             .windows(2)

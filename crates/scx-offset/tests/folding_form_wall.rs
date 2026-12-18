@@ -12,7 +12,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::units::Length;
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, OffsetError, WallLimit, shell};
 
 fn wall(doc: Document) -> Brep {
     scx_record::read_text(
@@ -101,7 +101,7 @@ fn ninety_five_hundredths_of_the_room_is_refused_where_the_continuation_turns_ba
 fn the_room_bounds_the_walls_that_build_and_the_cause_past_it_is_named() {
     let e = shelled(-7.3).unwrap_err();
     assert!(
-        matches!(e, OffsetError::WallTooThin { face: Some(f), room, asked }
+        matches!(e, OffsetError::WallTooThin { face: Some(f), room, asked, limit: WallLimit::Fold }
             if f == FaceId::from_raw(0)
                 && (room.mm() - 7.184_398).abs() < 1e-5
                 && (asked.mm() - 7.3).abs() < 1e-12),
