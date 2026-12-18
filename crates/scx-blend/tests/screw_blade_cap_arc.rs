@@ -15,7 +15,7 @@
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_make::{Path, PathFrame, Piece, Shape, cylinder, sweep};
@@ -151,7 +151,23 @@ fn edges_at(b: &Brep, at: Point3) -> Vec<EdgeId> {
 }
 
 fn round(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Brep, String> {
-    with_cx(|cx| {
+    with_cx(|cx| round_in(b, edges, r, cx))
+}
+
+/// [`round`] under `proofs`.
+fn round_under(b: &Brep, edges: Vec<EdgeId>, r: f64, proofs: Proofs) -> Result<Brep, String> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    round_in(b, edges, r, &mut cx)
+}
+
+fn round_in(b: &Brep, edges: Vec<EdgeId>, r: f64, cx: &mut Cx<'_>) -> Result<Brep, String> {
+    {
         let asks = [BlendAsk {
             edges,
             size: Size::Radius(Length::from_mm(r)),
@@ -160,7 +176,7 @@ fn round(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Brep, String> {
         blend_with(b, &asks, &BlendOptions::default(), cx)
             .map(|d| d.done.body)
             .map_err(|e| format!("{e}"))
-    })
+    }
 }
 
 /// A clean solid at the import check: the full check's face-pair intersections leave the
@@ -225,13 +241,7 @@ fn taken(r: f64) -> f64 {
 /// surfaces, which moves each end face by no more than that over its area (under 4 mm^2).
 #[test]
 fn inner_cap_arcs_round_at_the_truth() {
-    let both = blades();
-    let doc = Document::default();
-    let lump = both.lumps().find(|&l| {
-        let part = both.part(&[l], &doc).unwrap().0;
-        edges_at(&part, Point3::new(0.0, 6.0, 0.0)).len() == 1
-    });
-    let b = both.part(&[lump.unwrap()], &doc).unwrap().0;
+    let b = blade();
     let whole = vol(&b);
     assert!((whole - BLADE).abs() <= 1e-6, "{whole}");
     for at in [Point3::new(0.0, 6.0, 0.0), Point3::new(6.0, 0.0, 10.0)] {
@@ -243,6 +253,44 @@ fn inner_cap_arcs_round_at_the_truth() {
             assert!(
                 (got - want).abs() <= 1e-6,
                 "{at:?} r {r}: {got} against {want}"
+            );
+            clean(&done);
+        }
+    }
+}
+
+/// One blade of [`blades`]: the one whose start cap's inner arc passes (0, 6, 0).
+fn blade() -> Brep {
+    let both = blades();
+    let doc = Document::default();
+    let lump = both.lumps().find(|&l| {
+        let part = both.part(&[l], &doc).unwrap().0;
+        edges_at(&part, Point3::new(0.0, 6.0, 0.0)).len() == 1
+    });
+    both.part(&[lump.unwrap()], &doc).unwrap().0
+}
+
+/// Row PF5487 (t2 1218zd): the r 2 round, traced from a quarter in because its bore foot at
+/// the middle stands behind a helicoid flank proved curved (no plane within the part's
+/// approximation holds the flank over its face and the foot's point on it), builds at the
+/// truth 264.2571936523 mm^3 at both caps under Prove and under Sample alike. Its twin, an
+/// end face proved a plane though written as a NURBS net, is scx-difftest's
+/// `t_fillets::a_wall_round_past_a_back_plane_written_as_a_net_builds_as_on_the_plane`.
+#[test]
+fn inner_cap_arcs_round_r_2_in_both_modes() {
+    const TRUTH: f64 = 264.257_193_652_3;
+    let b = blade();
+    assert!((vol(&b) - taken(2.0) - TRUTH).abs() <= 1e-6);
+    for at in [Point3::new(0.0, 6.0, 0.0), Point3::new(6.0, 0.0, 10.0)] {
+        let edges = edges_at(&b, at);
+        assert_eq!(edges.len(), 1, "{at:?}");
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let done = round_under(&b, edges.clone(), 2.0, proofs)
+                .unwrap_or_else(|e| panic!("{at:?} {proofs:?}: {e}"));
+            let got = vol(&done);
+            assert!(
+                (got - TRUTH).abs() <= 1e-6,
+                "{at:?} {proofs:?}: {got} against {TRUTH}"
             );
             clean(&done);
         }

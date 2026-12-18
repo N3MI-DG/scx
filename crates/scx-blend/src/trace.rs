@@ -20,7 +20,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -37,6 +37,7 @@ use crate::TraceError;
 use crate::chain::{Chain, ROUNDING, accuracy, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
 use crate::cone_join::{Conic, conic_between};
+use crate::flat::{Flatness, Halt};
 use crate::retried::Retried;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
@@ -3448,14 +3449,21 @@ fn split_on_its_faces(body: &Brep, e: EdgeId, v: VertexId) -> Result<bool, Trace
 /// ([`crate::Overflow::Off`]) rolls a round over onto a plane only (row BL16), and takes the
 /// rounds whose foot is off past a plane end face (#851's arc round at the wall's full
 /// height, its top foot past the back face, where a quarter start refuses the round as
-/// passing over the front face), or past another edge (a round wider than its strip). A
-/// first station that does not solve, or an end face whose surface does not invert the
-/// foot, is not read as behind it.
+/// passing over the front face), or past another edge (a round wider than its strip).
+///
+/// Curved is read from the geometry, not the surface's form (t2 1218zd): an end face is
+/// curved where [`crate::flat::flatness_reaching`] proves no plane within the document's
+/// approximation holds it over the region read (its face and the foot's point on it); one
+/// proved a plane there (a plane, or a NURBS net its certificate proves one: #851's back
+/// face written as its own net builds by the overflow as the plane does) and one proved
+/// neither are not. The certificate only picks the start: the face's surface is used as
+/// it is. A first station that does not solve, or an end face whose surface does not invert
+/// the foot, is not read as behind it.
 ///
 /// # Errors
 ///
-/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from solving the station or
-/// inverting the foot.
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from solving the station,
+/// inverting the foot or reading the end face's flatness.
 fn off_past_an_end(
     ask: &LinkAsk<'_, '_>,
     face: FaceId,
@@ -3496,12 +3504,16 @@ fn off_past_an_end(
         return Ok(false);
     };
     ends.retain(|g| near.fins().any(|x| x.face == *g));
+    let Some(acc) = Accuracy::new(ask.body.resolution().approx()) else {
+        return Ok(false);
+    };
     for g in ends {
         let Some(gf) = ask.body.face(g) else {
             continue;
         };
         let s = gf.surface();
-        // a plane end face is the overflow's: it rolls the round over onto it (row BL16)
+        // perf: a plane end face is the overflow's (row BL16) with no inversion, the
+        // verdict `flatness_reaching` gives it below
         if matches!(s, Surface::Plane(_)) {
             continue;
         }
@@ -3525,8 +3537,18 @@ fn off_past_an_end(
         } else {
             n
         };
-        if (foot - j.point().to_point()).dot(out) > ask.tol {
-            return Ok(true);
+        if (foot - j.point().to_point()).dot(out) <= ask.tol {
+            continue;
+        }
+        // behind it: a face proved a plane over the face and the foot's point on it is the
+        // overflow's, rolled over onto (row BL16), whatever its form (a plane, or a NURBS
+        // net proved one); one proved curved there turns the start a quarter in; one proved
+        // neither is not read as curved (row PF5487, t2 1218zd)
+        match crate::flat::flatness_reaching(ask.body, g, at, acc, budget, ask.stop) {
+            Ok(Flatness::Curved) => return Ok(true),
+            Ok(Flatness::Plane | Flatness::Unclassified) => {}
+            Err(Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(Halt::Stopped) => return Err(TraceError::Stopped),
         }
     }
     Ok(false)
@@ -6555,8 +6577,8 @@ fn rolls_across(
     });
     let nearest = match crate::geom::nearest_run(runs, foot, budget, stop) {
         Ok(n) => n,
-        Err(crate::flat::Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-        Err(crate::flat::Halt::Stopped) => return Err(TraceError::Stopped),
+        Err(Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(Halt::Stopped) => return Err(TraceError::Stopped),
     };
     // an edge of the face with no foot is not passed over: the seam is not known (PF1507)
     if nearest.skipped {
@@ -6633,8 +6655,8 @@ pub(crate) fn edge_within(
     });
     let nearest = match crate::geom::nearest_run(runs, foot, budget, stop) {
         Ok(n) => n,
-        Err(crate::flat::Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-        Err(crate::flat::Halt::Stopped) => return Err(TraceError::Stopped),
+        Err(Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(Halt::Stopped) => return Err(TraceError::Stopped),
     };
     Ok(nearest.nearest.filter(|(d, _)| *d <= tol).map(|(_, x)| x))
 }

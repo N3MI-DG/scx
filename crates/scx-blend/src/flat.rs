@@ -43,6 +43,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Recognized, Surface, SurfaceError, recognize};
 
@@ -88,20 +89,34 @@ pub(crate) fn proved_plane(
     if !matches!(s, Surface::Nurbs(_)) {
         return Ok(None);
     }
+    let Some(over) = f.uv_box().and_then(|b| clipped(s, b)) else {
+        return Ok(None);
+    };
+    plane_over(s, &over, acc, budget, stop)
+}
+
+/// `b` clipped to `s`'s own domain where that is bounded; `None` where nothing is left.
+fn clipped(s: &Surface, b: Extent2d) -> Option<Extent2d> {
     let dom = s.domain();
     let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
         ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
         _ => (lo, hi),
     };
-    let over = f.uv_box().and_then(|b| {
-        let (u0, u1) = clip(b.x_min(), b.x_max(), dom.u);
-        let (v0, v1) = clip(b.y_min(), b.y_max(), dom.v);
-        Extent2d::from_bounds(u0, v0, u1, v1)
-    });
-    let Some(over) = over else {
-        return Ok(None);
-    };
-    match recognize(s, &over, acc, budget, stop) {
+    let (u0, u1) = clip(b.x_min(), b.x_max(), dom.u);
+    let (v0, v1) = clip(b.y_min(), b.y_max(), dom.v);
+    Extent2d::from_bounds(u0, v0, u1, v1)
+}
+
+/// The plane the NURBS surface `s` is within `acc` of over `over`, proved by
+/// [`scx_surface::recognize`]'s certificate; `None` where none is proved.
+fn plane_over(
+    s: &Surface,
+    over: &Extent2d,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Plane>, Halt> {
+    match recognize(s, over, acc, budget, stop) {
         Ok(Some(Recognized {
             surface: Surface::Plane(p),
             deviation,
@@ -111,6 +126,121 @@ pub(crate) fn proved_plane(
         Err(SurfaceError::Stopped) => Err(Halt::Stopped),
         Ok(_) | Err(_) => Ok(None),
     }
+}
+
+/// What a face's surface is proved to be over a region ([`flatness_reaching`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flatness {
+    /// Within the accuracy of a plane over the region: a plane as it is, or a NURBS surface
+    /// [`scx_surface::recognize`]'s certificate proves so (as [`proved_plane`]).
+    Plane,
+    /// Not within the accuracy of any plane over the region: four of its points there span a
+    /// tetrahedron wider than twice the accuracy ([`spans_beyond_a_plane`]).
+    Curved,
+    /// Neither proved: not read.
+    Unclassified,
+}
+
+/// Row PF5487: what `face`'s surface is over the region a decision at its uv point `at`
+/// relies on: the face's uv box grown to hold `at`, clipped to the surface's own domain. A
+/// plane certificate over the face alone does not reach a point off it, where a net may
+/// curve; one over this region does. A plane is [`Flatness::Plane`] as it is; a NURBS
+/// surface where the certificate proves it so; any surface ([`Surface::Plane`] aside)
+/// [`Flatness::Curved`] where four of its points over the region prove no plane holds it;
+/// else [`Flatness::Unclassified`], never read as either.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn flatness_reaching(
+    body: &Brep,
+    face: FaceId,
+    at: Point2,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Flatness, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(Flatness::Unclassified);
+    };
+    let s = f.surface();
+    if matches!(s, Surface::Plane(_)) {
+        return Ok(Flatness::Plane);
+    }
+    let reach = Extent2d::from_bounds(at.x, at.y, at.x, at.y);
+    let Some(over) = f
+        .uv_box()
+        .zip(reach)
+        .and_then(|(b, a)| clipped(s, b.union(a)))
+    else {
+        return Ok(Flatness::Unclassified);
+    };
+    if matches!(s, Surface::Nurbs(_)) && plane_over(s, &over, acc, budget, stop)?.is_some() {
+        return Ok(Flatness::Plane);
+    }
+    budget.charge(1).map_err(Halt::Exhausted)?;
+    if spans_beyond_a_plane(s, &over, acc) {
+        Ok(Flatness::Curved)
+    } else {
+        Ok(Flatness::Unclassified)
+    }
+}
+
+/// Whether `s` is proved not within `acc` of any plane over `over`: of its points at a 3 x 3
+/// grid over `over` (corners, edge middles and the middle), four span a tetrahedron wider
+/// than `2 acc` and the points' rounding. A slab holding a tetrahedron is at least its width,
+/// the least of its four heights and its three opposite edges' line distances (the width of
+/// a polytope is reached at a face against a vertex or at two edges), each `6V` over a
+/// cross product's length (a face's normal, or two edges'), so the width is `6V` over the
+/// longest of the seven. A surface within `acc` of a plane lies in a slab `2 acc` wide.
+/// A curve between the grid's points is not seen: such a surface is not proved curved.
+fn spans_beyond_a_plane(s: &Surface, over: &Extent2d, acc: Accuracy) -> bool {
+    let ticks = |lo: f64, hi: f64| [lo, 0.5 * (lo + hi), hi];
+    let mut pts: Vec<Point3> = Vec::with_capacity(9);
+    for u in ticks(over.x_min(), over.x_max()) {
+        for v in ticks(over.y_min(), over.y_max()) {
+            pts.push(s.point(Point2::new(u, v)));
+        }
+    }
+    if pts
+        .iter()
+        .any(|p| !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()))
+    {
+        return false;
+    }
+    let size = pts
+        .iter()
+        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        .fold(0.0_f64, f64::max);
+    // the slab's width and the points' rounding (each a few ulps of the body's size)
+    let slab = 2.0 * acc.length().mm() + 1024.0 * f64::EPSILON * size;
+    for (i, &a) in pts.iter().enumerate() {
+        for (j, &b) in pts.iter().enumerate().skip(i + 1) {
+            for (k, &c) in pts.iter().enumerate().skip(j + 1) {
+                for &d in pts.iter().skip(k + 1) {
+                    let (ab, ac, ad) = (b - a, c - a, d - a);
+                    let (bc, bd, cd) = (c - b, d - b, d - c);
+                    let six_v = ab.cross(ac).dot(ad).abs();
+                    let longest = [
+                        ab.cross(ac),
+                        ab.cross(ad),
+                        ac.cross(ad),
+                        bc.cross(bd),
+                        ab.cross(cd),
+                        ac.cross(bd),
+                        ad.cross(bc),
+                    ]
+                    .iter()
+                    .map(|x| x.length())
+                    .fold(0.0_f64, f64::max);
+                    if six_v > slab * longest {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Faces to put on planes, each with its plane.

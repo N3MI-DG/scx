@@ -2987,6 +2987,60 @@ fn nurbs_face(body: &Brep, f: scx_brep::FaceId) -> Brep {
         .0
 }
 
+/// Row PF5487 (t2 1218zd): #851's arc round at the wall's full height (R10 on the top edge of
+/// the concave R21 wall, call 3) with the back face, the plane y = 0 (`FaceId(1)`), written
+/// as its own NURBS net over [-100, 100]^2: the same uv, trims and picks. The round's top foot
+/// at the middle stands 0.92 past that face; the face is proved a plane over itself and the
+/// foot's point on it, so the round is the overflow's, rolled over onto it as onto the plane
+/// (row BL16), not traced from a quarter in (which refuses it as passing over the front
+/// face). Under Prove and under Sample it builds the plane's body: 9011.12040509 mm^3, the
+/// pin's. The genuine curved end face beside it is scx-blend's
+/// `screw_blade_cap_arc::inner_cap_arcs_round_r_2_in_both_modes`.
+#[test]
+fn a_wall_round_past_a_back_plane_written_as_a_net_builds_as_on_the_plane() {
+    use scx_brep::op::Proofs;
+    const BUILT: f64 = 9_011.120_405_09;
+    let cs = calls_of(|n| n == "851-fillet-arc-top-edge-full-wall-height");
+    let c = cs.iter().find(|c| c.index == 3).expect("call 3");
+    let o = open(&c.record).unwrap();
+    let (asks, opts) = asks(c, &o).unwrap_or_else(|l| panic!("{} {}", l.category(), l.why()));
+    let back = scx_brep::FaceId::from_raw(1);
+    let face = o.body.face(back).unwrap();
+    let scx_surface::Surface::Plane(p) = face.surface() else {
+        panic!("the back face is a plane");
+    };
+    for (u, v) in [(0.0, 0.0), (50.0, 0.0), (0.0, 50.0)] {
+        let q = face.surface().point(scx_num::vector2d::Point2::new(u, v));
+        assert!(q.y.abs() <= 1e-9, "the back face is y = 0: {q:?}");
+    }
+    let square = scx_num::extent2d::Extent2d::from_bounds(-100.0, -100.0, 100.0, 100.0).unwrap();
+    let net = p.to_nurbs(&square).unwrap();
+    let mut draft = o.body.clone().into_draft();
+    draft.face_mut(back).unwrap().surface = scx_surface::Surface::Nurbs(std::sync::Arc::new(net));
+    let twin = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let doc = Document::default();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (name, body) in [("plane", &o.body), ("net", &twin)] {
+            let settings = crate::proofs::settings(BUDGET).with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let b = scx_blend::blend_with(body, &asks, &opts, &mut cx)
+                .unwrap_or_else(|e| panic!("{name} {proofs:?}: {}", landed(&e).why()))
+                .done
+                .body;
+            let v = scx_volume(&b).unwrap();
+            assert!(
+                (v - BUILT).abs() <= 1e-6,
+                "{name} {proofs:?}: {v} against {BUILT}"
+            );
+        }
+    }
+}
+
 /// Row PF1726: the cone-rib case with the rib's cone a NURBS surface. The side-face turn's
 /// cut runs past the cone's face on the net continued; the body is the pin's.
 #[test]
