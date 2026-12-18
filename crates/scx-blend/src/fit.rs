@@ -750,7 +750,9 @@ pub(crate) fn corner_leaves_face(
 /// boundary edge, and where (its parameter over `[0, 1]`): `gap(s)` reads the two radii's
 /// difference and mean at `s`, at [`STEPS`] stations; a station where the difference is zero
 /// is a meeting itself, and each change of sign between two others is bisected
-/// [`BISECTIONS`] times. `None` where no station's difference is zero or changes sign.
+/// [`BISECTIONS`] times. `None` where no station's difference is zero or changes sign; a
+/// bracket whose bisection meets a point that does not read is no meeting, as a station that
+/// does not read brackets nothing.
 fn least_meeting(
     mut gap: impl FnMut(f64) -> Result<Option<(f64, f64)>, InsertError>,
 ) -> Result<Option<(f64, f64)>, InsertError> {
@@ -784,7 +786,12 @@ fn least_meeting(
             let mut rho = None;
             for _ in 0..BISECTIONS {
                 let mid = 0.5 * (lo + hi);
+                // row PF5614: a midpoint that does not read breaks the bracket as a station
+                // that does not read does (it brackets nothing), so no reading of it is a
+                // meeting; the last midpoint read is not one (the pin's `corner_leaves_face`
+                // kept it, docs/12 `fit-corner-interrupted-bisection`)
                 let Some((d, mean)) = gap(mid)? else {
+                    rho = None;
                     break;
                 };
                 rho = Some((mean, mid));
