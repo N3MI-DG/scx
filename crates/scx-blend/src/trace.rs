@@ -4650,7 +4650,7 @@ fn run<R: Reach>(
     let closing = if joins.iter().any(Option::is_some) {
         None
     } else {
-        closing_extension((low.point, low.d[0]), (high.point, high.d[0]))
+        closing_extension((low.point, low.d[0]), (high.point, high.d[0]), 2.0 * reach)
     };
     // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'
     // continuation turns back along itself there
@@ -7694,8 +7694,14 @@ fn centre_fit(
 /// `((B - A) x b) . n / n . n` and `((B - A) x a) . n / n . n` on, `n = a x b`, each taken
 /// to the parameter by its end's speed, the lesser returned. `None` where they do not both
 /// run on towards the meeting (a line, an arc of at most half a turn), are parallel, or the
-/// curve is closed.
-fn closing_extension(low: (Point3, Vec3), high: (Point3, Vec3)) -> Option<f64> {
+/// curve is closed; and where the tangent lines pass farther apart at their nearest than
+/// `apart`, twice the trace's reach past an end (row PF5464): each continuation's sections
+/// lie within that reach of it, so two continuations that far apart hold no point twice.
+/// That is a helix of more than half a turn, whose ends' tangents pass a share of the pitch
+/// apart and never meet (a screw blade's inner edge, r 6 over 270 degrees and 10 mm: 12.7 mm
+/// apart, where the pin's test stops the run 2.09 mm past each end, short of the crossing
+/// of a rail at r 0.5).
+fn closing_extension(low: (Point3, Vec3), high: (Point3, Vec3), apart: f64) -> Option<f64> {
     let ((pa, da), (pb, db)) = (low, high);
     let (sa, sb) = (da.length(), db.length());
     if !(sa > 0.0 && sb > 0.0) {
@@ -7714,7 +7720,9 @@ fn closing_extension(low: (Point3, Vec3), high: (Point3, Vec3)) -> Option<f64> {
     }
     let s = w.cross(b).dot(n) / nn;
     let t = w.cross(a).dot(n) / nn;
-    (s > 0.0 && t > 0.0).then(|| (s / sa).min(t / sb))
+    // a NaN gap is no meeting shown
+    let gap = ((pa + a * s) - (pb + b * t)).length();
+    (s > 0.0 && t > 0.0 && gap <= apart).then(|| (s / sa).min(t / sb))
 }
 
 /// The factor the next step may be of the previous one, whose span's certified bound was
@@ -13178,14 +13186,21 @@ mod tests {
         let d = Vec3::new(1.0, 0.0, 0.0);
         let low = (Point3::new(0.0, 0.0, 0.0), d);
         let high = (Point3::new(5.0, 0.0, 0.0), d);
-        assert_eq!(closing_extension(low, high), None);
+        assert_eq!(closing_extension(low, high, f64::INFINITY), None);
     }
 
     #[test]
     fn an_arc_of_at_most_half_a_turn_keeps_its_extension() {
-        assert_eq!(closing_extension(on_circle(0.0), on_circle(2.0)), None);
         assert_eq!(
-            closing_extension(on_circle(0.0), on_circle(core::f64::consts::PI)),
+            closing_extension(on_circle(0.0), on_circle(2.0), f64::INFINITY),
+            None
+        );
+        assert_eq!(
+            closing_extension(
+                on_circle(0.0),
+                on_circle(core::f64::consts::PI),
+                f64::INFINITY
+            ),
             None
         );
     }
@@ -13194,13 +13209,44 @@ mod tests {
     fn an_arc_past_half_a_turn_meets_where_its_tangents_cross() {
         // three quarters of a turn: the tangents at angles 0 and 3 pi / 2 meet at (1, -1),
         // a unit length (and parameter) past each end
-        let c = closing_extension(on_circle(0.0), on_circle(1.5 * core::f64::consts::PI));
+        let c = closing_extension(
+            on_circle(0.0),
+            on_circle(1.5 * core::f64::consts::PI),
+            1e-12,
+        );
         assert!((c.unwrap() - 1.0).abs() < 1e-12);
+    }
+
+    /// Row PF5464: a helix of three quarters of a turn (unit radius, rising 1 per radian)
+    /// has its ends' tangent lines pass apart; within that distance of each other the two
+    /// continuations may hold a point twice and stop at the nearest points, farther apart
+    /// they do not and run on.
+    #[test]
+    fn a_helix_past_half_a_turn_meets_only_within_the_distance_its_tangents_pass() {
+        let on_helix = |a: f64| {
+            let (s, c) = fmath::sin_cos(a);
+            (Point3::new(c, s, a), Vec3::new(-s, c, 1.0))
+        };
+        let (low, high) = (on_helix(0.0), on_helix(1.5 * core::f64::consts::PI));
+        // the tangents' nearest points, by the closed form, and their distance
+        let ((pa, da), (pb, db)) = (low, high);
+        let (a, b) = (da * (-1.0 / da.length()), db * (1.0 / db.length()));
+        let n = a.cross(b);
+        let w = pb - pa;
+        let (s, t) = (w.cross(b).dot(n) / n.dot(n), w.cross(a).dot(n) / n.dot(n));
+        let gap = ((pa + a * s) - (pb + b * t)).length();
+        assert!(gap > 1.0, "{gap}");
+        let met = closing_extension(low, high, gap * (1.0 + 1e-9)).unwrap();
+        assert!((met - (s / da.length()).min(t / db.length())).abs() < 1e-12);
+        assert_eq!(closing_extension(low, high, gap * (1.0 - 1e-9)), None);
     }
 
     #[test]
     fn a_closed_curve_is_not_extended_to_a_meeting() {
         let tau = core::f64::consts::TAU;
-        assert_eq!(closing_extension(on_circle(0.0), on_circle(tau)), None);
+        assert_eq!(
+            closing_extension(on_circle(0.0), on_circle(tau), f64::INFINITY),
+            None
+        );
     }
 }

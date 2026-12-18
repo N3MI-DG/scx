@@ -1609,7 +1609,7 @@ pub(crate) fn chain_faces(
         .then(|| trace.lone_start())
         .flatten();
     for run in runs {
-        rail_past_end_face(body, plan, run, lone, tol)?;
+        rail_past_end_face(body, plan, run, runs, lone, tol)?;
     }
     let mut items: Vec<groups::Item<'_>> = Vec::with_capacity(n);
     for (i, run) in runs.iter().enumerate() {
@@ -9093,23 +9093,32 @@ fn passes_over_stopped(
 
 /// Row `PF2332`, scx's cause where the pin's trim leaks (`TrimLoopDoesNotSeparate`, the
 /// #10876 ledge's convex chain after its concave round): for a convex round, at each [`EndKind::OnEndFace`] end
-/// of `run` on a plane end face `E`, each rail must reach `E` from the side of `E` the run's
-/// edge lies on (read at the edge's middle; for a lone edge whose middle's feet are off
-/// their faces, at its first station, `lone`, where they are on: row `PF2602`). The rail's
-/// stored point at the span end nearest the edge's middle (or `lone`), more than the span's certified bound and `tol` on `E`'s far side, is a
-/// rail that runs past the end face before the cut ends it, where the span's uv cell on its
-/// support also lies wholly outside the support's region (the rail is off the body there, as
-/// in a roll-over or a lens past the end it is not): the region the rails bound
-/// on the support reaches past the end, and the round would cut into the faces beyond.
-/// Refused [`GeomError::RailPastEndFace`]; decided before any face is built, from the trace,
-/// not a retry. An edge within `tol` of `E` at its middle, or an end face that is not a
+/// of `run` on a plane end face `E`, each rail must reach `E` from the side of `E` the chain
+/// lies on (read at the middle of the chain's link, among `runs`, whose middle lies farthest
+/// from `E`; for a lone edge whose middle's feet are off their faces, at its first station,
+/// `lone`, where they are on: row `PF2602`). The rail's stored point at the span end nearest
+/// that middle (or `lone`), more than the span's certified bound and `tol` on `E`'s far side,
+/// is a rail that runs past the end face before the cut ends it, where the span's uv cell on
+/// its support also lies wholly outside the support's region (the rail is off the body there,
+/// as in a roll-over or a lens past the end it is not): the region the rails bound on the
+/// support reaches past the end, and the round would cut into the faces beyond. Refused
+/// [`GeomError::RailPastEndFace`]; decided before any face is built, from the trace, not a
+/// retry. A chain within `tol` of `E` at every link's middle, or an end face that is not a
 /// plane, is not judged.
 ///
-/// Work: per End on a plane, one edge point and two rail points, each with a plane distance.
+/// Read on the chain, not on the ending link alone (row PF5464): a link cut short by a seam's
+/// vertex near the end face (a screw blade's helical edge, split by the bore's seam 0.56 mm
+/// below the cap) has its middle so near `E` that the rail an oblique run-out carries past
+/// `E` there, as every station near an oblique end has one, was read as the round running
+/// past its end face; the same edge with no seam on it, or the seam elsewhere, builds.
+///
+/// Work: per End on a plane, one point per link and two rail points, each with a plane
+/// distance.
 fn rail_past_end_face(
     body: &Brep,
     plan: &Plan,
     run: &Run,
+    runs: &[Run],
     lone: Option<f64>,
     tol: f64,
 ) -> Result<(), GeomError> {
@@ -9117,17 +9126,23 @@ fn rail_past_end_face(
     let Some(edge) = body.edge(e) else {
         return Ok(());
     };
-    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Ok(());
-    };
     // only a convex round cuts into what lies past its end; a concave round past its end face
     // adds material there, which the run-out and roll-over rules judge
     if crate::corner::bend_of(plan, e) != Some(crate::Bend::Convex) {
         return Ok(());
     }
-    let spans = run.spans();
-    let t_m = lone.unwrap_or_else(|| interval.min() + 0.5 * interval.length());
-    let mid = curve.point(t_m);
+    // each link's middle (or `lone`): its run and spine parameter there, and the point
+    let middles: Vec<(&Run, f64, Point3)> = runs
+        .iter()
+        .filter_map(|r| {
+            let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(r.edge())?.shape()
+            else {
+                return None;
+            };
+            let t = lone.unwrap_or_else(|| interval.min() + 0.5 * interval.length());
+            Some((r, t, curve.point(t)))
+        })
+        .collect();
     for (end, v) in [edge.start().id(), edge.end().id()].into_iter().enumerate() {
         // an end a roll-on to an End settles (`Run::rolls_on`) runs past its face by design
         if run.rolls_on(end)
@@ -9142,49 +9157,71 @@ fn rail_past_end_face(
             continue;
         };
         let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
-        let side = (mid - o).dot(n);
-        if side.abs() <= tol {
-            continue;
-        }
-        // the rail's stored point at the span end nearest the edge's middle: inside the edge,
-        // never on a stretch the march ran past the vertex
-        let Some((span, at_end)) =
-            spans
-                .iter()
-                .flat_map(|s| [(s, 0_usize), (s, 1)])
-                .min_by(|a, b| {
-                    let d = |(s, i): &(&scx_surface::blend::RailSpan, usize)| {
-                        (s.t().get(*i).copied().unwrap_or(f64::INFINITY) - t_m).abs()
-                    };
-                    d(a).total_cmp(&d(b))
-                })
+        // the link whose middle lies farthest from the end face
+        let Some((read, t_m, side)) = middles
+            .iter()
+            .map(|(r, t, p)| (*r, *t, (*p - o).dot(n)))
+            .max_by(|a, b| a.2.abs().total_cmp(&b.2.abs()))
         else {
             continue;
         };
-        let inner = 3 * at_end;
-        for (k, face) in run.faces().into_iter().enumerate() {
-            let (Some(support), Some(c), Some(&bound)) = (
-                body.face(face),
-                span.controls().get(k).and_then(|c| c.get(inner)).copied(),
-                span.bound().get(k),
-            ) else {
-                continue;
-            };
-            let at = (support.surface().point(c) - o).dot(n);
-            // and the rail is off its support there: the span's cell, which holds both the
-            // exact foot and the stored rail, lies wholly outside the support's region
-            // a rail traced on past its face on purpose (`Run::past`: a roll-over, a lens past
-            // the end) is not judged
-            let off = !run.past().get(k).copied().unwrap_or(false)
-                && span.cells().get(k).is_some_and(|cell| {
-                    support.side_of_cell(*cell) == Some(scx_brep::UvSide::Outside)
-                });
-            if off && at * side.signum() < -(bound + tol) {
-                return Err(GeomError::RailPastEndFace { edge: e, face: f });
-            }
+        if side.abs() <= tol {
+            continue;
+        }
+        if rail_past(body, read, t_m, (o, n, side), tol) {
+            return Err(GeomError::RailPastEndFace { edge: e, face: f });
         }
     }
     Ok(())
+}
+
+/// Whether a rail of `run`, at its stored point at the span end nearest spine parameter
+/// `t_m`, lies more than the span's bound and `tol` on the far side of the plane through `o`
+/// square to `n` from `side` (the reading point's signed distance), off its support's region
+/// ([`rail_past_end_face`]).
+fn rail_past(
+    body: &Brep,
+    run: &Run,
+    t_m: f64,
+    (o, n, side): (Point3, Vec3, f64),
+    tol: f64,
+) -> bool {
+    // the rail's stored point at the span end nearest the reading point: inside the edge,
+    // never on a stretch the march ran past the vertex
+    let Some((span, at_end)) = run
+        .spans()
+        .iter()
+        .flat_map(|s| [(s, 0_usize), (s, 1)])
+        .min_by(|a, b| {
+            let d = |(s, i): &(&scx_surface::blend::RailSpan, usize)| {
+                (s.t().get(*i).copied().unwrap_or(f64::INFINITY) - t_m).abs()
+            };
+            d(a).total_cmp(&d(b))
+        })
+    else {
+        return false;
+    };
+    let inner = 3 * at_end;
+    run.faces().into_iter().enumerate().any(|(k, face)| {
+        let (Some(support), Some(c), Some(&bound)) = (
+            body.face(face),
+            span.controls().get(k).and_then(|c| c.get(inner)).copied(),
+            span.bound().get(k),
+        ) else {
+            return false;
+        };
+        let at = (support.surface().point(c) - o).dot(n);
+        // and the rail is off its support there: the span's cell, which holds both the
+        // exact foot and the stored rail, lies wholly outside the support's region
+        // a rail traced on past its face on purpose (`Run::past`: a roll-over, a lens past
+        // the end) is not judged
+        let off = !run.past().get(k).copied().unwrap_or(false)
+            && span
+                .cells()
+                .get(k)
+                .is_some_and(|cell| support.side_of_cell(*cell) == Some(scx_brep::UvSide::Outside));
+        off && at * side.signum() < -(bound + tol)
+    })
 }
 
 /// The end face at an [`EndKind::OnEndFace`] vertex `v`: the one face every edge of the
