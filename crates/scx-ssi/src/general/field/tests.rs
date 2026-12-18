@@ -276,13 +276,17 @@ fn a_merge_past_the_bar_leaves_the_run() {
 #[test]
 fn a_crossing_along_a_floor_from_its_zone_is_the_floor() {
     let ns = Surface::Plane(Plane::new(Frame::WORLD));
-    let zones = [Extent2d::from_bounds(0.0, -0.01, 0.5, 0.01).unwrap()];
     let line = |n: usize, y: f64, x0: f64, x1: f64, ends: [Open; 2]| {
         let mut c = chain(n, y, x0, x1, Some(ends));
         c.sag = 1e-7;
         c
     };
     let floor = [line(21, 0.0, 0.0, 1.0, [Open::Loose, Open::Rim])];
+    // The zone of a floor whose vertices are the tangent chain's.
+    let zones = [(
+        Extent2d::from_bounds(0.0, -0.01, 0.5, 0.01).unwrap(),
+        floor[0].verts.iter().map(|v| v.0).collect::<Vec<_>>(),
+    )];
     let answered = |c: Chain| floor_answered(&ns, &[c], &floor, &zones, 1e-5)[0];
     assert!(answered(line(40, 6e-6, 0.5, 1.0, [Open::Loose, Open::Rim])));
     assert!(answered(line(
@@ -314,4 +318,78 @@ fn a_crossing_along_a_floor_from_its_zone_is_the_floor() {
         [Open::Loose, Open::Node(0)]
     )));
     assert!(!answered(line(40, 6e-6, 0.5, 1.0, [Open::Rim, Open::Rim])));
+    // PF5444: the other end open too (its continuation unknown).
+    assert!(!answered(line(
+        40,
+        6e-6,
+        0.5,
+        1.0,
+        [Open::Loose, Open::Loose]
+    )));
+    // Its rim end short of the floor's: not the same subarc to the floor's end.
+    assert!(!answered(line(
+        40,
+        6e-6,
+        0.5,
+        0.9,
+        [Open::Loose, Open::Rim]
+    )));
+    // Folding back along the floor by more than the reach.
+    let mut fold = line(40, 6e-6, 0.5, 1.0, [Open::Loose, Open::Rim]);
+    for (k, v) in fold.verts.iter_mut().enumerate().skip(10).take(10) {
+        #[allow(clippy::cast_precision_loss)]
+        let back = 0.6 - 0.005 * k as f64;
+        v.0.x = back;
+    }
+    assert!(!answered(fold));
+    // The zone of another floor: the tangent chain does not hold that floor's vertices.
+    let other = [(
+        Extent2d::from_bounds(0.0, -0.01, 0.5, 0.01).unwrap(),
+        vec![Point2::new(0.25, 0.003)],
+    )];
+    let c = line(40, 6e-6, 0.5, 1.0, [Open::Loose, Open::Rim]);
+    assert!(!floor_answered(&ns, &[c], &floor, &other, 1e-5)[0]);
+    // The floor's own end open: no rim end for the crossing's to match.
+    let loose = [line(21, 0.0, 0.0, 1.0, [Open::Loose, Open::Loose])];
+    let c = line(40, 6e-6, 0.5, 1.0, [Open::Loose, Open::Rim]);
+    assert!(!floor_answered(&ns, &[c], &loose, &zones, 1e-5)[0]);
+}
+
+/// Rig 1207's shape (PF5311, PF5444): the crossing's 611 vertices lie on the floor's last
+/// chord, from inside the zone of the floor's last square to the floor's rim end (the net's
+/// pole there), 6e-6 off it: answered by that floor.
+#[test]
+fn a_crossing_on_a_floors_last_chord_to_its_rim_end_is_the_floor() {
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let mut t = chain(5, 0.0, 0.0, 1.0, Some([Open::Loose, Open::Rim]));
+    let mut c = chain(611, 6e-6, 0.8, 1.0, Some([Open::Loose, Open::Rim]));
+    t.sag = 1e-7;
+    c.sag = 1e-7;
+    let fv: Vec<Point2> = t.verts.iter().skip(3).map(|v| v.0).collect();
+    let zones = [(Extent2d::from_bounds(0.75, -0.01, 1.0, 0.01).unwrap(), fv)];
+    assert!(floor_answered(&ns, &[c], &[t], &zones, 1e-5)[0]);
+}
+
+/// The reviewer's probe (PF5444, review of PF5311 refusal 4): one straight crossing chord
+/// whose ends lie on a bowed floor, on different segments, while its midpoint is 1.06e-4 off
+/// it, ten resolutions. Vertices near the floor do not make the chord near it: the union of
+/// the segments' capsules is not convex.
+#[test]
+fn review_crossing_skips_bow() {
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let mut c = chain(2, -6e-6, 0.5, 1., Some([Open::Loose, Open::Rim]));
+    let mut t = chain(101, 0., 0.5, 1., Some([Open::Loose, Open::Rim]));
+    c.sag = 1e-7;
+    t.sag = 1e-7;
+    for (p, _) in &mut t.verts {
+        p.y = 0.0016 * (p.x - 0.5) * (1. - p.x);
+    }
+    let zones = [(
+        Extent2d::from_bounds(0., -0.01, 0.5, 0.01).unwrap(),
+        t.verts.iter().map(|v| v.0).collect::<Vec<_>>(),
+    )];
+    let path: Vec<_> = t.verts.iter().map(|(p, _)| ns.point(*p)).collect();
+    let d = super::to_polyline(ns.point(Point2::new(0.75, -6e-6)), &path);
+    assert!(d > 1e-4);
+    assert!(!floor_answered(&ns, &[c], &[t], &zones, 1e-5)[0]);
 }

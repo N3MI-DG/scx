@@ -5053,69 +5053,276 @@ fn split_at_joins(chains: &mut Vec<Chain>, tangent: &[Chain], abouts: &[Extent2d
     }
 }
 
-/// The crossing chains a valley floor answers (row PF5311, ruled 12-17): a chain with an end
-/// left open (`Open::Loose`, a square dropped by its box) at a vertex inside a floor's zone
-/// ([`valley::Floor::zone`], where every exact zero of the floor's square lies), no end at a
-/// node, and every vertex within the resolution `floor` of one tangent chain in space, the
-/// two chains' sags taken off. Such a chain is the floor's own zero set traced again from the
-/// square beside it: rig 1207's corner fill, whose floor runs along edge 21 into its net's
-/// pole, where the pole row's squares hold the floor's last 2.4e-4 again as a crossing,
-/// 6.2e-6 from the floor's chord, starting at the floor's zone's side. Kept, it was refused
-/// for its open end; split off the floor at a node it would be a second edge along the
-/// first, nearer than the resolution. A chain any of whose vertices is further is not
-/// answered so, and its open end is refused as before.
+/// The crossing chains a valley floor answers (row PF5311, ruled 12-17; narrowed by PF5444,
+/// 12-18): each is the floor's own zero set traced again from the square beside it, proved
+/// so, and is merged into the floor (not emitted). Rig 1207's corner fill: its floor runs
+/// along edge 21 into its net's pole, where the pole row's squares hold the floor's last
+/// 2.4e-4 again as a crossing, 6.2e-6 from the floor's last chord, starting at the floor's
+/// zone's side. Kept, it was refused for its open end; split off the floor at a node it would
+/// be a second edge along the first, nearer than the resolution `floor`.
+///
+/// A chain is answered only when all of this holds ([`floor_duplicate`]):
+/// - one end is open (`Open::Loose`, a square dropped by its box) at a vertex inside a
+///   floor's zone ([`valley::Floor::zone`]) and the other is on the rim (`Open::Rim`): no
+///   node end, no second open end whose continuation is unknown;
+/// - the answering tangent chain is that floor's own chain (it holds every vertex of the
+///   floor named by `zones`), not any floor's;
+/// - the chain's rim end lies within the reach of a rim end of that tangent chain (the two
+///   end at one place, rig 1207's pole), the reach being the resolution less both chains'
+///   sags, the crossing's largest vertex distance bound and the rounding of the evaluated
+///   points and distances (the floor is measured as the polyline emitted through its
+///   vertices);
+/// - every chord of the chain, not just its vertices, lies within the reach of the tangent
+///   chain's polyline: the union of the segments' capsules is not convex, so each chord is
+///   cut into the spans each capsule holds and the spans must cover it ([`chord_covered`]);
+/// - the chain runs along the same subarc in order: its vertices' nearest places along the
+///   tangent chain never fall back by more than the reach, and every vertex of the tangent
+///   chain between the open end's place and the matched rim end lies within the reach of
+///   the chain (both chains cover the one subarc).
+///
+/// Anything short of that is not answered here and its open end is refused by [`runs`]
+/// (a typed unresolved result); the caller also leaves to [`runs`] a chain whose open end
+/// lies outside the field side's extent, where [`runs`] clips it. Space distances read both
+/// surfaces at once (a zero lies on both), so the net side's pole, where uv far apart is one
+/// place, needs no uv test.
 fn floor_answered(
     ns: &Surface,
     chains: &[Chain],
     tangent: &[Chain],
-    zones: &[Extent2d],
+    zones: &[(Extent2d, Vec<Point2>)],
     floor: f64,
 ) -> Vec<bool> {
-    let lines: Vec<(Vec<Point3>, f64)> = tangent
-        .iter()
-        .map(|t| (t.verts.iter().map(|v| ns.point(v.0)).collect(), t.sag))
-        .collect();
+    let points = |c: &Chain| -> Vec<Point3> { c.verts.iter().map(|v| ns.point(v.0)).collect() };
+    let lines: Vec<Vec<Point3>> = tangent.iter().map(points).collect();
+    // The chain holds every vertex of the floor whose zone it is.
+    let holds = |t: &Chain, fv: &[Point2]| {
+        !fv.is_empty()
+            && fv
+                .iter()
+                .all(|p| t.verts.iter().any(|v| v.0.x == p.x && v.0.y == p.y))
+    };
     chains
         .iter()
         .map(|c| {
-            let Some(ends) = c.ends else { return false };
-            let tips = [c.verts.first(), c.verts.last()];
-            let open_in_zone = ends.iter().zip(tips).any(|(e, tip)| {
-                *e == Open::Loose
-                    && tip.is_some_and(|t| zones.iter().any(|z| z.contains_point(t.0, 0.0)))
-            });
-            if !open_in_zone || ends.iter().any(|e| matches!(e, Open::Node(_))) {
-                return false;
+            let (tip, flip) = match c.ends {
+                Some([Open::Loose, Open::Rim]) => (c.verts.first(), false),
+                Some([Open::Rim, Open::Loose]) => (c.verts.last(), true),
+                _ => return false,
+            };
+            let Some(tip) = tip else { return false };
+            let mut cp = points(c);
+            if flip {
+                cp.reverse();
             }
-            lines.iter().any(|(line, sag)| {
-                let reach = floor - sag - c.sag;
-                reach > 0.0
-                    && c.verts
+            zones
+                .iter()
+                .filter(|(z, _)| z.contains_point(tip.0, 0.0))
+                .any(|(_, fv)| {
+                    tangent
                         .iter()
-                        .all(|v| to_polyline(ns.point(v.0), line) <= reach)
-            })
+                        .zip(&lines)
+                        .filter(|(t, _)| holds(t, fv))
+                        .any(|(t, line)| floor_duplicate(ns, &cp, c, line, t, floor))
+                })
         })
         .collect()
 }
 
+/// Whether `cp`, the points of crossing chain `c` from its open end to its rim end, is the
+/// tangent chain `t` (points `line`) traced again over one subarc ending at a rim end of `t`,
+/// within the resolution `floor` ([`floor_answered`]'s conditions after the zone's).
+fn floor_duplicate(
+    ns: &Surface,
+    cp: &[Point3],
+    c: &Chain,
+    line: &[Point3],
+    t: &Chain,
+    floor: f64,
+) -> bool {
+    let (Some(&tail), Some(t_ends)) = (cp.last(), t.ends) else {
+        return false;
+    };
+    if cp.len() < 2 || line.len() < 2 {
+        return false;
+    }
+    let err = |ch: &Chain| ch.verts.iter().map(|v| v.1).fold(0.0_f64, f64::max);
+    let size = cp
+        .iter()
+        .chain(line)
+        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        .fold(0.0_f64, f64::max);
+    // Each point is evaluated (its rounding, as `past_side` reads it) and each distance is
+    // a few operations on coordinates of that size.
+    let eval = match ns {
+        Surface::Nurbs(n) => {
+            point_rounding(n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2, size)
+        }
+        _ => gamma(16) * size,
+    };
+    let rounding = 2.0 * eval + gamma(16) * size;
+    // The floor stays and is emitted through its own vertices (each within the tolerance of
+    // both sides, which is what a floor's vertex bound says: rig 1207's are 1e-5), so the
+    // crossing is measured against that polyline and its sag; the crossing's vertex bounds
+    // are charged, as its exact zeros are what is dropped.
+    let reach = floor - t.sag - c.sag - err(c) - rounding;
+    if reach.is_nan() || reach <= 0.0 {
+        return false;
+    }
+    // The tangent chain's rim end the crossing's rim end matches, read as its last point.
+    let forward: Vec<Point3> = line.to_vec();
+    let mut backward = forward.clone();
+    backward.reverse();
+    let options = [
+        (t_ends[1] == Open::Rim, forward),
+        (t_ends[0] == Open::Rim, backward),
+    ];
+    options.iter().any(|(rim, ln)| {
+        *rim && ln.last().is_some_and(|e| (*e - tail).length() <= reach)
+            && cp.windows(2).all(|w| match w {
+                [p, q] => chord_covered(*p, *q, ln, reach),
+                _ => true,
+            })
+            && same_subarc(cp, ln, reach)
+    })
+}
+
+/// Whether `cp`'s nearest places along `line` (arc length) never fall back by more than
+/// `reach`, and every vertex of `line` past the first one's place lies within `reach` of
+/// `cp`'s polyline: the two run along one subarc, in order, to `line`'s end.
+fn same_subarc(cp: &[Point3], line: &[Point3], reach: f64) -> bool {
+    let mut at = Vec::with_capacity(line.len());
+    let mut run = 0.0;
+    for w in line.windows(2) {
+        if let [a, b] = w {
+            at.push(run);
+            run += (*b - *a).length();
+        }
+    }
+    at.push(run);
+    // The arc length of `p`'s nearest place on `line`.
+    let place = |p: Point3| {
+        line.windows(2)
+            .zip(&at)
+            .filter_map(|(w, s0)| match w {
+                [a, b] => {
+                    let (d, s) = to_segment(p, *a, *b);
+                    Some((d, s0 + s * (*b - *a).length()))
+                }
+                _ => None,
+            })
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|x| x.1)
+    };
+    let mut most = f64::NEG_INFINITY;
+    let mut first = None;
+    for p in cp {
+        let Some(s) = place(*p) else { return false };
+        if s < most - reach {
+            return false;
+        }
+        most = most.max(s);
+        first.get_or_insert(s);
+    }
+    let Some(from) = first else { return false };
+    line.iter()
+        .zip(&at)
+        .filter(|(_, s)| **s > from)
+        .all(|(v, _)| to_polyline(*v, cp) <= reach)
+}
+
+/// Whether every point of the segment from `p` to `q` lies within `r` of the polyline
+/// `line`. The distance to one segment along the chord is convex, so the chord's part
+/// within `r` of that segment is one span, found by its least point (ternary search) and
+/// bisection out to each side, each span bounded by points tested within `r`; the spans
+/// must cover the chord from `p` to `q` without a gap. Testing the chord's ends alone does
+/// not do: two segments' capsules meet in no convex set (PF5444, `review_crossing_skips_bow`).
+fn chord_covered(p: Point3, q: Point3, line: &[Point3], r: f64) -> bool {
+    let at = |s: f64| p + (q - p) * s;
+    let lo = |x: f64, y: f64| x.min(y) - r;
+    let hi = |x: f64, y: f64| x.max(y) + r;
+    let mut spans: Vec<(f64, f64)> = line
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] => Some((*a, *b)),
+            _ => None,
+        })
+        .filter(|(a, b)| {
+            // perf: a segment whose box, widened by `r`, misses the chord's box holds none of it.
+            lo(a.x, b.x) <= p.x.max(q.x)
+                && hi(a.x, b.x) >= p.x.min(q.x)
+                && lo(a.y, b.y) <= p.y.max(q.y)
+                && hi(a.y, b.y) >= p.y.min(q.y)
+                && lo(a.z, b.z) <= p.z.max(q.z)
+                && hi(a.z, b.z) >= p.z.min(q.z)
+        })
+        .filter_map(|(a, b)| {
+            let d = |s: f64| to_segment(at(s), a, b).0;
+            let (mut x, mut y) = (0.0_f64, 1.0_f64);
+            for _ in 0..80 {
+                let (m1, m2) = (x + (y - x) / 3.0, y - (y - x) / 3.0);
+                if d(m1) <= d(m2) {
+                    y = m2;
+                } else {
+                    x = m1;
+                }
+            }
+            let m = 0.5 * (x + y);
+            let least = d(m);
+            if least.is_nan() || least > r {
+                return None;
+            }
+            // The last point within `r` from `m` towards `out`.
+            let edge = |out: f64| {
+                if d(out) <= r {
+                    return out;
+                }
+                let (mut inside, mut outside) = (m, out);
+                for _ in 0..60 {
+                    let mid = 0.5 * (inside + outside);
+                    if d(mid) <= r {
+                        inside = mid;
+                    } else {
+                        outside = mid;
+                    }
+                }
+                inside
+            };
+            Some((edge(0.0), edge(1.0)))
+        })
+        .collect();
+    spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut covered: Option<f64> = None;
+    for (s0, s1) in spans {
+        match covered {
+            None if s0 <= 0.0 => covered = Some(s1),
+            Some(c) if s0 <= c => covered = Some(c.max(s1)),
+            _ => break,
+        }
+    }
+    covered.is_some_and(|c| c >= 1.0)
+}
+
+/// The distance from `p` to the segment from `a` to `b`, and the place along it (0 at `a`,
+/// 1 at `b`) of the nearest point.
+fn to_segment(p: Point3, a: Point3, b: Point3) -> (f64, f64) {
+    let ab = b - a;
+    let len2 = ab.dot(ab);
+    let s = if len2 > 0.0 {
+        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    ((p - (a + ab * s)).length(), s)
+}
+
 /// The distance from `p` to the polyline through `line`'s points; infinite for none.
 fn to_polyline(p: Point3, line: &[Point3]) -> f64 {
-    let seg = |a: Point3, b: Point3| {
-        let ab = b - a;
-        let len2 = ab.dot(ab);
-        let s = if len2 > 0.0 {
-            ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (p - (a + ab * s)).length()
-    };
     match line {
         [only] => (p - *only).length(),
         _ => line
             .windows(2)
             .filter_map(|w| match w {
-                [a, b] => Some(seg(*a, *b)),
+                [a, b] => Some(to_segment(p, *a, *b).0),
                 _ => None,
             })
             .fold(f64::INFINITY, f64::min),
@@ -5617,8 +5824,29 @@ pub(super) fn traced(
     // Each branch's vertex box in the net side's uv, for the open lens below.
     let mut hulls: Vec<Option<Extent2d>> = Vec::new();
     // The chains of a seam loop proved a touch are answered by that touch.
-    let zones: Vec<Extent2d> = floors.iter().filter_map(valley::Floor::zone).collect();
+    let zones: Vec<(Extent2d, Vec<Point2>)> = floors
+        .iter()
+        .filter_map(|f| f.zone().map(|z| (z, f.vertices().collect())))
+        .collect();
     let mut joined = floor_answered(ns, &chains, &tangent, &zones, out.floor);
+    // A chain whose open end lies outside the field side's extent is clipped there by
+    // `runs`, which resolves that end; only one `runs` would refuse is answered by its floor
+    // (PF5444).
+    for (k, c) in chains.iter().enumerate() {
+        if joined.get(k) != Some(&true) {
+            continue;
+        }
+        let tip = match c.ends {
+            Some([Open::Loose, _]) => c.verts.first(),
+            _ => c.verts.last(),
+        };
+        let Some(&(uv, err)) = tip else { continue };
+        if !out.place(uv, err, budget, stop)?.inside
+            && let Some(j) = joined.get_mut(k)
+        {
+            *j = false;
+        }
+    }
     // Each sliver touch (row PF2606), at its point solved on both sides; a chain in its box is
     // that touch's zero set, and one that leaves the box is refused.
     for (p, bx) in &slivers {
