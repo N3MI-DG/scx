@@ -65,8 +65,9 @@ pub use net::{
 };
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
-    JointEnd, KnotCrossing, KnotLine, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
-    RailSweep, ValleyLune, rail_curve, rail_curve_closed,
+    CapCircle, GreatArc, JointEnd, KnotCrossing, KnotLine, LuneClip, LuneClipError, LuneSide,
+    NetJoint, RailError, RailJoint, RailKnot, RailSpan, RailSweep, ValleyLune, rail_curve,
+    rail_curve_closed,
 };
 pub(crate) use section::order_of;
 

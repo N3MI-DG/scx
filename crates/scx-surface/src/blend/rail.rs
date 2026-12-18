@@ -2009,7 +2009,7 @@ pub fn rail_curve_closed(
 }
 
 mod lune;
-pub use lune::ValleyLune;
+pub use lune::{CapCircle, GreatArc, LuneClip, LuneClipError, LuneSide, ValleyLune};
 
 #[cfg(test)]
 mod tests;
