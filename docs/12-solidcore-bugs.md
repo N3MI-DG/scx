@@ -4799,3 +4799,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: chamfers 9353.666676715 and the four small sizes to their truths (PF5564); the round builds 9377.645483, the pin's figure, through the PF5313 into-wall route (owed PinRetry, sampled): the pin's bug carried.
 - Row: PF5590 (pin bug carried by port: the round to the whole ring, 9377.566889, as the chamfer is). Evidence: scx-difftest `fillets_bt_pin.txt` (re-recorded at ca90a33b45), t_fillets truth table (`20515` lines).
 - Seen: pin ca90a33b45.
+
+### `two-edge-round-drops-side-edge`
+
+**solidcore, asked to round two edges that meet at a strip's corner with R4, rounds only one of them: the strip's side top edge is left sharp, the volume is the other edge's round alone, and the body checks valid. scx rounds both.**
+
+- Input: row `PF5597` (t2's review 1218zz33 fixture): the block `[0, 40] x [0, 30] x [0, 15]` less the trench `[-1, 41] x [3, 4] x [10, 16]`, so a strip 3 wide in front of the trench; one round of R4 on the strip's side top edge (through (0, 1, 15)) and the top front edge (through (20, 0, 15)), in either order; scx with `EdgeOverflow::RollPast`.
+- Truth (closed form): the union of the two single rounds, mitred at the corner (0, 0, 15). The front round, its ball tangent to the front and the top's plane, takes `3 r - (F(r) - F(r - 3))` of the strip's section along 40, `F(u) = u/2 sqrt(r^2 - u^2) + r^2/2 asin(u / r)`: 135.662524; the side round `(1 - pi/4) r^2` along 3: 10.300888; both take, at height `h` above `z = 11`, `x < w`, `y < min(w, 3)`, `w = r - sqrt(r^2 - h^2)`, integrated over `h` in [0, r]: 5.988537. Removed 139.974875. The point (0.5, 2.5, 14) is outside the side round (4.61 from its axis) and inside the front round's kept material: it must be air.
+- solidcore (pin 6ead6f50ca, `blend(.., Blend::Round, .., Corners::Filled)` in a pin probe): removes 135.662523995 in both orders, area 4809.034779, `check(All)` valid; (0.5, 2.5, 14) classified Inside; the sections at z = 14 and y = 2.5 near x = 0 are square, no trace of the side round. Alone, the side edge's round removes 10.300888157 (right) and the front edge's 120.420525540 (the ball through the strip's rim, scx's `KeepEdges` figure); asked together, the front round is the rolled-past one (135.662524) and the side round is gone.
+- scx: 139.974875034 in both orders, Full clean (within 1e-9 of the closed form).
+- Row: none (scx right). Evidence: scx-blend `tests/hollow_roof.rs` `two_rounds_of_one_ask_read_each_step_on_its_own_input`; coord picture `PF5597/plate-two-edge-r4.png`.
+- Seen: pin 6ead6f50ca.
