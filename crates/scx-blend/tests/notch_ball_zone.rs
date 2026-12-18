@@ -118,3 +118,37 @@ fn a_round_at_a_notch_s_radius_ending_on_a_side_through_its_axis_names_the_size_
     // named because it builds, Full clean (row PF3343)
     crate::sc::b3::full_clean(&made, "the named fit");
 }
+
+/// Row PF5595: a ball wider than the notch (r 0.6 and 1 against its 0.5) is not enclosed by
+/// the notch's face, and no face is as wide as the ball along part of the edge only, so no
+/// partial zone caps the size that works (0.5, the notch's radius). That radius is open
+/// (the test above: at 0.5 the round would take the whole floor), so the size named is 0.5
+/// less the fit margin, as the pin names it (`p3.rs`: the zone open at the radius that
+/// works; pin ca90a33b45: 0.4999 at r 0.6, 0.499 at r 1, both building), and it builds; the
+/// open bound stays 0.5 unadjusted. Before, 0.5 itself was named, refused when built, and so
+/// no size was named at all (`fits` 0).
+#[test]
+fn a_round_wider_than_a_notch_names_a_size_below_the_notch_s_radius() {
+    let b = notched_rod();
+    let before = vol(&b);
+    let floor = edge_at(&b, [0.0, -1.35, 5.0]);
+    let roof = edge_at(&b, [0.0, -1.35, 15.0]);
+    for edges in [vec![floor], vec![floor, roof]] {
+        for r in [0.6, 1.0] {
+            let (fits, below) = match round(&b, &edges, r) {
+                Err(InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::TooTight { fits, below, .. },
+                    ..
+                })) => (fits, below),
+                other => panic!("{r}: {other:?}"),
+            };
+            assert!((0.49..0.5).contains(&fits), "{r}: {fits}");
+            let below = below.unwrap_or_else(|| panic!("{r}: no bound"));
+            assert!((below - 0.5).abs() < 1e-6, "{r}: {below}");
+            let made = round(&b, &edges, fits).unwrap_or_else(|e| panic!("{r} {fits}: {e:?}"));
+            let class = with_cx(|cx| scx_check::check(&made, cx, Scope::Import).unwrap().class);
+            assert_eq!(class, Class::Solid);
+            assert!(vol(&made) > before);
+        }
+    }
+}
