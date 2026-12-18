@@ -597,42 +597,51 @@ fn build(
     let p0 = Point2::new(0.0, 0.0);
     let f1 = Point2::new(d1 * first.into.dot(x), d1 * first.into.dot(y));
     let f2 = Point2::new(d2 * second.into.dot(x), d2 * second.into.dot(y));
-    let crown = match section.arc() {
-        None => Segment::Line { start: f1, end: f2 },
-        Some((radius, _)) => {
-            let h = section.sagitta();
-            let e = (f2 - f1)
-                .normalized()
-                .ok_or_else(|| defect(BeadDefect::Frame))?
-                .as_vec();
-            let mid = f1 + (f2 - f1) * 0.5;
-            // `w`: the chord's square pointing away from the edge's point.
-            let mut w = Vec2::new(-e.y, e.x);
-            if w.dot(mid - p0) < 0.0 {
-                w *= -1.0;
-            }
-            let apex = mid + w * h;
-            let centre = apex - w * (h.signum() * radius);
-            // Counter-clockwise when the centre-to-apex direction turns left into the chord's.
-            let r = apex - centre;
-            let sense = if r.x * e.y - r.y * e.x > 0.0 {
-                Sense::Forward
-            } else {
-                Sense::Reversed
-            };
-            Segment::Arc {
-                centre,
-                start: f1,
-                end: f2,
-                sense,
-            }
+    // `w`: the chord's square pointing away from the edge's point.
+    let e = (f2 - f1)
+        .normalized()
+        .ok_or_else(|| defect(BeadDefect::Frame))?
+        .as_vec();
+    let mut w = Vec2::new(-e.y, e.x);
+    if w.dot(f1 + (f2 - f1) * 0.5 - p0) < 0.0 {
+        w *= -1.0;
+    }
+    // the crown from `a` to `b` at the signed sagitta `h` (positive away from the edge's
+    // point): a line at 0, else the arc through the apex `h` off the chord's middle
+    // (`chord` the section's own, so one arc is the section's `arc`)
+    let arc = |a: Point2, b: Point2, h: f64, chord: f64| {
+        let Some((radius, _)) = crate::section::radius_and_turn(chord, h) else {
+            return Segment::Line { start: a, end: b };
+        };
+        let apex = a + (b - a) * 0.5 + w * h;
+        let centre = apex - w * (h.signum() * radius);
+        // Counter-clockwise when the centre-to-apex direction turns left into the chord's.
+        let r = apex - centre;
+        let sense = if r.x * e.y - r.y * e.x > 0.0 {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        Segment::Arc {
+            centre,
+            start: a,
+            end: b,
+            sense,
         }
     };
-    let outer = vec![
-        Segment::Line { start: p0, end: f1 },
-        crown,
-        Segment::Line { start: f2, end: p0 },
-    ];
+    let crown = match section.halves() {
+        None => vec![arc(f1, f2, section.sagitta(), section.chord())],
+        // two halves meeting on the chord's middle, each its own wall
+        Some([h1, h2]) => {
+            let mid = f1 + (f2 - f1) * 0.5;
+            let l = 0.5 * section.chord();
+            vec![arc(f1, mid, h1, l), arc(mid, f2, h2, l)]
+        }
+    };
+    let crowns = crown.len();
+    let mut outer = vec![Segment::Line { start: p0, end: f1 }];
+    outer.extend(crown);
+    outer.push(Segment::Line { start: f2, end: p0 });
     let region = Region::new(outer, Vec::new(), cx.doc.resolution())
         .map_err(|e| defect(BeadDefect::Section(e)))?;
     let made = extrude(
@@ -644,11 +653,12 @@ fn build(
     .map_err(|e| defect(BeadDefect::Build(e)))?;
     let walls = made.faces.walls.first();
     let wall = |i: usize| walls.and_then(|w| w.get(i)).copied();
-    let (Some(s1), Some(cr), Some(s2)) = (wall(0), wall(1), wall(2)) else {
+    let crs: Option<Vec<FaceId>> = (1..=crowns).map(wall).collect();
+    let (Some(s1), Some(crs), Some(s2)) = (wall(0), crs, wall(crowns + 1)) else {
         return Err(defect(BeadDefect::Frame));
     };
     let faces = BeadFaces {
-        crowns: vec![cr],
+        crowns: crs,
         sides: [vec![s1], vec![s2]],
         ends: vec![made.faces.start, made.faces.end],
     };

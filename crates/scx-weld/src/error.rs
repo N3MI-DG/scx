@@ -102,6 +102,17 @@ pub enum BeadRefusal {
         /// The largest sagitta below the bound.
         fit: Length,
     },
+    /// A half of a crown of two halves ([`crate::Crown::Halves`]) reaches past its bound
+    /// (the section's docs): `fit` is the largest magnitude below it (the pin's fit on
+    /// `SagittaFirstHalf` / `SagittaSecondHalf`).
+    HalfCutsFace {
+        /// The half, 1 from the first toe, 2 from the second.
+        half: u8,
+        /// The sagitta's magnitude asked.
+        asked: Length,
+        /// The largest magnitude below the bound.
+        fit: Length,
+    },
     /// Along a curved joint, `face`'s surface has no point at the leg `leg` from the joint in
     /// the plane square to it, on the face's side: the surface ends or turns back within the
     /// leg there.
@@ -285,6 +296,10 @@ pub enum BeadUnsupported {
         /// The stations (or the rung's toes) of the last round.
         stations: usize,
     },
+    /// A crown of two halves ([`crate::Crown::Halves`]) built by the toes (a curved joint, a
+    /// joint between faces, spans, shaped ends or a corner): only the planar section takes
+    /// halves yet. The pin builds them along its foot blend (`split_halves`).
+    HalvesAlongToes,
     /// Along a curved joint, a toe's proof over a piece of the joint, the corner's rise
     /// over it, or whether its toes go on with the stations there
     /// ([`BeadRefusal::ToeFolds`]), is not decided after its halvings.
@@ -394,6 +409,7 @@ impl BeadError {
                 BeadRefusal::Crown { .. } => "crown",
                 BeadRefusal::LegPastFace { .. } => "leg_past_face",
                 BeadRefusal::BeadCutsFace { .. } => "bead_cuts_face",
+                BeadRefusal::HalfCutsFace { .. } => "half_cuts_face",
                 BeadRefusal::NoToe { .. } => "no_toe",
                 BeadRefusal::ToeOffFace { .. } => "toe_off_face",
                 BeadRefusal::ToeFolds { .. } => "toe_folds",
@@ -420,6 +436,7 @@ impl BeadError {
                 BeadUnsupported::FaceBeyondToeUnread { .. } => "face_beyond_toe_unread",
                 BeadUnsupported::FootNotConverged { .. } => "foot_not_converged",
                 BeadUnsupported::NetPastCap { .. } => "net_past_cap",
+                BeadUnsupported::HalvesAlongToes => "halves_along_toes",
                 BeadUnsupported::NotCertified { .. } => "not_certified",
                 BeadUnsupported::StripNotProved { .. } => "strip_not_proved",
             },
@@ -482,6 +499,12 @@ impl fmt::Display for BeadError {
                 BeadRefusal::BeadCutsFace { asked, fit } => write!(
                     f,
                     "the sagitta {} mm cuts a face; {} mm fits",
+                    asked.mm(),
+                    fit.mm()
+                ),
+                BeadRefusal::HalfCutsFace { half, asked, fit } => write!(
+                    f,
+                    "half {half}'s sagitta {} mm cuts a face; {} mm fits",
                     asked.mm(),
                     fit.mm()
                 ),
@@ -609,6 +632,10 @@ impl fmt::Display for BeadError {
                     f,
                     "the section net misses by {reached} mm (asked {asked} mm) at {stations} stations"
                 ),
+                BeadUnsupported::HalvesAlongToes => write!(
+                    f,
+                    "a face of two halves is built on a straight joint between planes only, along its whole length"
+                ),
                 BeadUnsupported::NotCertified { halvings, stations } => write!(
                     f,
                     "a toe or the corner's rise is not proved after {halvings} halvings from {stations} stations"
@@ -703,6 +730,7 @@ impl scx_brep::Located for BeadRefusal {
             | Self::BelowResolution { .. }
             | Self::Crown { .. }
             | Self::BeadCutsFace { .. }
+            | Self::HalfCutsFace { .. }
             | Self::JointCurve
             | Self::Span { .. }
             | Self::NoSpan
@@ -726,6 +754,7 @@ impl scx_brep::Located for BeadUnsupported {
             Self::FacesLegs
             | Self::ObtuseToe { .. }
             | Self::NetPastCap { .. }
+            | Self::HalvesAlongToes
             | Self::NotCertified { .. } => Vec::new(),
         }
     }
