@@ -624,7 +624,7 @@ impl Span {
         let du = fmath::asin((slack / c).min(1.0));
         // the cone: a coefficient within its rounding of zero gives no direction, and its share
         // of the tangent is bounded by its size instead (`small`, rounding)
-        let mut cos_phi = 1.0_f64;
+        let mut widest = 0.0_f64;
         let mut small = 0.0_f64;
         for &(v, len, err) in &coeffs {
             if len <= err {
@@ -643,8 +643,12 @@ impl Span {
             if phi >= core::f64::consts::FRAC_PI_2 {
                 return Some(by_speed(lower));
             }
-            cos_phi = cos_phi.min(fmath::cos(phi));
+            widest = widest.max(phi);
         }
+        // On [0, pi/2) cosine is decreasing and fmath rounds to nearest,
+        // which preserves the order. The widest angle therefore gives the
+        // same minimum cosine. An empty cone keeps cos(0) = 1.
+        let cos_phi = fmath::cos(widest);
         if !(cos_phi.is_finite() && cos_phi > 0.0) {
             return Some(by_speed(lower));
         }
