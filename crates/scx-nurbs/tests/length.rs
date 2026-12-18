@@ -411,3 +411,23 @@ fn a_length_limit_is_settled_from_the_bracket_where_narrowing_to_it_is_not() {
         Ok(Some(true))
     );
 }
+
+/// A single rational quadratic with chord (4,0). The end tangents (1,1)
+/// and (3,-1) make the largest angle pi/4, so the cone gives 4 sqrt(2).
+/// Reversal puts the widest direction last instead of first.
+#[test]
+fn the_widest_tangent_sets_the_cone_in_either_direction() {
+    let mut pts = [[0., 0., 0.], [1., 1., 0.], [4., 0., 0.]];
+    for _ in 0..2 {
+        let c = NurbsCurve::new(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+            pts.to_vec(),
+            Some(vec![1., 0.5, 1.]),
+        )
+        .unwrap();
+        let br = c.length_bracket(ext(0., 1.), 10.).unwrap();
+        assert_eq!(br.pieces, 1);
+        assert!((br.upper - 4. * 2.0_f64.sqrt()).abs() < 1e-11, "{br:?}");
+        pts.reverse();
+    }
+}
