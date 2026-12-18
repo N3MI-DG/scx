@@ -5719,16 +5719,28 @@ fn centre_over_piece<'b>(
     first: &Station,
 ) -> impl FnMut([f64; 2], f64, &mut Budget) -> Result<Option<Vec3<Ivl>>, TraceError> + 'b {
     let mut solved = vec![*first];
+    let mut previous: Option<(u64, usize)> = None;
     move |[lo, hi], from, budget| {
         let Some(near) = solved.iter().find(|s| s.t() == from).copied() else {
             return Ok(None);
         };
         let far = if from == lo { hi } else { lo };
         budget.charge(2)?;
-        let (Ok(mid), Ok(end)) = (
-            blend.station_from(0.5 * (lo + hi), near.uv()),
-            blend.station_from(far, near.uv()),
-        ) else {
+        let Ok(mid) = blend.station_from(0.5 * (lo + hi), near.uv()) else {
+            return Ok(None);
+        };
+        // Halving a piece makes its middle the new far end. With the same
+        // near end the seed is identical (the first match in an append-only
+        // list). Reuse only that solve, still charging both stations.
+        let end = if let Some((seed, index)) = previous
+            && seed == from.to_bits()
+            && let Some(s) = solved.get(index)
+            && s.t().to_bits() == far.to_bits()
+        {
+            *s
+        } else if let Ok(s) = blend.station_from(far, near.uv()) {
+            s
+        } else {
             return Ok(None);
         };
         let ends = if from == lo {
@@ -5737,6 +5749,7 @@ fn centre_over_piece<'b>(
             [&end, &near]
         };
         let centre = blend.centre_over([lo, hi], &mid, ends);
+        previous = Some((from.to_bits(), solved.len()));
         solved.push(mid);
         solved.push(end);
         Ok(centre)
@@ -12340,6 +12353,34 @@ mod tests {
         )
         .unwrap();
         (blend, seed)
+    }
+
+    /// The middle of a piece solved from the near end becomes the far
+    /// station on a retry in either direction. A fresh solve on the half
+    /// gives the same enclosure and charges the same work.
+    #[test]
+    fn halving_a_fold_piece_keeps_the_centre_and_work() {
+        let (blend, seed) = cornered(true);
+        let t = 0.5;
+        let first = blend.station_from(t, seed(t)).unwrap();
+        for dir in [-1.0, 1.0] {
+            let piece = |h: f64| {
+                let far = t + dir * h;
+                [t.min(far), t.max(far)]
+            };
+            let mut retry = centre_over_piece(&blend, &first);
+            let mut budget = Budget::unlimited();
+            let _ = retry(piece(0.03125), t, &mut budget).unwrap();
+            let before = budget.used();
+            let half = piece(0.015625);
+            let got = retry(half, t, &mut budget).unwrap().unwrap();
+            let mut fresh = Budget::unlimited();
+            let want = centre_over_piece(&blend, &first)(half, t, &mut fresh)
+                .unwrap()
+                .unwrap();
+            assert_eq!(got, want);
+            assert_eq!(budget.used() - before, fresh.used());
+        }
     }
 
     /// A prism on `outline`, and its face whose parameters are the outline's plane's.
