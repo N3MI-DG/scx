@@ -119,8 +119,6 @@ pub mod rebuild;
 mod removal;
 pub mod rim_coincidence;
 pub mod ruled;
-#[cfg(test)]
-mod ruled_tests;
 pub mod seam_normals;
 mod seconds;
 pub mod skin;

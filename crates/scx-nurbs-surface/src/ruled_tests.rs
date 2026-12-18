@@ -16,7 +16,7 @@ use scx_num::fmath::{acos, cos, powi};
 use scx_num::interval::Ivl;
 use scx_nurbs::KnotVector;
 
-use crate::ruled::{ArcEnd, DoubleCurve, Event, double_curve};
+use super::{ArcEnd, Cover, DoubleCurve, Event, Rails, RuledError, Split, double_curve};
 use crate::{Net, NurbsSurface};
 
 /// The Bézier control points on `[a, b]` of the polynomial with power coefficients `c`
@@ -225,4 +225,95 @@ fn a_net_with_a_known_double_curve_and_triple_point() {
     }
     assert!(t.normals.lo > 0.0 || t.normals.hi < 0.0);
     assert_eq!(t.arcs, [0, 0, 0]);
+}
+
+/// The sheet `A = (x(u), 0, 0)`, `B = (-x(u), 1, g(u))` of degree `p` in `u` over `knots`,
+/// `x` and `g` given by their controls: `G = x[u, w] g[u, w]` (t2 1218zw's examples use
+/// `x(u) = u`, so `G = g[u, w]`), and equal `g` meets at `l = m = 1/2`.
+fn knotted(p: usize, knots: Vec<f64>, x: &[f64], g: &[f64]) -> NurbsSurface<3> {
+    let u = KnotVector::new(p, knots).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = x
+        .iter()
+        .zip(g)
+        .flat_map(|(&x, &g)| [[x, 0.0, 0.0], [-x, 1.0, g]])
+        .collect();
+    NurbsSurface::new(u, v, Net::new(x.len(), 2, points).unwrap(), None).unwrap()
+}
+
+/// t2 1218zw example 1: at the C0 knot `u = 0` of `g` (`0.4 u` left, `u - 0.8 u^2` right) a
+/// box or point reaching right of the knot reads the right piece at both stations and over
+/// the hull. True `G = g[u, w]`: `+0.2` at `(0, 1)` and `+0.4` at `(0, 3/4)` (the mixed
+/// reading gave `-0.4` and `-0.2`), and `1 - 0.8 (u + w)`, so `[0, 0.4]`, over
+/// `[0, 1/4] x [3/4, 1]`.
+#[test]
+fn g_at_a_knot_reads_the_piece_right_of_it() {
+    let s = knotted(
+        2,
+        vec![-1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[-1.0, -0.5, 0.0, 0.5, 1.0],
+        &[-0.4, -0.2, 0.0, 0.5, 0.2],
+    );
+    let rails = Rails::of(&s).unwrap();
+    for (w, g) in [(1.0, 0.2), (0.75, 0.4)] {
+        let e = rails.enclose(Ivl::from(0.0), Ivl::from(w));
+        assert!(holds(e.g, g) && e.g.hi - e.g.lo < 1e-12, "{w}: {:?}", e.g);
+    }
+    let e = rails.enclose(Ivl::new(0.0, 0.25), Ivl::new(0.75, 1.0));
+    assert!(holds(e.g, 0.0) && holds(e.g, 0.4), "{:?}", e.g);
+    // the left piece keeps its own reading: g[-1, 0] = 0.4
+    let e = rails.enclose(Ivl::from(-1.0), Ivl::from(0.0));
+    assert!(holds(e.g, 0.4) && e.g.hi - e.g.lo < 1e-12, "{:?}", e.g);
+    assert!(rails.check().is_ok());
+}
+
+/// Two disjoint enclosures of one quantity fail the certificate; neither is kept silently.
+#[test]
+fn disjoint_enclosures_fail_the_certificate() {
+    let s = knotted(1, vec![0.0, 0.0, 1.0, 1.0], &[0.0, 1.0], &[0.0, 1.0]);
+    let rails = Rails::of(&s).unwrap();
+    let at = super::PairBox {
+        u: Ivl::from(0.25),
+        w: Ivl::from(0.75),
+    };
+    rails.meet(Ivl::new(0.0, 1.0), Ivl::new(2.0, 3.0), at);
+    assert_eq!(rails.check(), Err(RuledError::Inconsistent { at }));
+}
+
+/// t2 1218zw example 2: a span one float wide, `[a, b]` with `b = 0.5`, is a piece of its
+/// own (its midpoint rounds to `b`, onto the next span). `g` runs `0 -> 2` on `[0, a]`,
+/// `2 -> 1` on `[a, b]` and `1 -> 2` on `[b, 1]`, so for `w` in `[0.74, 0.76]` a station in
+/// `[a, b]` meets ruling `w` at `l = m = 1/2`: the box holds an arc and is never empty.
+#[test]
+fn a_span_one_float_wide_is_its_own_piece() {
+    let b = 0.5_f64;
+    let a = f64::from_bits(b.to_bits() - 1);
+    let s = knotted(
+        1,
+        vec![0.0, 0.0, a, b, 1.0, 1.0],
+        &[0.0, a, b, 1.0],
+        &[0.0, 2.0, 1.0, 2.0],
+    );
+    let rails = Rails::of(&s).unwrap();
+    let pieces: Vec<(usize, f64, f64)> =
+        rails.pieces.iter().map(|p| (p.span, p.lo, p.hi)).collect();
+    assert_eq!(pieces, vec![(1, 0.0, a), (2, a, b), (3, b, 1.0)]);
+    let (u, w) = (Ivl::new(a, b), Ivl::new(0.74, 0.76));
+    let e = rails.enclose(u, w);
+    assert!(holds(e.g, 0.0), "{:?}", e.g);
+    let mut cover = Cover {
+        rails: &rails,
+        points: std::collections::HashMap::new(),
+        leaves: Vec::new(),
+        events: Vec::new(),
+        unresolved: Vec::new(),
+    };
+    let cell = super::Cell {
+        u,
+        w,
+        diag: false,
+        why: super::Reason::NotRegular,
+    };
+    assert!(!matches!(cover.classify(&cell), Split::Empty));
+    assert!(rails.check().is_ok());
 }

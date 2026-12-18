@@ -29,13 +29,25 @@
 //! quotient where the boxes are apart, by the mean value (`A[u, w]` in the hull of `A'` over
 //! `[u, w]`, `A[u, u, w]` in half the hull of `A''`), and inside one knot span by Taylor at
 //! `u` (`A'(u) + δ A[u, u, w]`). The last keeps the sign of `G` near the diagonal, where
-//! the quotient loses its digits as `δ` shrinks.
-//! The cover starts from the knot spans, so a box's derivatives are one piece's.
+//! the quotient loses its digits as `δ` shrinks. `G` is also enclosed in its mean-value form
+//! about the box's centre, with `G_u` and `G_w` over the box: near the diagonal, where `G`
+//! keeps the torsal function's sign, that form excludes 0 where the direct one does not.
+//!
+//! The pieces are the knot spans of positive length, by knot index. A box owns the pieces it
+//! meets in a positive length (a point at a knot owns both): every reading is its owning
+//! piece's polynomial (one-sided at a knot), the Taylor term only where one piece holds both
+//! stations, read on that piece at both ends and over the hull, and where a box owns a run
+//! of pieces every piece's reading is joined and no second divided difference is taken
+//! across a break. Two enclosures of one quantity that turn out disjoint fail the whole
+//! certificate ([`RuledError::Inconsistent`]); neither is kept.
 //!
 //! # The cover (condition 2)
 //!
 //! The triangle `u <= w` is cut into boxes (squares on the diagonal, whose part below it is
-//! dropped). A box is empty where `G` excludes 0 or where a meet's fraction cannot be in
+//! dropped), from one square over the whole domain, cut at the knots while a box owns a run
+//! of pieces (so the work is charged to the budget as it is made, and a run whose sheets
+//! are apart goes in one box). A box is empty where the sheets over its two stations have
+//! disjoint bounding boxes, where `G` excludes 0 or where a meet's fraction cannot be in
 //! `[0, 1]` (`m n_i = (a × d)_i` with `m` in `[0, 1]` needs `(a × d)_i` in the hull of 0 and
 //! `n_i`; so for `l`). A box is regular where `G_u` or `G_w` excludes 0 and each edge is
 //! either free of zeros or monotone along itself: its zeros are then one arc, a graph, from
@@ -61,7 +73,8 @@
 //!
 //! # Triple points (condition 4)
 //!
-//! The ordered cube of stations `u1 <= u2 <= u3` is cut into boxes; a box is dropped where
+//! The ordered cube of stations `u1 <= u2 <= u3` is cut into boxes (from one cube, at the
+//! knots first, as the cover); a box is dropped where
 //! one of its three pairs is proved not to meet in range (`G` zero-free, or the fractions
 //! out), or where a ruling's fractions from its two pairs are disjoint. The six unknowns
 //! `(u1, u2, k, m, u3, k2)` of the pair meets `A[u1, u2] + k D(u1) + m D[u1, u2] = 0` and
@@ -76,12 +89,14 @@
 //! have strictly ordered stations and fractions in `[0, 1]`. A box is also dropped where
 //! ruling `u1` (or `u3`) cannot meet the other two rulings at different stations (`G_w`,
 //! or `G_u`, zero-free between them): about a pinch, `u1 = u2 = u3` solves the system.
-//! Each triple point names the three arcs through its pairs; all arcs are kept.
+//! Each triple point names the three arcs through its pairs: each pair's root box must meet
+//! the boxes of exactly one arc and no undecided box, else the point is [`Unresolved`].
 //!
 //! No step samples, retries or compares against a tolerance: every decision is an interval
 //! sign or Krawczyk's inclusion, and the only limit is the float floor and the [`Budget`].
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use scx_algo::krawczyk::{Invert, contraction, k_operator};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -112,6 +127,12 @@ pub enum RuledError {
     Rail(NurbsSurfaceError),
     /// A rail's knot span could not be found.
     Knots(NurbsError),
+    /// Two enclosures of one quantity were disjoint in this box: a failed certificate
+    /// (rounding the enclosures did not cover), never a result.
+    Inconsistent {
+        /// The box.
+        at: PairBox,
+    },
     /// The work budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the work.
@@ -128,6 +149,11 @@ impl std::fmt::Display for RuledError {
             Self::Weight { least } => write!(f, "a weight is not positive ({least})"),
             Self::Rail(e) => write!(f, "rail: {e}"),
             Self::Knots(e) => write!(f, "rail knots: {e}"),
+            Self::Inconsistent { at } => write!(
+                f,
+                "two enclosures of one quantity disjoint at u [{}, {}], w [{}, {}]",
+                at.u.lo, at.u.hi, at.w.lo, at.w.hi
+            ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => f.write_str("stopped"),
         }
@@ -280,7 +306,8 @@ pub struct TriplePoint {
     pub point: V3,
     /// The determinant of the three unit normals there.
     pub normals: Ivl,
-    /// The arcs of the pairs `(u1, u2)`, `(u1, u3)`, `(u2, u3)`.
+    /// The arcs of the pairs `(u1, u2)`, `(u1, u3)`, `(u2, u3)`; two or three may be one
+    /// arc, which then passes the point more than once (the pairs' stations are in `u`).
     pub arcs: [usize; 3],
 }
 
@@ -325,25 +352,50 @@ pub fn double_curve(
         events: Vec::new(),
         unresolved: Vec::new(),
     };
-    let mut todo = Vec::new();
-    for (i, p) in rails.pieces.iter().enumerate() {
-        for q in rails.pieces.iter().skip(i) {
-            todo.push(Cell {
-                u: Ivl::new(p.lo, p.hi),
-                w: Ivl::new(q.lo, q.hi),
-                diag: q.lo == p.lo,
-                why: Reason::NotRegular,
-            });
-        }
-    }
+    // one square over the whole domain, cut at the knots first (a run of pieces whose
+    // sheets are apart is dropped whole), so no box is made before the budget pays for it
+    let dom = Ivl::new(rails.lo, rails.hi);
+    let mut todo = vec![Cell {
+        u: dom,
+        w: dom,
+        diag: true,
+        why: Reason::NotRegular,
+    }];
     while let Some(cell) = todo.pop() {
         stop.check()?;
         budget.charge(1)?;
-        match cover.classify(&cell) {
+        let split = cover.classify(&cell);
+        rails.check()?;
+        match split {
             Split::Done(leaf) => cover.leaves.push((cell, Some(leaf))),
             Split::Empty => cover.leaves.push((cell, None)),
             Split::Again(why) => {
-                if let Some(children) = cell.children(why, &rails.enclose(cell.u, cell.w)) {
+                let enc = rails.enclose(cell.u, cell.w);
+                // the cut whose new corners all have a sign: a corner within the rounding
+                // of `G` of the arc would stay undecided in every box that shares it
+                let mut kids = cell.children(why, &enc, &rails, 0.5);
+                for f in CUTS {
+                    let signed = |k: &Vec<Cell>, cover: &mut Cover| {
+                        k.iter().all(|c| {
+                            c.sides()
+                                .iter()
+                                .flat_map(|s| c.corners(*s))
+                                .all(|p| cover.sign_at(p).is_some())
+                        })
+                    };
+                    match &kids {
+                        Some(k) if !signed(k, &mut cover) => {
+                            if let Some(next) = cell.children(why, &enc, &rails, f)
+                                && signed(&next, &mut cover)
+                            {
+                                kids = Some(next);
+                                break;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                if let Some(children) = kids {
                     todo.extend(children);
                 } else {
                     let reason = cover.floor_reason(&cell, why);
@@ -357,12 +409,14 @@ pub fn double_curve(
         }
     }
     let mut curve = cover.stitch();
+    rails.check()?;
     triples(&rails, &mut curve, budget, stop)?;
+    rails.check()?;
     Ok(curve)
 }
 
-/// One knot span of the rails.
-#[derive(Debug, Clone, Copy)]
+/// One knot span of the rails, by its knot index.
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Piece {
     span: usize,
     lo: f64,
@@ -377,20 +431,95 @@ struct Rails {
     a: NurbsCurve<3>,
     b: NurbsCurve<3>,
     pieces: Vec<Piece>,
+    /// Each piece's jet over the whole piece, for the boxes over runs of pieces.
+    whole: Vec<Jet>,
+    /// Each piece's Taylor coefficients about its centre where the rails are polynomial
+    /// (index parallel to `pieces`).
+    polys: Vec<Option<Poly>>,
     lo: f64,
     hi: f64,
+    /// The first box where two enclosures of one quantity were disjoint: the certificate
+    /// failed there ([`RuledError::Inconsistent`]).
+    clash: OnceLock<PairBox>,
 }
 
-/// `A` and `D = B - A` with their first two derivatives at a station.
+/// `A` and `D = B - A` with their first two derivatives at a station, and `B`.
 #[derive(Clone, Copy)]
 struct Jet {
     a: Jet3,
     d: Jet3,
+    b: V3,
+}
+
+/// The cuts tried after the midpoint when a new corner has no sign (fractions of a box).
+const CUTS: [f64; 4] = [0.375, 0.625, 0.4375, 0.5625];
+
+/// The number of Taylor coefficients kept for a polynomial piece (degree below it).
+const POLY: usize = 8;
+
+/// A polynomial piece of both rails in Taylor form about `c`.
+#[derive(Clone, Copy)]
+struct Poly {
+    c: f64,
+    a: [V3; POLY],
+    d: [V3; POLY],
+    b: [V3; POLY],
+}
+
+impl Poly {
+    /// The jet over `t` by Horner's rule in `s = t - c`: each reading's width shrinks with
+    /// the box, where the interval basis form's derivatives do not.
+    fn jet(&self, t: Ivl) -> Jet {
+        let s = t - Ivl::from(self.c);
+        let horner = |coef: &[V3; POLY]| -> Jet3 {
+            let zero = [Ivl::from(0.0); 3];
+            let (mut f0, mut f1, mut f2) = (zero, zero, zero);
+            for (k, c) in coef.iter().enumerate().rev() {
+                let kf = k as f64;
+                f0 = add(scale(s, f0), *c);
+                if k >= 1 {
+                    f1 = add(scale(s, f1), scale(Ivl::from(kf), *c));
+                }
+                if k >= 2 {
+                    f2 = add(scale(s, f2), scale(Ivl::from(kf * (kf - 1.0)), *c));
+                }
+            }
+            [f0, f1, f2]
+        };
+        Jet {
+            a: horner(&self.a),
+            d: horner(&self.d),
+            b: horner(&self.b)[0],
+        }
+    }
+}
+
+impl Jet {
+    fn hull(self, o: Self) -> Self {
+        let h3 = |x: V3, y: V3| -> V3 {
+            let [x0, x1, x2] = x;
+            let [y0, y1, y2] = y;
+            [x0.hull(y0), x1.hull(y1), x2.hull(y2)]
+        };
+        let j3 = |x: Jet3, y: Jet3| -> Jet3 {
+            let [x0, x1, x2] = x;
+            let [y0, y1, y2] = y;
+            [h3(x0, y0), h3(x1, y1), h3(x2, y2)]
+        };
+        Self {
+            a: j3(self.a, o.a),
+            d: j3(self.d, o.d),
+            b: h3(self.b, o.b),
+        }
+    }
 }
 
 /// The divided-difference system over a box (module docs).
 #[derive(Clone, Copy)]
 struct Enc {
+    at: PairBox,
+    /// The sheets over `u` and over `w` have disjoint bounding boxes: no meet.
+    far: bool,
     a: V3,
     a_u: V3,
     a_w: V3,
@@ -425,70 +554,293 @@ impl Rails {
         let a = surface.iso(ParamAxis::V, v0).map_err(RuledError::Rail)?;
         let b = surface.iso(ParamAxis::V, v1).map_err(RuledError::Rail)?;
         let ku = a.knot_vector();
-        let breaks: Vec<f64> = ku.breakpoints().map(|(t, _)| t).collect();
-        let mut pieces = Vec::new();
-        for pair in breaks.windows(2) {
-            if let [lo, hi] = *pair {
-                let span = ku
-                    .span(0.5 * (lo + hi), Approach::Above)
-                    .map_err(RuledError::Knots)?;
-                pieces.push(Piece { span, lo, hi });
-            }
-        }
+        let p = ku.degree();
+        // every span of positive length by its knot index (t2 1218zw): a span one float wide
+        // is a piece of its own, which a lookup at its midpoint would round onto a neighbour
+        let pieces = ku
+            .knots()
+            .windows(2)
+            .enumerate()
+            .skip(p)
+            .take(ku.point_count().saturating_sub(p))
+            .filter_map(|(span, k)| match *k {
+                [lo, hi] if lo < hi => Some(Piece { span, lo, hi }),
+                _ => None,
+            })
+            .collect();
         let (lo, hi) = ku.ends();
-        Ok(Self {
+        let mut rails = Self {
             a,
             b,
             pieces,
+            whole: Vec::new(),
+            polys: Vec::new(),
             lo,
             hi,
+            clash: OnceLock::new(),
+        };
+        rails.polys = rails.pieces.iter().map(|p| rails.poly(*p)).collect();
+        rails.whole = rails
+            .pieces
+            .iter()
+            .map(|p| rails.jet_on(Some(*p), Ivl::new(p.lo, p.hi)))
+            .collect();
+        Ok(rails)
+    }
+
+    /// The piece's Taylor coefficients about its centre, `f^(k)(c) / k!` enclosed from the
+    /// piece's derivatives at the point `c`: exact for a polynomial piece (no weights, or
+    /// all weights equal) of degree below [`POLY`]; `None` otherwise.
+    fn poly(&self, pc: Piece) -> Option<Poly> {
+        let poly_rail = |c: &NurbsCurve<3>| -> Option<[V3; POLY]> {
+            let w = c.weights().unwrap_or(&[]);
+            let equal = w.first().is_none_or(|&w0| w.iter().all(|&x| x == w0));
+            if !equal || c.degree() >= POLY {
+                return None;
+            }
+            let mid = Ivl::from(0.5 * (pc.lo + pc.hi));
+            let (p, d) = c.jet_on_piece::<Ivl, { POLY - 1 }>(pc.span, mid)?;
+            let mut out = [[Ivl::from(0.0); 3]; POLY];
+            let mut fact = 1.0;
+            for (k, slot) in out.iter_mut().enumerate() {
+                if k > 0 {
+                    fact *= k as f64;
+                }
+                let v = if k == 0 { p } else { *d.get(k - 1)? };
+                *slot = div(v, Ivl::from(fact));
+            }
+            Some(out)
+        };
+        let a = poly_rail(&self.a)?;
+        let b = poly_rail(&self.b)?;
+        let mut d = a;
+        for ((d, a), b) in d.iter_mut().zip(&a).zip(&b) {
+            *d = sub(*b, *a);
+        }
+        Some(Poly {
+            c: 0.5 * (pc.lo + pc.hi),
+            a,
+            d,
+            b,
         })
     }
 
-    /// The piece holding all of `t`.
-    fn piece_of(&self, t: Ivl) -> Option<Piece> {
-        self.pieces
+    /// [`RuledError::Inconsistent`] once a clash is recorded.
+    fn check(&self) -> Result<(), RuledError> {
+        match self.clash.get() {
+            Some(&at) => Err(RuledError::Inconsistent { at }),
+            None => Ok(()),
+        }
+    }
+
+    /// The pieces that own `t`: those it meets in a positive length, or for a point the
+    /// pieces holding it (both at a knot).
+    fn owners(&self, t: Ivl) -> &[Piece] {
+        let (i, j) = if t.lo < t.hi {
+            (
+                self.pieces.partition_point(|p| p.hi <= t.lo),
+                self.pieces.partition_point(|p| p.lo < t.hi),
+            )
+        } else {
+            (
+                self.pieces.partition_point(|p| p.hi < t.lo),
+                self.pieces.partition_point(|p| p.lo <= t.hi),
+            )
+        };
+        self.pieces.get(i..j.max(i)).unwrap_or(&[])
+    }
+
+    /// The one piece holding all of `t`, if any.
+    fn holder(&self, t: Ivl) -> Option<Piece> {
+        self.owners(t)
             .iter()
             .copied()
             .find(|p| p.lo <= t.lo && t.hi <= p.hi)
     }
 
-    /// `A`, `D` and their derivatives over `t`: one piece's polynomial where `t` is inside
-    /// one, else the join of the pieces it meets.
-    fn jet(&self, t: Ivl) -> Jet {
-        self.jet_on(self.piece_of(t), t)
+    /// `t` halved: at the middle knot where it owns several pieces, else at its midpoint;
+    /// `None` at the float floor.
+    fn halves(&self, t: Ivl) -> Option<[Ivl; 2]> {
+        self.halves_at(t, 0.5)
     }
 
-    fn jet_on(&self, piece: Option<Piece>, t: Ivl) -> Jet {
-        let read = |c: &NurbsCurve<3>| -> Jet3 {
-            let (p, [d1, d2]) = match piece {
-                Some(pc) => c
-                    .jet_on_piece::<Ivl, 2>(pc.span, t)
-                    .unwrap_or(([Ivl::whole(); 3], [[Ivl::whole(); 3]; 2])),
-                None => c.jet_over::<Ivl, 2>(t, Approach::Above),
-            };
-            [p, d1, d2]
+    /// [`Rails::halves`] with a box inside one piece cut at the fraction `f` of its width.
+    fn halves_at(&self, t: Ivl, f: f64) -> Option<[Ivl; 2]> {
+        let c = match self.owners(t) {
+            ps @ [_, _, ..] => ps.get(ps.len() / 2).map_or_else(|| t.mid(), |p| p.lo),
+            _ if f == 0.5 => t.mid(),
+            _ => t.lo + f * (t.hi - t.lo),
         };
-        let a = read(&self.a);
-        let b = read(&self.b);
+        (t.lo < c && c < t.hi).then(|| [Ivl::new(t.lo, c), Ivl::new(c, t.hi)])
+    }
+
+    /// `a` and `b`, two enclosures of one quantity, intersected; where they are disjoint the
+    /// certificate has failed at `at` (t2 1218zw): recorded, and `a` returned.
+    fn meet(&self, a: Ivl, b: Ivl, at: PairBox) -> Ivl {
+        meet_opt(a, b).unwrap_or_else(|| {
+            // the first clash is kept
+            self.clash.set(at).ok();
+            a
+        })
+    }
+
+    fn meet3(&self, a: V3, b: V3, at: PairBox) -> V3 {
         let [a0, a1, a2] = a;
         let [b0, b1, b2] = b;
-        Jet {
-            a,
-            d: [sub(b0, a0), sub(b1, a1), sub(b2, a2)],
+        [
+            self.meet(a0, b0, at),
+            self.meet(a1, b1, at),
+            self.meet(a2, b2, at),
+        ]
+    }
+
+    /// `A`, `D` and their derivatives over `t` on its owning piece; where `t` owns several
+    /// (a point at a knot, or a run of pieces) every piece's one-sided reading, joined.
+    fn jet(&self, t: Ivl) -> Jet {
+        match self.owners(t) {
+            [p] => self.jet_on(Some(*p), t),
+            ps @ [_, _] if t.lo == t.hi => ps
+                .iter()
+                .map(|p| self.jet_on(Some(*p), t))
+                .reduce(Jet::hull)
+                .unwrap_or_else(|| self.jet_on(None, t)),
+            [] => self.jet_on(None, t),
+            // a run: the end pieces read over their parts of `t`, the pieces between whole
+            ps => {
+                let first = self.pieces.partition_point(|p| p.hi <= t.lo);
+                ps.iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        if p.lo < t.lo || t.hi < p.hi {
+                            self.jet_on(Some(*p), Ivl::new(cmax(t.lo, p.lo), cmin(t.hi, p.hi)))
+                        } else {
+                            self.whole
+                                .get(first + i)
+                                .copied()
+                                .unwrap_or_else(|| self.jet_on(Some(*p), t))
+                        }
+                    })
+                    .reduce(Jet::hull)
+                    .unwrap_or_else(|| self.jet_on(None, t))
+            }
         }
     }
 
-    /// The divided-difference system over `u x w` (`u <= w` where they meet).
+    fn jet_on(&self, piece: Option<Piece>, t: Ivl) -> Jet {
+        let Some(pc) = piece else {
+            let read = |c: &NurbsCurve<3>| -> Jet3 {
+                let (p, [d1, d2]) = c.jet_over::<Ivl, 2>(t, Approach::Above);
+                [p, d1, d2]
+            };
+            let (a, b) = (read(&self.a), read(&self.b));
+            let [a0, a1, a2] = a;
+            let [b0, b1, b2] = b;
+            return Jet {
+                a,
+                d: [sub(b0, a0), sub(b1, a1), sub(b2, a2)],
+                b: b0,
+            };
+        };
+        let index = self.pieces.partition_point(|p| p.lo < pc.lo);
+        if t.lo < t.hi
+            && let Some(Some(poly)) = self.polys.get(index)
+        {
+            return poly.jet(t);
+        }
+        if t.lo <= pc.lo && pc.hi <= t.hi {
+            // `jet_on_piece` over a whole span reads unbounded on the toilet nets (a basis
+            // reading over the span's two ends): its two halves are read and joined
+            let c = 0.5 * (pc.lo + pc.hi);
+            if pc.lo < c && c < pc.hi {
+                return self
+                    .jet_on(piece, Ivl::new(t.lo, c))
+                    .hull(self.jet_on(piece, Ivl::new(c, t.hi)));
+            }
+        }
+        // the piece's polynomial to order 3 over `t` (the basis form)
+        let whole = ([Ivl::whole(); 3], [[Ivl::whole(); 3]; 3]);
+        let read = |c: &NurbsCurve<3>, x: Ivl| -> [V3; 4] {
+            let (p, [d1, d2, d3]) = c.jet_on_piece::<Ivl, 3>(pc.span, x).unwrap_or(whole);
+            [p, d1, d2, d3]
+        };
+        let dif = |x: [V3; 4], y: [V3; 4]| -> [V3; 4] {
+            let [x0, x1, x2, x3] = x;
+            let [y0, y1, y2, y3] = y;
+            [sub(y0, x0), sub(y1, x1), sub(y2, x2), sub(y3, x3)]
+        };
+        let (ra, rb) = (read(&self.a, t), read(&self.b, t));
+        let rd = dif(ra, rb);
+        if t.lo == t.hi {
+            let [a0, a1, a2, _] = ra;
+            let [d0, d1, d2, _] = rd;
+            return Jet {
+                a: [a0, a1, a2],
+                d: [d0, d1, d2],
+                b: rb[0],
+            };
+        }
+        // perf: the centred form about the centre `c` (with `s = t - c`: the value
+        // `f(c) + s f'(c) + s^2 / 2 f''(t)`, the first derivative `f'(c) + s f''(t)`, the
+        // second `f''(c) + s f'''(t)`) met with the basis form, which alone narrows only
+        // slowly as a box shrinks inside a long span
+        let at = PairBox { u: t, w: t };
+        let mid = Ivl::from(t.mid());
+        let (ca, cb) = (read(&self.a, mid), read(&self.b, mid));
+        let cd = dif(ca, cb);
+        let s = t - mid;
+        let half = Ivl::from(0.5) * s * s;
+        let centred = |c: [V3; 4], r: [V3; 4]| -> Jet3 {
+            let [c0, c1, c2, _] = c;
+            let [r0, r1, r2, r3] = r;
+            [
+                self.meet3(r0, add(add(c0, scale(s, c1)), scale(half, r2)), at),
+                self.meet3(r1, add(c1, scale(s, r2)), at),
+                self.meet3(r2, add(c2, scale(s, r3)), at),
+            ]
+        };
+        let b = centred(cb, rb);
+        Jet {
+            a: centred(ca, ra),
+            d: centred(cd, rd),
+            b: b[0],
+        }
+    }
+
+    /// The divided-difference system over `u x w` (`u <= w` where they meet), with `G`
+    /// also in its mean-value form about the box's centre (`G_u`, `G_w` over the box): on a
+    /// box near the diagonal where `G` keeps the torsal function's sign, the direct
+    /// enclosure holds 0 and this one does not.
     fn enclose(&self, u: Ivl, w: Ivl) -> Enc {
-        let ju = self.jet(u);
-        let jw = self.jet(w);
-        let h = Ivl::new(cmin(u.lo, w.lo), cmax(u.hi, w.hi));
-        let hp = self.piece_of(h);
-        let jh = self.jet_on(hp, h);
-        let smooth = hp.is_some();
+        let hold = self.holder(u.hull(w));
+        let mut e = self.enclose_on(u, w, hold);
+        if (u.lo < u.hi || w.lo < w.hi) && !e.far {
+            let (uc, wc) = (u.mid(), w.mid());
+            let gc = self.enclose_on(Ivl::from(uc), Ivl::from(wc), hold).g;
+            let mv = gc + e.g_u * (u - Ivl::from(uc)) + e.g_w * (w - Ivl::from(wc));
+            e.g = self.meet(e.g, mv, e.at);
+        }
+        e
+    }
+
+    /// [`Rails::enclose`] without the mean-value form. Where one piece `hold` holds both
+    /// stations, every reading is that piece's (t2 1218zw: the Taylor term needs the same
+    /// piece at both ends and over the hull); else each station's own owners, and the hull
+    /// joins every piece it meets, with no second divided difference across a break.
+    fn enclose_on(&self, u: Ivl, w: Ivl, hold: Option<Piece>) -> Enc {
+        let at = PairBox { u, w };
+        let h = u.hull(w);
+        let (ju, jw, jh) = match hold {
+            Some(p) => (
+                self.jet_on(Some(p), u),
+                self.jet_on(Some(p), w),
+                self.jet_on(Some(p), h),
+            ),
+            None => (self.jet(u), self.jet(w), self.jet(h)),
+        };
+        let smooth = hold.is_some();
         let sep = w.lo > u.hi;
-        let delta = if sep {
+        // `δ = w - u`; on an ordered box straddling the diagonal only its part above it
+        let delta = if sep || !(u.lo <= w.lo && u.hi <= w.hi) {
             w - u
         } else {
             Ivl::new(0.0, cmax(0.0, (w - u).hi))
@@ -505,12 +857,12 @@ impl Rails {
             if smooth {
                 // Taylor at `u` with the mean-value remainder: `f'(u) + δ/2 f''(ξ)`, sharp
                 // where `δ` is small and the quotient loses its digits
-                x = meet3(x, add(fu[1], scale(w - u, xu)));
+                x = self.meet3(x, add(fu[1], scale(w - u, xu)), at);
             }
             if sep {
-                x = meet3(x, div(sub(fw[0], fu[0]), delta));
-                xu = meet3(xu, div(sub(x, fu[1]), delta));
-                xw = meet3(xw, div(sub(fw[1], x), delta));
+                x = self.meet3(x, div(sub(fw[0], fu[0]), delta), at);
+                xu = self.meet3(xu, div(sub(x, fu[1]), delta), at);
+                xw = self.meet3(xw, div(sub(fw[1], x), delta), at);
             }
             (x, xu, xw)
         };
@@ -520,7 +872,19 @@ impl Rails {
         let g = det(a, d, e);
         let g_u = det(a_u, d, e) + det(a, d_u, e) + det(a, d, e_u);
         let g_w = det(a_w, d, e) + det(a, d, e_w);
+        // a meet in range is a point of both sheets, so of both bounding boxes
+        let sheet = |j: &Jet| -> V3 {
+            let [a0, a1, a2] = j.a[0];
+            let [b0, b1, b2] = j.b;
+            [a0.hull(b0), a1.hull(b1), a2.hull(b2)]
+        };
+        let far = sheet(&ju)
+            .iter()
+            .zip(sheet(&jw))
+            .any(|(p, q)| disjoint(*p, q));
         Enc {
+            at,
+            far,
             a,
             a_u,
             a_w,
@@ -569,9 +933,16 @@ impl Enc {
         let mut out = false;
         for (((ni, adi), li), aei) in n.iter().zip(ad).zip(lnum).zip(ae) {
             if excludes_zero(*ni) {
-                m = meet(m, adi / *ni);
-                l = meet(l, li / *ni);
-                k = meet(k, -aei / *ni);
+                match (
+                    meet_opt(m, adi / *ni),
+                    meet_opt(l, li / *ni),
+                    meet_opt(k, -aei / *ni),
+                ) {
+                    (Some(a), Some(b), Some(c)) => (m, l, k) = (a, b, c),
+                    // at a meet every component gives the same fractions: components
+                    // disjoint over the box prove no point of it a meet
+                    _ => out = true,
+                }
             }
             // `m n_i` with `m` in [0, 1] is in the hull of 0 and `n_i`
             let reach = Ivl::new(cmin(0.0, ni.lo), cmax(0.0, ni.hi));
@@ -636,11 +1007,8 @@ impl Cell {
     /// whose arc is a graph over one parameter (`G` monotone in the other) is cut across
     /// that parameter only: cutting along it would lay new sides close to the arc where it
     /// turns, sides whose sign no float evaluation decides.
-    fn children(&self, why: Reason, enc: &Enc) -> Option<Vec<Self>> {
-        let halves = |x: Ivl| {
-            let c = x.mid();
-            (x.lo < c && c < x.hi).then(|| [Ivl::new(x.lo, c), Ivl::new(c, x.hi)])
-        };
+    fn children(&self, why: Reason, enc: &Enc, rails: &Rails, f: f64) -> Option<Vec<Self>> {
+        let halves = |x: Ivl| rails.halves_at(x, f);
         let cell = |u, w, diag| Self { u, w, diag, why };
         if self.diag {
             let [x0, x1] = halves(self.u)?;
@@ -652,7 +1020,13 @@ impl Cell {
         }
         let (graph_u, graph_w) = (excludes_zero(enc.g_w), excludes_zero(enc.g_u));
         let wider_u = self.u.hi - self.u.lo >= self.w.hi - self.w.lo;
+        let (run_u, run_w) = (
+            rails.owners(self.u).len() > 1,
+            rails.owners(self.w).len() > 1,
+        );
         let (cut_u, cut_w) = match (graph_u, graph_w) {
+            // a run of pieces is cut at its knots first
+            _ if run_u || run_w => (run_u, run_w),
             (true, false) => (true, false),
             (false, true) => (false, true),
             (true, true) => (wider_u, !wider_u),
@@ -717,6 +1091,8 @@ enum Proof<const N: usize> {
     Root([Ivl; N]),
     None,
     Unknown,
+    /// A proved root's box and `K` turned disjoint: a failed certificate.
+    Clash,
 }
 
 /// A node of the arcs' graph: a crossing (line, segment), an event, or an end no
@@ -782,14 +1158,16 @@ impl Cover<'_> {
     fn classify(&mut self, cell: &Cell) -> Split {
         let rails = self.rails;
         let enc = rails.enclose(cell.u, cell.w);
-        if excludes_zero(enc.g) {
+        if enc.far || excludes_zero(enc.g) {
             return Split::Empty;
         }
         let fr = enc.fractions();
         if fr.out {
             return Split::Empty;
         }
-        if !excludes_zero(enc.g_u) && !excludes_zero(enc.g_w) {
+        // a cell over a run of pieces is cut at its knots before it is read as one arc
+        let run = |t: Ivl| rails.owners(t).len() > 1;
+        if run(cell.u) || run(cell.w) || (!excludes_zero(enc.g_u) && !excludes_zero(enc.g_w)) {
             return Split::Again(Reason::NotRegular);
         }
         let mut crossings = Vec::new();
@@ -915,8 +1293,14 @@ impl Cover<'_> {
             let j = rails.jet(x[0]);
             [[det(j.a[2], j.d[0], j.d[1]) + det(j.a[1], j.d[0], j.d[2])]]
         };
-        let Proof::Root([u]) = krawczyk(&[x], f, jac) else {
-            return None;
+        let at = PairBox { u: x, w: x };
+        let u = match krawczyk(&[x], f, jac) {
+            Proof::Root([u]) => u,
+            Proof::Clash => {
+                rails.meet(Ivl::from(0.0), Ivl::from(1.0), at);
+                return None;
+            }
+            Proof::None | Proof::Unknown => return None,
         };
         let j = rails.jet(u);
         let [_, a1, _] = j.a;
@@ -927,8 +1311,8 @@ impl Cover<'_> {
         let (mut l, mut k) = (Ivl::whole(), Ivl::whole());
         for ((ni, adi), bi) in n.iter().zip(ad).zip(ad1) {
             if excludes_zero(*ni) {
-                l = meet(l, adi / *ni);
-                k = meet(k, -bi / *ni);
+                l = rails.meet(l, adi / *ni, at);
+                k = rails.meet(k, -bi / *ni, at);
             }
         }
         if !(l.is_finite() && k.is_finite() && within(l, Ivl::new(0.0, 1.0))) {
@@ -1009,6 +1393,10 @@ impl Cover<'_> {
                     fraction: t,
                 }),
                 Proof::None => {}
+                Proof::Clash => {
+                    rails.meet(Ivl::from(0.0), Ivl::from(1.0), cell.at());
+                    return Err(Reason::Fractions);
+                }
                 Proof::Unknown => return Err(Reason::Fractions),
             }
         }
@@ -1211,23 +1599,19 @@ fn triples(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), RuledError> {
-    let mut todo = Vec::new();
-    for (i, p) in rails.pieces.iter().enumerate() {
-        for (j, q) in rails.pieces.iter().enumerate().skip(i) {
-            for r in rails.pieces.iter().skip(j) {
-                todo.push([
-                    Ivl::new(p.lo, p.hi),
-                    Ivl::new(q.lo, q.hi),
-                    Ivl::new(r.lo, r.hi),
-                ]);
-            }
-        }
-    }
+    // one cube over the whole domain, cut at the knots first: no box is made before the
+    // budget pays for it (t2 1218zw)
+    let dom = Ivl::new(rails.lo, rails.hi);
+    let mut todo = vec![[dom; 3]];
     let mut proved: Vec<([Ivl; 3], [Ivl; 3])> = Vec::new();
     while let Some(x) = todo.pop() {
         stop.check()?;
         budget.charge(1)?;
+        rails.check()?;
         let [u1, u2, u3] = x;
+        if !(u1.lo < u2.hi && u2.lo < u3.hi) {
+            continue;
+        }
         let (e12, e23, e13) = (
             rails.enclose(u1, u2),
             rails.enclose(u2, u3),
@@ -1236,7 +1620,7 @@ fn triples(
         let (f12, f23, f13) = (e12.fractions(), e23.fractions(), e13.fractions());
         let apart = [(&e12, &f12), (&e23, &f23), (&e13, &f13)]
             .iter()
-            .any(|(e, f)| excludes_zero(e.g) || f.out);
+            .any(|(e, f)| e.far || excludes_zero(e.g) || f.out);
         // the three meets are one point: the same fraction along each ruling from both of
         // its pairs (rulings in one plane meet in pairs at three points)
         let split = disjoint(f12.l, f13.l) || disjoint(f12.m, f23.l) || disjoint(f13.m, f23.m);
@@ -1252,7 +1636,13 @@ fn triples(
                 reason: Reason::Triple,
             });
         };
-        match triple_proof(rails, &x) {
+        // a box over a run of pieces is cut at its knots before Krawczyk's test
+        let proof = if x.iter().any(|t| rails.owners(*t).len() > 1) {
+            Proof::Unknown
+        } else {
+            triple_proof(rails, &x)
+        };
+        match proof {
             Proof::Root(r) => {
                 // a root is unique in its box: one inside an earlier box, or an earlier one
                 // inside this box, is that root
@@ -1277,7 +1667,10 @@ fn triples(
                 }
             }
             Proof::None => {}
-            Proof::Unknown => match split3(&x) {
+            Proof::Clash => {
+                rails.meet(Ivl::from(0.0), Ivl::from(1.0), PairBox { u: u1, w: u3 });
+            }
+            Proof::Unknown => match split3(rails, &x) {
                 Some([a, b]) => {
                     todo.push(a);
                     todo.push(b);
@@ -1323,7 +1716,11 @@ fn triple_at(rails: &Rails, curve: &DoubleCurve, r: &[Ivl; 3]) -> Triple {
         rails.enclose(u1, u2).fractions(),
         rails.enclose(u1, u3).fractions(),
     );
-    let l = [meet(f12.l, f13.l), f12.m, f13.m];
+    let l = [
+        rails.meet(f12.l, f13.l, PairBox { u: u1, w: u3 }),
+        f12.m,
+        f13.m,
+    ];
     let range = Ivl::new(0.0, 1.0);
     if l.iter().any(|t| disjoint(*t, range)) {
         return Triple::Out;
@@ -1331,13 +1728,26 @@ fn triple_at(rails: &Rails, curve: &DoubleCurve, r: &[Ivl; 3]) -> Triple {
     if !l.iter().all(|t| t.is_finite() && within(*t, range)) {
         return Triple::Unknown;
     }
+    // each pair's root must meet one arc's boxes and no undecided box (t2 1218zw): the true
+    // pair is on the double curve, in a decided box of one arc or in an undecided box
     let arc_at = |u: Ivl, w: Ivl| {
         let hits =
             |b: &PairBox| b.u.lo <= u.hi && u.lo <= b.u.hi && b.w.lo <= w.hi && w.lo <= b.w.hi;
-        curve
+        if curve
+            .unresolved
+            .iter()
+            .any(|x| x.reason != Reason::Triple && hits(&x.at))
+        {
+            return None;
+        }
+        let mut on = curve
             .arcs
             .iter()
-            .position(|a| a.pieces.iter().any(|p| hits(&p.at)))
+            .enumerate()
+            .filter(|(_, a)| a.pieces.iter().any(|p| hits(&p.at)))
+            .map(|(i, _)| i);
+        let first = on.next()?;
+        on.next().is_none().then_some(first)
     };
     let (Some(a12), Some(a13), Some(a23)) = (arc_at(u1, u2), arc_at(u1, u3), arc_at(u2, u3)) else {
         return Triple::Unknown;
@@ -1474,12 +1884,18 @@ where
     // the root is unique in `x` and inside every `K`: narrow until `K` stops narrowing
     let mut r = *x;
     for (r, k) in r.iter_mut().zip(k) {
-        *r = meet(k, *r);
+        let Some(m) = meet_opt(k, *r) else {
+            return Proof::Clash;
+        };
+        *r = m;
     }
     while let Some((k, _)) = k_box(&r, &f, &jac) {
         let mut next = r;
         for (n, k) in next.iter_mut().zip(k) {
-            *n = meet(*n, k);
+            let Some(m) = meet_opt(*n, k) else {
+                return Proof::Clash;
+            };
+            *n = m;
         }
         if next == r {
             break;
@@ -1523,19 +1939,18 @@ fn inside3(x: &[Ivl; 3], b: &[Ivl; 3]) -> bool {
     x.iter().zip(b).all(|(x, b)| b.lo <= x.lo && x.hi <= b.hi)
 }
 
-/// `x` halved across its widest station, `None` at the float floor.
-fn split3(x: &[Ivl; 3]) -> Option<[[Ivl; 3]; 2]> {
-    let (i, t) = x
+/// `x` halved across its widest station that can be halved ([`Rails::halves`]), `None` at
+/// the float floor.
+fn split3(rails: &Rails, x: &[Ivl; 3]) -> Option<[[Ivl; 3]; 2]> {
+    let (i, [lo, hi]) = x
         .iter()
         .enumerate()
-        .max_by(|a, b| (a.1.hi - a.1.lo).total_cmp(&(b.1.hi - b.1.lo)))?;
-    let c = t.mid();
-    if !(t.lo < c && c < t.hi) {
-        return None;
-    }
+        .filter_map(|(i, t)| rails.halves(*t).map(|h| (i, h, t.hi - t.lo)))
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(i, h, _)| (i, h))?;
     let (mut a, mut b) = (*x, *x);
-    *a.get_mut(i)? = Ivl::new(t.lo, c);
-    *b.get_mut(i)? = Ivl::new(c, t.hi);
+    *a.get_mut(i)? = lo;
+    *b.get_mut(i)? = hi;
     Some([a, b])
 }
 
@@ -1551,17 +1966,11 @@ fn within(a: Ivl, b: Ivl) -> bool {
     b.lo <= a.lo && a.hi <= b.hi
 }
 
-/// Both enclosures of one value intersected (never empty for two true enclosures; the first
-/// is kept should rounding say otherwise).
-fn meet(a: Ivl, b: Ivl) -> Ivl {
+/// Both enclosures of one value intersected, `None` where they are disjoint (never for two
+/// true enclosures).
+fn meet_opt(a: Ivl, b: Ivl) -> Option<Ivl> {
     let (lo, hi) = (cmax(a.lo, b.lo), cmin(a.hi, b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { a }
-}
-
-fn meet3(a: V3, b: V3) -> V3 {
-    let [a0, a1, a2] = a;
-    let [b0, b1, b2] = b;
-    [meet(a0, b0), meet(a1, b1), meet(a2, b2)]
+    (lo <= hi).then(|| Ivl::new(lo, hi))
 }
 
 fn add(a: V3, b: V3) -> V3 {
@@ -1614,3 +2023,7 @@ fn rows(c: [V3; 3]) -> [[Ivl; 3]; 3] {
     let [[a0, a1, a2], [b0, b1, b2], [c0, c1, c2]] = c;
     [[a0, b0, c0], [a1, b1, c1], [a2, b2, c2]]
 }
+
+#[cfg(test)]
+#[path = "ruled_tests.rs"]
+mod tests;
