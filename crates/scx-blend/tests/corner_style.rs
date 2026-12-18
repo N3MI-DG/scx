@@ -7,9 +7,16 @@
 //!   survey, `coord/pictures/PF5500`).
 //! - `Setback` sets every corner of two or more rounds back and fills it with one patch: the
 //!   ball, the suitcase, the turn of two rounds about a sharp edge (either convexity), the
-//!   ridge apex. Each builds, Full clean, and is tangent (G1) across every edge between a
-//!   round and the patch; the rounds outside the corner's setback cube are the straight
-//!   rounds' closed form, so the corner alone holds the difference.
+//!   ridge apex. Each builds a solid Full finds nothing in (the ball, the suitcase and the
+//!   apex Full clean; each turn, its sharp edge ending in a cusp at the patch, leaves one
+//!   surface intersection undecided, `SsiRefused`, so it is not claimed Full clean), and is
+//!   tangent (G1) across every edge between a round and the patch; the rounds outside the
+//!   corner's setback cube are the straight rounds' closed form, so the corner alone holds
+//!   the difference. Rounds of both convexities keep Auto's two passes under `Setback`.
+//! - `RollingBall` builds the ball's own corners as Auto does and refuses the rest by name,
+//!   decided on the corner as planned before any pass takes it apart, under the blend's
+//!   style and under a pick at the vertex alike: a sharp edge entering (D65), unequal radii
+//!   other than the suitcase (D66), whatever Auto's route there.
 //! - Picks are resolved on the body as given: a vertex picked twice, one where no blended
 //!   edge ends, and the rolling ball's corner with a setback asked there are refused by name.
 
@@ -153,15 +160,16 @@ fn full_clean(b: &Brep, what: &str) {
     assert!(found.is_clean(), "{what}: {found:?}");
 }
 
-/// Full finds nothing and the body is a solid; the only questions it leaves open are
-/// surface intersections it could not resolve (`SsiRefused`), as at the cusp where a sharp
-/// edge set back ends in the patch: main's asked setback at a turn leaves the same.
-fn full_no_findings(b: &Brep, what: &str) {
+/// Full finds nothing and the body is a solid, but not Full clean: it leaves `undecided`
+/// surface intersections it could not resolve (`SsiRefused`) open, as at the cusp where a
+/// sharp edge set back ends in the patch (main's asked setback at a turn leaves the same).
+fn full_no_findings(b: &Brep, undecided: usize, what: &str) {
     let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
     assert!(
         found.class == scx_check::Class::Solid && found.list.is_empty(),
         "{what}: {found:?}"
     );
+    assert_eq!(found.undecided.len(), undecided, "{what}: {found:?}");
     for u in &found.undecided {
         assert!(format!("{u:?}").starts_with("SsiRefused"), "{what}: {u:?}");
     }
@@ -495,7 +503,8 @@ fn a_suitcase_corner_set_back_is_one_tangent_patch() {
 }
 
 /// Two top rounds turning about the upright left sharp, set back: no mitre crease, the sharp
-/// edge ending at the patch. Its default setback is 1.5 r on all three edges, the upright
+/// edge ending at the patch in a cusp (one intersection there left undecided by Full, not
+/// Full clean). Its default setback is 1.5 r on all three edges, the upright
 /// included: the same body, to the bit, as those setbacks asked under Auto.
 #[test]
 fn a_turn_set_back_has_no_mitre_crease() {
@@ -505,7 +514,7 @@ fn a_turn_set_back_has_no_mitre_crease() {
     let got = blended(&body, &edges, &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
     assert!(!got.fills.is_empty(), "no fill");
-    full_no_findings(b, "turn");
+    full_no_findings(b, 1, "turn");
     g1_across(&got, 4, 1, "turn");
     let v = vertex(&body, C);
     let asked = BlendOptions {
@@ -571,7 +580,7 @@ fn an_asked_mitre_turn_stays_a_mitre_under_setback() {
 }
 
 /// The L prism's top rounds turning about its concave upright (Auto's swept horn torus), set
-/// back.
+/// back (one intersection at the upright's cusp left undecided by Full, not Full clean).
 #[test]
 fn a_swept_turn_set_back_is_one_tangent_patch() {
     let l = prism(
@@ -593,7 +602,7 @@ fn a_swept_turn_set_back_is_one_tangent_patch() {
     let got = blended(&l, &edges, &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
     assert!(!got.fills.is_empty(), "no fill");
-    full_no_findings(b, "swept turn");
+    full_no_findings(b, 1, "swept turn");
     g1_across(&got, 4, 1, "swept turn");
 }
 
@@ -779,7 +788,16 @@ fn the_rolling_ball_builds_the_balls_corners_as_auto() {
 
 /// The vertex and why of a rolling ball's corner refused by name.
 fn rolling_refused(body: &Brep, edges: &[(Point3, Point3, f64)]) -> (Point3, RollingBallWhy) {
-    match blended(body, edges, &style(CornerChoice::RollingBall)) {
+    rolling_refused_by(body, edges, &style(CornerChoice::RollingBall))
+}
+
+/// [`rolling_refused`] under `opts`.
+fn rolling_refused_by(
+    body: &Brep,
+    edges: &[(Point3, Point3, f64)],
+    opts: &BlendOptions,
+) -> (Point3, RollingBallWhy) {
+    match blended(body, edges, opts) {
         Err(InsertError::Fill {
             vertex,
             cause: FillError::RollingBall { why, .. },
@@ -816,4 +834,127 @@ fn the_rolling_ball_refuses_unequal_radii_but_the_suitcase() {
         );
         blended(&cube(), &three(r), &BlendOptions::default()).unwrap();
     }
+}
+
+/// The rolling ball at the corner `at` of `body` asked both ways: as the blend's style, and
+/// as a pick at the vertex under Auto (row `PF5553`); each refused `why` there.
+fn rolling_refused_both(
+    body: &Brep,
+    edges: &[(Point3, Point3, f64)],
+    at: Point3,
+    why: RollingBallWhy,
+    what: &str,
+) {
+    assert_eq!(
+        rolling_refused(body, edges),
+        (at, why),
+        "{what}: blend-wide"
+    );
+    let picked = BlendOptions {
+        corner_at: vec![CornerAt {
+            vertex: vertex(body, at),
+            corner: CornerChoice::RollingBall,
+        }],
+        ..BlendOptions::default()
+    };
+    assert_eq!(
+        rolling_refused_by(body, edges, &picked),
+        (at, why),
+        "{what}: picked"
+    );
+}
+
+/// t2 1218zq (row `PF5553`), the rectangular pyramid's apex with its four edges rounded at
+/// 1.5, 1.5, 1.5 and 1.6: no single ball meets the four, so the rolling ball refuses unequal
+/// radii at the apex (D66), not the square saddle's shape, though Auto's table sets the
+/// corner back as crowded, not for its radii. All four at 1.5 build Auto's two spheres and
+/// ridge (`the_rolling_ball_builds_the_balls_corners_as_auto`); Auto and Setback build this.
+#[test]
+fn the_rolling_ball_refuses_an_apex_of_unequal_radii() {
+    let rc = [
+        p(10.0, 6.0, 0.0),
+        p(-10.0, 6.0, 0.0),
+        p(-10.0, -6.0, 0.0),
+        p(10.0, -6.0, 0.0),
+        p(0.0, 0.0, 8.0),
+    ];
+    let rect = solid(
+        &rc,
+        &[
+            vec![3, 2, 1, 0],
+            vec![0, 1, 4],
+            vec![1, 2, 4],
+            vec![2, 3, 4],
+            vec![3, 0, 4],
+        ],
+    );
+    let edges: Vec<Rounded> = [1.5, 1.5, 1.5, 1.6]
+        .iter()
+        .zip(&rc)
+        .map(|(&r, &q)| (rc[4], q, r))
+        .collect();
+    rolling_refused_both(&rect, &edges, rc[4], RollingBallWhy::UnequalRadii, "apex");
+    assert!(
+        !RollingBallWhy::UnequalRadii
+            .to_string()
+            .contains("square saddle")
+    );
+    for corner in [CornerChoice::Auto, CornerChoice::Setback] {
+        blended(&rect, &edges, &style(corner)).unwrap_or_else(|e| panic!("{corner:?}: {e}"));
+    }
+}
+
+/// t2 1218zq (row `PF5553`), the stepped block's corner of the concave tread edge and its two
+/// convex edges at radii 2, 3 and 4: three distinct radii, no equal pair, so not the
+/// suitcase and no single ball. Auto builds it in its two passes (12 faces, no fill); the
+/// rolling ball refuses it by name at the vertex, decided on the corner as planned, before
+/// the passes take it apart. Equal radii there keep the two passes under the rolling ball
+/// (`the_rolling_ball_builds_the_balls_corners_as_auto`).
+#[test]
+fn the_rolling_ball_refuses_mixed_rounds_of_three_radii() {
+    let st = block([0.0, -20.0, 0.0], [30.0, 0.0, 10.0]);
+    let top = block([0.0, -20.0, 10.0], [15.0, 0.0, 20.0]);
+    let st = with_cx(|cx| boolean(&st, &top, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let mc = p(15.0, 0.0, 10.0);
+    let edges = [
+        (mc, p(15.0, -20.0, 10.0), 2.0),
+        (mc, p(30.0, 0.0, 10.0), 3.0),
+        (mc, p(15.0, 0.0, 20.0), 4.0),
+    ];
+    rolling_refused_both(&st, &edges, mc, RollingBallWhy::UnequalRadii, "mixed");
+    let auto = blended(&st, &edges, &BlendOptions::default()).unwrap();
+    assert!(auto.fills.is_empty());
+    assert_eq!(auto.done.body.faces().count(), 12);
+}
+
+/// The two unequal-radius cases of D66 at a block corner refused under a pick at the vertex
+/// too, as under the blend's style (`the_rolling_ball_refuses_unequal_radii_but_the_suitcase`),
+/// and the suitcase built under the pick as under Auto.
+#[test]
+fn a_rolling_ball_pick_refuses_unequal_radii_but_the_suitcase() {
+    let body = cube();
+    for r in [[2.0, 3.0, 4.0], [2.0, 2.0, 3.0]] {
+        rolling_refused_both(
+            &body,
+            &three(r),
+            C,
+            RollingBallWhy::UnequalRadii,
+            &format!("{r:?}"),
+        );
+    }
+    let picked = BlendOptions {
+        corner_at: vec![CornerAt {
+            vertex: vertex(&body, C),
+            corner: CornerChoice::RollingBall,
+        }],
+        ..BlendOptions::default()
+    };
+    let auto = blended(&body, &three([2.0, 2.0, 5.0]), &BlendOptions::default()).unwrap();
+    let ball = blended(&body, &three([2.0, 2.0, 5.0]), &picked).unwrap();
+    assert_eq!(
+        vol(&auto.done.body).to_bits(),
+        vol(&ball.done.body).to_bits()
+    );
 }

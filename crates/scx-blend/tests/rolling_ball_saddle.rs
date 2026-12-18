@@ -8,8 +8,9 @@
 //! **Refused since row `PF5508`** (Brett D65 12-18): the rolling ball's corner is refused by
 //! name where a sharp edge of the rounds' convexity enters it, and here: the closing's sheets
 //! meet its cylinders at about 54 degrees, the sharp edges carried on into the corner. The
-//! build below (25 faces, the volume to the corner term, PF5190) is no longer reached; the
-//! corner term is kept as the truth for an explicitly creased option, should Brett ask one.
+//! build (25 faces, the volume to the corner term, PF5190) is removed (row `PF5553`); the
+//! corner term, derived here independently of any build, is kept as the truth for an
+//! explicitly creased option, should Brett ask one.
 //!
 //! **Faces.** 12 planes, 3 rounds each cut at its setback and its last piece up to the
 //! corner's cut (two faces of one cylinder), 6 pipe sheets and the corner sphere: 25.
