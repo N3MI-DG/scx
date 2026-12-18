@@ -281,6 +281,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
 - [`setback-corner-sharp-edges-refused`](#setback-corner-sharp-edges-refused): three concave rounds meeting at a saddle vertex with sharp convex edges between them are refused by solidcore; scx builds a smooth setback corner in which the sharp edges fade out to points.
+- [`widest-wedge-bound-out-of-pieces`](#widest-wedge-bound-out-of-pieces): an unequal chamfer on a rim whose wedge varies is measured at a wedge set by the widest wedge's bound; the pin's bound runs out of pieces on a leaning hole's rim and is looser, scx's meets its gap.
 
 **Suspected**
 
@@ -2629,6 +2630,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Also: blend-track `3295-fillet-three-concave-edges-of-a-tripod-corner-r2` and `...-three-convex-...` (the same vertex), pin refused, scx 256101.216201 / 255898.783799.
 - Evidence: scx-blend `setback_saddle::three_concave_rounds_meet_in_a_smooth_setback_corner`; scx-check `surface_health::a_flat_corner_off_a_fading_sharp_edge_is_still_flagged`; research 88, "PF5177 as built (12-17)"; coord picture PF5177/setback-options.
 - Seen: pin 0c0da31e54.
+
+### `widest-wedge-bound-out-of-pieces`
+
+**A chamfer of two distances on a rim whose wedge opens far enough to fold the smaller setback is measured past the fold by a bound on the rim's widest wedge (the pin's `unfolded_wedge`). On a leaning hole's rim the pin's bound stops at its piece cap, 6.4e-5 rad past the true widest wedge; scx's meets its gap, so the two measure the chamfer at slightly different wedges.**
+
+- Input: SolidCraft's `chamfer_two_distance_saved` design (row `PF5512`): a 40 x 40 x 10 plate, a hole of radius 5 leaning 30 degrees, its top rim (one closed edge, the wedge from 60 to 120 degrees) chamfered 1 on the top and 0.8 on the hole's wall.
+- Truth: the widest wedge is 120 degrees exactly (2.0943951 rad: the plane z = 0 against the cylinder leaning 30 degrees). With the setbacks 1 and 0.8 measured at 60 degrees the setback on the wall reaches 0 at 120 degrees, so the chamfer is measured at the least wedge whose setbacks keep 1000 edge tolerances (1e-2) there: 1.0637855 rad from the true widest wedge.
+- solidcore (6ead6f50ca and 0c0da31e54, release probe of `chamfer_sides_facing`): `widest_wedge_bound` returns 2.0944586 rad after 4097 pieces (its `MAX_WEDGE_PIECES` cap; the same at gaps 5.6e-6, 1e-7 and 1e-9), so the chamfer is measured at about 1.06385 rad: volume 15087.725625480 (5.374692402 removed). Equal chamfers agree with scx to 6e-7.
+- scx: `scx_blend::wedge::widest_wedge` meets its gap (2.0944015 rad, 6.4e-6 past the truth: the gap on the cosine over sin 120 degrees), measured at 1.0637920 rad: volume 15087.726497755 (5.373820128 removed), as SolidCraft 0.67.0 saved it (15087.72649724808).
+- Neither holds the asked setbacks along the rim: it is one closed edge, so neither kernel holds them at every station (`equal-chamfer-distance-held-at-one-station`, row `PF1992`). The SolidCraft test `a_two_distance_rim_chamfer_saved_by_0_67_0_says_it_came_out_differently` expects the fresh build to differ from 0.67.0's by more than 1e-4 because "held at every station"; on the pin it differs only by this bound (8.7e-4), on scx by 3.5e-7. A test expectation for SolidCraft, not an scx change.
+- Row: `PF5512`. Evidence: scx-blend `tests/two_distance_rim.rs`.
 
 ## Suspected
 

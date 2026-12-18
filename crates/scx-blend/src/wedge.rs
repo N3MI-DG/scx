@@ -138,14 +138,34 @@ pub(crate) fn unfold(
             }
         }
     }
+    // a chain's sizes are held at every station only where it may hold them (the pin's
+    // `equal_chamfer`, #34313): equal setbacks, or two that differ whose offsets are both
+    // positive at every link's own wedge (a wedge sharper than `acos(smaller / larger)` puts
+    // one at or below zero, where no ball touches both feet, #31223: there the chain keeps its
+    // one pair of offsets). Its links' wedges: each conflicting link's own, else the chain's
+    // (a held chain's links all conflict, or the chain's planar wedges were taken as one
+    // within the tolerance), or the closed chain's narrowest along each link (below)
+    let holds_at = |measured: &[Measured], own: &[Option<f64>]| {
+        equal(chamfer) || positive_at(chain, &sizes, section, measured, own)
+    };
+    let own: Vec<Option<f64>> = measured.iter().map(|m| m.wedge).collect();
+    let holds = holds_at(&measured, &own);
+    for m in &mut measured {
+        m.holds = holds;
+    }
     if chain.is_closed() && !planar {
         let own;
         (retried, own) = narrowest(body, chain, reach(chamfer), &mut measured, budget)?;
-        // an equal chamfer of chords whose links' own wedges take offsets apart past the
-        // tolerance holds its setbacks at every station, each link at its own wedge (pin
-        // #30528, `two_offsets::prepare_sized_offsets`): one offset at the narrowest wedge
-        // would shrink the wider links' setbacks (hell.sc F20, row PF4066)
-        if section == Section::Chord && equal(chamfer) {
+        // a chamfer of chords whose links' own wedges take offsets apart past the tolerance
+        // holds its setbacks at every station, each link at its own wedge (pin #30528,
+        // `two_offsets::prepare_sized_offsets`): one offset at the narrowest wedge would
+        // shrink the wider links' setbacks (hell.sc F20, row PF4066); equal setbacks or two
+        // that differ (pin #34313, row PF5512)
+        let holds = holds_at(&measured, &own);
+        for m in &mut measured {
+            m.holds = holds;
+        }
+        if section == Section::Chord && holds {
             let offsets: Vec<f64> = links
                 .iter()
                 .zip(&measured)
@@ -182,7 +202,11 @@ pub(crate) fn unfold(
         let Some(m) = measured.get(k).copied() else {
             continue;
         };
-        let (Ok(reading), Some(wedge), false) = (m.reading, m.wedge, m.conflicting) else {
+        // a link held at every station keeps its own wedge (the pin sets a varying chain's
+        // wedge back to the edge's own after unfolding)
+        let (Ok(reading), Some(wedge), false, false) =
+            (m.reading, m.wedge, m.conflicting, m.varies)
+        else {
             continue;
         };
         let Some(asked) = sizes.get(k) else {
@@ -378,6 +402,33 @@ fn offsets_vary(offsets: &[f64], tol: f64) -> bool {
             (lo.min(r), hi.max(r))
         });
     lo.is_finite() && hi.is_finite() && hi - lo > tol
+}
+
+/// Whether `chain`'s sizes (`sizes`, one per link) take offsets that are both positive at
+/// every link's own wedge `own` (the pin's `equal_chamfer` for two setbacks that differ,
+/// #34313): links with no wedge (a cusp, a reading that failed) take no part, as the pin's
+/// knife edges; a size that does not convert at a link's wedge does not hold.
+fn positive_at(
+    chain: &Chain,
+    sizes: &[Size],
+    section: Section,
+    measured: &[Measured],
+    own: &[Option<f64>],
+) -> bool {
+    chain
+        .links()
+        .iter()
+        .zip(measured)
+        .zip(own)
+        .zip(sizes)
+        .all(|(((link, m), w), asked)| {
+            let (Ok(reading), Some(w)) = (&m.reading, *w) else {
+                return true;
+            };
+            asked
+                .at_wedge(link.edge(), reading.faces, w, section)
+                .is_ok_and(|at| at.offsets.iter().all(|r| *r > 0.0))
+        })
 }
 
 /// Whether `chamfer` asks the same setback along both faces.

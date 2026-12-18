@@ -137919,3 +137919,11 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
   `radius` and the fit by `fits`, so the limit stands where the fit goes to zero.
 - Test: `ball_regular::a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius`
   now also asserts `below` = B^2/A = 3.6 at r 3.7, 4, 5 and builds 3.595.
+
+## PF5512 as built (12-18, area-chamfer-two-dist-1): two setbacks held per station (pin #34313)
+
+- Gate: the pin's `equal_chamfer` (`two_offsets::prepare_sized_offsets`) now also passes two setbacks that differ when both offsets are positive at every on-chain link's own wedge. scx: `scx_blend::wedge::unfold` sets `Measured::holds` (equal, or `positive_at`), and the varying-offsets check and the trace's held selection (`trace.rs`, was `first == second`) read it. A held link keeps its own wedge (skipped by the unfold loop), as the pin resets a varying chain's wedge.
+- Station offsets: the pin's `station_setbacks` / `station_offsets` and the solver's `stamp_station_ratio` / `station_ratio_of` are scx's `Size::Setbacks` in the station system (`SizeAt::Setbacks`, r1 = (d2 + q d1)/s, r2 = (d1 + q d2)/s) and the radii read off the solved feet: replaced / not needed.
+- Records: `EqualSetback` takes two positive setbacks (`scx_import_sc::record::validate::blend::definition`); db code 7 not needed (no SMLib db codes in scx).
+- SolidCraft `chamfer_two_distance_saved`: its rim is one closed edge, so neither kernel holds there; the pin's volume differs from 0.67.0's only by its widest-wedge bound running out of pieces (docs/12 `widest-wedge-bound-out-of-pieces`); scx matches 0.67.0. A test expectation for the peer (coord swap-time note).
+- A case #34313 changes (pin 0c0da31e54 NoRoom, 6ead6f50ca built): a tilted top's five-link rim with one round (`two_distance_rim::a_tilted_tops_rim_holds_two_distances_on_its_round`). scx refuses it, and the equal chamfers too, at a corner of two planar links (CornerSolve NotNet): split off.

@@ -1242,6 +1242,7 @@ pub(crate) enum ChainBend {
 /// offsets are the smallest, so no setback lies much past the size asked. A link whose
 /// middle reads as a cusp (no wedge) or does not read takes no part; its run meets its
 /// own refusal or cusp rule.
+#[allow(clippy::struct_excessive_bools)] // independent readings of one link
 #[derive(Clone, Copy)]
 pub(crate) struct Measured {
     /// The link's edge read at its parameter middle, or why it does not read.
@@ -1255,6 +1256,10 @@ pub(crate) struct Measured {
     /// the link keeps its own wedge, and equal setbacks are held at every station
     /// ([`crate::wedge::unfold`]).
     pub(crate) varies: bool,
+    /// The chain's sizes may be held at every station where it varies or conflicts (the
+    /// pin's `equal_chamfer`, #34313, row PF5512): equal setbacks, or two that differ whose
+    /// offsets are both positive at every link's own wedge ([`crate::wedge::unfold`]).
+    pub(crate) holds: bool,
     /// Both its faces are planes.
     pub(crate) between_planes: bool,
     /// Whether a face of some link of the chain bends in the plane square to its edge at the
@@ -1363,6 +1368,7 @@ pub(crate) fn measure_chain(
                 wedge,
                 conflicting,
                 varies: false,
+                holds: false,
                 between_planes: matches!(w, Some((_, true))),
                 chain_bend,
                 curved: None,

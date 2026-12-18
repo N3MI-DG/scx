@@ -51,7 +51,7 @@ pub enum BlendWhy {
     Setbacks,
     /// A chamfer of setbacks is the only one whose radius is the edge, with order 0.
     SetbackRadius,
-    /// A local wedge needs an equal-setback chamfer of order 0.
+    /// A local wedge needs a chamfer of two positive setbacks, of order 0.
     LocalWedge,
     /// An exact round's support is a blend.
     SupportIsBlend,
@@ -100,7 +100,9 @@ impl fmt::Display for BlendWhy {
             Self::SetbackRadius => {
                 "a chamfer of setbacks, of order 0, has the edge for its radius, and only it has"
             }
-            Self::LocalWedge => "a local wedge needs an equal-setback chamfer of order 0",
+            Self::LocalWedge => {
+                "a local wedge needs a chamfer of two positive setbacks, of order 0"
+            }
             Self::SupportIsBlend => "an exact round's supports are faces",
             Self::ExactNumbers => "an exact round's numbers are finite",
             Self::SingularMap => "the leader's map has a scale",
@@ -286,12 +288,13 @@ fn definition(d: &BlendDefinitionRecord, depth: u32) -> R {
         RadiusRecord::Law(law) => curve(law, "definition.radius")?,
         RadiusRecord::Edge => {}
         RadiusRecord::EqualSetback => {
-            let equal = matches!(
+            // equal setbacks, or since pin #34313 two that differ (each support's own offset)
+            let setbacks = matches!(
                 d.chamfer.as_ref().map(|c| (c.size, c.kind)),
                 Some((ChamferSizeRecord::Distances([a, b]), ChamferKindRecord::Offsets))
-                    if a == b && a > 0.0
+                    if a > 0.0 && b > 0.0
             );
-            if d.order != 0 || !equal {
+            if d.order != 0 || !setbacks {
                 return Err(refuse("definition.radius", W::LocalWedge));
             }
         }
