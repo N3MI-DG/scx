@@ -5809,6 +5809,7 @@ impl Ctx<'_> {
             None => vec![(c.side, c.u)],
             Some(uf) => vec![(LuneSide::Near, c.u), (LuneSide::Far, uf)],
         };
+        let mut fits: Vec<(LuneSide, Point3, f64, f64)> = Vec::with_capacity(2);
         for (side, u) in sides {
             let a = c.clip.side_point(v, side, u);
             let at = match rib.curve().invert_within(a, Some(&o), budget, self.stop) {
@@ -5818,10 +5819,24 @@ impl Ctx<'_> {
                 Err(_) => return Ok(None),
             };
             if at.foot().distance <= reach {
-                return Ok(Some((side, a, at.foot().at, at.foot().distance)));
+                fits.push((side, a, at.foot().at, at.foot().distance));
             }
         }
-        Ok(None)
+        // both cuts within reach of the rib (t2 1218zj: the first fit was taken). The rib
+        // follows its own side's great arc within the trace's tolerance, so the side is the
+        // one whose cut lies within it where the other's does not (E134 at 13.95889: the
+        // other section 1.14e-5 off at the cut); where both cuts lie within the resolution of
+        // each other either serves (D64's shared foot, the nearer taken); else undecided
+        let tol = self.tol;
+        Ok(match fits[..] {
+            [one] => Some(one),
+            [x, y] if x.3 <= tol && y.3 > tol => Some(x),
+            [x, y] if y.3 <= tol && x.3 > tol => Some(y),
+            [x, y] if x.1.distance(y.1) <= self.res.zone().mm() => {
+                Some(if y.3 < x.3 { y } else { x })
+            }
+            _ => None,
+        })
     }
 
     /// The part of `rib` (a section at a station, its apex `w` at one end) from `w` to its
@@ -6070,15 +6085,22 @@ impl Ctx<'_> {
             return Err(refuse(ValleyCap::Crosses));
         };
         let on = self.tol + fit;
-        // the cap's signed distance over both pieces' nets: one cut each, nothing past it
-        // coming back across (t2's torus, review-batch-1218l-response.md)
-        let crosses_once = |surface: &Surface, over: Extent1d| {
-            exact_net(surface).is_some_and(|(net, _)| {
+        // the cap's signed distance over both pieces' nets: each net's zeros one connected
+        // arc, no other component (t2's torus, review-batch-1218l-response.md). A proved
+        // miss is no cut (t2 1218zj: `Clear` was taken as one): a cut is required on every
+        // cap-side piece (its rail ends on the cap) and on the far piece where the cap cuts
+        // its section too (its rail on the support that folds starts on the cap); only the
+        // far piece of a lune cut on one section, its section kept whole, may miss
+        let crosses = |surface: &Surface, over: Extent1d| {
+            exact_net(surface).and_then(|(net, _)| {
                 let Surface::Nurbs(n) = &net else {
-                    return false;
+                    return None;
                 };
-                plane_side::along_u(n, over, plane, c.end == 0, on).is_some()
+                plane_side::along_u(n, over, plane, on)
             })
+        };
+        let crosses_once = |surface: &Surface, over: Extent1d| {
+            crosses(surface, over) == Some(plane_side::Side::OneCut)
         };
         let [lo, hi] = v.pieces;
         let near_over = if c.end == 0 {
@@ -6097,10 +6119,12 @@ impl Ctx<'_> {
             .iter()
             .skip(1)
             .all(|p| crosses_once(&p.surface, p.rail.over));
-        if !(crosses_once(&piece.surface, near_over)
-            && past
-            && crosses_once(&face.surface, far_over))
-        {
+        let far_ok = match crosses(&face.surface, far_over) {
+            Some(plane_side::Side::OneCut) => true,
+            Some(plane_side::Side::Clear) => c.both.is_none(),
+            None => false,
+        };
+        if !(crosses_once(&piece.surface, near_over) && past && far_ok) {
             return Err(refuse(ValleyCap::Crosses));
         }
         let Some(uf) = c.both else {

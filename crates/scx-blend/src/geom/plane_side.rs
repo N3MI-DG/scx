@@ -5,120 +5,260 @@
 //!
 //! For the plane through `o` with unit normal `n` out of the run, `h(X) = n . (X - o)` is kept
 //! where `h <= 0`. On a NURBS net with positive weights `h(S(u, v))` has the sign of the
-//! polynomial spline `N(u, v) = sum w_ij h(P_ij) N_i(u) N_j(v)` (the denominator is positive),
-//! so the coefficients `c_ij = w_ij h(P_ij)` decide it without sampling:
+//! polynomial spline `N(u, v) = sum c_ij N_i(u) N_j(v)`, `c_ij = w_ij h(P_ij)` (the
+//! denominator is positive), so its coefficients decide it without sampling. Every
+//! coefficient is enclosed with an outward rounding bound ([`Coefficients`]): a sign is read
+//! only past it, so a weight scaling or a far origin cannot make one up (t2, review
+//! 1218zj: the pad was unscaled and `|n . o|` lost the cancellation).
 //!
-//! - over a knot span in `u` whose coefficients are all below `-on` divided by the span's
-//!   least weight, every point lies on the kept side by more than `on` (a rational patch with
-//!   positive weights lies in the convex hull of its Euclidean points, here the span's rows);
-//! - over a span where every difference `c_ij - c_(i-1)j` of the rows it reads has one strict
-//!   sign, `dN/du` has that sign (its B-spline coefficients are those differences times
-//!   `p / (t_(i+p) - t_i) > 0`), so along every iso-`v` line `h` crosses zero at most once
-//!   there.
+//! - A knot span in `u` is *clear* where every point of every row it reads stands kept by
+//!   more than `on`: `h(S)` is a convex combination of the `h(P_ij)` (weights `w_ij N_i N_j`).
+//! - A span is *monotone* where every difference `c_ij - c_(i-1)j` of the rows it reads has
+//!   one strict sign: `dN/du`'s B-spline coefficients are those differences times positive
+//!   factors, so `N` is strictly monotone in `u` there, on every iso-`v` line.
 //!
-//! A net whose spans, walked away from the cap, are each one or the other (the monotone ones
-//! falling away from the cap) meets the plane in at most one point on every iso-`v` line: the
-//! cap's cut is a graph over `v`, one connected cut, and nothing past it comes back across.
-//! t2's torus (`S = ((4 + sin p) cos t, (4 + sin p) sin t, -cos p)`, both rails and both end
-//! sections kept, the middle past the plane) fails both tests on its middle span.
-//!
-//! The allowance: each coefficient is rounded once in the dot product and once in the
-//! product by the weight; a difference or a bound counts only past `PAD` times the
-//! coefficients' magnitude, the error of those roundings with room to spare.
+//! [`along_u`] proves the plane misses the trim (every span clear) or that its zeros there
+//! are one connected arc: the spans not clear form one run, monotone with one sign, so each
+//! iso-`v` line meets the plane at most once in it, at `u*(v)`, continuous where it exists
+//! (the implicit function of a strictly monotone `N`); `u*` exists exactly where the run's
+//! two ends' values `N(u_a, v)` and `N(u_b, v)` lie on opposite sides of 0 (or on it). Each
+//! end's value is a spline in `v` whose coefficients are the rows blended by the basis at
+//! that end; where every reading of their signs (each one inside its bound read either way)
+//! changes sign at most once, `{N >= 0}` and `{N <= 0}` along it are each one interval
+//! (variation diminishing, applied to `N` plus or minus any small constant), so the `v`
+//! where `u*` exists are their intersection, one interval: one arc, no other component.
+//! t2's three cases (a quadratic in `v` cut twice, a coplanar patch, a range past the net's
+//! end) are refused.
 
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-/// The rounding allowance on a coefficient, relative to the largest magnitude read.
-const PAD: f64 = 64.0 * f64::EPSILON;
+/// The unit roundoff.
+const EPS: f64 = f64::EPSILON;
 
-/// How the cap's signed distance runs over a net's spans in `u` ([`along_u`]).
+/// How the plane meets a net's trim ([`along_u`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
-    /// Every span the range reads is kept by more than the allowance: the plane misses it.
+    /// Every span the range reads is kept by more than the allowance: a proved miss.
     Clear,
-    /// Each span is clear or falls strictly away from the cap: the plane cuts every iso-`v`
-    /// line at most once, a single cut.
+    /// The plane's zeros over the trim are one connected arc (a graph over one interval of
+    /// `v`), no other component: a cap's cut, where one is required, is that arc.
     OneCut,
 }
 
-/// How the plane `(o, n)` (unit `n` out of the run, kept `h <= 0`) meets `net` over `u`
-/// (every `v`), the cap at `u`'s low end where `cap_low`, else its high end ([`Side`]).
-/// `None` where it is not proved: a span neither clear by `on` nor monotone falling away from
-/// the cap, a weight that is not positive, or `u` outside the net.
+/// The coefficients `c_ij = w_ij h(P_ij)` with outward bounds on their rounding, and each
+/// point's distance `h_ij` with its bound, row-major.
+struct Coefficients {
+    cols: usize,
+    c: Vec<f64>,
+    ec: Vec<f64>,
+    h: Vec<f64>,
+    eh: Vec<f64>,
+}
+
+impl Coefficients {
+    /// `None` where a weight is not positive or a value not finite.
+    fn of(net: &NurbsSurface<3>, (o, n): (Point3, Vec3)) -> Option<Self> {
+        let pts = net.points();
+        let (rows, cols) = (pts.nrows(), pts.ncols());
+        let weights = net.weights();
+        let mut out = Self {
+            cols,
+            c: Vec::with_capacity(rows * cols),
+            ec: Vec::with_capacity(rows * cols),
+            h: Vec::with_capacity(rows * cols),
+            eh: Vec::with_capacity(rows * cols),
+        };
+        let (n, o) = ([n.x, n.y, n.z], [o.x, o.y, o.z]);
+        for i in 0..rows {
+            for j in 0..cols {
+                let q = pts.get(i, j)?;
+                let w = weights.map_or(Some(1.0), |x| x.get(i, j).copied())?;
+                if !(w > 0.0 && w.is_finite()) {
+                    return None;
+                }
+                // h = sum n_k (q_k - o_k): each difference rounds once (relative EPS), each
+                // product once, the sum twice; 8 EPS times the sum of the magnitudes encloses
+                // it with room (the cancellation of a far origin is kept: o enters each term)
+                let (mut h, mut mag) = (0.0_f64, 0.0_f64);
+                for ((qk, ok), nk) in q.iter().zip(o).zip(n) {
+                    let d = qk - ok;
+                    h += nk * d;
+                    mag += (nk * d).abs();
+                }
+                let eh = 8.0 * EPS * mag;
+                let c = w * h;
+                let ec = w * eh * (1.0 + 4.0 * EPS) + EPS * c.abs();
+                if !(h.is_finite() && eh.is_finite() && c.is_finite() && ec.is_finite()) {
+                    return None;
+                }
+                out.c.push(c);
+                out.ec.push(ec);
+                out.h.push(h);
+                out.eh.push(eh);
+            }
+        }
+        Some(out)
+    }
+
+    fn at(&self, i: usize, j: usize) -> Option<(f64, f64)> {
+        let k = i * self.cols + j;
+        Some((*self.c.get(k)?, *self.ec.get(k)?))
+    }
+
+    fn dist(&self, i: usize, j: usize) -> Option<(f64, f64)> {
+        let k = i * self.cols + j;
+        Some((*self.h.get(k)?, *self.eh.get(k)?))
+    }
+
+    /// The `v` coefficients of `N(u, .)`: the rows blended by the `u` basis at `u` (from
+    /// `side`), each with its outward bound.
+    fn at_u(&self, net: &NurbsSurface<3>, u: f64, side: Approach) -> Option<Vec<(f64, f64)>> {
+        let basis = net.knot_vector(ParamAxis::U).basis(u, side).ok()?;
+        let (first, vals) = (basis.first(), basis.values());
+        let p = net.degree(ParamAxis::U);
+        let mut out = Vec::with_capacity(self.cols);
+        for j in 0..self.cols {
+            let (mut d, mut e) = (0.0_f64, 0.0_f64);
+            for (k, &b) in vals.iter().enumerate() {
+                if !(b.is_finite() && (-EPS..=1.0 + EPS).contains(&b)) {
+                    return None;
+                }
+                let (c, ec) = self.at(first + k, j)?;
+                d += b * c;
+                // the basis value's own rounding (Cox-de Boor, a few EPS per level) and the
+                // sum's, both relative to |c|
+                #[allow(clippy::cast_precision_loss)]
+                let r = 8.0 * (p as f64 + 2.0) * EPS;
+                e += b.abs() * ec + r * c.abs();
+            }
+            if !(d.is_finite() && e.is_finite()) {
+                return None;
+            }
+            out.push((d, e));
+        }
+        Some(out)
+    }
+}
+
+/// A coefficient's sign read past its bound: `Some(true)` positive, `Some(false)` negative,
+/// `None` either.
+fn sign((d, e): (f64, f64)) -> Option<bool> {
+    if d > e {
+        Some(true)
+    } else if d < -e {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The most sign changes along `signs`, each undecided one read either way.
+fn most_changes(signs: &[Option<bool>]) -> usize {
+    // the most changes so far ending on a positive and on a negative (None: unreachable)
+    let (mut pos, mut neg): (Option<usize>, Option<usize>) = (None, None);
+    for s in signs {
+        let step = |stay: Option<usize>, turn: Option<usize>| match (stay, turn) {
+            (None, None) => Some(0),
+            (a, b) => a.max(b.map(|x| x + 1)),
+        };
+        let p = if *s == Some(false) {
+            None
+        } else {
+            step(pos, neg)
+        };
+        let n = if *s == Some(true) {
+            None
+        } else {
+            step(neg, pos)
+        };
+        (pos, neg) = (p, n);
+    }
+    pos.max(neg).unwrap_or(0)
+}
+
+/// How the plane `(o, n)` (unit `n` out of the run, kept `h <= 0`) meets `net` over the trim
+/// `u` (every `v` of the net) ([`Side`]). `None` where it is not proved: `u` not wholly
+/// inside the net, a weight not positive or a value not finite, the spans that are not clear
+/// by `on` not one monotone run, or a run's end whose signs along `v` may change more than
+/// once (the plane's zeros then may be two arcs or more).
 pub(crate) fn along_u(
     net: &NurbsSurface<3>,
     u: Extent1d,
-    (o, n): (Point3, Vec3),
-    cap_low: bool,
+    plane: (Point3, Vec3),
     on: f64,
 ) -> Option<Side> {
     let p = net.degree(ParamAxis::U);
     let t = net.knots(ParamAxis::U);
-    let pts = net.points();
-    let (rows, cols) = (pts.nrows(), pts.ncols());
-    let weights = net.weights();
-    let ho = n.dot(Vec3::new(o.x, o.y, o.z));
-    // the coefficients c_ij = w_ij h(P_ij) and their weights, row by row
-    let mut c = Vec::with_capacity(rows * cols);
-    let mut w = Vec::with_capacity(rows * cols);
-    let mut big = ho.abs();
-    for i in 0..rows {
-        for j in 0..cols {
-            let q = pts.get(i, j)?;
-            let wij = weights.map_or(Some(1.0), |x| x.get(i, j).copied())?;
-            if !(wij > 0.0) {
-                return None;
-            }
-            // the points are Euclidean; the coefficient is the weight times the distance
-            let h = n.x * q[0] + n.y * q[1] + n.z * q[2] - ho;
-            big = big
-                .max(h.abs())
-                .max((n.x * q[0]).abs() + (n.y * q[1]).abs() + (n.z * q[2]).abs());
-            c.push(wij * h);
-            w.push(wij);
-        }
+    let rows = net.points().nrows();
+    let (lo_u, hi_u) = (*t.get(p)?, *t.get(rows)?);
+    // the trim wholly inside the net (t2: a range past its end checked only in part)
+    if !(on.is_finite() && on >= 0.0 && u.min() >= lo_u && u.max() <= hi_u && u.min() < u.max()) {
+        return None;
     }
-    let pad = PAD * big;
-    let at = |i: usize, j: usize| c.get(i * cols + j).copied();
-    // the knot spans [t_k, t_k+1] of positive length meeting the open range, in u order
+    let co = Coefficients::of(net, plane)?;
+    let cols = co.cols;
+    // the knot spans [t_k, t_k+1] of positive length meeting the trim, in u order
     let spans: Vec<usize> = (p..rows)
         .filter(|&k| {
             let (a, b) = (t.get(k).copied(), t.get(k + 1).copied());
             matches!((a, b), (Some(a), Some(b)) if b > a && b > u.min() && a < u.max())
         })
         .collect();
-    if spans.is_empty() {
-        return None;
-    }
-    // walked from the cap, `h` falls when it decreases away from it
-    let falls = |d: f64| if cap_low { d < -pad } else { d > pad };
-    let mut cut = false;
-    for &k in &spans {
+    // each span: clear, else its one strict direction in u (true rising)
+    let mut run: Option<(usize, usize, bool)> = None;
+    let mut ended = false;
+    for (n, &k) in spans.iter().enumerate() {
         let lo = k.checked_sub(p)?;
         let mut clear = true;
+        let mut dir: Option<bool> = None;
         let mut mono = true;
         for j in 0..cols {
             for i in lo..=k {
-                let (ci, wi) = (at(i, j)?, w.get(i * cols + j).copied()?);
-                // the point's distance is c / w: kept by more than `on`
-                if !(ci / wi < -on - pad) {
+                let (h, eh) = co.dist(i, j)?;
+                if !(h + eh < -on) {
                     clear = false;
                 }
-                if i > lo && !falls(ci - at(i - 1, j)?) {
-                    mono = false;
+                if i > lo {
+                    let ((c1, e1), (c0, e0)) = (co.at(i, j)?, co.at(i - 1, j)?);
+                    let d = c1 - c0;
+                    match sign((d, e1 + e0 + EPS * d.abs())) {
+                        Some(s) if dir.is_none_or(|x| x == s) => dir = Some(s),
+                        _ => mono = false,
+                    }
                 }
             }
         }
-        if !clear {
-            if !mono {
-                return None;
+        if clear {
+            if run.is_some() {
+                ended = true;
             }
-            cut = true;
+            continue;
         }
+        let (true, Some(d), false) = (mono, dir, ended) else {
+            return None;
+        };
+        run = match run {
+            None => Some((n, n, d)),
+            Some((a, _, r)) if r == d => Some((a, n, d)),
+            Some(_) => return None,
+        };
     }
-    Some(if cut { Side::OneCut } else { Side::Clear })
+    let Some((a, b, _)) = run else {
+        return Some(Side::Clear);
+    };
+    let (ka, kb) = (*spans.get(a)?, *spans.get(b)?);
+    let ua = t.get(ka)?.max(u.min());
+    let ub = t.get(kb + 1)?.min(u.max());
+    let f0 = co.at_u(net, ua, Approach::Above)?;
+    let f1 = co.at_u(net, ub, Approach::Below)?;
+    let signs = |f: &[(f64, f64)]| f.iter().map(|&x| sign(x)).collect::<Vec<_>>();
+    // N(ua, .) and N(ub, .) each change sign at most once along v, however their undecided
+    // coefficients read: {N >= 0} and {N <= 0} along each are intervals, so the v where the
+    // root u*(v) exists ({f0 <= 0} and {f1 >= 0} rising, the reverse falling) are one
+    (most_changes(&signs(&f0)) <= 1 && most_changes(&signs(&f1)) <= 1).then_some(Side::OneCut)
 }
 
 #[cfg(test)]
@@ -138,6 +278,87 @@ mod tests {
         let u = KnotVector::new(n - 1, ku).unwrap();
         let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         NurbsSurface::new(u, v, net, w).unwrap()
+    }
+
+    /// A Bezier patch over `[0, 1]^2` of degree `(nu - 1, nv - 1)`, its points row by row
+    /// (`u` rows of `nv` points).
+    fn patch(nu: usize, nv: usize, pts: Vec<[f64; 3]>, w: Option<Vec<f64>>) -> NurbsSurface<3> {
+        let knots = |n: usize| {
+            let mut k = vec![0.0; n];
+            k.extend(vec![1.0; n]);
+            KnotVector::new(n - 1, k).unwrap()
+        };
+        let net = Net::new(nu, nv, pts).unwrap();
+        let w = w.map(|w| Net::new(nu, nv, w).unwrap());
+        NurbsSurface::new(knots(nu), knots(nv), net, w).unwrap()
+    }
+
+    /// t2's first case (review 1218zj): `S = (u, v, (v - 1/2)^2 - 0.04 - u)`, degree (1, 2).
+    fn bowl() -> NurbsSurface<3> {
+        let z = [[0.21, -0.29, 0.21], [-0.79, -1.29, -0.79]];
+        let mut pts = Vec::new();
+        for (i, row) in z.iter().enumerate() {
+            for (j, zij) in row.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                pts.push([i as f64, 0.5 * j as f64, *zij]);
+            }
+        }
+        patch(2, 3, pts, None)
+    }
+
+    /// t2 1218zj: against `z = 0` the bowl's zeros are two arcs (`v` in `[0, 0.3]` and
+    /// `[0.7, 1]`), though every `u` difference is -1: its start row changes sign twice
+    /// along `v`. Not proved.
+    #[test]
+    fn a_monotone_net_cut_in_two_arcs_is_not_one_cut() {
+        let up = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        assert_eq!(along_u(&bowl(), unit(), up, 1e-5), None);
+        // the same net lifted so each end's row keeps one sign along v: one arc
+        let mut pts = Vec::new();
+        for (i, row) in [[0.3, 0.3, 0.5], [-0.7, -0.7, -0.5]].iter().enumerate() {
+            for (j, z) in row.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                pts.push([i as f64, 0.5 * j as f64, *z]);
+            }
+        }
+        assert_eq!(
+            along_u(&patch(2, 3, pts, None), unit(), up, 1e-5),
+            Some(Side::OneCut)
+        );
+    }
+
+    /// t2 1218zj: a bilinear patch lying in `x + y + z = 0`: its coefficients are all zero to
+    /// rounding, so nothing is proved, whatever the weights' scale or where in the plane its
+    /// origin is (a pad unscaled by the weights read 1024 as `OneCut`, and `|n . o|` read an
+    /// origin at `2^36 (3, 4, -7)` as `Clear`).
+    #[test]
+    fn a_patch_in_the_plane_is_not_proved_at_any_scale() {
+        let pts = vec![
+            [3.0, 4.0, -7.0],
+            [4.0, 3.0, -7.0],
+            [3.0, 5.0, -8.0],
+            [4.0, 4.0, -8.0],
+        ];
+        let k = 1.0 / 3.0_f64.sqrt();
+        let n = Vec3::new(k, k, k);
+        let far = 68_719_476_736.0; // 2^36
+        for (w, o) in [
+            (1.0, Point3::new(0.0, 0.0, 0.0)),
+            (1024.0, Point3::new(0.0, 0.0, 0.0)),
+            (1.0, Point3::new(3.0 * far, 4.0 * far, -7.0 * far)),
+        ] {
+            let s = patch(2, 2, pts.clone(), Some(vec![w; 4]));
+            assert_eq!(along_u(&s, unit(), (o, n), 1e-5), None, "{w} {o:?}");
+        }
+    }
+
+    /// t2 1218zj: a trim past the net's end (`u` to 2 on a net ending at 1) is not read in
+    /// part: refused.
+    #[test]
+    fn a_trim_past_the_net_is_refused() {
+        let past = Extent1d::new(0.0, 2.0).unwrap();
+        let x = (Point3::new(1.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(along_u(&bowl(), past, x, 1e-5), None);
     }
 
     fn plane_x(at: f64) -> (Point3, Vec3) {
@@ -160,17 +381,9 @@ mod tests {
             ],
             None,
         );
-        assert_eq!(
-            along_u(&s, unit(), plane_x(1.0), true, 1e-9),
-            Some(Side::OneCut)
-        );
-        // the cap past the strip's start keeps all of it
-        assert_eq!(
-            along_u(&s, unit(), plane_x(-0.5), true, 1e-9),
-            Some(Side::Clear)
-        );
-        // walked from the wrong end the distance rises: not proved
-        assert_eq!(along_u(&s, unit(), plane_x(1.0), false, 1e-9), None);
+        assert_eq!(along_u(&s, unit(), plane_x(1.0), 1e-9), Some(Side::OneCut));
+        // the cap past the strip's start keeps all of it: a proved miss
+        assert_eq!(along_u(&s, unit(), plane_x(-0.5), 1e-9), Some(Side::Clear));
     }
 
     #[test]
@@ -188,8 +401,7 @@ mod tests {
             ],
             None,
         );
-        assert_eq!(along_u(&s, unit(), plane_x(1.0), true, 1e-9), None);
-        assert_eq!(along_u(&s, unit(), plane_x(1.0), false, 1e-9), None);
+        assert_eq!(along_u(&s, unit(), plane_x(1.0), 1e-9), None);
     }
 
     #[test]
@@ -207,9 +419,6 @@ mod tests {
             ],
             Some(vec![1.0, 1.0, 0.5, 0.5, 1.0, 1.0]),
         );
-        assert_eq!(
-            along_u(&s, unit(), plane_x(1.0), true, 1e-9),
-            Some(Side::OneCut)
-        );
+        assert_eq!(along_u(&s, unit(), plane_x(1.0), 1e-9), Some(Side::OneCut));
     }
 }
