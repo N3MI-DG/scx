@@ -4,6 +4,8 @@
 //! the other sense, and a wall running down past the inner cone's apex, are not; a true
 //! parallel wall whose inner cone runs the other sense is.
 
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
 use scx_bodyq::{Relation, WallLimits, WallReading, read_wall};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
