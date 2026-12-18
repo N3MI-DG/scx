@@ -69,6 +69,7 @@ mod caps;
 mod handles;
 mod lens;
 mod run_on;
+mod seam_off;
 mod wafer;
 mod wedge;
 
@@ -1880,6 +1881,9 @@ fn selected(
     // regions.
     if !cellular {
         crate::lump::remove_thin(&mut m.draft, ops.a.resolution().zone().mm(), &mut warnings);
+        // PF5460: a cylinder's seam ending on a smooth section the cut left is taken off it,
+        // the section one edge ([`seam_off`]); last, once no stage reads the draft's ids.
+        seam_off::turn_off_curves(&mut m, doc, &warnings, &raised, budget, stop)?;
     }
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this

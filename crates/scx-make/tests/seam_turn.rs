@@ -386,8 +386,12 @@ fn notched_frustum(at: &[f64]) -> (Brep, Vec<scx_brep::FaceId>) {
 }
 
 /// #24728: a seam that ends on the dip where a notch's wall and a frustum's side meet moves
-/// off it, onto the arc of the rim at its new place: the notch wall's seam (the notch at 0
-/// and at 30 degrees) and the frustum's own (the notch at 0). The seam's faces stay valid
+/// off it, onto the arc of the rim at its new place: the notch wall's seam and the
+/// frustum's own (the notch at 0, where both end at the dip's one vertex). With the notch at
+/// 30 degrees the wall's seam ended on the dip at no vertex, which the Boolean itself takes
+/// off since row `PF5460` (`scx_boolean`'s `seam_off`): it is on a free ruling of the wall
+/// already, nothing is left to lift, and the part is the one with the notch at 0 turned 30
+/// degrees about the axis, of the same volume and area. The seam's faces stay valid
 /// with the same measures and their seams clear. The turn back carries the end back to the
 /// vertex it left and joins the rim's arc where it landed, as the pin's `seams_back` turns
 /// the seam back to its input ruling (row PF994): the body has the input's faces, edges and
@@ -395,12 +399,40 @@ fn notched_frustum(at: &[f64]) -> (Brep, Vec<scx_brep::FaceId>) {
 /// face.
 #[test]
 fn a_seam_on_a_dip_moves_off_it_onto_the_rim() {
-    for (at, lifts) in [(0.0, 2), (30.0, 1)] {
+    let at0 = measure(&notched_frustum(&[0.0]).0).unwrap();
+    for (at, lifts) in [(0.0, 2), (30.0, 0)] {
         let (b, faces) = notched_frustum(&[at]);
         let before = measure(&b).unwrap();
+        // the notch turned about the frustum's axis: the same part
+        for (x, y, e) in [
+            (
+                before.volume,
+                at0.volume,
+                before.volume_err + at0.volume_err,
+            ),
+            (before.area, at0.area, before.area_err + at0.area_err),
+        ] {
+            assert!(
+                (x - y).abs() <= e,
+                "notch at {at}: {x} vs {y} at 0 (within {e})"
+            );
+        }
         let mut lifted = 0;
         for face in faces {
             let what = format!("notch at {at}, {face:?}");
+            let wall = matches!(
+                b.face(face).unwrap().surface(),
+                scx_surface::Surface::Cylinder(_)
+            );
+            if lifts == 0 && wall {
+                assert!(
+                    matches!(
+                        seam_room(&b, face, &Region::Features),
+                        Ok(SeamRoom::Clear { .. })
+                    ),
+                    "{what}: the notch wall's seam clear after the Boolean"
+                );
+            }
             let Ok(room @ SeamRoom::Turn { .. }) = seam_room(&b, face, &Region::Features) else {
                 continue;
             };

@@ -1384,36 +1384,9 @@ fn room_beside(
     let zone = body.resolution().zone().mm();
     let hull = match region {
         Region::Loops | Region::Features => {
-            let mut lay = layout(&read, &frame);
             let edges = || {
                 body.edges()
                     .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face)))
-            };
-            // A face the turn cannot carry is refused before its hull is built; a seam
-            // its loops split is carried whole.
-            if let Err(e) = carried(&read, &frame, &lay, face, Rims::Closed, edges()) {
-                if let Some(chain) = chain::split_seam(&read, &frame, &lay, edges()) {
-                    lay = chain.lay;
-                } else if *region == Region::Features {
-                    if let Err(e) = carried(&read, &frame, &lay, face, Rims::Broken, edges()) {
-                        let rec = body.face(face).map(crate::view::Face::record);
-                        lay = rec
-                            .and_then(|rec| {
-                                lift::off_feature(rec, &read, &frame, &lay, face, edges)
-                            })
-                            .ok_or(e)?
-                            .lay;
-                    }
-                } else {
-                    return Err(e);
-                }
-            }
-            let mut hull = hull_of(&read, &frame, &lay.rest, 0.0);
-            hull.join(band);
-            let room = place(&hull, face)?;
-            let at = match room {
-                SeamRoom::Clear { .. } => 0.0,
-                SeamRoom::Turn { by, .. } => by,
             };
             let tolerance = |v: VertexId| {
                 body.vertex(v).map(|v| {
@@ -1423,10 +1396,8 @@ fn room_beside(
                     )
                 })
             };
-            if !axis_clear(&read, &frame, &hull, at, tolerance) {
-                return Err(axis_refusal(&read.surface, face));
-            }
-            return Ok(room);
+            let rec = body.face(face).map(crate::view::Face::record);
+            return own_room(&read, &frame, rec, face, region, band, edges, tolerance);
         }
         Region::Footprint(points) => {
             let mut hull = Hull::new();
@@ -1454,6 +1425,98 @@ fn room_beside(
         }
     };
     place(&hull, face)
+}
+
+/// The room of [`Region::Loops`] or [`Region::Features`] (any other region reads as
+/// [`Region::Loops`]) on a face read as `read`, its record `rec`, beside `band`: `edges`
+/// lists every edge of the body or draft (its id, ends and whether a face other than `face`
+/// uses it), `tolerance` each vertex's point and the distance it is held within.
+#[allow(clippy::too_many_arguments)]
+fn own_room<I>(
+    read: &FaceRead,
+    frame: &Frame,
+    rec: Option<&FaceRecord>,
+    face: FaceId,
+    region: &Region,
+    band: &Hull,
+    edges: impl Fn() -> I,
+    tolerance: impl Fn(VertexId) -> Option<(Point3, f64)>,
+) -> Result<SeamRoom, SeamError>
+where
+    I: Iterator<Item = (EdgeId, [VertexId; 2], bool)>,
+{
+    let mut lay = layout(read, frame);
+    // A face the turn cannot carry is refused before its hull is built; a seam
+    // its loops split is carried whole.
+    if let Err(e) = carried(read, frame, &lay, face, Rims::Closed, edges()) {
+        if let Some(chain) = chain::split_seam(read, frame, &lay, edges()) {
+            lay = chain.lay;
+        } else if *region == Region::Features {
+            if let Err(e) = carried(read, frame, &lay, face, Rims::Broken, edges()) {
+                lay = rec
+                    .and_then(|rec| lift::off_feature(rec, read, frame, &lay, face, &edges))
+                    .ok_or(e)?
+                    .lay;
+            }
+        } else {
+            return Err(e);
+        }
+    }
+    let mut hull = hull_of(read, frame, &lay.rest, 0.0);
+    hull.join(band);
+    let room = place(&hull, face)?;
+    let at = match room {
+        SeamRoom::Clear { .. } => 0.0,
+        SeamRoom::Turn { by, .. } => by,
+    };
+    if !axis_clear(read, frame, &hull, at, tolerance) {
+        return Err(axis_refusal(&read.surface, face));
+    }
+    Ok(room)
+}
+
+/// [`seam_room`] of [`Region::Features`] for a face of a draft (row `PF5460`: a Boolean's
+/// result, before it is finished), its vertices held within the zone of `doc` or their
+/// recorded accuracy. A closed B-spline face is refused ([`SeamError::ClosedBSpline`]).
+///
+/// # Errors
+///
+/// As [`seam_room`]; [`SeamError::Pending`] for a face with an edge still pending.
+pub fn seam_room_in_draft(
+    draft: &Draft,
+    face: FaceId,
+    doc: &Document,
+) -> Result<SeamRoom, SeamError> {
+    let zone = doc.resolution().zone().mm();
+    let read = read_draft(draft, face, zone)?;
+    if spline::closed(&read.surface).is_some() {
+        return Err(SeamError::ClosedBSpline { face });
+    }
+    let frame = seam_frame(&read.surface, face)?;
+    let edges = || {
+        draft
+            .edges()
+            .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face)))
+    };
+    let tolerance = |v: VertexId| {
+        draft.vertex(v).map(|v| {
+            (
+                v.point(),
+                v.accuracy().map_or(zone, |a| a.acc.length().mm().max(zone)),
+            )
+        })
+    };
+    let rec = draft.face(face).map(crate::view::Face::record);
+    own_room(
+        &read,
+        &frame,
+        rec,
+        face,
+        &Region::Features,
+        &Hull::new(),
+        edges,
+        tolerance,
+    )
 }
 
 /// A footprint whose hull meets the axis: a pole or apex refusal where the footprint's
@@ -1705,7 +1768,7 @@ pub fn turn_seam(
 /// ([`PcurveWriteError::NeedsFit`]: an edge on a traced curve) written by the fitting writer
 /// within `budget` ([`write_all_fitting`]: every fitted use proved with no raise, else the
 /// exact writer's refusal stands). A seam split by the loops or lifted off a feature is
-/// written exactly, as by [`turn_seam`].
+/// written exactly, as by [`turn_seam`] ([`lift_seam_fitting`] lifts one by fitting).
 ///
 /// # Errors
 ///
@@ -1782,6 +1845,8 @@ fn turn_seam_with(
                             by,
                             doc,
                             e,
+                            None,
+                            true,
                         );
                     }
                     moves => moves?,
@@ -1900,9 +1965,62 @@ fn turn_split(
     })
 }
 
+/// [`turn_seam`] of a face whose seam ends on a feature, moved off it onto the rim's arc at
+/// the turned place ([`lift`]; [`Region::Features`], as [`turn_seam`] moves it where its
+/// rim's arcs cannot carry it), written by the fitting writer on `budget`
+/// ([`write_all_fitting`]: a Boolean's fitted section, row `PF5460`), and the feature's
+/// edges left apart at the vertex the seam left: the caller joins them (a Boolean joins the
+/// vertex as it joins every merged point held by two edges). All or nothing.
+///
+/// # Errors
+///
+/// [`SeamError`], the draft unchanged: as [`turn_seam`]; a [`SeamRoom::Clear`] room or a
+/// closed B-spline face (`ClosedBSpline`), and a seam that is not one to lift off a feature
+/// (`SeamShape`), are refused.
+pub fn lift_seam_fitting(
+    draft: &mut Draft,
+    face: FaceId,
+    room: &SeamRoom,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Turned, SeamError> {
+    let doc = *doc;
+    let read = read_draft(draft, face, doc.resolution().zone().mm())?;
+    if spline::closed(&read.surface).is_some() {
+        return Err(SeamError::ClosedBSpline { face });
+    }
+    let frame = seam_frame(&read.surface, face)?;
+    let SeamRoom::Turn { by, .. } = *room else {
+        return Err(SeamError::NoGap { face });
+    };
+    let now = turned_surface(&read.surface, &frame, by, face)?;
+    let lay = layout(&read, &frame);
+    let refusal = match lay.seams.first().and_then(|&i| read.edges.get(i)) {
+        Some(e) => SeamError::SeamShape { face, edge: e.id },
+        None => SeamError::NotClosed { face },
+    };
+    let rot = Rotation::new(frame, by);
+    turn_lifted(
+        draft,
+        face,
+        &frame,
+        &lay,
+        (read, now),
+        &rot,
+        by,
+        doc,
+        refusal,
+        Some((budget, stop)),
+        false,
+    )
+}
+
 /// [`turn_seam`] for a seam that ends on a feature ([`lift`]): the seam's end moved along
 /// its ruling onto the rim's arc at the new place, where the arc is split, and the feature's
-/// edges joined at the vertex the seam left. All or nothing, as [`turn_split`].
+/// edges joined at the vertex the seam left where `join` is set. All or nothing, as
+/// [`turn_split`]; written by the fitting writer where `fit` gives a budget
+/// ([`write_all_fitting`]).
 #[allow(clippy::too_many_arguments)]
 fn turn_lifted(
     draft: &mut Draft,
@@ -1914,6 +2032,8 @@ fn turn_lifted(
     by: f64,
     doc: Document,
     refusal: SeamError,
+    fit: Option<(&mut Budget, &Stop)>,
+    join: bool,
 ) -> Result<Turned, SeamError> {
     let rec = draft
         .face(face)
@@ -1939,30 +2059,36 @@ fn turn_lifted(
         return Err(refusal);
     };
     let backup = draft.clone();
-    let write = |draft: &mut Draft| {
+    let mut fit = fit;
+    let write = |draft: &mut Draft, fit: Option<(&mut Budget, &Stop)>| {
         let Some(lifted) = lift.carry(draft, face, onto) else {
             return Err(refusal);
         };
         let shapes: Vec<_> = edges.iter().map(|(id, _, to)| (*id, to.clone())).collect();
         let points: Vec<_> = vertices.iter().map(|&(id, _, to)| (id, to)).collect();
-        write_all(
+        write_all_fitting(
             draft,
             doc,
             (face, now.clone()),
             &neighbours,
             &shapes,
             &points,
+            fit,
         )
         .map(|()| lifted)
     };
-    let lifted = match write(draft) {
+    let lifted = match write(draft, fit.as_mut().map(|(b, s)| (&mut **b, *s))) {
         Ok(l) => l,
         Err(e) => {
             *draft = backup;
             return Err(e);
         }
     };
-    let joins = chain::join_left(draft, lift.left, doc);
+    let joins = if join {
+        chain::join_left(draft, lift.left, doc)
+    } else {
+        Vec::new()
+    };
     Ok(Turned {
         face,
         by,

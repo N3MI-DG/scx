@@ -93,6 +93,41 @@ fn edges_across(body: &Brep, f: FaceId) -> Vec<(EdgeId, Vec<FaceId>)> {
     out
 }
 
+/// Whether `arcs`, W's edges with one plane, are one arc: one edge (the pin's count), or
+/// pieces parted only where W's own seam ends (each shared vertex holds two of them and a seam
+/// of `w`, both its sides on `w`): a seam is the wall's parameterisation, so where it ends
+/// does not change the recess (row `PF5460`: the Boolean puts a notch's seam on the top's
+/// arc).
+fn one_arc(body: &Brep, w: FaceId, arcs: &[EdgeId]) -> bool {
+    if arcs.len() == 1 {
+        return true;
+    }
+    let ends = |e: EdgeId| body.edge(e).map(|x| [x.start().id(), x.end().id()]);
+    let mut shared = 0;
+    for (i, &a) in arcs.iter().enumerate() {
+        let Some(ea) = ends(a) else {
+            return false;
+        };
+        for &b in arcs.get(i + 1..).unwrap_or_default() {
+            let Some(eb) = ends(b) else {
+                return false;
+            };
+            for v in ea.into_iter().filter(|v| eb.contains(v)) {
+                let seam_only = body.vertex(v).is_some_and(|x| {
+                    let others: Vec<_> = x.edges().filter(|e| !arcs.contains(&e.id())).collect();
+                    matches!(others.as_slice(), [e] if e.fins().all(|f| f.face == w))
+                });
+                if !seam_only {
+                    return false;
+                }
+                shared += 1;
+            }
+        }
+    }
+    // a chain of n pieces shares n - 1 vertices, a closed one n
+    shared + 1 >= arcs.len()
+}
+
 /// The edges whose only face across is `g`: the pin's `edges_with`.
 fn edges_with(all: &[(EdgeId, Vec<FaceId>)], g: FaceId) -> Vec<EdgeId> {
     all.iter()
@@ -229,7 +264,7 @@ fn covered(
         return None;
     }
     let (top_arcs, floor_arcs) = (edges_with(&w_edges, top), edges_with(&w_edges, floor));
-    if top_arcs.len() != 1 || floor_arcs.len() != 1 {
+    if !one_arc(body, w, &top_arcs) || !one_arc(body, w, &floor_arcs) {
         return None;
     }
     let mut covered = edges_with(&w_edges, f);

@@ -108,11 +108,10 @@ fn rounded(deg: f64, seam: f64, r: f64) -> Result<(f64, usize), GeomError> {
     let b = boss(deg, seam);
     let before = vol(&b);
     let es = root(&b, deg);
-    assert_eq!(
-        es.len(),
-        if seam == 0.0 { 2 } else { 1 },
-        "the root's edges"
-    );
+    // One edge wherever the seam was (row `PF5460`): a seam at 0 ends on the root, and the
+    // Boolean takes it off the smooth root onto a free ruling (docs/12
+    // `seam-splits-a-smooth-cut-curve`); the pin leaves the root in two there.
+    assert_eq!(es.len(), 1, "the root's edges");
     let ask = BlendAsk {
         edges: es,
         size: Size::Radius(mm(r)),

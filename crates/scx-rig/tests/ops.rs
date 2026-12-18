@@ -2425,3 +2425,225 @@ fn two_squares_a_hair_apart_translated_along_a_slant_finish() {
         close(volume(&ran.body), 25.0 + 5.0 * (5.0 - gap));
     }
 }
+
+/// SolidCraft #23648 (the rig's `fillets/23648-cone-rim-notched-beside-its-seam-r0-1`, row
+/// `PF5460`): a frustum R 2 at z = 0 to R 1 at z = 3, revolved about -z (its seam at +x); a
+/// notch R 0.12 from z = 2 up through the top's rim, its circle from 0.6131 rad; the part
+/// above z = 1.5; then the top's rim loop, picked by the pin's three edges (the rim's arc, the
+/// notch's arc on the top and the rim's 2.788e-5 piece past the seam), rounded r 0.1.
+///
+/// The notch wall's seam ended on the wall's curve down into the cone; scx puts it on a free
+/// ruling of the wall, which parts the notch's arc on the top in two. The wall's curve, now
+/// one edge, has the two ends the pin's notch arc has: its place alone names the wrong edge
+/// (the round refused `trace_ball_folds` along the curve into the notch). The pick's point,
+/// on the top's arc, chooses the run of the arc's two pieces.
+///
+/// The volume is the case's analytic bound (its derivation: the top half of the frustum
+/// `pi 1.5 / 3 (1.5^2 + 1.5 + 1)`, less the notch's lens, less the rim's and the notch's
+/// round sections swept along their arcs (Pappus), the two corners within the larger setback):
+/// `[7.4117001, 7.4141868]`.
+#[test]
+fn a_cones_rim_loop_picked_past_a_notch_beside_its_seam_rounds_the_top_s_arcs() {
+    let part = notched_cone_top();
+    let p = notched_cone_rim_pick([0.873_667_865_521_752_5, 0.105_440_658_786_516_58, 3.0]);
+    // every picked edge lies on the top (z = 3), the notch's arc as its two pieces
+    let doc = Document::default();
+    let sel = parse(&p).unwrap();
+    let runs = scx_rig::pick::edge_runs(
+        scx_rig::json::get(&sel, "edges"),
+        Operand::built(&part),
+        &PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2, 1]);
+    for e in runs.iter().flatten() {
+        let x = part.edge(*e).unwrap();
+        for v in x.ends() {
+            let z = part.vertex(v).unwrap().point().z;
+            assert!((z - 3.0).abs() < 1e-9, "{e:?} ends at z = {z}");
+        }
+    }
+    // the notch's arc, not the rim's arcs again: the middle run shares no edge with the others
+    assert!(
+        runs[1]
+            .iter()
+            .all(|e| !runs[0].contains(e) && !runs[2].contains(e)),
+        "{runs:?}"
+    );
+    let b = go("blend_dropping", &p, &[&part]).unwrap();
+    let v = volume(&b);
+    assert!((7.411_700_1..=7.414_186_8).contains(&v), "{v}");
+}
+
+/// The part of [`a_cones_rim_loop_picked_past_a_notch_beside_its_seam_rounds_the_top_s_arcs`]
+/// (SolidCraft #23648): the notched frustum's top half.
+fn notched_cone_top() -> Brep {
+    let frustum = go(
+        "revolve",
+        r#"{"angle": 6.283185307179586, "cap": true, "direction": [-0.0, -0.0, -1.0],
+        "origin": [0.0, 0.0, 0.0], "profile": [
+        {"line": {"end": [2.0, 0.0, 0.0], "start": [0.0, 0.0, 0.0]}},
+        {"line": {"end": [1.0, 0.0, 3.0], "start": [2.0, 0.0, 0.0]}},
+        {"line": {"end": [0.0, 0.0, 3.0], "start": [1.0, 0.0, 3.0]}},
+        {"line": {"end": [0.0, 0.0, 0.0], "start": [0.0, 0.0, 3.0]}}]}"#,
+        &[],
+    )
+    .unwrap();
+    let notch = go(
+        "extrude",
+        r#"{"cap": true, "corner": "curvature", "direction": [0.0, 0.0, 1.0], "distance": 1.0,
+        "draft": 0.0, "profile": [{"arc": {"axis": [0.0, 0.0, 1.0],
+        "center": [0.9927966596691141, 0.11981148755377824, 2.0], "end": 6.896285307179586,
+        "radius": 0.12, "reference": [1.0, 0.0, 0.0], "start": 0.6131}}]}"#,
+        &[],
+    )
+    .unwrap();
+    let notched = go("boolean", r#"{"op": "subtract"}"#, &[&frustum, &notch]).unwrap();
+    let h = 19.209_372_712_298_55;
+    let upper = go("extrude", &extrude(&square(-h, 2.0 * h, 1.5), h), &[]).unwrap();
+    go("boolean", r#"{"op": "intersect"}"#, &[&notched, &upper]).unwrap()
+}
+
+/// The R 0.1 round of [`notched_cone_top`]'s rim loop, picked by the pin's three edges, the
+/// notch's (second) pick read at the point `mid`.
+fn notched_cone_rim_pick(mid: [f64; 3]) -> String {
+    format!(
+        r#"{{"edges": {{"kind": "edge", "picked": [
+        {{"at": [[0.9999999999999998, 0.0, 3.0000000000000004],
+                [0.9712970478277266, 0.23786980657734255, 3.0000000000000004]], "index": 2}},
+        {{"at": [[0.9712970478277266, 0.23786980657734255, 3.0000000000000004],
+                [0.999999999611266, 2.7883109439826895e-05, 3.0000000000000004]], "index": 6}},
+        {{"at": [[0.999999999611266, 2.7883109439826895e-05, 3.0000000000000004],
+                [0.9999999999999998, 0.0, 3.0000000000000004]], "index": 5}}],
+        "points": [[-0.9925787376556656, -0.11975141447473903, 3.0000000000000004],
+                   [{:?}, {:?}, {:?}],
+                   [0.9999999998056328, 1.3941554719913447e-05, 3.0000000000000004]],
+        "tolerance": 0.226}}, "kind": "round", "sizes": [0.1, 0.1, 0.1], "turn": "auto"}}"#,
+        mid[0], mid[1], mid[2]
+    )
+}
+
+/// t2's counterexample (review 1218zz8, row `PF5460`): the notch's pick read 4.4e-16 mm off
+/// the vertex where the notch's arc meets the rim's arc. The notch's run and the rim's run
+/// through the seam both end there, 2.2e-16 and 4.4e-16 mm from the point, within the body's
+/// 1e-5 mm resolution of each other: no distinguishable winner, so the pick names several
+/// edges and the round refuses it (the strictly nearest once took the rim's run, which the
+/// blend folded into the rim's own picks and rounded the wrong loop within the volume band).
+#[test]
+fn a_cones_rim_notch_picked_at_its_shared_vertex_names_several_edges() {
+    let part = notched_cone_top();
+    let p = notched_cone_rim_pick([0.971_297_047_827_727, 0.237_869_806_577_343_2, 3.0]);
+    let doc = Document::default();
+    let sel = parse(&p).unwrap();
+    let runs = scx_rig::pick::edge_runs(
+        scx_rig::json::get(&sel, "edges"),
+        Operand::built(&part),
+        &PlainCx::new().cx(&doc),
+    );
+    assert!(matches!(runs, Err(Land::Input(_))), "{runs:?}");
+    let b = go("blend_dropping", &p, &[&part]);
+    assert!(
+        matches!(b, Err(Land::Input(_))),
+        "{:?}",
+        b.map(|b| volume(&b))
+    );
+}
+
+/// The rectangle sheet `[0, 10] x [0, 6]` at `z = 2` (a ring's top face, its hole taken away
+/// and copied out), and the edge pick placed from `a` to `b` with the point `p` (aperture
+/// 0.1) read on it: t2's controls for the run picker above (review 1218zo, row `PF5460`).
+fn rectangle_pick(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> (Brep, String) {
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        let c = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        (0..4)
+            .map(|i| {
+                let (s, t) = (c[i], c[(i + 1) % 4]);
+                line([s[0], s[1], 0.0], [t[0], t[1], 0.0])
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut prof = rect(0.0, 0.0, 10.0, 6.0);
+    prof.extend(rect(3.0, 2.0, 5.0, 4.0));
+    let ring = go("extrude", &extrude(&prof, 2.0), &[]).unwrap();
+    let face = r#"{"face": {"kind": "face", "picked": [{"at": [], "index": 99}],
+        "points": [[1.0, 1.0, 2.0]], "tolerance": 0.1}, "holes": null, "in_place": false,
+        "outer": false}"#;
+    let sheet = go("untrim_face", face, &[&ring]).unwrap();
+    let edge = format!(
+        r#"{{"kind": "edge", "picked": [{{"at": [[{:?}, {:?}, 2.0], [{:?}, {:?}, 2.0]],
+        "index": 99}}], "points": [[{:?}, {:?}, 2.0]], "tolerance": 0.1}}"#,
+        a[0], a[1], b[0], b[1], p[0], p[1]
+    );
+    (sheet, edge)
+}
+
+/// What a rectangle pick names on the sheet: each run's edges by their two ends (x, y).
+fn rectangle_runs(sheet: &Brep, edge: &str) -> Result<Vec<Vec<[[f64; 2]; 2]>>, Land> {
+    let doc = Document::default();
+    let runs = scx_rig::pick::edge_runs(
+        &parse(edge).unwrap(),
+        Operand::built(sheet),
+        &PlainCx::new().cx(&doc),
+    )?;
+    Ok(runs
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|e| {
+                    let x = sheet.edge(*e).unwrap();
+                    let [s, t] = [x.start().point(), x.end().point()];
+                    [[s.x, s.y], [t.x, t.y]]
+                })
+                .collect()
+        })
+        .collect())
+}
+
+/// Whether the edge with ends `got` is the side from `a` to `b` (either way round).
+fn is_side(got: [[f64; 2]; 2], a: [f64; 2], b: [f64; 2]) -> bool {
+    let at = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).abs().max((p[1] - q[1]).abs()) < 1e-9;
+    (at(got[0], a) && at(got[1], b)) || (at(got[0], b) && at(got[1], a))
+}
+
+/// A rectangle's side picked by its two corners is that one edge, whether the point is at its
+/// middle or on its end (where the other three sides, a detour from end to end, also meet):
+/// corners end every run, so the detour is no candidate.
+#[test]
+fn a_rectangle_sheets_side_picked_by_its_corners_is_that_one_edge() {
+    for p in [[5.0, 0.0], [0.0, 0.0]] {
+        let (sheet, edge) = rectangle_pick([0.0, 0.0], [10.0, 0.0], p);
+        let runs = rectangle_runs(&sheet, &edge).unwrap();
+        assert_eq!(runs.len(), 1, "{p:?}: {runs:?}");
+        assert_eq!(runs[0].len(), 1, "{p:?}: {runs:?}");
+        assert!(is_side(runs[0][0], [0.0, 0.0], [10.0, 0.0]), "{runs:?}");
+    }
+    // extended by 1 there, the sheet grows on that side alone: [0, 10] x [-1, 6]
+    let (sheet, edge) = rectangle_pick([0.0, 0.0], [10.0, 0.0], [5.0, 0.0]);
+    let call = format!(r#"{{"distance": 1.0, "edge": {edge}, "how": "natural"}}"#);
+    let b = go("extend_sheet", &call, &[&sheet]).unwrap();
+    let ys: Vec<f64> = b.edges().map(|e| e.start().point().y).collect();
+    let xs: Vec<f64> = b.edges().map(|e| e.start().point().x).collect();
+    close(ys.iter().copied().fold(f64::MAX, f64::min), -1.0);
+    close(ys.iter().copied().fold(f64::MIN, f64::max), 6.0);
+    close(xs.iter().copied().fold(f64::MIN, f64::max), 10.0);
+}
+
+/// A place no edge or seam-parted run joins names nothing, and the op refuses the pick rather
+/// than run on other edges: the diagonal (0, 0) to (10, 6) (the bottom and right sides join
+/// those corners, turning at (10, 0)) with its point 1.5 off every side, and a closed pick at
+/// a corner (the four sides go round from it).
+#[test]
+fn a_rectangle_sheets_diagonal_or_corner_loop_names_no_edge() {
+    for (b, p) in [([10.0, 6.0], [2.5, 1.5]), ([0.0, 0.0], [2.5, 0.0])] {
+        let (sheet, edge) = rectangle_pick([0.0, 0.0], b, p);
+        assert!(
+            matches!(rectangle_runs(&sheet, &edge), Err(Land::Input(_))),
+            "{b:?}"
+        );
+        let call = format!(r#"{{"distance": 1.0, "edge": {edge}, "how": "natural"}}"#);
+        assert!(
+            matches!(go("extend_sheet", &call, &[&sheet]), Err(Land::Input(_))),
+            "{b:?}"
+        );
+    }
+}
