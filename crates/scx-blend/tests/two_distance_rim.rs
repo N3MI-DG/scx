@@ -121,7 +121,8 @@ fn chamfered(d1: f64, d2: f64) -> Brep {
 /// The rim is one edge, so the setbacks are not held at every station (neither the pin's
 /// #34313 nor scx holds them on a chain of one link: `bug:equal-chamfer-distance-held-at-one-station`):
 /// the chamfer is measured at one wedge past the fold, from the widest wedge's bound. scx's
-/// bound meets its gap, so the volume is SolidCraft 0.67.0's (15087.72649724808); the pin's
+/// bound meets its gap, so the volume is SolidCraft 0.67.0's (15087.72649724808; scx's
+/// 15087.726497755 is 5.07e-7 mm^3, 3.36e-11 relative, from it); the pin's
 /// runs out of pieces and measures 15087.725625480 (`bug:widest-wedge-bound-out-of-pieces`).
 /// Equal chamfers are the pin's to 6e-7 (pin 1 / 1: 15086.036770879, 0.8 / 0.8:
 /// 15088.613158122), and the unequal one lies between them.
