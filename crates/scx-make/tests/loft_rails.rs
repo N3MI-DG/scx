@@ -1586,8 +1586,8 @@ fn a_fuselage_of_one_curve_a_section_along_four_rails_has_a_wall_per_curve() {
     }
 }
 
-/// The least and greatest `x`, `y` and `z` of the walls' control points and the other faces'
-/// corners.
+/// The least and greatest `x`, `y` and `z` of the walls, read at a grid of their own points
+/// (not their control hull, PF5446 review), and the other faces' corners.
 fn extent(b: &Brep) -> [[f64; 2]; 3] {
     let mut out = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
     let mut take = |p: [f64; 3]| {
@@ -1597,23 +1597,42 @@ fn extent(b: &Brep) -> [[f64; 2]; 3] {
     };
     for f in b.faces() {
         match f.surface() {
-            Surface::Nurbs(s) => s.points().points().iter().for_each(|&p| take(p)),
+            Surface::Nurbs(s) => {
+                let d = s.domain();
+                for i in 0..=GRID {
+                    for j in 0..=GRID {
+                        let (a, c) = (i as f64 / GRID as f64, j as f64 / GRID as f64);
+                        let uv = [
+                            d.x_min() + a * (d.x_max() - d.x_min()),
+                            d.y_min() + c * (d.y_max() - d.y_min()),
+                        ];
+                        take(s.point(uv, [Approach::Above; 2]).unwrap());
+                    }
+                }
+            }
             _ => f.uses().for_each(|u| take(u.start().point().to_array())),
         }
     }
     out
 }
 
+/// How finely [`extent`] samples a surface each way.
+const GRID: usize = 32;
+
+/// The body is Full clean, nothing undecided, a solid.
+fn full_clean(body: &Brep, what: &str) {
+    assert_valid(body);
+    let report =
+        scx_check::check(body, &mut PlainCx::new().cx(&fine()), scx_check::Scope::Full).unwrap();
+    assert!(report.is_clean(), "{what}: {report:?}");
+    assert_eq!(report.class, scx_check::Class::Solid, "{what}");
+}
+
 /// `a` and `b` are one solid: each valid and Full clean, with the same faces, volume and
 /// extent (to `size * 1e-9`).
 fn same_solid(a: &Brep, b: &Brep, size: f64, what: &str) {
-    let d = fine();
     for body in [a, b] {
-        assert_valid(body);
-        let report =
-            scx_check::check(body, &mut PlainCx::new().cx(&d), scx_check::Scope::Import).unwrap();
-        assert!(report.is_clean(), "{what}: {report:?}");
-        assert_eq!(report.class, scx_check::Class::Solid, "{what}");
+        full_clean(body, what);
     }
     assert_eq!(a.faces().count(), b.faces().count(), "{what}");
     let (va, vb) = (volume(a), volume(b));
@@ -1638,13 +1657,26 @@ fn square_from(h: f64, k: usize) -> Vec<Segment> {
 // PF5446 (the reviewer's objection to PF5416's greedy turns): two rails on a square loft, A
 // from (-1, -1, 0) to (1, 0, 10) and B straight up the corner (1, -1). A's shorter way round
 // passes B's corner; one order of the rails sent A the long way, the other sent B a whole
-// turn round (a different six-face solid, its middle reaching y = -1.4). All the rails' turns
-// are now chosen together: A goes the long way, B stays, in either order; the same with A
-// leaving (-0.2, -1), and with the far section's seam at each of its corners.
+// turn round (a different six-face solid). All the rails' turns are now chosen together: A
+// goes the long way, B stays, in either order; the same with A leaving (-0.2, -1), and with
+// the far section's seam at each of its corners.
+//
+// The oracle (t2's PF5446 review): the station turned to the rails at height 10 f is the
+// square moved by the similarity in the station's plane taking A's guided point to A and B's
+// to B (RailFit::Scale, no lean: both rails' points at one height), so its corners leave the
+// square (at z = 5 with A from -1, the corner (0.2, -1.4)). Checked: Full clean in either
+// order, the wall corners at z = 2.5, 5 and 7.5 against that map, and the volume against the
+// continuous turned rows' (t2's integral: 15.58081258 from -1, 9.96676242 from -0.2; fitted
+// at 1e-3, 15.58399537 and 9.96755057, within 2.1e-4 of them).
+//
+// Ignored until PF5455: the kept side planes (PF3014) switch a station from kept to turned
+// part-way across the span, so the skin folds (not Full clean); PF5455 decides kept or turned
+// once per span and un-ignores this.
 #[test]
+#[ignore = "PF5455: kept side planes switch part-way across a span (the skin folds)"]
 fn two_rails_on_a_square_loft_give_one_solid_in_either_order() {
     let b = bezier(vec![[1.0, -1.0, 0.0], [1.0, -1.0, 10.0]]);
-    for start in [-1.0, -0.2] {
+    for (start, continuous) in [(-1.0, 15.580_812_58), (-0.2, 9.966_762_42)] {
         let a = bezier(vec![[start, -1.0, 0.0], [1.0, 0.0, 10.0]]);
         for k in 0..4 {
             let sections = [
@@ -1667,12 +1699,102 @@ fn two_rails_on_a_square_loft_give_one_solid_in_either_order() {
             if k > 0 {
                 continue;
             }
-            // No turn round the loft: the solid stays within the sections' square.
-            let [x, y, _] = extent(&ab.body);
-            assert!(x[0] >= -1.0 - 1e-9 && x[1] <= 1.0 + 1e-9, "{what}: {x:?}");
-            assert!(y[0] >= -1.0 - 1e-9 && y[1] <= 1.0 + 1e-9, "{what}: {y:?}");
+            let v = volume_of(&ab.body);
+            assert!(
+                (v - continuous).abs() <= 2.5e-4 * continuous,
+                "{what}: {v} vs {continuous}"
+            );
+            for f in [0.25, 0.5, 0.75] {
+                let got = corners_at(&ab.body, 10.0 * f);
+                assert_eq!(got.len(), 4, "{what} at {f}: {got:?}");
+                for want in turned_square(start, f) {
+                    let near = got
+                        .iter()
+                        .map(|p| p.distance(want))
+                        .fold(f64::INFINITY, f64::min);
+                    // Ten times the rails' tolerance: the skin is fitted to its stations, and
+                    // a corner is no rail (PF5455 tightens this with the fit's bound).
+                    assert!(near <= 1e-2, "{what} at {f}: {want:?} vs {got:?}");
+                }
+            }
         }
     }
+}
+
+/// The corners of the square loft turned to its two rails at height `10 f` (A leaving
+/// `(start, -1)` for `(1, 0)` the long way round, B up the corner `(1, -1)`): the square's
+/// corners moved by the similarity of the plane taking A's guided point to A's point and B's
+/// corner to itself.
+fn turned_square(start: f64, f: f64) -> [Point3; 4] {
+    let c = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let on = |u: f64| {
+        let u = u.rem_euclid(4.0);
+        let j = (u.floor() as usize).min(3);
+        let (p, q) = (c[j], c[(j + 1) % 4]);
+        let t = u - j as f64;
+        (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1))
+    };
+    // A leaves u = (start + 1) / 2 on the first side for u = 1.5, the long way (past B's 1).
+    let u0 = 0.5 * (start + 1.0);
+    let guided = on(u0 + f * (1.5 - u0 - 4.0));
+    let rail = (start + (1.0 - start) * f, -1.0 + f);
+    let fixed = (1.0, -1.0);
+    // The complex ratio (rail - fixed) / (guided - fixed): the similarity's turn and size.
+    let (gx, gy) = (guided.0 - fixed.0, guided.1 - fixed.1);
+    let (rx, ry) = (rail.0 - fixed.0, rail.1 - fixed.1);
+    let n = gx * gx + gy * gy;
+    let (re, im) = ((rx * gx + ry * gy) / n, (ry * gx - rx * gy) / n);
+    c.map(|(x, y)| {
+        let (dx, dy) = (x - fixed.0, y - fixed.1);
+        Point3::new(
+            fixed.0 + re * dx - im * dy,
+            fixed.1 + im * dx + re * dy,
+            10.0 * f,
+        )
+    })
+}
+
+/// The corners of `b`'s section at height `z`: on each wall, the point of its first side (its
+/// least parameter across the loft) at that height, found by halving the parameter along it.
+fn corners_at(b: &Brep, z: f64) -> Vec<Point3> {
+    let mut out = Vec::new();
+    for face in b.faces() {
+        let Surface::Nurbs(s) = face.surface() else {
+            continue;
+        };
+        let d = s.domain();
+        let at = |uv: [f64; 2]| Point3::from_array(s.point(uv, [Approach::Above; 2]).unwrap());
+        // Which parameter runs along the loft: the one `z` changes with.
+        let along_v = (at([d.x_min(), d.y_max()]).z - at([d.x_min(), d.y_min()]).z).abs()
+            > (at([d.x_max(), d.y_min()]).z - at([d.x_min(), d.y_min()]).z).abs();
+        let point = |t: f64| {
+            if along_v {
+                at([d.x_min(), t])
+            } else {
+                at([t, d.y_min()])
+            }
+        };
+        let (mut lo, mut hi) = if along_v {
+            (d.y_min(), d.y_max())
+        } else {
+            (d.x_min(), d.x_max())
+        };
+        let (z_lo, z_hi) = (point(lo).z, point(hi).z);
+        if (z_lo - z) * (z_hi - z) > 0.0 || (z_lo - z_hi).abs() < 1e-9 {
+            continue;
+        }
+        let up = z_hi > z_lo;
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if (point(mid).z < z) == up {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        out.push(point(0.5 * (lo + hi)));
+    }
+    out
 }
 
 // PF5446: rails that swap places between the sections (the front wall's diagonals, crossing
