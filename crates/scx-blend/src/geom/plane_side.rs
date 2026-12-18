@@ -426,6 +426,129 @@ fn exact_u(pcurve: &Curve2, t: f64) -> Option<(f64, f64)> {
     }
 }
 
+/// Where the plane `(o, n)` crosses `net`'s line `v = v0` (a piece's rail side, the boundary
+/// its rail lifts onto) near `u0` (the rail's end), within `over` (row PF5622, t2 1218zzA0:
+/// solved on the net itself, never read off a traced cut's end). The plane's distance along
+/// the line is `N(u) / W(u)`, `N`'s coefficients `w_i h(P_i)` over the line's own control
+/// points ([`NurbsSurface::iso`]), `W > 0`. The root is isolated before it is taken: the
+/// knot spans from the one holding `u0`, grown one at a time toward the root, must carry
+/// coefficients strictly monotone past their rounding (so `N` is strictly monotone there, a
+/// convex-hull bound on its derivative) and opposite signs at the bracket's ends past their
+/// rounding, so the bracket holds one root and no other; then it is halved to adjacent
+/// floats, the end nearer the plane taken (the lower on a tie). `None` where `v0` is not in
+/// the net's domain, a value is not finite, `u0` is outside `over`, or no such bracket lies
+/// within `over`.
+pub(crate) fn boundary_root(
+    net: &NurbsSurface<3>,
+    v0: f64,
+    (o, n): (Point3, Vec3),
+    u0: f64,
+    over: Extent1d,
+) -> Option<f64> {
+    let line = net.iso(ParamAxis::V, v0).ok()?;
+    let p = line.degree();
+    let t = line.knots();
+    let pts = line.points();
+    let ws = line.weights();
+    // each control point's coefficient `w h` and its outward rounding bound, as
+    // [`Coefficients::of`] reads them
+    let mut co = Vec::with_capacity(pts.len());
+    for (i, q) in pts.iter().enumerate() {
+        let w = ws.map_or(Some(1.0), |x| x.get(i).copied())?;
+        if !(w > 0.0 && w.is_finite()) {
+            return None;
+        }
+        let (mut h, mut mag) = (0.0_f64, 0.0_f64);
+        for (qk, (ok, nk)) in q.iter().zip([(o.x, n.x), (o.y, n.y), (o.z, n.z)]) {
+            let d = qk - ok;
+            h += nk * d;
+            mag += (nk * d).abs();
+        }
+        let c = w * h;
+        let ec = w * 8.0 * EPS * mag * (1.0 + 4.0 * EPS) + EPS * c.abs();
+        if !(c.is_finite() && ec.is_finite()) {
+            return None;
+        }
+        co.push((c, ec));
+    }
+    // the plane's distance at `u` with its rounding: the line's point (a convex combination,
+    // a few EPS of its magnitude per degree)
+    #[allow(clippy::cast_precision_loss)]
+    let r = 8.0 * (p as f64 + 2.0) * EPS;
+    let h = |u: f64| -> Option<(f64, f64)> {
+        let q = line.point(u, Approach::Above).ok()?;
+        let (mut h, mut mag) = (0.0_f64, 0.0_f64);
+        for (qk, (ok, nk)) in q.iter().zip([(o.x, n.x), (o.y, n.y), (o.z, n.z)]) {
+            let d = qk - ok;
+            h += nk * d;
+            mag += (nk * d).abs() + (nk * qk).abs();
+        }
+        (h.is_finite() && mag.is_finite()).then_some((h, r * mag))
+    };
+    let (lo, hi) = (over.min(), over.max());
+    if !(u0 >= lo && u0 <= hi && v0.is_finite()) {
+        return None;
+    }
+    // the knot spans of positive length meeting `over`, and the one holding `u0`
+    let spans: Vec<usize> = (p..pts.len())
+        .filter(|&k| {
+            matches!((t.get(k), t.get(k + 1)), (Some(&a), Some(&b)) if b > a && b > lo && a < hi)
+        })
+        .collect();
+    let at = spans.iter().position(|&k| {
+        matches!((t.get(k), t.get(k + 1)), (Some(&a), Some(&b)) if a <= u0 && u0 <= b)
+    })?;
+    let (mut a, mut b) = (at, at);
+    let root_bracket = loop {
+        let (ka, kb) = (*spans.get(a)?, *spans.get(b)?);
+        // the coefficients those spans read, strictly monotone: one strict sign of each
+        // difference past its bound
+        let mut dir: Option<bool> = None;
+        for i in (ka.checked_sub(p)? + 1)..=kb {
+            let ((c1, e1), (c0, e0)) = (*co.get(i)?, *co.get(i - 1)?);
+            let d = c1 - c0;
+            match sign((d, e1 + e0 + EPS * d.abs())) {
+                Some(s) if dir.is_none_or(|x| x == s) => dir = Some(s),
+                _ => return None,
+            }
+        }
+        let rising = dir?;
+        let ua = t.get(ka)?.max(lo);
+        let ub = t.get(kb + 1)?.min(hi);
+        let (sa, sb) = (sign(h(ua)?), sign(h(ub)?));
+        match (sa, sb) {
+            (Some(x), Some(y)) if x != y => break (ua, ub, x),
+            // both ends on one side: the root lies on toward the other's sign
+            (Some(x), Some(_)) => {
+                if x != rising {
+                    b += 1;
+                } else {
+                    a = a.checked_sub(1)?;
+                }
+            }
+            _ => return None,
+        }
+    };
+    let (mut ua, mut ub, sa) = root_bracket;
+    loop {
+        let m = 0.5 * (ua + ub);
+        if !(m > ua && m < ub) {
+            break;
+        }
+        let (hm, _) = h(m)?;
+        if hm == 0.0 {
+            return Some(m);
+        }
+        if (hm > 0.0) == sa {
+            ua = m;
+        } else {
+            ub = m;
+        }
+    }
+    let (ha, hb) = (h(ua)?.0.abs(), h(ub)?.0.abs());
+    Some(if hb < ha { ub } else { ua })
+}
+
 /// Whether `pcurve`'s first coordinate (the net's `u`) over `range` stays within `band`, the
 /// [`trace_band`] of the trim [`along_u`] proved, so a traced cut is the arc proved there
 /// (t2 1218zz6). Its ends and every point between: an end past the band fails, and so does
