@@ -332,7 +332,9 @@ pub(crate) fn along_u(
 /// that arc holds the trim's (the zeros over the trim are a non-empty part of it), so a cut
 /// inside the band is on the same single component, never another branch. Else the trim
 /// itself: a neighbouring knot span the proof never read (t2: `u` knots `[0, 0, 1, b, b]`,
-/// `b` 32 eps past 1, the other branch wholly inside the rounding) is never admitted.
+/// `b` 32 eps past 1, the other branch wholly inside the rounding) is never admitted. Past
+/// the domain's ends, where the net has no span and no point, the rounding is admitted
+/// whenever the band reaches them (a cut ending on the domain's end is enclosed outward).
 /// Decided from the net and the trim alone, before any cut is tested. `None` where the trim
 /// is not inside the net's domain or a value is not finite.
 pub(crate) fn trace_band(
@@ -350,14 +352,25 @@ pub(crate) fn trace_band(
     let scale = u.min().abs().max(u.max().abs()).max(u.max() - u.min());
     let allow = END_ROUNDING * scale;
     let wide = Extent1d::new((u.min() - allow).max(lo_u), (u.max() + allow).min(hi_u))?;
-    if wide == u {
-        return Some(u);
-    }
-    Some(if along_u(net, wide, plane, on) == Some(Side::OneCut) {
+    let inner = if wide == u || along_u(net, wide, plane, on) == Some(Side::OneCut) {
         wide
     } else {
         u
-    })
+    };
+    // past the domain's ends the net has no point, so no branch of the plane's cut: an
+    // enclosure of a cut ending on the domain's end (outward, past it by its rounding) is
+    // admitted there
+    let lo = if inner.min() == lo_u {
+        lo_u - allow
+    } else {
+        inner.min()
+    };
+    let hi = if inner.max() == hi_u {
+        hi_u + allow
+    } else {
+        inner.max()
+    };
+    Extent1d::new(lo, hi)
 }
 
 /// Whether `pcurve`'s first coordinate (the net's `u`) over `range` stays within `band`, the
@@ -619,7 +632,7 @@ mod tests {
         assert_eq!(along_u(&net, unit(), up(), 1e-5), Some(Side::OneCut));
         // the rounding past `u = 1` reads the other branch's span: not proved, not admitted
         let band = trace_band(&net, unit(), up(), 1e-5).unwrap();
-        assert_eq!(band, unit());
+        assert_eq!(band, Extent1d::new(-64.0 * f64::EPSILON, 1.0).unwrap());
         let other = line([2.0, 0.0], [1.5, 1.0]);
         assert!(!within_trim(&other, unit(), band));
         let own = line([0.0, 0.0], [0.5, 1.0]);
@@ -641,7 +654,7 @@ mod tests {
         let past = Extent1d::new(0.0, b).unwrap();
         assert_eq!(along_u(&net, past, up(), 1e-5), None);
         let band = trace_band(&net, unit(), up(), 1e-5).unwrap();
-        assert_eq!(band, unit());
+        assert_eq!(band, Extent1d::new(-64.0 * f64::EPSILON, 1.0).unwrap());
         let neighbour = line([b, 0.0], [1.0 + 0.5 * d, 1.0]);
         assert!(!within_trim(&neighbour, unit(), band));
         let own = line([0.0, 0.0], [0.5, 1.0]);
@@ -651,8 +664,8 @@ mod tests {
     /// The band widens a trim inside one proved span by the ends' rounding: `z = 2u - 1`
     /// on the trim `[1/4, 3/4]` is one cut, and so is it on the trim widened by 64 eps of
     /// 3/4 at each end. A trace ending 1e-15 past the trim (inside the rounding) is within
-    /// it; one ending 1e-9 past is not. On the whole net `[0, 1]` the band is the trim (the
-    /// domain's ends bound it).
+    /// it; one ending 1e-9 past is not. On the whole net `[0, 1]` the band is the domain
+    /// widened by the rounding past its ends, where the net has no point.
     #[test]
     fn a_trim_inside_a_proved_span_is_widened_by_the_rounding_only() {
         let s = bilinear([-1.0, -1.0, 1.0, 1.0]);
@@ -670,7 +683,11 @@ mod tests {
             unit(),
             band
         ));
-        assert_eq!(trace_band(&s, unit(), up(), 1e-5), Some(unit()));
+        let allow = 64.0 * f64::EPSILON;
+        assert_eq!(
+            trace_band(&s, unit(), up(), 1e-5),
+            Extent1d::new(-allow, 1.0 + allow)
+        );
     }
 
     /// A quadratic trace from `(0.5, 0)` to `(0.5, 1)` through the pole `(1.6, 0.5)`: both
@@ -687,22 +704,22 @@ mod tests {
         assert!(within_trim(&bow(0.9), unit(), unit()));
     }
 
-    /// A trace ending on the trim's ends is within it (the boundary hits are not spent on a
-    /// search tolerance); one ending 1e-9 past it is not.
+    /// A trace ending on the trim's ends is within its band (the boundary hits are not spent
+    /// on a search tolerance): the trim is the net's whole domain (`z = 2u - 1`), past whose
+    /// ends the band admits the rounding of an outward enclosure. One ending 1e-9 past
+    /// either end is not.
     #[test]
     fn a_trace_ending_on_the_trims_ends_is_within_it() {
-        assert!(within_trim(&line([0.0, 0.0], [1.0, 1.0]), unit(), unit()));
-        assert!(within_trim(&line([1.0, 0.0], [0.0, 1.0]), unit(), unit()));
+        let s = bilinear([-1.0, -1.0, 1.0, 1.0]);
+        let band = trace_band(&s, unit(), up(), 1e-5).unwrap();
+        assert!(within_trim(&line([0.0, 0.0], [1.0, 1.0]), unit(), band));
+        assert!(within_trim(&line([1.0, 0.0], [0.0, 1.0]), unit(), band));
         assert!(!within_trim(
             &line([0.0, 0.0], [1.0 + 1e-9, 1.0]),
             unit(),
-            unit()
+            band
         ));
-        assert!(!within_trim(
-            &line([-1e-9, 0.0], [1.0, 1.0]),
-            unit(),
-            unit()
-        ));
+        assert!(!within_trim(&line([-1e-9, 0.0], [1.0, 1.0]), unit(), band));
     }
 
     fn plane_x(at: f64) -> (Point3, Vec3) {
