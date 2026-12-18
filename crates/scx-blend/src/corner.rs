@@ -157,7 +157,8 @@ pub enum TurnChoice {
     /// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry). Where both are refused the refusal is
     /// the mitre's, or of two [`InsertError::TooLarge`](crate::InsertError::TooLarge) the one
     /// whose `fits` is larger. Blends that are not all rounds are mitred. A corner reading this
-    /// choice reads it as the mitre.
+    /// choice reads it as the mitre, but for the setback corner style, which takes the turn as
+    /// under [`TurnChoice::Auto`] (row `PF5594`).
     MitreFirst,
 }
 
@@ -676,8 +677,8 @@ fn asked_turn(
     corner: &Corner,
     opts: &BlendOptions,
 ) -> (TurnChoice, Option<Result<(), SweptRefusal>>) {
-    // MitreFirst is made Mitre or Auto before a pass (`crate::blend_with`); read alone it is
-    // the mitre
+    // MitreFirst is the mitre in its first pass (kept as asked, as the pin's `pass_on` reads
+    // it) and made Auto for its second (`crate::blend_with`)
     let v = corner.vertex();
     let turn = opts
         .turn_at(corner.blended(), v)
@@ -727,7 +728,7 @@ pub(crate) fn all_lines(body: &Brep, blended: &[EdgeId]) -> bool {
 ///   never the setback fill.
 /// - [`CornerChoice::Setback`]: a corner of two or more blended edges of one convexity, not
 ///   all chords or chamfers, where they meet ([`CornerKind::Meet`]) or turn under
-///   [`TurnChoice::Auto`] ([`CornerKind::Turn`]), goes to the setback fill
+///   [`TurnChoice::Auto`] or [`TurnChoice::MitreFirst`] ([`CornerKind::Turn`]), goes to the setback fill
 ///   ([`SetbackWhy::SetbackStyle`]) whatever closed form the table names; where the table
 ///   sends it there itself, with its own why. A route the table refuses (the rails crossing,
 ///   a row's) stays refused. The fill builds it or refuses it by name; nothing else is tried.
@@ -881,8 +882,9 @@ fn suitcase_rolls(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) 
 
 /// Whether the setback style takes `corner` (row `PF5508`, [`CornerChoice::Setback`]): two
 /// or more blended edges, not chords or chamfers alone, of one convexity meeting at the
-/// vertex, or turning there under [`TurnChoice::Auto`] (an explicitly asked mitre or swept
-/// turn is built as asked). Rounds of both convexities keep their corner (the two passes of
+/// vertex, or turning there under [`TurnChoice::Auto`] or [`TurnChoice::MitreFirst`] (row
+/// `PF5594`: both passes of `MitreFirst` take it; an explicitly asked mitre or swept turn is
+/// built as asked). Rounds of both convexities keep their corner (the two passes of
 /// row `BL11`, tangent torus pieces; the Gⁿ ones' order-2 fill): the setback fill of circle
 /// rounds bends one way only (`PlanarFillRefusal::MixedConvexity`), so it is not asked.
 fn setback_style_takes(
@@ -894,7 +896,10 @@ fn setback_style_takes(
     let blended = corner.blended();
     let kind = match corner.kind() {
         CornerKind::Meet { bend } => bend.is_some(),
-        CornerKind::Turn => opts.turn_at(blended, corner.vertex()) == TurnChoice::Auto,
+        CornerKind::Turn => matches!(
+            opts.turn_at(blended, corner.vertex()),
+            TurnChoice::Auto | TurnChoice::MitreFirst
+        ),
         CornerKind::Mixed | CornerKind::End(_) | CornerKind::Join(_) | CornerKind::Bridge => false,
     };
     kind && blended.len() >= 2 && !all_chords(plan, asks, blended)

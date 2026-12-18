@@ -2584,14 +2584,11 @@ pub(crate) fn blend_past_touching(
     // MitreFirst (row `PF2086`, pin #27140): the blend with every such turn mitred; where
     // that is refused, for any reason but a stop (a size too large included: a swept turn can
     // leave a round more room than the mitre does), Auto's turns on the untouched `body`.
-    // Blends that are not all rounds have no swept turn and are mitred.
-    let mitred = blend_as(
-        body,
-        asks,
-        &opts.mitre_first_as(TurnChoice::Mitre),
-        Entry::Asked,
-        cx,
-    );
+    // Blends that are not all rounds have no swept turn and are mitred. The mitred pass keeps
+    // the choice as asked, read as the mitre where a turn is built (`corner::asked_turn`), as
+    // the pin's `pass_on` reads it: the setback corner style takes a MitreFirst turn as it
+    // takes Auto's (row `PF5594`), an explicitly asked mitre being built as asked.
+    let mitred = blend_as(body, asks, opts, Entry::Asked, cx);
     let rounds = asks.iter().all(|a| {
         a.section == scx_surface::blend::Section::Circle
             && matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_))
