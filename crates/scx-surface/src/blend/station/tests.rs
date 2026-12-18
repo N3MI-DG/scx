@@ -664,3 +664,94 @@ fn a_held_chamfer_on_a_round_settles_from_a_start_along_the_run() {
         }
     }
 }
+
+/// Row PF5622: a chamfer held from the edge rolled off a unit round onto the plane tangent to
+/// it along the seam 0.5 rad from the edge (F20 of hell.sc rolls off its wall onto the plane
+/// F2 so): the foot's distance runs 0.5 over the round to the seam and on along the plane.
+/// Held 0.5 the foot stands on the seam itself, a rolled-on piece's first station, where the
+/// second leg's chord is none: the station is proved from the foot there and from starts a
+/// few ulps off it along and across the seam, each at the same feet, both arms; held 1.0 the
+/// foot stands 0.5 along the plane, the truth.
+#[test]
+fn a_held_chamfer_rolled_onto_a_plane_is_solved_on_its_seam_as_off_it() {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use super::super::RolledOff;
+    use crate::Cylinder;
+
+    let x = Vec3::new(-1.0, 0.0, 0.0);
+    let f = Frame::new(Point3::new(0.0, 0.0, -1.0), x, Vec3::new(0.0, -1.0, 0.0)).unwrap();
+    let round = Surface::Cylinder(Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap());
+    let th = 0.5_f64;
+    let (s, c) = (sin(th), cos(th));
+    let seam_at = Point3::new(0.0, s, c - 1.0);
+    // the plane tangent to the round along the seam, its u along x, its v on from the seam
+    let fp = Frame::new(seam_at, Vec3::new(0.0, s, c), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let plane = Surface::Plane(Plane::new(fp));
+    let seam = Curve::Line(Line::new(seam_at, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let spine = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let t = 0.3;
+    let d2 = 0.5;
+    let rail_wall = Curve2::Line(Line2::new(Point2::new(0.0, d2), Vec2::new(1.0, 0.0)).unwrap());
+    let held = |d1: f64| {
+        let along = d1 - th;
+        let rail_plane =
+            Curve2::Line(Line2::new(Point2::new(0.0, along), Vec2::new(1.0, 0.0)).unwrap());
+        let lead = RolledOff {
+            surface: Arc::new(round.clone()),
+            seam: seam.clone(),
+            span: [-10.0, 10.0],
+            seed: Point2::new(FRAC_PI_2 + th, -t),
+            past: None,
+        };
+        Blend::new(
+            [
+                Support::new(Arc::new(plane.clone()), Side::Front, rail_plane).led_by(lead),
+                Support::new(Arc::new(wall()), Side::Front, rail_wall.clone()),
+            ],
+            spine.clone(),
+            Size::Chords([Length::from_mm(d1), Length::from_mm(d2)]),
+            Section::Chord,
+        )
+        .unwrap()
+    };
+    let wall_foot = Point3::new(t, 0.0, -d2);
+    // held 1.0: 0.5 over the round and 0.5 on along the plane
+    let b = held(1.0);
+    let rails = [
+        b.supports()[0].rail().point(t),
+        b.supports()[1].rail().point(t),
+    ];
+    let got = b.station_from(t, rails).unwrap();
+    let truth = [
+        seam_at + Vec3::new(t, 0.0, 0.0) + Vec3::new(0.0, c, -s) * 0.5,
+        wall_foot,
+    ];
+    for (g, w) in got.feet().iter().zip(&truth) {
+        assert!((*g - *w).length() <= 1e-9, "{g:?} vs {w:?}");
+    }
+    // held 0.5: the foot on the seam, from the seam and a few ulps either side of it
+    let b = held(th);
+    let truth = [seam_at + Vec3::new(t, 0.0, 0.0), wall_foot];
+    let on = Point2::new(t, 0.0);
+    let ulps = 1e-14;
+    for off in [
+        Vec2::new(0.0, 0.0),
+        Vec2::new(0.0, ulps),
+        Vec2::new(0.0, -ulps),
+        Vec2::new(ulps, 0.0),
+        Vec2::new(-ulps, ulps),
+    ] {
+        let seed = [on + off, Point2::new(t, d2)];
+        let proved = b
+            .station_from(t, seed)
+            .unwrap_or_else(|e| panic!("{off:?}: {e:?}"));
+        let sampled = b.feet_from(t, seed).unwrap();
+        assert_eq!(proved.feet(), sampled.feet, "{off:?}");
+        for (g, w) in proved.feet().iter().zip(&truth) {
+            assert!((*g - *w).length() <= 1e-12, "{off:?}: {g:?} vs {w:?}");
+        }
+    }
+}

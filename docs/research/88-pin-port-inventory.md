@@ -138398,3 +138398,36 @@ t2 review 1218zz55 held three points; each is fixed here.
   tests (`the_toilet_rim_chamfer_is_8_from_the_rim`, `a_held_chamfers_net_on_the_toilet_round_claims_no_bound`),
   whole process, instructions:u on one core, best of 3, dev profile: main 3.3075e10, after 3.1233e10 (-5.6%). No pin
   figure: the pin has no held law. pin-shape: none. splits: none.
+## PF5622 slice 1 as built (12-18, area-rim-march-1): the led leg's slope read from its end tangents
+
+- **Cause (not the sampled march).** With PF5609's Jacobian, F20 of hell.sc under `Proofs::Sample` ended
+  `NoCrossing { edge 125, face 6 }` because the chained roll-on back onto F6 (row PF4306, `plan::back_on`) was not
+  built: its first piece, rolled onto the plane F2 at t 13.9305019565, has its first station at the run's crossing,
+  the foot on the seam itself, and `station_from` there was refused `Undecided { residual: None }`. Newton's
+  Jacobian was singular: `led_arc` read its second leg's slope as `arc_slope` from the seam's point `X`,
+  `e / (e . t)` with `e = F - X`, and `F = X` to the bit gave `e = 0`, a zero slope, so the length row's
+  `h (g - e / |e|)` cancelled the plane foot's `v` column (traced: columns `[-0.381, 8.9e-16]`, `[-0.921, -2.2e-16]`).
+  A chord of a few ulps would give a slope in a random direction. The held distance's own `|F - X|` has a cone at
+  the seam; its signed leg (the sign `led_arc` gives it) is smooth there, its gradient the section's forward
+  tangent. Main's frozen Jacobian never read `g`, so it built. The handoff's reading (the sampled march's knots
+  carrying last bits to t 29.34) was a downstream symptom: the 1842nd call was on the piece past this one.
+- **Fix** (scx-surface `blend/station.rs`, `led_slope`): the second leg's slope is `m / (m . t_F)` with
+  `m = t_X + t_F`, the section's unit tangents at the seam (on the lead's surface; the faces meet smoothly) and at the
+  foot, both forward: the chord of a circular arc bisects its end tangents, so it is the exact `e / (e . t)` for a
+  line (a plane: `t`, exact at every foot on the section) and a circle, else off by the change of the section's
+  curvature over the leg; well defined on and through the seam, no `e` read. One slope for both signs of the leg.
+- **Test.** `blend::station::tests::a_held_chamfer_rolled_onto_a_plane_is_solved_on_its_seam_as_off_it`: a unit
+  round and the plane tangent to it 0.5 rad from the edge; held 1.0 the foot stands 0.5 along the plane (truth to
+  1e-9); held 0.5 it stands on the seam, and `station_from` from the seam's foot and from starts 1e-14 off it along
+  and across the seam proves the same feet (to 1e-12, equal to the sampled arm's). Not run against the old slope (the F20 trace
+  showed its singular columns at such a foot).
+- **Left (4 of the 5 tests).** f21_under_sample, e134_alone and e134s_end_cap fail at `ValleyInCap { 134, t
+  13.95889, end 0, Crosses }`: in `far_cut`, `bound_to_trim` of the cap-side piece's cut. Its trim is
+  `[rail start, valley t]` widened by `END_ROUNDING` (64 ulp of 13.96, about 2e-13), but the cut traced on the net
+  starts 6.0e-11 before the rail's start (13.833358206771592 against 13.833358206831077); on main's F20 it started
+  4.7e-10 inside. The rail's end (rail crossing the cap's plane) and the cut's end (the net's `v = 0` edge crossing
+  it) are one point solved twice, apart by up to the rail's fit (bound 5e-6 here): main passed by luck. e136 stalls
+  at t 15.01273 (main 15.01303, PF5609 alone 15.01438): where a march creeps to a stall is not stable to the body's
+  last bits either. Not fixed in this slice (see the handoff).
+- sampled: none new. retries: none. slow-downs: two first-order jets per led held foot per Newton iterate in place
+  of one (not measured; the led arc's section solve dominates). pin-shape: none (no pin held law). splits: none.
