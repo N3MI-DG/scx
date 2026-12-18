@@ -137269,3 +137269,21 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   `a_helix_past_half_a_turn_meets_only_within_the_distance_its_tangents_pass`.
 - sampled: none new. retries: none. slow-downs: none known (the run past a helix end is longer only where it was cut
   short). pin-shape: none. Prove: edge A r 0.25 took 872 s under Prove before this change (Sample 1.1 s), not re-measured.
+
+## PF5494 as built (12-18): space loft, a curve one point within the resolution, and the size refusal
+
+- Case: SolidCraft #32997 engine tests `surface_loft_through_3d_sketch_curves_without_rails_follows_them_exactly`
+  ("Stepped": a 3D section with a piece 1e-6 long, under the 1e-5 resolution) and
+  `a_surface_loft_through_3d_sketch_sections_too_large_to_follow_exactly_is_still_blended` (4491 pieces a section).
+- scx: `loft_open_space` (`Spaced::new` through `Chain::matched_later`) leaves out a curve of a section in space that is
+  one point within the resolution; the curves either side must meet within the resolution (else `Gap`), and a section
+  whose every curve is such a point (the section not) stays `Degenerate`. Joins carry across a left-out curve only where it
+  joined too. `loft_sheet` (`Chain::new`, curves matched by the caller) keeps its `Degenerate` refusal.
+- Pin: kernel-solidcore `open_space_sections` checks no piece length; its skin makes the 1e-6 piece a strip of its own
+  (3 skinned faces, Measure 1 plane, area 600 - 5e-6). scx cannot hold that strip (two vertices within the zone are one),
+  so the curve is left out: one plane, area 600 (within 5e-6, under zone x 10 / 2 = 5e-5 of the pin). Before: refused
+  `Degenerate`, and the app fell back to its sampled blend (one free-form face).
+- Size refusal: adapter side (SolidCraft fork), the pin's `MAX_SPACE_SECTION_PIECES` / `too_many_pieces` and `MAX_CURVES`
+  as `KernelError::TooLarge` naming the size.
+- Tests: scx-make `loft_open_space::a_curve_in_space_that_is_one_point_within_the_resolution_is_left_out`.
+- sampled: none. retries: none. slow-downs: none (a retain over the section's curves when one is short). pin-shape: none.
