@@ -325,9 +325,14 @@ const DIFFERS: [(&str, &str); 11] = [
 /// the floor's width 1.5 (1.505, 1.501, 1.503, 1.504) lose 1.1e-5 .. 1.9e-7, scx's and the
 /// pin's builds (#25, #28) to 1e-9.
 ///
+/// `20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4` #8 (row
+/// `PF5486`): derived without a kernel, [`DIMPLE_R4_VOLUME`] within [`DIMPLE_R4_BOUND`] (the
+/// case gives no volume; the pin refuses the call, docs/12
+/// `side-cut-end-off-its-side-surface-refused`).
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 35] = [
+const TRUTHS: [(&str, usize, f64, f64); 36] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -462,6 +467,12 @@ const TRUTHS: [(&str, usize, f64, f64); 35] = [
         31,
         9372.131716114,
         ACCURACY,
+    ),
+    (
+        "20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4",
+        8,
+        DIMPLE_R4_VOLUME,
+        DIMPLE_R4_BOUND / DIMPLE_R4_VOLUME,
     ),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
