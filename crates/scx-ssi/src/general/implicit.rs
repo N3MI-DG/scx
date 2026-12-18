@@ -190,8 +190,10 @@ impl Implicit {
     ///
     /// Taken up front as the field side's form for a pair of NURBS patches
     /// ([`field_side`](super::field::field_side), row PF2114), whose answer on it owes
-    /// nothing.
-    pub(crate) fn planar(s: &Surface, e: &Extent2d) -> Option<Self> {
+    /// nothing; and by a blend rail's crossing of a flat NURBS face across a boundary edge,
+    /// and its fence there (row PF4778: a plane's NURBS twin is crossed as the plane is).
+    #[must_use]
+    pub fn planar(s: &Surface, e: &Extent2d) -> Option<Self> {
         let Surface::Nurbs(_) = s else {
             return None;
         };
@@ -271,6 +273,18 @@ impl Implicit {
             eta,
             slack,
         })
+    }
+
+    /// A plane form's plane, a point of it and its unit normal (the frame's third row), with
+    /// the distance within which its zero set holds the surface (the plane's
+    /// [`Self::shift`]); `None` for any other kind.
+    #[must_use]
+    pub fn plane(&self) -> Option<(Point3, Vec3, f64)> {
+        let Shape::Plane = self.shape else {
+            return None;
+        };
+        let [o, [.., z]] = [self.origin, self.rows];
+        Some((Point3::new(o[0], o[1], o[2]), Vec3::new(z[0], z[1], z[2]), self.shift(0.0)))
     }
 
     /// The form `form` fitted to `s` over `e` (row PT600): its zero set lies

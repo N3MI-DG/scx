@@ -623,12 +623,24 @@ fn leave_read(
     // the candidates read on the support's iso line across a slight kink (row PF2075)
     let mut kinked: Vec<usize> = Vec::new();
 
-    // the analytic faces across, by the sign of their forms along the rail
+    // the analytic faces across, by the sign of their forms along the rail; and a NURBS face
+    // across proved flat from its net (row PF4778: a plane's twin), by its plane's form, as
+    // the plane it lies on is
     let mut owned: Vec<(usize, Implicit)> = Vec::new();
+    let mut flat: Vec<usize> = Vec::new();
     for (k, c) in candidates.iter().enumerate() {
-        if let Across::Analytic(s) = c.across {
-            let form = Implicit::of(s).ok_or(TraceError::Procedural { face: c.onto })?;
-            owned.push((k, form));
+        match c.across {
+            Across::Analytic(s) => {
+                let form = Implicit::of(s).ok_or(TraceError::Procedural { face: c.onto })?;
+                owned.push((k, form));
+            }
+            Across::Nurbs(s @ Surface::Nurbs(n)) => {
+                if let Some(form) = Implicit::planar(s, &n.domain()) {
+                    owned.push((k, form));
+                    flat.push(k);
+                }
+            }
+            _ => {}
         }
     }
     let forms: Vec<(usize, Gauge<'_>)> = owned.iter().map(|(k, f)| (*k, Gauge::Form(f))).collect();
@@ -639,6 +651,7 @@ fn leave_read(
     // the NURBS faces across, each by its own certified system
     for (k, c) in candidates.iter().enumerate() {
         let across = match &c.across {
+            Across::Nurbs(_) if flat.contains(&k) => continue,
             Across::Nurbs(s) => *s,
             Across::Net(s) => s,
             _ => continue,

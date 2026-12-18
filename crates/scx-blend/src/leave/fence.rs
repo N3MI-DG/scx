@@ -19,9 +19,9 @@
 //! | plane | spline in the plane | the spline swept along the plane's normal, a NURBS surface ([`swept`], row PF2631) |
 //! | any, across a smooth seam onto a plane | spline in the plane across | the same swept spline (row PF2639) |
 //!
-//! A plane above is any surface that lies in one: a plane, or a NURBS surface whose control
-//! points all lie in one plane to the edge's accuracy, its weights positive ([`plane_of`],
-//! row `PF4778`: a plane's NURBS twin gets the plane's fence, read from bounds on its net).
+//! A plane above is any surface that lies in one: a plane, or a NURBS surface proved to lie
+//! within the edge's accuracy of one, from its net ([`plane_of`], row `PF4778`: a plane's
+//! NURBS twin gets the plane's fence).
 //!
 //! The fence meets the support exactly in the edge's line or circle, so a certified
 //! crossing of the fence by the rail (which lies on the support) is a crossing of that line
@@ -171,42 +171,22 @@ pub(super) fn swept(plane: &Surface, c: &Candidate<'_>) -> Option<Surface> {
 }
 
 /// The plane `support` lies in, a point of it and its unit normal: a plane's own, or that of
-/// a NURBS surface whose control points all lie within `tol` of one plane, its weights
-/// positive (row `PF4778`: a plane's NURBS twin, or a flat net). The surface lies in the
-/// convex hull of its control points, so within `tol` of that plane everywhere, as a fence's
-/// edge is held to its accuracy: the bound is read on the net itself, not on its kind. The
-/// net's plane is the one through its first control point square to the cross product of its
-/// diagonals; `None` for any other surface, or a net those do not span.
+/// a NURBS surface proved to lie within `tol` of one plane ([`Implicit::planar`]: its weights
+/// positive and its control points all within that distance of the plane, so the whole
+/// surface is, by the convex hull; row `PF4778`, a plane's NURBS twin or a flat net). The
+/// bound is read on the net itself, not on its kind. `None` for any other surface.
 fn plane_of(support: &Surface, tol: f64) -> Option<(Point3, Vec3)> {
-    let net = match support {
+    match support {
         Surface::Plane(p) => {
             let f = p.frame();
-            return Some((f.origin(), f.z().as_vec()));
+            Some((f.origin(), f.z().as_vec()))
         }
-        Surface::Nurbs(net) => net,
-        _ => return None,
-    };
-    let positive = net.weights().is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
-    let pts = net.points();
-    let (rows, cols) = (pts.nrows(), pts.ncols());
-    let at = |i: usize, j: usize| pts.get(i, j).map(|&[x, y, z]| Point3::new(x, y, z));
-    let (Some(a), Some(b), Some(c), Some(d)) = (
-        at(0, 0),
-        at(rows.checked_sub(1)?, 0),
-        at(rows.checked_sub(1)?, cols.checked_sub(1)?),
-        at(0, cols.checked_sub(1)?),
-    ) else {
-        return None;
-    };
-    let n = (c - a).cross(d - b).normalized()?.as_vec();
-    // each control point's height over the plane, rounded up: `|(P - a) . n|` within
-    // `4 eps` of its float (three products and two sums of terms each at most `|P - a|`)
-    let flat = pts.points().iter().all(|&[x, y, z]| {
-        let r = Point3::new(x, y, z) - a;
-        let h = r.dot(n).abs() + 4.0 * f64::EPSILON * r.length();
-        h <= tol
-    });
-    (positive && flat).then_some((a, n))
+        Surface::Nurbs(net) => {
+            let (o, n, within) = Implicit::planar(support, &net.domain())?.plane()?;
+            (within <= tol).then_some((o, n))
+        }
+        _ => None,
+    }
 }
 
 /// The fence of a torus support's circle about the torus's own axis (a parallel): the
