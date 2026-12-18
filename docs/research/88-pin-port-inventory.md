@@ -138513,3 +138513,31 @@ On slice 1 (t2 1218zzA0: slice 1 held for its sense past a quarter turn; option 
 - Review fix (12-18, area-mixed-saddle-2a, t2 1218zzA2): the saddle passes' records. The first pass's made faces are carried through the second pass (`keep_features::carry_made`: a face the second pass takes away is dropped, a split one carried to its pieces; the pin's `take_first_pass_faces`), so every `MadeFace::face` is a face of the result (#20516 and the `10 x 10 x 3` corner named face 6, the eight-edge plate 6 to 9, all gone). Each second-pass face is named by the asked edge its piece (or the arc's pair edge) came from, that edge's own ask and its own plan chain (the pin's `origin_pick`), not by the chain the second pass joins pair and arc into (#20516's face 9 named ask 1 for ask 2). Tests: `mixed_saddle` `blended` checks every made face live, its edge in its ask, one chain per ask and each made cylinder along its edge, on the PF5591 cases plus `r = 2.999955` (saddle taken, a sliver of the upright's cylinder kept); `a_saddle_corner_does_not_carry_a_crowded_corner_beside_it` (a saddle corner at `5` beside a three-radius corner `3, 4, 6` taking its upright whole: refused, as the pin's `NoRoom`, alone and together). `taken_whole` r 6 again names exactly 5 less the margin (4.99), and builds there.
 - Review fix 2 (12-19, area-mixed-saddle-3, t2 1218zzAD): the first pass named its faces by the lead ask's first plan chain, so with the three edges of the `10 x 10 x 3` corner in one ask (pick order upright last) the surviving upright sliver at `2.999955` named the top edge's chain. Both passes now name a face through one lookup: the plan chain of the face's asked edge within its own ask (else that ask's first chain), never the pass's own chain number. Tests: `blended` checks each record against `scx_blend::plan` of the operand (the chain's ask is the record's, its links hold the record's edge) instead of one chain per ask; `a_corner_asked_as_one_names_each_face_by_its_own_chain` (one ask, all six orders, r 2, 2.9, 2.999955, 3: Full clean, closed-form volume, the upright named just below the thickness and not at it). The same first-chain lookup in the other passes of insert.rs (lines near 6352, 7650, 7816) is not touched.
 - Review fix 3 (12-19, area-mixed-saddle-4, t2 1218zzB3): fix 2 looked the chain up by ask and edge, but the plan joins tangent edges of different asks into one chain led by the first pick's ask (a split top edge's halves in two asks), so the face on the second half named an unrelated chain. Both passes now find the chain by link membership alone (as `corner::planned_of`, the pin's `origin_pick`), the ask from the pick, a bridge arc through its pair edge first; a miss is `Full`, never a guess. `mixed_saddle::blended` asserts the chain's ask only where every link is of one ask; `a_split_corner_edge_names_each_half_by_the_chain_holding_it` covers the review's three groupings plus one-ask and one-each controls at r 2.999955. The split block at r 3 refusing Unrolled/Section is PF5667, not touched.
+
+## PF4915 as built (12-19, area-grown-delete-1)
+
+Delete Face's grown pick (SolidCraft `kernel-solidcore/src/delete_face.rs` `delete_faces_grown`, pin
+ca90a33b45): the queries its rules read, public in scx-local (`grown.rs`); the retry loop is app policy and
+stays in SolidCraft (adapter half in coord's swap-time doc, "sc-911 G1 PF4915").
+- `solidcore::open_direction::open_direction` and `solidcore_ops::lump::stands` -> `scx_local::open_direction`,
+  `scx_local::stands` over `LumpBound` (whole; the `Base` bound's negation folded in).
+- App `stranded_faces` -> `scx_local::stranded_faces` (whole). App `fallen_lump` -> `scx_local::fallen_lump`
+  (whole; a footprint is a loop proved a hole by `LoopRecord::is_outer`, where the pin reads "loop index > 0";
+  span by `Edge::curve_box`, body size by `Brep::span`; the pin's sine 1e-6 kept as `LUMP_SINE`).
+- App `emptied_rounds` over `Gap::emptied` -> `scx_local::emptied_rounds` (whole, on scx's closure): the
+  three-run and four-run collapse candidates (`meet_point`, `meet_edge`) record their junction moves in
+  `Work::proposed` before the spokes are checked; `delete::proposed_moves` runs the plain plan and reads them
+  whatever the plan's outcome. A planar face outside the pick whose every loop had three or more distinct
+  corners and has fewer after the moves (corners on the gap alone gone) is emptied. pin-shape: the pin's
+  separate planar corner solve (`Gap::new`) is not ported; scx's own closure proposes the moves.
+- Tests: `tests/delete_grown.rs` restates `one_face_of_a_tetra_or_a_ramp_takes_the_faces_the_heal_empties`,
+  `one_wall_of_a_notch_takes_the_other_wall_along`, `a_round_loop_face_is_never_taken_as_emptied`,
+  `a_boss_or_pocket_that_cannot_stand_goes_whole`, `a_lump_past_the_bounds_keeps_the_plain_refusal` and
+  `the_grown_entry_takes_the_wall_side_left_standing` at query level, each grown pick deleted and held to the
+  plate's closed form (24000 / 8000 / 3,200,000, six faces, Full clean); `grown.rs` ports the four
+  `open_direction` tests and the `lump::stands` test.
+- Found: a truncated pyramid's top (four sides closing to one apex) heals plain in the pin, refused
+  `GapDoesNotClose NoMeet` by scx (row asked for).
+- sampled: none. retries: none (`proposed_moves` reads a plan's proposals and drops its refusal: a query, not a
+  retry; declared). slow-downs: none on the delete path (`proposed` is `None` there); each query round costs
+  one plan. splits: none.

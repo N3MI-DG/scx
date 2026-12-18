@@ -14,6 +14,9 @@
 //! - [`delete_faces`] (LO5): faces taken away and the gap closed by the neighbours: a
 //!   hole loop dropped, or the neighbours extended to their closed-form meet;
 //!   [`delete_faces_within`] (PT39) bounds how far each neighbour grows.
+//! - [`stranded_faces`], [`emptied_rounds`] and [`fallen_lump`] (PF4915): the faces an app's
+//!   Delete Face may take along when the plain pick refuses (the pin's grown pick), with
+//!   [`stands`] and [`open_direction`] deciding whether a lump short of faces closes round.
 //! - [`defeature`] (PT1700): features taken off in turn by the deletion's closure, a gap
 //!   closed by the neighbours or capped by its plane, the features that do not come off kept.
 //!   [`separate`] takes one off and gives its own body as well.
@@ -52,6 +55,7 @@ mod error;
 mod extend;
 mod fans;
 mod feet;
+mod grown;
 mod junction;
 mod loops;
 mod motion;
@@ -100,6 +104,7 @@ pub use extend::{
     extend_each_other, extend_sheet, mate_sheet_edge,
 };
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
+pub use grown::{LumpBound, emptied_rounds, fallen_lump, open_direction, stands, stranded_faces};
 pub use junction::{remove_crossing_pair, remove_round_junction};
 pub use loops::nurbs_spans;
 pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};

@@ -1310,6 +1310,7 @@ fn replace_core(
         fits: std::mem::take(&mut known.fits),
         definitions: std::mem::take(&mut known.definitions),
         reaches: known.reaches.clone(),
+        proposed: None,
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
@@ -2206,6 +2207,10 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) definitions: Vec<Arc<Procedural>>,
     /// The margins the caller sizes its faces' sections by ([`Known::reaches`]).
     pub(crate) reaches: BTreeMap<FaceId, f64>,
+    /// Where a deletion's collapse candidates would move the gap's junctions, each as found
+    /// and before its spokes are checked ([`crate::emptied_rounds`], PF4915); `None` records
+    /// nothing.
+    pub(crate) proposed: Option<Vec<BTreeMap<VertexId, Point3>>>,
 }
 
 /// The traced branches a replacement took by the pin's sampled span test
@@ -6078,6 +6083,7 @@ mod reach_extent_tests {
             fits: BTreeMap::new(),
             definitions: Vec::new(),
             reaches: BTreeMap::from([(f, m)]),
+            proposed: None,
             noded: Vec::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,

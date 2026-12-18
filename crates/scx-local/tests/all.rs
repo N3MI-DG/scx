@@ -8,6 +8,7 @@ mod defeature;
 mod delete;
 mod delete_crossed_spoke;
 mod delete_gaps;
+mod delete_grown;
 mod delete_hole_by_rim;
 mod delete_reach;
 mod dome;

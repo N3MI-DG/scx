@@ -97,7 +97,7 @@ use scx_brep::{
 };
 use scx_curve::plane_of::PlaneError;
 use scx_curve::{Curve, Curve2, CurveError, Unsupported as CurveUnsupported};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Mark, Proofs, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
@@ -107,7 +107,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -663,33 +663,7 @@ fn closed_facing(
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut budget: Budget = cx.budget();
-    let mut work = Work {
-        body,
-        new: BTreeMap::new(),
-        res,
-        tol,
-        budget: &mut budget,
-        stop: cx.stop,
-        calls: 0,
-        carry: None,
-        given: BTreeMap::new(),
-        images: BTreeMap::new(),
-        wide: BTreeMap::new(),
-        no_wide: false,
-        owed: Vec::new(),
-        feet: crate::feet::Feet::default(),
-        sampled: None,
-        fits: BTreeMap::new(),
-        definitions: Vec::new(),
-        reaches: BTreeMap::new(),
-        noded: Vec::new(),
-        node_runs: Vec::new(),
-        held: Held::WORLD,
-        open: BTreeSet::new(),
-        inverts: false,
-        cut: BTreeSet::new(),
-        distances,
-    };
+    let mut work = planning(body, (res, tol), &mut budget, cx.stop, distances);
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.
     let made = plan(&mut work, &gone, reach, strict, (rebuild, loops), cx)
@@ -752,6 +726,84 @@ fn closed_facing(
         ),
         turned,
     ))
+}
+
+/// The work a deletion plans in: nothing known yet, the heal held in the world frame.
+fn planning<'a, 'b>(
+    body: &'a Brep,
+    (res, tol): (Resolution, f64),
+    budget: &'b mut Budget,
+    stop: &'b Stop,
+    distances: Distances,
+) -> Work<'a, 'b> {
+    Work {
+        body,
+        new: BTreeMap::new(),
+        res,
+        tol,
+        budget,
+        stop,
+        calls: 0,
+        carry: None,
+        given: BTreeMap::new(),
+        images: BTreeMap::new(),
+        wide: BTreeMap::new(),
+        no_wide: false,
+        owed: Vec::new(),
+        feet: crate::feet::Feet::default(),
+        sampled: None,
+        fits: BTreeMap::new(),
+        definitions: Vec::new(),
+        reaches: BTreeMap::new(),
+        proposed: None,
+        noded: Vec::new(),
+        node_runs: Vec::new(),
+        held: Held::WORLD,
+        open: BTreeSet::new(),
+        inverts: false,
+        cut: BTreeSet::new(),
+        distances,
+    }
+}
+
+/// Where the collapses of `faces`' gap would move its junctions, each candidate's moves as
+/// found and before its spokes are checked, whether or not the deletion closes (the closure
+/// plan read, not built): for [`crate::emptied_rounds`] (PF4915). The plain deletion's plan:
+/// no reach, every cycle run on. Faces not in `body` or every face give none.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`] when the stop flag was set; any other failure of the plan ends
+/// the reading with what was found so far (the plan's refusal is the deletion's, not this
+/// query's).
+pub(crate) fn proposed_moves(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<BTreeMap<VertexId, Point3>>, LocalError> {
+    if faces.is_empty()
+        || faces.len() >= body.faces().len()
+        || faces.iter().any(|f| body.face(*f).is_none())
+    {
+        return Ok(Vec::new());
+    }
+    let res = cx.doc.resolution();
+    let tol = res.xsect().mm();
+    let mut budget: Budget = cx.budget();
+    let mut work = planning(body, (res, tol), &mut budget, cx.stop, Distances::Automatic);
+    work.proposed = Some(Vec::new());
+    let planned = plan(
+        &mut work,
+        faces,
+        &BTreeMap::new(),
+        true,
+        (Rebuild::Extend, &[]),
+        cx,
+    );
+    if let Err(LocalError::Stopped) = planned {
+        return Err(LocalError::Stopped);
+    }
+    Ok(work.proposed.take().unwrap_or_default())
 }
 
 /// The deleted faces in their pieces joined by shared edges (pieces by their lowest face),
@@ -7303,6 +7355,9 @@ fn meet_point(
         .min()
         .ok_or(LocalDefect::Boundary)?;
     let moved: BTreeMap<VertexId, Point3> = runs.iter().map(|r| (r.junction, p)).collect();
+    if let Some(seen) = &mut work.proposed {
+        seen.push(moved.clone());
+    }
     let Some(spokes) = extend(work, spokes, &moved, prior)? else {
         return Ok(None);
     };
@@ -7847,6 +7902,9 @@ fn meet_edge(
     }
     for (q, c) in &lifted {
         moved.insert(c.vertex, *q);
+    }
+    if let Some(seen) = &mut work.proposed {
+        seen.push(moved.clone());
     }
     let mut all = spokes.to_vec();
     all.extend(carried.iter().map(|c| (c.seam, c.curve.clone())));
