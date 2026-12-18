@@ -137952,3 +137952,32 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
   pin-shape: the turn's cosine is read in floating point from the rails, not in intervals.
   splits: the eight-zone line is the blend's own smallest-round law, not a new split.
   forgone: none. solidcore bugs: none.
+
+## PF5517 slice 2 and PF5588 as built (12-18): openings survive the cavity's deletion; squeezes chain at a corner
+
+- t2's hold (1218zz37): rounding the three edges at a block corner (a ball where they meet) a hair over the wall sharpened
+  all three, and the cavity source's deletion took the ball too (`scx_local` `round_junction` / `ball_end`, the pin's
+  kernel rule). Asked open, the ball was sealed: Full-clean bodies with the only opening, or one of two, lost.
+- The pin's check after `sharpen_inside_rounds` (`offset_faces.rs:2052-2116`) is ported in `scx_offset::drop::openings`,
+  right after the deletion and before `decided`: each opening is followed through the deletion's recorded changes
+  (`Changes::faces.kept`, so a renamed, merged or split opening stays open) and one with nothing left refuses as
+  `ShellWhy::OpeningLost { face }` (the pin's defect, here a typed refusal). It applies to every dropped-face deletion
+  (one deletion route). `decided` takes the source's open faces apart from the body's.
+- The turn fit (`inside_round_turn_fits`) is enclosed as the pin's is: the radial directions and their dot product in
+  `Ivl` arithmetic, points and frames as exact data; `2 r cos(a)` must have its low end at or above `-zone`, else the
+  turn is left in place (round kept).
+- PF5588 (R3.00002, bottom open: `Absent(Vertex)`): the deleted source is the block with the rounds' end vertices left
+  on its straight edges, 2e-5 from the corner. The offset (`scx_local::replace::flip`) squeezes both short edges onto
+  the cavity corner; the second merge named the corner the first had merged away (the defect), and a corner merged
+  into a far end sat 2e-5 off its planes (undecided). Squeezes now chain: each merges the vertices its ends have become,
+  and the vertex more squeezes share (the corner) stays, as the pin's `squeeze_closed_edge` squeezes one edge after
+  another on the live body. Lone squeezes are unchanged.
+- Pin (6ead6f50ca, run in a pin probe): refuses all nine corner cases (R3.00002, R3.00005, R3.000079; ball, ball and
+  bottom, bottom) "a wall of 3 mm does not fit". scx: the two ball requests refuse `OpeningLost`; the bottom builds Full
+  clean to the closed form `60000 - (1 - pi/4) r^2 (125 - 3r) - (1 - pi/6) r^3 - 54 34 22` (19371.08502789 at
+  R3.00005). docs/12 `shell-corner-ball-hair-round-refused`.
+- Tests (scx-offset `tests/shell_hair_round.rs`): `an_opening_the_sharpening_deletes_is_refused_not_sealed` (ball, ball
+  and bottom at R3.00005 and R3.000079), `the_bottom_opens_under_three_rounds_meeting_in_a_ball` (R3.00002, R3.00005,
+  R3.000079, Full clean, closed form within 1e-7).
+- sampled: none. retries: none. slow-downs: the opening check is one `kept` lookup per opening after a dropped-face
+  deletion; the interval cosine replaces one float dot product; not measured.
