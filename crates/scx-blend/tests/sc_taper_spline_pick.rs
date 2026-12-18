@@ -313,3 +313,192 @@ fn a_plane_tangent_to_a_cylinder_is_no_smooth_join() {
     .unwrap();
     assert_eq!(plain.entity_of(0), Some(Entity::Edge(e)));
 }
+
+/// `outline` in the xy plane extruded `h` along +z, exact (Prove).
+fn extruded(outline: Vec<Segment>, h: f64) -> Brep {
+    with_proofs(Proofs::Prove, |cx| {
+        let region = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(h));
+        scx_make::extrude(&region, &f, span, cx).unwrap().body
+    })
+}
+
+/// The edge of `b` from `p` to `q`.
+fn edge_between(b: &Brep, p: Point3, q: Point3) -> EdgeId {
+    let at = |e: &scx_brep::Edge<'_>, p: Point3| {
+        e.ends()
+            .iter()
+            .any(|v| b.vertex(*v).unwrap().point().distance(p) < 1e-9)
+    };
+    b.edges()
+        .find(|e| at(e, p) && at(e, q))
+        .map(scx_brep::Edge::id)
+        .unwrap()
+}
+
+/// Whether edge `e` of `b` bounds a plane face at height `z` (a top edge or rim).
+fn on_cap(b: &Brep, e: EdgeId, z: f64) -> bool {
+    b.edge(e).unwrap().fins().any(|f| {
+        matches!(b.face(f.face).unwrap().surface(), Surface::Plane(p) if (p.frame().origin().z - z).abs() < 1e-9)
+    })
+}
+
+fn hidden(b: &Brep, e: EdgeId, splits: &[EdgeId]) -> Shown {
+    hidden_join(b, e, SMOOTH, splits, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// Review 1218zz68's first control: two convex quarter arcs meet tangent at the origin, one of
+/// radius 1 about (-1, 0), the other of radius `r` about (-r, 0); closed by lines through
+/// (-100, r) and (-100, -1) and extruded 20. The walls' axes and radii differ by r - 1, inside
+/// the pin's surface tolerance (ten times 1e-4 of the body's size, the diagonal of its box,
+/// about 102 mm: 0.102 mm) for r = 1.005, 1.012 and 1.040, so the pin reads the join between
+/// them as a seam of one cylinder (`topo::is_seam` with `Surf::same`) and hides it, whatever
+/// the curvature does (at r = 1.012 the curvature jumps 1 - 1 / 1.012 = 0.0119 /mm, over the
+/// smooth allowance of half a degree, 0.0087 /mm). A pick 1e-6 mm below the join's top end is
+/// strictly nearest the join and as near the top edges: a top edge is the pick. At r = 1.2 the
+/// radii differ by more than the tolerance: no seam, the curvature jump keeps the join, and the
+/// join is the pick.
+#[test]
+fn two_arcs_on_one_cylinder_within_the_surface_tolerance_meet_at_a_seam() {
+    for (r, seam) in [(1.005, true), (1.012, true), (1.040, true), (1.2, false)] {
+        let b = extruded(
+            vec![
+                Segment::arc(p2(-1.0, 0.0), p2(-1.0, -1.0), p2(0.0, 0.0), Sense::Forward),
+                Segment::arc(p2(-r, 0.0), p2(0.0, 0.0), p2(-r, r), Sense::Forward),
+                Segment::line(p2(-r, r), p2(-100.0, r)),
+                Segment::line(p2(-100.0, r), p2(-100.0, -1.0)),
+                Segment::line(p2(-100.0, -1.0), p2(-1.0, -1.0)),
+            ],
+            20.0,
+        );
+        let join = edge_between(&b, Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, 20.0));
+        assert!(
+            b.edge(join)
+                .unwrap()
+                .fins()
+                .all(|f| matches!(b.face(f.face).unwrap().surface(), Surface::Cylinder(_))),
+            "{r}"
+        );
+        let shown = hidden(&b, join, &[]);
+        assert_eq!(shown.hidden, seam, "{r}");
+        if seam {
+            assert_eq!(shown.owed, None, "{r}: a seam is exact");
+        }
+        let (e, _) = blend_pick(&b, Point3::new(0.0, 0.0, 20.0 - 1e-6), &[]);
+        if seam {
+            assert!(on_cap(&b, e, 20.0), "{r}: a top edge");
+        } else {
+            assert_eq!(e, join, "{r}");
+        }
+    }
+}
+
+/// The R8 cylinder, z 0 to 10, its wall split by the plane x = 0 (a Split Face line).
+fn split_cylinder() -> Brep {
+    let (east, west) = (p2(8.0, 0.0), p2(-8.0, 0.0));
+    let o = p2(0.0, 0.0);
+    let whole = extruded(
+        vec![
+            Segment::arc(o, east, west, Sense::Forward),
+            Segment::arc(o, west, east, Sense::Forward),
+        ],
+        10.0,
+    );
+    let walls: Vec<_> = whole
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let cut = scx_num::frame::Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let tool = Surface::Plane(scx_surface::Plane::new(cut));
+    with_proofs(Proofs::Prove, |cx| {
+        scx_boolean::split_faces(&whole, &walls, &[scx_boolean::Tool::Surface(&tool)], cx)
+    })
+    .unwrap()
+    .body
+}
+
+/// Review 1218zz68's second control: a split of a cylinder's wall is still a seam of the
+/// cylinder (the pin computes seams apart from splits and hides the union), so a pick 1e-6 mm
+/// below the split line's top end, as near the rim, takes the rim, with the split named or not.
+#[test]
+fn a_split_across_a_cylinder_is_still_a_seam() {
+    let b = split_cylinder();
+    let lines =
+        [8.0, -8.0].map(|y| edge_between(&b, Point3::new(0.0, y, 0.0), Point3::new(0.0, y, 10.0)));
+    for splits in [&[][..], &lines[..]] {
+        for (y, line) in [8.0, -8.0].into_iter().zip(lines) {
+            assert_eq!(
+                hidden(&b, line, splits),
+                Shown {
+                    hidden: true,
+                    owed: None
+                },
+                "{y} {splits:?}"
+            );
+            let (e, _) = blend_pick(&b, Point3::new(0.0, y, 10.0 - 1e-6), splits);
+            assert!(on_cap(&b, e, 10.0), "{y} {splits:?}: the rim");
+        }
+    }
+}
+
+/// Review 1218zz68's whole-join case: the join cut 0.5% of its length below its top end. On the
+/// bent profile the short top piece alone reads smooth but the long piece does not: the short
+/// piece's whole join (the long piece continues it between the same walls) is not smooth, so
+/// the short piece is kept and is the pick 1e-6 mm below the top. The long piece named as an
+/// authored split leaves the whole join: the short piece alone is smooth and a top edge is
+/// the pick. On the test's profile both pieces are smooth: a top edge is the pick.
+#[test]
+fn a_join_cut_near_its_top_is_kept_while_the_rest_of_it_bends() {
+    for (third, keeps) in [(BENT, true), (TEST, false)] {
+        let whole = tapered(third);
+        let join = seam_at(&whole, Point3::new(30.0, 20.0, 20.0));
+        let at = down_the_join(&whole, 1e-6);
+        let e = whole.edge(join).unwrap();
+        let [p, q] = e.ends().map(|v| whole.vertex(v).unwrap().point());
+        let scx_brep::EdgeShape::Curve { interval, .. } = e.shape() else {
+            panic!("{third:?}")
+        };
+        let (lo, hi) = (interval.min(), interval.max());
+        let t = if p.z > q.z {
+            lo + 0.005 * (hi - lo)
+        } else {
+            hi - 0.005 * (hi - lo)
+        };
+        let (top, foot) = if p.z > q.z { (p, q) } else { (q, p) };
+        let b = with_proofs(Proofs::Sample, |cx| {
+            scx_local::split_edge(&whole, join, t, cx)
+        })
+        .unwrap()
+        .done
+        .body;
+        let piece = |end: Point3| {
+            b.edges()
+                .filter(|e| e.fins().all(|f| procedural(&b, f.face)))
+                .find(|e| {
+                    e.ends()
+                        .iter()
+                        .any(|v| b.vertex(*v).unwrap().point().distance(end) < 1e-9)
+                })
+                .map(scx_brep::Edge::id)
+                .unwrap()
+        };
+        let (short, long) = (piece(top), piece(foot));
+        assert_ne!(short, long, "{third:?}");
+        let (picked, owed) = blend_pick(&b, at, &[]);
+        assert_eq!(owed, Some(Owed::TangentSampled), "{third:?}");
+        if keeps {
+            assert_eq!(picked, short, "{third:?}");
+            let (named, _) = blend_pick(&b, at, &[long]);
+            assert!(on_cap(&b, named, 20.0), "{third:?}: a top edge");
+        } else {
+            assert!(on_cap(&b, picked, 20.0), "{third:?}: a top edge");
+        }
+    }
+}

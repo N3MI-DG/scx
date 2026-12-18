@@ -166,6 +166,7 @@ mod recognize;
 mod rise;
 mod round_face;
 mod round_joint;
+mod seam;
 mod section_nearest;
 mod section_rates;
 mod sheet_seam;

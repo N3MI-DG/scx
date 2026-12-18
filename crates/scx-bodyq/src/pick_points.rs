@@ -16,10 +16,10 @@
 //! [`Tie::First`] takes the nearest and the lower id of two as near, as SolidCraft's blend picks
 //! (`blend_smlib::resolve`) and its trims' `nearest_within` took the first of equal ones.
 //! [`PickRule::smooth`] (edges only, SolidCraft's blend picks) passes over a tied edge the
-//! pin's blend visibility rule hides ([`hidden_join`]: a seam of a curved surface, or a smooth
-//! join, G2 within that angle, and not one of [`PickRule::splits`]) while an edge as near as it
-//! (within the two edges' coincidence) is not hidden: a pick at the vertex where a cylinder's
-//! seam meets its rim takes the rim. A hidden edge clearly nearest is still the pick, and an
+//! pin's blend visibility rule hides ([`hidden_join`]: a seam of a curved surface, split or
+//! not, or a smooth join, G2 within that angle, not one of [`PickRule::splits`]) while an edge
+//! as near as it (within the two edges' coincidence) is not hidden: a pick at the vertex where
+//! a cylinder's seam meets its rim takes the rim. A hidden edge clearly nearest is still the pick, and an
 //! edge only tangent (G1, a round's boundary) is not hidden. Only the edges as near as the
 //! nearest are asked, so the test costs nothing off a tie. Where the verdict read the faces at
 //! stations (a smooth join's curvatures always, a tangency the proof cannot read), the pick is
@@ -103,7 +103,8 @@ pub struct PickRule<'a> {
     /// at its half a degree); `None` takes every edge alike.
     pub smooth: Option<f64>,
     /// With [`smooth`](Self::smooth): the authored splits (lines Split Face made, which the
-    /// body does not record), never hidden.
+    /// body does not record), never hidden as smooth joins (a split that is a seam of a curved
+    /// surface is still hidden, as the pin's seams are).
     pub splits: &'a [EdgeId],
 }
 

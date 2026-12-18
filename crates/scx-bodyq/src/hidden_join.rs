@@ -5,23 +5,25 @@
 //! (G1) stays visible.
 //!
 //! **The pin's rule.** SolidCraft's `blend_smlib::resolve` passes over the edges its solidcore
-//! kernel hides from the shaded view: `topo::seam_flags` (the seams of a curved surface) and
+//! kernel hides from the shaded view: the union of two flags computed apart, as
+//! `Body::flag_mesh_edges` keeps them, `topo::seam_flags` (the seams of a curved surface) and
 //! `smooth_edges::flags(..).0` (the smooth joins). In order:
-//! - an **authored split** (a line Split Face made, which the caller names) is kept, whatever
-//!   its faces do (`smooth_edges::classify`: `on_split_line` is sharp);
-//! - a **seam** is hidden: an edge where one curved face meets itself (a whole turn of a
-//!   cylinder), or between two curved faces on one surface (`topo::is_seam`). Here "one
-//!   surface" is the same surface value; pieces the pin finds one only within its tolerance
-//!   fall to the join test below, which reads them smooth;
+//! - a **seam** is hidden (`seam::is_seam`): an edge where one curved face meets
+//!   itself (a whole turn of a cylinder), or between two curved faces on one surface with one
+//!   outward side within the body's surface tolerance (the pin's `topo::is_seam` with
+//!   `cad_geom::surf::Surf::same`). Smoothness and splits do not enter: a curvature jump
+//!   inside the tolerance is still a seam, and so is an authored split across a cylinder;
+//! - an **authored split** that is no seam (a line Split Face made, which the caller names) is
+//!   kept, whatever its faces do (`smooth_edges::classify`: `on_split_line` is sharp);
 //! - two faces **not of one kind** (one analytic, one NURBS or procedural) are a feature line,
 //!   kept (`smooth_edges::one_kind`);
 //! - otherwise the edge is hidden when it is a **smooth join** (G2): its faces tangent within
 //!   the angle and bending alike across it ([`join_sampled`]), and so is every edge of its
 //!   **whole join**, the edges between the same faces that continue it at a vertex (their
-//!   curves' tangents within the angle of one line there; `smooth_edges::whole_joins`). An edge
-//!   unknown there is kept.
+//!   curves' tangents within the angle of one line there; `smooth_edges::whole_joins`), the
+//!   authored splits left out. An edge unknown there is kept.
 //!
-//! **Proof and sample.** The rule's exact parts (splits, seams, kinds) are decided exactly. A
+//! **Proof and sample.** The rule's exact parts (seams, splits, kinds) are decided exactly. A
 //! join's tangency is proved where both faces can be read ([`proof_reads`]): an edge proved
 //! not tangent is kept with no debt. Its curvature agreement is read at stations only (the
 //! pin's sampled test; no Prove arm yet, pending), so every verdict that reached the stations
@@ -38,6 +40,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::error::{BodyqError, BodyqRefusal};
+use crate::seam::is_seam;
 use crate::tangent::{Tangency, tangent_all_along};
 use crate::tangent_sampled::{join_sampled, proof_reads};
 
@@ -77,18 +80,22 @@ pub fn hidden_join(
             entity: Entity::Edge(edge),
         }))?;
     let exact = |hidden| Ok(Shown { hidden, owed: None });
-    if splits.contains(&edge) || matches!(e.shape(), EdgeShape::Collapsed) {
+    if matches!(e.shape(), EdgeShape::Collapsed) {
         return exact(false);
     }
     let Some([a, b]) = faces(body, edge) else {
         return exact(false);
     };
+    // the seam flag, apart from smoothness and splits (the pin's `topo::seam_flags`)
+    if is_seam(body, [a, b]) {
+        return exact(true);
+    }
+    if splits.contains(&edge) {
+        return exact(false);
+    }
     let (Some(sa), Some(sb)) = (surface(body, a), surface(body, b)) else {
         return exact(false);
     };
-    if !matches!(sa, Surface::Plane(_)) && (a == b || sa == sb) {
-        return exact(true);
-    }
     if analytic(sa) != analytic(sb) {
         return exact(false);
     }
