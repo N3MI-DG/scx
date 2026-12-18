@@ -3577,18 +3577,20 @@ impl Procedural {
     /// The same surface over a domain that covers `to`, with the joints a continued NURBS
     /// generator left (direction, old end): a revolution's generator, an extrusion's
     /// generator and `v`, a sweep's generator, each by its definition ([`Profile`]'s
-    /// rules), a screw sweep's turn by stations past its ends ([`Screw`]'s own kept); `None`
-    /// where `to` lies in the domain.
+    /// rules), a screw sweep's turn by stations past its ends ([`Screw`]'s own kept), a path
+    /// sweep's by its end legs run on ([`PathMotion::spanned_to`]); `None` where `to` lies in
+    /// the domain.
     ///
     /// # Errors
     ///
     /// `Refused`: [`SurfaceError::OutsideDomain`] for more than a period of a periodic
     /// direction (a revolution's turn, a conic's whole turn) or more than a turn of a conic
-    /// generator; `Unsupported`: [`SurfaceError::NotExtendable`] past a path sweep's
-    /// path, a surface carried through a volume map or an offset (its fitted box);
-    /// [`SurfaceError::Nurbs`] for a NURBS generator
-    /// whose continuation is refused; [`SurfaceError::Procedural`] where the extended
-    /// definition's net cannot be built (overflow, [`ProceduralError::TooFine`]).
+    /// generator; `Unsupported`: [`SurfaceError::NotExtendable`] past a surface carried
+    /// through a volume map or an offset (its fitted box); [`SurfaceError::Nurbs`] for a
+    /// NURBS generator whose continuation is refused; [`SurfaceError::Procedural`] past a
+    /// path sweep's ends where its law does not carry on ([`PathMotion::spanned_to`]) and
+    /// where the extended definition's net cannot be built (overflow,
+    /// [`ProceduralError::TooFine`]).
     pub(crate) fn extended(&self, to: Extent2d) -> Result<Option<(Self, Joints)>, SurfaceError> {
         let (tu, tv) = (to.x_interval(), to.y_interval());
         let d = self.domain();
@@ -3636,7 +3638,8 @@ impl Procedural {
             }
             Definition::Sweep(sw) => {
                 // A screw is continued past its turn by stations past its ends (the same screw,
-                // its own stations kept); a path is not.
+                // its own stations kept); a path by its first and last legs run on past its
+                // ends, as its definition reads them (row PF5521, [`PathMotion::spanned_to`]).
                 let motion = if within(d.u, tu) {
                     None
                 } else {
@@ -3645,12 +3648,10 @@ impl Procedural {
                             .turned_to(tu)
                             .map_err(SurfaceError::Procedural)?
                             .map(Motion::Screw),
-                        Motion::Path(_) => {
-                            return Err(SurfaceError::NotExtendable {
-                                axis: ParamAxis::U,
-                                kind: "sweep",
-                            });
-                        }
+                        Motion::Path(m) => m
+                            .spanned_to(tu)
+                            .map_err(SurfaceError::Procedural)?
+                            .map(Motion::Path),
                     }
                 };
                 let profile = sw.profile.extended(ParamAxis::V, tv)?;

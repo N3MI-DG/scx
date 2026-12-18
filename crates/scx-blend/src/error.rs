@@ -425,6 +425,14 @@ pub enum TraceError {
         /// Why.
         cause: scx_nurbs_surface::NurbsSurfaceError,
     },
+    /// A sweep support's continuation past its domain by its definition (row `PF5521`) was
+    /// refused.
+    Continued {
+        /// The support's face.
+        face: FaceId,
+        /// Why.
+        cause: scx_surface::SurfaceError,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the trace.
@@ -474,6 +482,7 @@ impl TraceError {
             // a fading round is not built (the pin's `RoundFades` is its `Unsupported` too)
             Self::RoundFades { .. }
             | Self::Extended { .. }
+            | Self::Continued { .. }
             | Self::NoFoot { .. }
             | Self::RegionUnproved { .. }
             | Self::Station { .. }
@@ -577,6 +586,7 @@ impl TraceError {
             Self::ContinuesTangentially { .. } => "trace_continues_tangentially",
             Self::Support { .. } => "trace_support",
             Self::Extended { .. } => "trace_extended",
+            Self::Continued { .. } => "trace_continued",
             Self::Exhausted(_) => "trace_exhausted",
             Self::Stopped => "trace_stopped",
             Self::Foot(_) => "trace_foot",
@@ -798,6 +808,10 @@ impl fmt::Display for TraceError {
             Self::Extended { cause, .. } => write!(
                 f,
                 "a traced face's own surface is not continued past its domain: {cause}"
+            ),
+            Self::Continued { cause, .. } => write!(
+                f,
+                "a traced face's own sweep is not carried past its domain: {cause}"
             ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the trace was stopped"),
@@ -1031,7 +1045,8 @@ impl scx_brep::Located for TraceError {
             | Self::NoCrossing { edge, face } => [edge.loci(), face.loci()].concat(),
             Self::RegionUnproved { face }
             | Self::Procedural { face }
-            | Self::Extended { face, .. } => face.loci(),
+            | Self::Extended { face, .. }
+            | Self::Continued { face, .. } => face.loci(),
             Self::Size { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::JoinUncrossed { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
             Self::Grazing { edge, boundary } | Self::Undecided { edge, boundary } => {

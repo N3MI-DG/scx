@@ -4481,7 +4481,7 @@ fn run<R: Reach>(
         .collect();
     // the open ends a run-on may keep something past (row PF1955): not one cut square by its
     // end faces ([`square_end`])
-    let run_on_ends: Vec<Point3> = [(ta, Approach::Above), (tb, Approach::Below)]
+    let run_on: Vec<(Point3, Vec3)> = [(ta, Approach::Above), (tb, Approach::Below)]
         .into_iter()
         .zip(joins)
         .filter(|(_, j)| j.is_none())
@@ -4492,8 +4492,9 @@ fn run<R: Reach>(
         // ruling. The pin rules there too, but ruled at such corners the loft rims' turn mitres
         // and the two-circle loft's concave-corner round lost sound builds (row PF4648)
         .filter(|jet| !end_vertex(body, e, jet.point).is_some_and(|v| rims.runs_on(v, e)))
-        .map(|jet| jet.point)
+        .map(|jet| (jet.point, jet.d[0]))
         .collect();
+    let run_on_ends: Vec<Point3> = run_on.iter().map(|(p, _)| *p).collect();
     let mut unrolled = [None; 2];
     // unrolled for its period alone, not a seam the rails must cross (row PF1602)
     let mut by_period = [false; 2];
@@ -4618,6 +4619,33 @@ fn run<R: Reach>(
             if let Some(r) = ruled.get_mut(k) {
                 *r = true;
             }
+        }
+        // row PF5521: a sweep's own surface (a twisted flank) is carried past its domain by its
+        // definition ([`scx_surface::extend`]: a screw by stations past its turn's ends, a
+        // path by its end legs run on; its profile by its own continuation), on the sides the run-on past an
+        // open end reaches, one domain each, as a NURBS face is ruled past ([`ruled_past`]).
+        // Its net ends at the domain, where a foot's Newton steps stop (`Procedural::polish`
+        // keeps them in the net's box): the centres run on past the end stalled there, short of
+        // the end face, and the rail found no crossing (sharp_spiral's helical edge A rounded
+        // 1.5 and 2). The pin extends its base surfaces' domains for the trace
+        // (`FilletSolver::setup_offset_extension`, `domain_extension`).
+        if own
+            && !R::SOLVED
+            && rims.analytic(*face_id).is_none()
+            && let Surface::Procedural(p) = &surface
+            && matches!(p.definition(), Definition::Sweep(_))
+            && let Some(x) = defined_past(
+                p,
+                &surface,
+                (e, *face_id),
+                edge_side(body, *face_id, e),
+                &run_on,
+                reach + d_hi,
+                budget,
+                stop,
+            )?
+        {
+            surface = x;
         }
         // a NURBS or offset face the plan read as a quadric stands for it (the pin's
         // `BlendQuadric::from_surface`): the exact class reads that quadric
@@ -4771,7 +4799,7 @@ fn run<R: Reach>(
     let closing = if joins.iter().any(Option::is_some) {
         None
     } else {
-        closing_extension((low.point, low.d[0]), (high.point, high.d[0]), 2.0 * reach)
+        closing_extension((low.point, low.d[0]), (high.point, high.d[0]), 2.0 * d_hi)
     };
     // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'
     // continuation turns back along itself there
@@ -5833,6 +5861,106 @@ fn ruled_past(
         }
     }
     Ok(Some(x))
+}
+
+/// Row `PF5521`: the sweep `p` (`surface`, of `face`, beside edge `e`) carried past its domain by its
+/// definition ([`scx_surface::extend`]) in the direction the run-on past an open end runs
+/// along, on the sides it may reach. Each end of `ends` (its point and the spine's tangent
+/// there) picks the parameter direction its tangent runs most along at its foot on the net
+/// (the larger of `|d . S_u| / |S_u|` and `|d . S_v| / |S_v|`): the run past the end goes on
+/// along the face, not across it, and a rail crossing a side of the face across the run is
+/// judged on the face as before (the screw blade's flank rail at its major tip). A side of
+/// that direction grows where it is not periodic, it is not the edge's own side (`edge`,
+/// [`edge_side`]) and the run-on (`far`, the pin's WR-609 reach) may reach it
+/// ([`reaches_side`] on the net, its pad added), by the reach in parameters: the domain's
+/// size times `far` over its length in 3D through its middle (the pin's
+/// `reaching_extension`), at most one domain. `None` where no side grows.
+///
+/// # Errors
+///
+/// [`TraceError::Continued`] where the continuation is refused (a net past the screw's most
+/// spans, a path's scale law shrinking through a point); [`TraceError::NoFoot`] where an
+/// end's foot on the net is not found; a spent budget or a stop.
+#[allow(clippy::too_many_arguments)]
+fn defined_past(
+    p: &scx_surface::Procedural,
+    surface: &Surface,
+    (e, face): (EdgeId, FaceId),
+    edge: Option<(usize, f64)>,
+    ends: &[(Point3, Vec3)],
+    far: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, TraceError> {
+    let n = p.net();
+    let d = n.domain();
+    let size = d.size();
+    let (lo, hi) = (d.min(), d.max());
+    let dom = p.domain();
+    let far = far + p.net_pad();
+    // the directions the run-on runs along, `[u, v]`
+    let mut along = [false; 2];
+    for &(q, t) in ends {
+        budget.charge(1)?;
+        let foot = surface
+            .invert(q, None, None, budget, stop)
+            .map_err(|_| TraceError::NoFoot { edge: e, face })?
+            .foot()
+            .at;
+        let jet = p.jet::<1>(foot, [Approach::Above, Approach::Above]);
+        let share = |s: Vec3| {
+            let l = s.length();
+            if l > 0.0 { (t.dot(s) / l).abs() } else { 0.0 }
+        };
+        let (su, sv) = (
+            share(jet.get(1, 0).unwrap_or(Vec3::ZERO)),
+            share(jet.get(0, 1).unwrap_or(Vec3::ZERO)),
+        );
+        if let Some(a) = along.get_mut(usize::from(sv > su)) {
+            *a = true;
+        }
+    }
+    let ends: Vec<Point3> = ends.iter().map(|(q, _)| *q).collect();
+    let grows = |axis: ParamAxis, at: f64| {
+        let (i, periodic) = match axis {
+            ParamAxis::U => (0, dom.u.period().is_some()),
+            ParamAxis::V => (1, dom.v.period().is_some()),
+        };
+        along.get(i).copied().unwrap_or(false)
+            && edge != Some((i, at))
+            && !periodic
+            && reaches_side(n, axis, at, &ends, far)
+    };
+    // how far each direction grows: the reach in parameters, scaled by the domain's length in
+    // 3D through its middle (the pin's `reaching_extension`), at most one domain
+    let mid = d.mid();
+    let by = |axis: ParamAxis, size: f64| {
+        let (a, b) = match axis {
+            ParamAxis::U => (Point2::new(lo.x, mid.y), Point2::new(hi.x, mid.y)),
+            ParamAxis::V => (Point2::new(mid.x, lo.y), Point2::new(mid.x, hi.y)),
+        };
+        let chord = (p.point(b) - p.point(a)).length();
+        if chord > 0.0 {
+            size.min(far * size / chord)
+        } else {
+            size
+        }
+    };
+    let (bu, bv) = (by(ParamAxis::U, size.x), by(ParamAxis::V, size.y));
+    let corner = |axis: ParamAxis, at: f64, by: f64| if grows(axis, at) { at + by } else { at };
+    let (ulo, uhi, vlo, vhi) = (
+        corner(ParamAxis::U, lo.x, -bu),
+        corner(ParamAxis::U, hi.x, bu),
+        corner(ParamAxis::V, lo.y, -bv),
+        corner(ParamAxis::V, hi.y, bv),
+    );
+    if ulo == lo.x && uhi == hi.x && vlo == lo.y && vhi == hi.y {
+        return Ok(None);
+    }
+    let to = Extent2d::from_corners(Point2::new(ulo, vlo), Point2::new(uhi, vhi)).unwrap_or(d);
+    scx_surface::extend(surface, to)
+        .map(|x| Some(x.surface))
+        .map_err(|cause| TraceError::Continued { face, cause })
 }
 
 /// The end vertex of edge `e` nearest `p` (one of its ends' points); `None` where `e` is not
@@ -7867,8 +7995,16 @@ fn centre_fit(
 /// to the parameter by its end's speed, the lesser returned. `None` where they do not both
 /// run on towards the meeting (a line, an arc of at most half a turn), are parallel, or the
 /// curve is closed; and where the tangent lines pass farther apart at their nearest than
-/// `apart`, twice the trace's reach past an end (row PF5464): each continuation's sections
-/// lie within that reach of it, so two continuations that far apart hold no point twice.
+/// `apart`, twice the feet's distance `d` from the spine (row PF5464, review 1218zc and row
+/// PF5521): each section of a round lies within its feet's distance of its spine point
+/// (its arc runs inside the triangle of the edge point and the feet), so continuations whose
+/// lines pass farther apart than `2 d` hold no point twice. (Slice 1 of PF5464 took twice
+/// the trace's reach, `2 (2 d + r)`: the run's length past an end, not a section's extent,
+/// which switched the limit back on from r 1.3791 on the blade below and stopped those
+/// rounds short of the cap.) This only limits how far the march may run on: it is an
+/// estimate on the tangent lines, not a proof that curved continuations stay apart, and the
+/// parameter limit divides the reach by the end's speed, which may change past the end; the
+/// rails' crossings of the end faces and the trims stay the checks that decide the cut.
 /// That is a helix of more than half a turn, whose ends' tangents pass a share of the pitch
 /// apart and never meet (a screw blade's inner edge, r 6 over 270 degrees and 10 mm: 12.7 mm
 /// apart, where the pin's test stops the run 2.09 mm past each end, short of the crossing

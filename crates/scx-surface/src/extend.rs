@@ -11,8 +11,9 @@
 //!   ask there is met by whole periods.
 //! - A procedural surface carries its definition: an extrusion's or revolution's generator
 //!   (a line widened, a conic out to the whole quarter arcs that cover the ask, a NURBS
-//!   generator continued as above) and an extrusion's `v`. A sweep's turn and a surface
-//!   carried through a volume map have no exact continuation yet and are named
+//!   generator continued as above) and an extrusion's `v`; a sweep's turn, a screw's by
+//!   stations past its ends, a path's by its end legs run on (row PF5521). A surface carried
+//!   through a volume map has no exact continuation yet and is named
 //!   ([`SurfaceError::NotExtendable`]).
 //!
 //! Continuity across a joint is reported, never requested: a continued piece is the end
@@ -109,9 +110,9 @@ pub(crate) fn within(d: ParamDomain, e: Extent1d) -> bool {
 /// [`SurfaceError::Nurbs`] where a continuation is refused (a rational one whose new weight
 /// is not positive: its denominator may vanish past the domain) or overflows, or where a
 /// surface that repeats the other way no longer closes past its end.
-/// `Unsupported`: [`SurfaceError::NotExtendable`] past a path sweep's path or a surface carried
-/// through a volume map. [`SurfaceError::Procedural`] where an extended definition's net
-/// cannot be built.
+/// `Unsupported`: [`SurfaceError::NotExtendable`] past a surface carried through a volume
+/// map. [`SurfaceError::Procedural`] where an extended definition's net cannot be built, or
+/// past a path sweep's ends where its law does not carry on.
 pub fn extend(surface: &Surface, to: Extent2d) -> Result<Extended> {
     let sides = [
         (ParamAxis::U, to.x_interval()),

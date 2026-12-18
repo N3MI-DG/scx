@@ -185,6 +185,9 @@ fn truth(r: f64) -> f64 {
         0.25 => 271.382_950,
         0.5 => 268.050_466,
         1.0 => 256.168_741,
+        // area-sharp-spiral-c2-1's independent z-slice derivation (PF5463)
+        1.5 => 237.787_574,
+        2.0 => 212.453_775,
         _ => unreachable!("no closed form for r {r}"),
     }
 }
@@ -224,6 +227,19 @@ fn a_helical_edge_rounds_past_half_a_turn_through_its_oblique_end_caps() {
     let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
     rounds_at_truth(0.0, a, 0.5);
     rounds_at_truth(0.0, a, 1.0);
+}
+
+/// Edge A at r 1.5 and 2 (row PF5521): the flank, a twisted path sweep, ended at its domain,
+/// so the centres run on past the top end stalled where its foot's Newton steps stop, short
+/// of the bore rail's crossing of the cap, and the run past each end was cut at 2.09 mm
+/// from r 1.3791 on by the closing limit (twice the reach, not twice the feet's distance):
+/// refused `geom_run_out` (BL35) before. The flank is now carried past its domain by its
+/// definition.
+#[test]
+fn a_helical_edge_rounds_through_its_oblique_caps_on_its_flank_carried_past_its_domain() {
+    let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
+    rounds_at_truth(0.0, a, 1.5);
+    rounds_at_truth(0.0, a, 2.0);
 }
 
 /// Edge B, cut by the bore's seam 1.86 mm below the top cap (the bore's seam on +x): at r 1

@@ -4684,7 +4684,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 ### `screw-blade-helical-edge-round-refused`
 
-**solidcore refuses a round on a screw blade's helical inner edge at most radii (the round runs out obliquely through both flat caps), and which radii it builds depends on where the bore's seam cuts the edge; scx builds every radius that fits at the closed form.**
+**solidcore refuses a round on a screw blade's helical inner edge at most radii (the round runs out obliquely through both flat caps), and which radii it builds depends on where the bore's seam cuts the edge; scx builds edge A and edge B (seam 1.86 below the cap) at the closed form up to r 1; larger radii are open (row `PF5521`).**
 
 - Input: SolidCraft user case (row `PF5464`): an ellipse (semi-axes 10 along y, 5 along x) swept 10 mm up Z with a 270 degree twist, cut by an r 6 cylinder about Z (two congruent blades, each 272.6228735); one helical inner edge (r 6, pitch 40/3, 29.99 mm) between the bore and the twisted flank, rounded r.
 - Truth: the bore leaves the blade screw-invariant, so the round is a helical sweep of one section cut square by the caps and takes the same area from every z-slice: V = 272.6228735 - 10 A(r): r 0.25 271.382950, r 0.5 268.050466, r 1 256.168741 (the user case's derivation; every congruent edge scx builds agrees within 4e-5).

@@ -137252,8 +137252,9 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   tangents pass nearest (`closing_extension`, the pin's `trace_reach.rs` test, there applied to support domains). A helix
   of 270 degrees has its end tangents pass 12.7 mm apart: they never meet and the continued helix holds no point twice,
   but the run stopped 2.09 mm past the top end, short of the bore rail's crossing of the cap (2.35 mm past the end at r 0.5).
-  Now a meeting counts only where the tangent lines pass within twice the trace's reach (`2 d + r`, the round's own
-  extent past an end), so a planar arc is unchanged. Beyond the pin (the pin refuses edge A at every radius, SMLib).
+  Now a meeting counts only where the tangent lines pass within twice the trace's reach, `2 (2 d + r)` (one reach
+  `2 d + r` per end, the round's own extent past it), so a planar arc is unchanged. (Corrected 12-18 after review: the
+  text read `2 d + r`.) Beyond the pin (the pin refuses edge A at every radius, SMLib).
 - Cause 2 (edge B cut by the bore's seam near a cap, `geom_rail_past_end_face`): `rail_past_end_face` read the rail at
   the ending link's middle; a seam 0.56 (SolidCraft's bore) or 1.86 mm below the cap puts that middle by the cap, where
   an oblique run-out carries the bore rail past it. It now reads, of the chain's links on the same two faces (the edge
@@ -137264,7 +137265,9 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
 - Left (next slice): edge B with SolidCraft's seam at r 0.5 and 1, `blend_unrolled` "the edge is not a line": the top
   link (0.56 mm of rise) has its bore rail past the cap at every station, so it starts outside (`Overflow::Off`); a
   link split on its own faces starts at its join in closed form only (`started`, PF1906), which a twisted flank has
-  not. r 1.5 and 2 refuse `geom_run_out` rather than too large naming 1.1448 (C3).
+  not. r 1.5 and 2 refuse `geom_run_out` (BL35); the single-edge bound is 2.412371 (1.1448 is the paired-edge
+  limit, C3). Review 1218zc: the closing limit switches back on at r ~ 1.37910 (the 12.739443 mm between the end
+  tangents equals `2 (2 d + r)` = 9.237475 r there), so r 1.375 to 1.5 also stop 2.09 mm past each end.
 - Tests: scx-blend `tests/screw_blade_runout.rs` (three cases at the closed form), trace.rs unit
   `a_helix_past_half_a_turn_meets_only_within_the_distance_its_tangents_pass`.
 - sampled: none new. retries: none. slow-downs: none known (the run past a helix end is longer only where it was cut
