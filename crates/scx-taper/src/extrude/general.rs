@@ -986,8 +986,8 @@ impl Build<'_> {
             s @ Segment::Circle {
                 centre,
                 radius,
+                seam,
                 sense,
-                ..
             },
         ] = ring.segs.as_slice()
         {
@@ -1002,9 +1002,11 @@ impl Build<'_> {
                 end: None,
             };
             let rho = radius - sense.sign() * self.slope * h;
-            let t = self
-                .w
-                .vertex(self.place.at(Point2::new(centre.x + rho, centre.y), h))?;
+            // at the circle's own seam, as its base vertex and both rims
+            let t = self.w.vertex(
+                self.place
+                    .at(scx_planar::circle_point(*centre, *seam, rho, 0.0), h),
+            )?;
             let (f, (bottom, upper)) = self.whole_circle(&p, &[t], None)?;
             return Ok((vec![f], bottom, upper, Vec::new()));
         }

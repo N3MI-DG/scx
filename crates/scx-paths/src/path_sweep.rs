@@ -2420,9 +2420,8 @@ fn fixing(s: &Segment) -> Option<Vec<Point2>> {
         Segment::Arc {
             centre, start, end, ..
         } => Some(vec![centre, start, end]),
-        Segment::Circle { centre, radius, .. } => {
-            Some(vec![centre, Point2::new(centre.x + radius, centre.y)])
-        }
+        // the seam where the circle puts it (PF1043), as its closed edge's vertex
+        Segment::Circle { centre, .. } => Some(vec![centre, s.start()]),
         // a free-form segment's image is fixed by its controls' (PF2618), an ellipse arc's
         // by its centre, its axes' ends and its ends
         Segment::Ellipse {
