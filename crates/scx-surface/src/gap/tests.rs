@@ -4612,6 +4612,73 @@ fn a_pcurve_a_rounding_past_an_in_volume_box_is_bounded_by_its_definition() {
     }
 }
 
+/// Row PF5625: a pcurve on a twisted path sweep's end, a rounding past the net's box farther
+/// than a parameter's rounding there (a round's rail on a screw blade's flank, whose end
+/// enclosure reached 3.7e-14 past `u = 10`), is bounded from the definition where it leaves
+/// the box: the first and last legs of the motion run on past the path's ends. A straight
+/// generator 10 long in two pieces (a knot inside, so the sweep is read through its net, as
+/// the blade's two-piece ellipse is) swept 10 up a line turning 270 degrees; its section at
+/// the path's end and a little past it, each a straight segment (the generator carried
+/// rigidly): the bracket is decided within an allowance of ten times the net's bound and
+/// holds the distance at every sample. Before, the copies past the box were undecided with no upper end.
+#[test]
+fn a_pcurve_a_rounding_past_a_path_sweeps_box_is_bounded_by_its_definition() {
+    use crate::frames::{Path, Piece};
+    use crate::{PathMotion, Procedural, Sweep};
+    use scx_curve::Line2;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let res = Resolution::new(mm(2e-2)).unwrap();
+    let path = Path::new(
+        &[Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(0.0, 0.0, 10.0),
+        }],
+        res,
+    )
+    .unwrap();
+    let m = PathMotion::new(path, 270.0_f64.to_radians(), 1.0, res).unwrap();
+    let g = NurbsCurve::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+        vec![[2.0, -5.0, 0.0], [2.0, 0.0, 0.0], [2.0, 5.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let g = Curve::Nurbs(Arc::new(g));
+    let p = Arc::new(Procedural::new(Sweep::new(&g, over(0.0, 2.0), m).unwrap()).unwrap());
+    assert!(!p.gap_by_definition() && p.exact_net().is_none());
+    let end = p.net().domain().max().x;
+    assert_eq!(end, 10.0);
+    let s = Surface::Procedural(Arc::clone(&p));
+    // Read through the net, the section is within the net's bound of its edge inside the box.
+    let allowance = 10.0 * p.bound();
+    for u1 in [end, end + 4e-14, end + 1e-9] {
+        let (a, z) = (p.point(Point2::new(u1, 0.0)), p.point(Point2::new(u1, 2.0)));
+        let c = Curve::Line(Line::through(a, z).unwrap());
+        let pc = Curve2::Line(Line2::through(Point2::new(u1, 0.0), Point2::new(u1, 2.0)).unwrap());
+        let mut budget = Budget::new(1_000_000);
+        let b = pcurve_edge_gap(
+            &s,
+            &pc,
+            &c,
+            &over(0.0, 1.0),
+            Aim::Decide {
+                allowance,
+                width: NEAR * allowance * 0.25,
+            },
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{u1}: {e:?}"));
+        assert_eq!(b.exceeds(allowance), Some(false), "{u1}: {b:?}");
+        for i in 0..=64 {
+            let t = f64::from(i) / 64.0;
+            let d = p.point(Point2::new(u1, 2.0 * t)).distance(c.point(t));
+            assert!(d <= b.upper, "{u1} at {t}: {d} past {b:?}");
+        }
+    }
+}
+
 /// Row PF5215: a traced curve of many simple knots beside the edge it follows, its gap a
 /// small share of the allowance, is decided from pieces across its C1 knots (the second
 /// hodograph's hull), not from four nearest points in every span first: a cubic on 20000

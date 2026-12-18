@@ -427,18 +427,30 @@ pub(super) struct PcurveOnNurbs<'a> {
     pub(super) past: Option<&'a crate::Procedural>,
 }
 
-/// Whether `p`'s definition is read past its net's box ([`PcurveOnNurbs::past`]): an
-/// in-volume surface over a base read by its own formula (an analytic kind or a NURBS
-/// surface, continued past its domain by its end pieces, the surface's own extension), whose
-/// volume map is defined everywhere. Its enclosure over a uv box is the definition's
-/// ([`crate::Procedural::eval`] in [`Ivl`]), not the net's within a bound, so it holds at any
-/// `uv`. Every other kind keeps its box: a blend, an offset or a draft wall reads its own
-/// solve or fit, and a procedural base nests one.
+/// Whether `p`'s definition is read past its net's box ([`PcurveOnNurbs::past`]): its
+/// enclosure over a uv box is the definition's ([`crate::Procedural::eval`] in [`Ivl`]), not
+/// the net's within a bound, so it holds at any `uv` where it is finite. Two kinds read
+/// their own formula there:
+/// - an in-volume surface over a base read by its own formula (an analytic kind or a NURBS
+///   surface, continued past its domain by its end pieces, the surface's own extension),
+///   whose volume map is defined everywhere (row PF4228);
+/// - a path sweep ([`crate::procedural::Motion::Path`]): the first and last legs of its
+///   motion run on past the path's ends (a line or helix carried on, the twist and the end
+///   scale still in proportion to the arc length), as its definition reads them and as a
+///   sweep run past its domain is carried (row PF5521), and its profile is a closed form
+///   or a NURBS curve continued by its end pieces. Where the run-on frame is not defined
+///   (an upright carry whose tangent turns onto its direction) the enclosure is not finite
+///   and the point stays undecided, as on any kind kept to its box (row PF5625).
+///
+/// Every other kind keeps its box: a blend, an offset or a draft wall reads its own solve or
+/// fit, and a procedural base nests one. A screw sweep is not read past its box yet.
 pub(super) fn reads_past_box(p: &crate::Procedural) -> bool {
-    matches!(
-        p.definition(),
-        crate::procedural::Definition::InVolume(v) if !matches!(v.base(), crate::Surface::Procedural(_))
-    )
+    use crate::procedural::{Definition, Motion};
+    match p.definition() {
+        Definition::InVolume(v) => !matches!(v.base(), crate::Surface::Procedural(_)),
+        Definition::Sweep(s) => matches!(s.motion(), Motion::Path(_)),
+        _ => false,
+    }
 }
 
 /// Per direction `n` repeats in, or per direction where it is a surface's net read within a
