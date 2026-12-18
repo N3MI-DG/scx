@@ -4791,13 +4791,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 ### `bore-ring-blend-keeps-material-under-pocket-sides`
 
-**Since pin ca90a33b45, solidcore builds a chamfer or round of a bore's floor edge whose ring runs past the floor under a square pocket's sides, but keeps the material under the sides, so the volume is short of the whole ring. scx's chamfer builds the whole ring; its round builds the pin's figure (row PF5590).**
+**Since pin ca90a33b45, solidcore builds a chamfer or round of a bore's floor edge whose ring runs past the floor under a square pocket's sides, and keeps the material under the sides. For the round this is a rule difference pending D69 (question 2: do rounds get the space-clearing setting), not a bug: scx's rounds stop on a wall (PF5551) as the pin's do. For the chamfer scx takes the whole ring (ruling d7, D69 A).**
 
 - Input: blend-track `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7 (d 2) and `20515-fillet-bore-edge-under-a-square-pocket-r2` #7 (r 2): a 40 x 40 x 6 plate, an 8 x 8 x 2 pocket about (20, 20), a bore r 2.5 through its floor (z = 4); the floor is a ring 1.5 wide where the pocket's sides come closest.
-- Truth (ruling d7, D69 A, and the cases' own figures): the blend takes the whole ring about the bore's axis, the pocket's sides standing whole over it. Chamfer `9472 - 25 pi - 2 pi (R^3 / 6 - 3.125 R + 2.5^3 / 3)`, R = 4.5: 9353.666676715. Round (Pappus, section `(1 - pi / 4) r^2` at 2.946736 from the axis): 9377.566889.
-- solidcore (pin ca90a33b45; pin 6ead6f50ca refused both "too large"): chamfer 9354.766111138 (1.0994 more: the ring past the pocket's half width 4, kept), round 9377.645482995 (0.0786 more). The d 1.501..1.505 chamfers (#22, #25, #28, #31) differ from the whole ring by that ring part only, 1.1e-5 and less.
-- scx: chamfers 9353.666676715 and the four small sizes to their truths (PF5564); the round builds 9377.645483, the pin's figure, through the PF5313 into-wall route (owed PinRetry, sampled): the pin's bug carried.
-- Row: PF5590 (pin bug carried by port: the round to the whole ring, 9377.566889, as the chamfer is). Evidence: scx-difftest `fillets_bt_pin.txt` (re-recorded at ca90a33b45), t_fillets truth table (`20515` lines).
+- Chamfer (d7, D69 A): the whole ring about the bore's axis, the pocket's sides standing whole over it: `9472 - 25 pi - 2 pi (R^3 / 6 - 3.125 R + 2.5^3 / 3)`, R = 4.5: 9353.666676715.
+- Round, the two rules: stop on the wall (the pin's `blend_into_walls`, PF5313, kept by PF5551): 9377.645482995, the whole ring plus the material under the sides, `4 int_4^4.5 int_{|y| <= sqrt(4.5^2 - x^2)} (2 - sqrt(4 - (4.5 - rho)^2)) dy dx` = 0.078614844 (Simpson, 2000 x 4000; the pin's figure to 1e-12). Cut under the wall (as the chamfer): the whole ring by Pappus, section `(1 - pi / 4) r^2` at 2.946735878 from the axis: 9377.566868150. (The earlier 9377.566889 subtracted 0.078594 and is 2.1e-5 off.) Section picture with row PF5590.
+- solidcore (pin ca90a33b45; pin 6ead6f50ca refused both "too large"): chamfer 9354.766111138 (1.0994 more: the ring past the pocket's half width 4, kept), round 9377.645482995. The d 1.501..1.505 chamfers (#22, #25, #28, #31) differ from the whole ring by that ring part only, 1.1e-5 and less.
+- scx: chamfers 9353.666676715 and the four small sizes to their truths (PF5564); the round 9377.645483 through the PF5313 into-wall route (owed PinRetry, sampled), the same rule as scx-blend `rim_blend_by_a_wall::a_rim_round_under_a_wall_is_cut_off_by_the_wall`.
+- Row: PF5590, held until Brett answers D69 question 2; if rounds take the whole ring there, the round's column give-back below the face goes for every wall (one behaviour), not for this case only. Evidence: scx-difftest `fillets_bt_pin.txt` (re-recorded at ca90a33b45), t_fillets truth table (`20515` lines).
 - Seen: pin ca90a33b45.
 
 ### `two-edge-round-drops-side-edge`
