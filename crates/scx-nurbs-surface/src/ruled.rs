@@ -244,6 +244,23 @@ pub struct RailMeet {
     pub fraction: Ivl,
 }
 
+impl RailMeet {
+    /// Whether this rail hit lies on the finite sheet, from the other fraction's certified
+    /// range: `Some(true)` with it inside `[0, 1]`, `Some(false)` with it outside, `None`
+    /// where the enclosure holds a bound.
+    #[must_use]
+    pub fn on_sheet(&self) -> Option<bool> {
+        let unit = Ivl::new(0.0, 1.0);
+        if within(self.fraction, unit) {
+            Some(true)
+        } else if disjoint(self.fraction, unit) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
 /// An end of an arc.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -265,12 +282,39 @@ pub enum Event {
         at: PairBox,
     },
     /// The arc leaves `[0, 1]` in a fraction: each bound reached in the box, proved.
+    ///
+    /// Where both fractions reach a bound in one box (a joint event) the event certifies
+    /// incidence at the arc's end, but only one of the rail hits need lie on the finite
+    /// sheet: a trim takes the physical exit from [`Event::exit`], never from the order of
+    /// `meets` and never by snapping the hits together.
     RailMeets {
         /// The box.
         at: PairBox,
         /// The proved meets.
         meets: Vec<RailMeet>,
     },
+}
+
+impl Event {
+    /// For [`Event::RailMeets`], the one meet whose other fraction is certified inside
+    /// `[0, 1]` while every other meet's is certified outside: the arc's physical exit.
+    /// `None` for other events and where that is not certified (an ambiguous event stays
+    /// boxed until a trim can certify the contact it needs).
+    #[must_use]
+    pub fn exit(&self) -> Option<&RailMeet> {
+        let Self::RailMeets { meets, .. } = self else {
+            return None;
+        };
+        let mut exit = None;
+        for m in meets {
+            match m.on_sheet()? {
+                true if exit.is_none() => exit = Some(m),
+                true => return None,
+                false => {}
+            }
+        }
+        exit
+    }
 }
 
 /// Why a box of the cover could not be decided at the float floor.
