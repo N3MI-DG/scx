@@ -580,7 +580,16 @@ pub(crate) fn hollow(
     }
     // A cavity within the resolution of its axis is gone, decided once from the cavity's size
     // against the resolution, before any offset (row PF3289), for either join (PF3334).
-    if let Some(answer) = decided(body, body, &opened, pair.region, t, join, Some(&mut *cx)) {
+    if let Some(answer) = decided(
+        body,
+        &opened,
+        body,
+        &opened,
+        pair.region,
+        t,
+        join,
+        Some(&mut *cx),
+    ) {
         return answer;
     }
     // An inset whose edge passes the opening's plane, the body reaching past it: each side's
@@ -597,7 +606,13 @@ pub(crate) fn hollow(
     if t < 0.0 && join == Join::Extend {
         // A plane strip whose inset closes between its rails goes too (the pin's
         // `eliminated_strip`, PF1869: the `strip` module).
-        let dropped = dropped(body, &asks, cx)?;
+        let mut dropped = dropped(body, &asks, cx)?;
+        // A convex round a hair over the wall, its inside round below the smallest round,
+        // goes from the cavity's source too: its walls meet sharp there (the pin's
+        // `sharpen_inside_rounds`, #33441, `crate::sharpen`).
+        dropped
+            .faces
+            .extend(crate::sharpen::hair_rounds(body, &opened, -t, cx)?);
         if !dropped.is_empty() {
             return hollow_dropped(body, &opened, pair.region, &dropped, thickness, cx);
         }
@@ -1361,13 +1376,14 @@ fn room(at: f64, body: &Brep) -> Length {
 /// What the shell of `decide` by `t` leaves of its cavity where [`cavity_gone`] decides it up
 /// front, answered for `body`: `body` itself, or the body whose rounds the wall drops
 /// (`crate::drop`), whose cavity is `decide`'s (the rounds' offsets are not in the cavity's
-/// source). `region` is `body`'s solid region, named where the walls meet with no face open.
+/// source). `decide_opened` are the open faces of `decide`, `opened` those of `body`. `region` is `body`'s solid region, named where the walls meet with no face open.
 /// `None` where nothing is decided up front. With `cx` given (the shell of `decide` itself),
 /// a rod's cavity from the zone to two zones across is written in closed form (row PF3398,
 /// [`band`]); without it, or where it cannot be written so, its wall is refused naming the
 /// room.
 pub(crate) fn decided(
     decide: &Brep,
+    decide_opened: &BTreeSet<FaceId>,
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     region: RegionId,
@@ -1375,7 +1391,7 @@ pub(crate) fn decided(
     join: Join,
     cx: Option<&mut Cx<'_>>,
 ) -> Option<Result<Done<Shelled>, OffsetError>> {
-    Some(match cavity_gone(decide, opened, t, join)? {
+    Some(match cavity_gone(decide, decide_opened, t, join)? {
         // With no face open no pick names it: the rod's wall does (`CavityGone`).
         RodCavity::Gone(face) => Ok(cavity_left_out(
             body,

@@ -416,6 +416,15 @@ pub enum ShellWhy {
     /// returned unchanged. A cavity gone under the resolution is not this: it is decided up
     /// front and warned ([`crate::shell`]).
     NoCavity,
+    /// An inward shell whose cavity's source loses an open face: deleting the rounds the
+    /// wall drops (`crate::drop`, `crate::sharpen`) took this opening with them (a ball where
+    /// rounds meet, asked open with them dropped), so the cavity would be sealed there. The
+    /// pin's defect "sharpening the shell cavity removed a selected opening"
+    /// (`offset_faces::sharpen_inside_rounds`, #33441), here a refusal.
+    OpeningLost {
+        /// The open face lost.
+        face: FaceId,
+    },
 }
 
 /// Why a sheet is not thickened or offset ([`OffsetUnsupported::Sheet`]).
@@ -1184,7 +1193,7 @@ impl scx_brep::Located for SheetWhy {
 impl scx_brep::Located for ShellWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::RimSplits { face } => face.loci(),
+            Self::RimSplits { face } | Self::OpeningLost { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),
         }
