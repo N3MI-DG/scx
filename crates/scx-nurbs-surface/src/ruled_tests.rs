@@ -254,7 +254,7 @@ fn g_at_a_knot_reads_the_piece_right_of_it() {
         &[-1.0, -0.5, 0.0, 0.5, 1.0],
         &[-0.4, -0.2, 0.0, 0.5, 0.2],
     );
-    let rails = Rails::of(&s).unwrap();
+    let rails = Rails::of(&s, &mut Budget::unlimited(), &Stop::new()).unwrap();
     for (w, g) in [(1.0, 0.2), (0.75, 0.4)] {
         let e = rails.enclose(Ivl::from(0.0), Ivl::from(w));
         assert!(holds(e.g, g) && e.g.hi - e.g.lo < 1e-12, "{w}: {:?}", e.g);
@@ -271,7 +271,7 @@ fn g_at_a_knot_reads_the_piece_right_of_it() {
 #[test]
 fn disjoint_enclosures_fail_the_certificate() {
     let s = knotted(1, vec![0.0, 0.0, 1.0, 1.0], &[0.0, 1.0], &[0.0, 1.0]);
-    let rails = Rails::of(&s).unwrap();
+    let rails = Rails::of(&s, &mut Budget::unlimited(), &Stop::new()).unwrap();
     let at = super::PairBox {
         u: Ivl::from(0.25),
         w: Ivl::from(0.75),
@@ -294,7 +294,7 @@ fn a_span_one_float_wide_is_its_own_piece() {
         &[0.0, a, b, 1.0],
         &[0.0, 2.0, 1.0, 2.0],
     );
-    let rails = Rails::of(&s).unwrap();
+    let rails = Rails::of(&s, &mut Budget::unlimited(), &Stop::new()).unwrap();
     let pieces: Vec<(usize, f64, f64)> =
         rails.pieces.iter().map(|p| (p.span, p.lo, p.hi)).collect();
     assert_eq!(pieces, vec![(1, 0.0, a), (2, a, b), (3, b, 1.0)]);
@@ -316,4 +316,94 @@ fn a_span_one_float_wide_is_its_own_piece() {
     };
     assert!(!matches!(cover.classify(&cell), Split::Empty));
     assert!(rails.check().is_ok());
+}
+
+/// t2 1218zz40's long net: degree 1, `u` knots `0..=n` clamped, rows `(i, 0, 0)` and
+/// `(-i, 1, i)`, with an explicit net of unit weights (equal weights: polynomial rails).
+fn long_net(n: usize) -> NurbsSurface<3> {
+    let mut knots = vec![0.0];
+    knots.extend((0..=n).map(|i| i as f64));
+    knots.push(n as f64);
+    let u = KnotVector::new(1, knots).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = (0..=n)
+        .flat_map(|i| {
+            let x = i as f64;
+            [[x, 0.0, 0.0], [-x, 1.0, x]]
+        })
+        .collect();
+    let weights = Net::new(n + 1, 2, vec![1.0; 2 * (n + 1)]).unwrap();
+    NurbsSurface::new(u, v, Net::new(n + 1, 2, points).unwrap(), Some(weights)).unwrap()
+}
+
+/// A stop set before the call is seen before any setup: `Stopped`, no unit charged.
+#[test]
+fn a_set_stop_returns_before_setup() {
+    let s = long_net(8192);
+    let stop = Stop::new();
+    stop.set();
+    let mut budget = Budget::new(0);
+    let r = double_curve(&s, &mut budget, &stop);
+    assert!(matches!(r, Err(RuledError::Stopped)), "{r:?}");
+    assert_eq!(budget.used(), 0);
+}
+
+/// The piece tables are charged a piece at a time before they are made (two rails at
+/// degree 1: `2 ceil(4 / 16) = 2` units a piece), so a small budget fails inside the setup
+/// of a long net rather than after it: with 5 units the third piece's charge (to 6) fails, and
+/// the whole setup of `n` pieces costs `2 n`.
+#[test]
+fn setup_is_charged_a_piece_at_a_time() {
+    let s = long_net(8192);
+    let mut small = Budget::new(5);
+    let r = Rails::of(&s, &mut small, &Stop::new());
+    assert!(matches!(r, Err(RuledError::Exhausted(_))), "{:?}", r.err());
+    assert_eq!(small.used(), 6);
+    let mut budget = Budget::new(5);
+    let r = double_curve(&s, &mut budget, &Stop::new());
+    assert!(matches!(r, Err(RuledError::Exhausted(_))), "{:?}", r.err());
+    assert_eq!(budget.used(), 6);
+    let s = long_net(64);
+    let mut all = Budget::unlimited();
+    let rails = Rails::of(&s, &mut all, &Stop::new()).unwrap();
+    assert_eq!((rails.pieces.len(), all.used()), (64, 128));
+}
+
+/// A box over a run of pieces reads the hull of its end pieces' parts and the whole
+/// pieces between (from the segment tree): the same bits as joining every piece in turn.
+#[test]
+fn a_run_reads_the_hull_of_its_pieces() {
+    let n: u32 = 37;
+    let mut knots = vec![0.0; 3];
+    knots.extend((1..n).map(f64::from));
+    knots.extend([f64::from(n); 3]);
+    let x: Vec<f64> = (0..n + 2).map(f64::from).collect();
+    let g: Vec<f64> = (0..n + 2).map(|i| f64::from((i * 7) % 11) - 5.0).collect();
+    let s = knotted(2, knots, &x, &g);
+    let rails = Rails::of(&s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let bits = |j: super::Jet| -> Vec<u64> {
+        j.a.iter()
+            .chain(&j.d)
+            .chain([&j.b])
+            .flatten()
+            .flat_map(|x| [x.lo.to_bits(), x.hi.to_bits()])
+            .collect()
+    };
+    for (lo, hi) in [
+        (0.0, 37.0),
+        (0.5, 36.5),
+        (3.0, 9.25),
+        (2.75, 30.0),
+        (11.5, 12.5),
+    ] {
+        let t = Ivl::new(lo, hi);
+        let each = rails
+            .pieces
+            .iter()
+            .filter(|p| p.lo < hi && lo < p.hi)
+            .map(|p| rails.jet_on(Some(*p), Ivl::new(lo.max(p.lo), hi.min(p.hi))))
+            .reduce(super::Jet::hull)
+            .unwrap();
+        assert_eq!(bits(rails.jet(t)), bits(each), "[{lo}, {hi}]");
+    }
 }

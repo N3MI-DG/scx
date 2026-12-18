@@ -344,7 +344,9 @@ pub fn double_curve(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<DoubleCurve, RuledError> {
-    let rails = Rails::of(surface)?;
+    // a set stop is seen before any setup (t2 1218zz40)
+    stop.check()?;
+    let rails = Rails::of(surface, budget, stop)?;
     let mut cover = Cover {
         rails: &rails,
         points: HashMap::new(),
@@ -431,7 +433,9 @@ struct Rails {
     a: NurbsCurve<3>,
     b: NurbsCurve<3>,
     pieces: Vec<Piece>,
-    /// Each piece's jet over the whole piece, for the boxes over runs of pieces.
+    /// Each piece's jet over the whole piece, for the boxes over runs of pieces, in a
+    /// segment tree (leaf `i` at `n + i`, node `k` the hull of `2k` and `2k + 1`): a run
+    /// reads `O(log n)` hulls, so a box's work does not grow with the run (t2 1218zz40).
     whole: Vec<Jet>,
     /// Each piece's Taylor coefficients about its centre where the rails are polynomial
     /// (index parallel to `pieces`).
@@ -449,6 +453,13 @@ struct Jet {
     a: Jet3,
     d: Jet3,
     b: V3,
+}
+
+/// Whether a rail is polynomial on every piece below [`POLY`]: no weights, or all equal
+/// (one scan a rail).
+fn polynomial(c: &NurbsCurve<3>) -> bool {
+    let w = c.weights().unwrap_or(&[]);
+    w.first().is_none_or(|&w0| w.iter().all(|&x| x == w0)) && c.degree() < POLY
 }
 
 /// The cuts tried after the midpoint when a new corner has no sign (fractions of a box).
@@ -535,7 +546,11 @@ struct Enc {
 }
 
 impl Rails {
-    fn of(surface: &NurbsSurface<3>) -> Result<Self, RuledError> {
+    /// The rails and their piece tables. Each piece charges the budget for its two rails'
+    /// readings before they are made (`ceil((p + 1)^2 / 16)` units a rail at degree `p`,
+    /// scx-num `budget.rs`'s piece enclosure, PF2125) and polls `stop`, so setup on a long
+    /// net stops within one piece; whether the rails are polynomial is decided once a rail.
+    fn of(surface: &NurbsSurface<3>, budget: &mut Budget, stop: &Stop) -> Result<Self, RuledError> {
         let kv = surface.knot_vector(ParamAxis::V);
         let knots = kv.breakpoints().count();
         if kv.degree() != 1 || knots != 2 {
@@ -579,25 +594,66 @@ impl Rails {
             hi,
             clash: OnceLock::new(),
         };
-        rails.polys = rails.pieces.iter().map(|p| rails.poly(*p)).collect();
-        rails.whole = rails
-            .pieces
-            .iter()
-            .map(|p| rails.jet_on(Some(*p), Ivl::new(p.lo, p.hi)))
-            .collect();
+        let unit = (p as u64 + 1).pow(2).div_ceil(16);
+        let poly = polynomial(&rails.a) && polynomial(&rails.b);
+        let n = rails.pieces.len();
+        let mut whole = Vec::with_capacity(n);
+        for i in 0..n {
+            let Some(&pc) = rails.pieces.get(i) else {
+                break;
+            };
+            stop.check()?;
+            budget.charge(2 * unit)?;
+            let tp = if poly { rails.poly(pc) } else { None };
+            rails.polys.push(tp);
+            // read after its Taylor form is in place (`jet_on` uses it)
+            whole.push(rails.jet_on(Some(pc), Ivl::new(pc.lo, pc.hi)));
+        }
+        // the segment tree's inner nodes, bottom up (`n - 1` hulls)
+        let mut tree = whole.clone();
+        tree.extend(whole);
+        for k in (1..n).rev() {
+            if let (Some(&l), Some(&r)) = (tree.get(2 * k), tree.get(2 * k + 1))
+                && let Some(slot) = tree.get_mut(k)
+            {
+                *slot = l.hull(r);
+            }
+        }
+        rails.whole = tree;
         Ok(rails)
+    }
+
+    /// The hull of the whole-piece jets of pieces `lo..hi` (`lo < hi`), from the segment
+    /// tree.
+    fn whole_over(&self, lo: usize, hi: usize) -> Option<Jet> {
+        let n = self.pieces.len();
+        let (mut l, mut r) = (lo + n, hi + n);
+        let mut acc: Option<Jet> = None;
+        let mut join = |j: Option<&Jet>| {
+            if let Some(&j) = j {
+                acc = Some(acc.map_or(j, |a| a.hull(j)));
+            }
+        };
+        while l < r {
+            if l % 2 == 1 {
+                join(self.whole.get(l));
+                l += 1;
+            }
+            if r % 2 == 1 {
+                r -= 1;
+                join(self.whole.get(r));
+            }
+            l /= 2;
+            r /= 2;
+        }
+        acc
     }
 
     /// The piece's Taylor coefficients about its centre, `f^(k)(c) / k!` enclosed from the
     /// piece's derivatives at the point `c`: exact for a polynomial piece (no weights, or
-    /// all weights equal) of degree below [`POLY`]; `None` otherwise.
+    /// all weights equal, [`polynomial`], decided once a rail) of degree below [`POLY`].
     fn poly(&self, pc: Piece) -> Option<Poly> {
         let poly_rail = |c: &NurbsCurve<3>| -> Option<[V3; POLY]> {
-            let w = c.weights().unwrap_or(&[]);
-            let equal = w.first().is_none_or(|&w0| w.iter().all(|&x| x == w0));
-            if !equal || c.degree() >= POLY {
-                return None;
-            }
             let mid = Ivl::from(0.5 * (pc.lo + pc.hi));
             let (p, d) = c.jet_on_piece::<Ivl, { POLY - 1 }>(pc.span, mid)?;
             let mut out = [[Ivl::from(0.0); 3]; POLY];
@@ -706,22 +762,31 @@ impl Rails {
                 .unwrap_or_else(|| self.jet_on(None, t)),
             [] => self.jet_on(None, t),
             // a run: the end pieces read over their parts of `t`, the pieces between whole
+            // (from the segment tree; hulls are exact, so the order of joining is free)
             ps => {
                 let first = self.pieces.partition_point(|p| p.hi <= t.lo);
-                ps.iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        if p.lo < t.lo || t.hi < p.hi {
-                            self.jet_on(Some(*p), Ivl::new(cmax(t.lo, p.lo), cmin(t.hi, p.hi)))
-                        } else {
-                            self.whole
-                                .get(first + i)
-                                .copied()
-                                .unwrap_or_else(|| self.jet_on(Some(*p), t))
-                        }
-                    })
-                    .reduce(Jet::hull)
-                    .unwrap_or_else(|| self.jet_on(None, t))
+                let (mut lo, mut hi) = (first, first + ps.len());
+                let mut acc: Option<Jet> = None;
+                if let Some(p) = ps.first()
+                    && p.lo < t.lo
+                {
+                    acc = Some(self.jet_on(Some(*p), Ivl::new(t.lo, cmin(t.hi, p.hi))));
+                    lo += 1;
+                }
+                if let Some(p) = ps.last()
+                    && t.hi < p.hi
+                    && lo < hi
+                {
+                    let j = self.jet_on(Some(*p), Ivl::new(cmax(t.lo, p.lo), t.hi));
+                    acc = Some(acc.map_or(j, |a| a.hull(j)));
+                    hi -= 1;
+                }
+                if lo < hi
+                    && let Some(j) = self.whole_over(lo, hi)
+                {
+                    acc = Some(acc.map_or(j, |a| a.hull(j)));
+                }
+                acc.unwrap_or_else(|| self.jet_on(None, t))
             }
         }
     }
@@ -1475,11 +1540,16 @@ impl Cover<'_> {
                         lo,
                         hi,
                     } => {
-                        let pts: Vec<f64> = lines
-                            .get(&(vertical, c.to_bits()))
-                            .map_or_else(Vec::new, |v| {
-                                v.iter().copied().filter(|&t| lo <= t && t <= hi).collect()
-                            });
+                        // the line's sorted points in [lo, hi], by binary search (a long
+                        // line is not scanned once a leaf)
+                        let pts: Vec<f64> =
+                            lines
+                                .get(&(vertical, c.to_bits()))
+                                .map_or_else(Vec::new, |v| {
+                                    let i = v.partition_point(|&t| t < lo);
+                                    let j = v.partition_point(|&t| t <= hi);
+                                    v.get(i..j.max(i)).map_or_else(Vec::new, <[f64]>::to_vec)
+                                });
                         let mut signs = Vec::with_capacity(pts.len());
                         for &t in &pts {
                             let p = if vertical { (c, t) } else { (t, c) };
