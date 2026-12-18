@@ -202,8 +202,8 @@ pub use fill_past_rim::{FillPastRim, FillPastRimError, RimBound, Unplanned, fill
 pub use fit::FIT_BASIS;
 pub use foot::Unread;
 pub use geom::{
-    BlendFace, CapPiece, Crest, FaceEnd, FaceRail, FarCut, GeomError, Lens, Rib, SideGap, Spoke,
-    ValleyCap, faces, faces_under,
+    BlendFace, CapPiece, Crest, FaceEnd, FaceRail, FarCut, GeomError, Lens, NextValley, Rib,
+    SharedFoot, SideGap, Spoke, ValleyCap, faces, faces_under,
 };
 pub use insert::{
     Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems,

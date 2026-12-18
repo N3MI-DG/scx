@@ -198,9 +198,12 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
 /// the two sections' cuts). s4e3c: geom builds that valley's pieces (the cap-side piece's
 /// cut, the far piece's section kept from `w` to its cut and the cap's cut of its net to its
 /// rail on the chamfer, which starts on the cap at 13.99280, each piece's net proved to cross
-/// the cap's plane once). The run goes on to its other end, where the cap at end 1 cuts the
-/// lunes at t 15.67923 and 15.81116 both, and two valleys inside one cap are refused by
-/// name there.
+/// the cap's plane once). s4e3c-2: the cap at end 1 cuts the lunes at t 15.67923 and
+/// 15.81116 both, and geom builds the two as one chain
+/// ([`e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot`]), so every chain's faces
+/// are built. The op is refused once they are, over E132's lunes whose feet stand within the
+/// resolution (D64's shared foot for a whole lune, not built yet), before insert reaches
+/// E134's clipped lunes (insert refuses those as `Uninserted`, s4e3c-3).
 #[test]
 fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
     let b = f20(&before_f20());
@@ -209,12 +212,106 @@ fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
         Err(e) => {
             let d = format!("{e:?}");
             assert!(
-                d.contains("ValleyInCap { edge: EdgeId(134), t: 15.67923")
-                    && d.contains("end: 1, cause: Partial }"),
+                d.contains("Valley { edge: EdgeId(132), cause: KnotLine { t: [1.98073"),
                 "{e} {d}"
             );
         }
     }
+}
+
+/// Row PF5338 s4e3c-2: the cap at E134's end 1 (F21 on ruling D59's F20, Sample) cuts the
+/// lunes of two valleys, at t 15.67923 and 15.81116, each on both sections from its apex `w`
+/// (the base cut away). geom hangs them on the far piece as one chain: the piece between the
+/// valleys keeps its rail on the hole wall between their stations, its section at each cut
+/// back from `w` (to `a` at 15.67923, to `b` at 15.81116), and the cap's cut of its net
+/// from `b` to `a`; the piece past 15.81116 is that valley's own. The ball's sphere fixes
+/// each cut (the plane meets each section's great arc in closed form): at 15.67923 the two
+/// cuts are 2.19e-4 apart, a sphere face; at 15.81116, 0.062 from `w`, 3.9e-6 apart, below
+/// the resolution, so the pieces share one foot halfway between (D64 mixed), each cut moving
+/// half that.
+#[test]
+fn e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot() {
+    use scx_blend::{FaceEnd, faces_under, plan_under};
+    use scx_surface::blend::NetFit;
+    let b = f20(&before_f20());
+    let ask = BlendAsk {
+        edges: F21_PICKS.iter().map(|p| edge_near(&b, *p)).collect(),
+        size: Size::Radius(Length::from_mm(6.1)),
+        section: Section::Circle,
+    };
+    let tol = Length::from_mm(5e-6);
+    let res = 1e-5;
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+    let mut errs = Vec::new();
+    let mut found = None;
+    for c in 0..p.chains().len() {
+        match faces_under(
+            &b,
+            &p,
+            c,
+            tol,
+            NetFit::Exact,
+            Proofs::Sample,
+            &mut budget,
+            &stop,
+        ) {
+            Ok(faces) => {
+                for f in faces {
+                    if let Some(FaceEnd::Valley {
+                        t, cap: Some(cap), ..
+                    }) = f.ends().get(1)
+                        && cap.next().is_some()
+                    {
+                        found = Some((f.edge(), *t, cap.clone()));
+                    }
+                }
+            }
+            Err(e) => errs.push(format!("{e:?}")),
+        }
+    }
+    let Some((edge, t, piece)) = found else {
+        panic!("no chain of capped valleys: {errs:?}");
+    };
+    assert_eq!(edge, EdgeId::from_raw(134));
+    assert!((t - 15.679_23).abs() < 1e-5, "{t}");
+    assert_eq!(piece.end(), 1);
+    let close = |p: Point3, q: Point3| p.distance(q) <= 2.0 * tol.mm();
+    let ends = |r: &scx_blend::Rib| {
+        let o = r.over();
+        [r.curve().point(o.min()), r.curve().point(o.max())]
+    };
+    let joins = |r: &scx_blend::Rib, [p, q]: [Point3; 2]| {
+        let [e0, e1] = ends(r);
+        (close(e0, p) && close(e1, q)) || (close(e0, q) && close(e1, p))
+    };
+    // 15.67923: a sphere face between the two sections' cuts
+    let far = piece.far().expect("the far piece's end");
+    let apart = far.b().distance(piece.a());
+    assert!(apart > res && (apart - 2.194e-4).abs() < 1e-6, "{apart}");
+    // 15.81116: the next valley, its cuts within the resolution, one shared foot
+    let next = piece.next().expect("the next valley");
+    assert!((next.t() - 15.811_16).abs() < 1e-5, "{}", next.t());
+    let shared = next.shared().expect("D64's shared foot");
+    let past = next.piece();
+    assert!(past.next().is_none() && past.far().is_none());
+    let gap = next.b().distance(past.a());
+    assert!(gap <= res && (gap - 3.87e-6).abs() < 1e-7, "{gap}");
+    assert!((shared.moved() - gap / 2.0).abs() < 1e-12);
+    assert!(close(shared.at(), next.b()) && close(shared.at(), past.a()));
+    // the middle piece: its rail between the two stations, its cut from `b` to `a`, each
+    // section from its valley's apex to its cut
+    let over = piece.rail().over();
+    assert!(
+        (over.min() - t).abs() < 1e-9 && (over.max() - next.t()).abs() < 1e-9,
+        "{over:?}"
+    );
+    assert!(joins(piece.cut(), [next.b(), piece.a()]));
+    assert!(ends(piece.section()).iter().any(|q| close(*q, piece.a())));
+    assert!(ends(next.section()).iter().any(|q| close(*q, next.b())));
+    // the far piece's cut from `b` on; the piece past 15.81116 from its rail's end to its `a`
+    assert!(ends(far.cut()).iter().any(|q| close(*q, far.b())));
+    assert!(ends(past.cut()).iter().any(|q| close(*q, past.a())));
 }
 
 /// Fillet5's first pick (Brett's hell.sc): E136, the inner-loop edge on ruling D59's F20.
