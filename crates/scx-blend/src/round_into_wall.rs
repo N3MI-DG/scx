@@ -66,7 +66,7 @@ use scx_num::cert::Owed;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Segment, nurbs_segments};
 use scx_surface::Surface;
@@ -207,6 +207,42 @@ fn edge_point(body: &Brep, e: EdgeId, s: f64) -> Option<Point3> {
         return None;
     };
     Some(curve.point(interval.evaluate(s)))
+}
+
+/// Whether the face between edges `a` and `b` closes to a point at their shared vertex: their
+/// directions leaving it make an acute angle (row PF5420).
+fn closes_to_point(body: &Brep, a: EdgeId, b: EdgeId) -> bool {
+    let (Some([a0, a1]), Some(eb)) = (ends(body, a), ends(body, b)) else {
+        return false;
+    };
+    let v = if eb.contains(&a0) {
+        a0
+    } else if eb.contains(&a1) {
+        a1
+    } else {
+        return false;
+    };
+    match (leaving(body, a, v), leaving(body, b, v)) {
+        (Some(da), Some(db)) => da.dot(db) > 0.0,
+        _ => false,
+    }
+}
+
+/// The unit tangent of edge `e` at its vertex `v`, pointing along the edge away from `v`.
+fn leaving(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3> {
+    let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    let at = body.vertex(v)?.point();
+    let (t0, t1) = (interval.evaluate(0.0), interval.evaluate(1.0));
+    let (t, approach, inward) =
+        if (curve.point(t0) - at).length() <= (curve.point(t1) - at).length() {
+            (t0, Approach::Above, t1 > t0)
+        } else {
+            (t1, Approach::Below, t0 > t1)
+        };
+    let d = curve.tangent_dir(t, approach)?.as_vec();
+    Some(if inward { d } else { d * -1.0 })
 }
 
 /// The edge's start and end vertices.
@@ -677,12 +713,22 @@ fn plan(
                         continue;
                     };
                     let mut falls = true;
-                    for g in [beside(&uses, first, false), beside(&uses, last, true)] {
+                    for (g, end) in [
+                        (beside(&uses, first, false), first),
+                        (beside(&uses, last, true), last),
+                    ] {
                         let Some(g) = g else {
                             falls = false;
                             break;
                         };
+                        // the run's end on a picked edge: only where the face closes to a
+                        // point between them (the wall's foot meets the edge at an acute
+                        // angle, so the wall stands beside the edge, never over it; the
+                        // pin's `FaceClosesToPoint`, row PF5420)
                         if picked.contains(&g) {
+                            if closes_to_point(body, g, end) {
+                                continue;
+                            }
                             falls = false;
                             break;
                         }
