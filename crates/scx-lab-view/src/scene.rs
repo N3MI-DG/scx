@@ -325,7 +325,7 @@ impl Scene {
 }
 
 /// The centre of the points' box and the radius of the sphere about it holding them.
-fn bounds(points: &[[f64; 3]]) -> ([f64; 3], f64) {
+pub(crate) fn bounds(points: &[[f64; 3]]) -> ([f64; 3], f64) {
     let Some(first) = points.first() else {
         return ([0.0; 3], 1.0);
     };

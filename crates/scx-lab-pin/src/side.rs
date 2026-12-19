@@ -61,6 +61,8 @@ use solidcore_ops::{Body, make_box, make_cylinder, make_sphere};
 use solidcore_record::brep::{Brep as Record, Curve, Loop, Surface};
 use solidcore_record::native::{Runtime, Saved, encode};
 
+use crate::view::{Asks, OpenedIds, PinFace, PinLine, PinMesh, pin_lines, pin_mesh};
+
 /// The relative accuracy the pin's volume and area are integrated to (the lab's scx ones').
 const VOLUME_ACCURACY: f64 = 1e-10;
 
@@ -105,6 +107,15 @@ pub struct PinRun {
     pub tolerance: Option<f64>,
     /// The shown body read into scx.
     pub read: Option<Read>,
+    /// The scx id each record entity was opened as, where the body read into scx.
+    pub opened_ids: Option<OpenedIds>,
+    /// The pin's check report, line by line, each edge it names at its record position.
+    pub lines: Vec<PinLine>,
+    /// The shown body's faces by record position, kind and area (asked: [`Asks::pin_mesh`]).
+    pub faces: Vec<PinFace>,
+    /// The pin's own display mesh of the shown body (asked: [`Asks::pin_mesh`]), or why
+    /// there is none.
+    pub mesh: Option<Result<PinMesh, String>>,
     /// How long each part of the pin's run took.
     pub timing: PinTiming,
     /// What the NURBS switch converted before the final operation (`None` with it off).
@@ -124,6 +135,8 @@ pub struct PinTiming {
     pub measure: f64,
     /// The body's record taken and read into scx.
     pub record: f64,
+    /// The pin's display mesh and face areas (asked: [`Asks::pin_mesh`]).
+    pub mesh: f64,
 }
 
 /// Which primitives (node numbers) a face descends from: the provenance the pin carries.
@@ -535,7 +548,7 @@ pub fn surface_kind(s: &Surface) -> &'static str {
 
 /// The pin's body read into scx: its record as the `SCBREP05` file the pin writes, read by
 /// scx's reader and opened exactly.
-fn read(record: Record) -> Read {
+fn read(record: Record) -> (Read, Option<OpenedIds>) {
     let saved = Saved {
         solid: record,
         metadata: solidcore_record::brep::envelope::Metadata {
@@ -554,11 +567,21 @@ fn read(record: Record) -> Read {
     };
     let bytes = match encode(&saved) {
         Ok(b) => b,
-        Err(e) => return Read::Refused(format!("pin_encode_{}", variant_name(&format!("{e:?}")))),
+        Err(e) => {
+            return (
+                Read::Refused(format!("pin_encode_{}", variant_name(&format!("{e:?}")))),
+                None,
+            );
+        }
     };
     let file = match scx_import_sc::read(&bytes, &scx_import_sc::Limits::default()) {
         Ok(f) => f,
-        Err(e) => return Read::Refused(format!("scx_read_{}", variant_name(&format!("{e:?}")))),
+        Err(e) => {
+            return (
+                Read::Refused(format!("scx_read_{}", variant_name(&format!("{e:?}")))),
+                None,
+            );
+        }
     };
     let doc = scx_brep::Document::default();
     match scx_import_sc::open(
@@ -566,11 +589,17 @@ fn read(record: Record) -> Read {
         scx_import_sc::Trust::Exact,
         &mut PlainCx::new().cx(&doc),
     ) {
-        Ok(o) => Read::Opened(o.body),
-        Err(e) => Read::Refused(format!(
-            "scx_open_{}",
-            variant_name(&format!("{:?}", e.cause))
-        )),
+        Ok(o) => {
+            let ids = OpenedIds::of(&o.index, &o.body);
+            (Read::Opened(o.body), Some(ids))
+        }
+        Err(e) => (
+            Read::Refused(format!(
+                "scx_open_{}",
+                variant_name(&format!("{:?}", e.cause))
+            )),
+            None,
+        ),
     }
 }
 
@@ -578,6 +607,13 @@ fn read(record: Record) -> Read {
 /// (seconds from any origin; time never reaches the report).
 #[must_use]
 pub fn run(case: &Case, clock: &dyn Fn() -> f64) -> PinRun {
+    run_asked(case, Asks::NONE, clock)
+}
+
+/// [`run`], with what the solidcore view asks besides ([`Asks::pin_mesh`]: the pin's display
+/// mesh and its faces' kinds and areas).
+#[must_use]
+pub fn run_asked(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
     let start = clock();
     fixes();
     let need = needed(case);
@@ -613,6 +649,10 @@ pub fn run(case: &Case, clock: &dyn Fn() -> f64) -> PinRun {
         surfaces: BTreeMap::new(),
         tolerance: None,
         read: None,
+        opened_ids: None,
+        lines: Vec::new(),
+        faces: Vec::new(),
+        mesh: None,
         timing: PinTiming {
             build: clock() - start,
             ..PinTiming::default()
@@ -630,12 +670,14 @@ pub fn run(case: &Case, clock: &dyn Fn() -> f64) -> PinRun {
         return out;
     };
     let at = clock();
+    let mut report = String::new();
     match body.check(CheckLevel::All) {
         Ok(r) => {
             out.validity = Some(Validity {
                 failures: r.failures,
                 tests: r.failed_tests(),
             });
+            report = r.text;
         }
         Err(e) => out.check_error = Some(variant_name(&format!("{e:?}"))),
     }
@@ -654,22 +696,47 @@ pub fn run(case: &Case, clock: &dyn Fn() -> f64) -> PinRun {
     out.timing.measure = clock() - at;
     let at = clock();
     match body.to_record() {
-        Ok((record, _)) => {
+        Ok((record, order)) => {
             for f in &record.faces {
                 *out.surfaces
                     .entry(surface_kind(&f.surface).to_string())
                     .or_default() += 1;
             }
-            out.read = Some(read(record));
+            // the check names an edge by the kernel's index; the record's order maps it
+            out.lines = pin_lines(&report, |k| {
+                order.edges.iter().position(|e| e.index() as usize == k)
+            });
+            out.timing.record = clock() - at;
+            if asks.pin_mesh {
+                let at = clock();
+                out.faces = record
+                    .faces
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| PinFace {
+                        kind: surface_kind(&f.surface),
+                        area: body
+                            .face_area(&order, i, VOLUME_ACCURACY)
+                            .map_err(|e| variant_name(&format!("{e:?}"))),
+                    })
+                    .collect();
+                out.mesh = Some(pin_mesh(&record));
+                out.timing.mesh = clock() - at;
+            }
+            let at = clock();
+            let (r, ids) = read(record);
+            out.read = Some(r);
+            out.opened_ids = ids;
+            out.timing.record += clock() - at;
         }
         Err(e) => {
             out.read = Some(Read::Refused(format!(
                 "pin_record_{}",
                 variant_name(&format!("{e:?}"))
             )));
+            out.timing.record = clock() - at;
         }
     }
-    out.timing.record = clock() - at;
     if out.validity.as_ref().is_none_or(|v| v.failures > 0) {
         out.outcome = Outcome {
             rank: 1,
