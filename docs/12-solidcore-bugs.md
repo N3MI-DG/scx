@@ -4940,6 +4940,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the volume of the same box square to x, which the pin and scx build alike: 4268.3279692979 for 6 x 4 with a round of 1, 4242.1762111694 for 2 x 8 with 0.5 (the seam is a parametrisation only).
 - solidcore (pin bbb1e5b47b): 6 x 4, round 1: `corner` `NotSolidBecause(PointersInvalid)`, `face_near_corner` `NoRoom`. Over the case's grid and wide sweeps (112 points): `corner` refused at 12 points (10 `PointersInvalid`, 2 x 2 boxes `NotSolidBecause(Invalid)`), `face_near_corner` at 11 (`NoRoom`), at every one of which `face_mid` builds.
 - scx: every one of them built, Full clean, within 2e-12 of the `face_mid` volume at the same size, in both modes.
+- Where the Turn's mitre lies on the seam (2 x 8, round 0.5, the seam on the 8-long face `a` of the way from its middle to the corner, the mitre at `a = 0.75`, either turn; t2 review 1218zzDZ): the pin `NoRoom` at every `a` from 0.74999 to 0.91 (builds 13/36/25 at the truth at 0.6); scx builds 11/29/19 at the truth for `a` within 5e-6 of 0.75 (the mitre within the zone of the seam), 11/30/20 elsewhere, both modes, and refuses (`Trim`) at 7e-6 and 1e-5 past it (built again at 1e-4), the seam crossing the next round's rail within the reach of the mitre but beyond the zone.
 - Row: PF5718 (scx's own refusal there, `blend_trim`, fixed). Evidence: scx-blend `tests/sphere_box_seam_corner.rs`; coord sweeps note `seam-corner-1.md`.
 - Seen: pin bbb1e5b47b.
 
