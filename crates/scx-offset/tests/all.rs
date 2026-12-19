@@ -62,6 +62,7 @@ mod offset_reach;
 mod offset_reshaped;
 mod offset_revolved;
 mod offset_ring;
+mod offset_ring_reach;
 mod offset_round;
 mod offset_round_curved;
 mod offset_section;

@@ -12,8 +12,10 @@
 //! - a size short of the fit (chamfer 4.9 and 2.9, round 4) builds as before;
 //! - the three edges at a 20 cube's corner rounded 20 or 25 (the fork's a3d6d81,
 //!   `corner_takes_per_radius`): the corner takes `r` of each edge, so the fit is 20 less the
-//!   margin, and the three edges at a 20 x 20 x 5 plate's corner rounded 6 name 5 less it;
-//!   each builds at its fit to the edges' fillet sections and the corner's ball octant.
+//!   margin, and builds there to the edges' fillet sections and the corner's ball octant;
+//! - the three edges at a 20 x 20 x 5 plate's corner rounded 5, its thickness, build in two
+//!   passes (row `PF5591`, the pin's #34256); rounded 6 they are refused naming 5 less the
+//!   margin, which builds (the pin builds 6: row `PF5630`).
 //!
 //! The pin's tests are `chamfers_taking_a_square_top_name_its_depth`,
 //! `chamfers_taking_a_square_top_build_at_the_named_size` and
@@ -233,12 +235,23 @@ fn rounds_whose_corner_takes_their_edges_fit_at_the_edge_length() {
     assert!((vol(&built) - want).abs() <= 1e-9 * want, "{}", vol(&built));
 }
 
+/// A 20 x 20 x 5 plate's corner rounded at its three edges: at 5, the thickness, the
+/// corner's ball takes the 5 upright whole and the pin since #34256 (row `PF5591`) builds it in
+/// two passes, the upright first and the top pair with the arc it left second, an eighth of a
+/// sphere; to the edges' fillet sections and the ball's octant. Past it (6) scx's second pass
+/// is refused naming 5 less the margin (the pin builds it; row `PF5630`), which builds.
 #[test]
-fn a_short_edge_its_corner_takes_names_its_length() {
-    // a 20 x 20 x 5 plate: its corner takes the 5 upright edge first
+fn a_short_upright_its_corner_takes_builds_in_two_passes() {
     let plate = block([20.0, 20.0, 5.0]);
     let es = corner_edges(&plate, [20.0, 20.0, 5.0]);
     assert_eq!(es.len(), 3);
+    let five = run(&plate, &[round(&es, 5.0)]).unwrap();
+    let want = 2000.0 - corner_rounded_off([20.0, 20.0, 5.0], 5.0);
+    assert!(
+        (vol(&five) - want).abs() <= 1e-9 * want,
+        "{} vs {want}",
+        vol(&five)
+    );
     let fit = assert_named(&plate, &es, &[round(&es, 6.0)], 5.0);
     let built = run(&plate, &[round(&es, fit)]).unwrap();
     let want = 2000.0 - corner_rounded_off([20.0, 20.0, 5.0], fit);
