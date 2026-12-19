@@ -284,10 +284,12 @@ fn fold_at(lune: &ValleyLune, uv: [Point2; 2]) -> Option<Point2> {
 /// enclosures do not settle before they are within that accuracy of the plane.
 ///
 /// The cut is read by its enclosures ([`Curve::enclose_over`], [`Curve::enclose_jet_over`]),
-/// split in halves until each piece is decided: a piece away from the join by its points'
-/// signed distance, the piece at the join by the distance's derivative along the cut (the
-/// distance is 0 at the join, so a derivative of one sign away from it settles the side).
-/// Within `reach` of the join the cut is the join's.
+/// split in halves until each piece is decided (t2 1218zzBI): a piece whose enclosure lies
+/// wholly inside the join's ball (radius `reach` about `at`) is the join's; any other piece
+/// is read by its points' signed distance; the piece at the join also by the distance's
+/// derivative along the cut, but only with a compatible enclosure of the distance at its
+/// join end (a derivative off the lune settles it from a start not on the lune's side, one
+/// onto it from a start not off it): an end matched within `reach` is no zero distance.
 fn leaves_off_lune(
     lune: &ValleyLune,
     at: Point3,
@@ -332,40 +334,50 @@ fn leaves_off_lune(
             + (p.y - lift(at.y)) * lift(m.y)
             + (p.z - lift(at.z)) * lift(m.z)
     };
+    // the squared distance from the join
+    let away = |p: Point3<Ivl>| {
+        let [x, y, z] = [p.x - lift(at.x), p.y - lift(at.y), p.z - lift(at.z)];
+        x * x + y * y + z * z
+    };
     // each piece: its end at the join's side, its other end, whether it holds the join
     let mut todo = vec![(j, e, true)];
     let mut undecided = false;
     while let Some((x, z, at_join)) = todo.pop() {
         budget.charge(1)?;
         let (lo, hi) = (x.min(z), x.max(z));
+        let p = c.enclose_over(lo, hi);
         if at_join {
-            if c.point(z).distance(at) <= reach {
+            // the join's own only where the whole piece is inside its ball
+            if away(p).hi <= reach * reach {
                 continue;
             }
-            // the distance's derivative away from the join
+            // the distance's derivative away from the join, with the distance at the
+            // join end of the piece: a sign settles the piece only from a start on the
+            // same side or on the plane
             let [d] = c.enclose_jet_over(lo, hi).d;
             let mut g = d.x * lift(m.x) + d.y * lift(m.y) + d.z * lift(m.z);
             if z < x {
                 g = lift(0.0) - g;
             }
-            if g.lo > 0.0 {
+            let start = off(c.point_over(lift(x)));
+            if g.lo > 0.0 && start.lo >= 0.0 {
                 continue;
             }
-            if g.hi < 0.0 {
+            if g.hi < 0.0 && start.hi <= 0.0 {
                 return Ok(Some(false));
             }
-        } else {
-            let h = off(c.enclose_over(lo, hi));
-            if h.lo > 0.0 {
-                continue;
-            }
-            if h.hi < 0.0 {
-                return Ok(Some(false));
-            }
-            if h.hi < acc && h.lo > -acc {
-                undecided = true;
-                continue;
-            }
+        }
+        // the points' signed distance, at the join's piece too
+        let h = off(p);
+        if h.lo > 0.0 {
+            continue;
+        }
+        if h.hi < 0.0 {
+            return Ok(Some(false));
+        }
+        if h.hi < acc && h.lo > -acc {
+            undecided = true;
+            continue;
         }
         let mid = 0.5 * (x + z);
         if !(mid != x && mid != z) {
@@ -2157,6 +2169,101 @@ mod tests {
         let flat = Curve::Line(Line::new(at, Vec3::new(1.0, 0.0, 0.0)).unwrap());
         let flat_end = flat.point(0.05);
         assert_eq!(read(&rib(flat, 0.0, 0.05), flat_end, other), None);
+    }
+
+    /// t2 1218zzBI's false accepts of [`leaves_off_lune`], on the lune of
+    /// [`a_cut_off_the_lune_over_its_whole_trim_and_one_turning_back`] (the section is
+    /// `y = 0`, `+y` the lune's side): each cut goes onto the lune's side well outside the
+    /// join's ball, so each is `Some(false)`.
+    /// (1) A clamped cubic Bezier over `[0, 1]` from `at`, offsets `x = t(t - 1/2)(t - 1/4)`,
+    /// `y = 0.4 t (0.49996 - t)`, `z = 0`, reach 2e-5: its point at `t = 1/2` is within
+    /// 8e-6 of the join, yet at `t = 1/4` it is 0.024996 on the lune's side.
+    /// (2) A line from `at + (0, 5e-10, 0)` along `(1, -2e-8, 0)` over `[0, 0.05]`, reach
+    /// 1e-9: its start matches the join within reach and its derivative leaves off the lune
+    /// all along, yet it stays on the lune's side for 0.025 (3e-10 at 0.01).
+    /// (3) The circle of radius 0.1 from the join, run on round past `y = 0` at `2 pi` to
+    /// within 6e-10 of the join (inside the reach 1e-9): its far half is on the lune's side.
+    #[test]
+    fn cuts_onto_the_lune_outside_the_join_s_ball_are_not_off_it() {
+        use scx_curve::{Curve2, Line2};
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let r = 6.1;
+        let phi = 0.5_f64;
+        let (sp, cp) = (scx_num::fmath::sin(phi), scx_num::fmath::cos(phi));
+        let at = Point3::new(r * sp, 0.0, r * cp);
+        let lune = ValleyLune {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            radius: r,
+            other: Point3::new(0.0, 0.0, r),
+            feet: [Point3::new(r, 0.0, 0.0), Point3::new(r, 2e-5, 0.0)],
+            line: scx_surface::blend::KnotLine {
+                support: 1,
+                axis: ParamAxis::U,
+                knot: 0.0,
+            },
+        };
+        let other = Point3::new(at.x, 1e-5, at.z);
+        let rib = |curve: Curve, lo: f64, hi: f64| Rib {
+            curve,
+            over: Extent1d::new(lo, hi).unwrap(),
+            on_blend: Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap()),
+            on_face: None,
+            sampled: None,
+            grown: None,
+            stands: None,
+            standoff: None,
+            corner: None,
+        };
+        let mut budget = Budget::unlimited();
+        let mut read = |cut: &Rib, end: Point3, reach: f64| {
+            leaves_off_lune(&lune, at, other, cut, end, reach, &mut budget).unwrap()
+        };
+        // (1) the Bezier's Bernstein points from its power basis (x: 0, 1/8, -3/4, 1;
+        // y: 0, 0.199984, -0.4, 0): b1 = a0 + a1/3, b2 = a0 + 2 a1/3 + a2/3, b3 = sum
+        let power = [[0.0, 0.125, -0.75, 1.0], [0.0, 0.199_984, -0.4, 0.0]];
+        let bern = power.map(|a| {
+            [
+                a[0],
+                a[0] + a[1] / 3.0,
+                a[0] + 2.0 * a[1] / 3.0 + a[2] / 3.0,
+                a[0] + a[1] + a[2] + a[3],
+            ]
+        });
+        let points = (0..4)
+            .map(|i| [at.x + bern[0][i], at.y + bern[1][i], at.z])
+            .collect();
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let bezier = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        assert!(bezier.point(0.5).distance(at) < 8.1e-6);
+        assert!(bezier.point(0.25).y > 0.024);
+        let bezier_end = bezier.point(1.0);
+        assert_eq!(read(&rib(bezier, 0.0, 1.0), bezier_end, 2e-5), Some(false));
+        // (2) the line off the section's plane at its matched start
+        let line = Curve::Line(
+            Line::new(Point3::new(at.x, 5e-10, at.z), Vec3::new(1.0, -2e-8, 0.0)).unwrap(),
+        );
+        assert!(line.point(0.01).y > 2e-10);
+        let line_end = line.point(0.05);
+        assert_eq!(read(&rib(line, 0.0, 0.05), line_end, 1e-9), Some(false));
+        // (3) the circle near a full turn: its end 6e-10 from the join, the far end
+        // matched 9e-10 past it (1.5e-9 from the join, outside the reach)
+        let rho = 0.1;
+        let frame = Frame::new(
+            Point3::new(at.x + rho, 0.0, at.z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let circle =
+            Curve::Circle(Circle::new(frame, Length::from_mm(rho), Sense::Forward).unwrap());
+        let pi = std::f64::consts::PI;
+        let top = 3.0 * pi - 6e-9;
+        let back = circle.point(top);
+        assert!(back.distance(at) < 1e-9);
+        let far = at + (back - at) * 2.5;
+        assert!(far.distance(at) > 1e-9 && far.distance(back) <= 1e-9);
+        assert_eq!(read(&rib(circle, pi, top), far, 1e-9), Some(false));
     }
 
     /// t2 1218zz79 (a): a face capped inside lunes at two distinct stations is refused at

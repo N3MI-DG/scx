@@ -583,6 +583,37 @@ pub struct RailJoint {
     pub far_end: JointEnd,
     /// What the blend's net across the joint reads ([`Blend::to_nurbs_across`]).
     pub net: NetJoint,
+    /// How the contact passes from the near piece to the far one, read from each piece's
+    /// own stations before any is put in another's place (row PF5338, t2 1218zzBI).
+    pub contact: JointContact,
+}
+
+/// How a [`RailJoint`]'s contact passes from the near piece to the far one (row PF5338, t2
+/// 1218zzBI), read from each piece's own stations (its one-sided solution on its own
+/// polynomial piece), each foot's side of the knot line to the knot solver's residual
+/// (`1e-12 (1 + |k|)`, the pin's) and with the march's direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JointContact {
+    /// One station both pieces read: the round crosses the line where its foot does (and
+    /// the proved joint, [`Blend::knot_crossing`]'s).
+    Crossing,
+    /// A valley's change-over: each piece's foot on its own side of the line (or on it),
+    /// one station of each at one `t`; a [`ValleyLune`] where their balls are one.
+    Valley,
+    /// A ridge to the ball (row PF5308): the near piece's foot meets the line at `near`
+    /// and the far piece's only at `far`, past it along the march. Between the two the
+    /// true ball pivots on the line; the joint's far station at `near` stands on the far
+    /// piece's continuation past the line, on the near piece's side.
+    Ridge {
+        /// The near piece's crossing.
+        near: f64,
+        /// The far piece's crossing.
+        far: f64,
+    },
+    /// Neither: a foot on the other piece's side of the line, or a sign within the solver's
+    /// residual, where the joint would be a valley's or a ridge's. Joined only within the
+    /// tolerance; past it the pin's Defect ([`RailError::KnotLine`]).
+    Unsided,
 }
 
 impl Blend {
@@ -813,6 +844,7 @@ impl Blend {
             near_end: end(by),
             far_end: end(far_by),
             net,
+            contact: JointContact::Crossing,
         })
     }
 }
@@ -899,6 +931,11 @@ impl Blend {
     /// `from`, within the march's last span from `back` (the knot it started at, on the near
     /// piece), the caller cutting that span back to it; `from` only where neither holds it.
     ///
+    /// The joint's [`JointContact`] (t2 1218zzBI) is read from each piece's own stations
+    /// before the far station is put at the near crossing: a ridge carries both crossings, a
+    /// valley holds where each foot is on its own side of the line; any other reading is
+    /// [`JointContact::Unsided`], which the caller joins only within its tolerance.
+    ///
     /// `Ok(None)` where the line does not turn there, or the far piece's foot at `t1` is not
     /// past it (the step does not cross).
     ///
@@ -957,7 +994,17 @@ impl Blend {
         }
         let (s0, g0) = solve(t0)?;
         let reach = 1.0e-12 * (1.0 + k.abs());
-        let (tc, near_knot, far_knot) = if g0 < 0.0 {
+        // t2 1218zzBI: a valley's two stations each with its foot on its own piece's side
+        // of the line, or on it, to the solver's residual
+        let own_sides = |sn: &Station, sf: &Station| {
+            let g = |st: &Station| side * (at4(station_x(st), i) - k);
+            if g(sn) <= reach && g(sf) >= -reach {
+                JointContact::Valley
+            } else {
+                JointContact::Unsided
+            }
+        };
+        let (tc, near_knot, far_knot, contact) = if g0 < 0.0 {
             let (tc, st) = secant(&solve, [t0, t1], [g0, g1], reach).ok_or_else(refuse)?;
             // the near piece's own foot at the far piece's crossing: past the line there, the
             // near foot met it first, at a ridge to the ball (row PF5308)
@@ -984,17 +1031,29 @@ impl Blend {
                     return Err(refuse());
                 }
                 let (tn, sn) = secant(&on_near, [t0, tc], [gn0, gn], reach).ok_or_else(refuse)?;
-                let (sf, _) = solve(tn)?;
+                // t2 1218zzBI: the two crossings are each piece's own, `tn` the near one's
+                // and `tc` the far one's; the far station put at `tn` has its foot on its
+                // piece's continuation, on the near side past the solver's residual, and the
+                // near foot was past the line at `tc` by more than it: else the sides are
+                // not settled
+                let (sf, gf) = solve(tn)?;
+                let contact = if gn > reach && gf < -reach {
+                    JointContact::Ridge { near: tn, far: tc }
+                } else {
+                    JointContact::Unsided
+                };
                 (
                     tn,
                     near.rail_knot_sampled(&sn, Approach::Above)?,
                     far.rail_knot_sampled(&sf, Approach::Above)?,
+                    contact,
                 )
             } else {
                 (
                     tc,
                     near.rail_knot_sampled(&st, Approach::Above)?,
                     far.rail_knot_sampled(&st, Approach::Above)?,
+                    JointContact::Crossing,
                 )
             }
         } else {
@@ -1011,9 +1070,21 @@ impl Blend {
                         tv,
                         near.rail_knot_sampled(&sn, Approach::Above)?,
                         far.rail_knot_sampled(&sf, Approach::Above)?,
+                        own_sides(&sn, &sf),
                     )
                 }
-                ChangeOver::From => (t0, *from, far.rail_knot_sampled(&s0, Approach::Above)?),
+                // `from`'s foot is on the near side (it chose the near piece), the far
+                // piece's at `from` past the line or on it (`g0 >= 0`)
+                ChangeOver::From => (
+                    t0,
+                    *from,
+                    far.rail_knot_sampled(&s0, Approach::Above)?,
+                    if g0 >= -reach {
+                        JointContact::Valley
+                    } else {
+                        JointContact::Unsided
+                    },
+                ),
             }
         };
         // the crossed unknown grows along `t` where the march runs up into the piece above
@@ -1038,6 +1109,7 @@ impl Blend {
             near_end: end,
             far_end: end,
             net,
+            contact,
         }))
     }
 }

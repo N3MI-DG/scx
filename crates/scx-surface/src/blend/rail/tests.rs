@@ -708,8 +708,8 @@ fn a_valley_joint_passed_by_the_march_is_the_change_over_behind_it() {
     assert!((gap - 2.0 * s * t0).abs() <= 1e-12, "{gap}");
 }
 
-/// Row PF5338: the valley's lune ([`super::ValleyLune`]). At the change-over the ball's centre
-/// is `(0, 1, q)`, `q = sqrt(1 + s^2)`: its foot on the plane, the lune's apex, `(0, 0, q)`,
+/// Row PF5338: the valley's lune ([`super::ValleyLune`]), its joint a valley's
+/// ([`super::JointContact::Valley`]). At the change-over the ball's centre is `(0, 1, q)`, `q = sqrt(1 + s^2)`: its foot on the plane, the lune's apex, `(0, 0, q)`,
 /// and its feet on the pieces `(-+s / q, 1, q - 1 / q)`, so the arcs to them part by the
 /// fold's turn `2 atan(s)` about the axis `-y` and the arc from foot to foot lies in the plane
 /// `y = 1`. The fold's line (`x = z = 0`) is `q` from the centre: the ball misses it by
@@ -719,6 +719,8 @@ fn a_valley_joint_passed_by_the_march_is_the_change_over_behind_it() {
 fn a_valley_lune_is_the_ball_between_its_feet_and_misses_the_fold_by_the_secant() {
     for s in [1e-3, 3.2e-3, 2e-2] {
         let (j, root) = valley_joint(s);
+        // t2 1218zzBI: each foot on its own piece's side of the line
+        assert_eq!(j.contact, super::JointContact::Valley, "{s}");
         let lune = super::ValleyLune::of(&j, 1e-9).unwrap();
         assert!(
             lune.centre.distance(Point3::new(0.0, 1.0, root)) <= 1e-12,
@@ -757,11 +759,24 @@ fn a_valley_lune_is_the_ball_between_its_feet_and_misses_the_fold_by_the_secant(
 }
 
 /// Row PF5338: a ridge's joint is two balls, so it has no lune
-/// ([`a_ridge_joint_is_where_the_near_foot_meets_the_line`]).
+/// ([`a_ridge_joint_is_where_the_near_foot_meets_the_line`]). t2 1218zzBI: however shallow
+/// the ridge and wide the reach: at slope 1e-5 the centres stand `2 s^2 / q` (2e-10) apart
+/// and the far foot `2 s / q` (2e-5) short of the line on its piece's continuation, and the
+/// slope 1e-3's at 5e-6; each is a ridge carrying both crossings (`-+ s / q`).
 #[test]
 fn a_ridge_joint_has_no_lune() {
-    let j = ridge_joint(1e-3);
-    assert_eq!(super::ValleyLune::of(&j, 1e-9), None);
+    for s in [1e-3, 1e-5] {
+        let j = ridge_joint(s);
+        let q = (1.0 + s * s).sqrt();
+        let super::JointContact::Ridge { near, far } = j.contact else {
+            panic!("{s}: {:?}", j.contact);
+        };
+        assert!((near + s / q).abs() <= 1e-12, "{s}: {near}");
+        assert!((far - s / q).abs() <= 1e-12, "{s}: {far}");
+        for reach in [1e-9, 5e-6] {
+            assert_eq!(super::ValleyLune::of(&j, reach), None, "{s} {reach}");
+        }
+    }
 }
 
 /// Row PF5642: the pin traces a fillet over each support's domain grown by half its size at

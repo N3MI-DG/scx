@@ -203,7 +203,9 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
 /// ([`e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot`]), so every chain's faces
 /// are built. The op is refused once they are, over E132's lunes whose feet stand within the
 /// resolution (D64's shared foot for a whole lune, not built yet), before insert reaches
-/// E134's clipped lunes (insert refuses those as `Uninserted`, s4e3c-3).
+/// E134's clipped lunes (insert refuses those as `Uninserted`, s4e3c-3). t2 1218zzBI
+/// (interim B): 13.95889 is a ridge joint, not a valley; the plan refuses E134's chain there
+/// (`KnotLine`, [`e134_alone_refuses_its_ridge_joint_past_the_tolerance`]) before any net.
 #[test]
 fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
     let b = f20(&before_f20());
@@ -212,7 +214,7 @@ fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
         Err(e) => {
             let d = format!("{e:?}");
             assert!(
-                d.contains("Valley { edge: EdgeId(132), cause: KnotLine { t: [1.98073"),
+                d.contains("Rail { edge: EdgeId(134), cause: KnotLine { t: [13.95888"),
                 "{e} {d}"
             );
         }
@@ -230,6 +232,7 @@ fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
 /// the resolution, so the pieces share one foot halfway between (D64 mixed), each cut moving
 /// half that.
 #[test]
+#[ignore = "PF5338 t2 1218zzBI: 15.67923 and 15.81116 are ridge joints, not lunes; E134's plan refuses at its ridge 13.95889 (KnotLine, interim B)"]
 fn e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot() {
     use scx_blend::{FaceEnd, faces_under, plan_under};
     use scx_surface::blend::NetFit;
@@ -460,28 +463,24 @@ fn e134_alone(b: &Brep) -> Result<Brep, scx_blend::InsertError> {
     blend_with(b, &[ask], &BlendOptions::default(), &mut cx).map(|r| r.done.body)
 }
 
-/// Row PF5338 s4e3c-3: the round of 134 alone. V89's cap at end 0 cuts both sections of the
-/// lune at t 13.95889 from its apex `w` (the base gone, [`scx_blend::FarCut`]); at end 1 the
-/// cap cuts the lunes at 15.67923 and 15.81116 as one chain (s4e3c-2's `NextValley`, item 3's
-/// shared foot at 15.81116). t2 1218zzAB: at both caps the cut of each piece's net leaves its
-/// join with the cap's arc toward the arc's other end (the cut, the arc and the other piece's
-/// cut within 3e-11 of each other over the arc's 2.2e-4), so the pieces' trimmed faces cover
-/// the lune at the cap and the cap's boundary through the arc would double back (Full reads
-/// the two cuts overlapping on each cap's face). Refused by name at the first cap's lune until
-/// that boundary is settled, not built with a doubled-back cap.
+/// Row PF5338, t2 1218zzBI (interim B): the round of 134 alone. Its joints past the traced
+/// tolerance are read by each piece's own stations: the march down the spine meets the valley
+/// at 14.08752 (each foot on its own piece's side of the chamfer's knot line; the ball's
+/// lune, a control) and then 13.95889, a ridge: the near piece's foot meets the line at
+/// 13.958885, the far piece's only at 13.958879 (6.8e-6 further down), the pieces' rounds
+/// overlap there and the true round is a band of balls pivoting on the fold's line, not
+/// built. Refused there by the pin's Defect, typed (`KnotLine`), before any cap. (Up the
+/// spine 15.55569 is a valley and 15.67923 and 15.81116 ridges: valley-station-25's probe.)
 #[test]
-fn e134_alone_refuses_its_capped_lunes_whose_cuts_double_back() {
+fn e134_alone_refuses_its_ridge_joint_past_the_tolerance() {
     let b = f20(&before_f20());
     assert_eq!(edge_near(&b, F21_PICKS[0]), EdgeId::from_raw(134));
     match e134_alone(&b) {
         Ok(_) => panic!("E134 built"),
         Err(e) => {
             let d = format!("{e:?}");
-            // whichever cap's chain is made first: end 0's lune, or end 1's first
             assert!(
-                (d.contains("ValleyInCap { edge: EdgeId(134), t: 13.95888")
-                    || d.contains("ValleyInCap { edge: EdgeId(134), t: 15.67923"))
-                    && d.contains("cause: DoublesBack"),
+                d.contains("Rail { edge: EdgeId(134), cause: KnotLine { t: [13.95888"),
                 "{e} {d}"
             );
         }
@@ -496,6 +495,7 @@ fn e134_alone_refuses_its_capped_lunes_whose_cuts_double_back() {
 /// of its piece (the piece below the station's first), nearer it than the other foot by more
 /// than the trace's tolerance.
 #[test]
+#[ignore = "PF5338 t2 1218zzBI: E134's plan refuses at its ridge joint 13.95889 (KnotLine, interim B); back with the ridge's pivot band"]
 fn e134_s_pieces_end_on_their_own_feet_both_ways_up_the_spine() {
     use scx_blend::{FaceEnd, faces_under, plan_under};
     use scx_surface::blend::NetFit;
@@ -551,10 +551,10 @@ fn e134_s_pieces_end_on_their_own_feet_both_ways_up_the_spine() {
     assert_eq!(counts, [1, 2, 2, 1, 0], "{seen:?}");
 }
 
-/// t2 1218zz79 (b) on a finished E134: Full clean. Not yet: E134 is refused at its caps
-/// ([`e134_alone_refuses_its_capped_lunes_whose_cuts_double_back`]).
+/// t2 1218zz79 (b) on a finished E134: Full clean. Not yet: E134 is refused at its ridges
+/// ([`e134_alone_refuses_its_ridge_joint_past_the_tolerance`]).
 #[test]
-#[ignore = "PF5338: E134 refused (DoublesBack) until the retained cap boundary at its capped lunes is settled"]
+#[ignore = "PF5338: E134 refused (KnotLine) at its ridge joints past the tolerance until the ridge's pivot band is built"]
 fn e134_alone_is_full_clean() {
     let b = f20(&before_f20());
     let body = e134_alone(&b).unwrap();

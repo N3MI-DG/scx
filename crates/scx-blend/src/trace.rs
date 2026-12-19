@@ -11087,7 +11087,9 @@ impl<'a> Tracer<'a> {
             };
             // row PF5338: past the tolerance a valley's change-over is the ball's lune: the
             // near piece's round ends at the station and the far piece's starts there
-            // (`Leg::valleys`); any other join past it is refused
+            // (`Leg::valleys`); any other join past it is refused, a ridge's too (t2
+            // 1218zzBI interim: its pieces overlap, the true round is the band of balls
+            // pivoting on the fold's line, not built; the pin's Defect)
             if !joins_within(
                 [a.centre, b.centre],
                 [*pa, *pb],
