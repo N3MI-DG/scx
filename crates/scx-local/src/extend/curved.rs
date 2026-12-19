@@ -1030,9 +1030,10 @@ fn analytic_probe(
 /// leaves open, so it never laps itself, never past an apex or a pole, round the tube no more
 /// than half the tube's turn it leaves open. A direction the region closes within `gap` (a
 /// length, [`crate::delete::extended::arc_left`], [`crate::delete::extended::tube_left`]) is
-/// that whole turn: its own ends where the geodesic takes them for a period apart
-/// ([`spans_period`], bit for bit), else one period from its low end, else, where `lo + period`
-/// rounds too far from `lo` for that test, the surface's canonical turn (`base` to
+/// that whole turn: its own ends where they are no narrower than the period and the geodesic
+/// takes them for a period apart ([`spans_period`], bit for bit), else one period from its low
+/// end on the same test, else, where `lo + period` rounds too far from `lo` or short of it, the
+/// surface's canonical turn (`base` to
 /// `base + period`, `[0, period]` for an analytic surface), so a geodesic runs across the seam
 /// there (the geodesic's period test, 8 epsilons of the period, is tighter than `gap`). The
 /// face and its pcurves keep their parameters; only the box the geodesics run in changes.
@@ -1045,8 +1046,13 @@ fn probe_box(s: &Surface, from: Extent2d, ext: f64, gap: f64) -> Option<Extent2d
     let dom = s.domain();
     let turn = |closed: bool, kind: ParamDomain, side: Extent1d, open: (f64, f64)| match kind {
         ParamDomain::Periodic { period, base, .. } if closed => {
-            let whole =
-                |lo: f64, hi: f64| Extent1d::new(lo, hi).is_some_and(|w| spans_period(w, period));
+            // A period to the geodesic (`spans_period`) and no narrower than the period: the
+            // start's foot is found on a side short of it only within its bounds, so one just
+            // below `lo` (the seam's rounding) would be no foot
+            let whole = |lo: f64, hi: f64| {
+                Extent1d::new(lo, hi)
+                    .is_some_and(|w| w.length() >= period && spans_period(w, period))
+            };
             let lo = side.min();
             if whole(lo, side.max()) {
                 (lo, side.max())
@@ -1321,6 +1327,37 @@ mod tests {
             left_end(&s, &shifted, &c, 0.5),
             Err(GeodesicOffsetError::LeavesSurface)
         ));
+    }
+
+    /// Review 1218zzCO: a torus face from `lo` = 0.001 turns round the axis to the stored
+    /// `1.001 - 1e-15` = 1.0009999999999988, a width short of the period by 1.2e-15, within the
+    /// geodesic's 8-epsilon period test (1.8e-15) but under the period, and the whole way round
+    /// its tube. On that side the start's foot (just below `lo` by rounding) is outside it, so
+    /// the probe does not keep it: it takes a full period. The geodesic of length 1 leaving the
+    /// `u = lo` meridian at the inner equator (radius 8, itself a geodesic) to the left runs
+    /// round that equator by 1 / 8 radians: the start turned by -1 / 8 about Z.
+    #[test]
+    fn a_torus_turn_short_by_rounding_within_the_period_test_is_a_full_period() {
+        let lo = 0.001_f64;
+        let hi = 1.001 - 1e-15;
+        let own = Extent1d::new(lo, hi).unwrap();
+        assert!(spans_period(own, 1.0) && own.length() < 1.0);
+        let from = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+        let (s, probe, c) = torus_probe(from);
+        assert!(probe.x_max() - probe.x_min() >= 1.0, "{probe:?}");
+        assert_eq!((probe.y_min(), probe.y_max()), (0.0, 1.0));
+        let start = c.point(0.5);
+        assert!(
+            (scx_num::fmath::hypot(start.x, start.y) - 8.0).abs() <= 1e-9 && start.z.abs() <= 1e-9
+        );
+        let (sin, cos) = (scx_num::fmath::sin(-0.125), scx_num::fmath::cos(-0.125));
+        let truth = Point3::new(
+            start.x * cos - start.y * sin,
+            start.x * sin + start.y * cos,
+            0.0,
+        );
+        let p = left_end(&s, &probe, &c, 0.5).unwrap();
+        assert!(p.distance(truth) <= 1e-6, "{p:?} {truth:?}");
     }
 
     /// Review 1218zzCG's second control: a unit cylinder about +Z, a face from `lo` = 100 tau
