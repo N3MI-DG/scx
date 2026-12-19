@@ -139557,3 +139557,22 @@ One wall-foot setting for rounds and chamfers (Brett D69; design coord notes/wal
 - t2's cases: the bar in the frame z (1,1,1), x (1,-1,0), A+D at X -10 and -8 removes 310 (was 150, D given back); the two-walls profile at X -10 / -8 / -14 removes 300 (was 210 / 150 / 300). Tests `wall_foot_setting::a_turned_bar_s_column_gives_back_no_other_pick_s_cut`, `wall_foot_setting::two_picks_stopped_on_two_walls_each_keep_their_own_cut` (both orders, volume to 1e-9, D's cut Outside, the triangles under each wall Inside). Kept: the pocket (`a_pocket_s_rim_chamfer_past_its_floor_follows_the_setting`), 20516 #10 (t_fillets TRUTHS), the empty carried-solid refusal.
 - Limits kept explicit: `edge_span`'s 17 readings refine the least and greatest by a golden-section search in the bracket of the best reading, which assumes one extremum there (true for a circle or conic rim read at 16 spans over at most a turn; a NURBS rim with two extrema within a span, or an extremum outside the best reading's bracket, gives a short span). `reaches_past` reads the cut's triangle at 17 x 15 points: it finds a cut point in the wall outside the column, it cannot certify that a trimmed cone's column holds the whole cut between the points. Both are sampled filters with no Prove arm.
 - pin-shape: none (beyond the pin: the pin cuts under). sampled: none new. retries: none. slow-downs: per pick, one separating-axis test per column foot; per column, one per pair of columns (shared wall) and per other band; the Booleans are as before. Not measured.
+
+## PF5612 as built (12-19, area-wall-foot-10 slice 2: t2's 1218zzEQ)
+
+- A band's span along its edge is now the cut's span. Before, it was the edge's length plus a band's width either side, so an oblique end carried the cut past the band: D on the bar clipped to `z <= 8 + 2(x - X)` ends at z = 8, but cuts up to z = 16, and A's column gave back `(8 - 4)^3/24` (232.667 for 235.333).
+- `cut_band` is read wherever a band can let material back: `less_others` (the other bands cut out of a return, and the protected-band conflict) and the box-below refusal. The contact decision (a pick's own columns, `reaches_past`'s picks) still reads `band_of`, unchanged.
+- `cut_band`, at each end of an edge straight between planes:
+  - `end_reach`: the end plane's height along the edge, taken at the three corners of the section triangle (it is affine there). Read only where the end is known to trim the whole section. That means no other picked edge at the vertex, and one face there besides the edge's two. That face must be a plane bounded by one convex loop of lines, and each corner's image must lie on that loop, so the image triangle lies in the face.
+  - Otherwise: the part's whole extent along the edge, from its box (the cut lies in the part).
+  - Then the band's width past that. The band is never shorter than before.
+- Test `wall_foot_setting::an_oblique_end_s_cut_past_its_edge_is_not_given_back`:
+  - X -8 and -10 at slope 2: A 150, D 256/3, A+D 235.333 in both orders.
+  - X -6 at slope 1.5: D 80, A+D 230.
+  - Every case is sound; the point (X+3, 0.5, 13 - 2(2 - s)) is Outside.
+  - With the bound turned off it gives 232.667, t2's figure. A debug run showed D reading the plane bound (span to 16 / 14).
+- Limits:
+  - A band in the world frame (a curved edge, a law) is not extended along its edge.
+  - An unresolved end reaches through the part's whole extent. That can make the return refuse where it meets a protected band (a refusal, never a wrong return).
+  - The 17-point extremum and the 17 x 15 cone coverage are unchanged and sampled.
+- retries: none. slow-downs: per pick end, one face loop scan. Not measured.

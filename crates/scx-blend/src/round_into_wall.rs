@@ -76,7 +76,7 @@ use scx_surface::Surface;
 use crate::carry_on::{Wedge, concave_edge, own, stopped, stops, wedge};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
 use crate::insert::{Blended, InsertError, MadeFace};
-use crate::past_opening::{edge_middle, edges_through, faces_of, op, prism, then};
+use crate::past_opening::{edge_middle, edges_through, faces_at, faces_of, op, prism, then};
 use crate::{BlendAsk, BlendOptions, CornerAt, EdgeOverflow, SetBack, Size, WallFoot};
 
 /// How far past a picked edge, in blend sizes, a wall's foot can be for the blend to run into
@@ -1718,6 +1718,129 @@ fn band_of(body: &Brep, p: &Pick, section: Option<&(Wedge, [f64; 2])>, grow: f64
     Boxed::world(&body.edge(p.edge)?.bounding_box()?.expanded(grow)?)
 }
 
+/// How far along its edge the cut of section `(w, backs)` reaches past the edge's end at
+/// vertex `v` (`base` its point, `t` the edge's unit direction from start to end): the end
+/// face's plane height over the section triangle, affine on it, so taken at its three
+/// corners (t2's 1218zzEQ: an oblique end carries the cut past the edge's end). Read only
+/// where the end is known to trim the whole section: no other picked edge at `v`, one face
+/// at `v` besides the edge's two, a plane bounded by one convex loop of lines, and each
+/// corner's image on the plane on that loop (the image triangle then lies in the face).
+/// `None` otherwise.
+fn end_reach(
+    body: &Brep,
+    w: &Wedge,
+    backs: [f64; 2],
+    v: VertexId,
+    base: Point3,
+    t: Vec3,
+    picked: &[EdgeId],
+    tol: f64,
+) -> Option<[f64; 2]> {
+    let vx = body.vertex(v)?;
+    if vx
+        .edges()
+        .any(|e| e.id() != w.edge && picked.contains(&e.id()))
+    {
+        return None;
+    }
+    let ends: Vec<FaceId> = faces_at(body, v)
+        .into_iter()
+        .filter(|f| !w.faces.contains(f))
+        .collect();
+    let [end] = ends.as_slice() else {
+        return None;
+    };
+    let plane = scx_bodyq::outward_plane(body, *end).ok()?;
+    let (o, n) = (plane.point, plane.outward);
+    let d = n.dot(t);
+    if d == 0.0 || !d.is_finite() {
+        return None;
+    }
+    // the loop's segments, each a line
+    let face = body.face(*end)?;
+    if face.loops().count() != 1 {
+        return None;
+    }
+    let mut segs = Vec::new();
+    for u in face.loops().flat_map(scx_brep::Loop::uses) {
+        let e = u.edge();
+        let EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        } = e.shape()
+        else {
+            return None;
+        };
+        segs.push((
+            edge_point(body, e.id(), 0.0)?,
+            edge_point(body, e.id(), 1.0)?,
+        ));
+    }
+    // convex: every end of the loop on the face's side of each segment's line
+    let pts: Vec<Point3> = segs.iter().flat_map(|&(a, b)| [a, b]).collect();
+    for &(a, b) in &segs {
+        let side = |p: Point3| (b - a).cross(p - a).dot(n);
+        let (lo, hi) = pts.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), &p| {
+            let s = side(p);
+            (lo.min(s), hi.max(s))
+        });
+        let len = (b - a).length();
+        if lo < -tol * len && hi > tol * len {
+            return None;
+        }
+    }
+    let on_loop = |x: Point3| {
+        segs.iter().any(|&(a, b)| {
+            let ab = b - a;
+            let s = ((x - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+            (a + ab * s - x).length() <= tol
+        })
+    };
+    let mut out = [f64::INFINITY, f64::NEG_INFINITY];
+    for q in [Vec3::ZERO, w.into[0] * backs[0], w.into[1] * backs[1]] {
+        let h = n.dot(o - (base + q)) / d;
+        if !h.is_finite() || !on_loop(base + q + t * h) {
+            return None;
+        }
+        out = [out[0].min(h), out[1].max(h)];
+    }
+    Some(out)
+}
+
+/// A pick's band for what its cut can take (t2's 1218zzEQ): the band `band` in its edge's
+/// frame (`section` some) with its span along the edge carried to the cut's own reach at each
+/// end, [`end_reach`] where the end is known to trim the section, else through the part's
+/// whole extent along the edge (the cut lies in the part), and `grow` past that. A band in
+/// the world's frame (a curved edge, a law) is kept as it is. Never shorter than `band`; the
+/// contact decision ([`band_of`]) does not read it.
+fn cut_band(
+    body: &Brep,
+    band: Boxed,
+    section: Option<&(Wedge, [f64; 2])>,
+    grow: f64,
+    picked: &[EdgeId],
+    tol: f64,
+) -> Option<Boxed> {
+    let Some((w, backs)) = section else {
+        return Some(band);
+    };
+    let (len, t) = (w.end - w.start).length_and_unit()?;
+    let t: Vec3 = t.into();
+    let along = body.bounding_box()?.corners().map(|c| (c - w.start).dot(t));
+    let whole = [
+        along.iter().copied().fold(f64::INFINITY, f64::min),
+        along.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    ];
+    let lo = end_reach(body, w, *backs, w.vertices[0], w.start, t, picked, tol)
+        .map_or(whole[0], |r| r[0]);
+    let hi = end_reach(body, w, *backs, w.vertices[1], w.end, t, picked, tol)
+        .map_or(whole[1], |r| len + r[1]);
+    let mut out = band;
+    out.lo.z = out.lo.z.min(lo - grow);
+    out.hi.z = out.hi.z.max(hi + grow);
+    Some(out)
+}
+
 /// A foot's hull: its segment where it is a line, else its world box.
 fn foot_hull(body: &Brep, g: EdgeId) -> Option<Hull> {
     let edge = body.edge(g)?;
@@ -1984,6 +2107,9 @@ pub(crate) fn blend_into_walls(
     let tolerance = columns.iter().map(|c| c.tolerance).fold(0.0_f64, f64::max);
     let mut bands = Vec::with_capacity(each.len());
     let mut sections = Vec::with_capacity(each.len());
+    // what each cut can take, for every read that can let material back (t2's 1218zzEQ);
+    // `bands` stays the contact decision's
+    let mut cut_bands = Vec::with_capacity(each.len());
     for p in &each {
         let Some(ask) = asks.get(p.ask) else {
             return Ok(None);
@@ -1993,8 +2119,19 @@ pub(crate) fn blend_into_walls(
         let Some(band) = band_of(body, p, section.as_ref(), reach + tolerance) else {
             return Ok(None);
         };
+        let Some(cut) = cut_band(
+            body,
+            band,
+            section.as_ref(),
+            reach + tolerance,
+            &picked,
+            tolerance,
+        ) else {
+            return Ok(None);
+        };
         sections.push(section);
         bands.push(band);
+        cut_bands.push(cut);
     }
     let mut mids = Vec::with_capacity(picked.len());
     for &e in &picked {
@@ -2054,7 +2191,7 @@ pub(crate) fn blend_into_walls(
             .map(|on| on.iter().any(|&j| j == ci || one.get(j) == Some(&true)))
             .collect();
         let pick = |want: bool| -> Vec<Boxed> {
-            bands
+            cut_bands
                 .iter()
                 .zip(&holds)
                 .filter(|&(_, &h)| h == want)

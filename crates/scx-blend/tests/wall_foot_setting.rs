@@ -635,3 +635,68 @@ fn two_picks_stopped_on_two_walls_each_keep_their_own_cut() {
         }
     }
 }
+
+/// t2's 1218zzEQ: an oblique end carries D's cut past its edge. The bar of
+/// [`a_column_under_a_wall_gives_back_no_other_pick_s_cut`] clipped to `z <= 8 + s (x - X)`
+/// (a prism in the frame z -Y, x X, subtracted): D at (X, 0) now ends at z = 8, but its cut,
+/// with u = x - X, takes `0 <= u <= 4, 0 <= y <= 4 - u, 0 <= z <= 8 + s u`, so
+/// `int_0^4 (4 - u)(8 + s u) du = 64 + 32 s / 3` (256/3 at s 2), up to z = 8 + 4 s. A takes
+/// 150 as before; the cuts are disjoint. Before, D's band ended a band's width past the
+/// edge's end (z 12) and A's column, reaching back over D's cut, gave back the cut past it,
+/// (8 - 4)^3 / 24 at s 2 ((X+3, 0.5, 13) Inside). Both singles, both orders, X -8 and -10 at
+/// slope 2, X -6 at 1.5 (230).
+#[test]
+fn an_oblique_end_s_cut_past_its_edge_is_not_given_back() {
+    for (x, s) in [(-8.0, 2.0), (-10.0, 2.0), (-6.0, 1.5)] {
+        let bar = extrude_xy(
+            polygon(&[
+                [x, 0.0],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [7.0, 5.0],
+                [7.0, 20.0],
+                [x, 20.0],
+            ]),
+            vec![],
+            0.0,
+            20.0,
+        );
+        let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let clip = extrude_in(
+            &f,
+            polygon(&[
+                [x - 3.0, 8.0 - 3.0 * s],
+                [x + 20.0, 8.0 + 20.0 * s],
+                [x + 20.0, 100.0],
+                [x - 3.0, 100.0],
+            ]),
+            vec![],
+            -25.0,
+            5.0,
+        );
+        let part = cut(&bar, &clip);
+        let whole = vol(&part);
+        let a = edge_at(&part, [10.0, 5.0, 10.0]);
+        let d = edge_at(&part, [x, 0.0, 4.0]);
+        let takes_d = 64.0 + 32.0 * s / 3.0;
+        for (edges, takes) in [
+            (vec![a], 150.0),
+            (vec![d], takes_d),
+            (vec![a, d], 150.0 + takes_d),
+            (vec![d, a], 150.0 + takes_d),
+        ] {
+            let case = format!("oblique X {x} slope {s} {edges:?}");
+            let got = chamfer(&part, &edges, 4.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &got);
+            let v = whole - vol(&got);
+            assert!(rel(v, takes) < 1e-9, "{case}: removes {v} against {takes}");
+            if edges.contains(&d) {
+                assert_eq!(
+                    classify(&got, [x + 3.0, 0.5, 13.0 - 2.0 * (2.0 - s)]),
+                    Where::Outside,
+                    "{case}: D's cut past its edge is not given back"
+                );
+            }
+        }
+    }
+}
