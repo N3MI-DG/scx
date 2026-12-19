@@ -460,11 +460,16 @@ fn taper_bind(blend: &Blend, c: Vec3, uv: [Point2; 2], shorts: [f64; 2]) -> Opti
     let (p1, m1) = at(s1, k1)?;
     let (p2, m2) = at(s2, k2)?;
     let [h1, h2] = shorts;
-    let rho = 0.5 * ((l1.mm() - (p1 - c).length() - h1) + (l2.mm() - (p2 - c).length() - h2));
+    // each foot's own shortfall: a mean let one foot's far shortfall (a start well along the
+    // run) pick the taper where neither foot's face limits the chord at the root
+    let rho = [
+        l1.mm() - (p1 - c).length() - h1,
+        l2.mm() - (p2 - c).length() - h2,
+    ];
     let g = [(p2 - p1).dot(m1), (p1 - p2).dot(m2)];
-    let [g1, g2] = g;
-    let (bind, least) = if g2 < g1 { (1, g2) } else { (0, g1) };
-    (least < rho).then_some(bind)
+    let [o1, o2] = [g[0] - rho[0], g[1] - rho[1]];
+    let (bind, least) = if o2 < o1 { (1, o2) } else { (0, o1) };
+    (least < 0.0).then_some(bind)
 }
 
 /// The length along the section from the spine's point `c` over the face rolled off (`lead`) to its
@@ -927,7 +932,8 @@ fn root_near(
                 short: [short1, short2],
                 bind,
             };
-            let v = system(&a, &b, at, c, d);
+            let mut v = system(&a, &b, at, c, d);
+            tapered_columns(&mut v.columns, [(&a, g1, 0), (&b, g2, 2)], [d1, d2]);
             return Ok(value_finite(&v).then_some((v.f, v.columns)));
         }
         let (h1, h2) = (d1 - short1, d2 - short2);
@@ -942,6 +948,26 @@ fn root_near(
         return Err(StationError::NoSection { t, support });
     }
     root.ok_or(StationError::Undecided { t, residual: None })
+}
+
+/// The held lengths' change with the feet in [`tapered`]'s Jacobian (row `PF5703`, as
+/// [`held_columns`] for [`chords`]): the fraction's row `L_1 d_2 - L_2 d_1` reads each length
+/// `L_k`'s whole gradient `g_k` in its foot's point ([`held_lengths`]), not its straight
+/// distance's alone, `d_2 g_1 . dF_1 - d_1 g_2 . dF_2`. Without it the taper's Newton held the
+/// sections' excess fixed over a step, and from a start well along a bending section did not
+/// settle.
+fn tapered_columns(
+    columns: &mut [[f64; 4]; 4],
+    feet: [(&Foot<f64>, Vec3, usize); 2],
+    [d1, d2]: [f64; 2],
+) {
+    for ((foot, g, k), w) in feet.into_iter().zip([d2, -d1]) {
+        for (j, s) in [(k, foot.su), (k + 1, foot.sv)] {
+            if let Some(entry) = columns.get_mut(j).and_then(|col| col.get_mut(1)) {
+                *entry = w * g.dot(s);
+            }
+        }
+    }
 }
 
 /// The held distances' change with the feet in [`chords`]' Jacobian `columns` (row `PF5609`):
