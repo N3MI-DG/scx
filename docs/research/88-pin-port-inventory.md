@@ -140257,6 +140257,9 @@ split every span to the resolution (137,437 spans tested to depth 11 at r 0.5, 9
   a quarter: weight 2.34 and the first span 0.48 off the wave's height with an error of 0.19 (t2's repro). Every
   weight is now also checked at most 1.18 (the bound's assumption), else `None` (the target keeps the face's pieces
   whole: the conservative route). More than a turn, no length or values not finite: `None` as before.
+- t2 zzGQ (non-blocking): more than a turn is checked on the input's own width, `hi - lo` against `2 pi` with 8 ulps of
+  the turn for rounding, before `Arcs::fits` (whose slack grows with the arc parameter, so at a start of 1e14 it let
+  `t = 0..7` through as five spans).
 - Tests: `a_wave_s_rational_spans_hold_it` (ordinary and reversed waves), `a_far_wave_s_spans_are_cut_at_every_break`
   (t2's repro at a turn of 1e-3 and at a turn of 1 with amplitude 100: a span per break plus one, both ends within the
   error, weights at most 1.18), the bodyq trim test reads the error (0 for NURBS forms), the un-ignored leaning test.

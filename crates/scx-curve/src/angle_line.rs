@@ -470,11 +470,20 @@ impl AngleWave2 {
     /// bound it, `Along::tau_shift`), and the angle moves `v` by at most
     /// `|dv / du| <= 1.66 (|c| + |d|) / L` times that. Twice both is carried, as the bound of
     /// every homogeneous coordinate and of the point's. `None` for an extent of no length or
-    /// more than a turn, a weight past 1.18 (a far range's rounding), or values not finite.
+    /// more than a turn (`hi - lo` past `2 pi` by more than 8 ulps of it), a weight past 1.18
+    /// (a far range's rounding), or values not finite.
     /// The spans are cut at every break of the arcs strictly inside.
     #[must_use]
     pub fn rational_spans(&self, lo: f64, hi: f64) -> Option<(Vec<RationalSpan>, f64)> {
         if lo.partial_cmp(&hi) != Some(core::cmp::Ordering::Less) {
+            return None;
+        }
+        // At most a turn of the angle (`t` is the angle's own measure), by `hi - lo` against
+        // the turn with a few ulps of the turn for its rounding: not by `Arcs::fits` alone,
+        // whose slack grows with the size of the arc parameter, so far out it admits more
+        // than a turn (zzGQ: 7 at a start of 1e14). A far range whose own rounding puts its
+        // width past that is declined too (the face stays untrimmed).
+        if hi - lo > 2.0 * core::f64::consts::PI * (1.0 + 8.0 * f64::EPSILON) {
             return None;
         }
         let s = self.sense.sign();
@@ -878,6 +887,8 @@ mod tests {
             for span in &spans {
                 assert!(span.iter().all(|&(_, w)| w > 0.0 && w <= W_MOST));
             }
+            // (zzGQ: past a turn, here 7, is declined however far out the arcs' slack reaches)
+            assert!(w.rational_spans(0.0, 7.0).is_none());
         }
     }
 
