@@ -3263,16 +3263,16 @@ fn fixed_ball(
     if walls.iter().any(Option::is_some) {
         return None;
     }
-    let (k, cy) = match on {
-        [Surface::Plane(_), Surface::Cylinder(cy)] => (0, cy),
-        [Surface::Cylinder(cy), Surface::Plane(_)] => (1, cy),
+    let [a, b] = *feet;
+    let (k, cy, plane, wall) = match on {
+        [Surface::Plane(_), Surface::Cylinder(cy)] => (0, cy, a, b),
+        [Surface::Cylinder(cy), Surface::Plane(_)] => (1, cy, b, a),
         _ => return None,
     };
     let big = cy.radius().mm();
     let exact = 1e-12 * big.max(r);
     let from_axis = |v: Vec3| t.radius + v.dot(x0);
     let on_ball = |f: Vec3| ((f - c).length() - r).abs() <= exact;
-    let (plane, wall) = (feet[k], feet[1 - k]);
     ((big - r).abs() <= exact
         && from_axis(plane).abs() <= exact
         && from_axis(c).abs() <= exact
