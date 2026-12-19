@@ -1533,7 +1533,7 @@ impl Blend {
     /// strictly inside its own piece holds the exact foot, which is read there (also by a
     /// smooth knot: the pieces share their jet on the line only). Only where no piece holds
     /// it and some root's enclosure holds the knot is the foot held on the line, within the
-    /// pin's margin. A foot on a crease (a knot line where the support's second partials may
+    /// pin's margin; a piece whose enclosure fails is no evidence either way. A foot on a crease (a knot line where the support's second partials may
     /// differ on its two sides, which the round's centre `S + r n` reads: a face's rim, past
     /// which its support runs on as its ruled extension, the pin's G1R, or a simple knot of a
     /// quadratic support) reads each side on each piece beside it and keeps the pieces whose
@@ -1624,11 +1624,15 @@ impl Blend {
             .collect();
         let mut base = station::OFF_LINES;
         let mut moved = [0.0_f64; 4];
+        // the feet held on a crease's line: each side reads the piece it moves into (a foot
+        // whose Newton coordinate rounds to the knot but whose piece is told is not one)
+        let mut creased: Vec<(usize, f64)> = Vec::new();
         if !cand.is_empty() {
             // per candidate: below / above holds a root inside, some enclosure holds the knot
             // (and the largest such offset from it)
             let mut inside = vec![[false; 2]; cand.len()];
             let mut touch: Vec<Option<f64>> = vec![None; cand.len()];
+            let mut valid = false;
             for pick in 0..1_usize << cand.len() {
                 let mut lines = station::OFF_LINES;
                 let pieces: Vec<Approach> = (0..cand.len())
@@ -1643,8 +1647,13 @@ impl Blend {
                 for (&(i, k), &side) in cand.iter().zip(&pieces) {
                     put(&mut lines, i, side, k);
                 }
-                let offs = station::offsets_on(self, t, x, lines)
-                    .ok_or_else(|| off_piece(cand.first().and_then(|&(i, _)| support_of(i))))?;
+                // a pick whose enclosure fails is no evidence either way: a root another pick
+                // proves strictly inside its own piece is unique in its box, which lies in that
+                // piece, so the exact system has it whatever this piece's continuation does
+                let Some(offs) = station::offsets_on(self, t, x, lines) else {
+                    continue;
+                };
+                valid = true;
                 let rel: Vec<Ivl> = cand
                     .iter()
                     .map(|&(i, k)| (Ivl::from(at4(x, i)) - Ivl::from(k)) + at4i(offs, i))
@@ -1674,6 +1683,9 @@ impl Blend {
                     }
                 }
             }
+            if !valid {
+                return Err(off_piece(cand.first().and_then(|&(i, _)| support_of(i))));
+            }
             for (n, &(i, k)) in cand.iter().enumerate() {
                 let ins = inside.get(n).copied().unwrap_or([false; 2]);
                 let crease = near.get(i).copied().flatten().is_some_and(|(_, c)| c);
@@ -1683,6 +1695,9 @@ impl Blend {
                     ([false, false], Some(d)) if d <= station::on_knot(k) => {
                         if let Some(xi) = x.get_mut(i) {
                             *xi = k;
+                        }
+                        if crease {
+                            creased.push((i, k));
                         }
                         if let Some(m) = moved.get_mut(i) {
                             *m = d;
@@ -1696,14 +1711,6 @@ impl Blend {
                 }
             }
         }
-        // the feet on a crease's line: each side reads the piece it moves into
-        let creased: Vec<(usize, f64)> = cand
-            .iter()
-            .copied()
-            .filter(|&(i, k)| {
-                at4(x, i) == k && near.get(i).copied().flatten().is_some_and(|(_, c)| c)
-            })
-            .collect();
         let side = |s: Approach| -> Result<SideRead, StationError> {
             let sign = match s {
                 Approach::Above => 1.0,
