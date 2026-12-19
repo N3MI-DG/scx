@@ -1,9 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! The solidcore side (PF5719, Brett: the pin's result beside scx's): the case at the same
 //! point and mode built on the pinned solidcore by `scx-lab-pin` (PF5730), read from its JSON
-//! line, never by linking it. Natively the viewer runs that program (`SCX_LAB_PIN` names it);
-//! in the browser the page asks the site's server (`./pin?case=..`), which runs it on the
-//! host. Either way the answer is the comparison's one JSON line with both bodies' records
+//! line, never by linking it. In the browser the page asks the site's server
+//! (`./pin?case=..`), which runs it on the host. Natively ([`Source`]) the viewer asks such a
+//! server too (`SCX_LAB_SERVER`, else the `server.txt` beside the program: the Windows zip's),
+//! through the system's `curl`, so no solidcore code ships with it; or, in a private build
+//! only, runs the program itself (`SCX_LAB_PIN`). Either way the answer is the comparison's one JSON line with both bodies' records
 //! (`--bodies`); the pin's body is drawn from its record, and the two sides' numbers are set
 //! out in [`rows`], a row marked where they differ.
 
@@ -520,50 +522,128 @@ pub struct PinRunner {
 #[cfg(not(target_arch = "wasm32"))]
 type Ask = (u64, String, &'static str, Point, Mode);
 
-/// The program natively run for the solidcore side.
+/// Where the native viewer gets the solidcore side.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn program() -> Option<std::path::PathBuf> {
-    std::env::var_os("SCX_LAB_PIN").map(std::path::PathBuf::from)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// A lab server's root (`https://host:port`), asked `GET pin?..` ([`query`]) through the
+    /// system's `curl` (on Windows 10 and 11, `curl.exe` comes with the system).
+    Server(String),
+    /// `scx-lab-pin`, run here on a temporary copy of the case: for a private build beside a
+    /// pin checkout, never for one that is handed out.
+    Program(std::path::PathBuf),
+}
+
+/// The native viewer's solidcore side: `SCX_LAB_PIN` (a program), else `SCX_LAB_SERVER`, else
+/// the first line of `server.txt` beside the program; none: no solidcore side.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn source() -> Option<Source> {
+    if let Some(p) = std::env::var_os("SCX_LAB_PIN") {
+        return Some(Source::Program(p.into()));
+    }
+    let named = std::env::var("SCX_LAB_SERVER").ok().or_else(|| {
+        let exe = std::env::current_exe().ok()?;
+        std::fs::read_to_string(exe.parent()?.join("server.txt")).ok()
+    })?;
+    server_of(&named).map(Source::Server)
+}
+
+/// A server's root from the text naming it: its first line, trimmed, `http://` or `https://`
+/// and plain URL characters only (it goes to curl as one argument; never a shell).
+#[must_use]
+pub fn server_of(text: &str) -> Option<String> {
+    let line = text.lines().next()?.trim().trim_end_matches('/');
+    let plain = line
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".-:/_[]".contains(&b));
+    (plain && (line.starts_with("https://") || line.starts_with("http://")))
+        .then(|| line.to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_native(
     asks: &std::sync::mpsc::Receiver<Ask>,
-    req: Ask,
+    req: &Ask,
 ) -> Result<(PinDone, Option<Ask>), String> {
-    let bin = program().ok_or("set SCX_LAB_PIN to scx-lab-pin's program to see the pin's side")?;
-    let file = std::env::temp_dir().join(format!(
-        "scx-lab-view-{}-{}.rhai",
-        std::process::id(),
-        req.0
-    ));
-    std::fs::write(&file, req.2).map_err(|e| format!("case file: {e}"))?;
-    // the script is removed however the run ends: done, superseded or not started
-    let got = run_child(asks, req, &bin, &file);
-    let _ = std::fs::remove_file(&file);
-    got
+    use std::process::Command;
+    match source().ok_or(
+        "no solidcore side: name a lab server in server.txt beside the program (or SCX_LAB_SERVER)",
+    )? {
+        Source::Server(root) => {
+            let url = format!("{root}/{}", query(&req.1, req.2, &req.3, req.4));
+            let mut curl = Command::new("curl");
+            curl.args(["-sS", "--max-time", "900", "-w", "\n%{http_code}", "--"])
+                .arg(url);
+            run_child(asks, req.0, curl, Answer::Http)
+        }
+        Source::Program(bin) => {
+            let file = std::env::temp_dir().join(format!(
+                "scx-lab-view-{}-{}.rhai",
+                std::process::id(),
+                req.0
+            ));
+            std::fs::write(&file, req.2).map_err(|e| format!("case file: {e}"))?;
+            let mut run = Command::new(bin);
+            run.arg("run").arg(&file).args(arguments(&req.3, req.4));
+            // the script is removed however the run ends: done, superseded or not started
+            let got = run_child(asks, req.0, run, Answer::Program);
+            let _ = std::fs::remove_file(&file);
+            got
+        }
+    }
 }
 
-/// Runs `bin` on the case `file` for `req`; a newer ask kills it. Both its output and its
-/// errors are read while it runs (either filling its pipe would stall it).
+/// How a child's output answers.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum Answer {
+    /// scx-lab-pin's: exit 0 or 1 with the line.
+    Program,
+    /// curl's: the server's answer, then a line with the HTTP status.
+    Http,
+}
+
+/// The comparison from curl's output: the server's body and, on its last line, the status.
+///
+/// # Errors
+///
+/// Where the server refused (the status and its reason) or the body is not the comparison.
+pub fn http_answer(out: &str) -> Result<Side, String> {
+    let (body, status) = out.rsplit_once('\n').unwrap_or(("", out));
+    match status.trim() {
+        "200" => side_of(body),
+        "000" => Err("the lab server did not answer (is the tailnet up?)".to_string()),
+        s => Err(format!("the lab server: {s} {}", body.trim())),
+    }
+}
+
+/// Runs `cmd` for ask `seq`; a newer ask kills it. Both its output and its errors are read
+/// while it runs (either filling its pipe would stall it). On Windows it gets no console
+/// window of its own.
 #[cfg(not(target_arch = "wasm32"))]
 fn run_child(
     asks: &std::sync::mpsc::Receiver<Ask>,
-    req: Ask,
-    bin: &std::path::Path,
-    file: &std::path::Path,
+    seq: u64,
+    mut cmd: std::process::Command,
+    answer: Answer,
 ) -> Result<(PinDone, Option<Ask>), String> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
-    let (seq, _, _, point, mode) = req;
-    let mut child = Command::new(bin)
-        .arg("run")
-        .arg(file)
-        .args(arguments(&point, mode))
+    use std::process::Stdio;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
+    }
+    let what = match answer {
+        Answer::Program => "scx-lab-pin",
+        Answer::Http => "curl",
+    };
+    let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("scx-lab-pin did not start: {e}"))?;
+        .map_err(|e| format!("{what} did not start: {e}"))?;
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut s = String::new();
@@ -601,9 +681,10 @@ fn run_child(
             Ok(Some(status)) => {
                 let text = out.join().unwrap_or_default();
                 let why = err.join().unwrap_or_default();
-                let side = match status.code() {
-                    Some(0 | 1) => side_of(&text).map(Box::new),
-                    c => Err(format!("scx-lab-pin exit {c:?}: {}", why.trim())),
+                let side = match (answer, status.code()) {
+                    (Answer::Program, Some(0 | 1)) => side_of(&text).map(Box::new),
+                    (Answer::Http, Some(0)) => http_answer(&text).map(Box::new),
+                    (_, c) => Err(format!("{what} exit {c:?}: {}", why.trim())),
                 };
                 return Ok((PinDone { seq, side }, None));
             }
@@ -611,7 +692,7 @@ fn run_child(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("scx-lab-pin: {e}"));
+                return Err(format!("{what}: {e}"));
             }
         }
     }
@@ -635,7 +716,7 @@ impl PinRunner {
                         req = newer;
                     }
                     let seq = req.0;
-                    let (done, newer) = run_native(&rx, req)
+                    let (done, newer) = run_native(&rx, &req)
                         .unwrap_or_else(|e| (PinDone { seq, side: Err(e) }, None));
                     if let Ok(mut i) = inbox.lock() {
                         i.push(done);
@@ -662,7 +743,6 @@ impl PinRunner {
     pub fn ask(&self, seq: u64, name: &str, source: &'static str, point: &Point, mode: Mode) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = source;
             let _ = self
                 .asks
                 .send((seq, name.to_string(), source, point.clone(), mode));
@@ -779,6 +859,24 @@ mod tests {
         // FNV-1a 64 of nothing and of "a" (the server's script_mark gives the same)
         assert_eq!(script_mark(""), "cbf29ce484222325");
         assert_eq!(script_mark("a"), "af63dc4c8601ec8c");
+    }
+
+    #[test]
+    fn a_servers_answer_reads_its_status_and_a_server_is_named_plainly() {
+        assert!(http_answer("{\"pin\":{},\"scx\":{}}\n200").is_ok());
+        assert_eq!(
+            http_answer("superseded by a newer request\n409")
+                .err()
+                .as_deref(),
+            Some("the lab server: 409 superseded by a newer request")
+        );
+        assert!(http_answer("\n000").is_err_and(|e| e.contains("did not answer")));
+        assert_eq!(
+            server_of("https://lab.example:8444/\r\nmore").as_deref(),
+            Some("https://lab.example:8444")
+        );
+        assert_eq!(server_of("lab.example:8444"), None);
+        assert_eq!(server_of("https://x/ ; rm"), None);
     }
 
     fn a_side() -> Box<Side> {
