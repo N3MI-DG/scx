@@ -35,6 +35,7 @@ use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, Entity, FaceId, Origin};
 use scx_num::units::Length;
+use scx_planar::{LoopId, PlanarError, Region};
 use scx_surface::Surface;
 
 use crate::by_shell::{cavities, cavity_solid, outer};
@@ -63,14 +64,65 @@ fn one_inward(asks: &[(FaceId, Length)]) -> Option<f64> {
         .then_some(d)
 }
 
+/// The gate checks a plane face's loops before it asks pairs of faces. Where the
+/// rim of a hole crosses the outer rim, the refusal therefore names the plane
+/// alone. Read the proved crossing on it: [`crate::join::plane_loops`] emits one
+/// segment per use, in order, and the region names them before any reversal.
+/// The walls across those two uses meet at the crossing.
+fn across_rims(done: &Done<Offset>, f: FaceId) -> Option<[FaceId; 2]> {
+    let face = done.body.face(f)?;
+    let Surface::Plane(pl) = face.surface() else {
+        return None;
+    };
+    let fr = pl.frame();
+    let mut loops =
+        crate::join::plane_loops(face, fr.origin(), fr.x().as_vec(), fr.y().as_vec())?.into_iter();
+    let Err(PlanarError::Crossing { a, b }) =
+        Region::new(loops.next()?, loops.collect(), done.body.resolution())
+    else {
+        return None;
+    };
+    let (LoopId::Outer, LoopId::Hole(i)) = (a.in_loop, b.in_loop) else {
+        return None;
+    };
+    let wall = |k: usize, j: usize| {
+        let u = face.record().loops.get(k)?.uses.get(j)?;
+        let edge = done.body.edge(u.edge)?;
+        if edge.fins().len() != 2 {
+            return None;
+        }
+        let other = edge.fins().find(|fin| fin.face != f)?.face;
+        match offset_origins(&done.changes, Entity::Face(other)).as_slice() {
+            [Origin::Offset(Entity::Face(id))] => Some(*id),
+            _ => None,
+        }
+    };
+    Some([wall(0, a.segment)?, wall(i + 1, b.segment)?])
+}
+
 /// Whether `refused` is the gate's crossing of an asked face with a face that shares no edge
 /// with it (the pin's `detect_breakthrough` on the stitched offset).
-fn breaks_through(body: &Brep, asked: &BTreeSet<FaceId>, refused: &OffsetError) -> bool {
+fn breaks_through(
+    body: &Brep,
+    asked: &BTreeSet<FaceId>,
+    done: &Done<Offset>,
+    refused: &OffsetError,
+) -> bool {
     let OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) = refused else {
         return false;
     };
-    let [a, b] = faces[..] else {
-        return false;
+    let [a, b] = match faces[..] {
+        [a, b] => [a, b],
+        [f] => {
+            let Some([outer, hole]) = across_rims(done, f) else {
+                return false;
+            };
+            return asked.contains(&hole)
+                && !asked.contains(&outer)
+                && body.face(outer).is_some()
+                && !beside(body, hole).contains(&outer);
+        }
+        _ => return false,
     };
     (asked.contains(&a) && !beside(body, a).contains(&b))
         || (asked.contains(&b) && !beside(body, b).contains(&a))
@@ -86,6 +138,7 @@ fn breaks_through(body: &Brep, asked: &BTreeSet<FaceId>, refused: &OffsetError) 
 pub(crate) fn opened(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    done: &Done<Offset>,
     refused: &OffsetError,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
@@ -97,7 +150,7 @@ pub(crate) fn opened(
         body.face(f)
             .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)))
     });
-    if !curved || !breaks_through(body, &asked, refused) {
+    if !curved || !breaks_through(body, &asked, done, refused) {
         return Ok(None);
     }
     let out = Length::from_mm(-d);

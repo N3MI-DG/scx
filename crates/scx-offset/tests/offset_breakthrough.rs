@@ -216,3 +216,45 @@ fn the_opened_pocket_names_its_ball_as_the_offset_of_the_face_asked() {
     });
     assert!(named, "{:?}", done.changes.faces);
 }
+
+/// Two through holes widen through the same side of a plate in one offset. The
+/// gate sees the holes cross the top and bottom outlines before it asks pairs
+/// of walls. The third hole, away from the edge, stays at its original radius.
+#[test]
+fn through_holes_open_together_at_the_edge() {
+    use crate::sc_b11::{at, circle, extrude_in, polygon};
+    use scx_num::fmath::acos;
+
+    let rim = polygon(&[[0., 0.], [8., 0.], [8., 4.], [0., 4.]]);
+    let holes = [[0.4, 1.], [0.4, 3.], [5., 2.]]
+        .map(|c| circle(c, 0.3))
+        .to_vec();
+    let plate = extrude_in(&at([0.; 3]), rim, holes, 0., 2.);
+    let walls = [1., 3.].map(|y| face_at(&plate, [0.4, y + 0.3, 1.]));
+    let grow = |d: f64| {
+        let asks = walls.map(|f| (f, mm(-d)));
+        with_cx(|cx| offset_faces(&plate, &asks, Join::Extend, cx))
+    };
+    assert!(matches!(
+        grow(0.1),
+        Err(scx_offset::OffsetError::WallsTouch { .. })
+    ));
+    let done = grow(0.2).unwrap();
+    let opened = done.body;
+    for wall in walls {
+        let origin = scx_brep::Origin::Offset(scx_brep::Entity::Face(wall));
+        assert!(opened.faces().any(|f| {
+            matches!(f.surface(), scx_surface::Surface::Cylinder(_))
+                && done
+                    .changes
+                    .faces
+                    .origins(f.id())
+                    .is_some_and(|os| os.contains(origin))
+        }));
+    }
+    sound("two holes through the side", &opened);
+    let (r, x) = (0.5_f64, 0.4_f64);
+    let inside = r * r * acos(-x / r) + x * (r * r - x * x).sqrt();
+    let expected = 2. * (32. - 2. * inside - PI * 0.3 * 0.3);
+    assert!((vol(&opened) - expected).abs() < 1e-9);
+}
