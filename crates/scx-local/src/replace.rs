@@ -2529,6 +2529,71 @@ pub(crate) const fn is_analytic(s: &Surface) -> bool {
 
 const SIDES: [Approach; 2] = [Approach::Above, Approach::Above];
 
+/// Maximum distance for Cartesian plane frames. Along the normal the farthest
+/// point is at one end of the moved vertices' range. Off the normal the
+/// projection can still leave a rounding residual. Use the ends only if those
+/// residuals cannot change the maximum squared distance, in either sum order.
+fn axial_far<'a>(new: impl Iterator<Item = &'a Surface>, points: Extent3d) -> Option<f64> {
+    let axial = |a: Vec3| {
+        let v = a.map(f64::abs);
+        v == Vec3::X || v == Vec3::Y || v == Vec3::Z
+    };
+    let (lo, hi) = (points.min(), points.max());
+    let mut scale = lo.max_dimension().max(hi.max_dimension()).max(1.0);
+    let mut far = 0.0_f64;
+    for s in new {
+        let Surface::Plane(plane) = s else {
+            return None;
+        };
+        let frame = plane.frame();
+        let (x, y, o) = (*frame.x(), *frame.y(), frame.origin());
+        if !axial(x) || !axial(y) {
+            return None;
+        }
+        let (a, b, c) = if x.x == 0.0 && y.x == 0.0 {
+            (lo.x, hi.x, o.x)
+        } else if x.y == 0.0 && y.y == 0.0 {
+            (lo.y, hi.y, o.y)
+        } else {
+            (lo.z, hi.z, o.z)
+        };
+        scale = scale.max(o.max_dimension());
+        far = far.max((a - c).abs()).max((b - c).abs());
+    }
+    // Each tangential residual is p - (o + (p - o)). All three
+    // operations are on magnitudes below 4 * scale. The floor of 1
+    // covers subnormals. An overflowing square keeps the usual scan.
+    let e = 16.0 * f64::EPSILON * scale;
+    let d = far * far;
+    (d.is_finite() && d + (e * e + e * e) == d).then(|| Vec3::new(far, 0.0, 0.0).length())
+}
+
+/// A cylinder's nearest point is on one turn, at the vertex's projected
+/// height. Bound all these feet at once, including height rounding. A
+/// cylinder or vertex can be skipped if even the farthest corner cannot
+/// raise the maximum. Use the same coordinate differences, squares and
+/// square root as in the actual distance.
+fn cylinder_far<'a>(new: impl Iterator<Item = &'a Surface>, points: &[Point3]) -> Option<f64> {
+    let b = Extent3d::hull(points.iter().copied())?;
+    let mut far = 0.0_f64;
+    for s in new {
+        let Surface::Cylinder(c) = s else { return None };
+        let h = c.foot_height_over(&b, 0.0);
+        let uv = Extent2d::from_bounds(0.0, h.lo, c.arcs().length(), h.hi)?;
+        let feet = s.box_over_whole_arcs(uv)?;
+        let (a, z) = (b.max() - feet.min(), feet.max() - b.min());
+        if Vec3::new(a.x.max(z.x), a.y.max(z.y), a.z.max(z.z)).length() <= far {
+            continue;
+        }
+        for &p in points {
+            if feet.max_distance_to_point(p) > far {
+                far = far.max(c.invert(p, None).foot().distance);
+            }
+        }
+    }
+    Some(far)
+}
+
 impl Work<'_, '_> {
     /// Whether the carry moves face `f`.
     fn carries_face(&self, f: FaceId) -> bool {
@@ -3355,6 +3420,51 @@ impl Work<'_, '_> {
         }
     }
 
+    /// Farthest of the moving vertices from any new surface. Plane and
+    /// cylinder inversions are closed forms, with no search budget.
+    fn group_far(&self, moved: &BTreeSet<VertexId>) -> Option<f64> {
+        if self.new.len() < 2 || moved.len() < 2 {
+            return None;
+        }
+        let points = moved
+            .iter()
+            .map(|&v| self.body.vertex(v).map(scx_brep::Vertex::point));
+        match self.new.values().next()? {
+            Surface::Plane(_) => {
+                let b = points
+                    .collect::<Option<scx_num::extent3d::Hull3d>>()?
+                    .finish()?;
+                axial_far(self.new.values(), b)
+            }
+            // Amortize an interval evaluation of four arcs over many feet.
+            Surface::Cylinder(_)
+                if moved.len() >= 64
+                    && self.new.values().all(|s| matches!(s, Surface::Cylinder(_))) =>
+            {
+                cylinder_far(self.new.values(), &points.collect::<Option<Vec<_>>>()?)
+            }
+            _ => None,
+        }
+    }
+
+    /// The work box's extension beyond the body diagonal uses all
+    /// pairs unless the same maximum follows from the group's bounds.
+    fn farthest(&mut self, moved: &BTreeSet<VertexId>) -> Result<f64, LocalError> {
+        if let Some(far) = self.group_far(moved) {
+            return Ok(far);
+        }
+        let mut far = 0.0_f64;
+        let news: Vec<(FaceId, Surface)> = self.new.iter().map(|(f, s)| (*f, s.clone())).collect();
+        for &v in moved {
+            let p = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+            for (_, s) in &news {
+                let (_, d) = self.foot(s, p)?;
+                far = far.max(d);
+            }
+        }
+        Ok(far)
+    }
+
     /// Eight corners of the work box: the body's box grown by its diagonal and twice the
     /// farthest a moving vertex stands from a new surface of its faces. Where the body has
     /// no box (a face whose loop crosses itself, its pcurves not written, is not enclosed),
@@ -3374,15 +3484,7 @@ impl Work<'_, '_> {
             cover.ok_or(LocalDefect::NoBox)?
         };
         let (lo, hi) = (b.min(), b.max());
-        let mut far = 0.0_f64;
-        let news: Vec<(FaceId, Surface)> = self.new.iter().map(|(f, s)| (*f, s.clone())).collect();
-        for &v in moved {
-            let p = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
-            for (_, s) in &news {
-                let (_, d) = self.foot(s, p)?;
-                far = far.max(d);
-            }
-        }
+        let far = self.farthest(moved)?;
         let m = lo.distance(hi) + 2.0 * far + 1.0;
         let (lo, hi) = (
             Point3::new(lo.x - m, lo.y - m, lo.z - m),
@@ -6037,6 +6139,75 @@ mod reach_extent_tests {
     use scx_brep::op::PlainCx;
     use scx_num::frame::Frame;
     use scx_num::vector3d::Vec3;
+
+    /// Cartesian planes can face either way and their origins need not lie
+    /// inside the point box. Compare to the individual feet bit for bit.
+    #[test]
+    fn the_cartesian_work_margin_keeps_the_farthest_foot() {
+        let points = [
+            Point3::new(-3.1, 0.1, 11.6),
+            Point3::new(4.2, 12.9, -3.2),
+            Point3::new(-0.2, 9.0, 0.25),
+        ];
+        let bounds = Extent3d::hull(points).unwrap();
+        let plane = |z, x| {
+            Surface::Plane(scx_surface::Plane::new(
+                Frame::new(Point3::new(7.7, -1.6, 8.3), z, x).unwrap(),
+            ))
+        };
+        let planes = [
+            plane(Vec3::X, -Vec3::Z),
+            plane(-Vec3::Y, Vec3::X),
+            plane(Vec3::Z, Vec3::Y),
+        ];
+        let mut budget = Budget::new(0);
+        let mut want = 0.0_f64;
+        for (i, s) in planes.iter().enumerate() {
+            for p in points {
+                let inv = s.invert(p, None, None, &mut budget, &Stop::new()).unwrap();
+                want = want.max(inv.foot().distance);
+            }
+            assert_eq!(axial_far(planes.iter().take(i + 1), bounds), Some(want));
+        }
+        let tilted = plane(Vec3::Z, Vec3::new(1.0, 1.0, 0.0));
+        assert_eq!(axial_far([&tilted].into_iter(), bounds), None);
+        // With the origin far away the in-plane residual can dominate.
+        let far = Surface::Plane(scx_surface::Plane::new(
+            Frame::new(Point3::new(1e17, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        ));
+        assert_eq!(axial_far([&far].into_iter(), bounds), None);
+    }
+
+    /// A farthest foot on a group of cylinders, including points on the
+    /// axes and a tilted cylinder. Reversing the visit order changes which
+    /// bounds can prune a foot, never the answer.
+    #[test]
+    fn the_cylinders_keep_the_same_farthest_foot_in_either_order() {
+        let mut points = Vec::new();
+        let mut walls = Vec::new();
+        for i in 0..50 {
+            let at = Point3::new(f64::from(i % 10), f64::from(i / 10), -1.0);
+            let z = if i == 17 {
+                Vec3::new(0.2, 0.3, 1.0)
+            } else {
+                Vec3::Z
+            };
+            let f = Frame::new(at, z, Vec3::X).unwrap();
+            let c = scx_surface::Cylinder::new(f, Length::from_mm(0.3), Sense::Reversed).unwrap();
+            walls.push(Surface::Cylinder(c));
+            points.extend([at, at + Vec3::new(-0.2, 0.1, 2.0)]);
+        }
+        let mut want = 0.0_f64;
+        let mut budget = Budget::new(0);
+        for &p in &points {
+            for s in &walls {
+                let f = s.invert(p, None, None, &mut budget, &Stop::new()).unwrap();
+                want = want.max(f.foot().distance);
+            }
+        }
+        assert_eq!(cylinder_far(walls.iter(), &points), Some(want));
+        assert_eq!(cylinder_far(walls.iter().rev(), &points), Some(want));
+    }
 
     /// Row PF4379: a face the caller gives a margin has its section sought over its box grown
     /// by that margin (the pin's surfaces meet over their faces' domains extended by their
