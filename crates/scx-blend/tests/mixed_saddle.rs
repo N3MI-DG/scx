@@ -175,12 +175,22 @@ fn blended_named(body: &Brep, asks: &[BlendAsk], name: &str) -> (Brep, Vec<EdgeI
             .chains()
             .get(m.chain())
             .unwrap_or_else(|| panic!("{name}: face {:?} names no plan chain", m.face()));
-        assert_eq!(
-            chain.ask(),
-            m.ask(),
-            "{name}: face {:?} chain's ask",
-            m.face()
-        );
+        // the plan joins tangent edges of different asks into one chain led by its first pick's
+        // ask (row PF5591 review 1218zzB3): the chain's ask is the record's only where every
+        // link is of that one ask
+        let one_ask = chain
+            .chain()
+            .links()
+            .iter()
+            .all(|l| asks[m.ask()].edges.contains(&l.edge()));
+        if one_ask {
+            assert_eq!(
+                chain.ask(),
+                m.ask(),
+                "{name}: face {:?} chain's ask",
+                m.face()
+            );
+        }
         assert!(
             chain.chain().links().iter().any(|l| l.edge() == m.edge()),
             "{name}: face {:?} names chain {} without its edge {:?}",
@@ -718,5 +728,60 @@ fn a_corner_asked_as_one_names_each_face_by_its_own_chain() {
                 );
             }
         }
+    }
+}
+
+/// Row `PF5591` review (1218zzB3): the same corner with its top edge along x split at its
+/// middle, the two halves picked in different asks. The plan joins the tangent halves into one
+/// chain led by the first half's ask, so each face is named by the plan chain that holds its own
+/// edge (link membership alone, the pin's `origin_pick`), with its ask from its own pick; just
+/// under the thickness, where the upright keeps a sliver, in each grouping the review found
+/// misnamed, with the one-ask and one-edge-each controls.
+#[test]
+fn a_split_corner_edge_names_each_half_by_the_chain_holding_it() {
+    let r = 2.999_955;
+    let mut b = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 3.0]);
+    let top = edge_at(&b, p(5.0, 0.0, 3.0));
+    let Some(EdgeShape::Curve { interval, .. }) = b.edge(top).map(scx_brep::Edge::shape) else {
+        panic!("the top edge along x is not a curve");
+    };
+    let mut draft = b.edit();
+    draft.split_edge(top, interval.mid()).unwrap();
+    b = draft.finish(&Document::default()).unwrap().0;
+    // E1, E12, E10 and E2 of the review: the near half, the far half, the top along y, the upright
+    let e = [
+        edge_at(&b, p(2.5, 0.0, 3.0)),
+        edge_at(&b, p(7.5, 0.0, 3.0)),
+        edge_at(&b, p(0.0, 5.0, 3.0)),
+        edge_at(&b, p(0.0, 0.0, 1.5)),
+    ];
+    let want = plate_corner(10.0, 10.0, 3.0, r);
+    let groupings: [&[&[usize]]; 5] = [
+        &[&[0], &[1, 2], &[3]],
+        &[&[0, 2], &[1, 3]],
+        &[&[1], &[0, 2], &[3]],
+        &[&[0, 1, 2, 3]],
+        &[&[0], &[1], &[2], &[3]],
+    ];
+    for grouping in groupings {
+        let name = format!("split, r {r}, asks {grouping:?}");
+        let asks: Vec<BlendAsk> = grouping
+            .iter()
+            .map(|g| BlendAsk {
+                edges: g.iter().map(|&k| e[k]).collect(),
+                ..ask(e[0], r)
+            })
+            .collect();
+        let (out, named) = blended_named(&b, &asks, &name);
+        assert_clean(&out, &name);
+        assert!(
+            rel(vol(&out), want) < 1e-9,
+            "{name}: {} vs {want}",
+            vol(&out)
+        );
+        assert!(
+            e.iter().all(|x| named.contains(x)),
+            "{name}: every picked edge names a face"
+        );
     }
 }

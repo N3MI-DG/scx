@@ -8872,27 +8872,32 @@ fn saddle_first(
             }
         }
     }
-    // the plan chain of the asked edge `edge` in ask `ask`: the chain of that ask with a link
-    // along the edge (the pin's `origin_pick`), else that ask's first chain; never the chain a
-    // pass's own plan numbered (each pass plans its asks again)
-    let chain_of = |edge: EdgeId, ask: usize| {
-        let chains = plan.chains();
-        chains
+    // the plan chain holding the asked edge `edge` (the pin's `origin_pick`; as
+    // `corner::planned_of`): by link membership alone, since the plan joins tangent edges of
+    // different asks into one chain led by the first pick's ask; the ask comes from the pick
+    // itself. A bridge arc is resolved to its pair edge first (`origin`). A miss is scx's own
+    // defect (every asked edge is in the plan), never guessed from the ask or a pass's own
+    // chain number (each pass plans its asks again)
+    let chain_of = |edge: EdgeId| {
+        plan.chains()
             .iter()
-            .position(|c| c.ask() == ask && c.chain().links().iter().any(|l| l.edge() == edge))
-            .or_else(|| chains.iter().position(|c| c.ask() == ask))
+            .position(|c| c.chain().links().iter().any(|l| l.edge() == edge))
+            .ok_or(InsertError::Full)
     };
     let named = |mut m: MadeFace, places: &[usize]| {
         m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
-        m.chain = chain_of(m.edge, m.ask).unwrap_or(m.chain);
-        m
+        m.chain = chain_of(m.edge)?;
+        Ok::<_, InsertError>(m)
     };
     let Blended {
         done,
         made,
         mut fills,
     } = first;
-    let mut made: Vec<MadeFace> = made.into_iter().map(|m| named(m, &lead_places)).collect();
+    let mut made: Vec<MadeFace> = made
+        .into_iter()
+        .map(|m| named(m, &lead_places))
+        .collect::<Result<_, _>>()?;
     let (out, changes, work) = if second.is_empty() {
         (done.body, done.changes, done.report.work)
     } else {
@@ -8909,17 +8914,17 @@ fn saddle_first(
             &then.done.changes,
             &then.done.body,
         );
-        made.extend(then.made.into_iter().map(|mut m| {
+        for mut m in then.made {
             match origin.iter().find(|(piece, _, _)| *piece == m.edge) {
                 Some(&(_, asked, i)) => {
                     m.edge = asked;
                     m.ask = i;
-                    m.chain = chain_of(asked, i).unwrap_or(m.chain);
-                    m
+                    m.chain = chain_of(asked)?;
+                    made.push(m);
                 }
-                None => named(m, &places),
+                None => made.push(named(m, &places)?),
             }
-        }));
+        }
         fills.extend(then.fills);
         let changes = done.changes.then(then.done.changes, &then.done.body, |o| o);
         (
