@@ -217,8 +217,9 @@ fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId) -> Option<Carried> {
         let edge = u.edge();
         // a circle (a rim) over its exact span along the axis, its centre's height and its
         // radius times the sine of its plane's tilt either side; any other edge (a cut rim)
-        // over its box's span along the axis, which holds every extremum between readings
-        // (t2's 1218zzCP)
+        // over its curve's box's span along the axis, which holds every extremum between
+        // readings (t2's 1218zzCP); not the box grown by the edge's accuracy, whose frustum
+        // would carry the wall on past its own rim
         let [lo, hi] = match edge.shape() {
             EdgeShape::Curve {
                 curve: Curve::Circle(r),
@@ -229,7 +230,7 @@ fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId) -> Option<Carried> {
                 let d = r.radius().mm() * tilt;
                 [h - d, h + d]
             }
-            _ => edge.bounding_box()?.span_along(o, a),
+            _ => edge.curve_box()?.span_along(o, a),
         };
         c.span = [c.span[0].min(lo), c.span[1].max(hi)];
     }
