@@ -145160,3 +145160,28 @@ t2 1220zzLF on r22. The branch is one commit on current main (r5 to r23, PF5811 
   - scx-step `a_horn_or_ring_is_read_alike_however_its_axis_ratios_are_scaled`: the same through STEP, with the ring's centre at `z = 0`, `-2^-454` and `-2^-457`.
   - scx-step `a_cut_ellipsoid_with_its_seam_as_a_bound_imports_as_solidcraft_asks`: SolidCraft's third case under its importer's own options, Prove and Sample: one clean solid, no face, edge or shell turned over.
 - sampled: none. retries: none.
+
+## PF5824 as built (12-19, area-turn-cross-cost-1): a procedural face's edge gaps left to the fit under Sample
+- Cost attributed (instructions:u per import, release, debug-assertions off, one P-core; pin a04dce878a fixes on, import
+  only): the cut ellipsoid whole sc, Sample 1.893G = edge-to-face gap search 1.10G (the rim on the revolution 65 ms, the
+  seam 24 ms; CurveToNurbs search, net jets, interval products) + the shell's certified volume sign 0.64G (scx_mass
+  series) + fit 0.10G. Against the non-crossing r4 tree (0.999G): gaps +0.25G, and the sign +0.61G because PF5811's
+  inner turn makes parity turn a face, so the shell's side is certified, not estimated. The pin does the same (its
+  `shell_sign` is 44% of its import, ~0.33G) but measures no edge gap: it takes the trim fit's distance on import
+  (`Kernel::with_sampled_trim_raise`, every face it reads; a revolution on its spline form), ~0.01G
+  (`edge_face_largest_gap`).
+- Port: the bound site StepEdgeGap's Sample/Defer arm (PF3501, SD147) now takes procedural faces as well as spline
+  faces (`Assembler::gaps`), and the existing second build with gaps proved (`scx_step::build`, PF4354) covers a
+  refused or faulted body with a procedural face as it did a spline one. Seam rule, route and solid unchanged.
+- Tests: scx-step `sc_b20_step::a_sampled_cut_ellipsoid_leaves_its_revolutions_edge_gaps_to_the_fit` (whole and seam on
+  +y: Prove and Sample the same solid, volume 0.6 * 448 pi / 3 to 1e-9, area, topology, sound; Sample defers the seam's
+  and the rim's gaps, Prove none), `a_sampled_cut_ellipsoid_proves_a_rim_standing_off_its_revolution` (rim 1e-4 wide:
+  Sample is rebuilt proved, Prove's accuracies and raises, no deferral; refused Pending PcurveFit before the second build
+  covered procedural bodies).
+- Cost after: whole sc/cs Sample 0.812G (pin 0.717G, 1.13x), seam on +y sc/cs 0.779G/0.782G (pin 0.776G/0.785G, 1.00x).
+  Prove unchanged (2.09G whole, 2.02G seam). Left: the certified sign 0.64G vs the pin's ~0.33G (scx_mass engine), and
+  the Prove gap search 1.1G.
+- retries: the existing second build (PF4354, `// perf:` in build.rs) now also reaches bodies with a procedural face.
+  slow-downs: a Sample/Defer body with a procedural face that is refused or faulted is built twice (was once).
+  sampled: StepEdgeGap (assemble.rs gaps), arms prove+sample, now on procedural faces too. pin-shape: none. forgone:
+  none. splits: none. solidcore bugs: none.

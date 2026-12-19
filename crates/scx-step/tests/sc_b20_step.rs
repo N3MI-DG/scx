@@ -28,7 +28,7 @@ use scx_check::{Class, Scope};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -6084,23 +6084,7 @@ fn a_cut_ellipsoid_whose_rim_crosses_the_turns_start_imports_whole() {
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     let area = cut_spheroid_side_area() + PI * 4.0 * 2.4;
     for (what, bounds) in [("seam on +y", "sc"), ("seam on +y, the rim first", "cs")] {
-        let text = cut_ball_with_slit(&[FRAC_PI_2, 3.0 * FRAC_PI_2], bounds, false)
-            .replace(
-                "#5=SPHERICAL_SURFACE('',#4,5.)",
-                "#60=AXIS1_PLACEMENT('',#1,#2);\n#5=SURFACE_OF_REVOLUTION('',#8,#60)",
-            )
-            .replace("#8=CIRCLE('',#7,5.)", "#8=ELLIPSE('',#7,5.,3.)")
-            .replace("#11=CIRCLE('',#10,4.)", "#11=ELLIPSE('',#10,4.,2.4)")
-            .replace("5.000000000000000));", "3.));")
-            .replace(
-                "#112=EDGE_CURVE('',#101,#111,#8,.T.)",
-                "#112=EDGE_CURVE('',#101,#111,#70,.T.)",
-            )
-            .replace(
-                "#30=EDGE_LOOP",
-                "#68=DIRECTION('',(1.,0.,0.));\n#69=AXIS2_PLACEMENT_3D('',#1,#68,#6);\n\
-                 #70=ELLIPSE('',#69,5.,3.);\n#30=EDGE_LOOP",
-            );
+        let text = cut_ellipsoid_seam_on_y(bounds);
         assert!(text.contains("#70,.T.)"), "{what}: the seam moved");
         let imp = import_with(&text, &opts);
         let b = the_solid(&imp, what);
@@ -6111,4 +6095,109 @@ fn a_cut_ellipsoid_whose_rim_crosses_the_turns_start_imports_whole() {
         assert!(rel(a, area) < 1e-8, "{what}: area {a} vs {area}");
         assert_eq!(topology(what, &b.body), [2, 4, 3, 1, 1, 2], "{what}");
     }
+}
+
+/// [`a_cut_ellipsoid_whose_rim_crosses_the_turns_start_imports_whole`]'s part: the cut ellipsoid
+/// with its seam drawn on the generator turned to +y, so the rim crosses the turn's start.
+fn cut_ellipsoid_seam_on_y(bounds: &str) -> String {
+    cut_ball_with_slit(&[FRAC_PI_2, 3.0 * FRAC_PI_2], bounds, false)
+        .replace(
+            "#5=SPHERICAL_SURFACE('',#4,5.)",
+            "#60=AXIS1_PLACEMENT('',#1,#2);\n#5=SURFACE_OF_REVOLUTION('',#8,#60)",
+        )
+        .replace("#8=CIRCLE('',#7,5.)", "#8=ELLIPSE('',#7,5.,3.)")
+        .replace("#11=CIRCLE('',#10,4.)", "#11=ELLIPSE('',#10,4.,2.4)")
+        .replace("5.000000000000000));", "3.));")
+        .replace(
+            "#112=EDGE_CURVE('',#101,#111,#8,.T.)",
+            "#112=EDGE_CURVE('',#101,#111,#70,.T.)",
+        )
+        .replace(
+            "#30=EDGE_LOOP",
+            "#68=DIRECTION('',(1.,0.,0.));\n#69=AXIS2_PLACEMENT_3D('',#1,#68,#6);\n\
+             #70=ELLIPSE('',#69,5.,3.);\n#30=EDGE_LOOP",
+        )
+}
+
+/// The edges of `b` whose gap from a face was left to its fitted pcurve.
+fn left_to_fit(b: &Brep) -> usize {
+    b.edges()
+        .filter(|e| {
+            e.accuracy()
+                .is_some_and(|r| r.basis.deferred() == Some(Owed::StepEdgeGap))
+        })
+        .count()
+}
+
+/// Row PF5824 (`Owed::StepEdgeGap`): under Sample an edge's gap from a procedural face (a
+/// surface of revolution) is left to its fitted pcurve, as the pin takes the trim fit's distance
+/// on import for every face it reads, a revolution on its spline form. The proved search of the
+/// rim across the revolution's turn start was 1.1G instructions of a 1.89G import (pin 0.72G).
+/// The cut ellipsoid, whole and with its seam on +y: the sampled solid is Prove's (volume
+/// `0.6 448 pi / 3`, area, topology, sound), the seam and the rim on the revolution record the
+/// deferral, and none does under Prove.
+#[test]
+fn a_sampled_cut_ellipsoid_leaves_its_revolutions_edge_gaps_to_the_fit() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let area = cut_spheroid_side_area() + PI * 4.0 * 2.4;
+    let volume = 0.6 * 448.0 * PI / 3.0;
+    for (what, text) in [
+        ("whole", cut_ellipsoid("sc", [3.0, 4.0, 0.0], (1.0, 0.0))),
+        ("seam on +y", cut_ellipsoid_seam_on_y("sc")),
+    ] {
+        let [prove, sample] =
+            [Proofs::Prove, Proofs::Sample].map(|p| import_under(&text, &opts, p));
+        let (p, s) = (the_solid(&prove, what), the_solid(&sample, what));
+        for (mode, b) in [("prove", p), ("sample", s)] {
+            sound(what, &b.body);
+            let (v, a, _) = measure(&b.body);
+            assert!(
+                rel(v, volume) < 1e-9,
+                "{what} {mode}: volume {v} vs {volume}"
+            );
+            assert!(rel(a, area) < 1e-8, "{what} {mode}: area {a} vs {area}");
+            assert_eq!(topology(what, &b.body), [2, 4, 3, 1, 1, 2], "{what} {mode}");
+        }
+        assert_eq!(left_to_fit(&p.body), 0, "{what}");
+        assert_eq!(left_to_fit(&s.body), 2, "{what}: the seam and the rim");
+    }
+}
+
+/// Row PF5824's twin: the cut ellipsoid's rim drawn `4e-4` wide of the revolution (its axes
+/// `1e-4` of themselves long). The fit cannot place it within the zone, so the sampled body is
+/// built again with its gaps proved: the rim records the gap Prove gives it, with Prove's raise,
+/// and owes no deferral. A sampled build never keeps an edge off its procedural face.
+#[test]
+fn a_sampled_cut_ellipsoid_proves_a_rim_standing_off_its_revolution() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let wide = 1.0 + 1e-4;
+    let text = cut_ellipsoid("sc", [3.0, 4.0 * wide, 0.0], (1.0, 0.0)).replace(
+        "#11=ELLIPSE('',#10,4.,2.4)",
+        &format!("#11=ELLIPSE('',#10,{:.17},{:.17})", 4.0 * wide, 2.4 * wide),
+    );
+    assert!(
+        text.contains("#11=ELLIPSE('',#10,4.000"),
+        "the rim was not widened"
+    );
+    let [prove, sample] = [Proofs::Prove, Proofs::Sample].map(|p| import_under(&text, &opts, p));
+    let accuracies = |b: &Built| {
+        let mut a: Vec<f64> = b
+            .body
+            .edges()
+            .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()))
+            .filter(|&a| a > 0.0)
+            .collect();
+        a.sort_by(f64::total_cmp);
+        a
+    };
+    let raised = |b: &Built| b.raised.iter().map(|r| r.after).collect::<Vec<_>>();
+    let (p, s) = (the_solid(&prove, "prove"), the_solid(&sample, "sample"));
+    assert_eq!(left_to_fit(&s.body), 0);
+    assert_eq!(accuracies(s), accuracies(p));
+    assert_eq!(raised(s), raised(p));
+    let rim = accuracies(p);
+    assert!(
+        rim.iter().any(|&g| (1e-4..=4.1e-4).contains(&g)),
+        "the rim's gap: {rim:?}"
+    );
 }

@@ -89,9 +89,10 @@ mod sampled {
     use scx_num::cert::{Licence, Unproved};
 
     /// The Sample arm of the bound site `StepEdgeGap` ([`super::Assembler::gaps`], row SD147):
-    /// the edge's gap from a spline face is not searched (`false`: no proof runs), left to the
-    /// face's fitted pcurve, as the pin takes the trim fit's distance for the edge's raise on
-    /// import (`sampled_trim_raise_distance`, `Kernel::with_sampled_trim_raise`).
+    /// the edge's gap from a spline or procedural face is not searched (`false`: no proof
+    /// runs), left to the face's fitted pcurve, as the pin takes the trim fit's distance for
+    /// the edge's raise on import (`sampled_trim_raise_distance`,
+    /// `Kernel::with_sampled_trim_raise`).
     #[allow(clippy::unnecessary_wraps)] // the shape a fork's sampled arm returns (L7)
     pub(super) const fn left_to_fit(
         lic: &Licence<'_>,
@@ -332,7 +333,7 @@ pub struct Assembled {
     /// pieces' copies of the line and refuses the shell (`ShellNotConnected`) unless that
     /// links them.
     pub pieces: Vec<(u64, Vec<FaceId>)>,
-    /// Whether an edge's gap from a spline face was left to its fitted pcurve
+    /// Whether an edge's gap from a spline or procedural face was left to its fitted pcurve
     /// ([`Owed::StepEdgeGap`], [`Assembler::under`]): a build so made that is refused, or
     /// whose check finds a fault, is made again with every gap proved.
     pub left_to_fit: bool,
@@ -387,7 +388,7 @@ pub struct Assembler<'a> {
     proved_to: ProvedTo,
     /// The mode of the sites the assembly forks ([`Assembler::under`]): Prove unless asked.
     mode: Proofs,
-    /// Whether an edge's gap from a spline face was left to its fitted pcurve
+    /// Whether an edge's gap from a spline or procedural face was left to its fitted pcurve
     /// ([`Assembled::left_to_fit`]).
     left_to_fit: bool,
     /// The plan shells some of whose faces parity turned from the file's sides
@@ -531,8 +532,9 @@ impl<'a> Assembler<'a> {
     }
 
     /// This assembly with its forked sites under `proofs` (row SD147): under Defer and
-    /// Sample an edge's gap from a spline face is left to its fitted pcurve
-    /// ([`Owed::StepEdgeGap`], [`Self::gaps`]), whose bound is deferred too (row PF2830).
+    /// Sample an edge's gap from a spline or procedural face (row PF5824) is left to its
+    /// fitted pcurve ([`Owed::StepEdgeGap`], [`Self::gaps`]), whose bound is deferred too
+    /// (row PF2830).
     #[must_use]
     pub(crate) const fn under(mut self, proofs: Proofs) -> Self {
         self.mode = proofs;
@@ -552,12 +554,12 @@ impl<'a> Assembler<'a> {
         self
     }
 
-    /// Whether a face of the body is a spline's (where [`Self::gaps`] leaves an edge's gap to
-    /// the fit under Defer and Sample).
+    /// Whether a face of the body is a spline's or a procedural surface's (where
+    /// [`Self::gaps`] leaves an edge's gap to the fit under Defer and Sample, row PF5824).
     pub(crate) fn has_spline_face(&self) -> bool {
         self.faces
             .iter()
-            .any(|f| matches!(f.surface, Surface::Nurbs(_)))
+            .any(|f| matches!(f.surface, Surface::Nurbs(_) | Surface::Procedural(_)))
     }
 
     /// The body's size: the diagonal of the box of its edges (and of the whole body's
@@ -1399,9 +1401,10 @@ impl<'a> Assembler<'a> {
             .collect();
         // Each edge's gap past the zone against each face that uses it. The bound site
         // StepEdgeGap's fork (row SD147): under Defer and Sample an edge's gap from a spline
-        // face is left to the face's fitted pcurve, as the pin takes the trim fit's distance
-        // for the edge's raise on import (`Kernel::with_sampled_trim_raise`); the edge records
-        // the deferral. An edge the fit cannot then place refuses the build, which
+        // or procedural face is left to the face's fitted pcurve, as the pin takes the trim
+        // fit's distance for the edge's raise on import (`Kernel::with_sampled_trim_raise`,
+        // on every face it reads, a revolution on its spline form, row PF5824); the edge
+        // records the deferral. An edge the fit cannot then place refuses the build, which
         // `scx_step::build` runs again with the gap proved.
         let proofs = self.mode;
         let mut found: Vec<Vec<(usize, Option<f64>)>> = Vec::with_capacity(edges.len());
@@ -1419,7 +1422,12 @@ impl<'a> Assembler<'a> {
                     BoundSite::StepEdgeGap,
                     &mut (),
                     (),
-                    |(), ()| Ok::<_, core::convert::Infallible>(matches!(s, Surface::Nurbs(_))),
+                    |(), ()| {
+                        Ok::<_, core::convert::Infallible>(matches!(
+                            s,
+                            Surface::Nurbs(_) | Surface::Procedural(_)
+                        ))
+                    },
                     |(), ()| Ok(true),
                     |(), lic, ()| sampled::left_to_fit(lic),
                 );
