@@ -370,3 +370,36 @@ fn budget_and_stop_end_the_work() {
         Err(TessError::Cancelled)
     );
 }
+
+/// A partial mesh with both, one or neither face of an edge held to it.
+/// The chosen faces keep the same triangles on the same wireframe.
+#[test]
+fn the_holed_plate_keeps_the_triangles_of_adjacent_listed_faces() {
+    let body = holed(&tilted());
+    let s = spec(0.01);
+    let all = mesh_of(&body, &s);
+    let cap = body.faces().find(|f| f.loops().len() > 1).unwrap();
+    let wall = cap
+        .uses()
+        .next()
+        .unwrap()
+        .edge()
+        .fins()
+        .map(|fin| fin.face)
+        .find(|&f| f != cap.id())
+        .unwrap();
+    let ids = [wall, cap.id(), wall];
+    let part = tessellate_faces(&body, &s, &ids, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(part.positions, all.positions);
+    assert_eq!(part.edges, all.edges);
+    let listed = |m: &Mesh| {
+        m.triangles
+            .iter()
+            .zip(&m.face_of)
+            .filter(|(_, f)| ids.contains(&scx_tess::face_id(**f)))
+            .map(|(&t, &f)| (t, f))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&part).len(), part.triangles.len());
+    assert_eq!(listed(&part), listed(&all));
+}
