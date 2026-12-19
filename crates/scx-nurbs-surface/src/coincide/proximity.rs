@@ -28,8 +28,12 @@
 //! above, every rounding counted outward. The rectangles cover `A`'s domain with no gap, so a
 //! bump between samples cannot pass. The maps are found in floating point (corner feet by
 //! Gauss-Newton); a map proves nothing by itself, only the bound over it does. The same is
-//! asked from `B` to `A`, and the corners of the two domains must meet under one of the eight
-//! dihedral orientations.
+//! asked from `B` to `A`. Before either, the corners of the two domains are checked to meet
+//! under one of the eight dihedral orientations: a floating filter that picks the orientation
+//! the maps are sought under, not part of the proof. The directed proofs let a corner's
+//! nearest point be any point of the other surface, so the bound proves two-way set
+//! proximity only: no certified pairing of the corners, no identity, no corresponding trims
+//! and no orientation.
 
 use super::propose::{
     Piece, Pieces, eval_piece, find_piece_at, newton_on_piece, newton_on_piece_from,
@@ -52,8 +56,9 @@ const MAX_PROX_DEPTH: usize = 10;
 const MAX_NEWTON_ITERS: usize = 40;
 
 /// The proved bound on how far each of `a` and `b` lies from the other, where it is at most
-/// `tol` (mm): every point of `a` within it of `b` and every point of `b` within it of `a`,
-/// the corners of their domains meeting under one dihedral orientation (the pin's
+/// `tol` (mm): every point of `a` within it of `b` and every point of `b` within it of `a`
+/// (two-way set proximity, nothing more), the orientation the proofs run under chosen by a
+/// floating filter on the corners of their domains (the pin's
 /// `certify_nurbs_within_tolerance(a, b, tol, true)`). `None` where that is not proved: a
 /// tolerance not finite and positive, a net the pieces cannot read, boxes apart, no
 /// orientation whose corners meet, or a directed proof refused (a corner with no foot within
@@ -239,8 +244,10 @@ fn dihedral_domain(dom_a: [f64; 4], dom_b: [f64; 4], turn: Turn) -> Option<Affin
     })
 }
 
-/// Whether `A`'s four corners lie within `tol` of `B`'s under `turn` (the pin's
-/// `corners_match_dihedral`; corner `iv * 2 + iu`).
+/// Whether `A`'s four corners lie within `tol` of `B`'s under `turn`, read in floating point
+/// (the pin's `corners_match_dihedral`; corner `iv * 2 + iu`): a filter choosing the
+/// orientation the directed proofs run under, not a certified pairing of the corners (each
+/// directed proof lets a corner's foot be anywhere on the other surface).
 fn corners_match(ca: &[[f64; 3]; 4], cb: &[[f64; 3]; 4], turn: Turn, tol: f64) -> bool {
     (0..2).all(|iu| {
         (0..2).all(|iv| {
