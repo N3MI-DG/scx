@@ -3759,6 +3759,13 @@ struct Leg {
     /// Row PF5338: the sampled joins at a valley's change-over whose step passes the
     /// tolerance, each its joint's index in `joints` and the change-over ([`Valley`]).
     valleys: Vec<(usize, Valley)>,
+    /// Row PF5642: whether the march ended at the pin's boundary hit: a rail that left its
+    /// face stands on its support's extended domain's boundary with the step leading out
+    /// ([`Blend::clip_to_extension`]). The pin's trace of the face pair ends there and its
+    /// rollover (`ProcessRollOver`) retraces the part past the rail's exit on the face
+    /// beyond; here the roll-on past that exit does ([`roll_on`]). The leg is handed over to
+    /// it, not run out: its other rail ends as one the march carried to its end.
+    handed: bool,
 }
 
 /// How one rail's exit search read its feet along a span (ruling 12-09 on grazing touches):
@@ -7320,6 +7327,7 @@ fn march_run<R: Reach>(
                     stall: None,
                     exit_past_end: false,
                     valleys: Vec::new(),
+                    handed: false,
                 };
                 let i = usize::from(d < 0.0);
                 let (limit, join, plain) = (
@@ -10301,6 +10309,7 @@ impl<'a> Tracer<'a> {
             stall: None,
             exit_past_end: false,
             valleys: Vec::new(),
+            handed: false,
         };
         // row `PF1087` (a): the leg creeps toward a limit point past the edge's end
         let mut creeps = false;
@@ -10410,10 +10419,13 @@ impl<'a> Tracer<'a> {
             // over (`SetupOffsetExtension`, `StepSolve`'s clip): the whole support's, not a
             // piece cut at a knot line ([`Blend::clip_to_extension`]); such a rail standing on its
             // boundary with the step leading out is the pin's boundary hit, which ends that
-            // face pair's trace: the leg ends there as one run out, its rails' exits as found
-            // (the rail that left its face ends at its exit, the other where the leg reached),
-            // as where a step past the edge's end cannot continue (below), and the plan carries
-            // the rails on from there. A rail still on its face meets its face's boundary
+            // face pair's trace, and the pin's rollover retraces the part past the rail's exit
+            // on the face beyond (`ProcessRollOver`): the leg ends there handed over
+            // ([`Leg::handed`]), the rail that left its face at its exit, and the roll-on past
+            // that exit carries the rails on (pt-59fe's roll-on pieces: the rail rolled onto
+            // a loft patch beside its face leaves that patch over the next slight crease and
+            // meets the patch's box 6.55 further round). A rail still on its face meets its
+            // face's boundary
             // first (its exit); a rail the tracer runs on a support continued past its face
             // from the start ([`Tracer::past`]) is on a domain the pin does not trace over.
             // Neither is clipped.
@@ -10432,7 +10444,7 @@ impl<'a> Tracer<'a> {
                 }),
             );
             if asked * dir > 0.0 && (clipped * dir <= 0.0 || (at_bound && clipped != asked)) {
-                leg.out = true;
+                leg.handed = true;
                 break;
             }
             at_bound = false;
@@ -14437,6 +14449,7 @@ mod tests {
             stall: None,
             exit_past_end: false,
             valleys: Vec::new(),
+            handed: false,
         };
         let refused = || TraceError::Stalled {
             edge: e,

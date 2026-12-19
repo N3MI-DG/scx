@@ -138926,7 +138926,8 @@ live through `offset_bound`.
   (`natural_uv_domain_if_built`), grown by the extension factor 0.5 of its size at each corner.
 - Ported (frontier-2's commits, kept): `scx_surface::blend::Blend::clip_to_extension` (`extended`, `clip_axis`), used
   by `Tracer::march` for rails that have left their faces (not for supports traced past from the start, which the pin
-  does not trace over); a step cut again right after a cut knot is the same hit. The leg ends there as run out.
+  does not trace over); a step cut again right after a cut knot is the same hit. The leg ends there (frontier-4: handed
+  over, below).
 - This slice: the domain is the whole support's (`Blend::trace_domains`, the uncut supports), not the piece of it the
   march cut at a knot line (`Blend::piece`). Frontier-2 grew the piece's own domain: on hell.sc F21 (D59 F20) the round
   of edge 134 has its rail on the chamfer's net (face 55, `u` over 13.9305..15.7161) leave its face at t 15.5297 on the
@@ -138938,8 +138939,8 @@ live through `offset_bound`.
   the centre curve's route (PF5581) and stalls past 29.4596; with the pin's box that is unchanged (main's test). The
   stall is the continuation's; the pin runs on the ruled G1R extension past the domain (`extend_surface`; scx
   `ruled_past` past open ends only, PF1955): frontier-2's suggested row.
-- Hand-over: no boundary hit reaches E134's leg before the End's plane now, so no hand-over is needed for these
-  cases. scx's port of the pin's rollover retrace (`Recovery::segments`; `process_roll_over` itself has no caller in
+- Hand-over: no boundary hit reaches E134's leg before the End's plane now, so no hand-over is needed for those
+  cases (frontier-4: the hit does need one elsewhere, below). scx's port of the pin's rollover retrace (`Recovery::segments`; `process_roll_over` itself has no caller in
   the pin) is the roll-on piece (`trace::roll_on`, rows BL47b, PF1002, PF1157): split at the crossing, the support
   swapped for the face beyond, retraced from there.
 - Tests: scx-surface `a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain` (new), frontier-2's
@@ -138948,3 +138949,25 @@ live through `offset_bound`.
 - Left: `reaching_extension` (the WR-609 reach across the edge, a box at least that far) and the periodic 0.2 factor.
 - sampled: none. retries: none. slow-downs: one prediction and two axis clips per step of a rail off its face; not
   measured. pin-shape: scx's knot lands near the boundary, not on it, so a second cut is the hit. splits: none.
+
+### PF5642 slice 4 (12-19, area-e136-frontier-4): the boundary hit hands the leg over
+- Frontier-3's CI was red in difftest: pt-59fe43873425ae85 and pt-4b8b030be66d393d (`blend_too_large`, the boss-foot
+  round on the lofted hull, PF2075) and pt-f3e98520707d64ab (`trace_roll_on`, the noisy raked wedge, PF1602). In each
+  the hit is in a roll-on piece (`trace::roll_on`), not the run: on pt-59fe the run's rail 0 leaves the top face at
+  t 11.530 and 26.181 over slight creases; the piece rolled onto face 8 from 11.530 back toward the seam vertex
+  (t 0) has its rail leave face 8 again at 7.365 and meet face 8's box (`v` 6.5) at t 0.811. On main the piece ran on
+  to t 0 on the continuation and the chained roll-on (BL16u) carried on from 7.365; with the leg run out at 0.811 the
+  piece was not `reached` and the plan lost it. pt-f3e9: edges 37 and 38, exits at 1.598, hits at 1.127.
+- The pin: `step_solve`'s boundary hit ends that face pair's trace, and the rollover (`Recovery::segments`, the
+  multi-interval `ProcessRollOver`) retraces the part past the rail's exit on the face beyond. Ported: the hit ends
+  the leg handed over (`Leg::handed`), not run out: the main trace's other rail ends as one the march carried to its
+  end (its join or vanishing end), and a roll-on piece whose rolled-on rail left its face and hit is a whole piece to
+  the hit, as a piece measured over the face it rolled off ends at its exit (PF5212's `led_off`): the roll-on past
+  the exit carries the kept rail on to the join. One implementation: the retrace past the exit stays the plan's
+  roll-on; the march does not re-seat a support.
+- Tests: difftest `a_noisy_wedge_s_end_round_hands_its_rolled_on_legs_over_at_their_supports_boxes` (pt-f3e9 builds,
+  contract kept, volume within the pin test's 1e-7 of the pin's); `a_foot_round_rolled_over_slight_creases_cuts_the_top_face_in_two`
+  passes again; the three cases are back to their count lines; hell_rim_chamfer's seven unchanged.
+- sampled: none. retries: none (a hit ends the leg; nothing is tried again). slow-downs: the clip's per-step work
+  (frontier-1..3) on rails off their faces; a handed piece ends at the hit, so it traces less than main's
+  (0.811 short of the limit on pt-59fe). pin-shape: none new. splits: none. forgone: none. solidcore bugs: none.
