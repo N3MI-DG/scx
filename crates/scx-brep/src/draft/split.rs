@@ -32,7 +32,7 @@ use super::Draft;
 use crate::changes::Origin;
 use crate::error::{Absent, TableFull};
 use crate::id::{EdgeId, FaceId, VertexId};
-use crate::record::{EdgeGeom, EdgeShape, EdgeUse, UseGeom, VertexRecord};
+use crate::record::{EdgeGeom, EdgeShape, UseGeom, VertexRecord};
 
 /// Why [`Draft::split_edge`] refused. The draft is unchanged.
 #[derive(Debug, Clone, PartialEq)]
@@ -168,35 +168,37 @@ impl Draft {
             geom.ends = [start, v];
         }
         for face in faces {
-            self.edit_face(face, |f| {
-                for l in &mut f.loops {
-                    let mut uses = Vec::with_capacity(l.uses.len() + 1);
-                    for u in l.uses.drain(..) {
-                        if u.edge != edge {
-                            uses.push(u);
-                            continue;
-                        }
-                        let part = |id: EdgeId, over: Extent1d| {
-                            let geom = match &u.geom {
-                                UseGeom::Pcurve { curve, .. } => UseGeom::Pcurve {
-                                    curve: curve.clone(),
-                                    interval: over,
-                                },
-                                g @ UseGeom::Point(_) => g.clone(),
-                            };
-                            let mut out = EdgeUse::new(id, u.sense, geom);
-                            out.bound.clone_from(&u.bound);
-                            out
-                        };
-                        let (a, b) = (part(edge, first), part(new, second));
-                        match u.sense {
-                            Sense::Forward => uses.extend([a, b]),
-                            Sense::Reversed => uses.extend([b, a]),
-                        }
+            // perf: every use keeps its fin and adds one on the new edge,
+            // whose radial order is copied below. No other fin changes.
+            let Some((f, cells)) = self.take_face_cells(face) else {
+                continue;
+            };
+            let mut kept = cells.before_split(f);
+            for (j, l) in f.loops.iter_mut().enumerate() {
+                // perf: only the loops that use the split edge grow. Work
+                // backwards so inserting one piece never moves a use still
+                // to visit, including the second use of a seam.
+                for i in (0..l.uses.len()).rev() {
+                    let Some(u) = l.uses.get_mut(i) else {
+                        continue;
+                    };
+                    if u.edge != edge {
+                        continue;
                     }
-                    l.uses = uses;
+                    kept.forget_loop(j);
+                    let mut next = u.clone();
+                    next.edge = new;
+                    if let UseGeom::Pcurve { interval, .. } = &mut u.geom {
+                        *interval = first;
+                    }
+                    if let UseGeom::Pcurve { interval, .. } = &mut next.geom {
+                        *interval = second;
+                    }
+                    let at = if u.sense == Sense::Forward { i + 1 } else { i };
+                    l.uses.insert(at, next);
                 }
-            });
+            }
+            f.cells = kept;
         }
         // the new edge's fins in the old one's radial order
         if let Some(adj) = self.adjacency_mut(new) {
