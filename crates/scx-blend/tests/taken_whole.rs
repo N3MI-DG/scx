@@ -14,8 +14,8 @@
 //!   `corner_takes_per_radius`): the corner takes `r` of each edge, so the fit is 20 less the
 //!   margin, and builds there to the edges' fillet sections and the corner's ball octant;
 //! - the three edges at a 20 x 20 x 5 plate's corner rounded 5, its thickness, build in two
-//!   passes (row `PF5591`, the pin's #34256); rounded 6 they are refused naming 5 less the
-//!   margin, which builds (the pin builds 6: row `PF5630`).
+//!   passes (row `PF5591`, the pin's #34256); rounded 6, past it, they build too (row
+//!   `PF5630`), the top rounds and the ball's octant cut at the floor, as the pin's.
 //!
 //! The pin's tests are `chamfers_taking_a_square_top_name_its_depth`,
 //! `chamfers_taking_a_square_top_build_at_the_named_size` and

@@ -27,7 +27,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{ExactRound, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -216,6 +216,36 @@ fn blended_named(body: &Brep, asks: &[BlendAsk], name: &str) -> (Brep, Vec<EdgeI
         }
     }
     (out.done.body, named)
+}
+
+/// Every made face of `asks` on `body` that is a sphere is the sphere its record defines (row
+/// `PF5630` review 1218zzBG: the fixed ball's face and its definition one analytic class, the
+/// same centre and radius); returns how many there are.
+fn spheres_as_defined(body: &Brep, asks: &[BlendAsk], name: &str) -> usize {
+    let out = with_cx(|cx| blend(body, asks, cx)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let mut n = 0;
+    for m in &out.made {
+        let Some(Surface::Sphere(face)) = out.done.body.face(m.face()).map(|f| f.surface().clone())
+        else {
+            continue;
+        };
+        let Some(ExactRound::Sphere(def)) = m.blend().exact() else {
+            panic!(
+                "{name}: sphere face {:?} defined as {:?}",
+                m.face(),
+                m.blend().exact()
+            );
+        };
+        let gap = (def.frame().origin() - face.frame().origin()).length();
+        let dr = (def.radius().mm() - face.radius().mm()).abs();
+        assert!(
+            gap <= 1e-9 && dr <= 1e-9,
+            "{name}: face {:?} {gap} {dr}",
+            m.face()
+        );
+        n += 1;
+    }
+    n
 }
 
 fn blended(body: &Brep, asks: &[BlendAsk], name: &str) -> Brep {
@@ -811,9 +841,11 @@ fn thin_block_corner_rounded_past_its_thickness() {
             edge_at(&b, p(0.0, 0.0, 1.5)),
         ];
         let name = format!("r {r}");
-        let out = blended(&b, &[ask(e[0], r), ask(e[1], r), ask(e[2], r)], &name);
+        let asks = [ask(e[0], r), ask(e[1], r), ask(e[2], r)];
+        let out = blended(&b, &asks, &name);
         assert_clean(&out, &name);
         assert_eq!(counts(&out), [7, 14, 9], "{name}");
+        assert_eq!(spheres_as_defined(&b, &asks, &name), 1, "{name}");
         let want = plate_corner(10.0, 10.0, 3.0, r);
         if let Some(pin) = pin {
             assert!(
@@ -844,6 +876,7 @@ fn thin_block_corner_rounded_past_its_thickness() {
     .collect();
     let out = blended(&b, &all, "all four corners at 3.5");
     assert_clean(&out, "all four corners at 3.5");
+    assert_eq!(spheres_as_defined(&b, &all, "all four corners at 3.5"), 4);
     // the pin test's closed form, `a = r - h` past the thickness
     let a = r - 3.0;
     let int_r =
@@ -856,4 +889,38 @@ fn thin_block_corner_rounded_past_its_thickness() {
         "all four at 3.5: {} vs {want}",
         vol(&out)
     );
+}
+
+/// Row `PF5630` review 1218zzBG (t2): a solid frustum's top rim (radius 5 at the floor, 3.5 at
+/// the top, 3 high) rounded `r = (3.5 + d)(0.5 + sqrt 1.25)`, whose plane setback is `3.5 + d`:
+/// the round's foot on the top crosses the axis by `d`. Within the tolerance of the axis
+/// (`d = +-4.99e-6`) and past it (`+5.01e-6`) it is refused: its feet are on a plane and a cone,
+/// no ball fixed on the axis, and a foot moved onto the axis would make a sphere face its
+/// definition is not (the fixed ball is only the coaxial cylinder's as wide as the ball,
+/// [`thin_block_corner_rounded_past_its_thickness`]). The pin (`ca90a33b45`) refuses `+4.99e-6`
+/// and `+5.01e-6` (`Fillet Surface Computation Failure`) and builds `-4.99e-6`, the top's
+/// sub-resolution disc gone (2 faces, `131.846689078139`); that and `-5.01e-6` (which scx builds,
+/// a sphere face whose definition is a spindle) are a row of their own.
+#[test]
+fn a_frustum_rim_rounded_to_its_axis_is_refused() {
+    let doc = Document::default();
+    for d in [4.99e-6, -4.99e-6, 5.01e-6] {
+        let r = (3.5 + d) * (0.5 + 1.25_f64.sqrt());
+        let b = made::cone(&Frame::WORLD, [mm(5.0), mm(3.5)], mm(3.0), &doc)
+            .unwrap()
+            .body;
+        let rim = b
+            .edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let q = curve.point(interval.mid());
+                    (q.z - 3.0).abs() < 1e-9 && (q.x.hypot(q.y) - 3.5).abs() < 1e-9
+                }
+                _ => false,
+            })
+            .map(|e| e.id())
+            .expect("the top rim");
+        let got = with_cx(|cx| blend(&b, &[ask(rim, r)], cx));
+        assert!(got.is_err(), "d {d:e}: built, want refused");
+    }
 }
