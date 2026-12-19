@@ -1,13 +1,16 @@
 // Written for solidcorex. Apache-2.0.
 //! The messages between the page and its check worker (the browser's Web Worker runs the
 //! check off the page's thread, D77): a check asked, and the report it gave. Lines of
-//! tab-separated fields, a tab, newline or backslash in a field escaped; numbers as their
-//! bits, so a report reads back exactly as it was written.
+//! tab-separated fields, a tab, newline, carriage return or backslash in a field escaped;
+//! numbers as their bits, so a report reads back exactly as it was written. A check that could
+//! not run says so ([`failed_text`]), so the page never waits on it.
 
 use std::fmt::Write as _;
 
 use scx_lab::run::{ModeReport, NotMade, Outcome, Scope};
 use scx_lab::{Mode, Point, Value};
+
+use crate::scene::{EdgeInfo, FaceInfo, Scene};
 
 /// A check asked of the worker: the request's number, the scope, the case (by its index in
 /// [`crate::CASES`]), the mode and the point.
@@ -49,6 +52,7 @@ fn esc(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('\t', "\\t")
         .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 fn unesc(s: &str) -> String {
@@ -59,6 +63,7 @@ fn unesc(s: &str) -> String {
             match chars.next() {
                 Some('t') => out.push('\t'),
                 Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
                 Some(o) => out.push(o),
                 None => {}
             }
@@ -79,8 +84,18 @@ fn num_of(s: &str) -> Option<f64> {
 
 /// The ask as a message.
 pub fn ask_text(a: &Ask) -> String {
+    tagged("ask", a)
+}
+
+/// The ask as a build message: the shown body built and meshed ([`crate::job::show`]), its
+/// scope unused.
+pub fn build_text(a: &Ask) -> String {
+    tagged("build", a)
+}
+
+fn tagged(tag: &str, a: &Ask) -> String {
     let mut s = format!(
-        "ask\t{}\t{}\t{}\t{}\n",
+        "{tag}\t{}\t{}\t{}\t{}\n",
         a.seq,
         scope_name(a.scope),
         a.case,
@@ -97,12 +112,21 @@ pub fn ask_text(a: &Ask) -> String {
 
 /// The ask a message carries.
 pub fn ask_of(text: &str) -> Option<Ask> {
-    let mut lines = text.lines();
+    ask_tagged("ask", text)
+}
+
+/// The build ask a message carries.
+pub fn build_of(text: &str) -> Option<Ask> {
+    ask_tagged("build", text)
+}
+
+fn ask_tagged(want: &str, text: &str) -> Option<Ask> {
+    let mut lines = text.split_terminator('\n');
     let head: Vec<&str> = lines.next()?.split('\t').collect();
     let [tag, seq, scope, case, mode] = head.as_slice() else {
         return None;
     };
-    (*tag == "ask").then_some(())?;
+    (*tag == want).then_some(())?;
     let mut point = Point::new();
     for l in lines {
         let f: Vec<&str> = l.split('\t').collect();
@@ -138,6 +162,9 @@ pub fn report_text(seq: u64, scope: Scope, r: &ModeReport) -> String {
     if let Some((v, e)) = r.volume {
         _ = writeln!(s, "volume\t{}\t{}", num(v), num(e));
     }
+    if let Some((a, e)) = r.area {
+        _ = writeln!(s, "area\t{}\t{}", num(a), num(e));
+    }
     if let Some([f, e, v]) = r.counts {
         _ = writeln!(s, "counts\t{f}\t{e}\t{v}");
     }
@@ -159,7 +186,7 @@ pub fn report_text(seq: u64, scope: Scope, r: &ModeReport) -> String {
 
 /// The request number, scope and report a message carries.
 pub fn report_of(text: &str) -> Option<(u64, Scope, ModeReport)> {
-    let mut lines = text.lines();
+    let mut lines = text.split_terminator('\n');
     let head: Vec<&str> = lines.next()?.split('\t').collect();
     let [tag, seq, scope, mode] = head.as_slice() else {
         return None;
@@ -175,6 +202,7 @@ pub fn report_of(text: &str) -> Option<(u64, Scope, ModeReport)> {
         findings: Vec::new(),
         undecided: 0,
         volume: None,
+        area: None,
         counts: None,
         surfaces: std::collections::BTreeMap::new(),
         owed: Vec::new(),
@@ -201,6 +229,7 @@ pub fn report_of(text: &str) -> Option<(u64, Scope, ModeReport)> {
             ["undecided", n] => r.undecided = n.parse().ok()?,
             ["work", n] => r.work = n.parse().ok()?,
             ["volume", v, e] => r.volume = Some((num_of(v)?, num_of(e)?)),
+            ["area", a, e] => r.area = Some((num_of(a)?, num_of(e)?)),
             ["counts", f, e, v] => {
                 r.counts = Some([f.parse().ok()?, e.parse().ok()?, v.parse().ok()?]);
             }
@@ -217,6 +246,189 @@ pub fn report_of(text: &str) -> Option<(u64, Scope, ModeReport)> {
     Some((seq.parse().ok()?, scope_named(scope)?, r))
 }
 
+/// The kinds a scene names (faces' surfaces, edges' curves), so one read back is the same
+/// `&'static str`; any other reads as `other`.
+const SCENE_KINDS: [&str; 15] = [
+    "plane",
+    "cylinder",
+    "cone",
+    "sphere",
+    "torus",
+    "nurbs",
+    "procedural",
+    "line",
+    "circle",
+    "ellipse",
+    "parabola",
+    "hyperbola",
+    "collapsed",
+    "other",
+    "",
+];
+
+fn kind_of(s: &str) -> &'static str {
+    SCENE_KINDS
+        .iter()
+        .find(|k| **k == s)
+        .copied()
+        .unwrap_or("other")
+}
+
+fn nums(xs: impl IntoIterator<Item = f64>) -> String {
+    xs.into_iter().map(num).collect::<Vec<_>>().join(" ")
+}
+
+fn nums_of(s: &str) -> Option<Vec<f64>> {
+    s.split_terminator(' ').map(num_of).collect()
+}
+
+fn ints<T: ToString>(xs: impl IntoIterator<Item = T>) -> String {
+    xs.into_iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn ints_of<T: std::str::FromStr>(s: &str) -> Option<Vec<T>> {
+    s.split_terminator(' ').map(|x| x.parse().ok()).collect()
+}
+
+fn triples<T: Copy>(v: &[T]) -> Option<Vec<[T; 3]>> {
+    v.len()
+        .is_multiple_of(3)
+        .then(|| v.as_chunks::<3>().0.to_vec())
+}
+
+fn rgb(t: Option<[u8; 3]>) -> String {
+    t.map_or_else(|| "-".to_string(), |[r, g, b]| format!("{r} {g} {b}"))
+}
+
+/// A tint read back; `-` (and anything not three bytes) is none.
+fn rgb_of(s: &str) -> Option<[u8; 3]> {
+    let v: Vec<u8> = ints_of(s)?;
+    <[u8; 3]>::try_from(v.as_slice()).ok()
+}
+
+/// The build's result as a message (the build worker's answer): the request's number, why
+/// the shown shape was not made and what is drawn instead, and the scene or why there is
+/// none. The case itself is not sent: the page loaded it before asking.
+pub fn shown_text(
+    seq: u64,
+    scene: &Result<Scene, String>,
+    failed: Option<&(String, String)>,
+) -> String {
+    let mut s = format!("shown\t{seq}\n");
+    if let Some((why, what)) = failed {
+        _ = writeln!(s, "failed\t{}\t{}", esc(why), esc(what));
+    }
+    match scene {
+        Err(e) => _ = writeln!(s, "noscene\t{}", esc(e)),
+        Ok(sc) => {
+            _ = writeln!(s, "scene\t{}\t{}", nums(sc.centre), num(sc.radius));
+            _ = writeln!(s, "pos\t{}", nums(sc.positions.iter().flatten().copied()));
+            _ = writeln!(s, "tri\t{}", ints(sc.triangles.iter().flatten()));
+            _ = writeln!(
+                s,
+                "nrm\t{}",
+                nums(sc.normals.iter().flatten().flatten().copied())
+            );
+            _ = writeln!(s, "fof\t{}", ints(&sc.face_of));
+            for f in &sc.faces {
+                _ = writeln!(s, "face\t{}\t{}\t{}", esc(&f.id), f.kind, rgb(f.tint));
+            }
+            for e in &sc.edges {
+                _ = writeln!(
+                    s,
+                    "edge\t{}\t{}\t{}\t{}\t{}",
+                    esc(&e.id),
+                    e.kind,
+                    u8::from(e.target),
+                    u8::from(e.differs),
+                    nums(e.points.iter().flatten().copied())
+                );
+            }
+            for u in &sc.unmeshed {
+                _ = writeln!(s, "unmeshed\t{}", esc(u));
+            }
+        }
+    }
+    s
+}
+
+/// What a build message carries: the request's number, the scene or why there is none, and
+/// the failure shown instead.
+pub type ShownWire = (u64, Result<Scene, String>, Option<(String, String)>);
+
+/// Reads [`shown_text`]'s message.
+pub fn shown_of(text: &str) -> Option<ShownWire> {
+    let mut lines = text.split_terminator('\n');
+    let head: Vec<&str> = lines.next()?.split('\t').collect();
+    let ["shown", seq] = head.as_slice() else {
+        return None;
+    };
+    let mut failed = None;
+    let mut scene: Option<Result<Scene, String>> = None;
+    let mut sc = Scene::default();
+    for l in lines {
+        let f: Vec<&str> = l.split('\t').collect();
+        match f.as_slice() {
+            ["failed", why, what] => failed = Some((unesc(why), unesc(what))),
+            ["noscene", e] => scene = Some(Err(unesc(e))),
+            ["scene", centre, radius] => {
+                sc.centre = <[f64; 3]>::try_from(nums_of(centre)?.as_slice()).ok()?;
+                sc.radius = num_of(radius)?;
+                scene = Some(Ok(Scene::default()));
+            }
+            ["pos", v] => sc.positions = triples(&nums_of(v)?)?,
+            ["tri", v] => sc.triangles = triples(&ints_of(v)?)?,
+            ["nrm", v] => {
+                let n = triples(&nums_of(v)?)?;
+                sc.normals = triples(&n)?;
+            }
+            ["fof", v] => sc.face_of = ints_of(v)?,
+            ["face", id, kind, tint] => sc.faces.push(FaceInfo {
+                id: unesc(id),
+                kind: kind_of(kind),
+                tint: rgb_of(tint),
+            }),
+            ["edge", id, kind, target, differs, points] => sc.edges.push(EdgeInfo {
+                id: unesc(id),
+                kind: kind_of(kind),
+                points: triples(&nums_of(points)?)?,
+                target: *target == "1",
+                differs: *differs == "1",
+            }),
+            ["unmeshed", u] => sc.unmeshed.push(unesc(u)),
+            _ => return None,
+        }
+    }
+    let scene = match scene? {
+        Ok(_) => Ok(sc),
+        Err(e) => Err(e),
+    };
+    Some((seq.parse().ok()?, scene, failed))
+}
+
+/// A check the worker could not run (its ask unreadable, or the case refused): the request's
+/// number where the ask said it, and why.
+pub fn failed_text(seq: Option<u64>, why: &str) -> String {
+    format!(
+        "failed\t{}\t{}\n",
+        seq.map_or_else(String::new, |n| n.to_string()),
+        esc(why)
+    )
+}
+
+/// The request number (where known) and the reason a failure message carries.
+pub fn failed_of(text: &str) -> Option<(Option<u64>, String)> {
+    let head = text.split_terminator('\n').next()?;
+    let f: Vec<&str> = head.split('\t').collect();
+    match f.as_slice() {
+        ["failed", seq, why] => Some((seq.parse().ok(), unesc(why))),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +438,8 @@ mod tests {
         let mut point = Point::new();
         point.insert("fillet".into(), Value::Num(0.1 + 0.2));
         point.insert("cross\tx".into(), Value::Text("corner\\n".into()));
+        // a carriage return at a field's end survives (t2 1218zzFB: lines() ate it)
+        point.insert("cr".into(), Value::Text("a\r".into()));
         let a = Ask {
             seq: 7,
             scope: Scope::Feature,
@@ -247,9 +461,10 @@ mod tests {
                 kind: "defect".into(),
                 name: "blend_trim".into(),
             }),
-            findings: vec!["gap".into(), "a\nb".into()],
+            findings: vec!["gap".into(), "a\nb".into(), "c\r".into()],
             undecided: 2,
             volume: Some((1.0 / 3.0, 1e-12)),
+            area: Some((0.1 + 0.2, 1e-13)),
             counts: Some([6, 14, 9]),
             surfaces,
             owed: vec!["cross_pairs".into()],
@@ -259,5 +474,14 @@ mod tests {
         };
         let back = report_of(&report_text(9, Scope::Full, &r));
         assert_eq!(back, Some((9, Scope::Full, r)));
+        assert_eq!(
+            failed_of(&failed_text(Some(4), "case_refused\tline 2\r")),
+            Some((Some(4), "case_refused\tline 2\r".to_string()))
+        );
+        assert_eq!(
+            failed_of(&failed_text(None, "unreadable")),
+            Some((None, "unreadable".to_string()))
+        );
+        assert_eq!(report_of(&failed_text(Some(4), "x")), None);
     }
 }

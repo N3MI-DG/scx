@@ -34,7 +34,7 @@
 //! pin         { outcome: "valid" | "invalid" | <error name>, rank: 4 | 1 | 0,
 //!               not_made: {node, kind: "pin" | "refused", name} | null,
 //!               valid: bool | null, failures, failed_tests: [n...], check_error,
-//!               volume, volume_error, tolerance,
+//!               volume, volume_error, area, area_error, tolerance,
 //!               faces, edges, vertices, surfaces: {kind: n}   the pin's native body,
 //!               read: "opened" | <why the body did not read into scx> | null,
 //!               opened: {faces, edges, vertices, surfaces} | null   the body read into scx }
@@ -311,6 +311,14 @@ fn pin_json(p: &PinRun) -> Json {
         .with(
             "volume_error",
             p.volume.as_ref().and_then(|v| v.as_ref().err().cloned()),
+        )
+        .with(
+            "area",
+            p.area.as_ref().and_then(|a| a.as_ref().ok().copied()),
+        )
+        .with(
+            "area_error",
+            p.area.as_ref().and_then(|a| a.as_ref().err().cloned()),
         )
         .with("surfaces", kinds_json(&p.surfaces))
         .with("tolerance", p.tolerance)

@@ -51,7 +51,7 @@ use crate::case::{BlendKind, Case, Node, Op, Place, Value};
 use crate::json::Json;
 use crate::pin::{Allowance, Verdict, compare};
 
-/// The relative accuracy volumes are integrated to.
+/// The relative accuracy volumes and areas are integrated to.
 const VOLUME_ACCURACY: f64 = 1e-10;
 
 /// A proof mode a point is built under.
@@ -126,6 +126,8 @@ pub struct ModeReport {
     pub undecided: usize,
     /// The shown shape's volume and its estimated error (information, not a verdict).
     pub volume: Option<(f64, f64)>,
+    /// The shown shape's boundary area and its estimated error (information, as the volume).
+    pub area: Option<(f64, f64)>,
     /// The shown shape's face, edge and vertex counts.
     pub counts: Option<[usize; 3]>,
     /// The shown shape's faces by surface kind.
@@ -238,7 +240,9 @@ fn mode_json(m: &ModeReport) -> Json {
         .with("surfaces", surfaces)
         .with("work", m.work)
         .with("volume", m.volume.map(|v| v.0))
-        .with("volume_error", m.volume.map(|v| v.1));
+        .with("volume_error", m.volume.map(|v| v.1))
+        .with("area", m.area.map(|a| a.0))
+        .with("area_error", m.area.map(|a| a.1));
     if let Some([f, e, v]) = m.counts {
         j = j.with("faces", f).with("edges", e).with("vertices", v);
     }
@@ -663,6 +667,7 @@ pub fn run_mode_check(
         findings: Vec::new(),
         undecided: 0,
         volume: None,
+        area: None,
         counts: None,
         surfaces: BTreeMap::new(),
         owed: built
@@ -703,6 +708,11 @@ pub fn run_mode_check(
         report.surfaces = surfaces(&m.body);
         report.volume = RelAccuracy::new(VOLUME_ACCURACY).ok().and_then(|acc| {
             scx_mass::volume(&m.body, acc, &mut scratch, &mut Budget::unlimited(), stop)
+                .ok()
+                .map(|e| (e.value, e.error))
+        });
+        report.area = RelAccuracy::new(VOLUME_ACCURACY).ok().and_then(|acc| {
+            scx_mass::area(&m.body, acc, &mut scratch, &mut Budget::unlimited(), stop)
                 .ok()
                 .map(|e| (e.value, e.error))
         });
@@ -845,6 +855,7 @@ mod tests {
             findings: Vec::new(),
             undecided: 0,
             volume: None,
+            area: None,
             counts: None,
             surfaces: BTreeMap::new(),
             owed: owed.iter().map(|s| (*s).to_string()).collect(),

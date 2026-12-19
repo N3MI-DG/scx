@@ -13,6 +13,7 @@ use scx_lab::{Mode, Point, Value, load};
 use crate::CASES;
 use crate::camera::Camera;
 use crate::job::{Done, Request, Runner, Shown};
+use crate::pin::{PinDone, PinRunner, Side};
 use crate::render::{self, Geometry};
 use crate::scene::Scene;
 
@@ -60,14 +61,30 @@ pub struct App {
     runner: Runner,
     seq: u64,
     building: bool,
-    painted: bool,
     built: Option<Shown>,
     /// The newest request's check result, with its scope: [`Scope::Feature`] after each
     /// edit, [`Scope::Full`] from the button (D77).
     report: Option<(Scope, Box<ModeReport>)>,
     /// The scope of the check running for the newest request.
     checking: Option<Scope>,
+    /// Why the newest request's check could not run, with its scope.
+    check_failed: Option<(Scope, String)>,
     geometry: Arc<Geometry>,
+    /// The solidcore side: its runner, whether it is shown, the newest answer (for the
+    /// request numbered with it) and whether one is awaited.
+    pins: PinRunner,
+    beside: bool,
+    pin: Option<(u64, Result<Box<Side>, String>)>,
+    pin_waiting: bool,
+    pin_geometry: Arc<Geometry>,
+    /// The last geometry generation handed out (both views draw from one count).
+    generations: u64,
+    /// The frame's time (egui's, seconds), when the newest request was asked, and how long
+    /// each of its stages took to reach the screen: the per-edit timing, shown under the
+    /// view and logged (the console in the browser, stderr natively).
+    now: f64,
+    asked: f64,
+    timings: Vec<(String, f64)>,
     camera: Camera,
     fit: bool,
     faces: bool,
@@ -92,6 +109,7 @@ impl App {
             true
         });
         let ctx = cc.egui_ctx.clone();
+        let pin_ctx = cc.egui_ctx.clone();
         let mut app = Self {
             case: 0,
             params: Vec::new(),
@@ -101,11 +119,20 @@ impl App {
             runner: Runner::new(move || ctx.request_repaint()),
             seq: 0,
             building: false,
-            painted: false,
             built: None,
             report: None,
             checking: None,
+            check_failed: None,
             geometry: Arc::new(Geometry::default()),
+            pins: PinRunner::new(move || pin_ctx.request_repaint()),
+            beside: true,
+            pin: None,
+            pin_waiting: false,
+            pin_geometry: Arc::new(Geometry::default()),
+            generations: 0,
+            now: 0.0,
+            asked: 0.0,
+            timings: Vec::new(),
             camera: Camera::framing([0.0; 3], 10.0),
             fit: true,
             faces: true,
@@ -167,26 +194,95 @@ impl App {
         }
     }
 
+    /// Whether the Full check may be asked: the newest request is built (its Shown taken, so
+    /// its automatic Feature check is already asked and the Full one cancels it, never the
+    /// reverse) and its script loaded, its operation made or not; and no Full check is shown
+    /// or running for it (t2 1218zzFB).
+    fn full_askable(&self) -> bool {
+        !self.building
+            && self
+                .built
+                .as_ref()
+                .is_some_and(|b| b.seq == self.seq && b.case.is_ok())
+            && !matches!(self.report, Some((Scope::Full, _)))
+            && self.checking != Some(Scope::Full)
+    }
+
     /// Asks for the Full check of what is shown (the button): the face pairs too.
     fn ask_full(&mut self) {
+        if !self.full_askable() {
+            return;
+        }
+        self.asked = self.now;
+        self.timings.clear();
+        self.check_failed = None;
         self.checking = Some(Scope::Full);
         let req = self.request();
         self.runner.ask_full(req);
     }
 
+    /// Notes that a stage of the newest request reached the screen now.
+    fn timed(&mut self, stage: &str) {
+        let dt = self.now - self.asked;
+        log(&format!("lab-timing seq={} {stage}={dt:.3}", self.seq));
+        self.timings.push((stage.to_string(), dt));
+    }
+
     /// Asks for a build at the current point and mode.
     fn ask(&mut self) {
         self.seq += 1;
+        self.asked = self.now;
+        self.timings.clear();
         self.building = true;
         self.checking = Some(Scope::Feature);
-        self.painted = false;
+        self.check_failed = None;
         let req = self.request();
         self.runner.ask(req);
+        self.ask_pin();
         crate::link::write(
             CASES.get(self.case).map_or("", |c| c.0),
             &self.point,
             self.mode,
         );
+    }
+
+    /// Asks the solidcore side for the newest request, when it is shown.
+    fn ask_pin(&mut self) {
+        if !self.beside {
+            return;
+        }
+        let (name, source) = CASES.get(self.case).copied().unwrap_or(("", ""));
+        self.pins
+            .ask(self.seq, name, source, &self.point, self.mode);
+        self.pin_waiting = true;
+    }
+
+    /// The solidcore side's answer for the request shown, if it came.
+    fn side(&self) -> Option<&Side> {
+        match &self.pin {
+            Some((seq, Ok(s))) if *seq == self.seq => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Marks scx's edges the comparison found no partner for (once both the body and the
+    /// comparison of the request shown are here).
+    fn mark_scx(&mut self) {
+        let ids = self.side().map_or_else(Vec::new, |s| s.scx_edges.clone());
+        if let Some(Ok(scene)) = self.built.as_mut().map(|b| b.scene.as_mut()) {
+            crate::pin::mark(scene, &ids);
+        }
+    }
+
+    fn take_pin(&mut self, done: PinDone) {
+        if done.seq != self.seq {
+            return;
+        }
+        self.pin_waiting = false;
+        self.timed("solidcore");
+        self.pin = Some((done.seq, done.side));
+        self.mark_scx();
+        self.upload();
     }
 
     fn scene(&self) -> Option<&Scene> {
@@ -197,54 +293,19 @@ impl App {
         self.report.as_ref().map(|(_, r)| &**r)
     }
 
-    /// Makes the vertex data for the scene, the picked face or edge highlighted.
+    /// Makes the vertex data for both views, scx's picked face or edge highlighted.
     fn upload(&mut self) {
-        let mut g = Geometry {
-            generation: self.geometry.generation + 1,
-            ..Geometry::default()
-        };
-        if let Some(s) = self.scene() {
-            if self.faces {
-                for ((t, n), f) in s.triangles.iter().zip(&s.normals).zip(&s.face_of) {
-                    let mut c = s.faces.get(*f).map_or([128, 128, 128], |f| {
-                        f.tint.unwrap_or_else(|| kind_colour(f.kind))
-                    });
-                    if self.pick == Some(Pick::Face(*f)) {
-                        c = c.map(|x| x / 3 + 170);
-                    }
-                    let c = linear(c);
-                    for (k, normal) in t.iter().zip(n) {
-                        if let Some(p) = s.positions.get(*k as usize) {
-                            Geometry::push(&mut g.faces, *p, *normal, c);
-                        }
-                    }
-                }
-            }
-            for (i, e) in s.edges.iter().enumerate() {
-                let picked = self.pick == Some(Pick::Edge(i));
-                if !self.edges && !picked && !e.target {
-                    continue;
-                }
-                let c = linear(if picked {
-                    [255, 30, 30]
-                } else if e.target {
-                    crate::scene::TARGET
-                } else {
-                    [20, 20, 26]
-                });
-                for w in e.points.windows(2) {
-                    if let [a, b] = w {
-                        Geometry::push(&mut g.lines, *a, [0.0; 3], c);
-                        Geometry::push(&mut g.lines, *b, [0.0; 3], c);
-                    }
-                }
-            }
-        }
+        self.generations += 2;
+        let mut g = geometry(self.scene(), self.pick, self.faces, self.edges);
+        g.generation = self.generations;
         self.geometry = Arc::new(g);
+        let pin = self.side().and_then(|s| s.scene.as_ref().ok());
+        let mut g = geometry(pin, None, self.faces, self.edges);
+        g.generation = self.generations + 1;
+        self.pin_geometry = Arc::new(g);
     }
 
     fn take(&mut self, done: Done) {
-        self.painted = false;
         match done {
             Done::Shown(b) if b.seq == self.seq => {
                 self.building = false;
@@ -258,6 +319,8 @@ impl App {
                 }
                 self.pick = None;
                 self.built = Some(*b);
+                self.timed("body");
+                self.mark_scx();
                 self.upload();
             }
             Done::Checked { seq, scope, report } if seq == self.seq => {
@@ -271,6 +334,16 @@ impl App {
                 ) {
                     self.report = Some((scope, report));
                 }
+                self.timed(match scope {
+                    Scope::Full => "full_check",
+                    _ => "feature_check",
+                });
+            }
+            Done::Failed { seq, scope, why } if seq == self.seq => {
+                if self.checking == Some(scope) {
+                    self.checking = None;
+                }
+                self.check_failed = Some((scope, why));
             }
             _ => {}
         }
@@ -344,10 +417,19 @@ impl App {
         let (f, e) = (self.faces, self.edges);
         ui.checkbox(&mut self.faces, "faces");
         ui.checkbox(&mut self.edges, "edges");
-        let full =
-            matches!(self.report, Some((Scope::Full, _))) || self.checking == Some(Scope::Full);
         if ui
-            .add_enabled(!full, egui::Button::new("Full check"))
+            .checkbox(&mut self.beside, "solidcore beside")
+            .on_hover_text("the pin's body and numbers for the same case, point and mode")
+            .changed()
+        {
+            if self.beside {
+                self.ask_pin();
+            } else {
+                self.pin_waiting = false;
+            }
+        }
+        if ui
+            .add_enabled(self.full_askable(), egui::Button::new("Full check"))
             .on_hover_text("check the face pairs too (slow); each edit checks everything else")
             .clicked()
         {
@@ -382,6 +464,10 @@ impl App {
         for (c, what) in [
             (crate::job::TOOL_TINT, "tool of a failed Boolean"),
             (crate::scene::TARGET, "edges a failed blend took"),
+            (
+                crate::scene::DIFFERS,
+                "edges with no partner on the other side",
+            ),
         ] {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
@@ -402,12 +488,22 @@ impl App {
             if self.building {
                 ui.label(RichText::new("building...").italics());
             }
+            if self.beside {
+                self.beside_table(ui);
+                ui.separator();
+            }
             let Some(b) = &self.built else { return };
             if let Err(e) = &b.case {
                 ui.colored_label(Color32::LIGHT_RED, format!("case refused: {e}"));
             }
             if let Some(scope) = self.checking {
                 ui.label(RichText::new(format!("{} running...", check_name(scope))).italics());
+            }
+            if let Some((scope, why)) = &self.check_failed {
+                ui.colored_label(
+                    Color32::LIGHT_RED,
+                    format!("{} did not run: {why}", check_name(*scope)),
+                );
             }
             if let Some((scope, r)) = &self.report {
                 report(ui, *scope, r);
@@ -471,8 +567,92 @@ impl App {
         });
     }
 
+    /// The two kernels' numbers side by side, a differing row marked.
+    fn beside_table(&self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("scx beside solidcore (the pin)").strong());
+        if self.pin_waiting {
+            ui.label(RichText::new("solidcore running...").italics());
+        }
+        match &self.pin {
+            Some((seq, Err(e))) if *seq == self.seq => {
+                ui.colored_label(Color32::LIGHT_RED, format!("no solidcore side: {e}"));
+            }
+            _ => {}
+        }
+        let Some(s) = self.side() else { return };
+        let differ = Color32::from_rgb(200, 60, 0);
+        ui.label(format!(
+            "standing: {}{}",
+            s.standing,
+            s.verdict
+                .as_ref()
+                .map_or_else(String::new, |v| format!(", bodies {v}"))
+        ));
+        if let Some(e) = &s.edges {
+            ui.label(format!("edges paired: {e}"));
+        }
+        egui::Grid::new("beside")
+            .striped(true)
+            .num_columns(3)
+            .show(ui, |ui| {
+                ui.label("");
+                ui.label(RichText::new("scx").strong());
+                ui.label(RichText::new("solidcore").strong());
+                ui.end_row();
+                for r in crate::pin::rows(s) {
+                    let cell = |t: &str| {
+                        let t = RichText::new(t);
+                        if r.differs {
+                            t.color(differ).strong()
+                        } else {
+                            t
+                        }
+                    };
+                    ui.label(cell(&format!(
+                        "{}{}",
+                        if r.differs { "* " } else { "" },
+                        r.what
+                    )));
+                    ui.label(cell(&r.scx));
+                    ui.label(cell(&r.pin));
+                    ui.end_row();
+                }
+            });
+        if let Some(g) = s.volume_gap {
+            ui.label(RichText::new(format!("volume gap {g:.3e}")).small());
+        }
+        if !s.scx_edges.is_empty() || !s.pin_edges.is_empty() {
+            ui.label(
+                RichText::new(format!(
+                    "no partner: scx {} / solidcore {}",
+                    s.scx_edges.join(" "),
+                    s.pin_edges.join(" ")
+                ))
+                .color(differ),
+            );
+        }
+        ui.label(
+            RichText::new("scx's numbers here are the comparison's (Full check); the report below is this edit's")
+                .small(),
+        );
+    }
+
     fn view(&mut self, ui: &mut egui::Ui) {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (whole, response) =
+            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        // side by side: scx on the left, the pin on the right, one camera for both
+        let (rect, pin_rect) = if self.beside {
+            let mid = whole.center().x;
+            (
+                egui::Rect::from_min_max(whole.min, egui::pos2(mid - 1.0, whole.max.y)),
+                Some(egui::Rect::from_min_max(
+                    egui::pos2(mid + 1.0, whole.min.y),
+                    whole.max,
+                )),
+            )
+        } else {
+            (whole, None)
+        };
         let aspect = f64::from(rect.width() / rect.height().max(1.0));
         let shift = ui.input(|i| i.modifiers.shift);
         let d = response.drag_delta();
@@ -494,6 +674,7 @@ impl App {
         let eye = self.camera.eye(aspect);
         if response.clicked()
             && let Some(at) = response.interact_pointer_pos()
+            && rect.contains(at)
             && let Some(s) = self.scene()
         {
             let to_view = |p: egui::Pos2| {
@@ -522,16 +703,35 @@ impl App {
             self.upload();
         }
         ui.painter()
+            .rect_filled(whole, 0.0, Color32::from_rgb(200, 204, 210));
+        ui.painter()
             .rect_filled(rect, 0.0, Color32::from_rgb(235, 238, 242));
+        if let Some(r) = pin_rect {
+            ui.painter()
+                .rect_filled(r, 0.0, Color32::from_rgb(238, 236, 230));
+        }
         if self.gpu {
             ui.painter().add(egui_wgpu::Callback::new_paint_callback(
                 rect,
                 render::Frame {
+                    slot: 0,
                     view_proj: eye.matrix(),
                     eye: eye.at.map(|x| x as f32),
                     geometry: Arc::clone(&self.geometry),
                 },
             ));
+            if let Some(r) = pin_rect {
+                let eye = self.camera.eye(f64::from(r.width() / r.height().max(1.0)));
+                ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+                    r,
+                    render::Frame {
+                        slot: 1,
+                        view_proj: eye.matrix(),
+                        eye: eye.at.map(|x| x as f32),
+                        geometry: Arc::clone(&self.pin_geometry),
+                    },
+                ));
+            }
         } else {
             ui.painter().text(
                 rect.center(),
@@ -567,23 +767,134 @@ impl App {
                 rank_colour(r.outcome.rank),
             ));
         }
+        if let Some((scope, why)) = &self.check_failed {
+            lines.push((
+                format!("{} did not run: {why}", check_name(*scope)),
+                Color32::from_rgb(200, 40, 40),
+            ));
+        }
         if let Some(scope) = self.checking {
             lines.push((
                 format!("{} running...", check_name(scope)),
                 Color32::from_rgb(60, 60, 70),
             ));
         }
-        let mut at = rect.left_top() + egui::vec2(10.0, 10.0);
-        for (text, colour) in lines {
-            let r = ui.painter().text(
-                at,
-                egui::Align2::LEFT_TOP,
-                text,
-                egui::FontId::proportional(15.0),
-                colour,
-            );
-            at.y = r.bottom() + 4.0;
+        if pin_rect.is_some() {
+            lines.insert(0, ("scx".to_string(), Color32::from_rgb(20, 20, 26)));
         }
+        overlay(ui, rect, lines);
+        if !self.timings.is_empty() {
+            let t: Vec<String> = self
+                .timings
+                .iter()
+                .map(|(k, v)| format!("{k} {v:.2} s"))
+                .collect();
+            ui.painter().text(
+                whole.left_bottom() + egui::vec2(10.0, -8.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("edit to screen: {}", t.join(", ")),
+                egui::FontId::proportional(12.0),
+                Color32::from_rgb(60, 60, 70),
+            );
+        }
+        if let Some(r) = pin_rect {
+            overlay(ui, r, self.pin_lines());
+        }
+    }
+
+    /// The lines drawn over the pin's view: what it is, how it stands, or why it is empty.
+    fn pin_lines(&self) -> Vec<(String, Color32)> {
+        let grey = Color32::from_rgb(60, 60, 70);
+        let red = Color32::from_rgb(200, 40, 40);
+        let mut lines = vec![(
+            "solidcore (the pin)".to_string(),
+            Color32::from_rgb(20, 20, 26),
+        )];
+        if self.pin_waiting {
+            lines.push(("solidcore running...".to_string(), grey));
+        }
+        match &self.pin {
+            Some((seq, Err(e))) if *seq == self.seq => lines.push((e.clone(), red)),
+            _ => {}
+        }
+        if let Some(s) = self.side() {
+            let (name, rank) = &s.pin.outcome;
+            let colour = match rank {
+                4 => rank_colour(4),
+                0 => rank_colour(0),
+                _ => rank_colour(1),
+            };
+            lines.push((format!("pin: {name}"), colour));
+            if let Some(n) = &s.pin.not_made {
+                lines.push((format!("not made: {n}"), red));
+            }
+            if let Err(e) = &s.scene {
+                lines.push((e.clone(), grey));
+            }
+            lines.push((format!("standing: {}", s.standing), grey));
+        }
+        lines
+    }
+}
+
+/// The vertex data for `scene` (none: nothing drawn), `pick` highlighted; faces and edges as
+/// switched, a failed operation's target edges, the edges the other kernel's body has no
+/// partner for and the picked edge always drawn.
+fn geometry(scene: Option<&Scene>, pick: Option<Pick>, faces: bool, edges: bool) -> Geometry {
+    let mut g = Geometry::default();
+    let Some(s) = scene else { return g };
+    if faces {
+        for ((t, n), f) in s.triangles.iter().zip(&s.normals).zip(&s.face_of) {
+            let mut c = s.faces.get(*f).map_or([128, 128, 128], |f| {
+                f.tint.unwrap_or_else(|| kind_colour(f.kind))
+            });
+            if pick == Some(Pick::Face(*f)) {
+                c = c.map(|x| x / 3 + 170);
+            }
+            let c = linear(c);
+            for (k, normal) in t.iter().zip(n) {
+                if let Some(p) = s.positions.get(*k as usize) {
+                    Geometry::push(&mut g.faces, *p, *normal, c);
+                }
+            }
+        }
+    }
+    for (i, e) in s.edges.iter().enumerate() {
+        let picked = pick == Some(Pick::Edge(i));
+        if !edges && !picked && !e.target && !e.differs {
+            continue;
+        }
+        let c = linear(if picked {
+            [255, 30, 30]
+        } else if e.target {
+            crate::scene::TARGET
+        } else if e.differs {
+            crate::scene::DIFFERS
+        } else {
+            [20, 20, 26]
+        });
+        for w in e.points.windows(2) {
+            if let [a, b] = w {
+                Geometry::push(&mut g.lines, *a, [0.0; 3], c);
+                Geometry::push(&mut g.lines, *b, [0.0; 3], c);
+            }
+        }
+    }
+    g
+}
+
+/// Draws `lines` over the top left of `rect`.
+fn overlay(ui: &egui::Ui, rect: egui::Rect, lines: Vec<(String, Color32)>) {
+    let mut at = rect.left_top() + egui::vec2(10.0, 10.0);
+    for (text, colour) in lines {
+        let r = ui.painter().text(
+            at,
+            egui::Align2::LEFT_TOP,
+            text,
+            egui::FontId::proportional(15.0),
+            colour,
+        );
+        at.y = r.bottom() + 4.0;
     }
 }
 
@@ -612,7 +923,7 @@ fn check_name(scope: Scope) -> &'static str {
     }
 }
 
-/// A mode's report checked at `scope`: outcome, why not made, counts, volume, debts,
+/// A mode's report checked at `scope`: outcome, why not made, counts, volume, area, debts,
 /// findings.
 fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
     ui.label(
@@ -645,6 +956,9 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
     if let Some((v, err)) = r.volume {
         ui.label(format!("volume {v:.9} (+/- {err:.1e})"));
     }
+    if let Some((a, err)) = r.area {
+        ui.label(format!("area {a:.9} (+/- {err:.1e})"));
+    }
     ui.separator();
     list(ui, &format!("{} findings", check_name(scope)), &r.findings);
     if r.undecided > 0 {
@@ -656,15 +970,22 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
     ui.label(RichText::new(format!("work {}", r.work)).small());
 }
 
+/// A timing line: the browser's console, or stderr natively.
+fn log(line: &str) {
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(line));
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{line}");
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        for done in self.runner.poll(self.painted) {
+        self.now = ui.input(|i| i.time);
+        for done in self.runner.poll() {
             self.take(done);
         }
-        if self.runner.waiting() {
-            // in the browser the build runs at the next frame, once this one shows it started
-            self.painted = true;
-            ui.ctx().request_repaint();
+        for done in self.pins.poll() {
+            self.take_pin(done);
         }
         egui::Panel::left("case")
             .default_size(280.0)

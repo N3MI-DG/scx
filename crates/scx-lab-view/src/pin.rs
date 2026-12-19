@@ -1,0 +1,640 @@
+// Written for solidcorex. Apache-2.0.
+//! The solidcore side (PF5719, Brett: the pin's result beside scx's): the case at the same
+//! point and mode built on the pinned solidcore by `scx-lab-pin` (PF5730), read from its JSON
+//! line, never by linking it. Natively the viewer runs that program (`SCX_LAB_PIN` names it);
+//! in the browser the page asks the site's server (`./pin?case=..`), which runs it on the
+//! host. Either way the answer is the comparison's one JSON line with both bodies' records
+//! (`--bodies`); the pin's body is drawn from its record, and the two sides' numbers are set
+//! out in [`rows`], a row marked where they differ.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use scx_brep::EdgeId;
+use scx_lab::json::Json;
+use scx_lab::{Mode, Point, Value};
+
+use crate::scene::Scene;
+
+/// One side's numbers as the comparison gives them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Numbers {
+    /// The outcome's name and rank (scx: clean .. not made; pin: valid, invalid, its error).
+    pub outcome: (String, u8),
+    /// Why the shown shape was not made: node, kind and error name.
+    pub not_made: Option<String>,
+    /// Whether the shown body passed its own kernel's check (`None` where not made).
+    pub valid: Option<bool>,
+    /// The check's failures (scx: findings; pin: failed tests), as text.
+    pub failures: Vec<String>,
+    /// Volume, where measured.
+    pub volume: Option<f64>,
+    /// Boundary area, where measured.
+    pub area: Option<f64>,
+    /// An error the measures or the check gave instead of a number.
+    pub errors: Vec<String>,
+    /// Faces, edges and vertices.
+    pub counts: Option<[usize; 3]>,
+    /// Faces by surface kind.
+    pub surfaces: BTreeMap<String, usize>,
+}
+
+/// The comparison at one point: both sides' numbers, how they stand, the edges that differ,
+/// and the pin's body ready to draw.
+#[derive(Debug, Clone)]
+pub struct Side {
+    /// scx's numbers (scx-lab's report at the Full check, as the comparison ran it).
+    pub scx: Numbers,
+    /// The pin's numbers (its native body's).
+    pub pin: Numbers,
+    /// The pin's body as read into scx, where its counts differ from the native ones (a
+    /// closed curve the pin keeps whole is split when opened): faces, edges, vertices.
+    pub pin_opened: Option<[usize; 3]>,
+    /// How the two stand (scx-lab-pin's `Standing` name: `agree`, `kinds_differ`, ...).
+    pub standing: String,
+    /// The bodies' comparison verdict (holds, fails, inconclusive), or why there is none.
+    pub verdict: Option<String>,
+    /// How the edges pair: proved, unpaired, unresolved.
+    pub edges: Option<String>,
+    /// |scx volume - pin volume|.
+    pub volume_gap: Option<f64>,
+    /// scx's edges the comparison could not pair within the resolutions (moved, unresolved).
+    pub scx_edges: Vec<String>,
+    /// The pin's edges with no scx partner (extra).
+    pub pin_edges: Vec<String>,
+    /// The pin's body ready to draw (its differing edges marked), or why there is none.
+    pub scene: Result<Scene, String>,
+}
+
+fn text(j: Option<&Json>) -> Option<String> {
+    j.and_then(Json::text).map(str::to_string)
+}
+
+fn num(j: Option<&Json>) -> Option<f64> {
+    j.and_then(Json::num)
+}
+
+fn counts(j: &Json) -> Option<[usize; 3]> {
+    Some([
+        j.get("faces")?.count()?,
+        j.get("edges")?.count()?,
+        j.get("vertices")?.count()?,
+    ])
+}
+
+fn surfaces(j: Option<&Json>) -> BTreeMap<String, usize> {
+    match j {
+        Some(Json::Obj(m)) => m
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.count()?)))
+            .collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+fn not_made(j: Option<&Json>) -> Option<String> {
+    let n = j.filter(|n| **n != Json::Null)?;
+    Some(format!(
+        "node {} {} ({})",
+        n.get("node").and_then(Json::count).unwrap_or(0),
+        text(n.get("name")).unwrap_or_default(),
+        text(n.get("kind")).unwrap_or_default()
+    ))
+}
+
+fn rank(j: &Json) -> u8 {
+    j.get("rank")
+        .and_then(Json::count)
+        .and_then(|r| u8::try_from(r).ok())
+        .unwrap_or(0)
+}
+
+fn scx_numbers(j: &Json, valid: Option<bool>) -> Numbers {
+    Numbers {
+        outcome: (text(j.get("outcome")).unwrap_or_default(), rank(j)),
+        not_made: not_made(j.get("not_made")),
+        valid,
+        failures: j
+            .get("findings")
+            .map_or(&[][..], Json::items)
+            .iter()
+            .filter_map(Json::text)
+            .map(str::to_string)
+            .collect(),
+        volume: num(j.get("volume")),
+        area: num(j.get("area")),
+        errors: Vec::new(),
+        counts: counts(j),
+        surfaces: surfaces(j.get("surfaces")),
+    }
+}
+
+fn pin_numbers(j: &Json, valid: Option<bool>) -> Numbers {
+    let mut errors = Vec::new();
+    for (k, what) in [
+        ("check_error", "check"),
+        ("volume_error", "volume"),
+        ("area_error", "area"),
+    ] {
+        if let Some(e) = text(j.get(k)) {
+            errors.push(format!("{what}: {e}"));
+        }
+    }
+    Numbers {
+        outcome: (text(j.get("outcome")).unwrap_or_default(), rank(j)),
+        not_made: not_made(j.get("not_made")),
+        valid,
+        failures: j
+            .get("failed_tests")
+            .map_or(&[][..], Json::items)
+            .iter()
+            .filter_map(Json::count)
+            .map(|t| format!("test #{t}"))
+            .collect(),
+        volume: num(j.get("volume")),
+        area: num(j.get("area")),
+        errors,
+        counts: counts(j),
+        surfaces: surfaces(j.get("surfaces")),
+    }
+}
+
+/// The edge ids (`e12`) a diff list names, `key` the side's (`edge` or `nearest`).
+fn edge_ids(diff: Option<&Json>, list: &str, key: &str) -> Vec<String> {
+    diff.and_then(|d| d.get(list))
+        .map_or(&[][..], Json::items)
+        .iter()
+        .filter_map(|e| e.get(key)?.count())
+        .filter_map(|n| u32::try_from(n).ok())
+        .map(|n| EdgeId::from_raw(n).to_string())
+        .collect()
+}
+
+/// Reads the comparison's JSON line: both sides' numbers, how they stand and the pin's body
+/// (from `bodies.pin`, scx-record's text record of the pin's body read into scx).
+///
+/// # Errors
+///
+/// Where the line is not the comparison's JSON.
+pub fn side_of(line: &str) -> Result<Side, String> {
+    let j = Json::parse(line.trim()).map_err(|at| format!("not JSON at byte {at}"))?;
+    let scx = j.get("scx").ok_or("no scx side")?;
+    let pin = j.get("pin").ok_or("no pin side")?;
+    let valid = j.get("valid");
+    let valid_of = |k: &str| valid.and_then(|v| v.get(k)).and_then(Json::boolean);
+    let diff = j.get("diff").filter(|d| **d != Json::Null);
+    let verdict = diff.map(|d| {
+        text(d.get("verdict"))
+            .or_else(|| text(d.get("error")).map(|e| format!("error: {e}")))
+            .unwrap_or_default()
+    });
+    let scx_edges = [
+        edge_ids(diff, "moved", "edge"),
+        edge_ids(diff, "unresolved", "edge"),
+    ]
+    .concat();
+    let pin_edges = edge_ids(diff, "extra", "edge");
+    let pin_n = pin_numbers(pin, valid_of("pin"));
+    let pin_opened = pin
+        .get("opened")
+        .and_then(counts)
+        .filter(|o| Some(*o) != pin_n.counts);
+    let scene = match j.get("bodies").and_then(|b| b.get("pin")) {
+        Some(Json::Str(record)) => scene_of(record, &pin_edges),
+        _ => Err(text(pin.get("read")).filter(|r| r != "opened").map_or_else(
+            || "the pin made no body".to_string(),
+            |r| format!("the pin's body did not read into scx: {r}"),
+        )),
+    };
+    Ok(Side {
+        scx: scx_numbers(scx, valid_of("scx")),
+        pin: pin_n,
+        pin_opened,
+        standing: text(j.get("pin_vs_scx")).unwrap_or_default(),
+        verdict,
+        edges: text(j.get("edges")),
+        volume_gap: num(j.get("volume_gap")),
+        scx_edges,
+        pin_edges,
+        scene,
+    })
+}
+
+/// The pin's body from its record, the edges named in `differ` marked.
+fn scene_of(record: &str, differ: &[String]) -> Result<Scene, String> {
+    let doc = scx_brep::Document::default();
+    let body = scx_record::read_text(record, &doc, scx_record::Limits::default())
+        .map_err(|e| format!("the pin's record did not read: {e:?}"))?;
+    let mut s = Scene::of(&body)?;
+    mark(&mut s, differ);
+    Ok(s)
+}
+
+/// Marks the scene's edges named in `ids` as differing from the other side's.
+pub fn mark(s: &mut Scene, ids: &[String]) {
+    for e in &mut s.edges {
+        e.differs = ids.contains(&e.id);
+    }
+}
+
+/// One row of the side-by-side table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// What the row shows.
+    pub what: &'static str,
+    /// scx's value.
+    pub scx: String,
+    /// The pin's value.
+    pub pin: String,
+    /// Whether the two differ (volumes and areas beyond [`CLOSE`] of the larger).
+    pub differs: bool,
+}
+
+/// How far apart, relative to the larger, two volumes or areas may be and still show as the
+/// same in the table: a display threshold (the integration's own accuracy is 1e-10), not a
+/// verdict; the comparison's verdict and standing are shown beside it.
+pub const CLOSE: f64 = 1e-7;
+
+fn measure(x: Option<f64>) -> String {
+    x.map_or_else(|| "-".to_string(), |v| format!("{v:.6}"))
+}
+
+fn kinds(m: &BTreeMap<String, usize>) -> String {
+    if m.is_empty() {
+        return "-".to_string();
+    }
+    m.iter()
+        .map(|(k, n)| format!("{k} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The side-by-side table: outcome, validity, volume, area, counts, surface kinds and the
+/// errors, each row marked where the sides differ.
+#[must_use]
+pub fn rows(s: &Side) -> Vec<Row> {
+    let (a, b) = (&s.scx, &s.pin);
+    let made = |n: &Numbers| n.not_made.clone().unwrap_or_else(|| "made".to_string());
+    let valid = |n: &Numbers| match n.valid {
+        Some(true) => "valid".to_string(),
+        Some(false) if n.failures.is_empty() => "invalid".to_string(),
+        Some(false) => format!("invalid: {}", n.failures.join(", ")),
+        None => "-".to_string(),
+    };
+    let apart = |x: Option<f64>, y: Option<f64>| match (x, y) {
+        (Some(x), Some(y)) => (x - y).abs() > CLOSE * x.abs().max(y.abs()),
+        (None, None) => false,
+        _ => true,
+    };
+    let at = |c: Option<[usize; 3]>, i: usize| c.and_then(|c| c.get(i).copied());
+    let count =
+        |n: &Numbers, i: usize| at(n.counts, i).map_or_else(|| "-".to_string(), |c| c.to_string());
+    let mut out = vec![
+        Row {
+            what: "made",
+            scx: made(a),
+            pin: made(b),
+            differs: a.not_made.is_some() != b.not_made.is_some(),
+        },
+        Row {
+            what: "check",
+            scx: valid(a),
+            pin: valid(b),
+            differs: a.valid != b.valid,
+        },
+        Row {
+            what: "volume",
+            scx: measure(a.volume),
+            pin: measure(b.volume),
+            differs: apart(a.volume, b.volume),
+        },
+        Row {
+            what: "area",
+            scx: measure(a.area),
+            pin: measure(b.area),
+            differs: apart(a.area, b.area),
+        },
+    ];
+    for (i, what) in ["faces", "edges", "vertices"].into_iter().enumerate() {
+        let pin = match (b.counts, s.pin_opened) {
+            (Some(_), Some(_)) => format!(
+                "{} (opened {})",
+                count(b, i),
+                at(s.pin_opened, i).unwrap_or(0)
+            ),
+            _ => count(b, i),
+        };
+        out.push(Row {
+            what,
+            scx: count(a, i),
+            pin,
+            differs: at(a.counts, i) != at(b.counts, i),
+        });
+    }
+    out.push(Row {
+        what: "surfaces",
+        scx: kinds(&a.surfaces),
+        pin: kinds(&b.surfaces),
+        differs: a.surfaces != b.surfaces,
+    });
+    if !a.errors.is_empty() || !b.errors.is_empty() {
+        out.push(Row {
+            what: "errors",
+            scx: a.errors.join("; "),
+            pin: b.errors.join("; "),
+            differs: true,
+        });
+    }
+    out
+}
+
+/// The arguments `scx-lab-pin run CASE k=v.. --mode M --bodies` takes after the case.
+#[must_use]
+pub fn arguments(point: &Point, mode: Mode) -> Vec<String> {
+    let mut a: Vec<String> = point
+        .iter()
+        .map(|(k, v)| match v {
+            Value::Num(x) => format!("{k}={x}"),
+            Value::Text(t) => format!("{k}={t}"),
+        })
+        .collect();
+    a.extend([
+        "--mode".to_string(),
+        mode.name().to_string(),
+        "--bodies".to_string(),
+    ]);
+    a
+}
+
+/// The server's address for the case `name` at `point` under `mode` (the browser's).
+#[must_use]
+pub fn query(name: &str, point: &Point, mode: Mode) -> String {
+    let mut q = format!("pin?case={}&mode={}", enc(name), mode.name());
+    for (k, v) in point {
+        let v = match v {
+            Value::Num(x) => x.to_string(),
+            Value::Text(t) => t.clone(),
+        };
+        let _ = write!(q, "&{}={}", enc(k), enc(&v));
+    }
+    q
+}
+
+fn enc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// What the solidcore side gave for a request.
+#[derive(Debug, Clone)]
+pub struct PinDone {
+    /// The request's number.
+    pub seq: u64,
+    /// The comparison, or why there is none.
+    pub side: Result<Box<Side>, String>,
+}
+
+/// Runs the comparison for the newest request off the drawing path: natively a thread that
+/// runs `scx-lab-pin` (a newer request kills the running one), in the browser a fetch.
+pub struct PinRunner {
+    #[cfg(not(target_arch = "wasm32"))]
+    asks: std::sync::mpsc::Sender<Ask>,
+    receive: std::sync::Arc<std::sync::Mutex<Vec<PinDone>>>,
+    #[cfg(target_arch = "wasm32")]
+    wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+}
+
+/// A comparison asked natively: the request's number, the case's name and script, the point
+/// and the mode.
+#[cfg(not(target_arch = "wasm32"))]
+type Ask = (u64, String, &'static str, Point, Mode);
+
+/// The program natively run for the solidcore side.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn program() -> Option<std::path::PathBuf> {
+    std::env::var_os("SCX_LAB_PIN").map(std::path::PathBuf::from)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_native(
+    asks: &std::sync::mpsc::Receiver<Ask>,
+    req: Ask,
+) -> Result<(PinDone, Option<Ask>), String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    let (seq, name, source, point, mode) = req;
+    let bin = program().ok_or("set SCX_LAB_PIN to scx-lab-pin's program to see the pin's side")?;
+    let file =
+        std::env::temp_dir().join(format!("scx-lab-view-{}-{name}.rhai", std::process::id()));
+    std::fs::write(&file, source).map_err(|e| format!("case file: {e}"))?;
+    let mut child = Command::new(bin)
+        .arg("run")
+        .arg(&file)
+        .args(arguments(&point, mode))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("scx-lab-pin did not start: {e}"))?;
+    // reading the output while waiting: a large body fills the pipe
+    let mut out = child.stdout.take().ok_or("no output")?;
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        s
+    });
+    loop {
+        if let Ok(newer) = asks.try_recv() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            let done = PinDone {
+                seq,
+                side: Err("superseded".to_string()),
+            };
+            return Ok((done, Some(newer)));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let text = reader.join().unwrap_or_default();
+                let _ = std::fs::remove_file(&file);
+                let side = match status.code() {
+                    Some(0 | 1) => side_of(&text).map(Box::new),
+                    c => {
+                        let mut err = String::new();
+                        if let Some(mut e) = child.stderr.take() {
+                            let _ = e.read_to_string(&mut err);
+                        }
+                        Err(format!("scx-lab-pin exit {c:?}: {}", err.trim()))
+                    }
+                };
+                return Ok((PinDone { seq, side }, None));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(30)),
+            Err(e) => return Err(format!("scx-lab-pin: {e}")),
+        }
+    }
+}
+
+impl PinRunner {
+    /// A runner; `wake` asks the window to redraw when a comparison is done.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        use std::sync::{Arc, Mutex};
+        let (asks, rx) = std::sync::mpsc::channel::<Ask>();
+        let receive = Arc::new(Mutex::new(Vec::new()));
+        let inbox = receive.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lab-pin".into())
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut next = rx.recv().ok();
+                while let Some(mut req) = next.take() {
+                    while let Ok(newer) = rx.try_recv() {
+                        req = newer;
+                    }
+                    let seq = req.0;
+                    let (done, newer) = run_native(&rx, req)
+                        .unwrap_or_else(|e| (PinDone { seq, side: Err(e) }, None));
+                    if let Ok(mut i) = inbox.lock() {
+                        i.push(done);
+                    }
+                    wake();
+                    next = newer.or_else(|| rx.recv().ok());
+                }
+            });
+        debug_assert!(spawned.is_ok(), "the pin thread did not start");
+        Self { asks, receive }
+    }
+
+    /// A runner; the comparison is fetched from the site's server.
+    #[cfg(target_arch = "wasm32")]
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            receive: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            wake: std::sync::Arc::new(wake),
+        }
+    }
+
+    /// Asks for the comparison of the case `name` (script `source`) at `point` under `mode`.
+    pub fn ask(&self, seq: u64, name: &str, source: &'static str, point: &Point, mode: Mode) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = source;
+            let _ = self
+                .asks
+                .send((seq, name.to_string(), source, point.clone(), mode));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = source;
+            let url = query(name, point, mode);
+            let inbox = self.receive.clone();
+            let wake = self.wake.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let side = fetch(&url).await.and_then(|t| side_of(&t).map(Box::new));
+                if let Ok(mut i) = inbox.lock() {
+                    i.push(PinDone { seq, side });
+                }
+                wake();
+            });
+        }
+    }
+
+    /// The comparisons finished since the last poll.
+    pub fn poll(&self) -> Vec<PinDone> {
+        self.receive
+            .lock()
+            .map_or_else(|_| Vec::new(), |mut i| i.drain(..).collect())
+    }
+}
+
+/// The server's answer at `url`, as text.
+#[cfg(target_arch = "wasm32")]
+async fn fetch(url: &str) -> Result<String, String> {
+    use wasm_bindgen::JsCast as _;
+    let window = web_sys::window().ok_or("no window")?;
+    let r = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(|_| "the site's server did not answer".to_string())?;
+    let r: web_sys::Response = r.dyn_into().map_err(|_| "not a response".to_string())?;
+    let status = r.status();
+    let t = wasm_bindgen_futures::JsFuture::from(r.text().map_err(|_| "no text".to_string())?)
+        .await
+        .map_err(|_| "the answer was not read".to_string())?
+        .as_string()
+        .unwrap_or_default();
+    if status == 200 {
+        Ok(t)
+    } else {
+        Err(format!("the site's server: {status} {t}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_comparison_line_reads_into_both_sides_and_the_rows_mark_what_differs() {
+        let line = r#"{"case":"c","diff":{"verdict":"fails","moved":[{"edge":3,"nearest":5}],"extra":[{"edge":9,"nearest":2}],"unresolved":[]},"edges":"unpaired","mode":"sample","params":{},"pin":{"area":10.0,"edges":12,"faces":6,"failed_tests":[],"failures":0,"not_made":null,"opened":{"edges":13,"faces":6,"surfaces":{"plane":6},"vertices":8},"outcome":"valid","rank":4,"read":"opened","surfaces":{"plane":6},"valid":true,"vertices":8,"volume":1.0,"volume_error":null},"pin_vs_scx":"bodies_differ","scx":{"area":10.0000001,"edges":12,"faces":6,"findings":[],"outcome":"clean","rank":4,"surfaces":{"plane":6},"vertices":8,"volume":1.0},"valid":{"pin":true,"scope":"shown","scx":true},"volume_gap":0.0}"#;
+        let s = side_of(line).expect("reads");
+        assert_eq!(s.standing, "bodies_differ");
+        assert_eq!(s.verdict.as_deref(), Some("fails"));
+        assert_eq!(s.scx_edges, ["e3"]);
+        assert_eq!(s.pin_edges, ["e9"]);
+        assert_eq!(s.pin_opened, Some([6, 13, 8]));
+        // no bodies asked: the pin's side says why it has no body to draw
+        assert!(s.scene.is_err());
+        let r = rows(&s);
+        let differs: Vec<&str> = r.iter().filter(|r| r.differs).map(|r| r.what).collect();
+        // area 1e-8 apart relative: the same at CLOSE; the counts and kinds equal
+        assert_eq!(differs, Vec::<&str>::new());
+        let edges = r.iter().find(|r| r.what == "edges").expect("an edges row");
+        assert_eq!(edges.pin, "12 (opened 13)");
+    }
+
+    #[test]
+    fn a_side_not_made_and_a_volume_apart_are_marked() {
+        let line = r#"{"pin":{"outcome":"BlendFailed","rank":0,"not_made":{"node":2,"kind":"pin","name":"BlendFailed"}},"scx":{"outcome":"clean","rank":4,"volume":2.0,"faces":3,"edges":2,"vertices":0,"surfaces":{"sphere":1}},"valid":{"scx":true,"pin":null},"pin_vs_scx":"scx_only","diff":null}"#;
+        let s = side_of(line).expect("reads");
+        let differs: Vec<&str> = rows(&s)
+            .iter()
+            .filter(|r| r.differs)
+            .map(|r| r.what)
+            .collect();
+        assert_eq!(
+            differs,
+            [
+                "made", "check", "volume", "faces", "edges", "vertices", "surfaces"
+            ]
+        );
+        assert_eq!(s.pin.not_made.as_deref(), Some("node 2 BlendFailed (pin)"));
+        assert_eq!(
+            s.scene.as_ref().err().map(String::as_str),
+            Some("the pin made no body")
+        );
+        assert!(side_of("{").is_err());
+    }
+
+    #[test]
+    fn the_request_names_the_point_and_mode() {
+        let mut p = Point::new();
+        p.insert("r".into(), Value::Num(0.25));
+        p.insert("cross".into(), Value::Text("a b".into()));
+        assert_eq!(
+            arguments(&p, Mode::Sample),
+            ["cross=a b", "r=0.25", "--mode", "sample", "--bodies"]
+        );
+        assert_eq!(
+            query("box_case", &p, Mode::Prove),
+            "pin?case=box_case&mode=prove&cross=a%20b&r=0.25"
+        );
+    }
+}

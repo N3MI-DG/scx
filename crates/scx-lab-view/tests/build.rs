@@ -186,7 +186,7 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
 fn the_workers_answer_is_the_feature_check_of_the_case_asked() {
     use scx_lab::run::run_mode_check;
     use scx_lab_view::job::serve;
-    use scx_lab_view::wire::{Ask, ask_text, report_of};
+    use scx_lab_view::wire::{Ask, ask_text, failed_of, report_of};
     let ask = Ask {
         seq: 5,
         scope: Scope::Feature,
@@ -194,13 +194,129 @@ fn the_workers_answer_is_the_feature_check_of_the_case_asked() {
         mode: Mode::Sample,
         point: Point::new(),
     };
-    let answer = serve(&ask_text(&ask)).unwrap_or_else(|| unreachable!("no answer"));
+    let answer = serve(&ask_text(&ask));
     let (seq, scope, report) = report_of(&answer).unwrap_or_else(|| unreachable!("{answer}"));
     let case = load(source("two_cylinders"), &Point::new())
         .unwrap_or_else(|e| unreachable!("{}", e.message));
     let (direct, _) = run_mode_check(&case, Mode::Sample, Scope::Feature, &Stop::new());
     assert_eq!((seq, scope), (5, Scope::Feature));
     assert_eq!(report, direct);
-    // a message it cannot read has no answer
-    assert!(serve("ask\tnonsense").is_none());
+    // a message it cannot read, or a case refused, is answered as failed: never silence
+    assert_eq!(
+        failed_of(&serve("ask\tnonsense")),
+        Some((None, "the worker could not read the ask".to_string()))
+    );
+    let bad = Ask {
+        case: CASES.len(),
+        ..ask
+    };
+    assert_eq!(
+        failed_of(&serve(&ask_text(&bad))),
+        Some((Some(5), "no such case".to_string()))
+    );
+}
+
+/// The native check queue (t2 1218zzFB): taken one at a time in order, a stopped check
+/// skipped, so whichever order the build thread's automatic Feature check and the button's
+/// Full check arrive in, the live one runs.
+#[test]
+fn the_live_check_runs_whatever_order_the_checks_were_queued_in() {
+    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+
+    use scx_lab_view::job::next_live;
+    let stopped = || {
+        let s = Arc::new(Stop::new());
+        s.set();
+        s
+    };
+    let live = || Arc::new(Stop::new());
+    let order = |queued: Vec<(&'static str, Scope, Arc<Stop>)>| {
+        let (tx, rx) = channel();
+        for q in queued {
+            let _ = tx.send(q);
+        }
+        drop(tx);
+        let mut ran = Vec::new();
+        while let Some((name, scope, _)) = next_live(&rx) {
+            ran.push((name, scope));
+        }
+        ran
+    };
+    // Full asked after the build, its Feature cancelled before it was queued
+    assert_eq!(
+        order(vec![
+            ("feature", Scope::Feature, stopped()),
+            ("full", Scope::Full, live()),
+        ]),
+        [("full", Scope::Full)]
+    );
+    // the late Feature: the build thread passed its flag test, then Full was asked and
+    // queued first; the stale Feature behind it must not displace it
+    assert_eq!(
+        order(vec![
+            ("full", Scope::Full, live()),
+            ("feature", Scope::Feature, stopped()),
+        ]),
+        [("full", Scope::Full)]
+    );
+    // a later edit cancels Full: its Feature runs
+    assert_eq!(
+        order(vec![
+            ("full", Scope::Full, stopped()),
+            ("edit", Scope::Feature, live()),
+        ]),
+        [("edit", Scope::Feature)]
+    );
+}
+
+/// The build worker's answer (the browser's build off the page's thread) carries the scene
+/// exactly as built: a clean body, and a failed Boolean's inputs with the tool's tint.
+#[test]
+fn the_build_workers_answer_is_the_scene_as_built() {
+    use scx_lab_view::job::serve;
+    use scx_lab_view::wire::{Ask, build_text, shown_of, shown_text};
+    for name in ["sphere_box_fillet", "two_cylinders"] {
+        let ask = Ask {
+            seq: 3,
+            scope: Scope::Feature,
+            case: index(name),
+            mode: Mode::Sample,
+            point: Point::new(),
+        };
+        let direct = show(&Request {
+            seq: 3,
+            case: index(name),
+            source: source(name),
+            point: Point::new(),
+            mode: Mode::Sample,
+        });
+        let answer = serve(&build_text(&ask));
+        let (seq, scene, failed) = shown_of(&answer).unwrap_or_else(|| unreachable!("{name}"));
+        assert_eq!(seq, 3);
+        assert_eq!(scene, direct.scene, "{name}");
+        assert_eq!(failed, direct.failed, "{name}");
+    }
+    // a scene with tints, targets, marks and unmeshed faces, and none at all
+    let mut s = Scene::default();
+    s.faces.push(scx_lab_view::scene::FaceInfo {
+        id: "tool f1".into(),
+        kind: "torus",
+        tint: Some(scx_lab_view::job::TOOL_TINT),
+    });
+    s.edges.push(scx_lab_view::scene::EdgeInfo {
+        id: "input e2".into(),
+        kind: "circle",
+        points: vec![[0.1, 0.2, 0.3], [1.0, -0.0, 5e-324]],
+        target: true,
+        differs: true,
+    });
+    s.unmeshed.push("f9 not meshed:\ttab".into());
+    s.centre = [1.0, 2.0, 3.0];
+    s.radius = 4.5;
+    let failed = Some(("not made: node 2".to_string(), "showing\r".to_string()));
+    let back = shown_of(&shown_text(8, &Ok(s.clone()), failed.as_ref()));
+    assert_eq!(back, Some((8, Ok(s), failed)));
+    let back = shown_of(&shown_text(9, &Err("refused".into()), None));
+    assert_eq!(back, Some((9, Err("refused".to_string()), None)));
 }

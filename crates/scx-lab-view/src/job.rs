@@ -6,9 +6,10 @@
 //! asked. A newer edit cancels a stale check.
 //!
 //! Natively the build runs on one thread and the check on another, a stale check stopped by
-//! its [`Stop`]. In the browser the build runs between frames (the frame showing the edit is
-//! drawn first) and the check in a Web Worker (the `lab-worker` program), a stale check ended
-//! by terminating the worker.
+//! its [`Stop`]. In the browser each runs in its own Web Worker (two instances of the
+//! `lab-worker` program), the page's thread only loading the script and drawing: the body
+//! comes back as a [`crate::wire::shown_text`] message, and a stale check is ended by
+//! terminating its worker.
 
 use scx_lab::case::Node;
 use scx_lab::run::{ModeReport, Scope, blend_targets, run_mode_check, shown_body};
@@ -60,6 +61,16 @@ pub enum Done {
         /// The report.
         report: Box<ModeReport>,
     },
+    /// The check for the request numbered `seq` could not run (the worker did not start or
+    /// load, the ask was not posted, or the case was refused): nothing more will come of it.
+    Failed {
+        /// The request's number.
+        seq: u64,
+        /// The check's scope.
+        scope: Scope,
+        /// Why.
+        why: String,
+    },
 }
 
 /// The first stage: the script, the shown shape and its mesh; no check.
@@ -105,14 +116,53 @@ pub fn check(case: &Case, mode: Mode, scope: Scope, stop: &Stop) -> ModeReport {
     run_mode_check(case, mode, scope, stop).0
 }
 
-/// The check worker's answer to a message (the `lab-worker` program's whole work): the
-/// report of the check the message asks, as a message; `None` for a message it cannot read.
-pub fn serve(message: &str) -> Option<String> {
-    let a = crate::wire::ask_of(message)?;
-    let source = crate::CASES.get(a.case)?.1;
-    let case = load(source, &a.point).ok()?;
-    let r = check(&case, a.mode, a.scope, &Stop::new());
-    Some(crate::wire::report_text(a.seq, a.scope, &r))
+/// A worker's answer to a message (the `lab-worker` program's whole work): for a build ask,
+/// the shown body built and meshed ([`show`], as [`crate::wire::shown_text`]); for a check
+/// ask, the report of the check, or a failure message where the ask cannot be read or its
+/// case is refused (the page never waits on a check that will not run).
+pub fn serve(message: &str) -> String {
+    if let Some(b) = crate::wire::build_of(message) {
+        let Some((_, source)) = crate::CASES.get(b.case) else {
+            return crate::wire::failed_text(Some(b.seq), "no such case");
+        };
+        let shown = show(&Request {
+            seq: b.seq,
+            case: b.case,
+            source,
+            point: b.point,
+            mode: b.mode,
+        });
+        return crate::wire::shown_text(shown.seq, &shown.scene, shown.failed.as_ref());
+    }
+    let Some(a) = crate::wire::ask_of(message) else {
+        return crate::wire::failed_text(None, "the worker could not read the ask");
+    };
+    let Some((_, source)) = crate::CASES.get(a.case) else {
+        return crate::wire::failed_text(Some(a.seq), "no such case");
+    };
+    match load(source, &a.point) {
+        Ok(case) => {
+            let r = check(&case, a.mode, a.scope, &Stop::new());
+            crate::wire::report_text(a.seq, a.scope, &r)
+        }
+        Err(e) => crate::wire::failed_text(Some(a.seq), &format!("case refused: {}", e.message)),
+    }
+}
+
+/// The next check worth running: checks are taken one at a time, in the order asked, and a
+/// stopped one (a newer edit or button set its flag) is skipped. Never the newest of a batch:
+/// a late automatic Feature check queued behind the Full one asked after it carries a set flag
+/// and must not displace it (t2 1218zzFB). `None` once the queue is closed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn next_live<T>(
+    checks: &std::sync::mpsc::Receiver<(T, Scope, std::sync::Arc<Stop>)>,
+) -> Option<(T, Scope, std::sync::Arc<Stop>)> {
+    loop {
+        let c = checks.recv().ok()?;
+        if !c.2.is_set() {
+            return Some(c);
+        }
+    }
 }
 
 /// The colour a failed Boolean's tool is drawn in (sRGB).
@@ -226,24 +276,24 @@ impl Runner {
             .name("lab-check".into())
             .stack_size(256 << 20)
             .spawn(move || {
-                while let Ok(r) = check_rx.recv() {
-                    let (req, scope, stop) = newest(&check_rx, r);
-                    if stop.is_set() {
-                        continue;
-                    }
-                    let Ok(case) = load(req.source, &req.point) else {
-                        continue;
-                    };
-                    let report = Box::new(check(&case, req.mode, scope, &stop));
-                    // a stale check's report is dropped: a newer edit set its flag
-                    if stop.is_set() {
-                        continue;
-                    }
+                while let Some((req, scope, stop)) = next_live(&check_rx) {
                     let seq = req.seq;
-                    if check_done
-                        .send(Done::Checked { seq, scope, report })
-                        .is_err()
-                    {
+                    let done = match load(req.source, &req.point) {
+                        Ok(case) => {
+                            let report = Box::new(check(&case, req.mode, scope, &stop));
+                            // a stale check's report is dropped: a newer edit set its flag
+                            if stop.is_set() {
+                                continue;
+                            }
+                            Done::Checked { seq, scope, report }
+                        }
+                        Err(e) => Done::Failed {
+                            seq,
+                            scope,
+                            why: format!("case refused: {}", e.message),
+                        },
+                    };
+                    if check_done.send(done).is_err() {
                         break;
                     }
                     w2();
@@ -295,29 +345,15 @@ impl Runner {
         self.web.check(req, Scope::Full);
     }
 
-    /// Whether a stage is waiting to run between frames (the browser).
-    pub fn waiting(&self) -> bool {
+    /// The stages finished since the last poll.
+    pub fn poll(&mut self) -> Vec<Done> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            false
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.web.waiting()
-        }
-    }
-
-    /// The stages finished since the last poll. In the browser `painted` says the frame
-    /// showing the last change has been drawn, so the build may block now.
-    pub fn poll(&mut self, painted: bool) -> Vec<Done> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = painted;
             self.receive.try_iter().collect()
         }
         #[cfg(target_arch = "wasm32")]
         {
-            self.web.poll(painted)
+            self.web.poll()
         }
     }
 }
@@ -328,151 +364,301 @@ mod web {
     use std::sync::{Arc, Mutex};
 
     use scx_lab::run::Scope;
+    use scx_lab::{Case, load};
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::prelude::{Closure, JsValue};
 
-    use super::{Done, Request, show};
-    use crate::wire::{Ask, ask_text, report_of};
+    use super::{Done, Request, Shown};
+    use crate::wire::{
+        Ask, READY, ask_text, build_text, failed_of, failed_text, report_of, shown_of,
+    };
 
-    /// The worker's script (trunk's loader for the `lab-worker` program).
+    /// The workers' script (trunk's loader for the `lab-worker` program): one instance builds,
+    /// another checks.
     const WORKER: &str = "./lab-worker_loader.js";
-    use crate::wire::READY;
 
-    /// A running worker and its message handler (kept alive as long as the worker).
-    type Running = (web_sys::Worker, Closure<dyn Fn(web_sys::MessageEvent)>);
+    /// A running worker and its message and error handlers (kept alive as long as the
+    /// worker).
+    type Running = (
+        web_sys::Worker,
+        Closure<dyn Fn(web_sys::MessageEvent)>,
+        Closure<dyn Fn(web_sys::Event)>,
+    );
 
-    pub(super) struct Web {
-        wake: Arc<dyn Fn() + Send + Sync>,
-        queued: Option<Request>,
-        worker: Option<Running>,
-        /// Whether the worker's program has started and listens (it says `ready`): a
-        /// message posted before that is lost.
+    /// One worker: started at once (loading its program takes about a second), its asks held
+    /// until it says it is ready (a message posted while it loads is lost).
+    struct Worker {
+        running: Option<Running>,
         ready: bool,
-        /// The ask waiting for the worker to be ready.
         outbox: Option<String>,
-        /// The request whose check the worker is running (posted) or will run.
-        busy: Option<u64>,
-        /// The worker's answers not yet polled.
         inbox: Arc<Mutex<Vec<String>>>,
     }
 
-    impl Web {
-        pub(super) fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
-            let mut web = Self {
-                wake: Arc::new(wake),
-                queued: None,
-                worker: None,
+    impl Worker {
+        fn new(wake: &Arc<dyn Fn() + Send + Sync>) -> Self {
+            let mut w = Self {
+                running: None,
                 ready: false,
                 outbox: None,
-                busy: None,
                 inbox: Arc::new(Mutex::new(Vec::new())),
             };
-            // started at once: loading the worker's program takes seconds
-            web.worker = web.start();
-            web
+            w.running = w.start(wake);
+            w
         }
 
-        pub(super) fn ask(&mut self, req: Request) {
-            self.cancel();
-            self.queued = Some(req);
-        }
-
-        /// Ends a running check: a worker cannot be interrupted, so it is terminated and the
-        /// next check starts a new one.
-        fn cancel(&mut self) {
-            if self.busy.take().is_some()
-                && self.outbox.take().is_none()
-                && let Some((w, _)) = self.worker.take()
-            {
-                w.terminate();
-                self.ready = false;
-            }
-        }
-
-        /// Posts the waiting ask once the worker listens.
-        fn flush(&mut self) {
-            if let (true, Some((w, _))) = (self.ready, &self.worker)
-                && let Some(m) = self.outbox.take()
-                && w.post_message(&JsValue::from_str(&m)).is_err()
-            {
-                self.busy = None;
-            }
-        }
-
-        pub(super) fn check(&mut self, req: Request, scope: Scope) {
-            self.cancel();
-            if self.worker.is_none() {
-                self.worker = self.start();
-            }
-            if self.worker.is_none() {
-                return;
-            }
-            let ask = Ask {
-                seq: req.seq,
-                scope,
-                case: req.case,
-                mode: req.mode,
-                point: req.point,
-            };
-            self.outbox = Some(ask_text(&ask));
-            self.busy = Some(req.seq);
-            self.flush();
-        }
-
-        fn start(&self) -> Option<Running> {
+        fn start(&self, wake: &Arc<dyn Fn() + Send + Sync>) -> Option<Running> {
             let worker = web_sys::Worker::new(WORKER).ok()?;
-            let inbox = self.inbox.clone();
-            let wake = self.wake.clone();
+            let (inbox, w) = (self.inbox.clone(), wake.clone());
             let on =
                 Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
                     if let Some(t) = e.data().as_string() {
                         if let Ok(mut i) = inbox.lock() {
                             i.push(t);
                         }
-                        wake();
+                        w();
                     }
                 });
             worker.set_onmessage(Some(on.as_ref().unchecked_ref()));
-            Some((worker, on))
+            // a worker whose program fails to load or throws says so as an error event
+            let (inbox, w) = (self.inbox.clone(), wake.clone());
+            let on_error = Closure::<dyn Fn(web_sys::Event)>::new(move |_: web_sys::Event| {
+                if let Ok(mut i) = inbox.lock() {
+                    i.push(failed_text(None, "the worker failed to load or stopped"));
+                }
+                w();
+            });
+            worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+            Some((worker, on, on_error))
         }
 
-        pub(super) fn waiting(&self) -> bool {
-            self.queued.is_some()
+        /// Ends the worker; the next ask starts a new one.
+        fn end(&mut self) {
+            if let Some((w, _, _)) = self.running.take() {
+                w.terminate();
+            }
+            self.ready = false;
+            self.outbox = None;
         }
 
-        pub(super) fn poll(&mut self, painted: bool) -> Vec<Done> {
-            let mut out: Vec<Done> = Vec::new();
-            let answers: Vec<String> = self
+        /// Holds `message` for the worker, started if need be, and posts it once it listens.
+        /// `Err` where the worker cannot start or the message cannot be posted.
+        fn send(
+            &mut self,
+            message: String,
+            wake: &Arc<dyn Fn() + Send + Sync>,
+        ) -> Result<(), &'static str> {
+            if self.running.is_none() {
+                self.running = self.start(wake);
+            }
+            if self.running.is_none() {
+                return Err("the worker did not start");
+            }
+            self.outbox = Some(message);
+            self.flush()
+        }
+
+        fn flush(&mut self) -> Result<(), &'static str> {
+            if let (true, Some((w, _, _))) = (self.ready, &self.running)
+                && let Some(m) = self.outbox.take()
+                && w.post_message(&JsValue::from_str(&m)).is_err()
+            {
+                return Err("the ask could not be posted to the worker");
+            }
+            Ok(())
+        }
+
+        /// The worker's messages since the last call, `ready` taken in (and a held ask posted).
+        fn take(&mut self) -> (Vec<String>, Result<(), &'static str>) {
+            let mut out = Vec::new();
+            let mut posted = Ok(());
+            let got: Vec<String> = self
                 .inbox
                 .lock()
                 .map_or_else(|_| Vec::new(), |mut i| i.drain(..).collect());
-            for t in answers {
+            for t in got {
                 if t == READY {
                     self.ready = true;
-                    self.flush();
+                    posted = self.flush();
+                } else {
+                    out.push(t);
+                }
+            }
+            (out, posted)
+        }
+    }
+
+    pub(super) struct Web {
+        wake: Arc<dyn Fn() + Send + Sync>,
+        /// The build worker: the shown body built and meshed off the page's thread. Never
+        /// ended for a newer edit (a build takes milliseconds); a stale build's answer is
+        /// dropped by its number.
+        builder: Worker,
+        /// The request being built, with its case (loaded on the page: milliseconds).
+        building: Option<(Request, Case)>,
+        /// The check worker: a newer edit ends it while it checks (a check takes seconds).
+        checker: Worker,
+        /// The request and scope whose check the checker is running (posted) or will run.
+        busy: Option<(u64, Scope)>,
+        /// Results to hand over at the next poll.
+        out: Vec<Done>,
+    }
+
+    impl Web {
+        pub(super) fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+            Self {
+                builder: Worker::new(&wake),
+                building: None,
+                checker: Worker::new(&wake),
+                busy: None,
+                out: Vec::new(),
+                wake,
+            }
+        }
+
+        fn ask_of(req: Request, scope: Scope) -> Ask {
+            Ask {
+                seq: req.seq,
+                scope,
+                case: req.case,
+                mode: req.mode,
+                point: req.point,
+            }
+        }
+
+        pub(super) fn ask(&mut self, req: Request) {
+            self.cancel();
+            match load(req.source, &req.point) {
+                Err(e) => {
+                    self.building = None;
+                    let why = match (e.line, e.column) {
+                        (Some(l), Some(c)) => format!("{} (line {l}, column {c})", e.message),
+                        _ => e.message,
+                    };
+                    self.out.push(Done::Shown(Box::new(Shown {
+                        seq: req.seq,
+                        case: Err(why.clone()),
+                        scene: Err(why),
+                        failed: None,
+                    })));
+                }
+                Ok(case) => {
+                    let m = build_text(&Self::ask_of(req.clone(), Scope::Feature));
+                    let seq = req.seq;
+                    self.building = Some((req, case));
+                    if let Err(why) = self.builder.send(m, &self.wake) {
+                        self.build_failed(seq, why);
+                    }
+                }
+            }
+            (self.wake)();
+        }
+
+        /// The build of `seq` will not come: the body says why, and the worker starts anew.
+        fn build_failed(&mut self, seq: u64, why: &str) {
+            self.builder.end();
+            if let Some((req, case)) = self.building.take().filter(|(r, _)| r.seq == seq) {
+                self.out.push(Done::Shown(Box::new(Shown {
+                    seq: req.seq,
+                    case: Ok(case),
+                    scene: Err(format!("build worker: {why}")),
+                    failed: None,
+                })));
+            }
+        }
+
+        /// Ends a running check: a worker cannot be interrupted, so it is terminated and the
+        /// next check starts a new one. An ask still held for loading is simply dropped.
+        fn cancel(&mut self) {
+            if self.busy.take().is_some() && self.checker.outbox.take().is_none() {
+                self.checker.end();
+            }
+        }
+
+        /// Ends the pending check as failed: reported at the next poll, nothing more awaited.
+        fn fail(&mut self, why: &str) {
+            self.checker.outbox = None;
+            if let Some((seq, scope)) = self.busy.take() {
+                self.out.push(Done::Failed {
+                    seq,
+                    scope,
+                    why: why.to_string(),
+                });
+            }
+        }
+
+        pub(super) fn check(&mut self, req: Request, scope: Scope) {
+            self.cancel();
+            self.busy = Some((req.seq, scope));
+            if let Err(why) = self
+                .checker
+                .send(ask_text(&Self::ask_of(req, scope)), &self.wake)
+            {
+                self.checker.end();
+                self.fail(&format!("check {why}"));
+            }
+        }
+
+        pub(super) fn poll(&mut self) -> Vec<Done> {
+            let (built, posted) = self.builder.take();
+            if let Err(why) = posted
+                && let Some(seq) = self.building.as_ref().map(|(r, _)| r.seq)
+            {
+                self.build_failed(seq, why);
+            }
+            for t in built {
+                if let Some((seq, why)) = failed_of(&t) {
+                    let at = self.building.as_ref().map(|(r, _)| r.seq);
+                    if let Some(s) = seq.or(at) {
+                        self.build_failed(s, &why);
+                    }
+                    continue;
+                }
+                let Some((seq, scene, failed)) = shown_of(&t) else {
+                    continue;
+                };
+                // an older build's answer is dropped: a newer edit is being built
+                if let Some((req, case)) = self.building.take_if(|(r, _)| r.seq == seq) {
+                    self.out.push(Done::Shown(Box::new(Shown {
+                        seq,
+                        case: Ok(case),
+                        scene,
+                        failed,
+                    })));
+                    // the body is on its way to the screen; now its check, in the other worker
+                    self.check(req, Scope::Feature);
+                }
+            }
+            let (checked, posted) = self.checker.take();
+            if let Err(why) = posted {
+                self.checker.end();
+                self.fail(&format!("check {why}"));
+            }
+            for t in checked {
+                if let Some((seq, why)) = failed_of(&t) {
+                    // the worker's own failure (no number) ends it: the next check starts anew
+                    if seq.is_none() {
+                        self.checker.end();
+                    }
+                    if seq.is_none() || self.busy.is_some_and(|(s, _)| Some(s) == seq) {
+                        self.fail(&why);
+                    }
                     continue;
                 }
                 if let Some((seq, scope, r)) = report_of(&t) {
-                    if self.busy == Some(seq) {
+                    // the active scope stays with the number: a stale scope's report never
+                    // clears the pending one (t2 1218zzFB)
+                    if self.busy == Some((seq, scope)) {
                         self.busy = None;
                     }
-                    out.push(Done::Checked {
+                    self.out.push(Done::Checked {
                         seq,
                         scope,
                         report: Box::new(r),
                     });
                 }
             }
-            if painted && let Some(req) = self.queued.take() {
-                let shown = show(&req);
-                let made = shown.case.is_ok();
-                out.push(Done::Shown(Box::new(shown)));
-                // the body goes to the screen with this frame; the check runs in the worker
-                if made {
-                    self.check(req, Scope::Feature);
-                }
-            }
-            out
+            std::mem::take(&mut self.out)
         }
     }
 }

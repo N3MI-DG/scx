@@ -82,6 +82,9 @@ fn fs_line(i: Out) -> @location(0) vec4<f32> {
 /// What one frame draws: the camera and, when it changed, new geometry.
 #[derive(Clone)]
 pub struct Frame {
+    /// Which view this is ([`VIEWS`] of them, each with its own buffers): scx's body, or the
+    /// pin's beside it.
+    pub slot: usize,
     /// The view-projection matrix, column by column.
     pub view_proj: [f32; 16],
     /// The eye's position.
@@ -115,16 +118,24 @@ impl Geometry {
     }
 }
 
+/// How many views can be drawn in one frame (scx's body and the pin's).
+pub const VIEWS: usize = 2;
+
+/// One view's uniform and vertex buffers.
+struct Slot {
+    uniform: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    generation: Option<u64>,
+    face_buffer: Option<(wgpu::Buffer, u32)>,
+    line_buffer: Option<(wgpu::Buffer, u32)>,
+}
+
 /// The pipelines and buffers, kept in egui's callback resources.
 struct Gpu {
     faces: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
-    uniform: wgpu::Buffer,
-    bind: wgpu::BindGroup,
     srgb: bool,
-    generation: Option<u64>,
-    face_buffer: Option<(wgpu::Buffer, u32)>,
-    line_buffer: Option<(wgpu::Buffer, u32)>,
+    slots: Vec<Slot>,
 }
 
 /// Makes the pipelines once, when the app starts.
@@ -133,12 +144,6 @@ pub fn install(rs: &RenderState) {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("lab_view"),
         source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-    });
-    let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("lab_view_uniform"),
-        size: 96,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
     });
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("lab_view_layout"),
@@ -153,14 +158,31 @@ pub fn install(rs: &RenderState) {
             count: None,
         }],
     });
-    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("lab_view_bind"),
-        layout: &layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: uniform.as_entire_binding(),
-        }],
-    });
+    let slots = (0..VIEWS)
+        .map(|_| {
+            let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("lab_view_uniform"),
+                size: 96,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("lab_view_bind"),
+                layout: &layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                }],
+            });
+            Slot {
+                uniform,
+                bind,
+                generation: None,
+                face_buffer: None,
+                line_buffer: None,
+            }
+        })
+        .collect();
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("lab_view_pipeline_layout"),
         bind_group_layouts: &[Some(&layout)],
@@ -211,12 +233,8 @@ pub fn install(rs: &RenderState) {
     let gpu = Gpu {
         faces: pipeline(wgpu::PrimitiveTopology::TriangleList, "vs_face", "fs_face"),
         lines: pipeline(wgpu::PrimitiveTopology::LineList, "vs_line", "fs_line"),
-        uniform,
-        bind,
         srgb: rs.target_format.is_srgb(),
-        generation: None,
-        face_buffer: None,
-        line_buffer: None,
+        slots,
     };
     rs.renderer.write().callback_resources.insert(gpu);
 }
@@ -245,13 +263,16 @@ impl CallbackTrait for Frame {
         let Some(gpu) = resources.get_mut::<Gpu>() else {
             return Vec::new();
         };
-        if gpu.generation != Some(self.geometry.generation) {
-            gpu.face_buffer = buffer(device, &self.geometry.faces);
-            gpu.line_buffer = buffer(device, &self.geometry.lines);
-            gpu.generation = Some(self.geometry.generation);
+        let srgb = if gpu.srgb { 1.0_f32 } else { 0.0 };
+        let Some(slot) = gpu.slots.get_mut(self.slot) else {
+            return Vec::new();
+        };
+        if slot.generation != Some(self.geometry.generation) {
+            slot.face_buffer = buffer(device, &self.geometry.faces);
+            slot.line_buffer = buffer(device, &self.geometry.lines);
+            slot.generation = Some(self.geometry.generation);
         }
         let mut u = Vec::with_capacity(96);
-        let srgb = if gpu.srgb { 1.0_f32 } else { 0.0 };
         for x in self
             .view_proj
             .iter()
@@ -261,7 +282,7 @@ impl CallbackTrait for Frame {
         {
             u.extend_from_slice(&x.to_ne_bytes());
         }
-        queue.write_buffer(&gpu.uniform, 0, &u);
+        queue.write_buffer(&slot.uniform, 0, &u);
         Vec::new()
     }
 
@@ -274,13 +295,16 @@ impl CallbackTrait for Frame {
         let Some(gpu) = resources.get::<Gpu>() else {
             return;
         };
-        pass.set_bind_group(0, &gpu.bind, &[]);
-        if let Some((b, n)) = &gpu.face_buffer {
+        let Some(slot) = gpu.slots.get(self.slot) else {
+            return;
+        };
+        pass.set_bind_group(0, &slot.bind, &[]);
+        if let Some((b, n)) = &slot.face_buffer {
             pass.set_pipeline(&gpu.faces);
             pass.set_vertex_buffer(0, b.slice(..));
             pass.draw(0..*n, 0..1);
         }
-        if let Some((b, n)) = &gpu.line_buffer {
+        if let Some((b, n)) = &slot.line_buffer {
             pass.set_pipeline(&gpu.lines);
             pass.set_vertex_buffer(0, b.slice(..));
             pass.draw(0..*n, 0..1);

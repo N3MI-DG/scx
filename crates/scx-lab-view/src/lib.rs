@@ -11,6 +11,7 @@ pub mod app;
 pub mod camera;
 pub mod job;
 pub mod link;
+pub mod pin;
 pub mod render;
 pub mod scene;
 pub mod wire;
