@@ -31,14 +31,12 @@ use std::collections::BTreeMap;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
-use scx_check::{Class, Scope, Undecided};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
-use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -173,22 +171,10 @@ fn both_rims_chamfered_by_0_05_take_the_d59_removal() {
 }
 
 /// One rim's edges `edges` chamfered by `d`, its removal. The result, built in Prove mode, is
-/// checked Full in both proof modes.
-///
-/// Prove mode finds no fault and leaves at most one item undecided: the two flanks refused
-/// `Unresolved` at the corner where the chamfer's foot on its flank meets the groove's bottom
-/// edge (the flanks' shared edge). The chamfer's end is cut by the other flank (the tip's end
-/// face), and that flank's rib runs on past the bottom edge, so the flanks' intersection line
-/// runs on inside that flank past the other flank's corner, and the general intersector leaves
-/// the corner's last cell open. The pair stops at its first refusal, so the item's count alone
-/// says nothing of where it lies: the cell itself must hold that corner (its middle within half
-/// its box's diagonal, `size sqrt(3) / 2`, of the vertex) and be no larger than the body's
-/// resolution (measured 7.6e-6 to 9.8e-6 at a zone of 1e-5, both rims, 0.3 and 0.05). The
-/// corner's proof is owed on row PF5823, which retires this exception.
-///
-/// Sample mode checks the same Prove-built body, and is clean with debt: the pair it cannot
-/// settle is moved to `unchecked` owing `Owed::CrossPairs` (row PF4322), which `is_clean`
-/// does not read. That debt may name the two flanks and nothing else.
+/// checked Full in both proof modes, and is clean in both with no debt on the flanks' pair
+/// (row PF5823: the flanks' corner where the chamfer's foot meets the groove's bottom edge is
+/// proved; before, Prove left that corner's cell `Unresolved` and Sample moved the pair to
+/// `unchecked` owing `Owed::CrossPairs`).
 fn one_rim_removal(body: &Brep, edges: Vec<EdgeId>, d: f64) -> f64 {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -202,80 +188,29 @@ fn one_rim_removal(body: &Brep, edges: Vec<EdgeId>, d: f64) -> f64 {
         .unwrap_or_else(|e| panic!("d {d}: {e}"))
         .done
         .body;
-    let found = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
-    assert!(found.list.is_empty(), "d {d}: {:?}", found.list);
-    assert_eq!(found.class, Class::Solid, "d {d}");
-    let flanks = [FaceId::from_raw(1), FaceId::from_raw(2)];
-    let corners = foot_corners(&out);
-    let zone = out.resolution().zone().mm();
-    assert!(found.undecided.len() <= 1, "d {d}: {:?}", found.undecided);
-    for u in &found.undecided {
-        let Undecided::SsiRefused {
-            a,
-            b,
-            cause: SsiError::Unresolved { at, size },
-        } = u
-        else {
-            panic!("d {d}: {u:?}");
-        };
-        assert_eq!([*a, *b], flanks, "d {d}: {u:?}");
-        assert!(size.mm() <= zone, "d {d}: {u:?}");
-        let held = 3f64.sqrt() / 2.0 * size.mm();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let mut settings = Settings::new();
+        settings.proofs = proofs;
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
         assert!(
-            corners.iter().any(|c| (*at - *c).length() <= held),
-            "d {d}: {u:?} not at a foot corner {corners:?}"
+            found.is_clean(),
+            "d {d} {proofs:?}: {:?} undecided {:?}",
+            found.list,
+            found.undecided
+        );
+        assert_eq!(found.class, Class::Solid, "d {d} {proofs:?}");
+        assert!(
+            !found
+                .unchecked
+                .iter()
+                .any(|(_, owed)| *owed == Owed::CrossPairs),
+            "d {d} {proofs:?}: {:?}",
+            found.unchecked
         );
     }
-    let mut sample = Settings::new();
-    sample.proofs = Proofs::Sample;
-    let mut scratch = Scratch::new();
-    let mut cx = Cx::new(&doc, &sample, &mut scratch, &stop, &NoTrace);
-    let found = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
-    assert!(
-        found.is_clean(),
-        "d {d}: {:?} undecided {:?}",
-        found.list,
-        found.undecided
-    );
-    assert_eq!(found.class, Class::Solid, "d {d}");
-    for (entity, owed) in &found.unchecked {
-        if *owed == Owed::CrossPairs {
-            assert!(
-                flanks.iter().any(|f| *entity == Entity::Face(*f)),
-                "d {d}: CrossPairs debt beyond the flanks: {:?}",
-                found.unchecked
-            );
-        }
-    }
     V0 - vol(&out)
-}
-
-/// The ends of the flanks' (faces 1 and 2) shared edges at which an edge of a third face, not
-/// the sphere, ends: where a chamfer's foot meets the groove's bottom edge.
-fn foot_corners(out: &Brep) -> Vec<Point3> {
-    let flanks = [FaceId::from_raw(1), FaceId::from_raw(2)];
-    let sphere = |f: FaceId| {
-        out.face(f)
-            .is_some_and(|f| matches!(f.surface(), Surface::Sphere(_)))
-    };
-    let mut got = Vec::new();
-    for e in out.edges() {
-        let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
-        if !flanks.iter().all(|f| faces.contains(f)) {
-            continue;
-        }
-        for v in [e.start(), e.end()] {
-            let foot = out.edges().any(|g| {
-                (g.start().id() == v.id() || g.end().id() == v.id())
-                    && g.fins()
-                        .any(|f| !flanks.contains(&f.face) && !sphere(f.face))
-            });
-            if foot {
-                got.push(v.point());
-            }
-        }
-    }
-    got
 }
 
 /// Row PF5802: each rim alone, chamfered by 0.3 and 0.05 and ending at the groove's two
