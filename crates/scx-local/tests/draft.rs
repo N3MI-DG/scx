@@ -207,6 +207,40 @@ fn a_side_turns_about_its_line_on_the_neutral_plane() {
     assert_eq!(done.report.work, replaced.report.work);
 }
 
+/// #96: a second draft sets the angle from the pull, keeping the hinge.
+#[test]
+fn an_already_tilted_side_takes_the_new_angle() {
+    let b = cube();
+    let side = b.faces.sides[1];
+    let mut body = b.body;
+    for t in [7.0 * DEG, 5.0 * DEG, -3.0 * DEG] {
+        let done = drafted(
+            &body,
+            &[side],
+            &floor(),
+            up(),
+            t,
+            1000.0 - 500.0 * fmath::tan(t),
+        );
+        let p = plane_of(&done.body, side);
+        let (s, c) = fmath::sin_cos(t);
+        for y in [0.0, 10.0] {
+            plane_is(&p, Point3::new(10.0, y, 0.0), Vec3::new(c, 0.0, s));
+        }
+        assert_eq!(done.body.faces().len(), 6);
+        assert!(
+            done.body
+                .faces()
+                .all(|f| matches!(f.surface(), Surface::Plane(_)))
+        );
+        body = done.body;
+    }
+    let same = scx_local::draft_surfaces(&body, &[side], &floor(), up(), 0.0).unwrap();
+    assert!(
+        matches!(same.as_slice(), [(f, Surface::Plane(p))] if *f == side && *p == plane_of(&body, side))
+    );
+}
+
 /// An oblique neutral plane `0.6 y + 0.8 z = 0`: the hinge is the side's trace on it, the
 /// lean direction (0, 0.6, 0.8) at sin alpha = 0.8, so sin phi = sin 5 / 0.8 and the side
 /// loses `tan phi * (0.6 * 500 + 0.8 * 500)`.
@@ -220,8 +254,15 @@ fn an_oblique_neutral_plane_hinges_on_its_trace() {
     let want = 1000.0 - sp / cp * 700.0;
     let n = neutral([0.0; 3], [0.0, 0.6, 0.8]);
     let done = drafted(&b.body, &[side], &n, up(), t, want);
+    let first = draft(&b.body, &[side], &n, up(), 7.0 * DEG).unwrap();
+    let again = drafted(&first.body, &[side], &n, up(), t, want);
     let p = plane_of(&done.body, side);
     let normal = Vec3::new(cp, 0.6 * sp, 0.8 * sp);
+    plane_is(
+        &plane_of(&again.body, side),
+        Point3::new(10.0, -8.0, 6.0),
+        normal,
+    );
     plane_is(&p, Point3::new(10.0, 0.0, 0.0), normal);
     // its trace on the neutral plane stays put
     plane_is(&p, Point3::new(10.0, -8.0, 6.0), normal);
