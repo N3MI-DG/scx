@@ -5612,7 +5612,7 @@ fn lone_lens(
 /// edges are not read: no record (PF4055).
 // perf: one pass over the merged points; per vertex point alone on its side, a plane distance
 // and a dot per edge and plane face of the other member, and a dot per edge and face of the
-// corner; no geometry solve.
+// corner. Only a point with a possible tip scans the section and lying ends, once.
 fn vertex_dips(ops: Operands<'_>, points: &[Point], out: &FaceFace) -> Vec<DipLens> {
     let zone = ops.a.resolution().zone().mm();
     let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
@@ -5621,17 +5621,7 @@ fn vertex_dips(ops: Operands<'_>, points: &[Point], out: &FaceFace) -> Vec<DipLe
         if out.dips.iter().any(|d| d.point == i) {
             continue;
         }
-        // The nearest end of a section or lying piece of this stage to the point (`0` where
-        // one ends there): the tip is left out only where none ends within it.
-        let nearest = out
-            .sections
-            .iter()
-            .filter_map(|x| x.ends)
-            .chain(out.lying.iter().map(|x| x.ends))
-            .flatten()
-            .filter_map(|j| points.get(j))
-            .map(|x| x.at.distance(q.at))
-            .fold(f64::INFINITY, f64::min);
+        let mut nearest = None;
         for side in Side::BOTH {
             let (mine, theirs) = match side {
                 Side::A => (&q.on[0], &q.on[1]),
@@ -5719,7 +5709,22 @@ fn vertex_dips(ops: Operands<'_>, points: &[Point], out: &FaceFace) -> Vec<DipLe
                 else {
                     continue;
                 };
-                if reach > ops.capture() || reach >= shortest || nearest <= reach {
+                if reach > ops.capture() || reach >= shortest {
+                    continue;
+                }
+                // Only a possible tip needs the distance to the nearest end. It is
+                // the same for every face and either side at this point.
+                let nearest = nearest.get_or_insert_with(|| {
+                    out.sections
+                        .iter()
+                        .filter_map(|x| x.ends)
+                        .chain(out.lying.iter().map(|x| x.ends))
+                        .flatten()
+                        .filter_map(|j| points.get(j))
+                        .map(|x| x.at.distance(q.at))
+                        .fold(f64::INFINITY, f64::min)
+                });
+                if *nearest <= reach {
                     continue;
                 }
                 let own = leave
