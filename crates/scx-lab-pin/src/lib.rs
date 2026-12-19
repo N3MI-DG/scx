@@ -336,16 +336,19 @@ pub fn compare_case_asked(
         (None, _) => Bodies::PinUnread,
     };
     let standing = Standing::of(scx_side, pin_side, bodies);
-    let at = clock();
-    let scx_check = match (&pin.read, &pin.opened_ids) {
-        (Some(Read::Opened(b)), Some(ids)) if asks.scx_check => Some(view::agree(
-            view::scx_check(b, ids, mode),
-            &pin.lines,
-            pin.validity.as_ref().map(|v| v.failures == 0),
-        )),
-        _ => None,
+    // timed only where asked: a point not asking it has no such time
+    let (scx_check, scx_check_time) = match (&pin.read, &pin.opened_ids) {
+        (Some(Read::Opened(b)), Some(ids)) if asks.scx_check => {
+            let at = clock();
+            let agreement = view::agree(
+                view::scx_check(b, ids, mode),
+                &pin.lines,
+                pin.validity.as_ref().map(|v| v.failures == 0),
+            );
+            (Some(agreement), clock() - at)
+        }
+        _ => (None, 0.0),
     };
-    let scx_check_time = clock() - at;
     // one mode run: its outcome agrees with itself and there is no second body
     let scx = PointReport {
         case: case.clone(),

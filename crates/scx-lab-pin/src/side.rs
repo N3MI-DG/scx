@@ -706,7 +706,6 @@ pub fn run_asked(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
             out.lines = pin_lines(&report, |k| {
                 order.edges.iter().position(|e| e.index() as usize == k)
             });
-            out.timing.record = clock() - at;
             if asks.pin_mesh {
                 let at = clock();
                 out.faces = record
@@ -723,11 +722,11 @@ pub fn run_asked(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
                 out.mesh = Some(pin_mesh(&record));
                 out.timing.mesh = clock() - at;
             }
-            let at = clock();
             let (r, ids) = read(record);
             out.read = Some(r);
             out.opened_ids = ids;
-            out.timing.record += clock() - at;
+            // the record's time is all but the pin's mesh (timed on its own)
+            out.timing.record = clock() - at - out.timing.mesh;
         }
         Err(e) => {
             out.read = Some(Read::Refused(format!(
