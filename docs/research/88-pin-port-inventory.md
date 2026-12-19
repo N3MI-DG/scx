@@ -138586,3 +138586,29 @@ On slice 1 (t2 1218zzA0: slice 1 held for its sense past a quarter turn; option 
   slow-downs: not measured op-only; added work per deleted lone round with no square deleted direction: a
   breadth-first walk out to the first layer holding a square direction (each face once), one own-frame face box per
   face of that layer, one sort.
+
+## PF5621 rework 2 (12-19, area-rotate-delete-3): the nearest faces weighed by their extent across the axis
+
+- **Review (t2, 1218zzBB).** Held the 3D diagonal weight: two pockets 2 x 2 turned 0.6131 rad cut `d` = 84 down from
+  the window's floor (x 120, 130; the tool from z -59), with two pockets 2 x 2 x 4 along the plate (x 80, 90), keep
+  the plate's directions the most faces of the layer (14 to 8), but the turned walls' 3D diagonals outweighed the
+  plate (672.19 to 654.46): the frame turned to the seam and refused `PatchIntersectsFace { face: 1 }` even as built
+  (the base a262cbe4ef heals as built). Kept: the first eligible layer, deleted-direction priority, one frame and the
+  added controls.
+- **Now.** Each face of the deciding layer is weighed by its extent across the axis `z`, in the frame about `z` its
+  own direction gives (x along the direction projected square to `z`): `across` = the diagonal of the x and y of
+  `Held::along([u, z x u, z]).face(f, 0)`. A turn about `z` loosens a face's box by about its extent across `z`
+  times the turn; its extent along `z` adds nothing, so depth no longer counts. At `d` = 84 the plate wins 464 to
+  16 (t2's figures).
+- **Limits (stated, not promised away).** A heuristic for a tight frame, not a bound: on a large carrier the first
+  layer can still reach distant walls, and the weight does not prove the frame minimises the boxes' looseness.
+  `Held::face` bounds the face's curves and may fall back to its stored world box moved into the frame, so the
+  weight is not exactly invariant under a rigid motion. The stronger per-face reach bound stays PF5673 (open).
+- **Tests.** scx-local tests/delete.rs `a_bore_into_a_ball_deleted_closes_beside_deep_turned_pockets` (t2's
+  reproducer at `d` 3 and 84, as built, pi/4 about x and 0.7 about (1, 2, 3) through (10, -20, 30)) and
+  `..._beside_three_deep_turned_pockets` (three turned pockets 84 deep, none aligned, where a face count refuses);
+  each held by `healed_by_plug` (1193.181431524131 closed form, Solid classification, replay bytes). The far, floor,
+  turned bore/block and boss-over-cavity controls are kept unchanged.
+- sampled: none. retries: none (one frame, chosen up front; no retry in other frames). splits: none. pin-shape:
+  none. solidcore bugs: none. slow-downs: as rework 1 (one face box per face of the deciding layer, now in the
+  direction's frame about the axis instead of the surface's own).
