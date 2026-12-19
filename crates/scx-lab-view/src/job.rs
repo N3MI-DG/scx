@@ -94,19 +94,24 @@ pub fn check(case: &Case, mode: Mode, scope: Scope, stop: &Stop) -> ModeReport {
     run_mode_check(case, mode, scope, stop).0
 }
 
+/// The script an ask runs: the edited one it carries (row PF5766), else the bundled case's.
+fn script(edited: Option<&str>, case: usize) -> Option<&str> {
+    edited.or_else(|| crate::CASES.get(case).map(|(_, s)| *s))
+}
+
 /// A worker's answer to a message (the `lab-worker` program's whole work): for a build ask,
 /// the shown body built and meshed ([`show`], as [`crate::wire::shown_text`]); for a check
 /// ask, the report of the check, or a failure message where the ask cannot be read or its
 /// case is refused (the page never waits on a check that will not run).
 pub fn serve(message: &str) -> String {
     if let Some(b) = crate::wire::build_of(message) {
-        let Some((_, source)) = crate::CASES.get(b.case) else {
+        let Some(source) = script(b.source.as_deref(), b.case) else {
             return crate::wire::failed_text(Some(b.seq), "no such case");
         };
         let shown = show(&Request {
             seq: b.seq,
             case: b.case,
-            source: (*source).into(),
+            source: source.into(),
             point: b.point,
             mode: b.mode,
         });
@@ -115,7 +120,7 @@ pub fn serve(message: &str) -> String {
     let Some(a) = crate::wire::ask_of(message) else {
         return crate::wire::failed_text(None, "the worker could not read the ask");
     };
-    let Some((_, source)) = crate::CASES.get(a.case) else {
+    let Some(source) = script(a.source.as_deref(), a.case) else {
         return crate::wire::failed_text(Some(a.seq), "no such case");
     };
     match load(source, &a.point) {
@@ -674,6 +679,10 @@ mod web {
                 case: req.case,
                 mode: req.mode,
                 point: req.point,
+                // the script goes with the ask only where it is not the bundled one (edited
+                // or new, row PF5766)
+                source: (crate::CASES.get(req.case).map(|c| c.1) != Some(&*req.source))
+                    .then(|| req.source.to_string()),
             }
         }
 

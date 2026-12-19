@@ -11,6 +11,7 @@
 pub mod app;
 pub mod camera;
 pub mod display;
+pub mod editor;
 pub mod job;
 pub mod link;
 pub mod pin;
@@ -26,10 +27,24 @@ include!(concat!(env!("OUT_DIR"), "/cases.rs"));
 /// never kept for the life of the program).
 pub type Offered = (std::sync::Arc<str>, std::sync::Arc<str>);
 
-/// [`cases`] as cases offered.
+/// The cases offered without a server: natively the bundled ones and the cases folder's as
+/// it is now (a script saved from the editor is offered at once, row PF5766); in the browser
+/// the bundled ones.
 #[must_use]
 pub fn offered() -> Vec<Offered> {
-    cases().iter().map(|&(n, s)| (n.into(), s.into())).collect()
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut all: std::collections::BTreeMap<std::sync::Arc<str>, std::sync::Arc<str>> =
+            CASES.iter().map(|&(n, s)| (n.into(), s.into())).collect();
+        for (name, source) in folder_cases() {
+            all.insert(name.into(), source.into());
+        }
+        all.into_iter().collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        cases().iter().map(|&(n, s)| (n.into(), s.into())).collect()
+    }
 }
 
 /// The largest case script read from a cases folder.
@@ -51,7 +66,10 @@ pub fn cases() -> &'static [(&'static str, &'static str)] {
             let mut all: std::collections::BTreeMap<&'static str, &'static str> =
                 CASES.iter().copied().collect();
             for (name, source) in folder_cases() {
-                all.insert(name, source);
+                all.insert(
+                    &*Box::leak(name.into_boxed_str()),
+                    &*Box::leak(source.into_boxed_str()),
+                );
             }
             all.into_iter().collect()
         })
@@ -62,17 +80,10 @@ pub fn cases() -> &'static [(&'static str, &'static str)] {
     }
 }
 
-/// The scripts of the cases folder, if there is one (for the life of the program).
+/// The scripts of the cases folder ([`editor::user_dir`]), if there is one, by name.
 #[cfg(not(target_arch = "wasm32"))]
-fn folder_cases() -> Vec<(&'static str, &'static str)> {
-    let dir = std::env::var_os("SCX_LAB_CASES")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.join("cases")))
-        });
-    let Some(entries) = dir.and_then(|d| std::fs::read_dir(d).ok()) else {
+fn folder_cases() -> Vec<(String, String)> {
+    let Some(entries) = editor::user_dir().and_then(|d| std::fs::read_dir(d).ok()) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -87,10 +98,7 @@ fn folder_cases() -> Vec<(&'static str, &'static str)> {
             (path.extension().is_some_and(|e| e == "rhai"), small, name)
             && let Ok(source) = std::fs::read_to_string(&path)
         {
-            out.push((
-                &*Box::leak(name.into_boxed_str()),
-                &*Box::leak(source.into_boxed_str()),
-            ));
+            out.push((name, source));
         }
     }
     out

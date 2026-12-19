@@ -291,6 +291,7 @@ fn the_workers_answer_is_the_feature_check_of_the_case_asked() {
         case: index("two_cylinders"),
         mode: Mode::Sample,
         point: Point::new(),
+        source: None,
     };
     let answer = serve(&ask_text(&ask));
     let (seq, scope, report) = report_of(&answer).unwrap_or_else(|| unreachable!("{answer}"));
@@ -381,6 +382,7 @@ fn the_build_workers_answer_is_the_scene_as_built() {
             case: index(name),
             mode: Mode::Sample,
             point: Point::new(),
+            source: None,
         };
         let direct = show(&Request {
             seq: 3,
