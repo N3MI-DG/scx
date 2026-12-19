@@ -1035,8 +1035,52 @@ pub(super) fn over_met_on(
 /// `1e-12 (1 + |x|)` wider, does not either. `None` where the test fails, or a box meets a
 /// NURBS support's knot line (the home piece's polynomial would be read past its end): the
 /// foot is then not told from that line.
+///
+/// A foot whose coordinate is a knot exactly is read on each piece beside that line, each
+/// continued across it (a box about a foot on a line meets it), and the offsets are the
+/// hull of every such reading: the exact foot is on one of the pieces, so it is a root of
+/// that piece's system (row PF5616: the floor's foot on its knot at `1e6`, the inward side
+/// read against the next knot `2^-10` on).
 pub(super) fn feet_enclosed(blend: &Blend, t: f64, x: [f64; 4]) -> Option<[Ivl; 4]> {
-    let value = system_over_on(blend, Ivl::from(t), Approach::Above, x, OFF_LINES)?;
+    let mut on: Vec<(usize, usize, f64)> = Vec::new();
+    for (s, support) in blend.supports().iter().enumerate() {
+        let Surface::Nurbs(n) = support.surface() else {
+            continue;
+        };
+        for (c, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
+            let xq = at(x, 2 * s + c);
+            let kv = n.knot_vector(axis);
+            let dom = kv.domain();
+            if kv.knots().iter().any(|&k| k == xq) && dom.min() < xq && xq < dom.max() {
+                on.push((s, c, xq));
+            }
+        }
+    }
+    let mut hull: Option<[Ivl; 4]> = None;
+    for pick in 0..1_usize << on.len() {
+        let mut lines = OFF_LINES;
+        for (bit, &(s, c, k)) in on.iter().enumerate() {
+            let side = if pick >> bit & 1 == 0 {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            if let Some(slot) = lines.get_mut(s).and_then(|l| l.get_mut(c)) {
+                *slot = Some((side, k));
+            }
+        }
+        let k = offsets_on(blend, t, x, lines)?;
+        hull = Some(match hull {
+            Some(h) => core::array::from_fn(|i| at_ivl(h, i).hull(at_ivl(k, i))),
+            None => k,
+        });
+    }
+    hull
+}
+
+/// [`feet_enclosed`] with each foot's piece read as `lines` holds it.
+fn offsets_on(blend: &Blend, t: f64, x: [f64; 4], lines: Lines) -> Option<[Ivl; 4]> {
+    let value = system_over_on(blend, Ivl::from(t), Approach::Above, x, lines)?;
     let here = value(x.map(Ivl::from)).ok()??;
     let c = point_columns(Some(&here))?.inverse_of_columns()?;
     // `-C f(x)`: Newton's step, enclosed
