@@ -18329,3 +18329,19 @@ The rest of the range's tests, ported to scx's calls; no kernel change was neede
 **Ledger.** `pin_fn_ledger.tsv` moves by repin-c6's walker: 162 bodies changed (53 ported rows turn partial), 199 new rows `unmapped`, 2 gone. `pin-ledger --check` reports 867 issues before and after, so the move adds none.
 
 **solidcore's tests.** 142 `#[test]` functions added or changed under `solidcore/`, and 395 in SolidCraft outside it, 153 of them kernel or mixed (coord sc-test-inventory, repin-c16 row, `delta-repin-c16.tsv`).
+
+## repin-c17 as built (pin a04dce878a, 12-19)
+
+The pin moves from SolidCraft bbb1e5b47b to a04dce878a, whose `solidcore/` is the public mirror at dbfffd3525 (tree ac954b9d9f). Twenty kernel PRs land in the range: fifteen first-parent merges and five inside the retest batch #4740.
+
+**Re-record and cases.** `sync-pin-cases --pin` changes no case. Re-recording changes the pin answers of `fillets_pin_tests` and one refusal message in `fillets`; elsewhere only the header's pin line and last-bit moves (`booleans_pin_tests`, 250 rows, all within an ulp or two).
+- #34846 holds a single open edge's chamfer setback at every station, so the sloped-boss chamfers move by about 1%: `pt-93c8cb20ea20bcd1` 209.258 to 211.564, `pt-580e872f8f129860` 211.291 to 213.350; `pt-3f7ae0dd18cfc3ea`, refused before, now builds 211.797. scx builds the fixed offsets read at the edge's middle (row PF1377's truth), so these are the parity gap on row PF5758.
+- #34810 lets rounds converging on a rounded cap build past the cap's swallow: `pt-a71d110a1e3936b0` (37354.474) and `pt-db6d35cf6a029e7f` (37338.913) build where the pin refused; scx built them already (row PF5757).
+- `pt-416c88890bc0b66b` (a chamfer between a wall and a cone an earlier chamfer made) moves 1.5e-6 relative.
+- #33863 states the chamfer angle's refusal in degrees (`2893-chamfer-distance-and-angle-past-the-wall-refused#3`): wording only.
+
+**Ports.** #33983: a fold refusal names the point whose radius it names (scx-surface). Geometry tests from #30493 (a draft on a plane a hair off XY), #32933 (a cylinder wall a hair inside a ball's poles), #33647 (a leaning drill, a tangent torus), #34986 (two holes grown until they merge), #34287 (a rounded block shelled) and SolidCraft's #35121 (a tetrahedron grown round is Steiner's body). #34803 narrows the pin's screw-wall refusal (#33417), which scx has not ported: it goes with row PF4858. Rows PF5753-PF5759 carry the rest (Forms Pull, contact depth, the flange-foot round, the bored ball's cone chamfer, short-edge swallowing, chamfer setbacks, the leaning bull-nose).
+
+**Ledger.** `pin_fn_ledger.tsv` moves by repin-c6's walker: 81 bodies changed (25 ported rows turn partial), 295 new rows `unmapped`, 3 newly stale. `pin-ledger --check` reports 593 issues before and after.
+
+**solidcore's tests.** 147 `#[test]` functions added or changed under `solidcore/`, and 260 in SolidCraft outside it, 64 of them kernel or mixed (coord sc-test-inventory, repin-c17 row, `delta-repin-c17.tsv`).
