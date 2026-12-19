@@ -4670,24 +4670,30 @@ impl NetFeet {
             // PF5616, t2 1218zzEK (d), 1218zzEV 2): the controls as built, over the span's hull
             let (ca, cb) = (ctl(&a.x, &a.above, 1.0), ctl(&b.x, &b.below, -1.0));
             let node = |n: &FootNode| [at(&n.x, iu), at(&n.x, iv)];
+            // a point of the span moves by its controls' moves weighted, at most the two
+            // ends' charges together
+            let mut total = 0.0_f64;
+            let mut at_t = a.t;
             for (n, side, span) in [
                 (a, Approach::Above, [cb, node(b)]),
                 (b, Approach::Below, [node(a), ca]),
             ] {
                 let Some(st) = n.station else { continue };
+                at_t = n.t;
                 let lifted = match surface {
                     Some(s) => st.lifted(s, j, side, h, span, budget)?,
                     None => None,
                 };
-                if !lifted.is_some_and(|e| e <= zone) {
-                    return Err(GeomError::Station {
-                        edge: cx.edge(),
-                        cause: StationError::SideOffPiece {
-                            t: n.t,
-                            support: Some(j),
-                        },
-                    });
-                }
+                total += lifted.unwrap_or(f64::INFINITY);
+            }
+            if !(total <= zone) {
+                return Err(GeomError::Station {
+                    edge: cx.edge(),
+                    cause: StationError::SideOffPiece {
+                        t: at_t,
+                        support: Some(j),
+                    },
+                });
             }
             points.extend([ca, cb, [at(&b.x, iu), at(&b.x, iv)]]);
             knots.extend([b.t; 3]);
