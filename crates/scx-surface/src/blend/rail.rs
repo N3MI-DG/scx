@@ -1497,9 +1497,11 @@ impl Blend {
     /// rate would meet a crease within two steps, to half the way there (the farther step
     /// then lands halfway to it: on a degree-1 floor whose span after the knot at `0` is
     /// `2^-10` long, the default step at `t = 1000` read its second sample past the next
-    /// knot, the derivative `1.244` where it is `1`). The one crease a foot stands on (its
-    /// own coordinate exactly, else the only one within the pin's margin) is read on past (the
-    /// side asked for is that piece); a step that rounds back to `t` reads nothing.
+    /// knot, the derivative `1.244` where it is `1`). A crease a foot's coordinate equals is
+    /// read on past (the side asked for is that piece), and so is the one crease within the
+    /// pin's margin the solve does not tell the foot from in model space (its residual, or the
+    /// feet's rounding: [`breaks::standing`]); every other crease ahead bounds the steps,
+    /// however near in parameters. A step that rounds back to `t` reads nothing.
     ///
     /// A side `read` does not ask for is not read: it holds the other's (a node at the end
     /// of a rail's piece, whose outer span is not drawn). A side asked for whose feet are not
@@ -1523,11 +1525,18 @@ impl Blend {
             let [p, q] = f.uv;
             Ok([p.x, p.y, q.x, q.y])
         };
-        let x = near(t, seed)?;
-        let at = [
-            Point2::new(at4(x, 0), at4(x, 1)),
-            Point2::new(at4(x, 2), at4(x, 3)),
-        ];
+        let f = self.feet_from(t, seed)?;
+        let [p, q] = f.uv;
+        let x = [p.x, p.y, q.x, q.y];
+        let at = f.uv;
+        // the creases the feet stand on though off their knots: those the solve, accurate to
+        // its residual or the feet's rounding in model space, does not tell the feet from
+        let scale = f
+            .feet
+            .iter()
+            .flat_map(|p| [p.x, p.y, p.z])
+            .fold(1.0_f64, |m, c| m.max(c.abs()));
+        let on = breaks::standing(self, x, f.residual.max(4.0 * f64::EPSILON * scale));
         let d = SAMPLED_STEP * (1.0 + t.abs());
         let side = |s: f64| -> Result<[f64; 4], StationError> {
             // within the spine's piece beside `t`: a quarter of the way to a turning knot
@@ -1543,7 +1552,7 @@ impl Blend {
             // within the supports' pieces: where the feet run on at the nearer step's rate
             // meet a crease within two steps, the farther step lands halfway to it
             let ahead: [f64; 4] = core::array::from_fn(|i| 2.0 * at4(n, i) - at4(x, i));
-            if let Some((share, support)) = breaks::crease_between(self, x, ahead) {
+            if let Some((share, support)) = breaks::crease_between(self, x, ahead, on) {
                 h *= 0.5 * share;
                 tn = t + s * h;
                 if tn == t {
@@ -1554,7 +1563,7 @@ impl Blend {
                 }
                 n = near(tn, at)?;
             }
-            if let Some((_, support)) = breaks::crease_between(self, x, n) {
+            if let Some((_, support)) = breaks::crease_between(self, x, n, on) {
                 return Err(StationError::SideOffPiece {
                     t,
                     support: Some(support),
@@ -1568,7 +1577,7 @@ impl Blend {
             // [`breaks::one_sided`])
             let far = near(tf, at)
                 .ok()
-                .filter(|f| h2 != h1 && breaks::crease_between(self, x, *f).is_none());
+                .filter(|f| h2 != h1 && breaks::crease_between(self, x, *f, on).is_none());
             Ok(core::array::from_fn(|i| {
                 let x0 = at4(x, i);
                 let d1 = at4(n, i) - x0;

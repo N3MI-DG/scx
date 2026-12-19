@@ -1152,6 +1152,45 @@ fn a_stations_inward_side_stops_at_the_next_knot_inside_the_on_knot_margin() {
     }
 }
 
+/// A station inside the flat span of [`two_creased_floor`] shifted by `K` reads both sides on
+/// that span (t2 1218zzCH, row PF5616): the spine `(t - T, 0, 0)`, the station at
+/// `t = T + q d`, the floor's foot exactly `u = K + q d`, so `du/dt` is `1` on both sides. The
+/// pin's on-knot margin at `K`, `1e-9 (1 + K)`, holds the nearer knot (`d / 4` or `d / 8`
+/// away) but not the farther; that knot is a distinct line in model space, so it bounds the
+/// steps toward it (passed over as the one the foot stood on, the side toward it read
+/// `0.6918`). Each side is read alone and with the other.
+#[test]
+fn a_stations_sides_inside_a_span_stop_at_a_knot_within_the_on_knot_margin() {
+    let cases = [
+        (1000.0, 1.0 / 1024.0, 5.0e5, [0.25, 0.75]),
+        (2000.0, 1.0 / 256.0, 1.0e6, [0.125, 0.875]),
+    ];
+    for (origin, d, shift, qs) in cases {
+        let spine = Curve::Line(
+            scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        let wall = plane(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let b = blend([two_creased_floor(d, shift), wall], spine, 1.0);
+        for q in qs {
+            let t = origin + q * d;
+            let seed = [Point2::new(shift + q * d, 1.0), Point2::new(q * d, -1.0)];
+            let (x, both) = b.feet_sides(t, seed, [true, true]).unwrap();
+            assert_eq!(x[0], shift + q * d, "T {origin} q {q}");
+            for (i, read) in [[true, false], [false, true]].into_iter().enumerate() {
+                let (_, alone) = b.feet_sides(t, seed, read).unwrap();
+                assert_eq!(alone, [both[i]; 2], "T {origin} q {q} side {i}");
+                for (g, want) in both[i].iter().zip([1.0, 0.0, 1.0, 0.0]) {
+                    assert!((g - want).abs() < 1e-6, "T {origin} q {q}: {both:?}");
+                }
+            }
+        }
+    }
+}
+
 /// t2's 1218zzBQ floor, nonrational of degree `(2, 1)`: `u` knots `-1, -1, -1, 0, d, 1, 1, 1`,
 /// `v` knots `-1, -1, 2, 2`, columns at `x = -1, -1/2, d/2, (1 + d)/2, 1` (the Greville
 /// points, so `x = u`) and `z = c y` with `c = -1/2, 0, 0, 0, -(1 - d)^2 / 2`. It is flat over
@@ -1183,8 +1222,10 @@ fn quadratic_creased_floor(d: f64) -> Surface {
 /// rate `1`, radius `1`): `du/dt` is exactly `1` on the inward side of each knot and `1/2` on
 /// the outward. Counting only knots where the first partials differ, the inward side read
 /// past the far knot (`1.24425572` at `T = 1000`, `0.57678112` at `T = 10000`). The outward
-/// side's `du/dt` bends away from the knot (`u`'s third derivative about `0.19`), so its
-/// three-point difference on steps up to `h = 2^-20 (1 + T)` is held to `h^2`.
+/// side's `du/dt` bends away from the knot: there `u = K + w` with `w = D/2 + D^3/16 + ...`
+/// for the spine's displacement `D` (t2 1218zzCH), `u`'s third derivative `3/8`, so the
+/// three-point difference on steps `h` and `2h`, `h = 2^-20 (1 + T)`, is off by `-h^2 / 8`
+/// and held to `1e-6 + h^2 / 6`; the other components to `1e-6`.
 #[test]
 fn a_stations_sides_stop_at_a_quadratic_supports_simple_knots() {
     let d = 1.0 / 1024.0;
@@ -1209,11 +1250,14 @@ fn a_stations_sides_stop_at_a_quadratic_supports_simple_knots() {
             for (g, want) in sides[inward].iter().zip([1.0, 0.0, 1.0, 0.0]) {
                 assert!((g - want).abs() < 1e-6, "T {origin} t {t}: {sides:?}");
             }
-            for (g, want) in sides[1 - inward].iter().zip([0.5, 0.0, 1.0, 0.0]) {
-                assert!(
-                    (g - want).abs() < 1e-6 + h * h,
-                    "T {origin} t {t}: {sides:?}"
-                );
+            // outward `u` within `h^2 / 6` of its slope error `-h^2 / 8`, the rest to `1e-6`
+            for (i, (g, want)) in sides[1 - inward]
+                .iter()
+                .zip([0.5, 0.0, 1.0, 0.0])
+                .enumerate()
+            {
+                let tol = if i == 0 { 1e-6 + h * h / 6.0 } else { 1e-6 };
+                assert!((g - want).abs() < tol, "T {origin} t {t}: {sides:?}");
             }
             // the inward side alone, as at the end of a rail's piece
             let mut read = [false; 2];

@@ -139,36 +139,74 @@ pub(super) fn on_a_crease(blend: &Blend, x: [f64; 4]) -> bool {
     })
 }
 
-/// The one crease of `ks` the coordinate `a` stands on: `a` itself where it is a knot, else
-/// the only knot within the pin's margin ([`super::station::on_knot`]) of `a`; `None` where
-/// none is, or more than one (at large coordinates the margin can span a whole knot gap: at
-/// `1e6` it is `0.001`, more than a span of `2^-10`, t2 1218zzBQ), so that no knot ahead is
-/// passed over as the one the feet stand on.
-fn standing_on(ks: &[f64], a: f64) -> Option<f64> {
-    if ks.contains(&a) {
-        return Some(a);
-    }
-    let mut near = ks
-        .iter()
-        .copied()
-        .filter(|&k| (a - k).abs() <= super::station::on_knot(k));
-    match (near.next(), near.next()) {
-        (Some(k), None) => Some(k),
-        _ => None,
-    }
+/// How many units in the last place of a foot's coordinate Newton may leave it off the
+/// root: its last step is rounded there, and the system is evaluated to a few ulps of its
+/// terms. A crease nearer than this, in model space, is not told from the foot ([`standing`]).
+const SOLVE_ULPS: f64 = 16.0;
+
+/// Per unknown (`u1, v1, u2, v2`) of the feet `x`, the crease of its support ([`creases`]) the
+/// foot stands on though its coordinate is not that knot: the only one within the pin's margin
+/// ([`super::station::on_knot`]) whose line passes, in model space, within the solve's error
+/// of the foot: `err` (the station's residual or the feet's rounding) or the way the foot
+/// moves when its coordinate moves [`SOLVE_ULPS`] units in its last place, whichever is
+/// larger. The solve does not tell such a foot from one on the line. The margin alone, in
+/// parameters, does not: it grows with the coordinate's magnitude (at `1e6` it is `0.001`,
+/// more than a span of `2^-10`), so a knot within it can be a distinct line a quarter span
+/// away (t2 1218zzCH, row PF5616). `None` where no knot is, or more than one is. A
+/// coordinate equal to a knot needs no entry: a step from it meets that knot at share `0`,
+/// which [`crease_between`] passes over.
+pub(super) fn standing(blend: &Blend, x: [f64; 4], err: f64) -> [Option<f64>; 4] {
+    let lines = creases(blend);
+    core::array::from_fn(|i| {
+        let (s, ks) = lines.get(i)?;
+        let a = at(x, i);
+        let surface = blend.supports().get(*s)?.surface();
+        let (j, along_u) = (i - i % 2, i % 2 == 0);
+        let uv = Point2::new(at(x, j), at(x, j + 1));
+        let foot = surface.point(uv);
+        let moved = |c: f64| {
+            let q = if along_u {
+                Point2::new(c, uv.y)
+            } else {
+                Point2::new(uv.x, c)
+            };
+            (surface.point(q) - foot).length()
+        };
+        let ulp = a.abs().next_up() - a.abs();
+        let tol = err.max(moved(a + SOLVE_ULPS * ulp));
+        let mut on = ks
+            .iter()
+            .copied()
+            .filter(|&k| k != a && (a - k).abs() <= super::station::on_knot(k) && moved(k) <= tol);
+        match (on.next(), on.next()) {
+            (Some(k), None) => Some(k),
+            _ => None,
+        }
+    })
+}
+
+/// `x`'s `i`th value (`NaN` past its end).
+fn at(x: [f64; 4], i: usize) -> f64 {
+    x.get(i).copied().unwrap_or(f64::NAN)
 }
 
 /// The share of the straight way from the feet `from` to `to` (`u1, v1, u2, v2`) at which a
-/// foot first meets a crease of its support ([`creases`]), in `(0, 1]`, and that support; the
-/// one crease a foot of `from` stands on ([`standing_on`]: at most one per coordinate) is
-/// passed over: the feet there are read on past it. `None` where no foot meets one by `to`.
-pub(super) fn crease_between(blend: &Blend, from: [f64; 4], to: [f64; 4]) -> Option<(f64, usize)> {
+/// foot first meets a crease of its support ([`creases`]), in `(0, 1]`, and that support.
+/// Every distinct crease ahead bounds the way; a foot's coordinate equal to a knot meets it at
+/// share `0` and passes it over, and so does the crease `on` names for that coordinate
+/// ([`standing`]: one the foot stands on in model space). `None` where no foot meets one by
+/// `to`.
+pub(super) fn crease_between(
+    blend: &Blend,
+    from: [f64; 4],
+    to: [f64; 4],
+    on: [Option<f64>; 4],
+) -> Option<(f64, usize)> {
     let mut best: Option<(f64, usize)> = None;
-    for (((s, ks), a), b) in creases(blend).into_iter().zip(from).zip(to) {
+    for ((((s, ks), a), b), on) in creases(blend).into_iter().zip(from).zip(to).zip(on) {
         if a == b || !a.is_finite() || !b.is_finite() {
             continue;
         }
-        let on = standing_on(&ks, a);
         for k in ks {
             let share = (k - a) / (b - a);
             if share > 0.0 && share <= 1.0 && on != Some(k) && best.is_none_or(|(x, _)| share < x) {
