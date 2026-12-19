@@ -174,6 +174,50 @@ fn what_a_failed_nodes_error_names_is_marked_on_its_inputs() {
     }
 }
 
+/// Only marks drawn are counted (t2 1218zzHC): a named face the mesh left out (no triangle)
+/// and a named edge with no segment (collapsed, or not meshed) are marked but not counted.
+#[test]
+fn a_named_face_with_no_mesh_or_edge_with_no_segment_is_not_counted() {
+    use scx_brep::Entity;
+    let step = "describe(\"step\", \"a box on a box, rounded too large\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0, 2.0, 1.0);\n\
+        let b = box(frame([0.5, 0.5, 1.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let u = union(a, b);\n\
+        show(round(u, between(a, b), 3.0));";
+    let case = load(step, &Point::new()).unwrap_or_else(|e| unreachable!("{}", e.message));
+    let (body, edges) = scx_lab::run::blend_targets(&case, 3, Mode::Sample)
+        .unwrap_or_else(|e| unreachable!("{e:?}"));
+    let face = body
+        .faces()
+        .next()
+        .map(|f| f.id())
+        .unwrap_or_else(|| unreachable!());
+    let edge = *edges.first().unwrap_or_else(|| unreachable!());
+    let named = [Entity::Face(face), Entity::Edge(edge)];
+    let fresh = || Scene::of(&body).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(fresh().name(&body, &named), 2);
+    // the face's mesh missing
+    let mut s = fresh();
+    let slot = s.faces.iter().position(|f| f.id == face.to_string());
+    let kept: Vec<bool> = s.face_of.iter().map(|&f| Some(f) != slot).collect();
+    let mut k = kept.iter();
+    s.triangles.retain(|_| *k.next().unwrap_or(&true));
+    let mut k = kept.iter();
+    s.normals.retain(|_| *k.next().unwrap_or(&true));
+    s.face_of.retain(|&f| Some(f) != slot);
+    assert_eq!(s.name(&body, &named), 1);
+    assert!(s.faces.iter().any(|f| f.named && f.id == face.to_string()));
+    // the edge collapsed to a point
+    let mut s = fresh();
+    for e in &mut s.edges {
+        if e.id == edge.to_string() {
+            e.points.truncate(1);
+        }
+    }
+    assert_eq!(s.name(&body, &named), 1);
+    assert!(s.edges.iter().any(|e| e.named && e.id == edge.to_string()));
+}
+
 #[test]
 fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     use scx_lab::case::Node;

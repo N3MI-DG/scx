@@ -34,9 +34,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, boolean_marked};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Carry, EdgeId, Entity, FaceId, Located, Locus, carry};
+use scx_brep::{Brep, Carry, EdgeId, Entity, FaceId, carry};
 pub use scx_check::Scope;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -102,9 +102,11 @@ pub struct NotMade {
     pub name: String,
     /// The entities of the failed node's inputs the kernel's error names (where the operation
     /// was asked to work or where it failed), each with the input node whose body holds it:
-    /// a blend's input body; a Boolean's `a` (operand 0) or `b` (operand 1), by
-    /// [`scx_boolean::BooleanError::operand_entities`]. Empty for the lab's own refusals and
-    /// a primitive's (row `PF5779`).
+    /// a blend's input body, by [`scx_blend::InsertError::input_entities`]; a Boolean's `a`
+    /// (operand 0) or `b` (operand 1), by [`scx_boolean::boolean_marked`]. Only entities live
+    /// in that input: the input counterparts of what the error names, not ids of bodies built
+    /// on the way. Empty for the lab's own refusals and a primitive's (row `PF5779`). Not part
+    /// of the modes' agreement (t2 1218zzHC).
     pub entities: Vec<(usize, Entity)>,
 }
 
@@ -172,13 +174,19 @@ pub struct PointReport {
 }
 
 /// A mode's outcome as modes are compared: sampling debt alone counts as clean.
-fn standing(m: &ModeReport) -> (u8, &[String], Option<&NotMade>) {
+fn standing(m: &ModeReport) -> (u8, &[String], Option<(usize, &str, &str)>) {
     let rank = if m.outcome.rank == 3 && m.warnings.is_empty() {
         4
     } else {
         m.outcome.rank
     };
-    (rank, &m.warnings, m.not_made.as_ref())
+    // the failure by node, kind and name: the entities it marks are for the viewer, not a
+    // verdict (t2 1218zzHC)
+    let failed = m
+        .not_made
+        .as_ref()
+        .map(|n| (n.node, n.kind.as_str(), n.name.as_str()));
+    (rank, &m.warnings, failed)
 }
 
 impl PointReport {
@@ -338,15 +346,29 @@ fn no_entities<E>(_: &E) -> Vec<(usize, Entity)> {
     Vec::new()
 }
 
-/// The entities `e` names, each in the body of the input node `input`, in its order, once
-/// each.
-fn entities_in(input: usize, e: &impl Located) -> Vec<(usize, Entity)> {
+/// Whether `x` is a live entity of `body`.
+fn live(body: &Brep, x: Entity) -> bool {
+    match x {
+        Entity::Region(id) => body.region(id).is_some(),
+        Entity::Shell(id) => body.shell(id).is_some(),
+        Entity::Face(id) => body.face(id).is_some(),
+        Entity::Edge(id) => body.edge(id).is_some(),
+        Entity::Vertex(id) => body.vertex(id).is_some(),
+    }
+}
+
+/// `named`, each with its input node, kept where it is a live entity of that node's body
+/// (`bodies`), once each in its order: an id of a body built on the way that the input does
+/// not hold is not drawn on it (t2 1218zzHC).
+fn on_inputs(
+    named: impl IntoIterator<Item = (usize, Entity)>,
+    bodies: &[(usize, &Brep)],
+) -> Vec<(usize, Entity)> {
     let mut out = Vec::new();
-    for l in e.loci() {
-        if let Locus::Entity(x) = l
-            && !out.contains(&(input, x))
-        {
-            out.push((input, x));
+    for (n, x) in named {
+        let held = bodies.iter().any(|&(m, b)| m == n && live(b, x));
+        if held && !out.contains(&(n, x)) {
+            out.push((n, x));
         }
     }
     out
@@ -498,19 +520,20 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 Op::Subtract => BooleanOp::Subtract,
                 Op::Intersect => BooleanOp::Intersect,
             };
-            // the operands' entities, each in the node of its operand (0: `a`, 1: `b`)
-            let named = |e: &scx_boolean::BooleanError| -> Vec<(usize, Entity)> {
-                let mut out = Vec::new();
-                for (o, x) in e.operand_entities() {
-                    if let Some(&n) = nodes.get(o.index())
-                        && !out.contains(&(n, x))
-                    {
-                        out.push((n, x));
-                    }
-                }
-                out
-            };
-            let done = boolean(&a.body, &b.body, op, cx).map_err(|e| not_made!(i, e, named))?;
+            // the operands' entities, each in the node of its operand (0: `a`, 1: `b`), where
+            // the error is known to name them (`boolean_marked`)
+            let [na, nb] = nodes;
+            let bodies = [(na, &a.body), (nb, &b.body)];
+            let done = boolean_marked(&a.body, &b.body, op, cx).map_err(|f| {
+                let named = |_: &scx_boolean::BooleanError| {
+                    let of = f
+                        .entities
+                        .iter()
+                        .filter_map(|&(o, x)| nodes.get(o.index()).map(|&n| (n, x)));
+                    on_inputs(of, &bodies)
+                };
+                not_made!(i, f.error, named)
+            })?;
             let tags = carry(&done.changes.faces, &a.tags, &[&a.tags, &b.tags], &Origins);
             let (owed, warnings) = debt_of(&done.report.warnings);
             Ok(Made {
@@ -539,7 +562,13 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 section,
             };
             let done = blend_with(&m.body, &[ask], &BlendOptions::default(), cx)
-                .map_err(|e| not_made!(i, e, |e| entities_in(*body, e)))?
+                .map_err(|e| {
+                    let named = |e: &scx_blend::InsertError| {
+                        let of = e.input_entities().into_iter().map(|x| (*body, x));
+                        on_inputs(of, &[(*body, &m.body)])
+                    };
+                    not_made!(i, e, named)
+                })?
                 .done;
             let tags = carry(&done.changes.faces, &m.tags, &[], &Origins);
             let (owed, warnings) = debt_of(&done.report.warnings);
@@ -882,6 +911,7 @@ mod tests {
     use super::{Agreement, ModeReport, NotMade, Outcome, agreement};
     use crate::pin::Verdict;
     use crate::run::Mode;
+    use scx_brep::{EdgeId, Entity, FaceId};
     use std::collections::BTreeMap;
 
     fn report(mode: Mode, rank: u8, owed: &[&str], warnings: &[&str]) -> ModeReport {
@@ -933,16 +963,37 @@ mod tests {
 
     #[test]
     fn refusals_agree_only_by_kind_and_name() {
-        let refused = |mode, kind: &str, name: &str| {
+        let marked = |mode, node, kind: &str, name: &str, entities: &[(usize, Entity)]| {
             let mut r = report(mode, 0, &[], &[]);
             r.not_made = Some(NotMade {
-                node: 3,
+                node,
                 kind: kind.to_string(),
                 name: name.to_string(),
-                entities: Vec::new(),
+                entities: entities.to_vec(),
             });
             r
         };
+        let refused = |mode, kind: &str, name: &str| marked(mode, 3, kind, name, &[]);
+        // the entities marked do not decide agreement: different, missing or reordered
+        let (e, f) = (
+            (2, Entity::Edge(EdgeId::from_raw(17))),
+            (2, Entity::Face(FaceId::from_raw(0))),
+        );
+        for (x, y) in [
+            (vec![e], vec![f]),
+            (vec![e, f], vec![]),
+            (vec![e, f], vec![f, e]),
+        ] {
+            assert!(outcomes(
+                marked(Mode::Prove, 3, "refused", "blend_trim", &x),
+                marked(Mode::Sample, 3, "refused", "blend_trim", &y)
+            ));
+        }
+        // the node does
+        assert!(!outcomes(
+            marked(Mode::Prove, 3, "refused", "blend_trim", &[e]),
+            marked(Mode::Sample, 2, "refused", "blend_trim", &[e])
+        ));
         assert!(outcomes(
             refused(Mode::Prove, "refused", "blend_trim"),
             refused(Mode::Sample, "refused", "blend_trim")

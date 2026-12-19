@@ -635,13 +635,17 @@ impl BooleanError {
     /// `operand` field, `a`'s then `b`'s for a pair of faces (operands 0 and 1), the other
     /// operand for the face or edge a variant names as the other's.
     ///
+    /// Only for an error of a Boolean of the caller's two operands, operand 0 `a` and 1 `b`
+    /// ([`crate::boolean_marked`] says which errors are): a step's error ([`Self::at_step`],
+    /// a union taken a part at a time) names ids of bodies built on the way (t2 1218zzHC).
+    ///
     /// Left out: entities no operand holds (a result's edge, shell or region), those whose
     /// variant does not say which operand holds them ([`BooleanUnsupported::NonManifold`],
     /// [`BooleanDefect::EmptyRefuted`]), and those of the errors of other operations this
     /// one carries (imprint, section, split, interference, trim, dropped curves, mass,
     /// queries).
     #[must_use]
-    pub fn operand_entities(&self) -> Vec<(Operand, Entity)> {
+    pub(crate) fn operand_entities(&self) -> Vec<(Operand, Entity)> {
         let (a, b) = (Operand::from_raw(0), Operand::from_raw(1));
         let other = |o: Operand| if o == a { b } else { a };
         let pair = |f: [FaceId; 2]| vec![(a, f[0].into()), (b, f[1].into())];

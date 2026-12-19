@@ -465,7 +465,7 @@ impl App {
             (crate::scene::TARGET, "edges a failed blend took"),
             (
                 crate::scene::NAMED,
-                "what the failed operation's error names",
+                "the inputs' counterparts of what the failed operation's error names",
             ),
             (
                 crate::scene::DIFFERS,
@@ -1001,7 +1001,10 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
                 .iter()
                 .map(|(node, x)| format!("node {node} {x}"))
                 .collect();
-            ui.label(format!("the error names: {}", named.join(", ")));
+            ui.label(format!(
+                "the error names, on its inputs: {}",
+                named.join(", ")
+            ));
         }
     }
     if let Some([f, e, v]) = r.counts {

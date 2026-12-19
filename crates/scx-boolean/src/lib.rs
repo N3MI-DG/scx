@@ -99,7 +99,8 @@ mod witness;
 
 pub use analytics::analytic_reading;
 pub use boolean::{
-    BooleanOp, NoItems, boolean, boolean_proved, boolean_with, combine, combine_with, manifold,
+    BooleanOp, Failed, NoItems, boolean, boolean_marked, boolean_proved, boolean_with, combine,
+    combine_with, manifold,
 };
 pub use cells::{Faces, Membership, Rule};
 pub use error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported, NurbsSite};

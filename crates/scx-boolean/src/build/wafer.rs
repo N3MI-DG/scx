@@ -386,7 +386,15 @@ fn close_one(
         stop,
     )
     .map_err(|e| {
-        BooleanError::of_ssi(e, f1, d, [SurfaceKind::of(&plane), SurfaceKind::of(&net)])
+        // the pair as the caller's operands hold it: `a`'s face, then `b`'s, each the source
+        // face of its draft face (`f1` is the lid's own side, `d` the other's; PF5779, t2
+        // 1218zzHC); SsiError names a model-space point only, so the swap keeps its reading
+        let (kp, kn) = (SurfaceKind::of(&plane), SurfaceKind::of(&net));
+        match (cls.owner.get(&f1).copied(), cls.owner.get(&d).copied()) {
+            (Some((Side::A, fa)), Some((Side::B, fb))) => BooleanError::of_ssi(e, fa, fb, [kp, kn]),
+            (Some((Side::B, fb)), Some((Side::A, fa))) => BooleanError::of_ssi(e, fa, fb, [kn, kp]),
+            _ => defect(),
+        }
     })?;
     // The branch through both ends, cut there to the arc within the zone of the lid's plane.
     let mut found = None;

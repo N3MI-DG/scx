@@ -194,24 +194,28 @@ impl Scene {
     }
 
     /// Marks the faces, edges and vertices of `entities` that `body` (the body this scene
-    /// was made [`of`](Self::of)) has, as an error names them; how many it found. Shells and
-    /// regions are not drawn apart from their faces and are not counted.
+    /// was made [`of`](Self::of)) has, as an error names them; how many of them are drawn: a
+    /// face the mesh left out or an edge with no segment is marked but not counted. Shells
+    /// and regions are not drawn apart from their faces and are not counted.
     pub fn name(&mut self, body: &Brep, entities: &[Entity]) -> usize {
         let mut found = 0;
         for x in entities {
             let id = x.to_string();
-            let hit = match x {
-                Entity::Face(_) => self
-                    .faces
-                    .iter_mut()
-                    .find(|f| f.id == id)
-                    .map(|f| f.named = true),
-                Entity::Edge(_) => self
-                    .edges
-                    .iter_mut()
-                    .find(|e| e.id == id)
-                    .map(|e| e.named = true),
-                Entity::Vertex(v) => body.vertex(*v).map(|v| {
+            // drawn: a face with a triangle of the mesh, an edge with a segment, a vertex
+            // the body holds (t2 1218zzHC: a mark the mesh left out is not counted)
+            let drawn = match x {
+                Entity::Face(_) => {
+                    let slot = self.faces.iter().position(|f| f.id == id);
+                    if let Some(f) = slot.and_then(|k| self.faces.get_mut(k)) {
+                        f.named = true;
+                    }
+                    slot.is_some_and(|k| self.face_of.contains(&k))
+                }
+                Entity::Edge(_) => self.edges.iter_mut().find(|e| e.id == id).is_some_and(|e| {
+                    e.named = true;
+                    e.points.len() >= 2
+                }),
+                Entity::Vertex(v) => body.vertex(*v).is_some_and(|v| {
                     let p = v.point();
                     if !self.vertices.iter().any(|m| m.id == id) {
                         self.vertices.push(VertexMark {
@@ -219,10 +223,11 @@ impl Scene {
                             at: [p.x, p.y, p.z],
                         });
                     }
+                    true
                 }),
-                _ => None,
+                _ => false,
             };
-            found += usize::from(hit.is_some());
+            found += usize::from(drawn);
         }
         found
     }
