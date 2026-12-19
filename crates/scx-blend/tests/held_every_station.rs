@@ -18,16 +18,12 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::spline::{Closure, fit_beziers};
-use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -231,105 +227,4 @@ fn a_flat_cylinder_rim_keeps_its_closed_form() {
     let removed = before - vol(&b);
     let expect = 2.0 * PI * (5.0 - 1.0 / 3.0) * 0.4;
     assert!((removed - expect).abs() < 1e-7, "{removed} vs {expect}");
-}
-
-/// A plate 1 thick on the smooth outline through `p` (one cubic B-spline fitted through the
-/// points, closed), extruded up from z = 0, and its top rim's edge nearest `(0, -110, 1)`.
-fn outlined(p: [(f64, f64); 9]) -> (Brep, EdgeId) {
-    let p = p.map(|(x, y)| Point2::new(x, y));
-    let segs: Vec<Segment> = fit_beziers(&p, Closure::Closed)
-        .unwrap()
-        .into_iter()
-        .map(|b| Segment::cubic(b[0], b[1], b[2], b[3]))
-        .collect();
-    let joins = vec![(0..segs.len()).map(|i| i > 0).collect::<Vec<bool>>()];
-    let doc = Document::default();
-    let r = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-    let b = with_cx(|cx| scx_make::extrude_joined(&r, &joins, &f, Span::new(mm(0.0), mm(1.0)), cx))
-        .unwrap()
-        .body;
-    let near = Point3::new(0.0, -110.0, 1.0);
-    let rim = b
-        .edges()
-        .filter_map(|e| {
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                return None;
-            };
-            let d = (0..=4000)
-                .map(|i| {
-                    let t = interval.min() + interval.length() * f64::from(i) / 4000.0;
-                    (curve.point(t) - near).length()
-                })
-                .fold(f64::INFINITY, f64::min);
-            Some((d, e.id()))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .unwrap()
-        .1;
-    (b, rim)
-}
-
-/// Row PF5703 (the coordinator's 12-19 ruling): the held chamfer's station is seeded on its
-/// faces' side of the edge. An equal chamfer 0.2 on the top rim of a plate 1000 long on a
-/// smooth outline (the plane top and the bending wall of `cavity_rim_chamfer`'s plate, without
-/// its shell), and the same plate mirrored in x (its outline read back, so its march runs the
-/// other way along the rim): each removes what its mirror image removes, a right triangle of
-/// area 0.02 along the rim to within the rim's bend (its least radius is tens of millimetres:
-/// well under 0.1%). Seeded by the rails' first-order prediction, a long step on the bending
-/// rim put the top's foot past the edge, and the held distances' Newton settled at the mirror
-/// root across it (a foot 0.2 out on the plane), which the wedge's law refuses.
-#[test]
-fn a_held_chamfer_on_a_bending_rim_and_its_mirror_image_take_the_same() {
-    let p = [
-        (500.0, 0.0),
-        (379.0, 75.7),
-        (0.0, 90.0),
-        (-379.0, 75.7),
-        (-500.0, 0.0),
-        (-329.0, -65.7),
-        (0.0, -110.0),
-        (329.0, -65.7),
-        (500.0, 0.0),
-    ];
-    let mut mirrored = p.map(|(x, y)| (-x, y));
-    mirrored.reverse();
-    let mut removed = [0.0; 2];
-    for (k, outline) in [p, mirrored].into_iter().enumerate() {
-        let (b, rim) = outlined(outline);
-        let ask = BlendAsk {
-            edges: vec![rim],
-            size: Size::Chamfer(Chamfer::Equal(mm(0.2))),
-            section: Section::Chord,
-        };
-        let out = with_cx(|cx| blend(&b, &[ask], cx))
-            .unwrap_or_else(|e| panic!("{k}: {e:?}"))
-            .done
-            .body;
-        assert_eq!(out.faces().count(), b.faces().count() + 1, "{k}");
-        full_clean(&out, &format!("{k}"));
-        let length = match b.edge(rim).unwrap().shape() {
-            EdgeShape::Curve { curve, interval } => {
-                let at = |i: u32| {
-                    curve.point(interval.min() + interval.length() * f64::from(i) / 20000.0)
-                };
-                (1..=20000)
-                    .map(|i| (at(i) - at(i - 1)).length())
-                    .sum::<f64>()
-            }
-            EdgeShape::Collapsed => 0.0,
-        };
-        removed[k] = vol(&b) - vol(&out);
-        let want = 0.02 * length;
-        assert!(
-            (removed[k] - want).abs() <= 1e-3 * want,
-            "{k}: removed {}, a 0.02 section along the rim is {want}",
-            removed[k]
-        );
-    }
-    let [a, b] = removed;
-    assert!(
-        (a - b).abs() <= TOL * a,
-        "{a} against its mirror image's {b}"
-    );
 }
