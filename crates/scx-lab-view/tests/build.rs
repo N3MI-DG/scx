@@ -190,7 +190,7 @@ fn a_named_face_with_no_mesh_or_edge_with_no_segment_is_not_counted() {
     let face = body
         .faces()
         .next()
-        .map_or_else(|| unreachable!(), |f| f.id());
+        .map_or_else(|| unreachable!(), scx_brep::Face::id);
     let edge = *edges.first().unwrap_or_else(|| unreachable!());
     let named = [Entity::Face(face), Entity::Edge(edge)];
     let fresh = || Scene::of(&body).unwrap_or_else(|e| unreachable!("{e}"));
