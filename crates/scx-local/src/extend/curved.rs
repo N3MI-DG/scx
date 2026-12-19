@@ -1003,12 +1003,8 @@ impl Grow<'_, '_> {
 /// The box of an analytic face's surface its trim grows on (the pin's probe in
 /// `extend_trim_on_surface`: the face's own surface `grown` past every side by [`GROWTH`]
 /// times the distance, `ext`, and given back its analytic kind): the face's box (its region's
-/// extent with the box it was made over, as [`crate::delete`] grows an analytic face from)
-/// grown across each side as the pin's `analytic_extended_sides` grows it
-/// ([`crate::delete::extended::grown`]): round the axis no more than a quarter of the turn the
-/// face leaves open, so it never laps itself, never past an apex or a pole; a face round the
-/// whole turn keeps it (its seam periodic). A geodesic running out of this box leaves the
-/// surface ([`ExtendRefusal::TooFar`]), as the pin's does out of its probe's.
+/// extent with the box it was made over, as [`crate::delete`] grows an analytic face from,
+/// unless that box goes round the axis's whole turn) grown as [`probe_box`] grows it.
 fn analytic_probe(
     f: scx_brep::Face<'_>,
     s: &Surface,
@@ -1020,12 +1016,43 @@ fn analytic_probe(
     if let Some(m) = f.record().made_box() {
         let made = from.union(m);
         // never round a whole turn: a face made round it and since cut grows from its region
-        if !crate::delete::extended::whole_turn(s, made, gap) {
+        if crate::delete::extended::arc_left(s, made) > gap {
             from = made;
         }
     }
-    let round = crate::delete::extended::whole_turn(s, from, gap);
-    crate::delete::extended::grown(s, from, ext, round).ok_or_else(|| LocalDefect::NoBox.into())
+    probe_box(s, from, ext, gap).ok_or_else(|| LocalDefect::NoBox.into())
+}
+
+/// Region `from` of analytic surface `s` grown across each side as the pin's
+/// `analytic_extended_sides` grows it ([`crate::delete::extended::grown`]), the turn round the
+/// axis and a torus's turn round its tube decided apart, as the pin's frame keeps them
+/// (`quarter`, `tube_left`): round the axis no more than a quarter of the turn the region
+/// leaves open, so it never laps itself, never past an apex or a pole, round the tube no more
+/// than half the tube's turn it leaves open. A direction the region closes within `gap` (a
+/// length, [`crate::delete::extended::arc_left`], [`crate::delete::extended::tube_left`]) is
+/// that whole turn: its own ends where they are a period apart (bit for bit), else one period
+/// from its low end, so a geodesic runs across the seam there (the geodesic's period test is
+/// tighter than `gap`). `None` as `grown`'s.
+fn probe_box(s: &Surface, from: Extent2d, ext: f64, gap: f64) -> Option<Extent2d> {
+    use crate::delete::extended::{arc_left, grown, tube_left};
+    let round = arc_left(s, from) <= gap;
+    let tube = tube_left(s, from) <= gap;
+    let g = grown(s, from, ext, round)?;
+    let dom = s.domain();
+    let turn = |closed: bool, kind: ParamDomain, side: Extent1d, open: (f64, f64)| match kind {
+        ParamDomain::Periodic { period, .. } if closed => {
+            let lo = side.min();
+            if side.max() - lo == period {
+                (lo, side.max())
+            } else {
+                (lo, lo + period)
+            }
+        }
+        _ => open,
+    };
+    let (ua, ub) = turn(round, dom.u, from.x_interval(), (g.x_min(), g.x_max()));
+    let (va, vb) = turn(tube, dom.v, from.y_interval(), (g.y_min(), g.y_max()));
+    Extent2d::from_bounds(ua, va, ub, vb)
 }
 
 /// A geodesic offset's or geodesic's refusal as the extension's: an offset folding over itself
@@ -1122,5 +1149,122 @@ mod tests {
             }
         }
         assert_eq!(crossed, vec![Boundary::VMin]);
+    }
+
+    /// The torus of major radius 10 and minor radius 2 about +Z (reference +X), its trim's
+    /// probe over `from` (grown by 3 x a distance of 1), and its `u = 0` meridian over `from`
+    /// as the exact NURBS iso of the face's surface (the curve kind a trim is grown along).
+    fn torus_probe(from: Extent2d) -> (Surface, Extent2d, Curve) {
+        let frame = scx_num::frame::Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let s = Surface::Torus(
+            scx_surface::Torus::new(
+                frame,
+                Length::from_mm(10.0),
+                Length::from_mm(2.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let gap = scx_num::units::Resolution::DEFAULT.xsect().mm();
+        let probe = probe_box(&s, from, 3.0, gap).unwrap();
+        let iso = s
+            .to_nurbs(&from)
+            .unwrap()
+            .iso(scx_nurbs_surface::ParamAxis::U, 0.0)
+            .unwrap();
+        (s, probe, Curve::Nurbs(iso.into()))
+    }
+
+    /// The end of the geodesic of length 1 leaving `c` at `t` to its left, over `dom`.
+    fn left_end(
+        s: &Surface,
+        dom: &Extent2d,
+        c: &Curve,
+        t: f64,
+    ) -> Result<Point3, GeodesicOffsetError> {
+        let (mut budget, stop) = (
+            scx_num::budget::Budget::unlimited(),
+            scx_num::budget::Stop::new(),
+        );
+        geodesic_end(
+            s,
+            dom,
+            c,
+            t,
+            Length::from_mm(1.0),
+            Side::Left,
+            Length::from_mm(1e-6),
+            &mut budget,
+            &stop,
+        )
+        .map(|(p, _)| p)
+    }
+
+    /// A torus face a quarter of the way round the axis and the whole way round its tube
+    /// (review 1218zzBP): closed round the tube, its probe still grows round the axis, by
+    /// 3 / 8 radians at the inner equator's radius 8 (a quarter of the open turn caps it at
+    /// 3 pi / 8), and keeps its tube's whole turn bit for bit. The geodesic of length 1 leaving
+    /// its `u = 0` meridian at the inner equator (t = 0.5) to the left runs round the inner
+    /// equator by 1 / 8 radians, to (8 cos(1/8), -8 sin(1/8), 0) = (7.93758, -0.99740, 0):
+    /// out of the face, inside the probe. Frozen round the axis (the probe before this row,
+    /// which froze `u` for a closed tube) it leaves the surface.
+    #[test]
+    fn a_torus_face_closed_round_its_tube_grows_round_the_axis() {
+        let from = Extent2d::from_bounds(0.0, 0.0, 0.25, 1.0).unwrap();
+        let (s, probe, c) = torus_probe(from);
+        assert_eq!((probe.y_min(), probe.y_max()), (0.0, 1.0));
+        assert!(probe.x_min() < -0.05 && probe.x_max() > 0.30, "{probe:?}");
+        let a = 1.0_f64 / 8.0;
+        let truth = Point3::new(
+            8.0 * scx_num::fmath::cos(a),
+            -8.0 * scx_num::fmath::sin(a),
+            0.0,
+        );
+        let p = left_end(&s, &probe, &c, 0.5).unwrap();
+        assert!(p.distance(truth) <= 1e-6, "{p:?}");
+        let frozen = crate::delete::extended::grown(&s, from, 3.0, true).unwrap();
+        assert!(matches!(
+            left_end(&s, &frozen, &c, 0.5),
+            Err(GeodesicOffsetError::LeavesSurface)
+        ));
+    }
+
+    /// The control: a torus face the whole way round the axis and a quarter of the way round
+    /// its tube keeps its turn round the axis bit for bit (its seam periodic) and grows round
+    /// its tube on both sides, by 3 / 2 radians of the tube's radius 2 (under half the open
+    /// three quarters of a turn).
+    #[test]
+    fn a_torus_face_closed_round_the_axis_keeps_its_turn_and_grows_round_its_tube() {
+        let from = Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25).unwrap();
+        let (_, probe, _) = torus_probe(from);
+        assert_eq!((probe.x_min(), probe.x_max()), (0.0, 1.0));
+        assert!(probe.y_min() < -0.1 && probe.y_max() > 0.35, "{probe:?}");
+    }
+
+    /// A torus face short of the whole turn round its axis by a billionth of it (an arc of
+    /// 7.5e-8 at the outer equator's radius 12, under the resolution) is the whole turn: its
+    /// probe is one period from its low end, so a geodesic leaving its `u = 0` meridian to the
+    /// left runs across the seam, to the end it reaches on the face of the whole turn. Left
+    /// short of the period (the face's own box) the geodesic's seam test, tighter than the
+    /// resolution, does not join the ends and the station finds no end (`NoFoot`, which the
+    /// extension reads as no offset built).
+    #[test]
+    fn a_torus_face_short_of_its_turn_by_under_the_resolution_is_the_whole_turn() {
+        let from = Extent2d::from_bounds(0.0, 0.0, 1.0 - 1e-9, 0.25).unwrap();
+        let (s, probe, c) = torus_probe(from);
+        assert_eq!((probe.x_min(), probe.x_max()), (0.0, 1.0));
+        let p = left_end(&s, &probe, &c, 0.5).unwrap();
+        assert!(p.y < -0.5, "{p:?}");
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25).unwrap();
+        let (_, whole_probe, wc) = torus_probe(whole);
+        let q = left_end(&s, &whole_probe, &wc, 0.5).unwrap();
+        assert!(p.distance(q) <= 1e-6, "{p:?} {q:?}");
+        let r = left_end(&s, &from, &c, 0.5);
+        assert!(r.is_err(), "{r:?}");
     }
 }

@@ -1038,25 +1038,29 @@ fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
 
 /// Whether region `uv` of a cylinder, cone, sphere or torus leaves less than `gap` of a turn
 /// open about its axis ([`arc_left`]), or a torus's region goes round its tube's whole turn
-/// less `gap` (an arc of the tube). Never for a plane.
+/// less `gap` ([`tube_left`]). Never for a plane.
 pub(crate) fn whole_turn(surface: &Surface, uv: Extent2d, gap: f64) -> bool {
-    if arc_left(surface, uv) <= gap {
-        return true;
-    }
+    arc_left(surface, uv) <= gap || tube_left(surface, uv) <= gap
+}
+
+/// The arc (a length) of a torus's tube that region `uv` leaves open: the angle of the tube's
+/// turn left, read through the torus's own uv, times its minor radius. Infinite for other
+/// kinds.
+pub(crate) fn tube_left(surface: &Surface, uv: Extent2d) -> f64 {
     match surface {
         Surface::Torus(t) => {
             let lo = t.to_step(Point2::new(uv.x_min(), uv.y_min())).y;
             let hi = t.to_step(Point2::new(uv.x_max(), uv.y_max())).y;
-            (core::f64::consts::TAU - (hi - lo)) * t.minor().mm() <= gap
+            (core::f64::consts::TAU - (hi - lo)) * t.minor().mm()
         }
-        _ => false,
+        _ => f64::INFINITY,
     }
 }
 
 /// The arc (a length) of the turn about its axis that region `uv` of a cylinder, cone,
 /// sphere or torus leaves open, at the region's widest parallel: the angle left, read through
 /// the kind's own uv, times the largest radius over the region. Infinite for other kinds.
-fn arc_left(surface: &Surface, uv: Extent2d) -> f64 {
+pub(crate) fn arc_left(surface: &Surface, uv: Extent2d) -> f64 {
     let (lo, hi) = (
         Point2::new(uv.x_min(), uv.y_min()),
         Point2::new(uv.x_max(), uv.y_max()),
