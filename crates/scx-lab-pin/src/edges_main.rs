@@ -43,7 +43,10 @@ use scx_lab_pin::compare_point;
 #[allow(clippy::disallowed_types)]
 fn seconds() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
 }
 
 struct Real<'a> {
@@ -65,14 +68,22 @@ impl Evaluator for Real<'_> {
         };
         let line = side.json(false);
         let sig = signature::of(&line);
-        let pick = |side: &str, k: &str| line.get(side).and_then(|s| s.get(k)).cloned().unwrap_or(Json::Null);
+        let pick = |side: &str, k: &str| {
+            line.get(side)
+                .and_then(|s| s.get(k))
+                .cloned()
+                .unwrap_or(Json::Null)
+        };
         let note = Json::obj()
             .with("scx_outcome", pick("scx", "outcome"))
             .with("pin_outcome", pick("pin", "outcome"))
             .with("scx_volume", pick("scx", "volume"))
             .with("pin_volume", pick("pin", "volume"))
             .with("scx_work", pick("scx", "work"))
-            .with("standing", line.get("pin_vs_scx").cloned().unwrap_or(Json::Null))
+            .with(
+                "standing",
+                line.get("pin_vs_scx").cloned().unwrap_or(Json::Null),
+            )
             .with("seconds", seconds() - t);
         Ok(Sample::new(sig, note))
     }
@@ -94,7 +105,9 @@ struct Args {
 
 fn args(cmd: &str, a: &[String]) -> Result<Args, String> {
     let mut it = a.iter();
-    let first = it.next().ok_or_else(|| format!("{cmd}: a case file (run) or a directory (report)"))?;
+    let first = it
+        .next()
+        .ok_or_else(|| format!("{cmd}: a case file (run) or a directory (report)"))?;
     let mut o = Args {
         case: PathBuf::from(first),
         out: PathBuf::from(first),
@@ -122,14 +135,21 @@ fn args(cmd: &str, a: &[String]) -> Result<Args, String> {
             ("run", "--shard") => {
                 let s = val("--shard")?;
                 let (i, n) = s.split_once('/').ok_or("--shard: I/N")?;
-                let (i, n) = (i.parse::<usize>().map_err(|e| e.to_string())?, n.parse::<usize>().map_err(|e| e.to_string())?);
+                let (i, n) = (
+                    i.parse::<usize>().map_err(|e| e.to_string())?,
+                    n.parse::<usize>().map_err(|e| e.to_string())?,
+                );
                 if n == 0 || i >= n {
                     return Err("--shard: I/N with I < N".to_string());
                 }
                 o.shard = (i, n);
             }
             ("run", "--max-seconds") => {
-                o.max_seconds = Some(val("--max-seconds")?.parse::<f64>().map_err(|e| e.to_string())?);
+                o.max_seconds = Some(
+                    val("--max-seconds")?
+                        .parse::<f64>()
+                        .map_err(|e| e.to_string())?,
+                );
             }
             ("run", "--fresh") => o.fresh = true,
             ("run", "--tag") => o.tag = val("--tag")?,
@@ -145,9 +165,18 @@ fn design(text: &str) -> Result<Design, String> {
         "oat" => Ok(Design::OneAtATime),
         "grid" => Ok(Design::Grid),
         t => {
-            let mut p = t.strip_prefix("sample:").ok_or("--design: oat, grid or sample:COUNT:SEED")?.split(':');
-            let count = p.next().and_then(|c| c.parse().ok()).ok_or("--design sample: COUNT")?;
-            let seed = p.next().and_then(|c| c.parse().ok()).ok_or("--design sample: SEED")?;
+            let mut p = t
+                .strip_prefix("sample:")
+                .ok_or("--design: oat, grid or sample:COUNT:SEED")?
+                .split(':');
+            let count = p
+                .next()
+                .and_then(|c| c.parse().ok())
+                .ok_or("--design sample: COUNT")?;
+            let seed = p
+                .next()
+                .and_then(|c| c.parse().ok())
+                .ok_or("--design sample: SEED")?;
             Ok(Design::Sample { count, seed })
         }
     }
@@ -157,7 +186,8 @@ fn read_cache(dir: &Path) -> Result<Cache, String> {
     let mut cache = Cache::new();
     for f in lines_of(dir, "cache.")? {
         for (n, line) in f.1.lines().enumerate() {
-            let j = Json::parse(line).map_err(|_| format!("{}: line {}: not JSON", f.0.display(), n + 1))?;
+            let j = Json::parse(line)
+                .map_err(|_| format!("{}: line {}: not JSON", f.0.display(), n + 1))?;
             if let Some((k, s)) = Sample::from_json(&j) {
                 cache.insert(k, s);
             }
@@ -173,15 +203,22 @@ fn lines_of(dir: &Path, prefix: &str) -> Result<Vec<(PathBuf, String)>, String> 
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(prefix) && Path::new(n).extension().is_some_and(|x| x.eq_ignore_ascii_case("jsonl")))
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.starts_with(prefix)
+                    && Path::new(n)
+                        .extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("jsonl"))
+            })
         })
         .collect();
     names.sort();
     names
         .into_iter()
-        .map(|p| fs::read_to_string(&p).map(|t| (p.clone(), t)).map_err(|e| format!("{}: {e}", p.display())))
+        .map(|p| {
+            fs::read_to_string(&p)
+                .map(|t| (p.clone(), t))
+                .map_err(|e| format!("{}: {e}", p.display()))
+        })
         .collect()
 }
 
@@ -200,14 +237,26 @@ fn pin_name() -> String {
 fn run(a: &Args) -> Result<(), String> {
     let source = fs::read_to_string(&a.case).map_err(|e| format!("{}: {e}", a.case.display()))?;
     let case = load(&source, &Point::new()).map_err(|e| e.to_string())?;
-    let axes = a.scans.iter().map(|s| Axis::parse(s)).collect::<Result<Vec<_>, _>>()?;
+    let axes = a
+        .scans
+        .iter()
+        .map(|s| Axis::parse(s))
+        .collect::<Result<Vec<_>, _>>()?;
     if axes.is_empty() {
         return Err("run: at least one --scan".to_string());
     }
-    let ctx = a.ctx.iter().map(|s| parse_ctx(s)).collect::<Result<Vec<(String, Ctx)>, _>>()?;
+    let ctx = a
+        .ctx
+        .iter()
+        .map(|s| parse_ctx(s))
+        .collect::<Result<Vec<(String, Ctx)>, _>>()?;
     let defaults = case.point.clone();
     let ctxs = contexts(&defaults, &ctx, &design(&a.design)?)?;
-    let spec = Spec { defaults, axes, contexts: ctxs };
+    let spec = Spec {
+        defaults,
+        axes,
+        contexts: ctxs,
+    };
     check_spec(&spec, &case.params)?;
     fs::create_dir_all(&a.out).map_err(|e| e.to_string())?;
     let meta = Json::obj()
@@ -216,16 +265,33 @@ fn run(a: &Args) -> Result<(), String> {
         .with("mode", a.mode.name())
         .with("tag", a.tag.as_str())
         .with("pin", pin_name())
-        .with("scans", a.scans.iter().map(|s| Json::from(s.as_str())).collect::<Vec<_>>())
-        .with("ctx", a.ctx.iter().map(|s| Json::from(s.as_str())).collect::<Vec<_>>())
+        .with(
+            "scans",
+            a.scans
+                .iter()
+                .map(|s| Json::from(s.as_str()))
+                .collect::<Vec<_>>(),
+        )
+        .with(
+            "ctx",
+            a.ctx
+                .iter()
+                .map(|s| Json::from(s.as_str()))
+                .collect::<Vec<_>>(),
+        )
         .with("design", a.design.as_str());
     let meta_path = a.out.join("meta.json");
     if let Ok(old) = fs::read_to_string(&meta_path) {
         let same = Json::parse(old.trim()).is_ok_and(|o| {
-            ["case", "script", "mode", "tag", "scans", "ctx", "design"].iter().all(|k| o.get(k) == meta.get(k))
+            ["case", "script", "mode", "tag", "scans", "ctx", "design"]
+                .iter()
+                .all(|k| o.get(k) == meta.get(k))
         });
         if !same && !a.fresh {
-            return Err(format!("{}: made with another case, mode, tag or plan; --fresh empties it", a.out.display()));
+            return Err(format!(
+                "{}: made with another case, mode, tag or plan; --fresh empties it",
+                a.out.display()
+            ));
         }
     }
     if a.fresh {
@@ -248,13 +314,18 @@ fn run(a: &Args) -> Result<(), String> {
     let mut lines_file = fs::File::create(&lines_path).map_err(|e| e.to_string())?;
     seconds();
     let stop = || a.max_seconds.is_some_and(|d| seconds() >= d);
-    let mut ev = Real { source: &source, mode: a.mode };
+    let mut ev = Real {
+        source: &source,
+        mode: a.mode,
+    };
     let mut err: Option<String> = None;
     let mut made = 0_usize;
     let finished = {
         let mut sink = |k: &str, s: &Sample| {
             made += 1;
-            if let Err(e) = writeln!(cache_file, "{}", s.json(k).line()).and_then(|()| cache_file.flush()) {
+            if let Err(e) =
+                writeln!(cache_file, "{}", s.json(k).line()).and_then(|()| cache_file.flush())
+            {
                 err = Some(e.to_string());
             }
         };
@@ -262,7 +333,15 @@ fn run(a: &Args) -> Result<(), String> {
             let _ = writeln!(lines_file, "{}", l.json().line());
             let _ = lines_file.flush();
         };
-        edges::run(&mut ev, &mut cache, &mut sink, &stop, &spec, (i, n), &mut done)
+        edges::run(
+            &mut ev,
+            &mut cache,
+            &mut sink,
+            &stop,
+            &spec,
+            (i, n),
+            &mut done,
+        )
     };
     if let Some(e) = err {
         return Err(format!("cache write: {e}"));
@@ -272,9 +351,17 @@ fn run(a: &Args) -> Result<(), String> {
     eprintln!(
         "shard {i}/{n}: {finished}/{mine} scans finished, {made} points built now, {before} found cached, {:.0}s{}",
         seconds(),
-        if finished < mine { " (stopped: run it again to resume)" } else { "" }
+        if finished < mine {
+            " (stopped: run it again to resume)"
+        } else {
+            ""
+        }
     );
-    if finished < mine { Err("stopped before every scan finished".to_string()) } else { Ok(()) }
+    if finished < mine {
+        Err("stopped before every scan finished".to_string())
+    } else {
+        Ok(())
+    }
 }
 
 fn report_cmd(a: &Args) -> Result<(), String> {
@@ -285,8 +372,12 @@ fn report_cmd(a: &Args) -> Result<(), String> {
     let mut lines = Vec::new();
     for (p, t) in lines_of(dir, "lines.")? {
         for (n, l) in t.lines().enumerate() {
-            let j = Json::parse(l).map_err(|_| format!("{}: line {}: not JSON", p.display(), n + 1))?;
-            lines.push(edges::Line::from_json(&j).ok_or_else(|| format!("{}: line {}: not a scan", p.display(), n + 1))?);
+            let j =
+                Json::parse(l).map_err(|_| format!("{}: line {}: not JSON", p.display(), n + 1))?;
+            lines.push(
+                edges::Line::from_json(&j)
+                    .ok_or_else(|| format!("{}: line {}: not a scan", p.display(), n + 1))?,
+            );
         }
     }
     lines.sort_by(|x, y| (x.axis.as_str(), x.ctx).cmp(&(y.axis.as_str(), y.ctx)));
@@ -312,11 +403,18 @@ fn report_cmd(a: &Args) -> Result<(), String> {
                 continue;
             }
             let id = p.get("id").and_then(Json::text).unwrap_or("sweep");
-            fs::write(inbox.join(format!("{id}.json")), format!("{}\n", p.line())).map_err(|e| e.to_string())?;
+            fs::write(inbox.join(format!("{id}.json")), format!("{}\n", p.line()))
+                .map_err(|e| e.to_string())?;
             filed += 1;
         }
     }
-    println!("{} scans, {} proposals ({} new in the inbox); {}", summary.lines.len(), props.len(), filed, dir.join("map.md").display());
+    println!(
+        "{} scans, {} proposals ({} new in the inbox); {}",
+        summary.lines.len(),
+        props.len(),
+        filed,
+        dir.join("map.md").display()
+    );
     Ok(())
 }
 
@@ -325,13 +423,20 @@ fn known_signatures(inbox: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut dirs = vec![inbox.to_path_buf()];
     if let Ok(rd) = fs::read_dir(inbox) {
-        dirs.extend(rd.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()));
+        dirs.extend(
+            rd.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.is_dir()),
+        );
     }
     for d in dirs {
         let Ok(rd) = fs::read_dir(&d) else { continue };
         for f in rd.filter_map(Result::ok).map(|e| e.path()) {
-            if f.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))
-                && let Some(j) = fs::read_to_string(&f).ok().and_then(|t| Json::parse(t.trim()).ok())
+            if f.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+                && let Some(j) = fs::read_to_string(&f)
+                    .ok()
+                    .and_then(|t| Json::parse(t.trim()).ok())
             {
                 let get = |k: &str| j.get(k).and_then(Json::text).map(str::to_string);
                 if let (Some(c), Some(s)) = (get("case"), get("signature")) {
@@ -350,7 +455,13 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let r = match cmd.as_str() {
-        "run" | "report" => args(cmd, rest).and_then(|a| if cmd == "run" { run(&a) } else { report_cmd(&a) }),
+        "run" | "report" => args(cmd, rest).and_then(|a| {
+            if cmd == "run" {
+                run(&a)
+            } else {
+                report_cmd(&a)
+            }
+        }),
         _ => Err(format!("{cmd}: run or report")),
     };
     match r {

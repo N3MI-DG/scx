@@ -118,7 +118,9 @@ fn edge_keys(line: &Line) -> BTreeMap<EdgeKey, &Edge> {
     let mut seen: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for e in &line.edges {
-        let n = seen.entry((e.lo_sig.clone(), e.hi_sig.clone())).or_insert(0);
+        let n = seen
+            .entry((e.lo_sig.clone(), e.hi_sig.clone()))
+            .or_insert(0);
         out.insert((e.lo_sig.clone(), e.hi_sig.clone(), *n), e);
         *n += 1;
     }
@@ -294,8 +296,12 @@ impl Summary {
             self.sigs.len(),
             self.lines.iter().map(|l| l.edges.len()).sum::<usize>()
         );
-        let ids: BTreeMap<&String, usize> =
-            self.order().into_iter().enumerate().map(|(i, s)| (s, i)).collect();
+        let ids: BTreeMap<&String, usize> = self
+            .order()
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| (s, i))
+            .collect();
         let _ = writeln!(o, "## Signatures\n");
         for s in self.order() {
             let Some(i) = self.sigs.get(s) else { continue };
@@ -309,7 +315,10 @@ impl Summary {
                 i.edges
             );
         }
-        let base = self.lines.first().map_or_else(Point::new, |l| l.point.clone());
+        let base = self
+            .lines
+            .first()
+            .map_or_else(Point::new, |l| l.point.clone());
         let _ = writeln!(o, "\n## Regions along each scan\n");
         for l in &self.lines {
             let rs: Vec<String> = regions(l)
@@ -323,7 +332,13 @@ impl Summary {
                     )
                 })
                 .collect();
-            let _ = writeln!(o, "- {} [{}]: {}", label(&l.point, &base, &l.axis), l.axis, rs.join(" | "));
+            let _ = writeln!(
+                o,
+                "- {} [{}]: {}",
+                label(&l.point, &base, &l.axis),
+                l.axis,
+                rs.join(" | ")
+            );
         }
         let _ = writeln!(o, "\n## Edges\n");
         for l in &self.lines {
@@ -391,7 +406,10 @@ impl Summary {
             let i = order.iter().position(|o| o.as_str() == s).unwrap_or(0);
             PALETTE.get(i % PALETTE.len()).copied().unwrap_or("#000")
         };
-        let base = self.lines.first().map_or_else(Point::new, |l| l.point.clone());
+        let base = self
+            .lines
+            .first()
+            .map_or_else(Point::new, |l| l.point.clone());
         let (left, width, row) = (250.0_f64, 900.0_f64, 16.0_f64);
         let legend = order.len() as f64 * 15.0 + 20.0;
         let h = 50.0 + self.lines.len() as f64 * row + legend;
@@ -483,16 +501,25 @@ impl Summary {
                 .flat_map(|l| l.edges.iter().map(move |e| (l, e)))
                 .filter(|(_, e)| &e.lo_sig == sig || &e.hi_sig == sig)
                 .collect();
-            mine.sort_by(|a, b| (a.0.ctx, a.1.lo).partial_cmp(&(b.0.ctx, b.1.lo)).unwrap_or(std::cmp::Ordering::Equal));
+            mine.sort_by(|a, b| {
+                (a.0.ctx, a.1.lo)
+                    .partial_cmp(&(b.0.ctx, b.1.lo))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
             let mut chosen: Vec<(&Line, &Edge)> = Vec::new();
             if let Some(f) = mine.first() {
                 chosen.push(*f);
                 // the edge of the same transition farthest from the first
                 if let Some(far) = mine
                     .iter()
-                    .filter(|(_, e)| (e.lo_sig.as_str(), e.hi_sig.as_str()) == (f.1.lo_sig.as_str(), f.1.hi_sig.as_str()))
+                    .filter(|(_, e)| {
+                        (e.lo_sig.as_str(), e.hi_sig.as_str())
+                            == (f.1.lo_sig.as_str(), f.1.hi_sig.as_str())
+                    })
                     .max_by(|a, b| {
-                        (mid(a.1) - mid(f.1)).abs().total_cmp(&(mid(b.1) - mid(f.1)).abs())
+                        (mid(a.1) - mid(f.1))
+                            .abs()
+                            .total_cmp(&(mid(b.1) - mid(f.1)).abs())
                     })
                     .filter(|far| (mid(far.1) - mid(f.1)).abs() > far.1.hi - far.1.lo)
                 {
@@ -501,7 +528,10 @@ impl Summary {
             }
             let mut points: Vec<Json> = Vec::new();
             for (l, e) in &chosen {
-                for (role, x, s) in [("edge_lo", e.lo, &e.lo_sample), ("edge_hi", e.hi, &e.hi_sample)] {
+                for (role, x, s) in [
+                    ("edge_lo", e.lo, &e.lo_sample),
+                    ("edge_hi", e.hi, &e.hi_sample),
+                ] {
                     points.push(format::point(role, l, x, s));
                 }
             }
@@ -553,5 +583,7 @@ pub fn fnv(s: &str) -> String {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }

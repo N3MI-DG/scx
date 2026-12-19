@@ -125,7 +125,11 @@ impl Axis {
             .split(':')
             .map(|s| s.parse::<f64>().ok().filter(|x| x.is_finite()))
             .collect();
-        let bad = || format!("--scan {name}: NAME=LO:HI:N[:RES], numbers, LO < HI, N a whole number from 2 to 10000");
+        let bad = || {
+            format!(
+                "--scan {name}: NAME=LO:HI:N[:RES], numbers, LO < HI, N a whole number from 2 to 10000"
+            )
+        };
         let (Some(Some(lo)), Some(Some(hi)), Some(Some(n))) =
             (parts.first(), parts.get(1), parts.get(2))
         else {
@@ -181,7 +185,9 @@ pub enum Ctx {
 ///
 /// What is wrong with the text.
 pub fn parse_ctx(text: &str) -> Result<(String, Ctx), String> {
-    let (name, rest) = text.split_once('=').ok_or("--ctx: NAME=V1,V2 or NAME=LO:HI")?;
+    let (name, rest) = text
+        .split_once('=')
+        .ok_or("--ctx: NAME=V1,V2 or NAME=LO:HI")?;
     if let Some((a, b)) = rest.split_once(':') {
         let (a, b) = (a.parse::<f64>(), b.parse::<f64>());
         return match (a, b) {
@@ -192,7 +198,10 @@ pub fn parse_ctx(text: &str) -> Result<(String, Ctx), String> {
     let values: Vec<Value> = rest
         .split(',')
         .filter(|s| !s.is_empty())
-        .map(|s| s.parse::<f64>().map_or_else(|_| Value::Text(s.to_string()), Value::Num))
+        .map(|s| {
+            s.parse::<f64>()
+                .map_or_else(|_| Value::Text(s.to_string()), Value::Num)
+        })
         .collect();
     if values.is_empty() {
         return Err(format!("--ctx {name}: no values"));
@@ -234,7 +243,9 @@ pub fn contexts(
         Design::OneAtATime => {
             for (name, c) in ctx {
                 let Ctx::List(vs) = c else {
-                    return Err(format!("--ctx {name}: a range needs --design sample:N:SEED"));
+                    return Err(format!(
+                        "--ctx {name}: a range needs --design sample:N:SEED"
+                    ));
                 };
                 for v in vs {
                     if defaults.get(name) != Some(v) {
@@ -246,7 +257,9 @@ pub fn contexts(
         Design::Grid => {
             for (name, c) in ctx {
                 let Ctx::List(vs) = c else {
-                    return Err(format!("--ctx {name}: a range needs --design sample:N:SEED"));
+                    return Err(format!(
+                        "--ctx {name}: a range needs --design sample:N:SEED"
+                    ));
                 };
                 out = out
                     .iter()
@@ -347,7 +360,10 @@ pub fn check_spec(spec: &Spec, params: &[Param]) -> Result<(), String> {
                 return Err(format!("{k} is both scanned and a context parameter"));
             }
             if !p.admits(v) {
-                return Err(format!("context {k}={}: not a value the parameter takes", v.text()));
+                return Err(format!(
+                    "context {k}={}: not a value the parameter takes",
+                    v.text()
+                ));
             }
         }
     }
@@ -534,7 +550,10 @@ impl Line {
             .with("point", pt(&self.point))
             .with(
                 "samples",
-                self.samples.iter().map(|(x, s)| sample(*x, s)).collect::<Vec<_>>(),
+                self.samples
+                    .iter()
+                    .map(|(x, s)| sample(*x, s))
+                    .collect::<Vec<_>>(),
             )
             .with(
                 "edges",

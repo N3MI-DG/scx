@@ -49,7 +49,10 @@ pub fn domain(message: &str) -> Signature {
 /// The signature of a point whose evaluation itself failed (a crash the harness caught).
 #[must_use]
 pub fn eval_error(message: &str) -> Signature {
-    let s = format!("eval_error:{}", domain(message).failure.trim_start_matches("domain:"));
+    let s = format!(
+        "eval_error:{}",
+        domain(message).failure.trim_start_matches("domain:")
+    );
     Signature {
         failure: s.clone(),
         fine: s,
@@ -88,12 +91,19 @@ fn refusal(j: Option<&Json>) -> Option<(String, Option<usize>)> {
     }
     let kind = n.get("kind").and_then(Json::text).unwrap_or("?");
     let name = n.get("name").and_then(Json::text).unwrap_or("?");
-    Some((format!("refused:{kind}:{name}"), n.get("node").and_then(Json::count)))
+    Some((
+        format!("refused:{kind}:{name}"),
+        n.get("node").and_then(Json::count),
+    ))
 }
 
 fn scx_side(scx: &Json) -> Side {
     if let Some((class, node)) = refusal(scx.get("not_made")) {
-        return Side { class, node, ok: false };
+        return Side {
+            class,
+            node,
+            ok: false,
+        };
     }
     let findings = names(scx.get("findings"));
     let undecided = scx.get("undecided").and_then(Json::count).unwrap_or(0);
@@ -105,25 +115,49 @@ fn scx_side(scx: &Json) -> Side {
         bad.push("undecided".to_string());
     }
     if bad.is_empty() {
-        Side { class: "ok".to_string(), node: None, ok: true }
+        Side {
+            class: "ok".to_string(),
+            node: None,
+            ok: true,
+        }
     } else {
-        Side { class: format!("invalid:{}", bad.join("+")), node: None, ok: false }
+        Side {
+            class: format!("invalid:{}", bad.join("+")),
+            node: None,
+            ok: false,
+        }
     }
 }
 
 fn pin_side(pin: &Json) -> Side {
     if let Some((class, node)) = refusal(pin.get("not_made")) {
-        return Side { class, node, ok: false };
+        return Side {
+            class,
+            node,
+            ok: false,
+        };
     }
     if let Some(e) = pin.get("check_error").and_then(Json::text) {
-        return Side { class: format!("invalid:check_error:{e}"), node: None, ok: false };
+        return Side {
+            class: format!("invalid:check_error:{e}"),
+            node: None,
+            ok: false,
+        };
     }
     let valid = pin.get("valid").and_then(Json::boolean).unwrap_or(false);
     if valid {
-        Side { class: "ok".to_string(), node: None, ok: true }
+        Side {
+            class: "ok".to_string(),
+            node: None,
+            ok: true,
+        }
     } else {
         let tests = names(pin.get("failed_tests"));
-        Side { class: format!("invalid:tests{tests}"), node: None, ok: false }
+        Side {
+            class: format!("invalid:tests{tests}"),
+            node: None,
+            ok: false,
+        }
     }
 }
 
@@ -144,7 +178,11 @@ pub fn of(line: &Json) -> Signature {
         return eval_error("line without both sides");
     };
     let (s, p) = (scx_side(scx), pin_side(pin));
-    let volumes = if s.ok && p.ok { volumes_agree(scx, pin) } else { None };
+    let volumes = if s.ok && p.ok {
+        volumes_agree(scx, pin)
+    } else {
+        None
+    };
     let wrong = match (s.ok, p.ok, volumes) {
         (true, true, Some(false)) => "volume",
         (true, true, _) => "none",
@@ -162,7 +200,10 @@ pub fn of(line: &Json) -> Signature {
             counts(pin),
             kinds(scx.get("surfaces")),
         );
-        return Signature { failure: "agree".to_string(), fine };
+        return Signature {
+            failure: "agree".to_string(),
+            fine,
+        };
     }
     let op = s
         .node
@@ -172,7 +213,10 @@ pub fn of(line: &Json) -> Signature {
         Some(false) => "|volumes=differ",
         _ => "",
     };
-    let failure = format!("{case}|op={op}|scx={}|pin={}|wrong={wrong}{vol}", s.class, p.class);
+    let failure = format!(
+        "{case}|op={op}|scx={}|pin={}|wrong={wrong}{vol}",
+        s.class, p.class
+    );
     let fine = format!(
         "{failure}|scx_outcome={}|owed={}|{}",
         scx.get("outcome").and_then(Json::text).unwrap_or("?"),
@@ -183,7 +227,11 @@ pub fn of(line: &Json) -> Signature {
 }
 
 fn counts(side: &Json) -> String {
-    let n = |k: &str| side.get(k).and_then(Json::count).map_or_else(|| "-".into(), |v| v.to_string());
+    let n = |k: &str| {
+        side.get(k)
+            .and_then(Json::count)
+            .map_or_else(|| "-".into(), |v| v.to_string())
+    };
     format!("{}f{}e", n("faces"), n("edges"))
 }
 
