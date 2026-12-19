@@ -138834,3 +138834,23 @@ Pin #30288: a loop's area and centre are summed about its first point when it li
 - sampled: none new (WallReading 207 unchanged, pending). retries: none. slow-downs: a pair the closed form does not
   read and with an offset sheet runs up to three exact coincidence proofs (`coincide::full`); not measured (no pin
   recorder case for offset_wall).
+
+## PF4587 slice 3a fixes as built (12-19, area-mid-wall-6): a definition only over the boxes its proofs cover
+
+t2's hold 1218zzCJ on slice 3a: three fixes, no new route.
+- `scx_bodyq::wall_read::definition` takes the side (not only its surface): the side's box must lie in the offset's fit
+  box (`Offset::over`) and its fold-checked box (`Offset::regular`), the check not on a face's part only
+  (`Offset::on_region` false), as `scx_surface::offset`'s `folded` asks; it gives the box carried into the base through
+  the definition's flips.
+- `one_surface_sense` takes the two used boxes and asks both inside the proved overlap: `coincide::Coincidence` carries
+  `inside`, the exact overlap in each surface's parameters with every end rounded inward (`covers_in_a`,
+  `covers_in_b`), so a box is never taken past the exact overlap. The pin asks neither (docs/12
+  `offset-wall-definition-past-its-proofs`).
+- `AffineMap::keeps_orientation` compares the two slopes' signs (their product underflows at 2^-600).
+- tests: scx-bodyq `a_sheet_over_its_bases_part_past_the_other_face_is_not_its_offset` (t2's reproducer both orders,
+  and its flat-run-on control Exact 2), `a_sheet_proved_free_of_folds_over_part_of_its_box_is_no_wall_past_it` (t2's
+  parabolic cylinder; the checked part Exact 1; a face-region check `Unproved`); scx-nurbs-surface
+  `a_maps_orientation_is_read_from_its_slopes_signs_at_any_scale`, `an_identity_covers_only_the_overlap_it_is_proved_on`,
+  `an_exact_end_is_rounded_to_the_double_on_its_side`.
+- sampled: none. retries: none. slow-downs: none added (a few comparisons; up to 8+8 exact comparisons per rounded
+  end, once per certified coincidence).
