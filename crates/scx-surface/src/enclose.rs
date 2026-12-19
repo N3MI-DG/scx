@@ -1390,8 +1390,9 @@ fn ivl_box(p: Point3<Ivl>) -> Option<Extent3d> {
 }
 
 /// A procedural surface's box: inside its net's box, the net's box (its control points
-/// read, as a NURBS surface's are) widened outward by the net's bound; past it, interval
-/// arithmetic on the definition, cut at the arc breaks of each turn as a torus is.
+/// read, as a NURBS surface's are) widened outward by the net's bound, and for a net that
+/// is a fit (bound above 0) where that box meets the definition's interval form; past it,
+/// interval arithmetic on the definition, cut at the arc breaks of each turn as a torus is.
 #[inline(never)]
 fn procedural(p: &Procedural, uv: Extent2d) -> Option<Extent3d> {
     if let Some((n, bound)) = p.net_over(&uv) {
@@ -1403,7 +1404,25 @@ fn procedural(p: &Procedural, uv: Extent2d) -> Option<Extent3d> {
             Point3::new(w(lo.x), w(lo.y), w(lo.z)),
             Point3::new(w(hi.x), w(hi.y), w(hi.z)),
         );
-        return Extent3d::from_bounds(l.x.lo, l.y.lo, l.z.lo, h.x.hi, h.y.hi, h.z.hi);
+        let fit = Extent3d::from_bounds(l.x.lo, l.y.lo, l.z.lo, h.x.hi, h.y.hi, h.z.hi)?;
+        // row PF5769: a net that is a fit holds the surface only to its bound, however small
+        // `uv` is (a twisted wall's screw sweep, 3.2e-6: a foot's box past a ball centre's
+        // 5e-6 aim, so no centre on that wall was ever established); the definition's own
+        // interval form holds it too, at a foot to its rounding, and the box is where both do
+        if bound > 0.0 {
+            let (cu, cv) = p.cuts(PER_ARC);
+            let own = analytic(
+                (uv.min().x, uv.max().x),
+                (uv.min().y, uv.max().y),
+                cu,
+                cv,
+                |a, b, n| p.eval(a, b, n),
+            );
+            if let Some(both) = own.and_then(|o| o.intersect(fit)) {
+                return Some(both);
+            }
+        }
+        return Some(fit);
     }
     // A periodic direction's range brought into the period the net covers: the surface
     // over it is the same set, and a face's box past the seam by a rounding (a seam
@@ -2476,6 +2495,50 @@ mod tests {
                     "{w} against the spread {spread} (net bound {bound}) along {d:?}"
                 );
             }
+        }
+    }
+
+    /// PF5769: a fitted net holds a screw sweep only to its bound (micrometres), however
+    /// small the box; the definition's interval form holds it to its rounding. A box at a
+    /// point of a twisted notch wall (a hexagon's side swept 20 up with 60 degrees of twist)
+    /// is that point to about 1e-9, where the net's widened box alone is twice the bound.
+    #[test]
+    fn a_screw_walls_box_at_a_point_is_the_point() {
+        use crate::{Screw, Sweep};
+        use scx_curve::{Curve, Line};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::Resolution;
+        let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap_or_else(|| panic!("range"));
+        let res = Resolution::new(mm(1e-3)).unwrap_or_else(|| panic!("res"));
+        let side = Curve::Line(
+            Line::through(
+                Point3::new(0.0, 9.0, 0.0),
+                Point3::new(27f64.sqrt(), 12.0, 0.0),
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let third = core::f64::consts::FRAC_PI_3;
+        let screw = Screw::new(Point3::ORIGIN, Vec3::Z, 120.0, ext(0.0, third), None, res)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let wall = Procedural::new(
+            Sweep::new(&side, ext(0.0, 6.0), screw).unwrap_or_else(|e| panic!("{e}")),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let e = wall.net().domain();
+        let (_, pad) = wall.net_over(&e).unwrap_or_else(|| panic!("net"));
+        assert!(pad > 0.0, "the net is a fit");
+        let s: Surface = wall.into();
+        for (a, b) in [(0.37, 0.41), (0.5, 0.5), (0.01, 0.93)] {
+            let u = e.min().x + a * (e.max().x - e.min().x);
+            let v = e.min().y + b * (e.max().y - e.min().y);
+            let at = holds(&s, uv(u, v, u, v));
+            let p = s.point(Point2::new(u, v));
+            assert!(at.contains_point(p, 0.0), "{p:?} outside {at:?}");
+            let d = at.size();
+            assert!(
+                d.x.max(d.y).max(d.z) <= 1e-9,
+                "{d:?} at ({u}, {v}), net pad {pad}"
+            );
         }
     }
 
