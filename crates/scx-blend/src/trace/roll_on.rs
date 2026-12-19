@@ -613,8 +613,16 @@ fn march_piece(
     // offsets. A chord width, a law or held setbacks change their offsets with the wedge or
     // along the spine, and a chamfer held from the edge has no such offsets: those keep the
     // run's spine
+    // Row `PF5769`: so does a piece toward a join off a run on a centre spine (the edge's
+    // supports' centre curve, rows `PF1087`, `PF1144`, `PF5581`), whatever the kept rail
+    // does: the run's centre curve past the crossing is the ball's on the support it has left,
+    // and its planes fold about the rolled ball's centre as they do toward an End (row
+    // `PF1568` below). The pin retraces every rollover's piece the same way. A twisted notch
+    // wall's rim chain (user `case_33`) rolls onto an r 3 round near its join with the next
+    // link, and the run's centre planes fold 0.016 short of the join
+    let centred_run = own.spine().single() != Some(edge_curve);
     let refold = at.to == Toward::Join
-        && leave == KeptLeave::AcrossBoth
+        && (leave == KeptLeave::AcrossBoth || centred_run)
         && at.beyond.is_none()
         && matches!(size, Size::Constant(_) | Size::Offsets(_));
     // row `PF1568`: a piece to the End's plane off a run on a centre spine (not the edge's own
@@ -632,7 +640,7 @@ fn march_piece(
             return Ok(None);
         };
         Spine::from(scx_curve::Curve::Line(line))
-    } else if refold || (at.to == Toward::End && !free && own.spine().single() != Some(edge_curve))
+    } else if refold || (at.to == Toward::End && !free && centred_run)
     {
         // read on the run's side of the crossing where it is the run's own end (row PF2076)
         let side = if (dir > 0.0) == seam_end {
