@@ -300,6 +300,28 @@ impl Run {
         &self.valleys
     }
 
+    /// Row `PF5695`: whether the march toward end `end` ended where rail `j`, measured over the
+    /// face its support rolled off ([`Tracer::led_off`], row `PF5212`: a chamfer held from the
+    /// edge, run on a smooth neighbour), left its face: the leg ends at that exit, the other
+    /// rail cut there with it. That rail's `RunsOut` is the cut, not where it runs out: its
+    /// own end is read by the roll-on piece past the exit, which carries it on.
+    #[must_use]
+    pub(crate) fn led_cut(&self, j: usize, end: usize) -> bool {
+        let at = |k: usize| self.ends.get(k).and_then(|e| e.get(end)).copied();
+        matches!(self.blend.size(), DefSize::Chords(_))
+            && self
+                .blend
+                .supports()
+                .get(j)
+                .and_then(Support::lead)
+                .is_some_and(|l| l.past.is_none())
+            && matches!(
+                (at(j), at(1 - j)),
+                (Some(TraceEnd::Boundary { bracket }), Some(TraceEnd::RunsOut { t }))
+                    if t == bracket[1]
+            )
+    }
+
     /// Where end `end` is a seam ball (row `PF2076`, [`seam_ball`]): the rail's proved
     /// crossing of its support's smooth seam there.
     #[must_use]

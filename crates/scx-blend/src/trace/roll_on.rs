@@ -631,16 +631,9 @@ fn march_piece(
     // chamfer held from the edge, run on a smooth neighbour and measured over the edge's face,
     // has no section past that exit) cut its kept rail there too: that rail's own end was never
     // read. The piece carries it on, as a chained piece cut at its led exit carries its kept
-    // rail on to the next ([`chained`]); read as the rail's end it was a cap at the cut.
-    let cut = matches!(size, Size::Chords(_))
-        && pick(run.blend().supports(), swap)
-            .lead()
-            .is_some_and(|l| l.past.is_none())
-        && matches!(
-            (kept_end, pick(&run.ends(), swap).get(at.end)),
-            (Some(TraceEnd::RunsOut { t }), Some(TraceEnd::Boundary { bracket }))
-                if t == bracket[1]
-        );
+    // rail on to the next ([`chained`]); read as the rail's end it was a cap at the cut
+    // ([`Run::led_cut`]).
+    let cut = run.led_cut(swap, at.end);
     let limit = match at.to {
         // the run's rail on the shared face runs on to the join: the ball crosses there whole,
         // and the piece runs to the run's end, the join's section (row PF1001: at a turned joint
@@ -705,8 +698,7 @@ fn march_piece(
         }
         _ => None,
     };
-    let free =
-        at.to == Toward::End && (cut || matches!(kept_end, Some(TraceEnd::Boundary { .. })));
+    let free = at.to == Toward::End && (cut || matches!(kept_end, Some(TraceEnd::Boundary { .. })));
     let Some(limit) = limit else {
         return Ok(None);
     };

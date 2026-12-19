@@ -4714,9 +4714,11 @@ fn end_at(
         .flat_map(Trace::runs)
         .find(|r| r.edge() == e)
         .is_some_and(|r| {
-            r.ends()
-                .iter()
-                .any(|rail| matches!(rail.get(side), Some(TraceEnd::RunsOut { .. })))
+            // row PF5695: a rail cut at its partner's led exit ([`Run::led_cut`]) does not run
+            // out there: the roll-on piece past the exit carries it on
+            r.ends().iter().enumerate().any(|(j, rail)| {
+                matches!(rail.get(side), Some(TraceEnd::RunsOut { .. })) && !r.led_cut(1 - j, side)
+            })
         });
     if runs_out {
         return Ok(Retried {

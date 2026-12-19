@@ -222,12 +222,7 @@ pub(super) fn on_neighbour(
             }
             _ => pair,
         };
-        let Ok(blend) = Blend::new(
-            pair,
-            tracer.blend.spine().clone(),
-            size,
-            start.section,
-        ) else {
+        let Ok(blend) = Blend::new(pair, tracer.blend.spine().clone(), size, start.section) else {
             continue;
         };
         let t = Tracer {
@@ -278,31 +273,22 @@ pub(super) fn on_neighbour(
             faces,
             ..*start.reading
         };
-        let marched = first_station(
-            &t,
-            &reading,
-            start.tm,
-            seeds,
-            None,
-            &size,
-            budget,
-            stop,
-        )
-        .and_then(|first| {
-            march_run::<Whole>(
-                &t,
-                &reading,
-                start.tm,
-                first,
-                seeds,
-                [start.lims, [start.reach, 0.0]],
-                (start.joins, [false; 2]),
-                size,
-                start.section,
-                budget,
-                stop,
-            )
-        });
+        let marched = first_station(&t, &reading, start.tm, seeds, None, &size, budget, stop)
+            .and_then(|first| {
+                march_run::<Whole>(
+                    &t,
+                    &reading,
+                    start.tm,
+                    first,
+                    seeds,
+                    [start.lims, [start.reach, 0.0]],
+                    (start.joins, [false; 2]),
+                    size,
+                    start.section,
+                    budget,
+                    stop,
+                )
+            });
         match marched {
             Ok(run) => return Ok(Some(run)),
             Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
