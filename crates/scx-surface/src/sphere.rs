@@ -180,6 +180,10 @@ impl Sphere {
         UvDomain::new(u, v)
     }
 
+    /// What each direction of an image may span ([`crate::to_nurbs::admit`]): one
+    /// turn, and the half turn.
+    pub(crate) const REACHES: [Reach; 2] = [Reach::Arcs(U), Reach::Arcs(V)];
+
     /// The exact rational image over `over`, in the same uv (63 §4.2, §4.8; D4, D13): the
     /// NURBS surface at `uv` is `point(uv)` within the rounding of its control data. Degree 2 in both directions, one span per quarter arc or its part.
     ///
@@ -189,8 +193,9 @@ impl Sphere {
     /// direction, and [`SurfaceError::OutsideDomain`] for one that leaves the domain (`u` longer than a turn past the rounding of its ends, or `v` outside `[0, 1]`, past a pole).
     /// [`SurfaceError::Nurbs`] only on overflow, for sizes near the largest double.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
-        let u = Dir::new(ParamAxis::U, over.x_interval(), Reach::Arcs(U))?;
-        let v = Dir::new(ParamAxis::V, over.y_interval(), Reach::Arcs(V))?;
+        let [ru, rv] = Self::REACHES;
+        let u = Dir::new(ParamAxis::U, over.x_interval(), ru)?;
+        let v = Dir::new(ParamAxis::V, over.y_interval(), rv)?;
         let axes = self.axes();
         build(u, v, true, |cs, (cl, sl)| {
             axes.at(cs, self.radius * cl, self.radius * sl)

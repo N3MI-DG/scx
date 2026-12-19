@@ -231,6 +231,11 @@ impl BezierPatch {
         (self.part(p.lo, lower_hi, x), self.part(upper_lo, p.hi, y))
     }
 
+    /// The patch itself, its pad left behind.
+    pub(crate) fn into_patch(self) -> Patch {
+        self.patch
+    }
+
     fn part(&self, lo: Point2, hi: Point2, net: Vec<Hb>) -> Self {
         Self {
             patch: Patch {

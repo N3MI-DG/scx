@@ -33,6 +33,9 @@ scx-surface = { path = "../scx-surface" }
 scx-blend = { path = "../scx-blend" }
 # The fill's seams read as height jets to order four (row PF3029).
 scx-forms = { path = "../scx-forms" }
+# The Forms clearance's pin tests on bodies made by booleans and on sheets (PF5753).
+scx-forms-clearance = { path = "../scx-forms-clearance" }
+scx-forms-model = { path = "../scx-forms-model" }
 scx-mass = { path = "../scx-mass" }
 # SolidCraft's blend between two cylinders, shelled (row PF3018, batch B11).
 scx-offset = { path = "../scx-offset" }

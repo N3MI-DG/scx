@@ -467,10 +467,14 @@ dependencies = [
 name = "scx-forms-clearance"
 version = "0.1.0"
 dependencies = [
+ "scx-bodyq",
+ "scx-brep",
+ "scx-forms-model",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-surface",
+ "scx-testkit",
 ]
 
 [[package]]
@@ -983,6 +987,8 @@ dependencies = [
  "scx-check",
  "scx-curve",
  "scx-forms",
+ "scx-forms-clearance",
+ "scx-forms-model",
  "scx-local",
  "scx-make",
  "scx-mass",

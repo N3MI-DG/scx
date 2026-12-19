@@ -140007,6 +140007,141 @@ one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
   ported in `BL7r`). forgone: none (a certified cut, the general intersector reading a procedural's net with its bound,
   would be a tier-L row; the pin marches). splits: none. solidcore bugs: none.
 
+## PF5753 slice 4b as built (12-19, area-forms-pull-5): the target, faces as a tree of certified pieces (#32523)
+
+- `scx_surface::Surface::pieces_about(uv, origin) -> Option<(Vec<FormPiece>, slack)>` (new `pieces.rs`, next to
+  `hull.rs`): the pin's `surface::distance_bound::pieces_about` with its `measurable`. A NURBS or procedural surface's
+  pieces are `bezier_patches_over(uv)` cut to the box (`BezierPatch::clipped`), each coefficient's certified error
+  carried, translated about the origin by `nurbs_invert::shifted` (now `pub(crate)`); a procedural net's pad is the
+  slack. An analytic kind's are its exact image over the box (`Surface::to_nurbs`, same uv) with a control-data
+  error bound `gamma_512 (net + far)` and the weights' own `gamma_512 max w` (`analytic_error`, derivation in its doc): **scx's own bound**, not the pin's
+  `gamma_32 (2 net + far)`, because the pin's constant is not shown to cover scx's `build` (`O + f D + g Z` at the
+  arcs' rounded `(c, s, w)`, products of two angles' values on a sphere or torus). It is a bound on rounding only
+  (about 1e-13 of the coordinates); a looser bound only widens the pieces.
+- `scx_forms_clearance::target` (the pin's `form_clearance/target.rs`, whole): `Target::{new, all, not_clear, seen}`,
+  `Seen`, `Near`, `boxed`, with the trim parts (`Part`), the clip of a trimmed piece (module docs 1, 2), the strip
+  beside a trim, the BVH (`grouped`), the halving with `halved_error`, the feet (`foot`, `trim_foot`,
+  `stretches_in_square`) and `look`/`told`. scx reads: `trim_segments` per use, `Face::contains_uv` (Outside) for
+  `off_face`, `Face::uv_box` for the pieces' box, the face shells' regions for `solid` and `outward` (the natural
+  normal leads into the front shell), the tolerance from `zone_for_size`, the resolution and the edges' and vertices'
+  recorded accuracies. The pin's `halves` is `scx_nurbs::bezier::split` at a half (the same arithmetic). Cancel is a
+  caller's `ask` closure polled where the pin calls `check_cancelled`.
+- A face with a use whose pcurve has no NURBS form (angle wave, boost line, chart: `trim_segments` None) keeps its
+  pieces whole (the pin's `trimmed: false`): a superset of the face, so such answers can only come out unproven.
+- Differs from the pin in shape only: no `create_missing_uv_trim_curves` (scx uses always carry a pcurve or a point);
+  `walked` asks each loop for a pcurve use (a point-only loop decides nothing, the pin's "vertex alone"); a body
+  without faces is `None` (pin: invalid input).
+- Tests: the pin's 11 in `target/tests.rs` (on scx block and cylinder bodies); `a_face_without_loops_has_no_outside`
+  keeps its first half only (an scx body is not edited below its records to take a wall's loops out); plus
+  `a_cubes_target_is_its_six_faces`, and in scx-surface `analytic_pieces_lie_on_their_surface_within_their_error`
+  (cylinder, sphere, torus 5e4 mm out: image points on the closed-form surface within the pieces' bound) and
+  `a_nets_pieces_are_its_patches_cut_to_the_box`.
+- sampled: none (the target proves by hulls; `seen` is a guide). retries: none. slow-downs: none on existing ops (no
+  caller yet; `form_clearance` is slice 5). pin-shape: the tree, its halving and the feet are the pin's.
+
+### PF5753 slice 4b review fix (12-19, t2 zzFN)
+
+- t2 held `pieces.rs` `analytic_error`: exact points fell outside `FormPiece::widened_box`. Two causes, both fixed:
+  (1) cancellation: a torus's `R + r cos v` or a cone's `r + k h` near zero over a short patch leaves every control
+  near the frame origin, so the net's size does not bound the rounding; the bound now takes the kind's sizes before
+  they cancel (`scale`: plane `max|u| + max|v|`, cylinder `r + max|h|`, cone `r + |k| max|h| + max|h|`, sphere `r`,
+  torus `R + r`): `gamma_64 (net + 2 far + 8 scale)`, the blossom norm corrected to `sqrt 2`. (2) the image's arc
+  parameter at a knot (`+-tan(pi/8)` at a break, the rounded `tau` elsewhere) is not the kind's own `tau` there (from
+  the rounded span middle): `Along::tau_shift` bounds the difference, `4 eps (a (max|t| + 2 L) + 1)` a direction, and
+  it adds `8 d (far + scale)` to the points' bound and `2 d` to the weights'. The one error a piece carries is at
+  least the weights' own (`form.max(form_w)`), as `quotient_error` reads it for both.
+- Tests: t2's three repros (torus R = 100000.125, r = 1e5; cone radius 1e5, half-angle pi/2 - 1e-6; unit cylinder at
+  its 10432nd break), each checking the kind's own points at the uv corners (and t2's reference point) lie in the
+  pieces' widened boxes.
+
+### PF5753 slice 4b review fix 2 (12-19, t2 zzFR)
+
+- t2 held the merged quarter breaks: over a box whose end runs a few ulps past a break, `to_nurbs` runs the arc
+  before on to that end (its sliver policy). The point is as exact, but that arc's weight has the opposite slope to
+  the kind's at the break, so `W` differs from the kind's `1 + tau^2` by `4 b a d`, first order in the overrun `d`
+  (1.7e-10 against a piece error of 6.2e-11 on a unit cylinder at its 10432nd break; 3.5e-5 against 2.6e-9 at
+  `far_frame` with r = 1e-5, through the cylinder's point-scale slack). `pieces_about` now cuts an analytic box at
+  every break strictly inside it in each angular direction (`Arcs::breaks`), so each image is one arc a direction
+  by the kind's own formula, and it declines an image that has another span. `to_nurbs` itself keeps its sliver
+  policy.
+- Test: `an_end_just_past_a_break_has_the_kinds_own_weight`, t2's two frames, a trailing and a leading overrun: the
+  end corner controls' `W` against the kind's `1 + tau^2` within the piece's error, and the corner points in the
+  pieces' boxes. It fails without the cut.
+
+## PF5753 slice 5 as built (12-19, area-forms-pull-6): the clearance proof and the raises (#32523)
+
+- `scx_forms_clearance::clearance` (the pin's `form_clearance.rs`, whole): `clearance(body, (cage, error), faces,
+  want, looks, stop) -> Clearance {answer: Kept | Broken | Unproven(Why), least, cells}`, with `Want::checked`,
+  `asked`, `Goal::new`, `keep_low`, `Work::{new, look, sparing, examine, lower, shadow, measured, inside,
+  on_its_side}`, `diagonal`, `about`, `common_origin`; `MAX_LOOKS = 1 << 20`. The cells are
+  `scx_forms_model::cells` (slice 2), the target `target` (slice 4b), the separating planes `separate` (slice 4).
+- `scx_forms_clearance::raise` (the pin's `form_clearance/raise.rs`, whole): `raise(body, (cage, error), faces, want,
+  (raises, cap), looks, stop) -> Raises {raises, enough, rounds}`, `least_raises`, `Condition::with`, `take`.
+- `scx_forms_clearance::error::ClearanceError {Invalid, Cage, Body, Cancelled}` (the pin's `Error` cases the module
+  returns); a `scx_bodyq` cancel and a `Stopped` are `Cancelled`.
+- The pin's `solidcore-ops` `form_clearance.rs` is replaced, not ported: its `FormCage::kernel` (placement, the
+  creased-twice refusal) is `Cage::placed` + `Cage::incidence`, `moved_faces` is `Incidence::moved_faces`, and
+  `Body::form_clearance`/`form_raises` are the two functions above (they read the body; no copy). Its two tests are
+  in `clearance_tests.rs`.
+- Differs from the pin in shape only: the cage checks (`creases_checked`, `links`) are `Cage::incidence`, which
+  refuses a sharpness that is none or over 10 before any answer (the pin looked at it after the answers that leave
+  a request unproved: `a_request_is_refused_before_anything_is_left_unproved` notes it); distances are
+  `scx_bodyq::closest_to_points`, whose `exact: false` distance is an upper bound: `measured` keeps it only on the
+  side asked, where it can only make a place look farther (never a false Broken), and a per-point error is
+  unmeasured.
+- Tests: the pin's 28 and raise.rs's 4, plus the ops 2. In `scx-forms-clearance` (`clearance_tests.rs`, 21;
+  `raise_tests.rs`, 4) on the test kit's block, cylinder and sphere. The 10 on bodies made by booleans (pin, ridge,
+  ball on a plate, a rod cut at a slant, a drilled plate, a cross-drilled rod) or on sheets (round sheet, square
+  sheet's corner, sheet sides, refusals on a sheet), and the sheet half of `raises_of_what_is_not_there_are_refused`,
+  are in `scx-surfacing/tests/forms_clearance.rs` through the public API: `scx-boolean` and `scx-make` are later
+  layers than `scx-forms-clearance` (layers.txt), and `scx-surfacing` already has both. `a_ball_over_a_plate` keeps
+  its first half (scx makes no face without a boundary to walk). The pin's body-tolerance half of
+  `what_the_controls_and_the_body_may_be_off` asks `Goal::new` of a target whose tolerance is set
+  (`a_body_tolerance_wider_than_the_proof_leaves_it_unproved`): a made block carries no edge tolerance to widen.
+- Two of the ten are ignored, with splits asked: `a_form_leaning_over_a_round_edge_is_kept_at_its_offset` (the slant
+  cut leaves the rod's wall an angle-wave trim, `trim_segments` None, so the wall's pieces stay whole and reach past
+  the edge: Unproven(WorkLimit) where the pin keeps) and `round_a_drilled_rod_whatever_is_kept_holds` (on-chart trims
+  where the cylinders meet, and the hole wall's uv box is wider than a turn, which `pieces_about` refuses:
+  Unproven(TargetSurface)). Both answers are honest (unproven, never wrong); the pin's NURBS pcurves clip there.
+- Check on the pull test's cylinder (r 10, h 30): `closest_to_points` marks 1895 of 4081 probe points inexact
+  (1892 outside, nearest at a rim); every distance is within 1.1e-14 of the closed form. Outside, `measured` keeps
+  them, so no Broken is missed. The 3 inside ones are unmeasured, and a place found only through them would be
+  Unproven, not Broken. The pin's global solve is not ported.
+- sampled: none (the proof is by hulls; the raises are a guide the caller proves). retries: none. slow-downs: none
+  (no existing caller). pin-shape: the pin's search (coarse look, lowest places, full look, shadow, side), its look
+  accounting and its exchange method for the raises.
+
+## PF5753 slice 4b review 3 as built (12-19, area-forms-clear-trim-1): the whole box is admitted before it is cut (t2 zzFV)
+
+- `Surface::pieces_about` checks the whole uv box against the image the converter would make of it before any break
+  is enumerated: `to_nurbs::admit(axis, extent, reach)` is the check `Dir::new` makes (now split out), and each
+  analytic kind gives its directions' reaches once (`Cylinder::reaches`, with the coordinate-scale slack of PF3011;
+  `Cone::reaches`, the apex side; `Plane::REACHES`, `Sphere::REACHES`, `Torus::REACHES`), read by both `to_nurbs`
+  and `pieces_about`. A box of several turns (t2: a torus over [0, 2]^2 gave 64 pieces, and [0, 1024]^2 would make
+  16.7M patches before the next poll) is declined whole, as before the zzFR cuts; admitted boxes keep the strict
+  interior cuts.
+- Tests: `a_box_the_converter_refuses_has_no_pieces` (t2's torus, a torus 1024 turns long in v, a cylinder's turn and
+  a half, a cone across its apex), `a_far_single_turn_is_admitted_with_the_converters_slack` (a far cylinder's turn
+  run past by its coordinates' rounding: admitted, five pieces); the sliver tests stand.
+- For PF5826 (the drilled rod's hole wall, a uv box of 1.5 turns): the refusal stands by this check; any multi-turn
+  coverage is to be an explicit bounded policy on the pin's route.
+- sampled: none. retries: none. slow-downs: none (a check before the cuts).
+
+## PF5753 slice 5 review as built (12-19, area-forms-clear-trim-1): a bound is not the body's distance (t2 zzFW)
+
+- `scx_bodyq::closest_to_point`'s `Nearest::exact` is now over every member asked for: the least is exact only where
+  its member's distance is and every member whose own distance is an upper bound only (a curved face whose foot is
+  off it) is proved no nearer by its box (`box_gap`, rounded down). t2's case: the bottom's exact 3 against a NURBS
+  top whose boundary bound is 7.2 while it is really 1 away: no longer exact. `closest_to_points` reads it per
+  point. The one other reader, `scx-boolean` interference's `clearance`, asks one face at a time: unchanged.
+- `clearance`'s `measured`: a distance that is not exact stays on the side asked for (an upper bound of the value
+  there); on the other side it counts 0, the most the value can be where the classification puts the place, so the
+  side alone breaks a request that allows no depth and a depth is never shown. `Clearance::least` documents it.
+- Test: `an_exact_face_does_not_break_a_place_a_bounded_face_may_be_nearer` (t2's block with the NURBS top, its knots
+  and net; panel(0.1, 2, 0), error 0, offset 0, tolerance 2: not Broken, least never below -1.01);
+  `the_least_of_several_members_is_exact_only_where_no_bound_can_be_nearer` (scx-bodyq).
+- sampled: none. retries: none. slow-downs: one box distance per inexact face per point (no existing caller of the
+  clearance).
 ## PF5800 as built (12-19)
 
 The lean two-cylinders joint at `rb` 1 (`tests/lean_cylinders_joint.rs`): its middle link runs between the two points where `a`'s and `b`'s walls touch, so its round vanishes at both ends. Under `Proofs::Sample` `samples_from_end` refused such a link, so its chain was marched certified (`Tracer::knot_at_once` proving every station, `Tracer::first_exit` reading rail cells): 517 of the round's 597 ms. The pin (`fillet_solver::p4::c3_trace_start`) reverses its through points where the last is a tangent point and traces from there to the first.

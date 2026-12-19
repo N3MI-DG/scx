@@ -49,44 +49,65 @@ pub(crate) struct Dir {
     ctrl: Vec<(f64, f64, f64)>,
 }
 
-impl Dir {
-    /// The direction `axis` over `ext`, refused where it leaves `reach`.
-    pub(crate) fn new(axis: ParamAxis, ext: Extent1d, reach: Reach) -> Result<Self, SurfaceError> {
-        let (lo, hi) = (ext.min(), ext.max());
-        if lo == hi {
-            return Err(SurfaceError::EmptyExtent { axis, at: lo });
-        }
-        let outside = || SurfaceError::OutsideDomain {
+/// Whether `ext` fits `reach` along `axis`: the converter's own check, which a caller that
+/// cuts the extent first ([`crate::Surface::pieces_about`]) makes on the whole extent before
+/// it enumerates anything.
+///
+/// # Errors
+///
+/// [`SurfaceError::EmptyExtent`] for a single value, [`SurfaceError::OutsideDomain`] for an
+/// extent that leaves `reach`.
+pub(crate) fn admit(axis: ParamAxis, ext: Extent1d, reach: Reach) -> Result<(), SurfaceError> {
+    let (lo, hi) = (ext.min(), ext.max());
+    if lo == hi {
+        return Err(SurfaceError::EmptyExtent { axis, at: lo });
+    }
+    let inside = match reach {
+        Reach::Any => true,
+        Reach::AtLeast(a) => lo >= a,
+        Reach::AtMost(a) => hi <= a,
+        Reach::Arcs(arcs) => arcs.fits_near(lo, hi, 0.0),
+        Reach::ArcsNear(arcs, scale) => arcs.fits_near(lo, hi, scale),
+    };
+    if inside {
+        Ok(())
+    } else {
+        Err(SurfaceError::OutsideDomain {
             axis,
             min: lo,
             max: hi,
-        };
+        })
+    }
+}
+
+impl Dir {
+    /// The direction `axis` over `ext`, refused where it leaves `reach` ([`admit`]).
+    pub(crate) fn new(axis: ParamAxis, ext: Extent1d, reach: Reach) -> Result<Self, SurfaceError> {
+        admit(axis, ext, reach)?;
+        let (lo, hi) = (ext.min(), ext.max());
         match reach {
-            Reach::AtLeast(a) if lo < a => return Err(outside()),
-            Reach::AtMost(a) if hi > a => return Err(outside()),
-            Reach::Any | Reach::AtLeast(_) | Reach::AtMost(_) => {}
-            Reach::Arcs(arcs) | Reach::ArcsNear(arcs, _) => {
-                let near = if let Reach::ArcsNear(_, scale) = reach {
-                    scale
-                } else {
-                    0.0
-                };
-                if !arcs.fits_near(lo, hi, near) {
-                    return Err(outside());
-                }
-                let (knots, ctrl) = arcs.bezier_near(lo, hi, near);
-                return Ok(Self {
+            Reach::Arcs(arcs) => {
+                let (knots, ctrl) = arcs.bezier_near(lo, hi, 0.0);
+                Ok(Self {
                     degree: 2,
                     knots,
                     ctrl,
-                });
+                })
             }
+            Reach::ArcsNear(arcs, near) => {
+                let (knots, ctrl) = arcs.bezier_near(lo, hi, near);
+                Ok(Self {
+                    degree: 2,
+                    knots,
+                    ctrl,
+                })
+            }
+            Reach::Any | Reach::AtLeast(_) | Reach::AtMost(_) => Ok(Self {
+                degree: 1,
+                knots: vec![lo, lo, hi, hi],
+                ctrl: vec![(lo, 0.0, 1.0), (hi, 0.0, 1.0)],
+            }),
         }
-        Ok(Self {
-            degree: 1,
-            knots: vec![lo, lo, hi, hi],
-            ctrl: vec![(lo, 0.0, 1.0), (hi, 0.0, 1.0)],
-        })
     }
 }
 

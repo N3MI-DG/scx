@@ -140,6 +140,7 @@ mod offset;
 mod one_plane;
 pub mod patch;
 mod pcurve;
+mod pieces;
 mod plane;
 mod pole;
 mod procedural;
@@ -240,6 +241,7 @@ pub use pcurve::{
     phased_helix, phased_row, row_on_wall, row_path, ruling_past_apex, spline_off_plane,
     standing_of, standing_rounding, twin_pcurve,
 };
+pub use pieces::FormPiece;
 pub use plane::Plane;
 pub use procedural::{
     BlendSurface, Carry, Definition, DraftWall, Extrusion, FaceRegion, Fold, Generator, InVolume,
