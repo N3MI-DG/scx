@@ -125,6 +125,38 @@ fn a_cylinder_drafted_until_it_closes_is_refused_naming_the_cone() {
     assert!(rel(vol(&b), want) < 1e-9, "{} vs {want}", vol(&b));
 }
 
+/// A zero angle straightens a previously drafted plane. Its round has
+/// to follow it back onto the upright support.
+#[test]
+fn straightening_a_side_remakes_its_round() {
+    let b = block([0.; 3], [20.; 3]);
+    let rounded = fillet(&b, &[[0., 10., 20.]], 2.);
+    let side = [[0., 10., 10.]];
+    let floor = level(0.);
+    let tilted = drafted("tilted", &rounded, &side, &floor, 7. * DEG);
+    let pick = [[10. * fmath::tan(7. * DEG), 10., 10.]];
+    let back = drafted("upright", &tilted, &pick, &floor, 0.);
+    assert_eq!(counts(&back), counts(&rounded));
+    assert!(rel(vol(&back), vol(&rounded)) < 1e-10);
+}
+
+/// A pocket enclosed in the wider top of the tilted block opens through
+/// the side as that side comes upright.
+#[test]
+fn straightening_a_side_can_open_a_pocket() {
+    let b = block([0.; 3], [20.; 3]);
+    let floor = level(0.);
+    let side = [[0., 10., 10.]];
+    let tilted = drafted("out", &b, &side, &floor, -7. * DEG);
+    let tool = block([-1., 5., 15.], [4., 10., 6.]);
+    let pocket = cut(&tilted, &tool);
+    let pick = [[-10. * fmath::tan(7. * DEG), 10., 10.]];
+    let back = drafted("open pocket", &pocket, &pick, &floor, 0.);
+    let want = cut(&b, &tool);
+    assert_eq!(counts(&back), counts(&want));
+    assert!(rel(vol(&back), 8000. - 3. * 10. * 5.) < 1e-10);
+}
+
 /// `a_draft_angle_of_zero_is_refused_naming_the_angles_a_draft_takes`
 /// (`engine/src/cmd/features_more_tests.rs`): a right angle is refused by name; a zero angle
 /// (SolidCraft refuses it in the command; scx's draft hands the body back, its 8000 mm3

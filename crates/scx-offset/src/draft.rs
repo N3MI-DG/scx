@@ -40,7 +40,7 @@ use scx_local::{Drafted, LocalError};
 use scx_num::cert::Owed;
 use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
-use scx_surface::Plane;
+use scx_surface::{Plane, Surface};
 
 use crate::blends::turned_with_blends;
 use crate::blends::{turned_blends, turned_rounds};
@@ -103,9 +103,8 @@ fn drafted(
     let draft = |b: &Brep, cx: &mut Cx<'_>| {
         scx_local::draft_faces(b, faces, neutral, pull, angle, cx).map_err(OffsetError::Local)
     };
-    // The local draft handles angle zero, including straightening a tilted plane.
     // Refuse bad input before any blend comes off.
-    if angle == 0.0 || faces.is_empty() || faces.iter().any(|&f| body.face(f).is_none()) {
+    if faces.is_empty() || faces.iter().any(|&f| body.face(f).is_none()) {
         return draft(body, cx);
     }
     if let Some(done) = past(body, faces, neutral, pull, angle, cx)? {
@@ -142,8 +141,19 @@ fn pocketed(
     angle: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
-    // Leave invalid input and zero-angle resets to the local draft.
-    let looked = angle != 0.0 && !faces.is_empty() && faces.iter().all(|&f| body.face(f).is_some());
+    // Among the kept picks only an already tilted plane moves at zero
+    // (the test in scx_local's plane_draft). Its blends and pockets must
+    // follow it just as they do at any other angle.
+    if angle == 0.0
+        && !faces.iter().any(|&id| {
+            matches!(body.face(id).map(scx_brep::Face::surface), Some(Surface::Plane(p))
+            if p.frame().z().as_vec().dot(pull.as_vec()).abs() > scx_local::PLANE_ACROSS_PULL)
+        })
+    {
+        return scx_local::draft_faces(body, faces, neutral, pull, angle, cx)
+            .map_err(OffsetError::Local);
+    }
+    let looked = !faces.is_empty() && faces.iter().all(|&f| body.face(f).is_some());
     let pockets: Vec<Pocket> = if looked {
         closed_pockets(body, faces)
             .into_iter()
