@@ -1699,12 +1699,229 @@ pub fn blend_with(
     };
     // the corner styles resolved on the body as given, before any pass splits it (row PF5508)
     corner_picks_checked(body, asks, opts)?;
+    let doc = *cx.doc;
     blend_given(body, asks, opts, cx)
         .map_err(|refused| cap_refused_as_too_large(body, asks, refused, cx))
         .map_err(|refused| match opts.named_fit {
             crate::NamedFit::Built => fit_named_if_built(body, asks, opts, refused, cx),
             crate::NamedFit::Estimated => refused,
         })
+        .and_then(|mut made| {
+            made.done.body = cut_off_flat_corners(body, made.done.body, doc)?;
+            Ok(made)
+        })
+}
+
+/// Row `PF5638`: `out` with the surface of each face the blend cut off a flat corner of
+/// (a corner of the surface's domain with no normal, [`scx_surface::flat_corner_params`])
+/// restricted to the face's enclosure in uv. A setback fill's cusp face reaches its cusp, a
+/// flat corner the check accepts at the face's vertex (D61); a later round that cuts the cusp
+/// away leaves the corner on the surface, which the check reads whole (as the pin's
+/// `Surface::flat_corners` does), though no point of the face is there.
+///
+/// Only that face is edited (t2 1218zzB9b): a face of `body` on the same surface, whose
+/// enclosure held a flat corner there and holds none now; its surface is restricted with the
+/// direct factors only where the piece is proved to stand within the resolution's
+/// approximation tolerance of the source ([`restricted_within`]). A restriction past that
+/// bound (a heavy weight beside a cut, t2's witness), refused, or keeping or making a flat
+/// corner leaves the face as it is, for the check to report. A draft that does not finish is
+/// refused ([`InsertError::Finish`]), never reported as repaired.
+// perf: four first-order jets for each NURBS face the blend trimmed, every blend
+fn cut_off_flat_corners(
+    body: &Brep,
+    out: Brep,
+    doc: scx_brep::Document,
+) -> Result<Brep, InsertError> {
+    let mut cut = Vec::new();
+    let allow = out.resolution().approx().mm();
+    for f in out.faces() {
+        let Surface::Nurbs(net) = f.surface() else {
+            continue;
+        };
+        let Some(was) = body.face(f.id()) else {
+            continue;
+        };
+        let corners = scx_surface::flat_corner_params(f.surface());
+        if was.surface() != f.surface() || was.uv_extent() == f.uv_extent() {
+            continue;
+        }
+        // the enclosure within the surface's domain (a NURBS surface's is its knots' box)
+        let dom = f.surface().domain();
+        let (ParamDomain::Bounded(u), ParamDomain::Bounded(v), Some(enclosure), Some(before)) =
+            (dom.u, dom.v, f.uv_enclosure(), was.uv_enclosure())
+        else {
+            continue;
+        };
+        let Some(within) = enclosure.intersect(scx_num::extent2d::Extent2d::from_intervals(u, v))
+        else {
+            continue;
+        };
+        let held = corners.iter().any(|&c| before.contains_point(c, 0.0));
+        if !held || corners.iter().any(|&c| within.contains_point(c, 0.0)) {
+            continue;
+        }
+        let Some(piece) = restricted_within(net, &within, allow) else {
+            continue;
+        };
+        let kept = Surface::Nurbs(Arc::new(piece));
+        if scx_surface::flat_corner_params(&kept).is_empty() {
+            cut.push((f.id(), kept));
+        }
+    }
+    if cut.is_empty() {
+        return Ok(out);
+    }
+    let mut draft = out.edit();
+    for (id, kept) in cut {
+        draft.edit_face(id, |rec| rec.surface = kept);
+    }
+    draft
+        .finish(&doc)
+        .map(|(b, _)| b)
+        .map_err(|u| InsertError::Finish(Box::new(u.cause)))
+}
+
+/// Row `PF5638` (t2 1218zzB9b, 1218zzBO, PF1828): `net` restricted to `within` with the
+/// direct factors ([`scx_nurbs_surface::NurbsSurface::restrict_direct`], the pin's
+/// `rechart::chart::restricted`), where a bound on the floating-point restriction proves
+/// every point of the piece within `allow` of the source's point at the same parameters;
+/// `None` where it is not proved, or the restriction is refused.
+///
+/// The homogeneous net `(w P, w)` is first scaled by the exact power of two that puts the
+/// largest weight in `[1, 2)` (the same surface; a scale that is not exact both ways is
+/// declined), so weights far from one (t2's `2^-1064`, whose products fall below the normal
+/// range) are restricted in the normal range. Then, with `M >= 1` the largest weight
+/// (`w_max`) for the weights, and apart the largest coordinate of `w P` (or 1) for those
+/// (each coordinate is combined only with itself), `u` the unit roundoff:
+/// - each cut inserts its knot up to the degree, one level of combinations a step, at most
+///   `n = 2 (p_u + p_v)` levels;
+/// - a level computes `c = fl(fl(a~ a) + fl(b~ b))` with `a~ = fl(fl(t - lo) / fl(hi - lo))`
+///   and `b~ = fl(fl(hi - t) / fl(hi - lo))` (`scx-nurbs` `Insertion::new_points`,
+///   `point.rs` `affine1`): three roundings in each factor, one in its product, one in the
+///   sum, so `|c - (a a + b b)| <= gamma(5) (a |a| + b |b|)` for the exact `a + b = 1`, plus
+///   underflow (each quotient and product at most `2^-1075` off, sums exact), at most
+///   `4 2^-1075 (1 + u)^2 M_k` with `M_k >= 1`: within `gamma(6) M_k` a level (the two
+///   computed factors need not sum to one: each is held to its own exact factor);
+/// - the exact combination of the computed inputs carries their error over without growth
+///   (`a, b >= 0`), so the error after `k` levels `e_k <= e_(k-1) + gamma(6) (M + e_(k-1))`,
+///   `M + e_n <= M (1 + gamma(6))^n` and `e_n <= gamma(6 n) M`; one more rounding each
+///   for the piece's stored point `w P / w` and the source's `w P` from its point (an
+///   evaluation may read either): `E_w = gamma(6 n + 2) w_max` on the weights,
+///   `E_h = gamma(6 n + 2) M` on `w P`;
+/// - the exact piece's weights are convex combinations of the source's, at least `w_min`, so
+///   the computed piece's denominator at any parameters is at least `w_min - E_w` (declined
+///   unless positive), and the point, `(sum N h~) / (sum N w~)` against the source's
+///   `(sum N h) / (sum N w)`, is off by at most `(|e_h| + |S| |e_w|) / (w_min - E_w) <=
+///   (2 E_h + 2 c_max E_w) / (w_min - E_w)`, `|S| <= 2 c_max` (`c_max` the largest point
+///   coordinate, `sqrt 3 < 2`): linear in the size, as the coordinates' own rounding is.
+///
+/// Every step of the bound is rounded outward (`next_up`, `next_down`). The complete knot
+/// vectors' extents (last minus first knot, past the domain on an unclamped net),
+/// coordinates and the bound must be finite, and the scaled net's `w P` must be the rounded
+/// product of its weight and point ([`homogeneous_agrees`]) (t2 1218zzCF). A polynomial net, or a setback fill's cusp face
+/// (weights `1` and `1 - 2^-53`), passes; t2's heavy weight beside a cut (`2^54`, where
+/// `Surface::restrict`'s complementary factors had shifted a point by 0.0799 mm) does not.
+fn restricted_within(
+    net: &scx_nurbs_surface::NurbsSurface<3>,
+    within: &scx_num::extent2d::Extent2d,
+    allow: f64,
+) -> Option<scx_nurbs_surface::NurbsSurface<3>> {
+    use scx_nurbs_surface::ParamAxis;
+    let axes = [ParamAxis::U, ParamAxis::V];
+    // every insertion denominator `hi - lo` (and `t - lo`, `hi - t`) is a difference of two
+    // knots of the complete vector, which can lie past the domain's ends on an unclamped net
+    // (t2 1218zzCF): finite when the last minus the first knot is
+    for axis in axes {
+        let knots = net.knot_vector(axis).knots();
+        let (Some(a), Some(b)) = (knots.first(), knots.last()) else {
+            return None;
+        };
+        if !(b - a).is_finite() {
+            return None;
+        }
+    }
+    let net = scaled_to_unit_weight(net)?;
+    if !homogeneous_agrees(&net) {
+        return None;
+    }
+    let (w_min, w_max) = net.weights().map_or((1.0, 1.0), |w| {
+        w.points()
+            .iter()
+            .fold((f64::INFINITY, 0.0_f64), |(lo, hi), &x| {
+                (lo.min(x), hi.max(x))
+            })
+    });
+    let c_max = net
+        .points()
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    let h_max = net
+        .weighted_points()
+        .map_or(c_max, |h| {
+            h.points()
+                .iter()
+                .flatten()
+                .fold(0.0_f64, |m, x| m.max(x.abs()))
+        })
+        .max(1.0);
+    let levels = 2 * axes.iter().map(|&a| net.degree(a)).sum::<usize>();
+    let g = scx_num::certified::gamma(6 * levels + 2).next_up();
+    let (e_h, e_w) = ((g * h_max).next_up(), (g * w_max.max(1.0)).next_up());
+    let floor = (w_min - e_w).next_down();
+    let off = ((2.0 * e_h).next_up() + (2.0 * c_max * e_w).next_up()).next_up();
+    let bound = (off / floor).next_up();
+    let proved = scx_num::certified::above(floor, 0.0) && bound <= allow;
+    if !proved {
+        return None;
+    }
+    net.restrict_direct(within).ok()
+}
+
+/// Whether every stored homogeneous coordinate of `net` (scaled to unit weight) is the
+/// rounded product of its weight and its stored point, `fl(w P) == w P` coordinate by
+/// coordinate, so the bound's one rounding for the source's `w P` from its point covers
+/// either representation (t2 1218zzCF: weights `2^-1064` with x = 2.0003, whose products
+/// had already rounded to 2 in the subnormal range, scale exactly to `w = 1`, `w P` = 2
+/// beside the point 2.0003). A polynomial net agrees.
+fn homogeneous_agrees(net: &scx_nurbs_surface::NurbsSurface<3>) -> bool {
+    let (Some(w), Some(h)) = (net.weights(), net.weighted_points()) else {
+        return true;
+    };
+    let points = net.points().points();
+    w.points()
+        .iter()
+        .zip(h.points())
+        .zip(points)
+        .all(|((&w, h), p)| h.iter().zip(p).all(|(&h, &p)| w * p == h))
+}
+
+/// `net` with its homogeneous points `(w P, w)` scaled by the power of two that puts the
+/// largest weight in `[1, 2)` ([`scx_nurbs_surface::NurbsSurface::with_weights_scaled`]):
+/// the same surface; `None` where the scale is not exact. A polynomial net, or one whose
+/// largest weight is already in `[1, 2)`, is returned as it is.
+fn scaled_to_unit_weight(
+    net: &scx_nurbs_surface::NurbsSurface<3>,
+) -> Option<scx_nurbs_surface::NurbsSurface<3>> {
+    let Some(w) = net.weights() else {
+        return Some(net.clone());
+    };
+    let w_max = w.points().iter().fold(0.0_f64, |m, &x| m.max(x));
+    if !scx_num::certified::above(w_max, 0.0) || !w_max.is_finite() {
+        return None;
+    }
+    // the exponent of the largest weight (a subnormal one read after an exact 2^64)
+    let (normal, shift) = if w_max < f64::MIN_POSITIVE {
+        (scx_num::rational::scale_by_pow2(w_max, 64), -64)
+    } else {
+        (w_max, 0)
+    };
+    let exp = i64::try_from((normal.to_bits() >> 52) & 0x7ff).ok()? - 1023 + shift;
+    if exp == 0 {
+        return Some(net.clone());
+    }
+    net.with_weights_scaled(-exp)
 }
 
 /// A blend refused in the end as a rail off its face whose end face is not its cap (row
@@ -23696,6 +23913,244 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// Row `PF5638` (t2 1218zzB9b, weighted regression): t2's bilinear net on U knots
+    /// `[-1, -1, 0, 0]`, V knots `[0, 0, 1, 1]`, rows `(0,0,0), (1,0,0)` and `(2,0,0), (2,1,0)`,
+    /// restricted to `[u0, 0] x [0, 1]` a few ulps from the heavy weight's end. With the weight
+    /// `2^54` (or `2^40`) beside the cut the bound is past the approximation tolerance and
+    /// the face is left alone (`Surface::restrict` had moved the point at `(u0, 0.5)` by
+    /// 0.0799 mm); with weights equal to an ulp (a setback fill's cusp face) the piece is
+    /// taken, and its points are the source's at t2's witness and the box's corners.
+    #[test]
+    fn a_restriction_beside_a_heavy_weight_is_not_taken() {
+        use scx_num::extent2d::Extent2d;
+        use scx_num::fmath::powi;
+        use scx_num::vector2d::Point2;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let allow = scx_num::units::Resolution::DEFAULT.approx().mm();
+        let knots = |k: Vec<f64>| scx_nurbs::KnotVector::new(1, k).unwrap();
+        let net = |w: [f64; 4]| {
+            NurbsSurface::new(
+                knots(vec![-1.0, -1.0, 0.0, 0.0]),
+                knots(vec![0.0, 0.0, 1.0, 1.0]),
+                Net::new(
+                    2,
+                    2,
+                    vec![
+                        [0.0, 0.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                        [2.0, 0.0, 0.0],
+                        [2.0, 1.0, 0.0],
+                    ],
+                )
+                .unwrap(),
+                Some(Net::new(2, 2, w.to_vec()).unwrap()),
+            )
+            .unwrap()
+        };
+        let cut = |u0: f64| {
+            Extent2d::from_intervals(
+                Extent1d::new(u0, 0.0).unwrap(),
+                Extent1d::new(0.0, 1.0).unwrap(),
+            )
+        };
+        let (e54, e55) = (powi(2.0, -54), powi(2.0, -55));
+        let heavy = net([1.0, powi(2.0, 54), 1.0, 1.0]);
+        assert!(super::restricted_within(&heavy, &cut(-e54 - e55), allow).is_none());
+        let heavy = net([1.0, powi(2.0, 40), 1.0, 1.0]);
+        let u40 = -powi(2.0, -40) - e55;
+        assert!(super::restricted_within(&heavy, &cut(u40), allow).is_none());
+        let ulp = 1.0 - f64::EPSILON / 2.0;
+        let even = net([1.0, ulp, ulp, 1.0]);
+        let u0 = -e54 - e55;
+        let piece = super::restricted_within(&even, &cut(u0), allow).unwrap();
+        let (piece, even) = (
+            scx_surface::Surface::Nurbs(std::sync::Arc::new(piece)),
+            scx_surface::Surface::Nurbs(std::sync::Arc::new(even)),
+        );
+        for (u, v) in [
+            (u0, 0.5),
+            (u0, 0.0),
+            (u0, 1.0),
+            (0.0, 0.0),
+            (0.0, 1.0),
+            (u0 / 2.0, 0.25),
+        ] {
+            let uv = Point2::new(u, v);
+            let shift = (piece.point(uv) - even.point(uv)).length();
+            assert!(shift <= allow, "({u}, {v}): {shift:e}");
+        }
+    }
+
+    /// Row `PF5638` (t2 1218zzBO, equal-weight scaling regression): t2's bilinear net with all
+    /// four weights `2^-1064` (subnormal; the same patch as unit weights) cut to
+    /// `[-2/3, 0] x [0, 1]`. Restricted at that scale the products round below the normal
+    /// range and the new corner's control lands at x = 683/1024, 3.3e-4 mm from the source's
+    /// `2 (1 + u0)`; scaled first by `2^1064` (exact) the piece is taken and its corner
+    /// control and its point at `(-0.5, 0.5)` are the unit-weight patch's within the
+    /// tolerance. A scale that leaves the range is declined.
+    #[test]
+    fn a_restriction_of_tiny_equal_weights_is_scaled_first() {
+        use scx_num::extent2d::Extent2d;
+        use scx_num::vector2d::Point2;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let allow = scx_num::units::Resolution::DEFAULT.approx().mm();
+        let knots = |k: Vec<f64>| scx_nurbs::KnotVector::new(1, k).unwrap();
+        let net = |w: Option<[f64; 4]>| {
+            NurbsSurface::new(
+                knots(vec![-1.0, -1.0, 0.0, 0.0]),
+                knots(vec![0.0, 0.0, 1.0, 1.0]),
+                Net::new(
+                    2,
+                    2,
+                    vec![
+                        [0.0, 0.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                        [2.0, 0.0, 0.0],
+                        [2.0, 1.0, 0.0],
+                    ],
+                )
+                .unwrap(),
+                w.map(|w| Net::new(2, 2, w.to_vec()).unwrap()),
+            )
+            .unwrap()
+        };
+        let tiny = f64::from_bits(1024);
+        assert_eq!(tiny, fmath::powi(2.0, -1064));
+        let small = net(Some([tiny; 4]));
+        let u0 = -2.0 / 3.0;
+        let cut = Extent2d::from_intervals(
+            Extent1d::new(u0, 0.0).unwrap(),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        );
+        let piece = super::restricted_within(&small, &cut, allow).unwrap();
+        let corner = piece.points().get(0, 0).unwrap();
+        let truth = [2.0 * (1.0 + u0), 0.0, 0.0];
+        let off = corner
+            .iter()
+            .zip(truth)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(off <= allow, "corner control off {off:e}");
+        let (piece, unit) = (
+            scx_surface::Surface::Nurbs(std::sync::Arc::new(piece)),
+            scx_surface::Surface::Nurbs(std::sync::Arc::new(net(None))),
+        );
+        for (u, v) in [(-0.5, 0.5), (u0, 0.0), (u0, 1.0), (0.0, 0.0), (0.0, 1.0)] {
+            let uv = Point2::new(u, v);
+            let shift = (piece.point(uv) - unit.point(uv)).length();
+            assert!(shift <= allow, "({u}, {v}): {shift:e}");
+        }
+        assert!(small.with_weights_scaled(-20).is_none());
+        let back = small.with_weights_scaled(1064).unwrap();
+        assert_eq!(back.weights().unwrap().points(), &[1.0; 4]);
+        assert_eq!(back.points(), small.points());
+        assert!(small.with_weights_scaled(i64::MIN).is_none());
+    }
+
+    /// Row `PF5638` (t2 1218zzCF, case 2): the equal-weight regression with the two x = 2
+    /// controls at 2.0003 and the weights still `2^-1064`. The stored `w P` of those two
+    /// rounded to 2048 subnormal units (x = 2 at weight one), so the exact scale by `2^1064`
+    /// keeps `w P` = 2 beside the point 2.0003, and a piece would store 2.0 at its untouched
+    /// corners, 0.0003 mm off the source's point net: declined. The same net at unit
+    /// weights (consistent) is taken.
+    #[test]
+    fn a_restriction_whose_weighted_points_rounded_away_is_not_taken() {
+        use scx_num::extent2d::Extent2d;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let allow = scx_num::units::Resolution::DEFAULT.approx().mm();
+        let knots = |k: Vec<f64>| scx_nurbs::KnotVector::new(1, k).unwrap();
+        let net = |w: f64| {
+            NurbsSurface::new(
+                knots(vec![-1.0, -1.0, 0.0, 0.0]),
+                knots(vec![0.0, 0.0, 1.0, 1.0]),
+                Net::new(
+                    2,
+                    2,
+                    vec![
+                        [0.0, 0.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                        [2.0003, 0.0, 0.0],
+                        [2.0003, 1.0, 0.0],
+                    ],
+                )
+                .unwrap(),
+                Some(Net::new(2, 2, vec![w; 4]).unwrap()),
+            )
+            .unwrap()
+        };
+        let cut = Extent2d::from_intervals(
+            Extent1d::new(-2.0 / 3.0, 0.0).unwrap(),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        );
+        let tiny = net(f64::from_bits(1024));
+        let stored = tiny.weighted_points().unwrap().get(1, 0).unwrap()[0];
+        assert_eq!(
+            stored,
+            f64::from_bits(2048),
+            "w P rounded to x = 2 at weight one"
+        );
+        assert!(super::restricted_within(&tiny, &cut, allow).is_none());
+        assert!(super::restricted_within(&net(1.0), &cut, allow).is_some());
+    }
+
+    /// Row `PF5638` (t2 1218zzCF, case 1): an unclamped degree-2 U vector
+    /// `[-1.6e308, -1.6e308, 0, 1e308, 1e308, 1e308]` whose domain `[0, 1e308]` is finite
+    /// while the first insertion span, `1e308 - (-1.6e308)`, overflows; cut to
+    /// `[0, 1e307] x [0, 1]` with allowance 5e-6 the direct factors become zero and the last
+    /// row lands at x = 0.21 against the exact 1.69846153846: declined (the complete vector's
+    /// extent is not finite). The same net with its knots and cut scaled by `1e-308` is
+    /// taken, and its corner at the cut's far end is the source's point there.
+    #[test]
+    fn a_restriction_of_an_unclamped_net_with_an_overflowing_span_is_not_taken() {
+        use scx_num::extent2d::Extent2d;
+        use scx_num::vector2d::Point2;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let allow = 5e-6;
+        let net = |s: f64| {
+            NurbsSurface::new(
+                scx_nurbs::KnotVector::new(2, vec![-1.6 * s, -1.6 * s, 0.0, s, s, s]).unwrap(),
+                scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(
+                    3,
+                    2,
+                    vec![
+                        [1.0, 0.0, 0.0],
+                        [1.0, 1.0, 0.0],
+                        [2.0, 0.0, 0.0],
+                        [2.0, 1.0, 0.0],
+                        [3.0, 0.0, 0.0],
+                        [3.0, 0.0, 0.0],
+                    ],
+                )
+                .unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        let cut = |s: f64| {
+            Extent2d::from_intervals(
+                Extent1d::new(0.0, 0.1 * s).unwrap(),
+                Extent1d::new(0.0, 1.0).unwrap(),
+            )
+        };
+        assert!(super::restricted_within(&net(1e308), &cut(1e308), allow).is_none());
+        let unit = net(1.0);
+        let piece = super::restricted_within(&unit, &cut(1.0), allow).unwrap();
+        let (piece, unit) = (
+            scx_surface::Surface::Nurbs(std::sync::Arc::new(piece)),
+            scx_surface::Surface::Nurbs(std::sync::Arc::new(unit)),
+        );
+        for (u, v) in [(0.1, 0.0), (0.1, 1.0), (0.05, 0.5), (0.0, 0.0)] {
+            let uv = Point2::new(u, v);
+            let shift = (piece.point(uv) - unit.point(uv)).length();
+            assert!(shift <= allow, "({u}, {v}): {shift:e}");
+        }
+        // the exact x at the far end of the cut, (1 + 1.7/2.6) 0.9 + 2.1 0.1 (t2's
+        // derivation, knots and parameter scaled together)
+        let x = unit.point(Point2::new(0.1, 0.0)).x;
+        assert!((x - 1.698_461_538_46).abs() <= 1e-9, "{x}");
+    }
 
     /// Row PF3533: an edge the PF3451 rule trimmed for its far corner to re-end, still ending
     /// at that corner within the reach of its trimmed end, is as short as a collapse; one

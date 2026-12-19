@@ -1013,18 +1013,26 @@ fn a_rolling_ball_pick_refuses_unequal_radii_but_the_suitcase() {
     );
 }
 
-/// Row `PF5626`: a later round on the sharp edge a turn's setback ends in a cusp at the patch.
-/// The cube's two top rounds (r 4) set back under `MitreFirst` leave the upright sharp from
-/// the floor to the cusp `V` at height `20 - 1.5 r` (the style's setback); the patch meets
-/// each wall along a join leaving `V` in the upright's direction. Those joins are smooth seams
-/// (the knife-edge rule reads them [`TraceError::Smooth`]; G1 to 1e-11 along them, no normal
-/// at the cusp), so neither is a member of the upright's chain nor a crease its ball runs on
-/// along: the upright alone is refused by the roll-on it needs past `V` (each rail crosses
-/// onto a patch face above `V`, which the insert does not build, row `BL16u`), not as running
-/// on tangentially into a join, and a join asked with it is refused as smooth. The rounds
-/// outside the setback cube are the straight rounds' closed form.
+/// Rows `PF5626` and `PF5638`: a later round on the sharp edge a turn's setback ends in a cusp
+/// at the patch. The cube's two top rounds (r 4) set back under `MitreFirst` leave the
+/// upright sharp from the floor to the cusp `V` at height `20 - 1.5 r` (the style's setback);
+/// the patch meets each wall along a join leaving `V` in the upright's direction. Those joins
+/// are smooth seams (the knife-edge rule reads them [`TraceError::Smooth`]; G1 to 1e-11 along
+/// them, no normal at the cusp), so neither is a member of the upright's chain nor a crease
+/// its ball runs on along, and a join asked with it is refused as smooth.
+///
+/// The upright alone ends on the end faces past `V` (row `PF5638`, the pin's End on the end
+/// face, ruling D72 (a)): its rails cross the patch's next joins (wall | patch faces either
+/// side of the cusp face) past the End's plane at `V`, onto faces that continue the cusp face
+/// smoothly, so the round runs on straight, its rails on the walls continued, and the patch
+/// cuts it. The cut is one crease across the three patch faces, tangent where it starts at
+/// each rail's crossing (the cylinder and the patch both touch the wall there) and sharp
+/// between. The volume is the input's less what lies inside the part of `[16, 20]^2` outside
+/// the round's disc: below `V` exactly `(20 - 1.5 r) (r^2 - pi r^2 / 4)`, above it no more
+/// than that footprint times the crease's rise, and equal to the Boolean of the input with
+/// that prism (exact primitives, not the blend) to the approximation of the spline cuts.
 #[test]
-fn a_later_round_into_a_setback_cusp_is_refused_by_its_roll_on() {
+fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
     let r = 4.0;
     let body = cube();
     let opts = BlendOptions {
@@ -1043,7 +1051,8 @@ fn a_later_round_into_a_setback_cusp_is_refused_by_its_roll_on() {
         (outside - outside_closed(&[r; 2], 1.5 * r)).abs() < 1e-6,
         "{outside}"
     );
-    let cusp = p(20.0, 20.0, 20.0 - 1.5 * r);
+    let low = 20.0 - 1.5 * r;
+    let cusp = p(20.0, 20.0, low);
     let up = edge(b, p(20.0, 20.0, 0.0), cusp);
     let joins: Vec<EdgeId> = b
         .vertex(vertex(b, cusp))
@@ -1053,11 +1062,6 @@ fn a_later_round_into_a_setback_cusp_is_refused_by_its_roll_on() {
         .filter(|&e| e != up)
         .collect();
     assert_eq!(joins.len(), 2);
-    let patch: Vec<_> = got
-        .fills
-        .iter()
-        .flat_map(|f| f.faces().iter().copied())
-        .collect();
     for &j in &joins {
         let read = scx_blend::sides(b, j, r, &mut Budget::new(50_000_000), &Stop::new());
         assert!(
@@ -1073,16 +1077,6 @@ fn a_later_round_into_a_setback_cusp_is_refused_by_its_roll_on() {
         }]
     };
     let later = |edges| with_cx(|cx| blend_with(b, &ask(edges), &BlendOptions::default(), cx));
-    match later(vec![up]) {
-        Err(InsertError::Plan(PlanError::Trace {
-            cause: TraceError::RollOn { edge, face, .. },
-            ..
-        })) => {
-            assert_eq!(edge, up);
-            assert!(patch.contains(&face), "{face}");
-        }
-        other => panic!("{:?}", other.map(|m| m.done.body.faces().count())),
-    }
     for &j in &joins {
         let refused = later(vec![up, j]);
         assert!(
@@ -1097,4 +1091,129 @@ fn a_later_round_into_a_setback_cusp_is_refused_by_its_roll_on() {
             refused.map(|m| m.done.body.faces().count())
         );
     }
+    let made = later(vec![up]).unwrap_or_else(|e| panic!("{e:?}"));
+    let m = &made.done.body;
+    // replayed bit-equal
+    let again = later(vec![up]).unwrap();
+    assert_eq!(vol(m).to_bits(), vol(&again.done.body).to_bits());
+    assert_eq!(again.done.body.faces().count(), m.faces().count());
+    // one face more, the round; Full finds nothing, and of the input's undecided surface
+    // crossings only those the round leaves (the setback's, at the top rounds) stay: the
+    // cusp face's flat corner, cut off, is off its surface (`cut_off_flat_corners`)
+    assert_eq!(m.faces().count(), 14);
+    let check = |x: &Brep| with_cx(|cx| scx_check::check(x, cx, Scope::Full)).unwrap();
+    let (before, after) = (check(b), check(m));
+    assert_eq!(after.class, scx_check::Class::Solid, "{after:?}");
+    assert!(after.list.is_empty(), "{after:?}");
+    let was: Vec<String> = before.undecided.iter().map(|u| format!("{u:?}")).collect();
+    assert!(!after.undecided.is_empty() && after.undecided.len() < was.len());
+    for u in &after.undecided {
+        assert!(was.contains(&format!("{u:?}")), "{u:?}");
+    }
+    // the volume: the reference cut (the prism over [16, 20]^2 outside the round's disc,
+    // through the whole height) from exact primitives, and its closed-form bounds
+    let v0 = vol(b);
+    let disc_out = r * r - PI * r * r / 4.0;
+    let frame = scx_num::frame::Frame::new(
+        p(20.0 - r, 20.0 - r, -1.0),
+        scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let doc = Document::default();
+    let rod = scx_testkit::bodies::made::cylinder(&frame, mm(r), mm(22.0), &doc)
+        .unwrap()
+        .body;
+    let square = block([20.0 - r, 20.0 - r, -1.0], [21.0, 21.0, 21.0]);
+    let prism = with_cx(|cx| boolean(&square, &rod, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let reference = with_cx(|cx| boolean(b, &prism, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let (got_v, want) = (vol(m), vol(&reference));
+    // both cut the same spline faces, each within the approximation: the footprint times it,
+    // with the two volumes' relative accuracy
+    let allow = disc_out * b.resolution().approx().mm() + 2e-11 * v0;
+    assert!(
+        (got_v - want).abs() <= allow,
+        "{got_v} vs {want} ({allow:e})"
+    );
+    // the crease: from each rail's crossing (16, 20, z0) and (20, 16, z0) over the patch
+    let crease: Vec<_> = m
+        .edges()
+        .filter(|e| {
+            let fs: Vec<_> = e.fins().map(|f| f.face).collect();
+            let (a, z) = (e.start().point(), e.end().point());
+            fs.len() == 2
+                && a.z.min(z.z) > low + 1.0
+                && a.x.min(z.x) > 15.0
+                && a.y.min(z.y) > 15.0
+                && e.fins().any(|f| !b.faces().any(|g| g.id() == f.face))
+        })
+        .collect();
+    assert_eq!(
+        crease.len(),
+        3,
+        "{:?}",
+        crease.iter().map(|e| e.id()).collect::<Vec<_>>()
+    );
+    let top = crease
+        .iter()
+        .flat_map(|e| [e.start().point().z, e.end().point().z])
+        .fold(0.0, f64::max);
+    let z0 = crease
+        .iter()
+        .flat_map(|e| [e.start().point(), e.end().point()])
+        .filter(|q| (q.x - 20.0).abs() < 1e-9 || (q.y - 20.0).abs() < 1e-9)
+        .map(|q| q.z)
+        .fold(f64::INFINITY, f64::min);
+    assert!(z0 > low + 1.0 && top > z0, "{z0} {top}");
+    let below = low * disc_out;
+    assert!(
+        v0 - got_v > below && v0 - got_v < below + (top - low) * disc_out,
+        "{} {below}",
+        v0 - got_v
+    );
+    // tangent at the two rail ends, sharp between; the joins the rails cross G1 there
+    let mut tangent_ends = 0;
+    let mut sharp = 0;
+    for e in &crease {
+        let st = seam_stations(m, e.id(), 17, &mut Budget::new(50_000_000), &Stop::new()).unwrap();
+        let on_wall = |q: Point3| (q.x - 20.0).abs() < 1e-9 || (q.y - 20.0).abs() < 1e-9;
+        for s in [st.first().unwrap(), st.last().unwrap()] {
+            if on_wall(s.point) {
+                assert!(s.drops[1].hi < scx_make::G1_ANGLE, "{}: {s:?}", e.id());
+                tangent_ends += 1;
+            }
+        }
+        if st.iter().any(|s| s.drops[1].lo > 1f64.to_radians()) {
+            sharp += 1;
+        }
+    }
+    assert_eq!(tangent_ends, 2);
+    assert!(sharp >= 1);
+    let mut joins_at_rails = 0;
+    for e in m.edges() {
+        let fs: Vec<_> = e.fins().map(|f| f.face).collect();
+        let patch_join = fs
+            .iter()
+            .any(|f| got.fills.iter().any(|x| x.faces().contains(f)))
+            && fs.iter().all(|f| b.faces().any(|g| g.id() == *f));
+        let (a, z) = (e.start().point(), e.end().point());
+        let at_rail = |q: Point3| {
+            (q.z - z0).abs() < 1e-6 && (q.x - 20.0).abs().min((q.y - 20.0).abs()) < 1e-9
+        };
+        if patch_join && (at_rail(a) || at_rail(z)) {
+            let st =
+                seam_stations(m, e.id(), 17, &mut Budget::new(50_000_000), &Stop::new()).unwrap();
+            assert!(
+                st.iter().all(|s| s.drops[1].hi < scx_make::G1_ANGLE),
+                "{}: {st:?}",
+                e.id()
+            );
+            joins_at_rails += 1;
+        }
+    }
+    assert_eq!(joins_at_rails, 2);
 }

@@ -137,6 +137,16 @@ fn natural_ends(d: ParamDomain) -> Option<(f64, f64)> {
 /// vanishes (a pole) is not flat.
 #[must_use]
 pub fn flat_corners(s: &Surface) -> Vec<Point3> {
+    flat_corner_params(s)
+        .into_iter()
+        .map(|uv| s.point(uv))
+        .collect()
+}
+
+/// The parameters of [`flat_corners`], in the same order: the corners of the natural domain
+/// where the surface has no normal.
+#[must_use]
+pub fn flat_corner_params(s: &Surface) -> Vec<Point2> {
     let dom = s.domain();
     let (Some((u0, u1)), Some((v0, v1))) = (natural_ends(dom.u), natural_ends(dom.v)) else {
         return Vec::new();
@@ -147,7 +157,7 @@ pub fn flat_corners(s: &Surface) -> Vec<Point3> {
             let uv = Point2::new(u, v);
             let jet = s.jet::<1>(uv, [inward(u, u1), inward(v, v1)]);
             let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
-            partials_flat(su, sv).then(|| s.point(uv))
+            partials_flat(su, sv).then_some(uv)
         })
         .collect()
 }
