@@ -1065,3 +1065,85 @@ fn a_closed_hollow_with_a_short_sphere_or_torus_patch_builds() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// #32864 (`issue_32854_thicken_lofted_cone_near_tip_far_from_origin`): the loft sheet of a
+/// circle r0 to a tiny circle r1 a height h above it (a cone cut just short of its tip),
+/// thickened `t` away from its axis, at the origin and far from it, at scales 1 and 1000: the
+/// volume `pi t (slant (r0 + r1) + t h)`.
+#[test]
+fn a_lofted_cone_with_a_tiny_tip_thickens_far_from_the_origin() {
+    use scx_curve::{Circle, Curve};
+    use scx_make::PatchSide;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_offset::{Thicken, thicken};
+    let exact = |r0: f64, r1: f64, h: f64, t: f64| {
+        let slant = h.hypot(r0 - r1);
+        PI * t * (slant * (r0 + r1) + t * h)
+    };
+    assert!((exact(15.00002, 2e-5, 20.0, 2.0) - (415_001.0 / 500.0) * PI).abs() < 1e-9);
+    let circle = |o: [f64; 3], r: f64| {
+        let c = Circle::new(up(o), mm(r), Sense::Forward).unwrap();
+        vec![PatchSide::new(
+            Curve::Circle(c),
+            Extent1d::new(0.0, 2.0 * PI).unwrap(),
+        )]
+    };
+    let far = [100_000.0, -200_000.0, 50_000.0];
+    let mut cases: Vec<(f64, f64, f64, f64, [f64; 3])> = [
+        [0.0; 3],
+        [100_000.0, 0.0, 0.0],
+        [300_000.0, 0.0, 0.0],
+        [0.0, 0.0, 50_000.0],
+        [0.0, -100_000.0, 0.0],
+        far,
+        [0.0, -200_000.0, 0.0],
+        [100_000.0, -200_000.0, 0.0],
+        [0.0, -400_000.0, 0.0],
+    ]
+    .into_iter()
+    .map(|o| (15.00002, 2e-5, 20.0, 2.0, o))
+    .collect();
+    cases.extend([0.5, 1.0, 4.0].map(|t| (15.00002, 2e-5, 20.0, t, far)));
+    cases.extend([[0.0; 3], far].map(|o| (15_000.000_02, 2e-5, 20_000.0, 2000.0, o)));
+    let mut wrong = Vec::new();
+    for &(r0, r1, h, t, o) in &cases {
+        let what = format!("r0 {r0} h {h} t {t} at {o:?}");
+        let sheet = {
+            let d = Document::default();
+            scx_make::loft::loft_sheet(
+                &[circle(o, r0), circle([o[0], o[1], o[2] + h], r1)],
+                1,
+                [scx_make::loft::Leave::default(); 2],
+                &mut PlainCx::new().cx(&d),
+            )
+        };
+        let sheet = match sheet {
+            Ok(s) => s.body,
+            Err(e) => {
+                wrong.push(format!("{what}: loft: {e:?}"));
+                continue;
+            }
+        };
+        let how = Thicken::Toward {
+            point: Point3::new(o[0] + 2.0 * r0, o[1], o[2] + h / 2.0),
+            thickness: mm(t),
+        };
+        match with_cx(|cx| thicken(&sheet, how, Join::Extend, cx)) {
+            Ok(got) => {
+                let want = exact(r0, r1, h, t);
+                let (v, k) = (vol(&got.body), class(&got.body));
+                if k != Class::Solid || rel(v, want) > 1e-6 {
+                    wrong.push(format!("{what}: {k:?} {v} vs {want}"));
+                }
+            }
+            Err(e) => wrong.push(format!("{what}: {e:?}")),
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {}: {wrong:#?}",
+        wrong.len(),
+        cases.len()
+    );
+}
