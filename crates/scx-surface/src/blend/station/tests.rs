@@ -1181,3 +1181,113 @@ fn a_straight_seam_is_crossed_past_its_edge_s_span() {
     let back = super::led_arc(&lead, &ramp, 0.0, c, d, Point2::new(-0.25, 0.0)).unwrap();
     assert!((back - 0.75).abs() < 1e-12, "{back}");
 }
+
+/// t2's reproducer (1218zzEH, row PF5695): the edge ends at an interior C0 knot of its stored
+/// curve. A degree-one seam, knots `[0, 0, 1, 2, 2]`, poles `(1/8, -1)`, `(1/8, 0)`, `(1/4, q)`
+/// in the plane `z = 0`, its edge the trim `[0, 1]`: it runs up `y` and ends on the station's
+/// plane `y = 0` at `X = (1/8, 0)`. The section from `c = 0` runs 1/8 to `X` and 1/16 on to the
+/// foot at `x = 3/16`: `3/16` whatever the curve does past the trim, whichever way the curve is
+/// stored (the same edge as the reversed poles trimmed to `[1, 2]`, its fin reversed), and
+/// whichever way `d` points. Read past the trim (the piece beyond the knot, turning back down
+/// for `q = -1`) the section's way across the seam reversed and the length was `-3/16`.
+#[test]
+fn an_edge_ending_at_a_knot_of_its_curve_reads_its_own_tangent() {
+    let flat = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let seam = |poles: [[f64; 3]; 3]| {
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(kv, poles.to_vec(), None).unwrap(),
+        ))
+    };
+    let (c, foot) = (Vec3::ZERO, Point2::new(0.1875, 0.0));
+    for q in [1.0, -1.0] {
+        let poles = [[0.125, -1.0, 0.0], [0.125, 0.0, 0.0], [0.25, q, 0.0]];
+        let [p0, p1, p2] = poles;
+        let forward = super::super::RolledOff {
+            surface: Arc::new(flat.clone()),
+            seam: seam(poles),
+            span: [0.0, 1.0],
+            fin: Sense::Forward,
+            seed: Point2::new(0.125, 0.0),
+            past: None,
+            vertex: None,
+            before: None,
+        };
+        let reversed = super::super::RolledOff {
+            seam: seam([p2, p1, p0]),
+            span: [1.0, 2.0],
+            fin: Sense::Reversed,
+            ..forward.clone()
+        };
+        for (name, lead) in [("forward", &forward), ("reversed", &reversed)] {
+            for d in [Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, -1.0, 0.0)] {
+                let l = super::led_arc(lead, &flat, 0.0, c, d, foot).unwrap();
+                assert!((l - 0.1875).abs() < 1e-12, "q {q}, {name}, d {d:?}: {l}");
+            }
+        }
+    }
+}
+
+/// t2's reproducer (1218zzBX): [`a_chain_of_leads_measures_over_each_face_rolled_off`]'s chain
+/// with the earliest lead rolled off only below spine parameter 1 (`past` `(1, false)`), read at
+/// the spine's `t = 0`, where it holds. The length is `1 + sqrt(2) + 0.5` however the outer
+/// seam is parameterized: its crossing at seam parameter 8 (origin `y = -8`) or 0.5 (origin
+/// `y = -1/2`). Judged at the seam's root instead of the station, the earlier lead was dropped
+/// at 8 (2.736) and kept at 0.5.
+#[test]
+fn an_earlier_lead_is_judged_at_the_station_not_the_seam_s_root() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let plane =
+        |o: Point3, n: Vec3, u: Vec3| Surface::Plane(Plane::new(Frame::new(o, n, u).unwrap()));
+    let floor = plane(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let ramp = plane(
+        Point3::new(1.0, 0.0, 0.0),
+        Vec3::new(-h, 0.0, h),
+        Vec3::new(h, 0.0, h),
+    );
+    let top = plane(
+        Point3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let seam = |x: f64, y: f64, z: f64| {
+        Curve::Line(Line::new(Point3::new(x, y, z), Vec3::new(0.0, 1.0, 0.0)).unwrap())
+    };
+    let first = Arc::new(super::super::RolledOff {
+        surface: Arc::new(floor),
+        seam: seam(1.0, -8.0, 0.0),
+        span: [0.0, 16.0],
+        fin: Sense::Forward,
+        seed: Point2::new(1.0, 0.0),
+        past: Some((1.0, false)),
+        vertex: None,
+        before: None,
+    });
+    let want = 1.0 + core::f64::consts::SQRT_2 + 0.5;
+    for (y, span) in [(-8.0, [0.0, 16.0]), (-0.5, [-7.5, 8.5])] {
+        let chained = super::super::RolledOff {
+            surface: Arc::new(ramp.clone()),
+            seam: seam(2.0, y, 1.0),
+            span,
+            fin: Sense::Forward,
+            seed: Point2::new(core::f64::consts::SQRT_2, 0.0),
+            past: None,
+            vertex: None,
+            before: Some(first.clone()),
+        };
+        let (c, d) = (Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+        let l = super::led_arc(&chained, &top, 0.0, c, d, Point2::new(2.5, 0.0)).unwrap();
+        assert!((l - want).abs() < 1e-12, "origin y {y}: {l} vs {want}");
+    }
+}

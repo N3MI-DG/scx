@@ -360,14 +360,13 @@ fn led_arc(
     // keeps the search below
     let transverse = |v: &super::SeamVertex| {
         let at = if v.at_end { lead.span[1] } else { lead.span[0] };
-        matches!(lead.seam, scx_curve::Curve::Line(_))
-            && lead.seam.jet::<1>(at, Approach::Above).d[0].dot(d) != 0.0
+        matches!(lead.seam, scx_curve::Curve::Line(_)) && seam_jet(lead, at).d[0].dot(d) != 0.0
     };
     if lead.vertex.is_some_and(|v| v.t == t && transverse(&v)) {
         return section_arc(s, c, d, c, uv).zip(arc_slope(s, d, c, uv));
     }
-    let g = |t: f64| {
-        let j = lead.seam.jet::<1>(t, Approach::Above);
+    let g = |s: f64| {
+        let j = seam_jet(lead, s);
         (
             (j.point - Point3::ORIGIN - c).dot(d),
             j.d[0].dot(d),
@@ -432,29 +431,32 @@ fn led_arc(
             None
         };
     };
-    let mut t = 0.5 * (lo + hi);
+    // the seam's parameter at the crossing, `s`: the spine's `t` stays the station's (t2
+    // 1218zzBX: read as the seam's root, an earlier lead's `past` and vertex were judged at the
+    // wrong station, and the length changed with the seam's parameterization)
+    let mut s_at = 0.5 * (lo + hi);
     let g_lo = g(lo).0;
     for _ in 0..60 {
-        let (v, dv, _) = g(t);
+        let (v, dv, _) = g(s_at);
         if v == 0.0 {
             break;
         }
         if (v > 0.0) == (g_lo > 0.0) {
-            lo = t;
+            lo = s_at;
         } else {
-            hi = t;
+            hi = s_at;
         }
-        let next = t - v / dv;
-        t = if dv != 0.0 && next > lo.min(hi) && next < lo.max(hi) {
+        let next = s_at - v / dv;
+        s_at = if dv != 0.0 && next > lo.min(hi) && next < lo.max(hi) {
             next
         } else {
             0.5 * (lo + hi)
         };
-        if (hi - lo).abs() <= f64::EPSILON * (1.0 + t.abs()) {
+        if (hi - lo).abs() <= f64::EPSILON * (1.0 + s_at.abs()) {
             break;
         }
     }
-    let x = g(t).2;
+    let x = g(s_at).2;
     let mut budget = scx_num::budget::Budget::unlimited();
     let stop = scx_num::budget::Stop::new();
     let x_uv = lead
@@ -463,7 +465,7 @@ fn led_arc(
         .ok()??;
     let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, x - Point3::ORIGIN - c))?;
     let x = x - Point3::ORIGIN;
-    let on = lead_on(lead, x_uv, t, d)?;
+    let on = lead_on(lead, x_uv, s_at, d)?;
     // row PF1992: a lead rolled off an earlier lead's face measures over that one first
     let before = match lead.before.as_deref().filter(|b| b.holds(t)) {
         // row PF5695: the spine's point past the seam (on the support's side of it, as near
@@ -564,7 +566,7 @@ fn lead_on(lead: &super::RolledOff, uv: Point2, t: f64, d: Vec3) -> Option<Vec3>
         // where the partials' cross product vanishes (a pole) the surface's own normal
         _ => lead.surface.normal(uv, ABOVE)?.as_vec(),
     };
-    let tangent = lead.seam.jet::<1>(t, Approach::Above).d[0];
+    let tangent = seam_jet(lead, t).d[0];
     let run = match lead.fin {
         scx_num::frame::Sense::Forward => tangent,
         scx_num::frame::Sense::Reversed => -tangent,
@@ -576,6 +578,20 @@ fn lead_on(lead: &super::RolledOff, uv: Point2, t: f64, d: Vec3) -> Option<Vec3>
         k if k > 0.0 => Some(-on),
         _ => None,
     }
+}
+
+/// The lead's seam's first jet at its parameter `s`, read from inside the edge's span: from
+/// below at and past its upper end, else from above (t2 1218zzEH, row PF5695). The edge may end
+/// at an interior C0 knot of its stored curve, whose tangent beyond the trim is not the edge's
+/// (a degree-1 seam turning back past it reversed the section's way across the seam and negated
+/// the length). Which end is which is the span's alone, never the fin's direction.
+fn seam_jet(lead: &super::RolledOff, s: f64) -> CurveJet<1> {
+    let side = if s >= lead.span[1] {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    lead.seam.jet::<1>(s, side)
 }
 
 /// [`held_at`] at the spine's parameter `t` (the middle of a series' span).
