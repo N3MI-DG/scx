@@ -21,7 +21,10 @@
 //!    walls rise to over the floor (the lids, the part's top the opening was cut down from),
 //!    and joins again the part's curves the fill parted at the column's sides;
 //! 3. rounds the picked edges and their run-on inside the column on that body;
-//! 4. cuts the opening again: the column less the part as it was.
+//! 4. cuts the opening again: the column less the part as it was;
+//! 5. heals the curve cusps the cut leaves where an opening's rim touches the chain
+//!    ([`cusps_healed`], the pin's `heal_curve_cusps`, T-7369), a failed heal keeping the
+//!    body as it was (pin #34868, row PF5686).
 //!
 //! The faces' kinds that decide and build it (the round's two faces, the walls, the floor and
 //! the lids) are read only from surfaces that are exactly a plane, cylinder or cone (the pin's
@@ -39,6 +42,8 @@ use scx_bodyq::{PointClass, classify_point, closest_to_point, face_contains, tig
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, RegionId, VertexId};
+use scx_check::{Finding, Findings, Scope, TrimFault, Undecided};
+use scx_curve::ShapeTest;
 use scx_make::{Span, Turn};
 use scx_num::cert::Owed;
 use scx_num::frame::Frame;
@@ -46,6 +51,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Place, Region, Segment};
+use scx_repair::{OnItemFailure, heal_cusps_found};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -939,6 +945,131 @@ pub(crate) fn then(c: Option<Changes>, next: Changes, body: &Brep) -> Changes {
     }
 }
 
+/// What [`cusps_healed`] did: the heal kept, if it was, and the work spent.
+pub(crate) struct Heal {
+    /// The healed body and its changes, where the heal is kept.
+    pub(crate) done: Option<Done<scx_repair::CuspCause>>,
+    /// The work of the shape tests, the heal and the checks.
+    pub(crate) work: u64,
+}
+
+/// How many of `found`'s defects and undecided items there are of each kind.
+fn kinds(found: &Findings) -> Vec<(Kind, usize)> {
+    let mut out: Vec<(Kind, usize)> = Vec::new();
+    let all = (found.list.iter().map(|f| Kind::Found(std::mem::discriminant(f))))
+        .chain(found.undecided.iter().map(|u| Kind::Undecided(std::mem::discriminant(u))));
+    for k in all {
+        match out.iter_mut().find(|(c, _)| *c == k) {
+            Some((_, n)) => *n += 1,
+            None => out.push((k, 1)),
+        }
+    }
+    out
+}
+
+/// A kind of a check's item (the pin's check test class).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Found(std::mem::Discriminant<Finding>),
+    Undecided(std::mem::Discriminant<Undecided>),
+}
+
+/// Whether `f` is a finding the curve-cusp heal mends: an edge curve failing the radius test
+/// (test 14) or a trim turning sharply (test 13).
+fn cusp(f: &Finding) -> bool {
+    matches!(
+        f,
+        Finding::CurveShape {
+            test: ShapeTest::Radius,
+            ..
+        } | Finding::TrimShape {
+            fault: TrimFault::Sharp,
+            ..
+        }
+    )
+}
+
+/// `body` (the round run on past the openings, cut again) with its curve cusps healed: the
+/// pin's `heal_curve_cusps` (solidcore-ops `heal.rs`, its kernel heal ported as
+/// [`scx_repair::heal_cusps_found`]) as `round_past_opening` calls it. The heal is read
+/// from the shape tests of every edge ([`scx_check::shapes`], tests 13 and 14, which the
+/// pin's kernel heal reads); where none fails, or the heal changes nothing, nothing more is
+/// asked (the pin's check-once). Otherwise the healed body is kept only where the body fails
+/// the check of an operation's result ([`Scope::Feature`], the pin's `CheckLevel::All`) and
+/// the healed body fails strictly fewer of its items with none of a kind more (the pin's
+/// `classes`); the heal never grows an accuracy (the pin's `count_grown_tolerances`).
+///
+/// The heal only ever helps (pin #34868, `round_past_opening`): where a shape test, the heal
+/// or a check fails (anything but a stop or the budget), `body` goes on as it came, the
+/// heal's notes set aside (the pin's `note_back`), and the result owes [`Owed::PinRetry`]
+/// (RD row of PF5686): the pin's own carry-on past a failed step.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn cusps_healed(body: &Brep, cx: &mut Cx<'_>) -> Result<Heal, InsertError> {
+    let mark = cx.scratch.owed_mark();
+    let mut work = 0u64;
+    let fallback = |cx: &mut Cx<'_>, work: u64| {
+        drop(cx.scratch.take_owed(mark));
+        cx.scratch.owe(Owed::PinRetry, None);
+        Heal { done: None, work }
+    };
+    let found = match scx_check::shapes(body, &[], cx) {
+        Ok(f) => f,
+        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        Err(_) => return Ok(fallback(cx, work)),
+    };
+    work = work.saturating_add(found.spent.work);
+    if !found.list.iter().any(cusp) {
+        return Ok(Heal { done: None, work });
+    }
+    let done = match heal_cusps_found(body, &found, OnItemFailure::Skip, cx) {
+        Ok(d) => d,
+        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        Err(_) => return Ok(fallback(cx, work)),
+    };
+    work = work.saturating_add(done.report.work);
+    let kept_body = |cx: &mut Cx<'_>, work: u64| {
+        drop(cx.scratch.take_owed(mark));
+        Heal { done: None, work }
+    };
+    if done.changes.is_empty() {
+        return Ok(kept_body(cx, work));
+    }
+    // the body's check decides whether the healed copy is kept at all, so it runs first
+    let before = match scx_check::check(body, cx, Scope::Feature) {
+        Ok(f) => f,
+        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        Err(_) => return Ok(fallback(cx, work)),
+    };
+    work = work.saturating_add(before.spent.work);
+    if before.is_clean() {
+        return Ok(kept_body(cx, work));
+    }
+    let after = match scx_check::check(&done.body, cx, Scope::Feature) {
+        Ok(f) => f,
+        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        Err(_) => return Ok(fallback(cx, work)),
+    };
+    work = work.saturating_add(after.spent.work);
+    let was = kinds(&before);
+    let more = kinds(&after).into_iter().any(|(k, n)| {
+        n > was
+            .iter()
+            .find(|(c, _)| *c == k)
+            .map_or(0, |&(_, m)| m)
+    });
+    let count = |f: &Findings| f.list.len() + f.undecided.len();
+    if more || count(&after) >= count(&before) {
+        return Ok(kept_body(cx, work));
+    }
+    Ok(Heal {
+        done: Some(done),
+        work,
+    })
+}
+
 /// The concave rounds `asks` of one radius, refused as overflowing their end on an opening's
 /// wall, built as the module says (the pin's `round_past_opening`). `None`, the refusal
 /// standing, where no end is planned, a step gives nothing, the edges are not found again on
@@ -1099,8 +1230,17 @@ pub(crate) fn round_past_opening(
         work += cut.report.work;
         out = cut.body;
     }
+    // (the pin's T-7369, #34594) where an opening's rim touches the chain, its wall and the
+    // round both run tangent to the round's other face there and the curve they meet in turns
+    // sharply: the pin's curve-cusp heal, which only ever helps (#34868)
+    let heal = cusps_healed(&out, cx)?;
+    work += heal.work;
+    if let Some(healed) = heal.done {
+        cuts = Some(then(cuts, healed.changes, &healed.body));
+        out = healed.body;
+    }
     let cuts = cuts.unwrap_or_default();
-    // the made faces as they are after the cuts, each named by the asked edge it runs on
+    // the made faces as they are after the cuts (and the heal), each named by the asked edge it runs on
     // (a run-on edge by its ask's first edge)
     let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e)).unwrap_or(0);
     let mut faces = Vec::new();

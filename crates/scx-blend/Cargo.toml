@@ -40,6 +40,8 @@ scx-boolean = { path = "../scx-boolean" }
 scx-planar = { path = "../scx-planar" }
 # The crease sheet sewn into the body it trims (the pin's trim_sheet_into, step 6).
 scx-stitch = { path = "../scx-stitch" }
+# The curve-cusp heal of a round run on past an opening (the pin's heal_curve_cusps, PF5686).
+scx-repair = { path = "../scx-repair" }
 
 # The bodies the truth tests trace (layers.txt [testkit]).
 [dev-dependencies]
