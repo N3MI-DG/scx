@@ -70,7 +70,9 @@
 //! over that uv box, so a surface boxed farther off has none, and passing it over changes
 //! nothing but the work (a rim's far edges). Where an edge's face across has no uv box,
 //! every edge of the face is cut, as the cut of that one gives the run up; on a face of
-//! [`FEW_EDGES`] or fewer every edge is cut, unboxed.
+//! [`FEW_EDGES`] or fewer every edge is cut, unboxed. For a run with a pole, a
+//! non-analytic neighbour is considered only via its boundary edge: the other rail
+//! must be proved clear of it ([`clears_boundary`]), or the run gives way.
 
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -749,9 +751,10 @@ pub(crate) fn run(
             .copied()
             .ok_or(TraceError::NotTwoFaces { edge: ask.edge })?;
         let rim = ask.rims.rim(face);
-        // a NURBS face across: its hit with the rail is not certified to the window's
-        // rule here, so the general trace's certified system decides it (row `BL7n`)
-        if rim.nurbs(ask.body, ask.edge, face) {
+        // A hit with a NURBS or procedural face needs the general trace's
+        // certified system (row `BL7n`). With a pole there may be no march.
+        // Let `crossings` prove the remaining rail clear of such edges.
+        if pole.is_none() && rim.nurbs(ask.body, ask.edge, face) {
             return Ok(None);
         }
         let own;
@@ -2080,6 +2083,12 @@ fn crossings(
         .map(|c| c.onto)
         .collect();
     for (k, c) in cands.iter().enumerate() {
+        if !c.across.is_analytic() {
+            if clears_boundary(rail, reach, c, ask.tol, bound) {
+                continue;
+            }
+            return Ok(None);
+        }
         let Some(across) = ask.body.face(c.onto) else {
             return Ok(None);
         };
@@ -2295,6 +2304,38 @@ fn away(h: &CurveSurfaceHit, t: f64) -> f64 {
         CurveSurfaceHit::Point { t: at, .. } => (at - t).abs(),
         CurveSurfaceHit::Overlap { .. } => f64::INFINITY,
     }
+}
+
+/// With a pole the opposite end of the cylinder may already have a
+/// round. Its surface need not have a box. A crossing must reach the
+/// boundary edge itself, within the rail bound and the edge's accuracy.
+/// Include the vertices too, which need not lie exactly on the curve.
+fn clears_boundary(
+    rail: &Curve,
+    reach: &Extent1d,
+    c: &Candidate<'_>,
+    tol: f64,
+    bound: f64,
+) -> bool {
+    let Some(a) = rail_box(rail, reach) else {
+        return false;
+    };
+    let [lo, hi] = c.interval;
+    let Some(b) = Extent1d::new(lo, hi).and_then(|d| rail_box(c.curve, &d)) else {
+        return false;
+    };
+    let [(_, start), (_, end)] = c.ends;
+    let Some(ends) = Extent3d::spanning(start, end) else {
+        return false;
+    };
+    let b = b.union(ends);
+    let room = up(up(tol + bound) + c.accuracy);
+    let apart = |p: &Extent3d, q: &Extent3d| {
+        up(p.x_max() + room) < q.x_min()
+            || up(p.y_max() + room) < q.y_min()
+            || up(p.z_max() + room) < q.z_min()
+    };
+    apart(&a, &b) || apart(&b, &a)
 }
 
 /// The rail's certified box over `reach`; `None` where it cannot be enclosed.
