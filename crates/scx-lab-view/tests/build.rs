@@ -1,0 +1,337 @@
+// Written for solidcorex. Apache-2.0.
+//! The viewer's build of a case: the drawn mesh matches the lab's report of the body (faces,
+//! edges, surface kinds), lies where the case's closed form puts it, and picks the faces a
+//! ray must meet.
+
+use std::collections::BTreeMap;
+
+use scx_lab::run::Scope;
+use scx_lab::{Mode, Point, Value, load};
+use scx_lab_view::CASES;
+use scx_lab_view::job::{Request, check, show};
+use scx_lab_view::scene::{Scene, norm};
+use scx_num::budget::Stop;
+
+fn index(name: &str) -> usize {
+    CASES
+        .iter()
+        .position(|(n, _)| *n == name)
+        .unwrap_or(usize::MAX)
+}
+
+fn source(name: &str) -> &'static str {
+    CASES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or("", |(_, s)| s)
+}
+
+fn built(name: &str, point: Point, mode: Mode) -> (scx_lab::run::ModeReport, Scene) {
+    let b = show(&Request {
+        seq: 1,
+        case: index(name),
+        source: source(name),
+        point,
+        mode,
+    });
+    assert_eq!(b.seq, 1);
+    assert!(b.failed.is_none(), "{:?}", b.failed);
+    let case = b
+        .case
+        .unwrap_or_else(|e| unreachable!("{name}: case refused: {e}"));
+    let report = check(&case, mode, Scope::Feature, &Stop::new());
+    let scene = b
+        .scene
+        .unwrap_or_else(|e| unreachable!("{name}: no scene: {e}"));
+    (report, scene)
+}
+
+/// The scene lists every face and edge of the body with the kinds the lab counted, meshes
+/// every face, and draws every edge that has a curve.
+fn agrees(report: &scx_lab::run::ModeReport, s: &Scene) {
+    let [f, e, _] = report.counts.unwrap_or_default();
+    assert_eq!(s.faces.len(), f);
+    assert_eq!(s.edges.len(), e);
+    let mut kinds = BTreeMap::new();
+    for face in &s.faces {
+        *kinds.entry(face.kind.to_string()).or_insert(0_usize) += 1;
+    }
+    assert_eq!(kinds, report.surfaces);
+    assert!(s.unmeshed.is_empty(), "{:?}", s.unmeshed);
+    for (i, face) in s.faces.iter().enumerate() {
+        assert!(s.face_of.contains(&i), "face {} has no triangle", face.id);
+    }
+    for edge in &s.edges {
+        if edge.kind != "collapsed" {
+            assert!(edge.points.len() >= 2, "edge {} not drawn", edge.id);
+        }
+    }
+}
+
+#[test]
+fn sphere_box_fillet_is_drawn_as_built_and_picked_where_its_faces_are() {
+    // defaults: sphere radius 10 at the origin, box 6 x 4 with its top 3 above the sphere
+    for mode in Mode::BOTH {
+        let (report, s) = built("sphere_box_fillet", Point::new(), mode);
+        assert!(report.not_made.is_none(), "{:?}", report.not_made);
+        agrees(&report, &s);
+        // Every point is within the farthest of the sphere (10) and the box's top corners
+        // (sqrt(3² + 2² + 13²)), plus the display chord (far below 0.1 at this size).
+        let reach = (3.0_f64 * 3.0 + 2.0 * 2.0 + 13.0 * 13.0).sqrt() + 0.1;
+        assert!(s.positions.iter().all(|p| norm(*p) <= reach));
+        // Straight down the axis: the box's top, a plane at z = 13.
+        let (f, t) = s
+            .pick_face([0.0, 0.0, 100.0], [0.0, 0.0, -1.0])
+            .unwrap_or_else(|| unreachable!("the axis misses"));
+        assert_eq!(s.faces.get(f).map(|f| f.kind), Some("plane"));
+        assert!((t - 87.0).abs() < 1e-9, "{t}");
+        // Along -x at z = -5: the sphere, at x = sqrt(100 - 25), within the chord.
+        let (f, t) = s
+            .pick_face([100.0, 0.0, -5.0], [-1.0, 0.0, 0.0])
+            .unwrap_or_else(|| unreachable!("the side misses"));
+        assert_eq!(s.faces.get(f).map(|f| f.kind), Some("sphere"));
+        assert!((t - (100.0 - 75.0_f64.sqrt())).abs() < 0.1, "{t}");
+        // The round's faces are there (the union alone has none).
+        assert!(
+            s.faces
+                .iter()
+                .any(|f| f.kind != "plane" && f.kind != "sphere")
+        );
+    }
+}
+
+#[test]
+fn every_bundled_case_builds_at_its_defaults_and_is_drawn_as_built() {
+    assert!(CASES.len() >= 2);
+    for (name, _) in CASES {
+        let (report, s) = built(name, Point::new(), Mode::Prove);
+        agrees(&report, &s);
+    }
+}
+
+#[test]
+fn a_point_the_script_refuses_is_reported_and_nothing_is_drawn() {
+    let mut p = Point::new();
+    p.insert("no_such_parameter".into(), Value::Num(1.0));
+    let b = show(&Request {
+        seq: 2,
+        case: index("sphere_box_fillet"),
+        source: source("sphere_box_fillet"),
+        point: p,
+        mode: Mode::Sample,
+    });
+    assert!(b.case.is_err());
+    assert!(b.scene.is_err());
+    assert!(b.failed.is_none());
+}
+
+#[test]
+fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
+    use scx_lab::case::Node;
+    use scx_lab_view::job::{TOOL_TINT, failed_inputs};
+    let case = load(source("sphere_box_fillet"), &Point::new())
+        .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let node = |want: fn(&Node) -> bool| {
+        case.nodes
+            .iter()
+            .position(want)
+            .unwrap_or_else(|| unreachable!("no such node"))
+    };
+    // The round's input: the sphere and box united, before the round (6 faces: the sphere's
+    // and five of the box's, its bottom inside the sphere).
+    let blend = node(|n| matches!(n, Node::Blend { .. }));
+    let (s, what) =
+        failed_inputs(&case, blend, Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
+    assert_eq!(s.faces.len(), 6, "{what}");
+    assert!(
+        s.faces
+            .iter()
+            .all(|f| f.tint.is_none() && f.id.starts_with("input "))
+    );
+    assert!(s.faces.iter().any(|f| f.kind == "sphere"));
+    // the edges the round took (scx_lab::run::blend_targets): the junction loop, marked
+    let marked = s.edges.iter().filter(|e| e.target).count();
+    assert!(marked >= 4, "{marked} marked");
+    assert!(
+        s.edges
+            .iter()
+            .filter(|e| e.target)
+            .all(|e| e.points.len() >= 2)
+    );
+    // The union's inputs: the sphere as the body, the box as the tool, tinted.
+    let union = node(|n| matches!(n, Node::Boolean { .. }));
+    let (s, _) =
+        failed_inputs(&case, union, Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
+    let tools: Vec<_> = s
+        .faces
+        .iter()
+        .filter(|f| f.tint == Some(TOOL_TINT))
+        .collect();
+    assert_eq!(tools.len(), 6);
+    assert!(
+        tools
+            .iter()
+            .all(|f| f.kind == "plane" && f.id.starts_with("tool "))
+    );
+    assert_eq!(s.faces.len(), 7);
+    // Picked where its parts are: the box's top (z = 13) straight down the axis.
+    let (f, t) = s
+        .pick_face([0.0, 0.0, 100.0], [0.0, 0.0, -1.0])
+        .unwrap_or_else(|| unreachable!("the axis misses"));
+    assert_eq!(s.faces.get(f).and_then(|f| f.tint), Some(TOOL_TINT));
+    assert!((t - 87.0).abs() < 1e-9, "{t}");
+}
+
+#[test]
+fn the_workers_answer_is_the_feature_check_of_the_case_asked() {
+    use scx_lab::run::run_mode_check;
+    use scx_lab_view::job::serve;
+    use scx_lab_view::wire::{Ask, ask_text, failed_of, report_of};
+    let ask = Ask {
+        seq: 5,
+        scope: Scope::Feature,
+        case: index("two_cylinders"),
+        mode: Mode::Sample,
+        point: Point::new(),
+    };
+    let answer = serve(&ask_text(&ask));
+    let (seq, scope, report) = report_of(&answer).unwrap_or_else(|| unreachable!("{answer}"));
+    let case = load(source("two_cylinders"), &Point::new())
+        .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let (direct, _) = run_mode_check(&case, Mode::Sample, Scope::Feature, &Stop::new());
+    assert_eq!((seq, scope), (5, Scope::Feature));
+    assert_eq!(report, direct);
+    // a message it cannot read, or a case refused, is answered as failed: never silence
+    assert_eq!(
+        failed_of(&serve("ask\tnonsense")),
+        Some((None, "the worker could not read the ask".to_string()))
+    );
+    let bad = Ask {
+        case: CASES.len(),
+        ..ask
+    };
+    assert_eq!(
+        failed_of(&serve(&ask_text(&bad))),
+        Some((Some(5), "no such case".to_string()))
+    );
+}
+
+/// The native check queue (t2 1218zzFB): taken one at a time in order, a stopped check
+/// skipped, so whichever order the build thread's automatic Feature check and the button's
+/// Full check arrive in, the live one runs.
+#[test]
+fn the_live_check_runs_whatever_order_the_checks_were_queued_in() {
+    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+
+    use scx_lab_view::job::next_live;
+    let stopped = || {
+        let s = Arc::new(Stop::new());
+        s.set();
+        s
+    };
+    let live = || Arc::new(Stop::new());
+    let order = |queued: Vec<(&'static str, Scope, Arc<Stop>)>| {
+        let (tx, rx) = channel();
+        for q in queued {
+            let _ = tx.send(q);
+        }
+        drop(tx);
+        let mut ran = Vec::new();
+        while let Some((name, scope, _)) = next_live(&rx) {
+            ran.push((name, scope));
+        }
+        ran
+    };
+    // Full asked after the build, its Feature cancelled before it was queued
+    assert_eq!(
+        order(vec![
+            ("feature", Scope::Feature, stopped()),
+            ("full", Scope::Full, live()),
+        ]),
+        [("full", Scope::Full)]
+    );
+    // the late Feature: the build thread passed its flag test, then Full was asked and
+    // queued first; the stale Feature behind it must not displace it
+    assert_eq!(
+        order(vec![
+            ("full", Scope::Full, live()),
+            ("feature", Scope::Feature, stopped()),
+        ]),
+        [("full", Scope::Full)]
+    );
+    // a later edit cancels Full: its Feature runs
+    assert_eq!(
+        order(vec![
+            ("full", Scope::Full, stopped()),
+            ("edit", Scope::Feature, live()),
+        ]),
+        [("edit", Scope::Feature)]
+    );
+}
+
+/// The build worker's answer (the browser's build off the page's thread) carries the scene
+/// exactly as built: a clean body, and a failed Boolean's inputs with the tool's tint.
+#[test]
+fn the_build_workers_answer_is_the_scene_as_built() {
+    use scx_lab_view::job::serve;
+    use scx_lab_view::wire::{Ask, build_text, shown_of, shown_text};
+    for name in ["sphere_box_fillet", "two_cylinders"] {
+        let ask = Ask {
+            seq: 3,
+            scope: Scope::Feature,
+            case: index(name),
+            mode: Mode::Sample,
+            point: Point::new(),
+        };
+        let direct = show(&Request {
+            seq: 3,
+            case: index(name),
+            source: source(name),
+            point: Point::new(),
+            mode: Mode::Sample,
+        });
+        let answer = serve(&build_text(&ask));
+        let (seq, scene, failed) = shown_of(&answer).unwrap_or_else(|| unreachable!("{name}"));
+        assert_eq!(seq, 3);
+        assert_eq!(scene, direct.scene, "{name}");
+        assert_eq!(failed, direct.failed, "{name}");
+    }
+    // a scene with tints, targets, marks and unmeshed faces, and none at all
+    let mut s = Scene::default();
+    s.faces.push(scx_lab_view::scene::FaceInfo {
+        id: "tool f1".into(),
+        kind: "torus",
+        tint: Some(scx_lab_view::job::TOOL_TINT),
+    });
+    s.edges.push(scx_lab_view::scene::EdgeInfo {
+        id: "input e2".into(),
+        kind: "circle",
+        points: vec![[0.1, 0.2, 0.3], [1.0, -0.0, 5e-324]],
+        target: true,
+        differs: true,
+        unresolved: false,
+    });
+    s.unmeshed.push("f9 not meshed:\ttab".into());
+    s.centre = [1.0, 2.0, 3.0];
+    s.radius = 4.5;
+    let failed = Some(("not made: node 2".to_string(), "showing\r".to_string()));
+    let back = shown_of(&shown_text(8, &Ok(s.clone()), failed.as_ref()));
+    assert_eq!(back, Some((8, Ok(s), failed)));
+    let back = shown_of(&shown_text(9, &Err("refused".into()), None));
+    assert_eq!(back, Some((9, Err("refused".to_string()), None)));
+}
+
+/// A build worker's failure (t2 1218zzFP): its own failure ends it even while idle and fails
+/// the build awaited; a numbered failure fails that build only if it is the one awaited (a
+/// late failure of 7 with 8 building leaves the worker and 8 alone).
+#[test]
+fn a_build_workers_failure_ends_only_the_build_it_names() {
+    use scx_lab_view::job::{BuildFailure, build_failure};
+    let f = |retire, fail| BuildFailure { retire, fail };
+    assert_eq!(build_failure(Some(8), Some(7)), f(false, None));
+    assert_eq!(build_failure(Some(8), Some(8)), f(false, Some(8)));
+    assert_eq!(build_failure(None, Some(8)), f(false, None));
+    assert_eq!(build_failure(Some(8), None), f(true, Some(8)));
+    assert_eq!(build_failure(None, None), f(true, None));
+}

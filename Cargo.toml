@@ -67,10 +67,11 @@ members = [
 # their lints are copies of this workspace's (`cargo xtask lint` checks the copies).
 # `.scx-pin` is the gitignored link to the pin checkout they reach it by (`cargo xtask link-pin`):
 # excluded so cargo does not take the pin's crates, which sit under this directory, for members.
-# The case lab (`crates/scx-lab`, PF5698) is its own workspace too, so its interpreter and viewer
-# crates stay out of this lock file and build; nothing here depends on it. Its solidcore comparison
-# (`crates/scx-lab-pin`, PF5730) links the pin, so it is a workspace of its own as well.
-exclude = ["crates/scx-pin-record", "crates/scx-bench", "crates/scx-lab", "crates/scx-lab-pin", ".scx-pin"]
+# The case lab (`crates/scx-lab`, PF5698) and its viewer (`crates/scx-lab-view`, PF5719) are
+# their own workspaces too, so the interpreter and the window crates stay out of this lock file
+# and build; nothing here depends on them. Its solidcore comparison (`crates/scx-lab-pin`,
+# PF5730) links the pin, so it is a workspace of its own as well.
+exclude = ["crates/scx-pin-record", "crates/scx-bench", "crates/scx-lab", "crates/scx-lab-view", "crates/scx-lab-pin", ".scx-pin"]
 # scx-difftest is built only when asked for (`-p scx-difftest`).
 default-members = [
     "crates/scx-num",

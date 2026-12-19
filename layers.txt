@@ -124,6 +124,7 @@ xtask
 # interpreter and the viewer's crates stay out of the kernel's lock file and build.
 [lab]
 scx-lab
+scx-lab-view
 # The case lab's solidcore comparison (PF5730): a lab crate that also links the pinned
 # solidcore, to build each case on the pin beside scx. May depend on what a [lab] crate may and on
 # the pinned solidcore; nothing may depend on it; never published. Its own workspace (`exclude`),
@@ -166,3 +167,12 @@ quote
 # [external] list stays empty, and [lab-external] is refused to every crate but a lab crate).
 [lab-external]
 rhai
+# The viewer's window, widgets and drawing (scx-lab-view, PF5719), SolidCraft's versions, all
+# MIT OR Apache-2.0: eframe, egui and wgpu, and in the browser wasm-bindgen, its futures and
+# web-sys (the page's canvas and address).
+eframe
+egui
+wgpu
+wasm-bindgen
+wasm-bindgen-futures
+web-sys

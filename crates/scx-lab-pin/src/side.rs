@@ -47,7 +47,7 @@ use solidcore_ops::{Body, make_box, make_cylinder, make_sphere};
 use solidcore_record::brep::{Brep as Record, Loop, Surface};
 use solidcore_record::native::{Runtime, Saved, encode};
 
-/// The relative accuracy the pin's volume is integrated to (the lab's scx volume's).
+/// The relative accuracy the pin's volume and area are integrated to (the lab's scx ones').
 const VOLUME_ACCURACY: f64 = 1e-10;
 
 /// The pin's validity check of a body: how many tests failed and which.
@@ -81,6 +81,8 @@ pub struct PinRun {
     pub check_error: Option<String>,
     /// The shown body's volume, or the pin's error name.
     pub volume: Option<Result<f64, String>>,
+    /// The shown body's boundary area, or the pin's error name.
+    pub area: Option<Result<f64, String>>,
     /// Faces, edges and vertices of the shown body.
     pub counts: Option<[usize; 3]>,
     /// The shown body's faces by surface kind (the record's, named as the lab names scx's).
@@ -400,6 +402,7 @@ pub fn run(case: &Case) -> PinRun {
         validity: None,
         check_error: None,
         volume: None,
+        area: None,
         counts: None,
         surfaces: BTreeMap::new(),
         tolerance: None,
@@ -426,6 +429,10 @@ pub fn run(case: &Case) -> PinRun {
     }
     out.volume = Some(
         body.volume(VOLUME_ACCURACY)
+            .map_err(|e| variant_name(&format!("{e:?}"))),
+    );
+    out.area = Some(
+        body.area(VOLUME_ACCURACY)
             .map_err(|e| variant_name(&format!("{e:?}"))),
     );
     out.counts = body.counts().ok();
