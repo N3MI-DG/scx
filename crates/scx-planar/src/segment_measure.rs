@@ -441,6 +441,34 @@ impl Segment {
         Some(out)
     }
 
+    /// How far [`Segment::polyline`] at `tol` strays from it at most: `tol` raised to its
+    /// floors (1e-9, and an arc's or circle's millionth of its radius); past the
+    /// [`MAX_POLYLINE_PIECES`] cap, for a curve whose step count goes as `sqrt(D2 / (8 tol))`
+    /// (an ellipse arc, a conic, a cubic, a Bezier), the bound at the capped count,
+    /// `tol (n / cap)^2`. A line's is 0. `None` for a `tol` not above 0, a count not finite,
+    /// or an arc or circle past the cap (its floor keeps it under).
+    pub(crate) fn polyline_stray(&self, tol: f64) -> Option<f64> {
+        if tol.is_nan() || tol <= 0.0 {
+            return None;
+        }
+        let floor = match self {
+            Self::Line { .. } => return Some(0.0),
+            Self::Arc { .. } | Self::Circle { .. } => self.conic_turn()?.1.length() * 1e-6,
+            _ => 0.0,
+        };
+        let tol = tol.max(floor).max(1e-9);
+        #[allow(clippy::cast_precision_loss, reason = "the cap is 4096")]
+        let cap = MAX_POLYLINE_PIECES as f64;
+        let n = self.chord_count(tol)?;
+        if n <= cap {
+            return Some(tol);
+        }
+        match self {
+            Self::Arc { .. } | Self::Circle { .. } => None,
+            _ => Some(tol * (n / cap) * (n / cap)),
+        }
+    }
+
     /// The signed area and first moment, about `o`, of the region bounded by the rays from `o`
     /// to its ends and by it (positive counter-clockwise): the triangle `o, start, end` and
     /// the region between its chord and it, each in closed form for a line, an arc, a circle

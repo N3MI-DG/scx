@@ -50,6 +50,24 @@ pub enum ProfileError {
     Malformed,
     /// A span would not tighten to the tolerance within [`MAX_EXTENT_PIECES`] halvings.
     NotTight,
+    /// A coordinate is not finite or is larger than the limit checked against
+    /// ([`crate::check_coordinates`], [`Seg2::check`]).
+    Coordinate,
+    /// Every control of a curve is one point ([`Seg2::check`]).
+    Collapsed,
+    /// An arc's radius is not finite or is outside [`crate::MIN_POSITIVE`] to the limit
+    /// ([`Seg2::check`]).
+    ArcRadius,
+    /// An arc's start angle is not finite or is more than 1e6 radians ([`Seg2::check`]).
+    ArcStart,
+    /// An arc's sweep is not finite or its size is outside [`crate::MIN_POSITIVE`] to a full
+    /// turn ([`Seg2::check`]).
+    ArcSweep,
+    /// A conic's weight is not finite or is outside [`crate::MIN_POSITIVE`] to
+    /// [`crate::MAX_WEIGHT`] ([`Seg2::check`]).
+    ConicWeight,
+    /// An end of the curve is not finite ([`Seg2::check`]).
+    Endpoint,
 }
 
 impl ProfileError {
@@ -68,6 +86,13 @@ impl ProfileError {
             Self::Tolerance => "profile_tolerance",
             Self::Malformed => "profile_malformed",
             Self::NotTight => "profile_not_tight",
+            Self::Coordinate => "profile_coordinate",
+            Self::Collapsed => "profile_collapsed",
+            Self::ArcRadius => "profile_arc_radius",
+            Self::ArcStart => "profile_arc_start",
+            Self::ArcSweep => "profile_arc_sweep",
+            Self::ConicWeight => "profile_conic_weight",
+            Self::Endpoint => "profile_endpoint",
         }
     }
 }
@@ -88,6 +113,13 @@ impl fmt::Display for ProfileError {
                     "a span did not tighten within {MAX_EXTENT_PIECES} pieces"
                 )
             }
+            Self::Coordinate => f.write_str("a coordinate is not finite or too large"),
+            Self::Collapsed => f.write_str("the curve's controls are one point"),
+            Self::ArcRadius => f.write_str("the arc's radius is out of range"),
+            Self::ArcStart => f.write_str("the arc's start angle is out of range"),
+            Self::ArcSweep => f.write_str("the arc's sweep is out of range"),
+            Self::ConicWeight => f.write_str("the conic's weight is out of range"),
+            Self::Endpoint => f.write_str("an end of the curve is not finite"),
         }
     }
 }

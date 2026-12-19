@@ -138961,3 +138961,42 @@ live through `offset_bound`.
 - Not equal yet: t2's stopped-end cubic `(0,0) (0,0) (10,0) (10,.005)`: Prove heals (cuts `0.99841`, `0.99920`); Sample cuts the same places but its own check fails the stopped start (`t = 0`) on every piece, `StillFails` (the pin refuses this sheet too). The sampled arm reads the planar stopped end's stretch certificate from `s` where the pin's `stretch_clears(s)` and the certified arm read `2 s`, and with that fixed its minimiser misses the end's least (`3.75e-6` at `t = 1`, which the pin reports), so the check would pass a failing curve: follow-up row asked.
 - Tests: scx-curve `shape_check::tests::a_run_end_a_turn_reaches_is_listed`; scx-repair `cusps::the_heal_cuts_the_same_places_in_both_modes` (t2's three cases, pieces and success per mode), `a_sharp_end_is_split_off`, `a_3d_cusp_within_tolerance_heals`, `a_foldback_hook_past_import_accuracy_splits` (both modes, same intervals), `a_vertical_control_pair_is_decided` (the certified places in both modes).
 - sampled: no new site (the selection reads the certified arm; the final check is the caller's mode). retries: none. slow-downs: under Sample, one certified test 14 reading of each edge the sampled minimiser failed (the certified check's cost on that edge), and one enclosed radius reading per inner run end of each item; not measured (no corpus case reaches the heal; the item's split plan and certify run the full check on its pieces). pin-shape: none. splits: none.
+
+
+## PF5068 as built (12-19): cad-geom slice S1, `profile` leftovers (research 107)
+
+SolidCraft's `cad_geom::profile` at 22d4cd3e4c, the pieces research 95 / PF1591 left, into
+scx-planar (measures on checked regions) and scx-profile (checks on loose pieces). No solidcore
+or new external dependency; determinism by plain f64 and `fmath` only.
+
+- `scx_planar::{Loop, Region}::inradius(tol) -> Option<Inradius>`: the pin's `max_clearance`
+  grid search, whole, on `Loop::polyline(tol)`. Sampled: `Owed::InradiusGrid` (20, class
+  pending; Prove arm = a Lipschitz branch and bound, an L row).
+- `scx_planar::regions_apart(&[Region], gap)`: the pin's, on checked regions. Two changes, both
+  toward proof: the holding test is `Region::classify` (exact; Inside or Boundary holds), not
+  even-odd on a 1e-3 polyline; and two polylines meet within the gap plus how far each is
+  proved to stray from its curves: the pin's quarter gap each, raised where a polyline strays
+  more (an arc's floor of a millionth of its radius; a curve past the 4096-step cap, bounded at
+  the capped count), so the answer is proved where the pin's is not. `APART_BUDGET`,
+  `MAX_APART_REGIONS` are the pin's.
+- `scx_planar::Region::triangulate(tol) -> Result<_, SlabFillError>`: the pin's slab sweep,
+  whole; past 20 000 edges a typed refusal in place of an empty list. Research 107 named
+  `scx_algo::cdt`; the pin's route is kept (port first; same cover of the polylines).
+- `scx_profile::{Seg2::bezier, Seg2::check, check_coordinates, cubic_cleanup_chord}`: whole,
+  with one typed `ProfileError` per message (`Coordinate`, `Collapsed`, `ArcRadius`,
+  `ArcStart`, `ArcSweep`, `ConicWeight`, `Endpoint`, and `BezierDegree`); `sketch::check_arc`
+  folded into `Seg2::check`; `MIN_POSITIVE`, `MAX_WEIGHT` are the pin's constants.
+- `PreparedRegion2`, `Region2Geom::contains`: replaced by `Region::classify` (exact; nothing to
+  prepare). `boundary_area_and_probes`: not needed (only SolidCraft's solidcore adapter calls it).
+- Far-from-origin areas (#29898): scx already sums about the first vertex; the pin's test is
+  ported (`areas_and_centres_far_from_the_origin`, up to 1e7 from the origin).
+- Ledger: 51 `cad_geom::profile::*` keys flipped from APP to ported/replaced/not-needed. Left
+  as they were: `ArcMap::{turn, rigid}`, `Similarity2::unapply`, `Seg2Geom::{map_controls,
+  similar, mapped}` (no scx `mapped` on a segment yet; S7 vocabulary).
+- tests: scx-planar `clearance.rs` (inradius, regions apart, the floor case, far from the
+  origin), `slab_fill.rs` (sweep vs every edge, triangulated area); scx-profile `tests/check.rs`
+  (no pin tests exist for these; cases stated from the rule). Not portable: the pin's
+  `Region2::default().inradius() == 0` (no empty checked region).
+- sampled: `clearance.rs` `Region::inradius` / `Loop::inradius`, `Owed::InradiusGrid`, pending.
+  retries: none. slow-downs: none (new functions; `regions_apart` adds one `chord_count` per
+  segment).
