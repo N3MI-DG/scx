@@ -983,7 +983,7 @@ fn a_seam_point_a_hair_from_the_spine_keeps_its_direction() {
 }
 
 /// Row PF5695: the spine's point already past the seam, on the support's side of it (near the
-/// seam's end, two_distance_rim's arc 9e-5 past it): the seam `x = -1/16` with the face rolled
+/// seam's end, `two_distance_rim`'s arc 9e-5 past it): the seam `x = -1/16` with the face rolled
 /// off on `x < -1/16`, the spine's point `c = 0` and the foot at `x = 3/16`. The section lies
 /// on the support alone, `3/16` long: the part from `c` back to the seam counts negative (read
 /// unsigned it was `1/16 + 1/4`, and the foot's side read from the chord `X - c` negated it).
