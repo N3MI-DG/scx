@@ -4060,8 +4060,9 @@ fn vertices(m: &mut Imprint) {
 /// list): where the operands meet (the merged points) and the ends of the edges the merge
 /// took out. An operand's own vertex between two of its edges stays, as the operand had it.
 ///
-/// Each join scans every edge's ends: a unit of `budget` and a poll of `stop` a join (row
-/// `PF1443`).
+/// Keep the same vertex order after a join. Only the joined vertex goes
+/// and at the far end of the edge it took out, the kept edge stands in
+/// its place. One unit of `budget` and a poll of `stop` per pass (PF1443).
 fn join_edges(
     ops: Operands<'_>,
     m: &mut Imprint,
@@ -4070,35 +4071,51 @@ fn join_edges(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
-    let mut kept = BTreeSet::new();
-    let mut uses: BTreeMap<FaceId, KeptUses> = BTreeMap::new();
-    loop {
-        budget.charge(1)?;
-        stop.check()?;
-        let mut ends: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
-        for e in m.draft.edges() {
-            for v in e.ends() {
-                ends.entry(v).or_default().push(e.id());
+    budget.charge(1)?;
+    stop.check()?;
+    if joinable.is_empty() {
+        return Ok(());
+    }
+    let mut ends: BTreeMap<VertexId, Vec<EdgeId>> =
+        joinable.iter().map(|&v| (v, Vec::new())).collect();
+    for e in m.draft.edges() {
+        for v in e.ends() {
+            if let Some(es) = ends.get_mut(&v) {
+                es.push(e.id());
             }
         }
-        let mut joined = false;
-        for (v, es) in ends {
-            let (Some(&e0), Some(&e1), 2) = (es.first(), es.get(1), es.len()) else {
+    }
+    let mut uses = BTreeMap::new();
+    loop {
+        let mut joined = None;
+        for (&v, es) in &mut ends {
+            let &[e0, e1] = es.as_slice() else {
                 continue;
             };
-            if e0 == e1 || kept.contains(&v) || !joinable.contains(&v) {
+            if e0 == e1 {
                 continue;
             }
             if let Some(plan) = join_plan(ops, m, v, e0, e1) {
                 if apply_join(m, v, &plan, doc, &mut uses)? {
-                    joined = true;
+                    joined = Some((v, plan));
                     break;
                 }
-                kept.insert(v);
+                // A vertex whose join a face refused stays even after other joins.
+                es.clear();
             }
         }
-        if !joined {
+        let Some((v, plan)) = joined else {
             return Ok(());
+        };
+        budget.charge(1)?;
+        stop.check()?;
+        ends.remove(&v);
+        for end in plan.ends {
+            if let Some(es) = ends.get_mut(&end) {
+                for e in es.iter_mut().filter(|e| **e == plan.gone) {
+                    *e = plan.keep;
+                }
+            }
         }
     }
 }

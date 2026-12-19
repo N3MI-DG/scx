@@ -163,3 +163,25 @@ fn mirrored_tabs_join_the_opposite_curved_wall_of_a_hollow_cylinder() {
     one_solid_of(&go(&step, &m2, BooleanOp::Union), want, "one at a time");
     one_solid_of(&all(&base, &[&m1, &m2]), want, "all");
 }
+
+/// Alternate the slabs between two compounds so one union must join
+/// each long edge repeatedly. At either end of a new edge the next join
+/// may need the edge that has just absorbed its neighbour.
+#[test]
+fn alternating_slabs_leave_four_unbroken_long_edges() {
+    let slabs: Vec<_> = (0..12)
+        .map(|i| blk([2.0 * f64::from(i), 0.0, 0.0], [2.0, 3.0, 5.0]))
+        .collect();
+    let half = |first| {
+        let parts: Vec<_> = slabs.iter().skip(first).step_by(2).collect();
+        scx_brep::compound(&parts, &Document::default()).unwrap().0
+    };
+    let (a, b) = (half(0), half(1));
+    for (left, right) in [(&a, &b), (&b, &a)] {
+        let joined = go(left, right, BooleanOp::Union);
+        one_solid_of(&joined, 360.0, "alternating slabs");
+        assert_eq!(joined.faces().len(), 6);
+        assert_eq!(joined.edges().len(), 12);
+        assert_eq!(joined.vertices().len(), 8);
+    }
+}
