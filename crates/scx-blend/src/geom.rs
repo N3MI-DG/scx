@@ -1799,7 +1799,11 @@ pub(crate) fn chain_faces(
         }
         let (net, proofs) = nets.of(run.edge());
         let mut stations = turn_stations(body, plan, run, budget)?;
-        stations.extend(tangent_end_stations(leaves));
+        for t in tangent_end_stations(body, run, leaves) {
+            if !stations.contains(&t) {
+                stations.push(t);
+            }
+        }
         let run = if stations.is_empty() {
             std::borrow::Cow::Borrowed(run)
         } else {
@@ -1930,21 +1934,44 @@ fn turn_stations(
 
 /// Where a run's net takes exact stations at its rails' ends on a smooth seam (row PF5616,
 /// [`Run::stations`]): each of `leaves` across a seam the face across runs on tangent from
-/// (a smooth crossing, [`Leave::smooth`]), at the crossing's spine parameter (the middle of
-/// its window, where the face's rail ends, [`leaves_at`]). There the round and the face
-/// across touch, and the end rib is solved from that end outward on the net (row PF4272, the
-/// pin's `tangent_end_rib`), as the pin's net holds the station its trace ends on there (the
+/// (a smooth crossing, [`Leave::smooth`]), at the spine parameter the rail's run ends at
+/// there ([`leaves_at`], as [`ready`] reads it: the edge's own end, a joint of the rail's
+/// own, else the window's middle), so the station is the end of the rail's piece the
+/// pcurve is laid on ([`NetFeet::rail`]). There the round and the face across touch, and
+/// the end rib is solved from that end outward on the net (row PF4272, the pin's
+/// `tangent_end_rib`), as the pin's net holds the station its trace ends on there (the
 /// rail's crossing of the side edge, an event of the pin's trace). Between knots a sampled
 /// net's row stands up to its allowance off the exact station, and at a touch that moves the
 /// rail's end along the seam, where the net no longer touches the face (row PF5616, case
 /// 25836 under `Proofs::Sample`: the rail's end 6.8e-5 along the seam from the station, the
 /// net's normal 1.9e-5 off the face's, past [`TOUCH`], and the rib from it declined). A
 /// station at a joint or a cut already there is that cut ([`Blend::to_nurbs_across`]).
-fn tangent_end_stations(leaves: &[Leave]) -> impl Iterator<Item = f64> + '_ {
-    leaves.iter().filter(|l| l.smooth()).map(|l| {
-        let [a, b] = l.t();
-        0.5 * (a + b)
-    })
+fn tangent_end_stations(body: &Brep, run: &Run, leaves: &[Leave]) -> Vec<f64> {
+    let tv = match body.edge(run.edge()).map(scx_brep::Edge::shape) {
+        Some(scx_brep::EdgeShape::Curve { interval, .. }) => [interval.min(), interval.max()],
+        _ => return Vec::new(),
+    };
+    // each rail's end's leave as [`ready`] takes it: the first read there
+    let first = |l: &Leave| {
+        leaves
+            .iter()
+            .find(|m| m.rail() == l.rail() && m.end() == l.end())
+            .is_some_and(|m| core::ptr::eq(m, l))
+    };
+    leaves
+        .iter()
+        .filter(|l| l.smooth() && first(l))
+        .map(|l| {
+            let turns: Vec<f64> = run
+                .joints()
+                .iter()
+                .filter(|x| x.line().support == l.rail())
+                .map(scx_surface::blend::NetJoint::t)
+                .collect();
+            let own = tv.get(l.end()).copied().unwrap_or(f64::NAN);
+            leaves_at(run.blend().spine(), own, l.t(), &turns)
+        })
+        .collect()
 }
 
 /// The chain's link past its end ([`PastTheEnd`]), where the plan has one; the run before
@@ -4475,24 +4502,44 @@ impl NetFeet {
         // `Proofs::Sample`: the rail's node at the tangent end on face 17's rim, `V = 3`, read
         // `dv/dt` -0.336 where the rail runs on at -0.222, a knee of radius 3.9e-5 in the trim
         // 1.5e-5 along it); a certified trace's joint there is the station's to the rounding
+        //
+        // Each station is matched to the node the net holds it at: a trace node or a net knot
+        // at its exact parameter, else the nearest in the parameter of those at its place (an
+        // earlier pass through the same place, as at a closed rail's start, is not it); a
+        // station the net took into a cut beside it ([`Run::stations`]: within a cut's
+        // rounding of it) is that cut, and one with no node of the net at its place is no
+        // row of this net. A place matched once is not matched again.
         let mut held: Vec<Point2> = Vec::with_capacity(stations.len());
+        let mut taken: Vec<f64> = Vec::with_capacity(stations.len());
         for &s in &stations {
-            let at = breaks
+            let local = |ts: &mut dyn Iterator<Item = f64>| {
+                ts.filter(|&t| same(place(t), place(s)))
+                    .min_by(|a, b| (a - s).abs().total_cmp(&(b - s).abs()))
+            };
+            let inside = |t: &f64| over.min() < *t && *t < over.max();
+            let t = breaks
                 .iter()
-                .position(|b| b.t == s || same(place(b.t), place(s)));
-            let t = at.and_then(|i| breaks.get(i)).map_or(s, |b| b.t);
-            let mut n = cx.station_node(t)?;
+                .map(|b| b.t)
+                .find(|&t| t == s)
+                .or_else(|| self.at.iter().copied().filter(inside).find(|&t| t == s))
+                .or_else(|| local(&mut breaks.iter().map(|b| b.t)))
+                .or_else(|| local(&mut self.at.iter().copied().filter(inside)));
+            let Some(t) = t.filter(|t| !taken.contains(t)) else {
+                continue;
+            };
+            taken.push(t);
             // a node at an end of `over` reads its derivative inside it only
-            if t == over.min() {
-                n.below = n.above;
-            } else if t == over.max() {
-                n.above = n.below;
-            }
-            held.push(Point2::new(
+            let read = [t != over.min(), t != over.max()];
+            let n = cx.station_node(t, read)?;
+            let p = Point2::new(
                 n.x.get(iu).copied().unwrap_or(0.0),
                 n.x.get(iv).copied().unwrap_or(0.0),
-            ));
-            match at.and_then(|i| nodes.get_mut(i)) {
+            );
+            if held.iter().any(|&q| same(p, q)) {
+                continue;
+            }
+            held.push(p);
+            match breaks.iter().position(|b| b.t == t).and_then(|i| nodes.get_mut(i)) {
                 Some(m) => *m = n,
                 None => nodes.push(n),
             }
@@ -4904,9 +4951,10 @@ impl Ctx<'_> {
     }
 
     /// The feet at the net's exact station `t` (row PF5616) and their derivative read on
-    /// each side ([`Blend::feet_sides`]): at a support's knot line the rail's uv derivative
-    /// differs across it, and each span of the rail's pcurve takes its own side's.
-    fn station_node(&self, t: f64) -> Result<FootNode, GeomError> {
+    /// each side `read` asks for, below and above ([`Blend::feet_sides`]): at a support's
+    /// knot line the rail's uv derivative differs across it, and each span of the rail's
+    /// pcurve takes its own side's.
+    fn station_node(&self, t: f64, read: [bool; 2]) -> Result<FootNode, GeomError> {
         let supports = self.blend.supports();
         let rail_at = |j: usize| {
             supports
@@ -4915,7 +4963,7 @@ impl Ctx<'_> {
         };
         let (x, [below, above]) =
             self.blend
-                .feet_sides(t, [rail_at(0), rail_at(1)])
+                .feet_sides(t, [rail_at(0), rail_at(1)], read)
                 .map_err(|cause| GeomError::Station {
                     edge: self.edge(),
                     cause,

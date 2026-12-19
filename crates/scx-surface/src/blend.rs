@@ -1006,6 +1006,17 @@ pub enum StationError {
         /// iterate, where Newton gave one.
         residual: Option<f64>,
     },
+    /// The feet a step beside `t` on one side, where their derivative along `t` is read on
+    /// that side ([`Blend::feet_sides`]), lie past a crease of support `support` (a knot line
+    /// where its first partials differ on the two sides) even at a step bounded to that
+    /// side's piece, so that side's derivative is not read; nor is the other side's taken for
+    /// it where the two may differ (row PF5616).
+    SideOffPiece {
+        /// The spine parameter.
+        t: f64,
+        /// Which support, 0 or 1.
+        support: usize,
+    },
 }
 
 impl StationError {
@@ -1017,7 +1028,8 @@ impl StationError {
             Self::NoFoot { .. }
             | Self::NoSection { .. }
             | Self::NotEnclosed { .. }
-            | Self::Undecided { .. } => ErrorKind::Unsupported,
+            | Self::Undecided { .. }
+            | Self::SideOffPiece { .. } => ErrorKind::Unsupported,
         }
     }
 
@@ -1030,6 +1042,7 @@ impl StationError {
             Self::NoSection { .. } => "station_no_section",
             Self::NotEnclosed { .. } => "station_not_enclosed",
             Self::Undecided { .. } => "station_undecided",
+            Self::SideOffPiece { .. } => "station_side_off_piece",
         }
     }
 }
@@ -1053,6 +1066,10 @@ impl fmt::Display for StationError {
                 Some(r) => write!(f, "the station at t = {t} is not proved (residual {r})"),
                 None => write!(f, "the station at t = {t} is not proved (no Newton root)"),
             },
+            Self::SideOffPiece { t, support } => write!(
+                f,
+                "the feet beside t = {t} on one side leave support {support}'s piece, so that side's derivative is not read"
+            ),
         }
     }
 }

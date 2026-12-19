@@ -97,6 +97,67 @@ pub(super) fn leaves_piece_on(s: &Surface, from: Point2, to: Point2, on_line: [b
     })
 }
 
+/// Per unknown (`u1, v1, u2, v2`), with its support, the interior knots of a NURBS support
+/// where its first partials differ on the line's two sides: where it is only `C0`, its
+/// multiplicity at least its degree (as [`super::station::feet_on_lines`] reads lines to the
+/// first order). Across one the feet's uv derivative along `t` takes two values though the
+/// rail runs on smoothly on the surface: a face's rim, past which its support runs on as its
+/// ruled extension.
+fn creases(blend: &Blend) -> [(usize, Vec<f64>); 4] {
+    let lines = |s: usize, axis: ParamAxis| -> (usize, Vec<f64>) {
+        let Some(Surface::Nurbs(n)) = blend.supports().get(s).map(|x| x.surface()) else {
+            return (s, Vec::new());
+        };
+        let kv = n.knot_vector(axis);
+        let (d, all) = (kv.domain(), kv.knots());
+        let mut out: Vec<f64> = knots(kv, d.min(), d.max())
+            .filter(|&k| all.iter().filter(|&&kj| kj == k).count() >= kv.degree())
+            .collect();
+        out.dedup();
+        (s, out)
+    };
+    [
+        lines(0, ParamAxis::U),
+        lines(0, ParamAxis::V),
+        lines(1, ParamAxis::U),
+        lines(1, ParamAxis::V),
+    ]
+}
+
+/// Whether a foot of `x` stands on a crease of its support ([`creases`]), within the pin's
+/// margin ([`super::station::on_knot`]): there the feet's derivative along `t` may take two
+/// values.
+pub(super) fn on_a_crease(blend: &Blend, x: [f64; 4]) -> bool {
+    creases(blend).iter().zip(x).any(|((_, ks), a)| {
+        ks.iter()
+            .any(|&k| (a - k).abs() <= super::station::on_knot(k))
+    })
+}
+
+/// The share of the straight way from the feet `from` to `to` (`u1, v1, u2, v2`) at which a
+/// foot first meets a crease of its support ([`creases`]), in `(0, 1]`, and that support; a
+/// crease `from` stands on (within [`super::station::on_knot`]) is passed over: the feet
+/// there are read on past it. `None` where no foot meets one by `to`.
+pub(super) fn crease_between(blend: &Blend, from: [f64; 4], to: [f64; 4]) -> Option<(f64, usize)> {
+    let mut best: Option<(f64, usize)> = None;
+    for (((s, ks), a), b) in creases(blend).into_iter().zip(from).zip(to) {
+        if a == b || !a.is_finite() || !b.is_finite() {
+            continue;
+        }
+        for k in ks {
+            let share = (k - a) / (b - a);
+            if share > 0.0
+                && share <= 1.0
+                && (a - k).abs() > super::station::on_knot(k)
+                && best.is_none_or(|(x, _)| share < x)
+            {
+                best = Some((share, s));
+            }
+        }
+    }
+    best
+}
+
 /// The net's first span ends strictly between `lo` and `hi`, increasing, each once: the
 /// spine's breaks ([`spine_knots`]: a NURBS spine's interior knots, and a joined spine's
 /// joints whatever its pieces' kinds, row `PF2489`) and its own domain's ends where it has

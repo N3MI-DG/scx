@@ -1479,24 +1479,41 @@ impl Blend {
     }
 
     /// The feet at `t` (Newton from `seed`, [`Blend::feet_from`]) and their derivative along
-    /// `t` read on each side, below and above: one-sided differences of feet solved
-    /// [`SAMPLED_STEP`] steps away on that side only ([`breaks::one_sided`]), in `f64` with
-    /// no proof. Where the feet stand on a NURBS support's knot line (a face's rim, past
-    /// which its support runs on as its ruled extension, the pin's G1R), the two sides' uv
-    /// derivatives differ though the rail is smooth on the surface: a central difference, or
-    /// the station's series read on one patch, would give one side the other's. A side whose
-    /// feet are not found takes the other side's (as [`Blend::feet_jet`]'s differences do
-    /// where one side's are missing). What a rail's pcurve reads at a net's exact station
-    /// ([`Blend::to_nurbs_across`]'s `stations`, row PF5616); nothing here is claimed.
+    /// `t` read on each side `read` asks for (below, above), in `f64` with no proof: a
+    /// one-sided difference of feet solved one and two steps away on that side, of the
+    /// second order (of the first where the farther feet are not found or leave the piece),
+    /// each step taken as the parameters' own difference from `t`. What a rail's pcurve reads
+    /// at a net's exact station ([`Blend::to_nurbs_across`]'s `stations`, row PF5616).
+    ///
+    /// Both steps stay in the smooth piece next to `t` on the side read. A NURBS support's
+    /// crease (a knot line where its first partials differ on its two sides: a face's rim,
+    /// past which its support runs on as its ruled extension, the pin's G1R) changes the
+    /// feet's uv derivative though the rail runs on smoothly on the surface, and the trace
+    /// has no joint there where the rail does not turn (the pin's `knot_line_turns`). So the
+    /// step, [`SAMPLED_STEP`] at `t`'s magnitude, is held to a quarter of the way to a
+    /// turning spine knot beside `t`, and where the feet run on past the nearer step at its
+    /// rate would meet a crease within two steps, to half the way there (the farther step
+    /// then lands halfway to it: on a degree-1 floor whose span after the knot at `0` is
+    /// `2^-10` long, the default step at `t = 1000` read its second sample past the next
+    /// knot, the derivative `1.244` where it is `1`). A crease the feet stand on is read on
+    /// past (the side asked for is that piece).
+    ///
+    /// A side `read` does not ask for is not read: it holds the other's (a node at the end
+    /// of a rail's piece, whose outer span is not drawn). A side asked for whose feet are not
+    /// found takes the other's only where the two agree: the feet on no crease and the spine
+    /// turning smoothly at `t` ([`Blend::feet_turn_smoothly`]), where the derivative is one
+    /// value. Nothing here is claimed.
     ///
     /// # Errors
     ///
-    /// [`Blend::feet_from`]'s where the feet at `t`, or those beside it on both sides, are
-    /// not found.
+    /// [`Blend::feet_from`]'s where the feet at `t`, or those beside it on a side read, are not
+    /// found and the other side's is not known to agree; [`StationError::SideOffPiece`] where
+    /// even the bounded nearer step lands past a crease.
     pub fn feet_sides(
         &self,
         t: f64,
         seed: [Point2; 2],
+        read: [bool; 2],
     ) -> Result<([f64; 4], [[f64; 4]; 2]), StationError> {
         let near = |u: f64, seed: [Point2; 2]| -> Result<[f64; 4], StationError> {
             let f = self.feet_from(u, seed)?;
@@ -1509,20 +1526,61 @@ impl Blend {
             Point2::new(at4(x, 2), at4(x, 3)),
         ];
         let d = SAMPLED_STEP * (1.0 + t.abs());
-        let combine = |rows: &[(&[f64; 4], f64)], h: f64| -> [f64; 4] {
-            core::array::from_fn(|i| rows.iter().map(|(r, c)| c * at4(**r, i)).sum::<f64>() / h)
+        let side = |s: f64| -> Result<[f64; 4], StationError> {
+            // within the spine's piece beside `t`: a quarter of the way to a turning knot
+            let mut h = self
+                .turning_knot_between(t, t + 2.0 * s * d)
+                .map_or(d, |k| d.min(0.25 * (k - t).abs()));
+            let mut n = near(t + s * h, at)?;
+            // within the supports' pieces: where the feet run on at the nearer step's rate
+            // meet a crease within two steps, the farther step lands halfway to it
+            let ahead: [f64; 4] = core::array::from_fn(|i| 2.0 * at4(n, i) - at4(x, i));
+            if let Some((share, _)) = breaks::crease_between(self, x, ahead) {
+                h *= 0.5 * share;
+                n = near(t + s * h, at)?;
+            }
+            if let Some((_, support)) = breaks::crease_between(self, x, n) {
+                return Err(StationError::SideOffPiece { t, support });
+            }
+            // the steps as the parameters differ from `t`, so the difference is relative to
+            // the centre sample however `t + h` rounds
+            let (tn, tf) = (t + s * h, t + 2.0 * s * h);
+            let (h1, h2) = (tn - t, tf - t);
+            // first order where the farther feet are not found or leave the piece (as
+            // [`breaks::one_sided`])
+            let far = near(tf, at)
+                .ok()
+                .filter(|f| h2 != h1 && breaks::crease_between(self, x, *f).is_none());
+            Ok(core::array::from_fn(|i| {
+                let (x0, x1) = (at4(x, i), at4(n, i));
+                match far {
+                    // the three-point one-sided difference on steps `h1`, `h2`
+                    Some(f) => {
+                        -(h1 + h2) / (h1 * h2) * x0 + h2 / (h1 * (h2 - h1)) * x1
+                            - h1 / (h2 * (h2 - h1)) * at4(f, i)
+                    }
+                    None => (x1 - x0) / h1,
+                }
+            }))
         };
-        let side = |s: f64| {
-            near(t + s * d, at).map(|n| {
-                let far = near(t + 2.0 * s * d, at).ok();
-                breaks::one_sided(&x, &n, far.as_ref(), s * d, combine)
-            })
-        };
-        let sides = match (side(-1.0), side(1.0)) {
-            (Ok(b), Ok(a)) => [b, a],
-            (Ok(b), Err(_)) => [b, b],
-            (Err(_), Ok(a)) => [a, a],
-            (Err(e), Err(_)) => return Err(e),
+        // the two sides agree where the feet stand on no crease and the spine turns smoothly
+        let agree = || self.feet_turn_smoothly(t) && !breaks::on_a_crease(self, x);
+        let sides = match read {
+            [true, false] => {
+                let b = side(-1.0)?;
+                [b, b]
+            }
+            [false, true] => {
+                let a = side(1.0)?;
+                [a, a]
+            }
+            _ => match (side(-1.0), side(1.0)) {
+                (Ok(b), Ok(a)) => [b, a],
+                // a side not found takes the other's only where they agree
+                (Ok(b), Err(_)) if agree() => [b, b],
+                (Err(_), Ok(a)) if agree() => [a, a],
+                (Err(e), _) | (_, Err(e)) => return Err(e),
+            },
         };
         Ok((x, sides))
     }

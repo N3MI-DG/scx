@@ -1055,3 +1055,55 @@ fn scaled_ridge_joint(s: f64, h: f64) -> RailJoint {
         .unwrap()
         .unwrap()
 }
+
+/// The floor `z = 0`, `y = v` in `[-1, 2]`, degree one both ways on `u` knots
+/// `-1, -1, 0, d, 1, 1` with columns at `x = -2, 0, d, 2 - d` (t2's 1218zzBF reproducer, row
+/// PF5616): `u` runs at `1/2` per unit of `x` below `0`, at `1` over `[0, d]` and at `1/2`
+/// again above `d`, a crease at each of the two knots though the floor is one plane.
+fn two_creased_floor(d: f64) -> Surface {
+    let mut pts = Vec::new();
+    for x in [-2.0, 0.0, d, 2.0 - d] {
+        for y in [-1.0, 2.0] {
+            pts.push([x, y, 0.0]);
+        }
+    }
+    let u = KnotVector::new(1, vec![-1.0, -1.0, 0.0, d, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(4, 2, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// Each side's derivative at a net's station stays on its own piece whatever the spine's
+/// parameter origin (t2 1218zzBF, row PF5616): a round of radius 1 between
+/// [`two_creased_floor`] (`d = 2^-10`) and the plane `y = 0`, its spine the line
+/// `(t - T, 0, 0)`. The floor's foot has `u = t - T` over `[T, T + d]`, so `du/dt` is
+/// exactly `1/2` below `T`, `1` from `T` to `T + d` and `1/2` above. At `T = 1000` the
+/// default step, `2^-20 (1 + T)`, put the farther of a side's two samples past the next
+/// knot (`du/dt` read `1.2443` above `T`, `0.5768` below `T + d` at `T = 10000`). A side
+/// not asked for holds the other's.
+#[test]
+fn a_stations_sides_read_on_their_own_pieces_at_a_shifted_origin() {
+    let d = 1.0 / 1024.0;
+    for origin in [0.0, 1000.0, 10_000.0] {
+        let spine = Curve::Line(
+            scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
+                .unwrap(),
+        );
+        let wall = plane(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let b = blend([two_creased_floor(d), wall], spine, 1.0);
+        let seed = [Point2::new(0.0, 1.0), Point2::new(0.0, -1.0)];
+        for (t, rates) in [(origin, [0.5, 1.0]), (origin + d, [1.0, 0.5])] {
+            let (x, sides) = b.feet_sides(t, seed, [true, true]).unwrap();
+            assert!((x[0] - (t - origin)).abs() < 1e-12, "T {origin} t {t}: u {}", x[0]);
+            for (side, want) in sides.iter().zip(rates) {
+                // the floor's `u`, `v`; the wall's `u` (along `x`) and `v`
+                for (got, want) in side.iter().zip([want, 0.0, 1.0, 0.0]) {
+                    assert!((got - want).abs() < 1e-6, "T {origin} t {t}: {side:?}");
+                }
+            }
+            // at the end of a rail's piece only its inward side is read
+            let (_, [below, above]) = b.feet_sides(t, seed, [false, true]).unwrap();
+            assert!((below[0] - rates[1]).abs() < 1e-6 && below == above, "T {origin}");
+        }
+    }
+}
