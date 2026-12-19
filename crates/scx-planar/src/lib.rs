@@ -58,6 +58,7 @@ mod bounds;
 pub mod bridge;
 pub mod cell_grid;
 mod cert;
+mod clearance;
 mod collapse;
 mod contact;
 pub mod control_spline;
@@ -91,6 +92,7 @@ mod segment_measure;
 mod segment_piece;
 mod segment_point;
 mod sketch_projection;
+mod slab_fill;
 pub mod spline;
 mod stack;
 pub mod tidy;
@@ -114,6 +116,7 @@ pub use bounds::{
     Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
     segment_control_box_dist2, supporting_circle,
 };
+pub use clearance::{APART_BUDGET, Inradius, MAX_APART_REGIONS, regions_apart};
 pub use collapse::{is_short, without_short};
 pub use cross::{
     CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings, crossings_under,
@@ -175,6 +178,7 @@ pub use sketch_projection::{
     project_ellipse, project_fit, project_full_ellipse, project_points, projection_scale,
     read_in_plane, sketch_cubic, split_spline_at,
 };
+pub use slab_fill::{MAX_SLAB_EDGES, SlabFillError};
 pub use stack::{Directed, Stack, StackCorner, StackSource};
 pub use transform::{
     chord_coordinates, scale_point, scale_value, scaled_axis, scaled_positive, transform_anchor,

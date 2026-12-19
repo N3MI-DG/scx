@@ -191,4 +191,5 @@ owed_kinds! {
     TraceAlongKnot = 19, "trace_along_knot", "solidcore::blend::fillet_section::station::feet_on_knots", pending;
     WallReading = 207, "wall_reading", "solidcore::query::offset_wall::read_wall", pending;
     TangentSampled = 68, "tangent_sampled", "crates/kernel-solidcore/src/smooth_edges.rs::join", pending;
+    InradiusGrid = 20, "inradius_grid", "cad_geom::profile::max_clearance", pending;
 }

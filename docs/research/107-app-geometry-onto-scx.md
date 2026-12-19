@@ -222,6 +222,7 @@ lines to read. They are judgement, not measurement.
 | # | slice | homes | pin lines | SolidCraft sites (files, main) |
 |---|---|---|---:|---|
 | S1 | `profile` leftovers (§3 row) | `scx_planar` (`Loop`/`Region`: `inradius`, `regions_apart`, `triangulate` via `scx_algo::cdt`, prepared containment, `boundary_area_and_probes`); `scx_profile` (`coordinates`/`bezier` checks, `cubic_cleanup_chord`) | ~900 | 49: engine 13, geom 7, doc 6, ui-egui 5, sketch 4, kernel 4, feature-contact 3, feature-plastic 2, feature-drawing 2, other 3 |
+| S1 as built (PF5068, 12-19) | `inradius`, `regions_apart`, `triangulate` (the pin's slabs, not cdt) in `scx_planar`; `Seg2::{bezier, check}`, `check_coordinates`, `cubic_cleanup_chord` in `scx_profile`; prepared containment = `Region::classify`; `boundary_area_and_probes` not needed (solidcore adapter only) | research 88 "PF5068 as built" | | |
 | S2 | `simplify`: main's 9b76fbdac93 (a triangle that went nowhere never overflows the fan lookup) and ee69ef8a306 (a level that leaves out part of a mesh reports how far) against `scx_mesh::levels`; port what applies | `scx_mesh::levels` | ~250 | 1: ui-egui `mesh_lod.rs` |
 | S3 | `sketch` + `plane_geom` | `scx_profile` / `scx_planar` / `Frame`, new `scx_planar::sketch_geom` | ~2,300 | 13 + 37: sketch 6, engine, io `svg.rs`, ui-egui drawing and sketch tools |
 | S4 | `path` + `arc_fit` + `chord_step` + `lean_geom` | `scx_paths::space_path`, `DashPhase` in `scx_drawing` | ~1,500 | 5 + 2 + 1 + 1: engine `drawing_view_lines.rs`, feature-route, kernel-api `sweep.rs` |
