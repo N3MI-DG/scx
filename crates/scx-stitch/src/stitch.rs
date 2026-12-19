@@ -87,6 +87,25 @@ pub fn stitch(sheets: &[&Brep], want: Want, cx: &mut Cx<'_>) -> Result<Stitched,
     stitched(sheets, want, None, cx).map(|(s, _)| s)
 }
 
+/// [`stitch`] within `gap`: every open edge of a sheet and every vertex on one reach at least
+/// `gap`, so ends and open edges of different sheets that far apart are one, as
+/// [`sew_within`](crate::sew_within) sews one body's pieces. The pin's stitch at a caller's
+/// tolerance (`solidcore-ops::stitch::stitch`, `StitchFaces` at that tolerance), for sheets
+/// given apart. A `gap` that is not finite and above zero is [`stitch`]'s coincidence.
+///
+/// # Errors
+///
+/// As [`stitch`].
+pub fn stitch_within(
+    sheets: &[&Brep],
+    gap: Length,
+    want: Want,
+    cx: &mut Cx<'_>,
+) -> Result<Stitched, StitchError> {
+    let g = gap.mm();
+    stitched(sheets, want, (g.is_finite() && g > 0.0).then_some(g), cx).map(|(s, _)| s)
+}
+
 /// Each draft curve edge's sheet edge, as [`Build::edge_name`] holds it.
 pub(crate) type EdgeNames = BTreeMap<EdgeId, (Operand, EdgeId)>;
 

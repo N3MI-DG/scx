@@ -7,17 +7,20 @@ use core::f64::consts::{PI, TAU};
 use scx_bodyq::closest_to_point;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Entity, FaceId};
+use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_offset::offset_sheets;
+use scx_planar::{Polycurve, Segment};
 
 use super::{
-    all_faces, area, block, cut, cylinder, face_at, mm, near, offset_copy_ids, reach_box, sphere,
-    vol, with_cx,
+    all_faces, area, at, block, counts, cut, cylinder, face_at, mm, near, offset_copy_ids, p2,
+    reach_box, sphere, vol, with_cx,
 };
 
 /// `a_face_used_from_its_surfaces_back_moves_out_of_the_body`: a tube's bore (r 18) moved by +1
@@ -207,4 +210,60 @@ fn an_offset_of_an_offset_is_its_first_base_offset_by_the_total() {
         let worst = worst_off(&second, &base, 5.0);
         assert!(worst < 1e-9, "{proofs:?}: {worst}");
     }
+}
+
+/// `a_sheet_kinked_a_hair_offsets_face_by_face` (SolidCraft c18, PF5869): two planes 40 high
+/// meeting at 5e-4 rad (-50..0 along x, then 50 on at that angle), offset by 2 at tolerance
+/// 0.01, sew their two offsets along the kink again: 2 faces, 7 edges, as the sheet. The
+/// offsets' kink edges are 2 (2 sin(psi / 2)) = 1e-3 apart, within the tolerance, so they are
+/// one edge, as the pin's stitch at the caller's tolerance makes them
+/// (`kernel-solidcore surfaces::offset_faces`, `stitched_offsets(.., tolerance)`). Each face
+/// is its plane moved by 2 exactly, the join's gap is 1e-3, every point of the offset lies 2
+/// from the sheet within sqrt(4 + gap^2) - 2, and the full check finds nothing (SolidCraft
+/// checks the kept offset).
+#[test]
+fn a_sheet_kinked_a_hair_offsets_face_by_face() {
+    let psi: f64 = 5e-4;
+    let pts = [
+        (-50.0, 0.0),
+        (0.0, 0.0),
+        (50.0 * fmath::cos(psi), 50.0 * fmath::sin(psi)),
+    ];
+    let near_sheet = with_cx(|cx| {
+        let segs = pts
+            .windows(2)
+            .map(|w| Segment::line(p2(w[0].0, w[0].1), p2(w[1].0, w[1].1)))
+            .collect();
+        let p = Polycurve::new(segs, cx.doc.resolution()).unwrap();
+        scx_make::extrude_sheet(&p, &at([0.0; 3]), Span::new(mm(0.0), mm(40.0)), cx)
+            .unwrap()
+            .body
+    });
+    assert_eq!(counts(&near_sheet)[..2], [2, 7]);
+    let faces = all_faces(&near_sheet);
+    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, mm(2.0))).collect();
+    let out = with_cx(|cx| offset_sheets(&near_sheet, &asks, 0.01, cx)).unwrap();
+    let body = &out.done.body;
+    assert_eq!(counts(body)[..2], [2, 7], "{:?}", out.joined);
+    let shared: Vec<_> = body.edges().filter(|e| e.fins().len() == 2).collect();
+    assert_eq!(shared.len(), 1);
+    // The join bridges the offsets' kink edges, 2 (2 sin(psi / 2)) = 1e-3 apart.
+    let [joined] = out.joined.joined.as_slice() else {
+        panic!("{:?}", out.joined)
+    };
+    let gap = 4.0 * fmath::sin(psi / 2.0);
+    assert_eq!(joined.edge, shared[0].id());
+    assert!(
+        (joined.gap.mm() - gap).abs() <= 1e-9 && joined.gap.mm() <= 0.01,
+        "{:?} vs {gap}",
+        joined.gap
+    );
+    // Each face is its plane moved by 2 exactly; a point of one face carried past its own edge
+    // to the kept edge (by at most the gap) is nearest the kink line, sqrt(2^2 + gap^2) away
+    // at most: 2.5e-7 past 2.
+    let worst = worst_off(body, &near_sheet, 2.0);
+    let bound = fmath::hypot(gap, 2.0) - 2.0;
+    assert!(worst <= bound + 1e-12, "{worst} vs {bound}");
+    let report = with_cx(|cx| scx_check::check(body, cx, scx_check::Scope::Full).unwrap());
+    assert!(report.is_clean(), "{report:?}");
 }

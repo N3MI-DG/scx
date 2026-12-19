@@ -13,8 +13,9 @@
 //! structure of the pair (both on the axis, a ruling, a meridian), refused by name otherwise
 //! (`certified_image`). The pcurves are
 //! then the exact ones of [`Draft::exact_loops`](scx_brep::Draft::exact_loops) on the new
-//! surface. The sheets are joined by [`scx_stitch::stitch`]: faces whose offsets meet along
-//! an edge (neighbours moved to the same place) keep sharing it, across a sharp edge they
+//! surface. The sheets are joined by [`scx_stitch::stitch_within`] the caller's tolerance, as
+//! the pin stitches them: faces whose offsets meet along an edge within it (neighbours moved
+//! to the same place, or across a hairline kink) keep sharing it, across a sharp edge they
 //! come apart, and a set of faces that closes up is a solid.
 //!
 //! A face whose offset is the [`Defined`](Route::Defined) or [`Identity`](Route::Identity)
@@ -43,7 +44,9 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_stitch::{NoItems, SolidFault, StitchError, StitchRefusal, StitchReport, Want, stitch};
+use scx_stitch::{
+    NoItems, SolidFault, StitchError, StitchRefusal, StitchReport, Want, stitch_within,
+};
 
 use scx_surface::{Surface, UvMap, revolution_axis};
 
@@ -314,16 +317,20 @@ fn absent() -> OffsetSheetsError {
 
 /// The faces `asks` of `body` copied out at their distances (away from the material, as
 /// [`offset_surfaces`]) as one body: each on its offset surface, its edges moved with it, the
-/// results joined and stitched where their edges lie within the document's coincidence.
+/// results joined and stitched where their edges lie within `aim` (the document's
+/// coincidence at least), as the pin stitches them at the caller's tolerance.
 ///
-/// Neighbours moved to the same place along their shared edge keep sharing it; across a
-/// sharp edge they come apart (a block's two faces, moved by 1, have 8 edges and none
-/// shared). A distance of zero copies the face. Faces that close up make a solid
+/// Neighbours moved to the same place along their shared edge keep sharing it, and so do
+/// neighbours across a kink whose offsets' edges lie within `aim` (a sheet kinked 5e-4 rad,
+/// moved by 2, at 0.01: PF5869), the shared edge's accuracy raised to the gap it bridges;
+/// across a sharp edge they come apart (a block's two faces, moved by 1, have 8 edges and
+/// none shared). A distance of zero copies the face. Faces that close up make a solid
 /// ([`OffsetSheets::closed`]); otherwise the body is sheets. `body` is not changed.
 ///
-/// `aim` is the fit tolerance [`offset_surfaces`] takes for the surfaces it has to fit, here
-/// a revolution's meridian, held to the resolution's approximation at most: the sheet's edges
-/// lie on its surface. It must be finite and above zero.
+/// `aim` is the stitch's tolerance, and the fit tolerance [`offset_surfaces`] takes for the
+/// surfaces it has to fit, here a revolution's meridian, held to the resolution's
+/// approximation at most: the sheet's edges lie on its surface. It must be finite and above
+/// zero.
 ///
 /// # Errors
 ///
@@ -348,6 +355,11 @@ pub fn offset_sheets(
         return Err(OffsetSheetsError::NotAim { aim });
     }
     let mut budget = cx.budget();
+    // The pin stitches the offsets at the caller's tolerance, the body's own at least
+    // (SolidCraft's `kernel-solidcore surfaces::offset_faces`: `stitched_offsets(..,
+    // tolerance.max(brep.tolerance))`, `StitchFaces` at that tolerance): a hairline kink's
+    // offsets, apart by about the distance times the angle, are one edge again (PF5869).
+    let sew = Length::from_mm(aim);
     let aim = aim.min(body.resolution().approx().mm());
     let made =
         offset_surfaces(body, asks, aim, &mut budget, cx.stop).map_err(OffsetSheetsError::Faces)?;
@@ -361,13 +373,14 @@ pub fn offset_sheets(
         sheet_faces.push(face);
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
-    let (stitched, closed) = match stitch(&refs, Want::Solid, cx) {
+    let (stitched, closed) = match stitch_within(&refs, sew, Want::Solid, cx) {
         Ok(s) => (s, true),
         Err(StitchError::Refused(StitchRefusal::NotSolid {
             why: SolidFault::Open,
             ..
         })) => (
-            stitch(&refs, Want::Sheets, cx).map_err(|e| OffsetSheetsError::Stitch(Box::new(e)))?,
+            stitch_within(&refs, sew, Want::Sheets, cx)
+                .map_err(|e| OffsetSheetsError::Stitch(Box::new(e)))?,
             false,
         ),
         Err(e) => return Err(OffsetSheetsError::Stitch(Box::new(e))),
