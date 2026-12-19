@@ -139275,3 +139275,85 @@ or new external dependency; determinism by plain f64 and `fmath` only.
 - sampled: none (the route is certified). retries: none (route chosen up front; fit refusal is the answer, not a
   retry). slow-downs: pairs that reached the final `Unproved` at once now run an offset fit and a proximity proof
   (not measured against the pin: no pin-cost case reads a wall relation).
+
+## PF5726 slice 2 as built (12-19, area-mid-wall-9): the proof route held to the original surfaces (review 1218zzDH)
+- `offset_bound` takes `G` only when `OffsetProof::is_certified` (fit within the aim and the fold check `Clear` over
+  the whole box): a fit that comes within the aim with its fold left `Undecided` proved a folding wall Certified
+  (t2's `(u, v, u^2)` at `d` = 1/2 + 2^-32).
+- The source is offset on its own surface (`Offset::new(sa.clone(), ..)`): an analytic kind, a NURBS surface or a
+  procedural surface's definition, never a converted, restricted or turned copy, so the move and the fold check are of
+  the original and no normal-error term enters (the old box-middle form-vs-surface normal read is gone).
+- The target is read as its form over its box with that form's own bound (`target_form`): a NURBS surface itself (0),
+  a procedural surface's net (`net_over` pad, at least its kept bound), a plane's bilinear image (its four corners'
+  rounding bounded by the plane's formula in outward interval arithmetic); any other analytic kind has no bound on its
+  arcs' rounding and gives `None`.
+- New `scx_nurbs_surface::coincide::within_tolerance_over`: the proximity proof over two uv boxes, its pieces cut to
+  the box by `patch_on` at the box's exact ends (`Pieces::over`), each cell the surface's own over exact
+  sub-rectangles with its rounding bounded: no restriction, knot insertion or reversal before the proof. The pin's
+  refinement (`with_knots_of`, `knots_to_add`, `MAX_REFINED_POINTS`) is ported as cell breaks: under each orientation
+  the corner filter admits, each side's pieces also break at the other's breaks carried by the boxes' map (`carried`),
+  within `MAX_REFINED_POINTS` (now in scx-nurbs-surface); no knot goes into a rounded net. The pin's `patch` is
+  replaced by `target_form`, `aligned` is `not-needed` (the eight turns are tried in the proof). The pin's restricted
+  and refined nets leave their rounding out of the bound (t2's degree-1 pair at 2^40 certified 7.5e-13 across a 2^-16
+  gap).
+- An offset sheet as the source must have its fold proved `Clear` over a regular box holding the read box
+  (`regular_source`): past it the sheet may fold, and the offset-of-offset fold check ran to `MAX_FOLD_PIECES` (9 min
+  in a debug build) and proved nothing.
+- The bound `G` + proof + target form is summed rounding up (`next_up`), the proof's tolerance the rest rounded down,
+  and the sum checked against the budget.
+- `offset_relation` always offsets the first face: the pin's swap to the face with no definition is not ported
+  (exchanging the source is another operation; `Relation::Certified` promises the first face's offset). The docs of
+  `Relation::Certified`, `Relation::thickness`, `WallReading::relation` and `sheet_offset_bound` say what is proved:
+  two-way set proximity of the second patch and the first's offset, not opposing normals, not a nearest-foot thickness
+  everywhere (no reach argument).
+- Tests: integration `an_offset_whose_fold_is_left_undecided_proves_no_wall` (t2 item 1, beside the folding
+  parabola), `a_target_read_over_part_of_its_net_spends_nothing_unbounded` (t2 item 2: 1e-5 and 1e-7 Unproved, 1e-4
+  Unproved or >= 2^-16); the tilted overhang now Unproved sheet-first (the sheet moved down misses `A`'s box by 0.199)
+  and Certified A-first with `spread - 1e-12 <= bound` (no 0.995 multiplier); unit
+  `nets_broken_or_run_another_way_are_read_as_they_are` (replaces the refinement and aligned tests), proximity
+  `a_box_read_is_the_surfaces_own_patch_its_rounding_counted`.
+- The flat on-region sheet read sheet first is now its own offset's fit (bound 0.0099973, near the quarter budget
+  0.01; the test asserts at most the budget 0.04); flat first stays at most `1e-4`. The fractional-overlap and on-region
+  Exact controls and the folding negative are unchanged.
+- Pin bug: docs/12 `offset-bound-rounded-patch` (the pin certifies t2's 2^40 pair at 1.18e-14 / 6.66e-15 at budgets
+  `1e-5`, `1e-7`, `1e-4`, both orders; scx Unproved).
+- Review 1218zzEF (cost): an offset sheet with no placement, read first, is moved on its base (`moved_source`). The
+  move is `B + (h + sigma m) N`: `sigma` is -1 for one reversal of the definition and 1 otherwise; `m` is the
+  first face's move along its own normal.
+  - The sum is enclosed by an exact two-sum, else by the doubles either side of it. The base is fitted at the end
+    farther from zero, and the enclosure's width is charged to the fit within the quarter allocation.
+  - The fit's fold check proves the second fold factor's numerator positive on the same base box. The sheet's own
+    check proves the denominator.
+  - An exact cancellation is the base's own form with its error. A sum that is not finite, or an enclosure holding
+    zero, gives `None`.
+  - Any other source, including a placed sheet, is offset on itself (`Offset::new`). This is selected up front, with
+    no swap and no second attempt.
+  - Times, same host, profile and worktree, one test thread, three runs each:
+
+    | Test | main 2e39569d53 | this |
+    | --- | --- | --- |
+    | `two_sheets_on_one_base_...` | 7 ms | 9-10 ms |
+    | `a_sheet_on_the_other_faces_...` | 8 ms | 9-10 ms |
+    | `a_reversed_sheet_is_read_in_its_own_coordinates` | (new) | 3-5 ms |
+    | `a_sheet_moved_again_proves_the_summed_moves_fold` | (new) | 2.1-3.0 s |
+
+    Before this route they took 163 s and 31 s. Most of the new control's time goes to fitting its 8 targets at
+    `1e-4`.
+  - The flat sheet moved back cancels exactly: bound rounding only, at most `1e-10`, in all three readings and in the
+    `Unsaid` case. Tests: `a_sheet_moved_again_proves_the_summed_moves_fold` (t2's control: total 0.375 certifies
+    and 0.5 + 2^-32 is Unproved, unreversed and reversed in u, v and both).
+  - The placed-sheet route has no test that reaches it, so it is untimed.
+- Parity gap: an analytic non-plane target (cylinder, cone, sphere, torus) has no bound on its `to_nurbs` arcs'
+  rounding and is Unproved where the pin certifies; a follow-up row could enclose that rounding.
+- Review 1218zzDY (source checks):
+  - `regular_source` compares the read box with `Offset::regular` directly, both in the sheet's coordinates (a
+    reversed sheet's boxes are negated with it). The flips apply only to the box carried to the base.
+    `a_reversed_sheet_is_read_in_its_own_coordinates`: reversed in `u` and in `v`, the sheet certifies at the
+    original's 0.0099973. A read past a proper sub-box is Unproved.
+  - A region-only saved check (`on_region`) is checked again over the read box on the base (`Offset::fold_on`, the
+    sheet's distance, `WholeBox`). Its stop and budget errors stay typed (`fit_failed`, shared with the offset's fit).
+    The masked folding parabola (`u <= 0.15`) is Unproved both orders, one unit of work runs out there as `Exhausted`,
+    and the flat `Unsaid` positive still certifies.
+  - `offset_relation` and `offset_bound` refuse an `outward` other than 1 or -1 (`outward_signs`, as `medial_ball`).
+    `a_side_whose_sign_is_not_one_is_refused`: depth 1 at -2 and depth 4 at -1/2 are refused, depth 2 at -1
+    certifies, and depth 1 at -1 is Unproved.

@@ -4923,3 +4923,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   - Every separation is rounded outward.
 - Evidence: scx-planar `clearance::an_end_off_its_ellipse_counts_in_the_stray`, `clearance::a_corner_nearer_a_long_edge_than_the_gap_is_not_apart`, `clearance::an_arc_with_ends_at_unequal_radii_counts_both`.
 - Seen: SolidCraft 22d4cd3e4c (vendored solidcore `cad-geom`).
+
+### `offset-bound-rounded-patch`
+
+**The wall proof route proves its offset against converted, restricted and knot-refined copies of the two faces, and its bound leaves out the rounding those copies carry: a wall certified within `1e-7` whose faces are `2^-16` too far apart (review 1218zzDH, its second point).**
+- Input: two degree (1, 1) extrusions along `y = v`, clamped unit knots: the lower, read first, `xz` controls `(0.46875, 0)`, `(1.4687805185099023, 0)` over `u` in `[0, 1]`, outward -1; the upper `(-2^40, 2)`, `(2^40 + 67110913, 2)` over `u` in `[s, t]`, `s = 1/2 - 2^-16`, `t = s + 2^-41`, outward +1; depth 2, budgets `1e-5`, `1e-7`, `1e-4`.
+- Truth: the upper patch's left edge is at `x = 0.46875 - 2^-16` exactly (`67110913 = 2^26 + 2^11 + 1`), `2^-16` = 0.0000153 left of the lower moved 2 up, which starts at 0.46875: no bound under `2^-16` is true.
+- Pin (bbb1e5b47b, `solidcore-kernel` `surface/offset_wall.rs::offset_bound` through `patch`, `aligned`, `with_knots_of`): `Certified { thickness: 2, bound: 1.18e-14 }` lower first and `6.66e-15` upper first, at every budget: the restricted copy of the upper net rounds that control to 0.46875 (its coordinates are near `2^40`, ulp `2^-12`).
+- scx (PF5726): the proof reads each surface over its box as it is (`coincide::within_tolerance_over`, cells cut by `patch_on` at exact ends, rounding bounded; breaks in place of inserted knots), the target's form error added rounding up and the sum checked against the budget: Unproved at `1e-5` and `1e-7`; at `1e-4` Unproved or a bound at least `2^-16`.
+- Evidence: scx-bodyq `wall_read::a_target_read_over_part_of_its_net_spends_nothing_unbounded`, scx-nurbs-surface `coincide::proximity::tests::a_box_read_is_the_surfaces_own_patch_its_rounding_counted`; the pin's answers from a probe of `offset_relation` on the pair.
+- Seen: pin bbb1e5b47b.
