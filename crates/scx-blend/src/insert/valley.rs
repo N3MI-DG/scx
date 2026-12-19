@@ -622,10 +622,12 @@ impl Insert<'_> {
     }
 
     /// Where `id` is the common section of a lune with no face ([`ValleyMade::shared`]), the
-    /// gap a piece's use of it is fitted within: half the sections' width ([`shared_width`]:
-    /// the common section stands between the two) and the trace's tolerance `tol` (the
-    /// piece's surface about its own section), at most the resolution's zone, past which the
-    /// fit is refused by name. `None` for any other edge.
+    /// gap within which each piece's use of it, the piece's own rib's iso, is searched and
+    /// recorded ([`Insert::owe_between`], as a plain Join's second face is, row `PF115`): half
+    /// the sections' width ([`shared_width`]: the common section stands between the two) and
+    /// the trace's tolerance `tol` (the piece's surface about its own section), at most the
+    /// resolution's zone; a use proved past it is refused by name
+    /// ([`InsertError::Unbounded`]). `None` for any other edge.
     pub(super) fn shared_section(&self, id: EdgeId, tol: f64) -> Option<f64> {
         let v = self
             .valleys
@@ -648,8 +650,8 @@ impl Insert<'_> {
         let i = self.valley_made(f, k)?;
         let piece = usize::from(k == 0);
         // D64 for a whole lune: both pieces end on one common section, the ball's great arc
-        // from `w` to the shared foot, made the first time; each piece's use of it is fitted
-        // on its own surface, its gap recorded ([`Insert::shared_section`], t2 1218zzCV)
+        // from `w` to the shared foot, made the first time; each piece's use of it is its own
+        // rib's iso, its gap recorded ([`Insert::shared_section`], t2 1218zzCV)
         if let Some(v) = self.valleys.get(i)
             && let Some(at) = v.shared
         {

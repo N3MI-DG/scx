@@ -18438,7 +18438,10 @@ impl Insert<'_> {
                 continue;
             };
             let spline = matches!(curve, Curve::Nurbs(_));
-            let joined = self.joined.contains(&edge);
+            // a lune's common section ([`Insert::shared_section`]): each piece's use is its own
+            // rib's iso, held within half the sections' width and the tolerance of it
+            let shared = self.shared_section(edge, self.tol);
+            let joined = self.joined.contains(&edge) || shared.is_some();
             if e.accuracy().is_some() || !(spline || joined) {
                 continue;
             }
@@ -18456,7 +18459,11 @@ impl Insert<'_> {
                 if !own {
                     continue;
                 }
-                let reach = if joined { self.res.xsect() } else { zone };
+                let reach = match shared {
+                    Some(aim) => Length::from_mm(aim),
+                    None if joined => self.res.xsect(),
+                    None => zone,
+                };
                 // a Join's line or conic section, the first face's: on that face it is its
                 // own form, exact where made, but the second face ends on its own section,
                 // which meets it only within the reach where the two rounds' sections differ
@@ -21348,15 +21355,12 @@ impl Insert<'_> {
                     // is checked to ([`Insert::owe_between`]), not the pin's slip reach alone
                     let join = matches!(f.ends().get(k), Some(FaceEnd::Join { .. }));
                     let reach = slip_reach(join, res, tol);
-                    // D64 for a whole lune: the common section between the pieces' own, its
-                    // use fitted on this piece, its gap recorded (t2 1218zzCV)
-                    if let Some(aim) = self.shared_section(id, tol) {
-                        let (curve, _) = edge_curve(id).ok_or(InsertError::Rib { vertex: from })?;
-                        let (geom, bound) = on_net(f.surface(), curve, over, res, aim, budget, stop)
-                            .ok_or_else(|| InsertError::Side { edge: f.edge() })??;
-                        let mut u = EdgeUse::new(id, sense, geom);
-                        u.bound = bound;
-                        return Ok(vec![u]);
+                    // D64 for a whole lune: the common section between the pieces' own, each
+                    // piece ending on its own rib's iso, as a plain Join's second face does
+                    // (row PF115); its gap to the common section searched and recorded on the
+                    // use ([`Insert::owe_between`], t2 1218zzCV)
+                    if self.shared_section(id, tol).is_some() {
+                        return Ok(vec![EdgeUse::new(id, sense, pc(rib.on_blend(), over))]);
                     }
                     if let Some(got) =
                         against_rib(f, rib, edge_curve(id), res, (tol, reach), budget, stop)

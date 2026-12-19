@@ -4353,8 +4353,10 @@ impl NetFeet {
     /// Rail `j`'s pcurve over `over` on the net's stations: the traced rail's ends and knots
     /// (each side's derivative as the trace stored it, `C0` where the trace joined across a
     /// support's knot line) and a node at each of the net's knots outside its tangent closes,
-    /// the feet there and their derivative ([`Blend::feet_jet`], seeded on the traced rails),
-    /// less any whose foot is within the zone of a trace node's; the cubic Hermite through the
+    /// the feet there and their derivative ([`Blend::feet_jet`], seeded on the traced rails;
+    /// the traced rail's where the foot stands within the zone of a support's `C0` knot line,
+    /// [`near_kink`]), less any whose foot is within the zone of a trace node's; the cubic
+    /// Hermite through the
     /// nodes. So the pcurve passes through the feet the net's row passes through (the pin's uv
     /// curves on its stations, the rails' knots and the net's). `None` for a
     /// revolution net, a net with no knot inside `over`, or a traced rail that is no NURBS.
@@ -4460,11 +4462,31 @@ impl NetFeet {
                 _ => p == q,
             })
         };
+        // a net knot whose foot stands within the zone of a support's knot line where the
+        // support is no more than `C0` (a drafted wall's fit, G0 across its knots) reads the
+        // feet's derivative there as the traced rail does: that line is a place, and the
+        // feet's local rate within the zone of it is the fit's sub-resolution transition
+        // across it, not the rail's (row PF5338: the drafted ellipse's wall foot 7e-8 short
+        // of its knot line read `du/dt` 1.1786 against the rail's 1.0, and the Hermite
+        // carried it over its 7.8e-3 span, 2.05e-4 off the rail in `u`). The trace holds the
+        // rail within its tolerance across such a line, joined there or not; a joint's node
+        // is that node already ([`one_place`]-like above)
+        let traced_rate = |n: &mut FootNode| {
+            let p = Point2::new(at4(n.x, iu), at4(n.x, iv));
+            if surface.is_some_and(|s| near_kink(s, p, zone)) {
+                put(&mut n.below, rail.jet::<1>(n.t, Approach::Below).d[0]);
+                put(&mut n.above, rail.jet::<1>(n.t, Approach::Above).d[0]);
+            }
+        };
         nodes.extend(
             solved
                 .iter()
                 .filter(|n| over.min() < n.t && n.t < over.max() && !one_place(n))
-                .copied(),
+                .copied()
+                .map(|mut n| {
+                    traced_rate(&mut n);
+                    n
+                }),
         );
         nodes.sort_by(|a, b| a.t.total_cmp(&b.t));
         let at = |x: &[f64; 4], i: usize| x.get(i).copied().unwrap_or(0.0);
@@ -4494,6 +4516,41 @@ impl NetFeet {
             .and_then(|kv| NurbsCurve::new(kv, points, None).ok());
         Ok(curve.map(|c| Curve2::Nurbs(Arc::new(c))))
     }
+}
+
+/// The `k`th of `x`, 0 past its end.
+fn at4(x: [f64; 4], k: usize) -> f64 {
+    x.get(k).copied().unwrap_or(0.0)
+}
+
+/// Whether the point `p` of `surface` stands within `zone` (model units) of one of its
+/// interior knot lines across which it is no more than `C0` (a knot held `degree` times or
+/// more: its first partials differ on the line's two sides), read from `p` along the
+/// line's direction to the line: a G0 fit's knot line, whose transition within the zone is
+/// below the resolution ([`NetFeet::rail`]).
+fn near_kink(surface: &Surface, p: Point2, zone: f64) -> bool {
+    let Surface::Nurbs(n) = surface else {
+        return false;
+    };
+    [ParamAxis::U, ParamAxis::V].into_iter().any(|axis| {
+        let kv = n.knot_vector(axis);
+        let dom = kv.domain();
+        let all = kv.knots();
+        let c = if axis == ParamAxis::U { p.x } else { p.y };
+        all.iter().copied().any(|k| {
+            let inner = dom.min() < k && k < dom.max();
+            let mult = all.iter().filter(|&&kj| kj == k).count();
+            if !inner || mult < kv.degree() {
+                return false;
+            }
+            let on = if axis == ParamAxis::U {
+                Point2::new(k, p.y)
+            } else {
+                Point2::new(p.x, k)
+            };
+            (surface.point(on) - surface.point(p)).length() <= zone
+        })
+    })
 }
 
 /// One node of a rail's pcurve read off the traced rail ([`rail_breaks`]): its parameter, and
