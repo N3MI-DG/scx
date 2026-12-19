@@ -121,7 +121,10 @@ fn the_runner_passes_a_point_that_matches_and_regresses_one_that_does_not() {
         cube(
             "off",
             2.0,
-            cube_pin(2.0 * (9.0_f64 / 8.0).cbrt()),
+            Answer {
+                volume: Some(9.0),
+                ..cube_pin(2.0)
+            },
             Expect::Match,
         ),
     ]);

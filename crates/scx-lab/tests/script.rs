@@ -104,7 +104,7 @@ fn the_sphere_case_crosses_the_seam_where_it_says() {
     let src = include_str!("../cases/sphere_box_fillet.rhai");
     // the old drop-down's positions, as the angle and poles that give them at the default
     // sizes (w 6, d 4): the box turned by 360 - atan2(k d, w) degrees
-    let turn = |k: f64| 360.0 - (k * 4.0_f64).atan2(6.0).to_degrees();
+    let turn = |k: f64| 360.0 - scx_num::fmath::atan2(k * 4.0, 6.0).to_degrees();
     let at = |angle: f64, poles: &str| {
         let p: Point = [
             ("angle".to_string(), Value::Num(angle)),
