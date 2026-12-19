@@ -284,16 +284,18 @@ impl<const D: usize> NurbsSurface<D> {
     /// surface, its points, knots and periods as they are (row PF5638: a restriction run in
     /// the normal range). A polynomial surface is returned as it is; `None` where a weight or
     /// homogeneous coordinate does not scale exactly both ways (past the range, or into the
-    /// subnormal range).
+    /// subnormal range, or `exp` is `i64::MIN`).
     #[must_use]
     pub fn with_weights_scaled(&self, exp: i64) -> Option<Self> {
         use scx_num::rational::scale_by_pow2;
         let Some(r) = &self.rational else {
             return Some(self.clone());
         };
+        // `-i64::MIN` overflows; no such scale is exact anyway
+        let back = exp.checked_neg()?;
         let exact = |x: f64| {
             let y = scale_by_pow2(x, exp);
-            (y.is_finite() && scale_by_pow2(y, -exp) == x).then_some(y)
+            (y.is_finite() && scale_by_pow2(y, back) == x).then_some(y)
         };
         let mut fine = true;
         let mut scale = |x: f64| {
