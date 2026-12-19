@@ -139408,3 +139408,28 @@ Pin route (`crossing_loops::cut_passing_walls`, `cut_wall`; p1's crossing polish
     cylinder may be the wall kept in place. Its volume and soundness checks hold unchanged.
 - sampled: none. retries: none (one decided dispatch). slow-downs: a move whose touched faces have no crossing
   loops pays one loop check per face. Not measured against the pin.
+
+## PF5775 as built (12-19, area-torus-tangent-1): a box less a torus tangent to its bottom (#33647)
+
+Pin route (the exact pinch: its plane-torus section answers the tangent circle and the merge keeps the edge of four
+fins along the arc), evaluated and not ported. scx already opens a pinched plane-quadric wall as a mouth (PF2786,
+PF2787, ruling B of 12-12); the plane-torus pair was the one quadric pair outside that family, so stage 4 answered the
+tangent circle and the build kept an edge of four fins that is not the sole link between two parts. The contract
+that refuses such edges called the body broken; at dz 1e-6 scx refused `ThinnerThanResolution`. Built in scx's shape:
+- `scx_ssi::analytic::section::mouth::torus`: a plane square to the torus's axis (its lean over the tube's reach
+  under half the zone), the tube's top or bottom within the tolerance of it and dipping less than the zone: the mouth
+  is the two circles on the tube the zone off the plane, radii `R +- sqrt(r^2 - (r - zone + g)^2)`, each with its
+  `near` bound (`arc_off_torus`, an interval bound of the circle's distance from the tube).
+- `scx_boolean::mouth`: the plane-torus pair in `plane_and_quadric`, its `outward` (away from the core circle),
+  and `exact_circle_touch` for ruling B (an exact touch that is the sole link keeps the four-fin edge).
+- Tests: `sc_repin_c17_booleans::a_box_less_a_tangent_torus_opens_its_bottom_along_the_arc` (replaces the ignored
+  pin-shape test; dz 0, 1e-6, -1e-6, contract with four-fin edges refused, Full clean, one torus face against its
+  closed form within the edges' accuracy times the boundary, volume against the closed form within the `Opened`
+  records' bound) and `scx-ssi/tests/torus_mouth.rs` (circles against the closed form; no mouth past the zone or
+  leaning).
+- sampled: none. retries: none. pin-shape: the pin's face partition (tube split at its seam, the bottom in two by the
+  four-fin edge) is given up for scx's mouth (docs/12 `sub-resolution-wall-pinched-to-four-fins`, fifth input).
+- Op cost (instructions:u, P-core, best of 3, op less load; release): pin 2.975G / 2.941G / 7.944G at dz 0 / 1e-6 /
+  -1e-6; scx main 0.794G (four-fin body) / 0.678G (refused) / 0.810G (four-fin body); scx now Prove 1.613G / 0.934G /
+  0.928G, Sample 0.968G / 0.551G / 0.551G. slow-down against main 2.0x at dz 0, where the exact touch is held for the
+  sole-link check and the opening then built; scx stays 0.54x / 0.32x / 0.12x the pin.
