@@ -23,8 +23,11 @@
 
 use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
 use scx_curve::{AngleAxis, Curve2};
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::interval::Ivl;
+use scx_nurbs::Approach;
 use scx_surface::Surface;
+use scx_surface::patch::Patch;
 
 use super::Candidate;
 
@@ -148,21 +151,291 @@ fn edge_pcurve_iso(
     found
 }
 
-/// Row `PF5771`: [`iso`], where the edge's pcurve on `face` is a NURBS curve whose control
-/// points hold one parameter to a band, not one value (a fit's rounding: the twisted notch's
-/// bottom round, its rail on the screw-symmetric wall a line of constant profile parameter,
-/// recorded as a cubic whose points differ in their last bits). The curve lies in its control
-/// polygon's hull (positive weights), so on the support the edge lies between the iso lines at
-/// the band's ends: the foot crosses the edge only where its parameter is inside the band, and
-/// the gauge's sign is decided outside it. The parameter is the one of narrower band; `None`
-/// where [`iso`] reads no support in the face's own parameters or the pcurve is no NURBS curve.
+/// Row `PF5771`: a NURBS pcurve that holds one parameter to a band, not one value (a fit's
+/// rounding: the twisted notch's bottom round, its rail on the screw-symmetric wall a line of
+/// constant profile parameter, recorded as a cubic whose points differ in their last bits).
+/// Its other parameter is proved monotone along it, so the pcurve is a graph `held = f(other)`
+/// over [`Band::span`], and a foot crosses the edge where its held parameter crosses `f` of
+/// its other: the band itself only bounds `f`, and two feet inside it prove no side (t2
+/// 1218zzGM: a rail inside the band can cross the graph three times, or once far from where
+/// it enters the band).
+#[derive(Clone, Debug)]
+pub(super) struct Band {
+    /// The parameter held, `0` or `1`.
+    pub axis: usize,
+    /// The hull of the control points' values of it: the curve lies in it (positive weights).
+    pub at: Ivl,
+    /// The hull of the control points' values of the other parameter.
+    pub other: Ivl,
+    /// The values of the other parameter the finite pcurve certainly takes: those between its
+    /// two ends (it is continuous), each end enclosed.
+    pub span: Ivl,
+    /// The pcurve.
+    curve: Curve2,
+    /// Its interval.
+    interval: [f64; 2],
+    /// Whether the other parameter rises along it (else it falls), proved over its interval.
+    rising: bool,
+}
+
+/// How many halvings [`Band::held_over`] and [`Band::held_at`] take of the pcurve's interval:
+/// past the doubles' resolution of any interval in `[0, 1]`'s order.
+const GRAPH_HALVINGS: usize = 64;
+
+impl Band {
+    /// The band of `curve` over its `interval` ([`band_of`]): `None` where it holds neither
+    /// parameter to a band, its ends are not finite, or its other parameter is not proved
+    /// strictly monotone along it (its rate enclosed away from zero).
+    pub(super) fn of(curve: &Curve2, [s0, s1]: [f64; 2]) -> Option<Self> {
+        let (axis, at, other) = band_of(curve)?;
+        let pick = |p: scx_num::vector2d::Point2<Ivl>| if axis == 0 { p.y } else { p.x };
+        let (a, b) = (
+            pick(curve.point_over(Ivl::from(s0))),
+            pick(curve.point_over(Ivl::from(s1))),
+        );
+        let (lo, hi) = if a.mid() <= b.mid() { (a, b) } else { (b, a) };
+        if !(s0 < s1 && lo.hi < hi.lo) {
+            return None;
+        }
+        // monotone where its control points' other parameter steps one strict way (a
+        // polynomial B-spline's derivative is a positive sum of those steps)
+        let Curve2::Nurbs(n) = curve else {
+            return None;
+        };
+        if n.weights().is_some() {
+            return None;
+        }
+        let other_of = |q: &[f64; 2]| q.get(1 - axis).copied();
+        let steps: Option<Vec<f64>> = n
+            .points()
+            .windows(2)
+            .map(|w| Some(other_of(w.get(1)?)? - other_of(w.first()?)?))
+            .collect();
+        let steps = steps?;
+        let rising = if steps.iter().all(|&d| d > 0.0) {
+            true
+        } else if steps.iter().all(|&d| d < 0.0) {
+            false
+        } else {
+            return None;
+        };
+        Some(Self {
+            axis,
+            at,
+            other,
+            span: Ivl::new(lo.hi, hi.lo),
+            curve: curve.clone(),
+            interval: [s0, s1],
+            rising,
+        })
+    }
+
+    /// How far the band's whole width moves a point on `support`, enclosed from above: the
+    /// width times the support's largest rate along the band's parameter over the box the
+    /// pcurve lies in. `None` where the rate is not enclosed. The gate for reading the
+    /// pcurve as a graph at all: a near-iso line's rounding, not a slanted curve.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] where reading the support's pieces exhausts `budget`.
+    pub(super) fn moves(
+        &self,
+        support: &Surface,
+        budget: &mut Budget,
+    ) -> Result<Option<f64>, Exhausted> {
+        let (u, v) = if self.axis == 0 {
+            (self.at, self.other)
+        } else {
+            (self.other, self.at)
+        };
+        let Some(jet) = Patch::jet1_over_pieces(support, u, v, budget)? else {
+            return Ok(None);
+        };
+        let rate = if self.axis == 0 { jet.su } else { jet.sv };
+        let moved = (Ivl::from(self.at.hi - self.at.lo) * rate.norm()).hi;
+        Ok(moved.is_finite().then_some(moved))
+    }
+
+    /// Whether a foot whose other parameter is enclosed by `other` has a point of the finite
+    /// pcurve with that parameter: `other` lies in [`Band::span`].
+    pub(super) fn spans(&self, other: Ivl) -> bool {
+        self.span.lo <= other.lo && other.hi <= self.span.hi
+    }
+
+    /// The pcurve's other parameter at `s`, enclosed.
+    fn other_at(&self, s: f64) -> Ivl {
+        let p = self.curve.point_over(Ivl::from(s));
+        if self.axis == 0 { p.y } else { p.x }
+    }
+
+    /// The graph `f` and its rate `f'` (held over other) enclosed over the other parameter's
+    /// values `other`: the pcurve over the stretch of its interval whose other parameter
+    /// lies in `other` (found by halving, from outside), its held parameter and the ratio of
+    /// the two rates there. `None` where `other` is not within [`Band::span`] (no point of
+    /// the pcurve has it) or the rates are not enclosed.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] where the halvings exhaust `budget`.
+    pub(super) fn held_over(
+        &self,
+        other: Ivl,
+        budget: &mut Budget,
+    ) -> Result<Option<(Ivl, Ivl)>, Exhausted> {
+        if !self.spans(other) {
+            return Ok(None);
+        }
+        budget.charge(2)?;
+        // before: every point up to `s` has its other parameter short of `other`, in the
+        // pcurve's direction; after: every point from `s` on is past it
+        let before = |s: f64| {
+            let o = self.other_at(s);
+            if self.rising {
+                o.hi < other.lo
+            } else {
+                o.lo > other.hi
+            }
+        };
+        let after = |s: f64| {
+            let o = self.other_at(s);
+            if self.rising {
+                o.lo > other.hi
+            } else {
+                o.hi < other.lo
+            }
+        };
+        let [s0, s1] = self.interval;
+        let (mut a, mut b) = (s0, s1);
+        for _ in 0..GRAPH_HALVINGS {
+            let m = 0.5 * (a + b);
+            if !(a < m && m < b) {
+                break;
+            }
+            if before(m) {
+                a = m;
+            } else {
+                b = m;
+            }
+        }
+        let lo = a;
+        let (mut a, mut b) = (lo, s1);
+        for _ in 0..GRAPH_HALVINGS {
+            let m = 0.5 * (a + b);
+            if !(a < m && m < b) {
+                break;
+            }
+            if after(m) {
+                b = m;
+            } else {
+                a = m;
+            }
+        }
+        let jet = self
+            .curve
+            .jet_over::<Ivl, 1>(Ivl::new(lo, b), Approach::Above);
+        let (p, d) = (jet.point, jet.d[0]);
+        let (held, run, rate) = if self.axis == 0 {
+            (p.x, d.y, d.x)
+        } else {
+            (p.y, d.x, d.y)
+        };
+        if run.lo <= 0.0 && run.hi >= 0.0 {
+            return Ok(None);
+        }
+        let slope = rate / run;
+        Ok((held.is_finite() && slope.is_finite()).then_some((held, slope)))
+    }
+
+    /// The graph `f` at the other parameter's value `other` in `f64`, by halving the pcurve's
+    /// interval on its rounded points: the Sample arm's reading ([`super::sampled`]). `None`
+    /// where `other` is past the pcurve's ends.
+    pub(super) fn held_at(&self, other: f64) -> Option<f64> {
+        let [s0, s1] = self.interval;
+        let point = |s: f64| self.curve.point_over(s);
+        let pick = |p: scx_num::vector2d::Point2<f64>| {
+            if self.axis == 0 {
+                (p.x, p.y)
+            } else {
+                (p.y, p.x)
+            }
+        };
+        let ((_, o0), (_, o1)) = (pick(point(s0)), pick(point(s1)));
+        if !(o0.min(o1) <= other && other <= o0.max(o1)) {
+            return None;
+        }
+        let (mut a, mut b) = (s0, s1);
+        for _ in 0..GRAPH_HALVINGS {
+            let m = 0.5 * (a + b);
+            if !(a < m && m < b) {
+                break;
+            }
+            let (_, o) = pick(point(m));
+            if (o < other) == self.rising {
+                a = m;
+            } else {
+                b = m;
+            }
+        }
+        let (held, _) = pick(point(0.5 * (a + b)));
+        held.is_finite().then_some(held)
+    }
+
+    /// The held parameter less the graph over the foot's box `u` by `v`, enclosed: the
+    /// foot's side of the pcurve. `None` where the box's other parameter is not within the
+    /// span.
+    ///
+    /// # Errors
+    ///
+    /// As [`Band::held_over`].
+    pub(super) fn value_over(
+        &self,
+        u: Ivl,
+        v: Ivl,
+        budget: &mut Budget,
+    ) -> Result<Option<Ivl>, Exhausted> {
+        let (held, other) = if self.axis == 0 { (u, v) } else { (v, u) };
+        Ok(self
+            .held_over(other, budget)?
+            .map(|(f, _)| held - f)
+            .filter(|w| w.is_finite()))
+    }
+
+    /// Its rate along the rail over the sweep's box `u` by `v` with the parameters' rates
+    /// `du`, `dv` there, enclosed: `held' - f'(other) other'`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Band::held_over`].
+    pub(super) fn slope_over(
+        &self,
+        [u, v]: [Ivl; 2],
+        [du, dv]: [Ivl; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<Ivl>, Exhausted> {
+        let (other, dh, dother) = if self.axis == 0 {
+            (v, du, dv)
+        } else {
+            (u, dv, du)
+        };
+        Ok(self
+            .held_over(other, budget)?
+            .map(|(_, f)| dh - f * dother)
+            .filter(|w| w.is_finite()))
+    }
+}
+
+/// [`iso`], where the edge's pcurve on `face` is a NURBS curve whose control points hold one
+/// parameter to a [`Band`] and whose other parameter is monotone along it ([`Band::of`]). The
+/// caller takes it only where the band's whole width moves a point on the support by no more
+/// than the edge's accuracy, and reads the crossing on the graph, not the band. `None` where
+/// [`iso`] reads no support in the face's own parameters or the pcurve is no such curve.
 pub(super) fn iso_band(
     body: &Brep,
     face: FaceId,
     support: &Surface,
     c: &Candidate<'_>,
     continued: bool,
-) -> Option<(usize, Ivl)> {
+) -> Option<Band> {
     if !same_parameters(body, face, (support, continued)) {
         return None;
     }
@@ -177,18 +450,18 @@ pub(super) fn iso_band(
             if found.is_some() {
                 return None;
             }
-            let UseGeom::Pcurve { curve, .. } = u.geom() else {
+            let UseGeom::Pcurve { curve, interval } = u.geom() else {
                 return None;
             };
-            found = Some(band_of(curve)?);
+            found = Some(Band::of(curve, [interval.min(), interval.max()])?);
         }
     }
     found
 }
 
-/// The parameter of `curve`'s control points with the narrower hull, and that hull: a NURBS
-/// curve with positive weights lies in it.
-fn band_of(curve: &Curve2) -> Option<(usize, Ivl)> {
+/// The parameter of `curve`'s control points with the narrower hull, that hull and the other
+/// parameter's: a NURBS curve with positive weights lies in them.
+fn band_of(curve: &Curve2) -> Option<(usize, Ivl, Ivl)> {
     let Curve2::Nurbs(n) = curve else {
         return None;
     };
@@ -205,11 +478,14 @@ fn band_of(curve: &Curve2) -> Option<(usize, Ivl)> {
     };
     let (a, b) = (hull(0)?, hull(1)?);
     let pick = if a.hi - a.lo <= b.hi - b.lo {
-        (0, a)
+        (0, a, b)
     } else {
-        (1, b)
+        (1, b, a)
     };
-    (pick.1.lo.is_finite() && pick.1.hi.is_finite()).then_some(pick)
+    [pick.1, pick.2]
+        .iter()
+        .all(|h| h.lo.is_finite() && h.hi.is_finite())
+        .then_some(pick)
 }
 
 /// The parameter and value that `curve` holds constant, where it is a line of constant `u`
@@ -313,10 +589,58 @@ mod tests {
             [0.27, v],
         ]);
         assert_eq!(iso_of(&near), None);
-        let (axis, band) = band_of(&near).unwrap();
+        let (axis, band, _) = band_of(&near).unwrap();
         assert_eq!(axis, 1);
         assert_eq!((band.lo, band.hi), (v - 8e-16, v));
         let slanted = cubic(vec![[0.0, 0.0], [0.1, 0.4], [0.2, 0.8], [0.3, 1.2]]);
-        assert_eq!(band_of(&slanted).map(|(a, _)| a), Some(0));
+        assert_eq!(band_of(&slanted).map(|(a, _, _)| a), Some(0));
+    }
+
+    /// Row `PF5771` (t2 1218zzFY): the band a pcurve's control points hold is a crossing's
+    /// evidence only where it moves a point on the support by no more than the edge's
+    /// accuracy. t2's parallel miss: the seam `(s, 4s)` recorded as a cubic, whose narrower
+    /// band is all of `u` in `[0, 1]`, so a rail `(t, 4t + 0.2)` 0.0485 mm beside it stays in
+    /// the band and misses the edge. On a support whose rate along `u` is at least 1 the band
+    /// moves a point by at least 1 mm, far past any edge's accuracy: never read. The twisted
+    /// notch's near-iso cubic moves it by its last bits only. A foot is the pcurve's only
+    /// where its other parameter lies between the pcurve's ends.
+    #[test]
+    fn a_band_is_read_only_where_it_moves_a_point_within_the_edge_s_accuracy() {
+        let knots =
+            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let cubic =
+            |pts: Vec<[f64; 2]>| scx_nurbs::NurbsCurve::new(knots.clone(), pts, None).unwrap();
+        let band = |pts: Vec<[f64; 2]>| {
+            Band::of(&Curve2::Nurbs(std::sync::Arc::new(cubic(pts))), [0.0, 1.0]).unwrap()
+        };
+        let frame = scx_num::frame::Frame::new(
+            scx_num::vector3d::Point3::new(0.0, 0.0, 0.0),
+            scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let plane = Surface::Plane(scx_surface::Plane::new(frame));
+        let mut budget = Budget::unlimited();
+        let seam = band(vec![
+            [0.0, 0.0],
+            [1.0 / 3.0, 4.0 / 3.0],
+            [2.0 / 3.0, 8.0 / 3.0],
+            [1.0, 4.0],
+        ]);
+        assert_eq!(seam.axis, 0);
+        let moved = seam.moves(&plane, &mut budget).unwrap().unwrap();
+        assert!(moved >= 1.0, "{moved}");
+        let v = 0.136_452_356_050_144_33;
+        let near = band(vec![
+            [0.0, v],
+            [0.1, v - 6e-17],
+            [0.2, v - 8e-16],
+            [0.27, v],
+        ]);
+        let moved = near.moves(&plane, &mut budget).unwrap().unwrap();
+        assert!(moved < 1e-14, "{moved}");
+        // a transverse crossing at u 0.1 is the pcurve's; one at u 0.3, past its end, is not
+        assert!(near.spans(Ivl::new(0.1, 0.1 + 1e-9)));
+        assert!(!near.spans(Ivl::new(0.3, 0.3 + 1e-9)));
     }
 }

@@ -14,16 +14,18 @@ use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_make::{Path, PathFrame, Piece, Shape, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_ssi::SsiError;
 use scx_surface::blend::Section;
 
 fn rot(p: (f64, f64), deg: f64) -> Point2 {
@@ -136,13 +138,22 @@ fn cap_chain(b: &Brep, q: Point3) -> Vec<EdgeId> {
 }
 
 fn round_edges(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Blended, InsertError> {
+    round_edges_under(b, edges, r, Proofs::Prove)
+}
+
+fn round_edges_under(
+    b: &Brep,
+    edges: Vec<EdgeId>,
+    r: f64,
+    proofs: Proofs,
+) -> Result<Blended, InsertError> {
     let asks = vec![BlendAsk {
         edges,
         size: Size::Radius(Length::from_mm(r)),
         section: Section::Circle,
     }];
     let doc = Document::with_resolution(b.resolution());
-    let settings = Settings::new();
+    let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     blend_with(b, &asks, &BlendOptions::default(), &mut cx)
@@ -154,6 +165,25 @@ fn sound_volume(b: &Brep) -> f64 {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let report = scx_check::check(b, &mut cx, Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
+    // Solid reads the material sides only (t2 1218zzFY): no finding as well. Not clean: the
+    // check leaves each pair of a swept wall (a procedural face, the screw sweep) and a face it
+    // meets undecided, its intersector refusing procedural surfaces; nothing else is
+    // undecided. Gaps taken as recorded ([`scx_check::Findings::unchecked`]) are not claimed
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    let procedural = |u: &Undecided| {
+        matches!(
+            u,
+            Undecided::SsiRefused {
+                cause: SsiError::Procedural { .. },
+                ..
+            }
+        )
+    };
+    assert!(
+        report.undecided.iter().all(procedural),
+        "{:?}",
+        report.undecided
+    );
     let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());
     mass(
         b,
@@ -271,19 +301,22 @@ fn twisted_notch_bottoms_hold_their_screw_section() {
 /// wall edges beside it) rounded r1. The rails on the walls reach the smooth seam onto the
 /// bottom round partway and roll over onto it, as the pin's `ProcessRollOver` does: 41 faces,
 /// the cap round split at the pin's two vertices, its volume change the pin's
-/// ([`cap_round_as_the_pin_s`]).
+/// ([`cap_round_as_the_pin_s`]). Alike under Prove and Sample: the Sample arm reads the
+/// band's crossing at the rail's `f64` feet, outside the band only.
 #[test]
 fn twisted_notch_cap_rolls_over_onto_the_round() {
     let b = capped(60.0);
     let b = round(&b, &bottoms(), 1.0).unwrap().done.body;
-    let g = round_edges(&b, cap_chain(&b, CAP_PICK), 1.0)
-        .unwrap()
-        .done
-        .body;
-    assert_eq!(g.faces().count(), 41);
-    cap_round_as_the_pin_s(&b, &g, PIN_CAP_ROUND[0]);
-    for q in [V2, V3] {
-        assert!(has_vertex(&g, q, 1e-4), "no vertex at {q:?}");
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let g = round_edges_under(&b, cap_chain(&b, CAP_PICK), 1.0, proofs)
+            .unwrap()
+            .done
+            .body;
+        assert_eq!(g.faces().count(), 41, "{proofs:?}");
+        cap_round_as_the_pin_s(&b, &g, PIN_CAP_ROUND[0]);
+        for q in [V2, V3] {
+            assert!(has_vertex(&g, q, 1e-4), "{proofs:?}: no vertex at {q:?}");
+        }
     }
 }
 
