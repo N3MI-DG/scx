@@ -40,6 +40,7 @@ use crate::import::{GeomCause, Waits};
 
 mod breaks;
 pub(crate) mod circle;
+pub(crate) mod round_cone;
 mod swept;
 #[cfg(test)]
 mod swept_truth;
@@ -734,6 +735,35 @@ pub(crate) fn surface(
     rec: &mut Recognize<'_>,
 ) -> Result<(Surface, Option<Length>), NotMade> {
     cornered(s, rec, &[], None)
+}
+
+/// The surface of a face bounded by `bound` ([`cornered`]'s), where it is a cone within the
+/// accuracy of the cylinder of its frame and radius over the face, that cylinder (the pin's
+/// `swept::map_surface` with `round_cone`, #33979): the reading of the face's own surface, once
+/// any offset, trim or replica has composed on it, so the composed cone is what must stay
+/// within the accuracy. Decided up front from the bound, before the face is built. The
+/// cylinder's deviation is the cone's from the written surface plus the taper over the face,
+/// and the two together stay within the accuracy. `bound` is made only for a cone.
+pub(crate) fn face_surface<'b>(
+    s: &geom::Surface,
+    rec: &mut Recognize<'_>,
+    corners: &[Point3],
+    reach: Option<&Extent3d>,
+    bound: impl FnOnce() -> round_cone::FaceBound<'b>,
+) -> Result<(Surface, Option<Length>), NotMade> {
+    let (surf, dev) = cornered(s, rec, corners, reach)?;
+    let Surface::Cone(cone) = &surf else {
+        return Ok((surf, dev));
+    };
+    let before = dev.map_or(0.0, Length::mm);
+    let within = rec.accuracy.length().mm() - before;
+    Ok(match round_cone::cylinder(cone, &bound(), within) {
+        Some((cyl, taper)) => (
+            Surface::Cylinder(cyl),
+            Some(Length::from_mm(before + taper)),
+        ),
+        None => (surf, dev),
+    })
 }
 
 /// [`surface`] for a face whose vertices are `corners`: a spline side within the accuracy of

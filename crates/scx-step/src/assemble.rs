@@ -637,6 +637,15 @@ impl<'a> Assembler<'a> {
         points
     }
 
+    /// The curve the edge was read on and its interval on it, the curve running from the
+    /// edge's first vertex to its second over the interval.
+    pub fn edge_run(&self, edge: EdgeId) -> Option<(&Curve, Extent1d)> {
+        self.edges
+            .iter()
+            .find(|e| e.id == edge)
+            .map(|e| (&e.curve, e.interval))
+    }
+
     /// A box certified to hold every point of the edge: its curve's enclosure over its
     /// interval ([`Curve::enclose_over`]). `None` for an edge it does not hold or a box that
     /// is not finite.

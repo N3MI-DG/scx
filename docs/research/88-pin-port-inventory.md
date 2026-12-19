@@ -140264,3 +140264,39 @@ split every span to the resolution (137,437 spans tested to depth 11 at r 0.5, 9
   (t2's repro at a turn of 1e-3 and at a turn of 1 with amplitude 100: a span per break plus one, both ends within the
   error, weights at most 1.18), the bodyq trim test reads the error (0 for NURBS forms), the un-ignored leaning test.
 - sampled: none. retries: none. slow-downs: not measured (one `Arcs::bezier` call per arc in place of one call).
+
+## PF5836 as built (12-19, area-step-cone-cyl-1): a STEP cone a rounding error from its cylinder
+
+The pin's #33979 (#33823): a writer that rounds an axis-aligned face writes a `CONICAL_SURFACE` whose semi-angle is a
+rounding error from zero (3.49e-14 rad in a leadscrew file, 6.9e-13 in SolidCraft's own export). On main `scx-p21`
+refused every semi-angle at or under 1e-12 (`ConeShape`), so the whole solid was lost, as the pin's did before #33979.
+- `scx-p21` `part42::read`: a zero or tiny semi-angle is read as written (ISO 10303-42 rules only the radius); a size
+  at or past pi/2 - 1e-12 is still refused (the pin's `step/read.rs`).
+- `scx_step::geom::face_surface` (the pin's `map_surface` with `round_cone`): a face's surface is made by `cornered`,
+  and where it is a cone, `geom::round_cone::cylinder` reads it up front from the face's bound (before the face is
+  built) as the cylinder of the cone's frame and radius where the cone stays within the accuracy of it over the face:
+  `max |v - base| |tan a|` over the bound's points and each bound curve's height range (`Curve::ends_along`, in
+  place of the pin's `support_bound`), the cylinder being the cone's circle at `base`, the height of the face's range
+  nearest the frame's origin (the origin itself, the pin's law, wherever it lies within the range; scx's
+  `Surface::offset` of a cone moves its frame's origin along the normal off the face, where the pin's keeps the
+  basis's, so there the nearer end of the range stands for it: decision PF5836-1); a face of one loop winding half a turn or more round the axis is a cap to the apex and stays
+  the cone. The reading is of the face's own surface, so an `OFFSET_SURFACE` of a cone is tested as the composed cone
+  (the pin's `composed` rule) and a replica or trim in its frame. The accuracy is the build's recognition accuracy
+  (`feature_reach` of the allowance, the larger of the file's uncertainty and the zone): the same bound every SP2b
+  recognition uses, shared with any earlier deviation of the face's surface (the two summed stay within it); the
+  face is noted `Recognized` with that deviation.
+- `scx-cadir` keeps its cones (it reads `carriers::surface`, no face bound): the pin's `cones_as_stored`.
+- Pin answers (probe on `solidcraft_kernel_solidcore::step_import` + `measure`, every fix on, pin 6b3886e7c2):
+  band shoulder 3.49e-14 and 6.9e-13: closed, 4 faces, V 2261.946710584651; split shoulder: closed, 5 faces,
+  V 2261.9467105846516 (truth pi 36 20 = 2261.946710584651). At file uncertainty 1e-3: a 5e-5 V 2261.9467105846516
+  (cylinder), 2e-4 V 2262.323743596012, 1e-3 V 2263.8327140033734 (frustum closed forms).
+- Pictures: coord/pictures/PF5836/shaft-band.png, shaft-split.png, shallow-threshold.png.
+- tests: see the hand-back's parity table (pin's 4 topology tests + 1 geom + the record reader test ported; the 4
+  existing topology tests changed only for the `curves` field are covered by scx's own `geom` tests; SolidCraft's 2
+  step_in tests' kernel half in `tests/analytic.rs`).
+- sampled: none. retries: none (the reading is decided from the bound before the face is built; `None` keeps the
+  cone, no second attempt). slow-downs: not measured (STEP import is not a pin-cost op); added work is per face on a
+  cone only (the bound is built lazily): 9 points per edge use and one `ends_along` per edge (closed form for lines,
+  circles and ellipses, branch and bound for NURBS). pin-shape: the pin's sampled-point deviation plus winding test
+  ported as written, but for the base height (decision PF5836-1). forgone: none. splits: none (a zero angle was already its cylinder, deviation 0: the same law at
+  its limit). solidcore bugs: none.

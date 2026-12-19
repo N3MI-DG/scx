@@ -1531,8 +1531,9 @@ fn an_edge_of_no_length_is_refused() {
 
 // ---------------------------------------------------------------- SP2b: quadrics written as other kinds
 //
-// A cone written with a semi angle of zero never reaches the build: `scx-p21` refuses it as
-// `ConeShape`, so the angle-zero route is tested on `geom::surface` (geom.rs tests).
+// A cone written with a semi angle of zero is read as written (`scx-p21`, the pin's #33979) and
+// made as its cylinder (geom.rs tests); one a rounding error from zero is read as its cylinder
+// over its face (`geom::round_cone`, the shaft shoulder tests below).
 
 /// A cylinder body (radius 5, axis +z through (1, 2), height 0 to 10) whose side is written as
 /// the exact rational B-spline of the cylinder, `bump` added to one control point's x. Its
@@ -5212,5 +5213,184 @@ fn a_fin_on_a_moebius_bands_closing_rung_keeps_the_band_open() {
             matches!(e, Some(BuildError::NotOrientable { .. })),
             "C flipped {c_flip}: {e:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------- a cone a rounding error from its cylinder
+//
+// The pin's #33979 (SolidCraft's step_in tests, kernel half): a shaft whose shoulder is written
+// as a cone of semi-angle a rounding error from zero, read as the cylinder it is within the
+// file's accuracy over its face. The pin's answers (SolidCraft step_in tests at the pin): a
+// closed solid of 4 faces (5 for the split shoulder), volume pi r^2 20 within its tolerance.
+
+/// A shaft of radius `r` from z 0 to 20: a cylinder wall to z 10, then a shoulder written as
+/// a `CONICAL_SURFACE` of `semi_angle` at z 10, its top ring exactly on the cone (radius
+/// `r + 10 tan a` at z 20); with `split` the shoulder is two faces of one loop each (the lower
+/// half circle, the ruling up, the upper half circle back and the ruling down), else one band.
+/// The file's uncertainty is `uncertainty` mm.
+fn shaft(r: f64, semi_angle: f64, split: bool, uncertainty: f64) -> Exchange {
+    let r_top = r + 10.0 * fmath::tan(semi_angle);
+    let mut w = W::default();
+    let z = [0.0, 0.0, 1.0];
+    let x = [1.0, 0.0, 0.0];
+    let ring = |w: &mut W, r: f64, h: f64| {
+        let v = w.vertex([r, 0.0, h]);
+        let c = w.circle([0.0, 0.0, h], z, x, r);
+        w.add(format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)"))
+    };
+    let cone = |w: &mut W| {
+        let a = w.axis([0.0, 0.0, 10.0], z, x);
+        w.add(format!(
+            "CONICAL_SURFACE('',#{a},{},{})",
+            real(r),
+            real(semi_angle)
+        ))
+    };
+    let face = |w: &mut W, loops: &[&[(u64, bool)]], surface: u64| {
+        let bounds: Vec<u64> = loops
+            .iter()
+            .enumerate()
+            .map(|(k, l)| {
+                let oes: Vec<u64> = l.iter().map(|&(e, o)| w.oe(e, o)).collect();
+                w.bound(&oes, k == 0, true)
+            })
+            .collect();
+        w.face(&bounds, surface, true)
+    };
+    let c0 = ring(&mut w, r, 0.0);
+    let bottom = w.plane([0.0; 3], [0.0, 0.0, -1.0], x);
+    let a_wall = w.axis([0.0; 3], z, x);
+    let wall = w.add(format!("CYLINDRICAL_SURFACE('',#{a_wall},{})", real(r)));
+    let top = w.plane([0.0, 0.0, 20.0], z, x);
+    let faces = if split {
+        // Each shoulder ring split at angles 0 and pi into a half circle each way.
+        let halves = |w: &mut W, r: f64, h: f64| {
+            let (pe, pw) = ([r, 0.0, h], [-r, 0.0, h]);
+            let (ve, vw) = (w.vertex(pe), w.vertex(pw));
+            let c = w.circle([0.0, 0.0, h], z, x, r);
+            let east = w.add(format!("EDGE_CURVE('',#{ve},#{vw},#{c},.T.)"));
+            let west = w.add(format!("EDGE_CURVE('',#{vw},#{ve},#{c},.T.)"));
+            ((ve, pe), (vw, pw), east, west)
+        };
+        let (e1, w1, arc1_e, arc1_w) = halves(&mut w, r, 10.0);
+        let (e2, w2, arc2_e, arc2_w) = halves(&mut w, r_top, 20.0);
+        let rule_e = w.line_edge(e1, e2, true);
+        let rule_w = w.line_edge(w1, w2, true);
+        let (cone_a, cone_b) = (cone(&mut w), cone(&mut w));
+        vec![
+            face(&mut w, &[&[(c0, false)]], bottom),
+            face(
+                &mut w,
+                &[&[(c0, true)], &[(arc1_w, false), (arc1_e, false)]],
+                wall,
+            ),
+            face(
+                &mut w,
+                &[&[
+                    (arc1_e, true),
+                    (rule_w, true),
+                    (arc2_e, false),
+                    (rule_e, false),
+                ]],
+                cone_a,
+            ),
+            face(
+                &mut w,
+                &[&[
+                    (arc1_w, true),
+                    (rule_e, true),
+                    (arc2_w, false),
+                    (rule_w, false),
+                ]],
+                cone_b,
+            ),
+            face(&mut w, &[&[(arc2_e, true), (arc2_w, true)]], top),
+        ]
+    } else {
+        let c1 = ring(&mut w, r, 10.0);
+        let c2 = ring(&mut w, r_top, 20.0);
+        let shoulder = cone(&mut w);
+        vec![
+            face(&mut w, &[&[(c0, false)]], bottom),
+            face(&mut w, &[&[(c0, true)], &[(c1, false)]], wall),
+            face(&mut w, &[&[(c1, true)], &[(c2, false)]], shoulder),
+            face(&mut w, &[&[(c2, true)]], top),
+        ]
+    };
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('shaft',#{shell})"));
+    w.file_in(&[solid], uncertainty, false)
+}
+
+/// The faces of `b` on a cone, and those on a cylinder.
+fn cones_and_cylinders(b: &Built) -> [usize; 2] {
+    let on = |f: fn(&Surface) -> bool| b.body.faces().filter(|x| f(x.surface())).count();
+    [
+        on(|s| matches!(s, Surface::Cone(_))),
+        on(|s| matches!(s, Surface::Cylinder(_))),
+    ]
+}
+
+/// SolidCraft's `a_shaft_shoulder_cone_rounding_error_from_a_cylinder_imports_closed` (the
+/// pin's #33979), kernel half: a shoulder whose cone's semi-angle is a rounding error from
+/// zero (3.49e-14 rad as a leadscrew file writes it, 6.9e-13 as SolidCraft's own export does)
+/// is read as the cylinder it is, and the shaft closes with its volume of revolution, as the
+/// pin's 4 faces and pi r^2 20.
+#[test]
+fn a_shaft_shoulder_cone_rounding_error_from_a_cylinder_imports_closed() {
+    let r = 6.0;
+    for a in [3.49e-14, 6.9e-13] {
+        let b = built(&shaft(r, a, false, 1e-5));
+        assert_eq!(b.findings.class, Class::Solid, "{a}");
+        assert_eq!(counts(&b)[2], 4, "{a}");
+        assert_eq!(cones_and_cylinders(&b), [0, 2], "{a}");
+        near(vol(&b), PI * r * r * 20.0);
+        // The shoulder is a recognition: the cone, built on its cylinder within its taper.
+        let [rec] = b.recognized.as_slice() else {
+            panic!("{a}: {:?}", b.recognized)
+        };
+        assert!(rec.deviation.mm() <= 20.0 * a, "{a}: {:?}", rec.deviation);
+    }
+}
+
+/// SolidCraft's `a_shaft_shoulder_cone_split_in_two_imports_closed` (the pin's #33979), kernel
+/// half: the same shoulder written as two faces of one loop each, which wind nothing round the
+/// axis, reads as two faces on the cylinder; the shaft closes with the pin's 5 faces and
+/// volume.
+#[test]
+fn a_shaft_shoulder_cone_split_in_two_imports_closed() {
+    let r = 6.0;
+    for a in [3.49e-14, 6.9e-13] {
+        let b = built(&shaft(r, a, true, 1e-5));
+        assert_eq!(b.findings.class, Class::Solid, "{a}");
+        assert_eq!(counts(&b)[2], 5, "{a}");
+        assert_eq!(cones_and_cylinders(&b), [0, 3], "{a}");
+        near(vol(&b), PI * r * r * 20.0);
+    }
+}
+
+/// A real shallow shoulder just past the accuracy stays the cone it is: at a file uncertainty
+/// of 1e-3 mm the shoulder's taper over its 10 mm is `10 tan a`, so a semi-angle of 0.5e-4
+/// (taper 5e-4) reads as the cylinder and one of 2e-4 (taper 2e-3, twice the accuracy) is
+/// kept, with the volume of its frustum, `pi h (r^2 + r R + R^2) / 3`, on the wall's
+/// `pi r^2 10` (the pin's threshold cases, `a_cone_rounding_error_from_a_cylinder...`).
+#[test]
+fn a_shallow_shoulder_just_past_the_accuracy_stays_a_cone_with_its_frustum_volume() {
+    let r = 6.0;
+    for (a, cone) in [(0.5e-4, false), (2e-4, true), (1e-3, true)] {
+        let b = built(&shaft(r, a, false, 1e-3));
+        assert_eq!(b.findings.class, Class::Solid, "{a}");
+        let want = if cone { [1, 1] } else { [0, 2] };
+        assert_eq!(cones_and_cylinders(&b), want, "{a}");
+        let big = r + 10.0 * fmath::tan(a);
+        let frustum = PI * 10.0 * (r * r + r * big + big * big) / 3.0;
+        let v = vol(&b);
+        if cone {
+            near(v, PI * r * r * 10.0 + frustum);
+        } else {
+            // The cylinder within the taper: the volume within the band the taper sweeps.
+            let band = 2.0 * PI * r * 10.0 * 10.0 * fmath::tan(a);
+            assert!((v - PI * r * r * 20.0).abs() <= band, "{a}: {v}");
+        }
     }
 }

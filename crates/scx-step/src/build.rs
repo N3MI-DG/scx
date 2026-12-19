@@ -1667,7 +1667,21 @@ impl Reading<'_> {
             None
         };
         // A spindle torus is the part its face is on: made once the face's edges are read.
-        let alone = match geom::cornered(read, rec, &corners, reach.as_ref()) {
+        // The face's bound, for a face on a cone that may be its cylinder ([`geom::face_surface`]).
+        let bound = || {
+            let mut bound = geom::round_cone::FaceBound::default();
+            for l in &loops {
+                bound.add_loop(l.uses.iter().filter_map(|&(e, sense)| {
+                    let (curve, over) = self.asm.edge_run(e)?;
+                    Some((curve, over, sense == Sense::Forward))
+                }));
+            }
+            bound
+                .points
+                .extend(points.iter().filter_map(|&v| self.asm.vertex_point(v)));
+            bound
+        };
+        let alone = match geom::face_surface(read, rec, &corners, reach.as_ref(), bound) {
             Err(n) if geom::sided(read) => Err(n),
             m => Ok(m.map_err(|n| made(surface, n))?),
         };
