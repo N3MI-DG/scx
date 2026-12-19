@@ -1476,6 +1476,10 @@ fn break_through(
         distances: crate::delete::Distances::Automatic,
     };
     let drafted: BTreeSet<FaceId> = moves.iter().map(|(f, _)| *f).collect();
+    // Each face of the replaced body keeps the same vertices and grown
+    // box throughout. Read each once, on first use, in the body's order.
+    let mut others: Vec<_> = new.faces().map(|g| (g, None, None)).collect();
+    let mut last = vec![None; new.vertex_slots()];
     for &(d, mv) in moves {
         let df = new.face(d).ok_or(LocalRefusal::NoFace(d))?;
         let near = face_vertices(new, d);
@@ -1486,24 +1490,35 @@ fn break_through(
             .surface()
             .clone();
         let signs = (out_sign(old, d)?, out_sign(new, d)?);
-        for g in new.faces() {
+        // The band test at a vertex depends on d and the point, not on
+        // which incident face supplied it. Reuse a negative answer only
+        // where every inversion is closed form and charges no budget.
+        let seen = if is_analytic(&old_surface)
+            && is_analytic(df.surface())
+            && caps.iter().all(is_analytic)
+        {
+            last.as_mut_slice()
+        } else {
+            &mut []
+        };
+        for (g, vertices, bounds) in &mut others {
             let gid = g.id();
             // a pair of drafted faces is checked once
             if gid == d || (drafted.contains(&gid) && gid < d) {
                 continue;
             }
-            let verts = face_vertices(new, gid);
+            let verts = vertices.get_or_insert_with(|| face_vertices(new, gid));
             if !verts.is_disjoint(&near) {
                 continue;
             }
             work.stop.check().map_err(|_| LocalError::Stopped)?;
-            let gbox = g.bounding_box();
+            let gbox = *bounds.get_or_insert_with(|| g.bounding_box());
             let meet = match (dbox, gbox) {
                 (Some(a), Some(b)) => a.intersect(b).is_some(),
                 _ => true,
             };
             if (meet && sections_meet(&mut work, d, gid)?)
-                || in_band(&mut work, d, &old_surface, signs, gid, &verts, caps)?
+                || in_band(&mut work, d, &old_surface, signs, (gid, verts), caps, seen)?
             {
                 // the refusal's point, read only once it is certain (no work on a draft that
                 // builds)
@@ -1831,19 +1846,24 @@ fn in_band(
     d: FaceId,
     old: &Surface,
     signs: (f64, f64),
-    g: FaceId,
-    verts: &BTreeSet<VertexId>,
+    (g, verts): (FaceId, &BTreeSet<VertexId>),
     caps: &[Surface],
+    seen: &mut [Option<FaceId>],
 ) -> Result<bool, LocalError> {
     let body = work.body;
-    let points: Vec<Point3> = verts
-        .iter()
-        .filter_map(|v| body.vertex(*v).map(scx_brep::Vertex::point))
-        .collect();
     // A vertex on a face the crossing resolution rebuilt lies on the band's cap, not
     // strictly inside it: that face's loops now bound it as the stretches do.
-    let mut capped = Vec::with_capacity(points.len());
-    for q in points {
+    let mut capped = Vec::new();
+    for &v in verts {
+        if seen
+            .get_mut(v.index())
+            .is_some_and(|last| last.replace(d) == Some(d))
+        {
+            continue;
+        }
+        let Some(q) = body.vertex(v).map(scx_brep::Vertex::point) else {
+            continue;
+        };
         let mut on_cap = false;
         for s in caps {
             if work.foot(s, q)?.1 <= work.tol {
@@ -1865,11 +1885,7 @@ fn in_band(
             points.push(gf.surface().point(b.mid()));
         }
     }
-    let new = body
-        .face(d)
-        .ok_or(LocalRefusal::NoFace(d))?
-        .surface()
-        .clone();
+    let new = body.face(d).ok_or(LocalRefusal::NoFace(d))?.surface();
     let tol = work.tol;
     for q in points {
         let side = |work: &mut Work<'_, '_>, s: &Surface, sign: f64| {
@@ -1880,7 +1896,7 @@ fn in_band(
             Ok::<(f64, Point2), LocalError>(((q - s.point(uv)).dot(n) * sign, uv))
         };
         let (a, _) = side(work, old, signs.0)?;
-        let (b, uv) = side(work, &new, signs.1)?;
+        let (b, uv) = side(work, new, signs.1)?;
         if a.abs() > tol && b.abs() > tol && a.signum() != b.signum() {
             let face = body.face(d).ok_or(LocalRefusal::NoFace(d))?;
             if matches!(face.contains_uv(uv), Some(UvSide::Inside | UvSide::Near)) {
