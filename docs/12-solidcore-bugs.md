@@ -4782,6 +4782,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: `PF4587` slice 2 (t2 1218zz18). Evidence: scx-bodyq `tests/wall_read.rs` `a_cone_read_past_the_others_apex_is_not_an_offset_wall`; scx-make `tests/wall_of_revolved_cones.rs` `a_wall_running_past_the_inner_cones_apex_is_not_an_offset_wall`.
 - Seen: pin 6ead6f50ca.
 
+### `offset-wall-definition-past-its-proofs`
+
+**solidcore's offset relation reads a sheet's definition as the wall's thickness wherever the sheet's base is proved the other face's surface over their overlap only, whatever part of the base the sheet is over; and its map orientation multiplies the two slopes, which underflows.**
+
+- Input (review 1218zzCJ, t2's probe): degree (1, 1) surfaces extruded along y from 0 to 1: `A` over u in [0, 1] with (x, z) columns (0, 0), (1, 0); `B` over u in [0, 2] (knots 0, 0, 1, 2, 2) with (0, 0), (1, 0), (1.15, 0.015). The sheet `B + 2 N` over u in [1.1, 1.9] (the tilted part), `A` over the x span it projects to (0.815993 to 0.935993); estimate 2, budget 0.04. Second: one bilinear unit square written over [0, 2^300]^2 and over [0, 2^-300]^2.
+- Truth (closed form): the identity of `B` and `A` holds for u in [0, 1] only; the sheet's points lie 2 from the tilted part, and 1.99382 (at u 1.25) to 2.00132 (at 1.75) from `A`: no exact wall 2. The square's map is a positive scaling by 2^-600 and keeps the orientation.
+- solidcore (pin bbb1e5b47b, `surface::offset_wall::one_surface_sense` and `defined_thickness`, read, not run): `certify_nurbs_full_coincidence_map(.., false)` proves the overlap's identity with the overhangs apart, and `defined_thickness` takes `|d|` = 2 with no look at the boxes the faces use. `AffineMap::keeps_orientation` reads `au * av > 0`, 0 for the square one way (both slopes 2^-600): turning.
+- scx: `one_surface_sense` asks both used boxes to lie in the proved overlap (`Coincidence::covers_in_a`/`covers_in_b`, its ends rounded inward), the sheet's box carried into its base through the definition's flips: `Unproved` both ways; `B` run on flat to (2, 0) under a unit-box sheet stays Exact 2. scx's own `Offset::regular_on` may prove the fold over a part of the fitted box: `definition` also asks the face's box inside the fold-checked box and the fit's, the check not on a face's part only (a parabolic cylinder's sheet 1 into its hollow, checked over u in [0, 0.15], read over the unit square: `Unproved`, not Exact 1 where a point lies 0.866 from the base). `keeps_orientation` compares the slopes' signs.
+- Row: `PF4587` slice 3a (t2 1218zzCJ). Evidence: scx-bodyq `tests/wall_read.rs` `a_sheet_over_its_bases_part_past_the_other_face_is_not_its_offset`, `a_sheet_proved_free_of_folds_over_part_of_its_box_is_no_wall_past_it`; scx-nurbs-surface coincide tests `a_maps_orientation_is_read_from_its_slopes_signs_at_any_scale`, `an_identity_covers_only_the_overlap_it_is_proved_on`.
+- Seen: pin bbb1e5b47b.
+
 ### `chamfer-boss-flush-with-end-refused`
 
 **solidcore refuses an equal chamfer of a block's top edge whose band runs under a box boss standing on the top with a side flush with the block's end face; it builds the same chamfer with the boss anywhere else along the edge. scx builds it.**

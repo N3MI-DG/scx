@@ -179,6 +179,98 @@ fn all_eight_dihedral_orientations_and_affine_domains_certify_exact_identity() {
     }
 }
 
+/// The proved map's orientation (the pin's `AffineMap::keeps_orientation`, which its wall
+/// relation reads as the two surfaces' normal sense): each reversal of a direction and the swap
+/// of the two turns the normal, so the map keeps it exactly where an even number of them were
+/// made. Truth: `A_u x A_v` changes sign under each.
+#[test]
+fn a_maps_orientation_is_kept_exactly_where_the_normal_runs_the_same_way() {
+    let a = wavy_cubic_nurb().expect("surface");
+    for swap_uv in [false, true] {
+        for flip_u in [false, true] {
+            for flip_v in [false, true] {
+                let b = transform_nurb_dihedral(&a, swap_uv, flip_u, flip_v, 2.5, 3.0, 0.5, -7.0)
+                    .expect("surface");
+                let at = format!("swap_uv={swap_uv} flip_u={flip_u} flip_v={flip_v}");
+                let Some(proved) = full(&a, &b, true) else {
+                    panic!("not proved: {at}");
+                };
+                assert_eq!(
+                    proved.map.keeps_orientation(),
+                    !(swap_uv ^ flip_u ^ flip_v),
+                    "{at}"
+                );
+            }
+        }
+    }
+}
+
+/// Ours (review 1218zzCJ, its third hold): the map's orientation from its slopes' signs, not
+/// their product. One bilinear unit square written over `[0, 2^300]^2` and over
+/// `[0, 2^-300]^2`: the map one way has both slopes `2^-600`, whose product rounds to zero;
+/// it keeps the orientation both ways. Truth: the map is `(u, v) -> (u, v) 2^-600`, a positive
+/// scaling.
+#[test]
+fn a_maps_orientation_is_read_from_its_slopes_signs_at_any_scale() {
+    let square = |side: f64| {
+        let pts = vec![
+            vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        ];
+        let k = vec![0.0, 0.0, side, side];
+        make_nurb(1, 1, k.clone(), k, &pts).expect("surface")
+    };
+    // 2^300 and 2^-300, exactly: their biased exponents
+    let two_to = |e: u64| f64::from_bits(e << 52);
+    let (big, small) = (square(two_to(1023 + 300)), square(two_to(1023 - 300)));
+    for (a, b) in [(&big, &small), (&small, &big)] {
+        let proved = full(a, b, false).expect("one surface");
+        assert!(proved.map.keeps_orientation(), "{:?}", proved.map);
+    }
+}
+
+/// Ours (review 1218zzCJ, its first hold): the overlap an identity is proved on, in each
+/// surface's parameters, rounded inward. `B` runs flat from `x` = 0 to 1 as `A` does, then on
+/// to (1.15, 0.015) over `u` in [1, 2]: proved one surface over `u` in [0, 1] only, so a box
+/// of `B` past 1 is not covered, `A`'s unit box and `B`'s are.
+#[test]
+fn an_identity_covers_only_the_overlap_it_is_proved_on() {
+    let extruded = |knots: Vec<f64>, xz: &[[f64; 2]]| {
+        let rows: Vec<Vec<[f64; 3]>> = xz
+            .iter()
+            .map(|&[x, z]| vec![[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        make_nurb(1, 1, knots, vec![0.0, 0.0, 1.0, 1.0], &rows).expect("surface")
+    };
+    let a = extruded(vec![0.0, 0.0, 1.0, 1.0], &[[0.0, 0.0], [1.0, 0.0]]);
+    let b = extruded(
+        vec![0.0, 0.0, 1.0, 2.0, 2.0],
+        &[[0.0, 0.0], [1.0, 0.0], [1.15, 0.015]],
+    );
+    let proved = full(&b, &a, false).expect("one surface where both are");
+    assert!(!proved.covers_all_a);
+    assert_eq!(proved.inside, Some([[0.0, 1.0, 0.0, 1.0]; 2]));
+    assert!(proved.covers_in_a([0.0, 1.0, 0.0, 1.0]));
+    assert!(proved.covers_in_b([0.0, 1.0, 0.0, 1.0]));
+    assert!(!proved.covers_in_a([1.1, 1.9, 0.0, 1.0]));
+    assert!(!proved.covers_in_a([0.5, 1.0 + f64::EPSILON, 0.0, 1.0]));
+}
+
+/// Ours: an exact end rounded inward, never outward. `1/10` lies between two doubles; the
+/// double nearest it, 0.1, lies above it, so it is the least at or above and its neighbour
+/// below the most at or below. An end that is a double is itself both ways.
+#[test]
+fn an_exact_end_is_rounded_to_the_double_on_its_side() {
+    let tenth = Rational::one()
+        .checked_div(&Rational::from_u128(10))
+        .expect("1/10");
+    assert_eq!(rounded(&tenth, true), Some(0.1));
+    assert_eq!(rounded(&tenth, false), Some(0.1_f64.next_down()));
+    let half = exact(0.5).expect("1/2");
+    assert_eq!(rounded(&half, true), Some(0.5));
+    assert_eq!(rounded(&half, false), Some(0.5));
+}
+
 #[test]
 fn rational_scaled_weights_degree_elevated_and_swapped_certifies_exact_identity() {
     // Exact dyadic rational bicubic (degree 3 -> 4 elevation uses exact 1/4, 2/4, 3/4).

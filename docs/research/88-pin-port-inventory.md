@@ -138798,3 +138798,59 @@ Pin #30288: a loop's area and centre are summed about its first point when it li
   (pin refuses); -4.99e-6, -5.01e-6, -7e-6 (pin builds; scx refuses today, row PF5694) may build only with each made
   face agreeing with its definition (a sphere face only for a sphere record, and a sphere record only on a sphere face).
   retries: none. slow-downs: none. splits: none.
+
+## PF4587 slice 3a as built (12-19, area-mid-wall-5): the wall relation by definition
+
+- `offset_relation` now takes the pin's three routes in its order: the closed form (unchanged, `closed_form` over
+  the patches), then, where neither face's kept bound is only stated, the definition route, then `Unproved` where
+  the pin would run its proof (slice 3b: `offset_bound`, `patch`, `knots_to_add`, `aligned`, `with_knots_of`,
+  `certify_nurbs_within_tolerance`, `sheet_offset_bound`, ops `offset_sheet_bound`).
+- Mapping:
+  - `surface::offset_wall::kept_bound_proved -> scx_bodyq::wall_read::kept_bound_proved` (whole: a procedural net
+    fitted under `Proofs::Defer`, `NetProof::Deferred`, is the pin's "Certify geometry off").
+  - `surface::offset_wall::prove_kept_bound`: not needed. It proves a Defer-built net in place; Defer is being
+    removed (Brett 12-17) and nothing new is built on it. A deferred kept bound reads `Unproved`.
+  - `surface::offset_wall::definition -> wall_read::definition` (whole, plus: only an unplaced `Offset` whose fold
+    check is `Fold::Clear`; the pin's certified sheets are fold-proved by construction, and a placed sheet is the
+    image of the offset, not an offset of the other face).
+  - `surface::offset_wall::one_surface_sense -> wall_read::one_surface_sense` (whole: exact forms, a NURBS surface or
+    a procedural exact net, through `scx_nurbs_surface::coincide::full`; one record is one surface, sense +1).
+  - `surface::offset_wall::defined_thickness`, `agreed -> wall_read::{defined_thickness, agreed}` (whole).
+  - `surface::bspline_coincide::AffineMap::keeps_orientation -> scx_nurbs_surface::coincide::AffineMap::keeps_orientation` (whole).
+  - `surface::bspline_coincide::certify_nurbs_full_coincidence_map`: duplicate of `coincide::full` (its
+    `Coincidence::map`).
+- pin-shape: the bound of a defined wall is the two nets' kept bounds (`NetProof` Certified or Unproven bound), as
+  the pin adds `certified_bound`s. In scx a procedural face's points are its definition, so the true bound of
+  `|d|` there is 0; the pin's sum is kept (a looser true bound) until the faces' consumers are known to read the
+  definition everywhere.
+- Not covered: analytic bases (no exact whole-domain form is taken here; scx builds an analytic surface's offset in
+  closed form, which the closed-form route reads), procedural bases with no exact net other than the same record.
+- Tests: scx-bodyq `tests/wall_read.rs` `two_sheets_on_one_base_take_their_sense_from_the_bases_proof_not_from_the_reading`
+  (pin's, sheets are true `Offset`s here), `a_sheet_on_the_other_faces_surface_is_its_distance_from_it` (new),
+  `a_sheet_whose_kept_bound_is_only_stated_is_not_an_offset_wall` (pin's, without the in-place proof),
+  `a_definition_whose_bound_passes_the_budget_proves_nothing` (pin's, the bound the fit's); in-module
+  `definition_thicknesses_are_taken_only_when_they_agree_with_each_other_and_the_reading` (pin's);
+  scx-nurbs-surface `a_maps_orientation_is_kept_exactly_where_the_normal_runs_the_same_way` (new).
+- sampled: none new (WallReading 207 unchanged, pending). retries: none. slow-downs: a pair the closed form does not
+  read and with an offset sheet runs up to three exact coincidence proofs (`coincide::full`); not measured (no pin
+  recorder case for offset_wall).
+
+## PF4587 slice 3a fixes as built (12-19, area-mid-wall-6): a definition only over the boxes its proofs cover
+
+t2's hold 1218zzCJ on slice 3a: three fixes, no new route.
+- `scx_bodyq::wall_read::definition` takes the side (not only its surface): the side's box must lie in the offset's fit
+  box (`Offset::over`) and its fold-checked box (`Offset::regular`), the check not on a face's part only
+  (`Offset::on_region` false), as `scx_surface::offset`'s `folded` asks; it gives the box carried into the base through
+  the definition's flips.
+- `one_surface_sense` takes the two used boxes and asks both inside the proved overlap: `coincide::Coincidence` carries
+  `inside`, the exact overlap in each surface's parameters with every end rounded inward (`covers_in_a`,
+  `covers_in_b`), so a box is never taken past the exact overlap. The pin asks neither (docs/12
+  `offset-wall-definition-past-its-proofs`).
+- `AffineMap::keeps_orientation` compares the two slopes' signs (their product underflows at 2^-600).
+- tests: scx-bodyq `a_sheet_over_its_bases_part_past_the_other_face_is_not_its_offset` (t2's reproducer both orders,
+  and its flat-run-on control Exact 2), `a_sheet_proved_free_of_folds_over_part_of_its_box_is_no_wall_past_it` (t2's
+  parabolic cylinder; the checked part Exact 1; a face-region check `Unproved`); scx-nurbs-surface
+  `a_maps_orientation_is_read_from_its_slopes_signs_at_any_scale`, `an_identity_covers_only_the_overlap_it_is_proved_on`,
+  `an_exact_end_is_rounded_to_the_double_on_its_side`.
+- sampled: none. retries: none. slow-downs: none added (a few comparisons; up to 8+8 exact comparisons per rounded
+  end, once per certified coincidence).

@@ -36,7 +36,7 @@
 //! | a refused search or evaluation is no ball (`Err(_) => None`) | a search that does not settle ([`BodyqUnsupported::NotSettled`]) is no ball at that point, as is a point with no normal (a pole); any other refusal is the pair's ([`offset_walls`] lists it); the budget running out and cancelling stop the whole reading |
 //! | `NotConverged` past [`MAX_BALL_STEPS`] | [`BodyqUnsupported::NotSettled`]: the point's, never the budget's |
 //! | `analytic_wall`: parallel within the kernel's angle, on one line within the zone | one line within the body's coincidence over the wall's span ([`Near`]), as [`crate::face_pair`] reads walls |
-//! | `offset_relation`: closed form, by definition, or by proof (`certified_offset`) | the closed form, its thickness and bound read over the two patches, not at the frames' origins (docs/12 `offset-bound-at-origins`); cones along their physical axes (frame z times sense) and only where every point of both patches has its foot on the other's nappe, else [`Relation::Unproved`] (docs/12 `offset-bound-past-the-apex`); the definition and proof routes are slice 3 (PF4587): [`Relation::Unproved`] there |
+//! | `offset_relation`: closed form, by definition, or by proof (`certified_offset`) | the closed form, its thickness and bound read over the two patches, not at the frames' origins (docs/12 `offset-bound-at-origins`); cones along their physical axes (frame z times sense) and only where every point of both patches has its foot on the other's nappe, else [`Relation::Unproved`] (docs/12 `offset-bound-past-the-apex`); by definition as the pin (an offset sheet of the other face's surface, or two of one base, the sense from the bases' proved coincidence map), its bound the nets' kept bounds; a sheet must be proved free of folds and not placed ([`definition`]); a deferred net's bound is not proved and no `prove_kept_bound` is ported (Defer is being removed): [`Relation::Unproved`]; the proof route is slice 3b (PF4587): [`Relation::Unproved`] there |
 //! | `point_on_face(.., tolerance)`: the drop within `tolerance`, classified face, edge or vertex within `tolerance` | [`on_face_within`]: the foot within it, inside the face's loops or within it of one of the face's edges, a collapsed edge read as its vertex |
 //! | `wall_holds`, `offset_wall_holds` (ops: record indices) | [`offset_wall_holds`] on face ids |
 //! | `offset_walls`: record indices, a refusal as its words | [`offset_walls`]: indices into the caller's faces, a refusal as its typed error |
@@ -52,10 +52,12 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::invert::Foot;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_nurbs_surface::{NurbsSurface, coincide};
+use scx_surface::{Definition, Fold, NetProof, Offset, Surface};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::face_pair::material_sense;
@@ -392,8 +394,9 @@ pub fn medial_ball(
 #[non_exhaustive]
 pub enum Relation {
     /// The second face is the first's offset by `thickness` into the material, in closed
-    /// form: the wall is `thickness ± bound` thick everywhere, `bound` how far from exactly
-    /// aligned the two lie over the wall (0 for faces aligned exactly).
+    /// form or by definition: the wall is `thickness ± bound` thick everywhere, `bound` how
+    /// far from exactly aligned the two lie over the wall (0 for faces aligned exactly), or
+    /// the bounds the faces' nets keep from their definitions.
     Exact {
         /// The wall's thickness.
         thickness: f64,
@@ -687,13 +690,23 @@ fn patches(a: &Side<'_>, b: &Side<'_>) -> Option<Extent3d> {
     d.is_finite().then_some(both)
 }
 
-/// Whether the wall between `a` and `b` is an offset wall in closed form (the pin's
-/// `offset_relation`, its analytic route): `thickness` is the wall's thickness as its balls
-/// read it; the closed form replaces it, taken only within `budget` of it and with its
-/// bound within `budget`. The closed form and its bound are read over the two patches
-/// (their certified box, [`analytic_wall`]), not at the surfaces' origins. Analytic surfaces
-/// are aligned as `coincidence` over the wall's span reads them. Every other pair is
-/// [`Relation::Unproved`] (the definition and proof routes: PF4587 slice 3).
+/// Whether the wall between `a` and `b` is an offset wall, and how that is known (the pin's
+/// `offset_relation`): in closed form, or by definition. `thickness` is the wall's thickness
+/// as its balls read it; an exact thickness replaces it, taken only within `budget` of it
+/// (and the definitions' bounds), with its bound within `budget`, so a relation never names
+/// a wall other than the one the balls found.
+///
+/// - **Closed form** ([`analytic_wall`]): planes, cylinders, cones, spheres and tori, the
+///   closed form and its bound read over the two patches (their certified box), not at the
+///   surfaces' origins; analytic surfaces are aligned as `coincidence` over the wall's span
+///   reads them. A pair the closed form reads is answered there.
+/// - **By definition** ([`defined_thickness`]): one face an offset of the other's surface, or
+///   both offsets of one base, the thickness exact from the definitions and proved
+///   identities, the bound the faces' kept bounds ([`kept_bound`]). A kept bound only
+///   stated ([`kept_bound_proved`] false: a net built under [`scx_num::Proofs::Defer`])
+///   never enters it.
+/// - Every other pair is [`Relation::Unproved`] (the pin's proof route, a certified offset
+///   of one patch proved near the other: PF4587 slice 3b).
 ///
 /// # Errors
 ///
@@ -710,33 +723,223 @@ pub fn offset_relation(
             return Err(BodyqError::Refused(BodyqRefusal::BadOption { name }));
         }
     }
-    let Some(both) = patches(a, b) else {
+    if let Some((t, bound)) = closed_form(a, b, coincidence)? {
+        return Ok(if (t - thickness).abs() <= budget && bound <= budget {
+            Relation::Exact {
+                thickness: t,
+                bound,
+            }
+        } else {
+            Relation::Unproved
+        });
+    }
+    let (sa, sb) = (a.surface, b.surface);
+    // a kept bound only stated (not proved) cannot enter a proved one
+    if !(kept_bound_proved(sa) && kept_bound_proved(sb)) {
         return Ok(Relation::Unproved);
+    }
+    if let Some((t, bound)) = defined_thickness(a, b, thickness, budget) {
+        // the definitions' bounds are the relation's: within the budget, or nothing is proved
+        return Ok(if bound <= budget {
+            Relation::Exact {
+                thickness: t,
+                bound,
+            }
+        } else {
+            Relation::Unproved
+        });
+    }
+    Ok(Relation::Unproved)
+}
+
+/// The closed form's thickness and bound for the wall between `a` and `b`, read over the two
+/// patches ([`analytic_wall`], with both patches' `v` spans for the cones' nappe gate);
+/// `None` where the closed form does not read the pair (not two analytic surfaces of one
+/// kind and ring, a patch box refused, or no span).
+///
+/// # Errors
+///
+/// Refused for a `coincidence` that is not finite and positive.
+fn closed_form(
+    a: &Side<'_>,
+    b: &Side<'_>,
+    coincidence: f64,
+) -> Result<Option<(f64, f64)>, BodyqError> {
+    let Some(both) = patches(a, b) else {
+        return Ok(None);
     };
     let diagonal = (both.max() - both.min()).length();
     if diagonal <= 0.0 {
-        return Ok(Relation::Unproved);
+        return Ok(None);
     }
     let near = Near::new(Length::from_mm(coincidence), Length::from_mm(diagonal))?;
     let heights = [a.domain.y_interval(), b.domain.y_interval()];
-    let Some((t, bound)) = analytic_wall(
+    Ok(analytic_wall(
         a.surface,
         b.surface,
         &near,
         both.mid(),
         0.5 * diagonal,
         Some(heights),
-    ) else {
-        return Ok(Relation::Unproved);
+    ))
+}
+
+/// Whether `s`'s net lies within a proved bound of the definition it keeps ([`kept_bound`])
+/// (the pin's `kept_bound_proved`): true where it keeps none. A procedural surface whose net
+/// was built under [`scx_num::Proofs::Defer`] ([`NetProof::Deferred`]: an offset sheet or a
+/// blend fitted by the pin's sampled rule) states an estimate, not a bound, and may not enter
+/// a wall's bound as proved. A net that stopped past its aim ([`NetProof::Unproven`]) keeps a
+/// certified bound, only a looser one.
+#[must_use]
+pub fn kept_bound_proved(s: &Surface) -> bool {
+    !matches!(s, Surface::Procedural(p) if matches!(p.proof(), NetProof::Deferred { .. }))
+}
+
+/// The bound `s`'s net keeps from its definition (the pin's `Surface::certified_bound`): a
+/// procedural surface's net bound ([`Procedural::proof`](scx_surface::Procedural::proof)), infinite for one only estimated;
+/// 0 for every other kind, which is its own form.
+fn kept_bound(s: &Surface) -> f64 {
+    match s {
+        Surface::Procedural(p) => match p.proof() {
+            NetProof::Certified { bound } | NetProof::Unproven { bound, .. } => bound,
+            NetProof::Deferred { .. } => f64::INFINITY,
+        },
+        _ => 0.0,
+    }
+}
+
+/// `side`'s offset definition (the pin's `definition`), where it is one the thickness may be
+/// read from over the side's box, with that box in the base's parameters (through the
+/// definition's flips): an offset sheet `B + d N` of its base `B` along the base's normal, its
+/// net proved against it (not deferred) over a box holding the side's ([`Offset::over`]), the
+/// side's box proved free of folds ([`Fold::Clear`] over an [`Offset::regular`] holding it,
+/// checked over the whole of that box, not only a face's part of it, [`Offset::on_region`]:
+/// where `1 - k d` is not proved positive the sheet need not lie `|d|` from the base), and not
+/// placed ([`Offset::place`] the identity; a placed sheet is the image of the base's offset,
+/// which the definition alone does not relate to the other face). The pin reads the
+/// definition whatever box the face uses (docs/12 `offset-wall-definition-past-its-proofs`).
+fn definition<'s>(side: &Side<'s>) -> Option<(&'s Offset, [f64; 4])> {
+    let Surface::Procedural(p) = side.surface else {
+        return None;
     };
-    Ok(if (t - thickness).abs() <= budget && bound <= budget {
-        Relation::Exact {
-            thickness: t,
-            bound,
-        }
+    let Definition::Offset(o) = p.definition() else {
+        return None;
+    };
+    let used = side.domain;
+    let proved = !matches!(p.proof(), NetProof::Deferred { .. })
+        && o.proof().fold() == Fold::Clear
+        && !o.on_region()
+        && within(corners(o.regular()), corners(used))
+        && within(corners(o.over()), corners(used))
+        && *o.place() == Affine::IDENTITY;
+    if !proved {
+        return None;
+    }
+    let ([u0, u1], [v0, v1]) = (span(used.x_interval()), span(used.y_interval()));
+    let [fu, fv] = o.flip();
+    let turned = |lo: f64, hi: f64, flip: bool| if flip { [-hi, -lo] } else { [lo, hi] };
+    let ([bu0, bu1], [bv0, bv1]) = (turned(u0, u1, fu), turned(v0, v1, fv));
+    Some((o, [bu0, bu1, bv0, bv1]))
+}
+
+/// Whether the box `r` lies in the box `outer` (both `[u0, u1, v0, v1]`).
+fn within(outer: [f64; 4], r: [f64; 4]) -> bool {
+    outer[0] <= r[0] && r[1] <= outer[1] && outer[2] <= r[2] && r[3] <= outer[3]
+}
+
+/// `[lo, hi]` of `e`.
+fn span(e: Extent1d) -> [f64; 2] {
+    [e.min(), e.max()]
+}
+
+/// The box `[u0, u1, v0, v1]` of `e`.
+fn corners(e: Extent2d) -> [f64; 4] {
+    let ([u0, u1], [v0, v1]) = (span(e.x_interval()), span(e.y_interval()));
+    [u0, u1, v0, v1]
+}
+
+/// The NURBS surface whose points `s`'s are exactly, where it has one: a NURBS surface, or a
+/// procedural surface's exact net ([`Procedural::exact_net`](scx_surface::Procedural::exact_net)).
+fn exact_form(s: &Surface) -> Option<&NurbsSurface<3>> {
+    match s {
+        Surface::Nurbs(n) => Some(n),
+        Surface::Procedural(p) => p.exact_net(),
+        _ => None,
+    }
+}
+
+/// Whether `x` and `y` are one surface over the boxes `[u0, u1, v0, v1]` of each that are
+/// used, and if so which way their normals run (the pin's `one_surface_sense`): `Some(1.0)`
+/// where their normals run the same way, `Some(-1.0)` where they run opposite ways, `None`
+/// where that is not proved. One record is one surface, its normal its own (no proof needed:
+/// the identity map). Otherwise their exact NURBS forms are proved identical through an
+/// affine parameter map ([`coincide::full`], a rational identity of their Bernstein
+/// coefficients, no tolerance), whose orientation gives the sense
+/// ([`coincide::AffineMap::keeps_orientation`]), and both used boxes lie in the overlap the
+/// identity is proved on ([`coincide::Coincidence::covers_in_a`], its ends rounded inward):
+/// an identity proved where the two overlap says nothing of a part of one past the other
+/// (review 1218zzCJ; the pin asks for none, docs/12 `offset-wall-definition-past-its-proofs`).
+fn one_surface_sense(
+    (x, used_x): (&Surface, [f64; 4]),
+    (y, used_y): (&Surface, [f64; 4]),
+) -> Option<f64> {
+    if x == y {
+        return Some(1.0);
+    }
+    let proved = coincide::full(exact_form(x)?, exact_form(y)?, false)?;
+    if !(proved.covers_in_a(used_x) && proved.covers_in_b(used_y)) {
+        return None;
+    }
+    Some(if proved.map.keeps_orientation() {
+        1.0
     } else {
-        Relation::Unproved
+        -1.0
     })
+}
+
+/// The thickness the definitions of `a` and `b`'s surfaces give over their boxes, when one is
+/// the other's offset by definition, with the two faces' kept bounds (the pin's
+/// `defined_thickness`). Each definition is a sheet `B + d N` of its base `B` along the base's
+/// normal `N` ([`definition`]):
+/// - a sheet defined on the other face's surface is `|d|` from it;
+/// - two sheets defined on one base, `B + d_x N` and `B' + d_y N'` with `B'` proved `B` and
+///   `N'` proved `s N` (`s` = ±1, [`one_surface_sense`]), are `|d_x - s d_y|` apart.
+///
+/// Every value is taken from the definitions and the proved identities alone; no reading
+/// chooses between them ([`agreed`]). `None` where they disagree, miss the reading, or no
+/// definition relates the faces over the boxes they use.
+fn defined_thickness(a: &Side<'_>, b: &Side<'_>, estimate: f64, budget: f64) -> Option<(f64, f64)> {
+    let (x, y) = (a.surface, b.surface);
+    let bounds = kept_bound(x) + kept_bound(y);
+    let (dx, dy) = (definition(a), definition(b));
+    let mut values: Vec<f64> = Vec::new();
+    if let Some((d, base)) = dy
+        && one_surface_sense((d.base(), base), (x, corners(a.domain))).is_some()
+    {
+        values.push(d.distance().mm().abs());
+    }
+    if let Some((d, base)) = dx
+        && one_surface_sense((d.base(), base), (y, corners(b.domain))).is_some()
+    {
+        values.push(d.distance().mm().abs());
+    }
+    if let (Some((dx, bx)), Some((dy, by))) = (dx, dy)
+        && let Some(sense) = one_surface_sense((dx.base(), bx), (dy.base(), by))
+    {
+        values.push((dx.distance().mm() - sense * dy.distance().mm()).abs());
+    }
+    agreed(&values, estimate, budget, bounds).map(|t| (t, bounds))
+}
+
+/// The thickness `values` (each derived exactly) give (the pin's `agreed`): the first, where
+/// every one is finite and positive, all agree with it within `bounds`, and it lies within
+/// `budget + bounds` of `estimate`. `None` with no values or any other.
+fn agreed(values: &[f64], estimate: f64, budget: f64, bounds: f64) -> Option<f64> {
+    let first = *values.first()?;
+    let sound = values
+        .iter()
+        .all(|t| t.is_finite() && *t > 0.0 && (t - first).abs() <= bounds);
+    (sound && (first - estimate).abs() <= budget + bounds).then_some(first)
 }
 
 /// What a wall may be (the pin's `WallLimits`, mm and degrees).
@@ -1679,7 +1882,22 @@ pub fn offset_walls(
 
 #[cfg(test)]
 mod tests {
-    use super::spread;
+    use super::{agreed, spread};
+
+    /// The values the definitions give are each exact: they must agree, and the balls' reading
+    /// only checks the one they give; it never chooses between values (the pin's
+    /// `definition_thicknesses_are_taken_only_when_they_agree_with_each_other_and_the_reading`).
+    #[test]
+    fn definition_thicknesses_are_taken_only_when_they_agree_with_each_other_and_the_reading() {
+        assert_eq!(agreed(&[1.99], 1.99, 0.005, 0.0), Some(1.99));
+        assert_eq!(agreed(&[2.0, 2.0], 2.0, 0.01, 0.0), Some(2.0));
+        assert_eq!(agreed(&[2.0, 2.0 + 1e-9], 2.0, 0.01, 1e-8), Some(2.0));
+        assert_eq!(agreed(&[1.99, 2.01], 2.0, 0.1, 0.0), None);
+        assert_eq!(agreed(&[1.99], 2.01, 0.005, 0.0), None);
+        assert_eq!(agreed(&[], 2.0, 0.01, 0.0), None);
+        assert_eq!(agreed(&[f64::NAN], 2.0, 0.01, 0.0), None);
+        assert_eq!(agreed(&[2.0, -2.0], 2.0, 0.01, 0.0), None);
+    }
 
     #[test]
     fn spread_keeps_at_most_the_number_asked_spread_over_the_items() {

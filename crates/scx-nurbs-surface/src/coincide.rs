@@ -93,6 +93,19 @@ impl AffineMap {
         ((x - self.bu) / self.au, (y - self.bv) / self.av)
     }
 
+    /// Whether the map keeps the parameters' orientation (the pin's
+    /// `AffineMap::keeps_orientation`): its Jacobian's determinant, `au av` without the swap
+    /// and `-au av` with it, is positive. Where `A = B o phi`, `A`'s normal `A_u x A_v` is that
+    /// determinant times `B`'s `B_s x B_t`, so it runs `B`'s way exactly when this holds.
+    ///
+    /// The two slopes' signs are compared, not their product: both are finite and nonzero,
+    /// but their product rounds to zero for slopes near `2^-600` (two domains `2^300` and
+    /// `2^-300` wide; the pin's product reads such a map as turning, review 1218zzCJ).
+    #[must_use]
+    pub fn keeps_orientation(&self) -> bool {
+        ((self.au > 0.0) == (self.av > 0.0)) != self.swap_uv
+    }
+
     /// [`AffineMap::apply`] with each end's drift clamped into `dom_b` (the pin's
     /// `AffineMap::apply_clamped`).
     fn apply_clamped(&self, u: f64, v: f64, dom_b: [f64; 4]) -> (f64, f64) {
@@ -151,9 +164,28 @@ pub struct Coincidence {
     /// inside the overlap, one projection univalent over both, or every overhanging piece's
     /// box apart from every piece of the other.
     pub overhangs_disjoint: bool,
+    /// The exact overlap in `A`'s parameters and its image under the map in `B`'s, each
+    /// `[u0, u1, v0, v1]` with every end rounded inward, so each box lies in the exact
+    /// overlap (unlike [`Coincidence::overlap`], rounded to nearest); `None` where an end has
+    /// no finite double inside it.
+    pub inside: Option<[[f64; 4]; 2]>,
 }
 
 impl Coincidence {
+    /// Whether the box `r` (`[u0, u1, v0, v1]`) of `A`'s parameters lies in the proved
+    /// overlap, where `A` is `B` carried by the map point for point.
+    #[must_use]
+    pub fn covers_in_a(&self, r: [f64; 4]) -> bool {
+        self.inside.is_some_and(|[a, _]| holds(a, r))
+    }
+
+    /// Whether the box `r` (`[s0, s1, t0, t1]`) of `B`'s parameters lies in the map's image
+    /// of the proved overlap, where `B` is `A` carried by the map point for point.
+    #[must_use]
+    pub fn covers_in_b(&self, r: [f64; 4]) -> bool {
+        self.inside.is_some_and(|[_, b]| holds(b, r))
+    }
+
     /// Whether the pair is wholly coincident (the pin's `qualifies_as_full_coincidence`):
     /// with `whole_surface`, both domains covered and every cell identical; without, every
     /// overlap cell identical (never a partial coincidence) and the overhangs apart.
@@ -403,6 +435,67 @@ fn try_vec<T>(capacity: usize) -> Option<Vec<T>> {
 /// `x` exactly, `None` where it is not finite.
 fn exact(x: f64) -> Option<Rational> {
     Rational::from_f64(x).ok()
+}
+
+/// Whether the box `r` lies in the box `within` (both `[u0, u1, v0, v1]`).
+fn holds(within: [f64; 4], r: [f64; 4]) -> bool {
+    within[0] <= r[0] && r[1] <= within[1] && within[2] <= r[2] && r[3] <= within[3]
+}
+
+/// The double nearest `r` on its side `up` (the least at or above `r`) or down (the most at
+/// or below it); `None` where that double is not finite.
+fn rounded(r: &Rational, up: bool) -> Option<f64> {
+    // the right side of `r` for the side asked
+    let fits = |f: f64| -> Option<bool> {
+        let o = exact(f)?.checked_cmp(r)?;
+        Some(o == Ordering::Equal || (o == Ordering::Greater) == up)
+    };
+    let toward = |f: f64| if up { f.next_down() } else { f.next_up() };
+    let away = |f: f64| if up { f.next_up() } else { f.next_down() };
+    // the approximation lies a few units from `r`: step out until on the right side, then
+    // back while the next step still is
+    let mut f = r.to_f64_approx();
+    for _ in 0..8 {
+        if fits(f)? {
+            for _ in 0..8 {
+                let g = toward(f);
+                if !(g.is_finite() && fits(g)?) {
+                    break;
+                }
+                f = g;
+            }
+            return Some(f);
+        }
+        f = away(f);
+    }
+    None
+}
+
+/// `[u0, u1, v0, v1]` with every end rounded inward ([`rounded`]).
+fn inward(r: &[Rational; 4]) -> Option<[f64; 4]> {
+    Some([
+        rounded(&r[0], true)?,
+        rounded(&r[1], false)?,
+        rounded(&r[2], true)?,
+        rounded(&r[3], false)?,
+    ])
+}
+
+/// The overlap `o` of `A`'s parameters and its image under `map` in `B`'s, each rounded
+/// inward ([`Coincidence::inside`]).
+fn inside(map: &ExactAffineMap, o: &[Rational; 4]) -> Option<[[f64; 4]; 2]> {
+    let (s0, t0) = map.apply_pair(&o[0], &o[2])?;
+    let (s1, t1) = map.apply_pair(&o[1], &o[3])?;
+    let sorted = |a: Rational, b: Rational| -> Option<[Rational; 2]> {
+        Some(if a.checked_cmp(&b)? == Ordering::Greater {
+            [b, a]
+        } else {
+            [a, b]
+        })
+    };
+    let [sl, sh] = sorted(s0, s1)?;
+    let [tl, th] = sorted(t0, t1)?;
+    Some([inward(o)?, inward(&[sl, sh, tl, th])?])
 }
 
 /// Exact axis-aligned affine parameter map `phi: A -> B` over `Rational`.
@@ -758,6 +851,7 @@ fn exact_structural_full_coincidence(a: &RawNet, b: &RawNet) -> Option<Coinciden
                     covers_all_b: true,
                     all_overlap_identical: true,
                     overhangs_disjoint: true,
+                    inside: inside(&map, &dom_a),
                 });
             }
         }
@@ -2438,6 +2532,7 @@ fn exact_certify_with_map(
         covers_all_b,
         all_overlap_identical: true,
         overhangs_disjoint,
+        inside: inside(map, &overlap_ex),
     })
 }
 
