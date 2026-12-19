@@ -305,7 +305,12 @@
 //! more with narrow tubes ("Narrow tubes" in the `tube` module doc), a proof search over a
 //! stated sizing. The notched draft rims' creases, whose grading spent their budget for
 //! nothing ("Runs within the ball"), were graded at every crease end; here only a run no count
-//! brought within is.
+//! brought within is. The crease's graded proof is optional, like the finer counts: both its
+//! widths together are charged to what is left of the edge's share, capped by what is left of
+//! the pair's budget, skipped where nothing is left, and the finest band the counts proved is
+//! kept where they run out; nothing is tried again after an exhaustion or a refusal. A smooth
+//! joint's graded proof ("Runs within the ball") is not optional and spends the pair's budget
+//! as before, and its full-width graded tubes, where not proved, are tried narrow too.
 //!
 //! **Failing ends** (row `PF2297`). Where an edge ends at a point where a face's chart is
 //! singular (a round's end ball, a sphere, whose meridian edge runs to its pole, where it
@@ -1858,19 +1863,6 @@ fn band_of(
                 n,
                 graded: graded.map(|g| g.map_or((0, 0), |(k, m, _)| (k, m))),
             };
-            let graded_band = proved(
-                curve,
-                via,
-                (t0, t1),
-                closed,
-                sides,
-                cut,
-                allowed,
-                smooth,
-                plane,
-                kept,
-                budget,
-            )?;
             // A graded cut whose full-width tubes fail is proved once more with narrow tubes
             // (`tube` module doc, "Narrow tubes"), a proof search over a stated sizing: the graded
             // pieces near the end grow as they leave it, and a full-width box runs into another
@@ -1879,7 +1871,10 @@ fn band_of(
             // the pieces before anything is asked; the band first proved is taken where neither
             // proves.
             // perf: row PF5823: one more proof of the band on the graded cut, narrowed, only where
-            // the full-width graded band is not proved.
+            // the full-width graded band is not proved; at a smooth joint's graded cut too (rows
+            // PF1983, PF2945), where it fired at no joint in scx-check's own tests, the sliver rim
+            // round's or the offset tube flare's (their instructions equal within 0.01% without
+            // it).
             let narrowed_sides = || {
                 let mut n = sides.clone();
                 let mut any = false;
@@ -1893,24 +1888,52 @@ fn band_of(
                 }
                 any.then_some(n)
             };
-            let graded_band = match graded_band {
-                Verdict::Not => match narrowed_sides() {
-                    Some(n) => proved(
+            let mut graded_proof = |budget: &mut Budget| -> Option<Verdict> {
+                let mut prove = |sides: &[Side<'_>; 2], budget: &mut Budget| {
+                    proved(
                         curve,
                         via,
                         (t0, t1),
                         closed,
-                        &n,
+                        sides,
                         cut,
                         allowed,
                         smooth,
                         plane,
                         kept,
                         budget,
-                    )?,
-                    None => Verdict::Not,
-                },
-                v => v,
+                    )
+                };
+                match prove(sides, budget)? {
+                    Verdict::Not => match narrowed_sides() {
+                        Some(n) => prove(&n, budget),
+                        None => Some(Verdict::Not),
+                    },
+                    v => Some(v),
+                }
+            };
+            // A crease's graded proof is optional (module doc, "Runs the corner covers"): both
+            // widths are charged together to what is left of the edge's share, capped by the
+            // pair's remaining budget, skipped at none, and the band the counts proved is kept
+            // where they run out (t2 1218zzGH: a frustum crease at a limit of 2,301 lost its
+            // proved band to the graded proof's exhaustion).
+            let graded_band = if smooth {
+                graded_proof(budget)?
+            } else {
+                let room = finer_left.min(budget.remaining());
+                if room == 0 {
+                    return Some(found((tubes, stretches)));
+                }
+                let mut sub = Budget::new(room);
+                let v = graded_proof(&mut sub);
+                // A share is at most what is left, so this charge fits.
+                let spent = sub.used().min(room);
+                budget.record(spent);
+                finer_left -= spent;
+                match v {
+                    Some(v) => v,
+                    None => return Some(found((tubes, stretches))),
+                }
             };
             // A graded cut drops for failing pairs only where the band first proved may (above).
             let finer = match graded_band {
@@ -4285,7 +4308,11 @@ mod tests {
     /// the edge's share: with three quarters of what the whole search spends, the band is
     /// still proved, at a coarser count, and the budget does not run out. Row PF5823: the
     /// finest count's runs are then graded toward the rim, which brings them within (0.0019
-    /// against a bar of 0.0071); the coarser count's runs are no shorter.
+    /// against a bar of 0.0071). The graded proof is charged to the same share (t2 1218zzGH),
+    /// and either way the share runs out the band the counts proved is kept, with the reserve
+    /// for the asks after it: at a limit of 2,301 the counts run out at 128 pieces (run 0.49,
+    /// 1,422 spent), at 13,000 they reach 512 and the graded proof runs out (run 0.12, 6,772
+    /// spent); a run cut short of the finest is strictly longer.
     #[test]
     fn a_creases_runs_are_brought_within_its_corner_ball_on_the_edges_share() {
         let mut wide = Budget::unlimited();
@@ -4307,20 +4334,23 @@ mod tests {
         let band = band.unwrap_or_else(|| panic!("the 0.01 mm frustum's rim is banded"));
         let finest = longest_run(&band);
         assert!(bar < 0.05 && finest <= bar, "{finest} past {bar}");
-        let mut part = Budget::new(whole.used() * 3 / 4);
-        let (coarse, _) = frustum_crease(0.01, &mut part);
-        let coarse = coarse.unwrap_or_else(|| panic!("banded on the edge's share"));
-        assert!(
-            part.used() <= part.limit(),
-            "{} of {}",
-            part.used(),
-            part.limit()
-        );
-        assert!(
-            longest_run(&coarse) >= finest,
-            "{} {finest}",
-            longest_run(&coarse)
-        );
+        let mut runs = Vec::new();
+        for limit in [2_301, 13_000, whole.used() * 3 / 4] {
+            let mut part = Budget::new(limit);
+            let (coarse, _) = frustum_crease(0.01, &mut part);
+            let coarse = coarse.unwrap_or_else(|| panic!("banded on the edge's share at {limit}"));
+            // The reserve: at least a third of the limit is left for the asks after the band.
+            assert!(
+                part.remaining() >= limit / 3,
+                "{} of {limit} spent",
+                part.used()
+            );
+            let run = longest_run(&coarse);
+            assert!(run > finest, "{run} at {limit}, {finest} unlimited");
+            runs.push(run);
+        }
+        // The counts' exit (128 pieces) leaves a longer run than the graded proof's (512).
+        assert!(runs[0] > runs[1], "{runs:?}");
     }
 
     /// Row PF2396: a pair refused at its first ask whatever its bands (a procedural face
