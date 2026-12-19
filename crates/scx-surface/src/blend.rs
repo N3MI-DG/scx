@@ -65,9 +65,10 @@ pub use net::{
 };
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
-    CapCircle, ExtensionClip, ExtensionLimit, GreatArc, JointContact, JointEnd, KnotCrossing,
-    KnotLine, LuneClip, LuneClipError, LuneSide, NetJoint, RailError, RailJoint, RailKnot,
-    RailSpan, RailSweep, ValleyLune, rail_curve, rail_curve_closed,
+    CapCircle, Contact, ExtensionClip, ExtensionLimit, GreatArc, JointContact, JointEnd,
+    KnotCrossing, KnotLine, LuneClip, LuneClipError, LuneSide, NetJoint, RailError, RailJoint,
+    RailKnot, RailSpan, RailSweep, SpanEnd, StationSides, ValleyLune, rail_curve,
+    rail_curve_closed, span_lifted,
 };
 pub(crate) use section::order_of;
 
@@ -1006,6 +1007,20 @@ pub enum StationError {
         /// iterate, where Newton gave one.
         residual: Option<f64>,
     },
+    /// A side of the station at `t` whose derivative along `t` is not read
+    /// ([`Blend::feet_sides`], row PF5616, t2 1218zzDV): the box about the exact feet is not
+    /// proved there (a foot not told from a knot line of support `support` near it), or a
+    /// foot stands on a crease of support `support` (a knot line where its second partials
+    /// may differ on the two sides, which the round's centre `S + r n` reads) and the piece
+    /// that side moves into is not resolved: no piece's rate points into it, or two pieces
+    /// that may both hold it disagree. Nor is the other side's taken for it.
+    SideOffPiece {
+        /// The spine parameter.
+        t: f64,
+        /// Which support, 0 or 1, whose knot line leaves the side unresolved; `None` where
+        /// no foot is on or near a crease.
+        support: Option<usize>,
+    },
 }
 
 impl StationError {
@@ -1017,7 +1032,8 @@ impl StationError {
             Self::NoFoot { .. }
             | Self::NoSection { .. }
             | Self::NotEnclosed { .. }
-            | Self::Undecided { .. } => ErrorKind::Unsupported,
+            | Self::Undecided { .. }
+            | Self::SideOffPiece { .. } => ErrorKind::Unsupported,
         }
     }
 
@@ -1030,6 +1046,7 @@ impl StationError {
             Self::NoSection { .. } => "station_no_section",
             Self::NotEnclosed { .. } => "station_not_enclosed",
             Self::Undecided { .. } => "station_undecided",
+            Self::SideOffPiece { .. } => "station_side_off_piece",
         }
     }
 }
@@ -1053,6 +1070,17 @@ impl fmt::Display for StationError {
                 Some(r) => write!(f, "the station at t = {t} is not proved (residual {r})"),
                 None => write!(f, "the station at t = {t} is not proved (no Newton root)"),
             },
+            Self::SideOffPiece {
+                t,
+                support: Some(support),
+            } => write!(
+                f,
+                "the feet beside t = {t} on one side leave support {support}'s piece, so that side's derivative is not read"
+            ),
+            Self::SideOffPiece { t, support: None } => write!(
+                f,
+                "the step beside t = {t} on one side rounds back to t, so that side's derivative is not read"
+            ),
         }
     }
 }

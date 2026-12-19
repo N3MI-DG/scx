@@ -139639,6 +139639,51 @@ One wall-foot setting for rounds and chamfers (Brett D69; design coord notes/wal
   - An unresolved end reaches through the part's whole extent. That can make the return refuse where it meets a protected band (a refusal, never a wrong return).
   - The 17-point extremum and the 17 x 15 cone coverage are unchanged and sampled.
 - retries: none. slow-downs: per pick end, one face loop scan. Not measured.
+
+### PF5616 station sides by the one-sided derivative of the station's equations (12-19, area-kink-25836-9, t2 1218zzDV)
+
+- `Blend::feet_sides` (scx-surface blend/rail.rs): a side's rate along `t` at a net's exact station is `J x' = -F_t`,
+  `net::feet_coefficients_on` at order 2 on the box `station::over_point` proves about the exact feet at `t`
+  (Krawczyk in the feet's offsets from Newton's, added back outward), the spine read from the requested side
+  throughout. The finite-difference sides (one/two steps bounded at creases), their rounding bound and the
+  `UNRESOLVED = 1/8` share are gone: rescaling the wall's `u` by 16 let the share accept `du/dt` 1.2656 where it is 1.
+- A foot within the pin's margin (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`) of a knot: at a non-crease knot the piece above,
+  continued across; near a crease the hull of each piece's root (`station::offsets_on`, each piece continued) tells
+  the foot from the line (read on the piece the hull lies in) or not (held on the line; the hull must lie within the
+  margin); on a crease each side reads the piece it moves into, validated by its rate's sign; two surviving pieces
+  must agree, else `SideOffPiece`. The identified contact (tangent-end stations) also needs the exact foot's
+  enclosure within the margin.
+- Tests (scx-surface rail): `a_stations_sides_read_the_floors_rate_whatever_the_walls_units_and_the_floors_origin`
+  (new: wall scales 1/16/256 x K 0, 2^19, 2^36 q 1/8 and 7/8; both sides 1 within 1e-14);
+  `a_stations_sides_inside_a_span_read_its_rate_by_a_knot_within_the_on_knot_margin` (the 2^19 near sides now read 1,
+  were SideOffPiece); the 2^36 refusal test is replaced by the new one. #25836: difftest
+  `case_25836_rounds_to_its_tangent_end_under_sample_and_checks_full_clean` (unchanged).
+- Pin: `sm_FeetOnKnots` takes a foot within its margin as on the knot and reads the piece it moves into; scx tells
+  the foot from the line where the enclosure does. sampled: no new site (the feet are Newton's; the rate is an
+  enclosure, its midpoint used). retries: none. slow-downs: one Krawczyk enclosure plus one order-2 series per side
+  (one per station where the spine turns smoothly and no foot is on a crease, `// perf:`), against four Newton solves
+  before; not measured. splits: none.
+- t2 1218zzEK fixes: a foot within the pin's margin of any knot (crease or smooth) is classified by each piece's root
+  compared with the knot as `(x_i - k) + offset` (subtraction first): a root strictly inside its own piece is read
+  there; held on the line only where no piece holds the foot and an enclosure holds the knot (within the margin);
+  a root strictly on the far side rules its piece out. A crease's surviving pieces keep a running intersection
+  (empty: SideOffPiece), the hull kept for the spread. A contact only names its unknown's line. `feet_sides_bounded`
+  returns the node's displacement and the rates' widths; `NetFeet::rail` charges `|S_u| e_u + |S_v| e_v` (node
+  displacement + `|h|/3` x width + control rounding, partials at the node) against the operation's zone.
+  Tests: `a_foot_a_step_inside_a_span_by_a_far_knot_is_read_on_that_span`, `a_foot_by_a_smooth_knot_is_read_on_its_own_span`,
+  `a_contact_whose_window_holds_the_node_does_not_move_a_foot_told_from_its_line`.
+- t2 1218zzEV / 1218zzFC fixes (rounds 3-4, area-kink-25836-9/-10): a station's foot is read from whole picks of
+  pieces (`choose_picks`): a pick reading across any line from Newton's coordinate counts only where Newton's own
+  pick (every such line turned back) held; every line's strict-side tellers are collected before any pick is
+  dropped (two sides told: SideOffPiece); the kept picks' enclosures meet in all four unknowns. A span with a net
+  station at either end is charged once (`span_lifted`): each end's node and control errors from the stored signed
+  control against the exact control's enclosure (rounding included, outward), the hull of the four stored controls
+  widened by the coordinatewise largest error, the first partials over every piece that box reaches,
+  `|S_u| e_u + |S_v| e_v` against the zone; a missing bound refuses. Tests:
+  `a_spans_two_station_ends_are_charged_over_one_box` (t2's mixed corner, 9.68e-3 >= 8.105e-5),
+  `a_pick_across_two_lines_counts_only_where_newtons_own_pick_held`,
+  `a_stations_lines_are_all_checked_for_two_feet_before_a_pick_is_dropped`. retries: none. slow-downs: one partials
+  enclosure per span instead of two; not measured.
 ## PF5803 as built (12-19, area-convexity-word-1): a setback at a corner of both convexities
 
 The case: SolidCraft `the_default_corner_is_the_rolling_ball_and_g2_sets_it_back_for_its_patch`, the notched block's
@@ -139743,3 +139788,48 @@ SolidCraft's `small_fillet_arc_midpoint_on_a_large_stepped_block_is_accepted_for
 scx's first pass (top line and chamfer line) met the pin; its second pass (the arc's remnant with the top round's end arc) refused, `Unrolled { End { .. }, NotLine }`: its end section at the chamfer's end lies in the first pass's cap face, along the chamfer round's end rib, and `end_fits` counted an edge running along the rib as a contact, so the end went to the crease trim, which takes no NURBS chain edge. The pin's end-section fit (`end_sections_fit_their_faces`) counts only stretches of the section off the end face; one along the face's boundary is on it. `end_fits` now does the same: an `Overlap` hit is no contact.
 
 Volumes added (pin a04dce878a with the fixes; scx): whole chain -0.3606978667 / -0.3606972238; top and chamfer lines -0.3706616622 / -0.3706616624; top line -0.4899388067 / -0.4899388070; top line and arc -0.4707125267 / -0.4707118839. Each within the resolution times the made faces' area. All Full-check Solid. Note: the top line and arc alone (-0.4707) is not the whole chain, as an earlier reading had it; the whole chain is the first pass (-0.3706616622) plus the second on its body (+0.0099637955). Tests: `stepped_arc_roll_over.rs`.
+## PF5797 as built (12-19, area-torus-tangent-2): the other tangent pairs (cone, torus-torus, leaning plane-torus)
+
+Pin route (probe at `a04dce878a`, every UpstreamFixes flag on; `boolean_with_options` with the merge options of the
+PF5775 test), evaluated and not ported: the pin builds every probed case, with no refusal, so no typed refusal was
+added.
+- Cone (a frustum lying on a block's bottom along a generator, dz 0, +-1e-6, 3e-6): the cavity kept whole touching
+  the bottom, 3801.032465273, edges of two fins. scx before: a four-fin edge along the generator at every dz (broken
+  under `Contacts::Refused`).
+- Leaning plane-torus (lean 3e-7 to 1e-2 rad, dz 0, +-1e-6): the ring cut whole, 7766.299449864, seven faces. scx
+  before: opened (lean under half the zone, PF5775), refused `ThinnerThanResolution` from half the zone to the zone,
+  cut whole past it.
+- Torus-torus: stacked rings keep a four-fin circle in both (11932.598899728; the union 2467.401100272); side by side
+  the pin leaves three-fin edges (Level 2 fails), scx four fins, or `ThinnerThanResolution` at +1e-6.
+
+Built in scx's shape (one behaviour per op: the mouth route of PF2786/PF5775, no layered route):
+- `scx_ssi::analytic::section::mouth::cone`: a cone whose generator nearest the plane runs along it within the
+  tolerance and past `-zone`, its lean over the face under half the zone: the mouth is the cone's section by the plane
+  moved the zone less the lean toward its nappe, a parabola (the `section::cone` formulas), its vertex off the face.
+  `parabola_off` bounds each arm's distance from the plane (quadratic coefficients first, then the span) and from the
+  cone (the quartic residual `|w|^2 - (1 + k^2)(u.w)^2`, coefficients first, over a lower bound on the height above
+  the apex), in intervals.
+- `clip::Shape::curve`: a parabola's frame from its axes' directions (a mouth's focal length is about the zone, and
+  the product of the axes' lengths was too small to give a normal).
+- `section::torus`: a tube's top or bottom is read as a circle only where its lean is under half the zone (what its
+  mouth needs); past that, under the tolerance, it reads on as the leaning plane (one touch), as past the tolerance.
+- `scx_boolean::mouth`: the plane-cone pair in `plane_and_quadric`, its `outward` (away from the axis), parabolas in
+  `mouth_on_faces`, and `exact_generator_touch` for ruling B (the circle at each end of the face within rounding of
+  the plane: the generator lies in it).
+- Torus-torus: no mouth, as two parallel bores keep their wall (PF3319); the decision is in the hand-back.
+- PF5798 follow-ups in `sc_repin_c17_booleans.rs`: the Opened bound finite, positive and under the box bottom's area
+  times the zone; the x50 perimeter claim dropped; `exact_circle_touch` takes signed heights; t2's positive control
+  (`a_ring_tangent_to_a_blocks_bottom_keeps_a_sole_link_and_opens_a_bridged_wall`: a 3 thick block keeps the sole-link
+  four-fin circle at 0 and refuses at +-1e-6; an 8 thick block opens one record at all three).
+- Tests: `a_frustum_on_a_blocks_bottom_opens_along_its_lowest_generator`,
+  `a_ring_leaning_past_half_the_zone_under_a_blocks_bottom_is_cut_whole`,
+  `two_stacked_rings_in_a_block_keep_their_four_fin_circle`, `scx-ssi/tests/cone_mouth.rs`.
+- t2 zzFI: `exact_generator_touch` reads the cone's heights along its axis times its sense, so a mirrored
+  cone (sense and half-angle reversed) reads the same; regression
+  `a_frustum_reflected_keeps_the_same_sole_link_on_a_thin_blocks_bottom` (the 3 thick block [6,12]x[0,20]x[0,3],
+  the frustum as made and reflected in y = 10: four fins, no removal, the same volume; before, the reflected one
+  was refused `ThinnerThanResolution`).
+- sampled: none. retries: none. slow-downs: per plane-cone pair near a generator, one interval bound per arm (`//
+  perf:` with the other records). pin-shape: the pin's whole cavity touching the bottom along a generator is given
+  up for the mouth (docs/12, sixth input). Op cost: not measured (no corpus row for these cases; pin-cost.sh reads
+  corpus rows).

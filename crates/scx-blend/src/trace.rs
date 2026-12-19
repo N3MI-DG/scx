@@ -251,6 +251,8 @@ pub struct Run {
     radial: [bool; 2],
     /// The spine parameters its net takes an exact station at ([`Run::stations`]).
     stations: Vec<f64>,
+    /// The stations' identified contacts with a support's knot line ([`Run::contact`]).
+    contacts: Vec<(f64, scx_surface::blend::Contact)>,
     /// The route [`planes_may_fold`] chose for it, where its trace decided one: whether the
     /// planes may fold (the centre curve's route) and whether an edge march so chosen owes
     /// the proof. A trace of the same link again (moved ends, [`trace_links`]) keeps it
@@ -769,10 +771,27 @@ impl Run {
         &self.stations
     }
 
-    /// The run with its net's exact stations at `stations` ([`Run::stations`]).
+    /// The run with its net's exact stations at `stations` ([`Run::stations`]), and the
+    /// contacts identified at some of them ([`Run::contact`]).
     #[must_use]
-    pub(crate) fn at_stations(self, stations: Vec<f64>) -> Self {
-        Self { stations, ..self }
+    pub(crate) fn at_stations(
+        self,
+        stations: Vec<f64>,
+        contacts: Vec<(f64, scx_surface::blend::Contact)>,
+    ) -> Self {
+        Self {
+            stations,
+            contacts,
+            ..self
+        }
+    }
+
+    /// The identified contact of the station at `t` with a support's knot line (row
+    /// PF5616): at a tangent end, the iso line of its face's rim the rail leaves across
+    /// ([`scx_surface::blend::Contact`]). `None` at a station with none.
+    #[must_use]
+    pub(crate) fn contact(&self, t: f64) -> Option<scx_surface::blend::Contact> {
+        self.contacts.iter().find(|(s, _)| *s == t).map(|&(_, c)| c)
     }
 
     /// Whether the run is joined at `v` to its chain's next link.
@@ -5236,6 +5255,7 @@ fn run<R: Reach>(
                 cones: [None; 2],
                 radial: [false; 2],
                 stations: Vec::new(),
+                contacts: Vec::new(),
                 folds: None,
                 seam_crosses: [None; 2],
                 valleys: Vec::new(),
@@ -7460,6 +7480,7 @@ fn march_run<R: Reach>(
         cones: [None; 2],
         radial: [false; 2],
         stations: Vec::new(),
+        contacts: Vec::new(),
         folds: None,
         seam_crosses: [None; 2],
         valleys: bwd

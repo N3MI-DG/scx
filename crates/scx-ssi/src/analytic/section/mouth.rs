@@ -45,7 +45,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Closed, Cylinder, Plane, Sphere, Surface, Torus};
+use scx_surface::{Closed, Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::super::Intersection;
 use super::super::clip::{Axes, Clip, Part, step_bounds};
@@ -75,6 +75,10 @@ pub(in crate::analytic) fn opened(
         }
         Surface::Torus(k) => {
             torus(k, plane, p0, tol, zone, &mut found)?;
+            Mouth::Whole
+        }
+        Surface::Cone(k) => {
+            cone(k, se, plane, p0, tol, zone, &mut found)?;
             Mouth::Whole
         }
         _ => return None,
@@ -113,6 +117,16 @@ pub(in crate::analytic) fn opened(
                 }
                 (Surface::Torus(k), Curve::Circle(l)) => {
                     arc_off_torus(l, k)?.max(arc_off_plane(l, c.span, plane)?)
+                }
+                (Surface::Cone(k), Curve::Parabola(l)) => {
+                    let [to_plane, to_cone] = parabola_off(l, c.span, plane, k)?;
+                    // A generator along the plane only to within the lean: the parabola
+                    // leaves the cone by more than the zone, no mouth (the depth rule's
+                    // answer stands, as for a leaning cylinder past its slot, PF2937).
+                    if !matches!(to_cone.partial_cmp(&zone), Some(Less)) {
+                        return None;
+                    }
+                    to_plane.max(to_cone)
                 }
                 _ => return None,
             };
@@ -375,6 +389,95 @@ fn torus(
     Some(())
 }
 
+/// A cone whose generator nearest the plane runs along it within `tol` and past `-zone` over
+/// the heights of its face (PF5797): the cone touches the plane along that generator, the
+/// section's tangent line ([`super::cone`], the depth rule). The mouth is the cone's section
+/// by the plane moved the zone less the lean towards its nappe: a plane parallel to a
+/// generator cuts a cone in a parabola (`super::cone`'s, `beta^2 = g alpha - c0` with
+/// `e = 0`), about the tangent generator, its vertex by the apex and its two arms standing
+/// the zone off the plane all along. The generator's stand-off from the plane changes by
+/// the lean from end to end of the face, so the plane is moved that much less than the zone
+/// and the arms stand within it everywhere, as a cylinder's lines (clause (e)); a lean of half
+/// the zone or more leaves no mouth, and the depth rule's answer stands (PF2937). The arms
+/// must lie apart on the face: no mouth where the vertex lies within the face's heights, or
+/// the arms stand no farther apart than twice the tolerance and the zone at the face's end
+/// nearer the vertex (no telling them from the tangent generator there). [`opened`] records
+/// each arm's certified distance from both surfaces ([`parabola_off`]), and leaves the pair
+/// without a mouth where the arm leaves the cone by the zone or more (a generator along the
+/// plane only to within the lean).
+fn cone(
+    k: &Cone,
+    se: &Extent2d,
+    plane: &Plane,
+    p0: Point3,
+    tol: f64,
+    zone: f64,
+    found: &mut Found,
+) -> Option<()> {
+    let axes = Axes::new(k.frame(), k.sense());
+    let r = k.radius().mm();
+    let kk = k.slope();
+    if kk == 0.0 || !kk.is_finite() {
+        return None;
+    }
+    let n = *plane.frame().z();
+    let (nl, s, e_r, e_t) = lean(&axes, n);
+    let nz = nl[2];
+    if s == 0.0 || nz == 0.0 {
+        return None;
+    }
+    let (_, [v0, v1]) = step_bounds(|p| k.to_step(p), se);
+    // The cone's circle at height `v`: its centre's height over the plane, and how far its
+    // point nearest the plane stands off it (below zero, past it).
+    let stand = |v: f64| {
+        let d = n.dot(axes.point([0.0, 0.0, v]) - p0);
+        (d.abs() - s * (r + kk * v).abs(), d)
+    };
+    let ((g0, d0), (g1, d1)) = (stand(v0), stand(v1));
+    if d0.signum() != d1.signum() {
+        return None;
+    }
+    let depth = -g0.min(g1);
+    if !(depth <= tol && depth > -zone) {
+        return None;
+    }
+    let lean_by = (g1 - g0).abs();
+    if !matches!(lean_by.partial_cmp(&(0.5 * zone)), Some(Less)) {
+        return None;
+    }
+    // The plane moved towards the nappe (where `kk delta nz > 0`, `delta` the plane's height
+    // over the apex) by the zone less the lean.
+    let za = -r / kk;
+    let apex = axes.point([0.0, 0.0, za]);
+    let towards = (kk * nz).signum();
+    let delta = n.dot(p0 - apex) + towards * (zone - lean_by);
+    if !matches!((kk * delta * nz).partial_cmp(&0.0), Some(Greater)) {
+        return None;
+    }
+    let g = 2.0 * delta * s * nz * (1.0 + kk * kk);
+    let c0 = delta * delta * (s * s - kk * kk * nz * nz);
+    let av = c0 / g;
+    let f = 0.25 * g.abs();
+    let e1 = add(scale(e_r, -nz), scale(Z, s));
+    let vertex = add(scale(nl, delta), scale(e1, av));
+    // Heights over the apex along the axis: the vertex's, and the arms' at the face's ends
+    // (the arm's height grows by `f t^2 s` along it, `t` the parabola's parameter, so its
+    // half-width at a height `h` past the vertex's is `2 sqrt(f h / s)`).
+    let up = g.signum();
+    let past = [v0 - za - vertex[2], v1 - za - vertex[2]].map(|h| h * up);
+    if !past.iter().all(|&h| h > 0.0) {
+        return None;
+    }
+    let near = past[0].min(past[1]);
+    let half = 2.0 * (f * near / s).sqrt();
+    if half.partial_cmp(&(tol + zone)) != Some(Greater) {
+        return None;
+    }
+    let x = axes.vec(e1) * (f * up);
+    found.parabola(apex + axes.vec(vertex), x, axes.vec(e_t) * (2.0 * f));
+    Some(())
+}
+
 /// The mouth of two cylinders `a` over `ae` and `b` over `be` whose axes run parallel within
 /// `tol`, touching along a line within `tol` and past `-zone` (side by side, or the smaller
 /// inside the larger), curves in `a`'s order then `b`'s (module docs, PF2995): `None` for any
@@ -609,6 +712,83 @@ fn off_plane(l: &Line, span: Extent1d, plane: &Plane) -> Option<f64> {
     let at = |t: f64| ((l.point_over(Ivl::from(t)) - p0).dot(n) / nn).mag();
     let gap = at(span.min()).max(at(span.max()));
     gap.is_finite().then_some(gap)
+}
+
+/// Certified bounds on how far the parabola `l` over `span` stands from `plane` and from the
+/// cone `k`, in outward-rounded intervals ([`Ivl`]). Its point is `w(t) = O + t Y + t^2 X`
+/// (`X = F x`, `Y = 2 F y` signed by its sense). To the plane: `n . (w - p0)`, a quadratic
+/// in `t` whose coefficients are taken first (the arms run along the plane, so `n . X` and
+/// `n . Y` are rounding), then over the span. To the cone: about its apex, with `u` the
+/// axis and `k` the slope, `G = |w|^2 - (1 + k^2) (u . w)^2` vanishes on the cone and is a
+/// quartic in `t`; its coefficients are taken first too (each the rounding of a parabola on
+/// the cone), so `|G| <= sum |G_i| T^i`, `T` the span's reach. A point at height `h` over
+/// the apex and `rho` from the axis stands `|rho - |k h|| / sqrt(1 + k^2)` off the cone, and
+/// `|rho - |k h|| = |G| / (rho + |k h|)`, at most `|G| / (|k| |h|)`, with `|h|` bounded
+/// below over the span. `None` where either is not finite, or the height's enclosure meets
+/// the apex.
+fn parabola_off(
+    l: &scx_curve::Parabola,
+    span: Extent1d,
+    plane: &Plane,
+    k: &Cone,
+) -> Option<[f64; 2]> {
+    let iv = |v: Vec3| v.map(Ivl::from);
+    let f = l.frame();
+    let focal = Ivl::from(l.focal().mm());
+    let xx = iv(*f.x()) * focal;
+    let yy = iv(*f.y()) * (Ivl::from(2.0 * l.sense().sign()) * focal);
+    let o = f.origin().map(Ivl::from);
+    let t = Ivl::new(span.min(), span.max());
+    let reach = Ivl::from(span.min().abs().max(span.max().abs()));
+    let quadratic = |[a, b, c]: [Ivl; 3]| a + b * t + c * (t * t);
+    // To the plane.
+    let pf = plane.frame();
+    let n = iv(*pf.z());
+    let nn = n.dot(n).sqrt();
+    let to_plane = (quadratic([
+        (o - pf.origin().map(Ivl::from)).dot(n),
+        yy.dot(n),
+        xx.dot(n),
+    ]) / nn)
+        .mag();
+    // To the cone, about its apex.
+    let axes = Axes::new(k.frame(), k.sense());
+    let slope = Ivl::from(k.slope());
+    let za = Ivl::from(-k.radius().mm()) / slope;
+    let u = iv(axes.z);
+    let uu = u.dot(u);
+    let q = (o - axes.o.map(Ivl::from)) - u * za;
+    let (a0, a1, a2) = (q.dot(u), yy.dot(u), xx.dot(u));
+    let w2 = [
+        q.dot(q),
+        Ivl::from(2.0) * q.dot(yy),
+        yy.dot(yy) + Ivl::from(2.0) * q.dot(xx),
+        Ivl::from(2.0) * xx.dot(yy),
+        xx.dot(xx),
+    ];
+    let h2 = [
+        a0 * a0,
+        Ivl::from(2.0) * a0 * a1,
+        a1 * a1 + Ivl::from(2.0) * a0 * a2,
+        Ivl::from(2.0) * a1 * a2,
+        a2 * a2,
+    ];
+    let wide = (Ivl::from(1.0) + slope * slope) / uu;
+    let mut most = Ivl::from(0.0);
+    let mut power = Ivl::from(1.0);
+    for (w, h) in w2.into_iter().zip(h2) {
+        most = most + Ivl::from((w - wide * h).mag()) * power;
+        power = power * reach;
+    }
+    let height = quadratic([a0, a1, a2]) / uu.sqrt();
+    let low = height.mig();
+    if !matches!(low.partial_cmp(&0.0), Some(Greater)) {
+        return None;
+    }
+    let to_cone = most
+        / (Ivl::from(k.slope().abs()) * Ivl::from(low) * (Ivl::from(1.0) + slope * slope).sqrt());
+    let out = [to_plane, to_cone.hi];
+    out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
 /// Certified bounds on how far the circle `l` stands from `plane` and from the sphere `k`

@@ -4365,3 +4365,33 @@ fn form_twin_fillets() {
     let report = crate::form_twin::gate("fillets", &rows, TWIN_COUNT, TWIN_COUNT_FILE);
     eprintln!("{report}");
 }
+
+/// Row PF5616: #33671's case 25836 under Sample. The round of edge 22 ends at a tangent end
+/// on the cylinder its earlier round (face 17, a NURBS face ruled past its rim `V = 3`) runs
+/// into. The run's net takes an exact station at the crossing, so the end rib is solved there
+/// (before, `RibNeedsGeneral`); and the rail's trim on face 17 starts at the station's own
+/// feet, its derivative read on the face's side of the rim knot line, so the trim runs on
+/// smoothly (with the sampled trace's node there, `dv/dt` -0.336 against the rail's -0.222,
+/// it turned in a knee of radius 3.9e-5: `TrimShape` `Sharp`). The body passes the Full
+/// check with no finding at the pin's volume (6429759.814037276, `fillets_pin.txt`) within
+/// the corpus's bar.
+#[test]
+fn case_25836_rounds_to_its_tangent_end_under_sample_and_checks_full_clean() {
+    let name = "25836-round-tangent-chain-after-a-round-across-a-split-face";
+    let cs = calls_of(|n| n == name);
+    assert_eq!(cs.len(), 1, "{name} is in the corpus");
+    let Some(c) = cs.first() else { return };
+    let built = scx_built_under(c, scx_brep::op::Proofs::Sample, |body, _, _, _, cx, _| {
+        let found = scx_check::check(&body, cx, scx_check::Scope::Full).unwrap();
+        (scx_volume(&body), found.class, found.list)
+    });
+    let (v, class, list) = match built {
+        Ok(b) => b,
+        Err(l) => panic!("{name} under Sample lands {l:?}"),
+    };
+    assert_eq!(class, scx_check::Class::Solid);
+    assert!(list.is_empty(), "{list:?}");
+    let pin = 6_429_759.814_037_276;
+    let v = v.unwrap();
+    assert!((v - pin).abs() <= 1e-9 * pin, "{v} vs the pin's {pin}");
+}
