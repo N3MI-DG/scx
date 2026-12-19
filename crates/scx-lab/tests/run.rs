@@ -258,3 +258,25 @@ fn a_timed_run_reports_the_same_and_times_its_three_parts() {
         }
     );
 }
+
+/// A build whose stop is set is not made (row PF5901: the viewer cancels a build for a value
+/// already passed): the kernel's own checks end it, whatever the mode.
+#[test]
+fn a_stopped_build_is_not_made() {
+    use scx_lab::run::{shown_body, shown_body_until};
+    use scx_num::budget::Stop;
+    let case = load(
+        include_str!("../cases/sphere_box_fillet.rhai"),
+        &Point::new(),
+    )
+    .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let stop = Stop::new();
+    stop.set();
+    for mode in Mode::BOTH {
+        assert!(shown_body(&case, mode).is_ok(), "{mode:?}: the case builds");
+        let e = shown_body_until(&case, mode, &stop)
+            .err()
+            .unwrap_or_else(|| unreachable!("{mode:?}: made though stopped"));
+        assert!(e.name.contains("stop"), "{mode:?}: {e:?}");
+    }
+}
