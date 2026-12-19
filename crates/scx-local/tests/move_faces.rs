@@ -904,20 +904,17 @@ fn two_holes() -> scx_make::Made<scx_make::ExtrudeFaces> {
 }
 
 #[test]
-fn holes_widened_until_they_overlap_are_refused_not_double_cut() {
+fn holes_widened_until_they_overlap_merge_into_one_hole() {
     // Each hole's wall offset 3 into the plate is an r 6 bore; 10 apart, they overlap in a
-    // lens. Met again face by face, the caps' two circles would cross and the lens be cut
-    // twice: the replacement refuses by name instead (brep-bench
-    // `edit/holes-widened-until-merged`).
+    // lens. The truth (brep-bench `edit/holes-widened-until-merged`, CO29) trims each wall
+    // inside the other hole: the caps' crossing loops are resolved after the move, as the
+    // pin's local operation resolves them, and one hole is left, the union of the two discs:
+    // 2 pi 36 less the lens 72 acos(5/6) - 5 sqrt(44), through the 8 of the plate.
     let m = two_holes();
     let walls = [m.faces.walls[1][0], m.faces.walls[2][0]];
-    let r = with_cx(|cx| move_faces(&m.body, &walls, Motion::Offset(mm(-3.0)), cx));
-    match r {
-        Err(LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::LoopsCross { face }))) => {
-            assert!(face == m.faces.start || face == m.faces.end, "{face:?}");
-        }
-        other => panic!("{:?}", other.map(|d| d.report.work)),
-    }
+    let lens = 72.0 * scx_num::fmath::acos(5.0 / 6.0) - 5.0 * 44.0_f64.sqrt();
+    let want = 40.0 * 30.0 * 8.0 - (2.0 * PI * 36.0 - lens) * 8.0;
+    moved(&m.body, &walls, Motion::Offset(mm(-3.0)), want);
     // Short of meeting (r 4.9 each, 10 apart) both bores are cut whole.
     let want = 40.0 * 30.0 * 8.0 - 2.0 * PI * 4.9 * 4.9 * 8.0;
     moved(&m.body, &walls, Motion::Offset(mm(-1.9)), want);

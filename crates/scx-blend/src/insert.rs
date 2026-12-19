@@ -11316,6 +11316,7 @@ fn once_routed(
         joined: Vec::new(),
         joined_ends: Vec::new(),
         valleys: Vec::new(),
+        valley_owners: Vec::new(),
         planar: Vec::new(),
         stepped: Vec::new(),
         met,
@@ -12305,6 +12306,9 @@ struct Insert<'a> {
     joined_ends: Vec<VertexId>,
     /// The valleys' lunes as made (row PF5338 s4d, [`valley::ValleyMade`]).
     valleys: Vec<valley::ValleyMade>,
+    /// D64 for a whole lune: each valley's owner's section, by edge and station
+    /// ([`valley::owners`], t2 1218zzDO), bound before any rail or rib asks for its vertices.
+    valley_owners: Vec<(EdgeId, f64, Rib, Surface)>,
     /// The plain Joins' ribs of the faces of a planar group (row `PF2540`, [`BlendFace`]'s
     /// `plane_group`), each with its face's group: once per face that ends on it.
     planar: Vec<(EdgeId, (usize, usize))>,
@@ -12757,6 +12761,7 @@ impl Insert<'_> {
         // the crest ends facing each other along their supports' one edge (row PF4802, the
         // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
         let facing = facing_crests(all);
+        self.valley_owners = valley::owners(all);
         for (chain, got) in all.iter().enumerate() {
             let mut olds = Vec::with_capacity(got.len());
             for f in got {
@@ -13208,6 +13213,7 @@ impl Insert<'_> {
             budget.charge(1)?;
             self.cover_ends(v);
         }
+        self.cover_shared_feet();
         // the other edges at the corners, back to the rails' ends, once each; a bounded side
         // edge a rail ran past is continued to it instead (row TB16)
         let mut extended: Vec<Extension> = Vec::new();
@@ -18438,15 +18444,40 @@ impl Insert<'_> {
                 continue;
             };
             let spline = matches!(curve, Curve::Nurbs(_));
-            let joined = self.joined.contains(&edge);
+            // a lune's common section ([`Insert::shared_section`]): the owner's rib, the far
+            // piece's use its own rib's iso, searched over the sections' width and the
+            // tolerance (t2 1218zzDO)
+            let shared = self.shared_section(edge, self.tol);
+            let joined = self.joined.contains(&edge) || shared.is_some();
             if e.accuracy().is_some() || !(spline || joined) {
                 continue;
             }
+            // the owner's use of a lune's common section is its own rib's iso over that rib's
+            // interval on its own face's surface, the edge that rib's curve: exact by
+            // construction but for the rib's own record, which it carries (t2 1218zzDO); only
+            // that identical iso is passed over
+            let owner = shared.and_then(|_| self.shared_owner(edge));
             for u in e.uses().flatten() {
-                let (None, UseGeom::Pcurve { curve: pc, .. }) = (u.bound(), u.geom()) else {
+                let (
+                    None,
+                    UseGeom::Pcurve {
+                        curve: pc,
+                        interval: on,
+                    },
+                ) = (u.bound(), u.geom())
+                else {
                     continue;
                 };
                 let face = u.face();
+                if let Some((own, its)) = owner
+                    && face.surface() == its
+                    && pc == own.on_blend()
+                    && *on == own.over()
+                    && curve == own.curve()
+                    && *interval == own.over()
+                {
+                    continue;
+                }
                 // a Join's line or conic section on a plane need not be the plane's projection
                 // of it: the second face's own section line is not
                 let own = match (face.surface(), pc) {
@@ -18456,7 +18487,11 @@ impl Insert<'_> {
                 if !own {
                     continue;
                 }
-                let reach = if joined { self.res.xsect() } else { zone };
+                let reach = match shared {
+                    Some(aim) => Length::from_mm(aim),
+                    None if joined => self.res.xsect(),
+                    None => zone,
+                };
                 // a Join's line or conic section, the first face's: on that face it is its
                 // own form, exact where made, but the second face ends on its own section,
                 // which meets it only within the reach where the two rounds' sections differ
@@ -21342,12 +21377,35 @@ impl Insert<'_> {
                     } else {
                         return Err(bad);
                     };
-                    let over = interval(id).ok_or(bad)?;
+                    let over = interval(id).ok_or_else(|| bad.clone())?;
                     let stop = self.stop;
                     // row PF4534: a plain Join's line is held to the reach the shared section
                     // is checked to ([`Insert::owe_between`]), not the pin's slip reach alone
                     let join = matches!(f.ends().get(k), Some(FaceEnd::Join { .. }));
                     let reach = slip_reach(join, res, tol);
+                    // D64 for a whole lune: the common section is the owner's rib (t2
+                    // 1218zzDO, a Join's shape); each piece ends on its own rib's iso, the
+                    // owner's its own section's, with that rib's own record as its edge would
+                    // carry it ([`Insert::sampled`]), the far piece's as a plain Join's second
+                    // face does (row PF115): checked here at the section's ends, where it
+                    // must meet the edge on the owner's parameter (direction and range), its
+                    // gap searched and recorded between them ([`Insert::owe_between`])
+                    if let Some(aim) = self.shared_section(id, tol) {
+                        let mut u = EdgeUse::new(id, sense, pc(rib.on_blend(), over));
+                        if self.shared_owner(id).is_some_and(|o| o.0 == rib) {
+                            u.bound.clone_from(&rib.sampled);
+                        } else {
+                            let (curve, _) = edge_curve(id).ok_or_else(|| bad.clone())?;
+                            let s = f.surface();
+                            let meets = [over.min(), over.max()].iter().all(|&t| {
+                                (s.point(rib.on_blend().point(t)) - curve.point(t)).length() <= aim
+                            });
+                            if !meets {
+                                return Err(bad);
+                            }
+                        }
+                        return Ok(vec![u]);
+                    }
                     if let Some(got) =
                         against_rib(f, rib, edge_curve(id), res, (tol, reach), budget, stop)
                     {
@@ -25139,16 +25197,22 @@ fn same_circle(a: &Circle, b: &Circle) -> f64 {
 }
 
 /// Row PF5338 (s4c): a round split at a valley's change-over ends its pieces on the ball's
-/// lune ([`FaceEnd::Valley`]). s4d builds a lune whose feet stand more than `res` apart; one
-/// within it (E132's, whose base would be shorter than an edge may be) is not built yet:
-/// chain `chain`'s faces `got` are refused over the first edge with such a lune's
-/// change-overs (lowest and highest), the pin's Defect at a valley.
+/// lune ([`FaceEnd::Valley`]). s4d builds a lune whose feet stand more than `res` apart, and
+/// D64 one within it that no cap cuts and whose sections stand within `res` over their whole
+/// width (E132's, the drafted ellipse's wall knots: no face, one shared foot and one common
+/// section, `valley::ValleyMade::shared`); any other within it (a cap cuts it, or obtuse
+/// sections stand wider apart than their feet, t2 1218zzCV) is not built yet: chain
+/// `chain`'s faces `got` are refused over the first edge with such a lune's change-overs
+/// (lowest and highest), the pin's Defect at a valley.
 fn refuse_lunes(chain: usize, got: &[BlendFace], res: f64) -> Result<(), InsertError> {
     let lunes = |f: &BlendFace| -> Vec<f64> {
         f.ends()
             .iter()
             .filter_map(|e| match e {
-                FaceEnd::Valley { t, lune, .. } if !(lune.feet[0].distance(lune.feet[1]) > res) => {
+                FaceEnd::Valley { t, lune, cap, .. }
+                    if !(lune.feet[0].distance(lune.feet[1]) > res)
+                        && !valley::shared_lune(lune, cap.is_some(), res) =>
+                {
                     Some(*t)
                 }
                 _ => None,
