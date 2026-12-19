@@ -637,15 +637,16 @@ fn turn(q1: Leaving, q2: Leaving, d: Vec3) -> (f64, f64) {
 
 /// The wedge's turn as the spine approaches the station at `t` where its sections leave the
 /// edge in line ([`wedge_read`]): the turn's sign read on each station's own legs
-/// ([`first_leg_of`] from the same feet: past a crease's end both sections can leave it on
-/// one face rolled off, in line at every station there, t2 1218zzFG's loft) at stations
-/// `delta / |C'|` along the spine each way, `delta` `1e-6`, `1e-4` then `1e-2` of the asks'
-/// sum, the nearest resolved on each side. `Some` where it is resolved on one side only (a tangent
-/// run-out, the crease running out at the station) or alike on both (the faces turning
-/// tangent and back), `None` where no side resolves (the faces tangent all along: no wedge
-/// approaches) or the two sides differ (the turn passing through the station: no side is
-/// the wedge's). `// perf:` up to twelve tangent reads, only at a station whose sections
-/// leave the edge in line.
+/// ([`first_leg_of`] from the same feet, as [`wedge_read`] reads them there) at stations
+/// `delta / |C'|` along the spine each way, `delta` `1e-6`, `1e-4`, `1e-2`, `1e-1` then `1`
+/// of the asks' sum, the nearest resolved on each side (a run-out fit reads stations past a
+/// tangent end, t2 1218zzFG's loft up to `0.11` past it, `0.035` of the asks' sum, where the
+/// turn reaching back to the end is the only one read). `Some` where it is resolved on one
+/// side only (a tangent run-out, the crease running out at the station) or alike on both (the
+/// faces turning tangent and back), `None` where no side resolves (the faces tangent all
+/// along: no wedge approaches) or the two sides differ (the turn passing through the station:
+/// no side is the wedge's). `// perf:` up to twenty tangent reads, only at a station whose
+/// sections leave the edge in line.
 fn approaching(blend: &Blend, t: f64, uv: [Point2; 2], scale: f64) -> Option<f64> {
     let [s1, s2] = blend.supports();
     let speed = heading(blend, t).1.length();
@@ -663,7 +664,7 @@ fn approaching(blend: &Blend, t: f64, uv: [Point2; 2], scale: f64) -> Option<f64
         (first.abs() > u1).then(|| first.signum())
     };
     let side = |way: f64| {
-        [1e-6, 1e-4, 1e-2]
+        [1e-6, 1e-4, 1e-2, 1e-1, 1.0]
             .iter()
             .find_map(|k| read(t + way * k * scale / speed))
     };
@@ -785,7 +786,7 @@ fn runs_out(blend: &Blend, t: f64, c: Vec3, d: Vec3, uv: [Point2; 2], scale: f64
     let speed = d.length();
     in_line(t, c, du) == Some(true)
         && [-1.0, 1.0].iter().any(|way| {
-            [1e-6, 1e-4, 1e-2].iter().any(|k| {
+            [1e-6, 1e-4, 1e-2, 1e-1, 1.0].iter().any(|k| {
                 let at = t + way * k * scale / speed;
                 let (c, d) = heading(blend, at);
                 in_line(at, c, d) == Some(false)
