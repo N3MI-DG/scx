@@ -67,6 +67,7 @@ use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, FaceNode, Region, Uv
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Decision, DecisionSite, MarkSampled, Proofs, Site};
+use scx_num::certified::boxes_apart;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -78,10 +79,10 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::{Aim, Bracket, Definition, Motion, RadialLaw, Short, Surface};
 
-use crate::classify::{PointClass, classify_point};
+use crate::classify::classify_point;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::{coincidence, edge_foot, face_foot};
-use crate::reads::outward_normal;
+use crate::reads::{class_material, outward_normal};
 
 mod cylinder;
 mod planar;
@@ -888,13 +889,15 @@ fn scale(b: &Extent3d) -> f64 {
 }
 
 /// A proved lower bound on the distance between a point of `a` and one of `b`.
-/// The most of the boxes' distance, the parts' ranges along the line between the boxes'
-/// middles, [`level_gap`], [`round_gap`] and the profiles about a shared axis
+/// The most of the boxes' distance ([`boxes_apart`]), the parts' ranges along the line between
+/// the boxes' middles, [`level_gap`], [`round_gap`] and the profiles about a shared axis
 /// ([`profile::profile_gap`]).
 fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
     let (ba, bb) = (a.bx(), b.bx());
     let round = ROUND * (scale(&ba) + scale(&bb));
-    let mut lo = ba.min_distance(&bb) * (1.0 - ROUND) - round;
+    // (the boxes' distance rounded down and never past the largest or below the least
+    // number: the pin's `pair_lower` reads `boxes_apart`, #32523)
+    let mut lo = boxes_apart(&ba, &bb) - round;
     if let Some(n) = (bb.mid() - ba.mid()).normalized().map(UnitVec3::as_vec)
         && let (Some(ra), Some(rb)) = (range(a, n), range(b, n))
     {
@@ -1881,10 +1884,7 @@ fn material(
     {
         return Ok(Some(false));
     }
-    Ok(match classify_point(body, p, budget, stop)? {
-        PointClass::In(r) => Some(body.region(r).is_some_and(Region::is_solid)),
-        PointClass::On(_) => None,
-    })
+    Ok(class_material(body, classify_point(body, p, budget, stop)?))
 }
 
 /// With the boundaries apart, whether a shell of `x`'s material lies in `y`'s:
