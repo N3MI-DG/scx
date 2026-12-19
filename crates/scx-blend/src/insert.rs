@@ -698,6 +698,17 @@ pub enum InsertError {
         /// Why.
         why: CornerPickWhy,
     },
+    /// A setback asked at `vertex`, a corner whose rounds are of both convexities, which the
+    /// blend does not set back ([`corner::mixed_setback`], row `PF5803`; the pin's
+    /// `CornerRefused`): it sets back only a corner where every edge is rounded and they are
+    /// all convex or all concave, or curvature-continuous rounds of both between planes.
+    /// Refused before anything is built.
+    MixedSetback {
+        /// The vertex.
+        vertex: VertexId,
+        /// Where it stands, named in the message (`None` for a vertex the body does not hold).
+        at: Option<Point3>,
+    },
     /// The chain ends on a face at a vertex of more than three edges: row `BL14g`.
     Crowded {
         /// The vertex.
@@ -1087,7 +1098,10 @@ impl InsertError {
             // the flat corner deleted, but its sides not meeting in one edge (row PF3962)
             | Self::FlatCornerNoEdge { .. }
             // a corner style picked where it does not resolve (row PF5508)
-            | Self::CornerPick { .. } => ErrorKind::Unsupported,
+            | Self::CornerPick { .. }
+            // a setback at a corner of both convexities: the pin's `CornerRefused`, a corner
+            // it does not set back (row PF5803)
+            | Self::MixedSetback { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -1152,6 +1166,7 @@ impl InsertError {
             Self::MixedOfFourEdges { .. } => "blend_mixed_of_four_edges",
             Self::TurnRefused { .. } => "blend_turn_refused",
             Self::CornerPick { why, .. } => why.code(),
+            Self::MixedSetback { .. } => "blend_mixed_setback",
             Self::Crowded { .. } => "blend_crowded",
             Self::ViaSetback { .. } => "blend_via_setback",
             Self::WrapSeam { .. } => "blend_wrap_seam",
@@ -1332,6 +1347,17 @@ impl fmt::Display for InsertError {
             Self::TurnRefused { why, .. } => write!(f, "at the vertex: {why}"),
             Self::CornerPick { why, .. } => {
                 write!(f, "the corner style asked at the vertex: {why}")
+            }
+            Self::MixedSetback { at, .. } => {
+                f.write_str("the corner at the vertex")?;
+                if let Some(Point3 { x, y, z }) = at {
+                    write!(f, " ({x:.3}, {y:.3}, {z:.3})")?;
+                }
+                f.write_str(
+                    " is not set back: its rounds are of both convexities, and a corner is set \
+                     back only where every edge meeting it is rounded and they are all convex or \
+                     all concave",
+                )
             }
             Self::Crowded { .. } => write!(
                 f,
@@ -2259,6 +2285,38 @@ fn rolling_ball_checked(
         }
     }
     Ok(())
+}
+
+/// The setbacks asked at corners of rounds of both convexities ([`corner::mixed_setback`],
+/// row `PF5803`) decided on the corners of `plan` as planned on `body`, before any pass takes
+/// one apart: the pin reads each setback's corner in its session before it blends
+/// (solidcore-ops `blend.rs` `corners`) and refuses one it does not set back
+/// (`CornerRefused`), so the refusal names the corner, not what a pass left of it (a vertex
+/// where a round ends). Nothing is read where no setback is asked.
+///
+/// # Errors
+///
+/// [`InsertError::MixedSetback`] at the first such corner.
+fn mixed_setback_checked(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+) -> Result<(), InsertError> {
+    if opts.setbacks.is_empty() {
+        return Ok(());
+    }
+    match plan
+        .corners()
+        .iter()
+        .find(|c| corner::mixed_setback(body, plan, asks, c, opts))
+    {
+        Some(c) => Err(InsertError::MixedSetback {
+            vertex: c.vertex(),
+            at: corner_point(body, c.vertex()),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Why a corner style asked at a vertex is refused ([`InsertError::CornerPick`], row
@@ -7569,6 +7627,9 @@ fn blend_metered(
     // the rolling ball's corners decided on the corners as planned, before any pass below
     // takes one apart (row PF5508)
     rolling_ball_checked(body, &plan, asks, opts)?;
+    // so is a setback asked at a corner of both convexities, which is not set back (row
+    // PF5803)
+    mixed_setback_checked(body, &plan, asks, opts)?;
     if plan.retried().is_some() {
         // a read of the plan took a refusal as the pin takes it (RD14, RD15)
         cx.scratch.owe(Owed::PinRetry, None);
@@ -24526,6 +24587,7 @@ impl scx_brep::Located for InsertError {
             Self::CornerSolve { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
             }
+            Self::MixedSetback { vertex, at } => [vertex.loci(), at.loci()].concat(),
             Self::Mitre { vertex, cause } => [vertex.loci(), cause.at().loci()].concat(),
             Self::Geom { cause, .. } => cause.loci(),
             Self::Unbounded { edge, face } | Self::PastFace { edge, face } => {
