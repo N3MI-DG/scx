@@ -286,6 +286,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`widest-wedge-bound-out-of-pieces`](#widest-wedge-bound-out-of-pieces): an unequal chamfer on a rim whose wedge varies is measured at a wedge set by the widest wedge's bound; the pin's bound runs out of pieces on a leaning hole's rim and is looser, scx's meets its gap.
 - [`union-splits-wall-on-seam-past-footprint-corner`](#union-splits-wall-on-seam-past-footprint-corner): a cylinder united with an equal one leaning out of it keeps the first's wall as two faces, split along its seam from the corner of the other's footprint; scx keeps one.
 - [`union-splits-foot-arcs-mid-face`](#union-splits-foot-arcs-mid-face): a box through a ball's top united with it gets a vertex in the middle of two of its four foot arcs; scx has none there.
+- [`offset-face-continued-ruled-past-unmoved-neighbour`](#offset-face-continued-ruled-past-unmoved-neighbour): a spline or revolved face moved in, short of a neighbour that stays, is continued along its end tangents to meet it; scx continues the face's own surface.
 
 **Suspected**
 
@@ -2696,6 +2697,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - scx: 6 faces, 14 edges with a curve and the south pole's collapsed edge, 10 vertices, the same volume, Full clean.
 - Evidence: scx-blend `tests/sphere_box_seam_corner.rs` `a_box_through_a_sphere_s_top_unites_with_its_foot_split_only_by_the_seam`; coord sweep note `case-lab-pin-1.md` (`bodies_differ`).
 - Seen: pin bbb1e5b47b.
+
+### `offset-face-continued-ruled-past-unmoved-neighbour`
+
+**A face moved in by an offset that no longer reaches a neighbour that stays: solidcore continues the moved face Ruled, along its end tangents, to meet the neighbour (`extended_by_margin`, `Continuity::Ruled`); scx continues the face's own surface (Natural), so the offset of the same curve goes on to the neighbour. Both are tangent-continuous one-face continuations; they differ past the face's old ends only.**
+- Input (row `PF5834`, the pin's #34216 test, plain values): the region `(2,0)` - parabola arc with control point `(4,2)` - `(2,4)`, lines through `(1,4)` and `(1,0)` back, revolved a whole turn about `y` (volume `24.8 pi`); the arc's wall offset by -0.25 (in), the planes `y = 0`, `y = 4` and the core cylinder staying.
+- Truth (independent closed form, Simpson to 1e-8): the offset meridian `X = x + d/s`, `Y = 4t + d(2t-1)/s`, `s = sqrt(1 + (2t-1)^2)` of the arc `x = 2 + 4t(1-t)`; continued as itself (the same parabola's offset, `t` from -0.046097 to 1.046097) the solid is 59.769971152; continued along the tangents at `t = 0` and `t = 1` (two cone frusta) it is 59.780173127. Moved out by 0.25 the offset is trimmed inside the arc and both give 97.737589613.
+- solidcore (pin 6b3886e7c2, every upstream fix on, probe of `solidcore_ops::offset_faces`): in 59.780173447 (4 faces, valid), the Ruled value; out 97.737589012. Before #34216 it refused the move in as moving no face (its `on_target` drops the face onto the target's natural domain only).
+- scx (main 5e88e4469e): in 59.769960866, 4 faces, Full clean, the Natural value to 1.03e-5 (the fitted meridian's continuation); out to 6e-7 of the closed form. scx never refused it: the moved faces are known by construction.
+- Why scx's is kept: it is the standing rule for every offset face (`scx-offset` `margin.rs`, "Where offsets part": only a neighbour offset too parts from the face, and only there is the continuation Ruled as the pin's, row PF2409, ruled 12-10/12-11); a face moved up to a neighbour that stays keeps its own shape, as if the curve had been drawn longer and trimmed. The difference is 1.7e-4 of the volume, a foot 0.0082 apart on the plane.
+- Evidence: scx-offset `tests/moved_face_extend.rs` `a_revolved_arcs_wall_moved_either_way_meets_the_planes_at_its_ends`; pin probe of `solidcore_ops::offset_faces` on the same plain values.
+- Seen: pin 6b3886e7c2.
 
 ## Suspected
 
