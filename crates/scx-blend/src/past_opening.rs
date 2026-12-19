@@ -282,7 +282,7 @@ pub(crate) fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
 }
 
 /// The faces around vertex `v`.
-fn faces_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
+pub(crate) fn faces_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
     let mut out: Vec<FaceId> = Vec::new();
     if let Some(vx) = body.vertex(v) {
         for e in vx.edges() {

@@ -263,6 +263,7 @@ pub(crate) struct Kept {
 pub(crate) fn ahead(
     body: &Brep,
     asks: &[BlendAsk],
+    wall_foot: crate::WallFoot,
     cx: &Cx<'_>,
 ) -> Result<Retried<Option<Kept>>, InsertError> {
     let mut retried = None;
@@ -472,10 +473,14 @@ pub(crate) fn ahead(
                     // a constant round's strip also reads a footprint astride its contact line,
                     // its near side inside: a convex round keeps a boss as a law's band does
                     // (whole on its footprint's column: row PF5551, the pin's figure); a concave one only as a through
-                    // cut (PF2660); a convex chamfer takes it (ruling d7, as the pin)
-                    let round = matches!(ask.section, scx_surface::blend::Section::Circle);
+                    // cut (PF2660). Under [`crate::WallFoot::Stop`] every convex blend keeps it
+                    // the same way, chamfers of every kind too (row PF5612, Brett D69: one
+                    // behaviour for every blend kind); under [`crate::WallFoot::CutUnder`] a
+                    // convex blend takes it (the chamfer's ruling d7, as the pin's chamfer),
+                    // cutting under the boss's foot
+                    let stops = wall_foot == crate::WallFoot::Stop;
                     let astride_band = match (along, normal) {
-                        (Along::Line(dir), Some(_)) if law.is_none() && (concave || round) => {
+                        (Along::Line(dir), Some(_)) if law.is_none() && (concave || stops) => {
                             Some(Band::strip(a, b, dir, foot, Across::Near(false)))
                         }
                         _ => None,
@@ -800,7 +805,7 @@ enum Across {
 /// law's value times `per` ([`crate::size::law_at_wedge`]: a radius over `tan(a / 2)`, a chord
 /// width over `2 sin(a / 2)`), and the edge parameter is `t0 + s dt` at `s` along the band.
 #[derive(Clone, Copy)]
-struct LawWidth {
+pub(crate) struct LawWidth {
     law: scx_surface::blend::Law,
     t0: f64,
     dt: f64,
@@ -823,11 +828,6 @@ impl LawWidth {
         contact: &crate::trace::Contact,
         a: Point3,
     ) -> Option<Self> {
-        let Curve::Line(_) = curve else {
-            return None;
-        };
-        let (ta, tb) = (interval.min(), interval.max());
-        let law = l.on(edge, [ta, tb], ends).ok()?;
         let into = |foot: Point3| {
             let w = foot - a;
             let across = w - dir * w.dot(dir);
@@ -837,7 +837,31 @@ impl LawWidth {
         let feet = contact.station.feet();
         let (b0, b1) = (into(*feet.first()?)?, into(*feet.get(1)?)?);
         let wedge = scx_num::fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
-        let length = (curve.point(tb) - a).dot(dir);
+        // the band runs from `a` along `dir`
+        let length = (curve.point(interval.max()) - a).dot(dir);
+        if length.is_nan() || length <= 0.0 {
+            return None;
+        }
+        Self::at_wedge(l, edge, ends, curve, interval, a, wedge)
+    }
+
+    /// [`Self::of`] across a wedge of angle `wedge` (radians) the caller has read (the wall's
+    /// foot judgement, [`crate::insert`]'s `WallBand`, row PF5612).
+    pub(crate) fn at_wedge(
+        l: &crate::EdgeLaw,
+        edge: scx_brep::EdgeId,
+        ends: [scx_brep::VertexId; 2],
+        curve: &Curve,
+        interval: scx_num::extent1d::Extent1d,
+        a: Point3,
+        wedge: f64,
+    ) -> Option<Self> {
+        let Curve::Line(_) = curve else {
+            return None;
+        };
+        let (ta, tb) = (interval.min(), interval.max());
+        let law = l.on(edge, [ta, tb], ends).ok()?;
+        let length = (curve.point(tb) - a).length();
         if length.is_nan() || length <= 0.0 {
             return None;
         }
@@ -855,7 +879,7 @@ impl LawWidth {
 
     /// The greatest width over `along` (band measures), a bound from the law's certified
     /// range there; `None` where the range is not read.
-    fn greatest(&self, along: [f64; 2]) -> Option<f64> {
+    pub(crate) fn greatest(&self, along: [f64; 2]) -> Option<f64> {
         let [t0, t1] = along.map(|s| self.t0 + s * self.dt);
         let range = self.law.range(t0.min(t1), t0.max(t1))?;
         Some((range.lo * self.per).max(range.hi * self.per))

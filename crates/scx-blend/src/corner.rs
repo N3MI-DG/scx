@@ -478,6 +478,33 @@ pub struct BlendOptions {
     /// ([`crate::InsertError::CornerPick`], [`crate::CornerPickWhy::Twice`]), as is a vertex
     /// not in the body or where no blended edge ends.
     pub corner_at: Vec<CornerAt>,
+    /// What a convex blend does where its band reaches the foot of a wall standing on a face
+    /// it rolls on (row `PF5612`, Brett D69 12-18): one setting for rounds and chamfers of
+    /// every section, one value per blend call.
+    pub wall_foot: WallFoot,
+}
+
+/// What a convex blend does where its band, from the edge to its contact or setback line on a
+/// face it rolls on, reaches the foot of a wall standing on that face (row `PF5612`, Brett D69
+/// 12-18). One setting for rounds and chamfers of every section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WallFoot {
+    /// The blend stops on the wall carried on down through the face: the material under the
+    /// wall's foot stays (the pin's rounds; new designs, and saved designs reopened).
+    #[default]
+    Stop,
+    /// The blend's exact section is cut under the wall's foot too, the wall standing whole
+    /// over it (the pin's chamfers, the owner's ruling d7 of 2026-10-30).
+    CutUnder,
+}
+
+impl WallFoot {
+    /// Whether this is [`WallFoot::Stop`], the default (a saved form's `skip_serializing_if`).
+    #[must_use]
+    pub const fn is_stop(&self) -> bool {
+        matches!(self, Self::Stop)
+    }
 }
 
 /// A corner style asked at one vertex ([`BlendOptions::corner_at`], row `PF5508`).

@@ -116,7 +116,7 @@ use crate::turned_back::TurnedBack;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EdgeTurn, EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib,
-    SetbackWhy, SideGap, TraceEnd, TurnChoice, TurnKind, classify,
+    SetbackWhy, SideGap, TraceEnd, TurnChoice, TurnKind, WallFoot, classify,
 };
 
 /// The most work [`Insert::piece_of_next`] may take to find a spoke's ends on a curved edge.
@@ -3113,7 +3113,7 @@ fn blend_asked(
     }
     // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
     // `keep_features_in_bands`): the blend of the body without it, then the Booleans
-    let kept = crate::keep_features::ahead(body, asks, cx)?;
+    let kept = crate::keep_features::ahead(body, asks, opts.wall_foot, cx)?;
     if kept.retried.is_some() {
         // a contact read took a refusal as none, as the pin takes it (RD11)
         cx.scratch.owe(Owed::PinRetry, None);
@@ -3412,8 +3412,29 @@ fn blend_uncut(
                 }
                 _ => refused.clone(),
             };
+            // a chamfer (any kind) judged into a wall's foot under [`WallFoot::Stop`] (row PF5612,
+            // Brett D69; the pin does not judge chords, so it has no refusal here to retry
+            // after): the round into the walls is its route, chosen by the judgement; where
+            // that route builds nothing the judgement's refusal is the answer, never a later
+            // route's cut under the foot
+            if let Some(reached) = wall_stopped(asks, &refused, opts) {
+                let made = crate::round_into_wall::blend_into_walls(
+                    body,
+                    asks,
+                    opts,
+                    crate::round_into_wall::Route::Chosen(reached),
+                    cx,
+                )?;
+                return made.ok_or(refused);
+            }
             if into_wall_refusal(&named)
-                && let Some(made) = crate::round_into_wall::blend_into_walls(body, asks, opts, cx)?
+                && let Some(made) = crate::round_into_wall::blend_into_walls(
+                    body,
+                    asks,
+                    opts,
+                    crate::round_into_wall::Route::PinRetry,
+                    cx,
+                )?
             {
                 return Ok(made);
             }
@@ -3476,6 +3497,32 @@ const fn into_wall_refusal(e: &InsertError) -> bool {
                 ..
             }
     )
+}
+
+/// The contact a blend's refusal `e` judges, where it is the judgement of a chamfer's band
+/// holding a wall's foot under [`WallFoot::Stop`] ([`wall_judged`], row PF5612): an
+/// [`InsertError::IntoMaterial`] on an edge only chords (chamfers of any kind) are asked on,
+/// which the pin never judges so. The judgement's own pick, side and foot, read on the body
+/// asked (never rebuilt after a remapping; t2's 1218zzAE (2)).
+fn wall_stopped(
+    asks: &[BlendAsk],
+    e: &InsertError,
+    opts: &BlendOptions,
+) -> Option<crate::round_into_wall::Reached> {
+    let InsertError::IntoMaterial { edge, across, face } = *e else {
+        return None;
+    };
+    (opts.wall_foot == WallFoot::Stop
+        && asks
+            .iter()
+            .filter(|a| a.edges.contains(&edge))
+            .all(|a| a.section == scx_surface::blend::Section::Chord)
+        && asks.iter().any(|a| a.edges.contains(&edge)))
+    .then_some(crate::round_into_wall::Reached {
+        pick: edge,
+        side: face,
+        foot: across,
+    })
 }
 
 /// Whether a blend's refusal `e` is one at a corner no kind builds, after which the pin tries
@@ -4806,6 +4853,11 @@ fn blend_turned(
         // a round's rail into the material beyond a wall (the pin's `RoundIntoMaterial`,
         // PF1375): refused naming the largest size whose rails stay on their faces, as the
         // pin's `note_fit_on_its_faces` names it, else as it is
+        // (a chamfer's under [`WallFoot::Stop`] is no refusal of its size but the
+        // judgement that routes it into the wall, row PF5612: kept as it is)
+        Err(e @ InsertError::IntoMaterial { .. }) if wall_stopped(asks, &e, opts).is_some() => {
+            Err(e)
+        }
         Err(e @ InsertError::IntoMaterial { .. }) => {
             Err(match faces_fit(body, asks, cx, FitScope::All) {
                 Ok(Some(refused)) => refused,
@@ -9987,11 +10039,12 @@ fn into_material(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
+    wall_foot: WallFoot,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Owed>, InsertError> {
     // a rail off its face from the start whose band runs over a wall's foot (row PF5527)
-    let owed = off_into_material(body, plan, asks, budget, cx)?;
+    let owed = off_into_material(body, plan, asks, wall_foot, budget, cx)?;
     // the pin's zero angular tolerance: the least angle the reading takes (its band is open
     // at zero); a smooth crossing is passed over before it is read
     let smooth = f64::MIN_POSITIVE;
@@ -10005,7 +10058,7 @@ fn into_material(
         if planned.bend() != Bend::Convex
             || asks
                 .get(planned.ask())
-                .is_none_or(|a| a.section == scx_surface::blend::Section::Chord)
+                .is_none_or(|a| !leaves_judged(a, wall_foot))
             || leave.smooth()
         {
             continue;
@@ -10046,6 +10099,9 @@ fn into_material(
                 },
             },
         )?;
+        // a chamfer judged into a wall's foot under [`WallFoot::Stop`] takes the round into
+        // the walls as its route, refusing where no column is built on the foot (row PF5612,
+        // t2's 1218zzAE (2): the contact judged by the geometry alone)
         if joint == scx_bodyq::Convexity::Concave {
             return Err(InsertError::IntoMaterial {
                 edge: r.edge(),
@@ -10079,10 +10135,10 @@ fn off_into_material(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
+    wall_foot: WallFoot,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Owed>, InsertError> {
-    use scx_surface::blend::Section;
     let tol = cx.doc.resolution().approx().mm();
     let mut owed = None;
     for o in plan.overflows() {
@@ -10098,13 +10154,13 @@ fn off_into_material(
         if planned.bend() != Bend::Convex {
             continue;
         }
-        // a constant round (`r / tan(half angle)` in); a chamfer past a wall's foot keeps
-        // the owner's ruling d7 (2026-10-30): built as if the walls went on, what it takes cut
-        // from the body (the pocket rim past its floor, the pin's WR-631 step)
-        let (crate::Size::Radius(r), Section::Circle) = (&ask.size, ask.section) else {
+        // a constant round (`r / tan(half angle)` in), or under [`WallFoot::Stop`] an equal
+        // chamfer (its distance in, row PF5612); a chamfer cut under the wall's foot keeps
+        // the owner's ruling d7 (2026-10-30): built as if the walls went on, what it takes
+        // cut from the body (the pocket rim past its floor, the pin's WR-631 step)
+        let Some(size) = wall_judged(ask, wall_foot) else {
             continue;
         };
-        let size = r.mm();
         let read = WallBand::of(body, edge, face, ask, size, budget, cx)?;
         // a band passed by unread for a station not solved: what passes owes its retry
         owed = owed.or(read.retried);
@@ -10150,13 +10206,16 @@ fn off_into_material(
 /// station), the ring between the edge's circle and the contact's.
 enum WallBand {
     /// Along a straight edge: its start, direction, the in direction on the face, its length
-    /// and the band's depth.
+    /// and the band's depth: a constant one, or a law's (`law`: its width along the edge from
+    /// the curve's first point `from` in direction `dir`), read as its greatest over the span
+    /// a wall's edge lies along (`keep_features::widest`, row PF5612).
     Strip {
         start: Point3,
         along: Vec3,
         into: Vec3,
         length: f64,
         back: f64,
+        law: Option<(crate::keep_features::LawWidth, Point3, Vec3)>,
         ends: [VertexId; 2],
     },
     /// About a rim: the axis's point and direction, the contact's and the edge's radii (either
@@ -10197,8 +10256,52 @@ impl WallBand {
                 return none();
             };
             let [a, b] = w.into;
-            let tan_h = scx_num::fmath::tan(0.5 * scx_num::fmath::acos(a.dot(b).clamp(-1.0, 1.0)));
-            if !(tan_h > 0.0 && tan_h.is_finite()) {
+            // the section's setback on this face (row PF5612): a round's `r / tan(half the
+            // wedge)`, an equal chamfer's distance, a two-distance or angle chamfer's own
+            // side; a law's its value's setback along the edge (the same on both faces: a
+            // radius over `tan(half the wedge)`, a chord width over `2 sin(half the wedge)`)
+            let wedge = scx_num::fmath::acos(a.dot(b).clamp(-1.0, 1.0));
+            let (back, law) = match &ask.size {
+                crate::Size::Law(l) => {
+                    let Some(e) = body.edge(edge) else {
+                        return none();
+                    };
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return none();
+                    };
+                    let (from, to) = (curve.point(interval.min()), curve.point(interval.max()));
+                    let d = to - from;
+                    let n = d.length();
+                    if !(n > 0.0) {
+                        return none();
+                    }
+                    let Some(width) = crate::keep_features::LawWidth::at_wedge(
+                        l,
+                        edge,
+                        e.ends(),
+                        curve,
+                        *interval,
+                        from,
+                        wedge,
+                    ) else {
+                        return none();
+                    };
+                    let Some(most) = width.greatest([0.0, n]) else {
+                        return none();
+                    };
+                    (most, Some((width, from, d / n)))
+                }
+                size => {
+                    let Ok(at) = size.at_wedge(edge, w.faces, wedge, ask.section) else {
+                        return none();
+                    };
+                    let Some(&back) = at.setbacks.get(i) else {
+                        return none();
+                    };
+                    (back, None)
+                }
+            };
+            if !(back > 0.0 && back.is_finite()) {
                 return none();
             }
             return Ok(Retried::clean(Some(Self::Strip {
@@ -10206,7 +10309,8 @@ impl WallBand {
                 along: w.along,
                 into,
                 length: (w.end - w.start).dot(w.along),
-                back: size / tan_h,
+                back,
+                law,
                 ends: w.vertices,
             })));
         }
@@ -10311,11 +10415,22 @@ impl WallBand {
                 into,
                 length,
                 back,
+                law,
                 ..
             } => {
                 if !straight {
                     return false;
                 }
+                // a law's depth: its greatest over the span along the asked edge the edge
+                // lies along (the band of that value holds the law's over the span)
+                let back = match law {
+                    Some((width, from, dir)) => {
+                        let s = |x: Point3| (x - from).dot(dir).clamp(0.0, length);
+                        let (a, b) = (s(p), s(q));
+                        width.greatest([a.min(b), a.max(b)]).unwrap_or(back)
+                    }
+                    None => back,
+                };
                 // the edge's ends in the band's frame: along the asked edge from its start,
                 // and in along the face from the edge
                 let seen = |x: Point3| ((x - start).dot(along), (x - start).dot(into));
@@ -10425,6 +10540,36 @@ fn crosses_band(a: (f64, f64), b: (f64, f64), length: f64, back: f64, tol: f64) 
     t0 < t1
 }
 
+/// The size by which a convex ask's band is judged against a wall's foot on a face it rolls
+/// on ([`into_material`], [`off_into_material`]), where it is: a constant round's radius under
+/// either [`WallFoot`] (the pin's `RoundIntoMaterial`; under [`WallFoot::CutUnder`] the round
+/// into the wall then cuts under the foot), and under [`WallFoot::Stop`] every other convex
+/// section's largest length ([`crate::Size::scale`]: chamfers of every kind, chord-width and
+/// law rounds; rows PF5612, Brett D69: one behaviour for every blend kind). The largest length
+/// only bounds the reading: the band's own setback on each face decides contact
+/// ([`WallBand::of`]). `None` under [`WallFoot::CutUnder`] for any other ask: a chamfer cut
+/// under the wall's foot is the pin's cliff overflow (the owner's ruling d7), and the pin
+/// judges no other section on a rail off its face.
+fn wall_judged(ask: &BlendAsk, wall_foot: WallFoot) -> Option<f64> {
+    use scx_surface::blend::Section;
+    match (&ask.size, ask.section, wall_foot) {
+        (crate::Size::Radius(r), Section::Circle, _) => Some(r.mm()),
+        // a radius law's round, its band read by the law's own width along the edge (the
+        // pin's variable fillet refuses it too large: `fillet_variable`'s TooLarge)
+        (size @ crate::Size::Law(_), Section::Circle, _) | (size, _, WallFoot::Stop) => {
+            Some(size.scale().mm())
+        }
+        _ => None,
+    }
+}
+
+/// Whether a convex ask's rail leaving its face across a concave edge is judged into the
+/// material ([`into_material`]): every section but a chord (the pin's `RoundIntoMaterial`), and
+/// under [`WallFoot::Stop`] every chamfer too (row PF5612, [`wall_judged`]).
+fn leaves_judged(ask: &BlendAsk, wall_foot: WallFoot) -> bool {
+    ask.section != scx_surface::blend::Section::Chord || wall_judged(ask, wall_foot).is_some()
+}
+
 /// One pass of [`blend_with`]: `plan`'s chains inserted into one draft of `body`.
 ///
 /// A round ending on two end faces (row `BL14h`) is tried; where any step of the pass
@@ -10444,7 +10589,7 @@ fn once(
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
     // a convex round whose rail leaves its face into the material, beyond a wall (the pin's
     // `RoundIntoMaterial`, PF1375): refused before any overflow is built
-    if let Some(owed) = into_material(body, plan, asks, budget, cx)? {
+    if let Some(owed) = into_material(body, plan, asks, opts.wall_foot, budget, cx)? {
         cx.scratch.owe(owed, None);
     }
     // a concave round wider than the face it rolls off, whose far edge is sharp and convex:

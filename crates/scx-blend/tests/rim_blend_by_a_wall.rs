@@ -23,7 +23,10 @@ use core::f64::consts::TAU;
 use scx_brep::Brep;
 use scx_num::fmath;
 
-use crate::sc::{block, chamfer, cut, cylinder, edge_at, rel, round, sound, union, vol};
+use crate::sc::{
+    block, chamfer, chamfer_cut_under, cut, cylinder, edge_at, rel, round, round_cut_under, sound,
+    union, vol,
+};
 
 const HOLE: f64 = 5.0;
 const GAP: f64 = 1.0;
@@ -106,16 +109,23 @@ fn chamfer_taken_closed(d: f64) -> f64 {
 /// The rim's blend on [`part`]: built, one sound solid with `faces + made` faces, and what it
 /// takes off within 1e-7 relative of `expect`.
 fn rim_blend_takes(wall: Wall, rounded: bool, size: f64, expect: f64, made: usize) {
-    let at = format!("{wall:?} round {rounded} {size}");
+    rim_blend_takes_by(wall, rounded, false, size, expect, made);
+}
+
+/// [`rim_blend_takes`], cut under the wall's foot where `under` ([`scx_blend::WallFoot`],
+/// row `PF5612`).
+fn rim_blend_takes_by(wall: Wall, rounded: bool, under: bool, size: f64, expect: f64, made: usize) {
+    let at = format!("{wall:?} round {rounded} under {under} {size}");
     let (b, faces) = part(wall);
     assert_eq!(b.faces().count(), faces, "{at}: the part");
     let before = vol(&b);
     let rim = edge_at(&b, [CX - HOLE, CY, 0.0]);
     let made_faces = made;
-    let made = if rounded {
-        round(&b, &[rim], size)
-    } else {
-        chamfer(&b, &[rim], size)
+    let made = match (rounded, under) {
+        (true, false) => round(&b, &[rim], size),
+        (false, false) => chamfer(&b, &[rim], size),
+        (true, true) => round_cut_under(&b, &[rim], size),
+        (false, true) => chamfer_cut_under(&b, &[rim], size),
     }
     .unwrap_or_else(|e| panic!("{at}: {e:?}"));
     sound(&at, &made);
@@ -135,19 +145,45 @@ fn the_closed_form_is_the_section_integral() {
     assert!(rel(taken(d, |rho| HOLE + d - rho), closed) < 1e-8);
 }
 
-/// The chamfer of 3 runs 2 mm under the wall's foot. A chamfer is built as if the wall went on
-/// below the face, what it takes cut from the plate (the owner's ruling d7, kept by D69 A; row
-/// PF5564, as the pin's cliff overflow treats a chamfer, never judged into the material): the
-/// whole ring by Pappus, `2 pi int_5^8 (8 - rho) rho drho = 54 pi` (169.646), the wall's foot
-/// left standing over the chamfer, its face under the foot a new face (two made). Row PF5377
-/// had cut it off by the wall (158.361); the pin refuses it (largest 1.004).
+/// The chamfer of 3 runs 2 mm under the wall's foot. One wall-foot setting for rounds and
+/// chamfers (row PF5612, Brett D69): by default ([`scx_blend::WallFoot::Stop`]) it stops on the
+/// wall carried on down through the face, the material under the foot kept, as the round
+/// below: [`chamfer_taken_closed`] (158.361, t2's 1218zz91 figure; the pin refuses it, largest
+/// 1.004). Cut under the foot ([`scx_blend::WallFoot::CutUnder`], the owner's ruling d7 of
+/// 2026-10-30, the pin's cliff overflow): the whole ring by Pappus,
+/// `2 pi int_5^8 (8 - rho) rho drho = 54 pi` (169.646), the wall's foot left standing over the
+/// chamfer, its face under the foot a new face (two made).
 #[test]
-fn a_rim_chamfer_under_a_wall_takes_the_whole_ring() {
+fn a_rim_chamfer_under_a_wall_stops_on_the_wall_or_takes_the_whole_ring() {
     let d = 3.0;
     let ring = TAU * (HOLE + d) * d * d / 2.0 - TAU * d * d * d / 3.0;
     assert!(rel(ring, 54.0 * core::f64::consts::PI) < 1e-15, "{ring}");
     for wall in [Wall::Step, Wall::Pocket, Wall::Boss] {
-        rim_blend_takes(wall, false, d, ring, 2);
+        rim_blend_takes(wall, false, d, chamfer_taken_closed(d), 1);
+        rim_blend_takes_by(wall, false, true, d, ring, 2);
+    }
+}
+
+/// Row PF5612: the round of 3 cut under the wall's foot ([`scx_blend::WallFoot::CutUnder`]):
+/// its whole ring by Pappus, `2 pi int_5^8 rho h(rho) drho` with `h` the section's height above
+/// the ball's arc about `(HOLE + r, -r)` (68.809249795, the prototype's figure, PF5590), by the
+/// midpoint rule; the wall's foot stands over it (two made).
+#[test]
+fn a_rim_round_cut_under_a_wall_takes_the_whole_ring() {
+    let r = 3.0;
+    let n = 400_000_u32;
+    let ring: f64 = (0..n)
+        .map(|i| {
+            let rho = HOLE + r * (f64::from(i) + 0.5) / f64::from(n);
+            let u = HOLE + r - rho;
+            TAU * rho * (r - (r * r - u * u).max(0.0).sqrt())
+        })
+        .sum::<f64>()
+        * r
+        / f64::from(n);
+    assert!(rel(ring, 68.809_249_795) < 1e-8, "{ring}");
+    for wall in [Wall::Step, Wall::Pocket, Wall::Boss] {
+        rim_blend_takes_by(wall, true, true, r, ring, 2);
     }
 }
 

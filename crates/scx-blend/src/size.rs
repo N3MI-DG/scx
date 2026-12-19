@@ -410,6 +410,23 @@ impl EdgeLaw {
         self
     }
 
+    /// The same law carried onto a copy of its body an edit renumbered (the round into the
+    /// walls' part without the walls, row PF5612): its first value at `from`, the vertex at
+    /// the old one's place, and each placed edge's place moved onto `edge`'s image, the
+    /// edge found again on the same curve, so its place keeps its parameters. `None` where a
+    /// placed edge has no image.
+    pub(crate) fn moved(
+        mut self,
+        from: VertexId,
+        edge: impl Fn(EdgeId) -> Option<EdgeId>,
+    ) -> Option<Self> {
+        self.from = from;
+        for slot in &mut self.place {
+            slot.0 = edge(slot.0)?;
+        }
+        Some(self)
+    }
+
     /// The vertex the first value is at.
     #[must_use]
     pub const fn from(&self) -> VertexId {
