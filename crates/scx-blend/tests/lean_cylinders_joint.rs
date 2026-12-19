@@ -14,7 +14,9 @@
 //! `blend_ordered`, `Corners::Filled`, every upstream fix on, `Body::check(All)` 0 failures),
 //! held within the bound the rounds' approximation gives: the resolution's approximation
 //! tolerance (5e-6 mm) times the rounds' area, under 1 mm^2 (a joint under 8 mm long, each
-//! round's section under 0.16 mm across), so 5e-6 mm^3 and 5e-6 mm^2.
+//! round's section under 0.16 mm across), so 5e-6 mm^3 and 5e-6 mm^2. The chamfers at `rb` 1
+//! are held to the same bound against the pin's body with `b`'s seam off the joint, the one
+//! solid wherever the seam lies (docs/12 `chamfer-wedge-at-link-middle`).
 
 #![allow(
     clippy::unwrap_used,
@@ -23,7 +25,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -75,6 +77,11 @@ fn dir() -> Vec3 {
 
 /// The union of `a` and `b`, their frames' x directions as the case lab gives them.
 fn joined(rb: f64) -> Brep {
+    joined_with(rb, Vec3::new(1.0, 0.0, 0.0))
+}
+
+/// The union with `b`'s frame x direction from `hint`, which places `b`'s seam.
+fn joined_with(rb: f64, hint: Vec3) -> Brep {
     let doc = Document::default();
     let fa = Frame::new(
         Point3::new(-LA / 2.0, 0.0, 0.0),
@@ -83,7 +90,7 @@ fn joined(rb: f64) -> Brep {
     )
     .unwrap();
     let a = made::cylinder(&fa, mm(RA), mm(LA), &doc).unwrap().body;
-    let fb = Frame::new(Point3::new(0.0, 0.0, 0.0), dir(), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let fb = Frame::new(Point3::new(0.0, 0.0, 0.0), dir(), hint).unwrap();
     let lb = RA / fmath::sin(LEAN.to_radians()) + 2.0;
     let b = made::cylinder(&fb, mm(rb), mm(lb), &doc).unwrap().body;
     within(Proofs::Prove, |cx| boolean(&a, &b, BooleanOp::Union, cx))
@@ -121,13 +128,23 @@ fn joint(body: &Brep, rb: f64) -> Vec<EdgeId> {
 
 /// The union's joint rounded `r`, Full checked.
 fn rounded(rb: f64, r: f64, proofs: Proofs) -> Result<Brep, String> {
-    let b = joined(rb);
+    built(
+        &joined(rb),
+        rb,
+        Size::Radius(mm(r)),
+        Section::Circle,
+        proofs,
+    )
+}
+
+/// Union `b`'s joint blended at `size` and `section`, Full checked.
+fn built(b: &Brep, rb: f64, size: Size, section: Section, proofs: Proofs) -> Result<Brep, String> {
     let ask = BlendAsk {
-        edges: joint(&b, rb),
-        size: Size::Radius(mm(r)),
-        section: Section::Circle,
+        edges: joint(b, rb),
+        size,
+        section,
     };
-    let got = within(proofs, |cx| blend(&b, &[ask], cx))
+    let got = within(proofs, |cx| blend(b, &[ask], cx))
         .map_err(|e| format!("{e:?}"))?
         .done
         .body;
@@ -173,6 +190,39 @@ fn a_leaning_joint_rounded_past_the_end_disc_s_rim_is_the_pins() {
                     }
                 }
                 Err(e) => failed.push(format!("rb {rb} r {r} {proofs:?}: {e}")),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Row `PF5738`: at `rb` 1 the joint chamfered 0.05 and 0.1 is the same solid wherever `b`'s
+/// seam lies, and it is the pin's with the seam off the joint (`b`'s frame x along `y`). With
+/// the seam where the case lab puts it, splitting the edge on `a`'s end disc at its middle,
+/// the pin reads the chamfer's wedge at each half's middle and sets both feet back 0.048476
+/// (0.096951) instead of 0.05 (0.1) where that edge crosses `y = 0`, the section in which both
+/// faces are lines: 26.194238868 and 26.219416885 (docs/12 `chamfer-wedge-at-link-middle`).
+#[test]
+fn a_leaning_joint_chamfered_past_the_end_disc_s_rim_is_the_seam_free_body() {
+    let mut failed = Vec::new();
+    for (d, pin_v, pin_a) in [
+        (0.05, 26.194_349_676_773, 57.138_180_470_206),
+        (0.1, 26.219_907_078_111, 57.078_147_497_485),
+    ] {
+        for hint in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+                match built(&joined_with(1.0, hint), 1.0, size, Section::Chord, proofs) {
+                    Ok(got) => {
+                        let (v, a) = measures(&got);
+                        if !((v - pin_v).abs() <= BOUND && (a - pin_a).abs() <= BOUND) {
+                            failed.push(format!(
+                                "d {d} seam {hint:?} {proofs:?}: v {v} a {a} vs {pin_v} {pin_a}"
+                            ));
+                        }
+                    }
+                    Err(e) => failed.push(format!("d {d} seam {hint:?} {proofs:?}: {e}")),
+                }
             }
         }
     }
