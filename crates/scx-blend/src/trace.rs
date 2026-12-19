@@ -7692,6 +7692,9 @@ const JOINT_HALVINGS: u32 = 12;
 /// The centre march's step, as a share of the edge's length.
 const CENTRE_STEPS: f64 = 256.0;
 
+/// A foot of [`centre_on`]: its parameters, its point and its normal toward the ball.
+type Foot = (Point2, Point3, Vec3);
+
 /// The ball's centre at offsets `o` off both supports, on the plane through `a` normal to
 /// `n`, from the start `x`: the feet of `x` on the supports, the corner of their tangent
 /// planes moved out by `o` and the plane, repeated until it stays (the corrector of a
@@ -7699,20 +7702,22 @@ const CENTRE_STEPS: f64 = 256.0;
 /// `m0 x m1` comes with it. None where a foot is not found or the planes have no corner.
 ///
 /// It stays where a correction moves it by no more than `1e-13 * scale`: that corner is
-/// returned with the feet and tangent of the point it was corrected from. Row PF5535: far
-/// from the origin the floats are coarser than that, and the corner can cycle between
-/// neighbouring floats. Where a correction moves each coordinate by no more than
-/// `4 * EPSILON * |xi|` of it (between four and nearly eight of that coordinate's spacings),
-/// the corner is read again: its own feet and normals, each foot moved out by its offset
-/// within `aim` (the caller's accuracy) of it, and the corner within `aim` of the station
-/// plane. The feet are world points known only to that same rounding, `4 * EPSILON * |x|`,
-/// or to their support's evaluation where that is coarser (a frame or control points far
-/// from the foot, whose coordinates cancel: review 1218zz84), bounded by the box the
-/// kind's formula holds the foot in, in intervals ([`Surface::box_over`]); the larger is
-/// counted against `aim`: where the coordinates are too coarse for the caller's accuracy
-/// the stop is not established (review 1218zz59). Then it is returned with those
-/// feet and the tangent of those normals; else it is corrected again. After 32 corrections
-/// it is refused.
+/// returned with the feet and tangent of the point it was corrected from, where those feet
+/// hold it to `aim` ([`offset_foot_holds`]); else it is corrected again (row PF5615: far
+/// from the origin the corrector can settle on a float corner its world-coordinate planes
+/// put outside `aim`; review 1218zzB9: those feet, of the point before the step, or a foot
+/// a search stalled on, can be off the corner along their planes). Row PF5535: far from the
+/// origin the floats are coarser than that, and the corner can cycle between neighbouring floats. Where a correction moves each
+/// coordinate by no more than `4 * EPSILON * |xi|` of it (between four and nearly eight of
+/// that coordinate's spacings), the corner is read again with its own feet and normals,
+/// and returned with them and the tangent of those normals where they hold it to `aim`;
+/// else it is corrected again. Both stops ask one question of the corner: within `aim` of
+/// the station plane, and of each foot moved out by its offset (or of a foot's contact on an
+/// end of its support's domain, read on that end, moved out and on across its edge: the
+/// corner is then returned with that contact as its foot, [`edge_contact`]), with the
+/// feet's own rounding counted against `aim` ([`offset_foot_holds`]): where the
+/// coordinates are too coarse for the caller's accuracy the stop is not established
+/// (review 1218zz59). After 32 corrections it is refused.
 #[allow(clippy::too_many_arguments)]
 fn centre_on(
     supports: &[Support; 2],
@@ -7736,17 +7741,55 @@ fn centre_on(
         let m = s.surface().normal(foot, ABOVE)?.as_vec() * s.side().sign();
         Some((foot, s.surface().point(foot), m))
     };
+    // the feet that hold the corner `x` to the caller's accuracy, from the feet `feet`
+    // (parameters, points, normals), or None where they do not: `x` within `aim` of the
+    // station plane and, by [`offset_foot_holds`], of each foot moved out by its offset; a
+    // foot that does not may be replaced by its contact on an end of its support's domain
+    // its parameter is within rounding of, read there ([`edge_contact`]), where `x` stands
+    // off that contact moved out across the edge, and the support between the foot and the
+    // contact lies within the check's slack of it, so the feet returned are the ones the
+    // corner was checked against. The feet are world points known only to the
+    // coordinates' rounding a stop allows, `4 * EPSILON * |x|` (the floor), or to their
+    // support's evaluation where that is coarser (a frame or control points far from the
+    // foot, whose coordinates cancel: review 1218zz84), bounded by the box the kind's
+    // formula holds the exact foot in, in intervals ([`Surface::box_over`]); no box, not
+    // established
+    let holds = |x: Point3, feet: &[Foot; 2]| -> Option<Option<[Foot; 2]>> {
+        if !(((x - a).dot(n) / n.length()).abs() <= aim) {
+            return Some(None);
+        }
+        let floor = 4.0 * f64::EPSILON * (x - Point3::ORIGIN).length();
+        let mut held = *feet;
+        for (k, slot) in held.iter_mut().enumerate() {
+            let (s, ok) = (supports.get(k)?, *o.get(k)?);
+            let (at, f, mk) = *slot;
+            let own = Extent2d::from_point(at)
+                .and_then(|at| s.surface().box_over(at))
+                .is_some_and(|b| offset_foot_holds(f, b, x, mk, ok, [None, None], floor, aim));
+            if own {
+                continue;
+            }
+            let edge = edge_contact(s.surface(), at, s.side().sign(), |e| {
+                offset_foot_holds(e.f, e.held_in, x, e.m, ok, e.beyond, floor, aim)
+            });
+            let Some(e) = edge else {
+                return Some(None);
+            };
+            *slot = (e.at, e.f, e.m);
+        }
+        Some(Some(held))
+    };
     for _ in 0..32 {
-        let mut m = [Vec3::ZERO; 2];
+        let mut feet = [(Point2::ORIGIN, Point3::ORIGIN, Vec3::ZERO); 2];
         let mut d = [0.0; 3];
         for k in 0..2 {
             let slot = uv.get_mut(k)?;
             let (at, f, mk) = foot(k, x, *slot, budget)?;
             *slot = at;
-            *m.get_mut(k)? = mk;
+            *feet.get_mut(k)? = (at, f, mk);
             *d.get_mut(k)? = (f - Point3::ORIGIN).dot(mk) + o.get(k)?;
         }
-        let [m0, m1] = m;
+        let [(_, _, m0), (_, _, m1)] = feet;
         let [d0, d1, _] = d;
         let d2 = (a - Point3::ORIGIN).dot(n);
         let t = m0.cross(m1);
@@ -7758,7 +7801,16 @@ fn centre_on(
         let step = next - x;
         x = next;
         if step.length() <= 1e-13 * scale {
-            return Some((x, t.normalized()?.as_vec()));
+            // a small step: the corner of these feet's planes, held by these feet moved out
+            // (feet of the corner before the step: where the step leaves them off it along
+            // their planes by more than `aim`, it is corrected again from its own, review
+            // 1218zzB9)
+            if let Some(held) = holds(x, &feet)? {
+                *uv = held.map(|(at, _, _)| at);
+                let [(_, _, m0), (_, _, m1)] = held;
+                return Some((x, m0.cross(m1).normalized()?.as_vec()));
+            }
+            continue;
         }
         let rounding = step
             .to_array()
@@ -7767,37 +7819,13 @@ fn centre_on(
             .all(|(si, xi)| si.abs() <= 4.0 * f64::EPSILON * xi.abs());
         if rounding {
             // the corner read again, with its own feet and normals
-            let mut fresh = *uv;
-            let mut mx = [Vec3::ZERO; 2];
-            let mut held = ((x - a).dot(n) / n.length()).abs() <= aim;
-            // the feet are world points, so known only to the coordinates' rounding the
-            // stop itself allows: the offsets are added to the gap from the corner (not to
-            // a far foot, where they can round away, review 1218zz59) and that rounding is
-            // counted against `aim`
-            let slack = 4.0 * f64::EPSILON * (x - Point3::ORIGIN).length();
-            for k in 0..2 {
-                let slot = fresh.get_mut(k)?;
-                let (at, f, mk) = foot(k, x, *slot, budget)?;
-                *slot = at;
-                *mx.get_mut(k)? = mk;
-                // and only to the rounding of the support's own evaluation there, which
-                // cancels its frame's or control points' coordinates (an axis far from a
-                // foot near the origin, review 1218zz84): the box the kind's formula
-                // holds the foot's point in, in intervals, bounds it for every kind,
-                // measured from the evaluated foot (review 1218zz99)
-                let held_in = supports
-                    .get(k)?
-                    .surface()
-                    .box_over(Extent2d::from_point(at)?);
-                let Some(held_in) = held_in else {
-                    held = false;
-                    continue;
-                };
-                held &= offset_foot_holds(f, held_in, x, mk, *o.get(k)?, slack, aim);
+            let mut fresh = feet;
+            for (k, slot) in fresh.iter_mut().enumerate() {
+                *slot = foot(k, x, slot.0, budget)?;
             }
-            if held {
-                *uv = fresh;
-                let [m0, m1] = mx;
+            if let Some(held) = holds(x, &fresh)? {
+                *uv = held.map(|(at, _, _)| at);
+                let [(_, _, m0), (_, _, m1)] = held;
                 return Some((x, m0.cross(m1).normalized()?.as_vec()));
             }
         }
@@ -7805,25 +7833,174 @@ fn centre_on(
     None
 }
 
+/// A foot's contact on an end of its support's domain ([`edge_contact`]): its parameters on
+/// that end, its point and one-sided normal there, the box the support's formula holds the
+/// exact foot and the exact contact in (over the parameters between them), and the
+/// directions across the end's edge, away from the domain.
+struct EdgeFoot {
+    at: Point2,
+    f: Point3,
+    m: Vec3,
+    held_in: Extent3d,
+    beyond: [Option<Vec3>; 2],
+}
+
+/// The contact on an end of `surface`'s domain that a foot `at` may stand for, the first
+/// that `held` accepts: for each end the foot's parameter is within rounding of (four units
+/// in the last place of the domain's larger end: the foot search stops at the edge, and
+/// Newton's last step may leave it 2.8e-17 inside on `[0, 1]`, as on `swept_turn`'s D-boss
+/// spline wall), the parameter is set on that end and the contact read there, from inside
+/// the domain: its point, its normal (times `sign`, toward the ball), the box of its exact
+/// point, and the direction in its tangent plane across the edge and away from the domain,
+/// `m x S_v` at a `u` end and `m x S_u` at a `v` end, oriented by the one-sided partial
+/// across it (a held foot is stationary along the edge, so the centre's gap is square to
+/// the edge's direction). The parameter test only says which ends to read: everything the
+/// check uses is the end's own (review 1218zzBK: translating a spline's knots by 2^49, or
+/// appending a span to 1e15, widens that rounding past half the span, and the directions of
+/// an interior foot let a centre cut its support by 9.4e-5). Where both ends of a
+/// direction are that close, each is tried, and so is the parameter kept, beside the other
+/// direction's ends (review 1218zzBW: knots moved to 2^49 put both v ends of a square
+/// within rounding of its v = 1/2, and the corners miss a centre across the u edge's
+/// midpoint); a kept parameter exactly on an end is read from inside. The contact's box
+/// spans the parameters from the foot to it, so the check charges the move to the end
+/// ([`read_edge`]; review 1218zzBW: an end 0.5 away along a span appended to 1e15 held a
+/// centre whose ball cut the patch between by 9.4e-5). Nothing for an interior foot or a periodic or
+/// endless direction: there the centre must stand on the foot's own normal (row PF5615,
+/// review 1218zzB9: a ball's centre beside a face's end edge, a mitre's tangential contact,
+/// rides the tangent plane's continuation; an interior foot a search stalled on does not).
+fn edge_contact(
+    surface: &Surface,
+    at: Point2,
+    sign: f64,
+    held: impl Fn(&EdgeFoot) -> bool,
+) -> Option<EdgeFoot> {
+    // the ends `t` may stand on: the end, +1 at the upper and -1 at the lower, the side
+    // the domain lies on
+    let on = |t: f64, end: f64, wide: f64| (t - end).abs() <= 4.0 * f64::EPSILON * wide;
+    let ends = |d: ParamDomain, t: f64| -> [Option<(f64, f64, Approach)>; 2] {
+        match d {
+            ParamDomain::Bounded(e) if e.min() < e.max() => {
+                let wide = e.min().abs().max(e.max().abs());
+                [
+                    on(t, e.max(), wide).then_some((e.max(), 1.0, Approach::Below)),
+                    on(t, e.min(), wide).then_some((e.min(), -1.0, Approach::Above)),
+                ]
+            }
+            ParamDomain::AtLeast { from, .. } if on(t, from, from.abs()) => {
+                [Some((from, -1.0, Approach::Above)), None]
+            }
+            ParamDomain::AtMost { to, .. } if on(t, to, to.abs()) => {
+                [Some((to, 1.0, Approach::Below)), None]
+            }
+            _ => [None, None],
+        }
+    };
+    // a coordinate kept as it is, read from inside where it lies exactly on an end
+    let inside = |d: ParamDomain, t: f64| match d {
+        ParamDomain::Bounded(e) if t == e.max() => Approach::Below,
+        ParamDomain::AtMost { to, .. } if t == to => Approach::Below,
+        _ => Approach::Above,
+    };
+    let UvDomain { u, v } = surface.domain();
+    // each direction's choices: the ends its parameter is within rounding of, then the
+    // parameter kept (None), so an edge's own contact is tried where the other direction's
+    // parameter is within rounding of both its ends (review 1218zzBW: the midpoint of the
+    // edge u = 0 of a square whose v knots are moved to 2^49)
+    let choices =
+        |e: [Option<(f64, f64, Approach)>; 2]| e.into_iter().flatten().map(Some).chain([None]);
+    let side = [inside(u, at.x), inside(v, at.y)];
+    for bu in choices(ends(u, at.x)) {
+        for bv in choices(ends(v, at.y)) {
+            if bu.is_none() && bv.is_none() {
+                continue;
+            }
+            let end = Point2::new(bu.map_or(at.x, |b| b.0), bv.map_or(at.y, |b| b.0));
+            let side = [(bu, side[0]), (bv, side[1])].map(|(b, kept)| b.map_or(kept, |b| b.2));
+            let Some(contact) = read_edge(surface, at, end, side, sign, bu, bv) else {
+                continue;
+            };
+            if held(&contact) {
+                return Some(contact);
+            }
+        }
+    }
+    None
+}
+
+/// The contact of [`edge_contact`] at `end`, for the foot `at`, read from the sides `side`,
+/// on the `u` end `bu` and the `v` end `bv` (each its end, sign and side, or None for a
+/// direction whose parameter is kept). Its box is the support's over the parameters from
+/// `at` to `end`: it holds the exact foot and the exact contact, so the check at the
+/// contact charges the move from the foot to it (review 1218zzBW: a far end whose own
+/// offset holds the centre while the patch between bulges into the ball).
+fn read_edge(
+    surface: &Surface,
+    at: Point2,
+    end: Point2,
+    side: [Approach; 2],
+    sign: f64,
+    bu: Option<(f64, f64, Approach)>,
+    bv: Option<(f64, f64, Approach)>,
+) -> Option<EdgeFoot> {
+    let j = surface.jet::<1>(end, side);
+    let (du, dv) = (j.get(1, 0)?, j.get(0, 1)?);
+    let m = surface.normal(end, side)?.as_vec() * sign;
+    let held_in = surface.box_over(Extent2d::spanning(at, end)?)?;
+    // across the edge (square to `along_edge` in the tangent plane), away from the domain
+    let out = |(_, s, _): (f64, f64, Approach), off: Vec3, along_edge: Vec3| {
+        let w = m.cross(along_edge);
+        let lean = w.dot(off) * s;
+        (lean != 0.0 && lean.is_finite()).then(|| if lean > 0.0 { w } else { -w })
+    };
+    let beyond = [
+        bu.and_then(|b| out(b, du, dv)),
+        bv.and_then(|b| out(b, dv, du)),
+    ];
+    // an end whose edge has no direction across it gives the check nothing to use
+    if beyond.iter().all(Option::is_none) {
+        return None;
+    }
+    Some(EdgeFoot {
+        at: end,
+        f: surface.point(end),
+        m,
+        held_in,
+        beyond,
+    })
+}
+
 /// Whether a foot moved out by its offset `o` along its normal `m` lands within `aim` of
-/// the corner `x` at a rounding stop of [`centre_on`]: `|P + m o - x| <= aim` for every point `P` of `held_in`,
-/// the box the support's formula holds the foot's exact point in at its uv, where `f` is
-/// the float the support evaluated there. By the triangle inequality the gap is at most
-/// `|f + m o - x|` plus the distance from `f` to the farthest corner of `held_in` (row
-/// PF5535, review 1218zz99: `f` need not lie in the box, so the box's own diagonal does
-/// not bound `|P - f|`: a net's hull clips a constant coordinate to zero width while its
-/// tensor sums round off it). That distance is raised to at least `floor`, the coordinates'
-/// own rounding (the larger of the two, not their sum: each bounds the foot's own error):
-/// `floor` is a minimum allowance added to the upper bound, not a lower bound on the gap,
-/// which can itself be zero. Both norms and the
-/// comparison are carried in intervals rounded outward, so a stop accepted here is
-/// established, not estimated.
+/// the corner `x` at a stop of [`centre_on`]: `|P + m o + l w - x| <= aim` for every point
+/// `P` of `held_in`, the box the support's formula holds the foot's exact point in at its
+/// uv (for an edge contact, over the parameters from the foot to the contact, so the move
+/// to the end is charged), where `f` is the float the support evaluated there, and `l w` a move along the
+/// foot's continuations `beyond` ([`edge_contact`]; none for an interior foot), each
+/// `l >= 0` (row PF5615, review 1218zzB9). The full gap is read, not only its part along
+/// the normal: a foot a search stalled on, or one of the corner before a step, can be off
+/// the corner along its tangent plane (an interior spline foot at scale 1 put a ball 9.4e-5
+/// into its support). Only an edge the foot is held on lets the centre stand off along the
+/// plane, across that edge (a mitre's tangential contact, `swept_turn`'s D-boss base beside
+/// a spline wall: 0.156 along the plane, 1e-15 across it), and the part of `l w` off the
+/// tangent plane (the rounding of `w`) is counted against `aim`.
+///
+/// By the triangle inequality the gap is at most `|f + m o + l w - x|` plus the distance
+/// from `f` to the farthest corner of `held_in` (row PF5535, review 1218zz99: `f` need not
+/// lie in the box, so the box's own diagonal does not bound `|P - f|`: a net's hull clips
+/// a constant coordinate to zero width while its tensor sums round off it), and at least
+/// `floor`, the coordinates' own rounding (the larger of the two, not their sum: each bounds
+/// the foot's own error): `floor` is a minimum allowance added to the upper bound, not a
+/// lower bound on the gap, which can itself be zero. Any `l >= 0` bounds the distance above; each is the float
+/// projection of the gap so far on its `w`. Sums, products, norms and the comparison are
+/// carried in intervals rounded outward, so a stop accepted here is established, not
+/// estimated.
+#[allow(clippy::too_many_arguments)]
 fn offset_foot_holds(
     f: Point3,
     held_in: Extent3d,
     x: Point3,
     m: Vec3,
     o: f64,
+    beyond: [Option<Vec3>; 2],
     floor: f64,
     aim: f64,
 ) -> bool {
@@ -7837,9 +8014,16 @@ fn offset_foot_holds(
             .sqrt()
             .hi
     };
+    let dot = |a: [Ivl; 3], b: Vec3| {
+        a.into_iter()
+            .zip(b.to_array())
+            .fold(Ivl::from(0.0), |s, (ai, bi)| {
+                s.add_ulp(ai.mul_ulp(Ivl::from(bi)))
+            })
+    };
     let (lo, hi) = (held_in.min().to_array(), held_in.max().to_array());
     let mut far = [0.0; 3];
-    let mut gap = [0.0; 3];
+    let mut gap = [Ivl::from(0.0); 3];
     let axes = (f.to_array().into_iter().zip(x.to_array()))
         .zip(m.to_array().into_iter().zip(lo.into_iter().zip(hi)))
         .zip(far.iter_mut().zip(&mut gap));
@@ -7849,11 +8033,33 @@ fn offset_foot_holds(
         *far = (fi.sub_ulp(Ivl::from(loi)).hi)
             .max(Ivl::from(hii).sub_ulp(fi).hi)
             .max(0.0);
-        let off = Ivl::from(mi).mul_ulp(Ivl::from(o));
-        *gap = fi.sub_ulp(Ivl::from(xi)).add_ulp(off).mag();
+        *gap = fi
+            .sub_ulp(Ivl::from(xi))
+            .add_ulp(Ivl::from(mi).mul_ulp(Ivl::from(o)));
     }
-    let slack = norm_up(far).max(floor);
-    Ivl::from(norm_up(gap)).add_ulp(Ivl::from(slack)).hi <= aim
+    let ma = m.to_array();
+    // the moves along the continuations, and their parts off the tangent plane
+    let mut tilt = Ivl::from(0.0);
+    let m_len = ma
+        .into_iter()
+        .fold(Ivl::from(0.0), |s, mi| {
+            s.add_ulp(Ivl::from(mi).mul_ulp(Ivl::from(mi)))
+        })
+        .sqrt();
+    for w in beyond.into_iter().flatten() {
+        let (along, ww) = (dot(gap, w).mid(), w.dot(w));
+        let l = (-along / ww).max(0.0);
+        if !(l > 0.0 && l.is_finite()) {
+            continue;
+        }
+        let lw = w.to_array().map(|wi| Ivl::from(l).mul_ulp(Ivl::from(wi)));
+        for (g, lwi) in gap.iter_mut().zip(lw) {
+            *g = g.add_ulp(lwi);
+        }
+        tilt = tilt.add_ulp(Ivl::from(dot(lw, m).mag()).div_ulp(m_len));
+    }
+    let slack = Ivl::from(norm_up(far).max(floor)).add_ulp(tilt);
+    Ivl::from(norm_up(gap.map(Ivl::mag))).add_ulp(slack).hi <= aim
 }
 
 /// The centre of the ball of offsets `o` touching both supports at `p`, given the feet of
@@ -12995,10 +13201,11 @@ mod tests {
         let y = Vec3::new(0.0, 1.0, 0.0);
         let across = if normal.dot(x).abs() > 0.5 { y } else { x };
         let plane = Frame::new(axis, normal, across).unwrap();
-        centre_off_plane_and_cylinder(plane, axis, r, o, start, station, aim)
+        centre_off_plane_and_cylinder(plane, axis, r, o, start, station, 1.0, aim)
     }
 
     /// [`plane_and_cylinder_centre`] with the plane's own frame `plane`, through any point.
+    #[allow(clippy::too_many_arguments)]
     fn centre_off_plane_and_cylinder(
         plane: Frame,
         axis: Point3,
@@ -13006,6 +13213,7 @@ mod tests {
         o: f64,
         start: Point3,
         station: Vec3,
+        scale: f64,
         aim: f64,
     ) -> Option<(Point3, Vec3, f64)> {
         use scx_curve::{Curve2, Line2};
@@ -13042,7 +13250,7 @@ mod tests {
             start,
             start,
             station,
-            1.0,
+            scale,
             aim,
             &mut budget,
             &stop,
@@ -13098,14 +13306,26 @@ mod tests {
     /// stop at. The same plane and cylinder, radius and both offsets 0.0002, moved 2^38 along
     /// the cylinder's axis: the centre (2^38, r, sqrt 3 r) varies only across the axis, where
     /// the floats are fine, so it is found exactly (a floor of four ulps of the centre's
-    /// distance from the origin, 2.4e-4, accepted the first correction 1.9e-5 off).
+    /// distance from the origin, 2.4e-4, accepted the first correction 1.9e-5 off). The
+    /// accuracy asked, 1e-3, is one the coordinates there can hold: every stop is held to it
+    /// with its feet's rounding counted (row PF5615), and the feet's x, 2^38, is known only to
+    /// four of its spacings, 2.4e-4.
     #[test]
     fn a_centre_far_along_an_axis_it_does_not_lean_on_is_exact() {
         let (far, r) = (274_877_906_944.0, 0.0002); // 2^38
         let axis = Point3::new(far, 0.0, 0.0);
-        let (miss, gap) = floor_and_cylinder_centre(axis, r, r, Point3::new(far, r, r), 1e-9);
+        let (miss, gap) = floor_and_cylinder_centre(axis, r, r, Point3::new(far, r, r), 1e-3);
         assert!(miss < 1e-18, "centre off by {miss:e}");
         assert!(gap < 1e-18, "feet {gap:e} from the centre");
+        // the original fine request, 1e-9: held to it, or refused (review 1218zzB9)
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        let start = Point3::new(far, r, r);
+        let fine = plane_and_cylinder_centre(axis, y, r, r, start, Vec3::new(1.0, 0.0, 0.0), 1e-9);
+        if let Some((c, _, _)) = fine {
+            let truth = Point3::new(far, r, 3.0f64.sqrt() * r);
+            let miss = (c - truth).length();
+            assert!(miss <= 1e-9, "{c:?}: off by {miss:e} at 1e-9");
+        }
     }
 
     /// Row PF5535 (review 1218zz44): a centre the corrector stops at by its coordinates'
@@ -13210,7 +13430,7 @@ mod tests {
             .as_vec();
         let plane = Frame::new(start - m * o, m, Vec3::new(0.0, 1.0, 0.0)).unwrap();
         let station = Vec3::new(0.0, 1.0, -0.875);
-        let got = centre_off_plane_and_cylinder(plane, axis, r, o, start, station, aim);
+        let got = centre_off_plane_and_cylinder(plane, axis, r, o, start, station, 1.0, aim);
         if let Some((c, _, _)) = got {
             // (cy - ay)^2 + (cz - az)^2 - (r + 3)^2, exactly, over about 2 (r + 3)
             let (dy, dz) = (
@@ -13276,12 +13496,12 @@ mod tests {
         let miss = (x.z - (1e10 + 1.0)).abs();
         assert!(miss > aim, "{x:?}: the corner misses by {miss:e}");
         assert!(
-            !offset_foot_holds(f, held_in, x, m, 1.0, floor, aim),
+            !offset_foot_holds(f, held_in, x, m, 1.0, [None, None], floor, aim),
             "{x:?}: accepted {miss:e} off at {aim:e}"
         );
         let (f, m, held_in, x, floor) = read(0.0);
         assert!(
-            offset_foot_holds(f, held_in, x, m, 1.0, floor, aim),
+            offset_foot_holds(f, held_in, x, m, 1.0, [None, None], floor, aim),
             "{f:?} in {held_in:?}: a fine corner refused"
         );
     }
@@ -14385,5 +14605,471 @@ mod tests {
             closing_extension(on_circle(0.0), on_circle(tau), f64::INFINITY),
             None
         );
+    }
+
+    /// Row PF5615 (review 1218zz84's sweep): a centre the corrector stops at by a small step
+    /// holds the caller's accuracy, or is refused. The plane y = Z through a cylinder of
+    /// radius `r` along x through (0, Z, Z), both offsets 3, the station normal to x, from
+    /// `k` spacings `h` of z above (0, Z + 3, Z + 4): the corrector settles on a float corner
+    /// (its step 0) whose world-coordinate planes cannot resolve the accuracy, and used to
+    /// return it 2.5e-5 (Z = 2^38, aim 1e-5) and 1.7e-8 (Z = 2^26, aim 1e-9) off the
+    /// cylinder's offset. Checked in exact arithmetic on the stored floats, independently of
+    /// the corrector: the centre's distance from the axis less `r + 3`, its height over the
+    /// plane less 3, and its station, each within `aim` wherever a centre is returned.
+    #[test]
+    fn a_centre_stopped_by_a_small_step_holds_the_callers_accuracy_or_is_refused() {
+        use scx_num::expansion::Expansion;
+        // (Z, h, r, aim, k)
+        let cases = [
+            (274_877_906_944.0, 1.0 / 16_384.0, 2.001, 1e-5, 4.0), // 2^38
+            (67_108_864.0, 1.0 / 67_108_864.0, 2.009, 1e-9, 754_595.0), // 2^26
+        ];
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        for (z, h, r, aim, k) in cases {
+            let axis = Point3::new(0.0, z, z);
+            let start = Point3::new(0.0, z + 3.0, z + 4.0 + k * h);
+            let Some((c, _, _)) = plane_and_cylinder_centre(axis, y, r, 3.0, start, x, aim) else {
+                continue;
+            };
+            let (dy, dz) = (
+                Expansion::difference(c.y, axis.y),
+                Expansion::difference(c.z, axis.z),
+            );
+            let ro = Expansion::of(r).add(&Expansion::of(3.0));
+            let e = dy.mul(&dy).add(&dz.mul(&dz)).sub(&ro.mul(&ro));
+            let miss = e.enclosure().mag() / (2.0 * (r + 3.0));
+            assert!(
+                miss <= aim,
+                "Z {z}: {c:?} off the cylinder's offset by {miss:e}"
+            );
+            let above = dy.sub(&Expansion::of(3.0)).enclosure().mag();
+            assert!(
+                above <= aim,
+                "Z {z}: {c:?} off the plane's offset by {above:e}"
+            );
+            assert!(c.x.abs() <= aim, "Z {z}: {c:?} off the station");
+        }
+    }
+
+    /// Row PF5615 (review 1218zz99): a small step's centre counts its feet's own rounding
+    /// past their support's box. A plane through 1 behind the start, normal x, and the flat
+    /// quintic NURBS patch at z = 1e10 (`flat_quintic_net`), both in front,
+    /// offsets 1, the station through the start normal to y, accuracy 1e-5. The patch's box
+    /// at the foot is flat in z (its control hull), while the evaluated foot rounds six
+    /// spacings above it: the corrector settled on z = 10000000001.000011, 1.14e-5 off the
+    /// patch's offset. Checked exactly on the stored floats wherever a centre is returned:
+    /// its height over the patch less 1, its distance from the plane less 1 and its station,
+    /// each within the accuracy. Refusal is allowed.
+    #[test]
+    fn a_small_step_centre_counts_its_feet_rounding_past_their_box() {
+        use scx_curve::{Curve2, Line2};
+        use scx_num::expansion::Expansion;
+        use scx_num::vector2d::Vec2;
+        use scx_surface::Plane;
+        let aim = 1e-5;
+        let start = Point3::new(
+            141_232.345_956_755_5,
+            60_679.915_010_623_714,
+            10_000_000_001.000_013,
+        );
+        let (ex, ey) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let plane = Plane::new(Frame::new(start - ex, ex, ey).unwrap());
+        let on = |s: Surface| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(Arc::new(s), Side::Front, Curve2::Line(rail))
+        };
+        let supports = [on(Surface::Plane(plane)), on(flat_quintic_net(1e10))];
+        let mut uv = [Point2::ORIGIN, Point2::new(2260.0 / 8001.0, 971.0 / 8001.0)];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (o, a) = ([1.0, 1.0], start);
+        let got = centre_on(
+            &supports,
+            &mut uv,
+            o,
+            start,
+            a,
+            ey,
+            1.0,
+            aim,
+            &mut budget,
+            &stop,
+        );
+        if let Some((c, _)) = got {
+            let one = Expansion::of(1.0);
+            let high = Expansion::difference(c.z, 1e10).sub(&one).enclosure().mag();
+            assert!(high <= aim, "{c:?} off the patch's offset by {high:e}");
+            let wall = Expansion::difference(c.x, (start - ex).x).enclosure();
+            let wide = Expansion::of(wall.mag()).sub(&one).enclosure().mag();
+            assert!(wide <= aim, "{c:?} off the plane's offset by {wide:e}");
+            assert!((c.y - start.y).abs() <= aim, "{c:?} off the station");
+        }
+    }
+
+    /// Row PF5615 (review 1218zzB9): a small step's centre is held by its feet moved out by
+    /// their offsets, not only along their normals: a foot of the corner before the step is
+    /// off the new corner along its tangent plane. The plane y = 0 and the cylinder of
+    /// radius 2 about the x axis, both offsets 3, the station x = 0, from (0, 3, 4.02), with
+    /// a step threshold of `1e-13 * 3e11` (0.03): the corner of the start's feet's planes,
+    /// 0.02 from the start, used to be returned with those feet at z = 4.0000178532916015,
+    /// 1.43e-5 off the cylinder's offset at accuracy 1e-5. The centre is (0, 3, 4) (the
+    /// offset radius 5 over the offset plane 3), now returned at (0, 3 + 4.4e-16, 4 - 8.9e-16)
+    /// and checked exactly on the stored floats: its distance from the axis less 5, its
+    /// height over the plane less 3 and its station, each within the accuracy, and its own
+    /// feet moved out by 3 within it.
+    #[test]
+    fn a_small_step_centre_is_held_by_its_feet_moved_out_not_their_planes() {
+        use scx_num::expansion::Expansion;
+        let aim = 1e-5;
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let plane = Frame::new(Point3::ORIGIN, y, x).unwrap();
+        let start = Point3::new(0.0, 3.0, 4.02);
+        let got =
+            centre_off_plane_and_cylinder(plane, Point3::ORIGIN, 2.0, 3.0, start, x, 3e11, aim);
+        // the corrector reaches it once the feet are its own
+        let (c, _, gap) = got.expect("the centre (0, 3, 4)");
+        let (cy, cz) = (Expansion::of(c.y), Expansion::of(c.z));
+        let e = cy.mul(&cy).add(&cz.mul(&cz)).sub(&Expansion::of(25.0));
+        let miss = e.enclosure().mag() / 10.0;
+        assert!(miss <= aim, "{c:?} off the cylinder's offset by {miss:e}");
+        let above = cy.sub(&Expansion::of(3.0)).enclosure().mag();
+        assert!(above <= aim, "{c:?} off the plane's offset by {above:e}");
+        assert!(c.x.abs() <= aim, "{c:?} off the station");
+        assert!(gap <= aim, "{c:?}: its feet {gap:e} from it");
+    }
+
+    /// `k = 1 - 2^-48`, the curvature of [`bowl`] at its vertex.
+    const BOWL_K: f64 = 1.0 - 1.0 / 281_474_976_710_656.0;
+
+    /// A degree (2, 1) patch over `v` in `[0, 1]`, `y = v - 0.5`, with the u knots `knots`
+    /// and the control rows `rows`, each `(x, z)`.
+    fn bowl_net(knots: Vec<f64>, rows: &[(f64, f64)]) -> Surface {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let points = rows
+            .iter()
+            .flat_map(|&(x, z)| [[x, -0.5, z], [x, 0.5, z]])
+            .collect();
+        let net = Net::new(rows.len(), 2, points).unwrap();
+        let u = KnotVector::new(2, knots).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+    }
+
+    /// The degree (2, 1) Bezier patch of review 1218zzB9 over `[b, b + 1] x [0, 1]`:
+    /// `(X, v - 0.5, k X^2 / 2)` with `X = u - b - 0.5` and `k` [`BOWL_K`], its control
+    /// heights `k / 8, -k / 8, k / 8` along u. Its curvature at `X = 0` is `k`, so the ball of
+    /// radius 1 centred above the vertex is within rounding of its centre of curvature.
+    /// Review 1218zzBK translates its knots by `b = 2^49` (all exact).
+    fn bowl_from(b: f64) -> Surface {
+        let k = BOWL_K;
+        bowl_net(
+            vec![b, b, b, b + 1.0, b + 1.0, b + 1.0],
+            &[(-0.5, k / 8.0), (0.0, -k / 8.0), (0.5, k / 8.0)],
+        )
+    }
+
+    /// [`bowl_from`] over the unit square.
+    fn bowl() -> Surface {
+        bowl_from(0.0)
+    }
+
+    /// [`centre_on`] between the wall `x = wall` facing +x and `patch`, both offsets 1, on the
+    /// station plane `y = start.y`, from `start` with the seeds `seeds`, accuracy 1e-9: the
+    /// centre and the feet' parameters, or None where it is refused. A centre returned is
+    /// checked to be 1 from the wall and on the station within the accuracy.
+    fn centre_beside_a_wall(
+        patch: Surface,
+        seeds: [Point2; 2],
+        start: Point3,
+        wall: f64,
+    ) -> Option<(Point3, [Point2; 2])> {
+        use scx_curve::{Curve2, Line2};
+        use scx_num::vector2d::Vec2;
+        use scx_surface::Plane;
+        let aim = 1e-9;
+        let (ex, ey) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let wall_plane = Plane::new(Frame::new(Point3::new(wall, 0.0, 0.0), ex, ey).unwrap());
+        let on = |s: Surface| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(Arc::new(s), Side::Front, Curve2::Line(rail))
+        };
+        let supports = [on(Surface::Plane(wall_plane)), on(patch)];
+        let mut uv = seeds;
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (c, _) = centre_on(
+            &supports,
+            &mut uv,
+            [1.0, 1.0],
+            start,
+            start,
+            ey,
+            1.0,
+            aim,
+            &mut budget,
+            &stop,
+        )?;
+        assert!(
+            ((c.x - wall) - 1.0).abs() <= aim,
+            "{c:?} off the wall's offset"
+        );
+        assert!((c.y - start.y).abs() <= aim, "{c:?} off the station");
+        Some((c, uv))
+    }
+
+    /// The case of review 1218zzB9 and its variants: [`centre_beside_a_wall`] with `patch`
+    /// on the station y = 0, both seeds at `seed`. Refusal is allowed; a centre returned is
+    /// checked independently to lie 1 from the patch within the accuracy, the patch's
+    /// nearest point found from the stationary points of the squared
+    /// distance to its parabola `z = k X^2 / 2` over `X` in `[-0.5, 0.5]` (a cubic, whose real
+    /// roots are polished by Newton from a dense scan), its ends, and the straight piece
+    /// `line` (two `(x, z)` ends) where the patch has one.
+    fn centre_beside_a_bowl(
+        patch: Surface,
+        seed: Point2,
+        start: Point3,
+        wall: f64,
+        line: Option<[(f64, f64); 2]>,
+    ) {
+        let (aim, k) = (1e-9, BOWL_K);
+        let Some((c, _)) = centre_beside_a_wall(patch, [seed; 2], start, wall) else {
+            return;
+        };
+        // the squared distance in X (y matched on the patch): (X - cx)^2 + (k X^2/2 - cz)^2
+        let d2 = |t: f64| (t - c.x) * (t - c.x) + (k * t * t / 2.0 - c.z) * (k * t * t / 2.0 - c.z);
+        let slope = |t: f64| (t - c.x) + (k * t * t / 2.0 - c.z) * k * t;
+        let curve = |t: f64| 1.0 + k * k * 1.5 * t * t - k * c.z;
+        let mut near = d2(-0.5).min(d2(0.5));
+        let scan: Vec<f64> = (0..=4000).map(|i| -0.5 + f64::from(i) / 4000.0).collect();
+        for w in scan.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if slope(a) * slope(b) > 0.0 {
+                continue;
+            }
+            let mut t = 0.5 * (a + b);
+            for _ in 0..60 {
+                let step = slope(t) / curve(t);
+                if !step.is_finite() {
+                    break;
+                }
+                t = (t - step).clamp(a, b);
+            }
+            near = near.min(d2(t)).min(d2(a)).min(d2(b));
+        }
+        if let Some([(x0, z0), (x1, z1)]) = line {
+            let (dx, dz) = (x1 - x0, z1 - z0);
+            let t = (((c.x - x0) * dx + (c.z - z0) * dz) / (dx * dx + dz * dz)).clamp(0.0, 1.0);
+            let (px, pz) = (x0 + t * dx - c.x, z0 + t * dz - c.z);
+            near = near.min(px * px + pz * pz);
+        }
+        let near = near.sqrt();
+        assert!((near - 1.0).abs() <= aim, "{c:?}: the patch {near} from it");
+    }
+
+    /// Row PF5615 (review 1218zzB9): a foot the search stalls on inside its support does
+    /// not hold a centre off its normal. The wall x = -0.999 and the patch of [`bowl`], from
+    /// (0.001, 0, 1) with both seeds at (0.5, 0.5) ([`centre_beside_a_bowl`]). The distance
+    /// from the start to the patch is nearly constant near its vertex (the distance's
+    /// Hessian is nearly singular there), and the foot search stayed at the vertex: the
+    /// centre (0.001, 0, 1) was returned with it, 0.001 off that foot moved out by 1, and its
+    /// ball cuts the patch (at X = 0.125 the patch is 0.9999060131613621 from it). The
+    /// corrector now refuses it (its foot stays put, so every correction is a small step its
+    /// foot does not hold).
+    #[test]
+    fn a_centre_is_not_held_by_a_foot_its_search_stalled_on() {
+        let k = BOWL_K;
+        let patch = bowl();
+        // the patch is the one asked
+        let at = patch.point(Point2::new(0.625, 0.5));
+        assert!((at - Point3::new(0.125, 0.0, k * 0.125 * 0.125 / 2.0)).length() < 1e-15);
+        let start = Point3::new(0.001, 0.0, 1.0);
+        centre_beside_a_bowl(patch, Point2::new(0.5, 0.5), start, -0.999, None);
+    }
+
+    /// Row PF5615 (review 1218zzBK): the same stalled foot is not made an edge foot by
+    /// translating its knots. [`bowl_from`] `2^49` (the u knots, the seed's and the witness's
+    /// u all moved by `2^49`, exactly; the geometry unchanged): four units in the last place
+    /// of `2^49 + 1` are 0.5, so the vertex's parameter `2^49 + 0.5` is within that of both
+    /// ends, and the centre (0.0010000000000000009, 0, 1) was returned through a continuation
+    /// built at the interior foot (the witness at `2^49 + 0.625` is 0.9999060131613621 from
+    /// it). The ends are now read on the ends: neither contact holds the centre, so it is
+    /// refused, or returned within the accuracy of the patch.
+    #[test]
+    fn a_centre_is_not_held_by_an_edge_its_knots_put_within_rounding() {
+        let (k, b) = (BOWL_K, 562_949_953_421_312.0); // 2^49
+        let patch = bowl_from(b);
+        let at = patch.point(Point2::new(b + 0.625, 0.5));
+        assert!((at - Point3::new(0.125, 0.0, k * 0.125 * 0.125 / 2.0)).length() < 1e-12);
+        // both ends are within the parameter's rounding of the vertex; each is read there
+        let m = patch
+            .normal(Point2::new(b + 0.5, 0.5), ABOVE)
+            .unwrap()
+            .as_vec();
+        for end in [b, b + 1.0] {
+            let contact = edge_contact(&patch, Point2::new(b + 0.5, 0.5), 1.0, |e| e.at.x == end);
+            let e = contact.unwrap_or_else(|| panic!("the end {end} read"));
+            let x = if end == b { -0.5 } else { 0.5 };
+            assert!(
+                (e.f - Point3::new(x, 0.0, k / 8.0)).length() < 1e-12,
+                "{:?}",
+                e.f
+            );
+            assert!(e.m.dot(m) < 0.95, "{:?}: the end's own normal", e.m);
+        }
+        let start = Point3::new(0.001, 0.0, 1.0);
+        centre_beside_a_bowl(patch, Point2::new(b + 0.5, 0.5), start, -0.999, None);
+    }
+
+    /// Row PF5615 (review 1218zzBK): nor by a far span appended to the patch. [`bowl`]'s
+    /// span with a second one to `u = 1e15` (knots `[0, 0, 0, 1, 1, 1e15, 1e15, 1e15]`, control
+    /// rows `(1, 3k/8)`, `(1.5, 5k/8)`: a straight piece on from `X = 0.5`, tangent to the
+    /// parabola there), mirrored: the wall x = -1.001 and the start (-0.001, 0, 1). Four units
+    /// in the last place of 1e15 are 0.888, so the vertex's `u = 0.5` is within that of the
+    /// lower end only, and the centre (-0.0009999999999998899, 0, 1) was returned through it
+    /// (the witness at `u = 0.375` is 0.9999060131613621 from it). Refused now, or returned
+    /// within the accuracy of the patch and its straight piece.
+    #[test]
+    fn a_centre_is_not_held_by_an_edge_a_far_span_puts_within_rounding() {
+        let k = BOWL_K;
+        let patch = bowl_net(
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1e15, 1e15, 1e15],
+            &[
+                (-0.5, k / 8.0),
+                (0.0, -k / 8.0),
+                (0.5, k / 8.0),
+                (1.0, 3.0 * k / 8.0),
+                (1.5, 5.0 * k / 8.0),
+            ],
+        );
+        let at = patch.point(Point2::new(0.375, 0.5));
+        assert!((at - Point3::new(-0.125, 0.0, k * 0.125 * 0.125 / 2.0)).length() < 1e-15);
+        let start = Point3::new(-0.001, 0.0, 1.0);
+        let line = [(0.5, k / 8.0), (1.5, 5.0 * k / 8.0)];
+        centre_beside_a_bowl(patch, Point2::new(0.5, 0.5), start, -1.001, Some(line));
+    }
+
+    /// Row PF5615 (review 1218zzBW): an end of the support's domain does not hold a centre
+    /// its foot is far from. [`bowl`]'s span with a short span to its left, `u` in
+    /// `[-0.006, 0]` (control rows `(-0.506, 0.12875)`, `(-0.503, k/8 + 0.0015 k)`, `(-0.5, k/8)`,
+    /// knots doubled at 0 and 1), and a straight span from `u = 1` to `h`, the far-span case's
+    /// mirror: the wall x = -1.001, the start (-0.001, 0, 1), both seeds at (0.5, 0.5). For
+    /// `h = 1e15` the vertex's `u = 0.5` is within rounding of the lower end `u = -0.006`, at
+    /// (-0.506, 0, 0.12875): that end's own offset, moved on 0.11875 across its edge, is the
+    /// centre (-0.0009999999999998899, 0, 1), which was returned with the foot (-0.006, 0.5),
+    /// but the patch at `u = 0.375` ((-0.125, 0, k/128), its parabola, a closed form) is
+    /// 0.9999060131613621 from it. The contact's box now spans the parameters from the foot
+    /// to the end, which the bulge between puts far outside the accuracy. Refused for
+    /// `h = 2` and `1e15`, or returned with that witness at least 1 from it.
+    #[test]
+    fn a_centre_is_not_held_by_an_end_its_foot_is_far_from() {
+        let k = BOWL_K;
+        for h in [2.0, 1e15] {
+            let patch = bowl_net(
+                vec![-0.006, -0.006, -0.006, 0.0, 0.0, 1.0, 1.0, h, h, h],
+                &[
+                    (-0.506, 0.12875),
+                    (-0.503, k / 8.0 + 0.0015 * k),
+                    (-0.5, k / 8.0),
+                    (0.0, -k / 8.0),
+                    (0.5, k / 8.0),
+                    (1.0, 3.0 * k / 8.0),
+                    (1.5, 5.0 * k / 8.0),
+                ],
+            );
+            let witness = Point3::new(-0.125, 0.0, k / 128.0);
+            assert!((patch.point(Point2::new(0.375, 0.5)) - witness).length() < 1e-15);
+            let end = patch.point(Point2::new(-0.006, 0.5));
+            assert!((end - Point3::new(-0.506, 0.0, 0.12875)).length() < 1e-15);
+            let seed = Point2::new(0.5, 0.5);
+            let start = Point3::new(-0.001, 0.0, 1.0);
+            if let Some((c, uv)) = centre_beside_a_wall(patch, [seed; 2], start, -1.001) {
+                let near = (c - witness).length();
+                assert!(
+                    near >= 1.0 - 1e-9,
+                    "{h}: {c:?} {uv:?}: the patch {near} from it"
+                );
+            }
+        }
+    }
+
+    /// Row PF5615 (review 1218zzBW): a centre across the middle of an edge is held there
+    /// where the other direction's parameter is within rounding of both its ends. The flat
+    /// square `(u, v - b, 0)`, `u` in `[0, 1]`, `v` in `[b, b + 1]` (bilinear, exact), the
+    /// wall x = -1.125, the station y = 0.5, from (-0.125, 0.5, 1) with the square's seed at
+    /// its foot (0, b + 0.5): the centre is (-0.125, 0.5, 1), 1 over the edge u = 0 at its
+    /// midpoint and 0.125 across it. For `b = 2^49` four units in the last place of
+    /// `b + 1` are 0.5, so both v ends are within rounding of `b + 0.5`, and only the corners
+    /// were read (each 0.5 off along y): refused. The edge's own contact at the foot's v is
+    /// now read too: held, with the foot on the edge's midpoint, for `b = 0` and `2^49`.
+    #[test]
+    fn a_centre_across_an_edges_midpoint_is_held_where_its_ends_are_within_rounding() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        for b in [0.0, 562_949_953_421_312.0] {
+            let points = vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ];
+            let net = Net::new(2, 2, points).unwrap();
+            let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![b, b, b + 1.0, b + 1.0]).unwrap();
+            let square = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+            let foot = Point2::new(0.0, b + 0.5);
+            assert_eq!(square.point(foot), Point3::new(0.0, 0.5, 0.0));
+            let start = Point3::new(-0.125, 0.5, 1.0);
+            let seeds = [Point2::ORIGIN, foot];
+            let (c, uv) = centre_beside_a_wall(square, seeds, start, -1.125)
+                .unwrap_or_else(|| panic!("{b}: refused"));
+            assert!((c - start).length() <= 1e-9, "{b}: {c:?}");
+            assert_eq!(uv[1], foot, "{b}: the foot on the edge's midpoint");
+        }
+    }
+
+    /// Row PF5615 (reviews 1218zzB9, 1218zzBK): only a foot whose contact on an edge of its
+    /// support's domain holds the centre lets it stand off along a tangent plane, and only
+    /// across that edge, away from the domain. The flat quintic patch at z = 0
+    /// ([`flat_quintic_net`]), its foot on its edge u = 1 at v = 1/2 ((5e5, 2.5e5, 0), normal
+    /// +z): moved out by 1 and on 0.156 past the edge (+x), the corner holds; the same corner
+    /// with the foot taken as interior (no continuation), 0.156 back over the patch (-x), or
+    /// 0.156 along the edge (+y), is refused, at an accuracy the patch's box there holds
+    /// (1e-6: the box's farthest corner is 3.4e-9 from the evaluated foot). A foot within
+    /// rounding of the edge u = 0 (Newton's last step left the D-boss wall's 2.8e-17 inside)
+    /// is read on that edge, at u = 0 exactly; an interior foot has no contact.
+    #[test]
+    fn a_centre_off_its_foots_normal_is_held_only_across_the_edge_the_foot_is_held_on() {
+        let aim = 1e-6;
+        let s = flat_quintic_net(0.0);
+        let at = Point2::new(1.0, 0.5);
+        let f = s.point(at);
+        assert_eq!(f, Point3::new(5e5, 2.5e5, 0.0));
+        let m = s.normal(at, ABOVE).unwrap().as_vec() * Side::Front.sign();
+        let held_in = s.box_over(Extent2d::from_point(at).unwrap()).unwrap();
+        let sign = Side::Front.sign();
+        let e = edge_contact(&s, at, sign, |_| true).expect("the edge u = 1");
+        assert_eq!((e.at, e.f), (at, f));
+        let w = e.beyond[0].unwrap();
+        assert!(e.beyond[1].is_none(), "{:?}", e.beyond);
+        assert!(
+            w.dot(Vec3::new(1.0, 0.0, 0.0)) > 0.0 && w.y == 0.0 && w.z == 0.0,
+            "{w:?}"
+        );
+        let holds = |x: Point3, beyond| {
+            let floor = 4.0 * f64::EPSILON * (x - Point3::ORIGIN).length();
+            offset_foot_holds(f, held_in, x, m, 1.0, beyond, floor, aim)
+        };
+        let up = f + m;
+        assert!(holds(up + Vec3::new(0.156, 0.0, 0.0), e.beyond));
+        assert!(holds(up, e.beyond));
+        assert!(!holds(up + Vec3::new(0.156, 0.0, 0.0), [None, None]));
+        assert!(!holds(up - Vec3::new(0.156, 0.0, 0.0), e.beyond));
+        assert!(!holds(up + Vec3::new(0.0, 0.156, 0.0), e.beyond));
+        assert!(edge_contact(&s, Point2::new(0.5, 0.5), sign, |_| true).is_none());
+        let near = Point2::new(2.784_871_806_353_477e-17, 0.5);
+        let e = edge_contact(&s, near, sign, |_| true).expect("the edge u = 0");
+        assert_eq!(e.at, Point2::new(0.0, 0.5));
+        assert!(e.beyond[0].is_some_and(|w| w.x < 0.0) && e.beyond[1].is_none());
+        assert!(edge_contact(&s, Point2::new(1e-12, 0.5), sign, |_| true).is_none());
     }
 }
