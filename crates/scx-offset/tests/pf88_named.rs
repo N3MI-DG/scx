@@ -22,7 +22,6 @@ use scx_offset::{
     Thicken, thicken,
 };
 use scx_planar::{Polycurve, Segment};
-use scx_surface::Surface;
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -140,22 +139,25 @@ fn solid(b: &Brep) {
     assert_eq!(class, Class::Solid);
 }
 
-/// #24822 (#13704), the pin's `a_bent_sheet_thickened_past_its_bend_is_refused_naming_the_radius`:
-/// thickened toward its bend's axis by the bend's radius 2 or more, the bend's offset is the
-/// axis or the cylinder turned inside out, and its open arcs have no offset to rule a side to.
-/// Refused naming the bend and the distance its radius closes at, 2. Thinner, or away from the
-/// axis at any thickness, it is the two strips and the quarter ring between them: 8 (20 t +
-/// pi (4 - (2 - t)^2) / 4) inside and 8 (20 t + pi ((2 + t)^2 - 4) / 4) outside.
+/// #24822 (#13704), the pin's `a_bent_sheet_thickened_past_its_bend_is_refused_naming_the_radius`,
+/// since #34853 (row `PF5727`) `a_surface_thickened_past_its_bends_radius_fills_behind_the_bend`:
+/// thickened toward its bend's axis by the bend's radius 2 or more, the bend's offset collapses;
+/// the floor's and the wall's offsets meet behind it and its open arcs' walls close on that
+/// meeting. The section is the two strips, less the square of side t - 2 they share, and the
+/// quarter disc: 8 (20 t - (t - 2)^2 + pi), nine faces (the bend has none on the moved layer).
+/// Thinner, or away from the axis at any thickness, it is the two strips and the quarter ring
+/// between them: 8 (20 t + pi (4 - (2 - t)^2) / 4) inside and 8 (20 t + pi ((2 + t)^2 - 4) / 4)
+/// outside.
 #[test]
-fn a_bent_sheet_thickened_past_its_bend_is_refused_naming_its_radius() {
+fn a_bent_sheet_thickened_past_its_bend_fills_behind_it() {
     let sheet = bent_sheet();
-    let bend = sheet
-        .faces()
-        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-        .unwrap()
-        .id();
     for t in [2.0, 2.5, 3.0] {
-        collapses(thick(&sheet, BENT_INSIDE, t), bend, 2.0);
+        let b = thick(&sheet, BENT_INSIDE, t).unwrap_or_else(|e| panic!("by {t}: {e:?}"));
+        solid(&b);
+        let v = 8.0 * (20.0 * t - (t - 2.0) * (t - 2.0) + PI);
+        assert!(rel(vol(&b), v) < 1e-9, "by {t}: {} against {v}", vol(&b));
+        let counts = [b.faces().len(), b.edges().len(), b.vertices().len()];
+        assert_eq!(counts, [9, 21, 14], "by {t}");
     }
     let out = Point3::new(3.0, -4.0, -1.0);
     for (point, t, v) in [
