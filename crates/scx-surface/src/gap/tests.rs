@@ -761,6 +761,40 @@ fn a_straight_fit_beside_its_line_is_bounded_by_its_points() {
     assert!(free(&uneven, (0.0, 1.0), &ahead, (0.0, 1.0)).is_err());
 }
 
+/// A cubic (3t, 3t², t³) on both sides of a double knot, cut inside both
+/// spans. Its blossom is the three elementary symmetric polynomials.
+/// All the arguments and expected coordinates here are exact binary fractions.
+#[test]
+fn the_cut_segments_hold_each_blossom_in_order() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [3.0, 3.0, 1.0],
+    ];
+    for weights in [None, Some(vec![1.5; 4])] {
+        let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = NurbsCurve::new(kv, pts.clone(), weights)
+            .unwrap()
+            .insert_knot(0.5, 2)
+            .unwrap();
+        let nets = segments(&c, (0.25, 0.875), 3).unwrap();
+        assert_eq!(nets.len(), 2);
+        for (net, (a, b)) in nets.iter().zip([(0.25, 0.5), (0.5, 0.875)]) {
+            assert_eq!(net.len(), 4);
+            for (p, [x, y, z]) in net.iter().zip([[a, a, a], [a, a, b], [a, b, b], [b, b, b]]) {
+                for (i, v) in p.iter().zip([x + y + z, x * y + x * z + y * z, x * y * z]) {
+                    assert!(
+                        i.lo <= v && v <= i.hi && i.hi - i.lo < 1e-12,
+                        "{v} in {i:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Two fits of one edge whose knots agree only to rounding (PF2623: a Forms sheet's edge
 /// run backwards beside its neighbour's, the reflected knots `1 - u` one step off the stored
 /// ones): span for span, the Bezier segments bound the gap with no search (no budget), at
