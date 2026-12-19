@@ -2249,6 +2249,7 @@ dependencies = [
  "scx-curve",
  "scx-lab",
  "scx-num",
+ "scx-nurbs",
  "scx-record",
  "scx-surface",
  "scx-tess",

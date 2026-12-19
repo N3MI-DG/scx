@@ -11,6 +11,7 @@ use scx_lab::run::{ModeReport, Scope};
 use scx_lab::{Mode, Point, Value, load};
 
 use crate::camera::Camera;
+use crate::display::{self, DisplayMode, View};
 use crate::job::{Done, Request, Runner, Shown};
 use crate::pin::{Pairing, PinDone, PinRunner, Side};
 use crate::render::{self, Geometry};
@@ -116,6 +117,8 @@ pub struct App {
     fit: bool,
     faces: bool,
     edges: bool,
+    /// What the faces show (PF5922): both views, and the page's address.
+    view: View,
     pick: Option<Pick>,
     gpu: bool,
 }
@@ -196,6 +199,7 @@ impl App {
             fit: true,
             faces: true,
             edges: true,
+            view: crate::link::read_view(),
             pick: None,
             gpu,
         };
@@ -321,6 +325,7 @@ impl App {
             self.list.get(self.case).map_or("", |c| &*c.0),
             &self.point,
             self.mode,
+            self.view,
         );
     }
 
@@ -386,6 +391,18 @@ impl App {
         self.upload();
     }
 
+    /// The colour map's one scale for both views (PF5922): the larger of the two bodies' own,
+    /// so the same colour means the same curvature on either side.
+    fn shared_scale(&self) -> f64 {
+        let pin = self.side().and_then(|s| s.scene.as_ref().ok());
+        let bends: Vec<&display::Bend> = [self.scene(), pin]
+            .into_iter()
+            .flatten()
+            .map(|s| &s.bend)
+            .collect();
+        display::shared_scale(self.view.mode, &bends)
+    }
+
     fn scene(&self) -> Option<&Scene> {
         self.built.as_ref().and_then(|b| b.scene.as_ref().ok())
     }
@@ -394,14 +411,33 @@ impl App {
         self.report.as_ref().map(|(_, r)| &**r)
     }
 
+    /// The view changed: both views redrawn and the address updated.
+    fn legend_changed(&mut self) {
+        self.upload();
+        crate::link::write(
+            self.list.get(self.case).map_or("", |c| &*c.0),
+            &self.point,
+            self.mode,
+            self.view,
+        );
+    }
+
     /// Makes the vertex data for both views, scx's picked face or edge highlighted.
     fn upload(&mut self) {
         self.generations += 2;
-        let mut g = geometry(self.scene(), self.pick, self.faces, self.edges);
+        let scale = self.shared_scale();
+        let mut g = geometry(
+            self.scene(),
+            self.pick,
+            self.faces,
+            self.edges,
+            self.view,
+            scale,
+        );
         g.generation = self.generations;
         self.geometry = Arc::new(g);
         let pin = self.side().and_then(|s| s.scene.as_ref().ok());
-        let mut g = geometry(pin, None, self.faces, self.edges);
+        let mut g = geometry(pin, None, self.faces, self.edges, self.view, scale);
         g.generation = self.generations + 1;
         self.pin_geometry = Arc::new(g);
     }
@@ -672,6 +708,19 @@ impl App {
         {
             self.ask_full();
         }
+        let before = self.view;
+        egui::ComboBox::from_label("faces show")
+            .selected_text(self.view.mode.label())
+            .show_ui(ui, |ui| {
+                for m in DisplayMode::ALL {
+                    ui.selectable_value(&mut self.view.mode, m, m.label());
+                }
+            });
+        ui.checkbox(&mut self.view.normals, "normals")
+            .on_hover_text("each mesh vertex's outward normal as a short stroke");
+        if self.view != before {
+            self.legend_changed();
+        }
         if (f, e) != (self.faces, self.edges) {
             self.upload();
         }
@@ -681,6 +730,7 @@ impl App {
             self.camera = Camera::framing(s.centre, s.radius);
         }
         ui.separator();
+        self.legend(ui);
         ui.label(RichText::new("surface kinds").strong());
         let counts = self
             .report()
@@ -726,6 +776,58 @@ impl App {
             RichText::new("drag: orbit; right or shift drag: pan; wheel: zoom; click: pick")
                 .small(),
         );
+    }
+
+    /// The curvature colour map's legend, or the zebra's and iso lines' note (PF5922).
+    fn legend(&self, ui: &mut egui::Ui) {
+        let mode = self.view.mode;
+        if let Some(unit) = mode.unit() {
+            let scale = self.shared_scale();
+            ui.label(RichText::new(format!("{} ({unit})", mode.label())).strong());
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(180.0, 14.0), Sense::hover());
+            let n = 36;
+            for i in 0..n {
+                let t = (f64::from(i) + 0.5) / f64::from(n) * 2.0 - 1.0;
+                let c = display::map_colour(t * scale.max(1.0), scale.max(1.0));
+                let w = rect.width() / n as f32;
+                let r = egui::Rect::from_min_size(
+                    rect.min + egui::vec2(w * i as f32, 0.0),
+                    egui::vec2(w + 0.5, rect.height()),
+                );
+                ui.painter()
+                    .rect_filled(r, 0.0, Color32::from_rgb(c[0], c[1], c[2]));
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(display::scale_label(-scale)).small());
+                ui.label(RichText::new("0").small());
+                ui.label(RichText::new(display::scale_label(scale)).small());
+            });
+            ui.label(
+                RichText::new(
+                    "convex positive (red), concave negative (blue), about the face's \
+                     outward normal; one scale for both views; grey: no value",
+                )
+                .small(),
+            );
+        } else if mode == DisplayMode::Zebra {
+            ui.label(
+                RichText::new(
+                    "zebra: a stripe that runs on across an edge is tangent-continuous \
+                     there; one that also bends smoothly is curvature-continuous",
+                )
+                .small(),
+            );
+        } else if mode == DisplayMode::Iso {
+            ui.horizontal(|ui| {
+                for (c, t) in display::ISO_COLOURS.into_iter().zip(["u lines", "v lines"]) {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 4.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, 0.0, Color32::from_rgb(c[0], c[1], c[2]));
+                    ui.label(t);
+                }
+            });
+        }
+        ui.separator();
     }
 
     fn right(&mut self, ui: &mut egui::Ui) {
@@ -980,6 +1082,7 @@ impl App {
                 rect,
                 render::Frame {
                     slot: 0,
+                    shade: self.view.mode.shade(),
                     view_proj: eye.matrix(),
                     eye: eye.at.map(|x| x as f32),
                     geometry: Arc::clone(&self.geometry),
@@ -991,6 +1094,7 @@ impl App {
                     r,
                     render::Frame {
                         slot: 1,
+                        shade: self.view.mode.shade(),
                         view_proj: eye.matrix(),
                         eye: eye.at.map(|x| x as f32),
                         geometry: Arc::clone(&self.pin_geometry),
@@ -1110,11 +1214,24 @@ impl App {
 /// The vertex data for `scene` (none: nothing drawn), `pick` highlighted; faces and edges as
 /// switched, a failed operation's target edges and the entities its error names, the edges
 /// the other kernel's body has no partner for and the picked edge always drawn.
-fn geometry(scene: Option<&Scene>, pick: Option<Pick>, faces: bool, edges: bool) -> Geometry {
+pub fn geometry(
+    scene: Option<&Scene>,
+    pick: Option<Pick>,
+    faces: bool,
+    edges: bool,
+    view: View,
+    scale: f64,
+) -> Geometry {
     let mut g = Geometry::default();
     let Some(s) = scene else { return g };
     if faces {
-        for ((t, n), f) in s.triangles.iter().zip(&s.normals).zip(&s.face_of) {
+        for (t, ((tri, n), f)) in s
+            .triangles
+            .iter()
+            .zip(&s.normals)
+            .zip(&s.face_of)
+            .enumerate()
+        {
             let mut c = s.faces.get(*f).map_or([128, 128, 128], |f| {
                 if f.named {
                     crate::scene::NAMED
@@ -1125,10 +1242,43 @@ fn geometry(scene: Option<&Scene>, pick: Option<Pick>, faces: bool, edges: bool)
             if pick == Some(Pick::Face(*f)) {
                 c = c.map(|x| x / 3 + 170);
             }
-            let c = linear(c);
-            for (k, normal) in t.iter().zip(n) {
+            let corners = s.bend.corners.get(t);
+            for (j, (k, normal)) in tri.iter().zip(n).enumerate() {
                 if let Some(p) = s.positions.get(*k as usize) {
-                    Geometry::push(&mut g.faces, *p, *normal, c);
+                    // a colour map is read per corner from the exact surface
+                    let c = match view
+                        .mode
+                        .value_at(corners.and_then(|c| c.get(j)).map(|c| c.k))
+                    {
+                        Some(v) => display::map_colour(v, scale),
+                        None if view.mode.unit().is_some() => [140, 140, 140],
+                        None => c,
+                    };
+                    Geometry::push(&mut g.faces, *p, *normal, linear(c));
+                }
+            }
+        }
+    }
+    if view.mode == DisplayMode::Iso {
+        iso_lines(s, &mut g);
+    }
+    if view.normals {
+        let c = linear(display::NORMAL_COLOUR);
+        let len = s.radius * display::NORMAL_LENGTH;
+        let mut seen = std::collections::HashSet::new();
+        for (tri, n) in s.triangles.iter().zip(&s.normals) {
+            for (k, normal) in tri.iter().zip(n) {
+                let Some(p) = s.positions.get(*k as usize) else {
+                    continue;
+                };
+                if seen.insert((*k, normal.map(f64::to_bits))) {
+                    let q = display::lerp(
+                        *p,
+                        [p[0] + normal[0], p[1] + normal[1], p[2] + normal[2]],
+                        len,
+                    );
+                    Geometry::push(&mut g.lines, *p, [0.0; 3], c);
+                    Geometry::push(&mut g.lines, q, [0.0; 3], c);
                 }
             }
         }
@@ -1173,6 +1323,28 @@ fn geometry(scene: Option<&Scene>, pick: Option<Pick>, faces: bool, edges: bool)
         }
     }
     g
+}
+
+/// Each face's iso-parametric lines, `u` then `v` in their colours, cut from the face's mesh
+/// triangles by the parameters read from the exact surface.
+fn iso_lines(s: &Scene, g: &mut Geometry) {
+    let colours = display::ISO_COLOURS.map(linear);
+    for (t, (tri, f)) in s.triangles.iter().zip(&s.face_of).enumerate() {
+        let (Some(corners), Some(iso)) = (s.bend.corners.get(t), s.bend.iso.get(*f)) else {
+            continue;
+        };
+        let pts: Vec<[f64; 3]> = tri
+            .iter()
+            .filter_map(|k| s.positions.get(*k as usize).copied())
+            .collect();
+        let [a, b, c] = pts.as_slice() else { continue };
+        let uv = corners.map(|c| c.uv);
+        for (d, [p, q]) in display::iso_segments(uv, [*a, *b, *c], *iso) {
+            let Some(c) = colours.get(d) else { continue };
+            Geometry::push(&mut g.lines, p, [0.0; 3], *c);
+            Geometry::push(&mut g.lines, q, [0.0; 3], *c);
+        }
+    }
 }
 
 /// Draws `lines` over the top left of `rect`.

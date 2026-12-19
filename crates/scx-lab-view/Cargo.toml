@@ -27,6 +27,7 @@ scx-lab = { path = "../scx-lab" }
 scx-num = { path = "../scx-num" }
 scx-brep = { path = "../scx-brep" }
 scx-surface = { path = "../scx-surface" }
+scx-nurbs = { path = "../scx-nurbs" }
 scx-curve = { path = "../scx-curve" }
 scx-tess = { path = "../scx-tess" }
 # The pin's body, read from the comparison's record of it (PF5730's JSON `bodies.pin`).

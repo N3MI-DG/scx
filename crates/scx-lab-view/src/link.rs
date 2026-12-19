@@ -3,6 +3,7 @@
 //! (`#case=sphere_box_fillet&cross=corner&fillet=0.5&mode=sample`), so a view can be shared.
 //! Natively there is no address: nothing is read or written.
 
+use crate::display::View;
 use scx_lab::{Mode, Point};
 
 /// The case, the parameters (as text) and the mode the address names.
@@ -20,6 +21,8 @@ pub fn parse(fragment: &str) -> Link {
         match k {
             "case" => case = Some(v.to_string()),
             "mode" => mode = Some(v.to_string()),
+            // the display view (PF5922) is read by [`View::of_fragment`], not a parameter
+            _ if View::is_key(k) => {}
             _ => point.push((k.to_string(), v.to_string())),
         }
     }
@@ -27,7 +30,7 @@ pub fn parse(fragment: &str) -> Link {
 }
 
 /// The fragment naming `case` at `point` under `mode`.
-pub fn fragment(case: &str, point: &Point, mode: Mode) -> String {
+pub fn fragment(case: &str, point: &Point, mode: Mode, view: View) -> String {
     let mut s = format!("#case={case}");
     for (k, v) in point {
         s.push('&');
@@ -37,7 +40,23 @@ pub fn fragment(case: &str, point: &Point, mode: Mode) -> String {
     }
     s.push_str("&mode=");
     s.push_str(mode.name());
+    s.push_str(&view.fragment());
     s
+}
+
+/// The display view the page's address names (PF5922).
+pub fn read_view() -> View {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let hash = web_sys::window()
+            .and_then(|w| w.location().hash().ok())
+            .unwrap_or_default();
+        View::of_fragment(&hash)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        View::default()
+    }
 }
 
 /// What the page's address names.
@@ -56,8 +75,8 @@ pub fn read() -> Link {
 }
 
 /// Puts the view into the page's address (replacing, not adding, a history entry).
-pub fn write(case: &str, point: &Point, mode: Mode) {
-    let f = fragment(case, point, mode);
+pub fn write(case: &str, point: &Point, mode: Mode, view: View) {
+    let f = fragment(case, point, mode, view);
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(h) = web_sys::window().and_then(|w| w.history().ok()) {
@@ -73,6 +92,7 @@ pub fn write(case: &str, point: &Point, mode: Mode) {
 #[cfg(test)]
 mod tests {
     use super::{fragment, parse};
+    use crate::display::{DisplayMode, View};
     use scx_lab::{Mode, Point, Value};
 
     #[test]
@@ -80,7 +100,7 @@ mod tests {
         let mut p = Point::new();
         p.insert("cross".into(), Value::Text("corner".into()));
         p.insert("fillet".into(), Value::Num(0.5));
-        let f = fragment("sphere_box_fillet", &p, Mode::Sample);
+        let f = fragment("sphere_box_fillet", &p, Mode::Sample, View::default());
         assert_eq!(
             f,
             "#case=sphere_box_fillet&cross=corner&fillet=0.5&mode=sample"
@@ -95,5 +115,20 @@ mod tests {
                 ("fillet".into(), "0.5".into())
             ]
         );
+    }
+
+    #[test]
+    fn the_display_view_is_in_the_link_and_is_not_a_parameter() {
+        let mut p = Point::new();
+        p.insert("fillet".into(), Value::Num(0.5));
+        let v = View {
+            mode: DisplayMode::Gauss,
+            normals: true,
+        };
+        let f = fragment("c", &p, Mode::Prove, v);
+        assert_eq!(f, "#case=c&fillet=0.5&mode=prove&view=gauss&normals=1");
+        assert_eq!(View::of_fragment(&f), v);
+        let (_, point, _) = parse(&f);
+        assert_eq!(point, [("fillet".into(), "0.5".into())]);
     }
 }

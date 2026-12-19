@@ -538,3 +538,44 @@ fn cancel_latency() {
         }
     }
 }
+
+/// PF5922: the curvature read at each mesh vertex from its face's exact surface is the closed
+/// form's: a plane is flat; a sphere (radius 10 by the case's defaults, convex) is `+1/10`
+/// both ways; a cylinder bends one way only, the same at every vertex of its face; and every
+/// triangle has its corners' parameters and curvatures.
+#[test]
+fn curvature_at_the_mesh_vertices_is_the_closed_forms() {
+    let mut seen = BTreeMap::<&str, usize>::new();
+    for name in ["sphere_box_fillet", "two_cylinders"] {
+        let (_, s) = built(name, Point::new(), Mode::Prove);
+        assert_eq!(s.bend.corners.len(), s.triangles.len(), "{name}");
+        assert_eq!(s.bend.iso.len(), s.faces.len(), "{name}");
+        let mut bends = BTreeMap::<usize, f64>::new();
+        for (c, f) in s.bend.corners.iter().zip(&s.face_of) {
+            let kind = s.faces.get(*f).map_or("", |f| f.kind);
+            for k in c.iter().map(|c| c.k) {
+                match kind {
+                    "plane" => assert!(k[0].abs() < 1e-12 && k[1].abs() < 1e-12, "{name} {k:?}"),
+                    "sphere" => assert!(
+                        (k[0] - 0.1).abs() < 1e-9 && (k[1] - 0.1).abs() < 1e-9,
+                        "{name} {k:?}"
+                    ),
+                    "cylinder" => {
+                        assert!(k[1].abs() < 1e-12 || k[0].abs() < 1e-12, "{name} {k:?}");
+                        let big = if k[0].abs() > k[1].abs() { k[0] } else { k[1] };
+                        let first = *bends.entry(*f).or_insert(big);
+                        assert!((first - big).abs() < 1e-9, "{name} {first} {big}");
+                    }
+                    _ => {}
+                }
+            }
+            *seen.entry(kind).or_default() += 1;
+        }
+    }
+    for kind in ["plane", "sphere", "cylinder"] {
+        assert!(
+            seen.get(kind).is_some_and(|n| *n > 0),
+            "{kind} not drawn: {seen:?}"
+        );
+    }
+}
