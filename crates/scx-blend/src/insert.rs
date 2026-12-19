@@ -10099,15 +10099,10 @@ fn into_material(
                 },
             },
         )?;
-        // a chamfer is judged only against a wall the round into the walls builds on (row
-        // PF5612's interim split, [`crate::round_into_wall::stands_on`]): elsewhere (a cone's
-        // foot) the pin's cliff overflow stands until that construction exists
-        let chord = asks
-            .get(planned.ask())
-            .is_some_and(|a| a.section == scx_surface::blend::Section::Chord);
-        if joint == scx_bodyq::Convexity::Concave
-            && (!chord || crate::round_into_wall::stands_on(body, face, leave.edge()))
-        {
+        // a chamfer judged into a wall's foot under [`WallFoot::Stop`] takes the round into
+        // the walls as its route, refusing where no column is built on the foot (row PF5612,
+        // t2's 1218zzAE (2): the contact judged by the geometry alone)
+        if joint == scx_bodyq::Convexity::Concave {
             return Err(InsertError::IntoMaterial {
                 edge: r.edge(),
                 across: leave.edge(),
@@ -10192,12 +10187,7 @@ fn off_into_material(
             }
             let character = crate::plan::character(body, g.id(), size, budget, cx.stop)
                 .map_err(InsertError::Plan)?;
-            // as [`into_material`]: a chamfer only against a wall the round into the walls
-            // builds on (row PF5612's interim split)
-            let chord = ask.section == scx_surface::blend::Section::Chord;
-            if character == crate::plan::Character::Sharp(Bend::Concave)
-                && (!chord || crate::round_into_wall::stands_on(body, face, g.id()))
-            {
+            if character == crate::plan::Character::Sharp(Bend::Concave) {
                 return Err(InsertError::IntoMaterial {
                     edge,
                     across: g.id(),

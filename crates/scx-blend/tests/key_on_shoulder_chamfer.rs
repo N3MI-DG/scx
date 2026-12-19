@@ -6,22 +6,25 @@
 //! key [-1.5, 1.5] x [9, 13] x [0, 30] is joined on, so its outer corners stand on the collar's
 //! top (rho > 12) and its chamfers' inner rails reach over the cone.
 //!
-//! Under the owner's ruling d7, kept by D69 A (coordinator ruling 12-18 on review 1218zz35),
-//! a chamfer is built as if the walls beside its edge went on below the face it ends on, here
-//! the cone too: each chamfer takes its whole triangular prism, legs 1.2 along the key's 30,
-//! `1.2^2 / 2 * 30` = 21.6, with the two tips of the prism that lie in the cone's ring near
-//! z = 0 (about 0.000224 each). The case's own figure keeps those tips (its 25490.949376675
-//! for both edges is 0.000447961 more); the pin refuses both calls (status 1001).
+//! Stopped at the wall's foot (the default, row PF5612, Brett D69; the coordinator's ruling of
+//! 12-19: the cone carried on as its own solid within the band's box), each chamfer takes its
+//! triangular prism, legs 1.2 along the key's 30 (`1.2^2 / 2 * 30` = 21.6), less its tip under
+//! the cone `z = 12 - rho` near z = 0 (about 0.000224): t2's truths 25490.949376675 for both
+//! edges and 25512.549152695 for one (1218zz91). Cut under (the owner's ruling d7), each takes
+//! its whole prism, tip and all: 25490.948928714 / 25512.548928714. The pin refuses both calls
+//! (status 1001).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing
 )]
-use crate::sc::{Where, block, chamfer, classify, cylinder, edge_at, sound, union, vol};
+use crate::sc::{
+    Where, block, chamfer, chamfer_cut_under, classify, cylinder, edge_at, sound, union, vol,
+};
 
 #[test]
-fn a_key_ending_on_a_shoulder_cone_takes_its_whole_chamfer_prism() {
+fn a_key_ending_on_a_shoulder_cone_stops_its_chamfer_on_the_cone() {
     let z = [0.0, 0.0, 1.0];
     let shaft = union(
         &cylinder([0.0, 0.0, -10.0], z, 20.0, 10.0),
@@ -37,19 +40,42 @@ fn a_key_ending_on_a_shoulder_cone_takes_its_whole_chamfer_prism() {
     assert_eq!(classify(&body, tip), Where::Inside, "the tip is in the key");
     let right = edge_at(&body, [1.5, 13.0, 15.0]);
     let left = edge_at(&body, [-1.5, 13.0, 15.0]);
-    for (edges, taken) in [(vec![right, left], 43.2), (vec![right], 21.6)] {
+    assert!((before - 25534.148928714).abs() < 1e-6, "before {before}");
+    let mirror = [-tip[0], tip[1], tip[2]];
+    for (edges, stopped, under) in [
+        (vec![right, left], 25490.949376675, 25490.948928714),
+        (vec![right], 25512.549152695, 25512.548928714),
+    ] {
         let n = edges.len();
         let got = chamfer(&body, &edges, 1.2).unwrap_or_else(|e| panic!("{n} edges: {e:?}"));
         sound(&format!("{n} edges"), &got);
-        let removed = before - vol(&got);
+        let v = vol(&got);
         assert!(
-            (removed - taken).abs() < 1e-6,
-            "{n} edges: took {removed}, the whole prisms {taken}"
+            (v - stopped).abs() < 1e-8,
+            "{n} edges: {v} against {stopped}"
+        );
+        assert_eq!(
+            classify(&got, tip),
+            Where::Inside,
+            "{n} edges: the tip is kept"
+        );
+        assert_eq!(
+            classify(&got, mirror),
+            Where::Inside,
+            "{n} edges: the left tip is kept"
+        );
+        let got = chamfer_cut_under(&body, &edges, 1.2)
+            .unwrap_or_else(|e| panic!("{n} edges cut under: {e:?}"));
+        sound(&format!("{n} edges cut under"), &got);
+        let v = vol(&got);
+        assert!(
+            (v - under).abs() < 1e-8,
+            "{n} edges cut under: {v} against {under}"
         );
         assert_eq!(
             classify(&got, tip),
             Where::Outside,
-            "{n} edges: the tip is kept"
+            "{n} edges cut under: the tip is taken"
         );
     }
 }

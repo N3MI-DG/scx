@@ -65,6 +65,7 @@ use scx_curve::Curve;
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Axis, Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -140,30 +141,134 @@ pub(crate) struct WallColumn {
     /// judged contact ([`Reached`]) is matched against.
     face: FaceId,
     feet: Vec<EdgeId>,
+    /// A wall not ruled along the face's normal, carried on as its own solid: the column
+    /// is then the box below and above together (`outer`, over `[-above, below]`)
+    /// intersected with that solid (row PF5612, coordinator ruling 12-19, t2's 1218zzCB).
+    carried: Option<Carried>,
 }
 
-/// Whether the face across `foot` from the flat face `face` is a wall [`blend_into_walls`]
-/// plans on `face` ([`wall_of`]): the walls an equal chamfer's band is judged against under
-/// [`WallFoot::Stop`] (row PF5612). A foot on a face that is not a plane, or a wall not ruled
-/// along the face's normal (a cone's), is not. Whether the wall carries a pick of its own does
-/// not enter (t2's 1218zzCB): a judged contact whose column is not planned refuses.
+/// A wall whose foot a column carries on as the wall's own solid (row PF5612): a cone, over
+/// its face's own span along the axis (`span`), its material inside it (towards the axis) or
+/// outside it.
+#[derive(Debug, Clone, Copy)]
+struct Carried {
+    cone: scx_surface::Cone,
+    inside: bool,
+    span: [f64; 2],
+}
+
+impl Carried {
+    /// The cone's axis: its origin and unit direction of growing height.
+    fn axis(&self) -> (Point3, Vec3) {
+        let f = self.cone.frame();
+        (f.origin(), *f.z() * self.cone.sense().sign())
+    }
+
+    /// The cone's radius at height `h` along [`Carried::axis`]; below zero past the apex.
+    fn radius_at(&self, h: f64) -> f64 {
+        self.cone.radius().mm() + self.cone.slope() * h
+    }
+
+    /// Whether `p` lies strictly inside the wall's solid, by more than `tol`.
+    fn holds(&self, p: Point3, tol: f64) -> bool {
+        let (o, a) = self.axis();
+        let d = p - o;
+        let h = d.dot(a);
+        if h <= self.span[0] + tol || h >= self.span[1] - tol {
+            return false;
+        }
+        let rho = (d - a * h).length();
+        let r = self.radius_at(h);
+        if self.inside {
+            rho < r - tol
+        } else {
+            r <= 0.0 || rho > r + tol
+        }
+    }
+}
+
+/// The wall face `w` across the foot `foot` carried on as its own solid ([`Carried`]): a
+/// cone whose material side is read at the foot's middle (its outward normal there leaving
+/// the axis: the material inside it), over its face's span along the axis (read at
+/// [`SAMPLES`] spans of each edge of its loops: a cone's rims are circles square to the axis,
+/// read exactly at their ends; a cut rim between them read at its samples). `None` for
+/// any other face.
+fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId) -> Option<Carried> {
+    let face = body.face(w)?;
+    let Surface::Cone(cone) = face.surface() else {
+        return None;
+    };
+    let p = edge_point(body, foot, 0.5)?;
+    let uv = cone.invert(p, None).foot().at;
+    let n = scx_bodyq::outward_normal(body, w, uv).ok()??;
+    let mut c = Carried {
+        cone: *cone,
+        inside: true,
+        span: [f64::INFINITY, f64::NEG_INFINITY],
+    };
+    let (o, a) = c.axis();
+    let d = p - o;
+    let radial = d - a * d.dot(a);
+    let side = n.dot(radial);
+    if side == 0.0 || !side.is_finite() {
+        return None;
+    }
+    c.inside = side > 0.0;
+    for u in face.loops().flat_map(scx_brep::Loop::uses) {
+        for i in 0..=SAMPLES {
+            let q = edge_point(body, u.edge().id(), f64::from(i) / f64::from(SAMPLES))?;
+            let h = (q - o).dot(a);
+            c.span = [c.span[0].min(h), c.span[1].max(h)];
+        }
+    }
+    (c.span[1] > c.span[0]).then_some(c)
+}
+
+/// The least distance from the readings of the edges `run` to the picked edges `on_face`.
 ///
-/// Interim split (row PF5612, the one remaining): t2's 1218zzAE (2) asks the contact to be
-/// judged by the geometry alone and a contact with no construction to refuse; until the
-/// cone's Stop construction exists this gate keeps a chamfer reaching a cone's foot cut under
-/// in both settings, the pin's answer, so nothing that built before refuses.
-pub(crate) fn stands_on(body: &Brep, face: FaceId, foot: EdgeId) -> bool {
-    let Ok(plane) = scx_bodyq::outward_plane(body, face) else {
-        return false;
-    };
-    let others: Vec<FaceId> = faces_of(body, foot)
-        .into_iter()
-        .filter(|w| *w != face)
-        .collect();
-    let [w] = others.as_slice() else {
-        return false;
-    };
-    wall_of(body, *w, plane.outward).is_some()
+/// # Errors
+///
+/// A spent budget or a stop.
+fn near_run(
+    body: &Brep,
+    run: &[EdgeId],
+    on_face: &[EdgeId],
+    cx: &mut Cx<'_>,
+) -> Result<f64, InsertError> {
+    let mut near = f64::INFINITY;
+    for &g in run {
+        for i in 0..=SAMPLES {
+            let Some(p) = edge_point(body, g, f64::from(i) / f64::from(SAMPLES)) else {
+                continue;
+            };
+            if let Some(d) = nearest(body, on_face, p, cx)? {
+                near = near.min(d);
+            }
+        }
+    }
+    Ok(near)
+}
+
+/// The axis-aligned rectangle in `frame` around the readings of `edges`, grown by `grow`:
+/// `[low x, low y, high x, high y]`.
+fn rect_of(body: &Brep, edges: &[EdgeId], frame: &Frame, grow: f64) -> Option<[f64; 4]> {
+    let mut r = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for &g in edges {
+        for i in 0..=SAMPLES {
+            let q = seen(
+                frame,
+                edge_point(body, g, f64::from(i) / f64::from(SAMPLES))?,
+            );
+            r = [r[0].min(q.x), r[1].min(q.y), r[2].max(q.x), r[3].max(q.y)];
+        }
+    }
+    let r = [r[0] - grow, r[1] - grow, r[2] + grow, r[3] + grow];
+    r.iter().all(|t| t.is_finite()).then_some(r)
 }
 
 /// A wall's foot the band of a pick was judged to reach under [`WallFoot::Stop`] (row PF5612,
@@ -680,6 +785,7 @@ fn plan(
     body: &Brep,
     picked: &[EdgeId],
     size: f64,
+    carry: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<WallColumn>, InsertError> {
     let mut columns = Vec::new();
@@ -709,6 +815,8 @@ fn plan(
             // the concave edges of the face not picked whose walls are ruled along its normal
             let mut feet = Vec::new();
             let mut walls = Vec::new();
+            // under [`WallFoot::Stop`], the feet of walls carried on as their own solids
+            let mut cones = Vec::new();
             // the face's loops' uses, in order: each edge with whether the loop runs against it
             let uses: Vec<Vec<(EdgeId, bool)>> = match body.face(f) {
                 Some(face) => face
@@ -746,14 +854,13 @@ fn plan(
                 if let Some(wall) = wall_of(body, *w, up) {
                     feet.push((g, reversed));
                     walls.push(wall);
+                } else if carry && let Some(c) = carried_wall(body, *w, g) {
+                    cones.push((g, c));
                 }
             }
-            if feet.is_empty() {
+            if feet.is_empty() && cones.is_empty() {
                 continue;
             }
-            let Some(found) = chains(body, &feet) else {
-                continue;
-            };
             let corners = match corners {
                 Some(c) => c,
                 None => match body.bounding_box() {
@@ -771,24 +878,70 @@ fn plan(
                 .copied()
                 .filter(|&q| faces_of(body, q).contains(&f))
                 .collect();
+            // a wall carried on as its own solid (a cone's foot, row PF5612): its column the
+            // band's box, the box of the foot within a size (the band's width) and of the
+            // face's picks within two (their band and a size to spare), over the box below and
+            // the column above, in the wall's solid; not where a pick lies inside that solid
+            // (it would be given back unblended)
+            for &(g, c) in &cones {
+                if near_run(body, &[g], &on_face, cx)? > REACH * size {
+                    continue;
+                }
+                let (Some(a), Some(b)) = (
+                    rect_of(body, &[g], &frame, size),
+                    rect_of(body, &on_face, &frame, 2.0 * size),
+                ) else {
+                    continue;
+                };
+                let (lo, hi) = (
+                    Point2::new(a[0].max(b[0]), a[1].max(b[1])),
+                    Point2::new(a[2].min(b[2]), a[3].min(b[3])),
+                );
+                if !(hi.x > lo.x && hi.y > lo.y) {
+                    continue;
+                }
+                let (c1, c3) = (Point2::new(hi.x, lo.y), Point2::new(lo.x, hi.y));
+                let rect = vec![
+                    Segment::line(lo, c1),
+                    Segment::line(c1, hi),
+                    Segment::line(hi, c3),
+                    Segment::line(c3, lo),
+                ];
+                let inside_pick = picked.iter().any(|&q| {
+                    (0..=SAMPLES).any(|i| {
+                        edge_point(body, q, f64::from(i) / f64::from(SAMPLES))
+                            .is_none_or(|p| c.holds(p, tolerance))
+                    })
+                });
+                if inside_pick {
+                    continue;
+                }
+                columns.push(WallColumn {
+                    frame,
+                    outer: rect.clone(),
+                    holes: Vec::new(),
+                    below,
+                    above: ABOVE * size,
+                    below_outline: rect,
+                    tolerance,
+                    face: f,
+                    feet: vec![g],
+                    carried: Some(c),
+                });
+            }
+            let found = if feet.is_empty() {
+                Vec::new()
+            } else {
+                chains(body, &feet).unwrap_or_default()
+            };
             for Chain {
                 edges: chain,
                 closed,
             } in found
             {
                 // within the blend's reach of a picked edge of this face
-                let mut near = f64::INFINITY;
-                for &(g, _) in &chain {
-                    for i in 0..=SAMPLES {
-                        let Some(p) = edge_point(body, g, f64::from(i) / f64::from(SAMPLES)) else {
-                            continue;
-                        };
-                        if let Some(d) = nearest(body, &on_face, p, cx)? {
-                            near = near.min(d);
-                        }
-                    }
-                }
-                if near > REACH * size {
+                let run: Vec<EdgeId> = chain.iter().map(|&(g, _)| g).collect();
+                if near_run(body, &run, &on_face, cx)? > REACH * size {
                     continue;
                 }
                 // an open run: a wall whose foot runs off the face where the part falls away
@@ -951,7 +1104,8 @@ fn plan(
                     below_outline,
                     tolerance,
                     face: f,
-                    feet: chain.iter().map(|&(g, _)| g).collect(),
+                    feet: run,
+                    carried: None,
                 });
             }
         }
@@ -1347,6 +1501,79 @@ fn solid_box(b: &Extent3d, cx: &mut Cx<'_>) -> Result<Option<Brep>, InsertError>
     prism(&frame, outer, Vec::new(), [lo.z, hi.z], cx)
 }
 
+/// The solid of the wall `c` within `column`'s box (its outline over `[-above, below]`): the
+/// box intersected with the cone's solid over the wall face's span (material inside), or
+/// the box within that span less it (material outside). `None` where a maker refuses.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn carried_solid(
+    column: &WallColumn,
+    c: &Carried,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Gave>, InsertError> {
+    let Some(boxed) = prism(
+        &column.frame,
+        column.outer.clone(),
+        Vec::new(),
+        [-column.above, column.below],
+        cx,
+    )?
+    else {
+        return Ok(None);
+    };
+    let (o, a) = c.axis();
+    let [h0, h1] = c.span;
+    let Some(base) = Frame::new(o + a * h0, a, column.frame.x().into()) else {
+        return Ok(None);
+    };
+    let height = Length::from_mm(h1 - h0);
+    let floor = cx.doc.resolution().zone();
+    // a radius at the apex is exactly zero (the maker takes zero exactly, or a size)
+    let radius = |h: f64| {
+        let r = c.radius_at(h);
+        Length::from_mm(if r <= floor.mm() { 0.0 } else { r })
+    };
+    let made = |radii: [Length; 2], cx: &mut Cx<'_>| match scx_make::cone(&base, radii, height, cx)
+    {
+        Ok(m) => Ok(Some(m.body)),
+        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
+        Err(_) => Ok(None),
+    };
+    let Some(cone) = made([radius(h0), radius(h1)], cx)? else {
+        return Ok(None);
+    };
+    if c.inside {
+        return Ok(Some(given(op(&boxed, &cone, BooleanOp::Intersect, cx)?)));
+    }
+    // the span's slab: a cylinder about the axis wider than the box
+    let Some(bb) = boxed.bounding_box() else {
+        return Ok(None);
+    };
+    let wide = bb
+        .corners()
+        .iter()
+        .map(|p| {
+            let d = *p - o;
+            (d - a * d.dot(a)).length()
+        })
+        .fold(0.0_f64, f64::max)
+        + column.above;
+    let Some(slab) = made([Length::from_mm(wide), Length::from_mm(wide)], cx)? else {
+        return Ok(None);
+    };
+    let Some(within) = op(&boxed, &slab, BooleanOp::Intersect, cx)? else {
+        return Ok(None);
+    };
+    Ok(Some(given(op(
+        &within.body,
+        &cone,
+        BooleanOp::Subtract,
+        cx,
+    )?)))
+}
+
 /// How [`blend_into_walls`] is reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Route {
@@ -1401,7 +1628,7 @@ pub(crate) fn blend_into_walls(
             return Ok(None);
         }
     }
-    let columns = plan(body, &picked, size, cx)?;
+    let columns = plan(body, &picked, size, opts.wall_foot == WallFoot::Stop, cx)?;
     if columns.is_empty() {
         return Ok(None);
     }
@@ -1450,6 +1677,30 @@ pub(crate) fn blend_into_walls(
     let mut back = Vec::with_capacity(2 * columns.len());
     let mut aboves = Vec::with_capacity(columns.len());
     for column in &columns {
+        // a wall carried on as its own solid: the band's box in it cut away, and what the
+        // part has there given back after the blend (only the part's own material: the
+        // wall's, and the face's under it)
+        if let Some(c) = column.carried {
+            let Some(solid) = carried_solid(column, &c, cx)? else {
+                return Ok(None);
+            };
+            let solid = match solid {
+                Gave::Kept(s) => s,
+                Gave::Empty => continue,
+                Gave::Refused => return Ok(None),
+            };
+            match given_back(body, &solid, cx)? {
+                Gave::Kept(under) => back.push(under),
+                Gave::Empty => {}
+                Gave::Refused => return Ok(None),
+            }
+            let Some(cut) = op(&without, &solid, BooleanOp::Subtract, cx)? else {
+                return Ok(None);
+            };
+            cuts = Some(then(cuts, cut.changes, &cut.body));
+            without = cut.body;
+            continue;
+        }
         let Some(boxed) = prism(
             &column.frame,
             column.below_outline.clone(),
