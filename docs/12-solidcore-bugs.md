@@ -5121,3 +5121,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx on the same record: 11 faces (4 cone, 1 cylinder, 6 plane), check clean, volume 13320.657255. The round is one `Cylinder` trimmed by the cones, and the bared cone joins the existing pieces. On the lab's bodies: 9 faces unsplit, 12 + 1 split. No end patches anywhere.
 - Row: none for scx (scx right). Evidence: a local probe on the pin's record of SolidCraft's input (a user design, so it is not in the repository), and scx-lab case `tapered_stadium` points `design_fillet1` and `split_fillet1`. Coord pictures `PF5990/fillet1.png` and `PF5990/split_fillet1.png`. The peer's `T_design_faces_pin.json`, `T_input_to_fillet1_pin.snapshot.json` and `T_design_with_fillet1_pin.png`.
 - Seen: SolidCraft 0.68.0; pin 64e7045992.
+
+### `twisted-notch-bottom-round-volume`
+
+**solidcore's r1 round of a twisted sweep's concave notch-bottom edge adds 8.4e-5 too much per edge (the round's own fill is 1.7152, so 4.9e-5 of it), and the body checks valid.**
+- Input (row PF5771, SolidCraft user case 33 H): the disc r 12.5 less six hexagons (circumradius 6, centres r 15 at 90 + 60k degrees, a vertex at r 9 towards the axis), swept from z 0 to 20 with a 60 degree twist; r1 on the six notch-bottom edges (picks r 9, z 10, 120 + 60k degrees).
+- Truth: the body and the rounds are screw symmetric and the ends are sections, so V = 20 x the section's area: 20 x (386.8740374718 + 6 x 0.0857586377243) = 7747.771785963. The fill's section: the ball's centre is a helix through (0, 10.196078470, 0) at distance 1 from both helicoidal walls; the fill runs from the notch's bottom vertex to the tube of radius 1 about that helix, integrated in polar angle (Gauss-Legendre 16/32/64 nodes agree to 1e-15). The unrounded sweep is 7737.480749436 by the same rule.
+- solidcore (pin a04dce878a, every fix on): 7747.772291073 (+5.05e-4), 26 faces; the unrounded sweep 7737.480748158 (-1.3e-6). On the sphere-capped body (the sweep intersected with the sphere r 14 about (0, 0, 10)) its rounds stand 5.05e-4 above scx's too (7487.862102329 against 7487.861597363).
+- scx: 7747.771785937 (-2.6e-8), 26 faces, Full; the check finds nothing (its only undecided items are procedural SSI it refuses).
+- Row: none (scx right). Evidence: scx-blend `tests/notch_cap_outline.rs` `twisted_notch_bottoms_hold_their_screw_section`.
+- Seen: pin a04dce878a.
