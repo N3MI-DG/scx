@@ -1353,9 +1353,21 @@ pub(crate) struct Split {
     pub(crate) at: f64,
 }
 
+/// The initial triangulation of a small patch. Repeated features can have
+/// the same points in chart coordinates even on different surfaces.
+#[derive(Default)]
+struct Seed {
+    xy: Vec<Point2>,
+    segments: Vec<[u32; 2]>,
+    lenient: Lenient,
+    held: Option<(u64, Triangulation)>,
+}
+
 /// One face's points, kept from face to face.
 #[derive(Default)]
 pub(crate) struct Points {
+    /// One starting triangulation kept across faces, never its refinements.
+    seed: Option<Box<Seed>>,
     /// Each point's `uv`.
     pub(crate) uv: Vec<Point2>,
     /// Its place in space: the mesh's own for a boundary point.
@@ -1519,6 +1531,39 @@ impl Written {
 }
 
 impl Points {
+    /// The same ordered inputs give the same CDT, including ties. Charge
+    /// the same work. If it might run out, let the original charges locate
+    /// the exact failure.
+    fn initial(&mut self, budget: &mut Budget) -> Result<Triangulation, CdtError> {
+        // A single small patch at most. Keep only the inputs until they
+        // repeat, so unrelated faces need no copy of the triangulation.
+        const MAX_SEED: usize = 512;
+        if self.xy.len() > MAX_SEED || self.segments.len() > MAX_SEED {
+            return Triangulation::new(&self.xy, &self.segments, self.lenient, budget);
+        }
+        let seed = self.seed.get_or_insert_default();
+        let same =
+            seed.lenient == self.lenient && seed.xy == self.xy && seed.segments == self.segments;
+        if same
+            && let Some((work, cdt)) = &seed.held
+            && *work <= budget.remaining()
+        {
+            budget.charge(*work)?;
+            return Ok(cdt.clone());
+        }
+        let start = budget.used();
+        let cdt = Triangulation::new(&self.xy, &self.segments, self.lenient, budget)?;
+        if !same {
+            seed.xy.clone_from(&self.xy);
+            seed.segments.clone_from(&self.segments);
+            seed.lenient = self.lenient;
+            seed.held = None;
+        } else if budget.used() < u64::MAX {
+            seed.held = Some((budget.used() - start, cdt.clone()));
+        }
+        Ok(cdt)
+    }
+
     /// The sample the side `[p, q]`, the lower mesh index first, is kept by if it may be a
     /// segment of an edge's polyline: one end is a vertex, or the other is the next sample of
     /// the same edge (the mesh has the vertices, then each edge's samples in order).
@@ -2587,8 +2632,7 @@ pub(crate) fn refine(
                     l
                 }
                 None => live.insert(Live {
-                    cdt: Triangulation::new(&s.xy, &s.segments, s.lenient, budget)
-                        .map_err(failed)?,
+                    cdt: s.initial(budget).map_err(failed)?,
                     passed: Passed::default(),
                     placed: None,
                     fresh: Vec::new(),
@@ -5136,6 +5180,53 @@ mod tests {
     use scx_surface::Cylinder;
 
     use super::*;
+
+    #[test]
+    fn repeated_charts_start_fresh_and_charge_the_same_work() {
+        let p = Point2::new;
+        let mut s = Points::default();
+        s.xy.extend([p(0.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(0.0, 2.0)]);
+        s.segments.extend([[0, 1], [1, 2], [2, 3], [3, 0]]);
+        let mut work = Budget::unlimited();
+        let first = s.initial(&mut work).unwrap();
+        let tris = first.triangles().unwrap();
+        assert_eq!(tris.len(), 2);
+        let mut refined = s.initial(&mut Budget::unlimited()).unwrap();
+        refined
+            .insert(&[p(1.0, 1.0)], &mut Budget::unlimited())
+            .unwrap();
+        assert_eq!(refined.triangles().unwrap().len(), 4);
+        for limit in 0..=work.used() + 1 {
+            let mut fresh = Budget::new(limit);
+            let mut reuse = fresh;
+            let want = Triangulation::new(&s.xy, &s.segments, s.lenient, &mut fresh)
+                .and_then(|t| t.triangles());
+            let got = s.initial(&mut reuse).and_then(|t| t.triangles());
+            assert_eq!(got, want);
+            assert_eq!(reuse, fresh);
+        }
+        // The same points with crossing constraints can be filled only leniently.
+        s.segments.extend([[0, 2], [1, 3]]);
+        assert_eq!(
+            s.initial(&mut Budget::unlimited()).unwrap_err(),
+            CdtError::Crossing
+        );
+        s.lenient = Lenient::Yes;
+        for _ in 0..2 {
+            s.initial(&mut Budget::unlimited()).unwrap();
+        }
+        s.lenient = Lenient::No;
+        assert_eq!(
+            s.initial(&mut Budget::unlimited()).unwrap_err(),
+            CdtError::Crossing
+        );
+        s.lenient = Lenient::Yes;
+        *s.xy.get_mut(1).unwrap() = p(0.0, 0.0);
+        assert!(matches!(
+            s.initial(&mut Budget::unlimited()),
+            Err(CdtError::Duplicate { .. })
+        ));
+    }
 
     /// The corner normals' memo (row PF2729): a kept read is read once and given back the
     /// same; a read with no slot is read each time.
