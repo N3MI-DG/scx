@@ -582,8 +582,8 @@ fn draft_made(
             draft_faces(b, faces, neutral, pull, angle, cx)
         });
     }
-    // Smooth edges between a drafted wall and a drafted wall or plane have no transverse
-    // section: given (`wall`).
+    // Drafted faces sharing a smooth ruling have no transverse section there: give
+    // the common line (`wall`).
     let known = Known {
         carry: None,
         given: wall::given_edges(body, &leans, draft),
