@@ -316,12 +316,8 @@ pub fn rows(s: &Side) -> Vec<Row> {
         },
     ];
     for (i, what) in ["faces", "edges", "vertices"].into_iter().enumerate() {
-        let pin = match (b.counts, s.pin_opened) {
-            (Some(_), Some(_)) => format!(
-                "{} (opened {})",
-                count(b, i),
-                at(s.pin_opened, i).unwrap_or(0)
-            ),
+        let pin = match (at(b.counts, i), at(s.pin_opened, i)) {
+            (Some(n), Some(o)) if n != o => format!("{n} (opened {o})"),
             _ => count(b, i),
         };
         out.push(Row {
@@ -598,6 +594,8 @@ mod tests {
         assert_eq!(differs, Vec::<&str>::new());
         let edges = r.iter().find(|r| r.what == "edges").expect("an edges row");
         assert_eq!(edges.pin, "12 (opened 13)");
+        let faces = r.iter().find(|r| r.what == "faces").expect("a faces row");
+        assert_eq!(faces.pin, "6");
     }
 
     #[test]

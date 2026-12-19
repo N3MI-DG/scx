@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-lab-view"
-description = "The case lab's viewer: a case's parameters as sliders, its shown body built under Prove or Sample, drawn with faces coloured by surface kind, picked by face and edge, beside its outcome and findings"
+description = "The case lab's viewer: a case's parameters as sliders, its shown body built under Prove or Sample, drawn with faces coloured by surface kind, picked by face and edge, beside its outcome and findings and the pinned solidcore's body and numbers"
 edition = "2024"
 license = "Apache-2.0"
 version = "0.1.0"
