@@ -51,6 +51,7 @@ use about::{
 
 mod about;
 mod bands;
+mod round_slit;
 mod slit;
 
 /// Where `edge` passes within `reach` of one of `poles` of `surface` (a sphere's poles or a
@@ -1364,6 +1365,7 @@ impl Assembler<'_> {
             return Ok(());
         }
         self.seam_slits(fi);
+        self.seam_slit_outer(fi);
         // A band round a closed spline bounded by its own seam off the spline's start: the
         // spline started at the seam, so the seam's two uses are the knots' two ends.
         if let Some(surface) = self.faces.get(fi).map(|f| f.surface.clone()) {
@@ -1468,6 +1470,12 @@ impl Assembler<'_> {
                 };
             }
             [] if points.is_empty() => {
+                // A sphere face with a slit among its bounds: the slit, which lies on the face,
+                // says which side of the other loops the face is (the pin's
+                // `complete_sphere_round_slit`, row PF5714).
+                if self.sphere_round_slit(fi, entity, &surface, &nat, work)? {
+                    return Ok(());
+                }
                 // A sphere face that is the outside of its one loop: seated so the loop winds
                 // round the new axis, it gets its seam to the lower pole as a cap does.
                 if let Some(seated) = self.sphere_outside(fi, &surface, &nat, &lifted, work)

@@ -3359,3 +3359,193 @@ fn sr_sphere_band_tilted_placement() {
         70.0 * PI + 25.0 * PI,
     );
 }
+
+/// SolidCraft's `cut_ball_with_slit` (#34295, row PF5714): the ball of radius 5 cut flat at
+/// x = 3, its sphere face bounded by the cut's rim and by a slit along the meridian circle
+/// through (-5, 0, 0), from `angles[0]` to the last angle (`(5 cos a, 0, -5 sin a)`), out and
+/// back. `bounds` orders the sphere face's two bounds, `s` the slit and `c` the rim, upper case
+/// for the one marked outer; `cap` keeps the cap past the cut instead of the ball.
+fn cut_ball_with_slit(angles: &[f64], bounds: &str, cap: bool) -> String {
+    let (rim, flat, side) = if cap {
+        (".T.", ".F.", ".F.")
+    } else {
+        (".F.", ".T.", ".T.")
+    };
+    let mut t = format!(
+        "{HEAD}#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=SPHERICAL_SURFACE('',#4,5.);
+#6=DIRECTION('',(0.,1.,0.));
+#7=AXIS2_PLACEMENT_3D('',#1,#6,#3);
+#8=CIRCLE('',#7,5.);
+#9=CARTESIAN_POINT('',(3.,0.,0.));
+#10=AXIS2_PLACEMENT_3D('',#9,#3,#6);
+#11=CIRCLE('',#10,4.);
+#12=CARTESIAN_POINT('',(3.,4.,0.));
+#13=VERTEX_POINT('',#12);
+#14=EDGE_CURVE('',#13,#13,#11,.T.);
+#15=ORIENTED_EDGE('',*,*,#14,{rim});
+#16=EDGE_LOOP('',(#15));
+#17=ORIENTED_EDGE('',*,*,#14,{flat});
+#18=EDGE_LOOP('',(#17));
+#19=FACE_OUTER_BOUND('',#18,.T.);
+#20=PLANE('',#10);
+#21=ADVANCED_FACE('',(#19),#20,{side});
+"
+    );
+    for (k, a) in angles.iter().enumerate() {
+        let v = 100 + 10 * k;
+        t += &format!(
+            "#{v}=CARTESIAN_POINT('',({:.15},0.,{:.15}));\n#{}=VERTEX_POINT('',#{v});\n",
+            5.0 * fmath::cos(*a),
+            -5.0 * fmath::sin(*a),
+            v + 1
+        );
+        if k > 0 {
+            t += &format!("#{}=EDGE_CURVE('',#{},#{},#8,.T.);\n", v + 2, v - 9, v + 1);
+            t += &format!(
+                "#{}=ORIENTED_EDGE('',*,*,#{},.T.);\n#{}=ORIENTED_EDGE('',*,*,#{},.F.);\n",
+                v + 3,
+                v + 2,
+                v + 4,
+                v + 2
+            );
+        }
+    }
+    let steps = 1..angles.len();
+    let uses: Vec<String> = steps
+        .clone()
+        .map(|k| format!("#{}", 103 + 10 * k))
+        .chain(steps.rev().map(|k| format!("#{}", 104 + 10 * k)))
+        .collect();
+    t += &format!("#30=EDGE_LOOP('',({}));\n", uses.join(","));
+    for (k, b) in bounds.chars().enumerate() {
+        let name = if b.is_uppercase() {
+            "FACE_OUTER_BOUND"
+        } else {
+            "FACE_BOUND"
+        };
+        let on = if b.eq_ignore_ascii_case(&'s') { 30 } else { 16 };
+        t += &format!("#{}={name}('',#{on},.T.);\n", 31 + k);
+    }
+    t += "#33=ADVANCED_FACE('',(#31,#32),#5,.T.);\n#34=CLOSED_SHELL('',(#33,#21));\n#35=MANIFOLD_SOLID_BREP('Ball',#34);\n#36=SHAPE_REPRESENTATION('',(#35),$);\n";
+    t + TAIL
+}
+
+/// Row PF5714 (SolidCraft's `a_cut_ball_whose_sphere_face_has_a_slit_imports_on_the_slits_side`,
+/// #34295): the cut ball's sphere face with a slit beside the rim, every way SolidCraft writes it.
+/// A slit along the whole meridian from pole to pole is the sphere's seam; a part of it, or one
+/// from a pole, lies on the face and says which side of the rim the face is (the pin's
+/// `complete_sphere_round_slit`): the ball, `4/3 pi 125 - pi 2^2 (15 - 2) / 3 = 448 pi / 3`, area
+/// `2 pi 5 8 + 16 pi = 96 pi`. A slit in the cap keeps the cap: `52 pi / 3`, area
+/// `2 pi 5 2 + 16 pi = 36 pi`. Before, a part of the seam left the face with no seam and its
+/// volume undecided.
+#[test]
+fn a_cut_ball_whose_sphere_face_has_a_slit_imports_on_the_slits_side() {
+    let seam = [FRAC_PI_2, 3.0 * FRAC_PI_2];
+    let ball = (448.0 * PI / 3.0, 96.0 * PI);
+    let cap = (52.0 * PI / 3.0, 36.0 * PI);
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    for (what, angles, bounds, is_cap, (volume, area)) in [
+        (
+            "the seam, as the issue writes it",
+            &seam[..],
+            "sc",
+            false,
+            ball,
+        ),
+        ("the rim first", &seam, "cs", false, ball),
+        ("the rim marked outer", &seam, "sC", false, ball),
+        ("the seam marked outer", &seam, "Sc", false, ball),
+        (
+            "the seam in two edges",
+            &[FRAC_PI_2, 3.0, 3.0 * FRAC_PI_2],
+            "sc",
+            false,
+            ball,
+        ),
+        ("a part of the seam", &[2.5, 4.0], "sc", false, ball),
+        (
+            "a part of the seam, marked outer",
+            &[2.5, 4.0],
+            "Sc",
+            false,
+            ball,
+        ),
+        (
+            "a part of the seam from a pole",
+            &[FRAC_PI_2, 4.0],
+            "cs",
+            false,
+            ball,
+        ),
+        ("a slit in the cap", &[-0.3, 0.4], "sc", true, cap),
+    ] {
+        let imp = import_with(&cut_ball_with_slit(angles, bounds, is_cap), &opts);
+        let b = the_solid(&imp, what);
+        sound(what, &b.body);
+        let (v, a, _) = measure(&b.body);
+        assert!(rel(v, volume) < 1e-9, "{what}: volume {v} vs {volume}");
+        assert!(rel(a, area) < 1e-9, "{what}: area {a} vs {area}");
+        // The seam is kept as the seam; a slit that is not the seam is left out.
+        let whole = angles.first() == Some(&FRAC_PI_2) && angles.last() == Some(&(3.0 * FRAC_PI_2));
+        let dropped = b
+            .notes
+            .iter()
+            .any(|n| matches!(n, Note::SlitDropped { edges: 1, .. }));
+        assert_eq!(dropped, !whole, "{what}: {:?}", b.notes);
+    }
+}
+
+/// Row PF5714 (SolidCraft's `a_bored_ball_and_a_cut_ellipsoid_with_their_seam_as_a_bound_import_whole`,
+/// #34295): the cut ball with a blind bore of radius 3 along x from x = 4 down to x = 0 in place
+/// of the flat, so no flat face lies beside the sphere's and only the slit says which side of
+/// the rim it is. With the seam or a part of it the ball is left: `4/3 pi 125` less the cap past
+/// x = 4, `pi 1^2 (15 - 1) / 3`, and less the bore, `36 pi`: `126 pi`; area
+/// `2 pi 5 9 + 2 pi 3 4 + 9 pi = 123 pi`.
+#[test]
+fn a_bored_ball_with_its_seam_or_a_part_of_it_as_a_bound_imports_whole() {
+    let bore = "#40=CARTESIAN_POINT('',(0.,3.,0.));
+#41=VERTEX_POINT('',#40);
+#42=AXIS2_PLACEMENT_3D('',#1,#3,#6);
+#43=CIRCLE('',#42,3.);
+#44=EDGE_CURVE('',#41,#41,#43,.T.);
+#45=VECTOR('',#3,1.);
+#46=LINE('',#40,#45);
+#47=EDGE_CURVE('',#41,#13,#46,.T.);
+#48=ORIENTED_EDGE('',*,*,#44,.F.);
+#49=ORIENTED_EDGE('',*,*,#47,.T.);
+#50=ORIENTED_EDGE('',*,*,#47,.F.);
+#51=EDGE_LOOP('',(#48,#49,#17,#50));
+#52=FACE_OUTER_BOUND('',#51,.T.);
+#53=CYLINDRICAL_SURFACE('',#42,3.);
+#54=ADVANCED_FACE('',(#52),#53,.F.);
+#55=ORIENTED_EDGE('',*,*,#44,.T.);
+#56=EDGE_LOOP('',(#55));
+#57=FACE_OUTER_BOUND('',#56,.T.);
+#58=PLANE('',#42);
+#59=ADVANCED_FACE('',(#57),#58,.T.);
+#34=CLOSED_SHELL('',(#33,#54,#59));
+";
+    let bored = |angles: &[f64]| {
+        cut_ball_with_slit(angles, "sc", false)
+            .replace("(3.,0.,0.)", "(4.,0.,0.)")
+            .replace("#11=CIRCLE('',#10,4.)", "#11=CIRCLE('',#10,3.)")
+            .replace("(3.,4.,0.)", "(4.,3.,0.)")
+            .replace("#34=CLOSED_SHELL('',(#33,#21));\n", bore)
+    };
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    for (what, angles) in [
+        ("bored, its seam a bound", &[FRAC_PI_2, 3.0 * FRAC_PI_2][..]),
+        ("bored, a part of the seam", &[2.5, 4.0]),
+    ] {
+        let imp = import_with(&bored(angles), &opts);
+        let b = the_solid(&imp, what);
+        sound(what, &b.body);
+        let (v, a, _) = measure(&b.body);
+        assert!(rel(v, 126.0 * PI) < 1e-9, "{what}: volume {v}");
+        assert!(rel(a, 123.0 * PI) < 1e-9, "{what}: area {a}");
+    }
+}

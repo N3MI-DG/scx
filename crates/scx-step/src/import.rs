@@ -668,6 +668,17 @@ pub enum Note {
         /// The `EDGE_CURVE` made one with it.
         gone: u64,
     },
+    /// A slit (a loop out along edges and straight back, its edges this face's alone) on a
+    /// sphere face beside other loops, not the sphere's seam, said which side of them the face
+    /// is and was left out with the vertices only it used (the pin's
+    /// `complete_sphere_round_slit` and `drop_inner_slits`, counted in its "slits of no area
+    /// left out of the faces they lie in"; row PF5714).
+    SlitDropped {
+        /// The face.
+        face: u64,
+        /// The number of edges left out.
+        edges: usize,
+    },
     /// The face is a wall no wider than the file's allowance (the pin's
     /// `drop_hairpin_faces`, solidcore#3292): one loop whose two open edges are one curve over
     /// one interval between the same two vertices, its other edges closed and proved within
