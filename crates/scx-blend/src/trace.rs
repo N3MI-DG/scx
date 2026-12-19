@@ -4593,6 +4593,20 @@ fn concave_crossing(
     ) {
         return fatal(cause).map(|()| 0.0);
     }
+    // a stop or a spent budget on any link's or run's read ends the run, whichever link the
+    // estimate reads (row PF5799, t2 1218zzGA); the budget's spend is rechecked as well, as a
+    // read the measurement drops may have spent it
+    for m in &measured {
+        if let Err(cause) = m.reading {
+            fatal(cause)?;
+        }
+    }
+    if budget.used() > budget.limit() {
+        return Err(TraceError::Exhausted(Exhausted {
+            limit: budget.limit(),
+        }));
+    }
+    stop.check()?;
     let (Some(m), Some(size)) = (measured.get(k), sizes.get(k)) else {
         return Ok(0.0);
     };
@@ -15515,6 +15529,82 @@ mod tests {
             }
         }
         (body, disc, wall)
+    }
+
+    /// Row `PF5799` (t2 1218zzGA): a budget that runs out partway through measuring a split
+    /// run (the disc's two links, read at the run's middle) ends the estimate as `Exhausted`,
+    /// though the corner needs no extra reach, at either end of the run and in either order.
+    #[test]
+    fn a_concave_crossing_keeps_a_budget_spent_partway_through_a_split_run() {
+        let (body, disc, wall) = lean_joint();
+        let stop = Stop::new();
+        let size = Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(0.05)));
+        let mut checked = 0;
+        for edges in [disc.clone(), disc.iter().rev().copied().collect()] {
+            let Ok(chain) = Chain::new(&body, &edges) else {
+                continue;
+            };
+            // each open end of the run, and the rim's edge there (not the wall's joint)
+            let ends: Vec<_> = disc
+                .iter()
+                .flat_map(|d| body.edge(*d).unwrap().ends())
+                .collect();
+            for v in &ends {
+                if ends.iter().filter(|w| *w == v).count() != 1 {
+                    continue;
+                }
+                let x = body.vertex(*v).unwrap();
+                let Some(e) = x
+                    .edges()
+                    .map(scx_brep::Edge::id)
+                    .find(|d| !disc.contains(d) && !wall.contains(d))
+                else {
+                    continue;
+                };
+                let end = usize::from(body.edge(e).unwrap().ends()[0] != *v);
+                let r = read(
+                    &body,
+                    e,
+                    curve_of(&body, e).unwrap().1[end],
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+                .unwrap();
+                let asked: Vec<EdgeId> = disc.iter().copied().chain([e]).collect();
+                let rims =
+                    closed::Rims::new(&body)
+                        .asked(&asked)
+                        .asked_chains(vec![closed::AskedChain {
+                            chain: chain.clone(),
+                            size: size.clone(),
+                            section: Section::Chord,
+                        }]);
+                let mine = (r.faces, [0.05, 0.05]);
+                let mut whole = Budget::unlimited();
+                let got =
+                    concave_crossing(&body, &rims, e, (*v, end), mine, 5e-6, &mut whole, &stop);
+                assert!(got.is_ok(), "{got:?}");
+                for limit in 2..whole.used().min(6) {
+                    let got = concave_crossing(
+                        &body,
+                        &rims,
+                        e,
+                        (*v, end),
+                        mine,
+                        5e-6,
+                        &mut Budget::new(limit),
+                        &stop,
+                    );
+                    assert!(
+                        matches!(got, Err(TraceError::Exhausted(_))),
+                        "limit {limit} of {}: {got:?}",
+                        whole.used()
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 2, "{checked}");
     }
 
     /// Row `PF5799`: a stop or an exhausted budget while the estimate reads the neighbouring

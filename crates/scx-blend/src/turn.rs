@@ -1792,18 +1792,13 @@ pub(crate) fn net_side_turn(
         let exact = f.exact.is_some().then(|| f.surface.clone());
         let [r0, r1] = &mut f.rails;
         let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
-        // a shared rail whose crossing lies past its run runs on to it within its trace, as
-        // the nets were continued ([`nets_past_crossing`]); a crossing past that too is
-        // refused, never built past the trace
-        let run_on = if at == a { &a0 } else { &b0 };
+        // a net's shared rail whose crossing lies past its run is refused: a net's rail is
+        // never run on past its trace ([`nets_past_crossing`]; the trace reaches past the
+        // crossing up front, `trace::search_reach`)
         if f.exact.is_none() && !shared.over.contains_value(ts[0], 0.0) {
-            if !run_on.over.contains_value(ts[0], 0.0) {
-                return Err(CornerError::Trace(SsiError::Untraced {
-                    at: run_on.curve.point(ts[0]),
-                }));
-            }
-            shared.curve = run_on.curve.clone();
-            shared.over = run_on.over;
+            return Err(CornerError::Trace(SsiError::Untraced {
+                at: shared.curve.point(ts[0]),
+            }));
         }
         // the large round's side rail ends at the cut's far end, on the sharp edge or where it
         // crosses the side face's surface
@@ -1871,28 +1866,26 @@ pub(crate) fn net_side_turn(
     Ok(retried)
 }
 
-/// The nets of [`net_side_turn`] and their boxes continued past their shared rails'
-/// crossing, with those rails run on to it: the pin meets the two blends' whole surfaces
+/// The nets of [`net_side_turn`] and their shared rails, checked against their shared
+/// rails' crossing: the pin meets the two blends' whole surfaces
 /// (`calc_nx2_vert_fillet_x_fillet`, `fillet_geom/p4.rs`, its `srf_srf_intersection`) and
 /// takes the intersection's end nearer the large side rail's end on the sharp edge; between
-/// two chamfers on a concave support corner (row `PF5799`) the shared rails cross past the
+/// two chamfers on a concave support corner (row `PF5799`) the shared rails cross near the
 /// small net's end. Each net's shared rail is run on toward the turn by ten times the gap
 /// between the side rails' ends, as the pin continues the side face
-/// (`adjust_concave_corner_topology`'s `extended_sides(.., 10.0 * gap_dist)`), their crossing
-/// found from the side point `x` ([`crossing`]), and each rail and box taken on past it by
-/// [`toward_end`]'s share of the box. A net whose crossing lies within its box, and an
-/// analytic face, keep their box and rail as they are.
+/// (`adjust_concave_corner_topology`'s `extended_sides(.., 10.0 * gap_dist)`), only to find
+/// their crossing from the side point `x` ([`crossing`]). A net keeps its box (already taken
+/// past its end by [`toward_end`]'s search margin, which only locates the mitre) and its
+/// rail; an analytic face keeps its box and takes the run-on rail.
 ///
-/// That crossing is an estimate that only sizes the boxes: the mitre's crossing, feet and
-/// gaps are read from the nets after, and decide. Neither box nor rail is continued past its
-/// trace (the net's own domain, the rail curve's): the trace reaches past the crossing up
-/// front (`trace::search_reach`), and where it does not, the corner is refused.
+/// That crossing is an estimate: the mitre's crossing, feet and gaps are read from the nets
+/// after, and decide. No net or rail is continued past its trace: the trace reaches past the
+/// crossing up front (`trace::search_reach`), and a crossing past a net's box is refused.
 ///
 /// # Errors
 ///
-/// [`CornerError::Trace`] ([`SsiError::Untraced`]) where a box or rail past the crossing
-/// would leave its trace; [`CornerError::NotNet`] where a net is not one; those of
-/// [`run_on_side`] and [`crossing`].
+/// [`CornerError::Trace`] ([`SsiError::Untraced`]) where the crossing lies past a net's box;
+/// those of [`run_on_side`], [`crossing`] and [`rail_foot`].
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn nets_past_crossing(
     nets: [(&Surface, Extent2d, At); 2],
@@ -1914,10 +1907,9 @@ fn nets_past_crossing(
         runs.push(on);
     }
     let [ra, rb]: [FaceRail; 2] = runs.try_into().map_err(|_| CornerError::Faces)?;
-    // the crossing only sizes the boxes and runs below; the mitre's own crossing, feet and
-    // gaps are read from these nets after (`Nets`), and decide
+    // the crossing only checks the nets' boxes below; the mitre's own crossing, feet and gaps
+    // are read from these nets after (`Nets`), and decide
     let (c, _gap) = crossing(&ra, &rb, x, budget, stop)?;
-    // a net or rail is never continued past its trace here: a crossing past either is refused
     let untraced = || CornerError::Trace(SsiError::Untraced { at: c });
     let mut out_s = Vec::with_capacity(2);
     let mut out_d = Vec::with_capacity(2);
@@ -1940,53 +1932,15 @@ fn nets_past_crossing(
         } else {
             u > span.max()
         };
-        if !past {
-            out_s.push(s.clone());
-            out_d.push(d);
-            out_r.push(r.clone());
-            continue;
-        }
-        // past the crossing by the share [`toward_end`] widens the box by
-        let margin = 0.125 * 0.25 * span.length();
-        let (lo, hi) = if at.2 == 0 {
-            (u - margin, span.max())
-        } else {
-            (span.min(), u + margin)
-        };
-        let wide = Extent2d::from_intervals(
-            Extent1d::new(lo, hi).ok_or(CornerError::Shape)?,
-            d.y_interval(),
-        );
-        let bad = CornerError::NotNet { edge: f.edge };
-        let Surface::Nurbs(net) = s else {
-            return Err(bad);
-        };
-        let traced = net.domain();
-        if wide.x_interval().min() < traced.x_interval().min()
-            || wide.x_interval().max() > traced.x_interval().max()
-        {
+        // `d` is the net's box as [`net_side_turn`] widened it toward the turn ([`toward_end`],
+        // [`widen`]), past its trace by that search margin already: a crossing past it is not
+        // traced, and is refused rather than met on a net or rail run on past its trace
+        if past {
             return Err(untraced());
         }
-        let ws = widen(s, wide).ok_or(bad)?;
-        // the rail's run past the crossing by the same margin, its row's `u` against its
-        // spine parameter
-        let dudt = (run.on_blend.point(t + 1.0).x - u).abs();
-        if !(dudt > 0.0) {
-            return Err(CornerError::Shape);
-        }
-        let mut on = r.clone();
-        on.over = if at.2 == 0 {
-            Extent1d::new(t - margin / dudt, r.over.max())
-        } else {
-            Extent1d::new(r.over.min(), t + margin / dudt)
-        }
-        .ok_or(CornerError::Shape)?;
-        if run_curve(&on)?.is_some() {
-            return Err(untraced());
-        }
-        out_s.push(ws);
-        out_d.push(wide);
-        out_r.push(on);
+        out_s.push(s.clone());
+        out_d.push(d);
+        out_r.push(r.clone());
     }
     let [sa, sb]: [Surface; 2] = out_s.try_into().map_err(|_| CornerError::Faces)?;
     let [da, db]: [Extent2d; 2] = out_d.try_into().map_err(|_| CornerError::Faces)?;

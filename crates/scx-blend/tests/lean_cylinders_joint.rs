@@ -488,9 +488,9 @@ fn a_leaning_joint_chamfered_into_the_end_disc_s_rim_corner_is_the_fixed_offset_
 }
 
 /// Row `PF5799`: the joint at `rb` 0.75 with its disc run chamfered 0.05 and its wall run
-/// chamfered 0.02, 0.05 or 0.1, asked as two asks, each in either order and each ask's edges
-/// in either order (so the chains' links, and their fin orders against each other, are
-/// read the other way round): each builds Full-clean in Prove and Sample at seams by `x` and
+/// chamfered 0.02, 0.05 or 0.1, asked as two asks in either order and, independently, with
+/// the asks' edges in either order (so the chains' links, and their fin orders against each
+/// other, are read the other way round): each builds Full-clean in Prove and Sample at seams by `x` and
 /// by `y`, and is the same solid whatever the order. The search past each rim corner reads
 /// the other chain's own offsets: the wall at 0.02 crosses within WR-609's reach (estimate
 /// 0.1417 against 0.1866), 0.05 and 0.1 past it (0.3879, 0.7982), so both sides of the
@@ -518,10 +518,12 @@ fn a_leaning_joint_chamfered_unequally_into_the_rim_corner_is_one_solid_in_any_o
                 section: Section::Chord,
             };
             let rev = |v: &[EdgeId]| -> Vec<EdgeId> { v.iter().rev().copied().collect() };
-            let orders = [
-                vec![ask(&disc, 0.05), ask(&rest, wall)],
-                vec![ask(&rev(&rest), wall), ask(&rev(&disc), 0.05)],
-            ];
+            // the asks' order and the edges' order, each either way, independently
+            let mut orders = Vec::new();
+            for (d, r) in [(disc.clone(), rest.clone()), (rev(&disc), rev(&rest))] {
+                orders.push(vec![ask(&d, 0.05), ask(&r, wall)]);
+                orders.push(vec![ask(&r, wall), ask(&d, 0.05)]);
+            }
             let mut first: Option<(f64, f64)> = None;
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 for (k, asks) in orders.iter().enumerate() {
@@ -534,12 +536,12 @@ fn a_leaning_joint_chamfered_unequally_into_the_rim_corner_is_one_solid_in_any_o
                             continue;
                         }
                     };
-                    let class = within(proofs, |cx| {
-                        scx_check::check(&got, cx, Scope::Full).unwrap().class
+                    let report = within(proofs, |cx| {
+                        scx_check::check(&got, cx, Scope::Full).unwrap()
                     });
-                    if class != Class::Solid {
+                    if report.class != Class::Solid || !report.is_clean() {
                         failed.push(format!(
-                            "wall {wall} seam {hint:?} {proofs:?} order {k}: {class:?}"
+                            "wall {wall} seam {hint:?} {proofs:?} order {k}: {report:?}"
                         ));
                         continue;
                     }
