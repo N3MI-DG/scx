@@ -1000,7 +1000,7 @@ fn a_held_chamfer_s_wedge_turn_is_kept_wherever_it_is_resolved() {
     for seed in [1.0, 0.32] {
         let slow = round_and_plane(0.99, quarter, 1.3e-12, seed).unwrap();
         assert!((slow - 0.319_771).abs() <= 1e-6, "{seed}: {slow}");
-        for arm in round_and_plane_arms(2f64.powi(-41), quarter, 1.0, seed) {
+        for arm in round_and_plane_arms(f64::from_bits((1023 - 41) << 52), quarter, 1.0, seed) {
             assert!(arm.as_ref().map_or(true, |f| *f <= 1e-6), "{seed}: {arm:?}");
         }
     }
