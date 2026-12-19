@@ -11,12 +11,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_blend::{BlendAsk, BlendFace, FaceEnd, Size, blend, faces_under, plan_under};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_blend::NoItems;
+use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::math::Affine;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -565,35 +567,101 @@ fn the_folded_top_s_round_builds_its_lune_between_the_pieces() {
     assert_eq!(slivers, 1);
 }
 
-/// Row PF5338, D64 for a whole lune (the drafted ellipse's wall knots, `t_ellipse_rim`): the
-/// one-edge block folded so little that the lune's feet, `2 r sin(theta / 2)` apart, stand
-/// past the trace's tolerance (`5e-6`) but within the resolution (`1e-5`): `7.5e-6` here,
-/// `theta = 2 asin(7.5e-6 / 2r)`. Under `Proofs::Sample` the round builds with no lune: the
-/// sliver of sphere between the pieces is below the resolution and goes (a sub-resolution
-/// removal, named on the rounded edge), the two pieces sharing one section and one foot
-/// halfway between the two. New faces: the two pieces only, no sphere. Full clean. The
-/// removal is the closed form of the lune test above
-/// ([`the_folded_top_s_round_builds_its_lune_between_the_pieces`]) within the same
-/// `2 r L 5e-6` (the lune's wedge, `r^3 (tan(theta / 2) - theta / 3)`, is 1.4e-10 here).
-#[test]
-fn a_folded_top_s_lune_within_the_resolution_is_one_shared_foot() {
-    let theta = 2.0 * fmath::asin(7.5e-6 / (2.0 * R));
-    let b = folded(theta.to_degrees(), true);
-    let edge = edge_near(&b, Point3::new(10.0, 0.0, H));
+/// The one-edge block of `theta` sheared by `z' = z - shear y` (the top falls away from the
+/// front wall, the round's section an obtuse `pi - atan(1 / shear)` from the wall's foot),
+/// mirrored across the fold (`x' = 2 XK - x`) with `mirror`, so the other piece is met
+/// first along the edge; its front edge rounded `R` under `Proofs::Sample`.
+fn shared_round(
+    theta: f64,
+    shear: f64,
+    mirror: bool,
+) -> (Brep, Result<Done<NoItems>, scx_blend::InsertError>, EdgeId) {
+    let doc = Document::default();
+    let mut b = folded(theta.to_degrees(), true);
+    let maps = [
+        (shear != 0.0).then(|| {
+            Affine::from_axes(
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, -shear),
+                Vec3::new(0.0, 0.0, 1.0),
+                Point3::new(0.0, 0.0, 0.0),
+            )
+        }),
+        mirror.then(|| {
+            Affine::reflection(Point3::new(XK, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap()
+        }),
+    ];
+    for a in maps.into_iter().flatten() {
+        let mut draft = b.edit();
+        draft.transform(&a, &doc).unwrap();
+        b = draft.finish(&doc).unwrap().0;
+    }
+    let edge = edge_near(&b, Point3::new(XK - 10.0, 0.0, H));
     let ask = BlendAsk {
         edges: vec![edge],
         size: Size::Radius(Length::from_mm(R)),
         section: Section::Circle,
     };
-    let doc = Document::default();
     let mut settings = Settings::new();
     settings.proofs = Proofs::Sample;
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let done = blend(&b, &[ask], &mut cx)
-        .unwrap_or_else(|e| panic!("{e} {e:?}"))
-        .done;
-    let body = done.body;
+    let done = blend(&b, &[ask], &mut cx).map(|d| d.done);
+    (b, done, edge)
+}
+
+/// The common section a shared foot's pieces end on: the round's one circle of radius `R`
+/// in the plane `x = XK` (within the lune's few microns), with both its uses, each use's
+/// recorded bound and its gap to the edge read at 1025 parameters.
+fn common_section_uses(body: &Brep) -> Vec<(Option<f64>, f64)> {
+    let mut found = Vec::new();
+    for e in body.edges() {
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } = e.shape()
+        else {
+            continue;
+        };
+        let on = (0..=8).all(|i| (c.point(interval.evaluate(f64::from(i) / 8.0)).x - XK).abs() < 1e-3);
+        if !on || (c.radius().mm() - R).abs() > 1e-9 {
+            continue;
+        }
+        for u in e.uses() {
+            let scx_brep::UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                panic!("a common section's use with no pcurve");
+            };
+            let s = u.face().surface();
+            let gap = (0..=1024)
+                .map(|i| {
+                    let t = interval.evaluate(f64::from(i) / 1024.0);
+                    (s.point(pc.point(t)) - c.point(t)).length()
+                })
+                .fold(0.0, f64::max);
+            found.push((u.bound().map(|r| r.acc.length().mm()), gap));
+        }
+    }
+    found
+}
+
+/// Row PF5338, D64 for a whole lune (the drafted ellipse's wall knots, `t_ellipse_rim`): the
+/// one-edge block folded so little that the lune's feet, `2 r sin(theta / 2)` apart, stand
+/// past the trace's tolerance (`5e-6`) but within the resolution (`1e-5`): `7.5e-6` here,
+/// `theta = 2 asin(7.5e-6 / 2r)`, the section a quarter turn, so the sections stand widest
+/// at their feet. Under `Proofs::Sample` the round builds with no lune: the sliver of sphere
+/// between the pieces is below the resolution and goes (a sub-resolution removal, named on
+/// the rounded edge), the two pieces sharing one foot, the sphere's point halfway between
+/// the two, and one common section to it between their own (t2 1218zzCV), each piece's use
+/// of it fitted on that piece with its gap recorded: both uses bounded, past zero, within
+/// half the feet's gap and the tolerance, and their gaps read at 1025 parameters within
+/// their bounds. New faces: the two pieces only, no sphere. Full clean. The removal is the
+/// closed form of the lune test above
+/// ([`the_folded_top_s_round_builds_its_lune_between_the_pieces`]) within the same
+/// `2 r L 5e-6` (the lune's wedge, `r^3 (tan(theta / 2) - theta / 3)`, is 1.4e-10 here).
+/// Both piece orders: the block as made and mirrored across the fold.
+#[test]
+fn a_folded_top_s_lune_within_the_resolution_is_one_shared_foot() {
+    let theta = 2.0 * fmath::asin(7.5e-6 / (2.0 * R));
     let a = R * fmath::tan(0.5 * theta);
     let area = R * R * (1.0 - core::f64::consts::FRAC_PI_4);
     let cx_ = XK - a;
@@ -602,22 +670,75 @@ fn a_folded_top_s_lune_within_the_resolution_is_one_shared_foot() {
         + r3 * (fmath::tan(0.5 * theta) - theta / 3.0)
         + area * (L - cx_) / fmath::cos(theta)
         - fmath::tan(theta) * r3 / 6.0;
-    let removed = vol(&b) - vol(&body);
-    let within = 2.0 * R * L * 5e-6;
-    assert!((removed - want).abs() <= within, "{removed} for {want}");
-    let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
-    assert!(found.list.is_empty(), "{found:?}");
-    assert!(found.undecided.is_empty(), "{found:?}");
-    assert_eq!(body.faces().count(), b.faces().count() + 2);
+    for mirror in [false, true] {
+        let (b, done, edge) = shared_round(theta, 0.0, mirror);
+        let done = done.unwrap_or_else(|e| panic!("mirror {mirror}: {e} {e:?}"));
+        let body = &done.body;
+        let removed = vol(&b) - vol(body);
+        let within = 2.0 * R * L * 5e-6;
+        assert!((removed - want).abs() <= within, "mirror {mirror}: {removed} for {want}");
+        shared_foot_holds(&b, &done, edge, 0.5 * 7.5e-6 + 5e-6, mirror);
+    }
+}
+
+/// [`a_folded_top_s_lune_within_the_resolution_is_one_shared_foot`] with the top sheared
+/// down from the front wall (`z' = z - y / 2`): the section from the wall's foot is obtuse,
+/// `alpha = pi - atan 2` (116.6 degrees), so the two pieces' sections stand widest a quarter
+/// turn from the wall, `2 r sin(phi / 2)`, the feet's gap over `sin alpha` (t2 1218zzCV). The
+/// fold `theta = g sqrt(1.25) / r` puts the feet `g` apart. At `g = 7.5e-6` the sections
+/// stand at most `8.39e-6` apart: one shared foot, as above, both piece orders, each use
+/// within half that width and the tolerance. At `g = 9.5e-6` the feet are within the
+/// resolution but the sections stand `1.062e-5` apart: not a sub-resolution lune, and the
+/// lune within the resolution at its feet is not built yet, so the round is refused by name
+/// (the pin's Defect at a valley), never a removal wider than the resolution.
+#[test]
+fn an_obtuse_lune_is_shared_only_where_its_whole_width_is_within_the_resolution() {
+    let sin_alpha = 1.0 / 1.25_f64.sqrt();
+    for mirror in [false, true] {
+        let g = 7.5e-6;
+        let (b, done, edge) = shared_round(g * 1.25_f64.sqrt() / R, 0.5, mirror);
+        let done = done.unwrap_or_else(|e| panic!("mirror {mirror}: {e} {e:?}"));
+        shared_foot_holds(&b, &done, edge, 0.5 * g / sin_alpha + 5e-6, mirror);
+        let g = 9.5e-6;
+        assert!(g / sin_alpha > 1e-5);
+        let (_, done, _) = shared_round(g * 1.25_f64.sqrt() / R, 0.5, mirror);
+        match done {
+            Err(scx_blend::InsertError::Geom { .. } | scx_blend::InsertError::Joint { .. }) => {}
+            Err(e) => panic!("mirror {mirror}: refused otherwise: {e} {e:?}"),
+            Ok(_) => panic!("mirror {mirror}: sections 1.06e-5 apart taken as one"),
+        }
+    }
+}
+
+/// What a shared foot's round holds whatever its shape: Full clean, the two pieces only (no
+/// sphere), the removal named on the rounded edge, and the common section's two uses each
+/// with a recorded bound past zero and at most `most`, its gap read within it.
+fn shared_foot_holds(b: &Brep, done: &Done<NoItems>, edge: EdgeId, most: f64, mirror: bool) {
+    let body = &done.body;
+    let doc = Document::default();
+    let settings = Settings::new();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "mirror {mirror}: {found:?}");
+    assert!(found.undecided.is_empty(), "mirror {mirror}: {found:?}");
+    assert_eq!(body.faces().count(), b.faces().count() + 2, "mirror {mirror}");
     assert!(
         !body
             .faces()
             .any(|f| matches!(f.surface(), Surface::Sphere(_))),
-        "a lune face was made"
+        "mirror {mirror}: a lune face was made"
     );
     let removal = done.report.warnings.iter().any(|w| {
         w.entity == scx_brep::Entity::Edge(edge)
             && matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. })
     });
-    assert!(removal, "{:?}", done.report.warnings);
+    assert!(removal, "mirror {mirror}: {:?}", done.report.warnings);
+    let uses = common_section_uses(body);
+    assert_eq!(uses.len(), 2, "mirror {mirror}: {uses:?}");
+    for (bound, gap) in uses {
+        let bound = bound.unwrap_or_else(|| panic!("mirror {mirror}: a use with no bound"));
+        assert!(0.0 < bound && bound <= most, "mirror {mirror}: bound {bound} past {most}");
+        assert!(gap <= bound, "mirror {mirror}: gap {gap} past its bound {bound}");
+    }
 }

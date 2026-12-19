@@ -61,9 +61,12 @@ pub(super) struct ValleyMade {
     /// Row PF5338 s4e3c-3: the far piece's end where the cap cuts both sections.
     far: Option<FarMade>,
     /// D64 for a whole lune (row PF5338, E132, the drafted ellipse's wall knots): where no cap
-    /// cuts it and its feet stand within the resolution, the lune is no face. Its two feet
-    /// are one vertex (`verts[1] == verts[2]`) halfway between them, both pieces end on the
-    /// section made first ([`Insert::valley_rib`]) and the folded support's loop runs from one
+    /// cuts it and its two sections stand within the resolution of each other over their
+    /// whole width ([`shared_width`], t2 1218zzCV), the lune is no face. Its two feet are one
+    /// vertex (`verts[1] == verts[2]`), the sphere's point halfway between them; both pieces
+    /// end on one common section between their own, the ball's great arc from `w` to that
+    /// foot ([`Insert::valley_rib`]), each piece's use of it fitted on its own surface with
+    /// its gap recorded ([`Insert::shared_section`]); the folded support's loop runs from one
     /// piece's rail to the other's through that vertex, with no arc. The merged foot.
     shared: Option<Point3>,
 }
@@ -216,6 +219,65 @@ fn lune_sphere(lune: &ValleyLune) -> Option<Surface> {
     Sphere::new(frame, Length::from_mm(lune.radius), Sense::Forward)
         .ok()
         .map(Surface::Sphere)
+}
+
+/// D64 for a whole lune (t2 1218zzCV): whether `lune`, uncapped (`capped` false), is no
+/// face: its two sections stand within `res` of each other over their whole width
+/// ([`shared_width`]), not only at their feet.
+pub(super) fn shared_lune(lune: &ValleyLune, capped: bool, res: f64) -> bool {
+    !capped && shared_width(lune).is_some_and(|w| w <= res)
+}
+
+/// The widest two great arcs of `lune`'s sphere from its apex `w` ([`ValleyLune::other`]) to
+/// its two feet stand apart, bounded in closed form: at polar angle `s` from `w` two arcs
+/// at azimuths `phi` apart stand `2 r sin(s) sin(phi / 2)` apart, at most `sin(s)` = 1 where
+/// the arcs reach a quarter turn (obtuse sections: wider than at their feet), else at their
+/// longer end, and arcs of polar spans `sa`, `sb` read at one fraction of their spans stand
+/// at most `r |sa - sb|` further apart. Widened by its own rounding. `None` where the points
+/// give no arcs.
+pub(super) fn shared_width(lune: &ValleyLune) -> Option<f64> {
+    let unit = |p: Point3| {
+        (p - lune.centre)
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec)
+    };
+    let (w, a, b) = (unit(lune.other)?, unit(lune.feet[0])?, unit(lune.feet[1])?);
+    let polar = |x: Vec3| scx_num::fmath::atan2(w.cross(x).length(), w.dot(x));
+    let (sa, sb) = (polar(a), polar(b));
+    let (pa, pb) = (a - w * w.dot(a), b - w * w.dot(b));
+    let phi = scx_num::fmath::atan2(pa.cross(pb).length(), pa.dot(pb));
+    let top = sa.max(sb);
+    let reach = if top >= core::f64::consts::FRAC_PI_2 {
+        1.0
+    } else {
+        scx_num::fmath::sin(top)
+    };
+    let width = lune.radius * (2.0 * scx_num::fmath::sin(0.5 * phi) * reach + (sa - sb).abs());
+    let width = width * (1.0 + 16.0 * f64::EPSILON);
+    width.is_finite().then_some(width)
+}
+
+/// The shared foot of a lune with no face ([`ValleyMade::shared`]): the sphere's point
+/// halfway between the two feet.
+fn halfway(lune: &ValleyLune) -> Option<Point3> {
+    let mid = lune.feet[0] + (lune.feet[1] - lune.feet[0]) * 0.5;
+    let n = (mid - lune.centre).normalized()?;
+    Some(lune.centre + n.as_vec() * lune.radius)
+}
+
+/// The common section of a lune with no face ([`ValleyMade::shared`]): the ball's great arc
+/// from the apex `w` to the shared foot `at`, and its range.
+fn common_section(lune: &ValleyLune, at: Point3) -> Option<(Curve, Extent1d)> {
+    let frame = Frame::new(
+        lune.centre,
+        (lune.other - lune.centre).cross(at - lune.centre),
+        lune.other - lune.centre,
+    )?;
+    let circle = Circle::new(frame, Length::from_mm(lune.radius), Sense::Forward).ok()?;
+    let x = (at - lune.centre).dot(frame.x().as_vec());
+    let y = (at - lune.centre).dot(frame.y().as_vec());
+    let over = Extent1d::new(0.0, scx_num::fmath::atan2(y, x))?;
+    Some((Curve::Circle(circle), over))
 }
 
 /// D64 (item 3): a bound on the area of sphere a shared foot leaves out ([`crate::SharedFoot`]),
@@ -443,12 +505,15 @@ impl Insert<'_> {
                 *q = far.b();
             }
         }
-        // D64 for a whole lune: an uncapped lune no wider than the resolution is gone, a
-        // sub-resolution removal recorded by its sphere's triangle `w`, `pa`, `pb`
-        // ([`shared_area`]); its two feet one vertex halfway
-        let apart = lune.feet[0].distance(lune.feet[1]);
-        let shared = (cap.is_none() && apart <= self.res.zone().mm())
-            .then(|| lune.feet[0] + (lune.feet[1] - lune.feet[0]) * 0.5);
+        // D64 for a whole lune: an uncapped lune whose sections stand within the resolution
+        // over their whole width is gone, a sub-resolution removal recorded by its sphere's
+        // triangle `w`, `pa`, `pb` ([`shared_area`]); its two feet one vertex, the sphere's
+        // point halfway between them
+        let shared = if shared_lune(&lune, cap.is_some(), self.res.zone().mm()) {
+            Some(halfway(&lune).ok_or(InsertError::Full)?)
+        } else {
+            None
+        };
         if shared.is_some() {
             let area = shared_area(&lune, lune.feet[1], lune.feet[0]).ok_or(InsertError::Full)?;
             self.feet_shared.push((edge, area));
@@ -556,6 +621,20 @@ impl Insert<'_> {
         Ok(Some(id))
     }
 
+    /// Where `id` is the common section of a lune with no face ([`ValleyMade::shared`]), the
+    /// gap a piece's use of it is fitted within: half the sections' width ([`shared_width`]:
+    /// the common section stands between the two) and the trace's tolerance `tol` (the
+    /// piece's surface about its own section), at most the resolution's zone, past which the
+    /// fit is refused by name. `None` for any other edge.
+    pub(super) fn shared_section(&self, id: EdgeId, tol: f64) -> Option<f64> {
+        let v = self
+            .valleys
+            .iter()
+            .find(|v| v.shared.is_some() && v.ribs.contains(&Some(id)))?;
+        let aim = 0.5 * shared_width(&v.lune)? + tol;
+        Some(aim.min(self.res.zone().mm()))
+    }
+
     /// The edge of face `f`'s section `rib` at its valley end `k`, between the lune's `w`
     /// and the piece's foot.
     pub(super) fn valley_rib(
@@ -568,13 +647,29 @@ impl Insert<'_> {
         let (_, lune) = valley_end(f, k).ok_or(InsertError::Full)?;
         let i = self.valley_made(f, k)?;
         let piece = usize::from(k == 0);
-        // D64 for a whole lune: the section made first stands for the other piece's too, its
-        // use on that piece's net within the bound recorded there (`against_rib`)
-        if let Some(v) = self.valleys.get_mut(i)
-            && v.shared.is_some()
-            && let Some(&Some(made)) = v.ribs.get(1 - piece)
+        // D64 for a whole lune: both pieces end on one common section, the ball's great arc
+        // from `w` to the shared foot, made the first time; each piece's use of it is fitted
+        // on its own surface, its gap recorded ([`Insert::shared_section`], t2 1218zzCV)
+        if let Some(v) = self.valleys.get(i)
+            && let Some(at) = v.shared
         {
-            if let Some(slot) = v.ribs.get_mut(piece) {
+            let made = if let Some(made) = v.ribs.get(1 - piece).copied().flatten() {
+                made
+            } else {
+                let [w, foot, _] = v.verts;
+                let (curve, over) =
+                    common_section(&lune, at).ok_or(InsertError::Rib { vertex: foot })?;
+                let id = self.draft.add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve,
+                        interval: over,
+                    },
+                    [w, foot],
+                ))?;
+                self.draft.derive(id, Origin::Edge(f.edge()))?;
+                id
+            };
+            if let Some(slot) = self.valleys.get_mut(i).and_then(|v| v.ribs.get_mut(piece)) {
                 *slot = Some(made);
             }
             return Ok(made);

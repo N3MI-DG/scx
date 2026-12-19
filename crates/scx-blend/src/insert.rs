@@ -21348,6 +21348,16 @@ impl Insert<'_> {
                     // is checked to ([`Insert::owe_between`]), not the pin's slip reach alone
                     let join = matches!(f.ends().get(k), Some(FaceEnd::Join { .. }));
                     let reach = slip_reach(join, res, tol);
+                    // D64 for a whole lune: the common section between the pieces' own, its
+                    // use fitted on this piece, its gap recorded (t2 1218zzCV)
+                    if let Some(aim) = self.shared_section(id, tol) {
+                        let (curve, _) = edge_curve(id).ok_or(InsertError::Rib { vertex: from })?;
+                        let (geom, bound) = on_net(f.surface(), curve, over, res, aim, budget, stop)
+                            .ok_or_else(|| InsertError::Side { edge: f.edge() })??;
+                        let mut u = EdgeUse::new(id, sense, geom);
+                        u.bound = bound;
+                        return Ok(vec![u]);
+                    }
                     if let Some(got) =
                         against_rib(f, rib, edge_curve(id), res, (tol, reach), budget, stop)
                     {
@@ -25140,21 +25150,23 @@ fn same_circle(a: &Circle, b: &Circle) -> f64 {
 
 /// Row PF5338 (s4c): a round split at a valley's change-over ends its pieces on the ball's
 /// lune ([`FaceEnd::Valley`]). s4d builds a lune whose feet stand more than `res` apart, and
-/// D64 one within it that no cap cuts (E132's, the drafted ellipse's wall knots: no face,
-/// one shared foot, `valley::ValleyMade::shared`); one within it that a cap cuts is not
-/// built yet: chain `chain`'s faces `got` are refused over the first edge with such a lune's
-/// change-overs (lowest and highest), the pin's Defect at a valley.
+/// D64 one within it that no cap cuts and whose sections stand within `res` over their whole
+/// width (E132's, the drafted ellipse's wall knots: no face, one shared foot and one common
+/// section, `valley::ValleyMade::shared`); any other within it (a cap cuts it, or obtuse
+/// sections stand wider apart than their feet, t2 1218zzCV) is not built yet: chain
+/// `chain`'s faces `got` are refused over the first edge with such a lune's change-overs
+/// (lowest and highest), the pin's Defect at a valley.
 fn refuse_lunes(chain: usize, got: &[BlendFace], res: f64) -> Result<(), InsertError> {
     let lunes = |f: &BlendFace| -> Vec<f64> {
         f.ends()
             .iter()
             .filter_map(|e| match e {
-                FaceEnd::Valley {
-                    t,
-                    lune,
-                    cap: Some(_),
-                    ..
-                } if !(lune.feet[0].distance(lune.feet[1]) > res) => Some(*t),
+                FaceEnd::Valley { t, lune, cap, .. }
+                    if !(lune.feet[0].distance(lune.feet[1]) > res)
+                        && !valley::shared_lune(lune, cap.is_some(), res) =>
+                {
+                    Some(*t)
+                }
                 _ => None,
             })
             .collect()
