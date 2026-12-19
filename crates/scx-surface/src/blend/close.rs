@@ -311,7 +311,7 @@ impl Blend {
             for ((support, uv), foot) in self.supports().iter().zip(point(x)).zip(near.feet) {
                 let on = support
                     .surface()
-                    .jet::<0>(uv, scx_nurbs::Approach::Above)
+                    .jet::<0>(uv, [scx_nurbs::Approach::Above; 2])
                     .get(0, 0)
                     .ok_or(open)?;
                 worst = worst.max((foot - (Point3::ORIGIN + on)).length());
