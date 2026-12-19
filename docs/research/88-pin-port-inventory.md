@@ -139615,7 +139615,8 @@ vertex where its round ends.
   Ported for corners of rounds of both convexities: `corner::mixed_setback` (a Mixed or a Meet of no one bend, a
   setback asked along one of its rounds, no chord or chamfer there, not `smooth_mixed`'s curvature-continuous
   setback corner), read on the plan's corners before any pass by `insert::mixed_setback_checked`, beside the rolling
-  ball's check (PF5508). New refusal `InsertError::MixedSetback { vertex, at }` (Unsupported,
+  ball's check (PF5508). New refusal `InsertError::MixedSetback { vertex, at }` (Refused, as AtEnd and as the sc-calls case
+  `blend_open-567a71b04392` expects;
   `blend_mixed_setback`), whose words name the point and "all convex or all concave". One route: nothing is
   checked after AtEnd; AtEnd stays for a setback where a round truly ends.
 - Route evaluation: scx had no route for the case (both refuse); the pin's check decides it up front, at main's

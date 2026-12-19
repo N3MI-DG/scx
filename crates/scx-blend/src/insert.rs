@@ -702,7 +702,8 @@ pub enum InsertError {
     /// blend does not set back ([`corner::mixed_setback`], row `PF5803`; the pin's
     /// `CornerRefused`): it sets back only a corner where every edge is rounded and they are
     /// all convex or all concave, or curvature-continuous rounds of both between planes.
-    /// Refused before anything is built.
+    /// Refused before anything is built, the caller's to fix (the rounds build without the
+    /// setback).
     MixedSetback {
         /// The vertex.
         vertex: VertexId,
@@ -1042,6 +1043,9 @@ impl InsertError {
                 why: SetbackWhy::AtEnd,
                 ..
             }
+            // so is a setback at a corner of both convexities, which the pin does not set back
+            // either (`CornerRefused`, row PF5803): the rounds build without it
+            | Self::MixedSetback { .. }
             // the 3x2 corner's crossing past the side face's extension: the pin refuses it
             // (row `PF2366`)
             | Self::CornerSolve {
@@ -1098,10 +1102,7 @@ impl InsertError {
             // the flat corner deleted, but its sides not meeting in one edge (row PF3962)
             | Self::FlatCornerNoEdge { .. }
             // a corner style picked where it does not resolve (row PF5508)
-            | Self::CornerPick { .. }
-            // a setback at a corner of both convexities: the pin's `CornerRefused`, a corner
-            // it does not set back (row PF5803)
-            | Self::MixedSetback { .. } => ErrorKind::Unsupported,
+            | Self::CornerPick { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),

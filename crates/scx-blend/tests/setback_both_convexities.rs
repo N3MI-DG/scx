@@ -131,7 +131,7 @@ fn assert_refused(e: &InsertError, v: VertexId) {
     };
     assert_eq!(*vertex, v);
     assert_eq!(*at, Some(p(40.0, 20.0, 20.0)));
-    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    assert_eq!(e.kind(), ErrorKind::Refused);
     assert_eq!(e.name(), "blend_mixed_setback");
     let words = e.to_string();
     assert!(
