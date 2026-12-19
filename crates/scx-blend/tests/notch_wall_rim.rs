@@ -235,15 +235,10 @@ fn the_notch_wall_rim_chain_rounds_at_the_pin_volume() {
     assert_eq!(faces, 14);
 }
 
-/// The user's case (row PF5769): the part twisted 60 degrees, the groove's bottom rounded r 2
-/// and its rims r 3, then the notch wall's whole rim chain r 1, both sides of the groove. The
-/// chain's links on the r 3 rounds run on centre spines, and their rails cross smooth seams
-/// before each join: the cylinder's and the cones' parallels onto the r 3 rounds, the rounds'
-/// onto the cone and the cylinder. Each crossing's piece is refolded on its own pair and ends
-/// on the next link's section at the join. The pin builds 21 faces at 8760.903405; scx builds
-/// 20 at 8760.901882 (parity debt in the hand-back's pin-shape line, row PF5769).
-#[test]
-fn the_twisted_notch_wall_rim_chain_rounds() {
+/// The user's part (row PF5769): twisted 60 degrees, the groove's bottom rounded r 2 and its
+/// rims r 3; and points on the notch wall's whole rim chain, both sides of the groove, from
+/// the top down.
+fn twisted_rims() -> (Brep, Vec<Point3>) {
     let tw = 60.0_f64;
     let b = part(tw);
     let b = round(&b, &[Point3::new(0.0, 10.0, 10.0)], 2.0)
@@ -272,7 +267,7 @@ fn the_twisted_notch_wall_rim_chain_rounds() {
         (5.7, 12.45),
         (2.0, 12.5),
     ];
-    let picks: Vec<Point3> = chain(&at)
+    let picks = chain(&at)
         .into_iter()
         .map(|q| {
             let a = (tw * q.z / 20.0).to_radians();
@@ -283,10 +278,104 @@ fn the_twisted_notch_wall_rim_chain_rounds() {
             )
         })
         .collect();
+    (b, picks)
+}
+
+/// `edges` of `b` rounded `r` in one ask, in the order given.
+fn round_edges(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Blended, InsertError> {
+    let asks = vec![BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    }];
+    let doc = Document::with_resolution(b.resolution());
+    let settings = Settings::new();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &asks, &BlendOptions::default(), &mut cx)
+}
+
+/// The rim chain's volume after r 1 (row PF5769): scx's, and the ideal geometry's by an
+/// independent section integral (review 1218zzHS: the r 3 part 8762.13964620, less
+/// 1.237763745 for the chain). The pin (6b3886e7c2) gives 8760.903405: its r 3 faces next to
+/// the notch walls stand off their tori (docs/12 `twisted-groove-rim-round-off-its-torus`).
+const CHAIN_VOLUME: f64 = 8_760.901_882;
+
+/// The user's case (row PF5769): the part twisted 60 degrees, the groove's bottom rounded r 2
+/// and its rims r 3, then the notch wall's whole rim chain r 1, both sides of the groove. The
+/// chain's links on the r 3 rounds run on centre spines, and their rails cross smooth seams
+/// before each join: the cylinder's and the cones' parallels onto the r 3 rounds, the rounds'
+/// onto the cone and the cylinder. Each crossing's piece is refolded on its own pair and ends
+/// on the next link's section at the join. scx builds 20 faces: the 11 of the part, one per
+/// link and one per refolded piece (two). The pin's 23 (SolidCraft's eval total 21) count its
+/// periodic faces split at their seam (five more) and one face per link (two fewer).
+#[test]
+fn the_twisted_notch_wall_rim_chain_rounds() {
+    let (b, picks) = twisted_rims();
     let out = round(&b, &picks, 1.0).unwrap().done.body;
     let (v, faces) = sound(&out);
-    assert!((v - 8_760.901_882).abs() < 1e-5, "{v}");
+    assert!((v - CHAIN_VOLUME).abs() < 1e-5, "{v}");
     assert_eq!(faces, 20);
+}
+
+/// Review 1218zzHS: the chain asked from the bottom up builds the same round: each link's
+/// pieces and join sections do not depend on the order the links are asked in.
+#[test]
+fn the_twisted_notch_wall_rim_chain_asked_upward_rounds_the_same() {
+    let (b, picks) = twisted_rims();
+    let edges: Vec<EdgeId> = picks.iter().rev().map(|&q| edge_near(&b, q)).collect();
+    let out = round_edges(&b, edges, 1.0).unwrap().done.body;
+    let (v, faces) = sound(&out);
+    assert!((v - CHAIN_VOLUME).abs() < 1e-5, "{v}");
+    assert_eq!(faces, 20);
+}
+
+/// Review 1218zzHS: the chain's top link (the wall's edge with the cylinder, a spline) cut in
+/// two at its middle knot. The chain has eight links, one more face, and the same round.
+#[test]
+fn the_twisted_notch_wall_rim_chain_with_a_link_cut_at_a_knot_rounds_the_same() {
+    let (b, picks) = twisted_rims();
+    let top = edge_near(&b, picks[0]);
+    let EdgeShape::Curve {
+        curve: scx_curve::Curve::Nurbs(n),
+        interval,
+    } = b.edge(top).unwrap().shape()
+    else {
+        panic!("the top link is a spline");
+    };
+    let mut knots: Vec<f64> = n
+        .knot_vector()
+        .knots()
+        .iter()
+        .copied()
+        .filter(|&k| k > interval.min() && k < interval.max())
+        .collect();
+    knots.dedup();
+    assert!(!knots.is_empty());
+    let t = knots[knots.len() / 2];
+    let cut = scx_local::split_edge(
+        &b,
+        top,
+        t,
+        &mut PlainCx::new().cx(&Document::with_resolution(b.resolution())),
+    )
+    .unwrap()
+    .done
+    .body;
+    let mut edges: Vec<EdgeId> = picks.iter().map(|&q| edge_near(&cut, q)).collect();
+    edges.push(top);
+    edges.extend(
+        cut.edges()
+            .map(scx_brep::Edge::id)
+            .filter(|&e| b.edge(e).is_none()),
+    );
+    edges.sort_unstable();
+    edges.dedup();
+    assert_eq!(edges.len(), 8);
+    let out = round_edges(&cut, edges, 1.0).unwrap().done.body;
+    let (v, faces) = sound(&out);
+    assert!((v - CHAIN_VOLUME).abs() < 1e-5, "{v}");
+    assert_eq!(faces, 21);
 }
 
 /// Heights and distances from the axis of points on the notch wall's rim chain above the

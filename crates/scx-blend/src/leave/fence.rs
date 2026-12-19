@@ -544,4 +544,78 @@ mod tests {
             assert!(g.lo - d <= 0.0 && 0.0 <= g.hi + d, "{t}: {g:?} {d}");
         }
     }
+
+    /// Row `PF5769`: a cone's parallel and ruling are fenced whichever way the cone runs. A
+    /// Reversed cone's `v` runs down its frame's z, and its radius with it; the fence reads the
+    /// radius along the axis turned by the sense (read up the frame's z, a reversed cone's
+    /// parallel and ruling were not fenced). The curves are built from the cone's own points,
+    /// and each fence's form holds them.
+    #[test]
+    fn a_cones_parallel_and_ruling_are_fenced_in_either_sense() {
+        use scx_num::units::Length;
+        let ivl = |x: f64| scx_num::interval::Ivl::from(x);
+        let frame = Frame::new(
+            Point3::new(1.0, -2.0, 3.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let k = Cone::new(frame, Length::from_mm(10.0), 0.4, sense).unwrap();
+            let p = |u: f64, v: f64| k.point(Point2::new(u, v));
+            // the parallel at v 2: centred on the axis level with its points
+            let (a, b) = (p(0.0, 2.0), p(2.0, 2.0));
+            let z = Vec3::new(0.0, 0.0, 1.0);
+            let centre = frame.origin() + z * (a - frame.origin()).dot(z);
+            let f = Frame::new(centre, Vec3::new(0.0, 0.0, 1.0), a - centre).unwrap();
+            let circle = Curve::Circle(
+                scx_curve::Circle::new(f, Length::from_mm((a - centre).length()), Sense::Forward)
+                    .unwrap(),
+            );
+            // the ruling at u 0.7, through its points at v -1 and 1
+            let (q0, q1) = (p(0.7, -1.0), p(0.7, 1.0));
+            let ruling = Curve::Line(scx_curve::Line::new(q0, q1 - q0).unwrap());
+            for (curve, on) in [
+                (&circle, [a, b, p(4.0, 2.0)]),
+                (&ruling, [q0, q1, p(0.7, 0.3)]),
+            ] {
+                let c = Candidate {
+                    edge: EdgeId::from_raw(0),
+                    onto: FaceId::from_raw(1),
+                    across: Across::Seam,
+                    curve,
+                    interval: [0.0, 1.0],
+                    accuracy: 1e-5,
+                    ends: [
+                        (VertexId::from_raw(0), on[0]),
+                        (VertexId::from_raw(1), on[1]),
+                    ],
+                };
+                let form = cone_fence(&k, &c).unwrap_or_else(|| panic!("{sense:?} {curve:?}"));
+                for q in on {
+                    let g = form.value(Vec3::new(ivl(q.x), ivl(q.y), ivl(q.z)));
+                    assert!(g.lo <= 1e-9 && -1e-9 <= g.hi, "{sense:?} {q:?}: {g:?}");
+                }
+            }
+            // a circle off the cone (radius 1 more) has no fence
+            let off = Curve::Circle(
+                scx_curve::Circle::new(
+                    f,
+                    Length::from_mm((a - centre).length() + 1.0),
+                    Sense::Forward,
+                )
+                .unwrap(),
+            );
+            let c = Candidate {
+                edge: EdgeId::from_raw(0),
+                onto: FaceId::from_raw(1),
+                across: Across::Seam,
+                curve: &off,
+                interval: [0.0, 1.0],
+                accuracy: 1e-5,
+                ends: [(VertexId::from_raw(0), a), (VertexId::from_raw(1), b)],
+            };
+            assert!(cone_fence(&k, &c).is_none(), "{sense:?}");
+        }
+    }
 }

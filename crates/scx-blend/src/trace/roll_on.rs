@@ -169,13 +169,27 @@ pub(crate) fn piece(
 /// Row `PF5769`: `next`'s station plane at its end at the join `vertex` (the point and the
 /// normal, read on its side of that end): where a roll-on's piece toward the join meets
 /// `next`'s ball, both on `next`'s supports. `None` where `next` does not end at `vertex`.
+/// Both of `next`'s rails end at a join on its one section there, so the label is read on
+/// each rail that has it, and every such rail must give the same spine parameter at the same
+/// end: labels that name two sections (a link joined to the same vertex at both its ends, or
+/// rails cut apart) do not say which one the piece meets, and give `None` (the run's own
+/// station plane, as where `next` has no label there).
 fn joined_section(next: &Run, vertex: VertexId) -> Option<(Point3, Vec3)> {
     let ends = next.ends();
     let rails = next.rails();
-    let (j, k) = (0..2)
-        .flat_map(|j| (0..2).map(move |k| (j, k)))
-        .find(|&(j, k)| pick(&ends, j).get(k).copied() == Some(TraceEnd::Join { vertex }))?;
-    let t = pick(&rails, j).get(k).copied()?;
+    let mut found = None;
+    for (j, k) in (0..2).flat_map(|j| (0..2).map(move |k| (j, k))) {
+        if pick(&ends, j).get(k).copied() != Some(TraceEnd::Join { vertex }) {
+            continue;
+        }
+        let t = pick(&rails, j).get(k).copied()?;
+        match found {
+            None => found = Some((k, t)),
+            Some(held) if held == (k, t) => {}
+            Some(_) => return None,
+        }
+    }
+    let (k, t) = found?;
     let side = if k == 0 {
         Approach::Above
     } else {
@@ -642,7 +656,15 @@ fn march_piece(
     // and its planes fold about the rolled ball's centre as they do toward an End (row
     // `PF1568` below). The pin retraces every rollover's piece the same way. A twisted notch
     // wall's rim chain (user `case_33`) rolls onto an r 3 round near its join with the next
-    // link, and the run's centre planes fold 0.016 short of the join
+    // link, and the run's centre planes fold 0.016 short of the join.
+    // What the test admits: every run whose spine is not the edge's own curve alone, its
+    // planes not the edge's. That is a centre spine, and also a joined spine (the edge's curve
+    // with pieces run on past a join, `Spine::single` none), a trimmed `own_piece`, and a
+    // straight NURBS edge whose spine is its line. On each the run's planes past the crossing
+    // are not the edge's, so the piece is traced again on its own pair, as the pin's
+    // `Recovery::segments` recalculates a piece on the current support pair
+    // (`recovery.rs` 1433-1490); on the edge's own curve the run's planes are the edge's and
+    // the piece keeps them unless both seams are crossed (row PF5535)
     let centred_run = own.spine().single() != Some(edge_curve);
     let refold = at.to == Toward::Join
         && (leave == KeptLeave::AcrossBoth || centred_run)
