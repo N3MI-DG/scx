@@ -1361,9 +1361,9 @@ fn on_the_x_axis(floor: Surface) -> Blend {
 fn a_foot_a_step_inside_a_span_by_a_far_knot_is_read_on_that_span() {
     let d = 1.0 / 1024.0;
     let cases = [
-        (524_288.0, 2.0_f64.powi(-33), true),
-        (68_719_476_736.0, 2.0_f64.powi(-16), true),
-        (68_719_476_736.0, 2.0_f64.powi(-30), false),
+        (524_288.0, 1.0 / 8_589_934_592.0, true),
+        (68_719_476_736.0, 1.0 / 65_536.0, true),
+        (68_719_476_736.0, 1.0 / 1_073_741_824.0, false),
     ];
     for (shift, t, representable) in cases {
         let b = on_the_x_axis(two_creased_floor(d, shift));
@@ -1426,7 +1426,7 @@ fn a_foot_by_a_smooth_knot_is_read_on_its_own_span() {
 /// foot stays at `K + t` with rates `1, 1`.
 #[test]
 fn a_contact_whose_window_holds_the_node_does_not_move_a_foot_told_from_its_line() {
-    let (d, shift, t) = (1.0 / 1024.0, 524_288.0, 2.0_f64.powi(-13));
+    let (d, shift, t) = (1.0 / 1024.0, 524_288.0, 1.0 / 8192.0);
     let b = on_the_x_axis(two_creased_floor(d, shift));
     let seed = [Point2::new(shift + t, 1.0), Point2::new(t, -1.0)];
     let contact = super::Contact {
