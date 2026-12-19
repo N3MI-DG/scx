@@ -583,6 +583,7 @@ use crate::{Fold, fold};
 use self::conic_at::ConicAt;
 use self::corner::Local;
 
+mod asks;
 mod band;
 mod conic_at;
 mod corner;
@@ -2037,17 +2038,15 @@ fn pair<'n, 'b: 'n>(
         let rest = bands.iter().fold(vec![ia_box], |boxes, (_, [band_a, _])| {
             boxes.into_iter().flat_map(|bx| band_a.beyond(bx)).collect()
         });
-        let mut asked: Vec<(Extent2d, Extent2d)> = rest
-            .into_iter()
-            .map(|x| (x, ib_box))
-            .chain(bands.iter().flat_map(|(_, [band_a, band_b])| {
-                let others = band_b.beyond(ib_box);
-                band_a
-                    .within(ia_box)
-                    .into_iter()
-                    .flat_map(move |x| others.clone().into_iter().map(move |y| (x, y)))
-            }))
-            .collect();
+        // The box pairs asked: the first face's rest against the second's box, then each
+        // band's pieces against the second face's box less that band (`asks`).
+        let mut asked = asks::Asks::new(
+            core::iter::once((rest, vec![ib_box])).chain(
+                bands
+                    .iter()
+                    .map(|(_, [band_a, band_b])| (band_a.within(ia_box), band_b.beyond(ib_box))),
+            ),
+        );
         // A blend face is asked as its net, whose points it is (module doc, "Blend faces"),
         // except beside a slow parting whose bands are not proved: decided from the pair's
         // shared edges and their bands before anything is asked (PF1501, PF1579).
@@ -2164,7 +2163,7 @@ fn pair<'n, 'b: 'n>(
                     budget,
                     stop,
                 ) {
-                    Ok(Some(taken)) => asked = taken.cut(&asked),
+                    Ok(Some(taken)) => taken.cut(&mut asked),
                     Ok(None) | Err(cusp::Open::Unread | cusp::Open::Cells) => {}
                     Err(cusp::Open::Exhausted) => return halt(Halt::Exhausted, open, out),
                     Err(cusp::Open::Cancelled) => return halt(Halt::Cancelled, open, out),
@@ -2255,15 +2254,8 @@ fn pair<'n, 'b: 'n>(
                 _ => corner::less_all(bx, hs),
             };
             let [holes_a, holes_b] = holes;
-            asked = asked
-                .iter()
-                .flat_map(|&(x, y)| {
-                    let ys = less(y, &holes_b);
-                    less(x, &holes_a)
-                        .into_iter()
-                        .flat_map(move |x| ys.clone().into_iter().map(move |y| (x, y)))
-                })
-                .collect();
+            let (cut_a, cut_b) = (|x| less(x, &holes_a), |y| less(y, &holes_b));
+            asked.cut([&cut_a, &cut_b]);
         }
         // Past a slow joint's end (module doc, "Past a joint's end", row PF3438): each face's
         // side band's strip past its stretch toward each end of the edge, where proved outside
@@ -2285,15 +2277,8 @@ fn pair<'n, 'b: 'n>(
                         .collect()
                 })
             };
-            asked = asked
-                .iter()
-                .flat_map(|&(x, y)| {
-                    let ys = less(y, out_b);
-                    less(x, out_a)
-                        .into_iter()
-                        .flat_map(move |x| ys.clone().into_iter().map(move |y| (x, y)))
-                })
-                .collect();
+            let (cut_a, cut_b) = (|x| less(x, out_a), |y| less(y, out_b));
+            asked.cut([&cut_a, &cut_b]);
         }
         // A face vanishing at a vertex the pair shares, beside one of its supports (module
         // doc of `corner`, "A face vanishing at the vertex", row PF5286): its run from the
@@ -2312,52 +2297,51 @@ fn pair<'n, 'b: 'n>(
                         vertex,
                     };
                     // recorded only where the run takes something out of an ask
-                    let cuts = asked.iter().any(|&(x, y)| {
-                        let cut = if k == 0 { x } else { y };
-                        corner::less(cut, hole) != [cut]
-                    });
-                    if !cuts {
+                    if !asked.any_on(k, |cut| corner::less(cut, hole) != [cut]) {
                         continue;
                     }
                     if !out.touches.contains(&touch) {
                         out.touches.push(touch);
                     }
-                    asked = asked
-                        .iter()
-                        .flat_map(|&(x, y)| {
-                            let (cut, kept) = if k == 0 { (x, y) } else { (y, x) };
-                            corner::less(cut, hole)
-                                .into_iter()
-                                .map(move |c| if k == 0 { (c, kept) } else { (kept, c) })
-                        })
-                        .collect();
+                    let whole = |bx: Extent2d| vec![bx];
+                    let less = |bx: Extent2d| corner::less(bx, hole);
+                    let cut: [&dyn Fn(Extent2d) -> Vec<Extent2d>; 2] = if k == 0 {
+                        [&less, &whole]
+                    } else {
+                        [&whole, &less]
+                    };
+                    asked.cut(cut);
                 }
             }
         }
         // An ask whose two boxes lie apart by more than the coincidence is not asked (module
         // doc, "Asks apart"): decided from the boxes before the intersector is called, and
-        // never for a procedural surface asked as itself, which is refused at its first ask.
+        // never for a procedural surface asked as itself, which is refused at its first ask,
+        // before any work: only that pair is formed.
         let reach = allowed.max(coincident(res, asked_accs[0], asked_accs[1]).mm());
-        let mut all = Vec::with_capacity(asked.len());
         // The asks are every piece of one face's box against every piece of the other's, so a
         // piece comes up in as many asks as the other face has pieces: each piece's image and
-        // whether it is spent (below) are worked out once, at its first ask, and kept for the
-        // rest, the same answers (row PF4980: the parted pin's ball and ring were asked over
-        // 59272 such pairs of pieces, each enclosing both pieces' images again).
+        // whether it is spent (below) are worked out once and kept for the rest, the same
+        // answers (row PF4980: the parted pin's ball and ring were asked over 59272 such
+        // pairs of pieces, each enclosing both pieces' images again). Only the pairs whose
+        // images are not apart are formed, by a sweep (`asks`), in the list's order: the 73
+        // to 99% of the list `boxes_apart` dropped are never made.
         let mut images: [BTreeMap<BoxKey, Option<Extent3d>>; 2] = Default::default();
+        let surfaces = [sa, sb];
+        let formed: Vec<(Extent2d, Extent2d)> = if refused_at_once {
+            asked.first().into_iter().collect()
+        } else {
+            asked.pairs(reach, |k, bx| {
+                let (Some(m), Some(s)) = (images.get_mut(k), surfaces.get(k)) else {
+                    return None;
+                };
+                *m.entry(box_key(bx)).or_insert_with(|| s.box_over(bx))
+            })
+        };
+        let mut all = Vec::with_capacity(formed.len());
         let mut spent_kept: [BTreeMap<BoxKey, bool>; 2] = Default::default();
         let mut sides = [a.cell_sides(), b.cell_sides()];
-        for (ea, eb) in asked {
-            if !refused_at_once {
-                let [image_a, image_b] = [(0, sa, ea), (1, sb, eb)].map(|(k, s, bx)| {
-                    images
-                        .get_mut(k)
-                        .and_then(|m| *m.entry(box_key(bx)).or_insert_with(|| s.box_over(bx)))
-                });
-                if boxes_apart(image_a, image_b, reach) {
-                    continue;
-                }
-            }
+        for (ea, eb) in formed {
             // A box whose image lies in a proved ball (module doc, "Corners decided first"),
             // or that holds no point of its face (module doc, "Outside the face"), leaves no
             // common point to find.
