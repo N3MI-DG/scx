@@ -7,13 +7,20 @@
 //! |---|---|
 //! | `max_clearance` (grid search on polylines) | private `max_clearance`, whole; the answer owes [`Owed::InradiusGrid`] |
 //! | `Loop2Geom::inradius`, `Region2Geom::inradius` (`f64`, 0 when degenerate) | [`Loop::inradius`], [`Region::inradius`] ([`Inradius`] with its basis; `None` where a polyline is not made) |
-//! | `regions_apart(&[Region2], gap)` | [`regions_apart`] over checked regions: the holding test is [`Region::classify`] (exact) in place of even-odd on a 1e-3 polyline, and two polylines count as meeting within the gap plus how far each may stray from its curves, at least the pin's quarter gap each and more where a floor or the 4096-step cap makes a polyline stray more |
+//! | `regions_apart(&[Region2], gap)` | [`regions_apart`] over checked regions: the holding test is [`Region::classify`] (exact) in place of even-odd on a 1e-3 polyline, and two polylines count as meeting within the gap plus an outward bound on how far each may stray from its curves (chords, rounded points and ends off their carriers), at least the pin's quarter gap each; every separation rounded outward |
 //! | `APART_BUDGET`, the 10 000 region limit | [`APART_BUDGET`], [`MAX_APART_REGIONS`] (the pin's constants) |
-//! | `segment_distance`, `Outline` | private, whole |
+//! | `segment_distance`, `Outline` | private `may_meet` (exact crossings, distances bounded below in intervals; unresolved counts as meeting), `Outline` |
 
 use scx_num::cert::{Basis, Owed};
 use scx_num::vector2d::{Point2, Vec2};
 
+use core::cmp::Ordering;
+
+use scx_num::certified::Verdict;
+use scx_num::predicates::orient2d;
+
+use crate::Segment;
+use crate::cert::{IP, Iv, greater};
 use crate::region::{Loop, Place, Region};
 
 /// The inradius of a loop or region, with how it is known.
@@ -160,7 +167,7 @@ pub const MAX_APART_REGIONS: usize = 10_000;
 /// on its outer loop.
 struct Outline {
     loops: Vec<Vec<Point2>>,
-    /// How far its polylines may stray from its curves ([`crate::Segment`]'s polyline bound).
+    /// How far its polylines may stray from its curves, an upper bound (`Segment::traced`).
     stray: f64,
     min: Point2,
     max: Point2,
@@ -173,11 +180,15 @@ struct Outline {
 /// can be cut as one. SolidCraft's `regions_apart`: the loops' polylines at a quarter of the
 /// gap, compared pair by pair past a box sweep, two polylines closer than the gap plus how far
 /// each may stray from its curves counting as meeting. The pin takes that stray as the quarter
-/// gap; here it is at least that, and more where a polyline is proved to stray more (an
-/// arc's floor of a millionth of its radius, a curve past the 4096-step cap). `false` when not
+/// gap; here it is at least that, and more where a polyline is proved to stray more: an outward
+/// bound on its chords' bulge (an arc's floor of a millionth of its radius, a curve past the
+/// 4096-step cap), on its points' rounding, and on its ends off their carriers (an ellipse
+/// arc's end within the resolution of its ellipse, an arc's ends at unequal radii). Every
+/// separation is decided for the exact values, rounding outward, and a pair of polyline
+/// segments not proved farther apart than the reach counts as meeting. `false` when not
 /// proved: a gap that is not finite and above 0, more than [`MAX_APART_REGIONS`] regions, more
-/// than [`APART_BUDGET`] segment pairs, a segment with no stray bound, or a holding test not
-/// decided.
+/// than [`APART_BUDGET`] segment pairs, a segment with no stray bound, a distance not
+/// resolved, or a holding test not decided.
 #[must_use]
 pub fn regions_apart(regions: &[Region], gap: f64) -> bool {
     if !(gap.is_finite() && gap > 0.0) || regions.len() > MAX_APART_REGIONS {
@@ -186,17 +197,25 @@ pub fn regions_apart(regions: &[Region], gap: f64) -> bool {
     let tol = gap / 4.0;
     let mut outlines = Vec::with_capacity(regions.len());
     for r in regions {
-        let all = core::iter::once(r.outer()).chain(r.holes());
+        // at least the pin's quarter gap
         let mut stray = tol;
-        for s in all.clone().flat_map(Loop::segments) {
-            let Some(d) = s.polyline_stray(tol) else {
-                return false;
-            };
-            stray = stray.max(d);
+        let mut loops = Vec::new();
+        for l in core::iter::once(r.outer()).chain(r.holes()) {
+            let segs = l.segments();
+            let mut points = Vec::new();
+            for (k, s) in segs.iter().enumerate() {
+                let next = segs
+                    .get(k + 1)
+                    .or_else(|| segs.first())
+                    .map_or_else(|| s.end(), Segment::start);
+                let Some((p, d)) = s.traced(tol, next) else {
+                    return false;
+                };
+                stray = stray.max(d);
+                points.extend(p);
+            }
+            loops.push(points);
         }
-        let Some(loops) = all.map(|l| l.polyline(tol)).collect::<Option<Vec<_>>>() else {
-            return false;
-        };
         let Some(outer) = loops.first().filter(|l| l.len() >= 2) else {
             return false;
         };
@@ -227,23 +246,30 @@ pub fn regions_apart(regions: &[Region], gap: f64) -> bool {
     });
     let holds = |r: &Region, p: Point2| !matches!(r.classify(p), Ok(Place::Outside));
     let most = outlines.iter().map(|o| o.stray).fold(0.0, f64::max);
+    // `x` beyond `y` by more than `reach`, for every rounding: separations round outward
+    let beyond =
+        |x: f64, y: f64, reach: Iv| greater(Iv::exact(x), Iv::exact(y) + reach) == Verdict::Yes;
     let mut work = 0usize;
     for (k, &i) in order.iter().enumerate() {
         let (Some(a), Some(ra)) = (outlines.get(i), regions.get(i)) else {
             return false;
         };
+        let farthest = Iv::exact(gap) + Iv::exact(a.stray) + Iv::exact(most);
         for &j in order.iter().skip(k + 1) {
             let (Some(b), Some(rb)) = (outlines.get(j), regions.get(j)) else {
                 return false;
             };
             // Sorted by their boxes' left sides: none further on comes within any reach.
-            if b.min.x > a.max.x + gap + a.stray + most {
+            if beyond(b.min.x, a.max.x, farthest) {
                 break;
             }
             // The polylines lie within `stray` of the curves: polylines this much farther than
             // the gap apart are curves more than the gap apart.
-            let reach = gap + a.stray + b.stray;
-            if b.min.x > a.max.x + reach || b.min.y > a.max.y + reach || a.min.y > b.max.y + reach {
+            let reach = Iv::exact(gap) + Iv::exact(a.stray) + Iv::exact(b.stray);
+            if beyond(b.min.x, a.max.x, reach)
+                || beyond(b.min.y, a.max.y, reach)
+                || beyond(a.min.y, b.max.y, reach)
+            {
                 continue;
             }
             // A boundary point of one inside (or on) the other: one holds the other
@@ -260,7 +286,7 @@ pub fn regions_apart(regions: &[Region], gap: f64) -> bool {
                     // (Each loop closed: its last point back to its first.)
                     for (p, q) in la.iter().zip(la.iter().skip(1).chain(la.first())) {
                         for (r, s) in lb.iter().zip(lb.iter().skip(1).chain(lb.first())) {
-                            if segment_distance(*p, *q, *r, *s) <= reach {
+                            if may_meet([*p, *q], [*r, *s], reach) {
                                 return false;
                             }
                         }
@@ -272,27 +298,52 @@ pub fn regions_apart(regions: &[Region], gap: f64) -> bool {
     true
 }
 
-/// The distance between segments `ab` and `cd` (0 where they cross).
-fn segment_distance(a: Point2, b: Point2, c: Point2, d: Point2) -> f64 {
-    let side = |p: Point2, q: Point2, r: Point2| (q - p).cross(r - p);
-    let (d1, d2, d3, d4) = (side(c, d, a), side(c, d, b), side(a, b, c), side(a, b, d));
-    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
-        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
-    {
-        return 0.0;
+/// Whether segments `ab` and `cd` may come within `reach` of each other: `false` only when
+/// they are proved farther apart for the exact inputs. They cross by the exact orientations
+/// ([`orient2d`]); otherwise their distance is the least of their ends' distances to the
+/// other, each bounded below in intervals rounded outward and compared squared with `reach`
+/// squared rounded up. An end whose projection is not proved beyond the segment's ends is
+/// bounded by its distance to the segment's line, never more than to the segment.
+fn may_meet([a, b]: [Point2; 2], [c, d]: [Point2; 2], reach: Iv) -> bool {
+    // perf: boxes farther apart than `reach` along an axis (rounded outward) are apart, the
+    // same answer at a few comparisons for most pairs.
+    let (lo1, hi1) = (
+        Point2::new(a.x.min(b.x), a.y.min(b.y)),
+        Point2::new(a.x.max(b.x), a.y.max(b.y)),
+    );
+    let (lo2, hi2) = (
+        Point2::new(c.x.min(d.x), c.y.min(d.y)),
+        Point2::new(c.x.max(d.x), c.y.max(d.y)),
+    );
+    let apart = |x: f64, y: f64| greater(Iv::exact(x), Iv::exact(y) + reach) == Verdict::Yes;
+    if apart(lo2.x, hi1.x) || apart(lo1.x, hi2.x) || apart(lo2.y, hi1.y) || apart(lo1.y, hi2.y) {
+        return false;
     }
-    let to = |p: Point2, s: Point2, e: Point2| {
-        let v = e - s;
-        let len2 = v.dot(v);
-        let t = if len2 > 0.0 {
-            ((p - s).dot(v) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        p.distance(s + v * t)
-    };
-    to(a, c, d)
-        .min(to(b, c, d))
-        .min(to(c, a, b))
-        .min(to(d, a, b))
+    let opposite = |x: Ordering, y: Ordering| x != Ordering::Equal && y == x.reverse();
+    if opposite(orient2d(c, d, a), orient2d(c, d, b))
+        && opposite(orient2d(a, b, c), orient2d(a, b, d))
+    {
+        return true;
+    }
+    let r2 = reach.sq().hi();
+    [(a, c, d), (b, c, d), (c, a, b), (d, a, b)]
+        .into_iter()
+        .any(|(p, s, e)| least_square(p, s, e).partial_cmp(&r2) != Some(Ordering::Greater))
+}
+
+/// A lower bound on the squared distance from `p` to the segment from `s` to `e`.
+fn least_square(p: Point2, s: Point2, e: Point2) -> f64 {
+    let (ip, is, ie) = (IP::exact(p), IP::exact(s), IP::exact(e));
+    let (ps, pe, v) = (ip.sub(is), ip.sub(ie), ie.sub(is));
+    if s == e || ps.dot(v).hi() <= 0.0 {
+        // behind its start
+        ps.norm2().0.lo
+    } else if pe.dot(v).0.lo >= 0.0 {
+        // past its end
+        pe.norm2().0.lo
+    } else {
+        // the distance to its line (the whole line below when the length is not bounded
+        // away from 0)
+        v.cross(ps).sq().div(v.norm2()).0.lo
+    }
 }

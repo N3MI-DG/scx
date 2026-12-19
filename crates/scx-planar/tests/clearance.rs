@@ -8,7 +8,7 @@ use core::f64::consts::PI;
 use scx_num::cert::{Basis, Owed};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_planar::{Loop2, Region, Region2, Seg2, regions_apart};
+use scx_planar::{Loop2, Region, Region2, Seg2, Segment, Sense, regions_apart};
 
 fn res() -> Resolution {
     Resolution::new(Length::from_mm(1e-6)).unwrap_or(Resolution::DEFAULT)
@@ -186,4 +186,78 @@ fn areas_and_centres_far_from_the_origin() {
             "{far}"
         );
     }
+}
+
+/// t2 1218zzDF (1): an ellipse arc's stored end off its ellipse. The ellipse `x^2 + 4 y^2 = 1`
+/// in two halves, one end `B` at `-1 + 4e-7` (within the 1e-6 resolution of the ellipse's
+/// `-1`), against a unit square whose right side is at `-1 + 1e-7`: the ellipse passes
+/// through `(-1 + 8e-8, 1e-4)`, inside the square, so they overlap. The polyline keeps the
+/// stored end and its least `x` is `-0.99999970...`; the stray counts how far the end lies
+/// from the ellipse, so they are not apart. A millimetre clear they are.
+#[test]
+fn an_end_off_its_ellipse_counts_in_the_stray() {
+    let (a, b) = (p(1.0, 0.0), p(-1.0 + 4e-7, 0.0));
+    let half = |s, e| {
+        Segment::ellipse(
+            p(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            0.5,
+            [s, e],
+            Sense::Forward,
+        )
+    };
+    let ellipse = Region::new(vec![half(a, b), half(b, a)], Vec::new(), res())
+        .unwrap_or_else(|e| unreachable!("a valid region: {e}"));
+    let near = solid(square(-2.0 + 1e-7, -0.5, 1.0));
+    assert!(!regions_apart(&[ellipse.clone(), near.clone()], 1e-9));
+    assert!(!regions_apart(&[near, ellipse.clone()], 1e-9));
+    assert!(regions_apart(
+        &[ellipse, solid(square(-2.001, -0.5, 1.0))],
+        1e-9
+    ));
+}
+
+/// The same for an arc whose ends lie at unequal radii (0.01 and 0.01 + 8e-7, within the
+/// resolution): its circle is known only between them, so a square 6e-7 above the smaller
+/// radius may meet it and is not apart; 1e-3 above, it is.
+#[test]
+fn an_arc_with_ends_at_unequal_radii_counts_both() {
+    let (a, b) = (p(0.01, 0.0), p(-0.01 - 8e-7, 0.0));
+    let half_disc = Region::new(
+        vec![
+            Segment::arc(p(0.0, 0.0), a, b, Sense::Forward),
+            Segment::line(b, a),
+        ],
+        Vec::new(),
+        res(),
+    )
+    .unwrap_or_else(|e| unreachable!("a valid region: {e}"));
+    let lid = |y| solid(square(-0.02, y, 0.04));
+    assert!(!regions_apart(&[half_disc.clone(), lid(0.010_000_6)], 1e-9));
+    assert!(regions_apart(&[half_disc, lid(0.011)], 1e-9));
+}
+
+/// t2 1218zzDF (2): a triangle `2^23` across and a unit square whose lower right corner,
+/// `(2^-32, 2^-32 + 2^-34)`, is `2^-34 / sqrt 2` from the triangle's diagonal, less than the
+/// gap `2^-33`. The point's projection onto the diagonal loses those coordinates in floats;
+/// the distance is bounded below in intervals and, not resolved, counts as meeting, in both
+/// orders. The same shapes with the triangle 8 across are decided alike.
+#[test]
+fn a_corner_nearer_a_long_edge_than_the_gap_is_not_apart() {
+    let x = 1.0 / 4_294_967_296.0; // 2^-32
+    let y = x + 1.0 / 17_179_869_184.0; // 2^-34
+    let gap = 1.0 / 8_589_934_592.0; // 2^-33
+    let tri = |h: f64| solid(Loop2::polygon(&[p(-h, -h), p(h, -h), p(h, h)]));
+    let corner = || solid(square(x - 1.0, y, 1.0));
+    for h in [4_194_304.0, 4.0] {
+        assert!(!regions_apart(&[tri(h), corner()], gap), "{h}");
+        assert!(!regions_apart(&[corner(), tri(h)], gap), "{h}");
+    }
+    // Clear of the diagonal by a thousand gaps: apart.
+    let clear = solid(square(
+        x - 1.0,
+        x + 1e3 * gap * core::f64::consts::SQRT_2,
+        1.0,
+    ));
+    assert!(regions_apart(&[tri(4.0), clear], gap));
 }

@@ -9,7 +9,9 @@
 //! | `Region2Geom::triangulate(tol) -> Vec<[Vec2; 3]>` (empty past 20 000 edges) | [`Region::triangulate`] (typed [`SlabFillError`]) |
 //!
 //! The pin's route is kept over a constrained Delaunay fill (`scx_algo::cdt`): the triangles
-//! are a display fill of the polylines, which the slabs cover exactly, at the pin's cost.
+//! are a display fill of the polylines at the pin's cost. The slabs cover the polylines but for
+//! heights within 1e-12, which are merged into one (a vertex there is moved to the merged
+//! height), and edges rising less than that, which are left out.
 
 use scx_num::vector2d::Point2;
 
@@ -22,7 +24,8 @@ pub const MAX_SLAB_EDGES: usize = 20_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SlabFillError {
-    /// A loop's polyline is not made at the tolerance ([`crate::Loop::polyline`]).
+    /// The tolerance is not finite and above 0, or a loop's polyline is not made at it
+    /// ([`crate::Loop::polyline`]).
     Polyline,
     /// The polylines have more than [`MAX_SLAB_EDGES`] edges that are not level.
     TooManyEdges {
@@ -75,12 +78,17 @@ impl Region {
     /// two triangles (`[a, b, c]` and `[a, c, d]`, lower left, lower right, upper right,
     /// upper left). A sweep upward adds each edge once its lower end is passed and drops it
     /// after its upper end, so each slab sorts only its own edges. Heights within 1e-12 are
-    /// one, and edges that rise less than 1e-12 are left out (the pin's).
+    /// one, and edges that rise less than 1e-12 are left out (the pin's), so the fill is the
+    /// polylines' only to within that. A `tol` not finite and above 0 is refused at once
+    /// (the pin's line shortcut took any positive one, an infinite one included).
     ///
     /// # Errors
     ///
     /// [`SlabFillError::Polyline`], [`SlabFillError::TooManyEdges`].
     pub fn triangulate(&self, tol: f64) -> Result<Vec<[Point2; 3]>, SlabFillError> {
+        if !(tol.is_finite() && tol > 0.0) {
+            return Err(SlabFillError::Polyline);
+        }
         let mut edges: Vec<Edge> = Vec::new();
         for l in core::iter::once(self.outer()).chain(self.holes()) {
             let pl = l.polyline(tol).ok_or(SlabFillError::Polyline)?;

@@ -5,7 +5,7 @@
 
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_planar::{Loop2, Place, Region, Region2};
+use scx_planar::{Loop2, Place, Region, Region2, SlabFillError};
 
 fn res() -> Resolution {
     Resolution::new(Length::from_mm(1e-6)).unwrap_or(Resolution::DEFAULT)
@@ -120,4 +120,32 @@ fn triangulated_area() {
         );
     }
     assert!(r.triangulate(0.0).is_err());
+}
+
+/// t2 1218zzDF: tolerances not finite and above 0 are refused at once (0, NaN and both
+/// infinities alike; the pin filled a square at an infinite one), and a 31 by 10 plate with
+/// ten unit holes at 1e-9 (each circle 2 222 chords at its floor, a millionth of its radius)
+/// has 22 202 edges that are not level, past the limit.
+#[test]
+fn triangulation_refuses_bad_tolerances_and_too_many_edges() {
+    let sq = region(
+        Loop2::polygon(&[p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)]),
+        Vec::new(),
+    );
+    for tol in [0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+        assert_eq!(sq.triangulate(tol), Err(SlabFillError::Polyline), "{tol}");
+    }
+    assert_eq!(sq.triangulate(1e-3).map(|t| t.len()), Ok(2));
+    let holes: Vec<Loop2> = (0..10_u32)
+        .map(|k| Loop2::circle(p(2.0 + 3.0 * f64::from(k), 5.0), 1.0).reversed())
+        .collect();
+    let plate = region(
+        Loop2::polygon(&[p(0.0, 0.0), p(31.0, 0.0), p(31.0, 10.0), p(0.0, 10.0)]),
+        holes,
+    );
+    assert_eq!(
+        plate.triangulate(1e-9),
+        Err(SlabFillError::TooManyEdges { edges: 22_202 })
+    );
+    assert!(plate.triangulate(1e-3).is_ok());
 }
