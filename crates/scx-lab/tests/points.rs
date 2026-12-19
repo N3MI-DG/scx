@@ -26,6 +26,9 @@ fn published() -> Vec<String> {
         .collect()
 }
 
+/// The points built at once: a lab host's cores, not more than this.
+const THREADS: usize = 4;
+
 /// Every point of every published case, built on scx and judged against its recorded
 /// expectation (module docs of `scx_lab::points`). A regression fails; so does a known
 /// failure that now matches the pin, until the points file is updated.
@@ -48,7 +51,34 @@ fn every_point_of_every_published_case_holds() {
             text,
             "{name}.points is not canonical: scx-lab points adopt rewrites it"
         );
-        for c in check(&source, &file) {
+        // each point on a thread of its own, a few at a time: the points are independent
+        // builds and the file's cost is the sum of theirs
+        let results = std::thread::scope(|scope| {
+            let mut out = Vec::new();
+            for batch in file.points.chunks(THREADS) {
+                let handles: Vec<_> = batch
+                    .iter()
+                    .map(|p| {
+                        let one = PointFile {
+                            pin_commit: file.pin_commit.clone(),
+                            points: vec![p.clone()],
+                        };
+                        let source = &source;
+                        scope.spawn(move || check(source, &one))
+                    })
+                    .collect();
+                for h in handles {
+                    out.extend(h.join().unwrap_or_default());
+                }
+            }
+            out
+        });
+        assert_eq!(
+            results.len(),
+            file.points.len(),
+            "{name}: a point's thread died"
+        );
+        for c in results {
             total += 1;
             if !c.status.passes() {
                 bad.push(format!("{name}: {}", report_line(&c)));
