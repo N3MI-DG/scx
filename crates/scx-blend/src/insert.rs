@@ -3096,11 +3096,6 @@ fn blend_asked(
     {
         return Err(refused);
     }
-    // a knife edge's equal chamfer whose chord takes the whole part, refused naming the
-    // distance that keeps some of it (pin #15250, `knife_chamfer_keeps_nothing`)
-    if let Some(refused) = crate::keeps_nothing::keeps_nothing(body, asks, cx)? {
-        return Err(refused);
-    }
     // chamfers whose bands reach past each other across an edge not asked, in two passes:
     // decided from the geometry before the band check, which refuses them as overlapping
     // (the pin refuses there, then builds them in turns: `crossing_in_turns`, #19967)
@@ -4771,8 +4766,7 @@ fn blend_turned(
         // it is
         // an overflowing rail at a sheet's open end (#24959): the pin trims no crease there,
         // and refuses the size where a rail leaves its face (`largest_size_on_its_faces`); so
-        // does an overflow that keeps nothing of the part where its limit is not read off the
-        // geometry ([`crate::keeps_nothing`], the pin's `OverflowKeepsNothing` fallback);
+        // does an overflow that keeps nothing of the part (the pin's `OverflowKeepsNothing`);
         // and a chamfer's (or a chord's) rail off its face, whose roll is not built (row
         // `PF4290`): the pin names the largest size whose rails stay on their faces
         // (`note_fit_on_its_faces`, read back through the chamfer by `chamfer_fit`)
@@ -5173,7 +5167,7 @@ fn with_fit(cause: GeomError, fits: f64) -> GeomError {
 /// the asked distance over the ball's radius (its offset at the edge's wedge,
 /// [`crate::size`]), which names a radius fit in the chamfer's distance, as
 /// [`edge_fit`] reads a fit back through the chamfer. `None` for any other ask, and in a cusp,
-/// where the chamfer is the chord of the ball of its distance.
+/// where the chamfer is measured along its faces (row PF5657) and rolls no ball.
 fn chamfer_distance_per_radius(
     body: &Brep,
     asks: &[BlendAsk],
@@ -5849,12 +5843,10 @@ fn edge_sizing<'b>(
     let (kind, size, ratio, named) = match &ask.size {
         Size::Radius(_) => (FitKind::Radius, own, [1.0, 1.0], 1.0),
         Size::ChordWidth(_) => (FitKind::Chord, own, [1.0, 1.0], 1.0),
-        // in a cusp (a knife edge, no wedge) an equal chamfer is the chord of the ball of
-        // its distance (`trace::in_cusp`): sized as that ball, as the pin sizes it
-        Size::Chamfer(crate::Chamfer::Equal(_)) if m.wedge.is_none() => {
-            (FitKind::Radius, own, [1.0, 1.0], 1.0)
-        }
         Size::Chamfer(_) => {
+            // in a cusp (a knife edge, no wedge) a chamfer is measured along its faces from
+            // the edge (row PF5657, `chamfer_section::knife_at`): no fit reads back through it,
+            // as the pin's `chamfer_fit` reads none for it (#33301)
             let Some(wedge) = m.wedge else {
                 return Ok(None);
             };
