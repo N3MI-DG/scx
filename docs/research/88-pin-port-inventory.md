@@ -140265,6 +140265,64 @@ split every span to the resolution (137,437 spans tested to depth 11 at r 0.5, 9
   error, weights at most 1.18), the bodyq trim test reads the error (0 for NURBS forms), the un-ignored leaning test.
 - sampled: none. retries: none. slow-downs: not measured (one `Arcs::bezier` call per arc in place of one call).
 
+## PF5836 as built (12-19, area-step-cone-cyl-1): a STEP cone a rounding error from its cylinder
+
+The pin's #33979 (#33823): a writer that rounds an axis-aligned face writes a `CONICAL_SURFACE` whose semi-angle is a
+rounding error from zero (3.49e-14 rad in a leadscrew file, 6.9e-13 in SolidCraft's own export). On main `scx-p21`
+refused every semi-angle at or under 1e-12 (`ConeShape`), so the whole solid was lost, as the pin's did before #33979.
+- `scx-p21` `part42::read`: a zero or tiny semi-angle is read as written (ISO 10303-42 rules only the radius); a size
+  at or past pi/2 - 1e-12 is still refused (the pin's `step/read.rs`).
+- `scx_step::geom::face_surface` (the pin's `map_surface` with `round_cone`; as revised in round 2, t2's zzGP): a
+  face's surface is made by `cornered`, and where it is a cone written as one (`geom::cone_datum`: a
+  `CONICAL_SURFACE`, through trims, offsets and replicas), `geom::round_cone::cylinder` reads it up front from the
+  face's bound (before the face is built) as the pin's cylinder: the cone's circle at its datum, the plane across its
+  axis through the written placement's origin, carried through the composition as the pin carries the placement (an
+  offset keeps it, where scx's offset cone, evaluated there, has the pin's radius `r + d / cos a` in real arithmetic;
+  a replica moves it by its operator), on the cone's own axis frame. The distance over the face is
+  `max |r + s h - R|` at the face's least and greatest heights along the frame's `z` (each bound curve's extremes,
+  `Curve::ends_along`, in place of the pin's `support_bound`), `s` the slope signed by the cone's sense (a mirror
+  turns the frame's `z`), `R` the stored radius; the recorded deviation adds the rounding of the heights, the
+  extremes, the radii and the sum, and any earlier deviation of the cone from the written surface, outward. The face
+  must be proved clear of the apex: each loop's whole turns about the axis are resolved from its edges' Bezier
+  pieces (`assemble::seam::about::turns`, through `Perpendicular::pieces`, never sampled), and the winding loops
+  (rims), sorted along the axis, must lie apart and pair, opposite ways round, into bands; loops that wind nothing
+  (windows, a split face's outline) pair nothing. An odd count of rims is a cap, which with or without windows
+  reaches the apex. A turn not resolved, a loop winding twice, rims that overlap or run the same way, a curve with no
+  extremes, a missing curve or vertex, or a face reaching the apex keep the cone. The accuracy is the build's
+  recognition accuracy (`feature_reach` of the allowance, the larger of the file's uncertainty and the zone); the
+  face is noted `Recognized` with the deviation.
+- Round 2 (12-19, area-step-cone-cyl-2, t2's zzGP hold): (1) the mirrored shoulder's false bound (0.0105 mm off at
+  the top rim, recorded 0.0005, for a datum at -90) came from the unsigned slope; fixed with the signed slope and the
+  outward bound against the stored cylinder. (2) The pin's loop-count rule (two or more loops taken as a band) read
+  a window in a cap as a band (t2: radius 5, tan a 1e-4, a window z -1..-2 under the rim at z 0: a cylinder at
+  0.0002 mm while the cap reaches the apex 5 mm off); now the rims must pair (docs/12
+  `cone-cap-window-read-as-band`). (3) Decision PF5836-1 switched to (a), the pin's datum: round 1's base height
+  (the face height nearest the frame origin) is gone; the pin's offset test keeps the pin's 1e-12 radius check.
+- `scx-cadir` keeps its cones (it reads `carriers::surface`, no face bound): the pin's `cones_as_stored`.
+- Pin answers (probe on `solidcraft_kernel_solidcore::step_import` + `measure`, every fix on, pin 6b3886e7c2):
+  band shoulder 3.49e-14 and 6.9e-13: closed, 4 faces, V 2261.946710584651; split shoulder: closed, 5 faces,
+  V 2261.9467105846516 (truth pi 36 20 = 2261.946710584651). At file uncertainty 1e-3: a 5e-5 V 2261.9467105846516
+  (cylinder), 2e-4 V 2262.323743596012, 1e-3 V 2263.8327140033734 (frustum closed forms).
+- Pictures: coord/pictures/PF5836/shaft-band.png, shaft-split.png, shallow-threshold.png.
+- tests: see the hand-back's parity table (pin's 4 topology tests + 1 geom + the record reader test ported; the 4
+  existing topology tests changed only for the `curves` field are covered by scx's own `geom` tests; SolidCraft's 2
+  step_in tests' kernel half in `tests/analytic.rs`). Round 2: `round_cone` tests
+  `a_cone_is_measured_from_its_written_datum`, `the_deviation_bounds_the_stored_cylinder_exactly`,
+  `a_cone_face_reads_as_a_cylinder_only_where_its_rims_pair_into_bands` (window in a cap, bare cap, band, split
+  wall, two bands, ambiguous layouts), the offset test with t2's offset 100 on r 5 tan 0.06; `about` test
+  `a_loops_turns_about_the_axis_are_read_from_its_pieces`; analytic
+  `a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored` (t2's three datums, plain and mirrored).
+  Round 3 (zzGZ): each bound curve's heights are enclosed outward from its own data relative to the cone's origin
+  (a line's ends, a circle's or ellipse's centre and in-plane spread, a NURBS curve's control hull within its domain
+  and positive weights; any other curve keeps the cone), never read from `ends_along`'s world points, whose rounded
+  coordinates far from the world's origin lost the height; test `a_band_far_from_the_worlds_origin_keeps_its_taper`
+  (t2's tilted band at z 0 and 1e9, both x hints).
+- sampled: none. retries: none (the reading is decided from the bound before the face is built; `None` keeps the
+  cone, no second attempt). slow-downs: not measured (STEP import is not a pin-cost op); added work is per face on a
+  cone only (the bound is built lazily): each edge use's Bezier pieces about the axis (`Perpendicular::pieces`) and one closed-form height enclosure per edge
+  (a NURBS curve's: its control points). pin-shape: the pin's datum cylinder and deviation ported (decision
+  PF5836-1 (a)); its 9-point walk winding test replaced by the resolved turns. forgone: none. splits: none (a zero angle was already its cylinder, deviation 0: the same law at
+  its limit). solidcore bugs: `cone-cap-window-read-as-band` (round 2).
 ## PF5849 as built (12-19, area-tilt-law-1): a tilted profile keeps its lean under the end scale
 
 - The law (t2 zzGL R3): the end scale sizes a profile point's offset from the path's start square to the twist's axis

@@ -5084,3 +5084,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 187140.6438375 at 2 degrees, 15 faces, Full clean (Solid, 0 findings), within 2e-15 of the truth at the origin and 1.1e-14 at 10000. Since PR #154 (cylinder normal roundoff) parts placed far out after construction build; since PF5841 (edge-line direction roundoff) parts built in place in a turned frame at 3000 and 10000 build too: all 132 sweep cases.
 - Row: none for the pin's refusal (scx right). Evidence: scx-offset `sc_b24_draft` `the_rounds_of_a_pocket_draft_with_the_planes_and_cylinders` (origin and placed at 1000) and `a_rounded_pocket_built_in_place_far_out_drafts_along_its_rulings` (built in a turned frame at 10000); coord notes `area-pr-land-voki-12-handoff.md`, `area-draft-far-line-1-handoff.md`; coord picture `PF5773/round8-eight-walls-2deg.png` (the same body at the origin).
 - Seen: pin a04dce878a.
+
+### `cone-cap-window-read-as-band`
+
+**False bound (row PF5836, round 2), recognition level: solidcore's `round_cone` (#33979) keeps a cone face that is a cap only when the face has one loop winding round the axis; any face of two or more loops is taken for a band. A cap with a window in it (its rim and the window's loop) is read as the cylinder, with the cone's taper between the rim and the window as its deviation, though the cap runs on to the apex.**
+- Input (t2's zzGP repro, plain values): a cone of radius 5 at z 0, tan a 1e-4, about z; a face bounded by the full circle at z 0 and a window between z -1 and -2 over angles 0..0.5 (two arcs and two rulings, run against the rim), every edge on the cone.
+- Truth: the face is the cap from the rim down to the apex at z -50000 less the window; at the apex the cone is 5 mm from any cylinder of radius 5, so no cylinder is within the accuracy (1e-3 mm) of it.
+- solidcore (pin 6b3886e7c2, `topology/swept.rs::round_cone`, source): the winding test runs only `if let [walk] = ext.walks`; with two walks the deviation is the boundary heights' `|h tan a|`, 2e-4 mm, and the face is read as the cylinder of radius 5. scx round 1, a literal port, gave the same (t2: cylinder, deviation 0.0002 mm). Not established as a built solid (a cap to a 1e14-scale apex is not a practical file); the reading itself is wrong.
+- scx (PF5836 round 2): each loop's whole turns about the axis are resolved from its edges' Bezier pieces; the rims (winding loops) must pair into bands, opposite ways round, apart along the axis. One rim is odd, a cap: the cone is kept.
+- Evidence: scx-step `geom::round_cone::tests::a_cone_face_reads_as_a_cylinder_only_where_its_rims_pair_into_bands`, `assemble::seam::about::tests::a_loops_turns_about_the_axis_are_read_from_its_pieces`.
+- Seen: pin 6b3886e7c2.

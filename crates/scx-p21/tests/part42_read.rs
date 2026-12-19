@@ -948,6 +948,19 @@ fn analytic_surfaces() {
         *surface("#10=CONICAL_SURFACE('',#4,0.,0.5);", 10, MM),
         Surface::Cone { radius, .. } if radius == 0.0
     ));
+    // A zero semi-angle is the cylinder the same formula gives, and one a rounding error from
+    // zero (a leadscrew file's 3.49e-14 rad) a cone the build may read as its cylinder: both
+    // are read as written (the pin's #33979). A negative angle is the same cone narrowing.
+    for a in [0.0, 3.49e-14, -3.49e-14] {
+        assert_eq!(
+            *surface(&format!("#10=CONICAL_SURFACE('',#4,5.,{a:?});"), 10, MM),
+            Surface::Cone {
+                position: WORLD,
+                radius: 5.0,
+                semi_angle: a
+            }
+        );
+    }
     assert_eq!(
         *surface("#10=SPHERICAL_SURFACE('',#4,3.);", 10, MM),
         Surface::Sphere {
@@ -1397,7 +1410,14 @@ fn surface_refusals_say_why() {
             )),
         ),
         (
-            "#10=CONICAL_SURFACE('',#4,1.,0.);",
+            "#10=CONICAL_SURFACE('',#4,1.,-2.);",
+            Err(P21Error::entity(
+                10,
+                EntityCause::Invalid(InvalidValue::ConeShape),
+            )),
+        ),
+        (
+            "#10=CONICAL_SURFACE('',#4,1.,1.5707963267948966);",
             Err(P21Error::entity(
                 10,
                 EntityCause::Invalid(InvalidValue::ConeShape),

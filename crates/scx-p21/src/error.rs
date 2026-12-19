@@ -724,7 +724,7 @@ pub enum InvalidValue {
     PcurveItems,
     /// A cylinder radius that is not positive.
     CylinderRadius,
-    /// A cone with a negative radius or a semi angle outside (0, π/2) in size.
+    /// A cone with a negative radius or a semi angle outside (-π/2, π/2).
     ConeShape,
     /// A sphere radius that is not positive.
     SphereRadius,
@@ -793,9 +793,7 @@ impl fmt::Display for InvalidValue {
             Self::SurfaceCurveItems => "a surface curve with more than two associated items",
             Self::PcurveItems => "a pcurve representation without exactly one item",
             Self::CylinderRadius => "a cylinder radius that is not positive",
-            Self::ConeShape => {
-                "a cone with a negative radius or a semi angle outside (0, π/2) in size"
-            }
+            Self::ConeShape => "a cone with a negative radius or a semi angle outside (-π/2, π/2)",
             Self::SphereRadius => "a sphere radius that is not positive",
             Self::TorusMinorRadius => "a torus minor radius that is not positive",
             Self::TorusMajorRadius => "a torus major radius that is not finite",

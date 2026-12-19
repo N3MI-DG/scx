@@ -513,6 +513,36 @@ pub(super) fn winds(pieces: &[Piece]) -> bool {
     hi - lo > TAU * (1.0 + TURN_ROUNDING)
 }
 
+/// How many whole turns a closed loop of `pieces` (in its order) makes round the axis,
+/// positive anticlockwise about it: each piece lies within its arc, under half a turn
+/// ([`Perpendicular::span`]), so the angle runs from its first end to its last by their
+/// difference wrapped into a half turn, and each join (a vertex, or a gap within the
+/// tolerance) is wrapped the same way, the last piece joining the first. The sum of a
+/// closed loop is a whole number of turns up to its pieces' pads (each end's angle rounding
+/// and the tolerance at its radius), counted twice per piece for its two ends.
+///
+/// `None` for a loop of no pieces, where a piece has no arc of its own (a use with no form, a
+/// hull reaching the axis, or half a turn after its halvings: [`Perpendicular::pieces`] gives
+/// it the whole turn), or where the sum misses a whole number of turns by more than its pads
+/// or the pads reach half a turn: a turn not resolved.
+pub(crate) fn turns(pieces: &[Piece]) -> Option<i32> {
+    let mut at = pieces.last()?.ends[1];
+    let (mut turn, mut pads) = (0.0f64, 0.0f64);
+    for p in pieces {
+        let [a, b] = p.ends;
+        if p.arc[1] - p.arc[0] >= PI {
+            return None;
+        }
+        turn += wrap(a - at) + wrap(b - a);
+        pads += 2.0 * p.pad;
+        at = b;
+    }
+    let whole = (turn / TAU).round();
+    let off = (turn - whole * TAU).abs();
+    #[allow(clippy::cast_possible_truncation)]
+    (off <= pads && pads < PI && whole.abs() <= f64::from(i32::MAX)).then_some(whole as i32)
+}
+
 /// The sign of the angular speed of the planar Bezier curve with homogeneous control points
 /// `a` (`x w`, `y w` about the axis; the angle of the point is the angle of these): `A x A'`,
 /// a polynomial of degree `2n - 1` whose Bernstein coefficients are

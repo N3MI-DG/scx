@@ -83,9 +83,9 @@ pub const MAX_CTRL: usize = 1_000_000;
 pub const MAX_COORD: f64 = 1e9;
 /// Highest B-spline degree.
 pub const MAX_DEGREE: usize = 32;
-/// A cone's semi angle, in radians, must be larger than this in size …
-const MIN_SEMI_ANGLE: f64 = 1e-12;
-/// … and smaller than this (π/2 less the same margin).
+/// A cone's semi angle, in radians, must be smaller in size than this (π/2 less a margin for
+/// the trigonometry near it). A zero semi-angle is the cylinder the same formula gives, so it
+/// is read as written (the pin's `step/read.rs`, #33979).
 const MAX_SEMI_ANGLE: f64 = FRAC_PI_2 - 1e-12;
 
 /// What a number out of range is refused as needing.
@@ -1223,9 +1223,11 @@ impl<'a> Reader<'a> {
             "CONICAL_SURFACE" => {
                 let radius = self.length(f, 2)?;
                 let semi_angle = self.angle(f, 3)?;
-                if radius < 0.0
-                    || !(semi_angle.abs() > MIN_SEMI_ANGLE && semi_angle.abs() < MAX_SEMI_ANGLE)
-                {
+                // ISO 10303-42 rules only the cone's radius (>= 0): a zero or tiny semi-angle
+                // is the cylinder the same formula gives, or a cone a rounding error from it,
+                // read as written; the build reads one within its accuracy of its cylinder as
+                // that cylinder (`scx_step::geom::cone_cylinder`, #33979).
+                if radius < 0.0 || !semi_angle.is_finite() || semi_angle.abs() >= MAX_SEMI_ANGLE {
                     return invalid(id, InvalidValue::ConeShape);
                 }
                 Ok(Surface::Cone {

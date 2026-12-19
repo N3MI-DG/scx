@@ -46,7 +46,8 @@ use std::sync::Arc;
 use super::{Assembler, EdgeIn, Reach, Result, reversed};
 use crate::import::{BuildError, Waits};
 use about::{
-    Blocked, Meet, Meets, Perpendicular, Piece, meets, overlap, overlapping_pairs, padded, winds,
+    Blocked, Meet, Meets, Perpendicular, Piece, meets, overlap, overlapping_pairs, padded, turns,
+    winds,
 };
 
 mod about;
@@ -1032,6 +1033,14 @@ impl Assembler<'_> {
             }
         }
         Some((frame, Blocked { arcs }))
+    }
+
+    /// How many whole turns loop `l` makes round `frame`'s `z` axis, anticlockwise about it
+    /// positive, from its edges' Bezier pieces at the allowance ([`turns`]); `None` where the
+    /// turn is not resolved (a use with no form, a piece reaching the axis or half a turn).
+    pub(crate) fn turns_about(&self, frame: &Frame, l: &[(EdgeId, Sense)]) -> Option<i32> {
+        let about = Perpendicular::from_frame(frame, TURN);
+        turns(&self.pieces_of(&about, l, self.allowance()))
     }
 
     /// The pieces of loop `l` about `frame`'s axis in its order, each with the way its angle

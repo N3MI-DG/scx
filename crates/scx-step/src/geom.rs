@@ -40,6 +40,7 @@ use crate::import::{GeomCause, Waits};
 
 mod breaks;
 pub(crate) mod circle;
+pub(crate) mod round_cone;
 mod swept;
 #[cfg(test)]
 mod swept_truth;
@@ -734,6 +735,61 @@ pub(crate) fn surface(
     rec: &mut Recognize<'_>,
 ) -> Result<(Surface, Option<Length>), NotMade> {
     cornered(s, rec, &[], None)
+}
+
+/// The surface of a face bounded by `bound` ([`cornered`]'s), where it is a cone within the
+/// accuracy of its cylinder at its datum over the face, that cylinder (the pin's
+/// `swept::map_surface` with `round_cone`, #33979): the reading of the face's own surface, once
+/// any offset, trim or replica has composed on it, so the composed cone is what must stay
+/// within the accuracy, measured from the written cone's datum carried through the
+/// composition ([`cone_datum`]). Decided up front from the bound, made for the cone's frame
+/// only for a cone written as one. The cylinder's deviation bounds the cone's from the written
+/// surface and the cone's from the cylinder over the face together, within the accuracy.
+pub(crate) fn face_surface<'b>(
+    s: &geom::Surface,
+    rec: &mut Recognize<'_>,
+    corners: &[Point3],
+    reach: Option<&Extent3d>,
+    bound: impl FnOnce(&Frame) -> round_cone::FaceBound<'b>,
+) -> Result<(Surface, Option<Length>), NotMade> {
+    let (surf, dev) = cornered(s, rec, corners, reach)?;
+    let (Surface::Cone(cone), Some(datum)) = (&surf, cone_datum(s)) else {
+        return Ok((surf, dev));
+    };
+    let before = dev.map_or(0.0, Length::mm);
+    let within = rec.accuracy.length().mm();
+    Ok(
+        match round_cone::cylinder(cone, datum, &bound(cone.frame()), before, within) {
+            Some((cyl, deviation)) => (Surface::Cylinder(cyl), Some(Length::from_mm(deviation))),
+            None => (surf, dev),
+        },
+    )
+}
+
+/// A point of the reference plane of the cone `s` is written on, its datum (the plane across
+/// its axis through its placement's origin, where its radius is the written one), carried
+/// through what composes on it as the pin's `map_surface_in` carries the placement: a trim
+/// keeps it; an offset keeps it (the pin's offset of a cone keeps the placement and moves the
+/// radius there by `d / cos a`, which is scx's offset cone evaluated there, in real
+/// arithmetic); a replica moves it by its operator, the plane's image the image's plane under a
+/// similarity, the only map a cone takes. `None` for any other surface (a spline or a
+/// revolution read as a cone, which the pin never reads as its cylinder) or an operator that
+/// is not a placement.
+pub(crate) fn cone_datum(s: &geom::Surface) -> Option<Point3> {
+    match s {
+        geom::Surface::Cone { position, .. } => Some(point(position.origin)),
+        geom::Surface::Offset { basis, .. } | geom::Surface::RectangularTrimmed { basis, .. } => {
+            cone_datum(basis)
+        }
+        geom::Surface::Replica {
+            parent,
+            transformation,
+        } => {
+            let a = crate::products::operator(transformation)?;
+            Some(a.apply(cone_datum(parent)?))
+        }
+        _ => None,
+    }
 }
 
 /// [`surface`] for a face whose vertices are `corners`: a spline side within the accuracy of
