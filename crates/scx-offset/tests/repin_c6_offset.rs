@@ -15,6 +15,7 @@ use scx_check::{Class, Scope};
 use scx_local::{Motion, move_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -31,7 +32,7 @@ fn turned_at(o: [f64; 3], turn: f64) -> Frame {
     Frame::new(
         Point3::new(o[0], o[1], o[2]),
         Vec3::new(0.0, 0.0, 1.0),
-        Vec3::new(turn.cos(), turn.sin(), 0.0),
+        Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0),
     )
     .unwrap()
 }
@@ -188,7 +189,7 @@ fn poses(far: [f64; 3]) -> [(f64, [f64; 3]); 2] {
 /// A block `60k x 40k x 25k` less a through bore of radius `5k` about `(30k, 20k)`, in the pose
 /// `(turn, far)`.
 fn bored_block(k: f64, turn: f64, far: [f64; 3]) -> Brep {
-    let (c, s) = (turn.cos(), turn.sin());
+    let (c, s) = (fmath::cos(turn), fmath::sin(turn));
     let placed = |[x, y, z]: [f64; 3]| [c * x - s * y + far[0], s * x + c * y + far[1], z + far[2]];
     let b = block_on(&turned_at(far, turn), [60.0 * k, 40.0 * k, 25.0 * k]);
     let got = op(
@@ -207,7 +208,7 @@ fn bored_block(k: f64, turn: f64, far: [f64; 3]) -> Brep {
 fn a_large_bores_wall_moved_sideways_keeps_its_seam() {
     let mut wrong = Vec::new();
     for (turn, far) in poses([1.0e6, -7.0e5, 3.0e5]) {
-        let (c, s) = (turn.cos(), turn.sin());
+        let (c, s) = (fmath::cos(turn), fmath::sin(turn));
         for m in [6000.0, 8000.0, 10000.0, 24999.99998] {
             let b = bored_block(1000.0, turn, far);
             let wall = walls(&b, 5000.0);
@@ -237,7 +238,7 @@ fn a_large_bores_wall_moved_sideways_keeps_its_seam() {
 fn a_bores_wall_moved_through_a_side_leaves_a_slot() {
     let mut wrong = Vec::new();
     for (turn, far) in poses([1000.0, -700.0, 300.0]) {
-        let (c, s) = (turn.cos(), turn.sin());
+        let (c, s) = (fmath::cos(turn), fmath::sin(turn));
         for (g, dir) in [(2.0_f64, -1.0), (0.01, -1.0), (2.0, 1.0), (0.01, 1.0)] {
             let d = 5.0 - g;
             let h = (25.0 - d * d).sqrt();
@@ -251,7 +252,7 @@ fn a_bores_wall_moved_through_a_side_leaves_a_slot() {
                     continue;
                 }
             };
-            let disc = 25.0 * PI - (25.0 * (d / 5.0).acos() - d * h);
+            let disc = 25.0 * PI - (25.0 * fmath::acos((d / 5.0)) - d * h);
             let want = 60.0 * 40.0 * 25.0 - 25.0 * disc;
             let (v, k, n) = (vol(&got), class(&got), counts(&got));
             let n_want = if dir < 0.0 { [9, 21, 14] } else { [8, 18, 12] };
@@ -281,13 +282,13 @@ fn in_a_cavity(tool: &Brep) -> Brep {
 /// is `23000` (the hollow block) plus what stands in it, in closed form.
 #[test]
 fn what_stands_in_a_closed_cavity_moves_its_own_way() {
+    type Row<'a> = (&'a str, &'a dyn Fn() -> Brep, [[f64; 3]; 2], f64, f64);
     let pin = || in_a_cavity(&cylinder([0.0, 0.0, 4.0], 4.0, 6.0));
     let cube = || in_a_cavity(&block([-4.0, -4.0, 4.0], [8.0, 8.0, 6.0]));
     let ball = || in_a_cavity(&sphere([0.0, 0.0, 5.0], 4.0));
     let column = || in_a_cavity(&cylinder([0.0, 0.0, 4.0], 4.0, 12.0));
     let disk = |r: f64| PI * r * r;
     let half_ball = |r: f64| 2.0 / 3.0 * PI * r * r * r;
-    type Row<'a> = (&'a str, &'a dyn Fn() -> Brep, [[f64; 3]; 2], f64, f64);
     let rows: [Row<'_>; 9] = [
         (
             "the pin's side out",
@@ -461,7 +462,7 @@ fn a_top_moves_down_beside_a_tangent_ring_groove() {
     let exact = |big: f64, small: f64, zc: f64, d: f64| {
         let top = 14.0 - d;
         let u = (top - zc).min(small);
-        let theta = (u / small).asin();
+        let theta = fmath::asin((u / small));
         let int_sqrt =
             0.5 * small * small * (theta + 0.5 * PI) + 0.5 * u * (small * small - u * u).sqrt();
         let int_quad = small * small * (u + small) - (u * u * u + small * small * small) / 3.0;
@@ -594,7 +595,7 @@ fn chamfered_tray(l: f64, w: f64, h: f64, r: f64, d: f64) -> Result<Brep, String
             EdgeShape::Curve { curve, interval } => [interval.min(), interval.max()]
                 .iter()
                 .all(|&t| curve.point(t).z.abs() < 1e-9),
-            _ => false,
+            EdgeShape::Collapsed => false,
         })
         .map(scx_brep::Edge::id)
         .collect();
@@ -701,7 +702,7 @@ fn chamfered_cylinder_misses(cases: &[(&str, [f64; 3], f64, &[f64])]) -> (Vec<St
         let inner = if t >= 6.0 * s {
             PI * ri * ri * zi
         } else {
-            let hyp = d1.hypot(d2);
+            let hyp = fmath::hypot(d1, d2);
             let top_in = r - d1 + (d1 - hyp) * t / d2;
             let side_in = h - d2 + (d2 - hyp) * t / d1;
             let d2_in = zi - side_in;
@@ -818,7 +819,7 @@ fn slotted_plate_misses(cases: &[(f64, f64, &[f64])]) -> (Vec<String>, usize) {
         let dz = (r - z_slot).clamp(0.0, ri);
         let overlap = if dz > 0.0 && ri > 0.0 {
             let sq = (ri * ri - dz * dz).max(0.0).sqrt();
-            ri * dz - 0.5 * (dz * sq + ri * ri * (dz / ri).min(1.0).asin())
+            ri * dz - 0.5 * (dz * sq + ri * ri * fmath::asin((dz / ri).min(1.0)))
         } else {
             0.0
         };
@@ -938,7 +939,7 @@ fn disc_below(r: f64, h: f64) -> f64 {
     if h >= r {
         return PI * r * r;
     }
-    PI * r * r - (r * r * (h / r).acos() - h * (r * r - h * h).sqrt())
+    PI * r * r - (r * r * fmath::acos((h / r)) - h * (r * r - h * h).sqrt())
 }
 
 fn shell_misses(
@@ -990,9 +991,9 @@ fn a_cylinder_wall_split_beside_a_flat_shells() {
         let top = flat_through(&b, [0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
         wrong.extend(shell_misses(&b, &[top], wall, want, "D plate", 1e-9));
     }
-    let (s, c) = 0.6131_f64.sin_cos();
+    let (s, c) = fmath::sin_cos(0.6131_f64);
     for arc in [252.0_f64, 272.0, 300.0, 340.0] {
-        let depth = 5.0 * (180.0 - arc / 2.0).to_radians().cos();
+        let depth = 5.0 * fmath::cos((180.0 - arc / 2.0).to_radians());
         let groove = {
             let d = Document::default();
             let f = Frame::new(
@@ -1058,7 +1059,7 @@ fn a_closed_hollow_with_a_short_sphere_or_torus_patch_builds() {
         let beyond = |z: f64| {
             let q = r * r - z * z;
             let x0 = (q - b * b).sqrt();
-            let under = |x: f64| 0.5 * (x * (q - x * x).sqrt() + q * (x / q.sqrt()).asin());
+            let under = |x: f64| 0.5 * (x * (q - x * x).sqrt() + q * fmath::asin((x / q.sqrt())));
             b * (a - x0) - (under(a) - under(x0))
         };
         8.0 * (a * b * c - gauss((r * r - a * a - b * b).max(0.0).sqrt(), c, &beyond))
@@ -1094,8 +1095,8 @@ fn a_closed_hollow_with_a_short_sphere_or_torus_patch_builds() {
         let n = 48;
         gauss(0.0, m, &|rho| {
             let ring = (0..n).map(|j| {
-                let s = 50.0 + rho * (2.0 * PI * f64::from(j) / f64::from(n)).cos();
-                4.0 * s * ((r * r - rho * rho) / (200.0 * s)).sqrt().asin()
+                let s = 50.0 + rho * fmath::cos((2.0 * PI * f64::from(j) / f64::from(n)));
+                4.0 * s * fmath::asin(((r * r - rho * rho) / (200.0 * s)).sqrt())
             });
             rho * 2.0 * PI / f64::from(n) * ring.sum::<f64>()
         })
@@ -1122,7 +1123,7 @@ fn a_lofted_cone_with_a_tiny_tip_thickens_far_from_the_origin() {
     use scx_num::frame::Sense;
     use scx_offset::{Thicken, thicken};
     let exact = |r0: f64, r1: f64, h: f64, t: f64| {
-        let slant = h.hypot(r0 - r1);
+        let slant = fmath::hypot(h, r0 - r1);
         PI * t * (slant * (r0 + r1) + t * h)
     };
     assert!((exact(15.00002, 2e-5, 20.0, 2.0) - (415_001.0 / 500.0) * PI).abs() < 1e-9);
