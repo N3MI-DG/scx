@@ -1038,8 +1038,8 @@ fn replaced_on_nets(
             Meet::Ask(ask) => {
                 nets = true;
                 exacts.insert(face, ask.implicit.clone());
-                asked.push((with.len(), face, ask));
-                with.push((face, exacts[&face].clone()));
+                with.push((face, ask.implicit.clone()));
+                asked.push((with.len() - 1, face, ask));
             }
             Meet::Round(round) => {
                 nets = true;

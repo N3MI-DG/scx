@@ -703,9 +703,7 @@ pub(crate) fn meet_surface(
     // order) is not fitted here: the join meets its creases on the implicit offset first and
     // fits it after ([`Ask`], row PF5792).
     if let (Some(over), Some(regular), Surface::Nurbs(_)) = (over, regular, &base) {
-        if let Some((made, ..)) =
-            crate::surface::revolved(&base, along, (aim, Proofs::Prove), budget, stop)?
-        {
+        if let Some((made, ..)) = revolved(&base, along, (aim, Proofs::Prove), budget, stop)? {
             return Ok(Meet::Exact(made.surface));
         }
         let implicit = crate::surface::implicit(&base, along, over)?;
