@@ -37,6 +37,7 @@ mod iso_line;
 mod join;
 mod joint;
 mod measure;
+mod mid_joint;
 mod normal_angle;
 mod nurbs_cast;
 mod nurbs_pick;

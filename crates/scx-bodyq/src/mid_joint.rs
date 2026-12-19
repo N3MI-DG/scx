@@ -1,11 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! Where two mid-planes meet, and moving a mid-sheet's boundary edge onto that line
-//! (research 74 §34, BW11): the geometry of a joint between two mid-surfaces. A mid-sheet is
-//! the part of a wall's halfway plane that its two faces share; where it meets another wall's
-//! sheet, its boundary edge there stands where the wall's faces end, not on the line the two
-//! halfway planes meet in. Moving the edge onto that line, and meeting the edges beside it
-//! again, extends the sheet at an inside corner (an L bracket) and trims it where it runs past
-//! the other wall (a T junction).
+//! (research 74 §34, BW11), the angle between them, and the joint lines a set of sheets make
+//! (T, X and L joints between flat walls, #24556): the geometry of a joint between two
+//! mid-surfaces. A mid-sheet is the part of a wall's halfway plane that its two faces share;
+//! where it meets another wall's sheet, its boundary edge there stands where the wall's faces
+//! end, not on the line the two halfway planes meet in. Moving the edge onto that line, and
+//! meeting the edges beside it again, extends the sheet at an inside corner (an L bracket) and
+//! trims it where it runs past the other wall (a T junction).
 //!
 //! A sheet is a polygon of straight edges in one plane, as a list of 3-D corners in order.
 //!
@@ -16,7 +17,14 @@
 //! | the line's point nearest the origin, from offsets `a.point . ua` | from the first plane's own point: the same line, with no loss at a far origin |
 //! | `Option` for every way of not meeting, `MAX_CORNERS` 100,000 | [`Meeting`] and [`Moved`] name each; no cap |
 //! | skew lines `Err(InvalidInput)` past the zone | [`OffPlane`](BodyqRefusal::OffPlane) past coincidence |
+//! | `planes_angle`: square within the kernel's half degree, the angle by `angle_between` | square when the normals' cosine, over the reach, is within coincidence; the angle as `atan2` of the normals' sine and cosine |
+//! | `joint_lines`: lines and walls one within the half degree, places one within the zone tolerance | within coincidence over the reach, and within coincidence |
+//! | `joint_lines`: `MAX_SHEETS` 10,000, `MAX_CORNERS` 100,000, `joint_lines_counts` checked before a copy; a meeting naming more sheets than are given refused | no cap and no copy; a meeting naming a sheet past those given refused ([`NoSheet`](BodyqRefusal::NoSheet)); one naming a sheet twice is read as naming it once |
+//! | `joint_lines`: the kernel's cancel token polled | the caller's [`Stop`], polled at the same places |
+//! | `Meeting` (the joint lines' input) | [`SheetsMeeting`]: [`Meeting`] is [`planes_meeting`]'s answer here |
 
+use scx_num::budget::Stop;
+use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -201,4 +209,540 @@ pub fn move_edge_onto_line(
             })
             .collect(),
     ))
+}
+
+/// The angle between two planes ([`planes_angle`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanesAngle {
+    /// The angle between the planes, radians, from 0 to a right angle.
+    pub angle: f64,
+    /// Whether they are square to each other: the cosine of the angle between their normals,
+    /// held over the reach, within coincidence.
+    pub square: bool,
+}
+
+/// The angle between planes `a` and `b`, from 0 (parallel) to a right angle, and whether they
+/// are square to each other over the [`Near`]'s reach (#24556). A normal of any finite length
+/// other than zero gives its direction.
+///
+/// # Errors
+///
+/// Refused for a normal that is not finite or of no length.
+pub fn planes_angle(
+    a: &OutwardPlane,
+    b: &OutwardPlane,
+    near: &Near,
+) -> Result<PlanesAngle, BodyqError> {
+    let (ua, ub) = (unit3(a.outward)?, unit3(b.outward)?);
+    let (sine, cosine) = (ua.cross(ub).length(), ua.dot(ub).abs());
+    Ok(PlanesAngle {
+        angle: fmath::atan2(sine, cosine),
+        square: near.within(cosine * near.reach().mm()),
+    })
+}
+
+/// A flat sheet as [`joint_lines`] reads it: its corners in order (a polygon in one plane, as
+/// [`move_edge_onto_line`] leaves it) and the halfway plane it lies in.
+#[derive(Debug, Clone, Copy)]
+pub struct SheetOnPlane<'a> {
+    /// The polygon's corners, in order.
+    pub corners: &'a [Point3],
+    /// The halfway plane the sheet lies in.
+    pub plane: OutwardPlane,
+}
+
+/// Where two walls' sheets were joined, or tried: the line their halfway planes meet in
+/// ([`planes_meeting`]) and the sheets of both walls there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SheetsMeeting {
+    /// The line the two halfway planes meet in.
+    pub line: Line3,
+    /// The sheets of both walls, as indices into the sheets given.
+    pub sheets: Vec<usize>,
+}
+
+/// How the walls on a joint line meet, read from the sides of the line their sheets lie on (a
+/// wall is the sheets in one plane). The four cover every joint: two walls each ending or
+/// running on, or more than two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WallsMeet {
+    /// Two walls, each ending on the line: a corner (an L).
+    Corner,
+    /// Two walls, one ending on the line and one running on past it on both sides: a T (a rib
+    /// standing on a floor).
+    Tee,
+    /// Two walls, each running on past the line on both sides: an X (two ribs crossing).
+    Cross,
+    /// Three walls or more on the line.
+    Star,
+}
+
+/// Sheets that meet on one joint line ([`joint_lines`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct JointLine {
+    /// The sheets on the line, as indices into the sheets given, in increasing order.
+    pub sheets: Vec<usize>,
+    /// The line's two ends: where the stretch on which the same walls meet the same way, at
+    /// least two of them and one sheet's edge on it all along, starts and ends; the first at
+    /// the start of the line's direction.
+    pub ends: [Point3; 2],
+    /// How the walls meet on it.
+    pub meet: WallsMeet,
+}
+
+/// An edge of a sheet lying on a joint line: how far along the line its two ends lie, and the
+/// direction into the sheet from it (in the sheet's plane, square to the edge).
+#[derive(Debug, Clone, Copy)]
+struct OnLine {
+    from: f64,
+    to: f64,
+    inward: Vec3,
+}
+
+/// A sheet read against one joint line: its unit normal, its edges on the line, and the
+/// stretches of the line inside it (where the line crosses its interior), each as distances
+/// along the line.
+struct Reading {
+    normal: Vec3,
+    edges: Vec<OnLine>,
+    inside: Vec<(f64, f64)>,
+}
+
+/// The tolerances a joint line is read with: `zone`, the coincidence, for places; `sine`, the
+/// coincidence over the reach, for directions (the pin's zone tolerance and the sine of its
+/// angular tolerance).
+#[derive(Debug, Clone, Copy)]
+struct Tol {
+    zone: f64,
+    sine: f64,
+}
+
+/// Sheet `index` read against the line through `point` along the unit `along`; `None` when the
+/// line does not lie in the sheet's plane, or the sheet has no area (its corners all on one
+/// line).
+fn read_sheet(
+    s: &SheetOnPlane,
+    index: usize,
+    point: Point3,
+    along: Vec3,
+    tol: Tol,
+) -> Result<Option<Reading>, BodyqError> {
+    let Tol { zone, sine } = tol;
+    let normal = unit3(s.plane.outward)?;
+    if normal.dot(along).abs() > sine || point.distance_along(s.plane.point, normal).abs() > zone {
+        return Ok(None);
+    }
+    let count = s.corners.len();
+    let corner = |i: usize| {
+        i.checked_rem(count)
+            .and_then(|j| s.corners.get(j))
+            .copied()
+            .ok_or(BodyqError::Refused(BodyqRefusal::Corners))
+    };
+    // The polygon's own turn (Newell's normal): its interior lies to the left of each edge seen
+    // from the side this points to. Summed about the first corner, not the origin: far from the
+    // origin each corner's cross product is huge and their sum, twice the area, rounds away (a
+    // unit square at (2^30, 2^30) sums to 0).
+    let first = corner(0)?;
+    let mut turn = Vec3::new(0.0, 0.0, 0.0);
+    for i in 0..count {
+        turn += (corner(i)? - first).cross(corner(i + 1)? - first);
+    }
+    let sense = turn.dot(normal);
+    if sense.abs() <= zone * zone {
+        return Ok(None);
+    }
+    let sense = if sense > 0.0 { 1.0 } else { -1.0 };
+    let across = normal.cross(along);
+    let off_line = |p: Point3| (p - point).cross(along).length();
+    let mut edges = Vec::new();
+    let mut crossings = Vec::new();
+    for i in 0..count {
+        let (a, b) = (corner(i)?, corner(i + 1)?);
+        if off_line(a) <= zone && off_line(b) <= zone {
+            if (b - a).length() > zone {
+                edges.push(OnLine {
+                    from: a.distance_along(point, along),
+                    to: b.distance_along(point, along),
+                    inward: normal.cross(b - a) * sense,
+                });
+            }
+            continue;
+        }
+        // Where the edge crosses the line, read on the side each end lies: an end within the
+        // zone of the line is on it, and counts with the side below it, so a corner the line
+        // touches is crossed twice or not, and the ends of an edge on the line (skipped above)
+        // lie on one side. Every corner then has one side, and a closed outline changes side an
+        // even number of times.
+        let on_line = |h: f64| if h.abs() <= zone { 0.0 } else { h };
+        let (ha, hb) = (
+            on_line(a.distance_along(point, across)),
+            on_line(b.distance_along(point, across)),
+        );
+        if (ha > 0.0) != (hb > 0.0) {
+            let t = ha / (ha - hb);
+            let at = a + (b - a) * t;
+            crossings.push(at.distance_along(point, along));
+        }
+    }
+    if crossings.len() % 2 != 0 {
+        return Err(BodyqError::Refused(BodyqRefusal::OddCrossings {
+            sheet: index,
+        }));
+    }
+    crossings.sort_by(f64::total_cmp);
+    let inside = crossings
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[x, y]| (*x, *y))
+        .collect();
+    Ok(Some(Reading {
+        normal,
+        edges,
+        inside,
+    }))
+}
+
+/// A wall on a stretch of a joint line: a unit normal of its plane, a point of it, and whether
+/// its sheets there lie on the line's plus and minus sides (square to the line, in the wall's
+/// plane, the sides read from `normal`).
+#[derive(Debug, Clone, Copy)]
+struct WallOn {
+    normal: Vec3,
+    point: Point3,
+    plus: bool,
+    minus: bool,
+}
+
+impl WallOn {
+    /// Whether the plane through `point` with the unit normal `normal` is this wall's.
+    fn holds(&self, normal: Vec3, point: Point3, tol: Tol) -> bool {
+        self.normal.cross(normal).length() <= tol.sine
+            && point.distance_along(self.point, self.normal).abs() <= tol.zone
+    }
+
+    /// Whether the wall runs on past the line on both sides.
+    const fn through(&self) -> bool {
+        self.plus && self.minus
+    }
+}
+
+/// A stretch `[lo, hi]` of a joint line (distances along it) with the same walls on it all
+/// along: the sheets on it and how the walls meet.
+struct Piece {
+    lo: f64,
+    hi: f64,
+    walls: Vec<WallOn>,
+    sheets: Vec<usize>,
+    meet: WallsMeet,
+}
+
+/// Whether `a` and `b` are the same walls, each ending on the line or running on past it
+/// alike: the walls of `a` matched one to one with those of `b` (a matching that pairs them
+/// all, found by augmenting paths). Matching each wall of `a` to any wall of `b` is not enough:
+/// within the angle one wall (0.4 degrees about the line) can hold two that do not hold each
+/// other (0 and 0.8 degrees), and the other wall of `b` then matches nothing.
+fn same_walls(a: &[WallOn], b: &[WallOn], tol: Tol) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let fits = |i: usize, j: usize| match (a.get(i), b.get(j)) {
+        (Some(w), Some(v)) => v.holds(w.normal, w.point, tol) && v.through() == w.through(),
+        _ => false,
+    };
+    // The wall of `a` each wall of `b` is matched to, and the other way round.
+    let mut of_b: Vec<Option<usize>> = vec![None; b.len()];
+    let mut of_a: Vec<Option<usize>> = vec![None; a.len()];
+    for start in 0..a.len() {
+        // Search breadth first from `start` along walls of `b` it fits and the walls of `a`
+        // they are matched to, for a wall of `b` not matched yet; `came` is the wall of `a`
+        // each wall of `b` was reached from.
+        let mut came: Vec<Option<usize>> = vec![None; b.len()];
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut free = None;
+        'search: while let Some(i) = queue.pop_front() {
+            for (j, from) in came.iter_mut().enumerate() {
+                if from.is_some() || !fits(i, j) {
+                    continue;
+                }
+                *from = Some(i);
+                if let Some(k) = of_b.get(j).copied().flatten() {
+                    queue.push_back(k);
+                } else {
+                    free = Some(j);
+                    break 'search;
+                }
+            }
+        }
+        // No wall of `b` is left for `start`: no matching pairs them all.
+        let Some(mut j) = free else { return false };
+        // The path back to `start`, each wall of `b` on it matched to the wall of `a` it was
+        // reached from, which gives up the one it had.
+        loop {
+            let Some(i) = came.get(j).copied().flatten() else {
+                return false;
+            };
+            let before = of_a.get(i).copied().flatten();
+            if let (Some(x), Some(y)) = (of_b.get_mut(j), of_a.get_mut(i)) {
+                *x = Some(i);
+                *y = Some(j);
+            }
+            match before {
+                Some(k) if i != start => j = k,
+                _ => break,
+            }
+        }
+    }
+    true
+}
+
+/// The stretch `[lo, hi]` of the line along the unit `along`, read from the sheets `read`, no
+/// edge on the line or stretch inside a sheet starting or ending within it: the sheets with an
+/// edge all along it, or whose interior the line crosses all along it, grouped into walls.
+/// `None` when no sheet has an edge there (no joint was made on it) or fewer than two walls
+/// are on it.
+fn piece(
+    sheets: &[SheetOnPlane],
+    read: &[(usize, Reading)],
+    along: Vec3,
+    (lo, hi): (f64, f64),
+    tol: Tol,
+) -> Option<Piece> {
+    let mid = (lo + hi) * 0.5;
+    let covers = |a: f64, b: f64| a.min(b) < mid && mid < a.max(b);
+    let mut walls: Vec<WallOn> = Vec::new();
+    let mut on: Vec<usize> = Vec::new();
+    let mut edged = false;
+    for (i, r) in read {
+        let edges: Vec<&OnLine> = r.edges.iter().filter(|e| covers(e.from, e.to)).collect();
+        let through = edges.is_empty() && r.inside.iter().any(|(a, b)| covers(*a, *b));
+        if edges.is_empty() && !through {
+            continue;
+        }
+        edged |= !edges.is_empty();
+        let Some(s) = sheets.get(*i) else { continue };
+        let plane_point = s.plane.point;
+        let at = if let Some(w) = walls
+            .iter()
+            .position(|w| w.holds(r.normal, plane_point, tol))
+        {
+            w
+        } else {
+            walls.push(WallOn {
+                normal: r.normal,
+                point: plane_point,
+                plus: false,
+                minus: false,
+            });
+            walls.len() - 1
+        };
+        let Some(wall) = walls.get_mut(at) else {
+            continue;
+        };
+        let across = wall.normal.cross(along);
+        if through {
+            wall.plus = true;
+            wall.minus = true;
+        }
+        for e in edges {
+            if e.inward.dot(across) > 0.0 {
+                wall.plus = true;
+            } else {
+                wall.minus = true;
+            }
+        }
+        on.push(*i);
+    }
+    if !edged {
+        return None;
+    }
+    let meet = match walls.as_slice() {
+        [a, b] => match (a.through(), b.through()) {
+            (false, false) => WallsMeet::Corner,
+            (true, true) => WallsMeet::Cross,
+            _ => WallsMeet::Tee,
+        },
+        [] | [_] => return None,
+        _ => WallsMeet::Star,
+    };
+    Some(Piece {
+        lo,
+        hi,
+        walls,
+        sheets: on,
+        meet,
+    })
+}
+
+/// The joint lines `meetings` make among `sheets` (#24556): meetings on one line (one line over
+/// the [`Near`]'s reach, and within coincidence all along the stretch their sheets reach) are
+/// read together. The line is cut wherever a sheet's edge on it, or a stretch of it inside a
+/// sheet, starts or ends (cuts within coincidence after one kept are that one, and each edge
+/// and stretch inside a sheet is read from the cuts its ends were merged into), and each
+/// stretch between two cuts is read on its own. A sheet is on a stretch when one of its edges
+/// lies all along it (the sheet ends there, on the side its interior lies), or when the line
+/// crosses its interior all along it (the sheet runs on past it on both sides: a floor a rib's
+/// edge was moved onto). Sheets in one plane are one wall; how the walls meet is read from the
+/// sides of the line they lie on ([`WallsMeet`]). A stretch where no sheet has an edge (no
+/// joint was made there), or with fewer than two walls on it (a sheet moved onto a line the
+/// other wall's sheet does not reach, or past the end of the other wall), is no joint and is
+/// left out. Neighbouring stretches with the same walls, meeting the same way, are one joint
+/// line (a floor split where a rib crosses it, along the other rib).
+///
+/// `stop` is polled before anything is read, once for each sheet and meeting checked, each
+/// line and each stretch of it (the pin's cancel polls).
+///
+/// # Errors
+///
+/// Refused for a meeting naming a sheet past those given
+/// ([`NoSheet`](BodyqRefusal::NoSheet)), a sheet with fewer than three corners
+/// ([`Corners`](BodyqRefusal::Corners)), a corner, plane or line that is not finite, a normal
+/// or direction of no length (every sheet's normal, whether a meeting names it or not), or a
+/// sheet whose outline crosses a line an odd number of times
+/// ([`OddCrossings`](BodyqRefusal::OddCrossings)). Cancelled by `stop`.
+pub fn joint_lines(
+    sheets: &[SheetOnPlane],
+    meetings: &[SheetsMeeting],
+    near: &Near,
+    stop: &Stop,
+) -> Result<Vec<JointLine>, BodyqError> {
+    stop.check()?;
+    for s in sheets {
+        stop.check()?;
+        if s.corners.len() < 3 {
+            return Err(BodyqError::Refused(BodyqRefusal::Corners));
+        }
+        for c in s.corners {
+            finite_point(*c)?;
+        }
+        finite_point(s.plane.point)?;
+        unit3(s.plane.outward)?;
+    }
+    for (index, m) in meetings.iter().enumerate() {
+        stop.check()?;
+        finite_point(m.line.point)?;
+        if !m.line.direction.is_finite() {
+            return Err(BodyqError::Refused(BodyqRefusal::NotFinite));
+        }
+        if m.sheets.iter().any(|i| *i >= sheets.len()) {
+            return Err(BodyqError::Refused(BodyqRefusal::NoSheet {
+                meeting: index,
+            }));
+        }
+    }
+    let zone = near.coincidence().mm();
+    let tol = Tol {
+        zone,
+        sine: zone / near.reach().mm(),
+    };
+    // The meetings on one line, read together: the line (a point and its unit direction) and
+    // the sheets of every meeting on it. A meeting joins a line found before when the two are
+    // one line over the reach and the meeting's line stays within coincidence of it all along
+    // the stretch the meeting's sheets reach (the distance from a line of a point moving along
+    // another is largest at the ends of the stretch): two lines through one point at a small
+    // angle drift apart along it, and each is read on its own.
+    let mut lines: Vec<(Point3, Vec3, Vec<usize>)> = Vec::new();
+    for m in meetings {
+        stop.check()?;
+        let along = unit3(m.line.direction)?;
+        let (lo, hi) = m
+            .sheets
+            .iter()
+            .filter_map(|i| sheets.get(*i))
+            .flat_map(|s| s.corners.iter())
+            .map(|c| c.distance_along(m.line.point, along))
+            .fold((0.0_f64, 0.0_f64), |(lo, hi), t| (lo.min(t), hi.max(t)));
+        let reach = [m.line.point + along * lo, m.line.point + along * hi];
+        let same = lines.iter_mut().find(|(p, d, _)| {
+            along.cross(*d).length() <= tol.sine
+                && reach.iter().all(|q| (*q - *p).cross(*d).length() <= zone)
+        });
+        match same {
+            Some((_, _, on)) => on.extend_from_slice(&m.sheets),
+            None => lines.push((m.line.point, along, m.sheets.clone())),
+        }
+    }
+    let mut out = Vec::new();
+    for (point, along, mut candidates) in lines {
+        stop.check()?;
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut read: Vec<(usize, Reading)> = Vec::new();
+        for i in candidates {
+            let Some(s) = sheets.get(i) else { continue };
+            if let Some(r) = read_sheet(s, i, point, along, tol)? {
+                read.push((i, r));
+            }
+        }
+        // Every place along the line where a sheet's edge on it, or a stretch of the line
+        // inside a sheet, starts or ends (within coincidence, one place): between two of them
+        // the same sheets lie on the line all along.
+        let mut cuts: Vec<f64> = read
+            .iter()
+            .flat_map(|(_, r)| {
+                r.edges
+                    .iter()
+                    .flat_map(|e| [e.from, e.to])
+                    .chain(r.inside.iter().flat_map(|(a, b)| [*a, *b]))
+            })
+            .collect();
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup_by(|later, kept| *later - *kept <= zone);
+        // Every edge and stretch inside a sheet then starts and ends at the place it was merged
+        // into: the last cut kept at or before it, no more than coincidence back. Read with
+        // their own ends, a stretch could lie strictly inside no stretch between the cuts kept
+        // and be lost, longer than coincidence though it is (cuts at 0, 1, 2, 2.5 and 10 with a
+        // coincidence of 1 keep 0, 2 and 10, and an edge from 1 to 2.5 covers the middle of
+        // neither [0, 2] nor [2, 10]). Moved, it covers [0, 2]. An edge or stretch longer than
+        // coincidence never shrinks to nothing: its two ends are more than coincidence apart,
+        // so they cannot both be within it of one kept cut at or before them. Every end is a
+        // cut, so one kept at or before it always exists.
+        let snap = |t: f64| {
+            cuts.partition_point(|c| *c <= t)
+                .checked_sub(1)
+                .and_then(|i| cuts.get(i))
+                .copied()
+                .unwrap_or(t)
+        };
+        for (_, r) in &mut read {
+            for e in &mut r.edges {
+                (e.from, e.to) = (snap(e.from), snap(e.to));
+            }
+            for (a, b) in &mut r.inside {
+                (*a, *b) = (snap(*a), snap(*b));
+            }
+        }
+        // Each stretch read on its own; neighbours with the same walls, meeting the same way,
+        // are one joint line.
+        let mut pieces: Vec<Piece> = Vec::new();
+        for w in cuts.windows(2) {
+            stop.check()?;
+            let [lo, hi] = w else { continue };
+            let Some(p) = piece(sheets, &read, along, (*lo, *hi), tol) else {
+                continue;
+            };
+            match pieces.last_mut() {
+                Some(last)
+                    if p.lo <= last.hi + zone
+                        && last.meet == p.meet
+                        && same_walls(&last.walls, &p.walls, tol) =>
+                {
+                    last.hi = p.hi;
+                    last.sheets.extend(p.sheets);
+                }
+                _ => pieces.push(p),
+            }
+        }
+        for mut p in pieces {
+            p.sheets.sort_unstable();
+            p.sheets.dedup();
+            out.push(JointLine {
+                sheets: p.sheets,
+                ends: [point + along * p.lo, point + along * p.hi],
+                meet: p.meet,
+            });
+        }
+    }
+    Ok(out)
 }

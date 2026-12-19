@@ -2,8 +2,8 @@
 //! Facing faces (research 74 §34, BW11): whether two planar faces, or two cylindrical ones,
 //! look at each other across material (the two sides of a thin wall), how thick the wall is,
 //! and the plane or cylinder halfway between them; with the small readings a round wall needs
-//! (the material's side, the directions that stay on the face, one cylinder's axial range in
-//! another's coordinates).
+//! (the material's side, the directions that stay on the face or inside the wall, one
+//! cylinder's axial range in another's coordinates).
 //!
 //! | pin (`surface::face_pair`, `face_pair_cylinder`) | here |
 //! |---|---|
@@ -14,6 +14,7 @@
 //! | a face's plane or cylinder handed over by the application | also read from the body: [`outward_plane`], [`cylinder_face`] |
 //! | `material_toward_axis`: a point on the axis refused by an absolute `EFF_ZERO_SQ` | refused within coincidence of the axis |
 //! | `round_directions`: "along the axis" within a billionth of the direction | within coincidence over the curve's length |
+//! | `wall_steps`: `[Vec3; 4]`, `across` off the axis by more than a billionth (`UNIT_MIN`), an axis longer than it | the same four; `across`'s part off the axis longer than the caller's coincidence ([`AlongAxis`](BodyqRefusal::AlongAxis)); an axis of any finite length other than zero |
 //! | `drafted_planes`: `Ok(None)` past the half degree or for normals not pointing apart | [`Facing::Apart`] ([`Apart::Parallel`], [`Apart::SameWay`]); tilted past coincidence over the reach |
 //! | `drafted_thickness`, `drafted_thickness_gradient`, `drafted_contact_offset`: free functions re-reading the planes, `MAX_POINTS` 1,000,000, the draft in degrees | [`DraftedPlanes::thickness`], [`gradient`](DraftedPlanes::gradient), [`contact_offset`](DraftedPlanes::contact_offset) on the pair; one point per call, no cap; radians |
 //! | `inset`, `unit_normal` | [`OutwardPlane::inset`]; `unit3` scales any finite normal |
@@ -477,6 +478,40 @@ pub fn round_directions(axis: Vec3, along: Vec3, near: &Near) -> Result<Directio
         axial,
         round: Some([r, -r]),
     })
+}
+
+/// The unit directions to step along from a point inside a round wall (the material between
+/// two coaxial cylindrical faces) to keep, to first order, its distance from the axis: both
+/// ways along the axis, then both ways round it (#21904). `across` points from the point
+/// across the wall, at right angles to the axis (toward a face's nearest point); the direction
+/// round the axis is the unit axis crossed with it, made unit, so only its part off the axis
+/// counts. That part must be longer than `coincidence`: within it the point is on the axis's
+/// line as far as `across` can tell, and no direction round the axis follows.
+///
+/// # Errors
+///
+/// Refused for a vector or coincidence that is not finite, an axis of no length, or an
+/// `across` whose part off the axis is within coincidence
+/// ([`AlongAxis`](BodyqRefusal::AlongAxis)).
+pub fn wall_steps(axis: Vec3, across: Vec3, coincidence: Length) -> Result<[Vec3; 4], BodyqError> {
+    let u = unit3(axis)?;
+    if !across.is_finite() {
+        return Err(BodyqError::Refused(BodyqRefusal::NotFinite));
+    }
+    let coin = finite(coincidence.mm())?;
+    // Crossed as a direction, then scaled by its length: `across` of any finite length keeps
+    // its direction, and the part off the axis is `|u x a|` times the length, in mm.
+    let Some((length, a)) = across.length_and_unit() else {
+        return Err(BodyqError::Refused(BodyqRefusal::AlongAxis));
+    };
+    let off = u.cross(a.as_vec());
+    match off.length_and_unit() {
+        Some((sine, round)) if sine * length > coin => {
+            let r = round.as_vec();
+            Ok([u, -u, r, -r])
+        }
+        _ => Err(BodyqError::Refused(BodyqRefusal::AlongAxis)),
+    }
 }
 
 /// The axial range `range` of cylinder `b` (distances from its axis point along its unit axis)

@@ -138961,3 +138961,23 @@ live through `offset_bound`.
 - Not equal yet: t2's stopped-end cubic `(0,0) (0,0) (10,0) (10,.005)`: Prove heals (cuts `0.99841`, `0.99920`); Sample cuts the same places but its own check fails the stopped start (`t = 0`) on every piece, `StillFails` (the pin refuses this sheet too). The sampled arm reads the planar stopped end's stretch certificate from `s` where the pin's `stretch_clears(s)` and the certified arm read `2 s`, and with that fixed its minimiser misses the end's least (`3.75e-6` at `t = 1`, which the pin reports), so the check would pass a failing curve: follow-up row asked.
 - Tests: scx-curve `shape_check::tests::a_run_end_a_turn_reaches_is_listed`; scx-repair `cusps::the_heal_cuts_the_same_places_in_both_modes` (t2's three cases, pieces and success per mode), `a_sharp_end_is_split_off`, `a_3d_cusp_within_tolerance_heals`, `a_foldback_hook_past_import_accuracy_splits` (both modes, same intervals), `a_vertical_control_pair_is_decided` (the certified places in both modes).
 - sampled: no new site (the selection reads the certified arm; the final check is the caller's mode). retries: none. slow-downs: under Sample, one certified test 14 reading of each edge the sampled minimiser failed (the certified check's cost on that edge), and one enclosed radius reading per inner run end of each item; not measured (no corpus case reaches the heal; the item's split plan and certify run the full check on its pieces). pin-shape: none. splits: none.
+## PF4932 as built (2026-12-19): midsurface joint lines, planes angle, wall steps
+
+- **Ported (whole).** pin `surface::mid_joint::{joint_lines, read_sheet, piece, same_walls, WallOn, planes_angle}`
+  (#24556) -> `scx_bodyq::mid_joint::{joint_lines, planes_angle}` with `SheetOnPlane`, `SheetsMeeting` (the pin's
+  `Meeting`; scx's `Meeting` is `planes_meeting`'s answer), `JointLine`, `WallsMeet`, `PlanesAngle`; pin
+  `surface::face_pair_cylinder::wall_steps` (#21904) -> `scx_bodyq::face_pair::wall_steps`. The ops wrappers are the
+  same functions (no `run`, no copy). `direction` is `reach::unit3`; `joint_lines_counts` is not needed (no caps).
+- **Idiom.** The pin's half degree and zone tolerance are the caller's `Near` (coincidence over reach; 01 §4.2):
+  `zone` = coincidence, `sine` = coincidence / reach; `square` = the normals' cosine over the reach within
+  coincidence. `MAX_SHEETS` / `MAX_CORNERS` go; the kernel's cancel token polls become the caller's `Stop` at the
+  same places (each sheet and meeting checked, each line, each stretch). Typed refusals: `NoSheet { meeting }`,
+  `OddCrossings { sheet }`, `Corners`, `NotFinite`, `NoDirection`; `wall_steps`' billionth (`UNIT_MIN`) is the
+  caller's coincidence, refused as `AlongAxis`. A meeting naming one sheet twice reads it once (the pin refused
+  more names than sheets).
+- **Tests.** tests/mid_joint.rs carries every pin test of `joint_lines`, `planes_angle` and `wall_steps`; those that
+  turned on the half degree read at `half_degree()` (the document's coincidence over the reach whose angle is that
+  sine) and again at the sheets' own reach. Not portable: the pin's `CancelToken::after_polls(7)` (scx's `Stop` has
+  no poll counter; the stop-before-the-call cases are ported) and the cap cases (no caps).
+- sampled: none (no sampled site; both are closed-form readings). retries: none. slow-downs: none (new API; the
+  matching of meetings to lines is the pin's quadratic). pin-shape: none. splits: none.
