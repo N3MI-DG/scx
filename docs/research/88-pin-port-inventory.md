@@ -139992,3 +139992,18 @@ one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
   `a_nets_pieces_are_its_patches_cut_to_the_box`.
 - sampled: none (the target proves by hulls; `seen` is a guide). retries: none. slow-downs: none on existing ops (no
   caller yet; `form_clearance` is slice 5). pin-shape: the tree, its halving and the feet are the pin's.
+
+### PF5753 slice 4b review fix (12-19, t2 zzFN)
+
+- t2 held `pieces.rs` `analytic_error`: exact points fell outside `FormPiece::widened_box`. Two causes, both fixed:
+  (1) cancellation: a torus's `R + r cos v` or a cone's `r + k h` near zero over a short patch leaves every control
+  near the frame origin, so the net's size does not bound the rounding; the bound now takes the kind's sizes before
+  they cancel (`scale`: plane `max|u| + max|v|`, cylinder `r + max|h|`, cone `r + |k| max|h| + max|h|`, sphere `r`,
+  torus `R + r`): `gamma_64 (net + 2 far + 8 scale)`, the blossom norm corrected to `sqrt 2`. (2) the image's arc
+  parameter at a knot (`+-tan(pi/8)` at a break, the rounded `tau` elsewhere) is not the kind's own `tau` there (from
+  the rounded span middle): `Along::tau_shift` bounds the difference, `4 eps (a (max|t| + 2 L) + 1)` a direction, and
+  it adds `8 d (far + scale)` to the points' bound and `2 d` to the weights'. The one error a piece carries is at
+  least the weights' own (`form.max(form_w)`), as `quotient_error` reads it for both.
+- Tests: t2's three repros (torus R = 100000.125, r = 1e5; cone radius 1e5, half-angle pi/2 - 1e-6; unit cylinder at
+  its 10432nd break), each checking the kind's own points at the uv corners (and t2's reference point) lie in the
+  pieces' widened boxes.

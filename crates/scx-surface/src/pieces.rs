@@ -62,39 +62,71 @@ impl FormPiece {
     }
 }
 
+/// One direction of an analytic kind's image: a length, or an angle whose arcs span `span` of
+/// the parameter (which runs over `lo..hi`).
+#[derive(Clone, Copy)]
+enum Along {
+    Length,
+    Angle { span: f64, lo: f64, hi: f64 },
+}
+
+impl Along {
+    /// How far the image's arc parameter `tau` at a knot can be from the kind's own at the same
+    /// parameter `t` (0 for a length). The kind evaluates `tau = (t - m) a` with its span's
+    /// middle `m` and rate `a = 2 tan(pi / 8) / L` rounded; the image puts `+-tan(pi / 8)` at
+    /// a break `k L` (rounded too) and the rounded `tau` elsewhere. `m` and `k L` are each
+    /// within `eps |t|`-ish of their exact values, so the two differ by at most
+    /// `4 eps (a (max |t| + 2 L) + 1)`, which covers both and the rate's own rounding. Inside a
+    /// knot span both are affine in `t`, so no point between knots is off by more than at its
+    /// ends. (An end the image runs past a break by its slack uses the arc before, whose
+    /// formula meets the next one's at the break within that same rounding.)
+    fn tau_shift(self) -> f64 {
+        match self {
+            Self::Length => 0.0,
+            Self::Angle { span, lo, hi } => {
+                // `2 tan(pi / 8) = 0.828..`, rounded up
+                let rate = 0.83 / span;
+                4.0 * f64::EPSILON * (rate * (lo.abs().max(hi.abs()) + 2.0 * span) + 1.0)
+            }
+        }
+    }
+}
+
 /// The bound of an analytic image's homogeneous coefficients' error against the exact
-/// surface's: `gamma_512 (net + far)`, `net` the image's largest homogeneous coordinate and
-/// `far` the kind's frame origin's largest coordinate. scx's own bound (not the pin's
-/// `gamma_32 (2 net + far)`, whose derivation does not carry over to this construction):
+/// surface's at the same uv: for the point coordinates and for the weights. scx's own bound
+/// (not the pin's `gamma_32 (2 net + far)`, whose derivation does not carry over to this
+/// construction); `far` is the kind's frame origin's largest coordinate and `scale` the sizes
+/// the kind's formula adds before they can cancel: a plane's `max |u| + max |v|`, a
+/// cylinder's `r + max |h|`, a cone's `r + |k| max |h| + max |h|`, a sphere's `r`, a torus's
+/// `R + r` (t2 12-19: a torus `R + r cos v` or a cone `r + k h` near zero over a short patch
+/// leaves every control near the frame origin, so the net's own size does not bound the
+/// rounding).
 ///
-/// The image's control point is the kind's formula `O + f D + g Z (+ h A)` at the directions'
-/// control values ([`crate::to_nurbs`]), its weight the product of theirs. Each angle's control
-/// values `(c, s, w)` are the blossom of the unit circle at `tau` values that are themselves
-/// exact parameters of an exact arc ([`scx_curve::arcs::Arcs::bezier`]): `a = (1 - x y) / w`,
-/// `b = (x + y) / w`, `w = 1 + x y` round within `gamma_3` each, the turn to the arc's middle
-/// (a rounded unit vector, `1 +- eps` long) within `gamma_3` more, so `c` and `s` are within
-/// `gamma_6 (|a| + |b|) <= gamma_6 sqrt(2) |(a, b)|`, `|(a, b)| <= 1 + tan^2(pi / 8) < 1.18`, of
-/// the exact arc's; the weight within `gamma_2` (two angles: their product, `gamma_5`). A
-/// point's coordinate is a sum of at most four products of at most three factors (a torus:
-/// `(R + r c_v)(c_u X + s_u Y) + r s_v Z`), within `gamma_7` of its terms' absolute sum, which
-/// is at most `|O_k| + 3 |P - O|` (orthonormal `D`, `Z`, `A`; `|P - O|` the Euclidean length);
-/// the values' own error adds at most `gamma_12 3 |P - O|` (two angles' factors). With
-/// `|P - O| <= sqrt(3) (max |P_k| + far)`, `w max |P_k| <= net` and `w <= 1.38`, a homogeneous
-/// coefficient `w P_k` is within `w (gamma_7 far + gamma_19 3 sqrt(3) (max |P_k| + far)) +
-/// gamma_6 net <= gamma_19 (10 net + 14 far) + gamma_6 net <= gamma_512 (net + far)` of the
-/// exact one, with room for the steps this counts loosely. A plane is the case of no angle.
+/// **Rounding.** The image's control point is the kind's formula `O + f D + g Z (+ h A)` at
+/// the directions' control values ([`crate::to_nurbs`]), its weight the product of theirs.
+/// Each angle's control values are the unit circle's blossom `(c, s, w)`, `w = 1 + x y`,
+/// `(c, s) = ((1 - x y) / w, (x + y) / w)` turned to the arc's middle, for `|x|, |y| <=
+/// tan(pi / 8)`: `|(c, s)| <= sqrt 2` (reached at `x = -y = tan(pi / 8)`), `w <= 1.18`, each
+/// within `gamma_6 sqrt 2` of the exact blossom of the rounded `x, y`. A homogeneous coordinate
+/// is at most four products of at most three such factors, whose absolute sum is at most
+/// `w_max (far + 4 scale)` (`(|c| + |s|) <= 2`, `w_max <= 1.38`), each term within `gamma_24`
+/// of its exact value: so within `gamma_24 1.38 (far + 4 scale) <= gamma_64 (2 far + 8 scale)`,
+/// plus `gamma_6 net` for the weight's product. A weight is within `gamma_5 w`.
 ///
-/// The weights are bounded on their own, `gamma_512 max w` (each within `gamma_5 w` above):
-/// the translation multiplies a weight's error by the origin's distance, and a bound in units
-/// of `net + far` there would grow with the square of the coordinates. Returns the bound of the
-/// point coordinates' and of the weights' error.
-fn analytic_error(net: &NurbsSurface<3>, origin: Point3) -> (f64, f64) {
+/// **Parameter.** The blossom's `x, y` are not the kind's own `tau` at the knots
+/// ([`Along::tau_shift`], `d` a direction): the circle's homogeneous coefficients `(1 - x y,
+/// x + y, 1 + x y)` move by at most `(1 + tan(pi / 8)) 2 d < 2.84 d` with them, the weight's
+/// by `0.83 d`, so a point coordinate by at most `2.84 d 1.18 2 (far + scale) < 8 d (far +
+/// scale)` a direction, and a weight by `d` (its other factor at most 1.18).
+fn analytic_error(net: &NurbsSurface<3>, far: f64, scale: f64, dirs: [Along; 2]) -> (f64, f64) {
     let size = net_size(net);
-    let far = origin.x.abs().max(origin.y.abs()).max(origin.z.abs());
     let heaviest = net.weights().map_or(1.0, |w| {
         w.points().iter().fold(0.0_f64, |m, x| m.max(x.abs()))
     });
-    (up(gamma(512) * (size + far)), up(gamma(512) * heaviest))
+    let shift = dirs[0].tau_shift() + dirs[1].tau_shift();
+    let points = gamma(64) * (size + 2.0 * far + 8.0 * scale) + 8.0 * shift * (far + scale);
+    let weights = gamma(64) * heaviest + 2.0 * shift;
+    (up(points), up(weights))
 }
 
 /// The largest homogeneous coordinate of a net: weighted points and weights (1 for a
@@ -137,16 +169,62 @@ impl Surface {
             | Self::Cone(_)
             | Self::Sphere(_)
             | Self::Torus(_) => {
-                let frame_origin = match self {
-                    Self::Plane(k) => k.frame().origin(),
-                    Self::Cylinder(k) => k.frame().origin(),
-                    Self::Cone(k) => k.frame().origin(),
-                    Self::Sphere(k) => k.frame().origin(),
-                    Self::Torus(k) => k.frame().origin(),
+                let (lo_u, hi_u) = (uv.x_min(), uv.x_max());
+                let (lo_v, hi_v) = (uv.y_min(), uv.y_max());
+                let most = |a: f64, b: f64| a.abs().max(b.abs());
+                let turn = |span: f64| Along::Angle {
+                    span,
+                    lo: lo_u,
+                    hi: hi_u,
+                };
+                let (o, scale, dirs) = match self {
+                    Self::Plane(k) => (
+                        k.frame().origin(),
+                        most(lo_u, hi_u) + most(lo_v, hi_v),
+                        [Along::Length; 2],
+                    ),
+                    Self::Cylinder(k) => (
+                        k.frame().origin(),
+                        k.radius().mm() + most(lo_v, hi_v),
+                        [turn(k.arcs().span()), Along::Length],
+                    ),
+                    Self::Cone(k) => {
+                        let h = most(lo_v, hi_v);
+                        (
+                            k.frame().origin(),
+                            k.radius().mm() + k.slope().abs() * h + h,
+                            [turn(crate::cone::U.span()), Along::Length],
+                        )
+                    }
+                    Self::Sphere(k) => (
+                        k.frame().origin(),
+                        k.radius().mm(),
+                        [
+                            turn(crate::sphere::U.span()),
+                            Along::Angle {
+                                span: crate::sphere::V.span(),
+                                lo: lo_v,
+                                hi: hi_v,
+                            },
+                        ],
+                    ),
+                    Self::Torus(k) => (
+                        k.frame().origin(),
+                        k.major().mm() + k.minor().mm(),
+                        [
+                            turn(crate::torus::TURN.span()),
+                            Along::Angle {
+                                span: crate::torus::TURN.span(),
+                                lo: lo_v,
+                                hi: hi_v,
+                            },
+                        ],
+                    ),
                     Self::Nurbs(_) | Self::Procedural(_) => return None,
                 };
                 let image = self.to_nurbs(uv).ok()?;
-                let form = analytic_error(&image, frame_origin);
+                let far = o.x.abs().max(o.y.abs()).max(o.z.abs());
+                let form = analytic_error(&image, far, scale, dirs);
                 (patches(&image), 0.0, form)
             }
         };
@@ -157,7 +235,9 @@ impl Surface {
         let reach = o.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
         // the form's error in `H` and in `W`, carried through the translation `H - p W` (the
         // pin's `form_err (1 + |p|) (1 + gamma_2)`, with the weights' own bound for `W`)
-        let carried = up((form + form_w * reach) * (1.0 + gamma(2)));
+        // The one error a piece carries bounds its weights' too (`quotient_error` reads it for
+        // both), so it is at least the weights' own.
+        let carried = up((form.max(form_w) + form_w * reach) * (1.0 + gamma(2)));
         let mut out = Vec::with_capacity(made.len());
         for patch in &made {
             let moved = shifted(patch, origin);
@@ -189,7 +269,7 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Cylinder, Sphere, Torus};
+    use crate::{Cone, Cylinder, Sphere, Torus};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::Vec3;
@@ -320,5 +400,80 @@ mod tests {
         assert!((r - 3.0).abs() < 1e-12, "{r}");
         let past = Extent2d::from_bounds(5.0, 5.0, 6.0, 6.0).unwrap();
         assert!(s.pieces_about(&past, Point3::ORIGIN).is_none());
+    }
+    /// The piece of `s` over `uv` about the origin (one only) holds the kind's own points at the
+    /// corners of `uv`, and `extra` (points that are the kind's exact ones, found otherwise).
+    fn holds_its_corners(s: &Surface, uv: &Extent2d, extra: &[[f64; 3]]) {
+        let (pieces, _) = s.pieces_about(uv, Point3::ORIGIN).unwrap();
+        let (lo, hi) = pieces
+            .iter()
+            .filter_map(FormPiece::widened_box)
+            .reduce(|(a, b), (c, d)| {
+                (
+                    [a[0].min(c[0]), a[1].min(c[1]), a[2].min(c[2])],
+                    [b[0].max(d[0]), b[1].max(d[1]), b[2].max(d[2])],
+                )
+            })
+            .unwrap();
+        let corners = [
+            (uv.x_min(), uv.y_min()),
+            (uv.x_min(), uv.y_max()),
+            (uv.x_max(), uv.y_min()),
+            (uv.x_max(), uv.y_max()),
+        ];
+        let own = corners
+            .iter()
+            .map(|&(u, v)| s.point(scx_num::vector2d::Point2::new(u, v)).to_array());
+        for p in own.chain(extra.iter().copied()) {
+            for k in 0..3 {
+                assert!(lo[k] <= p[k] && p[k] <= hi[k], "{s:?} {p:?} {lo:?} {hi:?}");
+            }
+        }
+    }
+
+    /// t2's repro (12-19): a ring torus with `R + r cos v` near zero over a short patch, every
+    /// control near the frame origin while `R` and `r` are 1e5. The point at `u = 0` and the
+    /// upper `v` has `x = 0.12500000016000001` (t2's 60-digit evaluation of the rational arc,
+    /// `tau = 8 (sqrt 2 - 1)(v - 0.625)`, `cos = -(1 - tau^2 - 2 tau) / (sqrt 2 (1 + tau^2))`),
+    /// above the old bound's box (0.12500000013103274).
+    #[test]
+    fn a_torus_whose_radii_cancel_holds_its_points() {
+        let mm = Length::from_mm;
+        let t = Torus::new(Frame::WORLD, mm(100_000.125), mm(100_000.0), Sense::Forward).unwrap();
+        let uv = Extent2d::from_bounds(0.0, 0.5, 0.01, 0.500_000_01).unwrap();
+        holds_its_corners(
+            &Surface::Torus(t),
+            &uv,
+            &[[0.125_000_000_160_000_01, 0.0, 0.0]],
+        );
+    }
+
+    /// t2's repro (12-19): a cone near a plane (half-angle `pi / 2 - 1e-6`) whose `r + k h` is
+    /// near zero over a short patch. At `u = 0` and the upper `v` the point's `x` is
+    /// `k h + r` with one rounding (a fused multiply-add), within an ulp of 1e-3 of the exact value,
+    /// which the old bound's box missed by 4.6e-12.
+    #[test]
+    fn a_cone_whose_radius_and_height_cancel_holds_its_points() {
+        let mm = Length::from_mm;
+        let half = std::f64::consts::FRAC_PI_2 - 1e-6;
+        let c = Cone::new(Frame::WORLD, mm(100_000.0), half, Sense::Forward).unwrap();
+        let v = -0.099_999_999;
+        let x = scx_num::eft::fma(c.slope(), v, 100_000.0);
+        let uv = Extent2d::from_bounds(0.0, -0.099_999_999_5, 0.01, v).unwrap();
+        holds_its_corners(&Surface::Cone(c), &uv, &[[x, 0.0, v]]);
+    }
+
+    /// t2's repro (12-19): a unit cylinder's quarter that starts at its 10432nd break, where the
+    /// image puts the axis exactly and the cylinder's own `tau` (from the rounded span middle)
+    /// is 2e-12 off it: its point at `(u0, 0)` has `y = -2.1e-12`, below the old bound's box.
+    #[test]
+    fn a_quarter_far_along_the_turns_holds_the_cylinders_own_points() {
+        let c = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let u0 = 10432.0 * c.arcs().span();
+        let uv = Extent2d::from_bounds(u0, 0.0, u0 + 0.25, 1.0).unwrap();
+        let s = Surface::Cylinder(c);
+        let y = s.point(scx_num::vector2d::Point2::new(u0, 0.0)).y;
+        assert!(y < -1e-12, "{y:e}");
+        holds_its_corners(&s, &uv, &[]);
     }
 }
