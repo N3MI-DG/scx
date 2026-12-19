@@ -439,18 +439,24 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// ruling D75: a held chamfer's width is its distances limited by the wedge, `min(d, widest
 /// chord clear of the faces)`, tapering to nothing where its faces turn tangent), read at the
 /// feet `uv` (the station's Newton iterate, or the middle of a box or a series) from the held
-/// lengths there (`held`, [`held_lengths`]): `None` where the distances hold. The law: the
-/// distances where their chord is clear of both faces, else the chord along them clear and
-/// touching one ([`wedge_read`]: `g_k` each foot's clearance). The iterate's chord picks:
-/// clear (`g_k >= 0` both), the distances' equations, which widen it to the asks (the
-/// taper's equations hold at zero width too, and a clear chord's only root of them there: t2
-/// 1218zzFG, a narrow start on a clear crease scored by `(g_k - rho_k) / d_k`, `rho_k = d_k -
-/// L_k` the shortfall, picked the taper and its Newton slid to both feet on the spine's point); else the taper's touching the face it crosses most, least
-/// `g_k` (the clearances share the chord, so a face clear of it is not picked: t2 1218zzEJ, a
-/// unit cylinder and a plane asked twice the tangency's lengths picked the plane by its
-/// shortfall in millimetres and settled with both feet across the edge). From inside a taper's
-/// root the distances step out past it and the taper's step comes back; both systems have
-/// the same root where they meet (`L = d`, `g = 0`), and [`wedge_accepts`] checks the root
+/// lengths there (`held`, [`held_lengths`]): `None` where the distances hold. The law is the
+/// complementarity `min(rho_k, g_k) = 0` per foot ([`wedge_read`]: `g_k` the foot's clearance,
+/// `rho_k = d_k - L_k` its own shortfall), scored in the asked distance's units, `(g_k -
+/// rho_k) / d_k`: the distances' equations where neither score is negative, else the touching
+/// foot's ([`tapered`]) where it is least. At a tapered root `rho_k = (1 - s) d_k` for the
+/// common fraction `s`, so the scaled scores differ by the clearances alone and the touching
+/// face scores least; scored in millimetres the longer ask's shortfall could outweigh the
+/// clear face's positive clearance and pick it (t2 1218zzEJ: a unit cylinder and a plane asked
+/// twice the tangency's lengths, `(0.4, 0.8037)`, picked the plane and settled with both feet
+/// across the edge). The taper's equations hold at zero width too, a root at every station,
+/// and a narrow clear chord scores the taper (its shortfall above its clearance): where the
+/// chord the distances would stand is clear (`ahead`, each foot run on along its section's
+/// tangent by its shortfall) the distances hold whatever the score (t2 1218zzFG: a closing
+/// piece's narrow start on a square-to-circle loft's clear crease, clearances `+0.30` at
+/// widths `1.16` of `1.57`, slid to both feet on the spine's point). At a tapered root the
+/// run-on chord crosses the face it touches, so the score keeps the taper there, off the
+/// switch. Both systems have the same root where they meet (`L = d`, `g = 0`), so the choice
+/// at an iterate near the root does not change the root; [`wedge_accepts`] checks the root
 /// against the law, not the pick. Sampled: the choice is read in `f64` at `uv` with no enclosure, as the held lengths
 /// are (`Owed::ChamferAlong`), and so is a run's switch between the two systems (a span's ends
 /// on either side of it carry no system to its boxes, [`Held::Read`], which pick one at their
@@ -465,8 +471,15 @@ fn taper_bind(
     held: [(f64, Vec3); 2],
 ) -> Option<usize> {
     let w = wedge_read(blend, t, c, d, uv, held)?;
+    if w.ahead.iter().all(|g| *g >= 0.0) {
+        return None;
+    }
+    let score = |g: f64, d: f64, l: f64| (g - (d - l)) / d;
     let [g1, g2] = w.gap;
-    let (bind, least) = if g2 < g1 { (1, g2) } else { (0, g1) };
+    let [d1, d2] = w.ask;
+    let [l1, l2] = w.len;
+    let (o1, o2) = (score(g1, d1, l1), score(g2, d2, l2));
+    let (bind, least) = if o2 < o1 { (1, o2) } else { (0, o1) };
     (least < 0.0).then_some(bind)
 }
 
@@ -564,9 +577,21 @@ fn wedge_read(
     }
     let (m1, m2) = (n1 * o1.signum(), n2 * o2.signum());
     let (e1, e2) = (p1 - c, p2 - c);
+    let len = [e1.length() + h1, e2.length() + h2];
+    // each foot run on along its section's tangent (`n_k x D`, forward with `G_k`) by its
+    // shortfall to its ask: the chord the distances would stand, to first order
+    let run = |n: Vec3, g: Vec3, short: f64| {
+        let tangent = n.cross(d);
+        tangent * (tangent.dot(g).signum() * short)
+    };
+    let (r1, r2) = (
+        p1 + run(n1, g1, ask[0] - len[0]),
+        p2 + run(n2, g2, ask[1] - len[1]),
+    );
     Some(Wedge {
         gap: [(p2 - p1).dot(m1), (p1 - p2).dot(m2)],
-        len: [e1.length() + h1, e2.length() + h2],
+        ahead: [(r2 - r1).dot(m1), (r1 - r2).dot(m2)],
+        len,
         ask,
     })
 }
@@ -763,6 +788,9 @@ fn runs_out(blend: &Blend, t: f64, c: Vec3, d: Vec3, uv: [Point2; 2], scale: f64
 #[derive(Clone, Copy, Debug)]
 struct Wedge {
     gap: [f64; 2],
+    /// The clearances of the chord the distances would stand ([`taper_bind`]): each foot run
+    /// on along its section's tangent at the foot by its shortfall `d_k - L_k`.
+    ahead: [f64; 2],
     len: [f64; 2],
     ask: [f64; 2],
 }
