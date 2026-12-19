@@ -563,6 +563,11 @@ mod tests {
     /// `PF5741`, the reviewer's pair): left z = 0.01 y^2 - 0.002 x on [-1, 0], right
     /// z = 0.01 y^2 + 0.002 x on [0, 1], both normals up (within 0.23 degrees of each other).
     fn creased_pair() -> scx_brep::Brep {
+        creased_pair_of(0.002)
+    }
+
+    /// [`creased_pair`] with slopes `-slope` and `+slope`.
+    fn creased_pair_of(slope: f64) -> scx_brep::Brep {
         use scx_brep::Document;
         use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
         use scx_num::budget::Stop;
@@ -586,10 +591,10 @@ mod tests {
         let d = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-        let a = scx_make::nurbs_sheet(patch(-1.0, 0.0, -0.002), None, &mut cx)
+        let a = scx_make::nurbs_sheet(patch(-1.0, 0.0, -slope), None, &mut cx)
             .unwrap()
             .body;
-        let b = scx_make::nurbs_sheet(patch(0.0, 1.0, 0.002), None, &mut cx)
+        let b = scx_make::nurbs_sheet(patch(0.0, 1.0, slope), None, &mut cx)
             .unwrap()
             .body;
         scx_stitch::stitch(&[&a, &b], scx_stitch::Want::Sheets, &mut cx)
@@ -632,10 +637,44 @@ mod tests {
         }
     }
 
+    /// The rooms of each face of `body` (by id), moved by `moves` (by id): the face's one parted
+    /// side's room, `None` where no side parts. Every face has `parted_read` and no side
+    /// bigger than its parted one.
+    fn rooms_by_face(
+        body: &scx_brep::Brep,
+        moves: &BTreeMap<FaceId, f64>,
+    ) -> BTreeMap<FaceId, Option<f64>> {
+        let mut rooms = BTreeMap::new();
+        for face in body.faces() {
+            let m = extension_margins(face, moves, 1e-5).unwrap();
+            let s = [m.sides.u_min, m.sides.u_max, m.sides.v_min, m.sides.v_max];
+            let parted: Vec<usize> = (0..4).filter(|&i| m.parted[i]).collect();
+            assert!(m.parted_read && parted.len() <= 1, "{moves:?}: {parted:?}");
+            let room = parted.first().map(|&i| s[i]);
+            assert!(
+                s.iter().all(|&x| x <= room.unwrap_or(0.0)),
+                "{moves:?}: {s:?}"
+            );
+            rooms.insert(face.id(), room);
+        }
+        rooms
+    }
+
     /// The pair moved down by distances unequal within the zone parts as at equal ones (the
     /// reviewer's rows, row `PF5741`): one ulp apart, each face's edge side takes 0.01201; 5e-6
     /// apart, the face moved further takes less, the other more (0.00951 and 0.01451), each
-    /// whichever face is moved by which. Before the tangent planes' reach both read 0.
+    /// whichever face is moved by which. Before the tangent planes' reach both read 0. The room
+    /// is read by the move on each face (`want[0]` for the face moved -3, `want[1]` for the
+    /// other), in both face orders, so the right numbers on the wrong faces fail.
+    ///
+    /// Derivation (`sector_reach`, `sector_room`): at the middle station the unit normals are
+    /// `(+-s, 0, 1) / sqrt(1 + s^2)`, `|n - m|^2 = 4 s^2 / (1 + s^2)`, the binormal `w` along
+    /// `(1, 0, -s)` gives `m . w = -2 s / (1 + s^2)`; with `s = 0.002`, `|n - m|^2 = 1.6e-5`,
+    /// `m . w = -0.004`. A face moved by `d` whose neighbour is moved by `e` has
+    /// `r = ((e - d) + d |n - m|^2 / 2) / (m . w)` and room `2 r + zone` (zone 1e-5): for
+    /// `d = -3`, `e = -2.999995`, `r = (5e-6 - 2.4e-5) / -0.004 = 0.00475`, room 0.00951; for
+    /// `d = -2.999995`, `e = -3`, `r = (-5e-6 - 2.4e-5) / -0.004 = 0.00725`, room 0.01451. At
+    /// equal moves `r = -3 * -0.004 / 2 = 0.006`, room 0.01201.
     #[test]
     fn a_creased_pair_moved_unequally_within_the_zone_still_parts() {
         let body = creased_pair();
@@ -645,23 +684,46 @@ mod tests {
             (-2.999_995, [0.009_51, 0.014_51]),
         ] {
             for order in [[0, 1], [1, 0]] {
-                let distances: BTreeMap<FaceId, f64> =
+                let moves: BTreeMap<FaceId, f64> =
                     [(ids[order[0]], -3.0), (ids[order[1]], second)].into();
-                let mut rooms = Vec::new();
-                for face in body.faces() {
-                    let m = extension_margins(face, &distances, 1e-5).unwrap();
-                    let s = [m.sides.u_min, m.sides.u_max, m.sides.v_min, m.sides.v_max];
-                    let parted: Vec<usize> = (0..4).filter(|&i| m.parted[i]).collect();
-                    assert!(m.parted_read && parted.len() == 1, "{second}: {parted:?}");
-                    let r = s[parted[0]];
-                    assert!(s.iter().all(|&x| x <= r), "{second}: {s:?}");
-                    rooms.push(r);
-                }
-                rooms.sort_by(f64::total_cmp);
-                for (r, w) in rooms.iter().zip(want) {
-                    assert!((r - w).abs() < 2e-7, "{second} {order:?}: {rooms:?}");
+                let rooms = rooms_by_face(&body, &moves);
+                for (k, w) in want.into_iter().enumerate() {
+                    let r = rooms[&ids[order[k]]].expect("parted");
+                    assert!(
+                        (r - w).abs() < 2e-7,
+                        "{second} {order:?} move {k}: {rooms:?}"
+                    );
                 }
             }
+        }
+    }
+
+    /// One-sided (reviewer's row, `PF5795`): with slopes +-0.0004 the pair moved by -3 and
+    /// -2.999995 parts on one face only, the one moved the less; the other's offset crosses on
+    /// the face, so it needs no room. A sign reversal of the distance difference gives the
+    /// faces the other way about, or both a room, and fails here.
+    ///
+    /// Derivation: as above, `|n - m|^2 = 4 s^2 / (1 + s^2) = 6.4e-7`, `m . w = -2 s / (1 + s^2)
+    /// = -0.0008` at the middle station. Face moved -3 (neighbour -2.999995):
+    /// `r = (5e-6 - 3 * 6.4e-7 / 2) / -0.0008 = 4.04e-6 / -0.0008 = -0.00505`, behind the edge, on
+    /// the face: no parting, no room. Face moved -2.999995 (neighbour -3):
+    /// `r = (-5e-6 - 9.6e-7) / -0.0008 = 0.00745`, room `2 r + 1e-5 = 0.01491`.
+    /// The largest reach is at the box's ends
+    /// `y = +-1`, where the surfaces' normals lean 0.02 in `y` and the edge's tangent with
+    /// them (the same formula with the leaning `n`, `m`, `w`: `m . w` grows by 1.3e-4
+    /// relatively): `r = 0.00745101`, room 0.01491202. (At `s = 0.002` the middle station is
+    /// the largest, and the rooms above hold to 1e-8.)
+    #[test]
+    fn a_creased_pair_one_side_parts_the_other_does_not() {
+        let body = creased_pair_of(0.0004);
+        let ids: Vec<FaceId> = body.faces().map(Face::id).collect();
+        for order in [[0, 1], [1, 0]] {
+            let moves: BTreeMap<FaceId, f64> =
+                [(ids[order[0]], -3.0), (ids[order[1]], -2.999_995)].into();
+            let rooms = rooms_by_face(&body, &moves);
+            assert_eq!(rooms[&ids[order[0]]], None, "{order:?}: {rooms:?}");
+            let r = rooms[&ids[order[1]]].expect("the second face parts");
+            assert!((r - 0.014_912_02).abs() < 2e-7, "{order:?}: {rooms:?}");
         }
     }
 
