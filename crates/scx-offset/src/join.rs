@@ -1101,17 +1101,20 @@ fn replaced_on_nets(
             )
         })
         .collect();
-    let margins: BTreeMap<FaceId, f64> = asks
-        .iter()
-        .filter_map(|&(f, _)| {
+    // Each face's section is sought over its box grown by its margin (row `PF4379`).
+    // The thread separators and the nets' creases read the same margins for their
+    // pairs of offset faces. Sample each source face just once for all three.
+    let reaches: BTreeMap<FaceId, f64> = body
+        .faces()
+        .filter_map(|face| {
             Some((
-                f,
-                crate::margin::extension_margin(body.face(f)?, &distances)?,
+                face.id(),
+                crate::margin::extension_margin(face, &distances)?,
             ))
         })
         .collect();
     for (e, (c, r)) in
-        crate::thread_separator::separators(body, &alongs, &new, (&stored, &margins), stop)
+        crate::thread_separator::separators(body, &alongs, &new, (&stored, &reaches), stop)
     {
         given.insert(e, c);
         records.insert(e, r);
@@ -1133,17 +1136,6 @@ fn replaced_on_nets(
         budget,
         stop,
     );
-    // Each face's section is sought over its box grown by its margin, the pin's sizing of the
-    // surfaces it meets (row `PF4379`); the nets' creases read the same margins.
-    let reaches: BTreeMap<FaceId, f64> = body
-        .faces()
-        .filter_map(|face| {
-            Some((
-                face.id(),
-                crate::margin::extension_margin(face, &distances)?,
-            ))
-        })
-        .collect();
     if !nets {
         return Ok(scx_local::replace_faces_opened(
             body,
@@ -1169,16 +1161,11 @@ fn replaced_on_nets(
         .filter(|(f, s)| !exacts.contains_key(f) && is_closed_form(s))
         .map(|(f, s)| (*f, s))
         .collect();
-    let margins: BTreeMap<FaceId, f64> = exacts
-        .keys()
-        .chain(closed.keys())
-        .filter_map(|&f| Some((f, *reaches.get(&f)?)))
-        .collect();
     let creases = crate::stations::creases(
         body,
         &alongs,
         (&exacts, &closed),
-        (&margins, &images),
+        (&reaches, &images),
         &new,
         &given,
         aim,
