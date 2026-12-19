@@ -10045,6 +10045,7 @@ fn into_material(
 ) -> Result<Option<Owed>, InsertError> {
     // a rail off its face from the start whose band runs over a wall's foot (row PF5527)
     let owed = off_into_material(body, plan, asks, wall_foot, budget, cx)?;
+    let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     // the pin's zero angular tolerance: the least angle the reading takes (its band is open
     // at zero); a smooth crossing is passed over before it is read
     let smooth = f64::MIN_POSITIVE;
@@ -10099,10 +10100,16 @@ fn into_material(
                 },
             },
         )?;
-        // the contact is judged by the geometry alone, whatever can be built on it (t2's
-        // 1218zzAE (2)): the construction is chosen for it after, and a contact with none
-        // refuses
-        if joint == scx_bodyq::Convexity::Concave {
+        // a chamfer is judged only against a wall the round into the walls builds on (row
+        // PF5612's interim split, [`crate::round_into_wall::stands_on`]): elsewhere (a cone's
+        // foot, a pocket's floor under its rim) the pin's cliff overflow stands until those
+        // constructions exist
+        let chord = asks
+            .get(planned.ask())
+            .is_some_and(|a| a.section == scx_surface::blend::Section::Chord);
+        if joint == scx_bodyq::Convexity::Concave
+            && (!chord || crate::round_into_wall::stands_on(body, face, leave.edge(), &picked))
+        {
             return Err(InsertError::IntoMaterial {
                 edge: r.edge(),
                 across: leave.edge(),
@@ -10141,6 +10148,7 @@ fn off_into_material(
 ) -> Result<Option<Owed>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let mut owed = None;
+    let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     for o in plan.overflows() {
         let Overflow::Off { chain, edge, face } = *o else {
             continue;
@@ -10187,8 +10195,12 @@ fn off_into_material(
             }
             let character = crate::plan::character(body, g.id(), size, budget, cx.stop)
                 .map_err(InsertError::Plan)?;
-            // judged by the geometry alone, as [`into_material`]
-            if character == crate::plan::Character::Sharp(Bend::Concave) {
+            // as [`into_material`]: a chamfer only against a wall the round into the walls
+            // builds on (row PF5612's interim split)
+            let chord = ask.section == scx_surface::blend::Section::Chord;
+            if character == crate::plan::Character::Sharp(Bend::Concave)
+                && (!chord || crate::round_into_wall::stands_on(body, face, g.id(), &picked))
+            {
                 return Err(InsertError::IntoMaterial {
                     edge,
                     across: g.id(),

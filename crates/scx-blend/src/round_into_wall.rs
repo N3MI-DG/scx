@@ -138,6 +138,52 @@ pub(crate) struct WallColumn {
     feet: Vec<EdgeId>,
 }
 
+/// Whether the face across `foot` from the flat face `face` is a wall [`blend_into_walls`]
+/// plans on `face` ([`wall_of`]): the walls an equal chamfer's band is judged against under
+/// [`WallFoot::Stop`] (row PF5612), so a judged chamfer always has its route. A foot on a face
+/// that is not a plane, or a wall not ruled along the face's normal (a cone's), is not.
+///
+/// Nor a foot whose run on `face` ends at a corner with another face a picked edge runs on (a
+/// pocket's rim chamfered all round, its floor the wall: the plan takes no run ending on a
+/// picked edge, and the walls' boxes of four sides would take the other sides' edges).
+///
+/// Interim split (row PF5612, the one remaining): t2's 1218zzAE (2) asks the contact to be
+/// judged by the geometry alone and a contact with no construction to refuse; until the
+/// pocket's and the cone's Stop constructions exist this gate keeps those cases cut under in
+/// both settings, the pin's answer, so nothing that built before refuses.
+pub(crate) fn stands_on(body: &Brep, face: FaceId, foot: EdgeId, picked: &[EdgeId]) -> bool {
+    let Ok(plane) = scx_bodyq::outward_plane(body, face) else {
+        return false;
+    };
+    let Some(f) = body.face(face) else {
+        return false;
+    };
+    let uses: Vec<Vec<(EdgeId, bool)>> = f
+        .loops()
+        .map(|l| l.uses().map(|u| (u.edge().id(), false)).collect())
+        .collect();
+    for ahead in [false, true] {
+        let Some(g) = beside(&uses, foot, ahead) else {
+            continue;
+        };
+        let blended = faces_of(body, g)
+            .into_iter()
+            .filter(|&w| w != face)
+            .any(|w| picked.iter().any(|&p| faces_of(body, p).contains(&w)));
+        if !picked.contains(&g) && blended {
+            return false;
+        }
+    }
+    let others: Vec<FaceId> = faces_of(body, foot)
+        .into_iter()
+        .filter(|w| *w != face)
+        .collect();
+    let [w] = others.as_slice() else {
+        return false;
+    };
+    wall_of(body, *w, plane.outward).is_some()
+}
+
 /// A wall's foot the band of a pick was judged to reach under [`WallFoot::Stop`] (row PF5612,
 /// t2's 1218zzAE (2)), carried from the judgement to the construction choice: the original
 /// pick, the face it rolls on (the reached side) and the foot (the edge of that face the band

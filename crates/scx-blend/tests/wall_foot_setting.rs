@@ -31,13 +31,13 @@
 )]
 use core::f64::consts::PI;
 
-use scx_blend::{Chamfer, InsertError, Size};
+use scx_blend::{Chamfer, Size};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_surface::blend::Section;
 
 use crate::sc::{
     blended, blended_cut_under, block, chamfer, chamfer_cut_under, cut, edge_at, extrude_xy, mm,
-    polygon, refused, rel, round, round_cut_under, sound, union, vol,
+    polygon, rel, round, round_cut_under, sound, union, vol,
 };
 
 /// WR-631's stepped bar, swept 20 along z.
@@ -100,15 +100,13 @@ fn the_stepped_bar_s_round_cut_under_takes_its_whole_corner() {
     assert!(rel(v, want) < 1e-9, "volume {v} against {want}");
 }
 
-/// The pocket's rim chamfered all round: cut under (the rig's d7 truth) as asked. Stopped on
-/// the floor carried on (19278.333, t2's 1218zz91 figure) is not built yet: the band is judged
-/// to reach the floor's foot on each side (t2's 1218zzAE (2): contact by the geometry alone),
-/// and the round into the walls plans no column there (no run ending on a picked edge; the
-/// four sides' boxes would take each other's edges), so the contact has no construction and
-/// the judgement's refusal is the answer, never the cut under (row PF5612's construction,
-/// handed back).
+/// The pocket's rim chamfered all round: cut under (the rig's d7 truth). Stopped on the floor
+/// carried on (19278.333, t2's 1218zz91 figure) is not built yet: the round into the walls
+/// takes no run ending on a picked edge, and its four sides' boxes would take each other's
+/// edges, so the chamfer is not judged into the floor there and is cut under in both settings
+/// (row PF5612's split, handed back for its own construction).
 #[test]
-fn a_pocket_s_rim_chamfer_cuts_under_as_asked_and_stopped_has_no_construction_yet() {
+fn a_pocket_s_rim_chamfer_past_its_floor_cuts_under_it() {
     let plate = cut(
         &block([0.0; 3], [60.0, 40.0, 10.0]),
         &block([15.0, 10.0, 5.0], [30.0, 20.0, 5.0]),
@@ -126,15 +124,15 @@ fn a_pocket_s_rim_chamfer_cuts_under_as_asked_and_stopped_has_no_construction_ye
         [45.0, 20.0, 10.0],
     ]
     .map(|p| edge_at(&plate, p));
-    let e = refused(chamfer(&plate, &rims, d));
-    assert!(matches!(e, InsertError::IntoMaterial { .. }), "stop: {e:?}");
-    let got = chamfer_cut_under(&plate, &rims, d).unwrap_or_else(|err| panic!("{err:?}"));
-    sound("pocket rim cut under", &got);
-    let v = vol(&got);
-    assert!(
-        rel(v, under) < 1e-9,
-        "cut under: volume {v} against {under}"
-    );
+    for (what, got) in [
+        ("stop", chamfer(&plate, &rims, d)),
+        ("cut under", chamfer_cut_under(&plate, &rims, d)),
+    ] {
+        let got = got.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        sound(&format!("pocket rim {what}"), &got);
+        let v = vol(&got);
+        assert!(rel(v, under) < 1e-9, "{what}: volume {v} against {under}");
+    }
 }
 
 /// The bar's face through `e` whose outward normal is `n`.

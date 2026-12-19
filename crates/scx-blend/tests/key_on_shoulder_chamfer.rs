@@ -12,22 +12,13 @@
 //! `1.2^2 / 2 * 30` = 21.6, with the two tips of the prism that lie in the cone's ring near
 //! z = 0 (about 0.000224 each). The case's own figure keeps those tips (its 25490.949376675
 //! for both edges is 0.000447961 more); the pin refuses both calls (status 1001).
-//!
-//! Row PF5612 (Brett D69, t2's 1218zzAE (2)): that whole prism is the chamfer cut under the
-//! walls' feet ([`scx_blend::WallFoot::CutUnder`]). By default (stop) the band is judged to
-//! reach the foot on the cone by the geometry alone, and the round into the walls has no
-//! construction on a cone's foot yet, so the judgement's refusal is the answer (t2's Stop
-//! truths 25490.949376675 / 25512.549152695, keeping the tips, owed to that construction).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing
 )]
-use crate::sc::{
-    Where, block, chamfer, chamfer_cut_under, classify, cylinder, edge_at, refused, sound, union,
-    vol,
-};
+use crate::sc::{Where, block, chamfer, classify, cylinder, edge_at, sound, union, vol};
 
 #[test]
 fn a_key_ending_on_a_shoulder_cone_takes_its_whole_chamfer_prism() {
@@ -48,13 +39,7 @@ fn a_key_ending_on_a_shoulder_cone_takes_its_whole_chamfer_prism() {
     let left = edge_at(&body, [-1.5, 13.0, 15.0]);
     for (edges, taken) in [(vec![right, left], 43.2), (vec![right], 21.6)] {
         let n = edges.len();
-        let stop = refused(chamfer(&body, &edges, 1.2));
-        assert!(
-            matches!(stop, scx_blend::InsertError::IntoMaterial { .. }),
-            "{n} edges stop: {stop:?}"
-        );
-        let got =
-            chamfer_cut_under(&body, &edges, 1.2).unwrap_or_else(|e| panic!("{n} edges: {e:?}"));
+        let got = chamfer(&body, &edges, 1.2).unwrap_or_else(|e| panic!("{n} edges: {e:?}"));
         sound(&format!("{n} edges"), &got);
         let removed = before - vol(&got);
         assert!(
