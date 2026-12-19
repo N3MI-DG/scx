@@ -252,7 +252,7 @@ fn a_bores_wall_moved_through_a_side_leaves_a_slot() {
                     continue;
                 }
             };
-            let disc = 25.0 * PI - (25.0 * fmath::acos((d / 5.0)) - d * h);
+            let disc = 25.0 * PI - (25.0 * fmath::acos(d / 5.0) - d * h);
             let want = 60.0 * 40.0 * 25.0 - 25.0 * disc;
             let (v, k, n) = (vol(&got), class(&got), counts(&got));
             let n_want = if dir < 0.0 { [9, 21, 14] } else { [8, 18, 12] };
@@ -462,7 +462,7 @@ fn a_top_moves_down_beside_a_tangent_ring_groove() {
     let exact = |big: f64, small: f64, zc: f64, d: f64| {
         let top = 14.0 - d;
         let u = (top - zc).min(small);
-        let theta = fmath::asin((u / small));
+        let theta = fmath::asin(u / small);
         let int_sqrt =
             0.5 * small * small * (theta + 0.5 * PI) + 0.5 * u * (small * small - u * u).sqrt();
         let int_quad = small * small * (u + small) - (u * u * u + small * small * small) / 3.0;
@@ -939,7 +939,7 @@ fn disc_below(r: f64, h: f64) -> f64 {
     if h >= r {
         return PI * r * r;
     }
-    PI * r * r - (r * r * fmath::acos((h / r)) - h * (r * r - h * h).sqrt())
+    PI * r * r - (r * r * fmath::acos(h / r) - h * (r * r - h * h).sqrt())
 }
 
 fn shell_misses(
@@ -1059,7 +1059,7 @@ fn a_closed_hollow_with_a_short_sphere_or_torus_patch_builds() {
         let beyond = |z: f64| {
             let q = r * r - z * z;
             let x0 = (q - b * b).sqrt();
-            let under = |x: f64| 0.5 * (x * (q - x * x).sqrt() + q * fmath::asin((x / q.sqrt())));
+            let under = |x: f64| 0.5 * (x * (q - x * x).sqrt() + q * fmath::asin(x / q.sqrt()));
             b * (a - x0) - (under(a) - under(x0))
         };
         8.0 * (a * b * c - gauss((r * r - a * a - b * b).max(0.0).sqrt(), c, &beyond))
@@ -1095,7 +1095,7 @@ fn a_closed_hollow_with_a_short_sphere_or_torus_patch_builds() {
         let n = 48;
         gauss(0.0, m, &|rho| {
             let ring = (0..n).map(|j| {
-                let s = 50.0 + rho * fmath::cos((2.0 * PI * f64::from(j) / f64::from(n)));
+                let s = 50.0 + rho * fmath::cos(2.0 * PI * f64::from(j) / f64::from(n));
                 4.0 * s * fmath::asin(((r * r - rho * rho) / (200.0 * s)).sqrt())
             });
             rho * 2.0 * PI / f64::from(n) * ring.sum::<f64>()
