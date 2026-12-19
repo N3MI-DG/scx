@@ -189,8 +189,15 @@ fn a_box_moved_one_millimetre_fails() {
     assert_eq!(c.verdict, Verdict::Fails, "{}", c.json().line());
     // the edges along x overlap their moved selves only in part: every edge is moved
     assert!(!c.moved.is_empty() && !c.extra.is_empty(), "{c:?}");
+    // nothing moved in part is proved within reach: the proved pairing covers no side
+    assert!(!c.proved_covers_both(), "{c:?}");
     let c = compare(&slab(0.0), &slab(0.0), Allowance::NONE);
     assert!(c.as_ref().is_ok_and(Comparison::holds), "{c:?}");
+    assert!(
+        c.as_ref()
+            .is_ok_and(|c| c.proved_covers_both() && c.proved == c.counts[0][1]),
+        "{c:?}"
+    );
 }
 
 #[test]
@@ -202,6 +209,17 @@ fn a_comparison_out_of_work_is_inconclusive() {
     assert_eq!(c.verdict, Verdict::Inconclusive, "{}", c.json().line());
     assert!(!c.holds());
     assert!(!c.unresolved.is_empty(), "{c:?}");
+    // the work ran out before every pair was proved: the proved pairing does not cover
+    assert!(
+        c.proved < c.counts[0][1] && !c.proved_covers_both(),
+        "{c:?}"
+    );
+    // with none, nothing is proved, and the lists stay as the verdict leaves them
+    let c = compare_within(&slab(0.0), &slab(0.0), Allowance::NONE, &mut Budget::new(0));
+    let Ok(c) = c else {
+        panic!("{c:?}");
+    };
+    assert_eq!((c.verdict, c.proved), (Verdict::Inconclusive, 0), "{c:?}");
 }
 
 fn pinned_text() -> String {

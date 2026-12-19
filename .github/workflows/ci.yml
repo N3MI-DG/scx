@@ -321,6 +321,24 @@ jobs:
       # the library builds for the browser (the viewer's worker), the kernel crates under it too
       - run: rustup target add wasm32-unknown-unknown && cargo build --manifest-path crates/scx-lab/Cargo.toml --lib --target wasm32-unknown-unknown
 
+  # The case lab's solidcore comparison (PF5730): its own workspace, which links the pin. Apart from
+  # the lab job, so the lab's own build never needs the pin; on lab branches and the gates only.
+  lab-pin:
+    needs: gate
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/heads/ci/gate-') || contains(github.ref, 'lab') || contains(github.head_ref, 'lab')) }}
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/pin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/scx-lab-pin
+          shared-key: lab-pin
+          save-if: ${{ startsWith(github.ref, 'refs/heads/ci/gate-') }}
+      - run: cargo clippy --manifest-path crates/scx-lab-pin/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path crates/scx-lab-pin/Cargo.toml
+
   fast:
     needs: gate
     if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || contains(github.ref, 'fast-mode')) }}
