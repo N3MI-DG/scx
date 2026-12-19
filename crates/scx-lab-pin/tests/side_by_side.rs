@@ -24,7 +24,7 @@ fn case(name: &str, at: &[(&str, Value)]) -> SideBySide {
         .iter()
         .map(|(k, v)| ((*k).to_string(), v.clone()))
         .collect();
-    compare_point(&source, &point, Mode::Prove, Scope::Full).unwrap()
+    compare_point(&source, &point, Mode::Prove, Scope::Full, &|| 0.0).unwrap()
 }
 
 fn text(s: &str) -> Value {
@@ -108,8 +108,15 @@ fn a_feature_check_compares_as_the_full_one_on_a_clean_round() {
         env!("CARGO_MANIFEST_DIR")
     );
     let source = std::fs::read_to_string(path).unwrap();
-    let full = compare_point(&source, &Point::new(), Mode::Sample, Scope::Full).unwrap();
-    let feature = compare_point(&source, &Point::new(), Mode::Sample, Scope::Feature).unwrap();
+    let full = compare_point(&source, &Point::new(), Mode::Sample, Scope::Full, &|| 0.0).unwrap();
+    let feature = compare_point(
+        &source,
+        &Point::new(),
+        Mode::Sample,
+        Scope::Feature,
+        &|| 0.0,
+    )
+    .unwrap();
     assert_eq!(
         full.standing,
         feature.standing,
@@ -211,7 +218,7 @@ fn kinds_differ_needs_the_edges_proved() {
 fn the_pin_keeps_its_native_counts_beside_the_opened_ones() {
     let source = "describe(\"ball\", \"a lone sphere\");\n\
         show(sphere(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0));";
-    let s = compare_point(source, &Point::new(), Mode::Prove, Scope::Full).unwrap();
+    let s = compare_point(source, &Point::new(), Mode::Prove, Scope::Full, &|| 0.0).unwrap();
     assert_eq!(s.pin.counts, Some([1, 1, 2]), "{}", s.json(false).line());
     let j = s.json(false);
     let opened = j.get("pin").and_then(|p| p.get("opened")).unwrap();
@@ -227,4 +234,42 @@ fn the_pin_keeps_its_native_counts_beside_the_opened_ones() {
     );
     let diff = s.diff.as_ref().unwrap().as_ref().unwrap();
     assert_eq!(diff.counts[1], [1, 3, 2]);
+}
+
+/// The comparison's parts timed by the caller's clock (row PF5877): with a clock reading 0,
+/// 1, 2, ... each part takes one tick, and the point's JSON is the same as with a stopped
+/// clock: time never reaches it.
+#[test]
+fn each_part_is_timed_by_the_callers_clock_and_never_reaches_the_point() {
+    use scx_lab_pin::Timing;
+    use scx_lab_pin::side::PinTiming;
+    let n = std::sync::atomic::AtomicU32::new(0);
+    let ticks = || f64::from(n.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let source = "describe(\"ball\", \"a lone sphere\");\n\
+        show(sphere(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0));";
+    let timed = compare_point(source, &Point::new(), Mode::Prove, Scope::Full, &ticks).unwrap();
+    let still = compare_point(source, &Point::new(), Mode::Prove, Scope::Full, &|| 0.0).unwrap();
+    assert_eq!(timed.json(true).line(), still.json(true).line());
+    assert!(timed.json(true).get("timing").is_none());
+    assert_eq!(
+        timed.timing,
+        Timing {
+            scx: scx_lab::run::Timing {
+                build: 1.0,
+                measure: 1.0,
+                check: 1.0,
+            },
+            pin: PinTiming {
+                build: 1.0,
+                check: 1.0,
+                measure: 1.0,
+                record: 1.0,
+            },
+            compare: 1.0,
+        }
+    );
+    assert_eq!(still.timing, Timing::default());
+    let j = timed.timing_json();
+    assert_eq!(j.get("pin_record_s").and_then(Json::num), Some(1.0));
+    assert_eq!(j.get("compare_s").and_then(Json::num), Some(1.0));
 }

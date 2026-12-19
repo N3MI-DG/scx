@@ -218,3 +218,43 @@ fn an_edits_feature_check_agrees_with_the_full_one_on_a_clean_case() {
         "{stopped:?}"
     );
 }
+
+/// A clock that reads 0, 1, 2, ...: each timed part then takes exactly the reads between its
+/// ends, whatever the machine.
+fn ticks() -> impl Fn() -> f64 {
+    let n = std::sync::atomic::AtomicU32::new(0);
+    move || f64::from(n.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
+#[test]
+fn a_timed_run_reports_the_same_and_times_its_three_parts() {
+    use scx_lab::run::{Scope, Timing, run_mode_check, run_mode_timed};
+    use scx_num::budget::Stop;
+    let case = load(include_str!("../cases/two_cylinders.rhai"), &Point::new())
+        .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let (plain, plain_body) = run_mode_check(&case, Mode::Sample, Scope::Feature, &Stop::new());
+    let (timed, timed_body, t) =
+        run_mode_timed(&case, Mode::Sample, Scope::Feature, &Stop::new(), &ticks());
+    // time never reaches the result
+    assert_eq!(format!("{plain:?}"), format!("{timed:?}"));
+    assert_eq!(plain_body.is_some(), timed_body.is_some());
+    // made: build, measures, check, one tick each
+    let one = Timing {
+        build: 1.0,
+        measure: 1.0,
+        check: 1.0,
+    };
+    assert_eq!(t, one);
+    // not made: no measures, the clock still read at the check's ends
+    let none = load("describe(\"empty\", \"test\");", &Point::new())
+        .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let (r, _, t) = run_mode_timed(&none, Mode::Sample, Scope::Full, &Stop::new(), &ticks());
+    assert_eq!(r.outcome.rank, 0);
+    assert_eq!(
+        t,
+        Timing {
+            measure: 0.0,
+            ..one
+        }
+    );
+}

@@ -210,6 +210,20 @@ pub struct SideBySide {
     pub diff: Option<Result<Comparison, String>>,
     /// Where the two stand.
     pub standing: Standing,
+    /// How long each part took, in the seconds of the caller's clock.
+    pub timing: Timing,
+}
+
+/// How long each part of a comparison took, in the seconds of [`compare_case`]'s clock (row
+/// PF5877): for display only, never in [`SideBySide::json`] or a cache's key.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Timing {
+    /// scx's build, measures and check (at [`SideBySide::check`]'s scope).
+    pub scx: run::Timing,
+    /// The pin's build, check, measures and record.
+    pub pin: side::PinTiming,
+    /// The bodies' comparison.
+    pub compare: f64,
 }
 
 /// scx's check of the shown body: no finding and nothing undecided (the findings include a
@@ -222,18 +236,22 @@ fn scx_shown_valid(m: &ModeReport) -> bool {
 /// pin, and compares them. scx's shown body is checked at `check`: [`Scope::Full`] for a sweep,
 /// a gate or a lone run, [`Scope::Feature`] for a viewer's per-edit ask (D77: the face pairs,
 /// nearly all of [`Scope::Full`]'s cost on a result, are left to its Full button; row PF5778).
+/// Each part is timed by `clock` (seconds from any origin; a test passes a counter): time
+/// never reaches the comparison, only [`SideBySide::timing`].
 #[must_use]
-pub fn compare_case(case: &Case, mode: Mode, check: Scope) -> SideBySide {
-    let (report, scx_body) = run::run_mode_check(case, mode, check, &Stop::new());
+pub fn compare_case(case: &Case, mode: Mode, check: Scope, clock: &dyn Fn() -> f64) -> SideBySide {
+    let (report, scx_body, scx_time) = run::run_mode_timed(case, mode, check, &Stop::new(), clock);
     let scx_side = Made {
         made: report.outcome.rank > 0,
         valid: scx_shown_valid(&report),
     };
-    let pin = side::run(case);
+    let pin = side::run(case, clock);
+    let pin_time = pin.timing;
     let pin_side = Made {
         made: pin.outcome.rank > 0,
         valid: pin.validity.as_ref().is_some_and(|v| v.failures == 0),
     };
+    let at = clock();
     let diff = match (&scx_body, &pin.read) {
         (Some(s), Some(Read::Opened(p))) => Some(compare(s, p, Allowance::NONE).map_err(|e| e.0)),
         // made, yet no body: never on one build, but said as scx's, not the pin's
@@ -242,6 +260,7 @@ pub fn compare_case(case: &Case, mode: Mode, check: Scope) -> SideBySide {
         )),
         _ => None,
     };
+    let compare_time = clock() - at;
     let bodies = match &diff {
         Some(Ok(c)) => Bodies::Compared(c),
         Some(Err(_)) => Bodies::Failed,
@@ -264,6 +283,11 @@ pub fn compare_case(case: &Case, mode: Mode, check: Scope) -> SideBySide {
         pin,
         diff,
         standing,
+        timing: Timing {
+            scx: scx_time,
+            pin: pin_time,
+            compare: compare_time,
+        },
     }
 }
 
@@ -277,8 +301,14 @@ pub fn compare_point(
     point: &scx_lab::Point,
     mode: Mode,
     check: Scope,
+    clock: &dyn Fn() -> f64,
 ) -> Result<SideBySide, scx_lab::ScriptError> {
-    Ok(compare_case(&scx_lab::load(source, point)?, mode, check))
+    Ok(compare_case(
+        &scx_lab::load(source, point)?,
+        mode,
+        check,
+        clock,
+    ))
 }
 
 /// The name of a check scope in the JSON and on the command line (`--check`): `full` or
@@ -371,6 +401,24 @@ impl SideBySide {
     /// The scx mode's volume.
     fn scx_volume(&self) -> Option<f64> {
         self.scx.modes.first().and_then(|m| m.volume).map(|v| v.0)
+    }
+
+    /// How long the comparison's parts took (`--timing`), seconds: scx's build, measures and
+    /// check (at the scope `valid.check` names), the pin's build, check, measures and record,
+    /// and the bodies' comparison. Never part of [`SideBySide::json`]: a point's line stays
+    /// the same from run to run, and a cache keyed on the point holds no time.
+    #[must_use]
+    pub fn timing_json(&self) -> Json {
+        let Timing { scx, pin, compare } = self.timing;
+        Json::obj()
+            .with("scx_build_s", scx.build)
+            .with("scx_measure_s", scx.measure)
+            .with("scx_check_s", scx.check)
+            .with("pin_build_s", pin.build)
+            .with("pin_check_s", pin.check)
+            .with("pin_measure_s", pin.measure)
+            .with("pin_record_s", pin.record)
+            .with("compare_s", compare)
     }
 
     /// The point as one stable JSON object (module docs), the two bodies' records with it when

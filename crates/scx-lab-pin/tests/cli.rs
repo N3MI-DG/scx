@@ -41,3 +41,35 @@ fn stray_and_repeated_arguments_exit_2() {
         Some(2)
     );
 }
+
+/// `--timing` (row PF5877): the point's line exactly as without it, then one timing line
+/// naming every part in seconds; the cube agrees on both kernels (exit 0).
+#[test]
+fn timing_is_a_line_of_its_own_after_the_unchanged_point() {
+    let (code, plain) = exit(&["run"]);
+    assert_eq!(code, Some(0), "{}", String::from_utf8_lossy(&plain));
+    let (code, timed) = exit(&["run", "--timing"]);
+    assert_eq!(code, Some(0));
+    let timed = String::from_utf8(timed).unwrap();
+    let plain = String::from_utf8(plain).unwrap();
+    let lines: Vec<&str> = timed.lines().collect();
+    assert_eq!(lines.len(), 2, "{timed}");
+    assert_eq!(Some(lines[0]), plain.lines().next());
+    assert!(!lines[0].contains("timing"), "{}", lines[0]);
+    let t = scx_lab::json::Json::parse(lines[1]).unwrap();
+    let t = t.get("timing").unwrap();
+    for k in [
+        "scx_build_s",
+        "scx_measure_s",
+        "scx_check_s",
+        "pin_build_s",
+        "pin_check_s",
+        "pin_measure_s",
+        "pin_record_s",
+        "compare_s",
+        "total_s",
+    ] {
+        let s = t.get(k).and_then(scx_lab::json::Json::num);
+        assert!(s.is_some_and(|s| s >= 0.0 && s.is_finite()), "{k}: {t:?}");
+    }
+}

@@ -711,8 +711,38 @@ pub fn run_mode_check(
     scope: Scope,
     stop: &Stop,
 ) -> (ModeReport, Option<Brep>) {
+    let (report, body, _) = run_mode_timed(case, mode, scope, stop, &|| 0.0);
+    (report, body)
+}
+
+/// How long each part of a mode's run took, in the seconds of the caller's clock (row
+/// PF5877): for display only, never part of a report.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Timing {
+    /// The nodes built.
+    pub build: f64,
+    /// The shown body's counts, surface kinds, volume and area.
+    pub measure: f64,
+    /// The shown body's check at the run's scope and the expectations' checks and counts.
+    pub check: f64,
+}
+
+/// [`run_mode_check`], its parts timed by `clock` (seconds from any origin, read four times):
+/// the lab's own runs pass none (time never reaches a result), a viewer or the pin comparison
+/// one that reads the wall clock.
+#[must_use]
+pub fn run_mode_timed(
+    case: &Case,
+    mode: Mode,
+    scope: Scope,
+    stop: &Stop,
+    clock: &dyn Fn() -> f64,
+) -> (ModeReport, Option<Brep>, Timing) {
+    let t0 = clock();
     let mut scratch = Scratch::new();
     let built = build_all(case, mode, &mut scratch);
+    let t1 = clock();
+    let mut t2 = t1;
     let doc = scx_brep::Document::default();
     let settings = Settings::new().with_proofs(mode.proofs());
     let made = |j: usize| match built.get(j) {
@@ -789,6 +819,7 @@ pub fn run_mode_check(
                 .ok()
                 .map(|e| (e.value, e.error))
         });
+        t2 = clock();
         if let Some((f, u)) = case.shown().and_then(|s| check(s, &mut scratch)) {
             report.findings = f;
             report.undecided = u;
@@ -821,6 +852,7 @@ pub fn run_mode_check(
             }
         }
     }
+    let t3 = clock();
     report.work = scratch.charged();
     report.outcome = if let Some(n) = &report.not_made {
         Outcome {
@@ -853,7 +885,12 @@ pub fn run_mode_check(
         .and_then(made)
         .map(|m| m.body.clone())
         .filter(|_| report.not_made.is_none());
-    (report, body)
+    let timing = Timing {
+        build: t1 - t0,
+        measure: t2 - t1,
+        check: t3 - t2,
+    };
+    (report, body, timing)
 }
 
 /// A finding's kind: its variant's name.
