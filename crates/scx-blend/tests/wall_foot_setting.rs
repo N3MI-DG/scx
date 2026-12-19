@@ -454,3 +454,60 @@ fn a_grouped_chamfer_stops_on_a_wall_another_pick_stands_on() {
         }
     }
 }
+
+/// t2's 1218zzCP: the bar of profile (X, 0) (10, 0) (10, 5) (7, 5) (7, 20) (X, 20) swept 20
+/// along z, the step's edge A (10, 5) and the far bottom edge D (X, 0) chamfered 4 together.
+/// The cuts are disjoint: A takes 150 stopped (`20 * 4^2 / 2` less the triangle under the
+/// riser, `20 * 1^2 / 2`), D its whole 160, 310 in all, in both orders. The riser's column
+/// past x = 7 reaches four sizes back to x = -9, over D's cut at X = -10 or -8: it must not
+/// give D's cut back (it gave the triangle of legs 3 over 20, 90, back at X = -10: 6880 for
+/// 6790). (-8, 1, 10) lies in D's cut, (6.75, 4.875, 10) in the triangle under the riser.
+/// X = -14 puts D past the column, the control. Cut under, A takes its whole 160.
+#[test]
+fn a_column_under_a_wall_gives_back_no_other_pick_s_cut() {
+    for x in [-10.0, -8.0, -14.0] {
+        let bar = extrude_xy(
+            polygon(&[
+                [x, 0.0],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [7.0, 5.0],
+                [7.0, 20.0],
+                [x, 20.0],
+            ]),
+            vec![],
+            0.0,
+            20.0,
+        );
+        let whole = 20.0 * (5.0 * (10.0 - x) + 15.0 * (7.0 - x));
+        let a = edge_at(&bar, [10.0, 5.0, 10.0]);
+        let d = edge_at(&bar, [x, 0.0, 10.0]);
+        for edges in [[a, d], [d, a]] {
+            let at = format!("X {x} {edges:?}");
+            let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            sound(&at, &got);
+            let stopped = whole - 310.0;
+            let v = vol(&got);
+            assert!(rel(v, stopped) < 1e-9, "{at}: volume {v} against {stopped}");
+            assert_eq!(
+                classify(&got, [x + 2.0, 1.0, 10.0]),
+                Where::Outside,
+                "{at}: D's cut is not given back"
+            );
+            assert_eq!(
+                classify(&got, [6.75, 4.875, 10.0]),
+                Where::Inside,
+                "{at}: the triangle under the riser is kept"
+            );
+            let got = chamfer_cut_under(&bar, &edges, 4.0)
+                .unwrap_or_else(|e| panic!("{at} cut under: {e:?}"));
+            sound(&format!("{at} cut under"), &got);
+            let under = whole - 320.0;
+            let v = vol(&got);
+            assert!(
+                rel(v, under) < 1e-9,
+                "{at} cut under: volume {v} against {under}"
+            );
+        }
+    }
+}
