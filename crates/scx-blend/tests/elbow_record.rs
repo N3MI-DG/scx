@@ -12,7 +12,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use core::f64::consts::{FRAC_PI_2, PI};
+use core::f64::consts::FRAC_PI_2;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, ChamferCorner, Size, TurnChoice, blend_with};
 use scx_brep::op::{PlainCx, Scratch};
@@ -93,17 +93,19 @@ fn the_inner_half_of_solidcrafts_elbow_rounds_as_one_face() {
     assert!((v - t).abs() < 1e-12 * t, "volume {v} against {t}");
 }
 
-/// The chamfer 2.5 of the inner half, as the pin builds it (#27115's test chamfers so; pin
-/// probe 12-12: 166.666666666 added): its distance is read at the half's middle, where the
-/// wedge is the bend's supplement, as the radius `2.5 tan(wedge / 2)` (2.5 at a right bend)
-/// of a ball whose chord it is all along (`scx_blend::size` docs: a chamfer keeps its chain
-/// wedge's offsets, 80 "BL54 as built"). So its setbacks are 2.5 only at the middle: on tube
-/// A the rail lies `2.5 k |cos t|` down the generator from the joint's point at the angle `t`
-/// from the inner point (`k = tan(b / 2)`, 1 here; the round's rails, module docs of
-/// `mitre_elbow`), falling to nothing at the tangent points, where the wedge opens to a
-/// straight angle and no chord of a ball can hold a setback of 2.5 (its radius `2.5 tan(wedge
-/// / 2)` grows without bound). The volume is the chord's lens between those rails
-/// (`mitre_elbow::lens`, `Fill::Chord`), 500 / 3 at a right bend.
+/// PLACEHOLDER
+const TAPER_REL: f64 = 1e-5;
+
+/// The chamfer 2.5 of the inner half (row PF5703, Brett's ruling D75): each foot 2.5 along its
+/// tube's section square to the joint (D59/D70), limited by the wedge where the tubes turn
+/// tangent, closing at the tangent points. The capture is `elbow_halves`' elbow at four times
+/// the size (radius 40, a right bend, up to a rigid motion), so it adds 64 times that elbow's
+/// inner half chamfered 0.625: 5.1693447228 by the same quadrature (`elbow_halves::TAPERED_HALF`
+/// for the method; the taper from 1.52662 of the joint's angle from its middle), 330.838062.
+/// The pin keeps the offsets read at the middle (#27115's test; pin probe 12-12: 166.666666666
+/// added, its feet `2.5 |cos t|` down each tube). Every rail point on tube A lies within 2.5 of
+/// the joint's plane's trace on it along the section, so within 2.5 of the joint, and the
+/// middle's at 2.5 along it.
 #[test]
 fn the_inner_half_of_solidcrafts_elbow_chamfers_as_one_face() {
     let elbow = volume(&body());
@@ -113,12 +115,16 @@ fn the_inner_half_of_solidcrafts_elbow_chamfers_as_one_face() {
         TurnChoice::Auto,
         "2.5 chamfer",
     );
-    let rho = 2.5 * fmath::tan(0.5 * (PI - FRAC_PI_2));
-    let (v, t) = (volume(&done), elbow + lens(rho, Fill::Chord));
-    assert!((v - t).abs() < 1e-12 * t, "volume {v} against {t}");
-    // the setbacks on tube A (axis z through the origin, radius 40; the joint on the mitre
-    // x + z = 80 at (40 cos t, 40 sin t, 80 - 40 cos t)), at points along the chamfer's rail
+    let want = 64.0 * 5.169_344_722_8;
+    let v = volume(&done) - elbow;
+    assert!(
+        (v - want).abs() < TAPER_REL * want,
+        "added {v} against {want}"
+    );
+    // the rail on tube A (axis z through the origin, radius 40; the joint on the mitre
+    // x + z = 80 at (40 cos t, 40 sin t, 80 - 40 cos t)): no farther than 2.5 from the joint
     let mut seen = 0;
+    let mut far = 0.0_f64;
     for u in done.face(face).unwrap().uses() {
         let EdgeShape::Curve { curve, interval } = u.edge().geometry().shape.clone() else {
             continue;
@@ -129,15 +135,24 @@ fn the_inner_half_of_solidcrafts_elbow_chamfers_as_one_face() {
             if !on_a || (q.x + q.z - 80.0).abs() < 1e-6 {
                 continue;
             }
-            let ct = fmath::cos(fmath::atan2(q.y, q.x));
-            let down = 80.0 - 40.0 * ct - q.z;
-            assert!(
-                (down - rho * ct.abs()).abs() < 1e-6,
-                "at {q:?}: {down} down A, the ball's rail {}",
-                rho * ct.abs()
-            );
+            // the nearest joint point: the joint's angle nearest the rail point's
+            let t = fmath::atan2(q.y, q.x);
+            let near = (0..=2000)
+                .map(|k| t - 0.2 + 0.4 * f64::from(k) / 2000.0)
+                .map(|s| {
+                    let p = [
+                        40.0 * fmath::cos(s),
+                        40.0 * fmath::sin(s),
+                        80.0 - 40.0 * fmath::cos(s),
+                    ];
+                    fmath::hypot(fmath::hypot(q.x - p[0], q.y - p[1]), q.z - p[2])
+                })
+                .fold(f64::INFINITY, f64::min);
+            assert!(near <= 2.5 + 1e-6, "at {q:?}: {near} from the joint");
+            far = far.max(near);
             seen += 1;
         }
     }
     assert!(seen > 10, "{seen} points on the rail on A");
+    assert!(far > 2.45, "the rail's farthest point {far} from the joint");
 }

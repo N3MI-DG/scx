@@ -29,6 +29,7 @@
 
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 
 use super::Blend;
 use super::rail::{RailError, RailKnot};
@@ -198,6 +199,9 @@ impl Blend {
         if !(t_end.is_finite() && b.iter().chain(&m).all(|x| x.is_finite()) && t_end != t0) {
             return Err(RailError::Order { t: span });
         }
+        if self.held_along() {
+            return self.held_close(t0, t_end, [a, m, b], tol);
+        }
         // the parabola `a + s c1 + s^2 c2` per unknown, its enclosures over `s` cut to the
         // hull of its controls: the exact point lies in it, so a run ending on a knot line (a
         // vertex on its support's seam, #31207) reads on its home piece up to the line, not a
@@ -252,6 +256,73 @@ impl Blend {
             }
         }
         let point = |[u1, v1, u2, v2]: [f64; 4]| [Point2::new(u1, v1), Point2::new(u2, v2)];
+        let ([a0, a1], [m0, m1], [b0, b1]) = (point(a), point(m), point(b));
+        Ok(TangentClose {
+            t: [t0, t_end],
+            rails: [[a0, m0, b0], [a1, m1, b1]],
+            gap: worst,
+            tol,
+        })
+    }
+}
+
+/// How many parts [`Blend::held_close`] reads a closing piece in.
+const HELD_NODES: u32 = 16;
+
+impl Blend {
+    /// [`Blend::tangent_close`] for a chamfer held from the edge on a bending face (row
+    /// `PF5703`): such a run is traced sampled in every mode (`Owed::ChamferAlong`, its held
+    /// lengths read in `f64`), and its station names no offset points whose distance the
+    /// certified piece bounds (a chord reads only its feet, both offset points the spine's).
+    /// So the piece is read as its stations are solved: at each of the [`HELD_NODES`] - 1
+    /// inner nodes of the parabola (`a`, `m`, `b`: the knot's feet, the tangents' meeting
+    /// point, the end's feet) the station there by Newton from the parabola's feet, and the
+    /// piece's `gap` is the farthest either foot stands from its station's. The held chamfer
+    /// limited by the wedge (Brett's ruling D75) closes to its tangent end linearly in the
+    /// spine, so the parabola's own error falls as the cube of the run (3.6e-7 a run of
+    /// 0.0114 of the inner elbow half's angle at 0.5, 1.8e-9 at 0.00195).
+    /// `// perf:` HELD_NODES - 1 station solves per piece tried.
+    ///
+    /// # Errors
+    ///
+    /// [`RailError::Open`] where a station is not solved (gap infinite) or the gap is above
+    /// `tol`.
+    fn held_close(
+        &self,
+        t0: f64,
+        t_end: f64,
+        [a, m, b]: [[f64; 4]; 3],
+        tol: f64,
+    ) -> Result<TangentClose, RailError> {
+        let span = [t0.min(t_end), t0.max(t_end)];
+        let point = |[u1, v1, u2, v2]: [f64; 4]| [Point2::new(u1, v1), Point2::new(u2, v2)];
+        let mut worst = 0.0_f64;
+        for k in 1..HELD_NODES {
+            let s = f64::from(k) / f64::from(HELD_NODES);
+            let x: [f64; 4] = core::array::from_fn(|i| {
+                (1.0 - s) * (1.0 - s) * at(a, i) + 2.0 * s * (1.0 - s) * at(m, i) + s * s * at(b, i)
+            });
+            let t = t0 + s * (t_end - t0);
+            let open = RailError::Open {
+                t: span,
+                gap: f64::INFINITY,
+            };
+            let near = station::feet_from(self, t, x).map_err(|_| open)?;
+            for ((support, uv), foot) in self.supports().iter().zip(point(x)).zip(near.feet) {
+                let on = support
+                    .surface()
+                    .jet::<0>(uv, scx_nurbs::Approach::Above)
+                    .get(0, 0)
+                    .ok_or(open)?;
+                worst = worst.max((foot - (Point3::ORIGIN + on)).length());
+            }
+        }
+        if !(worst <= tol) {
+            return Err(RailError::Open {
+                t: span,
+                gap: worst,
+            });
+        }
         let ([a0, a1], [m0, m1], [b0, b1]) = (point(a), point(m), point(b));
         Ok(TangentClose {
             t: [t0, t_end],

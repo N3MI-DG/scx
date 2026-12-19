@@ -159,9 +159,25 @@ fn volume(b: &Brep) -> f64 {
     .value
 }
 
+/// What the inner half's chamfer 0.5 adds (row PF5703, Brett's ruling D75): each foot 0.5
+/// along its face's section square to the joint (D59/D70), limited by the wedge where the tubes
+/// turn tangent, the chord on the tangent plane of a foot's face (from `phi` 1.535448 on, of
+/// the joint `(10 cos phi, 10 sin phi, -10 cos phi)`), closing at the tangent points. By
+/// quadrature independent of the kernel: each station's region between the sections and the
+/// chord (area and first moment, the sections by fourth-order steps of 1/400 of the foot's
+/// length), swept along the joint by Pappus-Guldin, `int |P'| (A - kappa N . M) dphi` with
+/// Gauss-Legendre on each smooth piece: 3.31331176 at 400 steps, 3.31331165 at 800 (the held
+/// part 3.31279, the taper 0.00052). The pin keeps the offsets read at the middle (feet
+/// `0.5 cos phi`, 1.666436).
+const TAPERED_HALF: f64 = 3.313_311_6;
+
+/// PLACEHOLDER
+const TAPER_SLACK: f64 = 1e-5 * TAPERED_HALF;
+
 /// The same halves chamfered (the pin's test chamfers at half the round's size): one face a
 /// half, checked Full-clean, the volume on the right side of the elbow's (a chamfer cuts a
-/// convex edge's lens off and fills a concave edge's).
+/// convex edge's lens off and fills a concave edge's), the inner half's what the tapered held
+/// chamfer adds ([`TAPERED_HALF`]).
 fn chamfers_as_one_face(layout: usize) {
     let (name, tubes) = LAYOUTS[layout];
     let b = cut_elbow(tubes);
@@ -178,7 +194,11 @@ fn chamfers_as_one_face(layout: usize) {
         let v = volume(&done);
         match which {
             [true, false] => assert!(v < elbow, "{what}: volume {v}"),
-            [false, true] => assert!(v > elbow, "{what}: volume {v}"),
+            [false, true] => assert!(
+                (v - elbow - TAPERED_HALF).abs() < TAPER_SLACK,
+                "{what}: added {} against {TAPERED_HALF}",
+                v - elbow
+            ),
             _ => assert!(v.is_finite(), "{what}: volume {v}"),
         }
     }
