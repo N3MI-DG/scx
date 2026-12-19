@@ -1,4 +1,4 @@
-# pin bbb1e5b47b32590da6314fed0638de20104cebe2 driver d7323f3f575e5a1f
+# pin a04dce878a240584f248ca927836ca20060cd85b driver d7323f3f575e5a1f
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -138,7 +138,7 @@
 28037-fillet-ledge-tangent-ends-r2-5%235 bd27a84db6500bd9 built ok 410f6ed5f97cc7ff ok
 2811-fillet-rib-roots%233 fe8d13393a424224 built ok 40dd21f72ad89a16 ok
 2852-fillet-outer-round-concentric-with-inner%233 d24d6247ed0a75ee built ok 411bd0cbb48e82f1 ok
-2893-chamfer-distance-and-angle-past-the-wall-refused%233 fcc21b9d37c180d7 refused the%20chamfer%20angle%201.580797063408824%20rad%20of%20edge%202%20runs%20past%20the%20other%20face:%20below%201.5707963267948963%20rad%20fits
+2893-chamfer-distance-and-angle-past-the-wall-refused%233 fcc21b9d37c180d7 refused the%20chamfer%20angle%2090.57%c2%b0%20runs%20past%20the%20other%20face:%20below%2090%c2%b0%20fits
 2893-chamfer-two-distances-across-the-whole-top-is-a-cone%233 aa51b78f8487b909 built ok 40b616dde50feba0 ok
 2893-chamfer-two-distances-elliptical-rim%233 b978afd014283fbc built ok 409af4e644dbcbfd ok
 2893-chamfer-two-distances-past-the-bottom%233 5d76e1344b150676 built ok 40b30f1a531a19a5 ok
