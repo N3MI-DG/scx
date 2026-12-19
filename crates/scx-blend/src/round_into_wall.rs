@@ -187,12 +187,56 @@ impl Carried {
     }
 }
 
+/// The span of edge `e` along the unit direction `a` from `o`: read at [`SAMPLES`] spans,
+/// the least and the greatest reading each refined by a golden-section search between its
+/// neighbouring readings (the extremum taken as the only one there; 30 steps narrow the
+/// bracket to a millionth of a span), taken only where it lies more than `tol` past the
+/// reading.
+fn edge_span(body: &Brep, e: EdgeId, o: Point3, a: Vec3, tol: f64) -> Option<[f64; 2]> {
+    let n = SAMPLES;
+    let at = |t: f64| edge_point(body, e, t).map(|p| (p - o).dot(a));
+    let mut h = Vec::with_capacity(n as usize + 1);
+    for i in 0..=n {
+        h.push(at(f64::from(i) / f64::from(n))?);
+    }
+    let mut out = [f64::INFINITY, f64::NEG_INFINITY];
+    for (side, sign) in [(0_usize, -1.0), (1, 1.0)] {
+        // the reading farthest along `sign`
+        let (i, best) = h
+            .iter()
+            .enumerate()
+            .fold((0, f64::NEG_INFINITY), |b, (i, &v)| {
+                if sign * v > b.1 { (i, sign * v) } else { b }
+            });
+        let step = 1.0 / f64::from(n);
+        let t = f64::from(u32::try_from(i).ok()?) * step;
+        let (mut l, mut r) = ((t - step).max(0.0), (t + step).min(1.0));
+        let g = 0.5 * (5.0_f64.sqrt() - 1.0);
+        let mut found = best;
+        // golden-section: the bracket shrinks by g each step, to a millionth of a span
+        for _ in 0..30 {
+            let (m1, m2) = (r - g * (r - l), l + g * (r - l));
+            let (v1, v2) = (sign * at(m1)?, sign * at(m2)?);
+            found = found.max(v1).max(v2);
+            if v1 > v2 {
+                r = m2;
+            } else {
+                l = m1;
+            }
+        }
+        if let Some(slot) = out.get_mut(side) {
+            *slot = sign * if found > best + tol { found } else { best };
+        }
+    }
+    Some(out)
+}
+
 /// The wall face `w` across the foot `foot` carried on as its own solid ([`Carried`]): a
 /// cone whose material side is read at the foot's middle (its outward normal there leaving
 /// the axis: the material inside it), over its face's span along the axis (each edge of its
-/// loops: a circle's exact span, any other edge's box's, t2's 1218zzCP). `None` for any other
+/// loops' readings, refined between them, [`edge_span`], t2's 1218zzCP). `None` for any other
 /// face.
-fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId) -> Option<Carried> {
+fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId, tol: f64) -> Option<Carried> {
     let face = body.face(w)?;
     let Surface::Cone(cone) = face.surface() else {
         return None;
@@ -215,23 +259,12 @@ fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId) -> Option<Carried> {
     c.inside = side > 0.0;
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
         let edge = u.edge();
-        // a circle (a rim) over its exact span along the axis, its centre's height and its
-        // radius times the sine of its plane's tilt either side; any other edge (a cut rim)
-        // over its curve's box's span along the axis, which holds every extremum between
-        // readings (t2's 1218zzCP); not the box grown by the edge's accuracy, whose frustum
-        // would carry the wall on past its own rim
-        let [lo, hi] = match edge.shape() {
-            EdgeShape::Curve {
-                curve: Curve::Circle(r),
-                ..
-            } => {
-                let h = (r.frame().origin() - o).dot(a);
-                let tilt = r.frame().z().as_vec().cross(a).length();
-                let d = r.radius().mm() * tilt;
-                [h - d, h + d]
-            }
-            _ => edge.curve_box()?.span_along(o, a),
-        };
+        // each edge over its readings' span, each end refined to the extremum between its
+        // neighbouring readings where that lies more than `tol` past them (t2's 1218zzCP: a
+        // reading alone can miss it on a cut rim). Neither box of the edge, nor a rim's
+        // height computed apart from its readings: a frustum ending past (or a hair off) the
+        // face's own rim carries the wall on past it, or leaves a sliver the joins refuse
+        let [lo, hi] = edge_span(body, edge.id(), o, a, tol)?;
         c.span = [c.span[0].min(lo), c.span[1].max(hi)];
     }
     (c.span[1] > c.span[0]).then_some(c)
@@ -867,7 +900,7 @@ fn plan(
                 if let Some(wall) = wall_of(body, *w, up) {
                     feet.push((g, reversed));
                     walls.push(wall);
-                } else if carry && let Some(c) = carried_wall(body, *w, g) {
+                } else if carry && let Some(c) = carried_wall(body, *w, g, tolerance) {
                     cones.push((g, c));
                 }
             }
