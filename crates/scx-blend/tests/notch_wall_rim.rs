@@ -1,0 +1,222 @@
+// Written for solidcorex. Apache-2.0.
+//! Row `PF5770` (user `case_33`, 12-19): a disc notched by a hexagon and grooved round its
+//! axis, the notch wall's rim rounded where it meets the groove's upper cone. At the groove's
+//! bottom the round's End is of mixed convexity: the wall's edge with the lower cone bends as
+//! the round does, the groove's bottom circle the other way. The rail on the wall ends where
+//! it crosses the lower cone's surface continued past the groove's bottom, short of the
+//! vertex, and the cone is extended to it (the pin's `RailXExtendedEdgeuse`, `finish_nx1_end`).
+//! Every value is the pin's at a04dce878a, built the same way.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_make::{Path, PathFrame, Piece, Shape, Turn, sweep};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
+
+fn lines(points: &[(f64, f64)]) -> Vec<Segment> {
+    points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(Point2::new(a.0, a.1), Point2::new(b.0, b.1)))
+        .collect()
+}
+
+/// The disc r 12.5 less the hexagon centred (0, 15) (circumradius 6, a vertex at (0, 9)),
+/// pushed from z 0 to 20, the groove cut.
+fn part(twist: f64) -> Brep {
+    let doc = Document::default();
+    let s3 = 3.0_f64.sqrt();
+    // where the hexagon's lower sides cross the circle: x^2 + (9 + x / sqrt 3)^2 = 12.5^2
+    let (a, b, c) = (1.0 + 1.0 / 3.0, 18.0 / s3, 81.0 - 156.25);
+    let x = (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a);
+    let y = 9.0 + x / s3;
+    let segs = vec![
+        Segment::line(Point2::new(0.0, 9.0), Point2::new(x, y)),
+        Segment::Arc {
+            centre: Point2::new(0.0, 0.0),
+            start: Point2::new(x, y),
+            end: Point2::new(-x, y),
+            sense: Sense::Reversed,
+        },
+        Segment::line(Point2::new(-x, y), Point2::new(0.0, 9.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let path = Path::new(
+        &[Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(0.0, 0.0, 20.0),
+        }],
+        doc.resolution(),
+    )
+    .unwrap();
+    let frame = PathFrame::Shaped(Shape {
+        twist: twist.to_radians(),
+        ..Shape::PLAIN
+    });
+    let disc = sweep(
+        &region,
+        &Frame::WORLD,
+        &path,
+        &frame,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let h = 3.0_f64.sqrt() * 3.0;
+    let groove = Region::new(
+        lines(&[
+            (10.0, 10.0),
+            (13.0, 10.0 - h),
+            (19.0, 10.0 - h),
+            (22.0, 10.0),
+            (19.0, 10.0 + h),
+            (13.0, 10.0 + h),
+        ]),
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ring = scx_make::revolve(&groove, &frame, Turn::Full, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    boolean(
+        &disc,
+        &ring,
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+fn edge_near(body: &Brep, q: Point3) -> EdgeId {
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            for i in 0..=400 {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 400.0;
+                let d = (curve.point(t) - q).length();
+                if d < best.0 {
+                    best = (d, Some(e.id()));
+                }
+            }
+        }
+    }
+    assert!(best.0 < 1.5, "no edge at {q:?}: {}", best.0);
+    best.1.unwrap()
+}
+
+fn round(b: &Brep, picks: &[Point3], r: f64) -> Result<Blended, InsertError> {
+    let asks = vec![BlendAsk {
+        edges: picks.iter().map(|&q| edge_near(b, q)).collect(),
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    }];
+    let doc = Document::with_resolution(b.resolution());
+    let settings = Settings::new();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &asks, &BlendOptions::default(), &mut cx)
+}
+
+fn sound_volume(b: &Brep) -> f64 {
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());
+    mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume
+}
+
+/// The volume and face count of `b`, a valid solid on the full check.
+fn sound(b: &Brep) -> (f64, usize) {
+    (sound_volume(b), b.faces().count())
+}
+
+/// The notch wall's edge with the groove's upper cone rounded alone, r 1 and r 0.5, after the
+/// notch's bottom edge is rounded r 2 (so the wall's rail stops on that round's seam past the
+/// groove's bottom): its End at the groove's bottom is the mixed one, its other end at the
+/// disc's rim one of three convex edges.
+#[test]
+fn the_wall_rail_ends_on_the_lower_cone_continued() {
+    let b = part(0.0);
+    let b = round(&b, &[Point3::new(0.0, 10.0, 10.0)], 2.0)
+        .unwrap()
+        .done
+        .body;
+    for (r, pin) in [(1.0, 8_760.804_802), (0.5, 8_760.976_822)] {
+        let out = round(&b, &chain(&UPPER)[..1], r).unwrap().done.body;
+        let (v, faces) = sound(&out);
+        assert!((v - pin).abs() < 1e-6, "{r}: {v} {pin}");
+        assert_eq!(faces, 10, "{r}");
+    }
+}
+
+/// The user's case untwisted (row PF5770): the groove's bottom rounded r 2 and its rims r 3,
+/// then the notch wall's rim chain r 1 (the wall's edges with the upper cone, the r 3 round
+/// and the cylinder, tangent in turn).
+#[test]
+fn the_notch_wall_rim_chain_rounds_at_the_pin_volume() {
+    let b = part(0.0);
+    let b = round(&b, &[Point3::new(0.0, 10.0, 10.0)], 2.0)
+        .unwrap()
+        .done
+        .body;
+    assert!((sound_volume(&b) - 8_761.029_957).abs() < 1e-6);
+    let q = 3.0_f64.sqrt() / 2.0 * 12.5;
+    let rims = [
+        Point3::new(-6.25, q, 5.669_872_981_077_808),
+        Point3::new(-6.25, q, 14.330_127_018_922_191),
+    ];
+    let b = round(&b, &rims, 3.0).unwrap().done.body;
+    assert!((sound_volume(&b) - 8_753.406_136).abs() < 1e-6);
+    let out = round(&b, &chain(&UPPER), 1.0).unwrap().done.body;
+    let (v, faces) = sound(&out);
+    assert!((v - 8_752.993_835).abs() < 1e-6, "{v}");
+    assert_eq!(faces, 14);
+}
+
+/// Heights and distances from the axis of points on the notch wall's rim chain above the
+/// groove's bottom: the upper cone, the r 3 round and the cylinder.
+const UPPER: [(f64, f64); 3] = [(12.0, 11.155), (14.30, 12.45), (18.0, 12.5)];
+
+/// Points near the wall through (0, 9) and (5.196, 12) at each (z, rho).
+fn chain(at: &[(f64, f64)]) -> Vec<Point3> {
+    at.iter()
+        .map(|&(z, rho)| {
+            let s = (-9.0 + (81.0 - 4.0 * (81.0 - rho * rho)).sqrt()) / 2.0;
+            Point3::new(s * 3.0_f64.sqrt() / 2.0, 9.0 + s / 2.0, z)
+        })
+        .collect()
+}

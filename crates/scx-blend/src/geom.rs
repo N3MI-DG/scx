@@ -9893,10 +9893,20 @@ fn stopped_past(
             }
             Err(_) => continue,
         };
+        // the rail whose side edge bends as the round does, at an End of mixed convexity,
+        // ends where it crosses the end face's surface wherever that is, short of the
+        // vertex too (the pin's `RailXExtendedEdgeuse`, row PF5770): off the face, on the
+        // side edge continued back past the vertex, it is past the face, which the pin
+        // extends
         let short = if end == 0 { t - t_v } else { t_v - t };
-        if short > (b - a).abs() {
-            continue;
-        }
+        let beyond = if short > (b - a).abs() {
+            if !extends(body, run, (v, f), k, t_v, budget, stop)? {
+                continue;
+            }
+            beyond || off_face(body, run, (k, t), f, budget, stop)?
+        } else {
+            beyond
+        };
         if let Some(slot) = runs.get_mut(k).and_then(|r| r.get_mut(end)) {
             *slot = t;
         }
@@ -9911,6 +9921,92 @@ fn stopped_past(
         }
     }
     Ok(())
+}
+
+/// Whether rail `k` of `run` at spine parameter `t` lies off face `f`
+/// ([`scx_bodyq::face_contains`]). A read that fails for a cause other than a stop or the
+/// budget is on the face: the end is read as before.
+fn off_face(
+    body: &Brep,
+    run: &Run,
+    (k, t): (usize, f64),
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GeomError> {
+    let Some(s) = run.blend().supports().get(k) else {
+        return Ok(false);
+    };
+    let p = s.surface().point(s.rail().point(t));
+    match scx_bodyq::face_contains(body, f, p, budget, stop) {
+        Ok(on) => Ok(!on),
+        Err(scx_bodyq::BodyqError::Cancelled) => Err(GeomError::Stopped),
+        Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+            Err(GeomError::Exhausted(Exhausted { limit }))
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether rail `k` of `run` ends on end face `f`'s surface continued at vertex `v`: the
+/// pin's End of mixed convexity (`make_nx1_corner_topology`, `mixed`), whose rail on the side
+/// of the round's convexity is `RailXExtendedEdgeuse`, its end the crossing with the end face
+/// extended. A side edge is of the round's convexity where it is sharp and bends as the
+/// blended edge does, or where its faces meet tangentially at `v` (the pin's
+/// `same_convexity_edges` and `tangent_sides_same_convexity`), read at the size of the
+/// round's section at the vertex (`t_v`). The End is mixed where the other rail's side edge
+/// is not. A tangency or bend not read, one that fell back (RD18), or a side edge not
+/// found, is no extension.
+fn extends(
+    body: &Brep,
+    run: &Run,
+    (v, f): (VertexId, FaceId),
+    k: usize,
+    t_v: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GeomError> {
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(false);
+    };
+    let e = run.edge();
+    let points: Vec<Point3> = run
+        .blend()
+        .supports()
+        .iter()
+        .map(|s| s.surface().point(s.rail().point(t_v)))
+        .collect();
+    let size = match points[..] {
+        [a, b] => (a - b).length(),
+        _ => return Ok(false),
+    };
+    let read = |x: EdgeId, budget: &mut Budget| match crate::plan::character(
+        body, x, size, budget, stop,
+    ) {
+        Ok(c) => Ok(Some(c)),
+        Err(crate::PlanError::Exhausted(x)) => Err(GeomError::Exhausted(x)),
+        Err(crate::PlanError::Stopped) => Err(GeomError::Stopped),
+        Err(_) => Ok(None),
+    };
+    let Some(own) = read(e, budget)? else {
+        return Ok(false);
+    };
+    let mut same = [false; 2];
+    for (g, slot) in run.faces().into_iter().zip(&mut same) {
+        let Some(side) = vertex.edges().find(|x| {
+            x.id() != e && x.fins().any(|h| h.face == g) && x.fins().any(|h| h.face == f)
+        }) else {
+            return Ok(false);
+        };
+        let tangent = match crate::corner::tangent_at(body, side.id(), v, budget, stop) {
+            Ok(got) if got.retried.is_none() => got,
+            Err(crate::TraceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+            Err(crate::TraceError::Stopped) => return Err(GeomError::Stopped),
+            _ => return Ok(false),
+        };
+        *slot = tangent.value || read(side.id(), budget)? == Some(own);
+    }
+    Ok(same.get(k) == Some(&true) && same.contains(&false))
 }
 
 /// [`stopped_past`]'s rail `k` that crossed no end face surface (`f`, at vertex `v`; `[t_v,

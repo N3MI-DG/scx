@@ -464,6 +464,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-forms-clearance"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-surface",
+]
+
+[[package]]
 name = "scx-forms-model"
 version = "0.1.0"
 dependencies = [

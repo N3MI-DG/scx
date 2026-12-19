@@ -139409,6 +139409,43 @@ Pin route (`crossing_loops::cut_passing_walls`, `cut_wall`; p1's crossing polish
 - sampled: none. retries: none (one decided dispatch). slow-downs: a move whose touched faces have no crossing
   loops pays one loop check per face. Not measured against the pin.
 
+## PF5770 as built (12-19, area-notch-wall-1): the notch wall's rim round at the groove's bottom (user case_33)
+
+A disc r 12.5 notched by a hexagon and grooved round its axis, the notch's bottom edge rounded r 2 and the groove's
+rims r 3; the notch wall's rim chain rounded r 1 (the wall's edges with the groove's upper cone, the r 3 rim round
+and the cylinder). scx refused `RibNeedsGeneral` (BL7n) at the groove's bottom, where the round's End is of mixed
+convexity: the wall's edge with the lower cone bends as the round does, the groove's bottom circle the other way.
+
+- Pin route (`make_nx1_corner_topology`, `mixed`; `finish_nx1_end`): the rail on the side of the round's convexity
+  is `RailXExtendedEdgeuse`, its end the crossing with the end face extended, its cap edge `OnExtendEdge`; the end
+  face is extended over the round. Here that crossing lies on the wall's edge with the lower cone continued back
+  past the vertex, 0.33 above the groove's bottom, inside the run. scx's `OnEndFace` end (the wall rail stopped on
+  the r 2 round's seam past the vertex, PF1598's `stopped_past`) dropped a crossing short of the vertex, so both
+  rails ended at the vertex's section and the end rib, cut on the bounded cone, found nothing.
+- Ported in scx's shape, one route: `geom::extends` (the pin's `same_convexity_edges` and
+  `tangent_sides_same_convexity` per rail, read at the section's size at the vertex; mixed where the other rail's
+  side is not). In `stopped_past` such a rail's crossing short of the vertex is its end; where it lies off the end
+  face (`geom::off_face`) it is past the face and takes row TB16's extended cut (the end face's surface continued,
+  the face grown), the pin's extension. PF1598's upright round (no mixed End) keeps its stop. Decided from the
+  geometry up front; no retry, nothing sampled.
+- Tests (`tests/notch_wall_rim.rs`, the part built in the test, every value the pin's at a04dce878a built the same
+  way): `the_wall_rail_ends_on_the_lower_cone_continued` (after r 2, the wall's edge with the upper cone alone, r 1
+  and 0.5: V 8760.804802 / 8760.976822, 10 faces, Full clean) and
+  `the_notch_wall_rim_chain_rounds_at_the_pin_volume` (r 2, r 3, then the r 1 chain: 8761.029957, 8753.406136,
+  8752.993835, 14 faces, Full clean).
+- sampled: none. retries: none. slow-downs: none (two bend reads, a tangency read per rail and a face read, only at
+  a crossing short of the vertex). pin-shape: none.
+- Op cost (instructions:u, op only: the run less the same run stopped before r 1; release, one P-core): pin 4.948G;
+  scx Sample 0.443G, Prove 2.270G. scx main refused the case, so no slow-down against main. Prove's 5x over Sample
+  is the proofs the round's net and cut carry; reported for a tier-L row (Prove perf), not sped up here.
+- Left (follow-up row asked): the same End at a `RunsOut` end. Without the r 2 round the wall's rail runs out
+  along the wall, and the run-out crossing (`runout::crossing`) takes the same crossing as on the face, so the cut
+  still refuses (`RibTrace` Unresolved at the groove's bottom); pin V 8756.504683 / 8756.676702 (r 1 / 0.5).
+  Reading it as past the face there, as here, changed ten scx-blend tests whose run-out crossings lie off their
+  end faces short of the vertex and build today on the bounded face (end box growth), so it needs its own slice.
+- Not in this slice: PF5769 (the twisted case), whose scx refusal on this construction is a trace spine kink on the
+  twisted wall, not this End.
+
 ## PF5775 as built (12-19, area-torus-tangent-1): a box less a torus tangent to its bottom (#33647)
 
 Pin route (the exact pinch: its plane-torus section answers the tangent circle and the merge keeps the edge of four
@@ -139627,3 +139664,74 @@ vertex where its round ends.
 - Op cost (instructions:u, one core, best of 3, op less load): pin 4.20M (release, Open); scx main 6.03M, now 1.41M
   (debug test build, Open). Refused at about a quarter of main's cost.
 - sampled: none. retries: none. slow-downs: none (one pass over the plan's corners where a setback is asked).
+
+## PF5753 slice 3 as built (12-19, area-forms-pull-3): the kernel query pieces (#32523)
+
+- `scx_bodyq::reads::closest_to_points`: the pin's `api_queries::closest_to_points`, `closest_to_point` of each
+  point against one face set, the faces checked once. A point's own refusal (not finite), an unsupported member
+  or a defect is that point's answer; Exhausted or Cancelled ends the call (the pin: a stop is never a point's).
+  The pin's `first_members_closest` (reading a solve's first solution) is scx's per-member `Nearest`; ops
+  `measure::Body::closest_to_points` is this call (scx callers take scx types). `closest_to_members` stays
+  partial for what it was before: a non-plane face whose foot lies outside it answers its boundary's nearest point,
+  an upper bound (`Nearest::exact` false), where the pin solves globally.
+- `scx_bodyq::reads::classified_material` (+ `class_material`, which `contact`'s `material` now reads too, one
+  copy): the pin's `contact::classified_material`. A classification that could not answer (refused, unsupported,
+  a defect) is undecided, `None`, as the pin's; Exhausted or Cancelled are the caller's. Declared: this reads a
+  failed classification as "not decided" (the pin's own), never as a side.
+- `scx_bodyq::reads::trim_segments`: the pin's `trim_segments` and `nurb_segments`, the homogeneous control points
+  of each Bézier span of a use's uv trim over the edge's interval, `None` without a NURBS form or with a weight not
+  positive or a value not finite. The NURBS form is the pin's `trim_nurb`, now `scx_curve::Curve2::nurbs_over`:
+  line, circle and ellipse (quarter arcs), parabola and hyperbola (the pin's `make_nurb` quadratics, as 3-D
+  `Curve::nurbs_form`), B-spline restricted; an angle line with no rate is a line. `scx_sheetmetal`'s private
+  `body_flat::nurbs_pcurve`/`conic` (the same forms for line, angle line, circle, ellipse, B-spline) now call it, so
+  the form has one copy; a flattened parabola or hyperbola pcurve now has a form there too (it had none). Angle
+  waves, boost lines and curves through a chart have none (scx kinds the pin has no counterpart of): slice 4's
+  target reads such a face's trims some other way or refuses it, as the pin refuses a trim with no form.
+- `scx_num::certified::{boxes_apart, quotient_error}`: the pin's `contact::boxes_apart` (on `Extent3d`) and
+  `distance_bound::quotient_error`, next to `gamma` (pure certified arithmetic that bodyq and the clearance crate
+  both read). The pin's #32523 `pair_lower` change is ported into `scx_bodyq::contact::lower`: its box bound reads
+  `boxes_apart` instead of `Extent3d::min_distance * (1 - ROUND)`, so it is never above the distance where the
+  squares overflow (1e155 gave infinity) or underflow (2e-162 gave 2.2e-162).
+- Not ported, replaced: `segment_boxes` and `trim_boxes_impl` (#32523 split them out; scx's contact classifies
+  cells by `Face::side_of_cell` instead of boxing the trims, as `nurb_boxes` was already); `euclid_box` (scx's
+  `Hull::of` divides by the weight in interval arithmetic rounded outward, so the pin's #32523 `gamma_8` on its
+  quotient formula has no counterpart). `bracket`: #32523 formatting only. `point_in`: #32523 factored
+  `classified_material` out, no behaviour change.
+- Tests: the pin's `the_distance_of_boxes_is_never_above_it` and `a_quotients_error_bound_is_not_below_the_error`
+  (scx_num certified), `closest_to_points_answers_each_point_as_its_own_query` (bodyq tests/reads.rs, same block
+  and expected values) and `closest_to_points_stopped_at_a_point_is_the_calls_error` (scx terms: a set Stop is the
+  call's Cancelled, a NaN point its own refusal, a missing face the call's); new:
+  `a_classification_reads_as_material_outside_or_undecided`, `a_faces_trims_are_bezier_spans_on_their_edges`
+  (a cylinder's caps, wall and a block's top: every span on its edge, by `edge_distance`, end to end),
+  `a_pcurves_form_lies_on_it_and_runs_end_to_end` (scx-curve: parabola and hyperbola on their implicit equations).
+- sampled: none. retries: none (the `Err(_) => Ok(None)` in `classified_material` is the pin's undecided answer,
+  declared above). slow-downs: `contact::lower` reads `boxes_apart` (a loop of three gaps and a sqrt) where it read
+  `min_distance` (the same work): not measured. pin-shape: the per-point result vector is the pin's. forgone: none.
+  splits: none. solidcore bugs: none (the overflow/underflow bound was the pin's own, fixed in #32523; scx had it
+  too and now has the fix).
+
+## PF5753 slice 4 as built (12-19, area-forms-pull-4): the clearance crate, planes between hulls and round faces (#32523)
+
+- New crate `scx-forms-clearance` (layers: above `scx-bodyq`, so above `scx-forms` too), as the coordinator ruled for
+  slices 4-5: `scx-bodyq` stays free of forms knowledge and `scx-forms` free of the Brep.
+- `separate`: the pin's `form_clearance::separate`, whole. `gap` (a direction's gap between two point sets, a lower
+  bound of their hulls' distance over `|u|`) and `between` (Gilbert, Johnson and Keerthi's search for a good
+  direction, the pin's 24 steps and 1e-9 relative stop), with `least`, `Simplex`, `on_segment`, `on_triangle`,
+  `nearer`, `nearest`.
+- `round`: the pin's `form_clearance::round`, whole. `Round` (sphere, frustum, torus) `of` an scx `Surface` (a
+  cylinder is the pin's cone of no slope, through one `Round::frustum`; planes, NURBS and procedural surfaces have
+  none), `reach` (the closed-form support with its rounding) and `nearest` (from outside). `patch` builds the clamped
+  Bézier `NurbsSurface` of homogeneous controls, so `nearest` (Newton on the patch, first-order matrix where the full
+  one has no minimum) and `nearest_on` (parabola steps along a curve in the unit square) read
+  `NurbsSurface::jet::<2>`; the pin's evaluator takes degrees 1 to 16 only and its parameters swapped, scx's takes
+  any degree. `patch` is `None` for controls the surface refuses (a weight not positive, a value not finite).
+- Tests: the pin's 2 (`separate::tests`) and 4 (`round::tests`). `the_rounds_of_kernel_surfaces_enclose_them` takes
+  the face points from the closed forms of the pin's cylinder, cone and torus (not the surface's own evaluation), and
+  `the_nearest_point_of_a_patch_is_found` checks a degree-17 patch's foot where the pin asserts its evaluator has none.
+- Not yet: `target` (the faces as a tree of certified pieces). Its piece source is the pin's `pieces_about` (every
+  face's NURBS form over its uv box, analytic kinds included, translated about the origin with the form's error):
+  scx has the certified extraction (`scx_nurbs_surface::bezier::patches`) and the analytic images (`Surface::to_nurbs`,
+  same uv), not yet the pieces with the form's error; see the hand-off.
+- sampled: none (both modules prove nothing themselves: a direction's gap is proved by the caller's slack, the feet
+  only guide). retries: none. slow-downs: none (new code no op calls yet).
+- pin-shape: the GJK search and the Newton foot are the pin's.

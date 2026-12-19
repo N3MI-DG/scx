@@ -2,6 +2,9 @@
 //! A plane and a NURBS face that meet along a shared edge whose pcurve on the NURBS face is
 //! not a side of its box (row `PF2576`, SD250; the `band` module doc, "Creases on a plane").
 //!
+//! Here a NURBS face includes a blend evaluated on its exact placed net. A fitted net
+//! gives no such guarantee on the surface's derivatives.
+//!
 //! An offset shell's cap plane against a side wall's offset net, or a rim plane against a
 //! cavity's: the edge is where the wall's net meets the plane, and its pcurve runs across
 //! the net's box. A side band cannot be laid there, and the pair asked whole traced the
@@ -99,6 +102,22 @@ struct Crease<'a> {
     nodes: Vec<(f64, Point2)>,
 }
 
+/// The wall must be the net itself at the same parameters. A fitted
+/// net, even one with a small gap bound, cannot certify the climb of
+/// the surface it approximates.
+fn plane_and_wall([a, b]: [Face<'_>; 2]) -> Option<(Face<'_>, Face<'_>)> {
+    let wall = |s: &Surface| match s {
+        Surface::Nurbs(_) => true,
+        Surface::Procedural(p) => p.exact_net().is_some(),
+        _ => false,
+    };
+    match (a.surface(), b.surface()) {
+        (Surface::Plane(_), s) if wall(s) => Some((a, b)),
+        (s, Surface::Plane(_)) if wall(s) => Some((b, a)),
+        _ => None,
+    }
+}
+
 /// Whether `faces` are a plane and a NURBS face one of whose shared edges' pcurves on the
 /// net lies too far off every side of its box for a side band to be proved there: the
 /// pcurve's enclosure off its nearer side, across the box, at the net's speed across at the
@@ -111,11 +130,8 @@ pub(in crate::cross) fn across_the_box(
     shared: &[EdgeId],
     allowed: f64,
 ) -> bool {
-    let [a, b] = faces;
-    let face = match (a.surface(), b.surface()) {
-        (Surface::Plane(_), Surface::Nurbs(_)) => b,
-        (Surface::Nurbs(_), Surface::Plane(_)) => a,
-        _ => return false,
+    let Some((_, face)) = plane_and_wall(faces) else {
+        return false;
     };
     let Some(bx) = face.uv_box() else {
         return false;
@@ -162,13 +178,10 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
     if shared.is_empty() || allowed.is_nan() || allowed <= 0.0 {
         return false;
     }
-    let [a, b] = faces;
-    let (plane_face, face) = match (a.surface(), b.surface()) {
-        (Surface::Plane(_), Surface::Nurbs(_)) => (a, b),
-        (Surface::Nurbs(_), Surface::Plane(_)) => (b, a),
-        _ => return false,
+    let Some((plane_face, face)) = plane_and_wall(faces) else {
+        return false;
     };
-    let (Surface::Plane(plane), Surface::Nurbs(_)) = (plane_face.surface(), face.surface()) else {
+    let Surface::Plane(plane) = plane_face.surface() else {
         return false;
     };
     let surface = face.surface();
@@ -212,10 +225,24 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
     let Some(creases) = creases.filter(|c| !c.is_empty()) else {
         return false;
     };
-    let along = kept
-        .entry(face.id())
-        .or_insert_with(|| AlongKept::new(surface));
-    let decided = cells(face, surface, along, uv, n, r, &creases, allowed, &mut own);
+    // A blend evaluates its placed net. Read that net directly for the
+    // knot-span height and derivative bounds, keeping the original face
+    // for the pcurves and the side of each cell.
+    let mut decide = |s: &Surface, along: &mut AlongKept<'_>| {
+        cells(face, s, along, uv, n, r, &creases, allowed, &mut own)
+    };
+    let decided = if let Surface::Procedural(p) = surface {
+        let Some(n) = p.exact_shared_net() else {
+            return false;
+        };
+        let net = Surface::Nurbs(n.clone());
+        decide(&net, &mut AlongKept::new(&net))
+    } else {
+        let along = kept
+            .entry(face.id())
+            .or_insert_with(|| AlongKept::new(surface));
+        decide(surface, along)
+    };
     if decided {
         // A share is at most what is left, so this charge fits.
         budget.record(own.used().min(budget.remaining()));
