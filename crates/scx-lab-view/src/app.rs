@@ -13,7 +13,7 @@ use scx_lab::{Mode, Point, Value, load};
 use crate::CASES;
 use crate::camera::Camera;
 use crate::job::{Done, Request, Runner, Shown};
-use crate::pin::{PinDone, PinRunner, Side};
+use crate::pin::{Pairing, PinDone, PinRunner, Side};
 use crate::render::{self, Geometry};
 use crate::scene::Scene;
 
@@ -70,12 +70,11 @@ pub struct App {
     /// Why the newest request's check could not run, with its scope.
     check_failed: Option<(Scope, String)>,
     geometry: Arc<Geometry>,
-    /// The solidcore side: its runner, whether it is shown, the newest answer (for the
-    /// request numbered with it) and whether one is awaited.
+    /// The solidcore side: its runner, whether it is shown, and the ask awaited and answer
+    /// (shown only with the body of the same request).
     pins: PinRunner,
     beside: bool,
-    pin: Option<(u64, Result<Box<Side>, String>)>,
-    pin_waiting: bool,
+    pairing: Pairing,
     pin_geometry: Arc<Geometry>,
     /// The last geometry generation handed out (both views draw from one count).
     generations: u64,
@@ -126,8 +125,7 @@ impl App {
             geometry: Arc::new(Geometry::default()),
             pins: PinRunner::new(move || pin_ctx.request_repaint()),
             beside: true,
-            pin: None,
-            pin_waiting: false,
+            pairing: Pairing::default(),
             pin_geometry: Arc::new(Geometry::default()),
             generations: 0,
             now: 0.0,
@@ -239,6 +237,9 @@ impl App {
         let req = self.request();
         self.runner.ask(req);
         self.ask_pin();
+        // the old body stays until the new one comes, without the old comparison's marks
+        self.mark_scx();
+        self.upload();
         crate::link::write(
             CASES.get(self.case).map_or("", |c| c.0),
             &self.point,
@@ -252,35 +253,31 @@ impl App {
             return;
         }
         let (name, source) = CASES.get(self.case).copied().unwrap_or(("", ""));
-        self.pins
-            .ask(self.seq, name, source, &self.point, self.mode);
-        self.pin_waiting = true;
+        let ask = self.pairing.ask(self.seq);
+        self.pins.ask(ask, name, source, &self.point, self.mode);
     }
 
-    /// The solidcore side's answer for the request shown, if it came.
+    /// The comparison to show: the newest request's, once its body is on screen too.
     fn side(&self) -> Option<&Side> {
-        match &self.pin {
-            Some((seq, Ok(s))) if *seq == self.seq => Some(s),
-            _ => None,
-        }
+        self.pairing
+            .side(self.seq, self.built.as_ref().map(|b| b.seq))
     }
 
-    /// Marks scx's edges the comparison found no partner for (once both the body and the
-    /// comparison of the request shown are here).
+    /// Marks scx's edges as the comparison shown found them (no comparison shown: no marks).
     fn mark_scx(&mut self) {
-        let ids = self.side().map_or_else(Vec::new, |s| s.scx_edges.clone());
+        let (apart, unresolved) = self.side().map_or_else(Default::default, |s| {
+            (s.scx_edges.clone(), s.scx_unresolved.clone())
+        });
         if let Some(Ok(scene)) = self.built.as_mut().map(|b| b.scene.as_mut()) {
-            crate::pin::mark(scene, &ids);
+            crate::pin::mark(scene, &apart, &unresolved);
         }
     }
 
     fn take_pin(&mut self, done: PinDone) {
-        if done.seq != self.seq {
+        if !self.pairing.take(done.seq, done.side) {
             return;
         }
-        self.pin_waiting = false;
         self.timed("solidcore");
-        self.pin = Some((done.seq, done.side));
         self.mark_scx();
         self.upload();
     }
@@ -425,7 +422,9 @@ impl App {
             if self.beside {
                 self.ask_pin();
             } else {
-                self.pin_waiting = false;
+                self.pairing.hide();
+                self.mark_scx();
+                self.upload();
             }
         }
         if ui
@@ -467,6 +466,10 @@ impl App {
             (
                 crate::scene::DIFFERS,
                 "edges with no partner on the other side",
+            ),
+            (
+                crate::scene::UNRESOLVED,
+                "edges neither paired nor proved apart",
             ),
         ] {
             ui.horizontal(|ui| {
@@ -570,14 +573,11 @@ impl App {
     /// The two kernels' numbers side by side, a differing row marked.
     fn beside_table(&self, ui: &mut egui::Ui) {
         ui.label(RichText::new("scx beside solidcore (the pin)").strong());
-        if self.pin_waiting {
+        if self.pairing.waiting() {
             ui.label(RichText::new("solidcore running...").italics());
         }
-        match &self.pin {
-            Some((seq, Err(e))) if *seq == self.seq => {
-                ui.colored_label(Color32::LIGHT_RED, format!("no solidcore side: {e}"));
-            }
-            _ => {}
+        if let Some(e) = self.pairing.error(self.seq) {
+            ui.colored_label(Color32::LIGHT_RED, format!("no solidcore side: {e}"));
         }
         let Some(s) = self.side() else { return };
         let differ = Color32::from_rgb(200, 60, 0);
@@ -629,6 +629,16 @@ impl App {
                     s.pin_edges.join(" ")
                 ))
                 .color(differ),
+            );
+        }
+        if !s.scx_unresolved.is_empty() {
+            let [r, g, b] = crate::scene::UNRESOLVED;
+            ui.label(
+                RichText::new(format!(
+                    "neither paired nor proved apart: scx {}",
+                    s.scx_unresolved.join(" ")
+                ))
+                .color(Color32::from_rgb(r, g, b)),
             );
         }
         ui.label(
@@ -810,12 +820,11 @@ impl App {
             "solidcore (the pin)".to_string(),
             Color32::from_rgb(20, 20, 26),
         )];
-        if self.pin_waiting {
+        if self.pairing.waiting() {
             lines.push(("solidcore running...".to_string(), grey));
         }
-        match &self.pin {
-            Some((seq, Err(e))) if *seq == self.seq => lines.push((e.clone(), red)),
-            _ => {}
+        if let Some(e) = self.pairing.error(self.seq) {
+            lines.push((e.to_string(), red));
         }
         if let Some(s) = self.side() {
             let (name, rank) = &s.pin.outcome;
@@ -861,7 +870,7 @@ fn geometry(scene: Option<&Scene>, pick: Option<Pick>, faces: bool, edges: bool)
     }
     for (i, e) in s.edges.iter().enumerate() {
         let picked = pick == Some(Pick::Edge(i));
-        if !edges && !picked && !e.target && !e.differs {
+        if !edges && !picked && !e.target && !e.differs && !e.unresolved {
             continue;
         }
         let c = linear(if picked {
@@ -870,6 +879,8 @@ fn geometry(scene: Option<&Scene>, pick: Option<Pick>, faces: bool, edges: bool)
             crate::scene::TARGET
         } else if e.differs {
             crate::scene::DIFFERS
+        } else if e.unresolved {
+            crate::scene::UNRESOLVED
         } else {
             [20, 20, 26]
         });

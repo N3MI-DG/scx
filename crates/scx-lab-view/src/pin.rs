@@ -58,8 +58,11 @@ pub struct Side {
     pub edges: Option<String>,
     /// |scx volume - pin volume|.
     pub volume_gap: Option<f64>,
-    /// scx's edges the comparison could not pair within the resolutions (moved, unresolved).
+    /// scx's edges the comparison proved have no partner on the pin's body (moved).
     pub scx_edges: Vec<String>,
+    /// scx's edges the comparison could neither pair nor prove apart (unresolved): kept
+    /// apart from the proved ones, drawn in [`crate::scene::UNRESOLVED`]'s colour.
+    pub scx_unresolved: Vec<String>,
     /// The pin's edges with no scx partner (extra).
     pub pin_edges: Vec<String>,
     /// The pin's body ready to draw (its differing edges marked), or why there is none.
@@ -188,11 +191,8 @@ pub fn side_of(line: &str) -> Result<Side, String> {
             .or_else(|| text(d.get("error")).map(|e| format!("error: {e}")))
             .unwrap_or_default()
     });
-    let scx_edges = [
-        edge_ids(diff, "moved", "edge"),
-        edge_ids(diff, "unresolved", "edge"),
-    ]
-    .concat();
+    let scx_edges = edge_ids(diff, "moved", "edge");
+    let scx_unresolved = edge_ids(diff, "unresolved", "edge");
     let pin_edges = edge_ids(diff, "extra", "edge");
     let pin_n = pin_numbers(pin, valid_of("pin"));
     let pin_opened = pin
@@ -215,6 +215,7 @@ pub fn side_of(line: &str) -> Result<Side, String> {
         edges: text(j.get("edges")),
         volume_gap: num(j.get("volume_gap")),
         scx_edges,
+        scx_unresolved,
         pin_edges,
         scene,
     })
@@ -226,14 +227,85 @@ fn scene_of(record: &str, differ: &[String]) -> Result<Scene, String> {
     let body = scx_record::read_text(record, &doc, scx_record::Limits::default())
         .map_err(|e| format!("the pin's record did not read: {e:?}"))?;
     let mut s = Scene::of(&body)?;
-    mark(&mut s, differ);
+    mark(&mut s, differ, &[]);
     Ok(s)
 }
 
-/// Marks the scene's edges named in `ids` as differing from the other side's.
-pub fn mark(s: &mut Scene, ids: &[String]) {
+/// Marks the scene's edges named in `apart` as proved to have no partner on the other side's
+/// body and those in `unresolved` as neither paired nor proved apart; every other mark is
+/// cleared (no lists: no marks).
+pub fn mark(s: &mut Scene, apart: &[String], unresolved: &[String]) {
     for e in &mut s.edges {
-        e.differs = ids.contains(&e.id);
+        e.differs = apart.contains(&e.id);
+        e.unresolved = !e.differs && unresolved.contains(&e.id);
+    }
+}
+
+/// The solidcore side's state in the viewer: which ask is awaited and the answer, kept apart
+/// from the drawing so that the comparison is only ever shown with the body it was asked for
+/// (t2 1218zzFP): the table, the pin's view and the marks on scx's body appear together, once
+/// both the body and the comparison of the newest request are in.
+#[derive(Debug, Default)]
+pub struct Pairing {
+    /// The last ask's number (each ask, and each hiding, takes a new one).
+    asks: u64,
+    /// The ask awaited and the request it was asked for.
+    waiting: Option<(u64, u64)>,
+    /// The newest answer, with its request's number.
+    answer: Option<(u64, Result<Box<Side>, String>)>,
+}
+
+impl Pairing {
+    /// Asks for the comparison of request `seq`: the ask's number, for the runner. An answer
+    /// for another request is dropped.
+    pub fn ask(&mut self, seq: u64) -> u64 {
+        self.asks += 1;
+        self.waiting = Some((self.asks, seq));
+        self.answer = None;
+        self.asks
+    }
+
+    /// The side is hidden: nothing awaited or kept, and any reply still coming is ignored
+    /// (showing it again asks anew).
+    pub fn hide(&mut self) {
+        self.asks += 1;
+        self.waiting = None;
+        self.answer = None;
+    }
+
+    /// Whether an answer is awaited.
+    pub fn waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// Takes the runner's answer to ask `ask`: kept if it is the ask awaited (an earlier
+    /// ask's, a superseded one's or one from before hiding are dropped). Whether it was kept.
+    pub fn take(&mut self, ask: u64, side: Result<Box<Side>, String>) -> bool {
+        match self.waiting {
+            Some((a, seq)) if a == ask => {
+                self.waiting = None;
+                self.answer = Some((seq, side));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The comparison to show with request `seq`, whose body on screen is `shown`'s (none
+    /// until both are `seq`'s).
+    pub fn side(&self, seq: u64, shown: Option<u64>) -> Option<&Side> {
+        match &self.answer {
+            Some((s, Ok(side))) if *s == seq && shown == Some(seq) => Some(side),
+            _ => None,
+        }
+    }
+
+    /// Why request `seq` has no comparison, once its answer is in.
+    pub fn error(&self, seq: u64) -> Option<&str> {
+        match &self.answer {
+            Some((s, Err(e))) if *s == seq => Some(e),
+            _ => None,
+        }
     }
 }
 
@@ -255,8 +327,20 @@ pub struct Row {
 /// verdict; the comparison's verdict and standing are shown beside it.
 pub const CLOSE: f64 = 1e-7;
 
-fn measure(x: Option<f64>) -> String {
-    x.map_or_else(|| "-".to_string(), |v| format!("{v:.6}"))
+fn measure(x: Option<f64>, digits: usize) -> String {
+    x.map_or_else(|| "-".to_string(), |v| format!("{v:.digits$}"))
+}
+
+/// Two measures as text: six decimals, more where they differ but would read the same.
+fn measures(x: Option<f64>, y: Option<f64>, differs: bool) -> (String, String) {
+    let mut digits = 6;
+    loop {
+        let (a, b) = (measure(x, digits), measure(y, digits));
+        if !differs || a != b || digits >= 17 {
+            return (a, b);
+        }
+        digits += 1;
+    }
 }
 
 fn kinds(m: &BTreeMap<String, usize>) -> String {
@@ -302,19 +386,17 @@ pub fn rows(s: &Side) -> Vec<Row> {
             pin: valid(b),
             differs: a.valid != b.valid,
         },
-        Row {
-            what: "volume",
-            scx: measure(a.volume),
-            pin: measure(b.volume),
-            differs: apart(a.volume, b.volume),
-        },
-        Row {
-            what: "area",
-            scx: measure(a.area),
-            pin: measure(b.area),
-            differs: apart(a.area, b.area),
-        },
     ];
+    for (what, x, y) in [("volume", a.volume, b.volume), ("area", a.area, b.area)] {
+        let differs = apart(x, y);
+        let (scx, pin) = measures(x, y, differs);
+        out.push(Row {
+            what,
+            scx,
+            pin,
+            differs,
+        });
+    }
     for (i, what) in ["faces", "edges", "vertices"].into_iter().enumerate() {
         let pin = match (at(b.counts, i), at(s.pin_opened, i)) {
             (Some(n), Some(o)) if n != o => format!("{n} (opened {o})"),
@@ -391,7 +473,7 @@ fn enc(s: &str) -> String {
 /// What the solidcore side gave for a request.
 #[derive(Debug, Clone)]
 pub struct PinDone {
-    /// The request's number.
+    /// The ask's number ([`Pairing::ask`]'s).
     pub seq: u64,
     /// The comparison, or why there is none.
     pub side: Result<Box<Side>, String>,
@@ -407,8 +489,8 @@ pub struct PinRunner {
     wake: std::sync::Arc<dyn Fn() + Send + Sync>,
 }
 
-/// A comparison asked natively: the request's number, the case's name and script, the point
-/// and the mode.
+/// A comparison asked natively: the ask's number, the case's name and script, the point and
+/// the mode.
 #[cfg(not(target_arch = "wasm32"))]
 type Ask = (u64, String, &'static str, Point, Mode);
 
@@ -423,33 +505,66 @@ fn run_native(
     asks: &std::sync::mpsc::Receiver<Ask>,
     req: Ask,
 ) -> Result<(PinDone, Option<Ask>), String> {
-    use std::io::Read as _;
-    use std::process::{Command, Stdio};
-    let (seq, name, source, point, mode) = req;
     let bin = program().ok_or("set SCX_LAB_PIN to scx-lab-pin's program to see the pin's side")?;
-    let file =
-        std::env::temp_dir().join(format!("scx-lab-view-{}-{name}.rhai", std::process::id()));
-    std::fs::write(&file, source).map_err(|e| format!("case file: {e}"))?;
+    let file = std::env::temp_dir().join(format!(
+        "scx-lab-view-{}-{}.rhai",
+        std::process::id(),
+        req.0
+    ));
+    std::fs::write(&file, req.2).map_err(|e| format!("case file: {e}"))?;
+    // the script is removed however the run ends: done, superseded or not started
+    let got = run_child(asks, req, &bin, &file);
+    let _ = std::fs::remove_file(&file);
+    got
+}
+
+/// Runs `bin` on the case `file` for `req`; a newer ask kills it. Both its output and its
+/// errors are read while it runs (either filling its pipe would stall it).
+#[cfg(not(target_arch = "wasm32"))]
+fn run_child(
+    asks: &std::sync::mpsc::Receiver<Ask>,
+    req: Ask,
+    bin: &std::path::Path,
+    file: &std::path::Path,
+) -> Result<(PinDone, Option<Ask>), String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let (seq, _, _, point, mode) = req;
     let mut child = Command::new(bin)
         .arg("run")
-        .arg(&file)
+        .arg(file)
         .args(arguments(&point, mode))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("scx-lab-pin did not start: {e}"))?;
-    // reading the output while waiting: a large body fills the pipe
-    let mut out = child.stdout.take().ok_or("no output")?;
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        s
-    });
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_string(&mut s);
+            }
+            s
+        })
+    };
+    let out = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
     loop {
         if let Ok(newer) = asks.try_recv() {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = reader.join();
+            let _ = out.join();
+            let _ = err.join();
             let done = PinDone {
                 seq,
                 side: Err("superseded".to_string()),
@@ -458,22 +573,20 @@ fn run_native(
         }
         match child.try_wait() {
             Ok(Some(status)) => {
-                let text = reader.join().unwrap_or_default();
-                let _ = std::fs::remove_file(&file);
+                let text = out.join().unwrap_or_default();
+                let why = err.join().unwrap_or_default();
                 let side = match status.code() {
                     Some(0 | 1) => side_of(&text).map(Box::new),
-                    c => {
-                        let mut err = String::new();
-                        if let Some(mut e) = child.stderr.take() {
-                            let _ = e.read_to_string(&mut err);
-                        }
-                        Err(format!("scx-lab-pin exit {c:?}: {}", err.trim()))
-                    }
+                    c => Err(format!("scx-lab-pin exit {c:?}: {}", why.trim())),
                 };
                 return Ok((PinDone { seq, side }, None));
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(30)),
-            Err(e) => return Err(format!("scx-lab-pin: {e}")),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("scx-lab-pin: {e}"));
+            }
         }
     }
 }
@@ -518,7 +631,8 @@ impl PinRunner {
         }
     }
 
-    /// Asks for the comparison of the case `name` (script `source`) at `point` under `mode`.
+    /// Asks for the comparison of the case `name` (script `source`) at `point` under `mode`,
+    /// numbered `seq` (the ask's number from [`Pairing::ask`]).
     pub fn ask(&self, seq: u64, name: &str, source: &'static str, point: &Point, mode: Mode) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -634,5 +748,80 @@ mod tests {
             query("box_case", &p, Mode::Prove),
             "pin?case=box_case&mode=prove&cross=a%20b&r=0.25"
         );
+    }
+
+    fn a_side() -> Box<Side> {
+        let line = r#"{"pin":{"outcome":"valid","rank":4},"scx":{"outcome":"clean","rank":4},"pin_vs_scx":"agree","diff":null}"#;
+        Box::new(side_of(line).expect("reads"))
+    }
+
+    #[test]
+    fn the_comparison_shows_only_with_the_body_of_its_request_whichever_comes_first() {
+        // the comparison first: kept, shown once the body of 8 is on screen
+        let mut p = Pairing::default();
+        let a = p.ask(8);
+        assert!(p.take(a, Ok(a_side())));
+        assert!(
+            p.side(8, Some(7)).is_none(),
+            "scene 7 never shows 8's comparison"
+        );
+        assert!(p.side(8, Some(8)).is_some());
+        // the body first: nothing until the comparison comes
+        let mut p = Pairing::default();
+        let a = p.ask(8);
+        assert!(p.side(8, Some(8)).is_none());
+        assert!(p.waiting());
+        assert!(p.take(a, Ok(a_side())));
+        assert!(p.side(8, Some(8)).is_some());
+        // a newer edit: the old comparison is dropped, its late reply too
+        let b = p.ask(9);
+        assert!(p.side(9, Some(8)).is_none());
+        assert!(!p.take(a, Ok(a_side())));
+        assert!(p.take(b, Err("no pin".into())));
+        assert_eq!(p.error(9), Some("no pin"));
+        assert!(p.side(9, Some(9)).is_none());
+    }
+
+    #[test]
+    fn hiding_the_side_drops_what_is_awaited_and_a_reply_from_before_is_ignored() {
+        let mut p = Pairing::default();
+        let a = p.ask(5);
+        p.hide();
+        assert!(!p.waiting());
+        // the reply of the ask from before hiding, while hidden: ignored
+        assert!(!p.take(a, Ok(a_side())));
+        assert!(p.side(5, Some(5)).is_none());
+        // shown again for the same edit: a new ask; the old one's superseded error is ignored
+        let b = p.ask(5);
+        assert!(!p.take(a, Err("superseded".into())));
+        assert_eq!(p.error(5), None);
+        assert!(p.waiting());
+        assert!(p.take(b, Ok(a_side())));
+        assert!(p.side(5, Some(5)).is_some());
+        // hidden after the answer: nothing shown
+        p.hide();
+        assert!(p.side(5, Some(5)).is_none());
+    }
+
+    #[test]
+    fn a_starred_pair_shows_enough_digits_to_differ_and_unresolved_edges_stay_apart() {
+        let line = r#"{"pin":{"outcome":"valid","rank":4,"volume":1000.0000001,"area":5.0},"scx":{"outcome":"clean","rank":4,"volume":1000.0000002,"area":5.0},"pin_vs_scx":"bodies_differ","diff":{"verdict":"inconclusive","moved":[{"edge":3,"nearest":5}],"unresolved":[{"edge":4}],"extra":[]}}"#;
+        let s = side_of(line).expect("reads");
+        let r = rows(&s);
+        let v = r.iter().find(|r| r.what == "volume").expect("a volume row");
+        // 1e-10 relative: the same at CLOSE, so six decimals, equal text
+        assert!(!v.differs);
+        assert_eq!(v.scx, v.pin);
+        // 2e-7 relative: starred, though both read 1.000000 at six decimals
+        let line = line
+            .replace("1000.0000001", "1.0000002")
+            .replace("1000.0000002", "1.0000004");
+        let s = side_of(&line).expect("reads");
+        let r = rows(&s);
+        let v = r.iter().find(|r| r.what == "volume").expect("a volume row");
+        assert!(v.differs);
+        assert_eq!((v.scx.as_str(), v.pin.as_str()), ("1.0000004", "1.0000002"));
+        assert_eq!(s.scx_edges, ["e3"]);
+        assert_eq!(s.scx_unresolved, ["e4"]);
     }
 }

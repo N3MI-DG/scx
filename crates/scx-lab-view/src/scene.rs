@@ -31,9 +31,12 @@ pub struct EdgeInfo {
     /// Whether the failed operation was applied to it (a failed blend's edges): drawn in
     /// [`TARGET`]'s colour.
     pub target: bool,
-    /// Whether the side-by-side comparison found no partner for it on the other kernel's
-    /// body (moved, unresolved, or the pin's extra): drawn in [`DIFFERS`]'s colour.
+    /// Whether the side-by-side comparison proved it has no partner on the other kernel's
+    /// body (scx's moved, or the pin's extra): drawn in [`DIFFERS`]'s colour.
     pub differs: bool,
+    /// Whether the comparison could neither pair it nor prove it apart (scx's unresolved):
+    /// drawn in [`UNRESOLVED`]'s colour. Set on the page; not sent between workers.
+    pub unresolved: bool,
 }
 
 /// The colour of a failed operation's target edges (sRGB).
@@ -41,6 +44,9 @@ pub const TARGET: [u8; 3] = [230, 0, 200];
 
 /// The colour of an edge the other kernel's body has no partner for (sRGB).
 pub const DIFFERS: [u8; 3] = [255, 150, 0];
+
+/// The colour of an edge the comparison could neither pair nor prove apart (sRGB).
+pub const UNRESOLVED: [u8; 3] = [60, 170, 255];
 
 /// A body made ready to draw and pick.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -117,6 +123,7 @@ impl Scene {
                 points: Vec::new(),
                 target: false,
                 differs: false,
+                unresolved: false,
             })
             .collect();
         for line in mesh.edges() {

@@ -310,6 +310,7 @@ fn the_build_workers_answer_is_the_scene_as_built() {
         points: vec![[0.1, 0.2, 0.3], [1.0, -0.0, 5e-324]],
         target: true,
         differs: true,
+        unresolved: false,
     });
     s.unmeshed.push("f9 not meshed:\ttab".into());
     s.centre = [1.0, 2.0, 3.0];
@@ -319,4 +320,18 @@ fn the_build_workers_answer_is_the_scene_as_built() {
     assert_eq!(back, Some((8, Ok(s), failed)));
     let back = shown_of(&shown_text(9, &Err("refused".into()), None));
     assert_eq!(back, Some((9, Err("refused".to_string()), None)));
+}
+
+/// A build worker's failure (t2 1218zzFP): its own failure ends it even while idle and fails
+/// the build awaited; a numbered failure fails that build only if it is the one awaited (a
+/// late failure of 7 with 8 building leaves the worker and 8 alone).
+#[test]
+fn a_build_workers_failure_ends_only_the_build_it_names() {
+    use scx_lab_view::job::{BuildFailure, build_failure};
+    let f = |retire, fail| BuildFailure { retire, fail };
+    assert_eq!(build_failure(Some(8), Some(7)), f(false, None));
+    assert_eq!(build_failure(Some(8), Some(8)), f(false, Some(8)));
+    assert_eq!(build_failure(None, Some(8)), f(false, None));
+    assert_eq!(build_failure(Some(8), None), f(true, Some(8)));
+    assert_eq!(build_failure(None, None), f(true, None));
 }

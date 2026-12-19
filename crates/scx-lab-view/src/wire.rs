@@ -397,6 +397,7 @@ pub fn shown_of(text: &str) -> Option<ShownWire> {
                 points: triples(&nums_of(points)?)?,
                 target: *target == "1",
                 differs: *differs == "1",
+                unresolved: false,
             }),
             ["unmeshed", u] => sc.unmeshed.push(unesc(u)),
             _ => return None,

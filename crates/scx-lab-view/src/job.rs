@@ -359,6 +359,36 @@ impl Runner {
 }
 
 /// The browser's half: the build between frames, the check in a Web Worker.
+/// What a build worker's failure does (t2 1218zzFP), `building` the number of the build
+/// awaited and `failure` the failure's number (none: the worker itself failed: it did not
+/// start, a message could not be posted, its script did not load, or it reported an error of
+/// its own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildFailure {
+    /// Whether the worker is ended, so the next build starts a new one: for its own failures,
+    /// even while idle.
+    pub retire: bool,
+    /// The build that will not come and is answered as failed (its body saying why, its
+    /// Feature check run in the check worker), if it is the one awaited. A numbered failure
+    /// of an older build leaves the worker and the newer build alone.
+    pub fail: Option<u64>,
+}
+
+/// See [`BuildFailure`].
+#[must_use]
+pub fn build_failure(building: Option<u64>, failure: Option<u64>) -> BuildFailure {
+    match failure {
+        None => BuildFailure {
+            retire: true,
+            fail: building,
+        },
+        Some(n) => BuildFailure {
+            retire: false,
+            fail: building.filter(|b| *b == n),
+        },
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web {
     use std::sync::{Arc, Mutex};
@@ -544,26 +574,34 @@ mod web {
                 }
                 Ok(case) => {
                     let m = build_text(&Self::ask_of(req.clone(), Scope::Feature));
-                    let seq = req.seq;
                     self.building = Some((req, case));
                     if let Err(why) = self.builder.send(m, &self.wake) {
-                        self.build_failed(seq, why);
+                        self.build_fault(None, why);
                     }
                 }
             }
             (self.wake)();
         }
 
-        /// The build of `seq` will not come: the body says why, and the worker starts anew.
-        fn build_failed(&mut self, seq: u64, why: &str) {
-            self.builder.end();
-            if let Some((req, case)) = self.building.take().filter(|(r, _)| r.seq == seq) {
+        /// A build worker's failure, numbered or the worker's own ([`super::build_failure`]):
+        /// the worker ended if it failed itself, and the build awaited answered if it will
+        /// not come: its body says why, and its Feature check still runs (in the check
+        /// worker, which builds for itself), so the pending check ends with a report or a
+        /// failure and Full stays available for the loaded case.
+        fn build_fault(&mut self, failure: Option<u64>, why: &str) {
+            let what = super::build_failure(self.building.as_ref().map(|(r, _)| r.seq), failure);
+            if what.retire {
+                self.builder.end();
+            }
+            let Some(seq) = what.fail else { return };
+            if let Some((req, case)) = self.building.take_if(|(r, _)| r.seq == seq) {
                 self.out.push(Done::Shown(Box::new(Shown {
                     seq: req.seq,
                     case: Ok(case),
                     scene: Err(format!("build worker: {why}")),
                     failed: None,
                 })));
+                self.check(req, Scope::Feature);
             }
         }
 
@@ -601,17 +639,12 @@ mod web {
 
         pub(super) fn poll(&mut self) -> Vec<Done> {
             let (built, posted) = self.builder.take();
-            if let Err(why) = posted
-                && let Some(seq) = self.building.as_ref().map(|(r, _)| r.seq)
-            {
-                self.build_failed(seq, why);
+            if let Err(why) = posted {
+                self.build_fault(None, why);
             }
             for t in built {
                 if let Some((seq, why)) = failed_of(&t) {
-                    let at = self.building.as_ref().map(|(r, _)| r.seq);
-                    if let Some(s) = seq.or(at) {
-                        self.build_failed(s, &why);
-                    }
+                    self.build_fault(seq, &why);
                     continue;
                 }
                 let Some((seq, scene, failed)) = shown_of(&t) else {
