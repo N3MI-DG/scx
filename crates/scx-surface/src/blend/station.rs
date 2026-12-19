@@ -460,8 +460,11 @@ fn taper_bind(
     held: [(f64, Vec3); 2],
 ) -> Option<usize> {
     let w = wedge_read(blend, c, d, uv, held)?;
-    let score = |k: usize| (w.gap[k] - (w.ask[k] - w.len[k])) / w.ask[k];
-    let (o1, o2) = (score(0), score(1));
+    let score = |g: f64, d: f64, l: f64| (g - (d - l)) / d;
+    let [g1, g2] = w.gap;
+    let [d1, d2] = w.ask;
+    let [l1, l2] = w.len;
+    let (o1, o2) = (score(g1, d1, l1), score(g2, d2, l2));
     let (bind, least) = if o2 < o1 { (1, o2) } else { (0, o1) };
     (least < 0.0).then_some(bind)
 }
