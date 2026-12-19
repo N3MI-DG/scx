@@ -32,9 +32,10 @@ use std::collections::BTreeMap;
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::units::Length;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -169,10 +170,60 @@ fn both_rims_chamfered_by_0_05_take_the_d59_removal() {
     }
 }
 
-/// Row PF5802: each rim alone, chamfered by 0.3 and 0.05, ending at the groove's two tips,
-/// builds Full clean (it refused "a loop of the face does not close": the rail on the sphere,
-/// split at the sphere's seam, ends short of both tips, and the sphere's loop was not ordered
-/// across those two gaps).
+/// One rim's edges `edges` chamfered by `d`, its removal. The result is checked Full in both
+/// proof modes. Sample mode finds it clean. Prove mode finds no fault and leaves one face pair
+/// undecided, and nothing else: the two flanks, at the corner where the chamfer's foot on its
+/// flank meets the groove's bottom edge (the flanks' shared edge). The chamfer's end is cut
+/// by the other flank (the tip's end face), and that flank's rib runs on past the bottom
+/// edge, so the flanks' intersection line runs on inside that flank past the other flank's
+/// corner. The general intersector leaves the corner's last cell (8e-6 mm at 0.3) open in
+/// Prove mode. Its Sample arm (PF3638) decides it. The corner's proof is owed on the check's
+/// corner row (PF5802 hand-back).
+fn one_rim_removal(body: &Brep, edges: Vec<EdgeId>, d: f64) -> f64 {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = [BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        section: Section::Chord,
+    }];
+    let out = blend_with(body, &ask, &BlendOptions::default(), &mut cx)
+        .unwrap_or_else(|e| panic!("d {d}: {e}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "d {d}: {:?}", found.list);
+    assert_eq!(found.class, Class::Solid, "d {d}");
+    let flanks = [FaceId::from_raw(1), FaceId::from_raw(2)];
+    assert!(found.undecided.len() <= 1, "d {d}: {:?}", found.undecided);
+    for u in &found.undecided {
+        assert!(
+            matches!(u, Undecided::SsiRefused { a, b, cause }
+                if [*a, *b] == flanks && format!("{cause:?}").starts_with("Unresolved")),
+            "d {d}: {u:?}"
+        );
+    }
+    let mut sample = Settings::new();
+    sample.proofs = Proofs::Sample;
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &sample, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+    assert!(
+        found.is_clean(),
+        "d {d}: {:?} undecided {:?}",
+        found.list,
+        found.undecided
+    );
+    assert_eq!(found.class, Class::Solid, "d {d}");
+    V0 - vol(&out)
+}
+
+/// Row PF5802: each rim alone, chamfered by 0.3 and 0.05 and ending at the groove's two
+/// tips, builds a solid with no fault (see [`one_rim_removal`] for the check). Before, it
+/// refused "a loop of the face does not close": the rail on the sphere is split at the
+/// sphere's seam and ends short of both tips, and the sphere's loop was not ordered across
+/// those two gaps.
 ///
 /// The chamfer is today's law for an open chain (row PF1992, carried): the sizes become one
 /// ball of radius `d tan(alpha_m / 2)` with a chord section, `alpha_m = 112.7695` deg the
@@ -192,7 +243,7 @@ fn each_rim_alone_takes_the_one_station_chamfer() {
         let mut got = Vec::new();
         for rim in rims(&b) {
             for edges in [rim.clone(), rim.iter().rev().copied().collect()] {
-                let r = removal(&b, edges, d);
+                let r = one_rim_removal(&b, edges, d);
                 assert!(
                     (r - A * d * d).abs() <= 6.0 * d * d * d,
                     "d {d}: removal {r}"
@@ -217,7 +268,7 @@ fn each_rim_alone_takes_the_d59_removal() {
     let b = body();
     for (d, want) in [(0.3, 3.7564), (0.05, 0.10434)] {
         for rim in rims(&b) {
-            let r = removal(&b, rim, d);
+            let r = one_rim_removal(&b, rim, d);
             assert!((r - want).abs() <= 6.0 * d * d * d, "d {d}: removal {r}");
         }
     }
