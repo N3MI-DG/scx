@@ -138906,3 +138906,30 @@ live through `offset_bound`.
 - Left for part 2: `offset_bound` and its helpers (`patch`, `knots_to_add`, `aligned`, `with_knots_of`,
   `MAX_REFINED_POINTS`) in scx-bodyq `wall_read`, a `Relation::Certified` and its route in `offset_relation`,
   query `sheet_offset_bound`, ops `offset_sheet_bound`, the pin's offset_wall_tests.rs:664 test.
+
+## PF4942 as built (12-19, area-extend-upto-5): law extension up to a body smaller than the extension
+- Pin: SolidCraft kernel `surface_extend.rs` at bbb1e5b47b, #31350 (#31077): `law_up_to_body` keeps the longest strip
+  the body missed in part; where the search ends Missed or Folded and the stop refused nothing, `law_past_the_body`
+  rebuilds that strip, takes the faces it meets first (`faces_met_first`), keeps those whose surfaces pass the sheet by
+  (`stopping_faces`), cuts by their surfaces extended (`law_up_to_tools`) and checks the cut ends on the faces
+  (`ends_on`, `on_tolerance`).
+- scx (`scx_surfacing::law`): `law_up_to_body` tracks `longest_missed` (Stop::Clear lengths) and calls
+  `law_past_the_body` on the same condition; `law_up_to` is now `up_to_tools` with one tool (several tools: one that
+  does not cut after another is skipped, as the pin); `stopping_faces` by `split_faces` with the face's surface (no
+  changes = passes by; a split or a refusal = crosses); `ends_on` by `scx_bodyq::edge_distance` on one-fin edges;
+  inside points by `face_point_clear_of_edges` (the pin asks SMLib for a face point). New refusals
+  `LawRefusal::{TooManyFaces, CutsSheet, RunsPast, StopsOff}` (pin texts) and `LawError::Query(BodyqError)`.
+  `MAX_STOP_FACES` = 64 is the pin's constant.
+- Pin answers (probe on bbb1e5b47b, 12-19), scx now the same: square edge at 0 deg up to a box over half the edge 130,
+  2 faces; at 30 deg 134.641016151; up to a 1 x 1 x 2 cube 130; a box beside it never meets; quarter cylinder at
+  -60 deg up to a slab over x <= 3 at z 22: 366.108322245 (pi (120 - 2 sqrt 3)), max z 22; at z 26 a fold; at 0 deg up
+  to a slab over x <= 5 at z 23: 115 pi (scx refused Missed before; that test's expectation changed to the pin's).
+- The part-slab strip is the longest one missed, so near the fold that its far arc collapses under the resolution: scx
+  gives 366.10832363 (1.4e-6 off; strips short of the collapse trimmed at z 22 are exact to 1e-15). The test holds the
+  area to the zone times the kept strip's boundary.
+- Not ported: the met faces returned beside the body (the pin's `(Body, Vec<usize>)`, read only by the app's
+  growing-target route, which scx does not have).
+- sampled: `law_past_the_body` passes on `faces_met_first`'s `Owed::ExtensionSide` (pending, as that site). retries:
+  the `up_to_target` length search in `up_to_tools` (RD62, `Owed::PinRetry` when more than one strip), as before; a
+  strip that can't be rebuilt at the missed length tells the search's refusal, as the pin (not a retry).
+  slow-downs: work only on cases that refused before. splits: none.
