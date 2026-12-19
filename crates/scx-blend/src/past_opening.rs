@@ -42,8 +42,6 @@ use scx_bodyq::{PointClass, classify_point, closest_to_point, face_contains, tig
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, RegionId, VertexId};
-use scx_check::{Finding, Findings, Scope, TrimFault, Undecided};
-use scx_curve::ShapeTest;
 use scx_make::{Span, Turn};
 use scx_num::cert::Owed;
 use scx_num::frame::Frame;
@@ -51,7 +49,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Place, Region, Segment};
-use scx_repair::{OnItemFailure, heal_cusps_found};
+use scx_repair::heal_cusps_kept;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -949,125 +947,50 @@ pub(crate) fn then(c: Option<Changes>, next: Changes, body: &Brep) -> Changes {
 pub(crate) struct Heal {
     /// The healed body and its changes, where the heal is kept.
     pub(crate) done: Option<Done<scx_repair::CuspCause>>,
-    /// The work of the shape tests, the heal and the checks.
+    /// The work of the shape tests and the heal.
     pub(crate) work: u64,
 }
 
-/// How many of `found`'s defects and undecided items there are of each kind.
-fn kinds(found: &Findings) -> Vec<(Kind, usize)> {
-    let mut out: Vec<(Kind, usize)> = Vec::new();
-    let all = (found.list.iter().map(|f| Kind::Found(std::mem::discriminant(f))))
-        .chain(found.undecided.iter().map(|u| Kind::Undecided(std::mem::discriminant(u))));
-    for k in all {
-        match out.iter_mut().find(|(c, _)| *c == k) {
-            Some((_, n)) => *n += 1,
-            None => out.push((k, 1)),
-        }
-    }
-    out
-}
-
-/// A kind of a check's item (the pin's check test class).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Found(std::mem::Discriminant<Finding>),
-    Undecided(std::mem::Discriminant<Undecided>),
-}
-
-/// Whether `f` is a finding the curve-cusp heal mends: an edge curve failing the radius test
-/// (test 14) or a trim turning sharply (test 13).
-fn cusp(f: &Finding) -> bool {
-    matches!(
-        f,
-        Finding::CurveShape {
-            test: ShapeTest::Radius,
-            ..
-        } | Finding::TrimShape {
-            fault: TrimFault::Sharp,
-            ..
-        }
-    )
-}
-
 /// `body` (the round run on past the openings, cut again) with its curve cusps healed: the
-/// pin's `heal_curve_cusps` (solidcore-ops `heal.rs`, its kernel heal ported as
-/// [`scx_repair::heal_cusps_found`]) as `round_past_opening` calls it. The heal is read
-/// from the shape tests of every edge ([`scx_check::shapes`], tests 13 and 14, which the
-/// pin's kernel heal reads); where none fails, or the heal changes nothing, nothing more is
-/// asked (the pin's check-once). Otherwise the healed body is kept only where the body fails
-/// the check of an operation's result ([`Scope::Feature`], the pin's `CheckLevel::All`) and
-/// the healed body fails strictly fewer of its items with none of a kind more (the pin's
-/// `classes`); the heal never grows an accuracy (the pin's `count_grown_tolerances`).
+/// pin's `heal_curve_cusps` (solidcore-ops `heal.rs`, kernel heal `heal::curve_cusps`) as its
+/// `round_past_opening` calls it after the cut (T-7369, #34594), ported as
+/// [`scx_repair::heal_cusps_kept`] on the shape tests of every edge ([`scx_check::shapes`],
+/// tests 13 and 14, which the pin's kernel heal reads first). Where none fails, nothing more
+/// is asked. The pin keeps the healed body where its full check of both bodies says it is
+/// strictly better with no class more; here, as for the import (PF2127), where the edges the
+/// heal touched fail fewer shape tests, none undecided (an operation does not check its own
+/// result, 12-08; every edit the heal keeps is certified on its own).
 ///
-/// The heal only ever helps (pin #34868, `round_past_opening`): where a shape test, the heal
-/// or a check fails (anything but a stop or the budget), `body` goes on as it came, the
-/// heal's notes set aside (the pin's `note_back`), and the result owes [`Owed::PinRetry`]
-/// (RD row of PF5686): the pin's own carry-on past a failed step.
+/// The heal only ever helps (pin #34868): where the heal fails on the body (anything but a
+/// stop or the budget: a body of another document, a defect in its draft), `body` goes on as
+/// it came, the heal's notes set aside (the pin's `note_back`), and the result owes
+/// [`Owed::PinRetry`] at body level (RD row of PF5686): the pin's own carry-on past a failed
+/// step.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
 pub(crate) fn cusps_healed(body: &Brep, cx: &mut Cx<'_>) -> Result<Heal, InsertError> {
-    let mark = cx.scratch.owed_mark();
-    let mut work = 0u64;
-    let fallback = |cx: &mut Cx<'_>, work: u64| {
-        drop(cx.scratch.take_owed(mark));
-        cx.scratch.owe(Owed::PinRetry, None);
-        Heal { done: None, work }
-    };
     let found = match scx_check::shapes(body, &[], cx) {
         Ok(f) => f,
-        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-        Err(_) => return Ok(fallback(cx, work)),
+        Err(e) => return Err(stopped(e.kind(), cx)),
     };
-    work = work.saturating_add(found.spent.work);
-    if !found.list.iter().any(cusp) {
-        return Ok(Heal { done: None, work });
+    let work = found.spent.work;
+    let mark = cx.scratch.owed_mark();
+    match heal_cusps_kept(body, &found, cx) {
+        Ok(kept) => {
+            let done = kept.map(|k| k.done);
+            let work = work.saturating_add(done.as_ref().map_or(0, |d| d.report.work));
+            Ok(Heal { done, work })
+        }
+        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
+        // the heal's work up to its failure is not counted: its error does not carry it
+        Err(_) => {
+            drop(cx.scratch.take_owed(mark));
+            cx.scratch.owe(Owed::PinRetry, None);
+            Ok(Heal { done: None, work })
+        }
     }
-    let done = match heal_cusps_found(body, &found, OnItemFailure::Skip, cx) {
-        Ok(d) => d,
-        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-        Err(_) => return Ok(fallback(cx, work)),
-    };
-    work = work.saturating_add(done.report.work);
-    let kept_body = |cx: &mut Cx<'_>, work: u64| {
-        drop(cx.scratch.take_owed(mark));
-        Heal { done: None, work }
-    };
-    if done.changes.is_empty() {
-        return Ok(kept_body(cx, work));
-    }
-    // the body's check decides whether the healed copy is kept at all, so it runs first
-    let before = match scx_check::check(body, cx, Scope::Feature) {
-        Ok(f) => f,
-        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-        Err(_) => return Ok(fallback(cx, work)),
-    };
-    work = work.saturating_add(before.spent.work);
-    if before.is_clean() {
-        return Ok(kept_body(cx, work));
-    }
-    let after = match scx_check::check(&done.body, cx, Scope::Feature) {
-        Ok(f) => f,
-        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-        Err(_) => return Ok(fallback(cx, work)),
-    };
-    work = work.saturating_add(after.spent.work);
-    let was = kinds(&before);
-    let more = kinds(&after).into_iter().any(|(k, n)| {
-        n > was
-            .iter()
-            .find(|(c, _)| *c == k)
-            .map_or(0, |&(_, m)| m)
-    });
-    let count = |f: &Findings| f.list.len() + f.undecided.len();
-    if more || count(&after) >= count(&before) {
-        return Ok(kept_body(cx, work));
-    }
-    Ok(Heal {
-        done: Some(done),
-        work,
-    })
 }
 
 /// The concave rounds `asks` of one radius, refused as overflowing their end on an opening's
@@ -1281,4 +1204,179 @@ pub(crate) fn round_past_opening(
         faces,
         Vec::new(),
     )))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_brep::{
+        Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, ShellRecord,
+        UseGeom, VertexRecord,
+    };
+    use scx_curve::{Curve, Line};
+    use scx_num::budget::Stop;
+    use scx_num::cert::{Basis, Proofs, Recorded};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::units::{Accuracy, Resolution};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Plane, pcurve_of};
+
+    use super::*;
+
+    fn recorded(mm: f64) -> Arc<Recorded> {
+        Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Measured,
+        })
+    }
+
+    /// A sheet in `z = 0` bounded by the cubic `(0, 0) (5, 0) (10, 0) (10, 0.01)`, which turns
+    /// sharply at its end (its radius there far below its tolerance: test 14 fails), and two
+    /// lines back through `(0, 5)`; every record of accuracy `1e-6`. The heal's sharp-end
+    /// split (the pin's `split_sharp_ends`) mends it (scx-repair's `a_sharp_end_is_split_off`).
+    fn sharp_end_sheet() -> Brep {
+        let corners = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(10.0, 0.01, 0.0),
+            Point3::new(0.0, 5.0, 0.0),
+        ];
+        let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 0.01, 0.0],
+        ];
+        let first = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let mut d = Draft::new();
+        let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let vs: Vec<VertexId> = corners
+            .iter()
+            .map(|&p| {
+                let mut r = VertexRecord::new(p);
+                r.accuracy = Some(recorded(1e-6));
+                d.add_vertex(r).unwrap()
+            })
+            .collect();
+        let frame =
+            Frame::new(Point3::ORIGIN, Vec3::new(0., 0., 1.), Vec3::new(1., 0., 0.)).unwrap();
+        let surface = Surface::Plane(Plane::new(frame));
+        let res = Document::default().resolution();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let mut uses = Vec::new();
+        for k in 0..3 {
+            let (a, b) = (k, (k + 1) % 3);
+            let curve = if k == 0 {
+                first.clone()
+            } else {
+                Curve::Line(Line::new(corners[a], corners[b] - corners[a]).unwrap())
+            };
+            let mut g = EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: curve.clone(),
+                    interval: over,
+                },
+                [vs[a], vs[b]],
+            );
+            g.accuracy = Some(recorded(1e-6));
+            let e = d.add_edge(g).unwrap();
+            let pc = pcurve_of(&curve, &surface, over, res).unwrap();
+            let mut u = EdgeUse::new(
+                e,
+                Sense::Forward,
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval: over,
+                },
+            );
+            u.bound = Some(recorded(1e-6));
+            uses.push(u);
+        }
+        d.add_face(FaceRecord::new(
+            surface,
+            [outer, outer],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+        d.finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    }
+
+    /// [`cusps_healed`] on `b` in a document of `res`, with the notes it left.
+    fn healed(b: &Brep, res: Resolution) -> (Heal, Vec<scx_brep::op::Owing>) {
+        let doc = Document::with_resolution(res);
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mark = cx.scratch.owed_mark();
+        let heal = cusps_healed(b, &mut cx).unwrap();
+        let notes = cx.scratch.take_owed(mark);
+        (heal, notes)
+    }
+
+    fn radius_fails(b: &Brep) -> usize {
+        let doc = Document::with_resolution(b.resolution());
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::shapes(b, &[], &mut cx).unwrap();
+        found.list.iter().filter(|f| scx_repair::mends(f)).count()
+    }
+
+    /// The pin's heal after a round past an opening (T-7369): an edge whose curve turns
+    /// sharply at its end fails test 14; the heal splits it there and the healed body, whose
+    /// touched edges fail fewer shape tests, is kept, owing nothing.
+    #[test]
+    fn a_cusp_left_by_the_cut_is_healed() {
+        let b = sharp_end_sheet();
+        assert!(radius_fails(&b) >= 1);
+        let (heal, notes) = healed(&b, b.resolution());
+        let done = heal.done.expect("the healed body is kept");
+        assert!(!done.changes.is_empty());
+        assert_eq!(radius_fails(&done.body), 0);
+        assert!(done.body.edges().count() > b.edges().count(), "the edge is split");
+        assert!(
+            notes.iter().all(|n| n.owed != Owed::PinRetry),
+            "a kept heal is no carry-on: {notes:?}"
+        );
+        assert!(heal.work > 0);
+    }
+
+    /// Pin #34868: the heal only ever helps. A heal that fails (here: the body is of another
+    /// document, which the heal refuses) leaves the body as it came, its notes set aside,
+    /// and the result owing the pin's carry-on, [`Owed::PinRetry`].
+    #[test]
+    fn a_failed_heal_keeps_the_body_owing_the_pins_carry_on() {
+        let b = sharp_end_sheet();
+        let other = Resolution::new(Length::from_mm(b.resolution().zone().mm() * 10.0)).unwrap();
+        let (heal, notes) = healed(&b, other);
+        assert!(heal.done.is_none());
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].owed, Owed::PinRetry);
+        assert_eq!(notes[0].at, None);
+    }
+
+    /// A body every shape test passes is given back as it came, unchecked further and owing
+    /// nothing (the pin's check-once): a box's edges are lines.
+    #[test]
+    fn a_body_without_cusps_is_left_alone() {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let size = [Length::from_mm(10.0), Length::from_mm(20.0), Length::from_mm(5.0)];
+        let b = scx_make::block(&Frame::WORLD, size, &mut cx).unwrap().body;
+        let (heal, notes) = healed(&b, b.resolution());
+        assert!(heal.done.is_none());
+        assert!(notes.is_empty(), "{notes:?}");
+    }
 }

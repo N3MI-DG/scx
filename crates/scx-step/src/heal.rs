@@ -7,17 +7,16 @@
 //! Then (PF2127, the pin's `heal_curve_cusps_given_check` after its tolerance heal) the same
 //! faulty import is read by the shape tests ([`scx_check::shapes`]), which the import check
 //! does not ask; where an edge's curve fails the radius test or a trim fails the trim radius
-//! test, the curve-cusp heal ([`heal_cusps_found`], failing items skipped) runs on those
+//! test, the curve-cusp heal ([`heal_cusps_kept`], failing items skipped) runs on those
 //! findings. Its body is kept only when the shape tests on the edges it touched find fewer
 //! failures than those edges had and the import check adds no finding and no undecided
 //! check. A clean import is never read by the shape tests (the caller checks what it wants;
 //! `heal_cusps_found` takes a caller's `Scope::Full` findings).
 
 use scx_brep::op::{Cx, OwedMark};
-use scx_brep::{EdgeId, EntityChanges, Tracked};
-use scx_check::{Finding, Findings, Scope, TrimFault};
-use scx_curve::ShapeTest;
-use scx_repair::{OnItemFailure, heal, heal_cusps_found};
+use scx_brep::{EntityChanges, Tracked};
+use scx_check::Scope;
+use scx_repair::{CuspsKept, OnItemFailure, heal, heal_cusps_kept};
 
 use crate::import::{Built, Note};
 
@@ -64,71 +63,21 @@ fn dropped(b: Built, cx: &mut Cx<'_>, mark: OwedMark) -> Built {
     b
 }
 
-/// Whether `f` is a finding the cusp heal mends.
-fn cusp(f: &Finding) -> bool {
-    matches!(
-        f,
-        Finding::CurveShape {
-            test: ShapeTest::Radius,
-            ..
-        } | Finding::TrimShape {
-            fault: TrimFault::Sharp,
-            ..
-        }
-    )
-}
-
-/// How many of `found`'s shape findings are on `edges`.
-fn shape_count(found: &Findings, edges: &[EdgeId]) -> usize {
-    found
-        .list
-        .iter()
-        .filter(|f| match **f {
-            Finding::CurveShape { edge, .. } | Finding::TrimShape { edge, .. } => {
-                edges.contains(&edge)
-            }
-            _ => false,
-        })
-        .count()
-}
-
 /// `b`, a faulty import, with the curve-cusp heal kept where it mends (module docs).
 fn cusps_healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
     let Ok(found) = scx_check::shapes(&b.body, &[], cx) else {
         return b;
     };
-    if !found.list.iter().any(cusp) {
-        return b;
-    }
     let mark = cx.scratch.owed_mark();
-    let Ok(mut done) = heal_cusps_found(&b.body, &found, OnItemFailure::Skip, cx) else {
+    let Ok(Some(kept)) = heal_cusps_kept(&b.body, &found, cx) else {
         return dropped(b, cx, mark);
     };
-    if done.changes.is_empty() {
-        return dropped(b, cx, mark);
-    }
-    // the heal's notes are its body's (row PF3476)
-    done.settle(cx.scratch, mark);
-    // the edges the heal touched, before (cut or replaced) and after (pieces, new, replaced)
-    let ch = &done.changes.edges;
-    let mut was: Vec<EdgeId> = ch.replaced.iter().map(|&(e, _)| e).collect();
-    was.extend(ch.split.iter().map(|s| s.from));
-    let mut now: Vec<EdgeId> = ch.replaced.iter().map(|&(e, _)| e).collect();
-    now.extend(ch.created.iter().map(|&(e, _)| e));
-    now.extend(ch.split.iter().flat_map(|s| s.pieces.iter().copied()));
-    now.retain(|&e| done.body.edge(e).is_some());
-    now.sort_unstable();
-    now.dedup();
-    if now.is_empty() {
-        return dropped(b, cx, mark);
-    }
-    let Ok(after) = scx_check::shapes(&done.body, &now, cx) else {
-        return dropped(b, cx, mark);
-    };
-    let (before, left) = (shape_count(&found, &was), shape_count(&after, &now));
-    if left >= before || !after.undecided.is_empty() {
-        return dropped(b, cx, mark);
-    }
+    let CuspsKept {
+        done,
+        before,
+        after: left,
+        ..
+    } = kept;
     let Ok(findings) = scx_check::check(&done.body, cx, Scope::Import) else {
         return dropped(b, cx, mark);
     };
@@ -381,7 +330,7 @@ mod tests {
         let b = round_trip(&bump_sheet(), &mut cx);
         assert!(b.findings.list.is_empty(), "{:?}", b.findings);
         let shapes = scx_check::shapes(&b.body, &[], &mut cx).unwrap();
-        assert!(shapes.list.iter().any(cusp), "{shapes:?}");
+        assert!(shapes.list.iter().any(scx_repair::mends), "{shapes:?}");
         let before: Vec<Curve> = b
             .body
             .edges()

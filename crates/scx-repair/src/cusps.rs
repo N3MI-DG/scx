@@ -840,6 +840,111 @@ pub fn heal_cusps_found(
     heal_found(body, found, 0, on_failure, cx)
 }
 
+/// Whether `f` is a finding [`heal_cusps_found`] mends: an edge curve failing the radius
+/// test (test 14) or a trim turning sharply (test 13).
+#[must_use]
+pub fn mends(f: &Finding) -> bool {
+    matches!(
+        f,
+        Finding::CurveShape {
+            test: ShapeTest::Radius,
+            ..
+        } | Finding::TrimShape {
+            fault: TrimFault::Sharp,
+            ..
+        }
+    )
+}
+
+/// How many of `found`'s shape findings are on `edges`.
+fn shape_count(found: &Findings, edges: &[EdgeId]) -> usize {
+    found
+        .list
+        .iter()
+        .filter(|f| match **f {
+            Finding::CurveShape { edge, .. } | Finding::TrimShape { edge, .. } => {
+                edges.contains(&edge)
+            }
+            _ => false,
+        })
+        .count()
+}
+
+/// A heal [`heal_cusps_kept`] keeps.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct CuspsKept {
+    /// The healed body, its changes and report.
+    pub done: Done<CuspCause>,
+    /// The shape failures the touched edges had before the heal.
+    pub before: usize,
+    /// The shape failures left on them after it (fewer than `before`).
+    pub after: usize,
+}
+
+/// [`heal_cusps_found`] (failing items skipped) on the shape findings `found` of `body`,
+/// kept only where it mends: the pin's `heal_curve_cusps` keep rule as ported for the
+/// import (row PF2127, `scx_step`'s heal) and the round past an opening (row PF5686). The
+/// heal runs only where `found` lists an item it mends ([`mends`]); its body is kept only
+/// where the shape tests of the edges it touched (pieces, new and replaced) find fewer
+/// failures than those edges had, none undecided. The pin asks its full check of both
+/// bodies there (strictly fewer failures, no class more); an operation does not check its
+/// own result (12-08), and every edit the heal keeps is already certified within the edge's
+/// tolerance with no gap opened and no trim fault added (its `attempt`), so only the touched
+/// edges are read again (pin-shape, PF2127). No accuracy grows (the pin's
+/// `count_grown_tolerances`: the heal's edits keep them).
+///
+/// `Ok(None)`, the notes the heal made set aside, where nothing is healed or kept. A kept
+/// heal's notes are settled on its body.
+///
+/// # Errors
+///
+/// As [`heal_cusps_found`]; a stop or the budget in the shape tests of the touched edges.
+pub fn heal_cusps_kept(
+    body: &Brep,
+    found: &Findings,
+    cx: &mut Cx<'_>,
+) -> Result<Option<CuspsKept>, RepairError> {
+    if !found.list.iter().any(mends) {
+        return Ok(None);
+    }
+    let mark = cx.scratch.owed_mark();
+    let mut done = heal_cusps_found(body, found, OnItemFailure::Skip, cx)?;
+    let none = |cx: &mut Cx<'_>| {
+        drop(cx.scratch.take_owed(mark));
+        Ok(None)
+    };
+    if done.changes.is_empty() {
+        return none(cx);
+    }
+    // the heal's notes are its body's (row PF3476)
+    done.settle(cx.scratch, mark);
+    // the edges the heal touched, before (cut or replaced) and after (pieces, new, replaced)
+    let ch = &done.changes.edges;
+    let mut was: Vec<EdgeId> = ch.replaced.iter().map(|&(e, _)| e).collect();
+    was.extend(ch.split.iter().map(|s| s.from));
+    let mut now: Vec<EdgeId> = ch.replaced.iter().map(|&(e, _)| e).collect();
+    now.extend(ch.created.iter().map(|&(e, _)| e));
+    now.extend(ch.split.iter().flat_map(|s| s.pieces.iter().copied()));
+    now.retain(|&e| done.body.edge(e).is_some());
+    now.sort_unstable();
+    now.dedup();
+    if now.is_empty() {
+        return none(cx);
+    }
+    let after = scx_check::shapes(&done.body, &now, cx).map_err(checked)?;
+    done.report.work = done.report.work.saturating_add(after.spent.work);
+    let (before, left) = (shape_count(found, &was), shape_count(&after, &now));
+    if left >= before || !after.undecided.is_empty() {
+        return none(cx);
+    }
+    Ok(Some(CuspsKept {
+        done,
+        before,
+        after: left,
+    }))
+}
+
 /// The heal of [`heal_cusps`] on `found`, `work` already spent reading it.
 fn heal_found(
     body: &Brep,
