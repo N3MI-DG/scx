@@ -18,3 +18,66 @@ pub mod scene;
 pub mod wire;
 
 include!(concat!(env!("OUT_DIR"), "/cases.rs"));
+
+/// The largest case script read from a cases folder.
+#[cfg(not(target_arch = "wasm32"))]
+const MOST: u64 = 1 << 20;
+
+/// The cases the viewer offers, by name. In the browser: the bundled ones ([`CASES`]).
+/// Natively: the bundled ones and the `.rhai` scripts of a cases folder (`SCX_LAB_CASES`, else
+/// `cases` beside the program: the Windows zip's), read once at start, a folder's script
+/// replacing the bundled one of its name. Brett adds or edits a case there and restarts.
+#[must_use]
+pub fn cases() -> &'static [(&'static str, &'static str)] {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static ALL: std::sync::OnceLock<Vec<(&'static str, &'static str)>> =
+            std::sync::OnceLock::new();
+        ALL.get_or_init(|| {
+            let mut all: std::collections::BTreeMap<&'static str, &'static str> =
+                CASES.iter().copied().collect();
+            for (name, source) in folder_cases() {
+                all.insert(name, source);
+            }
+            all.into_iter().collect()
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        CASES
+    }
+}
+
+/// The scripts of the cases folder, if there is one (for the life of the program).
+#[cfg(not(target_arch = "wasm32"))]
+fn folder_cases() -> Vec<(&'static str, &'static str)> {
+    let dir = std::env::var_os("SCX_LAB_CASES")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("cases")))
+        });
+    let Some(entries) = dir.and_then(|d| std::fs::read_dir(d).ok()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            .map(str::to_string);
+        let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MOST);
+        if let (true, true, Some(name)) =
+            (path.extension().is_some_and(|e| e == "rhai"), small, name)
+            && let Ok(source) = std::fs::read_to_string(&path)
+        {
+            out.push((
+                &*Box::leak(name.into_boxed_str()),
+                &*Box::leak(source.into_boxed_str()),
+            ));
+        }
+    }
+    out
+}

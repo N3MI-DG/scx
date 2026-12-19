@@ -10,8 +10,8 @@ use scx_lab::case::{Param, Range};
 use scx_lab::run::{ModeReport, Scope};
 use scx_lab::{Mode, Point, Value, load};
 
-use crate::CASES;
 use crate::camera::Camera;
+use crate::cases;
 use crate::job::{Done, Request, Runner, Shown};
 use crate::pin::{Pairing, PinDone, PinRunner, Side};
 use crate::render::{self, Geometry};
@@ -141,7 +141,7 @@ impl App {
         let (case, point, mode) = crate::link::read();
         app.choose(
             case.as_deref()
-                .and_then(|n| CASES.iter().position(|(c, _)| *c == n))
+                .and_then(|n| cases().iter().position(|(c, _)| *c == n))
                 .unwrap_or(0),
         );
         for (k, v) in point {
@@ -166,7 +166,7 @@ impl App {
     fn choose(&mut self, i: usize) {
         self.case = i;
         self.fit = true;
-        let source = CASES.get(i).map_or("", |c| c.1);
+        let source = cases().get(i).map_or("", |c| c.1);
         match load(source, &Point::new()) {
             Ok(c) => {
                 self.point = defaults(&c.params);
@@ -186,7 +186,7 @@ impl App {
         Request {
             seq: self.seq,
             case: self.case,
-            source: CASES.get(self.case).map_or("", |c| c.1),
+            source: cases().get(self.case).map_or("", |c| c.1),
             point: self.point.clone(),
             mode: self.mode,
         }
@@ -241,7 +241,7 @@ impl App {
         self.mark_scx();
         self.upload();
         crate::link::write(
-            CASES.get(self.case).map_or("", |c| c.0),
+            cases().get(self.case).map_or("", |c| c.0),
             &self.point,
             self.mode,
         );
@@ -252,7 +252,7 @@ impl App {
         if !self.beside {
             return;
         }
-        let (name, source) = CASES.get(self.case).copied().unwrap_or(("", ""));
+        let (name, source) = cases().get(self.case).copied().unwrap_or(("", ""));
         let ask = self.pairing.ask(self.seq);
         self.pins.ask(ask, name, source, &self.point, self.mode);
     }
@@ -350,9 +350,9 @@ impl App {
         ui.heading("scx case lab");
         let mut choose = None;
         egui::ComboBox::from_label("case")
-            .selected_text(CASES.get(self.case).map_or("", |c| c.0))
+            .selected_text(cases().get(self.case).map_or("", |c| c.0))
             .show_ui(ui, |ui| {
-                for (i, (name, _)) in CASES.iter().enumerate() {
+                for (i, (name, _)) in cases().iter().enumerate() {
                     if ui.selectable_label(i == self.case, *name).clicked() {
                         choose = Some(i);
                     }

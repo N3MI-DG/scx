@@ -1,5 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The viewer's program: a native window, or the page's canvas in the browser.
+// On Windows a released viewer is a window program: no console window beside it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use scx_lab_view::app::App;
 use scx_lab_view::render::DEPTH_BITS;
