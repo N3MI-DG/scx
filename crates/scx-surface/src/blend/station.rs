@@ -478,12 +478,13 @@ fn taper_bind(
 /// bending away from the wedge the face between the edge and the foot then lies behind the
 /// chord). `m_k` is read from the station's geometry, not the supports' sides (a held chamfer's
 /// sides are not part of its law: the same chamfer is asked by either side and either sense of
-/// a face): the wedge's turn about the spine, `w = sign((T_1 x T_2) . d)` with `T_k` each
-/// section's outgoing tangent at the spine's point ([`outgoing`]), and each section's traversal
-/// at its foot, the sense of its length's gradient `G_k` ([`held_lengths`]: along the section
-/// away from `c`, carried over a lead's seam by [`led_arc`]), put the wedge on the tangent `n_k
-/// x d`'s left for `w > 0`, so `m_1 = n_1 sign(w (n_1 x d) . G_1)` and `m_2 = n_2 sign(-w (n_2
-/// x d) . G_2)`; for two planes `m_k` is square to `e_k` towards the other foot.
+/// a face): the wedge's turn about the spine, the sign `w` of `(T_1 x T_2) . D` with `T_k` each
+/// section's outgoing unit tangent at the spine's point ([`outgoing`]) and `D` the unit
+/// heading, and each section's traversal at its foot, the sense of its length's gradient `G_k`
+/// ([`held_lengths`]: along the section away from `c`, carried over a lead's seam by
+/// [`led_arc`]), put the wedge on the tangent `n_k x D`'s left for `w > 0`, so `m_1 = n_1
+/// sign(w (n_1 x D) . G_1)` and `m_2 = n_2 sign(-w (n_2 x D) . G_2)`; for two planes `m_k` is
+/// square to `e_k` towards the other foot.
 ///
 /// The turn is the sections' at the spine, where they leave the edge, not the feet's chords
 /// `e_1 x e_2` (t2 1218zzEU: a unit round and a plane leaving it at 45 deg asked a quarter turn
@@ -491,9 +492,23 @@ fn taper_bind(
 /// turned both normals and read a clearance `+2` where the chord runs inside the round, which
 /// tapers at 0.3198). Nor the chord `e_k` for the traversal: after a straight lead the chord
 /// from `c` turns square to the foot's tangent well before the section does (t2 1218zzEJ: a lead
-/// 4 long and a unit round, at 1.9 rad round). `None` for asks not both positive, a missing jet
-/// or normal, and a turn or traversal not resolved (an outgoing tangent not read, the sections
-/// leaving the edge in line, a zero gradient): [`wedge_accepts`] refuses there.
+/// 4 long and a unit round, at 1.9 rad round).
+///
+/// The turn is dimensionless (`D` unit: t2 1218zzFG, the same station on a spine of speed
+/// 1.3e-12 read a turn of 9.2e-13 through `C'` itself) and its sign is kept wherever it is
+/// resolved, `|(T_1 x T_2) . D| > u_1 = e_1 + e_2 + 4 eps` with `e_k` the bound on each
+/// tangent's read ([`leaving`]). Within it the sections leave the edge in line: they turn by
+/// `s^2 (T_1 x T_2) + s^3 (T_1 x A_2 + A_1 x T_2) / 2` at arclength `s` (`A_k = kappa_k n_k`
+/// each section's curvature vector), and the second term's sign is the wedge's only at an
+/// established tangent run-out: that sign resolved (`u_2`, the curvatures' reads bounded
+/// alike) and agreeing with the wedge approaching it along the spine ([`approaching`]: a turn
+/// resolved on one side of the station, or the same on both). Where the faces are tangent all
+/// along, or the bend turns the wedge over from the side it approaches on (t2 1218zzFG: a
+/// round hole tangent to a plane, the wedge outside the round, which the bend alone puts
+/// inside it and full size accepted), there is no turn. `None` for asks not both positive, a
+/// missing jet or normal, and a turn or traversal not resolved (an outgoing tangent or its
+/// sense not read, the sections in line with no run-out, a zero gradient): [`wedge_accepts`]
+/// refuses there.
 fn wedge_read(
     blend: &Blend,
     t: f64,
@@ -520,17 +535,27 @@ fn wedge_read(
     let (p1, n1) = at(s1, k1)?;
     let (p2, n2) = at(s2, k2)?;
     let [(h1, g1), (h2, g2)] = held;
-    let ((t1, a1), (t2, a2)) = (outgoing(s1, t, c, d, k1)?, outgoing(s2, t, c, d, k2)?);
-    // the sections `c + s T_k + s^2 A_k / 2` turn by `s^2 (T_1 x T_2) + s^3 (T_1 x A_2 + A_1 x
-    // T_2) / 2`: the first where they leave the edge at an angle; where they leave it in line
-    // (the faces tangent along it, a crease running out) the second, the one that bends more
-    // keeping the wedge on its side; within the tangents' rounding of in line the first's sign
-    // is noise
-    let first = t1.cross(t2).dot(d);
-    let w = if first.abs() > 1e-12 {
+    let d = unit(d)?;
+    let legs = [
+        first_leg_of(s1, t, c, d, k1)?,
+        first_leg_of(s2, t, c, d, k2)?,
+    ];
+    let [q1, q2] = [outgoing(legs[0], c, d)?, outgoing(legs[1], c, d)?];
+    let (first, u1) = turn(q1, q2, d);
+    let w = if first.abs() > u1 {
         first
     } else {
-        (t1.cross(a2) + a1.cross(t2)).dot(d)
+        let second =
+            (q1.tangent.cross(q2.normal) * q2.bend + q1.normal.cross(q2.tangent) * q1.bend).dot(d);
+        let u2 = (q1.largest + q2.largest) * (2.0 * (q1.err + q2.err) + 16.0 * f64::EPSILON);
+        if !(second.abs() > u2) {
+            return None;
+        }
+        let from = approaching(blend, t, legs, ask[0] + ask[1])?;
+        if from.signum() != second.signum() {
+            return None;
+        }
+        second
     };
     let o1 = w * n1.cross(d).dot(g1);
     let o2 = -w * n2.cross(d).dot(g2);
@@ -546,44 +571,183 @@ fn wedge_read(
     })
 }
 
-/// The unit tangent with which the section of support `s` by the station's plane (through `c`,
-/// square to `d`) leaves the spine's point towards the foot at `uv` ([`wedge_read`]'s turn): on
-/// the surface its first leg runs on ([`first_leg`]: a lead's face, the earliest of a chain, or
-/// `s` itself), `n x d` with `n` that surface's normal at its point nearest `c` (the spine lies
-/// on it), sensed towards the leg's far end `X` (the section is read as a graph over its chord,
-/// [`section_arc`], so it leaves `c` with `T . (X - c) > 0`); on a plane the chord's direction.
-/// With it the section's curvature vector there, `A = kappa (d x T)`, `kappa = II(T, T) / ((d x
-/// T) . n)` (Meusnier: the section lies in the plane square to `d`), zero on a plane. `None`
-/// where the leg, the point, its normal or its curvature is not read, or `T . (X - c)` is
-/// zero. `// perf:` a closed-form nearest point per support on the analytic kinds (Newton from
-/// the leg's end on a NURBS face) at each read of the wedge, as the held lengths' quadrature is.
-fn outgoing(s: &super::Support, t: f64, c: Vec3, d: Vec3, uv: Point2) -> Option<(Vec3, Vec3)> {
-    let (surface, end, seed) = match s.lead().filter(|lead| lead.holds(t)) {
-        None => (s.surface(), s.surface().jet::<0>(uv, ABOVE).get(0, 0)?, uv),
-        Some(lead) => first_leg(lead, s.surface(), t, c, d, uv)?,
+/// `v` scaled to unit length, `None` where it has none.
+fn unit(v: Vec3) -> Option<Vec3> {
+    let len = v.length();
+    (len > 0.0 && vec_finite(v)).then(|| v * (1.0 / len))
+}
+
+/// The surface a section of support `s` leaves the spine's point on ([`first_leg`]: a lead's
+/// face, the earliest of a chain, or `s` itself), the far end of that leg (the seam's point or
+/// the foot at `uv`) and a seed on the surface near the spine's point.
+fn first_leg_of<'a>(
+    s: &'a super::Support,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: Point2,
+) -> Option<(&'a Surface, Vec3, Point2)> {
+    match s.lead().filter(|lead| lead.holds(t)) {
+        None => Some((s.surface(), s.surface().jet::<0>(uv, ABOVE).get(0, 0)?, uv)),
+        Some(lead) => first_leg(lead, s.surface(), t, c, d, uv),
+    }
+}
+
+/// The turn `(T_1 x T_2) . D` of two sections leaving the spine's point and the bound `u_1`
+/// its reads carry ([`wedge_read`]).
+fn turn(q1: Leaving, q2: Leaving, d: Vec3) -> (f64, f64) {
+    (
+        q1.tangent.cross(q2.tangent).dot(d),
+        q1.err + q2.err + 4.0 * f64::EPSILON,
+    )
+}
+
+/// The wedge's turn as the spine approaches the station at `t` where its sections leave the
+/// edge in line ([`wedge_read`]): the turn's sign read on the same legs (the surfaces the
+/// sections leave the edge on, sensed towards the same far ends) at stations `delta / |C'|`
+/// along the spine each way, `delta` `1e-6`, `1e-4` then `1e-2` of the asks' sum, the
+/// nearest resolved on each side. `Some` where it is resolved on one side only (a tangent
+/// run-out, the crease running out at the station) or alike on both (the faces turning
+/// tangent and back), `None` where no side resolves (the faces tangent all along: no wedge
+/// approaches) or the two sides differ (the turn passing through the station: no side is
+/// the wedge's). `// perf:` up to twelve tangent reads, only at a station whose sections
+/// leave the edge in line.
+fn approaching(
+    blend: &Blend,
+    t: f64,
+    legs: [(&Surface, Vec3, Point2); 2],
+    scale: f64,
+) -> Option<f64> {
+    let speed = heading(blend, t).1.length();
+    if !(speed > 0.0 && speed.is_finite()) {
+        return None;
+    }
+    let read = |t: f64| -> Option<f64> {
+        let (c, d) = heading(blend, t);
+        let d = unit(d)?;
+        let (first, u1) = turn(outgoing(legs[0], c, d)?, outgoing(legs[1], c, d)?, d);
+        (first.abs() > u1).then(|| first.signum())
     };
-    let e = end - c;
+    let side = |way: f64| {
+        [1e-6, 1e-4, 1e-2]
+            .iter()
+            .find_map(|k| read(t + way * k * scale / speed))
+    };
+    match (side(-1.0), side(1.0)) {
+        (Some(a), Some(b)) => (a == b).then_some(a),
+        (a, b) => a.or(b),
+    }
+}
+
+/// A section's start at the spine's point ([`leaving`], [`outgoing`]): the surface's unit
+/// normal `normal` at the point, the section's unit tangent `tangent` (`normal x D`), the
+/// normal curvature `bend` along it (the section's curvature vector `bend * normal`, Meusnier:
+/// the section lies in the plane square to `D`), the largest principal curvature's magnitude
+/// `largest`, and `err`, the bound on the tangent's read.
+#[derive(Clone, Copy, Debug)]
+struct Leaving {
+    normal: Vec3,
+    tangent: Vec3,
+    bend: f64,
+    largest: f64,
+    err: f64,
+}
+
+/// [`Leaving`] on `surface` at the spine's point `c` with unit heading `d`, unsensed. On a
+/// plane its normal crossed with the heading, a direction read to rounding (`8 eps`, not a
+/// chord of subtracted points: t2 1218zzFG); else at the surface's point nearest `c`
+/// (`point_near` from `seed`: closed form on the analytic kinds, Newton on NURBS), whose
+/// normal moves by `largest` times the distance it stands off `c` (the spine's point off the
+/// surface, its rounding or a fitted spine's error) and the rounding of reading it,
+/// `16 eps (1 + largest |c|)`, over `|n x D|`. `None` where the point, normal or curvature is
+/// not read or the heading is along the normal.
+fn leaving(surface: &Surface, c: Vec3, d: Vec3, seed: Point2) -> Option<Leaving> {
+    let eps = f64::EPSILON;
     if matches!(surface, Surface::Plane(_)) {
-        let len = e.length();
-        return (len > 0.0 && vec_finite(e)).then(|| (e * (1.0 / len), Vec3::new(0.0, 0.0, 0.0)));
+        let normal = Vec3::from(surface.normal(seed, ABOVE)?);
+        let t = normal.cross(d);
+        let len = t.length();
+        return (len > 0.0 && vec_finite(t)).then(|| Leaving {
+            normal,
+            tangent: t * (1.0 / len),
+            bend: 0.0,
+            largest: 0.0,
+            err: 8.0 * eps / len,
+        });
     }
     let mut budget = scx_num::budget::Budget::unlimited();
     let stop = scx_num::budget::Stop::new();
     let at = surface
         .point_near(Point3::ORIGIN + c, seed, &mut budget, &stop)
         .ok()??;
-    let n = Vec3::from(surface.normal(at, ABOVE)?);
-    let tangent = n.cross(d);
-    let sense = tangent.dot(e);
-    let len = tangent.length();
-    if !(sense != 0.0 && len > 0.0 && sense.is_finite()) {
+    let p = surface.jet::<0>(at, ABOVE).get(0, 0)?;
+    let normal = Vec3::from(surface.normal(at, ABOVE)?);
+    let t = normal.cross(d);
+    let len = t.length();
+    if !(len > 0.0 && vec_finite(t)) {
         return None;
     }
-    let tangent = tangent * (sense.signum() / len);
-    let across = d.cross(tangent);
-    let kappa = surface.normal_curvature(at, ABOVE, tangent)?.along / across.dot(n);
-    let bend = across * kappa;
-    vec_finite(bend).then_some((tangent, bend))
+    let tangent = t * (1.0 / len);
+    let curv = surface.normal_curvature(at, ABOVE, tangent)?;
+    let err =
+        (curv.largest * (p - c).length() + 16.0 * eps * (1.0 + curv.largest * c.length())) / len;
+    (curv.along.is_finite() && curv.largest.is_finite() && err.is_finite()).then_some(Leaving {
+        normal,
+        tangent,
+        bend: curv.along,
+        largest: curv.largest,
+        err,
+    })
+}
+
+/// The section's [`Leaving`] on its first leg `(surface, end, seed)` ([`first_leg_of`]), its
+/// tangent sensed towards the leg's far end `X` (the section is read as a graph over its chord,
+/// [`section_arc`], so it leaves `c` with `T . (X - c) > 0`): `None` where [`leaving`] is or
+/// the sense is not resolved, `|T . (X - c)|` within the tangent's bound times `|X - c|` and
+/// the rounding of the difference. `// perf:` a nearest point per support on curved faces at
+/// each read of the wedge, as the held lengths' quadrature is.
+fn outgoing((surface, end, seed): (&Surface, Vec3, Point2), c: Vec3, d: Vec3) -> Option<Leaving> {
+    let q = leaving(surface, c, d, seed)?;
+    let e = end - c;
+    let sense = q.tangent.dot(e);
+    let bound = q.err * e.length() + 4.0 * f64::EPSILON * (c.length() + e.length());
+    (sense.abs() > bound && sense.is_finite()).then(|| Leaving {
+        tangent: q.tangent * sense.signum(),
+        ..q
+    })
+}
+
+/// Whether the station at `t` is a known tangent run-out ([`wedge_accepts`]' zero-width end):
+/// the sections leave the spine's point in line (the turn of their unsensed tangents within
+/// its bound, [`turn`]) and a turn is resolved at a station near it along the spine on some
+/// side (the crease running out, read as [`approaching`] reads it, by magnitude: the feet at
+/// the spine's point sense no tangent). `false` where the faces are tangent all along, or a
+/// leg or tangent is not read.
+fn runs_out(blend: &Blend, t: f64, c: Vec3, d: Vec3, uv: [Point2; 2], scale: f64) -> bool {
+    let [s1, s2] = blend.supports();
+    let [k1, k2] = uv;
+    let Some(du) = unit(d) else {
+        return false;
+    };
+    let (Some(l1), Some(l2)) = (
+        first_leg_of(s1, t, c, du, k1),
+        first_leg_of(s2, t, c, du, k2),
+    ) else {
+        return false;
+    };
+    let in_line = |c: Vec3, d: Vec3| -> Option<bool> {
+        let d = unit(d)?;
+        let (first, u1) = turn(leaving(l1.0, c, d, l1.2)?, leaving(l2.0, c, d, l2.2)?, d);
+        Some(first.abs() <= u1)
+    };
+    let speed = d.length();
+    in_line(c, d) == Some(true)
+        && [-1.0, 1.0].iter().any(|way| {
+            [1e-6, 1e-4, 1e-2].iter().any(|k| {
+                let (c, d) = heading(blend, t + way * k * scale / speed);
+                in_line(c, d) == Some(false)
+            })
+        })
 }
 
 /// [`wedge_read`]'s answer.
@@ -603,15 +767,20 @@ struct Wedge {
 /// wrong branches apart: the distances' mirror root across the edge (a clearance `-d`), or a
 /// taper's root on the clear face with both feet across the edge. `false` where the wedge has
 /// no reading ([`wedge_read`]'s `None`: the turn or a traversal not resolved, the root's law
-/// not decided), but for the tangent limit, both feet within `tol` of the spine's point (the
-/// chamfer tapered to nothing where its faces turn tangent: the law holds with no sides).
+/// not decided), but for the zero-width end at a known tangent run-out ([`runs_out`]) with
+/// both held lengths, leads included, within `tol` of zero (the chamfer tapered to nothing
+/// where its faces turn tangent: the law holds with no sides). Feet near the spine's point
+/// alone are no such end: a missing jet, a lead or a traversal not read leave it `None` too
+/// (t2 1218zzFG).
 ///
 /// `tol` is the rounding of the rows the root solves, not a modelling tolerance: Newton
 /// settles a held chamfer at its residual (`Settle::Residual`), whose rows are differences of
 /// points of size up to `|c| + d_1 + d_2`, each rounded to `eps` of that; `2^10 eps` of it
 /// covers their accumulation over the rows and the lengths' sums (the quadrature's error is
-/// the same function on both sides of each row, so it does not enter), and stays below the
-/// default 1e-5 mm zone for parts to 4e7 mm.
+/// the same function on both sides of each row, so it does not enter). It grants clearance,
+/// so it is bounded by the net's accuracy ([`crate::health::NET_TOL`], a tenth of the default
+/// zone; t2 1218zzFG: at `|c| = 1e8` the rounding's bound alone is 2.27e-5): past it a
+/// clearance or length is held to that accuracy, and a root that misses it is refused.
 fn wedge_accepts(
     blend: &Blend,
     t: f64,
@@ -624,19 +793,20 @@ fn wedge_accepts(
         return false;
     };
     let (d1, d2) = (d1.mm(), d2.mm());
-    let tol = 1024.0 * f64::EPSILON * (c.length() + d1 + d2);
+    let tol = (1024.0 * f64::EPSILON * (c.length() + d1 + d2)).min(crate::health::NET_TOL);
     let Some(w) = wedge_read(blend, t, c, d, uv, held) else {
-        // the tangent limit: tapered to nothing, both feet on the spine's point, the law holds
-        // whatever the wedge's sides (no chord, no clearance to read)
+        // the zero-width end: tapered to nothing at a known tangent run-out, both held
+        // lengths (leads included) gone to zero; the law holds whatever the wedge's sides
         let [s1, s2] = blend.supports();
-        let on_spine = |s: &super::Support, uv: Point2| {
+        let [(h1, _), (h2, _)] = held;
+        let [k1, k2] = uv;
+        let gone = |s: &super::Support, uv: Point2, h: f64| {
             s.surface()
                 .jet::<0>(uv, ABOVE)
                 .get(0, 0)
-                .is_some_and(|p| (p - c).length() <= tol)
+                .is_some_and(|p| ((p - c).length() + h).abs() <= tol)
         };
-        let [k1, k2] = uv;
-        return on_spine(s1, k1) && on_spine(s2, k2);
+        return gone(s1, k1, h1) && gone(s2, k2, h2) && runs_out(blend, t, c, d, uv, d1 + d2);
     };
     let [l1, l2] = w.len;
     let clear = w.gap.iter().all(|g| *g >= -tol);

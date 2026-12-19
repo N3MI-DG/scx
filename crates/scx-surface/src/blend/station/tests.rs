@@ -906,6 +906,51 @@ fn a_held_chamfer_asked_past_its_wedge_tapers_on_the_face_it_touches() {
 #[test]
 fn a_held_chamfer_s_wedge_turns_as_its_sections_leave_the_edge() {
     use core::f64::consts::FRAC_PI_2;
+
+    let cases = [
+        (0.99, FRAC_PI_2, Some(0.319_771)),
+        (1.0, FRAC_PI_2, Some(0.322_435)),
+        (1.0, 1.570_796_013_753_845_7, Some(0.322_435)),
+        (1.01, FRAC_PI_2, None),
+    ];
+    for (a, quarter, want) in cases {
+        let fractions = [1.0, 0.32].map(|seed| {
+            let fraction = round_and_plane(a, quarter, 1.0, seed)
+                .unwrap_or_else(|e| panic!("{a} {seed}: {e}"));
+            assert!(fraction < 0.99, "{a} {seed}: full size {fraction}");
+            if let Some(want) = want {
+                assert!((fraction - want).abs() <= 1e-6, "{a} {seed}: {fraction}");
+            }
+            fraction
+        });
+        assert!(
+            (fractions[0] - fractions[1]).abs() <= 1e-12,
+            "{a}: {fractions:?}"
+        );
+    }
+}
+
+/// t2 1218zzEU's fixture ([`a_held_chamfer_s_wedge_turns_as_its_sections_leave_the_edge`]): the
+/// unit cylinder about `Z` (frame X along `+Y`, forward), the spine `Line::new(c, Z * speed)`
+/// from `c = (1, 0, 0)`, the plane through `c` and `c + v`, `v = (a, -1, 0)`, square to `u x Z`
+/// (`u` along `v`), asked `(quarter, |v|)`, from the seed fraction `seed` (the cylinder's foot at
+/// `((seed - 1) pi / 2, 0)`, the plane's at `((seed - 1) |v|, 0)`) at `t = 0`: the plane's foot's
+/// fraction `|F_2 - c| / |v|` where both arms agree on the feet, else the error of either.
+fn round_and_plane(a: f64, quarter: f64, speed: f64, seed: f64) -> Result<f64, String> {
+    match round_and_plane_arms(a, quarter, speed, seed) {
+        [Ok(sampled), Ok(proved)] if sampled == proved => Ok(sampled),
+        arms => Err(format!("{arms:?}")),
+    }
+}
+
+/// [`round_and_plane`]'s fraction in each arm, sampled then proved.
+fn round_and_plane_arms(
+    a: f64,
+    quarter: f64,
+    speed: f64,
+    seed: f64,
+) -> [Result<f64, super::super::StationError>; 2] {
+    use core::f64::consts::FRAC_PI_2;
     use scx_num::frame::Sense;
 
     use crate::Cylinder;
@@ -914,52 +959,82 @@ fn a_held_chamfer_s_wedge_turns_as_its_sections_leave_the_edge() {
     let c = Point3::new(1.0, 0.0, 0.0);
     let f = Frame::new(Point3::ORIGIN, z, Vec3::new(0.0, 1.0, 0.0)).unwrap();
     let cyl = Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap();
-    let spine = Curve::Line(Line::new(c, z).unwrap());
-    let cases = [
-        (0.99, FRAC_PI_2, Some(0.319_771)),
-        (1.0, FRAC_PI_2, Some(0.322_435)),
-        (1.0, 1.570_796_013_753_845_7, Some(0.322_435)),
-        (1.01, FRAC_PI_2, None),
+    let spine = Curve::Line(Line::new(c, z * speed).unwrap());
+    let v = Vec3::new(a, -1.0, 0.0);
+    let reach = v.length();
+    let u = v * (1.0 / reach);
+    let plane = Surface::Plane(Plane::new(Frame::new(c + v, u.cross(z), u).unwrap()));
+    let b = Blend::new(
+        [
+            Support::new(Arc::new(Surface::Cylinder(cyl)), Side::Front, rail()),
+            Support::new(Arc::new(plane), Side::Front, rail()),
+        ],
+        spine,
+        Size::Chords([Length::from_mm(quarter), Length::from_mm(reach)]),
+        Section::Chord,
+    )
+    .unwrap();
+    let at = [
+        Point2::new((seed - 1.0) * FRAC_PI_2, 0.0),
+        Point2::new((seed - 1.0) * reach, 0.0),
     ];
-    for (a, quarter, want) in cases {
-        let v = Vec3::new(a, -1.0, 0.0);
-        let reach = v.length();
-        let u = v * (1.0 / reach);
-        let plane = Surface::Plane(Plane::new(Frame::new(c + v, u.cross(z), u).unwrap()));
-        let b = Blend::new(
-            [
-                Support::new(Arc::new(Surface::Cylinder(cyl)), Side::Front, rail()),
-                Support::new(Arc::new(plane), Side::Front, rail()),
-            ],
-            spine.clone(),
-            Size::Chords([Length::from_mm(quarter), Length::from_mm(reach)]),
-            Section::Chord,
-        )
-        .unwrap();
-        let mut fractions = vec![];
-        for seed in [1.0, 0.32] {
-            let at = [
-                Point2::new((seed - 1.0) * FRAC_PI_2, 0.0),
-                Point2::new((seed - 1.0) * reach, 0.0),
-            ];
-            let sampled = b
-                .feet_from(0.0, at)
-                .unwrap_or_else(|e| panic!("{a} {seed}: {e:?}"));
-            let proved = b
-                .station_from(0.0, at)
-                .unwrap_or_else(|e| panic!("{a} {seed}: {e:?}"));
-            assert_eq!(proved.feet(), sampled.feet, "{a} {seed}");
-            let fraction = (sampled.feet[1] - c).length() / reach;
-            assert!(fraction < 0.99, "{a} {seed}: full size {fraction}");
-            if let Some(want) = want {
-                assert!((fraction - want).abs() <= 1e-6, "{a} {seed}: {fraction}");
-            }
-            fractions.push(fraction);
+    [
+        b.feet_from(0.0, at).map(|n| n.feet[1]),
+        b.station_from(0.0, at).map(|s| s.feet()[1]),
+    ]
+    .map(|f| f.map(|f| (f - c).length() / reach))
+}
+
+/// Row PF5703 (t2 1218zzFG): the wedge's turn is read in the heading's direction alone and
+/// its sign kept wherever its reads resolve it. On the 45 deg fixture at `a = 0.99` with the
+/// quadrature's ask, a spine of speed 1.3e-12 read a turn of 9.2e-13 through `C'` itself, took
+/// the sections' bend for it, turned both normals and stood full size from seed 1 (a
+/// clearance of -2 through the round; seed 0.32 was `Undecided`); and at speed 1 with `a =
+/// 2^-41` the turn, -4.6e-13, was under the fixed in-line bound and full size was accepted
+/// the same way. Both seeds taper, both arms: at 0.319771 on the slow spine, and short of
+/// full size at `a = 2^-41` (its taper, about `0.357 a`, is under the rounding of the feet:
+/// a root within `1e-6` of the edge, or refused).
+#[test]
+fn a_held_chamfer_s_wedge_turn_is_kept_wherever_it_is_resolved() {
+    let quarter = 1.570_796_013_753_845_7;
+    for seed in [1.0, 0.32] {
+        let slow = round_and_plane(0.99, quarter, 1.3e-12, seed).unwrap();
+        assert!((slow - 0.319_771).abs() <= 1e-6, "{seed}: {slow}");
+        for arm in round_and_plane_arms(2f64.powi(-41), quarter, 1.0, seed) {
+            assert!(arm.as_ref().map_or(true, |f| *f <= 1e-6), "{seed}: {arm:?}");
+        }
+    }
+}
+
+/// Row PF5703 (t2 1218zzFG, ruling D75 b): the run-out's limit is the taper's, from the side
+/// the wedge approaches on. The 45 deg fixture with the plane turned towards the round's
+/// tangent plane, `a` down to 0: the wedge outside the round narrows to its tangent plane and
+/// the chamfer tapers with it, its fraction `0.3566 a` to first order, the same from either
+/// seed in both arms; at `a = 0` the faces are tangent all along the spine, no wedge
+/// approaches and the sections' bend alone (which puts the wedge inside the round) decides
+/// nothing: `Undecided` in both arms from either seed, where full size was accepted.
+#[test]
+fn a_held_chamfer_tapers_to_nothing_as_its_faces_turn_tangent() {
+    use super::super::StationError;
+
+    let quarter = 1.570_796_013_753_845_7;
+    for a in [0.1, 1e-2, 1e-4] {
+        let fractions = [1.0, 0.32].map(|seed| round_and_plane(a, quarter, 1.0, seed).unwrap());
+        for f in fractions {
+            assert!((f / a - 0.3566).abs() <= 2e-3, "{a}: {fractions:?}");
         }
         assert!(
             (fractions[0] - fractions[1]).abs() <= 1e-12,
             "{a}: {fractions:?}"
         );
+    }
+    for seed in [1.0, 0.32] {
+        for arm in round_and_plane_arms(0.0, quarter, 1.0, seed) {
+            assert!(
+                matches!(arm, Err(StationError::Undecided { residual: None, .. })),
+                "{seed}: {arm:?}"
+            );
+        }
     }
 }
 
