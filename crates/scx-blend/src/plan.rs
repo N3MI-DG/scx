@@ -1681,17 +1681,16 @@ fn capped_at_end(
 /// `v` where the chain ends (no other run's edge meets `v`), is cut by the end faces there:
 /// no edge continues the round's edge at `v` along a crease ([`unasked_run_on`]: only smooth
 /// seams leave `v` that way, which the pin's `continuing_edges` passes as tangential), so the
-/// End is on the end face, and the rail runs past its end face onto a face beyond that
-/// continues it smoothly ([`past_end_faces`]). The pin's End on the end face runs the round
-/// on straight past `v`, its rails on their supports continued, and the end faces cut it
-/// where it leaves the material; nothing rolls on (a later round of the upright a setback
-/// corner leaves sharp, whose rails cross the patch's smooth joins above its cusp).
-#[allow(clippy::too_many_arguments)]
+/// End is on the end face, and this rail itself crosses onto its own face beyond, which
+/// continues its own end face smoothly ([`own_beyond_continues`]). The pin's End on the end
+/// face runs the round on straight past `v`, its rails on their supports continued, and the
+/// end faces cut it where it leaves the material; nothing rolls on (a later round of the
+/// upright a setback corner leaves sharp, whose rails cross the patch's smooth joins above
+/// its cusp).
 fn cut_by_end_faces(
     body: &Brep,
     runs: &[Run],
     run: &Run,
-    ls: &[Leave],
     l: &Leave,
     v: VertexId,
     budget: &mut Budget,
@@ -1721,7 +1720,82 @@ fn cut_by_end_faces(
     {
         return Ok(false);
     }
-    past_end_faces(body, run, ls, l, v, budget, stop)
+    own_beyond_continues(
+        body,
+        run.edge(),
+        run.faces(),
+        l.rail(),
+        l.onto(),
+        v,
+        budget,
+        stop,
+    )
+}
+
+/// Row `PF5638` (t2 1218zzB9b): whether rail `rail` of the round on `e` (supports `supports`,
+/// the rails in their order), leaving onto `onto` at `e`'s end vertex `v`, crosses onto its
+/// own face beyond: `onto` is neither a support nor one of the end faces round `v`
+/// ([`crate::corner::faces_round`], from rail 0's side to rail 1's), it shares one edge with
+/// the end face on this rail's side (the first for rail 0, the last for rail 1), lies on
+/// another surface, and continues that end face smoothly across that edge, to the pin's
+/// tangency (its walk past tangent edges round the vertex, `make_nx1_corner_topology`), read
+/// at the edge's middle. Unlike [`past_end_faces`] (rows `BL16-cove`, `PF953`), it never
+/// takes the other rail's join for this rail's (a rail onto its own end face is not past it),
+/// and it reads the join with two end faces as with one (no topology-only answer).
+#[allow(clippy::too_many_arguments)]
+fn own_beyond_continues(
+    body: &Brep,
+    e: EdgeId,
+    supports: [FaceId; 2],
+    rail: usize,
+    onto: FaceId,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(false);
+    };
+    let others: Vec<EdgeId> = vertex
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&x| x != e)
+        .collect();
+    let Some((round, _)) = crate::corner::faces_round(body, &others, supports) else {
+        return Ok(false);
+    };
+    if round.contains(&onto) || supports.contains(&onto) {
+        return Ok(false);
+    }
+    let own = match rail {
+        0 => round.first(),
+        1 => round.last(),
+        _ => None,
+    };
+    let Some(&own) = own else {
+        return Ok(false);
+    };
+    let Some(x) = crate::corner::shared_edge(body, own, onto) else {
+        return Ok(false);
+    };
+    // a face beyond on the end face's own surface is a split of it, not a face that cuts
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    if surface(own) == surface(onto) {
+        return Ok(false);
+    }
+    let Some(EdgeShape::Curve { interval, .. }) = body.edge(x).map(scx_brep::Edge::shape) else {
+        return Ok(false);
+    };
+    match read(body, x, interval.mid(), budget, stop) {
+        Ok(r) => {
+            let ([n0, n1], [b0, b1]) = (r.n, r.into);
+            let sin = crate::corner::PIN_TANGENCY_SIN * n0.length() * n1.length();
+            Ok(n0.cross(n1).length() <= sin && b0.dot(b1) <= 0.0)
+        }
+        Err(TraceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+        Err(TraceError::Stopped) => Err(PlanError::Stopped),
+        Err(_) => Ok(false),
+    }
 }
 
 /// Whether edge `o`, run on into at `v`, runs on smoothly at its other end into an asked
@@ -3473,7 +3547,6 @@ fn plan_body(
                                             body,
                                             t.runs(),
                                             run,
-                                            &ls,
                                             l,
                                             v,
                                             budget,
@@ -7046,5 +7119,224 @@ mod tests {
         assert!(!within_cap(0.5, Some(-0.47), tol));
         assert!(!within_cap(-0.01, Some(0.01), tol));
         assert!(!within_cap(0.0245, None, tol));
+    }
+
+    /// The body `polyhedron` makes of `corners` and `rings`, for the end-face tests.
+    fn made_polyhedron(corners: &[Point3], rings: &[Vec<usize>]) -> scx_brep::Brep {
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_make::polyhedron(corners, rings, &mut cx).unwrap().body
+    }
+
+    /// The cube `[0, 20]^3` as a polyhedron, corners numbered x + 2 y + 4 z.
+    fn cube20() -> (Vec<Point3>, Vec<Vec<usize>>) {
+        let c = (0..8)
+            .map(|i: u32| {
+                let bit = |b: u32| f64::from(i >> b & 1) * 20.0;
+                Point3::new(bit(0), bit(1), bit(2))
+            })
+            .collect();
+        let rings = vec![
+            vec![0, 2, 3, 1],
+            vec![4, 5, 7, 6],
+            vec![0, 1, 5, 4],
+            vec![2, 6, 7, 3],
+            vec![0, 4, 6, 2],
+            vec![1, 3, 7, 5],
+        ];
+        (c, rings)
+    }
+
+    fn edge_between(body: &scx_brep::Brep, a: Point3, b: Point3) -> EdgeId {
+        let near = |x: Point3, y: Point3| (x - y).length() < 1e-7;
+        body.edges()
+            .find(|e| {
+                let [s, t] = [e.start().point(), e.end().point()];
+                (near(s, a) && near(t, b)) || (near(s, b) && near(t, a))
+            })
+            .map(scx_brep::Edge::id)
+            .unwrap()
+    }
+
+    /// The face on edge `e` of `body` other than `other`.
+    fn face_with(body: &scx_brep::Brep, e: EdgeId, other: scx_brep::FaceId) -> scx_brep::FaceId {
+        body.edge(e)
+            .unwrap()
+            .fins()
+            .map(|f| f.face)
+            .find(|&f| f != other)
+            .unwrap()
+    }
+
+    /// The upright `(20, 20, 0)`-`(20, 20, 20)` of `body`, its vertex at the top, its faces
+    /// in fin order (the rails' order) and the other edges at the vertex.
+    fn upright(
+        body: &scx_brep::Brep,
+    ) -> (
+        EdgeId,
+        scx_brep::VertexId,
+        [scx_brep::FaceId; 2],
+        Vec<EdgeId>,
+    ) {
+        let top = Point3::new(20.0, 20.0, 20.0);
+        let e = edge_between(body, Point3::new(20.0, 20.0, 0.0), top);
+        let v = body
+            .vertices()
+            .find(|x| (x.point() - top).length() < 1e-7)
+            .unwrap();
+        let faces: Vec<_> = body.edge(e).unwrap().fins().map(|f| f.face).collect();
+        let others = v
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|&x| x != e)
+            .collect();
+        (e, v.id(), [faces[0], faces[1]], others)
+    }
+
+    /// Row `PF5638` (t2 1218zzB9b, negative control): an End of two end faces (three other
+    /// edges at the vertex), each meeting its face beyond along a crease. The cube's top
+    /// corner cut by the plane `z = 20 - (x - y) / 2` over `x > y`: the end faces round the
+    /// upright's top are the top `T` (on `y = 20`'s side) and the cut `G` (on `x = 20`'s),
+    /// with the ridge between; past `T` lies the wall `x = 0`, past `G` the wall `y = 0`,
+    /// both at right angles. [`crate::corner::end_chain`] takes either (the topology-only
+    /// answer of [`super::past_end_faces`] with three other edges), but neither rail crosses
+    /// onto a face that continues its own end face, nor onto the other end face's.
+    #[test]
+    fn a_creased_face_beyond_a_two_face_end_does_not_cut_the_round() {
+        let (mut c, _) = cube20();
+        c[5] = Point3::new(20.0, 0.0, 10.0);
+        let rings = vec![
+            vec![0, 2, 3, 1],
+            vec![0, 1, 5, 4],
+            vec![1, 3, 7, 5],
+            vec![3, 2, 6, 7],
+            vec![2, 0, 4, 6],
+            vec![4, 7, 6],
+            vec![4, 5, 7],
+        ];
+        let body = made_polyhedron(&c, &rings);
+        let (e, v, supports, others) = upright(&body);
+        assert_eq!(others.len(), 3);
+        let (round, _) = crate::corner::faces_round(&body, &others, supports).unwrap();
+        assert_eq!(round.len(), 2);
+        let corner = Point3::new(20.0, 20.0, 20.0);
+        // the top T along y = 20, the cut G along x = 20, and the wall beyond each
+        let off = |x: EdgeId| face_with(&body, x, supports[0]);
+        let not_support = |x: EdgeId| {
+            let f = off(x);
+            if supports.contains(&f) {
+                face_with(&body, x, f)
+            } else {
+                f
+            }
+        };
+        let t = not_support(edge_between(&body, corner, Point3::new(0.0, 20.0, 20.0)));
+        let g = not_support(edge_between(&body, corner, Point3::new(20.0, 0.0, 10.0)));
+        assert!(round.contains(&t) && round.contains(&g) && t != g);
+        let top_left = Point3::new(0.0, 0.0, 20.0);
+        let x0 = face_with(
+            &body,
+            edge_between(&body, top_left, Point3::new(0.0, 20.0, 20.0)),
+            t,
+        );
+        let y0 = face_with(
+            &body,
+            edge_between(&body, top_left, Point3::new(20.0, 0.0, 10.0)),
+            g,
+        );
+        let rail_of = |f: scx_brep::FaceId| usize::from(round.first() != Some(&f));
+        let (rt, rg) = (rail_of(t), rail_of(g));
+        assert_ne!(rt, rg);
+        // the topology alone takes each rail past its end face
+        let mut onto = [t, g];
+        onto[rt] = x0;
+        onto[rg] = g;
+        assert!(crate::corner::end_chain(&body, &others, supports, onto).is_some());
+        let mut onto = [t, g];
+        onto[rg] = y0;
+        onto[rt] = t;
+        assert!(crate::corner::end_chain(&body, &others, supports, onto).is_some());
+        let (mut budget, stop) = (Budget::new(50_000_000), Stop::new());
+        let mut cuts = |rail, face| {
+            super::own_beyond_continues(&body, e, supports, rail, face, v, &mut budget, &stop)
+                .unwrap()
+        };
+        // a crease to each rail's own face beyond, the other rail's face beyond (no edge
+        // with this rail's end face), and the end faces and supports themselves
+        assert!(!cuts(rt, x0));
+        assert!(!cuts(rg, y0));
+        assert!(!cuts(rt, y0));
+        assert!(!cuts(rg, x0));
+        for f in [t, g, supports[0], supports[1]] {
+            assert!(!cuts(rt, f) && !cuts(rg, f));
+        }
+    }
+
+    /// Row `PF5638` (t2 1218zzB9b, the asymmetric pair and its positive control): one end
+    /// face, the cube's top `T` at the upright's top corner, whose far edge `x = 0` is
+    /// rounded (r 3), so `T` runs on smoothly into the round `R`. A rail onto `R` crosses onto
+    /// its own face beyond, which continues `T`: it is cut. A rail onto `T` itself is on its
+    /// end face, not past it, though [`crate::corner::end_chain`] chains `[T, R]` with the
+    /// other rail onto `R` (the join [`super::past_end_faces`] reads for either rail there):
+    /// it does not borrow the other rail's join. Onto the wall `y = 0`, past `T` along a
+    /// crease, nothing is cut.
+    #[test]
+    fn a_rail_onto_its_end_face_does_not_borrow_the_other_rail_s_join() {
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        let (c, rings) = cube20();
+        let cube = made_polyhedron(&c, &rings);
+        let far = edge_between(
+            &cube,
+            Point3::new(0.0, 0.0, 20.0),
+            Point3::new(0.0, 20.0, 20.0),
+        );
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [crate::BlendAsk {
+            edges: vec![far],
+            size: crate::Size::Radius(Length::from_mm(3.0)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let body = crate::blend(&cube, &asks, &mut cx).unwrap().done.body;
+        let (e, v, supports, others) = upright(&body);
+        assert_eq!(others.len(), 2);
+        let (round, _) = crate::corner::faces_round(&body, &others, supports).unwrap();
+        let [t] = round[..] else { panic!("{round:?}") };
+        let joined = edge_between(
+            &body,
+            Point3::new(3.0, 0.0, 20.0),
+            Point3::new(3.0, 20.0, 20.0),
+        );
+        let r = face_with(&body, joined, t);
+        assert!(!matches!(
+            body.face(r).unwrap().surface(),
+            scx_surface::Surface::Plane(_)
+        ));
+        let y0 = face_with(
+            &body,
+            edge_between(
+                &body,
+                Point3::new(3.0, 0.0, 20.0),
+                Point3::new(20.0, 0.0, 20.0),
+            ),
+            t,
+        );
+        let (mut budget, stop) = (Budget::new(50_000_000), Stop::new());
+        for rail in [0, 1] {
+            // the pair: this rail onto T, the other onto R, chained by the topology
+            let mut onto = [r; 2];
+            onto[rail] = t;
+            assert!(crate::corner::end_chain(&body, &others, supports, onto).is_some());
+            let mut cuts = |face| {
+                super::own_beyond_continues(&body, e, supports, rail, face, v, &mut budget, &stop)
+                    .unwrap()
+            };
+            assert!(!cuts(t), "rail {rail} onto its end face");
+            assert!(cuts(r), "rail {rail} onto R");
+            assert!(!cuts(y0), "rail {rail} past a crease");
+        }
     }
 }

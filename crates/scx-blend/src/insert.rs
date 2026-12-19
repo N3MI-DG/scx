@@ -1699,42 +1699,56 @@ pub fn blend_with(
     };
     // the corner styles resolved on the body as given, before any pass splits it (row PF5508)
     corner_picks_checked(body, asks, opts)?;
+    let doc = *cx.doc;
     blend_given(body, asks, opts, cx)
-        .map(|mut made| {
-            made.done.body = cut_off_flat_corners(body, made.done.body, *cx.doc);
-            made
-        })
         .map_err(|refused| cap_refused_as_too_large(body, asks, refused, cx))
         .map_err(|refused| match opts.named_fit {
             crate::NamedFit::Built => fit_named_if_built(body, asks, opts, refused, cx),
             crate::NamedFit::Estimated => refused,
         })
+        .and_then(|mut made| {
+            made.done.body = cut_off_flat_corners(body, made.done.body, doc)?;
+            Ok(made)
+        })
 }
 
-/// Row `PF5638`: `out` with the surface of each face the blend trimmed (its region in uv not
-/// the one it had in `body`) that now leaves out a flat corner of that surface (no normal
-/// there, [`scx_surface::flat_corners`]) restricted to the face's enclosure in uv: a setback
-/// fill's cusp face whose cusp a later round cut off keeps its corner on its surface, which the
-/// check reads whole (as the pin's `Surface::flat_corners` does), though no point of the face
-/// is there. The restriction is a split of the same surface, so the face, its pcurves and its
-/// points are unchanged. A face whose restriction keeps or makes a flat corner, or that the
-/// surface refuses, stays as it is.
+/// Row `PF5638`: `out` with the surface of each face the blend cut off a flat corner of
+/// (a corner of the surface's domain with no normal, [`scx_surface::flat_corner_params`])
+/// restricted to the face's enclosure in uv. A setback fill's cusp face reaches its cusp, a
+/// flat corner the check accepts at the face's vertex (D61); a later round that cuts the cusp
+/// away leaves the corner on the surface, which the check reads whole (as the pin's
+/// `Surface::flat_corners` does), though no point of the face is there.
+///
+/// Only that face is edited (t2 1218zzB9b): a face of `body` on the same surface, whose
+/// enclosure held a flat corner there and holds none now; its surface is restricted with the
+/// direct factors only where the piece is proved to stand within the resolution's
+/// approximation tolerance of the source ([`restricted_within`]). A restriction past that
+/// bound (a heavy weight beside a cut, t2's witness), refused, or keeping or making a flat
+/// corner leaves the face as it is, for the check to report. A draft that does not finish is
+/// refused ([`InsertError::Finish`]), never reported as repaired.
 // perf: four first-order jets for each NURBS face the blend trimmed, every blend
-fn cut_off_flat_corners(body: &Brep, out: Brep, doc: scx_brep::Document) -> Brep {
+fn cut_off_flat_corners(
+    body: &Brep,
+    out: Brep,
+    doc: scx_brep::Document,
+) -> Result<Brep, InsertError> {
     let mut cut = Vec::new();
+    let allow = out.resolution().approx().mm();
     for f in out.faces() {
-        if !matches!(f.surface(), Surface::Nurbs(_))
-            || body
-                .face(f.id())
-                .is_some_and(|was| was.uv_extent() == f.uv_extent())
-        {
+        let Surface::Nurbs(net) = f.surface() else {
+            continue;
+        };
+        let Some(was) = body.face(f.id()) else {
+            continue;
+        };
+        let corners = scx_surface::flat_corner_params(f.surface());
+        if was.surface() != f.surface() || was.uv_extent() == f.uv_extent() {
             continue;
         }
-        let corners = scx_surface::flat_corner_params(f.surface());
         // the enclosure within the surface's domain (a NURBS surface's is its knots' box)
         let dom = f.surface().domain();
-        let (ParamDomain::Bounded(u), ParamDomain::Bounded(v), Some(enclosure)) =
-            (dom.u, dom.v, f.uv_enclosure())
+        let (ParamDomain::Bounded(u), ParamDomain::Bounded(v), Some(enclosure), Some(before)) =
+            (dom.u, dom.v, f.uv_enclosure(), was.uv_enclosure())
         else {
             continue;
         };
@@ -1742,24 +1756,72 @@ fn cut_off_flat_corners(body: &Brep, out: Brep, doc: scx_brep::Document) -> Brep
         else {
             continue;
         };
-        if corners.is_empty() || corners.iter().any(|&c| within.contains_point(c, 0.0)) {
+        let held = corners.iter().any(|&c| before.contains_point(c, 0.0));
+        if !held || corners.iter().any(|&c| within.contains_point(c, 0.0)) {
             continue;
         }
-        let Ok(kept) = f.surface().restrict(within) else {
+        let Some(piece) = restricted_within(net, &within, allow) else {
             continue;
         };
+        let kept = Surface::Nurbs(Arc::new(piece));
         if scx_surface::flat_corner_params(&kept).is_empty() {
             cut.push((f.id(), kept));
         }
     }
     if cut.is_empty() {
-        return out;
+        return Ok(out);
     }
     let mut draft = out.edit();
     for (id, kept) in cut {
         draft.edit_face(id, |rec| rec.surface = kept);
     }
-    draft.finish(&doc).map_or(out, |(b, _)| b)
+    draft
+        .finish(&doc)
+        .map(|(b, _)| b)
+        .map_err(|u| InsertError::Finish(Box::new(u.cause)))
+}
+
+/// Row `PF5638` (t2 1218zzB9b, PF1828): `net` restricted to `within` with the direct factors
+/// ([`scx_nurbs_surface::NurbsSurface::restrict_direct`], the pin's `rechart::chart::restricted`),
+/// where an a-priori bound on how far any point of the piece stands from the source's point
+/// at the same parameters is at most `allow`; `None` past it or where the restriction is
+/// refused. Each cut inserts its knot up to the degree, one level of convex combinations of
+/// the homogeneous points `(w P, w)` per insertion (two cuts a direction at most); a level
+/// adds at most three roundings of the largest homogeneous coordinate, and convex
+/// combinations carry no error over, so after `n` levels the homogeneous points are within
+/// `gamma(3 n)` of `w_max |P|_max` and `w_max`, and the point, their quotient over a weight
+/// of at least `w_min`, within `2 gamma(3 n) (w_max / w_min) |P|_max`. A polynomial net (or
+/// weights equal to an ulp, a setback fill's cusp face) has the ratio 1; t2's heavy weight
+/// beside a cut (`2^54`) puts the bound past any tolerance, where `Surface::restrict`'s
+/// complementary factors had shifted a point by 0.0799 mm.
+fn restricted_within(
+    net: &scx_nurbs_surface::NurbsSurface<3>,
+    within: &scx_num::extent2d::Extent2d,
+    allow: f64,
+) -> Option<scx_nurbs_surface::NurbsSurface<3>> {
+    let ratio = net.weights().map_or(Some(1.0), |w| {
+        let (lo, hi) = w
+            .points()
+            .iter()
+            .fold((f64::INFINITY, 0.0_f64), |(lo, hi), &x| {
+                (lo.min(x), hi.max(x))
+            });
+        (lo > 0.0).then(|| hi / lo)
+    })?;
+    let size = net
+        .points()
+        .points()
+        .iter()
+        .map(|p| p.iter().map(|x| x * x).sum::<f64>().sqrt())
+        .fold(0.0_f64, f64::max);
+    let levels = 2
+        * (net.degree(scx_nurbs_surface::ParamAxis::U)
+            + net.degree(scx_nurbs_surface::ParamAxis::V));
+    let bound = 2.0 * scx_num::certified::gamma(3 * levels) * ratio * size;
+    if bound.is_nan() || bound > allow {
+        return None;
+    }
+    net.restrict_direct(within).ok()
 }
 
 /// A blend refused in the end as a rail off its face whose end face is not its cap (row
@@ -23751,6 +23813,74 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// Row `PF5638` (t2 1218zzB9b, weighted regression): t2's bilinear net on U knots
+    /// `[-1, -1, 0, 0]`, V knots `[0, 0, 1, 1]`, rows `(0,0,0), (1,0,0)` and `(2,0,0), (2,1,0)`,
+    /// restricted to `[u0, 0] x [0, 1]` a few ulps from the heavy weight's end. With the weight
+    /// `2^54` (or `2^40`) beside the cut the bound is past the approximation tolerance and
+    /// the face is left alone (`Surface::restrict` had moved the point at `(u0, 0.5)` by
+    /// 0.0799 mm); with weights equal to an ulp (a setback fill's cusp face) the piece is
+    /// taken, and its points are the source's at t2's witness and the box's corners.
+    #[test]
+    fn a_restriction_beside_a_heavy_weight_is_not_taken() {
+        use scx_num::extent2d::Extent2d;
+        use scx_num::fmath::powi;
+        use scx_num::vector2d::Point2;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let allow = scx_num::units::Resolution::DEFAULT.approx().mm();
+        let knots = |k: Vec<f64>| scx_nurbs::KnotVector::new(1, k).unwrap();
+        let net = |w: [f64; 4]| {
+            NurbsSurface::new(
+                knots(vec![-1.0, -1.0, 0.0, 0.0]),
+                knots(vec![0.0, 0.0, 1.0, 1.0]),
+                Net::new(
+                    2,
+                    2,
+                    vec![
+                        [0.0, 0.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                        [2.0, 0.0, 0.0],
+                        [2.0, 1.0, 0.0],
+                    ],
+                )
+                .unwrap(),
+                Some(Net::new(2, 2, w.to_vec()).unwrap()),
+            )
+            .unwrap()
+        };
+        let cut = |u0: f64| {
+            Extent2d::from_intervals(
+                Extent1d::new(u0, 0.0).unwrap(),
+                Extent1d::new(0.0, 1.0).unwrap(),
+            )
+        };
+        let (e54, e55) = (powi(2.0, -54), powi(2.0, -55));
+        let heavy = net([1.0, powi(2.0, 54), 1.0, 1.0]);
+        assert!(super::restricted_within(&heavy, &cut(-e54 - e55), allow).is_none());
+        let heavy = net([1.0, powi(2.0, 40), 1.0, 1.0]);
+        let u40 = -powi(2.0, -40) - e55;
+        assert!(super::restricted_within(&heavy, &cut(u40), allow).is_none());
+        let ulp = 1.0 - f64::EPSILON / 2.0;
+        let even = net([1.0, ulp, ulp, 1.0]);
+        let u0 = -e54 - e55;
+        let piece = super::restricted_within(&even, &cut(u0), allow).unwrap();
+        let (piece, even) = (
+            scx_surface::Surface::Nurbs(std::sync::Arc::new(piece)),
+            scx_surface::Surface::Nurbs(std::sync::Arc::new(even)),
+        );
+        for (u, v) in [
+            (u0, 0.5),
+            (u0, 0.0),
+            (u0, 1.0),
+            (0.0, 0.0),
+            (0.0, 1.0),
+            (u0 / 2.0, 0.25),
+        ] {
+            let uv = Point2::new(u, v);
+            let shift = (piece.point(uv) - even.point(uv)).length();
+            assert!(shift <= allow, "({u}, {v}): {shift:e}");
+        }
+    }
 
     /// Row PF3533: an edge the PF3451 rule trimmed for its far corner to re-end, still ending
     /// at that corner within the reach of its trimmed end, is as short as a collapse; one
