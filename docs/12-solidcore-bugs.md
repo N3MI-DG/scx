@@ -4887,3 +4887,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: the same, `scx-p21` `units.rs::si_prefix`, ported as written. Suggested follow-up (tier X unless a case needs it): an unrecognised prefix is a unit of unknown size: refused for geometry as an unknown length unit is, and a density in it not read (as `a_density_per_a_length_of_unknown_size_is_not_read`).
 - Evidence: the two pin functions and scx's, side by side; no file in the corpora is known to carry such a prefix.
 - Seen: pin bbb1e5b47b.
+
+### `curve-cusp-split-at-sampled-least`
+
+**The curve-cusp heal splits a test 14 failure at the sampled least radius, not where the failing run starts; on a sharp end that cut leaves an end piece shorter than the resolution, the split is refused and the curve stays unhealed, though a split exists that every check passes.**
+- Input: a one-face sheet in `z = 0` at accuracy `1e-6`, its first edge the cubic Bezier `(0,0,0) (5,0,0) (10,0,0) (10,0.01,0)` on `[0, 1]`, closed by lines through `(0,5,0)` (scx-repair `tests/cusps.rs::sharp_end_sheet`). Its radius falls from `1e-3` (the test's tolerance) at `t = 0.99694` to `3e-5` at the end.
+- Truth: cut at `t = 0.49847` and `t = 0.99694`, every piece passes every shape test, no gap opens, no accuracy grows (the pieces are the curve's own, exact): a heal exists.
+- solidcore (bbb1e5b47b, `solidcore-kernel` `heal/curve_cusps.rs::try_split_3d_cusp_edge`, `solidcore-ops` `heal::heal_curve_cusps`): the check reads Test #14 at the least radius (offset `3.0e-5`, tolerance `1.0e-3`, the end), the split there is refused and the heal is not kept (`report.kept = false`): the body as it came, Tests #14 and #13 failing (probe 12-19). The foldback hook at accuracy `1e-9` (`foldback_at_import_accuracy`) is refused the same way (split at the sampled least `t = -0.0020881`, its long half then failing inside).
+- scx (PF5700): the heal takes its cuts from the certified test 14 reading in both modes (`scx_check::radius_failures`, each run's first failing place, plus each inner run end the turn reaches, `scx_check::radius_run_ends`): both sheets are split, every piece certified, the same pieces under Prove and Sample.
+- Evidence: scx-repair `cusps::a_sharp_end_is_split_off`, `cusps::a_foldback_hook_past_import_accuracy_splits` (both run in both modes).
+- Seen: pin bbb1e5b47b.

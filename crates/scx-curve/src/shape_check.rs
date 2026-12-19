@@ -260,6 +260,39 @@ pub struct ShapeCheck {
 }
 
 impl ShapeCheck {
+    /// The inner ends of test 14's runs (knots held the degree times or more, where the
+    /// curve may turn a corner and the check cuts it into runs) at which the run before ends
+    /// proved below test 14's tolerance ([`bounded_radius_tol`], the check's), read from that
+    /// run: its tight turn reaches its end. The certified check reports the run's failure
+    /// where it starts, once a run; the cusp heal also cuts here, so no piece carries the
+    /// turn past the run's end into the next run (row PF5700: the pin's sampled minimiser
+    /// reads that end as the least, `shape_check/sampled.rs`'s objective from below). In
+    /// order; none on a curve of one run.
+    #[must_use]
+    pub fn radius_run_ends(&self) -> Vec<f64> {
+        let c = &*self.curve;
+        let p = c.degree();
+        let points: Vec<Point3> = c
+            .points()
+            .iter()
+            .map(|&[x, y, z]| Point3::new(x, y, z))
+            .collect();
+        let (lo, hi) = polygon_box(&points);
+        let tol = bounded_radius_tol(box_diagonal(c, lo, hi), c.domain().length());
+        let curve = Curve::Nurbs(Arc::clone(&self.curve));
+        distinct_inner(c.knots())
+            .copied()
+            .filter(|&k| c.knot_vector().multiplicity(k) >= p)
+            .filter(|&k| {
+                let (d1, d2) = derivs(&curve, k, Approach::Below);
+                let turn = cross_ivl(d1, d2);
+                let s = dot(d1, d1).sqrt();
+                // radius below `tol`: `tol |C' x C''| > |C'|^3`, enclosed
+                (Ivl::from(tol) * dot(turn, turn).sqrt() - s * s * s).lo > 0.0
+            })
+            .collect()
+    }
+
     /// The tests (module docs), in the pin's order; the first proved failure is the answer,
     /// otherwise the first undecided test, otherwise [`ShapeVerdict::Passes`].
     ///
@@ -2209,6 +2242,39 @@ mod tests {
             p(e, 2. + 20. / 3.),
             p(e, 12.),
         ])
+    }
+
+    /// Row PF5700: a run end is listed where the run before ends below test 14's tolerance,
+    /// read from that run. t2's repeated-knot cubic: the left run `[0, 1]` turns up into
+    /// `(10, .01)` (radius `3e-5` there from below, against the tolerance `5.03e-4`); the
+    /// right run `[1, 2]` is straight. The knot `1` is listed; the same curve's single knot
+    /// lists nothing, and [`tight_turn`]'s knots, whose runs are straight to their ends, none.
+    #[test]
+    fn a_run_end_a_turn_reaches_is_listed() {
+        let pts = vec![
+            [0., 0., 0.],
+            [5., -0.02, 0.],
+            [10., 0., 0.],
+            [10., 0.01, 0.],
+            [10., 0.02, 0.],
+            [10., 0.7, 0.],
+            [10., 1., 0.],
+        ];
+        let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.]).unwrap();
+        let check = ShapeCheck {
+            curve: Arc::new(NurbsCurve::new(knots, pts.clone(), None).unwrap()),
+            ends: [EndSupport::Free; 2],
+            res: Resolution::DEFAULT,
+        };
+        assert_eq!(check.radius_run_ends(), vec![1.0]);
+        let single =
+            KnotVector::new(3, vec![0., 0., 0., 0., 0.5, 1., 1.5, 2., 2., 2., 2.]).unwrap();
+        let check = ShapeCheck {
+            curve: Arc::new(NurbsCurve::new(single, pts, None).unwrap()),
+            ..check
+        };
+        assert!(check.radius_run_ends().is_empty());
+        assert!(tight_turn().radius_run_ends().is_empty());
     }
 
     /// The verdict of `check` in the mode `proofs` ([`ShapeCheck::run_passing_in`]), passing

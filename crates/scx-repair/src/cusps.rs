@@ -7,7 +7,8 @@
 //!
 //! **Items:** each edge the shape tests ([`scx_check::shapes`]) prove to fail test 14, in
 //! edge order, with every parameter they fail at (the pin reads each test 14 report of its
-//! `AssertValid` list).
+//! `AssertValid` list); an edge the pin's sampled minimiser read is read again by the
+//! certified test 14 (row PF5700, below).
 //!
 //! **The edits**, in the pin's order, the first certified kept:
 //!
@@ -54,6 +55,24 @@
 //! fails no test it passed (nothing undecided), and the gaps leave no more findings and no
 //! more undecided gaps than the edge had (the pin accepts a fit within the original's sampled
 //! gap, which may exceed the edge's tolerance).
+//!
+//! **One selection in every mode** (row PF5700). The certified check (`Proofs::Prove`)
+//! reports test 14 once a run, where the radius is first proved below the tolerance, past the
+//! stretch a stopped end clears; the pin's sampled minimiser (`Proofs::Sample`) reports the
+//! least radius once an edge, which on a sharp end lies a hair short of the end (the
+//! sharp-end cubic: `t = 0.99999833` against Prove's `0.99694`), where a split's end piece is
+//! shorter than the resolution and is refused, as the pin refuses it. The heal therefore
+//! takes its places from the certified reading in both modes
+//! ([`scx_check::radius_failures`]): the findings themselves where they are certified, one
+//! certified reading of each edge the sampled minimiser failed otherwise (its finding names
+//! only the edge); with them, each inner run end (a knot held the degree times) that the run
+//! before reaches below the tolerance ([`scx_check::radius_run_ends`]), where the pin's
+//! minimiser reads that run's least: a cut at the run's first failing place alone leaves the
+//! turn inside the next piece, against the next run (t2's repeated-knot case). Both modes
+//! cut, bridge and refit at the same places, so Sample heals what
+//! Prove heals; the check's public finding stays the pin's least. An edge the sampled
+//! minimiser fails whose certified reading proves no failure (undecided, or its share spent)
+//! has no place to cut and is a failed item ([`CuspCause::NotCertified`]).
 //!
 //! **Certified on the check's questions** (as RP1 and RP2, not the pin's `GAP_SHARE`): an
 //! edit is kept only when the body with it finishes and, on the edges it touched:
@@ -113,8 +132,23 @@ enum Edit {
     Refit,
 }
 
-/// The items of `found` (each edge failing test 14, its parameters in order).
-fn items(found: &Findings) -> Vec<Cusp> {
+/// The items of `found` (each edge failing test 14, its parameters in order): the
+/// certified findings as listed; each edge whose test 14 the pin's sampled minimiser read
+/// (listed in `found.unchecked` owing [`Owed::SampledCurveMinimum`]) at the places the
+/// certified reading of it proves ([`scx_check::radius_failures`], row PF5700), with no
+/// place where it proves none; with those, every inner run end the turn of the run before
+/// reaches ([`scx_check::radius_run_ends`]).
+///
+/// # Errors
+///
+/// As [`scx_check::radius_failures`].
+fn items(body: &Brep, found: &Findings, cx: &mut Cx<'_>) -> Result<Vec<Cusp>, RepairError> {
+    let sampled = |e: EdgeId| {
+        found
+            .unchecked
+            .iter()
+            .any(|&(of, owed)| of == Entity::Edge(e) && owed == Owed::SampledCurveMinimum)
+    };
     let mut out: Vec<Cusp> = Vec::new();
     for f in &found.list {
         let Finding::CurveShape {
@@ -125,9 +159,32 @@ fn items(found: &Findings) -> Vec<Cusp> {
         else {
             continue;
         };
+        let at = if sampled(edge) { None } else { Some(at) };
         match out.iter_mut().find(|c| c.edge == edge) {
-            Some(c) => c.at.push(at),
-            None => out.push(Cusp { edge, at: vec![at] }),
+            Some(c) => c.at.extend(at),
+            None => out.push(Cusp {
+                edge,
+                at: at.into_iter().collect(),
+            }),
+        }
+    }
+    // one certified reading of every edge the sampled minimiser failed (one finding an edge)
+    let reread: Vec<EdgeId> = out
+        .iter()
+        .filter(|c| sampled(c.edge))
+        .map(|c| c.edge)
+        .collect();
+    // perf: one certified test 14 reading of each such edge under Sample (row PF5700)
+    for (edge, at) in scx_check::radius_failures(body, &reread, cx).map_err(checked)? {
+        if let Some(c) = out.iter_mut().find(|c| c.edge == edge) {
+            c.at.push(at);
+        }
+    }
+    // the inner run ends a tight turn reaches, read from the run before (one reading a knot
+    // held the degree times), so no piece carries the turn past them
+    for c in &mut out {
+        if !c.at.is_empty() {
+            c.at.extend(scx_check::radius_run_ends(body, c.edge));
         }
     }
     out.sort_by_key(|c| c.edge);
@@ -135,7 +192,7 @@ fn items(found: &Findings) -> Vec<Cusp> {
         c.at.sort_by(f64::total_cmp);
         c.at.dedup();
     }
-    out
+    Ok(out)
 }
 
 /// The edge's NURBS curve and interval in `body`.
@@ -974,13 +1031,26 @@ fn heal_found(
     cx: &mut Cx<'_>,
 ) -> Result<Done<CuspCause>, RepairError> {
     let mark = cx.scratch.owed_mark();
-    let items = items(found);
+    let items = items(body, found, cx)?;
     let mut d = body.edit();
     let mut cur = body.clone();
     let mut mended = false;
     let mut failed: Vec<Skipped<CuspCause>> = Vec::new();
     for (item, cusp) in items.iter().enumerate() {
         cx.stop.check().map_err(|_| RepairError::Cancelled)?;
+        if cusp.at.is_empty() {
+            // the sampled minimiser's failure, which the certified reading places nowhere
+            let cause = CuspCause::NotCertified { edge: cusp.edge };
+            if on_failure == OnItemFailure::Stop {
+                return Err(RepairError::Cause(RepairCause::Cusps(cause)));
+            }
+            failed.push(Skipped {
+                item,
+                round: 1,
+                cause,
+            });
+            continue;
+        }
         let gaps = scx_check::edge_gaps(&cur, &[cusp.edge], cx).map_err(checked)?;
         work = work.saturating_add(gaps.spent.work);
         let before = Before {

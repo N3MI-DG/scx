@@ -347,6 +347,40 @@ fn knee_at(edge: Edge<'_>, test: ShapeTest, at: f64) -> Option<Knee> {
     })
 }
 
+/// The inner ends of test 14's runs on `edge`'s NURBS curve, strictly inside its interval,
+/// at which the run before ends below the check's tolerance
+/// ([`ShapeCheck::radius_run_ends`], on the piece of the curve the check reads: its whole
+/// spans over the interval). The cusp heal cuts there too (row PF5700). None for an edge
+/// that is not a NURBS curve.
+#[must_use]
+pub fn radius_run_ends(body: &Brep, edge: EdgeId) -> Vec<f64> {
+    let Some(EdgeShape::Curve {
+        curve: Curve::Nurbs(c),
+        interval,
+    }) = body.edge(edge).map(Edge::shape)
+    else {
+        return Vec::new();
+    };
+    let (lo, hi) = spans_over(c, *interval);
+    let piece = match Extent1d::new(lo, hi) {
+        Some(over) if over != c.domain() => match c.trimmed(over) {
+            Ok(p) => Arc::new(p),
+            Err(_) => return Vec::new(),
+        },
+        _ => Arc::clone(c),
+    };
+    let check = ShapeCheck {
+        curve: piece,
+        ends: [EndSupport::Free; 2],
+        res: body.resolution(),
+    };
+    check
+        .radius_run_ends()
+        .into_iter()
+        .filter(|&k| k > interval.min() && k < interval.max())
+        .collect()
+}
+
 /// The ends of the smallest run of whole spans of `curve` that holds `interval`: the greatest
 /// knot at or below its start and the least at or above its end (the domain's ends past
 /// them). The piece over them adds no knot, so an interval a rounding off a knot leaves no
