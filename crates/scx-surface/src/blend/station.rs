@@ -453,18 +453,18 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// both sections bend towards the wedge or run straight, where they leave the edge and at
 /// the feet (`convex`: the wedge a convex region near them, every chord across it clear),
 /// the distances hold whatever the score (t2 1218zzFG: a closing piece's narrow start on a
-/// square-to-circle loft's clear crease, clearances `+0.30` at widths `1.16` of `1.57`,
-/// slid to both feet on the spine's point). A taper's root needs a face bending away from
-/// the wedge (a round hole's wall, the wedge outside it), so the gate is never shut there and the score keeps the taper off the switch (a
-/// gate on the run-on chord's clearance, second order where the faces turn tangent, shut it
-/// at a hole's tangent end and Newton ran a foot 300 off). Read at the section's ends: a
-/// lead's face between them is not read. Both systems have the same root where they meet (`L = d`, `g = 0`), so the choice
-/// at an iterate near the root does not change the root; [`wedge_accepts`] checks the root
-/// against the law, not the pick. Sampled: the choice is read in `f64` at `uv` with no enclosure, as the held lengths
-/// are (`Owed::ChamferAlong`), and so is a run's switch between the two systems (a span's ends
-/// on either side of it carry no system to its boxes, [`Held::Read`], which pick one at their
-/// middle: the switch is not located, the span is sampled). `None` too where [`wedge_read`]
-/// has no answer.
+/// square-to-circle loft's clear crease, clearances `+0.30` at widths `1.16` of `1.57`, slid to
+/// both feet on the spine's point). A taper's root needs a face bending away from the wedge (a
+/// round hole's wall, the wedge outside it), so the gate is never shut there and the score keeps
+/// the taper off the switch (a gate on the run-on chord's clearance, second order where the faces
+/// turn tangent, shut it at a hole's tangent end and Newton ran a foot 300 off). Read at the
+/// section's ends: a lead's face between them is not read. Both systems have the same root where
+/// they meet (`L = d`, `g = 0`), so the choice at an iterate near the root does not change the
+/// root; [`wedge_accepts`] checks the root against the law, not the pick. Sampled: the choice is
+/// read in `f64` at `uv` with no enclosure, as the held lengths are (`Owed::ChamferAlong`), and so
+/// is a run's switch between the two systems (a span's ends on either side of it carry no system to
+/// its boxes, [`Held::Read`], which pick one at their middle: the switch is not located, the span
+/// is sampled). `None` too where [`wedge_read`] has no answer.
 fn taper_bind(
     blend: &Blend,
     t: f64,
@@ -567,7 +567,7 @@ fn wedge_read(
         if !(second.abs() > u2) {
             return None;
         }
-        let from = approaching(blend, t, legs, ask[0] + ask[1])?;
+        let from = approaching(blend, t, uv, ask[0] + ask[1])?;
         if from.signum() != second.signum() {
             return None;
         }
@@ -636,21 +636,18 @@ fn turn(q1: Leaving, q2: Leaving, d: Vec3) -> (f64, f64) {
 }
 
 /// The wedge's turn as the spine approaches the station at `t` where its sections leave the
-/// edge in line ([`wedge_read`]): the turn's sign read on the same legs (the surfaces the
-/// sections leave the edge on, sensed towards the same far ends) at stations `delta / |C'|`
-/// along the spine each way, `delta` `1e-6`, `1e-4` then `1e-2` of the asks' sum, the
-/// nearest resolved on each side. `Some` where it is resolved on one side only (a tangent
+/// edge in line ([`wedge_read`]): the turn's sign read on each station's own legs
+/// ([`first_leg_of`] from the same feet: past a crease's end both sections can leave it on
+/// one face rolled off, in line at every station there, t2 1218zzFG's loft) at stations
+/// `delta / |C'|` along the spine each way, `delta` `1e-6`, `1e-4` then `1e-2` of the asks'
+/// sum, the nearest resolved on each side. `Some` where it is resolved on one side only (a tangent
 /// run-out, the crease running out at the station) or alike on both (the faces turning
 /// tangent and back), `None` where no side resolves (the faces tangent all along: no wedge
 /// approaches) or the two sides differ (the turn passing through the station: no side is
 /// the wedge's). `// perf:` up to twelve tangent reads, only at a station whose sections
 /// leave the edge in line.
-fn approaching(
-    blend: &Blend,
-    t: f64,
-    legs: [(&Surface, Vec3, Point2); 2],
-    scale: f64,
-) -> Option<f64> {
+fn approaching(blend: &Blend, t: f64, uv: [Point2; 2], scale: f64) -> Option<f64> {
+    let [s1, s2] = blend.supports();
     let speed = heading(blend, t).1.length();
     if !(speed > 0.0 && speed.is_finite()) {
         return None;
@@ -658,6 +655,10 @@ fn approaching(
     let read = |t: f64| -> Option<f64> {
         let (c, d) = heading(blend, t);
         let d = unit(d)?;
+        let legs = [
+            first_leg_of(s1, t, c, d, uv[0])?,
+            first_leg_of(s2, t, c, d, uv[1])?,
+        ];
         let (first, u1) = turn(outgoing(legs[0], c, d)?, outgoing(legs[1], c, d)?, d);
         (first.abs() > u1).then(|| first.signum())
     };
@@ -771,23 +772,23 @@ fn runs_out(blend: &Blend, t: f64, c: Vec3, d: Vec3, uv: [Point2; 2], scale: f64
     let Some(du) = unit(d) else {
         return false;
     };
-    let (Some(l1), Some(l2)) = (
-        first_leg_of(s1, t, c, du, k1),
-        first_leg_of(s2, t, c, du, k2),
-    ) else {
-        return false;
-    };
-    let in_line = |c: Vec3, d: Vec3| -> Option<bool> {
+    // each station's own legs, as [`approaching`] reads them
+    let in_line = |t: f64, c: Vec3, d: Vec3| -> Option<bool> {
         let d = unit(d)?;
+        let (l1, l2) = (
+            first_leg_of(s1, t, c, d, k1)?,
+            first_leg_of(s2, t, c, d, k2)?,
+        );
         let (first, u1) = turn(leaving(l1.0, c, d, l1.2)?, leaving(l2.0, c, d, l2.2)?, d);
         Some(first.abs() <= u1)
     };
     let speed = d.length();
-    in_line(c, d) == Some(true)
+    in_line(t, c, du) == Some(true)
         && [-1.0, 1.0].iter().any(|way| {
             [1e-6, 1e-4, 1e-2].iter().any(|k| {
-                let (c, d) = heading(blend, t + way * k * scale / speed);
-                in_line(c, d) == Some(false)
+                let at = t + way * k * scale / speed;
+                let (c, d) = heading(blend, at);
+                in_line(at, c, d) == Some(false)
             })
         })
 }
@@ -863,7 +864,7 @@ fn wedge_accepts(
         .all(|(l, d)| *l >= -tol && *l <= d + tol);
     let full = (l1 - d1).abs() <= tol && (l2 - d2).abs() <= tol;
     let s = (l1 + l2) / (d1 + d2);
-    let touching = g1.min(g2) <= tol
+    let touching = g1.min(g2).abs() <= tol
         && [(l1, d1), (l2, d2)]
             .iter()
             .all(|(l, d)| (l - s * d).abs() <= tol);
