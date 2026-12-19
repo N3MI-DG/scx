@@ -986,6 +986,8 @@ dependencies = [
  "scx-check",
  "scx-curve",
  "scx-forms",
+ "scx-forms-clearance",
+ "scx-forms-model",
  "scx-local",
  "scx-make",
  "scx-mass",

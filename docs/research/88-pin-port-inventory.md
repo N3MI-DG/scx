@@ -140007,3 +140007,46 @@ one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
 - Tests: t2's three repros (torus R = 100000.125, r = 1e5; cone radius 1e5, half-angle pi/2 - 1e-6; unit cylinder at
   its 10432nd break), each checking the kind's own points at the uv corners (and t2's reference point) lie in the
   pieces' widened boxes.
+
+## PF5753 slice 5 as built (12-19, area-forms-pull-6): the clearance proof and the raises (#32523)
+
+- `scx_forms_clearance::clearance` (the pin's `form_clearance.rs`, whole): `clearance(body, (cage, error), faces,
+  want, looks, stop) -> Clearance {answer: Kept | Broken | Unproven(Why), least, cells}`, with `Want::checked`,
+  `asked`, `Goal::new`, `keep_low`, `Work::{new, look, sparing, examine, lower, shadow, measured, inside,
+  on_its_side}`, `diagonal`, `about`, `common_origin`; `MAX_LOOKS = 1 << 20`. The cells are
+  `scx_forms_model::cells` (slice 2), the target `target` (slice 4b), the separating planes `separate` (slice 4).
+- `scx_forms_clearance::raise` (the pin's `form_clearance/raise.rs`, whole): `raise(body, (cage, error), faces, want,
+  (raises, cap), looks, stop) -> Raises {raises, enough, rounds}`, `least_raises`, `Condition::with`, `take`.
+- `scx_forms_clearance::error::ClearanceError {Invalid, Cage, Body, Cancelled}` (the pin's `Error` cases the module
+  returns); a `scx_bodyq` cancel and a `Stopped` are `Cancelled`.
+- The pin's `solidcore-ops` `form_clearance.rs` is replaced, not ported: its `FormCage::kernel` (placement, the
+  creased-twice refusal) is `Cage::placed` + `Cage::incidence`, `moved_faces` is `Incidence::moved_faces`, and
+  `Body::form_clearance`/`form_raises` are the two functions above (they read the body; no copy). Its two tests are
+  in `clearance_tests.rs`.
+- Differs from the pin in shape only: the cage checks (`creases_checked`, `links`) are `Cage::incidence`, which
+  refuses a sharpness that is none or over 10 before any answer (the pin looked at it after the answers that leave
+  a request unproved: `a_request_is_refused_before_anything_is_left_unproved` notes it); distances are
+  `scx_bodyq::closest_to_points`, whose `exact: false` distance is an upper bound: `measured` keeps it only on the
+  side asked, where it can only make a place look farther (never a false Broken), and a per-point error is
+  unmeasured.
+- Tests: the pin's 28 and raise.rs's 4, plus the ops 2. In `scx-forms-clearance` (`clearance_tests.rs`, 21;
+  `raise_tests.rs`, 4) on the test kit's block, cylinder and sphere. The 10 on bodies made by booleans (pin, ridge,
+  ball on a plate, a rod cut at a slant, a drilled plate, a cross-drilled rod) or on sheets (round sheet, square
+  sheet's corner, sheet sides, refusals on a sheet), and the sheet half of `raises_of_what_is_not_there_are_refused`,
+  are in `scx-surfacing/tests/forms_clearance.rs` through the public API: `scx-boolean` and `scx-make` are later
+  layers than `scx-forms-clearance` (layers.txt), and `scx-surfacing` already has both. `a_ball_over_a_plate` keeps
+  its first half (scx makes no face without a boundary to walk). The pin's body-tolerance half of
+  `what_the_controls_and_the_body_may_be_off` asks `Goal::new` of a target whose tolerance is set
+  (`a_body_tolerance_wider_than_the_proof_leaves_it_unproved`): a made block carries no edge tolerance to widen.
+- Two of the ten are ignored, with splits asked: `a_form_leaning_over_a_round_edge_is_kept_at_its_offset` (the slant
+  cut leaves the rod's wall an angle-wave trim, `trim_segments` None, so the wall's pieces stay whole and reach past
+  the edge: Unproven(WorkLimit) where the pin keeps) and `round_a_drilled_rod_whatever_is_kept_holds` (on-chart trims
+  where the cylinders meet, and the hole wall's uv box is wider than a turn, which `pieces_about` refuses:
+  Unproven(TargetSurface)). Both answers are honest (unproven, never wrong); the pin's NURBS pcurves clip there.
+- Check on the pull test's cylinder (r 10, h 30): `closest_to_points` marks 1895 of 4081 probe points inexact
+  (1892 outside, nearest at a rim); every distance is within 1.1e-14 of the closed form. Outside, `measured` keeps
+  them, so no Broken is missed. The 3 inside ones are unmeasured, and a place found only through them would be
+  Unproven, not Broken. The pin's global solve is not ported.
+- sampled: none (the proof is by hulls; the raises are a guide the caller proves). retries: none. slow-downs: none
+  (no existing caller). pin-shape: the pin's search (coarse look, lowest places, full look, shadow, side), its look
+  accounting and its exchange method for the raises.
