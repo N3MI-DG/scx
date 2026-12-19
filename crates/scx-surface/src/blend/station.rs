@@ -2019,7 +2019,8 @@ pub(super) fn over_met_on(
 /// Each foot is read on the piece `lines` holds it on, continued across that line (row
 /// PF5616: [`super::Blend::feet_sides`] compares each piece's root with the knot).
 pub(super) fn offsets_on(blend: &Blend, t: f64, x: [f64; 4], lines: Lines) -> Option<[Ivl; 4]> {
-    let value = system_over_on(blend, Ivl::from(t), Approach::Above, x, lines)?;
+    // row PF5703: a point read at a station picks at the station's root
+    let (value, _) = system_over_on(blend, Ivl::from(t), Approach::Above, x, lines, Held::Read)?;
     offsets_in(&value, x).map(|(k, _)| k)
 }
 
@@ -2038,7 +2039,8 @@ pub(super) fn over_point(
     x: [f64; 4],
     lines: Lines,
 ) -> Option<Over> {
-    let value = system_over_on(blend, Ivl::from(t), side, x, lines)?;
+    // row PF5703: picked at the station's root, carried on the answer ([`Over::held`])
+    let (value, held) = system_over_on(blend, Ivl::from(t), side, x, lines, Held::Read)?;
     let (k, radius) = offsets_in(&value, x)?;
     let root: [Ivl; 4] = core::array::from_fn(|i| Ivl::from(at(x, i)) + at_ivl(k, i));
     let region: [Ivl; 4] = core::array::from_fn(|i| {
@@ -2050,6 +2052,7 @@ pub(super) fn over_point(
         root,
         region,
         columns,
+        held,
     })
 }
 
