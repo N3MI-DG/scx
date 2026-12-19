@@ -305,7 +305,7 @@ pub fn pin_step(k: &mut Kernel, acc: PinBrep, tool: PinBrep, o: Op) -> Option<Pi
 
 /// A kernel for the pin's side, as SolidCraft runs the pin: every upstream fix on (PF5804).
 pub fn pin_kernel() -> Kernel {
-    let mut k = Kernel::default();
+    let mut k = Kernel::new(&solidcore::KernelOptions::default());
     k.fixes = solidcore::kernel::UpstreamFixes::all();
     k
 }
