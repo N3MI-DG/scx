@@ -914,11 +914,11 @@ fn a_frustum_rim_rounded_to_its_axis_is_refused() {
             .find(|e| match e.shape() {
                 EdgeShape::Curve { curve, interval } => {
                     let q = curve.point(interval.mid());
-                    (q.z - 3.0).abs() < 1e-9 && (q.x.hypot(q.y) - 3.5).abs() < 1e-9
+                    (q.z - 3.0).abs() < 1e-9 && (scx_num::fmath::hypot(q.x, q.y) - 3.5).abs() < 1e-9
                 }
-                _ => false,
+                EdgeShape::Collapsed => false,
             })
-            .map(|e| e.id())
+            .map(scx_brep::Edge::id)
             .expect("the top rim");
         let got = with_cx(|cx| blend(&b, &[ask(rim, r)], cx));
         assert!(got.is_err(), "d {d:e}: built, want refused");
