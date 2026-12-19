@@ -16,9 +16,9 @@
 //!
 //! A lone round's axis (a hole) is completed by the kept faces nearest it square to it (row
 //! PF5621: the first layer of faces, walked out from the hole by shared edges, holding one;
-//! there the frame of the largest faces),
-//! never by the world first, so a body moved rigidly holds its reach in the same frame moved
-//! with it, and deletes as it does unmoved; and features far off do not turn it.
+//! there the frame its faces' extents across the axis weigh most), never by the world first,
+//! so a body moved rigidly holds its reach in about the same frame moved with it, and deletes
+//! as it does unmoved. A heuristic: faces far off can still be in that layer.
 
 use std::collections::BTreeSet;
 
@@ -79,8 +79,8 @@ fn direction(s: &Surface) -> Option<Vec3> {
 /// walk. A turn about `z` loosens a face's box by about its extent across `z` times the turn,
 /// so a face's extent along `z` does not count: deep pockets turned beside a hole do not
 /// outweigh the plate's walls. This is a heuristic for a tight frame, not a bound: the
-/// layer can reach far faces on a large carrier, and it does not promise the loosest box is
-/// the smallest. Read from the body alone, so a body moved rigidly takes about the same frame
+/// layer can reach far faces on a large carrier, and the frame taken need not keep the boxes
+/// tightest. Read from the body alone, so a body moved rigidly takes about the same frame
 /// moved with it, and a hole in a block turned in space is held along the block's faces as it
 /// is unturned (along the world axes, there the world). `None` where no face reached has a
 /// direction square to `z` (a body of revolution about the axis, or one whose faces there are
