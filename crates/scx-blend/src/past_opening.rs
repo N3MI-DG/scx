@@ -1308,10 +1308,10 @@ mod tests {
             .0
     }
 
-    /// [`cusps_healed`] on `b` in a document of `res`, with the notes it left.
-    fn healed(b: &Brep, res: Resolution) -> (Heal, Vec<scx_brep::op::Owing>) {
+    /// [`cusps_healed`] on `b` in a document of `res` under `proofs`, with the notes it left.
+    fn healed(b: &Brep, res: Resolution, proofs: Proofs) -> (Heal, Vec<scx_brep::op::Owing>) {
         let doc = Document::with_resolution(res);
-        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let settings = Settings::new().with_proofs(proofs);
         let mut scratch = Scratch::new();
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -1333,12 +1333,19 @@ mod tests {
 
     /// The pin's heal after a round past an opening (T-7369): an edge whose curve turns
     /// sharply at its end fails test 14; the heal splits it there and the healed body, whose
-    /// touched edges fail fewer shape tests, is kept, owing nothing.
+    /// touched edges fail fewer shape tests, is kept, owing nothing. Under Prove, as
+    /// scx-repair's own test: under Sample the radius test reads the failure at the very end
+    /// (`t = 0.99999833`, not `0.99694`) and the split there still fails, so the heal skips
+    /// the edge and the body is kept as it came, owing nothing either (the next test's
+    /// control).
     #[test]
     fn a_cusp_left_by_the_cut_is_healed() {
         let b = sharp_end_sheet();
         assert!(radius_fails(&b) >= 1);
-        let (heal, notes) = healed(&b, b.resolution());
+        let (skipped, notes) = healed(&b, b.resolution(), Proofs::Sample);
+        assert!(skipped.done.is_none());
+        assert!(notes.is_empty(), "a skipped edge is no carry-on: {notes:?}");
+        let (heal, notes) = healed(&b, b.resolution(), Proofs::Prove);
         let done = heal.done.expect("the healed body is kept");
         assert!(!done.changes.is_empty());
         assert_eq!(radius_fails(&done.body), 0);
@@ -1360,7 +1367,7 @@ mod tests {
     fn a_failed_heal_keeps_the_body_owing_the_pins_carry_on() {
         let b = sharp_end_sheet();
         let other = Resolution::new(Length::from_mm(b.resolution().zone().mm() * 10.0)).unwrap();
-        let (heal, notes) = healed(&b, other);
+        let (heal, notes) = healed(&b, other, Proofs::Prove);
         assert!(heal.done.is_none());
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert_eq!(notes[0].owed, Owed::PinRetry);
@@ -1382,7 +1389,7 @@ mod tests {
             Length::from_mm(5.0),
         ];
         let b = scx_make::block(&Frame::WORLD, size, &mut cx).unwrap().body;
-        let (heal, notes) = healed(&b, b.resolution());
+        let (heal, notes) = healed(&b, b.resolution(), Proofs::Prove);
         assert!(heal.done.is_none());
         assert!(notes.is_empty(), "{notes:?}");
     }
