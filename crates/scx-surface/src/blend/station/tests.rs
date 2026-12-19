@@ -838,6 +838,231 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
     }
 }
 
+/// Row PF5703 (t2 1218zzEJ): a held chamfer asked past its wedge tapers on the face its chord
+/// touches. A unit cylinder about `z` and a plane through the spine `x = 1, y = 0` along `z`,
+/// the plane leaving the edge along `F_2 - c` with `F_1 = (cos 0.2, sin 0.2)` and `F_2 = F_1 -
+/// 0.6 (-sin 0.2, cos 0.2)` on the cylinder's tangent line at `F_1`: asked twice the sections'
+/// lengths there, `(0.4, 0.8037)`, the chord touches the cylinder at `F_1` at half of each,
+/// both arms, from the feet themselves. Scored in millimetres the plane's shortfall outweighed
+/// its clearance (scores `-0.2` and `-0.372`), the plane was picked and both calls settled
+/// with the cylinder's foot at `-0.4` rad and the plane's at `-2 (F_2 - c)`, across the edge.
+/// At 1.01 times the asks (the control) the same feet.
+#[test]
+fn a_held_chamfer_asked_past_its_wedge_tapers_on_the_face_it_touches() {
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use crate::Cylinder;
+
+    let th = 0.2;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let c = Point3::new(1.0, 0.0, 0.0);
+    let f1 = Point3::new(cos(th), sin(th), 0.0);
+    let f2 = f1 - Vec3::new(-sin(th), cos(th), 0.0) * 0.6;
+    let reach = (f2 - c).length();
+    let u = (f2 - c) * (1.0 / reach);
+    let plane = Surface::Plane(Plane::new(Frame::new(c, u.cross(z), u).unwrap()));
+    let f = Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let cyl = Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let spine = Curve::Line(Line::new(c, z).unwrap());
+    let seed = [cyl.invert(f1, None).foot().at, Point2::new(reach, 0.0)];
+    for scale in [2.0, 2.02] {
+        let b = Blend::new(
+            [
+                Support::new(Arc::new(Surface::Cylinder(cyl)), Side::Front, rail()),
+                Support::new(Arc::new(plane.clone()), Side::Front, rail()),
+            ],
+            spine.clone(),
+            Size::Chords([Length::from_mm(scale * th), Length::from_mm(scale * reach)]),
+            Section::Chord,
+        )
+        .unwrap();
+        let sampled = b.feet_from(0.0, seed).unwrap();
+        let proved = b
+            .station_from(0.0, seed)
+            .unwrap_or_else(|e| panic!("{scale}: {e:?}"));
+        assert_eq!(proved.feet(), sampled.feet, "{scale}");
+        for (got, want) in sampled.feet.iter().zip([f1, f2]) {
+            assert!(
+                (*got - want).length() <= 1e-9,
+                "{scale}: {got:?} vs {want:?}"
+            );
+        }
+    }
+}
+
+/// Row PF5703 (t2 1218zzEJ): the wedge's side of a face is read along its section's traversal,
+/// not its chord from the spine. The quarter-turn case with the spine 4 from the seam: `c =
+/// (1, -4)`, the lead plane `x = 1` up to the seam `(1, 0)`, then the unit cylinder round to
+/// `(cos th, sin th)`; the side plane `y = -4`. Asked `(4 + th, 0.5)` from the feet themselves,
+/// the chord's dot with the foot's tangent, `sin th + 4 cos th`, changes sign between 1.8 and 1.9
+/// rad though the section runs on; read by it the cylinder's normal turned, the taper was
+/// picked at 1.9 (its true clearance `1 - 0.5 cos th + 4 sin th = 4.95`) and the proof was
+/// `Undecided` (residual 4.91), with the cylinder's sense and axis either way. Both feet stand
+/// their distances, both arms, at 1.8 (the control) and 1.9.
+#[test]
+fn a_held_chamfer_after_a_long_lead_keeps_its_wedge_side_past_its_chord_s_turn() {
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use super::super::RolledOff;
+    use crate::Cylinder;
+
+    let [x, y, z] = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let c = Point3::new(1.0, -4.0, 0.0);
+    let a = Point3::new(1.0, 0.0, 0.0);
+    let lead_plane = Surface::Plane(Plane::new(Frame::new(a, x, y).unwrap()));
+    let side = Surface::Plane(Plane::new(Frame::new(c, y, z).unwrap()));
+    let spine = Curve::Line(Line::new(c, z).unwrap());
+    for (sense, axis) in [
+        (Sense::Forward, z),
+        (Sense::Reversed, z),
+        (Sense::Forward, -z),
+        (Sense::Reversed, -z),
+    ] {
+        let f = Frame::new(Point3::ORIGIN, axis, x).unwrap();
+        let cyl = Cylinder::new(f, Length::from_mm(1.0), sense).unwrap();
+        for th in [1.8, 1.9] {
+            let lead = RolledOff {
+                surface: Arc::new(lead_plane.clone()),
+                seam: Curve::Line(Line::new(a, z).unwrap()),
+                span: [-1.0, 1.0],
+                seed: Point2::new(0.0, 0.0),
+                past: None,
+                vertex: None,
+                before: None,
+            };
+            let b = Blend::new(
+                [
+                    Support::new(Arc::new(Surface::Cylinder(cyl)), Side::Front, rail())
+                        .led_by(lead),
+                    Support::new(Arc::new(side.clone()), Side::Front, rail()),
+                ],
+                spine.clone(),
+                Size::Chords([Length::from_mm(4.0 + th), Length::from_mm(0.5)]),
+                Section::Chord,
+            )
+            .unwrap();
+            let want = [
+                Point3::new(cos(th), sin(th), 0.0),
+                Point3::new(0.5, -4.0, 0.0),
+            ];
+            let seed = [cyl.invert(want[0], None).foot().at, Point2::new(0.0, -0.5)];
+            let sampled = b.feet_from(0.0, seed).unwrap();
+            let proved = b
+                .station_from(0.0, seed)
+                .unwrap_or_else(|e| panic!("{sense:?} {axis:?} {th}: {e:?}"));
+            assert_eq!(proved.feet(), sampled.feet, "{sense:?} {axis:?} {th}");
+            for (got, want) in sampled.feet.iter().zip(want) {
+                assert!(
+                    (*got - want).length() <= 1e-6,
+                    "{sense:?} {axis:?} {th}: {got:?} vs {want:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Row PF5703 (t2 1218zzEJ): a held chamfer's switch between its distances and its wedge's
+/// taper is not at a span's middle. A cone (half-angle 0.3 about `z`, radius 1 at `z = 0`) and a
+/// plane through its generator `u = 0`, leaving it as the plane of
+/// [`a_held_chamfer_asked_past_its_wedge_tapers_on_the_face_it_touches`] leaves its cylinder, asked
+/// that test's `(0.4, 0.8037)`: the section's radius grows along the generator, so the stations
+/// near the apex taper and those past radius about 2 hold their distances. Over the span from
+/// 2.5 to 4.9 along the spine the switch falls in its first third; the span's middle holds the
+/// distances. Each station solves its own system (the taper's chord touching the cone at one
+/// fraction of both asks, or both distances with both clearances), and the switch, found by
+/// bisecting the stations' systems, is off the middle: a box picked at the middle reads one
+/// branch, which is why a held chamfer's span stays sampled (`Owed::ChamferAlong`).
+#[test]
+fn a_held_chamfer_s_switch_to_its_taper_lies_off_its_span_s_middle() {
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use super::{Held, heading, held_lengths, held_picked, wedge_read};
+    use crate::Cone;
+
+    let al = 0.3_f64;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let f = Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let cone = Cone::new(f, Length::from_mm(1.0), al, Sense::Forward).unwrap();
+    // the generator `u = 0`, its outward normal and the cone's way round from it
+    let along = Vec3::new(sin(al), 0.0, cos(al));
+    let out = Vec3::new(cos(al), 0.0, -sin(al));
+    let round = Vec3::new(0.0, 1.0, 0.0);
+    // the plane's way off the edge, as the cylinder's test leaves its unit circle
+    let th = 0.2;
+    let off = Vec3::new(cos(th) + 0.6 * sin(th) - 1.0, sin(th) - 0.6 * cos(th), 0.0);
+    let reach = off.length();
+    let w = (out * off.x + round * off.y) * (1.0 / reach);
+    let p0 = Point3::new(1.0, 0.0, 0.0);
+    let plane = Surface::Plane(Plane::new(Frame::new(p0, w.cross(along), w).unwrap()));
+    let b = Blend::new(
+        [
+            Support::new(Arc::new(Surface::Cone(cone)), Side::Front, rail()),
+            Support::new(Arc::new(plane), Side::Front, rail()),
+        ],
+        Curve::Line(Line::new(p0, along).unwrap()),
+        Size::Chords([Length::from_mm(2.0 * th), Length::from_mm(2.0 * reach)]),
+        Section::Chord,
+    )
+    .unwrap();
+    // the station at `t`, from the feet a circle of the section's radius would take
+    let station = |t: f64| {
+        let rho = (1.0 + t * sin(al)) / cos(al);
+        let edge = p0 + along * t;
+        let phi = 0.4 / rho;
+        let guess = edge + out * (rho * (cos(phi) - 1.0)) + round * (rho * sin(phi));
+        let seed = [cone.invert(guess, None).foot().at, Point2::new(0.8, t)];
+        let near = b
+            .feet_from(t, seed)
+            .unwrap_or_else(|e| panic!("{t}: {e:?}"));
+        let x = [near.uv[0].x, near.uv[0].y, near.uv[1].x, near.uv[1].y];
+        (near, held_picked(&b, t, x))
+    };
+    // each station's own law at its root
+    for t in [2.5, 2.7, 3.7, 4.9] {
+        let (near, held) = station(t);
+        let (c, d) = heading(&b, t);
+        let lengths = held_lengths(&b, t, c, d, near.uv).unwrap();
+        let wedge = wedge_read(&b, c, d, near.uv, lengths).unwrap();
+        let s = [wedge.len[0] / wedge.ask[0], wedge.len[1] / wedge.ask[1]];
+        match held {
+            Held::Tapered(0) => {
+                assert!(t < 3.0, "{t}: {held:?}");
+                assert!(wedge.gap[0].abs() <= 1e-9, "{t}: {wedge:?}");
+                assert!(wedge.gap[1] > 0.0, "{t}: {wedge:?}");
+                assert!((s[0] - s[1]).abs() <= 1e-9 && s[0] < 1.0, "{t}: {s:?}");
+            }
+            Held::Chords => {
+                assert!(t > 3.0, "{t}: {held:?}");
+                assert!(wedge.gap.iter().all(|g| *g >= 0.0), "{t}: {wedge:?}");
+                assert!(s.iter().all(|s| (s - 1.0).abs() <= 1e-9), "{t}: {s:?}");
+            }
+            Held::Tapered(_) | Held::Read => panic!("{t}: {held:?}"),
+        }
+    }
+    // the switch, between the span's start (the taper's) and its middle (the distances')
+    let (t0, t1) = (2.5, 4.9);
+    let (mut lo, mut hi) = (t0, 0.5 * (t0 + t1));
+    assert_eq!(station(lo).1, Held::Tapered(0));
+    assert_eq!(station(hi).1, Held::Chords);
+    for _ in 0..30 {
+        let mid = 0.5 * (lo + hi);
+        if station(mid).1 == Held::Chords {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let at = (lo - t0) / (t1 - t0);
+    assert!((0.1..0.4).contains(&at), "the switch at {at} of the span");
+}
+
 /// Row PF5629: a chamfer held from the edge, on its roll-on piece at an open end where the
 /// edge's vertex lies on the round's seam (the tilted top's arc alone, `two_distance_rim`):
 /// the station through the vertex meets the seam at the spine's point itself, its end, one ulp

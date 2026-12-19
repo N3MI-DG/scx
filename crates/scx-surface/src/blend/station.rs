@@ -366,9 +366,10 @@ fn held_at<T: Ring>(
     let SizeAt::Chords(d1, d2) = size else {
         return Ok(size);
     };
-    let [(h1, _), (h2, _)] = held_lengths(blend, t, c, d, uv)?;
+    let lengths = held_lengths(blend, t, c, d, uv)?;
+    let [(h1, _), (h2, _)] = lengths;
     let bind = match held {
-        Held::Read => taper_bind(blend, c, d, uv, [h1, h2]),
+        Held::Read => taper_bind(blend, c, d, uv, lengths),
         Held::Chords => None,
         Held::Tapered(bind) => Some(bind),
     };
@@ -434,22 +435,68 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// Which foot's face the held chord touches where the wedge limits it (row `PF5703`, Brett's
 /// ruling D75: a held chamfer's width is its distances limited by the wedge, `min(d, widest
 /// chord clear of the faces)`, tapering to nothing where its faces turn tangent), read at the
-/// feet `uv` (the station's Newton iterate, or the middle of a box or a series): `None` where
-/// the distances hold. The chord from foot 1 to foot 2 is clear of the faces near the feet
-/// while each foot's face keeps the other foot on its wedge side, `g_1 = (F_2 - F_1) . m_1 >=
-/// 0` and `g_2 = (F_1 - F_2) . m_2 >= 0` (`m_k` the unit normal towards the wedge; between
-/// faces bending away from the wedge the face between the edge and the foot then lies behind
-/// the chord). The law is the complementarity `min(d_k - L_k, g_k) = 0` per foot (`L_k` the
-/// foot's section length, `rho_k = d_k - L_k` its own shortfall): the distances' equations
-/// where each `g_k` is not below its `rho_k`, else the touching foot's ([`tapered`]) where
-/// `g_k - rho_k` is least. `m_k` is read from the station's geometry, not the supports' sides. Both have the same
-/// root where they meet (`L = d`, `g = 0`), so the choice at an iterate near the root does not
-/// change the root. Sampled: the choice is read in `f64` at `uv` with no enclosure, as the held
-/// lengths are (`Owed::ChamferAlong`). `None` too where a foot's jet is missing.
-fn taper_bind(blend: &Blend, c: Vec3, d: Vec3, uv: [Point2; 2], shorts: [f64; 2]) -> Option<usize> {
+/// feet `uv` (the station's Newton iterate, or the middle of a box or a series) from the held
+/// lengths there (`held`, [`held_lengths`]): `None` where the distances hold. The law is the
+/// complementarity `min(rho_k, g_k) = 0` per foot ([`wedge_read`]: `g_k` the foot's clearance,
+/// `rho_k = d_k - L_k` its own shortfall), scored in the asked distance's units, `(g_k -
+/// rho_k) / d_k`: the distances' equations where neither score is negative, else the touching
+/// foot's ([`tapered`]) where it is least. At a tapered root `rho_k = (1 - s) d_k` for the
+/// common fraction `s`, so the scaled scores differ by the clearances alone and the touching
+/// face scores least; scored in millimetres the longer ask's shortfall could outweigh the
+/// clear face's positive clearance and pick it (t2 1218zzEJ: a unit cylinder and a plane asked
+/// twice the tangency's lengths, `(0.4, 0.8037)`, picked the plane and settled with both feet
+/// across the edge). Both systems have the same root where they meet (`L = d`, `g = 0`), so the
+/// choice at an iterate near the root does not change the root; [`wedge_accepts`] checks the
+/// root. Sampled: the choice is read in `f64` at `uv` with no enclosure, as the held lengths
+/// are (`Owed::ChamferAlong`), and so is a run's switch between the two systems (a span's ends
+/// on either side of it carry no system to its boxes, [`Held::Read`], which pick one at their
+/// middle: the switch is not located, the span is sampled). `None` too where [`wedge_read`]
+/// has no answer.
+fn taper_bind(
+    blend: &Blend,
+    c: Vec3,
+    d: Vec3,
+    uv: [Point2; 2],
+    held: [(f64, Vec3); 2],
+) -> Option<usize> {
+    let w = wedge_read(blend, c, d, uv, held)?;
+    let score = |k: usize| (w.gap[k] - (w.ask[k] - w.len[k])) / w.ask[k];
+    let (o1, o2) = (score(0), score(1));
+    let (bind, least) = if o2 < o1 { (1, o2) } else { (0, o1) };
+    (least < 0.0).then_some(bind)
+}
+
+/// The wedge at the feet `uv` ([`taper_bind`]): each foot's clearance `gap`, its section's
+/// length `len` (`|F_k - c|` and [`held_lengths`]' excess in `held`) and its asked distance
+/// `ask`. The chord from foot 1 to foot 2 is clear of the faces near the feet while each
+/// foot's face keeps the other foot on its wedge side, `g_1 = (F_2 - F_1) . m_1 >= 0` and
+/// `g_2 = (F_1 - F_2) . m_2 >= 0` (`m_k` the unit normal towards the wedge; between faces
+/// bending away from the wedge the face between the edge and the foot then lies behind the
+/// chord). `m_k` is read from the station's geometry, not the supports' sides (a held chamfer's
+/// sides are not part of its law: the same chamfer is asked by either side and either sense of
+/// a face): the feet's turn about `c`, `w = sign((e_1 x e_2) . d)`, and each section's
+/// traversal at its foot, the sense of its length's gradient `G_k` ([`held_lengths`]: along the
+/// section away from `c`, carried over a lead's seam by [`led_arc`]), put the wedge on the
+/// tangent `n_k x d`'s left for `w > 0`, so `m_1 = n_1 sign(w (n_1 x d) . G_1)` and `m_2 = n_2
+/// sign(-w (n_2 x d) . G_2)`; for two planes `m_k` is square to `e_k` towards the other foot.
+/// Not the chord `e_k`: after a straight lead the chord from `c` turns square to the foot's
+/// tangent well before the section does (t2 1218zzEJ: a lead 4 long and a unit round, at 1.9
+/// rad round). `None` for asks not both positive, a missing jet or normal, and a traversal not
+/// resolved (a zero gradient, the feet in line with `c`).
+fn wedge_read(
+    blend: &Blend,
+    c: Vec3,
+    d: Vec3,
+    uv: [Point2; 2],
+    held: [(f64, Vec3); 2],
+) -> Option<Wedge> {
     let Size::Chords([l1, l2]) = blend.size() else {
         return None;
     };
+    let ask = [l1.mm(), l2.mm()];
+    if !(ask[0] > 0.0 && ask[1] > 0.0) {
+        return None;
+    }
     let [s1, s2] = blend.supports();
     let [k1, k2] = uv;
     let at = |s: &super::Support, uv: Point2| -> Option<(Vec3, Vec3)> {
@@ -460,31 +507,48 @@ fn taper_bind(blend: &Blend, c: Vec3, d: Vec3, uv: [Point2; 2], shorts: [f64; 2]
     };
     let (p1, n1) = at(s1, k1)?;
     let (p2, n2) = at(s2, k2)?;
-    // the wedge's side of each face from the station's own geometry, not the supports' sides (a
-    // held chamfer's sides are not part of its law: the same chamfer is asked by either side
-    // and either sense of a face): the feet's turn about `c`, `w = sign((e_1 x e_2) . d)`, and
-    // each section's forward tangent `n_k x d` (away from `c`, `. e_k > 0`) put the wedge on
-    // the tangent's left for `w > 0`, so `m_1 = n_1 w sign((n_1 x d) . e_1)` and `m_2 = -n_2 w
-    // sign((n_2 x d) . e_2)`; for two planes `m_k` is square to `e_k` towards the other foot
+    let [(h1, g1), (h2, g2)] = held;
     let (e1, e2) = (p1 - c, p2 - c);
     let w = e1.cross(e2).dot(d);
-    let s1 = w * n1.cross(d).dot(e1);
-    let s2 = -w * n2.cross(d).dot(e2);
-    if s1 == 0.0 || s2 == 0.0 {
+    let o1 = w * n1.cross(d).dot(g1);
+    let o2 = -w * n2.cross(d).dot(g2);
+    if !(o1 != 0.0 && o2 != 0.0 && o1.is_finite() && o2.is_finite()) {
         return None;
     }
-    let (m1, m2) = (n1 * s1.signum(), n2 * s2.signum());
-    let [h1, h2] = shorts;
-    // each foot's own shortfall: a mean let one foot's far shortfall (a start well along the
-    // run) pick the taper where neither foot's face limits the chord at the root
-    let rho = [
-        l1.mm() - (p1 - c).length() - h1,
-        l2.mm() - (p2 - c).length() - h2,
-    ];
-    let g = [(p2 - p1).dot(m1), (p1 - p2).dot(m2)];
-    let [o1, o2] = [g[0] - rho[0], g[1] - rho[1]];
-    let (bind, least) = if o2 < o1 { (1, o2) } else { (0, o1) };
-    (least < 0.0).then_some(bind)
+    let (m1, m2) = (n1 * o1.signum(), n2 * o2.signum());
+    Some(Wedge {
+        gap: [(p2 - p1).dot(m1), (p1 - p2).dot(m2)],
+        len: [e1.length() + h1, e2.length() + h2],
+        ask,
+    })
+}
+
+/// [`wedge_read`]'s answer.
+#[derive(Clone, Copy, Debug)]
+struct Wedge {
+    gap: [f64; 2],
+    len: [f64; 2],
+    ask: [f64; 2],
+}
+
+/// Whether the held chamfer's root `uv` is the wedge's law's (t2 1218zzEJ, at the station's
+/// acceptance): both clearances not below the edge's rounding, each section's length a fraction
+/// of its ask in `[0, 1]`, and where [`taper_bind`] reads the taper the two fractions one. A
+/// root of the chosen system alone does not tell the wrong branches apart: the distances'
+/// mirror root across the edge (a clearance `-d`), or a taper's root on the clear face with
+/// both feet across the edge. `true` where the wedge has no reading ([`wedge_read`]'s `None`:
+/// no taper is read there, as [`taper_bind`]).
+fn wedge_accepts(blend: &Blend, c: Vec3, d: Vec3, uv: [Point2; 2], held: [(f64, Vec3); 2]) -> bool {
+    let Some(w) = wedge_read(blend, c, d, uv, held) else {
+        return true;
+    };
+    // the edge's rounding: lengths and clearances are differences of points `|e|` apart
+    let tol = 1e-9 * (1.0 + w.ask[0] + w.ask[1]);
+    let s = [w.len[0] / w.ask[0], w.len[1] / w.ask[1]];
+    let clear = w.gap.iter().all(|g| *g >= -tol);
+    let within = s.iter().all(|s| (-tol..=1.0 + tol).contains(s));
+    let common = taper_bind(blend, c, d, uv, held).is_none() || (s[0] - s[1]).abs() <= tol;
+    clear && within && common
 }
 
 /// The length along the section from the spine's point `c` over the face rolled off (`lead`) to its
@@ -941,7 +1005,7 @@ fn root_near(
         };
         // row PF5703: where the wedge limits the chord the iterate solves the taper's
         // equations ([`taper_bind`], as [`held_at`] picks them)
-        if let Some(bind) = taper_bind(blend, c, d, uvs(x), [short1, short2]) {
+        if let Some(bind) = taper_bind(blend, c, d, uvs(x), [(short1, g1), (short2, g2)]) {
             let at = SizeAt::Tapered {
                 d: [d1, d2],
                 short: [short1, short2],
@@ -962,7 +1026,17 @@ fn root_near(
     if let Some(support) = no_section {
         return Err(StationError::NoSection { t, support });
     }
-    root.ok_or(StationError::Undecided { t, residual: None })
+    let root = root.ok_or(StationError::Undecided { t, residual: None })?;
+    // row PF5703 (t2 1218zzEJ): a held chamfer's root is the wedge's law's, not only its
+    // chosen system's
+    if matches!(size, Size::Chords(_)) {
+        let held = held_lengths(blend, t, c, d, uvs(root))
+            .map_err(|support| StationError::NoSection { t, support })?;
+        if !wedge_accepts(blend, c, d, uvs(root), held) {
+            return Err(StationError::Undecided { t, residual: None });
+        }
+    }
+    Ok(root)
 }
 
 /// The held lengths' change with the feet in [`tapered`]'s Jacobian (row `PF5703`, as

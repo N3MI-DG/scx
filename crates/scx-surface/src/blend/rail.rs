@@ -125,8 +125,12 @@ enum KnotAt {
 impl RailKnot {
     /// The system the boxes and series of a span between the knots `a` and `b` read: their
     /// stations' where they agree; where they differ the span holds where the wedge starts to
-    /// limit the chamfer, and each read picks its own at its middle ([`station::Held::Read`]),
-    /// where both systems have one root.
+    /// limit the chamfer, and each read picks its own at its middle ([`station::Held::Read`]).
+    /// That does not locate the switch (t2 1218zzEJ): the two systems agree at the switch
+    /// alone, so a box picked at its middle bounds one branch, not the other side's. Kept
+    /// sampled: the pick is read in `f64` as the held lengths are, and a held chamfer's run is
+    /// traced sampled in every mode (`Owed::ChamferAlong`); a guarantee across the switch would
+    /// split the span there or bound both branches.
     fn held_between(a: &Self, b: &Self) -> station::Held {
         if a.held == b.held {
             a.held
