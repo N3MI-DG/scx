@@ -798,6 +798,30 @@ fn a_chamfered_cylinder_shells_far_from_the_origin_past_a_hair_chamfer() {
         ("s=0.01 origin", [0.0; 3], 0.01, &[0.05998, 0.05999]),
     ]);
     assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
+    // The cavity's top is the top moved in by the wall, not moved on down the hair, and its
+    // side the side moved in: at the origin, where 1e-9 tells them apart from the hair's
+    // 3.3e-6 rise (`flat_through` finds exactly one such plane).
+    let (s, t) = (0.01, 0.05999);
+    let c = cylinder([0.0; 3], 20.0 * s, 30.0 * s);
+    let rim = edge_at(&c, [0.0, 20.0 * s, 30.0 * s]);
+    let top = flat_through(&c, [0.0, 0.0, 30.0 * s], [0.0, 0.0, 1.0]);
+    let size = Size::Chamfer(Chamfer::Distances {
+        first: mm(3.0 * s),
+        second: mm(4.0 * s),
+        along: top,
+    });
+    let b = blended(&c, vec![rim], size, Section::Chord).unwrap();
+    let bottom = flat_through(&b, [0.0; 3], [0.0, 0.0, 1.0]);
+    let got = shelled(&b, &[bottom], t).unwrap();
+    flat_through(&got, [0.0, 0.0, 30.0 * s - t], [0.0, 0.0, 1.0]);
+    let side = got
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Cylinder(cy) => (cy.radius().mm() - (20.0 * s - t)).abs() < 1e-12,
+            _ => false,
+        })
+        .count();
+    assert_eq!(side, 1, "the cavity's side on the cylinder r - t");
 }
 
 /// A 60 x 40 x 12 plate, its uprights rounded 8 and its bottom loop rounded `r`, a 15 wide
