@@ -63,12 +63,18 @@ pub(super) struct ValleyMade {
     /// D64 for a whole lune (row PF5338, E132, the drafted ellipse's wall knots): where no cap
     /// cuts it and its two sections stand within the resolution of each other over their
     /// whole width ([`shared_width`], t2 1218zzCV), the lune is no face. Its two feet are one
-    /// vertex (`verts[1] == verts[2]`), the sphere's point halfway between them; both pieces
-    /// end on one common section between their own, the ball's great arc from `w` to that
-    /// foot ([`Insert::valley_rib`]), each piece's use of it fitted on its own surface with
-    /// its gap recorded ([`Insert::shared_section`]); the folded support's loop runs from one
-    /// piece's rail to the other's through that vertex, with no arc. The merged foot.
+    /// vertex (`verts[1] == verts[2]`), the owner's foot: a Join's shape (t2 1218zzDO). The
+    /// owner is the near piece (piece 0, the face ending on the valley at its end 1,
+    /// [`owners`]), whichever piece first asks for the vertex; its section is the common
+    /// section, its own rib, curve and interval unchanged ([`Insert::valley_rib`]), so its use
+    /// of it is its own iso, exact by construction but for the rib's own record. The far
+    /// piece ends on its own rib's iso along that edge, its gap to it searched over the
+    /// sections' whole width and recorded on the use ([`Insert::shared_section`]); its rail's
+    /// end is moved onto the owner's foot and covered there. The folded support's loop runs
+    /// from one piece's rail to the other's through that vertex, with no arc.
     shared: Option<Point3>,
+    /// The owner's section and its face's surface where [`Self::shared`] is set.
+    owner: Option<(Rib, Surface)>,
 }
 
 /// Row PF5338 s4e3b (review-pf5338-capvalley-1218-response.md, construction step 3): what
@@ -257,41 +263,32 @@ pub(super) fn shared_width(lune: &ValleyLune) -> Option<f64> {
     width.is_finite().then_some(width)
 }
 
-/// The shared foot of a lune with no face ([`ValleyMade::shared`]): the sphere's point
-/// halfway between the two feet.
-fn halfway(lune: &ValleyLune) -> Option<Point3> {
-    let mid = lune.feet[0] + (lune.feet[1] - lune.feet[0]) * 0.5;
-    let n = (mid - lune.centre).normalized()?;
-    Some(lune.centre + n.as_vec() * lune.radius)
+/// D64 for a whole lune: the owner of each shared foot's common section ([`ValleyMade::shared`],
+/// t2 1218zzDO), bound once for all callers: per valley (its edge and station), the near
+/// piece's section, the rib of the face that ends on the valley at its end 1, with that
+/// face's surface.
+pub(super) fn owners(all: &[Vec<BlendFace>]) -> Vec<(EdgeId, f64, Rib, Surface)> {
+    all.iter()
+        .flatten()
+        .filter_map(|f| match f.ends().get(1) {
+            Some(FaceEnd::Valley { t, rib, .. }) => {
+                Some((f.edge(), *t, rib.clone(), f.surface().clone()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
-/// The common section of a lune with no face ([`ValleyMade::shared`]): the piece's own
-/// section `rib` (the ball's great arc from the apex `w`, [`ValleyLune::other`], to the
-/// piece's foot) turned about the line through the ball's centre and `w` until its foot is
-/// the shared foot `at`, and its range. A turn is a similarity: the arc keeps the rib's form
-/// and parameter, so each piece's own rib's iso reads the same place of it at the same
-/// parameter and stands off it only by the turn, at most half the sections' width
-/// ([`Insert::owe_between`], as a plain Join's second face, row `PF115`). `None` where the
-/// rib's foot is on that line or the turn is not finite.
-fn common_section(lune: &ValleyLune, rib: &Rib, at: Point3) -> Option<(Curve, Extent1d)> {
-    let c = lune.centre;
-    let axis = (lune.other - c).normalized()?.as_vec();
+/// The end of `rib`, a valley's section from the apex `w` to its foot, farther from `w`:
+/// the foot.
+fn rib_foot(rib: &Rib, w: Point3) -> Point3 {
     let over = rib.over();
     let [p, q] = [over.min(), over.max()].map(|s| rib.curve().point(s));
-    let foot = if (p - lune.other).length() >= (q - lune.other).length() {
+    if (p - w).length() >= (q - w).length() {
         p
     } else {
         q
-    };
-    let flat = |x: Point3| {
-        let d = x - c;
-        d - axis * d.dot(axis)
-    };
-    let (f, a) = (flat(foot), flat(at));
-    let angle = scx_num::fmath::atan2(axis.dot(f.cross(a)), f.dot(a));
-    let turn = scx_num::math::Affine::rotation(c, axis, angle).ok()?;
-    let (curve, shift) = rib.curve().transformed(&turn).ok()?;
-    Some((curve, shift.extent(over)?))
+    }
 }
 
 /// D64 (item 3): a bound on the area of sphere a shared foot leaves out ([`crate::SharedFoot`]),
@@ -521,13 +518,20 @@ impl Insert<'_> {
         }
         // D64 for a whole lune: an uncapped lune whose sections stand within the resolution
         // over their whole width is gone, a sub-resolution removal recorded by its sphere's
-        // triangle `w`, `pa`, `pb` ([`shared_area`]); its two feet one vertex, the sphere's
-        // point halfway between them
-        let shared = if shared_lune(&lune, cap.is_some(), self.res.zone().mm()) {
-            Some(halfway(&lune).ok_or(InsertError::Full)?)
+        // triangle `w`, `pa`, `pb` ([`shared_area`]); its two feet one vertex, the owner's
+        // foot (t2 1218zzDO: the near piece's, [`owners`], whichever piece asks first)
+        let owner = if shared_lune(&lune, cap.is_some(), self.res.zone().mm()) {
+            let own = self
+                .valley_owners
+                .iter()
+                .find(|o| o.0 == edge && o.1.to_bits() == t.to_bits())
+                .map(|o| (o.2.clone(), o.3.clone()))
+                .ok_or(InsertError::Full)?;
+            Some(own)
         } else {
             None
         };
+        let shared = owner.as_ref().map(|own| rib_foot(&own.0, lune.other));
         if shared.is_some() {
             let area = shared_area(&lune, lune.feet[1], lune.feet[0]).ok_or(InsertError::Full)?;
             self.feet_shared.push((edge, area));
@@ -559,6 +563,7 @@ impl Insert<'_> {
             cap: cap.map(|c| (c, None)),
             far: None,
             shared,
+            owner,
         });
         Ok(self.valleys.len() - 1)
     }
@@ -636,19 +641,50 @@ impl Insert<'_> {
     }
 
     /// Where `id` is the common section of a lune with no face ([`ValleyMade::shared`]), the
-    /// gap within which each piece's use of it, the piece's own rib's iso, is searched and
-    /// recorded ([`Insert::owe_between`], as a plain Join's second face is, row `PF115`): half
-    /// the sections' width ([`shared_width`]: the common section stands between the two) and
-    /// the trace's tolerance `tol` (the piece's surface about its own section), at most the
-    /// resolution's zone; a use proved past it is refused by name
-    /// ([`InsertError::Unbounded`]). `None` for any other edge.
+    /// reach the far piece's use of it, its own rib's iso, is searched to and recorded within
+    /// ([`Insert::owe_between`], as a plain Join's second face is, row `PF115`; t2 1218zzDO):
+    /// the sections' whole width ([`shared_width`]: the common section is the owner's own, so
+    /// the far piece's stands off it by up to that width) and the trace's tolerance `tol`
+    /// (the piece's surface about its own section), at most the resolution's zone; a use
+    /// proved past it is refused by name ([`InsertError::Unbounded`]), and under
+    /// `Proofs::Sample` a doubled observation is taken only where it fits it. `None` for any
+    /// other edge.
     pub(super) fn shared_section(&self, id: EdgeId, tol: f64) -> Option<f64> {
         let v = self
             .valleys
             .iter()
             .find(|v| v.shared.is_some() && v.ribs.contains(&Some(id)))?;
-        let aim = 0.5 * shared_width(&v.lune)? + tol;
+        let aim = shared_width(&v.lune)? + tol;
         Some(aim.min(self.res.zone().mm()))
+    }
+
+    /// Where `id` is the common section of a lune with no face, its owner's section and that
+    /// face's surface ([`ValleyMade::owner`]): the edge is that rib's curve over its interval,
+    /// and the owner's use of it that rib's own iso on that surface.
+    pub(super) fn shared_owner(&self, id: EdgeId) -> Option<(&Rib, &Surface)> {
+        self.valleys
+            .iter()
+            .find(|v| v.shared.is_some() && v.ribs.contains(&Some(id)))?
+            .owner
+            .as_ref()
+            .map(|(r, s)| (r, s))
+    }
+
+    /// D64 for a whole lune: each shared foot's vertices (the lune's apex `w` and the owner's
+    /// foot) record the widest certified gap to the ends of their edges, at any size
+    /// ([`super::cover_ends`] with no zone; t2 1218zzDO): the far piece's rail's end is moved
+    /// onto the owner's foot by up to the sections' width, within the resolution, and is
+    /// covered there, not left to it.
+    pub(super) fn cover_shared_feet(&mut self) {
+        let feet: Vec<VertexId> = self
+            .valleys
+            .iter()
+            .filter(|v| v.shared.is_some())
+            .flat_map(|v| [v.verts[0], v.verts[1]])
+            .collect();
+        for v in feet {
+            super::cover_ends(self.draft, 0.0, v);
+        }
     }
 
     /// The edge of face `f`'s section `rib` at its valley end `k`, between the lune's `w`
@@ -663,30 +699,49 @@ impl Insert<'_> {
         let (_, lune) = valley_end(f, k).ok_or(InsertError::Full)?;
         let i = self.valley_made(f, k)?;
         let piece = usize::from(k == 0);
-        // D64 for a whole lune: both pieces end on one common section, the ball's great arc
-        // from `w` to the shared foot, made the first time; each piece's use of it is its own
-        // rib's iso, its gap recorded ([`Insert::shared_section`], t2 1218zzCV)
+        // D64 for a whole lune: both pieces end on one common section, the owner's own rib
+        // (t2 1218zzDO: a Join's shape), made the first time whichever piece asks; the
+        // owner's use of it is its own iso, the far piece's its own rib's iso, its gap
+        // searched and recorded ([`Insert::shared_section`])
         if let Some(v) = self.valleys.get(i)
-            && let Some(at) = v.shared
+            && v.shared.is_some()
         {
-            let made = if let Some(made) = v.ribs.get(1 - piece).copied().flatten() {
+            let [w, foot, _] = v.verts;
+            let first = v.ribs.iter().flatten().next().copied();
+            let own = v
+                .owner
+                .as_ref()
+                .map(|o| o.0.clone())
+                .ok_or(InsertError::Rib { vertex: foot })?;
+            let from_w = |r: &Rib| {
+                let over = r.over();
+                (r.curve().point(over.min()) - lune.other).length()
+                    <= (r.curve().point(over.max()) - lune.other).length()
+            };
+            // the far piece's section runs as the owner's does, from the apex or to it: its
+            // iso is read on the owner's parameter ([`Insert::owe_between`] reads the rest)
+            if piece != 0 && from_w(rib) != from_w(&own) {
+                return Err(InsertError::Rib { vertex: foot });
+            }
+            let made = if let Some(made) = first {
                 made
             } else {
-                let [w, foot, _] = v.verts;
-                let (curve, over) =
-                    common_section(&lune, rib, at).ok_or(InsertError::Rib { vertex: foot })?;
-                // the rib's own direction: from the apex or to it
-                let from_w = (curve.point(over.min()) - lune.other).length()
-                    <= (curve.point(over.max()) - lune.other).length();
-                let ends = if from_w { [w, foot] } else { [foot, w] };
+                let ends = if from_w(&own) { [w, foot] } else { [foot, w] };
                 let id = self.draft.add_edge(EdgeGeom::new(
                     EdgeShape::Curve {
-                        curve,
-                        interval: over,
+                        curve: own.curve().clone(),
+                        interval: own.over(),
                     },
                     ends,
                 ))?;
                 self.draft.derive(id, Origin::Edge(f.edge()))?;
+                // the owner's rib's ends at `w` (the lune's apex) and at its own foot, covered
+                // there once the edges are in ([`Insert::cover_ends`])
+                for v in [w, foot] {
+                    if !self.joined_ends.contains(&v) {
+                        self.joined_ends.push(v);
+                    }
+                }
                 id
             };
             if let Some(slot) = self.valleys.get_mut(i).and_then(|v| v.ribs.get_mut(piece)) {

@@ -4471,9 +4471,10 @@ impl NetFeet {
         // carried it over its 7.8e-3 span, 2.05e-4 off the rail in `u`). The trace holds the
         // rail within its tolerance across such a line, joined there or not; a joint's node
         // is that node already ([`one_place`]-like above)
+        let kinks = surface.map_or_else(Vec::new, kink_lines);
         let traced_rate = |n: &mut FootNode| {
             let p = Point2::new(at4(n.x, iu), at4(n.x, iv));
-            if surface.is_some_and(|s| near_kink(s, p, zone)) {
+            if surface.is_some_and(|s| near_kink(s, &kinks, p, zone)) {
                 put(&mut n.below, rail.jet::<1>(n.t, Approach::Below).d[0]);
                 put(&mut n.above, rail.jet::<1>(n.t, Approach::Above).d[0]);
             }
@@ -4523,32 +4524,61 @@ fn at4(x: [f64; 4], k: usize) -> f64 {
     x.get(k).copied().unwrap_or(0.0)
 }
 
-/// Whether the point `p` of `surface` stands within `zone` (model units) of one of its
-/// interior knot lines across which it is no more than `C0` (a knot held `degree` times or
-/// more: its first partials differ on the line's two sides), read from `p` along the
-/// line's direction to the line: a G0 fit's knot line, whose transition within the zone is
-/// below the resolution ([`NetFeet::rail`]).
-fn near_kink(surface: &Surface, p: Point2, zone: f64) -> bool {
+/// `surface`'s interior knot lines across which it may be no more than `C0`: each knot held
+/// `degree` times or more, once per line however many times it is held (t2 1218zzDO). Such
+/// multiplicity permits a kink, it does not establish one: a smooth repeated knot is listed
+/// too, where the traced rail's rate is the feet's own ([`NetFeet::rail`]).
+fn kink_lines(surface: &Surface) -> Vec<(ParamAxis, f64)> {
     let Surface::Nurbs(n) = surface else {
-        return false;
+        return Vec::new();
     };
-    [ParamAxis::U, ParamAxis::V].into_iter().any(|axis| {
+    let mut lines = Vec::new();
+    for axis in [ParamAxis::U, ParamAxis::V] {
         let kv = n.knot_vector(axis);
         let dom = kv.domain();
         let all = kv.knots();
-        all.iter().copied().any(|k| {
-            let inner = dom.min() < k && k < dom.max();
-            let mult = all.iter().filter(|&&kj| kj == k).count();
-            if !inner || mult < kv.degree() {
-                return false;
+        let mut i = 0;
+        while let Some(&k) = all.get(i) {
+            let held = all
+                .get(i..)
+                .map_or(1, |rest| rest.iter().take_while(|&&x| x == k).count());
+            if dom.min() < k && k < dom.max() && held >= kv.degree() {
+                lines.push((axis, k));
             }
-            let on = if axis == ParamAxis::U {
-                Point2::new(k, p.y)
-            } else {
-                Point2::new(p.x, k)
-            };
-            (surface.point(on) - surface.point(p)).length() <= zone
-        })
+            i += held.max(1);
+        }
+    }
+    lines
+}
+
+/// Whether the point `p` of `surface` stands within `zone` (model units) of one of its knot
+/// lines `lines` ([`kink_lines`]), read from `p` along the line's direction to the line: in
+/// space, and along the surface to first order (the parameter step times the surface's
+/// speed that way at `p`, on the line's side), so a remote branch a fold brings near in
+/// space is no neighbour. A G0 fit's knot line, whose transition within the zone is below
+/// the resolution ([`NetFeet::rail`]).
+fn near_kink(surface: &Surface, lines: &[(ParamAxis, f64)], p: Point2, zone: f64) -> bool {
+    lines.iter().any(|&(axis, k)| {
+        let (on, from) = if axis == ParamAxis::U {
+            (Point2::new(k, p.y), p.x)
+        } else {
+            (Point2::new(p.x, k), p.y)
+        };
+        if !((surface.point(on) - surface.point(p)).length() <= zone) {
+            return false;
+        }
+        let side = if k < from {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let jet = surface.jet::<1>(p, [side; 2]);
+        let speed = if axis == ParamAxis::U {
+            jet.get(1, 0)
+        } else {
+            jet.get(0, 1)
+        };
+        speed.is_some_and(|d| (k - from).abs() * d.length() <= zone)
     })
 }
 
@@ -11486,5 +11516,61 @@ mod tests {
         assert_eq!(at(20.1, left), CapCut::Untouched);
         assert_eq!(at(30.0, left), CapCut::Untouched);
         assert_eq!(at(30.0, right), CapCut::Removed);
+    }
+
+    /// Row PF5338 cause 2 (t2 1218zzDO): a degree-1 sheet in `u` (`v` across, `0..1`) run out
+    /// along `x` to 10 and folded back over itself `1e-6` above, its control points at `x`
+    /// 0, 10, 5, 0: knot lines at `u = 1` (the fold) and `u = 2` (on the upper branch). A foot
+    /// on the lower branch `1e-8` short of the fold is near it, in space and along the sheet;
+    /// one at `x = 5` on the lower branch stands `1e-6` under the upper branch's line in
+    /// space but `15` from it along the sheet: a remote branch, not near. And a flat degree-2
+    /// sheet, even in `u`, its knot at `u = 1` held twice (smooth there): listed once.
+    #[test]
+    fn a_knot_line_is_near_along_the_surface_once_per_line() {
+        use super::{kink_lines, near_kink};
+        use scx_num::vector2d::Point2;
+        use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+        let sheet = || {
+            let mut rows = [0.0, 10.0, 5.0, 0.0].map(|x| [[x, 0.0, 0.0], [x, 1.0, 0.0]]);
+            for r in rows.iter_mut().skip(2) {
+                for p in r.iter_mut() {
+                    p[2] = 1e-6;
+                }
+            }
+            let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(rows.len(), 2, rows.concat()).unwrap();
+            Surface::Nurbs(std::sync::Arc::new(
+                NurbsSurface::new(u, v, net, None).unwrap(),
+            ))
+        };
+        let zone = TOL;
+        let s = sheet();
+        let lines = kink_lines(&s);
+        assert_eq!(lines, vec![(ParamAxis::U, 1.0), (ParamAxis::U, 2.0)]);
+        assert!(near_kink(&s, &lines, Point2::new(1.0 - 1e-8, 0.5), zone));
+        assert!(!near_kink(&s, &lines, Point2::new(0.9, 0.5), zone));
+        let p = Point2::new(0.5, 0.5);
+        let gap = (s.point(Point2::new(2.0, 0.5)) - s.point(p)).length();
+        assert!(
+            gap <= zone,
+            "the upper branch's line {gap} from the foot in space"
+        );
+        assert!(
+            !near_kink(&s, &lines, p, zone),
+            "a remote branch read as near"
+        );
+        let rows = [0.0, 0.5, 1.0, 1.5, 2.0].map(|x| [[x, 0.0, 0.0], [x, 1.0, 0.0]]);
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(5, 2, rows.concat()).unwrap();
+        let flat = Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(u, v, net, None).unwrap(),
+        ));
+        assert_eq!(
+            kink_lines(&flat),
+            vec![(ParamAxis::U, 1.0)],
+            "a line held twice listed once"
+        );
     }
 }

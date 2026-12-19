@@ -611,10 +611,13 @@ fn shared_round(
 }
 
 /// The common section a shared foot's pieces end on: the round's one curved edge in the
-/// plane `x = XK` (within the lune's few microns, the ball's arc), with both its uses, each use's
-/// recorded bound and its gap to the edge read at 1025 parameters.
-fn common_section_uses(body: &Brep) -> Vec<(Option<f64>, f64)> {
+/// plane `x = XK` (within the lune's few microns, the owner's section), with both its uses,
+/// each use's recorded bound and its gap to the edge read at 1025 parameters, and the
+/// widest distance from each of its end vertices to the ends of the edges there past that
+/// vertex's recorded accuracy and the edge's (0 where each is covered).
+fn common_section_uses(body: &Brep) -> (Vec<(Option<f64>, f64)>, f64) {
     let mut found = Vec::new();
+    let mut past = 0.0_f64;
     for e in body.edges() {
         let EdgeShape::Curve { curve: c, interval } = e.shape() else {
             continue;
@@ -637,8 +640,21 @@ fn common_section_uses(body: &Brep) -> Vec<(Option<f64>, f64)> {
                 .fold(0.0, f64::max);
             found.push((u.bound().map(|r| r.acc.length().mm()), gap));
         }
+        for v in [e.start(), e.end()] {
+            let held = v.accuracy().map_or(0.0, |r| r.acc.length().mm());
+            for x in v.edges() {
+                let EdgeShape::Curve { curve, interval } = x.shape() else {
+                    continue;
+                };
+                let own = x.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                let ends =
+                    [interval.min(), interval.max()].map(|t| (curve.point(t) - v.point()).length());
+                let gap = ends[0].min(ends[1]);
+                past = past.max(gap - held - own);
+            }
+        }
     }
-    found
+    (found, past)
 }
 
 /// Row PF5338, D64 for a whole lune (the drafted ellipse's wall knots, `t_ellipse_rim`): the
@@ -647,11 +663,12 @@ fn common_section_uses(body: &Brep) -> Vec<(Option<f64>, f64)> {
 /// `theta = 2 asin(7.5e-6 / 2r)`, the section a quarter turn, so the sections stand widest
 /// at their feet. Under `Proofs::Sample` the round builds with no lune: the sliver of sphere
 /// between the pieces is below the resolution and goes (a sub-resolution removal, named on
-/// the rounded edge), the two pieces sharing one foot, the sphere's point halfway between
-/// the two, and one common section to it between their own (t2 1218zzCV), each piece's use
-/// of it fitted on that piece with its gap recorded: both uses bounded, past zero, within
-/// half the feet's gap and the tolerance, and their gaps read at 1025 parameters within
-/// their bounds. New faces: the two pieces only, no sphere. Full clean. The removal is the
+/// the rounded edge), the two pieces sharing one foot and one common section in a Join's
+/// shape (t2 1218zzDO): the near piece owns both, its own foot and its own section, its use
+/// of it exact; the far piece ends on its own rib's iso along it, its gap (up to the
+/// sections' width) searched and recorded, and its rail's end moved onto the owner's foot,
+/// covered there ([`shared_foot_holds`]). New faces: the two pieces only, no sphere. Full
+/// clean. The removal is the
 /// closed form of the lune test above
 /// ([`the_folded_top_s_round_builds_its_lune_between_the_pieces`]) within the same
 /// `2 r L 5e-6` (the lune's wedge, `r^3 (tan(theta / 2) - theta / 3)`, is 1.4e-10 here).
@@ -677,7 +694,7 @@ fn a_folded_top_s_lune_within_the_resolution_is_one_shared_foot() {
             (removed - want).abs() <= within,
             "mirror {mirror}: {removed} for {want}"
         );
-        shared_foot_holds(&b, &done, edge, 0.5 * 7.5e-6 + 5e-6, mirror);
+        shared_foot_holds(&b, &done, edge, 7.5e-6, mirror);
     }
 }
 
@@ -686,8 +703,9 @@ fn a_folded_top_s_lune_within_the_resolution_is_one_shared_foot() {
 /// `alpha = pi - atan 2` (116.6 degrees), so the two pieces' sections stand widest a quarter
 /// turn from the wall, `2 r sin(phi / 2)`, the feet's gap over `sin alpha` (t2 1218zzCV). The
 /// fold `theta = g sqrt(1.25) / r` puts the feet `g` apart. At `g = 7.5e-6` the sections
-/// stand at most `8.39e-6` apart: one shared foot, as above, both piece orders, each use
-/// within half that width and the tolerance. At `g = 9.5e-6` the feet are within the
+/// stand at most `8.39e-6` apart: one shared foot, as above, both piece orders, the far
+/// piece's use recorded within that width and the tolerance, capped at the zone. At
+/// `g = 9.5e-6` the feet are within the
 /// resolution but the sections stand `1.062e-5` apart: not a sub-resolution lune, and the
 /// lune within the resolution at its feet is not built yet, so the round is refused by name
 /// (the pin's Defect at a valley), never a removal wider than the resolution.
@@ -698,7 +716,7 @@ fn an_obtuse_lune_is_shared_only_where_its_whole_width_is_within_the_resolution(
         let g = 7.5e-6;
         let (b, done, edge) = shared_round(g * 1.25_f64.sqrt() / R, 0.5, mirror);
         let done = done.unwrap_or_else(|e| panic!("mirror {mirror}: {e} {e:?}"));
-        shared_foot_holds(&b, &done, edge, 0.5 * g / sin_alpha + 5e-6, mirror);
+        shared_foot_holds(&b, &done, edge, g / sin_alpha, mirror);
         let g = 9.5e-6;
         assert!(g / sin_alpha > 1e-5);
         let (_, done, _) = shared_round(g * 1.25_f64.sqrt() / R, 0.5, mirror);
@@ -710,10 +728,15 @@ fn an_obtuse_lune_is_shared_only_where_its_whole_width_is_within_the_resolution(
     }
 }
 
-/// What a shared foot's round holds whatever its shape: Full clean, the two pieces only (no
-/// sphere), the removal named on the rounded edge, and the common section's two uses each
-/// with a recorded bound past zero and at most `most`, its gap read within it.
-fn shared_foot_holds(b: &Brep, done: &Done<NoItems>, edge: EdgeId, most: f64, mirror: bool) {
+/// What a shared foot's round holds whatever its shape (t2 1218zzDO, the Join's shape):
+/// Full clean, the two pieces only (no sphere), the removal named on the rounded edge, and
+/// the common section's two uses: the owner's, its own rib's iso, unrecorded and on the edge
+/// (its gap at 1025 parameters below `1e-10`), and the far piece's, recorded, its bound
+/// covering its gap read at 1025 parameters (coverage) and within the reach it was searched
+/// to, the sections' whole width `wide` and the trace's tolerance, never past the resolution's
+/// zone (the reach cap). The ends of every edge at the common section's vertices (the far
+/// piece's rail moved onto the owner's foot) within those vertices' recorded accuracy.
+fn shared_foot_holds(b: &Brep, done: &Done<NoItems>, edge: EdgeId, wide: f64, mirror: bool) {
     let body = &done.body;
     let doc = Document::default();
     let settings = Settings::new();
@@ -738,17 +761,54 @@ fn shared_foot_holds(b: &Brep, done: &Done<NoItems>, edge: EdgeId, most: f64, mi
             && matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. })
     });
     assert!(removal, "mirror {mirror}: {:?}", done.report.warnings);
-    let uses = common_section_uses(body);
+    let (uses, past) = common_section_uses(body);
     assert_eq!(uses.len(), 2, "mirror {mirror}: {uses:?}");
-    for (bound, gap) in uses {
-        let bound = bound.unwrap_or_else(|| panic!("mirror {mirror}: a use with no bound"));
+    let (owner, other): (Vec<_>, Vec<_>) = uses.iter().copied().partition(|u| u.0.is_none());
+    let (&[(None, own)], &[(Some(bound), gap)]) = (owner.as_slice(), other.as_slice()) else {
+        panic!("mirror {mirror}: not one unrecorded use and one recorded: {uses:?}");
+    };
+    assert!(own < 1e-10, "mirror {mirror}: owner's gap {uses:?}");
+    let reach = (wide + 5e-6).min(1e-5);
+    assert!(
+        gap <= bound,
+        "mirror {mirror}: gap {gap} past its bound {bound}"
+    );
+    assert!(
+        bound <= reach,
+        "mirror {mirror}: bound {bound} past the reach {reach}"
+    );
+    assert!(
+        past <= 0.0,
+        "mirror {mirror}: an edge end {past} past its vertex"
+    );
+}
+
+/// Row PF5338 cause 2's control (t2 1218zzDO): the block not folded (`theta = 0`), its top
+/// still one degree-1 NURBS face with its knot line at `x = XK`, held `degree` times but
+/// smooth there (flat, its parameter even across it), and its front edge one edge through
+/// the knot. Multiplicity permits a kink without making one: the rail's pcurve on the top
+/// reads the traced rail's own rate within the zone of that line, which is the feet's rate
+/// there too. The round is the plain quarter round: one new face, Full clean, and the
+/// removal `(1 - pi / 4) r^2 L` within `2 r L 5e-6`, under `Proofs::Sample` and
+/// `Proofs::Prove`.
+#[test]
+fn a_smooth_repeated_knot_line_keeps_the_plain_round() {
+    let b = folded(0.0, true);
+    let want = R * R * (1.0 - core::f64::consts::FRAC_PI_4) * L;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let body = one(&b, XK - 10.0, proofs).unwrap_or_else(|e| panic!("{proofs:?}: {e} {e:?}"));
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{proofs:?}: {found:?}");
+        assert!(found.undecided.is_empty(), "{proofs:?}: {found:?}");
+        assert_eq!(body.faces().count(), b.faces().count() + 1, "{proofs:?}");
+        let removed = vol(&b) - vol(&body);
         assert!(
-            0.0 < bound && bound <= most,
-            "mirror {mirror}: bound {bound} past {most}"
-        );
-        assert!(
-            gap <= bound,
-            "mirror {mirror}: gap {gap} past its bound {bound}"
+            (removed - want).abs() <= 2.0 * R * L * 5e-6,
+            "{proofs:?}: {removed} for {want}"
         );
     }
 }
