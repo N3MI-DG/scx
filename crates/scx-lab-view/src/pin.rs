@@ -3,9 +3,10 @@
 //! point and mode built on the pinned solidcore by `scx-lab-pin` (PF5730), read from its JSON
 //! line, never by linking it. In the browser the page asks the site's server
 //! (`./pin?case=..`), which runs it on the host. Natively ([`Source`]) the viewer asks such a
-//! server too (`SCX_LAB_SERVER`, else the `server.txt` beside the program: the Windows zip's),
-//! through the system's `curl`, so no solidcore code ships with it; or, in a private build
-//! only, runs the program itself (`SCX_LAB_PIN`). Either way the answer is the comparison's one JSON line with both bodies' records
+//! server too (its versioned API, [`crate::server`]: the one connected to, else the
+//! default), through the system's `curl`, so no solidcore code ships with it; or, in a
+//! private build only, runs the program itself (`SCX_LAB_PIN`). Either way the answer is the
+//! comparison's one JSON line with both bodies' records
 //! (`--bodies`); the pin's body is drawn from its record, and the two sides' numbers are set
 //! out in [`rows`], a row marked where they differ.
 
@@ -558,32 +559,15 @@ pub enum Source {
     Program(std::path::PathBuf),
 }
 
-/// The native viewer's solidcore side: `SCX_LAB_PIN` (a program), else `SCX_LAB_SERVER`, else
-/// the first line of `server.txt` beside the program; none: no solidcore side.
+/// The native viewer's solidcore side: `SCX_LAB_PIN` (a program), else the lab server
+/// ([`crate::server::current`]: the one connected to, else the default); none: no solidcore
+/// side.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn source() -> Option<Source> {
     if let Some(p) = std::env::var_os("SCX_LAB_PIN") {
         return Some(Source::Program(p.into()));
     }
-    if let Ok(named) = std::env::var("SCX_LAB_SERVER") {
-        return server_of(&named, true).map(Source::Server);
-    }
-    let exe = std::env::current_exe().ok()?;
-    let named = std::fs::read_to_string(exe.parent()?.join("server.txt")).ok()?;
-    server_of(&named, false).map(Source::Server)
-}
-
-/// A server's root from the text naming it: its first line, trimmed, `https://` (or
-/// `http://` too where `plain_http`: an override for a local server, never server.txt) and
-/// plain URL characters only (it goes to curl as one argument; never a shell).
-#[must_use]
-pub fn server_of(text: &str, plain_http: bool) -> Option<String> {
-    let line = text.lines().next()?.trim().trim_end_matches('/');
-    let plain = line
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b".-:/_[]".contains(&b));
-    (plain && (line.starts_with("https://") || (plain_http && line.starts_with("http://"))))
-        .then(|| line.to_string())
+    crate::server::current().map(Source::Server)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -592,24 +576,14 @@ fn run_native(
     req: &Ask,
 ) -> Result<(PinDone, Option<Ask>), String> {
     use std::process::Command;
-    match source().ok_or(
-        "no solidcore side: name a lab server in server.txt beside the program (or SCX_LAB_SERVER)",
-    )? {
+    match source().ok_or("no solidcore side: connect to a lab server")? {
         Source::Server(root) => {
-            let url = format!("{root}/{}", query(&req.1, req.2, &req.3, req.4));
-            let mut curl = Command::new("curl");
-            // -q first: no local curl config; --globoff: the address is taken as it is
-            curl.args([
-                "-q",
-                "--globoff",
-                "-sS",
-                "--max-time",
-                "900",
-                "-w",
-                "\n%{http_code}",
-                "--",
-            ])
-            .arg(url);
+            let url = format!(
+                "{root}/{}/{}",
+                crate::server::ROOT,
+                query(&req.1, req.2, &req.3, req.4)
+            );
+            let curl = crate::server::curl(&url, 900);
             run_child(asks, req.0, curl, Answer::Http)
         }
         Source::Program(bin) => {
@@ -645,12 +619,7 @@ enum Answer {
 ///
 /// Where the server refused (the status and its reason) or the body is not the comparison.
 pub fn http_answer(out: &str) -> Result<Side, String> {
-    let (body, status) = out.rsplit_once('\n').unwrap_or(("", out));
-    match status.trim() {
-        "200" => side_of(body),
-        "000" => Err("the lab server did not answer (is the tailnet up?)".to_string()),
-        s => Err(format!("the lab server: {s} {}", body.trim())),
-    }
+    side_of(crate::server::http_body(out)?)
 }
 
 /// Runs `cmd` for ask `seq`; a newer ask kills it. Both its output and its errors are read
@@ -937,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn a_servers_answer_reads_its_status_and_a_server_is_named_plainly() {
+    fn a_servers_answer_reads_its_status() {
         assert!(http_answer("{\"pin\":{},\"scx\":{}}\n200").is_ok());
         assert_eq!(
             http_answer("superseded by a newer request\n409")
@@ -946,18 +915,6 @@ mod tests {
             Some("the lab server: 409 superseded by a newer request")
         );
         assert!(http_answer("\n000").is_err_and(|e| e.contains("did not answer")));
-        assert_eq!(
-            server_of("https://lab.example:8444/\r\nmore", false).as_deref(),
-            Some("https://lab.example:8444")
-        );
-        assert_eq!(server_of("lab.example:8444", true), None);
-        assert_eq!(server_of("https://x/ ; rm", true), None);
-        // server.txt names an HTTPS server; only an override may be plain HTTP
-        assert_eq!(server_of("http://127.0.0.1:8080", false), None);
-        assert_eq!(
-            server_of("http://127.0.0.1:8080", true).as_deref(),
-            Some("http://127.0.0.1:8080")
-        );
     }
 
     fn a_side() -> Box<Side> {

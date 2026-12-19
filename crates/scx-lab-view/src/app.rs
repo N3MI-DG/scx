@@ -50,9 +50,29 @@ pub enum Pick {
     Edge(usize),
 }
 
+/// The lab server as the window shows it (natively): the address box, the server connected
+/// to, the connection being made and what the last attempt said.
+#[cfg(not(target_arch = "wasm32"))]
+struct Remote {
+    text: String,
+    connected: Option<String>,
+    connecting: Option<std::sync::mpsc::Receiver<Connected>>,
+    note: String,
+    repaint: egui::Context,
+}
+
+/// A connection's end: the server, and its cases or why there are none.
+#[cfg(not(target_arch = "wasm32"))]
+type Connected = (String, Result<Vec<(&'static str, &'static str)>, String>);
+
 /// The viewer.
 #[allow(clippy::struct_excessive_bools)] // independent switches of the view
 pub struct App {
+    /// The cases offered, by name: the bundled ones (natively with a cases folder's), or
+    /// the ones of the server connected to.
+    list: Vec<(&'static str, &'static str)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    remote: Remote,
     case: usize,
     params: Vec<Param>,
     about: String,
@@ -110,6 +130,15 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let pin_ctx = cc.egui_ctx.clone();
         let mut app = Self {
+            list: cases().to_vec(),
+            #[cfg(not(target_arch = "wasm32"))]
+            remote: Remote {
+                text: crate::server::default_server().unwrap_or_default(),
+                connected: None,
+                connecting: None,
+                note: String::new(),
+                repaint: cc.egui_ctx.clone(),
+            },
             case: 0,
             params: Vec::new(),
             about: String::new(),
@@ -141,7 +170,7 @@ impl App {
         let (case, point, mode) = crate::link::read();
         app.choose(
             case.as_deref()
-                .and_then(|n| cases().iter().position(|(c, _)| *c == n))
+                .and_then(|n| app.list.iter().position(|(c, _)| *c == n))
                 .unwrap_or(0),
         );
         for (k, v) in point {
@@ -159,6 +188,12 @@ impl App {
             app.mode = m;
         }
         app.ask();
+        // the default server (the lab's own, on the tailnet) is connected to at start: its
+        // cases replace the built-in ones once they come; unreachable, the built-in ones stay
+        #[cfg(not(target_arch = "wasm32"))]
+        if !app.remote.text.is_empty() {
+            app.connect();
+        }
         app
     }
 
@@ -166,7 +201,7 @@ impl App {
     fn choose(&mut self, i: usize) {
         self.case = i;
         self.fit = true;
-        let source = cases().get(i).map_or("", |c| c.1);
+        let source = self.list.get(i).map_or("", |c| c.1);
         match load(source, &Point::new()) {
             Ok(c) => {
                 self.point = defaults(&c.params);
@@ -186,7 +221,7 @@ impl App {
         Request {
             seq: self.seq,
             case: self.case,
-            source: cases().get(self.case).map_or("", |c| c.1),
+            source: self.list.get(self.case).map_or("", |c| c.1),
             point: self.point.clone(),
             mode: self.mode,
         }
@@ -241,7 +276,7 @@ impl App {
         self.mark_scx();
         self.upload();
         crate::link::write(
-            cases().get(self.case).map_or("", |c| c.0),
+            self.list.get(self.case).map_or("", |c| c.0),
             &self.point,
             self.mode,
         );
@@ -252,7 +287,7 @@ impl App {
         if !self.beside {
             return;
         }
-        let (name, source) = cases().get(self.case).copied().unwrap_or(("", ""));
+        let (name, source) = self.list.get(self.case).copied().unwrap_or(("", ""));
         let ask = self.pairing.ask(self.seq);
         self.pins.ask(ask, name, source, &self.point, self.mode);
     }
@@ -346,13 +381,110 @@ impl App {
         }
     }
 
+    /// Starts connecting to the server named in the address box.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn connect(&mut self) {
+        // a plain-HTTP server only where SCX_LAB_SERVER (an override, for a local server)
+        // allows it; the default and server.txt are HTTPS
+        let plain_http = std::env::var_os("SCX_LAB_SERVER").is_some();
+        let Some(root) = crate::server::server_of(&self.remote.text, plain_http) else {
+            self.remote.note = "name the server as https://host:port".to_string();
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let repaint = self.remote.repaint.clone();
+        std::thread::spawn(move || {
+            let got = crate::server::connect(&root);
+            let _ = tx.send((root, got));
+            repaint.request_repaint();
+        });
+        self.remote.note.clear();
+        self.remote.connecting = Some(rx);
+    }
+
+    /// Offers `list` as the cases (a server's, or the local ones), keeping the case shown
+    /// where the new list has one of its name.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offer(&mut self, list: Vec<(&'static str, &'static str)>) {
+        let name = self.list.get(self.case).map(|c| c.0);
+        self.list = list;
+        let i = name
+            .and_then(|n| self.list.iter().position(|(c, _)| *c == n))
+            .unwrap_or(0);
+        self.choose(i);
+        self.ask();
+    }
+
+    /// Takes a connection's end, if it has come.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_connect(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.remote.connecting else {
+            return;
+        };
+        match rx.try_recv() {
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.remote.connecting = None;
+                self.remote.note = "the connection failed".to_string();
+            }
+            Ok((root, got)) => {
+                self.remote.connecting = None;
+                match got {
+                    Ok(list) => {
+                        crate::server::set_connected(Some(root.clone()));
+                        self.remote.connected = Some(root);
+                        self.offer(list);
+                    }
+                    Err(why) => self.remote.note = why,
+                }
+            }
+        }
+    }
+
+    /// The server box: connect to a lab server for its cases and its comparisons, or go back
+    /// to the cases built in.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn server_box(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("server");
+            ui.add(egui::TextEdit::singleline(&mut self.remote.text).desired_width(190.0));
+        });
+        ui.horizontal(|ui| {
+            if self.remote.connecting.is_some() {
+                ui.spinner();
+                ui.label("connecting");
+            } else {
+                if ui.button("Connect").clicked() {
+                    self.connect();
+                }
+                if self.remote.connected.is_some() && ui.button("Built-in cases").clicked() {
+                    crate::server::set_connected(None);
+                    self.remote.connected = None;
+                    self.offer(cases().to_vec());
+                }
+            }
+        });
+        if let Some(root) = &self.remote.connected {
+            ui.label(RichText::new(format!("cases and comparisons from {root}")).small());
+        } else {
+            ui.label(RichText::new("built-in cases; comparisons from the server").small());
+        }
+        if !self.remote.note.is_empty() {
+            ui.colored_label(Color32::LIGHT_RED, &self.remote.note);
+        }
+        ui.separator();
+    }
+
     fn left(&mut self, ui: &mut egui::Ui) {
         ui.heading("scx case lab");
+        #[cfg(not(target_arch = "wasm32"))]
+        self.server_box(ui);
         let mut choose = None;
         egui::ComboBox::from_label("case")
-            .selected_text(cases().get(self.case).map_or("", |c| c.0))
+            .selected_text(self.list.get(self.case).map_or("", |c| c.0))
             .show_ui(ui, |ui| {
-                for (i, (name, _)) in cases().iter().enumerate() {
+                for (i, (name, _)) in self.list.iter().enumerate() {
                     if ui.selectable_label(i == self.case, *name).clicked() {
                         choose = Some(i);
                     }
@@ -1009,6 +1141,8 @@ impl eframe::App for App {
         for done in self.pins.poll() {
             self.take_pin(done);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_connect();
         egui::Panel::left("case")
             .default_size(280.0)
             .min_size(260.0)
