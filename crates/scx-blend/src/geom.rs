@@ -4503,12 +4503,14 @@ impl NetFeet {
         // `dv/dt` -0.336 where the rail runs on at -0.222, a knee of radius 3.9e-5 in the trim
         // 1.5e-5 along it); a certified trace's joint there is the station's to the rounding
         //
-        // Each station is matched to the node the net holds it at: a trace node or a net knot
-        // at its exact parameter, else the nearest in the parameter of those at its place (an
-        // earlier pass through the same place, as at a closed rail's start, is not it); a
-        // station the net took into a cut beside it ([`Run::stations`]: within a cut's
-        // rounding of it) is that cut, and one with no node of the net at its place is no
-        // row of this net. A place matched once is not matched again.
+        // Each station is matched to the node the pcurve holds it at: a trace node at its
+        // exact parameter, else the trace node at its place nearest it in the parameter (an
+        // earlier pass through the same place, as at a closed rail's start, is not it; a
+        // station a hair inside an end of `over` is that end, as the prism's tangent end
+        // 1.3e-8 inside the rail's end at `0`, where a node of its own made a sliver span and a
+        // knee); else a net knot, at its exact parameter or at its place. A station the net
+        // took into a cut beside it ([`Run::stations`]) is that cut, and one with no node at
+        // its place is no row of this net. A place matched once is not matched again.
         let mut held: Vec<Point2> = Vec::with_capacity(stations.len());
         let mut taken: Vec<f64> = Vec::with_capacity(stations.len());
         for &s in &stations {
@@ -4521,8 +4523,8 @@ impl NetFeet {
                 .iter()
                 .map(|b| b.t)
                 .find(|&t| t == s)
-                .or_else(|| self.at.iter().copied().filter(inside).find(|&t| t == s))
                 .or_else(|| local(&mut breaks.iter().map(|b| b.t)))
+                .or_else(|| self.at.iter().copied().filter(inside).find(|&t| t == s))
                 .or_else(|| local(&mut self.at.iter().copied().filter(inside)));
             let Some(t) = t.filter(|t| !taken.contains(t)) else {
                 continue;
