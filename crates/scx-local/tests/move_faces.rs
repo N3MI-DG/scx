@@ -94,6 +94,34 @@ fn east(m: &scx_make::Made<scx_make::BlockFaces>) -> FaceId {
     m.faces.sides[1]
 }
 
+/// Two faces moved together, first on a clean box and then with a
+/// whole-body note. Both reports agree with reading the result afresh.
+#[test]
+fn the_move_keeps_the_marks_of_the_replacement() {
+    use scx_brep::op::{Scratch, marked, note_owed};
+    use scx_num::cert::Owed;
+
+    let mut m = cube();
+    let faces = [east(&m), m.faces.top];
+    let by = t(2.0, 0.0, 1.0);
+    let clean = mv(&m.body, &faces, by).unwrap();
+    assert!(clean.report.is_clean());
+    assert!(marked(Vec::new(), &clean.body).is_empty());
+
+    let mut scratch = Scratch::new();
+    let mark = scratch.owed_mark();
+    scratch.owe(Owed::PinRetry, None);
+    assert!(
+        note_owed(&mut m.body, &mut scratch, mark)
+            .unwrap()
+            .is_empty()
+    );
+    let done = mv(&m.body, &faces, by).unwrap();
+    assert_eq!(done.report.work, clean.report.work);
+    assert_eq!(done.report.warnings.len(), 1);
+    assert_eq!(done.report.warnings, marked(Vec::new(), &done.body));
+}
+
 #[test]
 fn a_box_face_translated() {
     let m = cube();
