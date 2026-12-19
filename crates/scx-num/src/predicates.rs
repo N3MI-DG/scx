@@ -208,6 +208,8 @@ fn incircle_compensated(a: [f64; 2], b: [f64; 2], c: [f64; 2], permanent: f64) -
 }
 
 /// Stages B and C of [`incircle`]; `None` when neither proves the sign.
+/// Keep the expansion buffers out of the first filter's stack frame.
+#[inline(never)]
 fn incircle_adapt(a: Point2, b: Point2, c: Point2, d: Point2, permanent: f64) -> Option<Ordering> {
     let (adx, ady) = (a.x - d.x, a.y - d.y);
     let (bdx, bdy) = (b.x - d.x, b.y - d.y);
