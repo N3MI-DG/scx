@@ -284,6 +284,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
 - [`setback-corner-sharp-edges-refused`](#setback-corner-sharp-edges-refused): three concave rounds meeting at a saddle vertex with sharp convex edges between them are refused by solidcore; scx builds a smooth setback corner in which the sharp edges fade out to points.
 - [`widest-wedge-bound-out-of-pieces`](#widest-wedge-bound-out-of-pieces): an unequal chamfer on a rim whose wedge varies is measured at a wedge set by the widest wedge's bound; the pin's bound runs out of pieces on a leaning hole's rim and is looser, scx's meets its gap.
+- [`union-splits-wall-on-seam-past-footprint-corner`](#union-splits-wall-on-seam-past-footprint-corner): a cylinder united with an equal one leaning out of it keeps the first's wall as two faces, split along its seam from the corner of the other's footprint; scx keeps one.
+- [`union-splits-foot-arcs-mid-face`](#union-splits-foot-arcs-mid-face): a box through a ball's top united with it gets a vertex in the middle of two of its four foot arcs; scx has none there.
 
 **Suspected**
 
@@ -2672,6 +2674,28 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Neither holds the asked setbacks along the rim: it is one closed edge, so neither kernel holds them at every station (`equal-chamfer-distance-held-at-one-station`, row `PF1992`). The SolidCraft test `a_two_distance_rim_chamfer_saved_by_0_67_0_says_it_came_out_differently` expects the fresh build to differ from 0.67.0's by more than 1e-4 because "held at every station"; on the pin it differs only by this bound (8.7e-4), on scx by 3.5e-7. A test expectation for SolidCraft, not an scx change.
 - Row: `PF5512`. Evidence: scx-blend `tests/two_distance_rim.rs`.
 
+### `union-splits-wall-on-seam-past-footprint-corner`
+
+**A cylinder united with an equal cylinder leaning out of it: solidcore keeps the first cylinder's wall as two faces, split along its seam from the corner of the other's footprint to the end disc; scx keeps one face, at the same volume.**
+
+- Input: row `PF5740` (case-lab `two_cylinders`, `rb` 1, lean 30, no blend): cylinder `a` of radius 1 along x from -3 to 3 (its seam the line y = 1, z = 0), united with cylinder `b` of radius 1 from the origin along (cos 30, 0, sin 30), length 4. `b`'s footprint on `a`'s wall lies between the two half ellipses the walls meet in (in the planes z = x tan 15 and z = -x tan 75), cut off by the end disc's rim at x = 3; its corners are (0, 1, 0) and (0, -1, 0), where the walls touch.
+- Truth: the footprint touches `a`'s seam at the one point (0, 1, 0), so the wall left is one connected piece of one cylinder: across the seam the strip beyond that corner (y = 1, x from 0 to 3) joins the rest. The union's volume is `a`'s and `b`'s less their common part, integrated in closed form along `b`'s rulings: 26.183745714900 (`lean_cylinders_joint.rs` `lean_union_truth`).
+- solidcore (bbb1e5b47b, every upstream fix on, the case lab's pin runner): 6 faces, 12 edges, 8 vertices, `check(All)` valid, volume 26.183745714900184: `a`'s wall is two faces with an edge along its seam from (0, 1, 0) to the end disc, the same cylinder on both sides.
+- scx: 5 faces, 10 edges, 7 vertices (each cylinder's wall, `a`'s end discs, `b`'s end disc), the same volume to 1e-12, Full clean.
+- Evidence: scx-blend `tests/lean_cylinders_joint.rs` `the_lean_union_at_equal_radii_keeps_a_s_wall_one_face`; coord sweep note `case-lab-pin-1.md` (`bodies_differ`).
+- Seen: pin bbb1e5b47b.
+
+### `union-splits-foot-arcs-mid-face`
+
+**A box standing out of the top of a ball, united with it: solidcore puts a vertex in the middle of two of the four arcs the box's sides meet the sphere in, where nothing meets them; scx splits the foot only where the sphere's seam crosses it.**
+
+- Input: row `PF5740` (case-lab `sphere_box_fillet`, `face_mid`, no blend): a sphere of radius 10 about the origin (poles on z, seam the meridian through +x) united with a 6 x 4 box square to x, from inside the sphere to z = 13.
+- Truth: each side of the box meets the sphere in one arc of one circle, between the same two faces from corner to corner; the only other vertex on the foot is where the sphere's seam meets it, in the middle of the +x side's arc. So 6 faces, 14 edges with a curve (4 top, 4 upright, 5 on the foot, the seam down to the south pole) and 10 vertices (4 top corners, 4 foot corners, the seam's crossing, the pole). The volume is the sphere's and the box's columns above it, a single integral (`sphere_box_seam_corner.rs` `union_truth`): 4266.0756815949.
+- solidcore (bbb1e5b47b, every upstream fix on): 6 faces, 16 edges, 12 vertices, `check(All)` valid, the volume to 2e-12: the arcs of the +y and -x sides are each split at their middle, (0, 2, 9.798) and (-3, 0, 9.539), each piece between the same two faces as the other.
+- scx: 6 faces, 14 edges with a curve and the south pole's collapsed edge, 10 vertices, the same volume, Full clean.
+- Evidence: scx-blend `tests/sphere_box_seam_corner.rs` `a_box_through_a_sphere_s_top_unites_with_its_foot_split_only_by_the_seam`; coord sweep note `case-lab-pin-1.md` (`bodies_differ`).
+- Seen: pin bbb1e5b47b.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -4966,7 +4990,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 **solidcore refuses to round the junction of a box standing out of a sphere wherever the sphere's seam meets the junction at one of the box's corners (`NotSolidBecause(PointersInvalid)`) or on a face near a corner (`NoRoom`); the same solid turned so the seam meets the middle of a face, or misses the junction, it builds. The solid does not depend on where the seam lies. scx builds all of them at one volume.**
 - Input: row `PF5718` (case-lab `sphere_box_fillet`): a sphere of radius 10 about the origin (poles on z, seam the meridian through +x) united with a `w` by `d` box from 1 below the junction's lowest point to 3 above the sphere's top, turned about z so the seam runs through its corner `(w/2, d/2)` (`corner`) or crosses its +x face 90% of the way to a corner (`face_near_corner`); the junction loop rounded (`blend(.., Blend::Round, .., Corners::Filled)` in a pin probe).
-- Truth: the volume of the same box square to x, which the pin and scx build alike: 4268.3279692979 for 6 x 4 with a round of 1, 4242.1762111694 for 2 x 8 with 0.5 (the seam is a parametrisation only).
+- Truth: the volume of the same box square to x, which the pin and scx build alike: 4268.3279692979 for 6 x 4 with a round of 1, 4242.1762111694 for 2 x 8 with 0.5 (the seam is a parametrisation only); the closed form of the rounds as tori mitred at the box's corners gives the same to 3e-10 (`sphere_box_seam_corner.rs` `mitred_truth`, row `PF5740`).
 - solidcore (pin bbb1e5b47b): 6 x 4, round 1: `corner` `NotSolidBecause(PointersInvalid)`, `face_near_corner` `NoRoom`. Over the case's grid and wide sweeps (112 points): `corner` refused at 12 points (10 `PointersInvalid`, 2 x 2 boxes `NotSolidBecause(Invalid)`), `face_near_corner` at 11 (`NoRoom`), at every one of which `face_mid` builds.
 - scx: every one of them built, Full clean, within 2e-12 of the `face_mid` volume at the same size, in both modes.
 - Where the Turn's mitre lies on the seam (2 x 8, round 0.5, the seam on the 8-long face `a` of the way from its middle to the corner, the mitre at `a = 0.75`, either turn; t2 review 1218zzDZ): the pin `NoRoom` at every `a` from 0.74999 to 0.91 (builds 13/36/25 at the truth at 0.6); scx builds 11/29/19 at the truth for `a` within 5e-6 of 0.75 (the mitre within the zone of the seam), 11/30/20 elsewhere, both modes, and refuses (`Trim`) at 7e-6 and 1e-5 past it (built again at 1e-4), the seam crossing the next round's rail within the reach of the mitre but beyond the zone.
@@ -4977,7 +5001,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 **Where it builds the round of a box standing out of a sphere with the sphere's seam through one of the box's corners, solidcore's volume is off the truth by 7e-4 to 1.2e-3 (the round's own volume is about 0.5), and the body checks valid.**
 - Input: as `sphere-seam-near-box-corner-round-refused`, `corner`; e.g. a 4 x 4 box, round 0.5.
-- Truth: 4239.4612837793 (the same box square to x, pin and scx alike).
+- Truth: 4239.4612837793: the closed form of the rounds as tori mitred at the box's corners, which both kernels build at every corner off the seam (`sphere_box_seam_corner.rs` `mitred_truth`, row `PF5740`), and the volume of the same box square to x, pin and scx alike.
 - solidcore (pin bbb1e5b47b): 4239.4624324833 (+1.149e-3), 13 faces, 29 edges, 18 vertices, `check(All)` valid; with all upstream fixes on (the case lab's pin runner) 4239.461956 (+6.7e-4), 13/29/18, valid. On the sweeps, every `corner` point it builds (8, rounds of 0.5) is off: -7.35e-4 (2 x 8, 8 x 2), -9.15e-4 (14 x 2), +8.61e-4 (8 x 8).
 - scx: 4239.461283779326, 10 faces, 22 edges, 13 vertices (the box's top and sides, the sphere, four tori mitred at the corners, the seam ending at the mitre), Full clean; within 1.1e-10 of the truth at every sweep point.
 - Row: none (scx right). Evidence: scx-blend `tests/sphere_box_seam_corner.rs` `a_sphere_seam_through_a_square_box_corner_meets_the_mitre`; coord picture `PF5718/corner-4x4.png`.
