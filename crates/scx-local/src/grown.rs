@@ -506,4 +506,125 @@ mod tests {
         sides.remove(0);
         assert!(open_direction(&sides, 1e-9).is_some());
     }
+
+    /// The plate with four V notches through its front at x = 9, 23, 37, 51 (as
+    /// `tests/delete_grown.rs` `four_notches`): the body, one wall of each notch and the other
+    /// walls, each in id order.
+    fn four_notches() -> (scx_brep::Brep, Vec<scx_brep::FaceId>, Vec<scx_brep::FaceId>) {
+        use scx_brep::op::PlainCx;
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Point3;
+        let p3 = |p: [f64; 3]| Point3::new(p[0], p[1], p[2]);
+        let d = scx_brep::Document::default();
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let frame = Frame::new(Point3::ORIGIN, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let size = [60.0, 40.0, 10.0].map(Length::from_mm);
+        let mut body = scx_make::block(&frame, size, &mut PlainCx::new().cx(&d))
+            .unwrap()
+            .body;
+        let at = [9.0, 23.0, 37.0, 51.0];
+        let prism: [&[usize]; 5] = [
+            &[0, 1, 2],
+            &[3, 4, 5],
+            &[0, 1, 4, 3],
+            &[1, 2, 5, 4],
+            &[2, 0, 3, 5],
+        ];
+        for x in at {
+            let pts: Vec<Point3> = [
+                [x - 6.0, -1.0, -1.0],
+                [x + 6.0, -1.0, -1.0],
+                [x, 5.0, -1.0],
+                [x - 6.0, -1.0, 11.0],
+                [x + 6.0, -1.0, 11.0],
+                [x, 5.0, 11.0],
+            ]
+            .map(p3)
+            .to_vec();
+            let mid = Point3::new(x, 1.0, 5.0);
+            // each ring faces away from the notch's middle
+            let rings: Vec<Vec<usize>> = prism
+                .iter()
+                .map(|r| {
+                    let (a, b, c) = (pts[r[0]], pts[r[1]], pts[r[2]]);
+                    if (b - a).cross(c - a).dot(a - mid) < 0.0 {
+                        r.iter().rev().copied().collect()
+                    } else {
+                        r.to_vec()
+                    }
+                })
+                .collect();
+            let notch = scx_make::polyhedron(&pts, &rings, &mut PlainCx::new().cx(&d))
+                .unwrap()
+                .body;
+            body = scx_boolean::boolean(
+                &body,
+                &notch,
+                scx_boolean::BooleanOp::Subtract,
+                &mut PlainCx::new().cx(&d),
+            )
+            .unwrap()
+            .body;
+        }
+        let picked = |p: [f64; 3]| match scx_bodyq::classify_point(
+            &body,
+            p3(p),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        {
+            scx_bodyq::PointClass::On(scx_brep::Entity::Face(f)) => f,
+            other => panic!("{p:?} is not on one face: {other:?}"),
+        };
+        let mut walls: Vec<_> = at.iter().map(|&x| picked([x - 2.5, 2.5, 5.0])).collect();
+        let mut mates: Vec<_> = at.iter().map(|&x| picked([x + 2.5, 2.5, 5.0])).collect();
+        walls.sort_unstable();
+        mates.sort_unstable();
+        (body, walls, mates)
+    }
+
+    /// One budget for the whole query (t2 1218zzBM, 1218zzBY): the cost of each round is
+    /// measured on [`emptied`] itself ([`Budget::used`](scx_num::budget::Budget::used)), not
+    /// inferred from the public call's limits. Round one (the walls) names the mates; round two
+    /// (walls and mates) finds nothing more and is paid for too. The public call answers at
+    /// the two rounds' sum and is exhausted, with no partial answer, at one unit less and at
+    /// round one's cost alone, where a budget made afresh per round would have answered.
+    #[test]
+    fn a_budget_spent_in_a_later_round_is_exhausted_not_partial() {
+        use super::{emptied, emptied_rounds};
+        use scx_brep::op::PlainCx;
+        use scx_num::budget::Budget;
+        use std::collections::BTreeSet;
+        let (body, walls, mates) = four_notches();
+        let d = scx_brep::Document::default();
+        let cost = |set: &BTreeSet<scx_brep::FaceId>| {
+            let mut budget = Budget::unlimited();
+            let more = emptied(&body, set, &mut budget, &mut PlainCx::new().cx(&d)).unwrap();
+            (more, budget.used())
+        };
+        let round_one: BTreeSet<_> = walls.iter().copied().collect();
+        let (more, first) = cost(&round_one);
+        assert_eq!(more.into_iter().collect::<Vec<_>>(), mates);
+        let round_two: BTreeSet<_> = walls.iter().chain(&mates).copied().collect();
+        let (nothing, second) = cost(&round_two);
+        assert!(nothing.is_empty(), "{nothing:?}");
+        assert!(first > 0 && second > 0, "{first} {second}");
+        let query = |limit: u64| {
+            let mut plain = PlainCx::with_budget(limit);
+            emptied_rounds(&body, &walls, &mut plain.cx(&d))
+        };
+        let whole = first + second;
+        let answer = query(whole).unwrap();
+        assert_eq!(answer, [mates], "{answer:?}");
+        for limit in [first, whole - 1] {
+            let spent = query(limit);
+            assert!(
+                matches!(&spent, Err(e) if format!("{e:?}").contains("Exhausted")),
+                "limit {limit} of {whole} ({first} + {second}): {spent:?}"
+            );
+        }
+    }
 }

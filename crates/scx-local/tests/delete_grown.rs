@@ -583,7 +583,10 @@ fn least_limit<T>(mut query: impl FnMut(u64) -> Result<T, LocalError>) -> u64 {
 /// finds nothing more, and is paid for too. Round two's cost is the least limit of the
 /// query on walls and mates (its one round); a limit that covers round one but not both
 /// rounds is exhausted in round two, an error with no partial answer, where a budget made
-/// afresh per round would have answered.
+/// afresh per round would have answered. Round one's cost here is inferred (the whole less
+/// round two), which assumes the rounds share the budget: the unit test of the same name in
+/// `src/grown.rs` measures each round on the private `emptied` and fails with a budget made
+/// afresh per round (t2 1218zzBY).
 #[test]
 fn a_budget_spent_in_a_later_round_is_exhausted_not_partial() {
     let (body, walls, mates) = four_notches();
