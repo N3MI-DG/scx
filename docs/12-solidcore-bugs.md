@@ -4992,6 +4992,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5768): refuses `blend_corner_solve` at the groove's tip `(3.98553, -6.23731, 6.72395)`, "two rail ends are 7.0321 mm apart", after 24 to 37 s.
 - Evidence: the drop's derivation (`geom32.py`, `alpha_check.py`, the mesh setback read), row PF5768.
 - Seen: SolidCraft bbb1e5b47b (pin bbb1e5b47b).
+- One rim alone (row PF5802, SolidCraft g1066's body `coil_groove_sphere_g1066.step`, every upstream fix on, pin a04dce878a): 3982.559323 at `d = 0.3` (removal 2.8002, either rim; truth under D59 `41.737 d^2` per rim, 3.756), and `d = 0.05` refused `NotSolidBecause(Invalid)` (truth 0.10434). scx builds both, Full clean, with its one-station law for an open chain (row PF1992, carried): 5.2395 and 0.14260, `56.817 d^2` plus `d^3` terms.
 
 ### `chamfer-cuts-under-a-wall-foot-by-default`
 

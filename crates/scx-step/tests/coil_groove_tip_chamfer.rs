@@ -31,11 +31,14 @@ use std::collections::BTreeMap;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, FaceId};
-use scx_check::{Class, Scope};
+use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
+use scx_check::{Class, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::units::Length;
+use scx_num::vector3d::Point3;
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -59,7 +62,12 @@ fn assert_clean(b: &Brep, what: &str) {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let found = scx_check::check(b, &mut cx, Scope::Full).unwrap();
-    assert!(found.is_clean(), "{what}: {:?}", found.list);
+    assert!(
+        found.is_clean(),
+        "{what}: {:?} undecided {:?}",
+        found.list,
+        found.undecided
+    );
     assert_eq!(found.class, Class::Solid, "{what}");
 }
 
@@ -97,7 +105,7 @@ fn rims(body: &Brep) -> Vec<Vec<EdgeId>> {
     by.into_values().collect()
 }
 
-/// The removal of both rims chamfered by `d`, the edges asked in `edges`' order; the result
+/// The removal of the rim edges `edges` chamfered by `d`, asked in that order; the result
 /// checked Full.
 fn removal(body: &Brep, edges: Vec<EdgeId>, d: f64) -> f64 {
     let doc = Document::default();
@@ -161,5 +169,166 @@ fn both_rims_chamfered_by_0_05_take_the_d59_removal() {
         // an estimate (t2's leading 0.208686, curved 0.208744), +- 0.02 for the tips; the
         // pin's tapered setback removes 0.105
         assert!((r - 0.2087).abs() < 0.02, "removal {r}");
+    }
+}
+
+/// One rim's edges `edges` chamfered by `d`, its removal. The result, built in Prove mode, is
+/// checked Full in both proof modes.
+///
+/// Prove mode finds no fault and leaves at most one item undecided: the two flanks refused
+/// `Unresolved` at the corner where the chamfer's foot on its flank meets the groove's bottom
+/// edge (the flanks' shared edge). The chamfer's end is cut by the other flank (the tip's end
+/// face), and that flank's rib runs on past the bottom edge, so the flanks' intersection line
+/// runs on inside that flank past the other flank's corner, and the general intersector leaves
+/// the corner's last cell open. The pair stops at its first refusal, so the item's count alone
+/// says nothing of where it lies: the cell itself must hold that corner (its middle within half
+/// its box's diagonal, `size sqrt(3) / 2`, of the vertex) and be no larger than the body's
+/// resolution (measured 7.6e-6 to 9.8e-6 at a zone of 1e-5, both rims, 0.3 and 0.05). The
+/// corner's proof is owed on row PF5823, which retires this exception.
+///
+/// Sample mode checks the same Prove-built body, and is clean with debt: the pair it cannot
+/// settle is moved to `unchecked` owing `Owed::CrossPairs` (row PF4322), which `is_clean`
+/// does not read. That debt may name the two flanks and nothing else.
+fn one_rim_removal(body: &Brep, edges: Vec<EdgeId>, d: f64) -> f64 {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = [BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        section: Section::Chord,
+    }];
+    let out = blend_with(body, &ask, &BlendOptions::default(), &mut cx)
+        .unwrap_or_else(|e| panic!("d {d}: {e}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "d {d}: {:?}", found.list);
+    assert_eq!(found.class, Class::Solid, "d {d}");
+    let flanks = [FaceId::from_raw(1), FaceId::from_raw(2)];
+    let corners = foot_corners(&out);
+    let zone = out.resolution().zone().mm();
+    assert!(found.undecided.len() <= 1, "d {d}: {:?}", found.undecided);
+    for u in &found.undecided {
+        let Undecided::SsiRefused {
+            a,
+            b,
+            cause: SsiError::Unresolved { at, size },
+        } = u
+        else {
+            panic!("d {d}: {u:?}");
+        };
+        assert_eq!([*a, *b], flanks, "d {d}: {u:?}");
+        assert!(size.mm() <= zone, "d {d}: {u:?}");
+        let held = 3f64.sqrt() / 2.0 * size.mm();
+        assert!(
+            corners.iter().any(|c| (*at - *c).length() <= held),
+            "d {d}: {u:?} not at a foot corner {corners:?}"
+        );
+    }
+    let mut sample = Settings::new();
+    sample.proofs = Proofs::Sample;
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &sample, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+    assert!(
+        found.is_clean(),
+        "d {d}: {:?} undecided {:?}",
+        found.list,
+        found.undecided
+    );
+    assert_eq!(found.class, Class::Solid, "d {d}");
+    for (entity, owed) in &found.unchecked {
+        if *owed == Owed::CrossPairs {
+            assert!(
+                flanks.iter().any(|f| *entity == Entity::Face(*f)),
+                "d {d}: CrossPairs debt beyond the flanks: {:?}",
+                found.unchecked
+            );
+        }
+    }
+    V0 - vol(&out)
+}
+
+/// The ends of the flanks' (faces 1 and 2) shared edges at which an edge of a third face, not
+/// the sphere, ends: where a chamfer's foot meets the groove's bottom edge.
+fn foot_corners(out: &Brep) -> Vec<Point3> {
+    let flanks = [FaceId::from_raw(1), FaceId::from_raw(2)];
+    let sphere = |f: FaceId| {
+        out.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Sphere(_)))
+    };
+    let mut got = Vec::new();
+    for e in out.edges() {
+        let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        if !flanks.iter().all(|f| faces.contains(f)) {
+            continue;
+        }
+        for v in [e.start(), e.end()] {
+            let foot = out.edges().any(|g| {
+                (g.start().id() == v.id() || g.end().id() == v.id())
+                    && g.fins()
+                        .any(|f| !flanks.contains(&f.face) && !sphere(f.face))
+            });
+            if foot {
+                got.push(v.point());
+            }
+        }
+    }
+    got
+}
+
+/// Row PF5802: each rim alone, chamfered by 0.3 and 0.05 and ending at the groove's two
+/// tips, builds a solid with no fault (see [`one_rim_removal`] for the check). Before, it
+/// refused "a loop of the face does not close": the rail on the sphere is split at the
+/// sphere's seam and ends short of both tips, and the sphere's loop was not ordered across
+/// those two gaps.
+///
+/// The chamfer is today's law for an open chain (row PF1992, carried): the sizes become one
+/// ball of radius `d tan(alpha_m / 2)` with a chord section, `alpha_m = 112.7695` deg the
+/// material angle at the rim's middle by arc length (`s = 49.138` of 98.275), so the setback
+/// runs `d tan(alpha_m / 2) / tan(alpha / 2)` along the rim (0.55 down to 0.08 at 0.3, for
+/// `alpha` from 77.9 to 160.4 deg). Its legs as straight lines integrate to `A d^2`,
+/// `A = 56.817` (the rim's angle sampled at 100000 stations; coord derivation
+/// `rim_laws.py`); the faces' bend in the section and the tips' ends add terms of order
+/// `d^3`, bounded here by `6 d^3` (scx's are 4.7 d^3 at 0.3 and 4.4 d^3 at 0.05). That
+/// rejects the D59 truth (each rim `41.7373 d^2`: 3.7564 and 0.10434) and the pin (2.8002 at
+/// 0.3, refused at 0.05, docs/12 `coil-groove-rim-chamfer-tapered-setback`).
+#[test]
+fn each_rim_alone_takes_the_one_station_chamfer() {
+    const A: f64 = 56.817;
+    let b = body();
+    for d in [0.3, 0.05] {
+        let mut got = Vec::new();
+        for rim in rims(&b) {
+            for edges in [rim.clone(), rim.iter().rev().copied().collect()] {
+                let r = one_rim_removal(&b, edges, d);
+                assert!(
+                    (r - A * d * d).abs() <= 6.0 * d * d * d,
+                    "d {d}: removal {r}"
+                );
+                got.push(r);
+            }
+        }
+        // the two rims are mirror images, and the ask's order changes nothing
+        for r in &got {
+            assert!((r - got[0]).abs() < 1e-6 * got[0], "d {d}: {got:?}");
+        }
+    }
+}
+
+/// Row PF5802 under ruling D59 (each foot its distance along its face's section at every
+/// station): each rim alone removes `41.7373 d^2` plus its tips' `d^3` closures, the integral
+/// of `d^2 sin(alpha) / 2` along it (coord derivation `rim_laws.py`, the drop's
+/// `alpha_check.py` geometry), half of PF5768's both-rim estimate.
+#[test]
+#[ignore = "PF1992: an open chain's chamfer keeps its one-station offsets until it is held from the edge"]
+fn each_rim_alone_takes_the_d59_removal() {
+    let b = body();
+    for (d, want) in [(0.3, 3.7564), (0.05, 0.10434)] {
+        for rim in rims(&b) {
+            let r = one_rim_removal(&b, rim, d);
+            assert!((r - want).abs() <= 6.0 * d * d * d, "d {d}: removal {r}");
+        }
     }
 }
