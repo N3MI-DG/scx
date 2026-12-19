@@ -478,8 +478,10 @@ fn a_chamfer_of_a_rim_through_a_sphere_s_poles_is_measured_along_the_sphere() {
     }
 }
 
-/// PLACEHOLDER
-const TAPER_REL: f64 = 1e-5;
+/// The held chamfer's added volume against its quadrature, relative: its run is sampled
+/// (`Owed::ChamferAlong`) and its nets fitted, as `held_every_station`'s rims (1.9e-5 over on
+/// the slanted rim); 1.1e-5 under here at 0.5 (3.3132742).
+const TAPER_REL: f64 = 2e-5;
 
 /// The pin's `a_chamfer_whose_faces_turn_tangent_at_its_ends_builds`: two pipes of radius 10
 /// crossing square (about z and about x, 40 long, joined) meet in the ellipses in the planes

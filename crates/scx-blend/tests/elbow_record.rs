@@ -93,8 +93,11 @@ fn the_inner_half_of_solidcrafts_elbow_rounds_as_one_face() {
     assert!((v - t).abs() < 1e-12 * t, "volume {v} against {t}");
 }
 
-/// PLACEHOLDER
-const TAPER_REL: f64 = 1e-5;
+/// The held chamfer's added volume against its quadrature, relative: its run is sampled
+/// (`Owed::ChamferAlong`, the sections' lengths read by Gauss-Legendre in `f64`) and its nets
+/// fitted, as `held_every_station`'s rims (1.9e-5 over on the slanted rim); 1.1e-5 under on
+/// `chamfer_angle`'s crossed pipes, the same half at 0.5.
+const TAPER_REL: f64 = 2e-5;
 
 /// The chamfer 2.5 of the inner half (row PF5703, Brett's ruling D75): each foot 2.5 along its
 /// tube's section square to the joint (D59/D70), limited by the wedge where the tubes turn
@@ -121,6 +124,10 @@ fn the_inner_half_of_solidcrafts_elbow_chamfers_as_one_face() {
         (v - want).abs() < TAPER_REL * want,
         "added {v} against {want}"
     );
+    // the pin's constant offsets (the ball of radius 2.5 at a right bend) hold 2.5 only at
+    // the middle: its chord's lens is the smaller
+    let pin = lens(2.5, Fill::Chord);
+    assert!(v > 1.9 * pin, "added {v}, the pin's {pin}");
     // the rail on tube A (axis z through the origin, radius 40; the joint on the mitre
     // x + z = 80 at (40 cos t, 40 sin t, 80 - 40 cos t)): no farther than 2.5 from the joint
     let mut seen = 0;

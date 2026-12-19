@@ -171,8 +171,9 @@ fn volume(b: &Brep) -> f64 {
 /// `0.5 cos phi`, 1.666436).
 const TAPERED_HALF: f64 = 3.313_311_6;
 
-/// PLACEHOLDER
-const TAPER_SLACK: f64 = 1e-5 * TAPERED_HALF;
+/// The added volume's slack: the held chamfer's run is sampled (`Owed::ChamferAlong`) and its
+/// nets fitted, 2e-5 of it (`chamfer_angle`'s crossed pipes, the same half, 1.1e-5 under).
+const TAPER_SLACK: f64 = 2e-5 * TAPERED_HALF;
 
 /// The same halves chamfered (the pin's test chamfers at half the round's size): one face a
 /// half, checked Full-clean, the volume on the right side of the elbow's (a chamfer cuts a
