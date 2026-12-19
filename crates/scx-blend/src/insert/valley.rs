@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use scx_brep::{EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin};
 use scx_brep::{UseGeom, VertexId, VertexRecord};
-use scx_curve::{Circle, Curve, Curve2, Line, ParamShift};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -265,47 +265,33 @@ fn halfway(lune: &ValleyLune) -> Option<Point3> {
     Some(lune.centre + n.as_vec() * lune.radius)
 }
 
-/// The common section of a lune with no face ([`ValleyMade::shared`]): the ball's great arc
-/// from the apex `w` to the shared foot `at`, and its range.
-fn common_section(lune: &ValleyLune, at: Point3) -> Option<(Curve, Extent1d)> {
-    let frame = Frame::new(
-        lune.centre,
-        (lune.other - lune.centre).cross(at - lune.centre),
-        lune.other - lune.centre,
-    )?;
-    let circle = Circle::new(frame, Length::from_mm(lune.radius), Sense::Forward).ok()?;
-    let x = (at - lune.centre).dot(frame.x().as_vec());
-    let y = (at - lune.centre).dot(frame.y().as_vec());
-    let over = Extent1d::new(0.0, scx_num::fmath::atan2(y, x))?;
-    Some((Curve::Circle(circle), over))
-}
-
-/// A piece's own section `rib` as its use of a lune's common section `common` over `over`
-/// ([`common_section`]: from the apex `w` at `over`'s start to the shared foot): the rib's
-/// iso on the piece's surface, carried onto the common section's parameter by the affine
-/// map that takes the common section's ends to the rib's at the same places (its end at the
-/// apex to the start, its own foot to the end), as a plain Join's second face ends on its own
-/// rib's iso (row `PF115`). Both are arcs of one radius at unit rate within the lune's few
-/// microns, so the same parameter reads the same place on each; the gap left is searched and
-/// recorded ([`Insert::owe_between`]). `None` where the rib's pcurve takes no such map.
-pub(super) fn own_iso_on(rib: &Rib, common: &Curve, over: Extent1d) -> Option<Curve2> {
-    let ro = rib.over();
-    let w = common.point(over.min());
-    let [lo, hi] = [ro.min(), ro.max()];
-    let apex_lo = (rib.curve().point(lo) - w).length() <= (rib.curve().point(hi) - w).length();
-    let (sw, sf) = if apex_lo { (lo, hi) } else { (hi, lo) };
-    let k = (sf - sw) / over.length();
-    let t0 = over.min();
-    let iso = rib.on_blend();
-    // `iso(sw + k (t - t0))`: `ParamShift` reads `p(stretch t - by)`, and a falling map
-    // runs the reversed iso, `iso(-x)`, forward
-    if k > 0.0 {
-        iso.reparametrized(ParamShift::try_affine(k * t0 - sw, k)?)
+/// The common section of a lune with no face ([`ValleyMade::shared`]): the piece's own
+/// section `rib` (the ball's great arc from the apex `w`, [`ValleyLune::other`], to the
+/// piece's foot) turned about the line through the ball's centre and `w` until its foot is
+/// the shared foot `at`, and its range. A turn is a similarity: the arc keeps the rib's form
+/// and parameter, so each piece's own rib's iso reads the same place of it at the same
+/// parameter and stands off it only by the turn, at most half the sections' width
+/// ([`Insert::owe_between`], as a plain Join's second face, row `PF115`). `None` where the
+/// rib's foot is on that line or the turn is not finite.
+fn common_section(lune: &ValleyLune, rib: &Rib, at: Point3) -> Option<(Curve, Extent1d)> {
+    let c = lune.centre;
+    let axis = (lune.other - c).normalized()?.as_vec();
+    let over = rib.over();
+    let [p, q] = [over.min(), over.max()].map(|s| rib.curve().point(s));
+    let foot = if (p - lune.other).length() >= (q - lune.other).length() {
+        p
     } else {
-        let k = -k;
-        iso.reversed()
-            .reparametrized(ParamShift::try_affine(k * t0 + sw, k)?)
-    }
+        q
+    };
+    let flat = |x: Point3| {
+        let d = x - c;
+        d - axis * d.dot(axis)
+    };
+    let (f, a) = (flat(foot), flat(at));
+    let angle = scx_num::fmath::atan2(axis.dot(f.cross(a)), f.dot(a));
+    let turn = scx_num::math::Affine::rotation(c, axis, angle).ok()?;
+    let (curve, shift) = rib.curve().transformed(&turn).ok()?;
+    Some((curve, shift.extent(over)?))
 }
 
 /// D64 (item 3): a bound on the area of sphere a shared foot leaves out ([`crate::SharedFoot`]),
@@ -688,13 +674,17 @@ impl Insert<'_> {
             } else {
                 let [w, foot, _] = v.verts;
                 let (curve, over) =
-                    common_section(&lune, at).ok_or(InsertError::Rib { vertex: foot })?;
+                    common_section(&lune, rib, at).ok_or(InsertError::Rib { vertex: foot })?;
+                // the rib's own direction: from the apex or to it
+                let from_w = (curve.point(over.min()) - lune.other).length()
+                    <= (curve.point(over.max()) - lune.other).length();
+                let ends = if from_w { [w, foot] } else { [foot, w] };
                 let id = self.draft.add_edge(EdgeGeom::new(
                     EdgeShape::Curve {
                         curve,
                         interval: over,
                     },
-                    [w, foot],
+                    ends,
                 ))?;
                 self.draft.derive(id, Origin::Edge(f.edge()))?;
                 id

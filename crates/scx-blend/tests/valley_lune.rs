@@ -610,21 +610,17 @@ fn shared_round(
     (b, done, edge)
 }
 
-/// The common section a shared foot's pieces end on: the round's one circle of radius `R`
-/// in the plane `x = XK` (within the lune's few microns), with both its uses, each use's
+/// The common section a shared foot's pieces end on: the round's one curved edge in the
+/// plane `x = XK` (within the lune's few microns, the ball's arc), with both its uses, each use's
 /// recorded bound and its gap to the edge read at 1025 parameters.
 fn common_section_uses(body: &Brep) -> Vec<(Option<f64>, f64)> {
     let mut found = Vec::new();
     for e in body.edges() {
-        let EdgeShape::Curve {
-            curve: Curve::Circle(c),
-            interval,
-        } = e.shape()
-        else {
+        let EdgeShape::Curve { curve: c, interval } = e.shape() else {
             continue;
         };
         let on = (0..=8).all(|i| (c.point(interval.evaluate(f64::from(i) / 8.0)).x - XK).abs() < 1e-3);
-        if !on || (c.radius().mm() - R).abs() > 1e-9 {
+        if !on || matches!(c, Curve::Line(_)) {
             continue;
         }
         for u in e.uses() {
