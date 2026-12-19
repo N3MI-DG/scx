@@ -9,6 +9,9 @@
 //!   merged.
 //! - [`replace_faces`] (LO3): analytic faces put on new analytic surfaces, the body closed
 //!   around them with its topology kept.
+//! - [`local_events`] (PF5831, the pin's #33272): the topology events a rigid move of planar
+//!   faces causes (edges that vanish, faces that close, planes that become one) and at what
+//!   fraction of the move, read before anything is built.
 //! - [`move_faces`] (LO4): analytic faces moved by a rigid motion or offset along their
 //!   outward normal, over [`replace_faces`]; faces tangent to a blend are refused.
 //! - [`delete_faces`] (LO5): faces taken away and the gap closed by the neighbours: a
@@ -52,6 +55,7 @@ pub mod dome;
 mod draft;
 mod edge_edit;
 mod error;
+mod events;
 mod extend;
 mod fans;
 mod feet;
@@ -99,6 +103,7 @@ pub use edge_edit::{
     EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,
 };
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+pub use events::{Decision, EventKind, LocalEvent, LocalEvents, Unclassified, local_events};
 pub use extend::{
     Continuation, ExtendRefusal, ExtendUnsupported, Extended, MeetRefusal, MeetUnsupported,
     extend_each_other, extend_sheet, mate_sheet_edge,
