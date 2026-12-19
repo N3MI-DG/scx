@@ -420,11 +420,14 @@ pub(crate) fn meet_surface(
     // a hole's rim round that takes up the hole's side continues straight down past its tube's
     // end to the offset floor), its `u` sides on the torus: over a whole turn where the face
     // spans more than half of one ([`round_the_axis`]), else grown by at most a quarter of the
-    // turn it leaves open (below).
+    // turn it leaves open (below). A torus made over its whole tube closes there, so it is never
+    // extended past its tube's end: it stays the exact torus ([`tube_closed`]; rows PF5781,
+    // PF5782).
     let torus_net;
     let ruled_torus = matches!(face.surface(), Surface::Torus(_))
         && along.mm() != 0.0
         && !ruled
+        && !tube_closed(face)
         && extension_margins(face, distances, zone).is_some_and(|m| m.parted[2] || m.parted[3]);
     let s = if ruled_torus {
         let fb = round_the_axis(face.uv_box().ok_or(OffsetSurfaceError::NoBox)?);
@@ -754,6 +757,19 @@ fn closed_where_base_is(net: &NurbsSurface<3>, base: &Surface, over: Extent2d) -
         }
     }
     net
+}
+
+/// Whether `face`, on a torus, was made over its tube's whole turn ([`scx_brep::MadeOver`]: a
+/// torus made whole, then cut down): the pin's surface keeps its domain, and a side where the
+/// surface closes is never extended (`Surface::extended_sides`, a side "closed" in its
+/// direction), so the tube's offset continues on the torus itself past the face's end, as the
+/// pin's shell of a torus united with a ball (rows PF5781, PF5782). A round's tube, made over
+/// its own region, leaves its tube open and continues Ruled there (row PF5101). Read on the
+/// box as kept, a turn being `1` in `v`.
+fn tube_closed(face: Face<'_>) -> bool {
+    face.record()
+        .made_box()
+        .is_some_and(|b| b.y_max() - b.y_min() >= 1.0)
 }
 
 /// A parted torus face's box `fb` round its axis (`u`) as the pin's shell takes it: a face
