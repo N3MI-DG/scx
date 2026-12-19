@@ -139074,3 +139074,17 @@ live through `offset_bound`.
   `joint-lines-far-anchor-rounding` (i).
 - sampled: none. retries: none. slow-downs: exact products of degree up to 6 per sheet and wall compared on a stretch
   (`// perf:` at `WallOn::holds`); not measured (no pin or corpus case reaches it). splits: none.
+
+### PF4932 sixth review fix (12-19, area-mid-joints-7, t2 1218zzDG)
+
+- `read_sheet`, the polygon's turn: `D = sum N . ((Pi - P0) x (Pi+1 - P0))` accumulated exactly (`Expansion`) from
+  exact differences with the plane normal `N` as given; no sense when `D^2 <= zone^4 (N . N)`; the sense is `D`'s sign.
+  In doubles, a 2^40-long sliver of altitude 2^-13 summed to 0 when read from O or R first and lost its corner.
+- `read_sheet`, an edge on the line: counted when `U . U > zone^2` exactly, `U = exact_offset(b, a)`, equality
+  excluded; the rounded length of a squared length 1 + 2^-56 was the zone 1 and dropped the edge.
+- Tests: `a_long_thin_sheet_turns_the_same_way_from_whichever_corner_it_is_read` (three orders; A on O-R none),
+  `an_edge_on_the_line_strictly_longer_than_the_zone_is_a_joint` (d = 0 none, 2^-20 and 2^-28 a corner).
+- Pin (bbb1e5b47b probe): the sliver O,R,A and R,A,O none, A,O,R a Corner; the edge at the pin's 1e-5 zone d = 2^-28
+  none. docs/12 `joint-lines-far-anchor-rounding` (j), (k).
+- sampled: none. retries: none. slow-downs: per sheet, exact sums of degree-3 products over its corners (`// perf:`
+  at the turn); not measured (no pin or corpus case reaches it). splits: none.

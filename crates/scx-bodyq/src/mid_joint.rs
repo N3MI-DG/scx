@@ -585,6 +585,7 @@ fn read_sheet(
     // to one value, so the same outline read from another first corner loses its turn (t2
     // 1218zzDG: a 2^40-long sliver of altitude 2^-13 read O,R,A summed to 0). A turn with
     // D^2 <= z^4 (N.N), an area within the zone squared, has no sense.
+    // perf: exact sums of degree-3 products per corner, per sheet read (cost not measured).
     let first = corner(0)?;
     let n = exact3(s.plane.outward);
     let mut turn = Expansion::default();
