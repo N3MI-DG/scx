@@ -1199,7 +1199,7 @@ fn a_stations_sides_stop_at_a_quadratic_supports_simple_knots() {
         );
         let b = blend([quadratic_creased_floor(d), wall], spine, 1.0);
         let seed = [Point2::new(0.0, 1.0), Point2::new(0.0, -1.0)];
-        let h = 2.0_f64.powi(-20) * (1.0 + origin);
+        let h = (1.0 + origin) / 1_048_576.0;
         for (t, inward) in [(origin, 1), (origin + d, 0)] {
             let (x, sides) = b.feet_sides(t, seed, [true, true]).unwrap();
             assert!(
