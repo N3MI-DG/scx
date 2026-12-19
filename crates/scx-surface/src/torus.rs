@@ -204,6 +204,10 @@ impl Torus {
         UvDomain::new(turn, turn)
     }
 
+    /// What each direction of an image may span ([`crate::to_nurbs::admit`]): one
+    /// turn each way.
+    pub(crate) const REACHES: [Reach; 2] = [Reach::Arcs(TURN), Reach::Arcs(TURN)];
+
     /// The exact rational image over `over`, in the same uv (63 §4.2, §4.8; D4, D13): the
     /// NURBS surface at `uv` is `point(uv)` within the rounding of its control data. Degree 2 in both directions, one span per quarter arc or its part.
     ///
@@ -213,8 +217,9 @@ impl Torus {
     /// direction, and [`SurfaceError::OutsideDomain`] for one that leaves the domain (either direction longer than a turn past the rounding of its ends).
     /// [`SurfaceError::Nurbs`] only on overflow, for sizes near the largest double.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
-        let u = Dir::new(ParamAxis::U, over.x_interval(), Reach::Arcs(TURN))?;
-        let v = Dir::new(ParamAxis::V, over.y_interval(), Reach::Arcs(TURN))?;
+        let [ru, rv] = Self::REACHES;
+        let u = Dir::new(ParamAxis::U, over.x_interval(), ru)?;
+        let v = Dir::new(ParamAxis::V, over.y_interval(), rv)?;
         let axes = self.axes();
         build(u, v, true, |cs, (cw, sw)| {
             axes.at(cs, self.major + self.minor * cw, self.minor * sw)

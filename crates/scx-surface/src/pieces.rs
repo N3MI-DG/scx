@@ -20,6 +20,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use crate::hull::BezierPatch;
 use crate::nurbs_invert::shifted;
 use crate::surface::Surface;
+use crate::to_nurbs::admit;
 
 /// One Bézier piece of a surface's form about a point: the pin's `distance_bound::Piece`
 /// without its distance bound.
@@ -205,6 +206,20 @@ impl Surface {
                     ),
                     Self::Nurbs(_) | Self::Procedural(_) => return None,
                 };
+                // The whole box must fit the image the converter makes of it (one turn, the
+                // cylinder's slack for its coordinates' rounding, a cone's apex side), checked
+                // before any break is enumerated: a box of many turns would otherwise be cut
+                // into as many images as its breaks, each one admitted (t2 zzFV).
+                let reaches = match self {
+                    Self::Plane(_) => crate::Plane::REACHES,
+                    Self::Cylinder(k) => k.reaches(uv),
+                    Self::Cone(k) => k.reaches(uv),
+                    Self::Sphere(_) => crate::Sphere::REACHES,
+                    Self::Torus(_) => crate::Torus::REACHES,
+                    Self::Nurbs(_) | Self::Procedural(_) => return None,
+                };
+                admit(ParamAxis::U, uv.x_interval(), reaches[0]).ok()?;
+                admit(ParamAxis::V, uv.y_interval(), reaches[1]).ok()?;
                 // The box is cut at every break strictly inside it, in each angular direction, so
                 // each image is one arc a direction by the kind's own formula. Over the whole box
                 // `to_nurbs` lets an end a few ulps past a break run on the arc before it (its
@@ -553,5 +568,60 @@ mod tests {
                 assert!(seen, "{r} {end}");
             }
         }
+    }
+
+    /// t2's repro (zzFV): a box wider than the converter admits is declined whole, before any
+    /// break is enumerated, as `to_nurbs` refuses it: two turns of a torus each way, a cylinder's
+    /// turn and a half, and a cone's box across its apex.
+    #[test]
+    fn a_box_the_converter_refuses_has_no_pieces() {
+        let torus = Surface::Torus(
+            Torus::new(
+                Frame::WORLD,
+                Length::from_mm(5.0),
+                Length::from_mm(2.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let cylinder = Surface::Cylinder(
+            Cylinder::new(Frame::WORLD, Length::from_mm(4.0), Sense::Forward).unwrap(),
+        );
+        let turn = 2.0 * core::f64::consts::PI * 4.0;
+        let cone = Surface::Cone(
+            Cone::new(Frame::WORLD, Length::from_mm(2.0), 0.5, Sense::Forward).unwrap(),
+        );
+        for (s, uv) in [
+            (&torus, Extent2d::from_bounds(0.0, 0.0, 2.0, 2.0).unwrap()),
+            (
+                &torus,
+                Extent2d::from_bounds(0.0, 0.0, 0.5, 1024.0).unwrap(),
+            ),
+            (
+                &cylinder,
+                Extent2d::from_bounds(-0.25 * turn, 0.0, 1.25 * turn, 1.0).unwrap(),
+            ),
+            (&cone, Extent2d::from_bounds(0.0, -10.0, 0.5, 1.0).unwrap()),
+        ] {
+            assert!(s.to_nurbs(&uv).is_err(), "{uv:?}");
+            assert!(s.pieces_about(&uv, Point3::ORIGIN).is_none(), "{uv:?}");
+        }
+    }
+
+    /// A whole turn of a cylinder far from the origin, its ends rounded a little past the turn
+    /// as a face's box from far points is: admitted with the converter's slack, cut at its
+    /// breaks into one piece per quarter.
+    #[test]
+    fn a_far_single_turn_is_admitted_with_the_converters_slack() {
+        let c = Cylinder::new(far_frame(), Length::from_mm(3.0), Sense::Forward).unwrap();
+        let turn = 4.0 * c.arcs().span();
+        let (u0, u1) = (0.5 * c.arcs().span(), 0.5 * c.arcs().span() + turn);
+        let s = Surface::Cylinder(c);
+        let long = u1 + 64.0 * f64::EPSILON * 4.0e4;
+        let uv = Extent2d::from_bounds(u0, 0.0, long, 2.0).unwrap();
+        assert!(s.to_nurbs(&uv).is_ok());
+        let (pieces, _) = s.pieces_about(&uv, Point3::ORIGIN).unwrap();
+        assert!((5..=6).contains(&pieces.len()), "{}", pieces.len());
+        holds_its_corners(&s, &uv, &[]);
     }
 }
