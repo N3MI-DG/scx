@@ -59,10 +59,11 @@
 //! collapses and whose new layer does not keeps the new one instead (scx's choice: the pin's
 //! symmetric thicken takes a fixed half step back and shells across; scx keeps whichever
 //! layer keeps every face, at either sign and unequal distances). Its open edges' walls must
-//! be surfaces known from the sheet (a plane or cone through the apex). A rim whose wall
-//! needs a ruled face to the apex (a bend cut by a tilted plane: the pin's
-//! `build_side_wall_to_apex` rules it, row `PF5880`), a spline strip (row `PF5878`), a
-//! collapse on both layers, or any other collapsing face stays the collapse's refusal.
+//! be surfaces known from the sheet (a plane or cone through the apex) or ruled: a ruled open
+//! wall (a bend cut by a tilted plane, row `PF5880`) is the cone over the rim to the apex, as
+//! the pin's `build_side_wall_to_apex` builds every such wall. A spline strip (row
+//! `PF5878`), a collapse on both layers, or any other collapsing face stays the collapse's
+//! refusal.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -2242,8 +2243,9 @@ impl Read {
     /// p2.rs, `collapsed_faces` with `open_collapsed_faces`, row `PF5727`): each a strip of
     /// one loop of four edges, two to neighbours that stay (not on a spline: their loops take
     /// the mated edge) between two open edges, each open edge from an end of one to an end of
-    /// the other, and each open edge's wall a surface known from the sheet between up edges.
-    /// `None` for any other collapse, which stays the refusal (`cause`).
+    /// the other, and each open edge's wall a surface known from the sheet between up edges
+    /// or ruled (built to the apex, row `PF5880`). `None` for any other collapse, which stays
+    /// the refusal (`cause`).
     fn mated(
         &self,
         body: &Brep,
@@ -2306,7 +2308,7 @@ impl Read {
                     .chains
                     .iter()
                     .find(|ch| ch.uses.iter().any(|u| u.edge == r.id()))?;
-                if !matches!(chain.wall, Wall::On(_)) || chain.ends != Ends::Open {
+                if !matches!(chain.wall, Wall::On(_) | Wall::Ruled) || chain.ends != Ends::Open {
                     return None;
                 }
                 out.closed.insert(r.id());
@@ -2332,7 +2334,8 @@ impl Read {
     /// each: the pin's `apex_of_open_collapsed_edge` (p2.rs). At each end of a mated edge, and
     /// at its partner across the open edge, the point where the mated crease's image meets
     /// the wall plane of the neighbour's open edge there; it must lie on both neighbours'
-    /// offsets and the open edge's own wall within the zone, every neighbour's open edge's
+    /// offsets and the open edge's own wall (one known from the sheet; a ruled one is built
+    /// through it) within the zone, every neighbour's open edge's
     /// image must pass within ten times the approximation tolerance (or the zone, the larger:
     /// the pin's `10 * max(approximation tol, body tol)`) of it, and the two points must agree
     /// as closely (the offsets of the open edges beside the collapsed edge end in one point).
@@ -2399,19 +2402,22 @@ impl Read {
                     let ends = body.edge(r)?.ends();
                     (ends == [a, w] || ends == [w, a]).then_some(r)
                 });
+                // a ruled wall is the cone over the open edge to the apex, through it by
+                // construction (row `PF5880`)
                 let wall = open.and_then(|r| {
                     self.chains
                         .iter()
                         .find(|ch| ch.uses.iter().any(|u| u.edge == r))
                         .and_then(|ch| match &ch.wall {
-                            Wall::On(s) => Some(s),
-                            Wall::Ruled | Wall::Extruded { .. } => None,
+                            Wall::On(s) => Some(Some(s)),
+                            Wall::Ruled => Some(None),
+                            Wall::Extruded { .. } => None,
                         })
                 });
                 let Some(wall) = wall else {
                     return Err(defect());
                 };
-                for s in [sf, sg, wall] {
+                for s in [sf, sg].into_iter().chain(wall) {
                     if !on(s, p, zone, budget, stop) {
                         return Ok(false);
                     }
@@ -3670,28 +3676,46 @@ fn build(
             }
             Wall::Ruled => {
                 let r = chain.first()?;
-                let (Some(low_id), Some(high_id), Some(&start), Some(&end)) = (
-                    low_e(r.edge),
-                    high_e(r.edge),
-                    ups.get(&r.from),
-                    ups.get(&r.to),
-                ) else {
+                let (Some(&start), Some(&end)) = (ups.get(&r.from), ups.get(&r.to)) else {
                     return Err(defect());
                 };
-                let (
-                    Some(EdgeShape::Curve { curve: a, interval }),
-                    Some(EdgeShape::Curve { curve: b, .. }),
-                ) = (low.edges.get(&r.edge), high.edges.get(&r.edge))
-                else {
+                // Each layer's side: the rim's image there with its edge, or (an open edge of
+                // a face collapsed on the new layer, row `PF5880`) the apex its wall closes on,
+                // with the collapsed edge there: the pin's `build_side_wall_to_apex` (p1.rs).
+                let mut sides = Vec::with_capacity(2);
+                for (layer, image, v) in [
+                    (low, low_e(r.edge), low_v(r.from)),
+                    (high, high_e(r.edge), high_v(r.from)),
+                ] {
+                    sides.push(match (image, layer.edges.get(&r.edge)) {
+                        (Some(id), Some(EdgeShape::Curve { curve, interval })) => {
+                            (spline_rim::Ruled::Rim(curve), id, Some(*interval))
+                        }
+                        (None, None) if gone.closed.contains(&r.edge) => {
+                            let apex = v.ok_or_else(defect)?;
+                            let id = draft
+                                .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [apex, apex]))
+                                .map_err(table)?;
+                            draft
+                                .derive(id, Origin::Offset(Entity::Edge(r.edge)))
+                                .map_err(lineage)?;
+                            work += 1;
+                            (spline_rim::Ruled::Apex(layer.point(r.from)?), id, None)
+                        }
+                        _ => return Err(defect()),
+                    });
+                }
+                let [(a, low_id, low_iv), (b, high_id, high_iv)] = sides[..] else {
                     return Err(defect());
                 };
+                let interval = low_iv.or(high_iv).ok_or_else(defect)?;
                 let edges = WallEdges {
                     low: low_id,
                     high: high_id,
                     start,
                     end,
                 };
-                let (surface, lp) = spline_rim::ruled([a, b], *interval, r.travel, &edges)
+                let (surface, lp) = spline_rim::ruled([a, b], interval, r.travel, &edges)
                     .ok_or_else(|| sheet(SheetWhy::Wall { edge: r.edge }))?;
                 let w = draft
                     .add_face(FaceRecord::new(surface, [outside, solid], vec![lp]))
