@@ -741,13 +741,52 @@ where
     F: FnMut([f64; N]) -> Result<Linearised<N>, E>,
     [[f64; N]; N]: Invert,
 {
+    newton_in_systems(start, settle, |y| Ok(at(y)?.map(|(f, j)| (f, j, 0))))
+}
+
+/// How many times [`newton_in_systems`] restarts its settling test on a change of system: past
+/// it a change no longer restarts the test, so iterates cycling between two systems settle as
+/// one system's would.
+pub const SYSTEM_SWITCHES: usize = 4;
+
+/// [`newton_until`] where `at` also names the system of equations it linearises at each
+/// iterate (row PF5703, t2 1218zzHD: a held chamfer's station picks the distances' or the
+/// taper's equations per iterate). The settling test compares a step and a residual only with
+/// the previous ones of the same system: at a change the new system's first correction and
+/// residual may well exceed the old system's last, and the test would return the iterate
+/// before taking that correction. At most [`SYSTEM_SWITCHES`] changes restart the test; after
+/// them steps are compared across systems, as one system's. With one system throughout it is
+/// [`newton_until`], step for step.
+///
+/// # Errors
+///
+/// Those of `at`.
+pub fn newton_in_systems<E, F, const N: usize>(
+    start: [f64; N],
+    settle: Settle,
+    mut at: F,
+) -> Result<Option<[f64; N]>, E>
+where
+    F: FnMut([f64; N]) -> Result<Option<([f64; N], [[f64; N]; N], u8)>, E>,
+    [[f64; N]; N]: Invert,
+{
     let mut y = start;
     let mut last = f64::INFINITY;
     let mut last_f = f64::INFINITY;
+    let mut system = None;
+    let mut switches = 0_usize;
     for _ in 0..NEWTON_STEPS {
-        let Some((f, j)) = at(y)? else {
+        let Some((f, j, now)) = at(y)? else {
             return Ok(None);
         };
+        if system.is_some_and(|was| was != now) {
+            switches += 1;
+            if switches <= SYSTEM_SWITCHES {
+                last = f64::INFINITY;
+                last_f = f64::INFINITY;
+            }
+        }
+        system = Some(now);
         let Some(c) = j.inverse_of_columns() else {
             return Ok(None);
         };

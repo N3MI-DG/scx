@@ -5,8 +5,8 @@ use core::convert::Infallible;
 use std::sync::OnceLock;
 
 use scx_algo::krawczyk::{
-    Invert, KRAWCZYK_STEPS, Settle, contraction, krawczyk_region, newton, newton_until,
-    plus_c_times, scaled_contraction, start_minus_y,
+    Invert, KRAWCZYK_STEPS, Settle, contraction, krawczyk_region, newton, newton_in_systems,
+    newton_until, plus_c_times, scaled_contraction, start_minus_y,
 };
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::CurveJet;
@@ -831,7 +831,8 @@ struct Wedge {
 /// At the zero root of an opening wedge the first term is the wedge's opening, `r_2 t_2 . m_1`,
 /// positive (t2 1218zzGF: a unit round and a plane at `a = 0.02` from its tangent plane, a root
 /// `1.3e-14` of the plane's ask touching both faces, where the limit is at 0.00713). Its bound
-/// is the products' rounding and the tangents' reads (`n_k x D` near zero). Sampled: a point
+/// is the products' rounding and the tangents' reads (`n_k x D` near zero), scaled by the uv
+/// solve's conditioning and the length's projection on the tangent (t2 1218zzHD). Sampled: a point
 /// read in `f64` at the root, as the held lengths are (`Owed::ChamferAlong`).
 fn closes(
     blend: &Blend,
@@ -880,7 +881,14 @@ fn closes(
         let (a, b) = (su.dot(tangent), sv.dot(tangent));
         let (w1, w2) = ((g * a - f * b) / det, (e * b - f * a) / det);
         let turn = (nu * w1 + nv * w2) * side;
-        (rate.is_finite() && vec_finite(turn)).then_some((tangent, rate, turn, across_len))
+        // t2 1218zzHD: the rounding above is amplified by the uv solve's conditioning (its
+        // Gram determinant against `e g`) and the length's projection on the tangent (`|G| /
+        // |G . t|`); both scale the reads' bound, and past `1e10` the sign is not read
+        let amp = (e * g / det) * (grad.length() / gt.abs());
+        if !(det > 0.0 && amp.is_finite() && amp <= 1e10) {
+            return None;
+        }
+        (rate.is_finite() && vec_finite(turn)).then_some((tangent, rate, turn, across_len / amp))
     };
     let [h1, h2] = held;
     let [a1, a2] = w.ask;
@@ -1467,7 +1475,11 @@ fn root_near(
     };
     let mut no_foot = None;
     let mut no_section = None;
-    let Ok(root) = newton_until(start, settle, |x| {
+    // row PF5703 (t2 1218zzHD): each iterate names the system it solves (0 another size's,
+    // 1 the distances', 2 + bind the taper's), and Newton settles within a system: at a
+    // switch the taper's first correction can exceed the distances' last step, and a
+    // settling test across the switch returned the iterate before taking it
+    let Ok(root) = newton_in_systems(start, settle, |x| {
         let mut feet = [None, None];
         let each = surfaces.iter().zip(signs).zip(uvs(x));
         for (k, (out, ((s, sign), uv))) in feet.iter_mut().zip(each).enumerate() {
@@ -1488,7 +1500,7 @@ fn root_near(
         let at = size_at(size, t);
         let SizeAt::Chords(d1, d2) = at else {
             let v = system(&a, &b, at, c, d);
-            return Ok(value_finite(&v).then_some((v.f, v.columns)));
+            return Ok(value_finite(&v).then_some((v.f, v.columns, 0)));
         };
         let [(short1, g1), (short2, g2)] = match held_lengths(blend, t, c, d, uvs(x)) {
             Ok(held) => held,
@@ -1507,12 +1519,13 @@ fn root_near(
             };
             let mut v = system(&a, &b, at, c, d);
             tapered_columns(&mut v.columns, [(&a, g1, 0), (&b, g2, 2)], [d1, d2]);
-            return Ok(value_finite(&v).then_some((v.f, v.columns)));
+            let system = if bind == 0 { 2 } else { 3 };
+            return Ok(value_finite(&v).then_some((v.f, v.columns, system)));
         }
         let (h1, h2) = (d1 - short1, d2 - short2);
         let mut v = system(&a, &b, SizeAt::Chords(h1, h2), c, d);
         held_columns(&mut v.columns, [(&a, h1, g1, 0), (&b, h2, g2, 2)], c);
-        Ok(value_finite(&v).then_some((v.f, v.columns)))
+        Ok(value_finite(&v).then_some((v.f, v.columns, 1)))
     });
     if let Some(support) = no_foot {
         return Err(StationError::NoFoot { t, support });

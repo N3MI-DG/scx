@@ -1079,6 +1079,201 @@ fn a_held_chamfer_s_zero_root_on_an_opening_wedge_is_no_limit() {
     }
 }
 
+/// The section's length on the leaning joint's cylinder `A` ([`leaning_joint_feet`]) from the
+/// spine's point at `u` to the foot at `phi`, `int_phi^u sqrt(1 + (cos(u - p) / (k cos u))^2) dp`
+/// (t2 1218zzHD), by Simpson's rule on 512 panels.
+fn leaning_joint_length(k: f64, u: f64, phi: f64) -> f64 {
+    use scx_num::fmath::cos;
+    let n = 512;
+    let h = (u - phi) / f64::from(n);
+    let f = |p: f64| (1.0 + (cos(u - p) / (k * cos(u))) * (cos(u - p) / (k * cos(u)))).sqrt();
+    let mut sum = f(phi) + f(u);
+    for i in 1..n {
+        let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += w * f(phi + h * f64::from(i));
+    }
+    sum * h / 3.0
+}
+
+/// Row PF5703 (t2 1218zzHD): the leaning joint's station near its tangent point. Two unit
+/// cylinders, `A` about the x axis and `B` its mirror in the plane `x = k z` (`k = cot 15
+/// deg`), meet on the ellipse `(k cos t, sin t, cos t)`; at `u = t - 3 pi / 2` a section of `A`
+/// is `(x, -cos phi, sin phi)`, `x = k sin u + sin(u - phi) / (k cos u)`, and `B`'s is its
+/// mirror. The chord between mirrored feet touches both faces at `phi = 0` (both feet on `y =
+/// -1`, clearances `2 k sin phi (x - k sin phi) / (1 + k^2)`, closing there), and full size
+/// lies just past it: at t 4.760682743564306 a 0.05 chord crosses both faces by 9.3e-10, so the
+/// chamfer tapers to the touch, 0.049999990006584 of 0.05 (at t 4.808961305178468, 0.0999999622
+/// of 0.1). From a seed overshooting the touch Newton picked the distances, then the taper,
+/// and its settling test, comparing the taper's first step with the distances' last, returned
+/// the iterate before the taper's correction, which acceptance refused (`Undecided`): from
+/// the joint trace's own starts at those stations (recorded), as from seeds derived past the
+/// touch. Both arms, both support orders (the tie between the two touching faces), both sides
+/// and both seam placements of `B` settle at the touch: the limiting length within 1e-9 (the Simpson
+/// length's own error is under 1e-12) and both clearances within 1e-12 of zero, not below.
+#[test]
+fn a_leaning_joint_s_chamfer_tapers_to_its_touch_from_a_seed_past_it() {
+    use core::f64::consts::PI;
+    use scx_num::fmath::{atan2, cos};
+    use scx_num::frame::Sense;
+
+    use crate::Cylinder;
+    use scx_curve::Ellipse;
+
+    let k = 1.0 / tan(PI / 12.0);
+    let s2 = 1.0 + k * k;
+    let x_axis = Vec3::new(1.0, 0.0, 0.0);
+    let y_axis = Vec3::new(0.0, 1.0, 0.0);
+    let z_b = Vec3::new((k * k - 1.0) / s2, 0.0, 2.0 * k / s2);
+    let major = Vec3::new(k, 0.0, 1.0) * (1.0 / s2.sqrt());
+    let ellipse = Ellipse::new(
+        Frame::new(Point3::ORIGIN, major.cross(y_axis), major).unwrap(),
+        Length::from_mm(s2.sqrt()),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    // the frame's own x and y for a cylinder about `z` with `hint`
+    let axes = |z: Vec3, hint: Vec3| {
+        let x = hint - z * hint.dot(z);
+        let x = x * (1.0 / x.length());
+        (x, z.cross(x))
+    };
+    let uv_on = |z: Vec3, hint: Vec3, p: Vec3| {
+        let (x, y) = axes(z, hint);
+        // the angle in [0, 2 pi), as the joint's faces read it (`A`'s feet near pi)
+        Point2::new(atan2(p.dot(y), p.dot(x)).rem_euclid(2.0 * PI), p.dot(z))
+    };
+    let mirror = |p: Vec3| {
+        let n = Vec3::new(1.0, 0.0, -k) * (1.0 / s2.sqrt());
+        p - n * (2.0 * p.dot(n))
+    };
+    // the joint trace's starts at the refused stations (lean_cylinders_joint, d 0.05 and
+    // 0.1, `B`'s seam on y and on x): (ask, seam, t, A's uv, B's uv)
+    let traces = [
+        (
+            0.05,
+            x_axis,
+            4.760_682_743_564_306,
+            [3.141_592_665_502_664_7, 3.193_115_073_414_89],
+            [4.712_388_968_471_818, 0.193_115_073_414_890_04],
+        ),
+        (
+            0.05,
+            y_axis,
+            4.760_682_743_564_32,
+            [3.141_592_665_502_647, 3.193_115_073_414_942_7],
+            [3.141_592_641_676_939, 0.193_115_073_414_942_66],
+        ),
+        (
+            0.1,
+            x_axis,
+            4.808_961_305_178_468,
+            [3.141_592_703_598_941_5, 3.385_810_102_315_615],
+            [4.712_388_930_375_541, 0.385_810_102_315_614_97],
+        ),
+        (
+            0.1,
+            y_axis,
+            4.808_961_305_178_496,
+            [3.141_592_703_598_904, 3.385_810_102_315_715_7],
+            [3.141_592_603_580_682, 0.385_810_102_315_715_6],
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (t, ask, limit) in [
+        (4.760_682_743_564_306, 0.05, 0.049_999_990_006_584),
+        (4.808_961_305_178_468, 0.1, 0.099_999_962_236_628),
+    ] {
+        let u = t - 1.5 * PI;
+        for hint_b in [y_axis, x_axis] {
+            let cyl_a = Cylinder::new(
+                // `A` from x = -3, as the joint's fixture puts it (its v read from there)
+                Frame::new(Point3::new(-3.0, 0.0, 0.0), x_axis, y_axis).unwrap(),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap();
+            let cyl_b = Cylinder::new(
+                Frame::new(Point3::ORIGIN, z_b, hint_b).unwrap(),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap();
+            for (order, side) in [[0, 1], [1, 0]]
+                .into_iter()
+                .flat_map(|o| [(o, Side::Front), (o, Side::Back)])
+            {
+                let surfaces = [Surface::Cylinder(cyl_a), Surface::Cylinder(cyl_b)];
+                let [first, second] = order.map(|i| surfaces[i].clone());
+                let b = Blend::new(
+                    [
+                        Support::new(Arc::new(first), side, rail()),
+                        Support::new(Arc::new(second), side, rail()),
+                    ],
+                    Curve::Ellipse(ellipse),
+                    Size::Chords([Length::from_mm(ask), Length::from_mm(ask)]),
+                    Section::Chord,
+                )
+                .unwrap();
+                // seeds past the touch: at the full size's overshoot, well past it, and
+                // apart; and the joint trace's own start at this station (its `B` on the
+                // seam `hint_b` puts, its `A` from x = -3), whose first taper correction the
+                // settling test skipped
+                let at = |phi: f64| {
+                    let foot_x = k * sin(u) + sin(u - phi) / (k * cos(u));
+                    Vec3::new(foot_x, -cos(phi), sin(phi))
+                };
+                let mut starts: Vec<(f64, [Point2; 2])> =
+                    [(-1e-8, -1e-8), (-1e-3, -1e-3), (-1e-3, -5e-4)]
+                        .map(|(phi, phi_b)| {
+                            let seeds = [
+                                uv_on(x_axis, y_axis, at(phi)) + Vec2::new(0.0, 3.0),
+                                uv_on(z_b, hint_b, mirror(at(phi_b))),
+                            ];
+                            (t, order.map(|i| seeds[i]))
+                        })
+                        .to_vec();
+                let traced = traces
+                    .iter()
+                    .filter(|(ask_at, hint, ..)| *ask_at == ask && *hint == hint_b)
+                    .map(|(_, _, t_at, a, b_uv)| {
+                        let seeds = [Point2::new(a[0], a[1]), Point2::new(b_uv[0], b_uv[1])];
+                        (*t_at, order.map(|i| seeds[i]))
+                    });
+                starts.extend(traced);
+                for (t, seed) in starts {
+                    let arms = [
+                        b.feet_from(t, seed).map(|n| n.feet),
+                        b.station_from(t, seed).map(|s| s.feet()),
+                    ];
+                    for arm in arms {
+                        let feet = match arm {
+                            Ok(feet) => feet,
+                            Err(e) => {
+                                failed.push(format!(
+                                    "t {t} hint {hint_b:?} {order:?} {side:?} {seed:?}: {e:?}"
+                                ));
+                                continue;
+                            }
+                        };
+                        let a_foot = feet[order.iter().position(|i| *i == 0).unwrap()];
+                        let a_foot = Vec3::new(a_foot.x, a_foot.y, a_foot.z);
+                        let phi_at = atan2(a_foot.z, -a_foot.y);
+                        let len = leaning_joint_length(k, t - 1.5 * PI, phi_at);
+                        let gap = 2.0 * k * sin(phi_at) * (a_foot.x - k * sin(phi_at)) / s2;
+                        if !((len - limit).abs() <= 1e-9 && (-1e-12..=1e-12).contains(&gap)) {
+                            failed.push(format!(
+                                "t {t} hint {hint_b:?} {order:?} {side:?} {seed:?}: length {len} gap {gap}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// Row PF5703 (t2 1218zzEJ): the wedge's side of a face is read along its section's traversal,
 /// not its chord from the spine. The quarter-turn case with the spine 4 from the seam: `c =
 /// (1, -4)`, the lead plane `x = 1` up to the seam `(1, 0)`, then the unit cylinder round to
