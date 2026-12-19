@@ -139804,9 +139804,13 @@ implicit offsets (`offset_executive/step_gaps.rs` `close_loop_gaps`/`close_loop_
    `smooth::carried_candidates` names (the superset of what `moved_edges` may carry: lines,
    circles, splines whose moves agree, and `PF2212`'s near-tangent splines) and the creases
    touching at their ends (`carried_end_images` may move those ends).
-3. Each net is fitted once (`meets::Ask::fit`, `surface::fitted`), over `join::fit_box`: the
-   face's box grown to the uv of the met creases on the implicit offset, and by the whole
-   margin past a side holding an edge not met.
+3. Each net is fitted once (`meets::Ask::fit`, `surface::fitted`) over the box it was asked
+   over, the face's box grown by its margins, as before. A first cut fitted it only as far as
+   the met creases reach (nine points of each read on the implicit offset); review 1218zzFK
+   held that: nine readings do not bound a crease between them, nor a later corner on a side
+   not met (a cubic crease `v = 1 + 0.1 t (0.1 - t) (1 - t)` left a station 2.4e-4 mm off the
+   shrunk net, 47.5 times the aim). Shrinking the box goes to PF5793, which needs an enclosure
+   of the curves kept and the later corners.
 4. `moved_edges`, the separators, the carried ends and the coincident chords then run as
    before, and `stations::Pass::After` reads every crease not given, on the nets.
 
@@ -139815,16 +139819,16 @@ Release, one machine, the op's own time, one call per process (pin a04dce878a pr
 
 | wall (in) | scx before | scx after | pin |
 |---|---|---|---|
-| 0.125 Sample | builds V 457.444980, 3.8 s | builds V 457.44498009682, Solid, 3.1-3.7 s | `LoopGapUncertified` 0.35 s |
-| 0.125 Prove | builds, 16.3 s | builds V 457.44497082542, 12.1-14.1 s | as above |
+| 0.125 Sample | builds V 457.444980, 3.8 s | builds V 457.44498009682, Solid, 3.1-3.7 s (whole box, after review: 2.7 s on a faster machine) | `LoopGapUncertified` 0.35 s |
+| 0.125 Prove | builds, 16.3 s | builds V 457.44497082542, 12.1-14.1 s (whole box, after review: 10.4 s on a faster machine) | as above |
 | 0.25 | `Crease` 25-27 s (Prove 897 s) | `Join { edge 0, Crease }` 0.28 s (Prove 0.33 s) | `LoopGapUncertified` 4.49 s |
 | 0.5 | `Crease` 379-447 s | `Crease` 0.25 s (Prove 0.41 s) | `LoopGapUncertified` 6.88 s |
 | 1 | `ContinuationUndefined` 0.2 s | `ContinuationUndefined` 0.2 s (as before) | `LoopGapUncertified` 9.43 s |
 | 2 | `WallTooThin` 0.3-0.7 s | `WallTooThin` room 1.598375 (Fold) 0.57 s | `WallFolds` largest 1.598375, 0.16 s |
 | 12 | `WallTooThin` | `WallTooThin` 0.41 s | `WallFolds` 0.13 s |
 
-PF5793 (the 0.125 Prove time) is only partly met: 16.3 -> 12-14 s. The met creases run on past
-the corners (`Far::Past` by the margin), so the grown fit box stays close to the margin box.
+PF5793 (the 0.125 Prove time) is not met here: with each net fitted over its whole margin box
+(review 1218zzFK) the 0.125 shell fits what it fitted before; the time left is PF5793's.
 
 Behaviour changes: none outside the form box's 0.25-0.5 in walls (refused at the same crease,
 sooner). A first cut without the continuation check up front refused wall 1, the moved form and
@@ -139834,11 +139838,12 @@ ends of near-tangent carries (row `PF2212`).
 
 Tests: scx-offset `form_box_shell` (data `form_box.scx.txt`): `an_eighth_in_builds`,
 `a_quarter_and_a_half_in_are_refused_at_the_crease_before_any_fit`,
-`two_in_is_refused_at_the_pins_fold_room`. Removed: none.
+`two_in_is_refused_at_the_pins_fold_room`; unit `meets::tests::a_form_box_refused_at_a_crease_fits_no_net_and_one_that_builds_fits_each_face_once`
+(a test-only count of the asked fits: 0 at 0.25 and 0.5, 6 at 0.125). Removed: none.
 
 retries: none. sampled: no new site (the meets owe `CreaseStations` as before; the implicit
 offset is exact). slow-downs: one more `creases` pass over the edges (each edge read in one of
 the two); `carried_candidates` reads two normals per station per spline edge;
-`fit_box` inverts 9 points per met crease per face on the implicit offset; the PF3139 check
+the PF3139 check
 runs over the margin box before the meets and again over the fit box in the fit. pin-shape: none.
-forgone: none. splits: PF5793's remaining Prove time (the run-on keeps the box wide).
+forgone: the fit box grown only to the met creases (review 1218zzFK). splits: PF5793 (shrinking the fit box, with an enclosure of the curves kept and the later corners).

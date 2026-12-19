@@ -158,7 +158,7 @@ pub(crate) struct Ask {
     /// The offset.
     along: Length,
     /// The box the net is fitted over: the face's box grown by its margins, within `base`.
-    pub(crate) over: Extent2d,
+    over: Extent2d,
     /// The face's own box, where the fold is proved.
     regular: Extent2d,
     /// What the continuation owes.
@@ -169,10 +169,25 @@ pub(crate) struct Ask {
     pub(crate) implicit: Surface,
 }
 
+/// The nets fitted by [`Ask::fit`], by the thread that fitted them, read by the test that a
+/// refusal at a crease met before the fits fits none (row PF5792).
+#[cfg(test)]
+pub(crate) static ASK_FITS: std::sync::Mutex<Vec<(std::thread::ThreadId, usize)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The nets [`Ask::fit`] has fitted on this thread ([`ASK_FITS`]).
+#[cfg(test)]
+pub(crate) fn ask_fits() -> usize {
+    let me = std::thread::current().id();
+    ASK_FITS.lock().map_or(0, |m| {
+        m.iter().find(|(t, _)| *t == me).map_or(0, |(_, n)| *n)
+    })
+}
+
 impl Ask {
     /// The certified net (deferred under `Proofs::Defer`, module docs) of the face's offset,
-    /// fitted over `over`, which holds the face's own box, or [`Meet::No`] where none is
-    /// taken: [`meet_surface`]'s fit.
+    /// fitted over the box it was asked over (the face's box grown by its margins), or
+    /// [`Meet::No`] where none is taken: [`meet_surface`]'s fit.
     ///
     /// # Errors
     ///
@@ -180,7 +195,6 @@ impl Ask {
     pub(crate) fn fit(
         self,
         face: Face<'_>,
-        over: Extent2d,
         (aim, proofs): (f64, Proofs),
         budget: &mut Budget,
         stop: &Stop,
@@ -190,10 +204,18 @@ impl Ask {
             over: self.regular,
             region: &on_face,
         };
+        #[cfg(test)]
+        if let Ok(mut m) = ASK_FITS.lock() {
+            let me = std::thread::current().id();
+            match m.iter_mut().find(|(t, _)| *t == me) {
+                Some((_, n)) => *n += 1,
+                None => m.push((me, 1)),
+            }
+        }
         let made = crate::surface::fitted(
             &self.base,
             self.along,
-            (over, Some(regular)),
+            (self.over, Some(regular)),
             (aim, proofs),
             budget,
             stop,
@@ -1112,15 +1134,8 @@ mod tests {
             let Meet::Ask(ask) = meet else {
                 panic!("not asked under {proofs:?}");
             };
-            let over = ask.over;
             let meet = ask
-                .fit(
-                    face,
-                    over,
-                    (aim, proofs),
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
-                )
+                .fit(face, (aim, proofs), &mut Budget::unlimited(), &Stop::new())
                 .unwrap();
             let Meet::Net {
                 bound, deferred, ..
@@ -1309,5 +1324,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// SolidCraft's form box shelled `wall` mm in under `Proofs::Sample` (the data of
+    /// `tests/form_box_shell.rs`): its result, and the nets [`Ask::fit`] fitted for it.
+    fn form_box_shelled(wall: f64) -> (Result<Brep, crate::OffsetError>, usize) {
+        let doc = Document::default();
+        let body = scx_record::read_text(
+            include_str!("../tests/data/form_box.scx.txt"),
+            &doc,
+            scx_record::Limits::default(),
+        )
+        .unwrap();
+        let settings = scx_brep::op::Settings::new().with_proofs(Proofs::Sample);
+        let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+        let mut cx =
+            scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let before = ask_fits();
+        let made = crate::shell(
+            &body,
+            &[],
+            Length::from_mm(-wall),
+            crate::Join::Extend,
+            &mut cx,
+        )
+        .map(|d| d.body);
+        (made, ask_fits() - before)
+    }
+
+    /// The form box shelled 0.25 and 0.5 in is refused at a crease met on the implicit
+    /// offsets before any net is fitted: no net is fitted (row PF5792; before, every face's net
+    /// was fitted over its margin box first, 25 s and 380-450 s). At 0.125 each of its six
+    /// faces is fitted once.
+    #[test]
+    fn a_form_box_refused_at_a_crease_fits_no_net_and_one_that_builds_fits_each_face_once() {
+        for wall in [0.25, 0.5] {
+            let (made, fits) = form_box_shelled(wall);
+            assert!(
+                matches!(
+                    made,
+                    Err(crate::OffsetError::Unsupported(
+                        crate::OffsetUnsupported::Join {
+                            why: crate::JoinWhy::Crease,
+                            ..
+                        }
+                    ))
+                ),
+                "{wall}: {made:?}"
+            );
+            assert_eq!(fits, 0, "{wall}");
+        }
+        let (made, fits) = form_box_shelled(0.125);
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(fits, 6);
     }
 }

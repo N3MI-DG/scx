@@ -1134,15 +1134,16 @@ fn replaced_on_nets(
     } else {
         BTreeMap::new()
     };
-    // Each net fitted once, its creases met.
+    // Each net fitted once, its creases met, over the box it was asked over: a box grown only
+    // as far as the met creases reach would not hold a later corner on a side not met (row
+    // PF5792, review 1218zzFK; shrinking it is row PF5793's).
     for (i, face, ask) in asked {
         stop.check().map_err(|_| OffsetError::Stopped)?;
         let source = body
             .face(face)
             .ok_or(OffsetError::Faces(OffsetFacesError::NoFace { face }))?;
-        let over = fit_box(source, &ask, &met, budget, stop)?;
         let meet = ask
-            .fit(source, over, (aim, proofs), budget, stop)
+            .fit(source, (aim, proofs), budget, stop)
             .map_err(|cause| OffsetError::Faces(OffsetFacesError::Face { face, cause }))?;
         if let Some(fit) = meet.fit() {
             fits.insert(face, fit);
@@ -1312,81 +1313,6 @@ fn replaced_on_nets(
         }
     }
     Ok(made)
-}
-
-/// The box a face's net is fitted over once its creases are met (row PF5792, "fit only what
-/// the result keeps"): the face's own box, grown past each side as far as the creases met on
-/// that side reach on its implicit offset (their curves read at the margins' stations, run-ons
-/// included), and by the whole margin (the ask's box) past a side that holds an edge not met
-/// here, which the replacement meets on the net, or which the steps after the fits give. Within
-/// the ask's box. Before, every side was grown by the whole margin, and at 0.125 the fit ran
-/// across the form box's continuation past its star corners, which the result never keeps.
-/// A crease's curve with no bounded domain (none: the meets are cubics through stations) is no
-/// reading: that face takes the whole box.
-///
-/// # Errors
-///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from the feet on the offset, and
-/// [`OffsetUnsupported::Net`] ([`NetWhy::Uncertified`]) where a crease's point has none.
-fn fit_box(
-    face: Face<'_>,
-    ask: &crate::meets::Ask,
-    met: &BTreeMap<EdgeId, crate::stations::Met>,
-    budget: &mut scx_num::budget::Budget,
-    stop: &scx_num::budget::Stop,
-) -> Result<scx_num::extent2d::Extent2d, OffsetError> {
-    let over = ask.over;
-    let Some(fb) = face.uv_box() else {
-        return Ok(over);
-    };
-    let (mut lo, mut hi) = (fb.min(), fb.max());
-    let mut whole = [false; 4];
-    let n = crate::margin::EDGE_SAMPLES;
-    for lp in face.loops() {
-        for u in lp.uses() {
-            let e = u.edge().id();
-            let Some(m) = met.get(&e) else {
-                let sides = crate::margin::use_sides(face, e);
-                for (w, on) in whole.iter_mut().zip(sides) {
-                    *w |= on;
-                }
-                continue;
-            };
-            let curve = &m.stations.curve;
-            let scx_num::domain::ParamDomain::Bounded(iv) = curve.domain() else {
-                return Ok(over);
-            };
-            for i in 0..=n {
-                let t = iv.min() + (iv.max() - iv.min()) * f64::from(i) / f64::from(n);
-                let at = ask
-                    .implicit
-                    .invert(curve.point(t), None, Some(&over), budget, stop)
-                    .map_err(|e| match e {
-                        scx_surface::SurfaceError::Stopped => OffsetError::Stopped,
-                        scx_surface::SurfaceError::Exhausted(_) => OffsetError::Exhausted,
-                        // no foot of a finite point on the offset: no net is read there
-                        _ => OffsetError::Unsupported(OffsetUnsupported::Net {
-                            face: face.id(),
-                            why: NetWhy::Uncertified,
-                        }),
-                    })?;
-                let uv = at.foot().at;
-                (lo.x, lo.y) = (lo.x.min(uv.x), lo.y.min(uv.y));
-                (hi.x, hi.y) = (hi.x.max(uv.x), hi.y.max(uv.y));
-            }
-        }
-    }
-    let (o0, o1) = (over.min(), over.max());
-    let pick = |w: bool, side: f64, all: f64, inner: fn(f64, f64) -> f64| {
-        if w { all } else { inner(side, all) }
-    };
-    Ok(scx_num::extent2d::Extent2d::from_bounds(
-        pick(whole[0], lo.x, o0.x, f64::max),
-        pick(whole[2], lo.y, o0.y, f64::max),
-        pick(whole[1], hi.x, o1.x, f64::min),
-        pick(whole[3], hi.y, o1.y, f64::min),
-    )
-    .unwrap_or(over))
 }
 
 /// A thread's end round that does not stay on its cap ([`crate::round_end::on_cap`]).
