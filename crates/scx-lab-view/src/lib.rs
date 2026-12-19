@@ -15,6 +15,7 @@ pub mod link;
 pub mod pin;
 pub mod render;
 pub mod scene;
+pub mod sched;
 pub mod server;
 pub mod wire;
 

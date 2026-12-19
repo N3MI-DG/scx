@@ -439,3 +439,102 @@ fn a_build_workers_failure_ends_only_the_build_it_names() {
     assert_eq!(build_failure(Some(8), None), f(true, Some(8)));
     assert_eq!(build_failure(None, None), f(true, None));
 }
+
+fn sphere_box(seq: u64, mode: Mode) -> Request {
+    Request {
+        seq,
+        case: index("sphere_box_fillet"),
+        source: source("sphere_box_fillet").into(),
+        point: Point::new(),
+        mode,
+    }
+}
+
+/// A build whose flag is set is not made and draws nothing, its inputs not built either (row
+/// PF5901: a build for a value the drag has passed is cancelled through the kernel's own
+/// checks).
+#[test]
+fn a_stopped_build_is_not_made_and_draws_nothing() {
+    use scx_lab_view::job::show_until;
+    let stop = Stop::new();
+    stop.set();
+    for mode in Mode::BOTH {
+        let b = show_until(&sphere_box(3, mode), &stop);
+        assert!(b.case.is_ok(), "{mode:?}");
+        assert!(b.failed.is_none(), "{mode:?}: {:?}", b.failed);
+        let e = b.scene.err().unwrap_or_default();
+        assert!(e.contains("stop"), "{mode:?}: {e}");
+    }
+}
+
+/// The runner's cancel is real (row PF5901): a build cancelled at once never answers, while
+/// the same build started just after it does. Had the first not stopped, it would have come
+/// first: it started earlier and costs the same; it is waited for as long again after the
+/// second came.
+#[test]
+fn a_cancelled_build_never_answers() {
+    use scx_lab_view::job::{Done, Runner};
+    use std::time::Duration;
+    let mut runner = Runner::new(|| {});
+    runner.start(sphere_box(1, Mode::Prove));
+    runner.cancel(1);
+    runner.start(sphere_box(2, Mode::Prove));
+    let mut got = Vec::new();
+    // polls of 5 ms each: until the second came, then as many again
+    let (mut polls, mut until) = (0_u32, 120_000_u32);
+    while polls < until {
+        for d in runner.poll() {
+            if let Done::Shown(b) = d {
+                got.push(b.seq);
+                if b.seq == 2 {
+                    until = 2 * polls + 40;
+                }
+            }
+        }
+        polls += 1;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(got, [2]);
+}
+
+/// How long a cancelled build takes to free its thread (row PF5901), on `sphere_box_fillet`
+/// under Prove, the slow case: cancelled at fractions of its build time. A measurement, run
+/// by hand (`cargo test --release --test build -- --ignored cancel_latency --nocapture`).
+#[test]
+#[ignore = "a measurement, run by hand"]
+#[allow(
+    clippy::disallowed_types,
+    reason = "a measurement of time, printed, never asserted"
+)]
+fn cancel_latency() {
+    use scx_lab_view::job::show_until;
+    use std::sync::Arc;
+    use std::time::Instant;
+    for mode in Mode::BOTH {
+        let t = Instant::now();
+        let b = show_until(&sphere_box(1, mode), &Stop::new());
+        let whole = t.elapsed();
+        assert!(b.scene.is_ok());
+        println!("{mode:?}: whole build {:.1} ms", whole.as_secs_f64() * 1e3);
+        for f in [0.05, 0.1, 0.25, 0.5, 0.75, 0.9] {
+            let stop = Arc::new(Stop::new());
+            let s = stop.clone();
+            let h = std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn(move || show_until(&sphere_box(1, mode), &s).scene.is_ok())
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            std::thread::sleep(whole.mul_f64(f));
+            let c = Instant::now();
+            stop.set();
+            let made = h.join().unwrap_or_default();
+            let free = c.elapsed();
+            println!(
+                "{mode:?}: cancelled at {:.0}% ({:.1} ms): free after {:.2} ms{}",
+                f * 100.0,
+                whole.mul_f64(f).as_secs_f64() * 1e3,
+                free.as_secs_f64() * 1e3,
+                if made { " (made anyway)" } else { "" }
+            );
+        }
+    }
+}

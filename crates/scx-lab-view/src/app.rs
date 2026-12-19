@@ -15,6 +15,7 @@ use crate::job::{Done, Request, Runner, Shown};
 use crate::pin::{Pairing, PinDone, PinRunner, Side};
 use crate::render::{self, Geometry};
 use crate::scene::Scene;
+use crate::sched::{Action, Event, Sched};
 
 /// The surface kinds in the legend's order, with their colours (sRGB).
 pub const KINDS: [(&str, [u8; 3]); 8] = [
@@ -78,9 +79,17 @@ pub struct App {
     point: Point,
     mode: Mode,
     runner: Runner,
+    /// Which builds run while a parameter is dragged (row PF5901).
+    sched: Sched,
     seq: u64,
+    /// The points of the builds running, by request number (to label a shown body).
+    points: Vec<(u64, Point)>,
+    /// Whether the newest request's body is still to come.
     building: bool,
     built: Option<Shown>,
+    /// The point of the body on screen, where it is not the newest request's (a drag's older
+    /// value, shown until the newest comes).
+    built_point: Option<Point>,
     /// The newest request's check result, with its scope: [`Scope::Feature`] after each
     /// edit, [`Scope::Full`] from the button (D77).
     report: Option<(Scope, Box<ModeReport>)>,
@@ -144,9 +153,12 @@ impl App {
             point: Point::new(),
             mode: Mode::Prove,
             runner: Runner::new(move || ctx.request_repaint()),
+            sched: Sched::new(),
             seq: 0,
+            points: Vec::new(),
             building: false,
             built: None,
+            built_point: None,
             report: None,
             checking: None,
             check_failed: None,
@@ -186,7 +198,8 @@ impl App {
         if let Some(m) = mode.as_deref().and_then(Mode::named) {
             app.mode = m;
         }
-        app.ask();
+        app.sched.on(Event::Pin(app.beside));
+        app.edit(false);
         // the default server (the lab's own, on the tailnet) is connected to at start: its
         // cases replace the built-in ones once they come; unreachable, the built-in ones stay
         #[cfg(not(target_arch = "wasm32"))]
@@ -253,7 +266,7 @@ impl App {
         self.check_failed = None;
         self.checking = Some(Scope::Full);
         let req = self.request();
-        self.runner.ask_full(req);
+        self.runner.check(req, Scope::Full);
     }
 
     /// Notes that a stage of the newest request reached the screen now.
@@ -263,18 +276,24 @@ impl App {
         self.timings.push((stage.to_string(), dt));
     }
 
-    /// Asks for a build at the current point and mode.
-    fn ask(&mut self) {
+    /// The current point or mode changed: a new request, built at once (row PF5901); `held`
+    /// while a slider is still dragged (the user has not stopped adjusting).
+    fn edit(&mut self, held: bool) {
         self.seq += 1;
         self.asked = self.now;
         self.timings.clear();
         self.building = true;
-        self.checking = Some(Scope::Feature);
+        self.report = None;
+        self.checking = None;
         self.check_failed = None;
-        let req = self.request();
-        self.runner.ask(req);
-        self.ask_pin();
-        // the old body stays until the new one comes, without the old comparison's marks
+        self.runner.cancel_check();
+        let actions = self.sched.on(Event::Changed {
+            seq: self.seq,
+            now: self.now,
+            held,
+        });
+        self.act(actions);
+        // the old body stays until a newer one comes, without the old comparison's marks
         self.mark_scx();
         self.upload();
         crate::link::write(
@@ -282,6 +301,29 @@ impl App {
             &self.point,
             self.mode,
         );
+    }
+
+    /// Does what the scheduler asked (a [`Action::Show`] comes with its body, in
+    /// [`Self::take`]).
+    fn act(&mut self, actions: Vec<Action>) {
+        for a in actions {
+            match a {
+                Action::Start(seq) => {
+                    let req = Request {
+                        seq,
+                        ..self.request()
+                    };
+                    self.points.push((seq, req.point.clone()));
+                    self.runner.start(req);
+                }
+                Action::Cancel(seq) => {
+                    self.runner.cancel(seq);
+                    self.points.retain(|(s, _)| *s != seq);
+                }
+                Action::AskPin(seq) if seq == self.seq => self.ask_pin(),
+                Action::Show(_) | Action::AskPin(_) => {}
+            }
+        }
     }
 
     /// Asks the solidcore side for the newest request, when it is shown.
@@ -345,21 +387,19 @@ impl App {
 
     fn take(&mut self, done: Done) {
         match done {
-            Done::Shown(b) if b.seq == self.seq => {
-                self.building = false;
-                self.report = None;
-                if b.case.is_err() {
-                    self.checking = None;
+            Done::Shown(b) => {
+                let point = self
+                    .points
+                    .iter()
+                    .position(|(s, _)| *s == b.seq)
+                    .map(|i| self.points.swap_remove(i).1);
+                let show = self
+                    .sched
+                    .on(Event::Built { seq: b.seq })
+                    .contains(&Action::Show(b.seq));
+                if show {
+                    self.shown(*b, point);
                 }
-                if let (true, Ok(s)) = (self.fit, &b.scene) {
-                    self.camera = Camera::framing(s.centre, s.radius);
-                    self.fit = false;
-                }
-                self.pick = None;
-                self.built = Some(*b);
-                self.timed("body");
-                self.mark_scx();
-                self.upload();
             }
             Done::Checked { seq, scope, report } if seq == self.seq => {
                 if self.checking == Some(scope) {
@@ -385,6 +425,32 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Puts the finished body `b` (of the point `point`) on screen: the newest request's, its
+    /// Feature check asked; or an older value's while a drag goes on, labelled with its value.
+    fn shown(&mut self, b: Shown, point: Option<Point>) {
+        let current = b.seq == self.seq;
+        if current {
+            self.building = false;
+            if b.case.is_ok() {
+                self.checking = Some(Scope::Feature);
+                let req = self.request();
+                self.runner.check(req, Scope::Feature);
+            }
+        }
+        if let (true, Ok(s)) = (self.fit, &b.scene) {
+            self.camera = Camera::framing(s.centre, s.radius);
+            self.fit = false;
+        }
+        self.pick = None;
+        self.built = Some(b);
+        self.built_point = point.filter(|_| !current);
+        if current {
+            self.timed("body");
+        }
+        self.mark_scx();
+        self.upload();
     }
 
     /// Starts connecting to the server named in the address box.
@@ -418,7 +484,7 @@ impl App {
             .and_then(|n| self.list.iter().position(|(c, _)| *c == n))
             .unwrap_or(0);
         self.choose(i);
-        self.ask();
+        self.edit(false);
     }
 
     /// Takes a connection's end, if it has come.
@@ -498,7 +564,7 @@ impl App {
             });
         if let Some(i) = choose.filter(|i| *i != self.case) {
             self.choose(i);
-            self.ask();
+            self.edit(false);
         }
         ui.label(RichText::new(&self.about).small());
         ui.separator();
@@ -507,12 +573,14 @@ impl App {
             for m in Mode::BOTH {
                 if ui.radio(self.mode == m, m.name()).clicked() && self.mode != m {
                     self.mode = m;
-                    self.ask();
+                    self.edit(false);
                 }
             }
         });
         ui.separator();
-        let mut changed = false;
+        // a slider's value builds at once while dragged (row PF5901); a click, a choice or
+        // the defaults are an edit the user has stopped at
+        let (mut changed, mut held, mut released) = (false, false, false);
         for p in &self.params {
             let Some(v) = self.point.get_mut(&p.name) else {
                 continue;
@@ -524,7 +592,11 @@ impl App {
                             .text(format!("{} ({unit})", p.name))
                             .clamping(egui::SliderClamping::Always),
                     );
-                    changed |= r.drag_stopped() || (r.changed() && !r.dragged());
+                    if r.changed() {
+                        changed = true;
+                        held |= r.dragged();
+                    }
+                    released |= r.drag_stopped();
                 }
                 (Range::Choice(options), Value::Text(s)) => {
                     egui::ComboBox::from_label(&p.name)
@@ -546,7 +618,11 @@ impl App {
             changed = true;
         }
         if changed {
-            self.ask();
+            self.edit(held);
+        }
+        if released {
+            let actions = self.sched.on(Event::Released { now: self.now });
+            self.act(actions);
         }
         ui.separator();
         let (f, e) = (self.faces, self.edges);
@@ -557,9 +633,9 @@ impl App {
             .on_hover_text("the pin's body and numbers for the same case, point and mode")
             .changed()
         {
-            if self.beside {
-                self.ask_pin();
-            } else {
+            let actions = self.sched.on(Event::Pin(self.beside));
+            self.act(actions);
+            if !self.beside {
                 self.pairing.hide();
                 self.mark_scx();
                 self.upload();
@@ -911,6 +987,12 @@ impl App {
         if self.building {
             lines.push(("building...".to_string(), Color32::from_rgb(60, 60, 70)));
         }
+        if let Some(p) = &self.built_point {
+            lines.push((
+                format!("shown: {}", point_text(p, &self.point)),
+                Color32::from_rgb(170, 110, 20),
+            ));
+        }
         if let Some(b) = &self.built {
             if let Err(e) = &b.scene {
                 lines.push((e.clone(), Color32::from_rgb(200, 40, 40)));
@@ -1167,6 +1249,26 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
     ui.label(RichText::new(format!("work {}", r.work)).small());
 }
 
+/// The values of `shown` that differ from the current point `now`, as `name=value (now x)`:
+/// the label of a body shown for an older value while a drag goes on.
+fn point_text(shown: &Point, now: &Point) -> String {
+    let text = |v: &Value| match v {
+        Value::Num(x) => format!("{x:.3}"),
+        Value::Text(t) => t.clone(),
+    };
+    shown
+        .iter()
+        .filter(|(k, v)| now.get(*k) != Some(*v))
+        .map(|(k, v)| {
+            let n = now
+                .get(k)
+                .map_or_else(String::new, |n| format!(" (now {})", text(n)));
+            format!("{k}={}{n}", text(v))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A timing line: the browser's console, or stderr natively.
 fn log(line: &str) {
     #[cfg(target_arch = "wasm32")]
@@ -1180,6 +1282,13 @@ impl eframe::App for App {
         self.now = ui.input(|i| i.time);
         for done in self.runner.poll() {
             self.take(done);
+        }
+        // a held drag left alone counts as stopped after the settle time: a frame then
+        let actions = self.sched.on(Event::Tick { now: self.now });
+        self.act(actions);
+        if let Some(dt) = self.sched.settle_in(self.now) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(dt));
         }
         for done in self.pins.poll() {
             self.take_pin(done);

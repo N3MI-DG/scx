@@ -478,7 +478,7 @@ pub fn blend_targets(case: &Case, node: usize, mode: Mode) -> Result<(Brep, Vec<
     let mut input = case.clone();
     input.show = Some(*body);
     input.expects.clear();
-    let mut built = build_all(&input, mode, &mut Scratch::new());
+    let mut built = build_all(&input, mode, &mut Scratch::new(), &Stop::new());
     let m = match built.get_mut(*body).and_then(Option::take) {
         Some(Ok(m)) => m,
         Some(Err(e)) => return Err(e),
@@ -646,16 +646,16 @@ fn needed(case: &Case) -> BTreeSet<usize> {
     out
 }
 
-/// Every node `case` needs, built under `mode` in one context.
-fn build_all(case: &Case, mode: Mode, scratch: &mut Scratch) -> Built {
+/// Every node `case` needs, built under `mode` in one context, the work polling `stop` (a
+/// stopped node is not made).
+fn build_all(case: &Case, mode: Mode, scratch: &mut Scratch, stop: &Stop) -> Built {
     let doc = scx_brep::Document::default();
     let settings = Settings::new().with_proofs(mode.proofs());
-    let stop = Stop::new();
     let need = needed(case);
     let mut built: Built = Vec::new();
     for i in 0..case.nodes.len() {
         let r = need.contains(&i).then(|| {
-            let mut cx = Cx::new(&doc, &settings, scratch, &stop, &NoTrace);
+            let mut cx = Cx::new(&doc, &settings, scratch, stop, &NoTrace);
             build(case, i, &built, &mut cx)
         });
         built.push(r);
@@ -669,8 +669,19 @@ fn build_all(case: &Case, mode: Mode, scratch: &mut Scratch) -> Built {
 ///
 /// The first shape not made.
 pub fn shown_body(case: &Case, mode: Mode) -> Result<Brep, NotMade> {
+    shown_body_until(case, mode, &Stop::new())
+}
+
+/// [`shown_body`], the build polling `stop` through the kernel's own checks: once it is set
+/// the build ends early, the shape not made. The viewer's builds while a parameter is dragged
+/// (row PF5901): a build for a value already passed is cancelled this way.
+///
+/// # Errors
+///
+/// The first shape not made (a stopped build: the node it stopped in).
+pub fn shown_body_until(case: &Case, mode: Mode, stop: &Stop) -> Result<Brep, NotMade> {
     let shown = case.shown().ok_or_else(|| lab_refusal(0, "lab_no_shape"))?;
-    let mut built = build_all(case, mode, &mut Scratch::new());
+    let mut built = build_all(case, mode, &mut Scratch::new(), stop);
     if let Some(Some(Err(e))) = built.iter().find(|b| matches!(b, Some(Err(_)))) {
         return Err(e.clone());
     }
@@ -702,8 +713,8 @@ pub fn run_mode_body(case: &Case, mode: Mode) -> (ModeReport, Option<Brep>) {
 /// [`run_mode_body`], its check asked at `scope` and the work polling `stop`. The viewer
 /// checks each edit at [`Scope::Feature`] (D77: everything but the face pairs) and asks
 /// [`Scope::Full`] on a button; the sweep and the pin comparison ask [`Scope::Full`]. Once
-/// `stop` is set the report is incomplete (the check or the volume ends `stopped`; the
-/// build, milliseconds, does not poll it): a caller that sets it drops the report.
+/// `stop` is set the report is incomplete (the build, the check or the volume ends
+/// `stopped`): a caller that sets it drops the report.
 #[must_use]
 pub fn run_mode_check(
     case: &Case,
@@ -740,7 +751,7 @@ pub fn run_mode_timed(
 ) -> (ModeReport, Option<Brep>, Timing) {
     let t0 = clock();
     let mut scratch = Scratch::new();
-    let built = build_all(case, mode, &mut scratch);
+    let built = build_all(case, mode, &mut scratch, stop);
     let t1 = clock();
     let mut t2 = t1;
     let doc = scx_brep::Document::default();
