@@ -553,6 +553,43 @@ fn turns_in(
     Ok((q - past).dot(ball) > 0.0)
 }
 
+/// Row `PF5771` (t2 1218zzGM, 1218zzIL): the candidates the certified system left undecided
+/// that the seams pass reads on their pcurve's graph ([`Unsettled::Graph`]), and those of them
+/// whose crossing the graph read and kept. The graph decides only the crossing the system
+/// left undecided: one graphed and not read (none found, or found and withdrawn) leaves the
+/// leave undecided, whichever candidate won, and is never passed as no crossing.
+#[derive(Default)]
+struct GraphReads {
+    graphed: Vec<usize>,
+    read: Vec<usize>,
+}
+
+impl GraphReads {
+    /// Candidate `k` is read on its graph.
+    fn graph(&mut self, k: usize) {
+        self.graphed.push(k);
+    }
+
+    /// `k`'s crossing was read on its graph.
+    fn read(&mut self, k: usize) {
+        self.read.push(k);
+    }
+
+    /// `k`'s crossing read on its graph was withdrawn (not a crossing of the finite edge, or
+    /// the crease resolved there).
+    fn withdraw(&mut self, k: usize) {
+        self.read.retain(|&f| f != k);
+    }
+
+    /// The first candidate graphed whose crossing is not read: the leave is undecided there.
+    fn outstanding(&self) -> Option<usize> {
+        self.graphed
+            .iter()
+            .copied()
+            .find(|k| !self.read.contains(k))
+    }
+}
+
 /// [`leave`], with `plane` set reading a plane support's fences where nothing crossed
 /// ([`leave_partway`]).
 ///
@@ -562,9 +599,13 @@ fn turns_in(
 /// ([`sampled`]): regula falsi inside the proved bracket for an analytic face, a fence or an
 /// iso line, and Newton from those feet for a NURBS face; the leave is recorded owing the
 /// site ([`Leave::owed`]). Which boundaries the rail crosses is decided as the certified arm
-/// decides it (the bracket's proved signs, Krawczyk's test about Newton's root). Under Prove
-/// and Defer every crossing is certified as before. The candidates, fences, seams and the
-/// first along the march are the same code in both arms.
+/// decides it (the bracket's proved signs, Krawczyk's test about Newton's root), except a
+/// nearly iso pcurve read as its graph and an iso line inside its band (row PF5771): the
+/// Sample arm finds those crossings itself, by the first change of sign at the rail's `f64`
+/// feet over even steps ([`sampled::first_change`]: opposite sides about a zero, a touch
+/// passed), and records them sampled. Under Prove and Defer every crossing is certified as
+/// before. The candidates, fences, seams and the first along the march are the same code in
+/// both arms.
 #[allow(clippy::too_many_arguments)]
 fn leave_fenced(
     body: &Brep,
@@ -724,9 +765,8 @@ fn leave_read(
     // change on (row PF5771)
     let mut unchanged: Vec<usize> = Vec::new();
     // those the system left undecided that are read on their pcurve's graph below, and those
-    // of them whose crossing is read there: any other stays undecided
-    let mut graphed: Vec<usize> = Vec::new();
-    let mut graph_read: Vec<usize> = Vec::new();
+    // of them whose crossing is read there: any other stays undecided ([`GraphReads`])
+    let mut graphs = GraphReads::default();
     for (k, c) in candidates.iter().enumerate() {
         let across = match &c.across {
             Across::Nurbs(_) if flat.contains(&k) => continue,
@@ -765,7 +805,7 @@ fn leave_read(
                         Unsettled::Refused => return Err(undecided),
                         Unsettled::Graph => {
                             unchanged.push(k);
-                            graphed.push(k);
+                            graphs.graph(k);
                         }
                     }
                 }
@@ -959,7 +999,7 @@ fn leave_read(
                 budget,
                 stop,
             ) {
-                Ok(n) if band.is_some() && n > 0 => graph_read.push(k),
+                Ok(n) if band.is_some() && n > 0 => graphs.read(k),
                 Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
                 Err(e) => return Err(e),
             }
@@ -989,7 +1029,7 @@ fn leave_read(
             {
                 best = prior;
                 fenced.retain(|&f| f != k);
-                graph_read.retain(|&f| f != k);
+                graphs.withdraw(k);
                 continue;
             }
             if unseen && let Some(found) = best.filter(|b| b.k == k) {
@@ -1026,13 +1066,13 @@ fn leave_read(
                     _ => {
                         best = prior;
                         fenced.retain(|&f| f != k);
-                        graph_read.retain(|&f| f != k);
+                        graphs.withdraw(k);
                     }
                 }
             }
         }
     }
-    if let Some(&k) = graphed.iter().find(|k| !graph_read.contains(k))
+    if let Some(k) = graphs.outstanding()
         && let Some(c) = candidates.get(k)
     {
         return Err(TraceError::Undecided {
@@ -2398,6 +2438,42 @@ mod tests {
             [u[2], 2.0 / 3.0],
             [u[3], 1.0],
         ];
+        Curve2::Nurbs(std::sync::Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, pts, None).unwrap(),
+        ))
+    }
+
+    /// Row `PF5771` (t2 1218zzIL): a graphed candidate is decided only by its own read
+    /// crossing. Read and kept, nothing is outstanding; read and withdrawn, or never read, it
+    /// is, while a competing edge's crossing is read and kept (that edge winning the leave does
+    /// not settle the graphed one).
+    #[test]
+    fn a_graphed_candidate_is_outstanding_until_its_own_crossing_is_read() {
+        let mut g = super::GraphReads::default();
+        assert_eq!(g.outstanding(), None);
+        g.graph(2);
+        assert_eq!(g.outstanding(), Some(2));
+        g.read(2);
+        assert_eq!(g.outstanding(), None);
+        // withdrawn: outstanding again
+        g.withdraw(2);
+        assert_eq!(g.outstanding(), Some(2));
+        // a competing graphed edge read and kept does not settle edge 2
+        g.graph(5);
+        g.read(5);
+        assert_eq!(g.outstanding(), Some(2));
+        // withdrawing another edge leaves edge 5's read
+        g.read(2);
+        g.withdraw(7);
+        assert_eq!(g.outstanding(), None);
+        g.withdraw(5);
+        assert_eq!(g.outstanding(), Some(5));
+    }
+
+    /// The quadratic pcurve with `u` controls `u` at `v` 0, 1/2 and 1, on [0, 1].
+    pub(super) fn pcurve_quadratic(u: [f64; 3]) -> Curve2 {
+        let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[u[0], 0.0], [u[1], 0.5], [u[2], 1.0]];
         Curve2::Nurbs(std::sync::Arc::new(
             scx_nurbs::NurbsCurve::new(knots, pts, None).unwrap(),
         ))

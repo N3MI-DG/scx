@@ -318,9 +318,16 @@ impl Leaver<'_, '_> {
 /// How many steps [`first_change`] reads a window in.
 const SCAN: usize = 16;
 
-/// The first of `steps` even steps from `from` towards `to` over which `g` changes sign (a
-/// zero read at a step is a window of its own), low to high; `None` where no step does or
-/// `g` is read at no step.
+/// The first of `steps` even steps from `from` towards `to` over which `g` changes sign, low
+/// to high; `None` where no step does or `g` is read at no step.
+///
+/// A sign is read only off zero. Zeros read between two readings of opposite sides are the
+/// crossing: one zero is its own window, more are the window from the last side before them
+/// to the first after. Zeros between readings of the same side are a touch, and the scan goes
+/// on past them (row PF5771, t2 1218zzIL: a rail that touches the seam and stays on its face
+/// is no exit). Zeros with no side read on one hand (the window's end, or a missing reading)
+/// decide nothing. A step `g` cannot read (no foot, or off the finite graph) is never bridged:
+/// the sides on either hand of it are not paired.
 ///
 /// # Errors
 ///
@@ -331,7 +338,9 @@ pub(super) fn first_change<E>(
     steps: usize,
     mut g: impl FnMut(f64) -> Result<Option<f64>, E>,
 ) -> Result<Option<[f64; 2]>, E> {
+    // the last side read, and the zeros read since it (the first and the last, and how many)
     let mut last: Option<(f64, f64)> = None;
+    let mut zeros: Option<([f64; 2], usize)> = None;
     for i in 0..=steps {
         #[allow(clippy::cast_precision_loss)]
         let t = if i == steps {
@@ -339,16 +348,28 @@ pub(super) fn first_change<E>(
         } else {
             from + (to - from) * (i as f64 / steps as f64)
         };
-        let Some(v) = g(t)? else { continue };
+        let Some(v) = g(t)? else {
+            last = None;
+            zeros = None;
+            continue;
+        };
         if v == 0.0 {
-            return Ok(Some([t, t]));
+            zeros = Some(match zeros {
+                Some(([z0, _], n)) => ([z0, t], n + 1),
+                None => ([t, t], 1),
+            });
+            continue;
         }
         if let Some((tp, vp)) = last
             && (vp > 0.0) != (v > 0.0)
         {
-            return Ok(Some([tp.min(t), tp.max(t)]));
+            return Ok(Some(match zeros {
+                Some(([z, _], 1)) => [z, z],
+                _ => [tp.min(t), tp.max(t)],
+            }));
         }
         last = Some((t, v));
+        zeros = None;
     }
     Ok(None)
 }
@@ -413,6 +434,59 @@ mod tests {
         let root = 0.109_611_796_8;
         assert!(found[0] <= root && root <= found[1], "{found:?}");
         assert!(found[1] < 0.5);
+    }
+
+    /// Row `PF5771` (t2 1218zzIL, Sample): the pcurve `u = w v^2` (`w` 2^-20) and the rail
+    /// `(w (t^2 + 4096 (t - 5/16)^2 (t - 11/16)), t)`, scanned over [1/8, 7/8] in [`SCAN`]
+    /// steps: the rail touches the graph at 5/16, a sample, and stays on its side, and crosses
+    /// it only at 11/16. A zero read at a sample was taken as the crossing, the exit read at
+    /// 0.3125; the touch is passed and the exit is 0.6875.
+    #[test]
+    fn a_touch_at_a_sample_is_not_the_exit() {
+        let w = 1.0 / 1_048_576.0;
+        let band = super::super::iso::Band::of(
+            &super::super::tests::pcurve_quadratic([0.0, 0.0, w]),
+            [0.0, 1.0],
+        )
+        .unwrap();
+        let rail = |t: f64| w * (t * t + 4096.0 * (t - 0.3125) * (t - 0.3125) * (t - 0.6875));
+        let g = |t: f64| rail(t) - band.held_at(t).unwrap();
+        assert!(g(0.25) < 0.0 && g(0.375) < 0.0 && g(0.3125) == 0.0);
+        let found = sampled(|l| {
+            first_change(l, [0.125, 0.875], SCAN, |t| Ok::<_, ()>(Some(g(t))))
+                .unwrap()
+                .unwrap()
+        });
+        assert!(found[0] <= 0.6875 && 0.6875 <= found[1], "{found:?}");
+    }
+
+    /// Row `PF5771` (t2 1218zzIL): a crossing exactly at a sample is read there, its window
+    /// that one parameter; a missing reading beside it is not bridged, and a zero at the
+    /// window's end with no side past it decides nothing.
+    #[test]
+    fn a_crossing_at_a_sample_is_its_own_window() {
+        sampled(|l| {
+            let at = |g: &dyn Fn(f64) -> Option<f64>| {
+                first_change(l, [0.0, 1.0], 8, |t| Ok::<_, ()>(g(t))).unwrap()
+            };
+            assert_eq!(at(&|t| Some(t - 0.5)), Some([0.5, 0.5]));
+            assert_eq!(at(&|t| Some(0.5 - t)), Some([0.5, 0.5]));
+            // two zeros between opposite sides: the window from side to side
+            let flat = |t: f64| {
+                Some(if (t - 0.5625).abs() < 0.1 {
+                    0.0
+                } else {
+                    t - 0.5625
+                })
+            };
+            assert_eq!(at(&flat), Some([0.375, 0.75]));
+            // a touch, then nothing
+            assert_eq!(at(&|t| Some((t - 0.5) * (t - 0.5))), None);
+            // a missing reading between opposite sides
+            assert_eq!(at(&|t| (t != 0.5).then_some(t - 0.5)), None);
+            // a zero at the window's end
+            assert_eq!(at(&|t| Some(t - 1.0)), None);
+        });
     }
 
     #[test]
