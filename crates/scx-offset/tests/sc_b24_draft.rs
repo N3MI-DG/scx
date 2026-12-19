@@ -569,6 +569,87 @@ fn draft_of_a_round_ended_pocket() {
     assert!(rel(vol(&d), want) < 1e-9, "{} vs {want}", vol(&d));
 }
 
+/// #97: the pocket between two cylinders and the lines x = ±12, its four
+/// upright corners rounded before drafting. At height h each wall advances
+/// into the material by s = h tan(theta), so the pocket gains area
+/// perimeter * s + pi * s^2 (the signed turns sum to one turn).
+#[test]
+fn the_rounds_of_a_pocket_draft_with_the_planes_and_cylinders() {
+    let a = -(900.0_f64 - 144.0).sqrt();
+    let b = -80.0 + (256.0_f64 - 144.0).sqrt();
+    let outline = vec![
+        Segment::line(p2(12., b), p2(12., a)),
+        Segment::arc(p2(0., 0.), p2(12., a), p2(-12., a), Sense::Reversed),
+        Segment::line(p2(-12., a), p2(-12., b)),
+        Segment::arc(p2(0., -80.), p2(-12., b), p2(12., b), Sense::Reversed),
+    ];
+    let sharp = cut(
+        &block([-35., -105., 0.], [70., 140., 20.]),
+        &extrude_xy(outline, 10., 25.),
+    );
+    let corners = [[12., a, 15.], [-12., a, 15.], [12., b, 15.], [-12., b, 15.]];
+    let pocket = fillet(&sharp, &corners, 2.);
+    let mut walls = vec![
+        [12., -50., 15.],
+        [-12., -50., 15.],
+        [0., -30., 15.],
+        [0., -64., 15.],
+    ];
+    // Each round's centre is at |x| = 10 and R + 2 from the cylinder's.
+    // The cylinder subtends 2 alpha, the round pi/2 + alpha.
+    let mut perimeter = 160.;
+    for (y, sign, r) in [(0., -1., 32.), (-80., 1., 18.)] {
+        let h = (r * r - 100.0_f64).sqrt();
+        let alpha = fmath::asin(10. / r);
+        perimeter += 2. * (r * alpha + PI - h);
+        let (s, c) = fmath::sin_cos((FRAC_PI_2 + alpha) * 0.5);
+        for x in [-1., 1.] {
+            walls.push([x * (10. + 2. * c), y + sign * (h - 2. * s), 15.]);
+        }
+    }
+    let angle = 2. * DEG;
+    let result = drafted("rounded pocket", &pocket, &walls, &level(10.), angle);
+    let t = fmath::tan(angle);
+    let want = vol(&pocket) - 50. * perimeter * t - 1000. * PI * t * t / 3.;
+    assert!(rel(vol(&result), want) < 1e-10);
+    assert_eq!(result.faces().len(), 15);
+}
+
+/// Two tangent quarter cylinders on a long extrusion. After rotation the
+/// common line's velocity is 1005 times the pull, up to rounding.
+#[test]
+fn a_long_oblique_ruling_stays_common_to_both_drafted_walls() {
+    use scx_surface::Surface;
+
+    let outline = vec![
+        Segment::arc(p2(-5., 0.), p2(-5., -5.), p2(0., 0.), Sense::Forward),
+        Segment::arc(p2(10., 0.), p2(0., 0.), p2(10., 10.), Sense::Reversed),
+        Segment::line(p2(10., 10.), p2(10., 15.)),
+        Segment::line(p2(10., 15.), p2(-5., 15.)),
+        Segment::line(p2(-5., 15.), p2(-5., -5.)),
+    ];
+    let h = 1005.;
+    let b = extrude_xy(outline, 0., h);
+    let f = frame([10., -38., 70.], [0.2, -0.5, 0.3], [1., 1., 1.]);
+    let doc = scx_brep::Document::default();
+    let mut turned = b.edit();
+    turned.transform(&f.to_affine(), &doc).unwrap();
+    let body = turned.finish(&doc).unwrap().0;
+    let faces: Vec<_> = body
+        .faces()
+        .filter(|g| matches!(g.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(faces.len(), 2);
+    let a = 0.1 * DEG;
+    let out = with_cx(|cx| draft_faces(&body, &faces, &Plane::new(f), f.z(), a, cx)).unwrap();
+    sound("oblique ruling", &out.body);
+    // At height z the 15 x 15 square gains a quarter disc of radius
+    // 5 - z tan(a) and loses one of radius 10 + z tan(a).
+    let want = h * (225. - PI * 0.25 * (75. + 15. * h * fmath::tan(a)));
+    assert!(rel(vol(&out.body), want) < 1e-10);
+}
+
 /// `draft_of_a_round_hole_from_one_pick` (`kernel-solidcore/src/tests.rs`), #547: one pick drafts
 /// the whole round wall of a hole r 10 through a 60 x 60 x 25 block; drafted 5 degrees about the
 /// top it narrows going down to `10 - 25 tan 5`.
