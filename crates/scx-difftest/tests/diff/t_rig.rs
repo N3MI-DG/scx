@@ -693,6 +693,10 @@ struct Retruth {
 /// One reading per split run (row `PF5162`, the owner's one-behaviour rule 12-17): the bore's
 /// two chamfered edges are one run read at its middle, 741088.050905254 (t_fillets `TRUTHS`),
 /// where the case's 740832.7227191 reads each piece at its own middle.
+///
+/// One wall-foot setting, stop by default (row `PF5612`, Brett D69 12-18): the pocket's rim
+/// chamfered 5.5 all round stops on its floor carried on under the sides, 19278.333333333
+/// (t_fillets `TRUTHS`), where the case's 19265.666666667 is the cut under (ruling d7).
 const RETRUTHED: &[Retruth] = &[
     Retruth {
         case: "fillets/4782-fillet-two-end-verticals-past-a-full-round",
@@ -705,6 +709,12 @@ const RETRUTHED: &[Retruth] = &[
         call: 3,
         volume: 741_088.050_905_254,
         row: "PF5162",
+    },
+    Retruth {
+        case: "fillets/every-chamfer-pocket-rim-5-5-past-the-floor",
+        call: 3,
+        volume: 19_278.333_333_333,
+        row: "PF5612",
     },
 ];
 

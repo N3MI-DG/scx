@@ -30,14 +30,14 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, Size, WallFoot, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_surface::blend::Section;
 
-use crate::sc::{common, edge_at, extrude_xy, mm, polygon, rel, union, vol};
+use crate::sc::{block, common, edge_at, extrude_xy, mm, polygon, rel, union, vol};
 
 /// The plate's section along x, as SolidCraft's fixture draws it.
 fn plate_outline(tip: f64) -> Vec<[f64; 2]> {
@@ -155,6 +155,118 @@ fn a_round_on_a_wedge_closing_at_a_walls_foot_keeps_the_wall() {
     for overflow in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             rounded(0.0, 16.0, overflow, proofs);
+        }
+    }
+}
+
+/// The part's volume after the round of radius `r` cut under the wall's foot
+/// ([`WallFoot::CutUnder`], row PF5612, t2's 1218zz91): the round's exact section is cut along
+/// the whole edge, through the wall's material under the top as through the plate's. Over
+/// z = 0 to 15 the part spans y = 0 to 30, so the section takes `40 y0(z)`; below the plate
+/// (z from `15 - R` to 0) only the wall stands, behind its slanted side `y = 20 - (20 - tip) x
+/// / 40`, and the section takes `20 (y0 - tip)+^2 / (20 - tip)` there (zero until the rolled
+/// arc passes the tip's depth at z = 0, past `R = 17 + sqrt 60` at the 2 mm tip). Midpoint rule.
+/// The part's volume, and what the section takes of the wall below the plate.
+fn truth_cut_under(tip: f64, r: f64, keep: bool) -> (f64, f64) {
+    let c = if keep && r > 15.0 {
+        (30.0 * r - 225.0).sqrt()
+    } else {
+        r
+    };
+    let y0 = |z: f64| {
+        let h = z - 15.0 + r;
+        if h > 0.0 && h < r {
+            (c - (r * r - h * h).sqrt()).max(0.0)
+        } else {
+            0.0
+        }
+    };
+    let n = 400_000_u32;
+    let dz = 15.0 / f64::from(n);
+    let top: f64 = (0..n)
+        .map(|i| 40.0 * y0((f64::from(i) + 0.5) * dz).min(30.0))
+        .sum::<f64>()
+        * dz;
+    let low = (r - 15.0).max(0.0);
+    let dl = low / f64::from(n);
+    let under: f64 = (0..n)
+        .map(|i| {
+            let y = y0(-(f64::from(i) + 0.5) * dl);
+            20.0 * scx_num::fmath::powi((y - tip).max(0.0), 2) / (20.0 - tip)
+        })
+        .sum::<f64>()
+        * dl;
+    let whole = 900.0 * (40.0 - tip) + 15.0 * 20.0 * (20.0 + tip);
+    (whole - top - under, under)
+}
+
+/// PF5527 under [`WallFoot::CutUnder`] (row PF5612, t2's 1218zz91 table): at the 2 mm tip the
+/// round of R 12 / 20 / 22 leaves 39563.893421 / 37789.486861 / 37436.894141 keeping the
+/// front's bottom edge and 39563.893421 / 37408.436900 / 36750.886309 rolling past it; R 24.5
+/// and 25 either side of `17 + sqrt 60`, where the rolled arc at z = 0 reaches the wall below
+/// the plate (y = 2), are checked against the same section, the wall below the plate included.
+/// One sound solid each, within 1e-7 relative, and a larger round takes off more.
+#[test]
+fn a_round_past_the_top_cut_under_the_walls_foot_takes_its_whole_section() {
+    let table = [
+        (12.0, 39_563.893_421, 39_563.893_421),
+        (20.0, 37_789.486_861, 37_408.436_900),
+        (22.0, 37_436.894_141, 36_750.886_309),
+    ];
+    for (r, keep, roll) in table {
+        // t2's figures to their last place, less the midpoint rule's error at the arc's
+        // vertical end (z = 15)
+        assert!(
+            (truth_cut_under(2.0, r, true).0 - keep).abs() < 2e-5,
+            "R {r} keep"
+        );
+        assert!(
+            (truth_cut_under(2.0, r, false).0 - roll).abs() < 2e-5,
+            "R {r} roll"
+        );
+    }
+    for overflow in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+        let mut last = f64::INFINITY;
+        for r in [12.0, 20.0, 22.0, 24.5, 25.0] {
+            let at = format!("R {r} {overflow:?} cut under");
+            let body = plate(2.0);
+            let ask = BlendAsk {
+                edges: vec![edge_at(&body, [20.0, 0.0, 15.0])],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let opts = BlendOptions {
+                edge_overflow: overflow,
+                wall_foot: WallFoot::CutUnder,
+                ..BlendOptions::default()
+            };
+            let out = with_proofs(Proofs::Sample, |cx| blend_with(&body, &[ask], &opts, cx))
+                .unwrap_or_else(|e| panic!("{at}: {e}"))
+                .done
+                .body;
+            let report = with_proofs(Proofs::Sample, |cx| {
+                scx_check::check(&out, cx, scx_check::Scope::Full).unwrap()
+            });
+            assert!(
+                report.is_clean() && report.class == scx_check::Class::Solid,
+                "{at}: {report:?}"
+            );
+            let (want, below) = truth_cut_under(2.0, r, overflow == EdgeOverflow::KeepEdges);
+            let v = vol(&out);
+            assert!(rel(v, want) < 1e-7, "{at}: {v} vs {want}");
+            assert!(v < last, "{at}: took off less than the smaller round");
+            last = v;
+            // the wall below the plate (760 in section over z -15 to 0), what the section
+            // takes of it read on its own: nothing up to R 24.5, 0.000565 rolling past at 25
+            let low = vol(&common(
+                &out,
+                &block([-1.0, -1.0, -16.0], [42.0, 32.0, 16.0]),
+            ));
+            let taken = 760.0 * 15.0 - low;
+            assert!(
+                (taken - below).abs() < 1e-7,
+                "{at}: the wall below the plate lost {taken} against {below}"
+            );
         }
     }
 }

@@ -135,7 +135,7 @@ const KNOWN: [(&str, &str); 0] = [];
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 11] = [
+const DIFFERS: [(&str, &str); 13] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
     ("cov-fillet-g2-mixed-corner#0", "bug:g2-setback-fill-hooks"),
     (
@@ -162,6 +162,14 @@ const DIFFERS: [(&str, &str); 11] = [
     ("pt-6a66dd49329cd077#0", "bug:chamfer-wedge-at-link-middle"),
     ("pt-86bf41bb3c2578d7#0", "bug:chamfer-wedge-at-link-middle"),
     ("pt-f83c36b60ad650e8#0", "bug:chamfer-wedge-at-link-middle"),
+    (
+        "4055-chamfer-bar-edge-over-joined-pin#3",
+        "bug:chamfer-cuts-under-a-wall-foot-by-default",
+    ),
+    (
+        "every-chamfer-pocket-rim-5-5-past-the-floor#3",
+        "bug:chamfer-cuts-under-a-wall-foot-by-default",
+    ),
 ];
 
 /// Volumes worked out here, with their relative tolerance, for calls whose case names none
@@ -320,18 +328,18 @@ const DIFFERS: [(&str, &str); 11] = [
 /// case gives no volume; the pin refuses the call, docs/12
 /// `side-cut-end-off-its-side-surface-refused`).
 ///
-/// `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7, #22, #25, #28, #31 (row `PF5564`,
-/// the owner's ruling d7 kept by D69 A: a chamfer is built as if the walls beside its edge went
-/// on below the face, review 1218zz35). The 40 x 40 x 6 plate less the 8 x 8 x 2 pocket about
-/// (20, 20) and the bore r 2.5 through its floor (z = 4), `9472 - 25 pi` = 9393.460183660; the
-/// bore's floor edge chamfered `d` takes the whole ring of the cone, `R = 2.5 + d`:
-/// `2 pi int_2.5^R rho (R - rho) drho = 2 pi (R^3 / 6 - 3.125 R + 2.5^3 / 3)`, the pocket's sides
-/// standing whole over it. d = 2 (#7) 9353.666676715, the case's own 9353.6667; 1.505, 1.501,
-/// 1.503, 1.504 (#22, #25, #28, #31) 9372.100966316, 9372.223790153, 9372.162428538,
-/// 9372.131710006. The ring past the pocket's half width 4 under its sides (`8 int_4^R (R - rho)
-/// rho acos(4 / rho) drho`) is 1.0994 at d = 2 and 1.1e-5 .. 1.9e-7 for the four sizes just past
-/// the floor's width 1.5, under [`ACCURACY`] there: the pin's builds of #25 and #28 (which keep
-/// the material under the sides) agree with these to that, and #7 tells the two apart.
+/// `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7, #22, #25, #28, #31 (rows `PF5564`,
+/// `PF5612`: by default a chamfer stops on the walls beside its edge carried on down through the
+/// face, Brett D69 12-18). The 40 x 40 x 6 plate less the 8 x 8 x 2 pocket about (20, 20) and
+/// the bore r 2.5 through its floor (z = 4), `9472 - 25 pi` = 9393.460183660; the bore's floor
+/// edge chamfered `d` takes the whole ring of the cone, `R = 2.5 + d`:
+/// `2 pi int_2.5^R rho (R - rho) drho = 2 pi (R^3 / 6 - 3.125 R + 2.5^3 / 3)`, less the ring past
+/// the pocket's half width 4 under its sides, kept (`8 int_4^R (R - rho) rho acos(4 / rho)
+/// drho`, Simpson over 2e6 spans: 1.099434423 at d = 2, 1.1e-5 .. 1.9e-7 for the four sizes
+/// just past the floor's width 1.5). d = 2 (#7) 9354.766111138, the pin's own figure; 1.505,
+/// 1.501, 1.503, 1.504 (#22, #25, #28, #31) 9372.100976986, 9372.223790344, 9372.162431513,
+/// 9372.131716114. Cut under the sides ([`scx_blend::WallFoot::CutUnder`], the owner's ruling
+/// d7, the case's own 9353.6667) the whole ring: 9353.666676715 at d = 2.
 ///
 /// `20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2` #10, #13 (row `PF5564`,
 /// coordinator ruling 12-18 on review 1218zz35: d7 under D69 A holds for a chamfer ending on a
@@ -341,12 +349,31 @@ const DIFFERS: [(&str, &str); 11] = [
 /// those tips: each `int_0.3^1.5 dx int_(13.3 - x)^13 max(12 - rho, 0) dy` = 0.000223980534 (the
 /// inner integral in closed form, midpoints in x, 2e5 steps). So #10 is 25490.949376675 - 2 x
 /// 0.000223980534 = 25490.948928714 and #13 21.6 more, 25512.548928714 (the case's body before
-/// the chamfers, 25534.148928714 by its own method, less one prism). The pin refuses both
-/// (status 1001); scx-blend `key_on_shoulder_chamfer`.
+/// the chamfers, 25534.148928714 by its own method, less one prism): the chamfer cut under
+/// ([`scx_blend::WallFoot::CutUnder`]). By default (row `PF5612`, Brett D69; the coordinator's
+/// ruling 12-19) each chamfer stops on the cone carried on as its own solid within the band's
+/// box, the tips kept: t2's Stop truths, the case's 25490.949376675 and 25512.549152695. The
+/// pin refuses both (status 1001); scx-blend `key_on_shoulder_chamfer`.
+///
+/// `4055-chamfer-bar-edge-over-joined-pin` #3 (row `PF5612`, Brett D69 12-18: by default a
+/// chamfer stops on the walls beside its edge carried on through the face). The pin r 8 stands
+/// under the bar's floor and the floor edge's chamfer 3 runs 1 past the pin's foot (y -8 ..
+/// -7), so it stops on the pin's wall carried up into the bar and keeps
+/// `int_-8^-7 (3 - (y + 10)) 2 sqrt(64 - y^2) dy` = 2.104508819 (midpoints, 2e6 spans): the
+/// case's `pi 64 30 + 30000 - 450` = 35581.857894892 plus that, 35583.962403712. The case's
+/// own figure is the cut under ([`scx_blend::WallFoot::CutUnder`]), which the pin builds here
+/// (docs/12 `chamfer-cuts-under-a-wall-foot-by-default`).
+///
+/// `every-chamfer-pocket-rim-5-5-past-the-floor` #3 (row `PF5612`, Brett D69): the 60 x 40 x
+/// 10 plate's pocket 30 x 20 x 5 has its rim chamfered 5.5 all round, 0.5 past the floor. By
+/// default it stops on the floor carried on under the sides and keeps what lies below the
+/// floor's plane: `21000 - int_0.5^5.5 (100 s + 4 s^2) ds` = 19278.333333333. The case's own
+/// figure is the cut under (ruling d7, [`scx_blend::WallFoot::CutUnder`]), 19265.666666667,
+/// the pin's (docs/12 `chamfer-cuts-under-a-wall-foot-by-default`).
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 38] = [
+const TRUTHS: [(&str, usize, f64, f64); 40] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -461,43 +488,55 @@ const TRUTHS: [(&str, usize, f64, f64); 38] = [
     (
         "20515-chamfer-bore-edge-under-a-square-pocket-d2",
         7,
-        9353.666676715,
+        9354.766111138,
         ACCURACY,
     ),
     (
         "20515-chamfer-bore-edge-under-a-square-pocket-d2",
         22,
-        9372.100966316,
+        9372.100976986,
         ACCURACY,
     ),
     (
         "20515-chamfer-bore-edge-under-a-square-pocket-d2",
         25,
-        9372.223790153,
+        9372.223790344,
         ACCURACY,
     ),
     (
         "20515-chamfer-bore-edge-under-a-square-pocket-d2",
         28,
-        9372.162428538,
+        9372.162431513,
         ACCURACY,
     ),
     (
         "20515-chamfer-bore-edge-under-a-square-pocket-d2",
         31,
-        9372.131710006,
+        9372.131716114,
         ACCURACY,
     ),
     (
         "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2",
         10,
-        25490.948928714,
+        25490.949376675,
         ACCURACY,
     ),
     (
         "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2",
         13,
-        25512.548928714,
+        25512.549152695,
+        ACCURACY,
+    ),
+    (
+        "4055-chamfer-bar-edge-over-joined-pin",
+        3,
+        35583.962403712,
+        ACCURACY,
+    ),
+    (
+        "every-chamfer-pocket-rim-5-5-past-the-floor",
+        3,
+        19278.333333333,
         ACCURACY,
     ),
 ];
