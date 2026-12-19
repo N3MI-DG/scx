@@ -3049,6 +3049,32 @@ pub fn pcurve_edge_gap(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Bracket, GapError> {
+    span_gaps(surface, pcurve, curve, aim)(over, budget, stop)
+}
+
+/// The gap on each requested span of one pcurve. The surface and hence
+/// its net on each knot cell stay fixed for the lifetime of the reader.
+/// Each span has its own bounds, search and work charges.
+pub(crate) fn span_gaps<'a>(
+    surface: &'a Surface,
+    pcurve: &'a Curve2,
+    curve: &'a Curve,
+    aim: Aim,
+) -> impl FnMut(&Extent1d, &mut Budget, &Stop) -> Result<Bracket, GapError> + 'a {
+    let mut nets = compose::Nets::new();
+    move |over, budget, stop| gap_over(surface, pcurve, curve, over, aim, &mut nets, budget, stop)
+}
+
+fn gap_over(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    over: &Extent1d,
+    aim: Aim,
+    nets: &mut compose::Nets,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Bracket, GapError> {
     let aim = aim.check()?;
     let (lo, hi) = range(over)?;
     let (n, pad) = match way(surface, pcurve, curve, (lo, hi), aim.precision()) {
@@ -3107,7 +3133,7 @@ pub fn pcurve_edge_gap(
         }
         let cuts = cuts_in(lo, hi, &breaks, |_, _| 1);
         let found = cells
-            .gap(&cuts, aim, budget, stop)
+            .gap(&cuts, aim, nets, budget, stop)
             .map_err(|(reached, why)| GapError::Undecided { reached, why })?;
         if found.left.is_empty() {
             return Ok(found.bracket);

@@ -249,7 +249,7 @@ fn a_fit_under_defer_states_twice_what_it_saw_and_skips_the_proof() {
     assert!(fast_work < prove_work, "{fast_work} {prove_work}");
     let pc = fast.curve();
     for s in &fast.spans {
-        let gap = pcurve_edge_gap(
+        let gap = crate::pcurve_edge_gap(
             &cyl,
             &pc,
             &edge,
@@ -753,6 +753,20 @@ fn a_circle_on_a_nurbs_cylinder_fits_within_each_aim() {
             to_edge <= within && to_truth <= within + 1e-12,
             "{within}: {to_edge} {to_truth}"
         );
+        // Visit the same cells in both orders. Keeping their nets must
+        // change neither the bounds nor where a small budget runs out.
+        let aim = Aim::Against(within);
+        let mut read = span_gaps(&face, &pc, &circle, aim);
+        for s in fit.spans.iter().chain(fit.spans.iter().rev()) {
+            for limit in [1, u64::MAX] {
+                let mut fresh = Budget::new(limit);
+                let mut kept = fresh;
+                let want =
+                    crate::pcurve_edge_gap(&face, &pc, &circle, &s.span, aim, &mut fresh, &stop);
+                assert_eq!(read(&s.span, &mut kept, &stop), want);
+                assert_eq!(kept, fresh);
+            }
+        }
         // The net's `u` is its rational arcs' parameter, not the angle: the image is checked
         // above; here `v` is the height, `u` rises, and each end is its own copy of the seam.
         let mut last = f64::NEG_INFINITY;

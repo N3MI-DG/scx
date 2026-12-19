@@ -288,7 +288,13 @@ fn checked(
     let mut budget = Budget::new(20_000);
     let aim = Aim::Width(1e-7);
     let found = cells
-        .gap(&[0.0, 1.0], aim, &mut budget, &Stop::new())
+        .gap(
+            &[0.0, 1.0],
+            aim,
+            &mut Nets::new(),
+            &mut budget,
+            &Stop::new(),
+        )
         .unwrap();
     assert!(
         found.left.is_empty(),
@@ -486,7 +492,13 @@ fn a_bound_under_the_allowance_is_narrowed_within_the_budget() {
     };
     let run = |aim, limit| {
         let mut budget = Budget::new(limit);
-        let found = PcurveOnCells(&field).gap(&[0.0, 1.0], aim, &mut budget, &Stop::new());
+        let found = PcurveOnCells(&field).gap(
+            &[0.0, 1.0],
+            aim,
+            &mut Nets::new(),
+            &mut budget,
+            &Stop::new(),
+        );
         (found.ok().map(|c| c.bracket), budget.used())
     };
     let (tight, _) = run(Aim::Width(1e-9), 20_000);
@@ -567,7 +579,7 @@ fn a_pcurve_along_a_padded_nets_side_is_held_by_its_poles() {
         let aim = Aim::Width(2.5e-5);
         let mut budget = Budget::new(10_000);
         PcurveOnCells(&f)
-            .gap(&knots, aim, &mut budget, &Stop::new())
+            .gap(&knots, aim, &mut Nets::new(), &mut budget, &Stop::new())
             .map(|c| (c.bracket, c.left.len()))
     };
     // by their enclosures alone some pieces are off the box, and have no bound
