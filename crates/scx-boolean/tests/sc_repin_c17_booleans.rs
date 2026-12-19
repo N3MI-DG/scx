@@ -226,7 +226,7 @@ fn a_cylinder_wall_a_hair_inside_a_balls_poles_cuts_it() {
         }
         let want = ball_less_cylinder(r, rc, g);
         let got = volume(&cut);
-        if !((got - want).abs() <= 1e-6 * want) {
+        if (got - want).abs().is_nan() || (got - want).abs() > 1e-6 * want {
             failures.push(format!("{label}: volume {got} vs {want}"));
         }
     }

@@ -339,7 +339,7 @@ fn two_holes_grown_until_they_merge_are_cut_together() {
         let ids: Vec<FaceId> = b
             .faces()
             .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
-            .map(|f| f.id())
+            .map(scx_brep::Face::id)
             .collect();
         assert!(ids.len() >= 2, "the two hole walls: {}", ids.len());
         ids
