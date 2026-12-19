@@ -135,7 +135,7 @@ const KNOWN: [(&str, &str); 0] = [];
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 12] = [
+const DIFFERS: [(&str, &str); 13] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
     ("cov-fillet-g2-mixed-corner#0", "bug:g2-setback-fill-hooks"),
     (
@@ -164,6 +164,10 @@ const DIFFERS: [(&str, &str); 12] = [
     ("pt-f83c36b60ad650e8#0", "bug:chamfer-wedge-at-link-middle"),
     (
         "4055-chamfer-bar-edge-over-joined-pin#3",
+        "bug:chamfer-cuts-under-a-wall-foot-by-default",
+    ),
+    (
+        "every-chamfer-pocket-rim-5-5-past-the-floor#3",
         "bug:chamfer-cuts-under-a-wall-foot-by-default",
     ),
 ];
@@ -357,9 +361,16 @@ const DIFFERS: [(&str, &str); 12] = [
 /// own figure is the cut under ([`scx_blend::WallFoot::CutUnder`]), which the pin builds here
 /// (docs/12 `chamfer-cuts-under-a-wall-foot-by-default`).
 ///
+/// `every-chamfer-pocket-rim-5-5-past-the-floor` #3 (row `PF5612`, Brett D69): the 60 x 40 x
+/// 10 plate's pocket 30 x 20 x 5 has its rim chamfered 5.5 all round, 0.5 past the floor. By
+/// default it stops on the floor carried on under the sides and keeps what lies below the
+/// floor's plane: `21000 - int_0.5^5.5 (100 s + 4 s^2) ds` = 19278.333333333. The case's own
+/// figure is the cut under (ruling d7, [`scx_blend::WallFoot::CutUnder`]), 19265.666666667,
+/// the pin's (docs/12 `chamfer-cuts-under-a-wall-foot-by-default`).
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 39] = [
+const TRUTHS: [(&str, usize, f64, f64); 40] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -517,6 +528,12 @@ const TRUTHS: [(&str, usize, f64, f64); 39] = [
         "4055-chamfer-bar-edge-over-joined-pin",
         3,
         35583.962403712,
+        ACCURACY,
+    ),
+    (
+        "every-chamfer-pocket-rim-5-5-past-the-floor",
+        3,
+        19278.333333333,
         ACCURACY,
     ),
 ];

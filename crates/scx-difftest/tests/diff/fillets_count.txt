@@ -302,7 +302,7 @@ every-chamfer-box-edge-2#3 built truth pin=built -
 every-chamfer-box-edge-two-distances-3-1-flipped#3 built truth pin=built -
 every-chamfer-box-edge-two-distances-3-1#3 built truth pin=built -
 every-chamfer-pocket-rim-4-9-fits#3 built truth pin=built -
-every-chamfer-pocket-rim-5-5-past-the-floor#3 built truth pin=built -
+every-chamfer-pocket-rim-5-5-past-the-floor#3 built truth pin=built - differs=1e-3
 every-chamfer-pocket-rim-5-full-depth#3 built truth pin=built -
 every-chamfer-pocket-rim-two-distances-2-1#3 built truth pin=built -
 every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3 refused truth pin=refused trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)

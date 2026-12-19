@@ -100,20 +100,22 @@ fn the_stepped_bar_s_round_cut_under_takes_its_whole_corner() {
     assert!(rel(v, want) < 1e-9, "volume {v} against {want}");
 }
 
-/// The pocket's rim chamfered all round: cut under (the rig's d7 truth). Stopped on the floor
-/// carried on (19278.333, t2's 1218zz91 figure) is not built yet: the round into the walls
-/// takes no run ending on a picked edge, and its four sides' boxes would take each other's
-/// edges, so the chamfer is not judged into the floor there and is cut under in both settings
-/// (row PF5612's split, handed back for its own construction).
+/// The pocket's rim chamfered all round, past its floor (the rig's
+/// `every-chamfer-pocket-rim-5-5-past-the-floor`): cut under it takes each side's whole prism
+/// (the rig's d7 truth, `21000 - (50 d^2 + 4 d^3 / 3)`); stopped on the floor carried on under
+/// the sides it keeps what lies below the floor's plane, the ring of width `s` taken only for
+/// `s` from 0.5 to 5.5 (`int (100 s + 4 s^2) ds`, t2's 1218zz91 figure 19278.333). Each side's
+/// column is bounded by its floor run, so the other sides' rims are blended, not given back
+/// (row PF5612).
 #[test]
-fn a_pocket_s_rim_chamfer_past_its_floor_cuts_under_it() {
+fn a_pocket_s_rim_chamfer_past_its_floor_follows_the_setting() {
     let plate = cut(
         &block([0.0; 3], [60.0, 40.0, 10.0]),
         &block([15.0, 10.0, 5.0], [30.0, 20.0, 5.0]),
     );
     let d: f64 = 5.5;
     let under = 21000.0 - (50.0 * d * d + 4.0 * d * d * d / 3.0);
-    // int_{0.5}^{5.5} (100 s + 4 s^2) ds: the stopped figure owed
+    // int_{0.5}^{5.5} (100 s + 4 s^2) ds
     let stopped = 21000.0 - (50.0 * (d * d - 0.25) + 4.0 * (d * d * d - 0.125) / 3.0);
     assert!(rel(under, 19_265.666_666_666_668) < 1e-12, "{under}");
     assert!(rel(stopped, 19_278.333_333_333_332) < 1e-12, "{stopped}");
@@ -124,14 +126,14 @@ fn a_pocket_s_rim_chamfer_past_its_floor_cuts_under_it() {
         [45.0, 20.0, 10.0],
     ]
     .map(|p| edge_at(&plate, p));
-    for (what, got) in [
-        ("stop", chamfer(&plate, &rims, d)),
-        ("cut under", chamfer_cut_under(&plate, &rims, d)),
+    for (what, got, want) in [
+        ("stop", chamfer(&plate, &rims, d), stopped),
+        ("cut under", chamfer_cut_under(&plate, &rims, d), under),
     ] {
         let got = got.unwrap_or_else(|err| panic!("{what}: {err:?}"));
         sound(&format!("pocket rim {what}"), &got);
         let v = vol(&got);
-        assert!(rel(v, under) < 1e-9, "{what}: volume {v} against {under}");
+        assert!(rel(v, want) < 1e-9, "{what}: volume {v} against {want}");
     }
 }
 

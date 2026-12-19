@@ -10102,8 +10102,7 @@ fn into_material(
         )?;
         // a chamfer is judged only against a wall the round into the walls builds on (row
         // PF5612's interim split, [`crate::round_into_wall::stands_on`]): elsewhere (a cone's
-        // foot, a pocket's floor under its rim) the pin's cliff overflow stands until those
-        // constructions exist
+        // foot) the pin's cliff overflow stands until that construction exists
         let chord = asks
             .get(planned.ask())
             .is_some_and(|a| a.section == scx_surface::blend::Section::Chord);
