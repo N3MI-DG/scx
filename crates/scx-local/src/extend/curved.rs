@@ -395,7 +395,7 @@ impl Grow<'_, '_> {
                 (Some(on), trim)
             }
         } else {
-            let dom = self.work.extent(&s, &self.corners)?;
+            let dom = analytic_probe(f, &s, GROWTH * self.d, self.work.body.resolution())?;
             (None, self.trimmed(&s, &dom, &o, proofs)?)
         };
         // The grown trim must not cross its own outline (the pin's `crosses_itself`).
@@ -1000,12 +1000,43 @@ impl Grow<'_, '_> {
     }
 }
 
+/// The box of an analytic face's surface its trim grows on (the pin's probe in
+/// `extend_trim_on_surface`: the face's own surface `grown` past every side by [`GROWTH`]
+/// times the distance, `ext`, and given back its analytic kind): the face's box (its region's
+/// extent with the box it was made over, as [`crate::delete`] grows an analytic face from)
+/// grown across each side as the pin's `analytic_extended_sides` grows it
+/// ([`crate::delete::extended::grown`]): round the axis no more than a quarter of the turn the
+/// face leaves open, so it never laps itself, never past an apex or a pole; a face round the
+/// whole turn keeps it (its seam periodic). A geodesic running out of this box leaves the
+/// surface ([`ExtendRefusal::TooFar`]), as the pin's does out of its probe's.
+fn analytic_probe(
+    f: scx_brep::Face<'_>,
+    s: &Surface,
+    ext: f64,
+    resolution: scx_num::units::Resolution,
+) -> Result<Extent2d, LocalError> {
+    let mut from = f.uv_extent().ok_or(LocalDefect::NoBox)?;
+    let gap = resolution.xsect().mm();
+    if let Some(m) = f.record().made_box() {
+        let made = from.union(m);
+        // never round a whole turn: a face made round it and since cut grows from its region
+        if !crate::delete::extended::whole_turn(s, made, gap) {
+            from = made;
+        }
+    }
+    let round = crate::delete::extended::whole_turn(s, from, gap);
+    crate::delete::extended::grown(s, from, ext, round).ok_or_else(|| LocalDefect::NoBox.into())
+}
+
 /// A geodesic offset's or geodesic's refusal as the extension's: an offset folding over itself
-/// is [`ExtendRefusal::Folds`], a stop is [`LocalError::Stopped`], any other no offset built.
+/// is [`ExtendRefusal::Folds`], one leaving the surface's box (past the sides it is continued
+/// to, the pin's "the offset leaves the surface") [`ExtendRefusal::TooFar`], a stop is
+/// [`LocalError::Stopped`], any other no offset built.
 #[allow(clippy::needless_pass_by_value)] // taken from `map_err`
 fn offset_error(err: GeodesicOffsetError, e: EdgeId) -> LocalError {
     match err {
         GeodesicOffsetError::Folds => ExtendRefusal::Folds(e).into(),
+        GeodesicOffsetError::LeavesSurface => ExtendRefusal::TooFar(e).into(),
         GeodesicOffsetError::Surface(s) => LocalError::from(s),
         _ => ExtendUnsupported::Offset(e).into(),
     }

@@ -1039,7 +1039,7 @@ fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
 /// Whether region `uv` of a cylinder, cone, sphere or torus leaves less than `gap` of a turn
 /// open about its axis ([`arc_left`]), or a torus's region goes round its tube's whole turn
 /// less `gap` (an arc of the tube). Never for a plane.
-fn whole_turn(surface: &Surface, uv: Extent2d, gap: f64) -> bool {
+pub(crate) fn whole_turn(surface: &Surface, uv: Extent2d, gap: f64) -> bool {
     if arc_left(surface, uv) <= gap {
         return true;
     }
@@ -2645,7 +2645,7 @@ pub(super) fn on_period(
 /// Angles are read through each kind's own uv (its quarter arcs, [`scx_surface::Cone::to_step`] and the
 /// like), so a cone's `u`, a turn over `[0, 1]`, is grown by its angle, not by `ext` in
 /// `u`. `None` for any other kind, or a region that does not grow.
-pub(super) fn grown(surface: &Surface, uv: Extent2d, ext: f64, round: bool) -> Option<Extent2d> {
+pub(crate) fn grown(surface: &Surface, uv: Extent2d, ext: f64, round: bool) -> Option<Extent2d> {
     use core::f64::consts::{FRAC_PI_2, TAU};
     let lo = Point2::new(uv.x_min(), uv.y_min());
     let hi = Point2::new(uv.x_max(), uv.y_max());
