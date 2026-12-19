@@ -300,6 +300,26 @@ jobs:
   # any difference is a named row. Apart from the main gate: it runs on main, to show drift,
   # and on fast-mode branches (`fast-mode` in the name), which it gates. It mounts `difftest`'s
   # build disk and never writes it; its wall time is about the rig job's.
+  # The case lab (PF5698, crates/scx-lab, its own workspace): clippy and its tests, the gate
+  # points among them. Opt-in like form-twin, on main and on branches named for the lab, so the
+  # kernel's runs are as they were; it runs beside the tests, off their critical path.
+  lab:
+    needs: gate
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || contains(github.ref, 'lab')) }}
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/scx-lab
+          shared-key: lab
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --manifest-path crates/scx-lab/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path crates/scx-lab/Cargo.toml
+      # the library builds for the browser (the viewer's worker), the kernel crates under it too
+      - run: rustup target add wasm32-unknown-unknown && cargo build --manifest-path crates/scx-lab/Cargo.toml --lib --target wasm32-unknown-unknown
+
   fast:
     needs: gate
     if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || contains(github.ref, 'fast-mode')) }}

@@ -117,6 +117,13 @@ scx-bench
 [tool]
 xtask
 
+# The case lab (PF5698, coord plan case-lab): scripted cases, their runner and sweeps, and
+# the viewer. May depend on any library and the [lab-external] crates, on a test kit for its
+# tests only; nothing may depend on it; never published. Its own workspace (`exclude`), so the
+# interpreter and the viewer's crates stay out of the kernel's lock file and build.
+[lab]
+scx-lab
+
 # Crates outside the workspace that a library or tool may depend on, one per line. Empty:
 # the libraries use only the standard library. The pinned solidcore may never be listed
 # here; only a [difftest] or [bench] crate may depend on it.
@@ -144,3 +151,8 @@ flate2
 syn
 proc-macro2
 quote
+
+# Crates outside the workspace that a [lab] crate alone may use, as normal dependencies: the
+# case scripts' interpreter (MIT OR Apache-2.0).
+[lab-external]
+rhai

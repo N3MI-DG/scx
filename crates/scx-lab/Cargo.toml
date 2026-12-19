@@ -1,0 +1,83 @@
+# Written for solidcorex.
+[package]
+name = "scx-lab"
+description = "The case lab: parametric cases written as Rhai scripts, run at given parameters under Prove and Sample, swept over grids, reported as stable JSON"
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+rust-version = "1.100"
+# Never published (layers.txt [lab]).
+publish = false
+
+[[bin]]
+name = "scx-lab"
+path = "src/main.rs"
+
+[dependencies]
+scx-num = { path = "../scx-num" }
+scx-brep = { path = "../scx-brep" }
+scx-surface = { path = "../scx-surface" }
+scx-make = { path = "../scx-make" }
+scx-boolean = { path = "../scx-boolean" }
+scx-blend = { path = "../scx-blend" }
+scx-check = { path = "../scx-check" }
+scx-mass = { path = "../scx-mass" }
+# The record format pinned bodies are kept in (bytes and text, every bit kept).
+scx-record = { path = "../scx-record" }
+scx-curve = { path = "../scx-curve" }
+# The case scripts' interpreter (MIT OR Apache-2.0, layers.txt [lab-external]). No default
+# features: no run-time random hash seed, no clock (`no_time`), no file modules
+# (`no_module`: a script reaches nothing but what the lab registers).
+rhai = { version = "1.27", default-features = false, features = ["std", "no_time", "no_module", "no_custom_syntax"] }
+
+# Its own workspace (root Cargo.toml `exclude`): the interpreter stays out of the kernel's lock file.
+[workspace]
+
+# The repository workspace's lints, copied (`[workspace.lints]` in the root `Cargo.toml`).
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "allow"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+or_fun_call = "warn"
+# Research 62 D14: an error stays off the success path's size. Clippy's default threshold
+# (128 bytes); a cause field holding a lower error boxes it.
+result_large_err = "warn"
+float_cmp = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+unreadable_literal = "allow"
+excessive_precision = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+too_many_lines = "allow"
+too_many_arguments = "allow"
+manual_midpoint = "allow"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+assert_is_empty = "allow"
+
+# The repository workspace's dev profile: the kernel crates (not members here, so `"*"`) at the
+# workspace's level, the mass integrals as it optimises them.
+[profile.dev]
+opt-level = 2
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.scx-mass]
+opt-level = 3
