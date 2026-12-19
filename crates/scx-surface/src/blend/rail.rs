@@ -108,6 +108,9 @@ pub struct RailKnot {
     /// Whether the derivative is the sampled trace's difference of solved feet
     /// ([`Blend::rail_knot_sampled`]), not the station's enclosed series.
     sampled: bool,
+    /// The system a held chamfer's station solves here (row `PF5703`, [`station::Held`]):
+    /// the spans about the knot read their boxes and series in it.
+    held: station::Held,
 }
 
 /// Where a rail knot stands: a proved station, or (a sampled trace's knot under
@@ -120,6 +123,18 @@ enum KnotAt {
 }
 
 impl RailKnot {
+    /// The system the boxes and series of a span between the knots `a` and `b` read: their
+    /// stations' where they agree; where they differ the span holds where the wedge starts to
+    /// limit the chamfer, and each read picks its own at its middle ([`station::Held::Read`]),
+    /// where both systems have one root.
+    fn held_between(a: &Self, b: &Self) -> station::Held {
+        if a.held == b.held {
+            a.held
+        } else {
+            station::Held::Read
+        }
+    }
+
     /// The proved station, where the knot was solved at one; `None` for a sampled trace's
     /// knot solved by Newton alone ([`Blend::rail_knot_sampled_from`]): its station, where one
     /// is needed, is [`Blend::knot_station`].
@@ -1032,7 +1047,7 @@ impl Blend {
         });
         // each piece's rates over `ts`, its feet's box searched from `radius` about P.x
         let rates = |b: &Self, ts: Ivl, radius: [f64; 4]| -> Option<([Ivl; 4], [Ivl; 4])> {
-            let ov = station::over_box(b, ts, mid, radius)?;
+            let ov = station::over_box(b, ts, mid, radius, station::Held::Read)?;
             let c = feet_coefficients(b, ts, mid, &ov, Approach::Above, 2).ok()?;
             let r: [Ivl; 4] = core::array::from_fn(|i| {
                 c.get(i)
@@ -1189,7 +1204,7 @@ impl Blend {
             *slot = Ivl::new(side(slot.lo), side(slot.hi));
             *home.get_mut(i)? = side(foot);
             let ts = Ivl::from(t);
-            let ov = station::at_box(&piece, ts, home, y)?;
+            let ov = station::at_box(&piece, ts, home, y, station::Held::Read)?;
             let c = feet_coefficients(&piece, ts, home, &ov, Approach::Above, 2).ok()?;
             Some(c.get(i)?.get(1)?.mig() == 0.0)
         };
@@ -1671,7 +1686,8 @@ impl Blend {
             let c = at4(m, i);
             sweep((at4(a, i) - c).abs().max((at4(b, i) - c).abs()), c)
         });
-        let (centre, region) = station::centre_over(self, Ivl::new(lo, hi), m, radius)?;
+        let (centre, region) =
+            station::centre_over(self, Ivl::new(lo, hi), m, radius, station::Held::Read)?;
         let inside = |y: [f64; 4]| {
             (0..4).all(|i| {
                 let r = at4i(region, i);
@@ -2168,7 +2184,7 @@ impl Blend {
         let probe = Ivl::new(t - 0.5 * PROBE, t + 0.5 * PROBE);
         let radius: [f64; 4] =
             core::array::from_fn(|i| sweep(0.5 * PROBE * at4(dx, i).abs(), at4(x, i)));
-        let contraction = station::contraction_over(self, probe, x, radius);
+        let contraction = station::contraction_over(self, probe, x, radius, ov.held);
         let [rate, row_rate] = contraction.map_or([f64::INFINITY; 2], |q| q.map(|q| q / PROBE));
         Ok(RailKnot {
             station: KnotAt::Proved(*s),
@@ -2181,6 +2197,7 @@ impl Blend {
             xe,
             dxe,
             fourth,
+            held: ov.held,
         })
     }
 
@@ -2366,6 +2383,9 @@ impl Blend {
             xe: x.map(Ivl::from),
             dxe: dx.map(Ivl::from),
             fourth: [0.0; 4],
+            // perf: a held chamfer's sampled knot reads its held lengths once more here (two
+            // section quadratures), row PF5703
+            held: station::held_picked(self, t, x),
         })
     }
 
@@ -2556,7 +2576,8 @@ impl Blend {
                 m,
             )
         });
-        let ov = match station::over_box_met(self, ts, mid, radius) {
+        let held = RailKnot::held_between(a, b);
+        let ov = match station::over_box_met(self, ts, mid, radius, held) {
             Ok(ov) => ov,
             Err(miss) => {
                 return Err(
@@ -2653,7 +2674,8 @@ impl Blend {
             let m = at4(mid, i);
             sweep((at4(xl, i) - m).abs().max((at4(xh, i) - m).abs()), m)
         });
-        let ov = station::over_box(self, Ivl::new(lo, hi), mid, radius)?;
+        let held = RailKnot::held_between(a, b);
+        let ov = station::over_box(self, Ivl::new(lo, hi), mid, radius, held)?;
         let mut root = ov.root;
         for (x, h) in root.iter_mut().zip(breaks::homes(self, mid)) {
             if let Some(h) = h {
@@ -2684,7 +2706,8 @@ impl Blend {
             sweep((at4(xl, i) - m).abs().max((at4(xh, i) - m).abs()), m)
         });
         let ts = Ivl::new(lo, hi);
-        let ov = station::over_box(self, ts, mid, radius)?;
+        let held = RailKnot::held_between(a, b);
+        let ov = station::over_box(self, ts, mid, radius, held)?;
         let c = feet_coefficients(self, ts, mid, &ov, Approach::Above, 2).ok()?;
         let part = |i: usize, k: usize| {
             c.get(i)

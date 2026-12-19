@@ -1450,6 +1450,7 @@ fn system_series(
     homes: [Home; 2],
     x: &[Ser; 4],
     spine: &SpineSer,
+    held: station::Held,
 ) -> Result<([Ser; 4], Feet<Ser>), Unenclosed> {
     let [s1, s2] = blend.supports();
     let [u1, v1, u2, v2] = *x;
@@ -1472,7 +1473,8 @@ fn system_series(
     );
     // a chamfer held by its feet's distances from the spine reads only the feet: its system
     // is theirs ([`station`]'s `chords`), its point the spine's
-    // row PF5145: a chamfer held from the edge read at the series' middle
+    // row PF5145: a chamfer held from the edge read at the series' middle, in the system of
+    // the box it is about (row PF5703, [`station::Held`])
     let mid = |x: &Ser| x.at(0).mid();
     let at = station::held_near(
         blend,
@@ -1482,6 +1484,7 @@ fn system_series(
             Point2::new(mid(&u1), mid(&v1)),
             Point2::new(mid(&u2), mid(&v2)),
         ],
+        held,
     )
     .map_err(|_| Unenclosed::Other)?;
     let held = match at {
@@ -1631,7 +1634,7 @@ fn station_solved_on(
     let on = station::homes_on(home, lines);
     let spine = spine_series(blend, ts, side);
     let x = feet_series(blend, on, &spine, ov, order).ok()?;
-    system_series(blend, on, &x, &spine)
+    system_series(blend, on, &x, &spine, ov.held)
         .ok()
         .map(|(_, feet)| Solved {
             x,
@@ -1679,11 +1682,16 @@ pub(super) fn feet_coefficients_on(
 /// The station's system's derivative along `t` at the feet's parameters `x`, held fixed,
 /// enclosed for every `t` of `ts`: the slope of the centred form a span's box test reads
 /// the system over its run by (row BL6).
-pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<[Ivl; 4]> {
+pub(super) fn system_slope(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    held: station::Held,
+) -> Option<[Ivl; 4]> {
     let homes = station::homes_on(x, OFF_LINES);
     let spine = spine_series(blend, ts, Approach::Above);
     let xs = x.map(|v| Ser::constant(Ivl::from(v)));
-    let (f, _) = system_series(blend, homes, &xs, &spine).ok()?;
+    let (f, _) = system_series(blend, homes, &xs, &spine, held).ok()?;
     Some(f.map(|s| s.at(1)))
 }
 
@@ -1729,7 +1737,7 @@ fn feet_series(
     for k in 1..order {
         // the coefficient `k` reads the series to `sigma^k` only
         let held = x.map(|s| s.to_order(k + 1));
-        let (f, _) = system_series(blend, homes, &held, spine)?;
+        let (f, _) = system_series(blend, homes, &held, spine, ov.held)?;
         let ck = f.map(|s| s.at(k));
         let yc = y.map(|r| dot_ivl(r, ck));
         // `|x_k| <= r_j` in each norm that contracts (`radii_in`): 1 - norm rounded down
@@ -2016,6 +2024,7 @@ fn point_over(
         root: at,
         region: at,
         columns,
+        held: station::Held::Read,
     })
 }
 

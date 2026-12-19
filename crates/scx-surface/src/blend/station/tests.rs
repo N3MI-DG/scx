@@ -97,9 +97,11 @@ fn the_centre_over_a_span_uses_the_proved_root() {
         let ts = Ivl::new(t - 0.01, t + 0.01);
         let x = [t, (R + 1.0) / 3.0, t, -R];
         let radius = [0.02; 4];
-        let (centre, region) = super::centre_over(&b, ts, x, radius).unwrap();
-        let ov = super::over_box(&b, ts, x, radius).unwrap();
-        let value = super::system_over(&b, ts, Approach::Above, x).unwrap();
+        let (centre, region) = super::centre_over(&b, ts, x, radius, super::Held::Read).unwrap();
+        let ov = super::over_box(&b, ts, x, radius, super::Held::Read).unwrap();
+        let value = super::system_over(&b, ts, Approach::Above, x, super::Held::Read)
+            .unwrap()
+            .0;
         let v = value(ov.root).unwrap().unwrap();
         assert_eq!(region, ov.region);
         assert_eq!(centre, v.centres[0]);

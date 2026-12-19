@@ -94,6 +94,22 @@ pub(super) enum SizeAt<T> {
     },
 }
 
+/// Which of a held chamfer's two systems a read solves (row `PF5703`, the coordinator's 12-19
+/// ruling (a)): the distances' ([`SizeAt::Chords`]) or the taper's ([`SizeAt::Tapered`]). A
+/// station's Newton picks at each iterate ([`Held::Read`], [`taper_bind`]); its root then names
+/// the system it solves, which the knot carries ([`super::RailKnot`]) and every box and series
+/// read about it uses ([`Over::held`]), so a read away from the root (a span's middle, a box
+/// grown about it) never re-picks the other system there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Held {
+    /// Picked at the feet read ([`taper_bind`]); any size other than a held chamfer's.
+    Read,
+    /// The distances' equations.
+    Chords,
+    /// The taper's, the chord on foot `bind`'s face.
+    Tapered(usize),
+}
+
 /// `size` at `t`: a law evaluated in `t`'s ring (a point, an interval of spine parameters,
 /// or a series over one), every other size lifted.
 pub(super) fn size_at<T: Ring>(size: Size, t: T) -> SizeAt<T> {
@@ -345,12 +361,18 @@ fn held_at<T: Ring>(
     c: Vec3,
     d: Vec3,
     uv: [Point2; 2],
+    held: Held,
 ) -> Result<SizeAt<T>, usize> {
     let SizeAt::Chords(d1, d2) = size else {
         return Ok(size);
     };
     let [(h1, _), (h2, _)] = held_lengths(blend, t, c, d, uv)?;
-    if let Some(bind) = taper_bind(blend, c, uv, [h1, h2]) {
+    let bind = match held {
+        Held::Read => taper_bind(blend, c, uv, [h1, h2]),
+        Held::Chords => None,
+        Held::Tapered(bind) => Some(bind),
+    };
+    if let Some(bind) = bind {
         return Ok(SizeAt::Tapered {
             d: [d1, d2],
             short: [T::lift(h1), T::lift(h2)],
@@ -725,12 +747,34 @@ pub(super) fn held_near<T: Ring>(
     size: SizeAt<T>,
     t: f64,
     uv: [Point2; 2],
+    held: Held,
 ) -> Result<SizeAt<T>, usize> {
     if !matches!(size, SizeAt::Chords(..)) {
         return Ok(size);
     }
     let (c, d) = heading(blend, t);
-    held_at(blend, size, t, c, d, uv)
+    held_at(blend, size, t, c, d, uv, held)
+}
+
+/// The system [`held_at`] picks at the feet `x` at `t` ([`Held::Read`] for any other size,
+/// and where the held lengths have no answer there: the read that follows refuses as before).
+pub(super) fn held_picked(blend: &Blend, t: f64, x: [f64; 4]) -> Held {
+    if !matches!(blend.size(), Size::Chords(_)) {
+        return Held::Read;
+    }
+    match held_near::<f64>(blend, size_at(blend.size(), t), t, uvs(x), Held::Read) {
+        Ok(at) => held_of(&at),
+        Err(_) => Held::Read,
+    }
+}
+
+/// The system `size` names ([`Held`]).
+fn held_of<T>(size: &SizeAt<T>) -> Held {
+    match size {
+        SizeAt::Chords(..) => Held::Chords,
+        SizeAt::Tapered { bind, .. } => Held::Tapered(*bind),
+        SizeAt::Radii(..) | SizeAt::Width(..) | SizeAt::Setbacks(..) => Held::Read,
+    }
 }
 
 /// `xs[k]`, or `or` past the end (never, for the four unknowns).
@@ -780,7 +824,7 @@ pub(super) fn feet_at(blend: &Blend, t: f64, uv: [Point2; 2]) -> Option<Placed> 
     let a = foot(&jet_at(s1.surface(), u1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), u2)?, s2.side().sign());
     let (c, d) = heading(blend, t);
-    let held = held_at(blend, size_at(blend.size(), t), t, c, d, uv).ok()?;
+    let held = held_at(blend, size_at(blend.size(), t), t, c, d, uv, Held::Read).ok()?;
     let v = system(&a, &b, held, c, d);
     let [c1, c2] = v.centres;
     let all = [a.p, b.p, a.m, b.m, c1, c2];
@@ -934,7 +978,16 @@ fn value_at(
     let [h1, h2] = uvs(x);
     let a = foot(&jet_at(s1.surface(), h1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), h2)?, s2.side().sign());
-    let held = held_at(blend, size_at(blend.size(), t), t, c, d, [h1, h2]).ok()?;
+    let held = held_at(
+        blend,
+        size_at(blend.size(), t),
+        t,
+        c,
+        d,
+        [h1, h2],
+        Held::Read,
+    )
+    .ok()?;
     let v = system(&a, &b, held, c, d);
     let [v1, v2] = v.centres;
     let centre = Point3::ORIGIN + (v1 + v2) * 0.5;
@@ -979,7 +1032,7 @@ pub(super) fn held_seed(blend: &Blend, near: &FeetNear, t: f64) -> [Point2; 2] {
     {
         let e = turn(f - Point3::ORIGIN - c0);
         let reach = e.length();
-        if !(reach > 0.0) || !vec_finite(e) {
+        if !vec_finite(e) || reach <= 0.0 {
             continue;
         }
         let dir = e * (1.0 / reach);
@@ -1100,8 +1153,16 @@ fn proved_from(
     let x = root_near(blend, t, start, (c, d), Settle::Step)?;
 
     // row PF5145: a chamfer held from the edge read at Newton's feet
-    let at_t = held_at(blend, size_at(size, Ivl::from(t)), t, c, d, uvs(x))
-        .map_err(|support| StationError::NoSection { t, support })?;
+    let at_t = held_at(
+        blend,
+        size_at(size, Ivl::from(t)),
+        t,
+        c,
+        d,
+        uvs(x),
+        Held::Read,
+    )
+    .map_err(|support| StationError::NoSection { t, support })?;
     // the proof: each support's patch homed at Newton's foot, enclosed over boxes
     let [h1, h2] = uvs(x);
     let (Some(p1), Some(p2)) = (Patch::at(surfaces[0], h1), Patch::at(surfaces[1], h2)) else {
@@ -1193,6 +1254,7 @@ fn proved_from(
             root: proof.root,
             region: proof.region,
             columns: at_root.columns,
+            held: held_of(&at_t),
         })
     });
     Ok((station, read))
@@ -1273,6 +1335,8 @@ pub(super) struct Over {
     /// run, so a station proved inside it is on the run's branch.
     pub(super) region: [Ivl; 4],
     pub(super) columns: [[Ivl; 4]; 4],
+    /// The system the box was read in ([`Held`]): the series about it read the same.
+    pub(super) held: Held,
 }
 
 /// The station's system over `ts` (an interval of spine parameters) about `x`, the feet's
@@ -1309,7 +1373,7 @@ pub(super) fn over_met_on(
     x: [f64; 4],
     lines: Lines,
 ) -> Result<Over, Miss> {
-    let value = system_over_on(blend, ts, side, x, lines).ok_or(Miss::NoBox)?;
+    let (value, held) = system_over_on(blend, ts, side, x, lines, Held::Read).ok_or(Miss::NoBox)?;
     let c_inv = point_columns(value(x.map(Ivl::from))?.as_ref())
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
@@ -1325,6 +1389,7 @@ pub(super) fn over_met_on(
         root: proof.root,
         region: proof.region,
         columns,
+        held,
     })
 }
 
@@ -1592,8 +1657,9 @@ fn system_over(
     ts: Ivl,
     side: Approach,
     x: [f64; 4],
-) -> Option<impl Fn([Ivl; 4]) -> Tried + '_> {
-    system_over_on(blend, ts, side, x, OFF_LINES)
+    held: Held,
+) -> Option<(impl Fn([Ivl; 4]) -> Tried + '_, Held)> {
+    system_over_on(blend, ts, side, x, OFF_LINES, held)
 }
 
 /// The station's system's Jacobian (by columns) at the point `x` and `t`, the spine read from
@@ -1605,7 +1671,7 @@ pub(super) fn columns_at(
     x: [f64; 4],
     lines: Lines,
 ) -> Option<[[Ivl; 4]; 4]> {
-    let value = system_over_on(blend, Ivl::from(t), side, x, lines)?;
+    let (value, _) = system_over_on(blend, Ivl::from(t), side, x, lines, Held::Read)?;
     value(x.map(Ivl::from)).ok()?.map(|v| v.columns)
 }
 
@@ -1627,7 +1693,7 @@ pub(super) fn point_root_on(
     x: [f64; 4],
     lines: Lines,
 ) -> Option<[f64; 4]> {
-    let value = system_over_on(blend, Ivl::from(t), side, x, lines)?;
+    let (value, _) = system_over_on(blend, Ivl::from(t), side, x, lines, Held::Read)?;
     newton_until(x, Settle::Residual, |y| {
         let v = value(y.map(Ivl::from)).ok().flatten();
         Ok::<_, Infallible>(v.map(|v| (v.f.map(Ivl::mid), v.columns.map(|c| c.map(Ivl::mid)))))
@@ -1643,7 +1709,8 @@ fn system_over_on(
     side: Approach,
     x: [f64; 4],
     lines: Lines,
-) -> Option<impl Fn([Ivl; 4]) -> Tried + '_> {
+    held: Held,
+) -> Option<(impl Fn([Ivl; 4]) -> Tried + '_, Held)> {
     let [s1, s2] = blend.supports();
     let surfaces = [s1.surface(), s2.surface()];
     let signs = [s1.side().sign(), s2.side().sign()];
@@ -1653,8 +1720,11 @@ fn system_over_on(
     let (p1, p2) = (h1.patch(surfaces[0])?, h2.patch(surfaces[1])?);
     // row PF5145: a chamfer held from the edge read at the box's middle
     let (cm, dm) = heading(blend, ts.mid());
-    let held = held_at(blend, size_at(size, ts), ts.mid(), cm, dm, uvs(x)).ok()?;
-    Some(move |y: [Ivl; 4]| -> Tried {
+    // row PF5703: in the system `held` names, else the one picked there, which the box's
+    // answer carries ([`Over::held`])
+    let held = held_at(blend, size_at(size, ts), ts.mid(), cm, dm, uvs(x), held).ok()?;
+    let read = held_of(&held);
+    let value = move |y: [Ivl; 4]| -> Tried {
         let [u1, v1, u2, v2] = y;
         if !(h1.holds(surfaces[0], u1, v1) && h2.holds(surfaces[1], u2, v2)) {
             return Err(Miss::KnotLine);
@@ -1664,7 +1734,8 @@ fn system_over_on(
         };
         let v = system(&foot(&a, signs[0]), &foot(&b, signs[1]), held, ci, di);
         Ok(value_finite(&v).then_some(v))
-    })
+    };
+    Some((value, read))
 }
 
 /// A bound on the two offset points' distance `|v1 - v2|` along a straight run of feet
@@ -1685,7 +1756,8 @@ pub(super) fn gap_along(
     d: [Ivl; 4],
     steps: Ivl,
 ) -> Result<f64, Miss> {
-    let value = system_over(blend, ts, Approach::Above, home).ok_or(Miss::NoBox)?;
+    let (value, _) =
+        system_over(blend, ts, Approach::Above, home, Held::Read).ok_or(Miss::NoBox)?;
     let [c1, c2] = value(mid)?.ok_or(Miss::NoBox)?.centres;
     // past a home arc's end the surface's own parameter is not the arc's: the run is read on
     // the arc where its points are, and what they moved by is owed
@@ -1760,8 +1832,18 @@ fn rows_of(columns: &[[Ivl; 4]; 4]) -> [[Ivl; 4]; 4] {
 /// box its feet sweep (its end stations' proved boxes), where Newton's step at its middle
 /// does not: the step there is the Hermite middle's error, far smaller than the sweep, and
 /// a search grown from it by 1.5 a step does not reach the sweep in its steps.
-pub(super) fn over_box(blend: &Blend, ts: Ivl, x: [f64; 4], radius: [f64; 4]) -> Option<Over> {
-    over_box_met(blend, ts, x, radius).ok()
+///
+/// `held` is the system the knots about the box solve ([`Held`]; [`Held::Read`] picks it at
+/// `x` and the middle of `ts`), and so for [`centre_over`], [`at_box`], [`over_box_met`] and
+/// [`contraction_over`].
+pub(super) fn over_box(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    radius: [f64; 4],
+    held: Held,
+) -> Option<Over> {
+    over_box_met(blend, ts, x, radius, held).ok()
 }
 
 /// Row `PF2590` (c): the ball's centre (the first support's offset point) enclosed at every
@@ -1772,8 +1854,9 @@ pub(super) fn centre_over(
     ts: Ivl,
     x: [f64; 4],
     radius: [f64; 4],
+    held: Held,
 ) -> Option<(Vec3<Ivl>, [Ivl; 4])> {
-    let (ov, centre) = box_and_centre(blend, ts, x, radius).ok()?;
+    let (ov, centre) = box_and_centre(blend, ts, x, radius, held).ok()?;
     Some((centre, ov.region))
 }
 
@@ -1783,13 +1866,20 @@ pub(super) fn centre_over(
 /// ([`super::net::feet_coefficients`]) encloses the feet's rates at every point of `y` from
 /// the jets over `y` alone. `None` where the system has no finite value on `y` or `y` leaves
 /// a home piece.
-pub(super) fn at_box(blend: &Blend, ts: Ivl, home: [f64; 4], y: [Ivl; 4]) -> Option<Over> {
-    let value = system_over(blend, ts, Approach::Above, home)?;
+pub(super) fn at_box(
+    blend: &Blend,
+    ts: Ivl,
+    home: [f64; 4],
+    y: [Ivl; 4],
+    held: Held,
+) -> Option<Over> {
+    let (value, held) = system_over(blend, ts, Approach::Above, home, held)?;
     let columns = value(y).ok()??.columns;
     Some(Over {
         root: y,
         region: y,
         columns,
+        held,
     })
 }
 
@@ -1799,8 +1889,9 @@ pub(super) fn over_box_met(
     ts: Ivl,
     x: [f64; 4],
     radius: [f64; 4],
+    held: Held,
 ) -> Result<Over, Miss> {
-    box_and_centre(blend, ts, x, radius).map(|(ov, _)| ov)
+    box_and_centre(blend, ts, x, radius, held).map(|(ov, _)| ov)
 }
 
 /// The final system evaluation at the enclosed root gives both the
@@ -1811,13 +1902,14 @@ fn box_and_centre(
     ts: Ivl,
     x: [f64; 4],
     radius: [f64; 4],
+    held: Held,
 ) -> Result<(Over, Vec3<Ivl>), Miss> {
-    let value = system_over(blend, ts, Approach::Above, x).ok_or(Miss::NoBox)?;
+    let (value, held) = system_over(blend, ts, Approach::Above, x, held).ok_or(Miss::NoBox)?;
     let at_x = value(x.map(Ivl::from))?.ok_or(Miss::NoBox)?;
     let c_inv = point_columns(Some(&at_x))
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
-    let start = centred_start(blend, ts, x, &c_inv, at_x.f).ok_or(Miss::NoBox)?;
+    let start = centred_start(blend, ts, x, &c_inv, at_x.f, held).ok_or(Miss::NoBox)?;
     let mut radius = radius;
     for _ in 0..BOX_STEPS {
         if !radius.iter().all(|r| r.is_finite()) {
@@ -1845,6 +1937,7 @@ fn box_and_centre(
                 root,
                 region: y,
                 columns: v.columns,
+                held,
             };
             return Ok((ov, centre));
         }
@@ -1872,14 +1965,15 @@ fn centred_start(
     x: [f64; 4],
     c_inv: &[[f64; 4]; 4],
     wide: [Ivl; 4],
+    held: Held,
 ) -> Option<[Ivl; 4]> {
     let mid = x.map(Ivl::from);
     let wide = start_minus_y(mid, c_inv, &wide);
     let tm = ts.mid();
-    let at_mid = system_over(blend, Ivl::from(tm), Approach::Above, x)?(mid)
+    let at_mid = system_over(blend, Ivl::from(tm), Approach::Above, x, held)?.0(mid)
         .ok()??
         .f;
-    let slope = super::net::system_slope(blend, ts, x)?;
+    let slope = super::net::system_slope(blend, ts, x, held)?;
     let dt = ts - Ivl::from(tm);
     let rate = start_minus_y([Ivl::from(0.0); 4], c_inv, &slope);
     let centred = start_minus_y(mid, c_inv, &at_mid);
@@ -1905,8 +1999,9 @@ pub(super) fn contraction_over(
     ts: Ivl,
     x: [f64; 4],
     radius: [f64; 4],
+    held: Held,
 ) -> Result<[f64; 2], Miss> {
-    let value = system_over(blend, ts, Approach::Above, x).ok_or(Miss::NoBox)?;
+    let (value, _) = system_over(blend, ts, Approach::Above, x, held).ok_or(Miss::NoBox)?;
     let at_x = value(x.map(Ivl::from))?;
     let scales = at_x.as_ref().and_then(|v| foot_scales(&v.columns));
     let c_inv = point_columns(at_x.as_ref())
@@ -2102,7 +2197,15 @@ fn pinned_system(
         let d = Vec3::new(dual(d0.x, d1.x), dual(d0.y, d1.y), dual(d0.z, d1.z));
         // row PF5145: a chamfer held from the edge read at the knot line's feet
         let (cm, dm) = heading(blend, t.mid());
-        let Ok(held) = held_at(blend, size_at(size, D1::u(t)), t.mid(), cm, dm, homes) else {
+        let Ok(held) = held_at(
+            blend,
+            size_at(size, D1::u(t)),
+            t.mid(),
+            cm,
+            dm,
+            homes,
+            Held::Read,
+        ) else {
             return Ok(None);
         };
         let v = system(&fixed(&a), &fixed(&b), held, c, d);
