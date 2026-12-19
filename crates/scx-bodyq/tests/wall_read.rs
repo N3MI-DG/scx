@@ -907,25 +907,43 @@ fn sheet_over(
     scx_surface::Procedural::new(o).unwrap().into()
 }
 
-/// `upper` (outward +1) and `lower` (outward -1) over the unit box as the two sides of a wall:
-/// the relation [`offset_relation`] gives at `estimate` within `budget`.
+/// `upper` (outward +1) and `lower` (outward -1) over their own boxes ([`box_of`]) as the two
+/// sides of a wall: the relation [`offset_relation`] gives at `estimate` within `budget`.
 fn defined_relation(upper: &Surface, lower: &Surface, estimate: f64, budget: f64) -> Relation {
+    relation_over(
+        [(upper, box_of(upper)), (lower, box_of(lower))],
+        estimate,
+        budget,
+    )[0]
+}
+
+/// `upper` (outward +1) over its box and `lower` (outward -1) over its box as the two sides
+/// of a wall: the relations [`offset_relation`] gives at `estimate` within `budget`, upper
+/// first and lower first.
+fn relation_over(
+    [(upper, upper_box), (lower, lower_box)]: [(&Surface, scx_num::extent2d::Extent2d); 2],
+    estimate: f64,
+    budget: f64,
+) -> [Relation; 2] {
     let (_, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
     let (su, sl) = (
         Side {
             face: top,
             surface: upper,
-            domain: box_of(upper),
+            domain: upper_box,
             outward: 1.0,
         },
         Side {
             face: bottom,
             surface: lower,
-            domain: box_of(lower),
+            domain: lower_box,
             outward: -1.0,
         },
     );
-    offset_relation(&su, &sl, estimate, budget, 1e-5).unwrap()
+    [
+        offset_relation(&su, &sl, estimate, budget, 1e-5).unwrap(),
+        offset_relation(&sl, &su, estimate, budget, 1e-5).unwrap(),
+    ]
 }
 
 /// The thickness of an exact relation, its bound within both sheets' aims.
@@ -1035,4 +1053,148 @@ fn a_definition_whose_bound_passes_the_budget_proves_nothing() {
             bound
         }
     );
+}
+
+/// A box `[u0, u1] x [v0, v1]`.
+fn uv_box(u0: f64, u1: f64, v0: f64, v1: f64) -> scx_num::extent2d::Extent2d {
+    scx_num::extent2d::Extent2d::from_bounds(u0, v0, u1, v1).unwrap()
+}
+
+/// The degree (1, 1) or (2, 1) surface whose `u` columns are `xz` (`(x, z)` each), extruded
+/// along `y` from 0 to 1, on `u` knots `knots`.
+fn extruded(degree: usize, knots: Vec<f64>, xz: &[[f64; 2]]) -> Surface {
+    let points: Vec<[f64; 3]> = xz
+        .iter()
+        .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let net = scx_nurbs_surface::Net::new(xz.len(), 2, points).unwrap();
+    let u = scx_nurbs::KnotVector::new(degree, knots).unwrap();
+    let v = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    nurbs(scx_nurbs_surface::NurbsSurface::new(u, v, net, None).unwrap())
+}
+
+/// A sheet over a part of its base that is not the other face's surface is no offset of that
+/// face (review 1218zzCJ, its first hold). `B` runs flat from `x` = 0 to 1, as `A` does, then
+/// on to (1.15, 0.015): the two are proved one surface only where they overlap (`u` in
+/// [0, 1]). The sheet 2 above `B` over `u` in [1.1, 1.9] is the offset of the tilted part
+/// alone; over the `x` span it projects to, `A` lies 1.99382 below its point at `u` = 1.25 and
+/// 2.00132 below its point at 1.75 (closed form: the sheet's points are `B + 2 N`, `N` the
+/// tilted segment's unit normal), so no exact wall 2 is proved, in either order. Control: `B`
+/// run on flat to (2, 0), the sheet over the unit box above `A`'s own part: Exact 2 both ways.
+#[test]
+fn a_sheet_over_its_bases_part_past_the_other_face_is_not_its_offset() {
+    let prove = scx_num::Proofs::Prove;
+    let a = extruded(1, vec![0.0, 0.0, 1.0, 1.0], &[[0.0, 0.0], [1.0, 0.0]]);
+    let knots = || vec![0.0, 0.0, 1.0, 2.0, 2.0];
+    let b = extruded(1, knots(), &[[0.0, 0.0], [1.0, 0.0], [1.15, 0.015]]);
+    let over = uv_box(1.1, 1.9, 0.0, 1.0);
+    let upper = sheet_over(&b, over, 2.0, AIM, prove);
+    // the tilted segment's unit normal (-0.015, 0.15) / |.|, the sheet's x span over [1.1, 1.9]
+    let n = [-0.1, 1.0].map(|c| c / 1.01_f64.sqrt());
+    let x = |u: f64| 1.0 + 0.15 * (u - 1.0) + 2.0 * n[0];
+    let gap = |u: f64| 0.015 * (u - 1.0) + 2.0 * n[1];
+    assert!(
+        (gap(1.25) - 1.993_824_380_42).abs() < 1e-10,
+        "{}",
+        gap(1.25)
+    );
+    assert!(
+        (gap(1.75) - 2.001_324_380_42).abs() < 1e-10,
+        "{}",
+        gap(1.75)
+    );
+    let below = uv_box(x(1.1), x(1.9), 0.0, 1.0);
+    for r in relation_over([(&upper, over), (&a, below)], 2.0, 0.04) {
+        assert_eq!(r, Relation::Unproved);
+    }
+    let flat = extruded(1, knots(), &[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]);
+    let upper = sheet_over(&flat, unit(), 2.0, AIM, prove);
+    for r in relation_over([(&upper, unit()), (&a, unit())], 2.0, 0.04) {
+        let t = exact(r).unwrap();
+        assert!((t - 2.0).abs() <= 1e-12, "{t}");
+    }
+}
+
+/// A sheet proved free of folds over part of its box only is no offset wall over the rest
+/// (review 1218zzCJ, its second hold). The parabolic cylinder `(x, v, x^2)`, `x = 2u - 1`,
+/// moved 1 along its normal (into its hollow, where the radius of curvature at the bottom is
+/// 1/2), its net certified over the unit square but its fold check run over `u` in [0, 0.15]
+/// only: at `(1/2, 1/2)` the sheet's point is (0, 1/2, 1), only `sqrt(3)/2` = 0.866 from the
+/// base's point at `x = 1/sqrt(2)` (closed form), and the sheet folds there
+/// (`Offset::fold_on`: `SelfIntersecting`). Read over the unit square it is `Unproved`; read
+/// over the part checked, `[0, 0.15] x [0, 1]`, Exact 1 (the curvature there is under 0.4, so
+/// every point lies 1 from its foot). The same flat-base sheet checked over its whole box,
+/// but marked as checked on a face's part only ([`scx_surface::FaceRegion`] not whole), is
+/// `Unproved` too: nothing says which part.
+#[test]
+fn a_sheet_proved_free_of_folds_over_part_of_its_box_is_no_wall_past_it() {
+    let base = extruded(
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[[-1.0, 1.0], [0.0, -1.0], [1.0, 1.0]],
+    );
+    let regular = uv_box(0.0, 0.15, 0.0, 1.0);
+    let mut budget = Budget::new(200_000_000);
+    let o = scx_surface::Offset::regular_on(
+        base.clone(),
+        mm(1.0),
+        unit(),
+        (regular, &scx_surface::WholeBox),
+        (1e-3, scx_num::Proofs::Prove),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    let folds = scx_surface::Offset::fold_on(
+        &base,
+        mm(1.0),
+        (unit(), &scx_surface::WholeBox),
+        &mut Budget::new(200_000_000),
+        &Stop::new(),
+    );
+    assert!(folds.is_err(), "{folds:?}");
+    let sheet: Surface = scx_surface::Procedural::new(o).unwrap().into();
+    let x = 0.5_f64.sqrt();
+    let rise = 1.0 - x * x;
+    let near = (x * x + rise * rise).sqrt();
+    assert!((near - 0.75_f64.sqrt()).abs() < 1e-12, "{near}");
+    for r in relation_over([(&sheet, unit()), (&base, unit())], 1.0, 0.01) {
+        assert_eq!(r, Relation::Unproved);
+    }
+    for r in relation_over([(&sheet, regular), (&base, regular)], 1.0, 0.01) {
+        assert!(
+            matches!(r, Relation::Exact { thickness, .. } if (thickness - 1.0).abs() <= 1e-12),
+            "{r:?}"
+        );
+    }
+
+    /// A face's region that proves no piece on or off it: the fold check leaves nothing out,
+    /// but the offset is marked as checked on a face's part only.
+    struct Unsaid;
+    impl scx_surface::FaceRegion for Unsaid {
+        fn place(&self, _: scx_num::extent2d::Extent2d) -> scx_surface::Place {
+            scx_surface::Place::Unknown
+        }
+        fn contains(&self, _: Point2) -> bool {
+            false
+        }
+    }
+    let flat = nurbs(bezier(|u, v| [40.0 * u, 20.0 * v, 0.0]));
+    let o = scx_surface::Offset::regular_on(
+        flat.clone(),
+        mm(2.0),
+        unit(),
+        (unit(), &Unsaid),
+        (AIM, scx_num::Proofs::Prove),
+        &mut Budget::new(200_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(o.on_region());
+    let sheet: Surface = scx_surface::Procedural::new(o).unwrap().into();
+    for r in relation_over([(&sheet, unit()), (&flat, unit())], 2.0, 0.04) {
+        assert_eq!(r, Relation::Unproved);
+    }
+    let whole = sheet_of(&flat, 2.0, AIM, scx_num::Proofs::Prove);
+    assert!(exact(defined_relation(&whole, &flat, 2.0, 0.04)).is_some());
 }

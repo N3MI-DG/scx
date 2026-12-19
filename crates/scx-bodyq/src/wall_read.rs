@@ -738,7 +738,7 @@ pub fn offset_relation(
     if !(kept_bound_proved(sa) && kept_bound_proved(sb)) {
         return Ok(Relation::Unproved);
     }
-    if let Some((t, bound)) = defined_thickness(sa, sb, thickness, budget) {
+    if let Some((t, bound)) = defined_thickness(a, b, thickness, budget) {
         // the definitions' bounds are the relation's: within the budget, or nothing is proved
         return Ok(if bound <= budget {
             Relation::Exact {
@@ -808,23 +808,54 @@ fn kept_bound(s: &Surface) -> f64 {
     }
 }
 
-/// `s`'s offset definition (the pin's `definition`), where it is one the thickness may be
-/// read from: an offset sheet `B + d N` of its base `B` along the base's normal, its net
-/// proved against it (not deferred) and proved free of folds over its box ([`Fold::Clear`]:
-/// where `1 - k d` is not proved positive the sheet need not lie `|d|` from the base), and
-/// not placed ([`Offset::place`] the identity; a placed sheet is the image of the base's
-/// offset, which the definition alone does not relate to the other face).
-fn definition(s: &Surface) -> Option<&Offset> {
-    let Surface::Procedural(p) = s else {
+/// `side`'s offset definition (the pin's `definition`), where it is one the thickness may be
+/// read from over the side's box, with that box in the base's parameters (through the
+/// definition's flips): an offset sheet `B + d N` of its base `B` along the base's normal, its
+/// net proved against it (not deferred) over a box holding the side's ([`Offset::over`]), the
+/// side's box proved free of folds ([`Fold::Clear`] over an [`Offset::regular`] holding it,
+/// checked over the whole of that box, not only a face's part of it, [`Offset::on_region`]:
+/// where `1 - k d` is not proved positive the sheet need not lie `|d|` from the base), and not
+/// placed ([`Offset::place`] the identity; a placed sheet is the image of the base's offset,
+/// which the definition alone does not relate to the other face). The pin reads the
+/// definition whatever box the face uses (docs/12 `offset-wall-definition-past-its-proofs`).
+fn definition<'s>(side: &Side<'s>) -> Option<(&'s Offset, [f64; 4])> {
+    let Surface::Procedural(p) = side.surface else {
         return None;
     };
     let Definition::Offset(o) = p.definition() else {
         return None;
     };
+    let used = side.domain;
     let proved = !matches!(p.proof(), NetProof::Deferred { .. })
         && o.proof().fold() == Fold::Clear
+        && !o.on_region()
+        && within(corners(o.regular()), corners(used))
+        && within(corners(o.over()), corners(used))
         && *o.place() == Affine::IDENTITY;
-    proved.then_some(o)
+    if !proved {
+        return None;
+    }
+    let ([u0, u1], [v0, v1]) = (span(used.x_interval()), span(used.y_interval()));
+    let [fu, fv] = o.flip();
+    let turned = |lo: f64, hi: f64, flip: bool| if flip { [-hi, -lo] } else { [lo, hi] };
+    let ([bu0, bu1], [bv0, bv1]) = (turned(u0, u1, fu), turned(v0, v1, fv));
+    Some((o, [bu0, bu1, bv0, bv1]))
+}
+
+/// Whether the box `r` lies in the box `outer` (both `[u0, u1, v0, v1]`).
+fn within(outer: [f64; 4], r: [f64; 4]) -> bool {
+    outer[0] <= r[0] && r[1] <= outer[1] && outer[2] <= r[2] && r[3] <= outer[3]
+}
+
+/// `[lo, hi]` of `e`.
+fn span(e: Extent1d) -> [f64; 2] {
+    [e.min(), e.max()]
+}
+
+/// The box `[u0, u1, v0, v1]` of `e`.
+fn corners(e: Extent2d) -> [f64; 4] {
+    let ([u0, u1], [v0, v1]) = (span(e.x_interval()), span(e.y_interval()));
+    [u0, u1, v0, v1]
 }
 
 /// The NURBS surface whose points `s`'s are exactly, where it has one: a NURBS surface, or a
@@ -837,18 +868,28 @@ fn exact_form(s: &Surface) -> Option<&NurbsSurface<3>> {
     }
 }
 
-/// Whether `x` and `y` are one surface, and if so which way their normals run (the pin's
-/// `one_surface_sense`): `Some(1.0)` where their normals run the same way, `Some(-1.0)` where
-/// they run opposite ways, `None` where that is not proved. One record is one surface, its
-/// normal its own (no proof needed: the identity map). Otherwise their exact NURBS forms are
-/// proved identical through an affine parameter map ([`coincide::full`], a rational identity
-/// of their Bernstein coefficients, no tolerance), whose orientation gives the sense
-/// ([`coincide::AffineMap::keeps_orientation`]).
-fn one_surface_sense(x: &Surface, y: &Surface) -> Option<f64> {
+/// Whether `x` and `y` are one surface over the boxes `[u0, u1, v0, v1]` of each that are
+/// used, and if so which way their normals run (the pin's `one_surface_sense`): `Some(1.0)`
+/// where their normals run the same way, `Some(-1.0)` where they run opposite ways, `None`
+/// where that is not proved. One record is one surface, its normal its own (no proof needed:
+/// the identity map). Otherwise their exact NURBS forms are proved identical through an
+/// affine parameter map ([`coincide::full`], a rational identity of their Bernstein
+/// coefficients, no tolerance), whose orientation gives the sense
+/// ([`coincide::AffineMap::keeps_orientation`]), and both used boxes lie in the overlap the
+/// identity is proved on ([`coincide::Coincidence::covers_in_a`], its ends rounded inward):
+/// an identity proved where the two overlap says nothing of a part of one past the other
+/// (review 1218zzCJ; the pin asks for none, docs/12 `offset-wall-definition-past-its-proofs`).
+fn one_surface_sense(
+    (x, used_x): (&Surface, [f64; 4]),
+    (y, used_y): (&Surface, [f64; 4]),
+) -> Option<f64> {
     if x == y {
         return Some(1.0);
     }
     let proved = coincide::full(exact_form(x)?, exact_form(y)?, false)?;
+    if !(proved.covers_in_a(used_x) && proved.covers_in_b(used_y)) {
+        return None;
+    }
     Some(if proved.map.keeps_orientation() {
         1.0
     } else {
@@ -856,31 +897,34 @@ fn one_surface_sense(x: &Surface, y: &Surface) -> Option<f64> {
     })
 }
 
-/// The thickness `x` and `y`'s definitions give, when one is the other's offset by
-/// definition, with the two faces' kept bounds (the pin's `defined_thickness`). Each
-/// definition is a sheet `B + d N` of its base `B` along the base's normal `N`:
+/// The thickness the definitions of `a` and `b`'s surfaces give over their boxes, when one is
+/// the other's offset by definition, with the two faces' kept bounds (the pin's
+/// `defined_thickness`). Each definition is a sheet `B + d N` of its base `B` along the base's
+/// normal `N` ([`definition`]):
 /// - a sheet defined on the other face's surface is `|d|` from it;
 /// - two sheets defined on one base, `B + d_x N` and `B' + d_y N'` with `B'` proved `B` and
 ///   `N'` proved `s N` (`s` = ±1, [`one_surface_sense`]), are `|d_x - s d_y|` apart.
 ///
 /// Every value is taken from the definitions and the proved identities alone; no reading
 /// chooses between them ([`agreed`]). `None` where they disagree, miss the reading, or no
-/// definition relates the faces.
-fn defined_thickness(x: &Surface, y: &Surface, estimate: f64, budget: f64) -> Option<(f64, f64)> {
+/// definition relates the faces over the boxes they use.
+fn defined_thickness(a: &Side<'_>, b: &Side<'_>, estimate: f64, budget: f64) -> Option<(f64, f64)> {
+    let (x, y) = (a.surface, b.surface);
     let bounds = kept_bound(x) + kept_bound(y);
+    let (dx, dy) = (definition(a), definition(b));
     let mut values: Vec<f64> = Vec::new();
-    if let Some(d) = definition(y)
-        && one_surface_sense(d.base(), x).is_some()
+    if let Some((d, base)) = dy
+        && one_surface_sense((d.base(), base), (x, corners(a.domain))).is_some()
     {
         values.push(d.distance().mm().abs());
     }
-    if let Some(d) = definition(x)
-        && one_surface_sense(d.base(), y).is_some()
+    if let Some((d, base)) = dx
+        && one_surface_sense((d.base(), base), (y, corners(b.domain))).is_some()
     {
         values.push(d.distance().mm().abs());
     }
-    if let (Some(dx), Some(dy)) = (definition(x), definition(y))
-        && let Some(sense) = one_surface_sense(dx.base(), dy.base())
+    if let (Some((dx, bx)), Some((dy, by))) = (dx, dy)
+        && let Some(sense) = one_surface_sense((dx.base(), bx), (dy.base(), by))
     {
         values.push((dx.distance().mm() - sense * dy.distance().mm()).abs());
     }
