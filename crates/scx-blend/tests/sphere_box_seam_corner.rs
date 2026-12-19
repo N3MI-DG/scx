@@ -275,3 +275,37 @@ fn a_sphere_seam_beside_a_box_corner_s_mitre_crosses_one_rail_in_either_order() 
         }
     }
 }
+
+/// Whether the Prove build owes a rail end (row PF853's `RailEnd`).
+fn owes_rail_end(out: &Brep) -> bool {
+    scx_brep::op::sampled_warnings(out).iter().any(|x| {
+        matches!(
+            x.kind,
+            WarningKind::Sampled {
+                owed: Owed::RailEnd
+            }
+        )
+    })
+}
+
+/// t2 review 1218zzEP: a 0.5 x 12 box, round 0.04, the seam within the zone of the Turn's
+/// mitre (9.0e-6 off its rail end) but crossing the join's own short rail at a slant 2.3e-4
+/// from it. The seam ends at the mitre's vertex (11/29/19), and the join's scan passes over
+/// that rail (the seam met within reach of its end), so the Turn's search of it is all that
+/// reads it there: a search that proves nothing about it leaves the mitre owing its rail end.
+/// The 2 x 8 box's round of 0.5 with the seam 5e-6 short of the mitre reads its one place
+/// there proved: no rail end owed.
+#[test]
+fn a_seam_passed_over_at_the_mitre_is_read_by_the_turn() {
+    let (w, d, a) = (0.5, 12.0, 0.867_789_020_852_308_5);
+    let (out, counts) = rounded_in(w, d, -fmath::atan2(d * a, w), 0.04, Proofs::Prove, true);
+    assert_eq!(counts, [11, 29, 19]);
+    // the same solid wherever the seam lies (t2's build, matched by the seam-free placement
+    // to the tolerance of [`same_solid`])
+    same_solid(vol(&out), 4_210.630_201_480_22);
+    assert!(owes_rail_end(&out), "the passed-over search is unproved");
+    let (out, counts) = rounded_in(2.0, 8.0, on_face(0.749_995, 1.0), 0.5, Proofs::Prove, true);
+    assert_eq!(counts, [11, 29, 19]);
+    same_solid(vol(&out), 4_242.176_211_169_4);
+    assert!(!owes_rail_end(&out), "one proved place at the mitre");
+}

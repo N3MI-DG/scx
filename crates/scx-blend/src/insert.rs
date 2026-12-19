@@ -16668,30 +16668,35 @@ impl Insert<'_> {
                 // how far the rail's end at the Turn stands off the seam
                 let end_off = piece_distance(&curve, &interval, at(end_t), budget, self.stop)?;
                 let met = |d: Option<f64>| d.is_some_and(|d| d <= self.reach);
+                let other_off = if own_link {
+                    piece_distance(&curve, &interval, at(other_t), budget, self.stop)?
+                } else {
+                    None
+                };
                 // the join's scan of its own link passes over a seam met at either of the
-                // rail's ends ([`Self::crossings`]): read at the end at the Turn, by its
-                // distance square off the seam, where the seam crosses the rail at a slant
-                // beyond the reach of that end. That crossing is cut here, keyed to the join,
-                // as the join's scan cuts one, unless the end lies within the zone of the
-                // seam, one place with it (the other rail's scan ends the seam there, below);
-                // any other the join's scan has
-                if own_link
-                    && !(met(end_off)
-                        && end_off.is_some_and(|d| d > zone)
-                        && !met(piece_distance(
-                            &curve,
-                            &interval,
-                            at(other_t),
-                            budget,
-                            self.stop,
-                        )?))
-                {
+                // rail's ends ([`Self::crossings`]), and then neither cuts nor accounts for
+                // it. Elsewhere on its own link the join's scan has the seam, its search and
+                // its proof: nothing is read here
+                if own_link && !met(end_off) && !met(other_off) {
                     continue;
                 }
-                // the hit, and the rail parameter it accounts for
+                // where it passes over: the seam read at the end at the Turn, by its distance
+                // square off the seam, crossing the rail at a slant beyond the reach of that
+                // end, is cut here, keyed to the join, as the join's scan cuts one. Not where
+                // the end lies within the zone of the seam, one place with it (the other
+                // rail's scan ends the seam there, below), nor where the seam is met at the
+                // join's end. Either way this search is accounted for below: the ends the
+                // seam is met at are its places' accepted ends
+                let slant = own_link
+                    && met(end_off)
+                    && end_off.is_some_and(|d| d > zone)
+                    && !met(other_off);
+                // the hit, and the rail parameters it accounts for
                 let mut hit = None;
                 match root {
-                    Some((t, gap)) if !near(t, end_t) && !near(t, other_t) => {
+                    Some((t, gap))
+                        if (!own_link || slant) && !near(t, end_t) && !near(t, other_t) =>
+                    {
                         let proved = places
                             .as_deref()
                             .is_some_and(|ps| ps.iter().any(|p| p.at[0].contains_value(t, 0.0)));
@@ -16722,28 +16727,76 @@ impl Insert<'_> {
                     }
                     _ => {}
                 }
+                // on the own link the seam's end is taken by the rail end it is met at (the
+                // mitre's vertex, by the other rail's scan; the join's section, by the join's
+                // re-end): that end's place is accounted for, not cut
+                let ends_met: Vec<f64> = if own_link && hit.is_none() {
+                    [(end_t, end_off), (other_t, other_off)]
+                        .into_iter()
+                        .filter_map(|(t, d)| met(d).then_some(t))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                // a search proving nothing leaves the rail's end at the Turn unproved, on the
+                // own link too, where the join's scan passed over it
                 let Some(places) = places else {
                     far.unproved = true;
                     continue;
                 };
                 for p in places {
-                    if hit.is_some_and(|t| p.at[0].contains_value(t, 0.0)) {
+                    if hit
+                        .into_iter()
+                        .chain(ends_met.iter().copied())
+                        .any(|t| p.at[0].contains_value(t, 0.0))
+                    {
                         continue;
                     }
-                    // the rail's offset across the seam of one strict sign at both ends of
-                    // the place, which holds at most one meeting, a crossing: none in it
-                    let (lo, hi) = (p.at[0].min().max(over.min()), p.at[0].max().min(over.max()));
-                    let sides = [
-                        rail_offset(&curve, &interval, r, &support, lo, budget, self.stop)?,
-                        rail_offset(&curve, &interval, r, &support, hi, budget, self.stop)?,
-                    ];
-                    let apart = matches!(sides, [Some(a), Some(b)]
-                        if a != 0.0 && b != 0.0 && (a < 0.0) == (b < 0.0));
-                    far.unproved |= !apart;
+                    far.unproved |= !self.apart_in(&curve, &interval, r, &support, &p, budget)?;
                 }
             }
         }
         Ok(far)
+    }
+
+    /// Whether rail `r` meets `curve` (over `interval`) nowhere in place `p` of the two
+    /// ([`Curve::proved_places`]: at most one meeting there, a crossing, which turns the sign
+    /// of the rail's offset across the curve, [`rail_offset`]): the offset at both ends of the
+    /// place's run of the rail (cut to the rail's run) finite, of one strict sign, and read
+    /// against feet on the curve inside the place's own part of it, the same local branch of
+    /// the curve. Anything less is not resolved: `false`, and the caller keeps its warning.
+    fn apart_in(
+        &self,
+        curve: &Curve,
+        interval: &Extent1d,
+        r: &FaceRail,
+        support: &Surface,
+        p: &scx_curve::Place,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let over = r.over();
+        let (lo, hi) = (p.at[0].min().max(over.min()), p.at[0].max().min(over.max()));
+        if !(lo <= hi) {
+            return Ok(false);
+        }
+        let mut signs = [0.0; 2];
+        for (slot, t) in signs.iter_mut().zip([lo, hi]) {
+            let Some((g, foot)) =
+                rail_offset_at(curve, interval, r, support, t, budget, self.stop)?
+            else {
+                return Ok(false);
+            };
+            // a closed curve's foot on the turn of the place's part (a conic's angle comes
+            // back in its principal turn)
+            let foot = curve.domain().period().map_or(foot, |period| {
+                foot + period * ((p.at[1].mid() - foot) / period).round()
+            });
+            if !g.is_finite() || g == 0.0 || !p.at[1].contains_value(foot, 0.0) {
+                return Ok(false);
+            }
+            *slot = g;
+        }
+        Ok((signs[0] < 0.0) == (signs[1] < 0.0))
     }
 
     /// Records on vertex `id` that a place on a rail there rests on samples (row `PF853`):
@@ -23851,6 +23904,23 @@ fn rail_offset(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, InsertError> {
+    Ok(rail_offset_at(curve, interval, r, support, t, budget, stop)?.map(|(g, _)| g))
+}
+
+/// [`rail_offset`] and the curve parameter of the foot it is read against.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+fn rail_offset_at(
+    curve: &Curve,
+    interval: &Extent1d,
+    r: &FaceRail,
+    support: &Surface,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, InsertError> {
     let q = r.curve().point(t);
     let Some(Inversion::Inside(foot) | Inversion::Outside(foot)) =
         invert_on(curve, interval, q, budget, stop)?
@@ -23863,7 +23933,7 @@ fn rail_offset(
         return Ok(None);
     };
     let across = jet.d[0].cross(Vec3::from(n));
-    Ok(Some((q - foot.point).dot(across)))
+    Ok(Some(((q - foot.point).dot(across), foot.at)))
 }
 
 /// Where rail `r` crosses `curve` (over `interval`) on `support`: the root of the rail's
