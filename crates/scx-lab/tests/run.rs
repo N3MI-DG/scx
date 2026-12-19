@@ -135,3 +135,21 @@ fn the_modes_are_compared_by_their_bodies() {
     assert!(r.agreement.volume_gap.is_some(), "{r:?}");
     assert!(r.modes_agree(), "{}", r.json().line());
 }
+
+#[test]
+fn one_build_gives_the_report_and_the_shown_body() {
+    // the viewer's call (PF5719): the report and the body from one build, the same body
+    // shown_body makes
+    let Ok(case) = load(CASE, &Point::new()) else {
+        panic!("the two cylinders load");
+    };
+    for mode in [Mode::Prove, Mode::Sample] {
+        let (report, body) = scx_lab::run::run_mode_body(&case, mode);
+        assert_eq!(report.mode, mode);
+        let (Some(body), Ok(again)) = (body, scx_lab::run::shown_body(&case, mode)) else {
+            panic!("the shown body is made under {mode:?}");
+        };
+        assert_eq!(body.edges().count(), again.edges().count());
+        assert_eq!(body.faces().count(), again.faces().count());
+    }
+}

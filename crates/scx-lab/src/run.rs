@@ -574,8 +574,10 @@ pub fn run_mode(case: &Case, mode: Mode) -> ModeReport {
     run_mode_body(case, mode).0
 }
 
-/// [`run_mode`], with the shown body where it was made.
-fn run_mode_body(case: &Case, mode: Mode) -> (ModeReport, Option<Brep>) {
+/// [`run_mode`], with the shown body where it was made: one build for both, so a caller
+/// that shows the body (the viewer) need not build it again with [`shown_body`].
+#[must_use]
+pub fn run_mode_body(case: &Case, mode: Mode) -> (ModeReport, Option<Brep>) {
     let mut scratch = Scratch::new();
     let built = build_all(case, mode, &mut scratch);
     let doc = scx_brep::Document::default();
