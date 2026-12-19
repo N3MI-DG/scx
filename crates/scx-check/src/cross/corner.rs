@@ -3985,10 +3985,9 @@ fn at_vertex(
         // one side of the edge over it, and the shared edge's band ("A shared edge decides
         // its own band") never holds. Over the body's bisector the two lie either side.
         let nb = match consistent_at(a, b, vertex) {
-            Some(true) => nb,
             Some(false) => -nb,
             None if na.dot(nb) < 0.0 => -nb,
-            None => nb,
+            Some(true) | None => nb,
         };
         Vec3::from((na + nb).normalized()?)
     } else {
@@ -6450,12 +6449,20 @@ fn toward_hull(foot: Point2, toward: &[Extent2d], uv: Extent2d) -> Option<Extent
 /// is not a hole, only borders on the run itself, along the shared edge where the faces meet,
 /// and the intersector refuses there (`faces_cross_shared`).
 fn encloses_no_area(hull: Extent2d, uv: Extent2d, p: usize) -> bool {
+    thin_axes(hull, uv, p).contains(&true)
+}
+
+/// Across which axes (`u`, `v`) the box `hull` is one value within the face's box `uv`
+/// ([`encloses_no_area`]).
+fn thin_axes(hull: Extent2d, uv: Extent2d, p: usize) -> [bool; 2] {
     let lost = |lo: f64, hi: f64, box_lo: f64, box_hi: f64| {
         let span = box_hi - box_lo;
         span + (hi - lo) <= span || hi - lo <= point_rounding(p, lo.abs().max(hi.abs()))
     };
-    lost(hull.x_min(), hull.x_max(), uv.x_min(), uv.x_max())
-        || lost(hull.y_min(), hull.y_max(), uv.y_min(), uv.y_max())
+    [
+        lost(hull.x_min(), hull.x_max(), uv.x_min(), uv.x_max()),
+        lost(hull.y_min(), hull.y_max(), uv.y_min(), uv.y_max()),
+    ]
 }
 
 /// The highest degree of face `f`'s pcurves at `vertex`, whose enclosures are the runs a hole
@@ -6498,13 +6505,60 @@ pub(super) fn run_hole(
     r: f64,
     toward: &[Extent2d],
 ) -> Option<Extent2d> {
-    let ft = foot(f, vertex)?;
-    let runs = runs_about(f, s, vertex, ft, toward);
-    let hull = toward_hull(ft, &runs, seam_box(f, s, vertex, uv))?;
+    let hull = run_box(f, s, uv, vertex, toward)?;
     if encloses_no_area(hull, uv, run_degree(f, vertex)) {
         return None;
     }
     within(s, hull, at, r).then_some(hull)
+}
+
+/// The uv box a hole about `vertex` on face `f` takes for the tubes' dropped end runs
+/// `toward` there ([`run_hole`]), which the ball is sized to hold ([`reach_toward`]): the
+/// hull of the foot and the runs ([`toward_hull`]), each run that is one value across an axis
+/// (a run along an iso line, [`thin_axes`]) taken as its square ([`squared`]). Row `PF5823`:
+/// the coil groove flank's run along its iso line `v = 1` at a foot corner held no area, so
+/// the ball was sized to the run's reach alone and the square hole about the foot, whose far
+/// corner across the run leaves the ball first, stopped short of the run's far end: the asks
+/// kept a sliver beside the kept tube, on the crease, where the intersector refused. At the
+/// other flank's corner the foot lies 1e-12 off the run's iso line `v = 0` (had by Newton),
+/// so the hull of the foot and the run had a width and the run was not seen as one value:
+/// each run is read on its own. The square is the run grown across by its own length both
+/// ways, a box with width, so the ball sized to hold it holds the run with room across it,
+/// and the hole takes the run out of the asks with the face beside it, not as a sliver along
+/// the iso line (row `PF5209`). `None` where there is no run. Sizing only.
+fn run_box(
+    f: Face<'_>,
+    s: &Surface,
+    uv: Extent2d,
+    vertex: VertexId,
+    toward: &[Extent2d],
+) -> Option<Extent2d> {
+    let ft = foot(f, vertex)?;
+    let p = run_degree(f, vertex);
+    let runs: Vec<Extent2d> = runs_about(f, s, vertex, ft, toward)
+        .into_iter()
+        .map(|r| squared(r, uv, p))
+        .collect();
+    toward_hull(ft, &runs, seam_box(f, s, vertex, uv))
+}
+
+/// A dropped run's box `run` on a face of box `uv` whose pcurves are of degree `p`, as a
+/// hole takes it ([`run_box`]): itself where it encloses area; where it is one value across
+/// one axis ([`thin_axes`], a run along an iso line), the square on it, grown across that
+/// axis by its length along the other, both ways; itself where it is one value across both.
+fn squared(run: Extent2d, uv: Extent2d, p: usize) -> Extent2d {
+    let grown = match thin_axes(run, uv, p) {
+        [true, false] => {
+            let l = run.y_length();
+            Extent2d::from_bounds(run.x_min() - l, run.y_min(), run.x_max() + l, run.y_max())
+        }
+        [false, true] => {
+            let l = run.x_length();
+            Extent2d::from_bounds(run.x_min(), run.y_min() - l, run.x_max(), run.y_max() + l)
+        }
+        _ => None,
+    };
+    grown.unwrap_or(run)
 }
 
 /// The cells of face `f`'s uv box `uv` (read as `s`) about `vertex` whose certified image lies
@@ -6701,9 +6755,7 @@ pub(super) fn reach_toward(
 ) -> Option<f64> {
     // Across a face's seam at the vertex the runs are read beside the foot ([`runs_about`]),
     // on the box run on past its ends ([`seam_box`]).
-    let ft = foot(f, vertex)?;
-    let runs = runs_about(f, s, vertex, ft, toward);
-    let hull = toward_hull(ft, &runs, seam_box(f, s, vertex, uv))?;
+    let hull = run_box(f, s, uv, vertex, toward)?;
     let d = s.box_over(hull)?.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON);
     d.is_finite().then_some(d)
 }
@@ -8159,6 +8211,117 @@ mod tests {
             1
         ));
         assert!(!encloses_no_area(hull(0.0224661335810558), uv, 1));
+    }
+
+    /// Row PF5823: a dropped run along an iso line (the coil groove flank's run on `v = 1` at
+    /// its foot corner, one value across `v`) is taken as its square, grown across by its own
+    /// length both ways; a run with area, and one that is a point, are taken as they are.
+    #[test]
+    fn an_iso_line_run_is_taken_as_its_square() {
+        let b = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let uv = b(7.084, 0.0, 17.777, 1.227);
+        let run = b(7.925, 1.0, 7.944, 1.0);
+        let l = run.x_length();
+        let sq = squared(run, uv, 3);
+        assert_eq!((sq.x_min(), sq.x_max()), (run.x_min(), run.x_max()));
+        assert_eq!((sq.y_min(), sq.y_max()), (1.0 - l, 1.0 + l));
+        let across = b(0.5, 0.2, 0.5, 0.3);
+        let l = across.y_length();
+        let sq = squared(across, b(0.0, 0.0, 1.0, 1.0), 1);
+        assert_eq!((sq.x_min(), sq.x_max()), (0.5 - l, 0.5 + l));
+        assert_eq!((sq.y_min(), sq.y_max()), (0.2, 0.3));
+        let wide = b(7.925, 0.98, 7.944, 1.0);
+        assert_eq!(squared(wide, uv, 3), wide);
+        let point = b(7.925, 1.0, 7.925, 1.0);
+        assert_eq!(squared(point, uv, 3), point);
+    }
+
+    /// Row `PF5823`: two walls of a prism meeting at an upright edge at a crease sharper than
+    /// a right angle (the solid's angle there under 90 degrees, so the walls' outward normals
+    /// more than a right angle apart). At the edge's ends the ball's plane is the bisector of
+    /// the normals taken the same way through the body: over the nearer way's bisector both
+    /// walls lie on one side of the edge, the shared edge's band never holds, and nothing is
+    /// proved (the coil groove's flanks at their foot corners, 120 degrees apart, PF5802's
+    /// one-rim chamfer). The first prisms of four sides with such an edge are read.
+    #[test]
+    fn walls_at_a_crease_sharper_than_a_right_angle_get_a_ball() {
+        use scx_brep::Document;
+        use scx_testkit::bodies::{Kind, generate};
+        let mut sharp = 0;
+        for seed in 0..32 {
+            let draft = generate(Kind::Prism, seed, 1).map(|g| g.draft);
+            let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+            let Some((body, _)) = done else {
+                panic!("a prism is made")
+            };
+            for e in body.edges() {
+                let fs: Vec<Face<'_>> = e.fins().filter_map(|x| body.face(x.face)).collect();
+                let [a, b] = fs[..] else {
+                    panic!("two faces an edge")
+                };
+                // The solid's angle at the edge: between the directions from the edge's
+                // middle to each face's vertices' middle, square to the edge.
+                let [p, q] = e
+                    .ends()
+                    .map(|v| body.vertex(v).map(scx_brep::Vertex::point));
+                let (Some(p), Some(q)) = (p, q) else {
+                    panic!("an edge has its ends")
+                };
+                let along = (q - p)
+                    .normalized()
+                    .unwrap_or_else(|| unreachable!())
+                    .as_vec();
+                let mid = (q - p) * 0.5;
+                let into = |f: Face<'_>| {
+                    let pts: Vec<_> = f.uses().map(|u| u.start().point() - p).collect();
+                    #[allow(clippy::cast_precision_loss)]
+                    let c = pts.iter().fold(mid * 0.0, |s, x| s + *x) * (1.0 / pts.len() as f64);
+                    let d = c - mid;
+                    (d - along * d.dot(along))
+                        .normalized()
+                        .unwrap_or_else(|| unreachable!())
+                        .as_vec()
+                };
+                if into(a).dot(into(b)) <= 0.05 {
+                    continue;
+                }
+                let (Some(ba), Some(bb)) = (crate::cross::bounds(a), crate::cross::bounds(b))
+                else {
+                    panic!("both walls have edges")
+                };
+                for v in e.ends() {
+                    let l = local(
+                        &body,
+                        [a, b],
+                        [a.surface(), b.surface()],
+                        [&ba, &bb],
+                        v,
+                        0.0,
+                        1e-5,
+                        1e-4,
+                        0.0,
+                        &[],
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    );
+                    let Local::Ball { inner, .. } = l else {
+                        panic!(
+                            "seed {seed}: walls {:?} {:?} at {v:?}: {l:?}",
+                            a.id(),
+                            b.id()
+                        )
+                    };
+                    assert!(inner <= 1e-5, "{inner:e}");
+                }
+                sharp += 1;
+            }
+            if sharp >= 2 {
+                break;
+            }
+        }
+        assert!(sharp >= 2, "{sharp} sharp edges read");
     }
 
     /// Row PF5209 (user case `sharp_corner_in_fillet`, pocket variant): the G2 band's run along

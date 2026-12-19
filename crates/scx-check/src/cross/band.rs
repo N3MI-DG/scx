@@ -290,6 +290,23 @@
 //! taken as before. Sizing chosen from the geometry before anything is asked, not after a
 //! refusal.
 //!
+//! Where no count up to [`MAX_PIECES`] brings a crease's run within, the finest proved band's
+//! run is graded as a smooth joint's is ("Runs within the ball"), and the graded band is taken
+//! where it brings every run within (row `PF5823`). A tube's first piece at an end drops at
+//! every count, its `T` unable to grow past the edge's end (`tube` module doc), and the next
+//! too where another edge leaves the vertex beside it, so the run is one or two even pieces
+//! however finely the edge is cut, and a long edge leaves it long: the coil groove's flank
+//! pair, a crease about 74 mm long with its faces' normals 120 degrees apart, dropped 0.29 mm
+//! (two of 512 pieces) at a foot corner whose ball a near rib cuts to 0.0172, and the asks
+//! beside the run met the faces
+//! along the crease there and were refused. Its graded pieces near the end grow as they leave
+//! it, and the full-width boxes of the larger ones ran into the rib, which leaves the vertex
+//! at a shallow angle; so a graded cut whose full-width tubes are not proved is proved once
+//! more with narrow tubes ("Narrow tubes" in the `tube` module doc), a proof search over a
+//! stated sizing. The notched draft rims' creases, whose grading spent their budget for
+//! nothing ("Runs within the ball"), were graded at every crease end; here only a run no count
+//! brought within is.
+//!
 //! **Failing ends** (row `PF2297`). Where an edge ends at a point where a face's chart is
 //! singular (a round's end ball, a sphere, whose meridian edge runs to its pole, where it
 //! touches a cone), the pieces near that end have uv boxes stretched across the whole
@@ -919,6 +936,7 @@ impl Strip {
 }
 
 /// How one face's band is laid.
+#[derive(Clone)]
 enum Kind<'a> {
     /// At a side of the box.
     Side {
@@ -955,6 +973,7 @@ impl<'a> Side<'a> {
 }
 
 /// One face's side of the proof.
+#[derive(Clone)]
 struct Side<'a> {
     /// The face's accuracy on the edge, in mm (module doc), as its net reads it: with twice
     /// `pad` (module doc, "Procedural nets").
@@ -1770,14 +1789,14 @@ fn band_of(
             // A run past the farthest the corner ball at its end can be read (`corner::widest`) is
             // graded (module doc, "Runs within the ball"): its pieces cut finer toward the end, the
             // finest by the power of two from the run's reach over the ball's ([`levels`]). Only
-            // where a tube dropped a run, and only at a smooth joint: there the faces part at second
-            // order, so the strip they stay within the allowance of each other runs on into the ball
-            // and the search reads the run's asks through it; at a crease they part at first order
-            // and the dropped run's asks are apart anyway (the notched draft rims' creases spent past
-            // their budget on graded pieces that bought nothing). `widest` is read there alone.
+            // where a tube dropped a run. At a crease the counts above bring a run within half the
+            // widest ball first ("Runs the corner covers"), so a crease's run is graded only where
+            // no count up to [`MAX_PIECES`] did (row `PF5823`: the coil groove's flanks, whose run
+            // at a foot corner stays one even piece long, 0.29 mm at 512 pieces, beside a ball cut
+            // to 0.0172 by a near edge). `widest` is read there alone.
             // perf: row PF1983: one more proof of the band, on its first proved count plus the
             // graded pieces (about `2m + 2` per end), and `corner::widest` read at an end a run
-            // drops at.
+            // drops at; row PF5823: so too at a crease whose run no count brought within.
             // Per end of the edge, the longer run's reach and the most pieces a run holds.
             let reach_of = |t: &[Tubed; 2]| {
                 let [a, b] = [&t[0].1, &t[1].1];
@@ -1786,7 +1805,7 @@ fn band_of(
             let reach = reach_of(&tubes);
             let [ka, kb] = [&tubes[0].2, &tubes[1].2];
             let grade = |d: f64, k: usize, v: VertexId| {
-                if !smooth || d <= 0.0 || k == 0 {
+                if d <= 0.0 || k == 0 {
                     return None;
                 }
                 let widest = super::corner::widest(body, faces, surfaces, bounds, v, allowed, d)?;
@@ -1852,6 +1871,47 @@ fn band_of(
                 kept,
                 budget,
             )?;
+            // A graded cut whose full-width tubes fail is proved once more with narrow tubes
+            // (`tube` module doc, "Narrow tubes"), a proof search over a stated sizing: the graded
+            // pieces near the end grow as they leave it, and a full-width box runs into another
+            // edge leaving the vertex at a shallow angle (row `PF5823`: the coil groove's rim-1
+            // foot corner, its graded pieces 6 to 15 met the rib's pieces there). Decided from
+            // the pieces before anything is asked; the band first proved is taken where neither
+            // proves.
+            // perf: row PF5823: one more proof of the band on the graded cut, narrowed, only where
+            // the full-width graded band is not proved.
+            let narrowed_sides = || {
+                let mut n = sides.clone();
+                let mut any = false;
+                for s in &mut n {
+                    if let Kind::Tube(t) = &mut s.kind
+                        && !t.narrow
+                    {
+                        t.narrow = true;
+                        any = true;
+                    }
+                }
+                any.then_some(n)
+            };
+            let graded_band = match graded_band {
+                Verdict::Not => match narrowed_sides() {
+                    Some(n) => proved(
+                        curve,
+                        via,
+                        (t0, t1),
+                        closed,
+                        &n,
+                        cut,
+                        allowed,
+                        smooth,
+                        plane,
+                        kept,
+                        budget,
+                    )?,
+                    None => Verdict::Not,
+                },
+                v => v,
+            };
             // A graded cut drops for failing pairs only where the band first proved may (above).
             let finer = match graded_band {
                 Verdict::Proved(t, st) => Some((t, st)),
@@ -4223,7 +4283,9 @@ mod tests {
     /// about as wide); where the top rim cuts the ball to about 0.01 mm, no count up to
     /// `MAX_PIECES` brings the runs within, and the finer counts searched for one spend only
     /// the edge's share: with three quarters of what the whole search spends, the band is
-    /// still proved, at a coarser count, and the budget does not run out.
+    /// still proved, at a coarser count, and the budget does not run out. Row PF5823: the
+    /// finest count's runs are then graded toward the rim, which brings them within (0.0019
+    /// against a bar of 0.0071); the coarser count's runs are no shorter.
     #[test]
     fn a_creases_runs_are_brought_within_its_corner_ball_on_the_edges_share() {
         let mut wide = Budget::unlimited();
@@ -4244,7 +4306,7 @@ mod tests {
         let (band, bar) = frustum_crease(0.01, &mut whole);
         let band = band.unwrap_or_else(|| panic!("the 0.01 mm frustum's rim is banded"));
         let finest = longest_run(&band);
-        assert!(bar < 0.05 && finest > bar, "{finest} within {bar}");
+        assert!(bar < 0.05 && finest <= bar, "{finest} past {bar}");
         let mut part = Budget::new(whole.used() * 3 / 4);
         let (coarse, _) = frustum_crease(0.01, &mut part);
         let coarse = coarse.unwrap_or_else(|| panic!("banded on the edge's share"));
@@ -4255,7 +4317,7 @@ mod tests {
             part.limit()
         );
         assert!(
-            longest_run(&coarse) > finest,
+            longest_run(&coarse) >= finest,
             "{} {finest}",
             longest_run(&coarse)
         );

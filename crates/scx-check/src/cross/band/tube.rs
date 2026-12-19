@@ -156,6 +156,7 @@ pub(in crate::cross) struct KeptBoxes(
 );
 
 /// One face's tube: its surface and pcurve, as the pair is asked.
+#[derive(Clone)]
 pub(super) struct Tube<'a> {
     pub(super) face: Face<'a>,
     pub(super) surface: &'a Surface,
