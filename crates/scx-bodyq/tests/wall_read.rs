@@ -860,15 +860,45 @@ fn nurbs(n: scx_nurbs_surface::NurbsSurface<3>) -> Surface {
     Surface::Nurbs(std::sync::Arc::new(n))
 }
 
+/// The uv box of `s`: an offset sheet's own box, else the unit box.
+fn box_of(s: &Surface) -> scx_num::extent2d::Extent2d {
+    match s {
+        Surface::Procedural(p) => match p.definition() {
+            scx_surface::Definition::Offset(o) => o.over(),
+            _ => unit(),
+        },
+        _ => unit(),
+    }
+}
+
+/// The patch reversed in `u` (its knots negated: the box `[-1, 0] x [0, 1]`), its normal
+/// turned.
+fn reversed_in_u(n: scx_nurbs_surface::NurbsSurface<3>) -> (Surface, scx_num::extent2d::Extent2d) {
+    let turned = n.reversed(scx_nurbs_surface::ParamAxis::U);
+    let over = scx_num::extent2d::Extent2d::from_bounds(-1.0, 0.0, 0.0, 1.0).unwrap();
+    (nurbs(turned), over)
+}
+
 /// The offset sheet `base + d N` over the unit box, its net fitted within `aim` under
 /// `proofs`.
 fn sheet_of(base: &Surface, d: f64, aim: f64, proofs: scx_num::Proofs) -> Surface {
+    sheet_over(base, unit(), d, aim, proofs)
+}
+
+/// The offset sheet `base + d N` over `over`, its net fitted within `aim` under `proofs`.
+fn sheet_over(
+    base: &Surface,
+    over: scx_num::extent2d::Extent2d,
+    d: f64,
+    aim: f64,
+    proofs: scx_num::Proofs,
+) -> Surface {
     let mut budget = Budget::new(200_000_000);
     let o = scx_surface::Offset::regular_on(
         base.clone(),
         mm(d),
-        unit(),
-        (unit(), &scx_surface::WholeBox),
+        over,
+        (over, &scx_surface::WholeBox),
         (aim, proofs),
         &mut budget,
         &Stop::new(),
@@ -885,13 +915,13 @@ fn defined_relation(upper: &Surface, lower: &Surface, estimate: f64, budget: f64
         Side {
             face: top,
             surface: upper,
-            domain: unit(),
+            domain: box_of(upper),
             outward: 1.0,
         },
         Side {
             face: bottom,
             surface: lower,
-            domain: unit(),
+            domain: box_of(lower),
             outward: -1.0,
         },
     );
@@ -914,7 +944,7 @@ fn exact(r: Relation) -> Option<f64> {
 /// #32295's review): the wall between them is 1.99, from the definitions alone. A reading of
 /// 2.01 within a budget of 0.005 does not turn it into 2.01, the sum: it disagrees with the
 /// definitions, and the pair is `Unproved`. The base given the other way round (reversed in
-/// `u`, its normal turned, `B'` with `N' = -N`) is read by its proved sense: `B' + 0.01 N'`
+/// `u`, its knots negated, its normal turned, `B'` with `N' = -N`) is read by its proved sense: `B' + 0.01 N'`
 /// lies on the base's far side, 2.01 away; `B' - 0.01 N'` is the first sheet again, 1.99. A
 /// base not proved the same surface (moved 1e-6) gives no sense, so no exact thickness.
 /// Truth: the sheets are `B + d N` by construction.
@@ -922,7 +952,7 @@ fn exact(r: Relation) -> Option<f64> {
 fn two_sheets_on_one_base_take_their_sense_from_the_bases_proof_not_from_the_reading() {
     let prove = scx_num::Proofs::Prove;
     let base = nurbs(wavy(0.0));
-    let turned = nurbs(wavy(0.0).reversed(scx_nurbs_surface::ParamAxis::U));
+    let (turned, turned_box) = reversed_in_u(wavy(0.0));
     let nudged = nurbs(wavy(1e-6));
     let far = sheet_of(&base, 2.0, AIM, prove);
     let relation = |near: &Surface, estimate: f64| defined_relation(&far, near, estimate, 0.005);
@@ -930,11 +960,11 @@ fn two_sheets_on_one_base_take_their_sense_from_the_bases_proof_not_from_the_rea
     let t = exact(relation(&same, 1.99)).unwrap();
     assert!((t - 1.99).abs() <= 1e-12, "{t}");
     assert_eq!(exact(relation(&same, 2.01)), None);
-    let below = sheet_of(&turned, 0.01, AIM, prove);
+    let below = sheet_over(&turned, turned_box, 0.01, AIM, prove);
     let t = exact(relation(&below, 2.01)).unwrap();
     assert!((t - 2.01).abs() <= 1e-12, "{t}");
     assert_eq!(exact(relation(&below, 1.99)), None);
-    let again = sheet_of(&turned, -0.01, AIM, prove);
+    let again = sheet_over(&turned, turned_box, -0.01, AIM, prove);
     let t = exact(relation(&again, 1.99)).unwrap();
     assert!((t - 1.99).abs() <= 1e-12, "{t}");
     let unproved = sheet_of(&nudged, 0.01, AIM, prove);
