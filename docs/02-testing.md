@@ -565,6 +565,28 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 | `sample-census` | only on branches with `sample-census` in the name (opt-in: a CI request named so), on one 32 vCPU Blacksmith runner with `difftest`'s build disk mounted read-only: the Sample census of the fillet corpora (row PF4740). The three fillet progress tests (`fillets_corpus_progress`, `pin_tests_fillets_progress`, `bt_fillets_progress`) under `Proofs::Sample` with `SCX_BLESS_FILLETS=1`, so each case's Sample landing is written to its count file; the job prints the difference from the Prove-blessed files (`-` Prove, `+` Sample, each line with the pin's landing) to its log and step summary. It never blocks the run (`continue-on-error`) and fails, so its log reaches the branch record, when any case lands otherwise under Sample |
 | `bench-compile` | on main only, on one 32 vCPU Blacksmith runner: with the pin checked out, clippy `-D warnings` on every target of `scx-bench` and `scx-pin-record` (their own workspaces, by `--manifest-path`) and the bench crate's lib tests (section 8.1), then that the copied test inputs still match the pin |
 
+
+**Lanes.** The case lab (`crates/scx-lab`) and its viewer (`crates/scx-lab-view`) are workspaces of
+their own that the kernel never depends on, so a change only to them does not run the kernel's
+jobs. `gate`'s lane step lists the paths the change touches against the main it was made on (a
+queued request `ci/<name>` names that commit in `refs/ci-base/<name>`; a pull request has its base;
+anything else is compared with main) and `.github/scripts/ci_lane.py` picks the lane, its path
+rules unit-tested in `lint` (`test_ci_lane.py`):
+
+| Lane | Changed paths | Jobs |
+|---|---|---|
+| `lab-view` | only `crates/scx-lab-view/**` | `lint-static (lab-view)` (`cargo xtask lint-static`: `lint` without cargo's fmt and clippy of the workspace) and `lab-view` |
+| `lab` | only `crates/scx-lab/**`, perhaps with `crates/scx-lab-view/**` | `lint-static (lab)`, `lab`, and `lab-view` unless every lab path is under the lab's `tests/` or `baselines/` (the viewer compiles the lab's library and bundles its published cases) |
+| `full` | anything else, `crates/scx-lab-pin` included; and always main, the merge gates (`ci/gate-*`) and a request named `*-full` | every job, as before the lanes |
+
+Any doubt (no base, an API error, 300 files or more) is the full lane. `lab` and `lab-view` mount a
+build disk of their own (`target/` of their workspace, written by main's run and marked by
+`warm-target` as `tests`' is, 8.10), so the kernel crates they compile as path dependencies are
+rebuilt only where their files differ from main's. `scx-lab-pin` links the pin and stays out of
+the light lanes. The coordinator's merge accepts a light lane's pass only while the branch's diff
+against the main it merges into still falls in that lane (`ci_lane.py` from main's tree), and asks
+for a full run otherwise.
+
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
 `../sc-wt/scx-pin-6b3886e7c2` holding the public mirror tangency-labs/solidcore at a commit whose tree is
 the pin's `solidcore/` tree (`e7cdf37bec`). Its commit hash differs from the pin's, so the build scripts of

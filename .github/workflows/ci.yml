@@ -9,6 +9,8 @@
 # A fork without Blacksmith sets the repository variable CI_RUNNER (say, to ubuntu-24.04).
 # A push to main skips lint, xplat and the test runs when an earlier successful push run of this
 # workflow in this repository (the gate branch's) has the same tree and really ran them: see `gate`.
+# A change only to the case lab or its viewer runs a light lane instead of the kernel's jobs: see
+# `gate`'s lane step and .github/scripts/ci_lane.py (docs/02-testing.md 8a, "Lanes").
 name: ci
 on:
   push:
@@ -27,13 +29,20 @@ jobs:
   # run the tests ran)? Then those are not run again here (tests and difftest still build, to keep main's
   # disks current). Any doubt (no answer, an API error, a run still going, nothing found) is "no":
   # everything runs. Only the repository's own push runs count, never a pull request's or a fork's.
+  # Then the lane (`lane`, below): full, or a light lane (lab, lab-view) for a change only to the
+  # case lab's or the viewer's workspace.
   gate:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
+      contents: read
     outputs:
       passed: ${{ steps.look.outputs.passed }}
       run: ${{ steps.look.outputs.run }}
+      lane: ${{ steps.lane.outputs.lane }}
+      light: ${{ steps.lane.outputs.light }}
+      lab: ${{ steps.lane.outputs.lab }}
+      view: ${{ steps.lane.outputs.view }}
     steps:
       - id: look
         continue-on-error: true
@@ -64,10 +73,47 @@ jobs:
             fi
           done
           echo "no earlier run of this tree ran everything and passed: everything runs"
+      # The lane: .github/scripts/ci_lane.py over the paths this change touches against the main it
+      # was made on. A request from the coordinator's queue (branch ci/<name>) names that commit in
+      # refs/ci-base/<name>; a pull request has its base; anything else is compared with main.
+      # Main and the merge gates always run full, and so does any doubt (no answer, an API error,
+      # 300 files or more, where GitHub's compare stops listing them): every light job's `if` reads
+      # `light == 'true'` and every full job's `light != 'true'`.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      - id: lane
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          full() { printf 'lane=full\nlight=false\nlab=false\nview=false\n' >> "$GITHUB_OUTPUT"; echo "CI lane: full ($1)"; exit 0; }
+          case $REF in refs/heads/main|refs/heads/ci/gate-*) full "main or a merge gate";; esac
+          if [ "$EVENT" = pull_request ]; then
+            base=$PR_BASE; head=$PR_HEAD
+          else
+            head=$GITHUB_SHA; base=
+            case $REF in refs/heads/ci/*) base=$(git ls-remote origin "refs/ci-base/${REF#refs/heads/ci/}" | cut -f1 | head -1);; esac
+            [ -n "$base" ] || base=main
+          fi
+          # per_page=1: the files (up to 300) come with the first page whatever its size
+          gh api "repos/$REPO/compare/$base...$head?per_page=1" > compare.json || full "no answer from compare $base...$head"
+          n=$(jq '.files | length' compare.json) || full "compare did not read"
+          [ "$n" -lt 300 ] || full "$n files or more"
+          jq -j '.files[] | (.filename, "\u0000"), (.previous_filename // empty | (., "\u0000"))' compare.json > paths || full "compare did not read"
+          python3 .github/scripts/ci_lane.py -z --ref "$REF" < paths > lane.txt || full "ci_lane.py failed"
+          cat lane.txt >> "$GITHUB_OUTPUT"
+          echo "CI lane: $(sed -n 's/^lane=//p' lane.txt) (base $base, $n files)"
+          echo "CI lane: $(sed -n 's/^lane=//p' lane.txt), against $base, $n files changed" >> "$GITHUB_STEP_SUMMARY"
 
   lint:
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.passed != 'true' }}
+    if: ${{ !cancelled() && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -77,10 +123,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo xtask lint # conflicts, fmt --check, clippy -D warnings, layers, headers (no pin: the derivation records are compared where ../sc-wt/scx-pin is checked out)
       - run: cargo clippy --workspace --all-targets -- -D warnings # every member, difftest too
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' # the lane rules
 
   tests:
     needs: gate
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -124,7 +171,7 @@ jobs:
 
   xplat:
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.passed != 'true' }}
+    if: ${{ !cancelled() && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
     name: xplat (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -160,7 +207,7 @@ jobs:
 
   difftest:
     needs: gate
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -215,7 +262,7 @@ jobs:
   # It mounts `difftest`'s build disk and never writes it.
   rig:
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.passed != 'true' }}
+    if: ${{ !cancelled() && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -250,7 +297,7 @@ jobs:
   # It mounts `difftest`'s build disk and never writes it.
   form-twin:
     needs: gate
-    if: ${{ !cancelled() && contains(github.ref, 'form-twin') }}
+    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' && contains(github.ref, 'form-twin') }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     strategy:
@@ -301,12 +348,14 @@ jobs:
   # and on fast-mode branches (`fast-mode` in the name), which it gates. It mounts `difftest`'s
   # build disk and never writes it; its wall time is about the rig job's.
   # The case lab (PF5698, crates/scx-lab, its own workspace): clippy and its tests, the gate
-  # points among them. Opt-in like form-twin, on main and on branches named for the lab (a pull
-  # request's merge ref does not carry its branch's name, so its head_ref is read too), so the
-  # kernel's runs are as they were; it runs beside the tests, off their critical path.
+  # points among them. In the full lane opt-in like form-twin, on main and on branches named for
+  # the lab (a pull request's merge ref does not carry its branch's name, so its head_ref is read
+  # too), so the kernel's runs are as they were; it runs beside the tests, off their critical
+  # path. In the light lane `lab` it is the run, with `lint-static` and, when the viewer may be
+  # touched, `lab-view`.
   lab:
     needs: gate
-    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || contains(github.ref, 'lab') || contains(github.head_ref, 'lab')) }}
+    if: ${{ !cancelled() && ((needs.gate.outputs.light != 'true' && (github.ref == 'refs/heads/main' || contains(github.ref, 'lab') || contains(github.head_ref, 'lab'))) || needs.gate.outputs.lab == 'true') }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
     steps:
@@ -314,18 +363,39 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/scx-lab
-          shared-key: lab
+          shared-key: lab-registry
+          cache-targets: ${{ vars.CI_RUNNER != '' }} # on Blacksmith, target/ is the build disk below
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # target/ from main's last run of this job (docs/02-testing.md 8.10, as `tests`): the kernel
+      # crates it builds as path dependencies rebuild only where their files differ from main's.
+      - name: Key of the build disk
+        id: disk
+        if: vars.CI_RUNNER == ''
+        run: echo "key=${{ github.repository }}-target-lab-$(sha256sum rust-toolchain.toml | cut -c1-12)-$(sed -n '/^\[profile/,$p' crates/scx-lab/Cargo.toml | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
+      - name: Mount the build directory
+        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        if: vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          key: ${{ steps.disk.outputs.key }}
+          path: ${{ github.workspace }}/crates/scx-lab/target
+          commit: ${{ github.ref == 'refs/heads/main' && 'on-change' || 'false' }}
+      - name: Mark what changed since the disk's tree
+        if: vars.CI_RUNNER == ''
+        run: cargo xtask warm-target prepare --target crates/scx-lab/target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
       - run: cargo clippy --manifest-path crates/scx-lab/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path crates/scx-lab/Cargo.toml
       # the library builds for the browser (the viewer's worker), the kernel crates under it too
       - run: rustup target add wasm32-unknown-unknown && cargo build --manifest-path crates/scx-lab/Cargo.toml --lib --target wasm32-unknown-unknown
+      - name: Seal the build directory
+        if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
+        run: cargo xtask warm-target seal --target crates/scx-lab/target
 
   # The case lab's solidcore comparison (PF5730): its own workspace, which links the pin. Apart from
   # the lab job, so the lab's own build never needs the pin; on lab branches and the gates only.
   lab-pin:
     needs: gate
-    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/heads/ci/gate-') || contains(github.ref, 'lab') || contains(github.head_ref, 'lab')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' && (startsWith(github.ref, 'refs/heads/ci/gate-') || contains(github.ref, 'lab') || contains(github.head_ref, 'lab')) }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -339,12 +409,13 @@ jobs:
       - run: cargo clippy --manifest-path crates/scx-lab-pin/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path crates/scx-lab-pin/Cargo.toml
 
-  # The case lab's viewer (PF5719, crates/scx-lab-view, its own workspace): clippy natively and
-  # for the browser, and its tests (a case built and meshed for drawing). Beside the lab job, on
-  # the same runs.
+  # The case lab's viewer (PF5719, crates/scx-lab-view, its own workspace): clippy natively, for
+  # the browser and for Windows, its tests (a case built and meshed for drawing), and the browser
+  # build (both binaries trunk bundles, from the crate's directory so its .cargo/config.toml
+  # applies). Beside the lab job, on the same runs; in the light lanes whenever `view` says so.
   lab-view:
     needs: gate
-    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || contains(github.ref, 'lab') || contains(github.head_ref, 'lab')) }}
+    if: ${{ !cancelled() && ((needs.gate.outputs.light != 'true' && (github.ref == 'refs/heads/main' || contains(github.ref, 'lab') || contains(github.head_ref, 'lab'))) || needs.gate.outputs.view == 'true') }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
     steps:
@@ -352,17 +423,53 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/scx-lab-view
-          shared-key: lab-view
+          shared-key: lab-view-registry
+          cache-targets: ${{ vars.CI_RUNNER != '' }} # on Blacksmith, target/ is the build disk below
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # target/ from main's last run of this job (docs/02-testing.md 8.10, as `tests`): the kernel
+      # crates it builds as path dependencies rebuild only where their files differ from main's.
+      - name: Key of the build disk
+        id: disk
+        if: vars.CI_RUNNER == ''
+        run: echo "key=${{ github.repository }}-target-lab-view-$(sha256sum rust-toolchain.toml | cut -c1-12)-$(sed -n '/^\[profile/,$p' crates/scx-lab-view/Cargo.toml | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
+      - name: Mount the build directory
+        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        if: vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          key: ${{ steps.disk.outputs.key }}
+          path: ${{ github.workspace }}/crates/scx-lab-view/target
+          commit: ${{ github.ref == 'refs/heads/main' && 'on-change' || 'false' }}
+      - name: Mark what changed since the disk's tree
+        if: vars.CI_RUNNER == ''
+        run: cargo xtask warm-target prepare --target crates/scx-lab-view/target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
       - run: cargo clippy --manifest-path crates/scx-lab-view/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path crates/scx-lab-view/Cargo.toml
       - run: rustup target add wasm32-unknown-unknown && cargo clippy --manifest-path crates/scx-lab-view/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+      - name: The browser build
+        working-directory: crates/scx-lab-view
+        run: cargo build --bins --target wasm32-unknown-unknown
       # the viewer's Windows build (PF5765): its Windows-only code checked here
       - run: rustup target add x86_64-pc-windows-gnu && cargo clippy --manifest-path crates/scx-lab-view/Cargo.toml --target x86_64-pc-windows-gnu -- -D warnings
+      - name: Seal the build directory
+        if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
+        run: cargo xtask warm-target seal --target crates/scx-lab-view/target
+
+  # The light lanes' share of `lint` (`cargo xtask lint-static`: conflicts, rustfmt over the crates
+  # outside the workspace, layers, their lints, headers, the source lints), without the kernel's fmt
+  # and clippy, which a light change cannot touch. Its name carries the lane, for the CI record.
+  lint-static:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.light == 'true' }}
+    name: lint-static (${{ needs.gate.outputs.lane }})
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo xtask lint-static
 
   fast:
     needs: gate
-    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || contains(github.ref, 'fast-mode')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' && (github.ref == 'refs/heads/main' || contains(github.ref, 'fast-mode')) }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -400,7 +507,7 @@ jobs:
   # `difftest`'s build disk and never writes it.
   sample-census:
     needs: gate
-    if: ${{ !cancelled() && contains(github.ref, 'sample-census') }}
+    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' && contains(github.ref, 'sample-census') }}
     continue-on-error: true
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
