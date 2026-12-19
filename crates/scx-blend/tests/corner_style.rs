@@ -7,9 +7,9 @@
 //!   survey, `coord/pictures/PF5500`).
 //! - `Setback` sets every corner of two or more rounds back and fills it with one patch: the
 //!   ball, the suitcase, the turn of two rounds about a sharp edge (either convexity), the
-//!   ridge apex. Each builds a solid Full finds nothing in (the ball, the suitcase and the
-//!   apex Full clean; each turn, its sharp edge ending in a cusp at the patch, leaves one
-//!   surface intersection undecided, `SsiRefused`, so it is not claimed Full clean), and is
+//!   ridge apex. Each builds a solid Full finds nothing in (the ball, the suitcase, the
+//!   swept turn and the apex Full clean; the cube's turn leaves one surface intersection
+//!   undecided, `SsiRefused`, at the sharp edge's cusp), and is
 //!   tangent (G1) across every edge between a round and the patch; the rounds outside the
 //!   corner's setback cube are the straight rounds' closed form, so the corner alone holds
 //!   the difference. Rounds of both convexities keep Auto's two passes under `Setback`. A
@@ -162,9 +162,8 @@ fn full_clean(b: &Brep, what: &str) {
     assert!(found.is_clean(), "{what}: {found:?}");
 }
 
-/// Full finds nothing and the body is a solid, but not Full clean: it leaves `undecided`
-/// surface intersections it could not resolve (`SsiRefused`) open, as at the cusp where a
-/// sharp edge set back ends in the patch (main's asked setback at a turn leaves the same).
+/// Full finds a solid with no defects and exactly the given number of unresolved
+/// surface intersections (`SsiRefused`).
 fn full_no_findings(b: &Brep, undecided: usize, what: &str) {
     let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
     assert!(
@@ -634,7 +633,7 @@ fn a_mitre_first_turn_is_set_back_as_auto() {
 }
 
 /// The L prism's top rounds turning about its concave upright (Auto's swept horn torus), set
-/// back (one intersection at the upright's cusp left undecided by Full, not Full clean).
+/// back. Full decides the cylinder and the patch beside the upright's cusp.
 #[test]
 fn a_swept_turn_set_back_is_one_tangent_patch() {
     let l = prism(
@@ -656,7 +655,7 @@ fn a_swept_turn_set_back_is_one_tangent_patch() {
     let got = blended(&l, &edges, &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
     assert!(!got.fills.is_empty(), "no fill");
-    full_no_findings(b, 1, "swept turn");
+    full_no_findings(b, 0, "swept turn");
     g1_across(&got, 4, 1, "swept turn");
 }
 

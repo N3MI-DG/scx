@@ -5938,7 +5938,7 @@ fn shadow_distance(
 /// The certified Bézier patches of `n` over `b` as hulls: one for each knot-span rectangle
 /// that meets `b` in a rectangle, clipped to `b` ([`scx_nurbs_surface::bezier::patch_on`]);
 /// `None` where none does or one cannot be read.
-fn hulls_over(
+pub(super) fn hulls_over(
     n: &scx_nurbs_surface::NurbsSurface<3>,
     b: Extent2d,
 ) -> Option<Vec<scx_nurbs_surface::hull::Hull>> {
