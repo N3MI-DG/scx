@@ -42,12 +42,13 @@
 //! Left to later slices of row PF4563: the coincidence check inside a pair
 //! (`simple_coincidence_checker`), the extra tangent guess (`find_additional_cc_tangent_guess`),
 //! the end test's low-degree tangent case, the analytic replacement of NURBS curves that are
-//! lines or arcs (`CreateAnalyticCurve`), the pin's polar box for the coincidence split (here
-//! the tangents' turn at six points), its seam test when merging split parts (here equal
-//! meetings are given once; the parts are joined as the pin joins them), and the passes [`combine`] leaves out.
+//! lines or arcs (`CreateAnalyticCurve`), the coincidence check's seam test when merging split
+//! parts (here equal meetings are given once; the parts are joined as the pin joins them), and
+//! the passes [`combine`] leaves out.
 
 mod combine;
 mod newton;
+mod polar;
 
 use scx_algo::geom::line::line_line_closest_point;
 use scx_algo::global_solve::{Accumulator, Join as Joined, Operation, SolveOptions};
@@ -685,6 +686,27 @@ fn split_in_three(x: Extent1d) -> [Option<Extent1d>; 3] {
     ]
 }
 
+/// The pieces the pin's coincidence check cuts `curve` over `over` into before it drops their
+/// ends on the other curve: `over` cut in three ([`split_in_three`]) while a piece is closed
+/// or turns half a turn or more ([`split_needed`] at `tol`), in order. `None` past the pin's
+/// deepest split ([`MAX_COINCIDENCE_DEPTH`]), where the pin refuses the call.
+pub(super) fn coincidence_pieces(curve: &Curve, over: Extent1d, tol: f64) -> Option<Vec<Extent1d>> {
+    let mut out = Vec::new();
+    let mut stack = vec![(over, 0_usize)];
+    while let Some((piece, depth)) = stack.pop() {
+        if depth > MAX_COINCIDENCE_DEPTH {
+            return None;
+        }
+        match split_in_three(piece) {
+            [Some(a), Some(b), Some(c)] if split_needed(curve, piece, tol) => {
+                stack.extend([(c, depth + 1), (b, depth + 1), (a, depth + 1)]);
+            }
+            _ => out.push(piece),
+        }
+    }
+    Some(out)
+}
+
 /// The ranges the general solve looks over once the coincident `ranges` are taken off their
 /// ends (the pin's interval trim after its coincidence check); `None` where a range holds all
 /// of either curve's range. The pin trims its first interval where a range ends its second
@@ -736,9 +758,8 @@ fn hull_box(curve: &Curve, over: Extent1d) -> Option<Extent3d> {
 }
 
 /// Whether `curve` over `over` is closed (the pin's `is_closed`: its ends within `tol`, its
-/// middle further), or turns through half a turn or more (the pin reads its tangents' polar
-/// box over five spans; here the angles between its tangents at the six ends of those spans,
-/// added): the pin's `is_split_needed`.
+/// middle further), or turns through half a turn (the pin's polar box of its tangents at the
+/// middle, the ends and the quarters: [`polar::turns_half`]): the pin's `is_split_needed`.
 fn split_needed(curve: &Curve, over: Extent1d, tol: f64) -> bool {
     let (p, q) = (curve.point(over.min()), curve.point(over.max()));
     if p.distance(q) < tol && p.distance(curve.point(over.mid())) > tol {
@@ -747,15 +768,7 @@ fn split_needed(curve: &Curve, over: Extent1d, tol: f64) -> bool {
     if over.length() <= ZONE_TOL_3D / 10.0 {
         return false;
     }
-    let d = |t: f64| curve.jet::<1>(t, Approach::Above).d[0];
-    let mut turn = 0.0;
-    let mut last = d(over.min());
-    for k in 1..=5_u32 {
-        let next = d(over.evaluate(f64::from(k) / 5.0));
-        turn += angle_deg(last, next);
-        last = next;
-    }
-    turn >= 180.0 - EFF_ZERO.to_degrees()
+    polar::turns_half(curve, over)
 }
 
 /// The pin's zone tolerance (`ZONE_TOL_3D`): an interval no longer than a tenth of it is not

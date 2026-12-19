@@ -561,6 +561,194 @@ fn sides_parting_slowly_from_a_shared_corner_do_not_overlap_but_coinciding_ones_
     );
 }
 
+/// Row PF5853 / the pin's `assert_test_surface6`: two sides that meet at both ends and part
+/// between them at a small angle, as the two rails of a round between two cylinder walls
+/// that touch at both of its vanishing ends (`u = 0` the line `y = 0`, `u = 1` the arc
+/// `y = x (1 - x) / 20`, parting at a slope of 1/20 from each end, in quadratic pieces of
+/// 1e-4 next to each end). The pin's range is the whole sides, which part, so it flags
+/// nothing; each end piece lies wholly within the tolerance (2e-5: its far end 5e-6 off),
+/// so piece by piece at the tolerance the sides "overlap" where they only meet. Sides that
+/// meet at both ends and coincide over a stretch are still flagged.
+#[test]
+fn sides_meeting_at_both_ends_and_parting_between_do_not_overlap_but_coinciding_ones_do() {
+    use scx_curve::Curve;
+    use scx_curve::proximity::Overlap;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    let knots = [
+        0.0,
+        0.0,
+        0.0,
+        1e-4,
+        2e-4,
+        0.5,
+        1.0 - 2e-4,
+        1.0 - 1e-4,
+        1.0,
+        1.0,
+        1.0,
+    ];
+    // a quadratic's control points on these knots are its blossom at `(t_{j+1}, t_{j+2})`:
+    // `x = (t1 + t2) / 2`, and `x (1 - x)` gives `(t1 + t2) / 2 - t1 t2`
+    let s = surface(clamped(1, &[]), clamped(2, &knots[3..8]), |i, j| {
+        let (t1, t2) = (knots[j + 1], knots[j + 2]);
+        let x = 0.5 * (t1 + t2);
+        let y = if i == 0 { 0.0 } else { (x - t1 * t2) / 20.0 };
+        [x, y, 0.0]
+    });
+    for (v, gap) in [(1e-4, 4.9995e-6), (0.5, 0.0125), (1.0 - 1e-4, 4.9995e-6)] {
+        let a = s.point([0.0, v], [Approach::Above; 2]).unwrap();
+        let b = s.point([1.0, v], [Approach::Above; 2]).unwrap();
+        assert!((b[1] - a[1] - gap).abs() < 1e-15, "v {v}");
+    }
+    // the end pieces run together at the tolerance (the old piece-by-piece reading)
+    let side = |u: f64| Curve::Nurbs(std::sync::Arc::new(s.iso(ParamAxis::U, u).unwrap()));
+    let (first, second) = (side(0.0), side(1.0));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    for (lo, hi) in [(0.0, 1e-4), (1.0 - 1e-4, 1.0)] {
+        let piece = Extent1d::new(lo, hi).unwrap();
+        let near = first.proved_overlap(
+            &piece,
+            &second,
+            &piece,
+            crate::health::SECTION_TOL,
+            &mut budget,
+            &stop,
+        );
+        assert!(matches!(near, Ok(Overlap::Proved(_))), "{lo}: {near:?}");
+    }
+    assert_eq!(super::base::sides_overlap(&s), None);
+    assert!(
+        !nurbs_health(&s)
+            .flaws
+            .iter()
+            .any(|f| matches!(f, Flaw::SidesOverlap { .. }))
+    );
+    // the same on sides that turn a half turn, which the pin cuts in three: two half
+    // circles from (1, 0, 0) to (-1, 0, 0), the second turned 1/20 rad about the x axis
+    // (the rails of the round on two equal cylinders that touch), knots at 1e-4 and 2e-4
+    // from each end
+    let tilt = 0.05_f64;
+    let (c, sn, w) = (
+        scx_num::fmath::cos(tilt),
+        scx_num::fmath::sin(tilt),
+        core::f64::consts::FRAC_1_SQRT_2,
+    );
+    let arc = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0]];
+    let half = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let points = (0..2)
+        .flat_map(|i| {
+            arc.iter().map(move |&[x, y]| {
+                if i == 0 {
+                    [x, y, 0.0]
+                } else {
+                    [x, y * c, y * sn]
+                }
+            })
+        })
+        .collect();
+    let weights = [1.0, w, 1.0, w, 1.0];
+    let mut halves = NurbsSurface::new(
+        clamped(1, &[]),
+        half,
+        Net::new(2, 5, points).unwrap(),
+        Some(
+            Net::new(
+                2,
+                5,
+                weights.iter().chain(weights.iter()).copied().collect(),
+            )
+            .unwrap(),
+        ),
+    )
+    .unwrap();
+    for t in [1e-4, 2e-4, 1.0 - 2e-4, 1.0 - 1e-4] {
+        halves = halves.insert_knot(ParamAxis::V, t, 1).unwrap();
+    }
+    let side = |u: f64| Curve::Nurbs(std::sync::Arc::new(halves.iso(ParamAxis::U, u).unwrap()));
+    let (first, second) = (side(0.0), side(1.0));
+    for (lo, hi) in [(0.0, 1e-4), (1.0 - 1e-4, 1.0)] {
+        let piece = Extent1d::new(lo, hi).unwrap();
+        let near = first.proved_overlap(
+            &piece,
+            &second,
+            &piece,
+            crate::health::SECTION_TOL,
+            &mut budget,
+            &stop,
+        );
+        assert!(matches!(near, Ok(Overlap::Proved(_))), "{lo}: {near:?}");
+    }
+    assert_eq!(super::base::sides_overlap(&halves), None);
+    // sides that meet at both ends and coincide over the first quarter (`y = 0` for `x` in
+    // `[0, 1/4]`) before parting are flagged
+    let ys = [0.0, 0.0, 1e-2, 1e-2, 0.0];
+    let shared = surface(clamped(1, &[]), clamped(1, &[0.25, 0.5, 0.75]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let x = j as f64 / 4.0;
+        [x, if i == 0 { 0.0 } else { ys[j] }, 0.0]
+    });
+    assert_eq!(
+        super::base::sides_overlap(&shared),
+        Some(Flaw::SidesOverlap { axis: ParamAxis::U })
+    );
+}
+
+/// Row PF5853 round 2 (review 1218zzHQ): sides that turn back on themselves at a quarter and
+/// lie a constant `g` apart over `[0.375, 0.625]`. The pin's split test (`is_split_needed`)
+/// reads its tangents' polar box about the middle tangent: at `v = 0.25` the sides run back
+/// along `-x`, the box is unbounded and the sides are cut in three (at 3/8 and 5/8), so the
+/// middle pieces' ends drop onto each other and the run between is checked at the section
+/// tolerance (2e-5). The pin (6b3886e7c2, `global_coincidence_checker`) reports that range on
+/// both sides for `g` = 0 and 1e-5 and nothing for 3e-5. A turn added over fifth steps never
+/// sees the reversal, keeps the sides whole, and their own ends are too far apart to drop.
+#[test]
+fn sides_turning_back_at_a_quarter_are_cut_in_three_as_the_pin_cuts_them() {
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
+    const X: [f64; 13] = [
+        0.0, 0.1, 0.2, 0.22, 0.18, 0.16, 0.17, 0.22, 0.26, 0.4, 0.54, 0.7, 0.9,
+    ];
+    const Y: [f64; 13] = [
+        0.0, 0.0, 0.0, 0.02, 0.02, 0.02, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04,
+    ];
+    let net = |g: f64| {
+        let z = [
+            0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.002, g, g, g, 0.002, 0.01,
+        ];
+        let v = clamped(
+            2,
+            &[
+                0.205, 0.215, 0.23, 0.27, 0.28, 0.29, 0.35, 0.375, 0.625, 0.65,
+            ],
+        );
+        #[allow(clippy::cast_precision_loss)]
+        surface(clamped(1, &[]), v, |i, j| [X[j], Y[j], i as f64 * z[j]])
+    };
+    for (g, flagged) in [(0.0, true), (1e-5, true), (3e-5, false)] {
+        let s = net(g);
+        // the gap over the middle third is `g` throughout
+        for v in [0.375, 0.5, 0.625] {
+            let a = s.point([0.0, v], [Approach::Above; 2]).unwrap();
+            let b = s.point([1.0, v], [Approach::Above; 2]).unwrap();
+            assert!(((b[2] - a[2]) - g).abs() < 1e-15, "g {g} v {v}");
+        }
+        let side = Curve::Nurbs(std::sync::Arc::new(s.iso(ParamAxis::U, 0.0).unwrap()));
+        let pieces = side
+            .coincidence_pieces(Extent1d::new(0.0, 1.0).unwrap(), crate::health::SECTION_TOL)
+            .unwrap();
+        assert!(
+            pieces.iter().any(|p| p.min() == 0.375 && p.max() == 0.625),
+            "g {g}: {pieces:?}"
+        );
+        assert_eq!(
+            super::base::sides_overlap(&s),
+            flagged.then_some(Flaw::SidesOverlap { axis: ParamAxis::U }),
+            "g {g}"
+        );
+    }
+}
+
 /// The pin's #32401 (`small_square_planes_are_checked_for_point_size_in_model_units`): point
 /// size is measured in model units, `NET_TOL` = 1e-6 mm. A flat square 0.00005 mm across (the
 /// small cap a taper leaves) is no point; one 0.0000005 mm across, all of whose net lies within
