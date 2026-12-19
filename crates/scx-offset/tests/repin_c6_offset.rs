@@ -9,9 +9,10 @@
 
 use core::f64::consts::PI;
 
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::{Motion, move_faces};
 use scx_mass::{RelAccuracy, volume};
@@ -19,8 +20,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::{Join, offset_faces, shell};
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -501,4 +503,357 @@ fn a_top_moves_down_beside_a_tangent_ring_groove() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The edge of `b` nearest `q` (the nearest of 1000 points along each; `q` lies on one edge,
+/// the pin's pick).
+fn edge_at(b: &Brep, q: [f64; 3]) -> EdgeId {
+    let q = Point3::new(q[0], q[1], q[2]);
+    let mut best = (f64::INFINITY, None);
+    for e in b.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let d = (0..=1000)
+                .map(|i| {
+                    let t = interval.min() + interval.length() * f64::from(i) / 1000.0;
+                    (curve.point(t) - q).length()
+                })
+                .fold(f64::INFINITY, f64::min);
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(
+        best.0 < 1e-6 * (1.0 + q.x.abs() + q.y.abs() + q.z.abs()),
+        "no edge through {q:?}: {}",
+        best.0
+    );
+    best.1.unwrap()
+}
+
+fn blended(b: &Brep, edges: Vec<EdgeId>, size: Size, section: Section) -> Result<Brep, String> {
+    let asks = [BlendAsk {
+        edges,
+        size,
+        section,
+    }];
+    with_cx(|cx| blend(b, &asks, cx))
+        .map(|done| done.done.body)
+        .map_err(|e| format!("{e:?}"))
+}
+
+fn round(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Brep {
+    blended(b, edges, Size::Radius(mm(r)), Section::Circle).unwrap()
+}
+
+fn shelled(b: &Brep, open: &[FaceId], t: f64) -> Result<Brep, scx_offset::OffsetError> {
+    with_cx(|cx| shell(b, open, mm(-t), Join::Extend, cx)).map(|done| done.body)
+}
+
+/// #32663 (`a_block_rounded_by_a_ball_shells_open_at_its_top_past_the_wall_its_sides_meet_at`,
+/// solidcraft#31742): the 60 x 40 x 25 block with its upright edges rounded off by a ball about
+/// its centre, shelled inward open at its top; the pin's volumes (Simpson's rule over 200 000
+/// slices of the block and ball each moved in by the wall).
+#[test]
+fn a_block_rounded_by_a_ball_shells_open_at_its_top() {
+    let mut wrong = Vec::new();
+    for (radius, wall, want) in [
+        (35.95, 1.0, 7036.602915),
+        (36.0, 0.5, 3588.964138),
+        (36.0, 1.0, 7040.771951),
+        (36.0, 2.0, 13536.816912),
+    ] {
+        let b = op(
+            &block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
+            &sphere([0.0, 0.0, 12.5], radius),
+            BooleanOp::Intersect,
+        );
+        let top = flat_through(&b, [0.0, 0.0, 25.0], [0.0, 0.0, 1.0]);
+        match shelled(&b, &[top], wall) {
+            Ok(got) => {
+                let (v, k) = (vol(&got), class(&got));
+                if k != Class::Solid || rel(v, want) > 1e-8 {
+                    wrong.push(format!("ball {radius} wall {wall}: {k:?} {v} vs {want}"));
+                }
+            }
+            Err(e) => wrong.push(format!("ball {radius} wall {wall}: {e:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A `l x w x h` box about the z axis, its uprights rounded `r` and its bottom loop chamfered
+/// `d` (the pin's `chamfered_tray`).
+fn chamfered_tray(l: f64, w: f64, h: f64, r: f64, d: f64) -> Result<Brep, String> {
+    let (x, y) = (l / 2.0, w / 2.0);
+    let b = block([-x, -y, 0.0], [l, w, h]);
+    let uprights = [[-x, -y], [x, -y], [x, y], [-x, y]].map(|[a, c]| edge_at(&b, [a, c, h / 2.0]));
+    let b = blended(&b, uprights.to_vec(), Size::Radius(mm(r)), Section::Circle)?;
+    let bottom: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => [interval.min(), interval.max()]
+                .iter()
+                .all(|&t| curve.point(t).z.abs() < 1e-9),
+            _ => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(bottom.len(), 8, "the bottom's four lines and four arcs");
+    blended(
+        &b,
+        bottom,
+        Size::Chamfer(Chamfer::Equal(mm(d))),
+        Section::Chord,
+    )
+}
+
+/// The volume of [`chamfered_tray`] (the pin's `chamfered_tray_volume`).
+fn chamfered_tray_volume(l: f64, w: f64, h: f64, r: f64, d: f64) -> f64 {
+    let k = 4.0 - PI;
+    let rim = r - r.min(d);
+    (l * w - k * r * r) * (h - d) + l * w * d - (l + w) * d * d + 4.0 / 3.0 * d * d * d
+        - k * (r * r * r - rim * rim * rim) / 3.0
+}
+
+/// #32420 (`a_tray_shells_where_its_corner_cones_rim_moves_past_the_axis`, solidcraft#31521):
+/// the 60 x 40 x 20 tray whose bottom chamfer nearly reaches its corner radius, shelled `t`
+/// inward open at its top or closed: the hollow is the tray of the walls moved in by `t`.
+#[test]
+fn a_chamfered_tray_shells_where_its_corner_cones_rim_moves_past_the_axis() {
+    let (l, w, h) = (60.0, 40.0, 20.0);
+    let cases = [
+        (4.0, 3.0, 1.0),
+        (4.0, 3.0, 1.5),
+        (4.0, 3.0, 1.7),
+        (4.0, 3.0, 1.9),
+        (4.0, 3.0, 2.0),
+        (4.0, 3.0, 2.3),
+        (4.0, 3.3, 0.5),
+        (4.0, 3.3, 1.0),
+        (4.0, 3.3, 1.6),
+        (4.0, 3.5, 0.5),
+        (4.0, 3.5, 0.8),
+        (4.0, 3.5, 1.0),
+        (4.0, 3.5, 1.1),
+        (4.0, 3.9, 0.1),
+        (4.0, 3.9, 0.2),
+        (2.0, 1.5, 0.5),
+        (2.0, 1.5, 1.0),
+    ];
+    let mut wrong = Vec::new();
+    for (r, d, t) in cases {
+        let b = match chamfered_tray(l, w, h, r, d) {
+            Ok(b) => b,
+            Err(e) => {
+                wrong.push(format!("r {r} d {d}: tray: {e}"));
+                continue;
+            }
+        };
+        let outer = chamfered_tray_volume(l, w, h, r, d);
+        assert!(
+            rel(vol(&b), outer) < 1e-9,
+            "r {r} d {d}: {} vs {outer}",
+            vol(&b)
+        );
+        let top = flat_through(&b, [0.0, 0.0, h], [0.0, 0.0, 1.0]);
+        for open in [true, false] {
+            let floor = if open { t } else { 2.0 * t };
+            let cavity = chamfered_tray_volume(
+                l - 2.0 * t,
+                w - 2.0 * t,
+                h - floor,
+                r - t,
+                d - (2.0 - core::f64::consts::SQRT_2) * t,
+            );
+            let opened = if open { vec![top] } else { Vec::new() };
+            match shelled(&b, &opened, t) {
+                Ok(got) => {
+                    let (v, k) = (vol(&got), class(&got));
+                    if k != Class::Solid || rel(v, outer - cavity) >= 1e-9 {
+                        wrong.push(format!(
+                            "r {r} d {d} t {t} open {open}: {k:?} {v} vs {}",
+                            outer - cavity
+                        ));
+                    }
+                }
+                Err(e) => wrong.push(format!("r {r} d {d} t {t} open {open}: {e:?}")),
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {}: {wrong:#?}",
+        wrong.len(),
+        2 * cases.len()
+    );
+}
+
+/// #32419 (`issue_32347_shell_chamfered_cylinder_far_from_origin`): a cylinder r 20s, h 30s,
+/// its top rim chamfered 3s across the top and 4s down the side, shelled `t` inward open at its
+/// bottom, at the origin and far from it, at scales 0.01, 1 and 1000; the closed form is the
+/// chamfered cylinder less its inset by `t` (the inner chamfer gone once `t >= 6s`).
+#[test]
+fn a_chamfered_cylinder_shells_far_from_the_origin() {
+    let exact = |s: f64, t: f64| {
+        let (r, h, d1, d2) = (20.0 * s, 30.0 * s, 3.0 * s, 4.0 * s);
+        let top = r - d1;
+        let outer = PI * r * r * (h - d2) + (PI * d2 / 3.0) * (r * r + r * top + top * top);
+        let (ri, zi) = (r - t, h - t);
+        let inner = if t >= 6.0 * s {
+            PI * ri * ri * zi
+        } else {
+            let hyp = d1.hypot(d2);
+            let top_in = r - d1 + (d1 - hyp) * t / d2;
+            let side_in = h - d2 + (d2 - hyp) * t / d1;
+            let d2_in = zi - side_in;
+            PI * ri * ri * side_in + (PI * d2_in / 3.0) * (ri * ri + ri * top_in + top_in * top_in)
+        };
+        outer - inner
+    };
+    assert!((exact(1.0, 6.0) - 7068.0 * PI).abs() < 1e-10);
+    let far = [100_000.0, -200_000.0, 50_000.0];
+    let cases: [(&str, [f64; 3], f64, &[f64]); 5] = [
+        ("s=1 origin", [0.0; 3], 1.0, &[5.99998, 6.0, 6.00002, 6.5]),
+        (
+            "s=1 far",
+            far,
+            1.0,
+            &[5.99, 5.9999, 5.99998, 6.0, 6.00002, 6.5],
+        ),
+        (
+            "s=0.01 origin",
+            [0.0; 3],
+            0.01,
+            &[0.0599998, 0.06, 0.0600002, 0.065],
+        ),
+        (
+            "s=0.01 far",
+            far,
+            0.01,
+            &[
+                0.05, 0.0599, 0.05998, 0.05999, 0.0599998, 0.06, 0.0600002, 0.06002, 0.065,
+            ],
+        ),
+        (
+            "s=1000 far",
+            far,
+            1000.0,
+            &[
+                5999.98, 5999.99998, 6000.0, 6000.00002, 6000.01, 6010.0, 6500.0,
+            ],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    let mut n = 0;
+    for (label, base, s, ts) in cases {
+        let (r, h, d1, d2) = (20.0 * s, 30.0 * s, 3.0 * s, 4.0 * s);
+        let c = cylinder(base, r, h);
+        let rim = edge_at(&c, [base[0], base[1] + r, base[2] + h]);
+        let top = flat_through(&c, [base[0], base[1], base[2] + h], [0.0, 0.0, 1.0]);
+        let size = Size::Chamfer(Chamfer::Distances {
+            first: mm(d1),
+            second: mm(d2),
+            along: top,
+        });
+        let b = match blended(&c, vec![rim], size, Section::Chord) {
+            Ok(b) => b,
+            Err(e) => {
+                wrong.push(format!("{label}: chamfer: {e}"));
+                continue;
+            }
+        };
+        let bottom = flat_through(&b, base, [0.0, 0.0, 1.0]);
+        for &t in ts {
+            n += 1;
+            let want = exact(s, t);
+            match shelled(&b, &[bottom], t) {
+                Ok(got) => {
+                    let (v, k) = (vol(&got), class(&got));
+                    if k != Class::Solid || rel(v, want) > 1e-6 {
+                        wrong.push(format!("{label} t {t}: {k:?} {v} vs {want}"));
+                    }
+                }
+                Err(e) => wrong.push(format!("{label} t {t}: {e:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
+}
+
+/// #32726 (`issue_32553_shell_slot_floor_just_past_round_inset`): a 60 x 40 x 12 plate, its
+/// uprights rounded 8 and its bottom loop rounded `r`, a 15 wide slot cut down to `h` at its
+/// front, shelled `t` inward open at its top, for walls just past `h - t = r` where the moved
+/// slot floor cuts into the moved bottom round; the pin's closed form.
+#[test]
+fn a_slotted_rounded_plate_shells_just_past_the_round_inset() {
+    let (l, w, hb, rc) = (60.0, 40.0, 12.0_f64, 8.0);
+    let exact = |r: f64, h: f64, t: f64| {
+        let loop_round = |len: f64, wid: f64, c: f64, b: f64| {
+            let straight = 2.0 * (len - 2.0 * c) + 2.0 * (wid - 2.0 * c);
+            (1.0 - 0.25 * PI) * b * b * straight
+                + PI * b * b * ((2.0 - 0.5 * PI) * c - (5.0 / 3.0 - 0.5 * PI) * b)
+        };
+        let outer = l * w * hb
+            - (4.0 - PI) * rc * rc * hb
+            - loop_round(l, w, rc, r)
+            - 15.0 * 8.0 * (hb - h);
+        let (li, wi, hi, rci, ri) = (l - 2.0 * t, w - 2.0 * t, hb - t, rc - t, r - t);
+        let dz = (r - (h - t)).max(0.0);
+        let overlap = if dz > 0.0 {
+            let sq = (ri * ri - dz * dz).sqrt();
+            ri * dz - 0.5 * (dz * sq + ri * ri * (dz / ri).asin())
+        } else {
+            0.0
+        };
+        let slot_in = (15.0 + 2.0 * t) * 8.0 * (hb - (h - t)) - overlap * (15.0 + 2.0 * t);
+        outer - (li * wi * hi - (4.0 - PI) * rci * rci * hi - loop_round(li, wi, rci, ri) - slot_in)
+    };
+    assert!((exact(4.0, 6.0, 2.01) - 8350.6714).abs() < 1e-3);
+    let k = rc * (1.0 - core::f64::consts::FRAC_1_SQRT_2);
+    let mut wrong = Vec::new();
+    let mut n = 0;
+    for (r, h, walls) in [
+        (3.5, 5.5, &[2.0, 2.008, 2.009, 2.012][..]),
+        (4.0, 6.0, &[2.0, 2.009, 2.0095, 2.01, 2.0105, 2.011][..]),
+        (4.5, 6.5, &[2.0, 2.0105, 2.011, 2.012, 2.014][..]),
+        (5.0, 7.0, &[2.0, 2.011, 2.012, 2.014][..]),
+    ] {
+        let plate = block([-30.0, -20.0, 0.0], [l, w, hb]);
+        let uprights = [[-30.0, -20.0], [-30.0, 20.0], [30.0, -20.0], [30.0, 20.0]]
+            .map(|[x, y]| edge_at(&plate, [x, y, 6.0]));
+        let plate = round(&plate, uprights.to_vec(), rc);
+        let bottom = [
+            [0.0, -20.0],
+            [0.0, 20.0],
+            [-30.0, 0.0],
+            [30.0, 0.0],
+            [-30.0 + k, -20.0 + k],
+            [30.0 - k, -20.0 + k],
+            [-30.0 + k, 20.0 - k],
+            [30.0 - k, 20.0 - k],
+        ]
+        .map(|[x, y]| edge_at(&plate, [x, y, 0.0]));
+        let plate = round(&plate, bottom.to_vec(), r);
+        let b = op(
+            &plate,
+            &block([-7.5, -24.0, h], [15.0, 12.0, 7.0]),
+            BooleanOp::Subtract,
+        );
+        let top = flat_through(&b, [20.0, 10.0, 12.0], [0.0, 0.0, 1.0]);
+        for &t in walls {
+            n += 1;
+            let want = exact(r, h, t);
+            match shelled(&b, &[top], t) {
+                Ok(got) => {
+                    let (v, c) = (vol(&got), class(&got));
+                    if c != Class::Solid || rel(v, want) > 1e-5 {
+                        wrong.push(format!("r {r} h {h} t {t}: {c:?} {v} vs {want}"));
+                    }
+                }
+                Err(e) => wrong.push(format!("r {r} h {h} t {t}: {e:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
 }
