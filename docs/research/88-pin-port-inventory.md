@@ -139780,3 +139780,49 @@ vertex where its round ends.
 - sampled: none (both modules prove nothing themselves: a direction's gap is proved by the caller's slack, the feet
   only guide). retries: none. slow-downs: none (new code no op calls yet).
 - pin-shape: the GJK search and the Newton foot are the pin's.
+
+## PF5797 as built (12-19, area-torus-tangent-2): the other tangent pairs (cone, torus-torus, leaning plane-torus)
+
+Pin route (probe at `a04dce878a`, every UpstreamFixes flag on; `boolean_with_options` with the merge options of the
+PF5775 test), evaluated and not ported: the pin builds every probed case, with no refusal, so no typed refusal was
+added.
+- Cone (a frustum lying on a block's bottom along a generator, dz 0, +-1e-6, 3e-6): the cavity kept whole touching
+  the bottom, 3801.032465273, edges of two fins. scx before: a four-fin edge along the generator at every dz (broken
+  under `Contacts::Refused`).
+- Leaning plane-torus (lean 3e-7 to 1e-2 rad, dz 0, +-1e-6): the ring cut whole, 7766.299449864, seven faces. scx
+  before: opened (lean under half the zone, PF5775), refused `ThinnerThanResolution` from half the zone to the zone,
+  cut whole past it.
+- Torus-torus: stacked rings keep a four-fin circle in both (11932.598899728; the union 2467.401100272); side by side
+  the pin leaves three-fin edges (Level 2 fails), scx four fins, or `ThinnerThanResolution` at +1e-6.
+
+Built in scx's shape (one behaviour per op: the mouth route of PF2786/PF5775, no layered route):
+- `scx_ssi::analytic::section::mouth::cone`: a cone whose generator nearest the plane runs along it within the
+  tolerance and past `-zone`, its lean over the face under half the zone: the mouth is the cone's section by the plane
+  moved the zone less the lean toward its nappe, a parabola (the `section::cone` formulas), its vertex off the face.
+  `parabola_off` bounds each arm's distance from the plane (quadratic coefficients first, then the span) and from the
+  cone (the quartic residual `|w|^2 - (1 + k^2)(u.w)^2`, coefficients first, over a lower bound on the height above
+  the apex), in intervals.
+- `clip::Shape::curve`: a parabola's frame from its axes' directions (a mouth's focal length is about the zone, and
+  the product of the axes' lengths was too small to give a normal).
+- `section::torus`: a tube's top or bottom is read as a circle only where its lean is under half the zone (what its
+  mouth needs); past that, under the tolerance, it reads on as the leaning plane (one touch), as past the tolerance.
+- `scx_boolean::mouth`: the plane-cone pair in `plane_and_quadric`, its `outward` (away from the axis), parabolas in
+  `mouth_on_faces`, and `exact_generator_touch` for ruling B (the circle at each end of the face within rounding of
+  the plane: the generator lies in it).
+- Torus-torus: no mouth, as two parallel bores keep their wall (PF3319); the decision is in the hand-back.
+- PF5798 follow-ups in `sc_repin_c17_booleans.rs`: the Opened bound finite, positive and under the box bottom's area
+  times the zone; the x50 perimeter claim dropped; `exact_circle_touch` takes signed heights; t2's positive control
+  (`a_ring_tangent_to_a_blocks_bottom_keeps_a_sole_link_and_opens_a_bridged_wall`: a 3 thick block keeps the sole-link
+  four-fin circle at 0 and refuses at +-1e-6; an 8 thick block opens one record at all three).
+- Tests: `a_frustum_on_a_blocks_bottom_opens_along_its_lowest_generator`,
+  `a_ring_leaning_past_half_the_zone_under_a_blocks_bottom_is_cut_whole`,
+  `two_stacked_rings_in_a_block_keep_their_four_fin_circle`, `scx-ssi/tests/cone_mouth.rs`.
+- t2 zzFI: `exact_generator_touch` reads the cone's heights along its axis times its sense, so a mirrored
+  cone (sense and half-angle reversed) reads the same; regression
+  `a_frustum_reflected_keeps_the_same_sole_link_on_a_thin_blocks_bottom` (the 3 thick block [6,12]x[0,20]x[0,3],
+  the frustum as made and reflected in y = 10: four fins, no removal, the same volume; before, the reflected one
+  was refused `ThinnerThanResolution`).
+- sampled: none. retries: none. slow-downs: per plane-cone pair near a generator, one interval bound per arm (`//
+  perf:` with the other records). pin-shape: the pin's whole cavity touching the bottom along a generator is given
+  up for the mouth (docs/12, sixth input). Op cost: not measured (no corpus row for these cases; pin-cost.sh reads
+  corpus rows).

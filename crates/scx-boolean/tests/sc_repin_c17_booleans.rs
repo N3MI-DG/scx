@@ -317,10 +317,11 @@ fn box_less_tangent_torus(dz: f64) -> (scx_brep::op::Done<scx_boolean::NoItems>,
             .value;
             // How far the face's area may lie from its closed form: each edge lies within
             // its recorded accuracy of the exact curve, so it moves the boundary by at most
-            // the largest `d` and the area by at most `d` times the boundary's length, under
-            // 50 (two arcs of radius about 10 over at most a quarter turn, 15.7 each, and two
-            // tube sections on the box's sides, each under half the tube's turn, 7.9), as
-            // the pin test bounds its face; the area's own integration adds 1e-9.
+            // the largest `d` and the area by at most `d` times the boundary's length. That
+            // boundary is about 63.03 (the two mouth arcs and the tube's two sections on the
+            // box's sides, each nearly a whole turn of the tube across the box's faces), so
+            // 50 is a fixture target, as the pin test's, not a bound: the edges' accuracies
+            // leave the area far inside it. The area's own integration adds 1e-9.
             let d = f
                 .loops()
                 .flat_map(scx_brep::Loop::uses)
@@ -376,7 +377,17 @@ fn a_box_less_a_tangent_torus_opens_its_bottom_along_the_arc() {
                 .all(|r| r.how == scx_brep::op::Removal::Opened),
             "dz {dz}: {removed:?}"
         );
+        // Each record's bound is finite and positive (an infinite one would pass the loss
+        // check below), and together no more than the bottom's area times the zone, the most
+        // a strip of the bottom the zone thick can hold, plus rounding.
+        let zone = Document::default().resolution().zone().mm();
+        let cap = 7.5 * 7.5 * zone * (1.0 + 1e-9);
+        assert!(
+            removed.iter().all(|r| r.bound.is_finite() && r.bound > 0.0),
+            "dz {dz}: {removed:?}"
+        );
         let bound: f64 = removed.iter().map(|r| r.bound).sum();
+        assert!(bound <= cap, "dz {dz}: bound {bound} over {cap}");
         assert!(
             (lost - inside).abs() <= bound + 1e-9 * inside,
             "dz {dz}: lost {lost} against {inside}, bound {bound}"
@@ -384,6 +395,124 @@ fn a_box_less_a_tangent_torus_opens_its_bottom_along_the_arc() {
         assert!(
             (area - face).abs() <= slack,
             "dz {dz}: {area} vs {face}, slack {slack}"
+        );
+    }
+}
+
+/// The torus of radii 10 and 2.5 at (0, 0, 2.5 + dz), whole inside the block
+/// [-15, 15]^2 x [0, h] but for its top past `h`, cut from it; the edges' fin counts, the
+/// removal records and the volume lost.
+fn block_less_ring(
+    h: f64,
+    dz: f64,
+) -> Result<(Brep, usize, Vec<scx_brep::op::Removed>, f64), String> {
+    let doc = Document::default();
+    let up = |o: Point3| Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let block = made::block(
+        &up(Point3::new(-15.0, -15.0, 0.0)),
+        [mm(30.0), mm(30.0), mm(h)],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let torus = made::torus(
+        &up(Point3::new(0.0, 0.0, 2.5 + dz)),
+        mm(10.0),
+        mm(2.5),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done =
+        boolean(&block, &torus, BooleanOp::Subtract, &mut cx).map_err(|e| format!("{e:?}"))?;
+    let fins = done.body.edges().map(|e| e.fins().len()).max().unwrap_or(0);
+    let contacts = if fins > 2 {
+        scx_check::Contacts::Radial
+    } else {
+        scx_check::Contacts::Refused
+    };
+    scx_check::contract(&done.body, &mut cx, contacts)
+        .unwrap_or_else(|e| panic!("h {h} dz {dz} contract: {e:?}"));
+    let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found.is_clean(),
+        "h {h} dz {dz}: {:?} {:?}",
+        found.list,
+        found.undecided
+    );
+    let lost = volume(&block) - volume(&done.body);
+    let removed = done.body.removed().to_vec();
+    Ok((done.body, fins, removed, lost))
+}
+
+/// The ring's volume inside the block [-15, 15]^2 x [0, h]: by Pappus, `2 pi R` times the
+/// tube's disc less the segments the planes z = 0 and z = h cut off it (the disc's centroid
+/// and each segment's lie on the core circle's radius, the segments symmetric about it).
+fn ring_in_block(h: f64, dz: f64) -> f64 {
+    let (big, r) = (10.0_f64, 2.5_f64);
+    // The segment beyond a chord `a` from the disc's centre.
+    let seg = |a: f64| {
+        if a >= r {
+            0.0
+        } else {
+            r * r * (a / r).acos() - a * (r * r - a * a).sqrt()
+        }
+    };
+    let c = 2.5 + dz;
+    2.0 * PI * big * (PI * r * r - seg(h - c) - seg(c))
+}
+
+/// PF5798, the positive control for PF5775's sole-link reading (t2 zzEW): the same ring cut
+/// from a 3 thick block leaves through the top, so at dz 0 the centre plug and the material
+/// round the ring meet only along the bottom circle the tube touches: that circle is the
+/// sole link, kept as an edge of four fins (D5, ruling B), nothing removed, Full clean under
+/// the contract that admits it. 1e-6 above or below, opening the wall would part the plug
+/// from the rest, which the guard refuses (`ThinnerThanResolution`, clause (c)). In an 8
+/// thick block a bridge over the ring joins them, so the wall is opened at all three: one
+/// Opened record whose finite bound, under the bottom's area times the zone, covers
+/// the volume lost past the ring's (closed form), and no edge of more than two fins.
+#[test]
+fn a_ring_tangent_to_a_blocks_bottom_keeps_a_sole_link_and_opens_a_bridged_wall() {
+    let zone = Document::default().resolution().zone().mm();
+    let (_, fins, removed, lost) = block_less_ring(3.0, 0.0).unwrap();
+    assert_eq!(fins, 4, "h 3 dz 0");
+    assert!(removed.is_empty(), "h 3 dz 0: {removed:?}");
+    let want = ring_in_block(3.0, 0.0);
+    assert!(
+        (lost - want).abs() <= 1e-9 * want,
+        "h 3 dz 0: lost {lost} vs {want}"
+    );
+    for dz in [1e-6, -1e-6] {
+        let got = block_less_ring(3.0, dz);
+        assert!(
+            got.as_ref()
+                .is_err_and(|e| e.contains("ThinnerThanResolution")),
+            "h 3 dz {dz}: {:?}",
+            got.map(|(_, f, r, l)| (f, r, l))
+        );
+    }
+    // The opened piece lies in the bottom face: its record's area, its uv box's, is under the
+    // bottom's.
+    let cap = 30.0 * 30.0 * zone * (1.0 + 1e-9);
+    for dz in [0.0, 1e-6, -1e-6] {
+        let (_, fins, removed, lost) = block_less_ring(8.0, dz).unwrap();
+        assert!(fins <= 2, "h 8 dz {dz}: {fins} fins");
+        let [r] = removed[..] else {
+            panic!("h 8 dz {dz}: {removed:?}");
+        };
+        assert_eq!(r.how, scx_brep::op::Removal::Opened, "h 8 dz {dz}");
+        assert!(
+            r.bound.is_finite() && r.bound > 0.0 && r.bound <= cap,
+            "h 8 dz {dz}: bound {} cap {cap}",
+            r.bound
+        );
+        let want = ring_in_block(8.0, dz);
+        assert!(
+            (lost - want).abs() <= r.bound + 1e-9 * want,
+            "h 8 dz {dz}: lost {lost} vs {want}, bound {}",
+            r.bound
         );
     }
 }
@@ -415,4 +544,223 @@ fn a_cylinder_wall_a_hair_inside_a_big_balls_poles_cuts_it() {
             .collect();
     cases.push((10_000.0, -1e-5, "origin"));
     cut_balls_by_cylinders_a_hair_inside_their_poles(&cases);
+}
+
+/// `a` less `b` (PF5797's pairs): the edges' most fins, the removal records and the volume
+/// lost; the contract holds (`Radial` where an edge has more than two fins, else
+/// `Refused`) and Full is clean.
+fn cut_checked(a: &Brep, b: &Brep, doc: Document) -> (usize, Vec<scx_brep::op::Removed>, f64) {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, BooleanOp::Subtract, &mut cx).unwrap();
+    let fins = done.body.edges().map(|e| e.fins().len()).max().unwrap_or(0);
+    let contacts = if fins > 2 {
+        scx_check::Contacts::Radial
+    } else {
+        scx_check::Contacts::Refused
+    };
+    scx_check::contract(&done.body, &mut cx, contacts).unwrap();
+    let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.is_clean(), "{:?} {:?}", found.list, found.undecided);
+    (
+        fins,
+        done.body.removed().to_vec(),
+        volume(a) - volume(&done.body),
+    )
+}
+
+/// The frame at `o` whose z axis is `z`.
+fn frame_at(o: [f64; 3], z: [f64; 3]) -> Frame {
+    let hint = if z[0].abs() < 0.9 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(z[0], z[1], z[2]),
+        hint,
+    )
+    .unwrap()
+}
+
+/// PF5797: a frustum of radii 3 and 2 and length 10 lying on its side in the block
+/// [0, 20]^2 x [0, 10], its axis leaning by its half-angle so its lowest generator runs
+/// level `dz` above the bottom. Within the zone either way the wall between the cavity and
+/// the bottom is thinner than the resolution, and the block's material meets round the
+/// cavity, so it is opened: one Opened record, its mouth the frustum's section the zone
+/// off the bottom (a parabola), the result manifold. The pin (`a04dce878a`, fixes on) keeps
+/// the cavity whole, touching the bottom, 3801.032465273 at all three; the truth is the
+/// block less the frustum, `4000 - 190 pi / 3`, the sliver under the bottom at -1e-6 under
+/// 1e-7 (1e-6 deep, under 0.005 wide, 10.05 long).
+#[test]
+fn a_frustum_on_a_blocks_bottom_opens_along_its_lowest_generator() {
+    let doc = Document::default();
+    let block = made::block(
+        &frame_at([0.0; 3], [0.0, 0.0, 1.0]),
+        [mm(20.0), mm(20.0), mm(10.0)],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (s, c) = 0.1_f64.atan().sin_cos();
+    let want = 190.0 * PI / 3.0;
+    for dz in [0.0, 1e-6, -1e-6] {
+        let o = [4.0 + 3.0 * s, 10.0, 3.0 * c + dz];
+        let frustum = made::cone(
+            &frame_at(o, [c, 0.0, -s]),
+            [mm(3.0), mm(2.0)],
+            mm(10.0),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let (fins, removed, lost) = cut_checked(&block, &frustum, doc);
+        assert!(fins <= 2, "dz {dz}: {fins} fins");
+        let [r] = removed[..] else {
+            panic!("dz {dz}: {removed:?}");
+        };
+        assert_eq!(r.how, scx_brep::op::Removal::Opened, "dz {dz}");
+        assert!(
+            r.bound.is_finite() && r.bound > 0.0,
+            "dz {dz}: bound {}",
+            r.bound
+        );
+        assert!(
+            (lost - want).abs() <= r.bound + 1e-7,
+            "dz {dz}: lost {lost} want {want} bound {}",
+            r.bound
+        );
+    }
+}
+
+/// PF5797: the ring of radii 10 and 2.5 under a 10 thick block's bottom, its axis leaning
+/// 6.5e-7 rad: the lean over the tube's reach, `s (R + r)` = 8.1e-6, lies past half the
+/// zone and under the zone, so the bottom circle does not stand within half the zone of
+/// the bottom all round and has no mouth. Read as the leaning plane further on (one touch),
+/// as at a lean past the zone, the block is cut whole, as the pin cuts it (7766.299449864
+/// at all three, `a04dce878a`, fixes on). Before, the circle was read as touching with no
+/// mouth and the cut refused `ThinnerThanResolution`.
+#[test]
+fn a_ring_leaning_past_half_the_zone_under_a_blocks_bottom_is_cut_whole() {
+    let doc = Document::default();
+    let block = made::block(
+        &frame_at([-15.0, -15.0, 0.0], [0.0, 0.0, 1.0]),
+        [mm(30.0), mm(30.0), mm(10.0)],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (s, c) = 6.5e-7_f64.sin_cos();
+    let want = 2.0 * PI * PI * 10.0 * 2.5 * 2.5;
+    for dz in [0.0, 1e-6, -1e-6] {
+        let ring = made::torus(
+            &frame_at([0.0, 0.0, 2.5 + 10.0 * s + dz], [0.0, -s, c]),
+            mm(10.0),
+            mm(2.5),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let (fins, removed, lost) = cut_checked(&block, &ring, doc);
+        assert!(fins <= 2, "dz {dz}: {fins} fins");
+        assert!(removed.is_empty(), "dz {dz}: {removed:?}");
+        assert!(
+            (lost - want).abs() <= 1e-9 * want,
+            "dz {dz}: lost {lost} want {want}"
+        );
+    }
+}
+
+/// PF5797: two rings of radii 10 and 2.5 stacked in a block, their tubes touching along the
+/// circle of radius 10 at z = 0. The material inside and outside the rings meets above and
+/// below them, so the circle is no sole link; as PF3319 keeps the wall between two parallel
+/// bores at an edge of four fins, the two tubes keep theirs (no mouth between two tori),
+/// as the pin does: the four-fin edge and 11932.598899728 (`a04dce878a`, fixes on), the
+/// block less both rings.
+#[test]
+fn two_stacked_rings_in_a_block_keep_their_four_fin_circle() {
+    let doc = Document::default();
+    let block = made::block(
+        &frame_at([-15.0, -15.0, -8.0], [0.0, 0.0, 1.0]),
+        [mm(30.0), mm(30.0), mm(16.0)],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let ring = |z: f64| {
+        made::torus(
+            &frame_at([0.0, 0.0, z], [0.0, 0.0, 1.0]),
+            mm(10.0),
+            mm(2.5),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let first = op(&block, &ring(-2.5), BooleanOp::Subtract).unwrap();
+    let (fins, removed, lost) = cut_checked(&first, &ring(2.5), doc);
+    assert_eq!(fins, 4);
+    assert!(removed.is_empty(), "{removed:?}");
+    let left = 30.0 * 30.0 * 16.0 - 2.0 * (2.0 * PI * PI * 10.0 * 2.5 * 2.5);
+    let got = volume(&first) - lost;
+    assert!((got - left).abs() <= 1e-9 * left, "{got} want {left}");
+}
+
+/// PF5797 (t2 zzFI): the frustum of the test above at dz 0 cut from the 3 thick block
+/// [6, 12] x [0, 20] x [0, 3], once as made and once reflected in y = 10, the same body (its
+/// axis lies in that plane) with its sense and half-angle reversed. The channel leaves
+/// through the top and both ends, so the two sides meet only along the generator: the
+/// exact touch is the sole link and keeps its edge of four fins, no removal, in both. Before,
+/// the exact-touch test read the cone's heights along its frame's axis without its sense,
+/// so the reflected cutter was not an exact touch and the cut was refused
+/// `ThinnerThanResolution`. (Full's undecided radial order at the edge is PF5818.)
+#[test]
+fn a_frustum_reflected_keeps_the_same_sole_link_on_a_thin_blocks_bottom() {
+    let doc = Document::default();
+    let block = made::block(
+        &frame_at([6.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        [mm(6.0), mm(20.0), mm(3.0)],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (s, c) = 0.1_f64.atan().sin_cos();
+    let o = [4.0 + 3.0 * s, 10.0, 3.0 * c];
+    let frustum = made::cone(
+        &frame_at(o, [c, 0.0, -s]),
+        [mm(3.0), mm(2.0)],
+        mm(10.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let mirror = scx_testkit::relations::Map {
+        name: "y = 10",
+        affine: scx_num::math::Affine::reflection(
+            Point3::new(0.0, 10.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+        scale: 1.0,
+    };
+    let reflected = scx_testkit::relations::moved(&frustum, &mirror).unwrap();
+    let mut got = Vec::new();
+    for (name, cutter) in [("made", &frustum), ("reflected", &reflected)] {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(&block, cutter, BooleanOp::Subtract, &mut cx)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let fins = done.body.edges().map(|e| e.fins().len()).max().unwrap_or(0);
+        assert_eq!(fins, 4, "{name}");
+        assert!(
+            done.body.removed().is_empty(),
+            "{name}: {:?}",
+            done.body.removed()
+        );
+        scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Radial)
+            .unwrap_or_else(|e| panic!("{name} contract: {e:?}"));
+        got.push(volume(&done.body));
+    }
+    assert!((got[0] - got[1]).abs() <= 1e-9 * got[0], "{got:?}");
 }

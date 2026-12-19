@@ -733,7 +733,14 @@ fn torus(
         // `small` about it (the torus is the circle swept by a ball).
         return Some(());
     }
-    if nz != 0.0 && s * (big + small) <= tol * nz.abs() {
+    // PF5797: a tube's top or bottom read as a circle where the lean leaves it within half
+    // the zone of the plane all round, as its mouth needs ([`mouth`]'s torus); a lean past
+    // that, under the tolerance, is read as the leaning plane further on (one touch on the
+    // tube's outside), as a lean past the tolerance is. Read as a circle, it had no mouth
+    // and the wall was refused `ThinnerThanResolution`, where the pin builds the cavity.
+    let near_top = nz != 0.0 && small - (d / nz).abs() <= tol;
+    let lean_by = s * (big + small);
+    if nz != 0.0 && lean_by <= tol * nz.abs() && !(near_top && lean_by >= 0.5 * zone) {
         let h = d / nz;
         let c = axes.point([0.0, 0.0, h]);
         let c2 = (small - h.abs()) * (small + h.abs());
