@@ -111,6 +111,10 @@ pub struct App {
     gpu: bool,
 }
 
+/// The mode the viewer opens in when the address names none: Sample, the quicker arm
+/// (Brett 12-19); Prove stays one click away, and a shared link keeps its own mode.
+pub const START_MODE: Mode = Mode::Sample;
+
 /// The values of `params` at their defaults.
 fn defaults(params: &[Param]) -> Point {
     params
@@ -142,7 +146,7 @@ impl App {
             params: Vec::new(),
             about: String::new(),
             point: Point::new(),
-            mode: Mode::Prove,
+            mode: START_MODE,
             runner: Runner::new(move || ctx.request_repaint()),
             seq: 0,
             building: false,
@@ -1195,5 +1199,16 @@ impl eframe::App for App {
             .min_size(320.0)
             .show(ui, |ui| self.right(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The viewer opens in Sample mode unless the address names a mode (Brett 12-19).
+    #[test]
+    fn the_viewer_opens_in_sample_mode() {
+        assert_eq!(START_MODE, Mode::Sample);
     }
 }
