@@ -141,6 +141,7 @@ mod sc_repin_c11;
 mod sc_repin_c12_far_ball;
 mod sc_repin_c12_inset;
 mod sc_repin_c15_torus;
+mod sc_repin_c17_offset;
 mod sc_two_sweeps_shell;
 mod screw_flank;
 mod seamed_circle_bodies;
