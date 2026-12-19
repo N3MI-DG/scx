@@ -104,7 +104,8 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{CurveBound, Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
     Blend, BlendNet, ExactRound, Leader, LuneClip, LuneClipError, LuneSide, NetError, NetFit,
-    RailError, Section, Spine, StationError, StationSides, Support, ValleyLune,
+    RailError, Section, SpanEnd, Spine, StationError, StationSides, Support, ValleyLune,
+    span_lifted,
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
@@ -4405,7 +4406,7 @@ struct FootNode {
     below: [f64; 4],
     above: [f64; 4],
     /// A net station's reading, with what it may be off by ([`StationSides`]): every
-    /// station node is charged in model space ([`StationSides::lifted`]); `None` off one.
+    /// station node's span is charged in model space ([`span_lifted`]); `None` off one.
     station: Option<StationSides>,
 }
 
@@ -4665,27 +4666,33 @@ impl NetFeet {
                     at(x, iv) + k * h / 3.0 * at(d, iv),
                 ]
             };
-            // a net station's node and the control beside it, lifted to model space over
-            // every piece their uncertainty reaches, against the operation's zone (row
-            // PF5616, t2 1218zzEK (d), 1218zzEV 2): the controls as built, over the span's hull
+            // a span with a net station at either end, lifted to model space over every
+            // piece its controls' uncertainty reaches, against the operation's zone (row
+            // PF5616, t2 1218zzEK (d), 1218zzEV 2, 1218zzFC): the controls as built, both ends'
+            // errors applied together to the span's hull
             let (ca, cb) = (ctl(&a.x, &a.above, 1.0), ctl(&b.x, &b.below, -1.0));
             let node = |n: &FootNode| [at(&n.x, iu), at(&n.x, iv)];
-            // a point of the span moves by its controls' moves weighted, at most the two
-            // ends' charges together
-            let mut total = 0.0_f64;
-            let mut at_t = a.t;
-            for (n, side, span) in [
-                (a, Approach::Above, [cb, node(b)]),
-                (b, Approach::Below, [node(a), ca]),
-            ] {
-                let Some(st) = n.station else { continue };
-                at_t = n.t;
-                let lifted = match surface {
-                    Some(s) => st.lifted(s, j, side, h, span, budget)?,
-                    None => None,
-                };
-                total = (total + lifted.unwrap_or(f64::INFINITY)).next_up();
-            }
+            let ends = [
+                SpanEnd {
+                    node: node(a),
+                    control: ca,
+                    station: a.station.map(|st| (st, Approach::Above)),
+                },
+                SpanEnd {
+                    node: node(b),
+                    control: cb,
+                    station: b.station.map(|st| (st, Approach::Below)),
+                },
+            ];
+            let at_t = if b.station.is_some() { b.t } else { a.t };
+            let total = if a.station.is_none() && b.station.is_none() {
+                0.0
+            } else {
+                match surface {
+                    Some(s) => span_lifted(s, j, h, ends, budget)?.unwrap_or(f64::INFINITY),
+                    None => f64::INFINITY,
+                }
+            };
             if !(total <= zone) {
                 return Err(GeomError::Station {
                     edge: cx.edge(),

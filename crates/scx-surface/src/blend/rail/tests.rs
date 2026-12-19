@@ -1516,20 +1516,92 @@ fn a_node_rounded_onto_a_knot_is_charged_at_its_own_pieces_scale() {
         assert!((side[0] - 1.0 / 1024.0).abs() <= 1e-12, "{got:?}");
     }
     let node_off = 6.103_52e-5;
-    for side in [Approach::Below, Approach::Above] {
+    let h = 301.0 / 4096.0;
+    for (side, k, s) in [(Approach::Below, -1.0, 0), (Approach::Above, 1.0, 1)] {
         let mut budget = scx_num::budget::Budget::unlimited();
-        let e = got
-            .lifted(
-                &floor,
-                0,
-                side,
-                301.0 / 4096.0,
-                [[shift, 1.0]; 2],
-                &mut budget,
-            )
+        let node = [got.x[0], got.x[1]];
+        let control = [
+            got.x[0] + k * h / 3.0 * got.sides[s][0],
+            got.x[1] + k * h / 3.0 * got.sides[s][1],
+        ];
+        let far = super::SpanEnd {
+            node: [shift, 1.0],
+            control: [shift, 1.0],
+            station: None,
+        };
+        let here = super::SpanEnd {
+            node,
+            control,
+            station: Some((got, side)),
+        };
+        let e = super::span_lifted(&floor, 0, h, [here, far], &mut budget)
             .unwrap()
             .unwrap();
         assert!(e >= node_off, "{side:?}: {e}");
+    }
+}
+
+/// t2's mixed corner (1218zzFC, row PF5616): a span's two station ends charged each over
+/// its own error box miss the piece neither box reaches. Degree-1 tensor on knots
+/// `[-1e-4, -1e-4, 0, 1e-4, 1e-4]` in `u` and `v`, `S = (u, v, 1e8 max(u, 0) max(v, 0))`,
+/// height only where both are positive. In units of `1e-6`, `h = 1`: end A (above) stored at
+/// `(-8.1, -0.1)`, rate `(24, 0)`, `moved` `(4, 0)`; end B (below) at `(-0.1, -8.1)`, rate
+/// `(0, -24)`, `moved` `(0, 4)`; both inner controls `(-0.1, -0.1)`. Moving A and its control
+/// by `(4, 0)` and B and its control by `(0, 4)`, within those bounds, moves the span's
+/// midpoint from `(-1.1, -1.1)` to `(0.9, 0.9)` and `8.105e-5` in model space; each end's
+/// box alone charged `4e-6`. One box, the controls' hull widened by both ends' largest
+/// errors `(4, 4)`, reaches the raised quadrant: the bilinear piece's `|S_u|` over
+/// `v` in `[-12.1, 3.9]` is `1210`, so the charge is `2 * 1210 * 4e-6 = 9.68e-3`, as t2's
+/// replay with `moved` `(4, 4)` at one end gave.
+#[test]
+fn a_spans_two_station_ends_are_charged_over_one_box() {
+    let g: [f64; 3] = [-1e-4, 0.0, 1e-4];
+    let mut pts = Vec::new();
+    for u in g {
+        for v in g {
+            pts.push([u, v, 1e8 * u.max(0.0) * v.max(0.0)]);
+        }
+    }
+    let kv = || KnotVector::new(1, vec![-1e-4, -1e-4, 0.0, 1e-4, 1e-4]).unwrap();
+    let floor = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(kv(), kv(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
+    ));
+    let m = 1e-6;
+    let reading = |x: [f64; 2], rate: [f64; 2], moved: [f64; 2]| super::StationSides {
+        x: [x[0], x[1], 0.0, 0.0],
+        sides: [[rate[0], rate[1], 0.0, 0.0]; 2],
+        moved: [moved[0], moved[1], 0.0, 0.0],
+        spread: [[0.0; 4]; 2],
+    };
+    let end = |st: super::StationSides, side: Approach| {
+        let k = if side == Approach::Above { 1.0 } else { -1.0 };
+        super::SpanEnd {
+            node: [st.x[0], st.x[1]],
+            control: [
+                st.x[0] + k / 3.0 * st.sides[0][0],
+                st.x[1] + k / 3.0 * st.sides[0][1],
+            ],
+            station: Some((st, side)),
+        }
+    };
+    let s = |u: f64, v: f64| [u, v, 1e8 * u.max(0.0) * v.max(0.0)];
+    let (p, q) = (s(-1.1 * m, -1.1 * m), s(0.9 * m, 0.9 * m));
+    let shift = p
+        .iter()
+        .zip(q)
+        .map(|(a, b)| (a - b) * (a - b))
+        .sum::<f64>()
+        .sqrt();
+    assert!(shift >= 8.104e-5, "{shift}");
+    for (ma, mb) in [([4.0, 0.0], [0.0, 4.0]), ([4.0, 4.0], [0.0, 0.0])] {
+        let a = reading([-8.1 * m, -0.1 * m], [24.0 * m, 0.0], ma.map(|x| x * m));
+        let b = reading([-0.1 * m, -8.1 * m], [0.0, -24.0 * m], mb.map(|x| x * m));
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let ends = [end(a, Approach::Above), end(b, Approach::Below)];
+        let e = super::span_lifted(&floor, 0, 1.0, ends, &mut budget).unwrap();
+        let e = e.unwrap();
+        assert!(e >= shift, "{ma:?} {mb:?}: {e}");
+        assert!((e - 9.68e-3).abs() <= 1e-7, "{ma:?} {mb:?}: {e}");
     }
 }
 
@@ -1547,4 +1619,54 @@ fn a_creases_pieces_share_one_rate_not_a_chain_of_overlaps() {
     assert!(meet(&[r(0.0, 2.0), r(1.0, 3.0), r(2.5, 4.0)]).is_none());
     let touch = meet(&[r(0.0, 2.0), r(1.0, 3.0), r(2.0, 4.0)]).unwrap();
     assert!(touch.iter().all(|c| c.lo == 2.0 && c.hi == 2.0));
+}
+
+/// Offsets `[lo, hi]` in two near lines' unknowns (`u1`, `u2`) and a tight box about `0` in
+/// the others, a pick's enclosure for [`super::choose_picks`].
+fn two_line_offsets(u1: [f64; 2], u2: [f64; 2]) -> [scx_num::interval::Ivl; 4] {
+    use scx_num::interval::Ivl;
+    let tight = Ivl::new(-1e-14, 1e-14);
+    [Ivl::new(u1[0], u1[1]), tight, Ivl::new(u2[0], u2[1]), tight]
+}
+
+/// Two lines, Newton on `++` (t2 1218zzFC, row PF5616): knots `0` in `u1` and `u2`, Newton's
+/// feet `1e-10` above both. The `--` pick proves a root strictly below both lines, and its
+/// one-flip neighbours `+-` and `-+` hold, but Newton's own pick `++` fails: the `--` root is
+/// not shown to be Newton's foot, so the station is unresolved (a single-flip guard accepted
+/// it). With `++` holding a root strictly above both, that pick is read and the others, which
+/// read across from Newton with `++` held, must agree: a `--` root strictly below both is a
+/// second foot, unresolved.
+#[test]
+fn a_pick_across_two_lines_counts_only_where_newtons_own_pick_held() {
+    let cand = [(0, 0.0), (2, 0.0)];
+    let x0 = [1e-10, 0.5, 1e-10, 0.5];
+    // bit 0 the `u1` line, bit 1 the `u2` line; a set bit reads the piece below
+    let below = two_line_offsets([-2.1e-10, -1.9e-10], [-2.1e-10, -1.9e-10]);
+    let straddle = two_line_offsets([-1.2e-10, -0.9e-10], [-1.2e-10, -0.9e-10]);
+    let mut read = vec![None, Some(straddle), Some(straddle), Some(below)];
+    assert_eq!(super::choose_picks(&cand, x0, &read), None);
+    let above = two_line_offsets([-1e-12, 1e-12], [-1e-12, 1e-12]);
+    read[0] = Some(above);
+    assert!(super::choose_picks(&cand, x0, &[Some(above), None, None, None]).is_some());
+    // `--` is admissible now and tells both lines below where `++` tells them above
+    assert_eq!(super::choose_picks(&cand, x0, &read), None);
+}
+
+/// A conflict on a later line is not hidden by an earlier line's filter (t2 1218zzFC, row
+/// PF5616): Newton's feet on both knots; `++` holds a root strictly above both lines, `--`
+/// one touching the `u1` line and strictly below the `u2` line. Filtering by the `u1` line
+/// first (told above, by `++` alone) dropped `--` before the `u2` line, told both ways, was
+/// seen; every line's tellers are collected first, so the station is unresolved. Without
+/// the `--` root it reads `++`, told on both lines.
+#[test]
+fn a_stations_lines_are_all_checked_for_two_feet_before_a_pick_is_dropped() {
+    let cand = [(0, 0.0), (2, 0.0)];
+    let x0 = [0.0, 0.5, 0.0, 0.5];
+    let above = two_line_offsets([1e-12, 2e-12], [1e-12, 2e-12]);
+    let below = two_line_offsets([-1e-12, 1e-12], [-2e-12, -1e-12]);
+    let read = vec![Some(above), None, None, Some(below)];
+    assert_eq!(super::choose_picks(&cand, x0, &read), None);
+    let read = vec![Some(above), None, None, None];
+    let got = super::choose_picks(&cand, x0, &read).unwrap();
+    assert_eq!((got.first, got.inside), (0, vec![true, true]));
 }
