@@ -148,7 +148,9 @@ fn boss_on_rounded_plate() -> Brep {
 }
 
 /// SolidCraft's `boss_chamfer_section`: the chamfer `d` of the boss's base edge, `d` along
-/// the plate's front face (y = -10.5) and the chord `d` round the boss's circle. Its foot on
+/// the plate's front face (y = -10.5) and `d` round the boss's circle, a turn of `d / big`
+/// (ruling D59, row `PF5783`; SolidCraft's and the pin's take the chord `d`, a turn of
+/// `2 asin(d / 2 big)`: docs/12 `chamfer-section-chord-setback`). Its foot on
 /// the plane and on the circle (in xy), and the area of its section between the plane, the
 /// chamfer's line and the circle.
 fn boss_chamfer_section(d: f64) -> ((f64, f64), (f64, f64), f64) {
@@ -158,7 +160,7 @@ fn boss_chamfer_section(d: f64) -> ((f64, f64), (f64, f64), f64) {
         12.903_487_900_563_94,
         -10.5,
     );
-    let turn = 2.0 * fmath::asin(d / (2.0 * big));
+    let turn = d / big;
     let ex = cx + (big * big - (yp - cy) * (yp - cy)).sqrt();
     let from = fmath::atan2(yp - cy, ex - cx);
     let p = (ex + d, yp);
@@ -192,7 +194,8 @@ fn a_concave_chamfer_runs_on_past_where_its_face_turns_into_a_round() {
 }
 
 /// SolidCraft's `boss_chamfer_sides_section`: the chamfer `plate` along the plate's front face
-/// and the chord `boss` round the boss's circle, its section the triangle between the edge and
+/// and `boss` round the boss's circle (a turn of `boss / big`, ruling D59; SolidCraft's takes
+/// the chord), its section the triangle between the edge and
 /// the two feet less the boss's segment cut off by the chord from the edge to the boss's foot.
 /// Where the chamfer's line meets the circle before the foot, the sliver of the boss past the
 /// chamfer's face is taken off (as the pin builds 5.5 and 12), so the section stays this.
@@ -203,7 +206,7 @@ fn boss_chamfer_sides_section(plate: f64, boss: f64) -> f64 {
         12.903_487_900_563_94,
         -10.5,
     );
-    let turn = 2.0 * fmath::asin(boss / (2.0 * big));
+    let turn = boss / big;
     let ex = cx + (big * big - (yp - cy) * (yp - cy)).sqrt();
     let from = fmath::atan2(yp - cy, ex - cx);
     let q = (

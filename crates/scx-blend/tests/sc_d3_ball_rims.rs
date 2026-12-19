@@ -69,13 +69,14 @@ fn rim(b: &Brep, r: f64) -> Vec<EdgeId> {
 }
 
 /// solidcore's `sphere_on_plane_chamfer`: what a chamfer `d` of the rim of a ball of radius
-/// `r` centred on a plate's face adds as a nub or takes off as a socket, each foot the
-/// straight distance `d` from the edge, by Pappus about the ball's axis square to the face.
-/// In a half-plane through the axis the chamfer's line runs from `(r + d, 0)` on the face to
-/// the point the chord `d` round the ball, `t = 2 asin(d / 2r)`; the section is that triangle
+/// `r` centred on a plate's face adds as a nub or takes off as a socket, each foot `d` from
+/// the edge along its face (ruling D59, row `PF5783`; solidcore takes the straight distance,
+/// docs/12 `chamfer-section-chord-setback`), by Pappus about the ball's axis square to the
+/// face. In a half-plane through the axis the chamfer's line runs from `(r + d, 0)` on the
+/// face to the point `d` round the ball, a turn of `t = d / r`; the section is that triangle
 /// with the edge less the ball's circular segment, whose moment is `r^3 sin t (1 - cos t) / 6`.
 fn sphere_on_plane_chamfer(r: f64, d: f64) -> f64 {
-    let t = 2.0 * fmath::asin(d / (2.0 * r));
+    let t = d / r;
     let (s, c) = (fmath::sin(t), fmath::cos(t));
     let triangle = 0.5 * d * r * s * (2.0 * r + d + r * c) / 3.0;
     let segment = r * r * r * s * (1.0 - c) / 6.0;
@@ -85,7 +86,8 @@ fn sphere_on_plane_chamfer(r: f64, d: f64) -> f64 {
 /// solidcore's `open_socket_chamfer`: what a chamfer `d` takes off the rim of a ball's
 /// socket of radius `r` centred in a plate's top face, `gap` from the plate's side. At the
 /// depth `z` the chamfer's cone has the radius `r + d` on the face falling to `r cos t` at
-/// `r sin t`, and the ball `sqrt(r^2 - z^2)`; the discs of both, cut off at the side, are
+/// `r sin t` (`t = d / r`, the foot `d` round the ball: ruling D59), and the ball
+/// `sqrt(r^2 - z^2)`; the discs of both, cut off at the side, are
 /// summed over the depth by Simpson's rule (20 000 steps).
 fn open_socket_chamfer(r: f64, gap: f64, d: f64) -> f64 {
     let disc = |rho: f64| {
@@ -96,7 +98,7 @@ fn open_socket_chamfer(r: f64, gap: f64, d: f64) -> f64 {
         };
         PI * rho * rho - past
     };
-    let t = 2.0 * fmath::asin(d / (2.0 * r));
+    let t = d / r;
     let (s, c) = (fmath::sin(t), fmath::cos(t));
     let n = 20_000_u32;
     let step = r * s / f64::from(n);

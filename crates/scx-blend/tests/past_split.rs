@@ -219,8 +219,9 @@ const SPLIT: f64 = 0.6131;
 
 /// A round and a chamfer whose contacts lie past the split. Radius 2.5 is the corpus case: the
 /// pin leaves 2174.948769105242, with 9 faces, 21 edges and 14 vertices, as here. The chamfers
-/// are measured on their faces (pin #25592, [`chamfered`]); the pin leaves 2162.9000762967903
-/// and 2203.1767067782425 on the part with its wall whole (ba1011fe0d, all its fixes).
+/// are measured on their faces (pin #25592, [`chamfered`]; along the wall, ruling D59); the pin
+/// leaves 2162.9000762967903 and 2203.1767067782425 on the part with its wall whole
+/// (ba1011fe0d, all its fixes), the same closed form with the chord round the wall.
 #[test]
 fn a_blend_passes_the_split_of_its_cylinder() {
     let base = part(&[SPLIT]);
@@ -237,9 +238,11 @@ fn a_blend_passes_the_split_of_its_cylinder() {
             assert!(contact(r) < SPLIT);
             H * (area() + added(r))
         } else {
-            H * area() + chamfered(r, r)
+            let chord = H * area() + chamfered(r, r, chord_turn);
+            assert!(pin.is_none_or(|p| (chord - p).abs() <= 1e-12 * chord));
+            H * area() + chamfered(r, r, arc_turn)
         };
-        assert!(pin.is_none_or(|p| (want - p).abs() <= 1e-12 * want));
+        assert!(!round || pin.is_none_or(|p| (want - p).abs() <= 1e-12 * want));
         for map in [Map::IDENTITY, turned(), mirrored()] {
             let body = moved(&base, &map).unwrap();
             let out = blended(&body, line_at(&base, on(corner())), size.clone())
@@ -399,12 +402,11 @@ fn a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned() {
     }
 }
 
-/// The volume a chamfer of `plate` along the plate from the corner and the chord `wall` round
-/// the wall's circle adds (pin #25592: each distance measured on its face), a turn of
-/// `2 asin(wall / 2R)`: the triangle of the corner and the two feet less the wall's segment,
-/// along the height.
-fn chamfered(plate: f64, wall: f64) -> f64 {
-    let at = corner() - 2.0 * fmath::asin(wall / (2.0 * R));
+/// The volume a chamfer of `plate` along the plate from the corner and `wall` round the wall's
+/// circle adds (pin #25592: each distance measured on its face), a turn of `turn(wall)`: the
+/// triangle of the corner and the two feet less the wall's segment, along the height.
+fn chamfered(plate: f64, wall: f64, turn: fn(f64) -> f64) -> f64 {
+    let at = corner() - turn(wall);
     assert!(at < SPLIT, "the contact is past the split");
     let polygon = [Point2::new(3.0, Y), Point2::new(3.0 + plate, Y), on(at)];
     let twice: f64 = (0..3)
@@ -417,14 +419,27 @@ fn chamfered(plate: f64, wall: f64) -> f64 {
     H * (0.5 * twice.abs() - 0.5 * R * R * (w - fmath::sin(w)))
 }
 
+/// The turn about the wall's axis to the foot `wall` along its circle (ruling D59, row
+/// `PF5783`).
+fn arc_turn(wall: f64) -> f64 {
+    wall / R
+}
+
+/// The turn to the foot the straight line `wall` from the edge, the chord of the wall's
+/// circle: the pin's setback (docs/12 `chamfer-section-chord-setback`).
+fn chord_turn(wall: f64) -> f64 {
+    2.0 * fmath::asin(wall / (2.0 * R))
+}
+
 /// A chamfer of two distances along a face that the split's removal merges away: the setback
 /// `along` names the wall's piece past the split, and the merge, which keeps the piece with the
 /// lower id, may take it into the other. The ask is told the face that is left, whichever it
 /// was, so the same body comes out. Its section is the closed form: each distance is measured
-/// on its face (pin #25592), `d1` along the plate from the corner and the chord `d2` round the
-/// wall's circle, a turn of `2 asin(d2 / 2R)`; the chord between the two feet takes off the
-/// triangle of the corner and the two feet less the wall's segment. The pin builds the same
-/// volumes (at ba1011fe0d with all its fixes, on the part with its wall whole).
+/// on its face (pin #25592), `d1` along the plate from the corner and `d2` round the wall's
+/// circle, a turn of `d2 / R` (ruling D59); the line between the two feet takes off the
+/// triangle of the corner and the two feet less the wall's segment. The pin's volumes (at
+/// ba1011fe0d with all its fixes, on the part with its wall whole) are the same closed form
+/// with the chord `d2` round the wall, a turn of `2 asin(d2 / 2R)`.
 #[test]
 fn a_chamfer_along_the_face_the_merge_takes_is_the_same_chamfer() {
     // the pin's volumes for the two pairs
@@ -432,7 +447,7 @@ fn a_chamfer_along_the_face_the_merge_takes_is_the_same_chamfer() {
         ((2.5, 3.0), 2_167.394_674_316_773),
         ((3.0, 2.5), 2_168.269_090_372_566_5),
     ] {
-        let v = H * area() + chamfered(plate, wall);
+        let v = H * area() + chamfered(plate, wall, chord_turn);
         assert!(
             (v - pin).abs() <= 1e-9,
             "{plate} {wall}: {v} against the pin's {pin}"
@@ -473,7 +488,7 @@ fn a_chamfer_along_the_face_the_merge_takes_is_the_same_chamfer() {
 fn check(base: &Brep, edge: EdgeId, plate: FaceId, wall: FaceId, taken: &mut Vec<bool>) {
     let mm = Length::from_mm;
     for (d_plate, d_wall) in [(2.5, 3.0), (3.0, 2.5)] {
-        let want = H * area() + chamfered(d_plate, d_wall);
+        let want = H * area() + chamfered(d_plate, d_wall, arc_turn);
         for (along, first, second) in [(plate, d_plate, d_wall), (wall, d_wall, d_plate)] {
             let size = Size::Chamfer(Chamfer::Distances {
                 first: mm(first),

@@ -88,6 +88,7 @@ mod crossing_passes;
 mod crowded_ball;
 mod crown_rim_turn;
 mod curved_apex;
+mod curved_chamfer_along;
 mod curved_end_face;
 mod curved_setback;
 mod curved_upright_end;

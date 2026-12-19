@@ -15,7 +15,8 @@
 //! the edge runs outside the wall's circle, so the ball lies `10 + r` from the axis, its foot
 //! below the bottom past `r = 2.5`.
 //!
-//! A chamfer on the wall is measured along it, the chord round its circle (pin #25592), and a
+//! A chamfer on the wall is measured along it, the arc round its circle (pin #25592; ruling
+//! D59, row `PF5783`: the pin takes the chord, docs/12 `chamfer-section-chord-setback`), and a
 //! chord-width round the ball whose feet lie that far apart (the pin builds the same volumes).
 
 #![allow(
@@ -265,15 +266,16 @@ fn taken_off(o: f64, r: f64) -> f64 {
 }
 
 /// The volume of the bar whose wall is the circle about `(o, 2)` once its top edge at the
-/// wall is chamfered `d`, measured on each face: `d` along the top to `(d, 2)`, and the chord
-/// `d` round the wall's circle, a turn of `2 asin(d / 20)` about its axis. The chamfer is the
+/// wall is chamfered `d`, measured on each face: `d` along the top to `(d, 2)`, and round the
+/// wall's circle by the turn `turn(d)` about its axis: `d / 10`, the arc `d` (ruling D59), or
+/// the pin's `2 asin(d / 20)`, the chord `d` ([`chord_turn`]). The chamfer is the
 /// line between the two feet; a foot on the wall below the bottom puts it on the wall
 /// continued, and the line runs to the bottom and the bottom on to the wall.
-fn chamfered_off(o: f64, d: f64) -> f64 {
+fn chamfered_off(o: f64, d: f64, turn: fn(f64) -> f64) -> f64 {
     let t0 = if o > 0.0 { PI } else { 0.0 };
     let tw = t0 + o.signum() * fmath::asin(0.2);
     let whole = 30.0 + arc(o, 10.0, t0, tw);
-    let t = t0 + o.signum() * 2.0 * fmath::asin(d / 20.0);
+    let t = t0 + o.signum() * turn(d);
     let f = Point2::new(o + 10.0 * fmath::cos(t), 2.0 + 10.0 * fmath::sin(t));
     let (edge, p) = (Point2::new(0.0, 2.0), Point2::new(d, 2.0));
     let taken = if f.y >= 0.0 {
@@ -283,6 +285,17 @@ fn chamfered_off(o: f64, d: f64) -> f64 {
         line(edge, p) + line(p, x) + line(x, Point2::new(low(o), 0.0)) + arc(o, 10.0, tw, t0)
     };
     10.0 * (whole - taken.abs())
+}
+
+/// The turn about the wall's axis to the foot the setback `d` round the wall's circle of radius
+/// 10 measures along it (ruling D59).
+fn arc_turn(d: f64) -> f64 {
+    d / 10.0
+}
+
+/// The turn to the foot the straight line `d` from the edge: the pin's chord setback.
+fn chord_turn(d: f64) -> f64 {
+    2.0 * fmath::asin(d / 20.0)
 }
 
 /// The radius of the ball whose feet on the top and the wall's circle lie `w` apart:
@@ -305,8 +318,8 @@ fn width_ball(o: f64, w: f64) -> f64 {
 }
 
 /// The top edge at the wall of `body` taken off with `size` and `section`, against `want`
-/// (closed form) and `pin` (solidcore's volume at the current pin).
-fn takes_off(body: &Brep, o: f64, size: &Size, section: Section, want: f64, pin: f64) {
+/// (closed form) and, where solidcore builds the same solid, `pin` (its volume at the pin).
+fn takes_off(body: &Brep, o: f64, size: &Size, section: Section, want: f64, pin: Option<f64>) {
     let e = edge_at(body, Point3::new(0.0, 2.0, 5.0));
     let got = run_as(body, e, size.clone(), section).unwrap_or_else(|e| panic!("{size:?}: {e:?}"));
     let out = &got.done.body;
@@ -316,16 +329,19 @@ fn takes_off(body: &Brep, o: f64, size: &Size, section: Section, want: f64, pin:
         (v - want).abs() <= 1e-9 * want,
         "{o} {size:?}: {v} != {want}"
     );
-    assert!(
-        (v - pin).abs() <= 1e-9 * pin,
-        "{o} {size:?}: {v} != pin {pin}"
-    );
+    if let Some(pin) = pin {
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "{o} {size:?}: {v} != pin {pin}"
+        );
+    }
 }
 
 /// An equal chamfer on the bar and the bored bar is measured on each face, `d` along the top
-/// and the chord `d` round the wall's circle ([`chamfered_off`]): on the wall, and past the
-/// bottom (the wall continued, cut at the bottom). The pin builds the same volumes (to 1e-12;
-/// pin `ba1011fe0d`, #25592, with all its fixes on).
+/// and `d` along the wall's circle ([`chamfered_off`], ruling D59): on the wall, and past the
+/// bottom (the wall continued, cut at the bottom). The pin's volumes (pin `ba1011fe0d`,
+/// #25592, with all its fixes on) are the same closed form with the chord `d` round the wall
+/// (to 1e-12): docs/12 `chamfer-section-chord-setback`.
 #[test]
 fn a_chamfer_on_a_cylinder_wall_ends_on_the_wall() {
     let cases = [
@@ -340,7 +356,15 @@ fn a_chamfer_on_a_cylinder_wall_ends_on_the_wall() {
     for (o, d, pin) in cases {
         let body = if o > 0.0 { &bar } else { &bore };
         let size = Size::Chamfer(Chamfer::Equal(mm(d)));
-        takes_off(body, o, &size, Section::Chord, chamfered_off(o, d), pin);
+        let (want, chord) = (
+            chamfered_off(o, d, arc_turn),
+            chamfered_off(o, d, chord_turn),
+        );
+        assert!(
+            (chord - pin).abs() <= 1e-9 * pin,
+            "{o} {d}: {chord} != pin {pin}"
+        );
+        takes_off(body, o, &size, Section::Chord, want, None);
     }
 }
 
@@ -367,7 +391,7 @@ fn a_chord_width_on_a_cylinder_wall_puts_its_feet_that_far_apart() {
             &Size::ChordWidth(mm(w)),
             Section::Circle,
             want,
-            pin,
+            Some(pin),
         );
     }
 }

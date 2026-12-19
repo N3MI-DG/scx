@@ -8,9 +8,10 @@
 //! What the chamfer of distance `d` takes off is the pin test's closed form
 //! ([`chamfer_at_pole_volume`]): every section square to the edge holds the sphere's centre and
 //! the plane's normal, so it is one section turned about that normal, integrated by Simpson's
-//! rule in polar coordinates. Its figures for `d` 0.5 and 1 agree with the pin's built bodies
-//! (pin cases `pt-68829d71fe5d5c98` and `pt-e2e8f591029a1450`, volumes 52.706519 and
-//! 48.736751).
+//! rule in polar coordinates. Its foot on the sphere is `d` round it from the edge (Brett's
+//! ruling D59, row `PF5783`); the pin's test and its built bodies take the chord `d` (pin cases
+//! `pt-68829d71fe5d5c98` and `pt-e2e8f591029a1450`, volumes 52.706519 and 48.736751), docs/12
+//! `chamfer-section-chord-setback`.
 
 #![allow(
     clippy::unwrap_used,
@@ -148,7 +149,9 @@ fn chamfer_at_pole_volume(r: f64, d: f64, end: f64) -> f64 {
             .sum();
         sum * h / 3.0
     };
-    let a = 2.0 * fmath::asin(d / (2.0 * r));
+    // the sphere's foot `d` round it from the edge (ruling D59, row `PF5783`; the pin's test
+    // takes the chord, `2 asin(d / 2r)`)
+    let a = d / r;
     let (ax, ay) = (r - d, 0.0);
     let (bx, by) = (r * fmath::cos(a), r * fmath::sin(a));
     let (nx, ny) = (ay - by, bx - ax);

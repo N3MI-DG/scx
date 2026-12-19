@@ -369,6 +369,7 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
     // each body a call made: the call's index, op and operand slots (for the check)
     let mut made_by: BTreeMap<String, (usize, String, Vec<String>)> = BTreeMap::new();
     let retruth = RETRUTHED.iter().find(|t| t.case == key);
+    let final_truth = RESULT_TRUTHS.iter().find(|t| t.case == key);
     // the bodies the retruthed call built
     let mut kept: Option<Vec<Brep>> = None;
     let steps = case["calls"].as_array().cloned().unwrap_or_default();
@@ -515,8 +516,9 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
     let bodies = e["body_count"]
         .as_u64()
         .or_else(|| case["rig"]["measured"]["body_count"].as_u64());
-    let expects_refusal =
-        retruth.is_none() && matches!(e["outcome"].as_str(), Some("refused" | "solid_or_refused"));
+    let expects_refusal = retruth.is_none()
+        && final_truth.is_none()
+        && matches!(e["outcome"].as_str(), Some("refused" | "solid_or_refused"));
     let whole = if let Some(f) = first_fail {
         let truth = expects_refusal && f.starts_with("refused ");
         if truth {
@@ -533,54 +535,54 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
             }
             Ok(v) => format!("differs truth {}", bucket(rel(v, t.volume))),
         }
-    } else if results.is_empty() || results.iter().any(Option::is_none) {
-        "input no result built".to_owned()
-    } else if let Some(c) = check_fail {
-        c
-    } else if bodies.is_some_and(|n| n != results.len() as u64) {
-        "built unchecked bodies untraced".to_owned()
     } else {
-        let vols: Result<Vec<f64>, String> =
-            results.iter().flatten().map(|b| scx_volume(b)).collect();
-        // a truth relative to an unchanged operand (#31486): the operand's volume and the
-        // most the case may add to it
-        let grown = increase_bound(e)
-            .unwrap_or_else(|w| panic!("{key}: {w}"))
-            .map(|(over, upper)| {
-                let base = match opened.get(over) {
-                    Some(Ok(o)) => scx_volume(&o.body),
-                    Some(Err(w)) => Err(w.clone()),
-                    None => Err(format!("no volume baseline body {over}")),
-                };
-                base.map(|b| (b, upper))
-            });
-        match vols {
-            Err(w) => format!("built unchecked volume {w}"),
-            Ok(_) if let Some(Err(w)) = &grown => format!("built unchecked volume {w}"),
-            Ok(vs) => {
-                let v: f64 = vs.iter().sum();
-                match (
-                    e["volume_mm3"].as_f64(),
-                    case["rig"]["measured"]["volume_mm3"].as_f64(),
-                ) {
-                    (Some(want), _) if within(v, want, &e["tolerance"]) => "built truth".to_owned(),
-                    (Some(want), _) => format!("differs truth {}", bucket(rel(v, want))),
-                    (None, _) if let Some(Ok((base, upper))) = grown => {
-                        if increase_met(base, upper, v) {
-                            "built truth".to_owned()
-                        } else {
-                            format!("differs truth {}", bucket(rel(v - base, upper)))
+        graded(&results, check_fail, bodies, |found| {
+            let vols: Result<Vec<f64>, String> = found.iter().map(|b| scx_volume(b)).collect();
+            // a truth relative to an unchanged operand (#31486): the operand's volume and the
+            // most the case may add to it
+            let grown = increase_bound(e)
+                .unwrap_or_else(|w| panic!("{key}: {w}"))
+                .map(|(over, upper)| {
+                    let base = match opened.get(over) {
+                        Some(Ok(o)) => scx_volume(&o.body),
+                        Some(Err(w)) => Err(w.clone()),
+                        None => Err(format!("no volume baseline body {over}")),
+                    };
+                    base.map(|b| (b, upper))
+                });
+            // the case's truth, or the ruling's in its place
+            let (want, tol, row) = match final_truth {
+                Some(t) => (
+                    Some(t.volume),
+                    serde_json::json!({ "rel": tighter(&e["tolerance"], t.rel) }),
+                    Some(t.row),
+                ),
+                None => (e["volume_mm3"].as_f64(), e["tolerance"].clone(), None),
+            };
+            match vols {
+                Err(w) => format!("built unchecked volume {w}"),
+                Ok(_) if let Some(Err(w)) = &grown => format!("built unchecked volume {w}"),
+                Ok(vs) => {
+                    let v: f64 = vs.iter().sum();
+                    match (want, case["rig"]["measured"]["volume_mm3"].as_f64()) {
+                        (Some(want), _) => truth_line(v, want, &tol, row),
+                        (None, _) if let Some(Ok((base, upper))) = grown => {
+                            if increase_met(base, upper, v) {
+                                "built truth".to_owned()
+                            } else {
+                                format!("differs truth {}", bucket(rel(v - base, upper)))
+                            }
                         }
+                        (None, Some(pin)) if same(v, pin) => "built rig".to_owned(),
+                        (None, Some(_)) if let Some(row) = allowed(key, v) => {
+                            format!("built allowed {row}")
+                        }
+                        (None, Some(pin)) => format!("differs rig {}", bucket(rel(v, pin))),
+                        (None, None) => "built unchecked".to_owned(),
                     }
-                    (None, Some(pin)) if same(v, pin) => "built rig".to_owned(),
-                    (None, Some(_)) if let Some(row) = allowed(key, v) => {
-                        format!("built allowed {row}")
-                    }
-                    (None, Some(pin)) => format!("differs rig {}", bucket(rel(v, pin))),
-                    (None, None) => "built unchecked".to_owned(),
                 }
             }
-        }
+        })
     };
     let record = first_unsaved
         .map(|w| format!(" record={w}"))
@@ -717,6 +719,117 @@ const RETRUTHED: &[Retruth] = &[
         row: "PF5612",
     },
 ];
+
+/// A case's final result whose volume a ruling replaced: judged as any case's result is, after
+/// its results are found and pass the check and its body count holds, against `volume` within
+/// the tighter of the case's own relative tolerance and `rel`. (A [`Retruth`] instead judges one
+/// call's bodies, for a case whose truth is not its final result's.)
+struct ResultTruth {
+    case: &'static str,
+    volume: f64,
+    rel: f64,
+    row: &'static str,
+}
+
+/// A chamfer's distance along a curved face (row `PF5783`, Brett D59): its foot lies the arc
+/// `d` round the face's section, where the cases' figures take the chord `d` (docs/12
+/// `chamfer-section-chord-setback`). Each case's own method with the arc's turn `d / R`
+/// (t_fillets `TRUTHS`, with each derivation). Each case has one result, made by its last
+/// call (the chamfer).
+const RESULT_TRUTHS: &[ResultTruth] = &[
+    ResultTruth {
+        case: "fillets/11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
+        volume: 11_931.109_252_931,
+        rel: 1e-8,
+        row: "PF5783",
+    },
+    ResultTruth {
+        case: "fillets/cov-fillet-section-chamfer-pipe-on-plate-2",
+        volume: 40_264.329_916_673,
+        rel: 1e-8,
+        row: "PF5783",
+    },
+    ResultTruth {
+        case: "fillets/851-chamfer-knife-edge-tip-5",
+        volume: 9_581.529_590_18,
+        rel: 1e-8,
+        row: "PF5783",
+    },
+    ResultTruth {
+        case: "fillets/851-chamfer-knife-edge-tip-2-box-less-cylinder",
+        volume: 9_590.759_754_487_54,
+        rel: 1e-8,
+        row: "PF5783",
+    },
+    ResultTruth {
+        case: "fillets/851-chamfer-knife-edge-tip-2-sketched",
+        volume: 9_590.759_754_487_54,
+        rel: 1e-8,
+        row: "PF5783",
+    },
+    ResultTruth {
+        case: "fillets/32020-chamfer-ball-pocket-ends-meet-at-side-x-plus",
+        volume: 10_388.132_431_497,
+        rel: 1e-8,
+        row: "PF5783",
+    },
+    ResultTruth {
+        case: "fillets/32020-chamfer-ball-pocket-ends-meet-beside-seam",
+        volume: 10_388.132_431_497,
+        rel: 1e-8,
+        row: "PF5783",
+    },
+    ResultTruth {
+        case: "fillets/32020-chamfer-ball-pocket-ends-meet-at-side-y-plus",
+        volume: 10_422.752_332_572,
+        rel: 1e-8,
+        row: "PF5783",
+    },
+    ResultTruth {
+        case: "fillets/32020-chamfer-ball-pocket-ends-meet-at-side-y-minus",
+        volume: 68_733.535_027_141,
+        rel: 1e-8,
+        row: "PF5783",
+    },
+];
+
+/// The relative tolerance a [`ResultTruth`] is judged to: the tighter of the case's own
+/// (`tolerance.rel`) and the ruling's.
+fn tighter(tol: &Json, rel: f64) -> f64 {
+    tol["rel"].as_f64().map_or(rel, |r| r.min(rel))
+}
+
+/// A result's line against a volume truth: `built truth` (with the ruling's row, if any)
+/// within `tol`, else `differs truth` and the bucket.
+fn truth_line(v: f64, want: f64, tol: &Json, row: Option<&str>) -> String {
+    if within(v, want, tol) {
+        row.map_or_else(|| "built truth".to_owned(), |r| format!("built truth {r}"))
+    } else {
+        format!("differs truth {}", bucket(rel(v, want)))
+    }
+}
+
+/// A case's line once no call failed: a result missing, a result failing the check, or a body
+/// count the results fall short of decides it before any volume is read; otherwise `judge`
+/// reads the results' volumes.
+fn graded<T: Copy>(
+    results: &[Option<T>],
+    check_fail: Option<String>,
+    bodies: Option<u64>,
+    judge: impl FnOnce(&[T]) -> String,
+) -> String {
+    if results.is_empty() || results.iter().any(Option::is_none) {
+        return "input no result built".to_owned();
+    }
+    if let Some(c) = check_fail {
+        return c;
+    }
+    if bodies.is_some_and(|n| n != results.len() as u64) {
+        return "built unchecked bodies untraced".to_owned();
+    }
+    let found: Vec<T> = results.iter().flatten().copied().collect();
+    judge(&found)
+}
 
 /// The PF row allowing case `key` to build volume `v`, where one does.
 fn allowed(key: &str, v: f64) -> Option<&'static str> {
@@ -1734,4 +1847,75 @@ fn tilted_thread_offset_expands_both_lands_with_a_fixed_cap() {
         0.05,
         170.0,
     );
+}
+
+/// A [`ResultTruth`] is read only past the result gates (review 1218zzGO): a result with the
+/// ruling's volume that fails the check lands `check-fails`, a missing result `input no result
+/// built`, and a result short of the stated body count `built unchecked bodies untraced`; only
+/// a found, checked, counted result meets the truth.
+#[test]
+fn a_result_truth_is_judged_after_the_result_and_check_gates() {
+    let t = &RESULT_TRUTHS[0];
+    let tol = serde_json::json!({ "rel": t.rel });
+    let judge = |found: &[f64]| truth_line(found.iter().sum(), t.volume, &tol, Some(t.row));
+    let fails = "check-fails #0 blend_dropping FacesCross".to_owned();
+    assert_eq!(
+        graded(&[Some(t.volume)], Some(fails.clone()), None, judge),
+        fails
+    );
+    assert_eq!(
+        graded(&[None::<f64>], None, None, judge),
+        "input no result built"
+    );
+    assert_eq!(
+        graded::<f64>(&[], None, None, judge),
+        "input no result built"
+    );
+    assert_eq!(
+        graded(&[Some(t.volume)], None, Some(2), judge),
+        "built unchecked bodies untraced"
+    );
+    assert_eq!(
+        graded(&[Some(t.volume)], None, Some(1), judge),
+        format!("built truth {}", t.row)
+    );
+    assert_eq!(
+        graded(&[Some(t.volume * (1.0 + 5e-7))], None, None, judge),
+        "differs truth 1e-6"
+    );
+}
+
+/// The tolerance a [`ResultTruth`] holds to is the tighter of the case's and the ruling's
+/// (11991's own 1e-9 stays 1e-9).
+#[test]
+fn a_result_truth_keeps_the_tighter_tolerance() {
+    assert!((tighter(&serde_json::json!({ "rel": 1e-9 }), 1e-8) - 1e-9).abs() < 1e-24);
+    assert!((tighter(&serde_json::json!({ "rel": 1e-7 }), 1e-8) - 1e-8).abs() < 1e-24);
+    assert!((tighter(&Json::Null, 1e-8) - 1e-8).abs() < 1e-24);
+}
+
+/// Each [`ResultTruth`] names a case whose one result is made by its last call, is not also a
+/// [`Retruth`], and whose truth is a volume (not a refusal).
+#[test]
+fn each_result_truth_is_its_case_s_one_final_result() {
+    let root = crate::pin_cases::kernel_cases();
+    for t in RESULT_TRUTHS {
+        assert!(!RETRUTHED.iter().any(|r| r.case == t.case), "{}", t.case);
+        let path = root.join(format!("{}.json", t.case));
+        let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let result = case["result"].as_array().unwrap();
+        assert_eq!(result.len(), 1, "{}", t.case);
+        let last = case["calls"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            result[0]["made"].as_str(),
+            last["outputs"][0].as_str(),
+            "{}",
+            t.case
+        );
+        assert!(
+            case["expected"]["volume_mm3"].as_f64().is_some(),
+            "{}",
+            t.case
+        );
+    }
 }

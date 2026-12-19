@@ -327,8 +327,12 @@ fn a_run_out_records_the_pin_retry_that_built_it() {
 }
 
 /// The grooved block's top front edges chamfered 0.5 together, the groove's arc and uprights
-/// chamfered 0.5 first: they build at once, without the run-out, and to the pin's volume
-/// (53698.09498216724, pin ba1011fe0d with all its fixes, the same calls).
+/// chamfered 0.5 first: they build at once, without the run-out, and to the grooved block less
+/// the chamfer's prism along the whole line y = 0, z = 40. The pin builds the same part at
+/// once too, 53698.09498216724 (pin ba1011fe0d with all its fixes, the same calls): its
+/// uprights' chamfers measure 0.5 round the groove's cylinder as the chord, scx along it
+/// (ruling D59, row `PF5783`; docs/12 `chamfer-section-chord-setback`), so it takes a little
+/// more: about `2 x 40` times the uprights' sections' difference, 0.0010.
 #[test]
 fn the_groove_s_top_front_edges_build_at_once_as_the_pin_s() {
     use scx_brep::op::WarningKind;
@@ -349,9 +353,21 @@ fn the_groove_s_top_front_edges_build_at_once_as_the_pin_s() {
         "{:?}",
         done.report.warnings
     );
-    let pin = 53_698.094_982_167_24;
+    let line = Frame::new(
+        p(31.0, 0.0, 40.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let truth = mass(&boolean_of(
+        &grooved,
+        &prism(&line, Kind::Chamfer, 0.5, [0.0, 62.0]),
+        BooleanOp::Subtract,
+    ));
     let v = mass(&done.body);
-    assert!(rel(v, pin) < 1e-9, "{v} against the pin's {pin}");
+    assert!(rel(v, truth) < 1e-9, "{v} against {truth}");
+    let pin = 53_698.094_982_167_24;
+    assert!(v > pin, "{v}: the pin's chord setbacks take more, {pin}");
 }
 
 /// `b` with each face whose plane passes through `p` with normal `n` (either way) rewritten
@@ -488,11 +504,15 @@ fn bare_groove() -> Brep {
 /// pin's `chamfered_groove`, case pt-14c7066313c679aa; row `PF1297`). At each top corner the
 /// arc's chamfer, a cone, and the upright's, a plane, both on the groove's cylinder, turn
 /// across the front top edge, which they reach apart (the plane chamfer's distance on the
-/// cylinder is the chord round its circle, pin #25592): the cone runs on to the front face and is cut by it on a
+/// cylinder is measured round its circle, pin #25592; along it, ruling D59, row `PF5783`):
+/// the cone runs on to the front face and is cut by it on a
 /// generator, and the plane chamfer stops on the cone. Each chamfer takes what it takes alone,
 /// so the part is the groove less the three chamfers' cuts together, made by Booleans of the
-/// single chamfers' cuts apart from the corner. The volumes are the pin's for the same part
-/// and call too (at ba1011fe0d, all its fixes), and the counts (11 faces, 25 edges, 16 vertices).
+/// single chamfers' cuts apart from the corner, and the counts are 11 faces, 25 edges and 16
+/// vertices. The pin builds the same faces for the same part and call (at ba1011fe0d, all its
+/// fixes) with its uprights' setbacks on the cylinder the chord (docs/12
+/// `chamfer-section-chord-setback`), taking a little more: 53702.9915152869 and
+/// 53501.119846381.
 #[test]
 fn the_groove_s_arc_and_upright_edges_chamfered_together_turn_at_the_top_corners() {
     for (d, pin) in [(0.5, 53_702.991_515_286_9), (2.0, 53_501.119_846_381)] {
@@ -503,7 +523,10 @@ fn the_groove_s_arc_and_upright_edges_chamfered_together_turn_at_the_top_corners
             .collect();
         let both = blended(&bare, edges.clone(), Kind::Chamfer, d);
         let v = mass(&both);
-        assert!(rel(v, pin) < 1e-9, "d {d}: {v} against the pin's {pin}");
+        assert!(
+            v > pin,
+            "d {d}: {v}: the pin's chord setbacks take more, {pin}"
+        );
         assert_eq!(
             (
                 both.faces().len(),

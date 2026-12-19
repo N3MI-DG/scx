@@ -135,7 +135,17 @@ const KNOWN: [(&str, &str); 0] = [];
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 13] = [
+///
+/// The chamfers on curved faces listed with `bug:chamfer-section-chord-setback` (row
+/// `PF5783`, Brett D59) are scx's foot the arc `d` round the face's section, the pin's the
+/// chord. The corpus cases meet the arc's truths in [`TRUTHS`]. The pin tests' calls
+/// (`pt-*`) are judged by [`side_progress`], which compares ranks and same-rank lines, the
+/// bucket included, and does not read this list: a bucket says how far scx is from the pin,
+/// not which side is right. Those with a truth here (the half tori, the end disc, the half
+/// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
+/// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
+/// and are listed so the list names every call the law moves.
+const DIFFERS: [(&str, &str); 38] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
     ("cov-fillet-g2-mixed-corner#0", "bug:g2-setback-fill-hooks"),
     (
@@ -170,6 +180,52 @@ const DIFFERS: [(&str, &str); 13] = [
         "every-chamfer-pocket-rim-5-5-past-the-floor#3",
         "bug:chamfer-cuts-under-a-wall-foot-by-default",
     ),
+    (
+        "11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0",
+        "bug:chamfer-section-chord-setback",
+    ),
+    (
+        "cov-fillet-section-chamfer-pipe-on-plate-2#3",
+        "bug:chamfer-section-chord-setback",
+    ),
+    (
+        "851-chamfer-knife-edge-tip-5#3",
+        "bug:chamfer-section-chord-setback",
+    ),
+    (
+        "32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4",
+        "bug:chamfer-section-chord-setback",
+    ),
+    (
+        "32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4",
+        "bug:chamfer-section-chord-setback",
+    ),
+    (
+        "32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4",
+        "bug:chamfer-section-chord-setback",
+    ),
+    (
+        "32020-chamfer-ball-pocket-ends-meet-beside-seam#4",
+        "bug:chamfer-section-chord-setback",
+    ),
+    ("pt-0802f3451a9ca2f2#0", "bug:chamfer-section-chord-setback"),
+    ("pt-2a9feb56ac5daa17#0", "bug:chamfer-section-chord-setback"),
+    ("pt-42ad5388d2c02f90#0", "bug:chamfer-section-chord-setback"),
+    ("pt-4952074070b19a50#0", "bug:chamfer-section-chord-setback"),
+    ("pt-4d1a0f10f49402bb#0", "bug:chamfer-section-chord-setback"),
+    ("pt-5f64a1061ca82937#0", "bug:chamfer-section-chord-setback"),
+    ("pt-7185e676043b4b4c#0", "bug:chamfer-section-chord-setback"),
+    ("pt-8c2a5c742f6370f4#0", "bug:chamfer-section-chord-setback"),
+    ("pt-a76e96254dcb5c2b#0", "bug:chamfer-section-chord-setback"),
+    ("pt-ac68784778b51b6f#0", "bug:chamfer-section-chord-setback"),
+    ("pt-b00793ac010e1828#0", "bug:chamfer-section-chord-setback"),
+    ("pt-b5ef2f984f5c1137#0", "bug:chamfer-section-chord-setback"),
+    ("pt-b7da6e164bf8172e#0", "bug:chamfer-section-chord-setback"),
+    ("pt-c16b839f6def4a19#0", "bug:chamfer-section-chord-setback"),
+    ("pt-da065d23e5b038c4#0", "bug:chamfer-section-chord-setback"),
+    ("pt-e2e8f591029a1450#0", "bug:chamfer-section-chord-setback"),
+    ("pt-f1c24ab49fa6a5dc#0", "bug:chamfer-section-chord-setback"),
+    ("pt-fb315feef96198d4#0", "bug:chamfer-section-chord-setback"),
 ];
 
 /// Volumes worked out here, with their relative tolerance, for calls whose case names none
@@ -371,9 +427,52 @@ const DIFFERS: [(&str, &str); 13] = [
 /// figure is the cut under (ruling d7, [`scx_blend::WallFoot::CutUnder`]), 19265.666666667,
 /// the pin's (docs/12 `chamfer-cuts-under-a-wall-foot-by-default`).
 ///
+/// Chamfers on curved faces (row `PF5783`, Brett D59): a chamfer's distance `d` is measured
+/// along each face, so on a face whose section is a circle of radius `R` its foot lies the arc
+/// `d` round it, a turn of `d / R`, where the cases' own figures take the chord `d`, a turn of
+/// `2 asin(d / 2R)` (the pin's, docs/12 `chamfer-section-chord-setback`). Each truth is the
+/// case's own method with the turn `d / R`; the same method with the chord's turn gives the
+/// case's figure to 1e-12:
+/// - `11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0`: 11930.398193541801 + 6 A,
+///   A = 0.5 d 2 sin t - 2 (t - sin t), t = 0.5 / 2 round the r 2 cylinder: 11931.109252931;
+/// - `cov-fillet-section-chamfer-pipe-on-plate-2#3`: V0 = 24000 + 60 (100 pi - (100 acos 0.6 -
+///   48)) plus 60 ((F2z - 10) - 50 (t - sin t)), F2z = 16 + 10 sin(atan2(-6, 8) + t), t = 2 /
+///   10: 40264.329916673;
+/// - `851-chamfer-knife-edge-tip-5#3`: V0 = 10 ((41 + 1/6 + 21) 21 - pi 21^2 / 4) less 10 times
+///   the triangle tip, back foot, wall foot, `d R (1 - cos t) / 2`, less the wall's segment
+///   `R^2 (t - sin t) / 2`, t = 5 / 21: 9581.529590180;
+/// - the four `32020-chamfer-ball-pocket-ends-meet-*#4`: the block less the ball pocket R
+///   (centre on the top face, s from the side the pocket breaks through) carried on by the
+///   rim's cone to the foot at depth `R sin t`, `t = d / R`, each level's disc cut by the side
+///   plane, by Gauss-Legendre on 200 panels split at the foot, the side's crossings and the
+///   ball's: `x-plus` and `beside-seam` (10800, R 5, s 4, d 3.8) 10388.132431497, `y-plus`
+///   (d 3.3) 10422.752332572, `y-minus` (72000, R 10, s 8, d 7.5) 68733.535027141;
+/// - `pt-4952074070b19a50#0` (the pin test
+///   `both_flat_face_rims_of_a_large_half_torus_blend_to_their_closed_forms`, the Ø1000 / Ø1
+///   ring): `pi^2 a b^2` less both rims' chamfers 0.05 by Pappus (the pin test's own
+///   `half_torus_rim_blend_takes` with the foot at the turn `d / b`), a 500, b 0.5:
+///   1225.728817669; the two moments about the tube's centre cancel, so in closed form
+///   `pi a b^2 (pi - 2 ((d / b) sin t + t - sin t))`, `t = d / b`. The test's two larger rings
+///   by the same form: `pt-7185e676043b4b4c#0` (a 150, b 40, d 4) 2353399.329923568 and
+///   `pt-fb315feef96198d4#0` (a 1500, b 400, d 40) 2353399329.923568;
+/// - `pt-2a9feb56ac5daa17#0` and `pt-da065d23e5b038c4#0` (the pin test
+///   `the_chamfer_ends_on_the_end_disc`): the 11991 section, 6 long, at both end positions:
+///   11931.109252931;
+/// - `pt-5f64a1061ca82937#0` (the pin test
+///   `a_chamfer_or_round_of_a_half_capsule_s_outline_from_pole_to_pole_builds`, chamfer 1): the
+///   half capsule r 5, straight 10, `pi 25 10 / 2 + 2 pi 125 / 3`, less 10 times the strip
+///   between the circle `x = sqrt(25 - y^2)` and the line from (4, 0) to `(5 cos t, 5 sin t)`,
+///   `t = 1 / 5`, and less `pi` times its first moment in x (the two quarter turns, by Pappus),
+///   by the midpoint rule on 2e5 spans: 641.876437819;
+/// - `851-chamfer-knife-edge-tip-2-box-less-cylinder#3` and `851-chamfer-knife-edge-tip-2-sketched#3`:
+///   the tip 5's form at d 2, `t = 2 / 21`: 9590.75975448754 (the cases' 9590.75939500446 is
+///   the chord's, within their default tolerance).
+///
+/// With the chord's turn each form gives the pin's recorded volume to 1e-9.
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 40] = [
+const TRUTHS: [(&str, usize, f64, f64); 55] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -537,6 +636,61 @@ const TRUTHS: [(&str, usize, f64, f64); 40] = [
         "every-chamfer-pocket-rim-5-5-past-the-floor",
         3,
         19278.333333333,
+        ACCURACY,
+    ),
+    (
+        "11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
+        0,
+        11931.109252931,
+        1e-9,
+    ),
+    (
+        "cov-fillet-section-chamfer-pipe-on-plate-2",
+        3,
+        40264.329916673,
+        ACCURACY,
+    ),
+    ("851-chamfer-knife-edge-tip-5", 3, 9581.529590180, ACCURACY),
+    (
+        "32020-chamfer-ball-pocket-ends-meet-at-side-x-plus",
+        4,
+        10388.132431497,
+        ACCURACY,
+    ),
+    (
+        "32020-chamfer-ball-pocket-ends-meet-beside-seam",
+        4,
+        10388.132431497,
+        ACCURACY,
+    ),
+    (
+        "32020-chamfer-ball-pocket-ends-meet-at-side-y-plus",
+        4,
+        10422.752332572,
+        ACCURACY,
+    ),
+    (
+        "32020-chamfer-ball-pocket-ends-meet-at-side-y-minus",
+        4,
+        68733.535027141,
+        ACCURACY,
+    ),
+    ("pt-4952074070b19a50", 0, 1225.728817669, ACCURACY),
+    ("pt-7185e676043b4b4c", 0, 2353399.329923568, ACCURACY),
+    ("pt-fb315feef96198d4", 0, 2353399329.923568, ACCURACY),
+    ("pt-2a9feb56ac5daa17", 0, 11931.109252931, ACCURACY),
+    ("pt-da065d23e5b038c4", 0, 11931.109252931, ACCURACY),
+    ("pt-5f64a1061ca82937", 0, 641.876437819, ACCURACY),
+    (
+        "851-chamfer-knife-edge-tip-2-box-less-cylinder",
+        3,
+        9590.75975448754,
+        ACCURACY,
+    ),
+    (
+        "851-chamfer-knife-edge-tip-2-sketched",
+        3,
+        9590.75975448754,
         ACCURACY,
     ),
 ];
