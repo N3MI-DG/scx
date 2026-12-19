@@ -1627,7 +1627,10 @@ impl Blend {
                     None => Some(rate),
                     // two pieces that both may hold the side: one value only where they agree
                     Some(prev) => {
-                        let agree = prev.iter().zip(&rate).all(|(a, b)| a.lo <= b.hi && b.lo <= a.hi);
+                        let agree = prev
+                            .iter()
+                            .zip(&rate)
+                            .all(|(a, b)| a.lo <= b.hi && b.lo <= a.hi);
                         if !agree {
                             return Err(off_piece(creased.first().map(|&(i, _)| i / 2)));
                         }

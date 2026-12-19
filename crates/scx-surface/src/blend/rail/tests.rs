@@ -1246,7 +1246,10 @@ fn a_stations_sides_read_the_floors_rate_whatever_the_walls_units_and_the_floors
             );
             let b = blend([two_creased_floor(d, shift), scaled_wall(l)], spine, 1.0);
             let t = origin + q * d;
-            let seed = [Point2::new(shift + q * d, 1.0), Point2::new(l * q * d, -1.0)];
+            let seed = [
+                Point2::new(shift + q * d, 1.0),
+                Point2::new(l * q * d, -1.0),
+            ];
             for read in [[true, true], [true, false], [false, true]] {
                 let (_, sides) = b.feet_sides(t, seed, read, None).unwrap();
                 for side in sides {

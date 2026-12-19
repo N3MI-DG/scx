@@ -129,16 +129,6 @@ fn creases(blend: &Blend) -> [(usize, Vec<f64>); 4] {
     ]
 }
 
-/// Whether a foot of `x` stands on a crease of its support ([`creases`]), within the pin's
-/// margin ([`super::station::on_knot`]): there the feet's derivative along `t` may take two
-/// values.
-pub(super) fn on_a_crease(blend: &Blend, x: [f64; 4]) -> bool {
-    creases(blend).iter().zip(x).any(|((_, ks), a)| {
-        ks.iter()
-            .any(|&k| (a - k).abs() <= super::station::on_knot(k))
-    })
-}
-
 /// The support of the first foot of `x` standing within the pin's margin
 /// ([`super::station::on_knot`]) of a crease of its support ([`creases`]) its coordinate is
 /// not: where the exact feet's enclosure fails there, the foot is not told from that line
