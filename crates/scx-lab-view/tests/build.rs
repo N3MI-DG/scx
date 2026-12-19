@@ -125,6 +125,55 @@ fn a_point_the_script_refuses_is_reported_and_nothing_is_drawn() {
     assert!(b.failed.is_none());
 }
 
+/// The entities a failed node's error names (row `PF5779`) are marked on the inputs drawn,
+/// each on its own operand: a round too large for a box on a box names one edge it took and
+/// the face its rail runs off; a subtraction leaving a slab under the resolution names the
+/// slab's face on the body and on the tool. The line says how many are marked.
+#[test]
+fn what_a_failed_nodes_error_names_is_marked_on_its_inputs() {
+    use scx_lab_view::job::failed_inputs;
+    let step = "describe(\"step\", \"a box on a box, rounded too large\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0, 2.0, 1.0);\n\
+        let b = box(frame([0.5, 0.5, 1.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let u = union(a, b);\n\
+        show(round(u, between(a, b), 3.0));";
+    let slab = "describe(\"slab\", \"a block less all of it but a slab\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let b = box(frame([0.00001, -1.0, -1.0], [0.0, 0.0, 1.0]), 2.0, 3.0, 3.0);\n\
+        show(subtract(a, b));";
+    for (source, faces, edges) in [
+        (step, vec!["input f0"], vec!["input e17"]),
+        (slab, vec!["body f2", "tool f2"], vec![]),
+    ] {
+        let case = load(source, &Point::new()).unwrap_or_else(|e| unreachable!("{}", e.message));
+        let failed = scx_lab::run::shown_body(&case, Mode::Sample)
+            .map(|_| ())
+            .unwrap_err();
+        let (s, what) = failed_inputs(&case, &failed, Mode::Sample)
+            .unwrap_or_else(|| unreachable!("no inputs"));
+        let named_faces: Vec<&str> = s
+            .faces
+            .iter()
+            .filter(|f| f.named)
+            .map(|f| f.id.as_str())
+            .collect();
+        let named_edges: Vec<&str> = s
+            .edges
+            .iter()
+            .filter(|e| e.named)
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(named_faces, faces, "{what}");
+        assert_eq!(named_edges, edges, "{what}");
+        assert!(s.vertices.is_empty(), "{what}");
+        let n = faces.len() + edges.len();
+        assert!(
+            what.ends_with(&format!("; the {n} entities the error names marked")),
+            "{what}"
+        );
+    }
+}
+
 #[test]
 fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     use scx_lab::case::Node;

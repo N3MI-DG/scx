@@ -200,8 +200,16 @@ impl Scene {
         for x in entities {
             let id = x.to_string();
             let hit = match x {
-                Entity::Face(_) => self.faces.iter_mut().find(|f| f.id == id).map(|f| f.named = true),
-                Entity::Edge(_) => self.edges.iter_mut().find(|e| e.id == id).map(|e| e.named = true),
+                Entity::Face(_) => self
+                    .faces
+                    .iter_mut()
+                    .find(|f| f.id == id)
+                    .map(|f| f.named = true),
+                Entity::Edge(_) => self
+                    .edges
+                    .iter_mut()
+                    .find(|e| e.id == id)
+                    .map(|e| e.named = true),
                 Entity::Vertex(v) => body.vertex(*v).map(|v| {
                     let p = v.point();
                     if !self.vertices.iter().any(|m| m.id == id) {

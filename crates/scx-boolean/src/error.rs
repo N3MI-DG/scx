@@ -1364,3 +1364,58 @@ impl scx_brep::Located for BooleanUnsupported {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each entity comes with the operand whose body holds it: the stated operand's own, the
+    /// other operand's for the face or edge a variant names as the other's, operands 0 and 1
+    /// for a pair of faces (row `PF5779`).
+    #[test]
+    fn each_entity_comes_with_its_operand() {
+        let (a, b) = (Operand::from_raw(0), Operand::from_raw(1));
+        let (f, g) = (FaceId::from_raw(3), FaceId::from_raw(7));
+        let wall = BooleanError::Refused(BooleanRefusal::ThinWall {
+            operand: b,
+            face: f,
+            against: g,
+        });
+        assert_eq!(
+            wall.operand_entities(),
+            vec![(b, Entity::Face(f)), (a, Entity::Face(g))]
+        );
+        let thin = BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces: [f, g] });
+        assert_eq!(
+            thin.operand_entities(),
+            vec![(a, Entity::Face(f)), (b, Entity::Face(g))]
+        );
+        let edge = EdgeId::from_raw(5);
+        let fact = BooleanError::Unsupported(BooleanUnsupported::TangentFact {
+            fact: Fact::TangentAlong {
+                operand: a,
+                edge,
+                own: f,
+                face: g,
+                order: 1,
+            },
+        });
+        assert_eq!(
+            fact.operand_entities(),
+            vec![
+                (a, Entity::Edge(edge)),
+                (a, Entity::Face(f)),
+                (b, Entity::Face(g))
+            ]
+        );
+        // the same entities as the loci, in their order
+        for e in [wall, thin, fact] {
+            let loci: Vec<scx_brep::Locus> = e
+                .operand_entities()
+                .into_iter()
+                .map(|(_, x)| scx_brep::Locus::Entity(x))
+                .collect();
+            assert_eq!(scx_brep::Located::loci(&e), loci);
+        }
+    }
+}

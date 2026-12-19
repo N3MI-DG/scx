@@ -463,7 +463,10 @@ impl App {
         for (c, what) in [
             (crate::job::TOOL_TINT, "tool of a failed Boolean"),
             (crate::scene::TARGET, "edges a failed blend took"),
-            (crate::scene::NAMED, "what the failed operation's error names"),
+            (
+                crate::scene::NAMED,
+                "what the failed operation's error names",
+            ),
             (
                 crate::scene::DIFFERS,
                 "edges with no partner on the other side",
