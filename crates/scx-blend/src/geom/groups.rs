@@ -608,6 +608,7 @@ fn planar(
             ends: r.ends.clone(),
             caps: [None, None],
             crossed: r.crossed,
+            mixed: r.mixed,
             turned: r.turned,
             fills: r.fills,
             along: r.along,
@@ -678,6 +679,7 @@ fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option
     }
     let caps = [None, None];
     let (mut crossed, mut turned, mut ahead) = (ready.crossed, ready.turned, ready.ahead);
+    let mut mixed = ready.mixed;
     let mut owed = ready.owed;
     // a member whose supports are the group's in the other order: its rails swapped to the
     // group's
@@ -688,6 +690,7 @@ fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option
     if swapped {
         ends.swap(0, 1);
         crossed.swap(0, 1);
+        mixed.swap(0, 1);
         turned.swap(0, 1);
         ahead.swap(0, 1);
         for o in &mut owed {
@@ -699,6 +702,7 @@ fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option
             ends,
             caps,
             crossed,
+            mixed,
             turned,
             fills: ready.fills,
             along,
@@ -821,6 +825,7 @@ fn group(
         run: &jr.run,
         busy: &busy,
         crossed: [false, false],
+        mixed: [false, false],
         fills: members.iter().all(|(_, (r, _), _)| r.fills),
         blend: jr.run.blend(),
         tol,
@@ -865,6 +870,7 @@ fn group(
         let Ready {
             ends,
             crossed,
+            mixed,
             turned,
             fills,
             along,
@@ -876,6 +882,7 @@ fn group(
         let mine = Ctx {
             busy: &busy,
             crossed,
+            mixed,
             fills,
             ..on
         };

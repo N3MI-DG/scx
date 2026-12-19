@@ -2381,6 +2381,11 @@ struct Ready {
     /// Per end, whether a rail ran past the end face onto its surface beyond (row `TB16`):
     /// the face's cut there runs on the extended face ([`OnFace::Extended`]).
     crossed: [bool; 2],
+    /// Per end, whether it is an End of mixed convexity whose rail on the side of the round's
+    /// convexity ends on the end face's surface continued (the pin's `RailXExtendedEdgeuse`,
+    /// rows PF5770, PF5812): the face's cut there is read on its extended surface
+    /// ([`OnFace::Extended`]), as the pin extends the end face.
+    mixed: [bool; 2],
     /// Per end, the rail that ends past its side edge's far end (the pin's #15767).
     turned: [Option<crate::turned_back::TurnedBack>; 2],
     /// Whether the round fills a concave edge ([`Ctx::fills`]).
@@ -2451,6 +2456,7 @@ pub(crate) fn square_ended(
         ends: ends.map(|(v, f, frame)| EndAt::Square(v, f, frame)),
         caps: [None, None],
         crossed: [false, false],
+        mixed: [false, false],
         turned: [None, None],
         fills: false,
         along,
@@ -2839,6 +2845,7 @@ fn ready(
         && run.closed().and_then(|c| c.pole).is_none();
     // an end whose rail crossed the end face's surface beyond the face (row TB16)
     let mut crossed_past = [false; 2];
+    let mut mixed = [false; 2];
     // the ends whose rail ends past its side edge's far end ([`crate::turned_back`])
     let mut turned = [None, None];
     let mut owed: [[Option<Owed>; 2]; 2] = [[None; 2]; 2];
@@ -2908,7 +2915,21 @@ fn ready(
             ) {
                 *slot = Some(o);
             }
-            let crossed = crossed.value.map(|(t, beyond)| {
+            // the rail whose side edge bends as the round does at an End of mixed convexity
+            // ends on the end face's surface continued (the pin's `RailXExtendedEdgeuse`, row
+            // PF5812): a crossing short of the vertex lies on the side edge continued back past
+            // it, off the face, and the face is extended over the round ([`Ready::mixed`]).
+            // perf: read only for a crossing short of the vertex by more than the reach; at or
+            // past the vertex the cut lies on the bounded face, the same rib
+            if let Ok((t, false)) = crossed.value
+                && (if end == 0 { t - t_v } else { t_v - t }) > reach
+                && extends(body, run, (v, f), k, t_v, budget, stop)?
+                && let Some(slot) = mixed.get_mut(end)
+            {
+                *slot = true;
+            }
+            let crossed = crossed.value;
+            let crossed = crossed.map(|(t, beyond)| {
                 if beyond && let Some(slot) = crossed_past.get_mut(end) {
                     *slot = true;
                 }
@@ -3099,7 +3120,7 @@ fn ready(
                 run,
                 (v, f, end),
                 &mut runs,
-                &mut crossed_past,
+                (&mut crossed_past, &mut mixed),
                 &mut owed,
                 |k| leave(k, end).is_some(),
                 (tv, tol),
@@ -3416,6 +3437,7 @@ fn ready(
         ends,
         caps,
         crossed: crossed_past,
+        mixed,
         turned,
         fills: crate::corner::bend_of(plan, e) == Some(crate::Bend::Concave),
         along,
@@ -3694,6 +3716,7 @@ fn build_face(
         ends,
         caps,
         crossed,
+        mixed,
         fills,
         along,
         overs,
@@ -3707,6 +3730,7 @@ fn build_face(
         run,
         busy: &busy,
         crossed,
+        mixed,
         fills,
         blend: run.blend(),
         tol,
@@ -4875,6 +4899,8 @@ struct Ctx<'a> {
     busy: &'a [VertexId],
     /// [`Ready`]'s ends whose rails crossed past their end faces (row `TB16`).
     crossed: [bool; 2],
+    /// [`Ready::mixed`].
+    mixed: [bool; 2],
     /// Whether the round fills a concave edge: it adds material, so each end face grows by
     /// the round's section past the face (research 80 "`BL7q` as built"), and a net's marched
     /// rib there may leave the face's uv box: the box is taken to the rail ends' feet
@@ -6055,16 +6081,14 @@ impl Ctx<'_> {
                 budget,
             );
         }
-        self.cut_between(
-            surface,
-            re,
-            f,
-            p,
-            OnFace::Within,
-            vertex,
-            self.march(),
-            budget,
-        )
+        // an End of mixed convexity: its end face is extended over the round
+        // ([`Ready::mixed`]); the cut as at any end, its march on the extended surface
+        let on = if self.mixed.get(end).copied().unwrap_or(false) {
+            OnFace::Extended
+        } else {
+            OnFace::Within
+        };
+        self.cut_between(surface, re, f, p, on, vertex, self.march(), budget)
     }
 
     /// `rib`, marched on end face `f`'s surface read past its bounded domain (a crossed rail
@@ -8942,6 +8966,7 @@ impl Ctx<'_> {
             run: link,
             blend: link.blend(),
             crossed: [false; 2],
+            mixed: [false; 2],
             proofs: Proofs::Prove,
             ..*self
         };
@@ -10061,7 +10086,7 @@ fn stopped_past(
     run: &Run,
     (v, f, end): (VertexId, FaceId, usize),
     runs: &mut [[f64; 2]; 2],
-    crossed_past: &mut [bool; 2],
+    (crossed_past, mixed): (&mut [bool; 2], &mut [bool; 2]),
     owed: &mut [[Option<Owed>; 2]; 2],
     left: impl Fn(usize) -> bool,
     (tv, tol): ([f64; 2], f64),
@@ -10129,18 +10154,18 @@ fn stopped_past(
         };
         // the rail whose side edge bends as the round does, at an End of mixed convexity,
         // ends where it crosses the end face's surface wherever that is, short of the
-        // vertex too (the pin's `RailXExtendedEdgeuse`, row PF5770): off the face, on the
-        // side edge continued back past the vertex, it is past the face, which the pin
-        // extends
+        // vertex too (the pin's `RailXExtendedEdgeuse`, row PF5770): on the side edge
+        // continued back past the vertex, off the face, which the pin extends over the
+        // round ([`Ready::mixed`])
         let short = if end == 0 { t - t_v } else { t_v - t };
-        let beyond = if short > (b - a).abs() {
+        if short > (b - a).abs() {
             if !extends(body, run, (v, f), k, t_v, budget, stop)? {
                 continue;
             }
-            beyond || off_face(body, run, (k, t), f, budget, stop)?
-        } else {
-            beyond
-        };
+            if let Some(slot) = mixed.get_mut(end) {
+                *slot = true;
+            }
+        }
         if let Some(slot) = runs.get_mut(k).and_then(|r| r.get_mut(end)) {
             *slot = t;
         }
@@ -10155,31 +10180,6 @@ fn stopped_past(
         }
     }
     Ok(())
-}
-
-/// Whether rail `k` of `run` at spine parameter `t` lies off face `f`
-/// ([`scx_bodyq::face_contains`]). A read that fails for a cause other than a stop or the
-/// budget is on the face: the end is read as before.
-fn off_face(
-    body: &Brep,
-    run: &Run,
-    (k, t): (usize, f64),
-    f: FaceId,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, GeomError> {
-    let Some(s) = run.blend().supports().get(k) else {
-        return Ok(false);
-    };
-    let p = s.surface().point(s.rail().point(t));
-    match scx_bodyq::face_contains(body, f, p, budget, stop) {
-        Ok(on) => Ok(!on),
-        Err(scx_bodyq::BodyqError::Cancelled) => Err(GeomError::Stopped),
-        Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
-            Err(GeomError::Exhausted(Exhausted { limit }))
-        }
-        Err(_) => Ok(false),
-    }
 }
 
 /// Whether rail `k` of `run` ends on end face `f`'s surface continued at vertex `v`: the

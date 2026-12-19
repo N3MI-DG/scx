@@ -16,12 +16,13 @@
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_make::{Path, PathFrame, Piece, Shape, Turn, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -180,6 +181,32 @@ fn the_wall_rail_ends_on_the_lower_cone_continued() {
         let (v, faces) = sound(&out);
         assert!((v - pin).abs() < 1e-6, "{r}: {v} {pin}");
         assert_eq!(faces, 10, "{r}");
+    }
+}
+
+/// Row `PF5812`: the same edge rounded with the notch's bottom edge left sharp, so the wall's
+/// rail runs out past the groove's bottom (a run-out end) rather than stopping on a round's
+/// seam. The End is the same mixed one: the wall's rail ends on the lower cone continued.
+/// Nine faces: the disc's top and bottom, the cylinder above and below the groove, the
+/// groove's two cones, the two notch walls (the groove cuts each only past `rho = 10`) and the
+/// round.
+#[test]
+fn the_run_out_wall_rail_ends_on_the_lower_cone_continued() {
+    let b = part(0.0);
+    for (r, pin) in [(1.0, 8_756.504_683), (0.5, 8_756.676_702)] {
+        let out = round(&b, &chain(&UPPER)[..1], r);
+        let out = out.unwrap_or_else(|e| panic!("{r}: {e:?}")).done.body;
+        // the rib on the lower cone continued is marched, as the pin marches it
+        // (`calc_end_edge_geom`): marked sampled, never refused
+        for w in scx_brep::op::sampled_warnings(&out) {
+            let WarningKind::Sampled { owed } = w.kind else {
+                panic!("{r}: {w:?}");
+            };
+            assert!(matches!(owed, Owed::RibTrace | Owed::RailEnd), "{r}: {w:?}");
+        }
+        let (v, faces) = sound(&out);
+        assert!((v - pin).abs() < 1e-6, "{r}: {v} {pin}");
+        assert_eq!(faces, 9, "{r}");
     }
 }
 

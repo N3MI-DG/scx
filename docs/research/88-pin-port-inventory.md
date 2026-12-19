@@ -139899,3 +139899,31 @@ Built in scx's shape (one behaviour per op: the mouth route of PF2786/PF5775, no
   perf:` with the other records). pin-shape: the pin's whole cavity touching the bottom along a generator is given
   up for the mouth (docs/12, sixth input). Op cost: not measured (no corpus row for these cases; pin-cost.sh reads
   corpus rows).
+
+## PF5812 as built (12-19, area-notch-wall-2): the mixed End at a run-out end (user case_33)
+
+The grooved part of PF5770 with the notch's bottom edge left sharp, the notch wall's edge with the groove's upper cone
+rounded r 1 or 0.5. The wall's rail runs out past the groove's bottom (a `RunsOut` end), where the End is the mixed
+one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
+
+- Pin route (`make_nx1_corner_topology`, `mixed`): the rail on the side of the round's convexity is
+  `RailXExtendedEdgeuse` whatever kind of end it is, its end the crossing with the end face's surface continued, and
+  the end face is extended over the round (`finish_nx1_end`). `runout::crossing` already finds that crossing (on the
+  wall's edge with the lower cone continued back past the vertex); the cut then ran on the bounded cone only.
+- Ported: `geom::extends` is read at a run-out end too, for a crossing short of the vertex by more than the reach,
+  and both routes (run-out and PF5770's `stopped_past`) mark the end `Ready::mixed`. A mixed end's cut is read on the
+  end face's extended surface (`OnFace::Extended`): the closed form first, as at any end, then the rib's march on the
+  extended surface (owing `RibTrace`, the pin marches it too). PF5770 had set such an end `crossed` (row TB16's
+  march-first reading); taking that reading at run-out ends turned thirteen proved scx-blend results sampled
+  (turned_over_sides x8, touching_rails x2, run_out's slant k -5, rails_cross's peg chamfer, stepped_chamfers' curved
+  side face: their ends are mixed too, and their closed-form cuts hold). With the closed form first they keep their
+  proved answers; `geom::off_face` is gone. Decided from the geometry; no retry.
+- Tests: `tests/notch_wall_rim.rs` `the_run_out_wall_rail_ends_on_the_lower_cone_continued` (r 1: 8756.504683,
+  r 0.5: 8756.676702, the pin's at a04dce878a with every fix on; 9 faces, Full clean; sampled RibTrace/RailEnd only).
+  PF5770's two tests unchanged.
+- sampled: the rib's march on the extended cone (geom.rs `round_cut` -> `cut_between` -> `marched_rib`, Owed::RibTrace,
+  pending: the pin marches it). retries: none. slow-downs: two bend reads and a tangency read per rail, only at a
+  run-out crossing short of the vertex (not measured apart). pin-shape: none. forgone: none. splits: none.
+- Op cost (instructions:u, one P-core, scx dev profile with debug assertions; pin release, fixes on): r 1 pin 7.033G,
+  scx Sample 1.632G, Prove 8.797G; r 0.5 pin 3.772G, scx Sample 1.517G, Prove 27.516G (Prove over the pin: L row
+  asked, as PF5813).
