@@ -52,6 +52,8 @@ use scx_bodyq::trim_segments;
 use scx_brep::{Brep, FaceId, FaceSide, UseGeom, UvSide};
 use scx_forms_model::cells::{HALVING_UNDERFLOW, patch_bends};
 use scx_num::certified::{above, boxes_apart, gamma, quotient_error};
+use scx_num::domain::UvDomain;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::tol::zone_for_size;
 use scx_num::vector2d::Point2;
@@ -407,10 +409,15 @@ impl Target {
             if !walked(body, id) {
                 return Ok(None);
             }
-            let Some(uv) = face.uv_box() else {
+            // (the region's own enclosure: the uv box holds the pcurves' enclosures, which may
+            // reach far past it; the pin's pieces are over the face's uv domain)
+            let Some(uv) = face.uv_enclosure() else {
                 return Ok(None);
             };
             let surface = face.surface();
+            let Some((uv, shifts)) = one_turn(uv, surface.domain()) else {
+                return Ok(None);
+            };
             let Some((patches, slack)) = surface.pieces_about(&uv, origin) else {
                 return Ok(None);
             };
@@ -434,7 +441,7 @@ impl Target {
                 }
                 Round::of(surface, origin, &points, by + slack)
             };
-            let trims = out.trims(body, id);
+            let trims = out.trims(body, id, &shifts);
             let index = out.faces.len();
             out.faces.push(Face {
                 id,
@@ -544,9 +551,10 @@ impl Target {
         made.first().copied()
     }
 
-    /// The parts of face `f`'s UV trim curves; `None` where a use has no NURBS form or no hull
+    /// The parts of face `f`'s UV trim curves, each also moved by every one of `shifts` (a turn
+    /// back and on, [`one_turn`]); `None` where a use has no NURBS form or no hull
     /// ([`trim_segments`]).
-    fn trims(&mut self, body: &Brep, f: FaceId) -> Option<Vec<usize>> {
+    fn trims(&mut self, body: &Brep, f: FaceId, shifts: &[[f64; 2]]) -> Option<Vec<usize>> {
         let face = body.face(f)?;
         let mut made = Vec::new();
         for u in face.uses() {
@@ -554,6 +562,20 @@ impl Target {
                 let controls: Vec<[f64; 3]> = span.iter().map(|&([u, v], w)| [u, v, w]).collect();
                 // the extraction's knot insertions, as the surface pieces count them
                 let error = gamma(16 * controls.len()) * largest(&controls);
+                for &[du, dv] in shifts {
+                    // `[u w + du w, v w + dv w, w]`: each sum and product rounds once
+                    let heaviest = controls.iter().fold(0.0_f64, |m, c| m.max(c[2]));
+                    let moved: Vec<[f64; 3]> = controls
+                        .iter()
+                        .map(|&[u, v, w]| [u + du * w, v + dv * w, w])
+                        .collect();
+                    let by = gamma(2) * (largest(&controls) + (du.abs() + dv.abs()) * heaviest);
+                    made.push(Part {
+                        controls: moved,
+                        error: error + by,
+                        halves: None,
+                    });
+                }
                 made.push(Part {
                     controls,
                     error,
@@ -1446,6 +1468,40 @@ fn off_face(body: &Brep, id: FaceId, uv: Point2) -> bool {
         && body
             .face(id)
             .is_some_and(|f| f.contains_uv(uv) == Some(UvSide::Outside))
+}
+
+/// The face's uv box `uv` cut to one turn along each closed direction of `domain` it is wider
+/// than one turn in (its enclosure grown past the turn by its rounding, or loops lifted a turn
+/// apart), with the moves its trim curves are also to be read at: a turn back and a turn on in
+/// each such direction. A point of the surface at a `u` past the turn is the one a turn back,
+/// so one turn from the box's low end holds all of the face's surface, and the trims read a
+/// turn either way hold every lift of its boundary that meets it ([`scx_brep::Face::contains_uv`]
+/// lifts a point by periods too). A bounded policy: a box wider than two turns is declined
+/// (`None`), as one the surface's image refuses.
+fn one_turn(uv: Extent2d, domain: UvDomain) -> Option<(Extent2d, Vec<[f64; 2]>)> {
+    let lo = [uv.x_min(), uv.y_min()];
+    let mut hi = [uv.x_max(), uv.y_max()];
+    let mut moves = [vec![0.0], vec![0.0]];
+    for (k, d) in [domain.u, domain.v].iter().enumerate() {
+        let (Some(period), Some(&l), Some(h)) = (d.period(), lo.get(k), hi.get_mut(k)) else {
+            continue;
+        };
+        if *h - l <= period {
+            continue;
+        }
+        if *h - l > 2.0 * period {
+            return None;
+        }
+        *h = l + period;
+        moves.get_mut(k)?.extend([-period, period]);
+    }
+    let [us, vs] = moves;
+    let shifts = us
+        .iter()
+        .flat_map(|&du| vs.iter().map(move |&dv| [du, dv]))
+        .filter(|&s| s != [0.0, 0.0])
+        .collect();
+    Some((Extent2d::from_bounds(lo[0], lo[1], hi[0], hi[1])?, shifts))
 }
 
 /// Whether the face's boundary decides its outside: it has loops, and each loop has a use with

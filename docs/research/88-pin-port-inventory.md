@@ -140191,3 +140191,19 @@ length piece.
 - Placement: scx-local (`events.rs`), beside `move_faces`: it reads a body and a `Motion` and builds nothing.
 - Deviations: scx's expansions never leave their range, so the pin's `OutOfRange`/`OutOfRangeFaces` items cannot arise and a closure near 1e308 is proven (docs/12 `local-events-closure-past-the-doubles`); a vertex of two turning planes is `Unclassified::TurningPlanes` (the pin files it under `OutOfRange`, sharing the construction's `None`); a face's outward side is read from its sides' material (front solid: `-n`; a sheet's face: `n`; solid on both sides: `Orientation`), the pin reads its face use; `Motion::Offset` and a turn with a shift are `Unclassified::Motion` (the pin's `FaceMotion` has no offset); an axis is a `UnitVec3`, so the pin's "turn with no axis" refusal is the type's.
 - Route evaluation: scx had no query of its own. `passes.rs` (PF3485) reads the faces that close while it builds a translation of planes; it is a build step, not a report, and is untouched (no layering). A later row could let it read these events (tier L).
+
+## PF5826 as built (12-19, area-trim-rational-1-p26, split from area-forms-clear-trim-1-2): a hole wall is one turn
+
+- An explicit bounded policy on the pin's `trimmed` pieces route: the forms target reads a face's `uv_enclosure` (its
+  extent grown by its tolerance, within its uv box) in place of the uv box, which for the drilled hole wall is the
+  on-chart pcurves' loose enclosure (1.5 turns, the extent exactly one). Along a periodic direction still wider than a
+  period and at most two periods, `one_turn` cuts the box to the period from its lower end and the face's trim parts
+  are also read moved a period either way (each with `gamma(2)(largest + (|du| + |dv|) heaviest)` more error); wider
+  than two periods stays refused (zzFV's check). t2 zzGC released it apart from PF5825 (held).
+- Angle-wave and on-chart trims have no rational form on this branch, so those faces still keep their pieces whole:
+  the leaning and drilled-rod tests stay ignored (PF5825, PF5840).
+- Tests: `a_box_past_one_turn_is_cut_to_a_turn_with_its_trims_moved_both_ways` (forms-clearance),
+  `a_form_through_a_drilled_hole_s_wall_is_broken` (scx-surfacing). t2's shifted-trim torus probe (a finished torus
+  patch's enclosure widened 0.95 periods) needs a hook into `Target::new` and is not carried; PF5840's acceptance
+  checks the shifted clipping on a body instead.
+- sampled: none. retries: none. slow-downs: not measured (a hole wall over a turn gets two more copies of its trims).
