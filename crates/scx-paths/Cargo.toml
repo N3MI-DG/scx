@@ -28,6 +28,8 @@ scx-surface = { path = "../scx-surface" }
 scx-mass = { path = "../scx-mass" }
 # A swept wall offset (SolidCraft's surface offset tests, PF3018).
 scx-offset = { path = "../scx-offset" }
+# The undecided pairs a Full check reports (PF5849).
+scx-ssi = { path = "../scx-ssi" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]

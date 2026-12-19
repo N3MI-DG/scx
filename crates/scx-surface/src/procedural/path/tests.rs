@@ -235,7 +235,10 @@ fn follows_the_stations(pieces: &[Piece], twist: f64, scale: f64) {
         let st = frames(&pa, &[Stop::At(f)]).unwrap()[0];
         let k = 1.0 + (scale - 1.0) * f;
         let w = profile_at(&s, uv.y) - s0.at;
-        let w = Rotation::about(s0.tangent, twist * f).apply(w) * k;
+        let w = Rotation::about(s0.tangent, twist * f).apply(w);
+        // scaled square to the start's tangent, its part along it kept (PF5849)
+        let t0 = s0.tangent.as_vec();
+        let w = t0 * t0.dot(w) + (w - t0 * t0.dot(w)) * k;
         let want = st.at + st.turn.apply(w);
         let q = s.point(uv);
         assert!((q - want).length() <= tol, "{uv:?} {}", (q - want).length());
@@ -278,6 +281,49 @@ fn the_twist_and_end_scale_are_the_laws() {
     let (w0, w1) = (q0 - a, q1 - b);
     assert!(w0.dot(w1).abs() <= 1e-12, "a quarter turn");
     assert!((w0.cross(w1).normalized().unwrap().as_vec() - Vec3::Z).length() <= 1e-12);
+}
+
+/// PF5849: the end scale sizes a profile tilted from the start's tangent square to that
+/// tangent only, keeping each point's part along it (the stations' law and the pin's
+/// `controlled_stations`): a circle of radius 1 tilted 20 degrees off square to a line of
+/// 10 up z, scaled to a half by the end, has its point `w` (from the path's start) at `(k
+/// w_x, k w_y, u + w_z)`, `k = 1 - u / 20`. Its highest point, `sin 20` above the start,
+/// ends `sin 20` above the path's end (scaling the whole offset put it at half that).
+#[test]
+fn the_end_scale_keeps_a_tilted_profile_s_lean() {
+    let (a, b) = (p(0.0, 0.0, 0.0), p(0.0, 0.0, 10.0));
+    let pa = path(&[line(a, b)]);
+    let g = 20f64.to_radians();
+    let f = Frame::new(
+        a,
+        Vec3::new(0.0, -scx_num::fmath::sin(g), scx_num::fmath::cos(g)),
+        Vec3::X,
+    )
+    .unwrap();
+    let c = Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap());
+    let s = sweep_of(pa, &c, 0.0, 0.5);
+    let tol = 1e-11 * size(&s);
+    for uv in grid(&s, 21, 13) {
+        let k = 1.0 - 0.5 * uv.x / 10.0;
+        let w = profile_at(&s, uv.y) - a;
+        let want = p(k * w.x, k * w.y, uv.x + w.z);
+        let q = s.point(uv);
+        assert!((q - want).length() <= tol, "{uv:?} {}", (q - want).length());
+    }
+    // the circle's highest point, sampled every half degree round the end
+    let top = (0..720)
+        .map(|j| s.point(Point2::new(10.0, f64::from(j) * TAU / 720.0)).z)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (top - (10.0 + scx_num::fmath::sin(g))).abs() <= 1e-4,
+        "{top}"
+    );
+    assert!(
+        matches!(s.proof(), NetProof::Certified { .. }),
+        "{:?}",
+        s.proof()
+    );
+    net_within(&s, 50, 20);
 }
 
 /// SD141: a line swept up a line and round a quarter bend, scaled. Its `u` lines turn at

@@ -140265,6 +140265,65 @@ split every span to the resolution (137,437 spans tested to depth 11 at r 0.5, 9
   error, weights at most 1.18), the bodyq trim test reads the error (0 for NURBS forms), the un-ignored leaning test.
 - sampled: none. retries: none. slow-downs: not measured (one `Arcs::bezier` call per arc in place of one call).
 
+## PF5849 as built (12-19, area-tilt-law-1): a tilted profile keeps its lean under the end scale
+
+- The law (t2 zzGL R3): the end scale sizes a profile point's offset from the path's start square to the twist's axis
+  and keeps its part along it, as the stations' law (`scx_make::sweep::law`) and the pin's `controlled_stations`
+  (SolidCraft `sweep_path.rs`, axis `t0`, solidcraft#12337) already did. The procedural walls
+  (`scx_surface::PathMotion`, `procedural/path.rs` `on`) scaled the whole offset; they now take the same law, written
+  once over any `Trig` scalar, so the point, its interval enclosure, its jets and the certified net all read it. The
+  caps lie in the profile's own plane, placed by the stations (already the law), as an oblique profile's do; the end
+  cap's normal is the placed plane's (`x' x y'`), since the scaled placement is not rigid and does not carry a tilted
+  plane's normal to it. So a wall's rim is its cap's edge. A profile square to the start
+  has no part along the axis, so nothing it builds moves (rounding only).
+- The route: `along::build` refused `Refusal::Placement` for any tilt under a twist or an end scale. A profile tilted
+  from the start (past `G1_TANGENTS`, facing either way), its plane crossing the path (`|n . t0| > gamma(8)`), turned
+  or sized by the laws and not parallel (`scx_make::tilted_by_laws`) is now carried with its lean on the procedural
+  walls, as the pin's `sweep_controlled` carries it on every route. The fold bound the skin used (PF3565,
+  `Walk::law_lean`) moved to `scx_make::law_lean`, one implementation for both routes: refused `LawFault::Crossing`
+  where the twist or the scale folds the walls on a line, and the arcs' reach is the profile's times the lean
+  (`Reach::Every`) for `clear_of_axes`. The exact shortcuts for a circle or arc centred on a straight path's line
+  (`Round`, bands) are off for a tilted profile (its sections are not circles about the line).
+- `scx_paths::sweep_point_path` no longer sends a tilted profile under laws to the skin up front (`tilted_laws`):
+  along lines and arcs it takes the same exact walls as `scx_make::sweep`, so both entry points give the same body.
+  Free-form (Bezier) paths and cornered paths still take the skin (PF3565, unchanged).
+- Pin (`PIN=scx-pin-6b3886e7c2`, KS `sweep_with`, app fixes on): the 2 x 2 square tilted 20 degrees up a line of 10,
+  end scale 0.5: volume 21.926161151671195, end corners at z = 10 +- 0.3420201433 (whole-offset scaling gave
+  +-0.1710100717); round a quarter bend of radius 20: 68.8830667810169. scx: the same eight vertices to 1e-9 and the
+  volumes to 1e-9 on both entry points.
+- Mapping: SolidCraft `sweep_path.rs::controlled_stations` (the scale's axial part kept) -> `scx_surface::PathMotion`
+  (whole: the walls' law now the stations'); `smlib_sweeps.rs::sweep_controlled` placement (tilted profile carried
+  rigidly with its lean) -> `scx_make::sweep::along::build` (whole for twist and end scale along lines and arcs;
+  parallel unchanged, below).
+- Parallel (checked separately, not changed): the pin turns and sizes a parallel profile about `t0` as well
+  (`controlled_stations` reads `axis = t0` for every orientation), so a tilted parallel square up a line with a
+  quarter twist ends in a plane turned off the start's (pin corners at z = 10 +- 0.342 across x), and under an end
+  scale of 0.5 keeps its lean (z = 10 +- 0.342). scx turns and sizes a parallel profile about its own normal, keeping
+  its plane (end corners at z = 10 +- 0.171 under the scale). A separate row (asked for in the hand-back).
+- Tests: scx-paths `sc_b16_sweep::a_tilted_profile_keeps_its_lean_under_the_end_scale` (both entry points: vertices,
+  every edge point on the law's edges, the middle section, volumes, Full); `a_tilted_profile_turns_and_grows_*` and
+  `a_tilted_profile_whose_laws_fold_it_is_refused` now on the exact walls (were the skin); scx-surface
+  `procedural::path::tests::the_end_scale_keeps_a_tilted_profile_s_lean` (the definition, its net certified and
+  within its bound); `follows_the_stations` reads the axial law.
+- Found: the 6 x 6 square tilted 0.5 under two turns up 40 (within the fold bound) builds on the exact walls at the
+  carried volume with no Full defects, but Full leaves two neighbouring walls' meetings at the start undecided
+  (`SsiRefused`, `Unresolved`, size ~1e-5); on the skin it was decided. The quarter turn at 1.2 is Full clean. The
+  test allows only those two wall pairs, each at its start corner, of size at most 1e-4 (PF5874).
+- PF5847's cases (a circle of radius 0.5 tilted `pi / 128` under an end scale of 0.8 round a quarter of radius 10,
+  refused `PathSweepCause::Segment`): the same class. The arc with the frame square to the first chord now builds on
+  the exact walls at `A L cos(pi / 128) (1 + k + k^2) / 3` to 1e-9 (pin 10.031075723155972). The 32-chord chain with
+  the frame square to the true tangent takes the skin, whose sections are now the circle's affine images (halved as a
+  stretched rail's are, `scx_paths` `stretch`): the same law to 1e-5. The pin fails that chain in its corner boolean
+  (`SMLib sweep corner`). Test `sweep_gap_diag::a_tilted_circle_under_an_end_scale_keeps_its_lean`.
+- Round 2 (t2 zzHE): a frame kept upright to a direction `a` spins about the tangent past the rotation-minimising
+  one at `r' . b = -(a . T)(T' . b) / beta`, even along a plane arc, and the fold bound did not read it: the unit
+  square tilted `pi / 6`, upright to `(0, 0.05, 1)`, end scale 0.8, along an arc of radius 10 through 0.15 built
+  walls crossing the start cap. The spin is now charged with the twist's rate in `law_lean`'s margin, bounded by
+  `scx_make::frame_spin` (`most kappa / sqrt(1 - most^2)`, `most` the largest `|a . T|`): on the exact walls `most`
+  is read in closed form (`PathMotion::tangent_along`) and `kappa` from every arc and helix piece; the skin bounds an
+  arc's `|a . T|` by the part of `a` in its plane and refuses a free-form span up front. That case is refused
+  `LawFault::Crossing` on both entry points; upright to the arc's axis (no spin) it builds, Full clean.
+- Cost: sampled none new (the chain's skin was already `Owed::PathSkin`), retries none.
 ## PF5869 as built (12-19, area-kink-sheet-offset-1): offset sheets stitch at the caller's tolerance
 
 - Case (SolidCraft c18 `a_sheet_kinked_a_hair_offsets_face_by_face`): a sheet of two planes 40 high meeting at 5e-4

@@ -291,3 +291,56 @@ fn the_same_quarter_as_one_arc_builds_with_the_true_tangent() {
         near(volume(&made.body), PI * 0.25 * (PI * R / 2.0), 1e-9, what);
     }
 }
+
+/// Row `PF5849` (from this row's cases): the same circle tilted `pi / 128` from the path's start
+/// tangent under an end scale of 0.8 (no twist), was refused `PathSweepCause::Segment` on the
+/// feature route both ways: the chord chain with the frame square to the true tangent, and the
+/// arc with the frame square to the first chord. The end scale sizes only the part of the
+/// profile square to the start tangent (the pin's `controlled_stations`), so the sections are
+/// the circle's affine images, ellipses, which the skin holds as halves. The volume is the
+/// untilted one times `cos(pi / 128)` (the section square to the path is the circle's
+/// projection, scaled by `k` every way; the centroid stays on the path): `A L cos(pi / 128)
+/// (1 + k + k^2) / 3`, `A = pi r^2`, with the chain's length or the arc's. The pin (KS
+/// `sweep_with`, app fixes on) builds the arc at 10.031075723155972 (this law's 10.0310757251)
+/// and fails the chord chain in its corner boolean (`SMLib sweep corner`, a radial sector
+/// search finding no face use); untilted it builds the chain at 10.033090426667147.
+#[test]
+fn a_tilted_circle_under_an_end_scale_keeps_its_lean() {
+    let k = 0.8;
+    let scaled = Shape {
+        orientation: Orientation::Perpendicular,
+        twist: 0.0,
+        end_scale: k,
+    };
+    let law = fmath::cos(PI / 128.0) * (1.0 + k + k * k) / 3.0;
+    let made = feature(&chord_path(), Vec3::Y, scaled).unwrap();
+    assert_eq!(made.faces.stations, CHORDS + 1);
+    assert_eq!(
+        made.faces.basis,
+        Some(Basis::Sampled {
+            owed: Owed::PathSkin
+        })
+    );
+    near(
+        volume(&made.body),
+        PI * 0.25 * chord_length() * law,
+        1e-5,
+        "the chord chain, square to the true tangent",
+    );
+    let res = Document::default().resolution();
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(
+            scx_paths::curve_segs(&nurbs_quarter(), [0.0, 1.0], res).unwrap(),
+        )],
+    };
+    let made = feature(&path, first_chord(), scaled).unwrap();
+    assert_eq!(made.faces.stations, 0);
+    assert_eq!(made.faces.basis, None);
+    assert_eq!(made.body.faces().len(), 3);
+    near(
+        volume(&made.body),
+        PI * 0.25 * (PI * R / 2.0) * law,
+        1e-9,
+        "the arc, square to the first chord",
+    );
+}
