@@ -4404,6 +4404,11 @@ struct FootNode {
     x: [f64; 4],
     below: [f64; 4],
     above: [f64; 4],
+    /// How far `x` may stand from the exact feet, per unknown (a net station's,
+    /// [`scx_surface::blend::StationSides`]; zero where not bounded).
+    moved: [f64; 4],
+    /// The width of each side's rate enclosure, below and above (likewise).
+    spread: [[f64; 4]; 2],
 }
 
 impl NetFeet {
@@ -4519,6 +4524,8 @@ impl NetFeet {
                     x: [0.0; 4],
                     below: [0.0; 4],
                     above: [0.0; 4],
+                    moved: [0.0; 4],
+                    spread: [[0.0; 4]; 2],
                 };
                 let p = rail.point(b.t);
                 put(&mut n.x, Vec2::new(p.x, p.y));
@@ -4639,9 +4646,7 @@ impl NetFeet {
         nodes.extend(
             solved
                 .iter()
-                .filter(|n| {
-                    over.min() < n.t && n.t < over.max() && !one_place(n) && !at_station(n)
-                })
+                .filter(|n| over.min() < n.t && n.t < over.max() && !one_place(n) && !at_station(n))
                 .copied()
                 .map(|mut n| {
                     traced_rate(&mut n);
@@ -4655,8 +4660,40 @@ impl NetFeet {
         };
         let mut knots = vec![first.t; 4];
         let mut points = vec![[at(&first.x, iu), at(&first.x, iv)]];
+        // what a net station's node and its span's controls may be off by, lifted to model
+        // space by the support's first partials at the node, is charged against the
+        // operation's zone (row PF5616, t2 1218zzEK (d)): the node's distance from the exact
+        // feet, and `|h| / 3` times its rate enclosure's width plus the control's rounding
+        let ulp = |v: f64| v.abs().next_up() - v.abs();
+        let charge = |n: &FootNode, side: usize, h: f64| -> f64 {
+            let Some(s) = surface else { return 0.0 };
+            let spread = n.spread.get(side).copied().unwrap_or([0.0; 4]);
+            let err = |i: usize| {
+                let c = at(&n.x, i) + h / 3.0 * at(if side == 0 { &n.below } else { &n.above }, i);
+                at(&n.moved, i) + h.abs() / 3.0 * at(&spread, i) + ulp(c)
+            };
+            let jet = s.jet::<1>(
+                Point2::new(at(&n.x, iu), at(&n.x, iv)),
+                [Approach::Above; 2],
+            );
+            let len = |d: Option<Vec3>| d.map_or(f64::INFINITY, |d| d.length());
+            len(jet.get(1, 0)) * err(iu) + len(jet.get(0, 1)) * err(iv)
+        };
         for (a, b) in nodes.iter().zip(nodes.iter().skip(1)) {
             let h = b.t - a.t;
+            for (n, side) in [(a, 1), (b, 0)] {
+                let bounded =
+                    n.moved.iter().any(|&m| m > 0.0) || n.spread.iter().flatten().any(|&w| w > 0.0);
+                if bounded && !(charge(n, side, h) <= zone) {
+                    return Err(GeomError::Station {
+                        edge: cx.edge(),
+                        cause: scx_surface::blend::StationError::SideOffPiece {
+                            t: n.t,
+                            support: Some(j),
+                        },
+                    });
+                }
+            }
             let ctl = |x: &[f64; 4], d: &[f64; 4], k: f64| {
                 [
                     at(x, iu) + k * h / 3.0 * at(d, iu),
@@ -5008,14 +5045,22 @@ impl Ctx<'_> {
                 .get(j)
                 .map_or(Point2::ORIGIN, |s| s.rail().point(t))
         };
-        let (x, [below, above]) = self
+        let got = self
             .blend
-            .feet_sides(t, [rail_at(0), rail_at(1)], read, contact)
+            .feet_sides_bounded(t, [rail_at(0), rail_at(1)], read, contact)
             .map_err(|cause| GeomError::Station {
                 edge: self.edge(),
                 cause,
             })?;
-        Ok(FootNode { t, x, below, above })
+        let [below, above] = got.sides;
+        Ok(FootNode {
+            t,
+            x: got.x,
+            below,
+            above,
+            moved: got.moved,
+            spread: got.spread,
+        })
     }
 
     /// The feet at the spine parameter `t` and their derivatives from each side
@@ -5045,7 +5090,14 @@ impl Ctx<'_> {
         } else {
             above
         };
-        Ok(FootNode { t, x, below, above })
+        Ok(FootNode {
+            t,
+            x,
+            below,
+            above,
+            moved: [0.0; 4],
+            spread: [[0.0; 4]; 2],
+        })
     }
 
     /// The rail `rail`, traced on a closed chamfer's support net (unrolled) whose certified

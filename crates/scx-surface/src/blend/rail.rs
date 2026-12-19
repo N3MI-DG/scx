@@ -487,6 +487,20 @@ pub struct Contact {
     pub window: [f64; 2],
 }
 
+/// A station's feet and their derivative along `t` on each side ([`Blend::feet_sides_bounded`]),
+/// with what the node and rates may be off by in the supports' parameters (`u1, v1, u2, v2`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StationSides {
+    /// The node's feet.
+    pub x: [f64; 4],
+    /// The rates below and above.
+    pub sides: [[f64; 4]; 2],
+    /// How far the node may stand from the exact feet, per unknown.
+    pub moved: [f64; 4],
+    /// The width of each side's rate enclosure, per unknown.
+    pub spread: [[f64; 4]; 2],
+}
+
 /// A [`RailJoint`] as the blend's net reads it ([`Blend::to_nurbs_across`]): the joint's
 /// parameter, the line, which of its pieces holds the stations below the joint, and the box
 /// `ts x x` proved to hold every station across the line on either piece.
@@ -1547,115 +1561,158 @@ impl Blend {
         read: [bool; 2],
         contact: Option<Contact>,
     ) -> Result<([f64; 4], [[f64; 4]; 2]), StationError> {
+        self.feet_sides_bounded(t, seed, read, contact)
+            .map(|s| (s.x, s.sides))
+    }
+
+    /// [`Blend::feet_sides`] with what the reading may be off by (row PF5616, t2 1218zzEK
+    /// (d)): [`StationSides`]' `moved`, how far the node stands from the exact feet, and
+    /// `spread`, the width of each side's rate enclosure, both in the supports' parameters,
+    /// for a caller to charge in model space against its allowance.
+    ///
+    /// # Errors
+    ///
+    /// As [`Blend::feet_sides`].
+    pub fn feet_sides_bounded(
+        &self,
+        t: f64,
+        seed: [Point2; 2],
+        read: [bool; 2],
+        contact: Option<Contact>,
+    ) -> Result<StationSides, StationError> {
         let f = self.feet_from(t, seed)?;
         let [p, q] = f.uv;
         let mut x = [p.x, p.y, q.x, q.y];
-        // an identified contact holds its foot on the knot line: the crossing is proved inside
-        // the window `t` stands in, and both Newton's coordinate and the exact foot's
-        // enclosure are within the pin's margin (`sm_FeetOnKnots`) of the knot (the prism's
-        // rim foot `1 - 2^-53` against the knot `1`), so the node moves by no more than that
+        let mut near = breaks::knots_near(self, x);
+        // an identified contact names the line its unknown is read against where `t` lies in
+        // its window: the line, not the foot's place on it, which the enclosures below decide
+        // like any other (t2 1218zzEK (c): a window holds the crossing, not every node in it)
         if let Some(c) = contact.filter(|c| {
             let [lo, hi] = c.window;
-            let margin = station::on_knot(c.knot);
-            lo <= t
-                && t <= hi
-                && (at4(x, c.unknown) - c.knot).abs() <= margin
-                && station::feet_enclosed(self, t, x)
-                    .and_then(|e| e.get(c.unknown).copied())
-                    .is_some_and(|e| {
-                        let off = Ivl::from(at4(x, c.unknown)) + e - Ivl::from(c.knot);
-                        off.mag() <= margin
-                    })
-        }) && let Some(xi) = x.get_mut(c.unknown)
+            lo <= t && t <= hi && (at4(x, c.unknown) - c.knot).abs() <= station::on_knot(c.knot)
+        }) && let Some(slot) = near.get_mut(c.unknown)
         {
-            *xi = c.knot;
+            *slot = Some((c.knot, breaks::is_crease(self, c.unknown, c.knot)));
         }
-        let near = breaks::knots_near(self, x);
         let support_of = |i: usize| Some(i / 2);
         let first_crease = near
             .iter()
             .position(|n| n.is_some_and(|(_, crease)| crease))
             .and_then(support_of);
         let off_piece = |support: Option<usize>| StationError::SideOffPiece { t, support };
-        // every foot within the pin's margin of a knot line is read on a piece beside it,
-        // continued across: at a line that is no crease the one above (the two agree)
-        let mut base = station::OFF_LINES;
         let put = |lines: &mut station::Lines, i: usize, side: Approach, k: f64| {
             if let Some(slot) = lines.get_mut(i / 2).and_then(|l| l.get_mut(i % 2)) {
                 *slot = Some((side, k));
             }
         };
-        for (i, n) in near.iter().enumerate() {
-            if let Some((k, false)) = *n {
-                put(&mut base, i, Approach::Above, k);
-            }
-        }
-        // a foot near a crease but not on it: the exact foot is a root of the piece it lies
-        // in, so the hull of each piece's root (each piece continued across) holds it. Where
-        // the hull leaves the knot out the foot is told from the line and read on the piece
-        // the hull lies in (t2's foot eight units in the last place inside a knot at
-        // `2^19`); where it holds the knot, the foot is not told from the line and is held
-        // on it (a rail crossing a rim at a turn station, a few units in the last place off
-        // its knot), the node moving by no more than the hull, which must lie within the
-        // pin's margin of the knot
-        let off: Vec<(usize, f64)> = near
+        // a foot within the pin's margin of a knot line (`sm_FeetOnKnots`): each piece beside
+        // the line, continued across, is solved about Newton's feet, and its root compared
+        // with the knot as an offset from it, `(x_i - k) + offset` with the subtraction first
+        // (t2 1218zzEK (a): `x_i + offset` rounded at `2^36` brings the knot back into an
+        // enclosure that left it out). A piece whose root lies strictly on its own side holds
+        // the exact foot: it is read there (a smooth knot too: the two pieces agree on the
+        // line only). Only where no piece's root lies inside its own side and some root's
+        // enclosure holds the knot is the foot on the line, held there within the pin's
+        // margin (a root in the gap between two pieces' roots is no evidence of it); a root
+        // strictly on the other side rules that piece out, and two pieces each holding a
+        // root, or none, leave the foot unresolved.
+        let cand: Vec<(usize, f64)> = near
             .iter()
             .enumerate()
-            .filter_map(|(i, n)| match *n {
-                Some((k, true)) if at4(x, i) != k => Some((i, k)),
-                _ => None,
-            })
+            .filter_map(|(i, n)| n.map(|(k, _)| (i, k)))
             .collect();
-        if !off.is_empty() {
-            let mut hull: Option<[Ivl; 4]> = None;
-            for pick in 0..1_usize << off.len() {
-                let mut lines = base;
-                for (bit, &(i, k)) in off.iter().enumerate() {
-                    let side = if pick >> bit & 1 == 1 {
-                        Approach::Below
-                    } else {
-                        Approach::Above
-                    };
+        let mut base = station::OFF_LINES;
+        let mut moved = [0.0_f64; 4];
+        if !cand.is_empty() {
+            // per candidate: below / above holds a root inside, some enclosure holds the knot
+            // (and the largest such offset from it)
+            let mut inside = vec![[false; 2]; cand.len()];
+            let mut touch: Vec<Option<f64>> = vec![None; cand.len()];
+            for pick in 0..1_usize << cand.len() {
+                let mut lines = station::OFF_LINES;
+                let pieces: Vec<Approach> = (0..cand.len())
+                    .map(|bit| {
+                        if pick >> bit & 1 == 1 {
+                            Approach::Below
+                        } else {
+                            Approach::Above
+                        }
+                    })
+                    .collect();
+                for (&(i, k), &side) in cand.iter().zip(&pieces) {
                     put(&mut lines, i, side, k);
                 }
-                let k = station::offsets_on(self, t, x, lines)
-                    .ok_or_else(|| off_piece(off.first().and_then(|&(i, _)| support_of(i))))?;
-                hull = Some(match hull {
-                    Some(h) => core::array::from_fn(|i| at4i(h, i).hull(at4i(k, i))),
-                    None => k,
+                let offs = station::offsets_on(self, t, x, lines)
+                    .ok_or_else(|| off_piece(cand.first().and_then(|&(i, _)| support_of(i))))?;
+                let rel: Vec<Ivl> = cand
+                    .iter()
+                    .map(|&(i, k)| (Ivl::from(at4(x, i)) - Ivl::from(k)) + at4i(offs, i))
+                    .collect();
+                // a pick whose root lies strictly on the far side of a line is not a foot
+                let outside = rel.iter().zip(&pieces).any(|(r, side)| match side {
+                    Approach::Above => r.hi < 0.0,
+                    Approach::Below => r.lo > 0.0,
                 });
-            }
-            let hull = hull.unwrap_or([Ivl::whole(); 4]);
-            for &(i, k) in &off {
-                let foot = Ivl::from(at4(x, i)) + at4i(hull, i);
-                if k < foot.lo {
-                    put(&mut base, i, Approach::Above, k);
-                } else if foot.hi < k {
-                    put(&mut base, i, Approach::Below, k);
-                } else if (foot - Ivl::from(k)).mag() <= station::on_knot(k) {
-                    if let Some(xi) = x.get_mut(i) {
-                        *xi = k;
+                if outside {
+                    continue;
+                }
+                for (n, (r, side)) in rel.iter().zip(&pieces).enumerate() {
+                    let strictly = match side {
+                        Approach::Above => r.lo > 0.0,
+                        Approach::Below => r.hi < 0.0,
+                    };
+                    if strictly {
+                        if let Some(slot) = inside.get_mut(n) {
+                            match side {
+                                Approach::Below => slot[0] = true,
+                                Approach::Above => slot[1] = true,
+                            }
+                        }
+                    } else if let Some(slot) = touch.get_mut(n) {
+                        *slot = Some(slot.unwrap_or(0.0).max(r.mag()));
                     }
-                } else {
-                    return Err(off_piece(support_of(i)));
+                }
+            }
+            for (n, &(i, k)) in cand.iter().enumerate() {
+                let ins = inside.get(n).copied().unwrap_or([false; 2]);
+                let crease = near.get(i).copied().flatten().is_some_and(|(_, c)| c);
+                match (ins, touch.get(n).copied().flatten()) {
+                    ([true, false], _) => put(&mut base, i, Approach::Below, k),
+                    ([false, true], _) => put(&mut base, i, Approach::Above, k),
+                    ([false, false], Some(d)) if d <= station::on_knot(k) => {
+                        if let Some(xi) = x.get_mut(i) {
+                            *xi = k;
+                        }
+                        if let Some(m) = moved.get_mut(i) {
+                            *m = d;
+                        }
+                        // on a smooth knot's line the two pieces share their jet
+                        if !crease {
+                            put(&mut base, i, Approach::Above, k);
+                        }
+                    }
+                    _ => return Err(off_piece(support_of(i))),
                 }
             }
         }
-        // the feet on a crease: each side reads the piece it moves into
-        let creased: Vec<(usize, f64)> = near
+        // the feet on a crease's line: each side reads the piece it moves into
+        let creased: Vec<(usize, f64)> = cand
             .iter()
-            .enumerate()
-            .filter_map(|(i, n)| match *n {
-                Some((k, true)) if at4(x, i) == k => Some((i, k)),
-                _ => None,
+            .copied()
+            .filter(|&(i, k)| {
+                at4(x, i) == k && near.get(i).copied().flatten().is_some_and(|(_, c)| c)
             })
             .collect();
-        let side = |s: Approach| -> Result<[f64; 4], StationError> {
+        let side = |s: Approach| -> Result<([f64; 4], [f64; 4], [f64; 4]), StationError> {
             let sign = match s {
                 Approach::Above => 1.0,
                 Approach::Below => -1.0,
             };
-            let mut found: Option<[Ivl; 4]> = None;
+            // the running intersection of the pieces that may hold the side (one value they
+            // share, t2 1218zzEK (b)) and their hull, for the spread
+            let mut common: Option<[Ivl; 4]> = None;
+            let mut hull: Option<[Ivl; 4]> = None;
+            let mut off_root = [0.0_f64; 4];
             for pick in 0..1_usize << creased.len() {
                 let mut lines = base;
                 let mut sides = Vec::with_capacity(creased.len());
@@ -1666,53 +1723,58 @@ impl Blend {
                         Approach::Above
                     };
                     sides.push((i, piece));
-                    if let Some(slot) = lines.get_mut(i / 2).and_then(|l| l.get_mut(i % 2)) {
-                        *slot = Some((piece, k));
-                    }
+                    put(&mut lines, i, piece, k);
                 }
-                let rate = station::over_point(self, t, s, x, lines)
-                    .and_then(|ov| {
-                        feet_coefficients_on(self, Ivl::from(t), x, lines, &ov, s, 2).ok()
-                    })
+                let ov = station::over_point(self, t, s, x, lines)
+                    .ok_or_else(|| off_piece(first_crease))?;
+                let rate = feet_coefficients_on(self, Ivl::from(t), x, lines, &ov, s, 2)
+                    .ok()
                     .map(|c| c.map(|ci| ci.get(1).copied().unwrap_or_else(Ivl::whole)))
                     .filter(|r| r.iter().all(|v| v.is_finite()))
                     .ok_or_else(|| off_piece(first_crease))?;
                 // the rate must not point out of the piece it was read on: above, into it;
-                // below, from it
+                // below, from it (a rate straddling zero gives no direction and stays)
                 let out_of = sides.iter().any(|&(i, piece)| {
                     let into = match piece {
                         Approach::Above => 1.0,
                         Approach::Below => -1.0,
                     };
-                    let r = at4i(rate, i) * Ivl::from(sign * into);
-                    r.hi < 0.0
+                    (at4i(rate, i) * Ivl::from(sign * into)).hi < 0.0
                 });
                 if out_of {
                     continue;
                 }
-                found = match found {
-                    None => Some(rate),
-                    // two pieces that both may hold the side: one value only where they agree
-                    Some(prev) => {
-                        let agree = prev
-                            .iter()
-                            .zip(&rate)
-                            .all(|(a, b)| a.lo <= b.hi && b.lo <= a.hi);
-                        if !agree {
-                            return Err(off_piece(first_crease));
+                for (o, (r, xi)) in off_root.iter_mut().zip(ov.root.iter().zip(x)) {
+                    *o = o.max((*r - Ivl::from(xi)).mag());
+                }
+                hull = Some(match hull {
+                    Some(h) => core::array::from_fn(|i| at4i(h, i).hull(at4i(rate, i))),
+                    None => rate,
+                });
+                common = Some(match common {
+                    None => rate,
+                    Some(c) => {
+                        let mut out = c;
+                        for (o, r) in out.iter_mut().zip(&rate) {
+                            let (lo, hi) = (o.lo.max(r.lo), o.hi.min(r.hi));
+                            if !(lo <= hi) {
+                                return Err(off_piece(first_crease));
+                            }
+                            *o = Ivl::new(lo, hi);
                         }
-                        Some(core::array::from_fn(|i| at4i(prev, i).hull(at4i(rate, i))))
+                        out
                     }
-                };
+                });
             }
-            found
-                .map(|r| r.map(Ivl::mid))
-                .ok_or_else(|| off_piece(first_crease))
+            let (Some(c), Some(h)) = (common, hull) else {
+                return Err(off_piece(first_crease));
+            };
+            Ok((c.map(Ivl::mid), h.map(|v| v.hi - v.lo), off_root))
         };
         // perf: where the spine turns smoothly at `t` and no foot is on a crease, the two
         // sides are the same equations on the same pieces, so one reading serves both
         let one = creased.is_empty() && self.feet_turn_smoothly(t);
-        let sides = match read {
+        let [lo, hi] = match read {
             [true, false] => {
                 let b = side(Approach::Below)?;
                 [b, b]
@@ -1727,7 +1789,15 @@ impl Blend {
             }
             _ => [side(Approach::Below)?, side(Approach::Above)?],
         };
-        Ok((x, sides))
+        for (m, (a, b)) in moved.iter_mut().zip(lo.2.iter().zip(hi.2)) {
+            *m = m.max(*a).max(b);
+        }
+        Ok(StationSides {
+            x,
+            sides: [lo.0, hi.0],
+            moved,
+            spread: [lo.1, hi.1],
+        })
     }
 
     /// The feet's derivative along `t` at `t` (feet `x` there) by differences of the feet

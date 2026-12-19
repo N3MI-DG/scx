@@ -162,6 +162,11 @@ pub(super) fn knots_near(blend: &Blend, x: [f64; 4]) -> [Option<(f64, bool)>; 4]
     out
 }
 
+/// Whether the knot `k` of unknown `i`'s support is one of its creases ([`creases`]).
+pub(super) fn is_crease(blend: &Blend, i: usize, k: f64) -> bool {
+    creases(blend).get(i).is_some_and(|(_, ks)| ks.contains(&k))
+}
+
 /// `x`'s `i`th value (`NaN` past its end).
 fn at(x: [f64; 4], i: usize) -> f64 {
     x.get(i).copied().unwrap_or(f64::NAN)

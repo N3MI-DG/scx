@@ -1342,3 +1342,103 @@ fn a_stations_sides_stop_at_a_quadratic_supports_simple_knots() {
         }
     }
 }
+
+/// The line spine `(t, 0, 0)`, radius 1, between `floor` and [`scaled_wall`] at `L = 1`.
+fn on_the_x_axis(floor: Surface) -> Blend {
+    let spine =
+        Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    blend([floor, scaled_wall(1.0)], spine, 1.0)
+}
+
+/// A foot one representable step inside the flat span of [`two_creased_floor`] shifted by `K`
+/// is read on that span (t2 1218zzEK (a), row PF5616): its pieces' roots are compared with
+/// the knot as offsets from it, the subtraction first. Added back to `K` first, the rounded
+/// enclosure held the knot again and the foot was held on it: `u - K` read `0` with rates
+/// `0.5, 1` where it is `t` with `1, 1` (at `2^36` a node `1.5e-5` off). At `K = 2^36`,
+/// `t = 2^-30` the seed rounds to `K` itself; the offset still tells the foot from the knot,
+/// so the rates are the flat span's.
+#[test]
+fn a_foot_a_step_inside_a_span_by_a_far_knot_is_read_on_that_span() {
+    let d = 1.0 / 1024.0;
+    let cases = [
+        (524_288.0, 2.0_f64.powi(-33), true),
+        (68_719_476_736.0, 2.0_f64.powi(-16), true),
+        (68_719_476_736.0, 2.0_f64.powi(-30), false),
+    ];
+    for (shift, t, representable) in cases {
+        let b = on_the_x_axis(two_creased_floor(d, shift));
+        let seed = [Point2::new(shift + t, 1.0), Point2::new(t, -1.0)];
+        let (x, sides) = b.feet_sides(t, seed, [true, true], None).unwrap();
+        if representable {
+            assert_eq!(x[0] - shift, t, "K {shift} t {t}");
+        }
+        for side in sides {
+            for (g, w) in side.iter().zip([1.0, 0.0, 1.0, 0.0]) {
+                assert!((g - w).abs() <= 1e-12, "K {shift} t {t}: {sides:?}");
+            }
+        }
+    }
+}
+
+/// t2's cubic floor (1218zzEK (a), row PF5616): degree 3 in `u` on knots
+/// `K + [-3, -3, -3, -3, 0, 3, 3, 3, 3]`, `x` controls `-3, -2, 0, 2, 3 + 27 a`, so
+/// `x = q + a max(q, 0)^3` in `q = u - K`, `C2` across the simple knot `K`, `y = v`, `z = 0`.
+fn cubic_floor(shift: f64, a: f64) -> Surface {
+    let mut pts = Vec::new();
+    for x in [-3.0, -2.0, 0.0, 2.0, 3.0 + 27.0 * a] {
+        for y in [-1.0, 2.0] {
+            pts.push([x, y, 0.0]);
+        }
+    }
+    let u = [-3.0, -3.0, -3.0, -3.0, 0.0, 3.0, 3.0, 3.0, 3.0].map(|k| k + shift);
+    let u = KnotVector::new(3, u.to_vec()).unwrap();
+    let v = KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(5, 2, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// A foot within the pin's margin of a smooth knot is read on the span it lies in (t2
+/// 1218zzEK (a), row PF5616): [`cubic_floor`] at `t = -0.5`, where the foot is on the linear
+/// span below the knot and the rate is exactly `1` whatever `a`. Read on the span above
+/// throughout the margin (`1e-9 (1 + 2^30)`, more than `0.5`), it gave `0.99999925` at
+/// `a = 1e-6` and refused at `a = 0.25`; the two spans agree only on the line itself.
+#[test]
+fn a_foot_by_a_smooth_knot_is_read_on_its_own_span() {
+    let t = -0.5;
+    for shift in [0.0, 1_073_741_824.0] {
+        for a in [1.0e-6, 0.25] {
+            let b = on_the_x_axis(cubic_floor(shift, a));
+            let seed = [Point2::new(shift + t, 1.0), Point2::new(t, -1.0)];
+            let (_, sides) = b.feet_sides(t, seed, [true, true], None).unwrap();
+            for side in sides {
+                for (g, w) in side.iter().zip([1.0, 0.0, 1.0, 0.0]) {
+                    assert!((g - w).abs() <= 1e-9, "K {shift} a {a}: {sides:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A contact names the line, not the node's place on it (t2 1218zzEK (c), row PF5616): on
+/// [`two_creased_floor`] shifted by `K = 2^19` at `t = 2^-13`, a contact on the floor's `u`
+/// at `K` with window `[-t, t]` (the crossing is at `t = 0`) held the foot on the knot,
+/// `1.22e-4` off, with rates `0.5, 1`. The exact foot's enclosure leaves the knot out, so the
+/// foot stays at `K + t` with rates `1, 1`.
+#[test]
+fn a_contact_whose_window_holds_the_node_does_not_move_a_foot_told_from_its_line() {
+    let (d, shift, t) = (1.0 / 1024.0, 524_288.0, 2.0_f64.powi(-13));
+    let b = on_the_x_axis(two_creased_floor(d, shift));
+    let seed = [Point2::new(shift + t, 1.0), Point2::new(t, -1.0)];
+    let contact = super::Contact {
+        unknown: 0,
+        knot: shift,
+        window: [-t, t],
+    };
+    let (x, sides) = b.feet_sides(t, seed, [true, true], Some(contact)).unwrap();
+    assert_eq!(x[0] - shift, t);
+    for side in sides {
+        for (g, w) in side.iter().zip([1.0, 0.0, 1.0, 0.0]) {
+            assert!((g - w).abs() <= 1e-12, "{sides:?}");
+        }
+    }
+}
