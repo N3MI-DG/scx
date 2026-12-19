@@ -439,9 +439,10 @@ fn each_corner_of_a_half_disc_has_its_own_arm() {
 
 /// The arc's top edge and the upright at its end, the wall their shared face: the mitre is on
 /// the wall's side of the top, a hyperbola of the cone and the upright's plane. An upright set
-/// back `e` on the front and the chord `c` round the wall (pin #25592: a distance on a face
-/// that curves in the section is measured along it, as the straight line from the edge to its
-/// foot) is the line between those feet; its rail on the front is where the cone's on the top
+/// back `e` on the front and `c` round the wall (pin #25592: a distance on a face that curves
+/// in the section is measured along it; ruling D59, row `PF5783`: the arc `c = R phi` to the
+/// foot at the angle `phi` about the axis, where the pin takes the chord) is the line between
+/// those feet; its rail on the front is where the cone's on the top
 /// reaches it (`e` from the corner). The wall's foot is that of the point `b` off the front on
 /// the circle `rho` from the axis that the front's foot is on.
 #[test]
@@ -457,7 +458,7 @@ fn an_arc_and_the_upright_at_its_end_mitre_across_the_wall() {
             let rho = fmath::hypot(xa, b);
             // the upright's rail on the wall, and its line from the front's
             let (xp, yp) = (xa * R / rho, b * R / rho);
-            let c = fmath::hypot(xp - R, yp);
+            let c = R * fmath::atan2(yp, xp);
             let m = (xp - xa) / yp;
             // what the two take where the cone is at `q` from the axis: the strip to `q`, and
             // the upright's part past it, up to where its line is at `q` too
@@ -705,8 +706,9 @@ fn ring_turn(off: f64) -> Ring {
     let part = joined(&ball, &kept, BooleanOp::Intersect);
     let part = joined(&part, &bore, BooleanOp::Subtract);
 
-    // the sizes, each measured on its face from the edge to the chamfer's foot (pin #25592: on
-    // the ball, the chord to its foot). The rim, in (distance from the z axis, z), is `t`
+    // the sizes, each measured on its face from the edge to the chamfer's foot (pin #25592; on
+    // the ball the arc to its foot, ruling D59, row `PF5783`: `big` times the angle about the
+    // ball's centre between them, where the pin takes the chord). The rim, in (distance from the z axis, z), is `t`
     // above the ring, and its chamfer is the ring itself: from the bore's wall at the ring's
     // height out to the ball at radius `outer`
     let t = {
@@ -716,7 +718,7 @@ fn ring_turn(off: f64) -> Ring {
     };
     let rim = [inner + 0.5 * t, height + t];
     let rim_back = [
-        fmath::hypot(rim[0] - outer, rim[1] - height),
+        big * (fmath::atan2(rim[1], rim[0]) - fmath::atan2(height, outer)),
         fmath::hypot(rim[0] - inner, rim[1] - height),
     ];
     // the cut's edge, in (distance from the y axis, y): its chamfer runs from the bore's edge
@@ -726,7 +728,10 @@ fn ring_turn(off: f64) -> Ring {
     let round = (big * big - cut * cut).sqrt();
     // the cone's radius at a `y`, up to its far circle on the ball
     let (far, end) = (near * big / reach, (cut + off) * big / reach);
-    let side_back = [fmath::hypot(round - far, cut - end), round - near];
+    let side_back = [
+        big * (fmath::atan2(end, far) - fmath::atan2(cut, round)),
+        round - near,
+    ];
     let cone = |y: f64| near + (far - near) * (y - cut) / (end - cut);
 
     let sphere = part
@@ -852,14 +857,18 @@ fn a_mitre_stays_on_the_flat_ring_it_crosses() {
 /// pair of distances as SolidCraft asks them (1 along the top and the upright's face named
 /// first, `second` on the other), so their rails reach the top's front edge apart either way
 /// round. The deeper is cut by the other's side face, a plane: the cone by the front on a
-/// generator, the plane by the top in a line. The pin builds every one (its recorded
-/// volumes, `chamfer_sides` on the same part at pin ba1011fe0d with all its fixes, 8 faces,
-/// the upright's distance on the wall measured along the wall's circle, #25592); scx builds
-/// the same solid to 1e-12 of them. Before the row, the plane the deeper was refused (`Corner`).
+/// generator, the plane by the top in a line, so the part is what each chamfer alone leaves,
+/// the two together: the part less both chamfers' cuts plus what they share (Booleans of the
+/// single chamfers, built apart from the corner). The pin builds every one too, 8 faces
+/// (`chamfer_sides` on the same part at pin ba1011fe0d with all its fixes, #25592), with the
+/// upright's distance on the wall the chord round its circle where scx measures the arc (ruling
+/// D59, row `PF5783`; docs/12 `chamfer-section-chord-setback`): its recorded volumes differ
+/// where a distance on the wall does. Before the row, the plane the deeper was refused
+/// (`Corner`).
 #[test]
 fn the_arc_and_the_upright_build_whichever_is_deeper() {
     // (wall, second distance, the pin's volumes with the upright's first distance on the
-    // front and on the wall)
+    // front and on the wall, its chord on the wall)
     let pin = [
         (Wall::Hollow, 0.5, [1602.866224152231, 1602.959392762130]),
         (Wall::Hollow, 1.0, [1598.661456848055, 1598.661456848055]),
@@ -886,9 +895,19 @@ fn the_arc_and_the_upright_build_whichever_is_deeper() {
             let body = chamfered(&part, &[(arc, on, [1.0, d2]), (up, along, [1.0, d2])], None)
                 .unwrap_or_else(|e| panic!("{name}: {e:?}"));
             let v = mass(&body);
+            let alone = |at: [(Point3, FaceId, [f64; 2]); 1]| {
+                let one = chamfered(&part, &at, None).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                joined(&part, &one, BooleanOp::Subtract)
+            };
+            let (top, upright) = (
+                alone([(arc, on, [1.0, d2])]),
+                alone([(up, along, [1.0, d2])]),
+            );
+            let truth = mass(&part) - mass(&top) - mass(&upright)
+                + mass(&joined(&top, &upright, BooleanOp::Intersect));
             assert!(
-                (v - want).abs() <= 1e-12 * want,
-                "{name}: {v} against {want}"
+                (v - truth).abs() <= 1e-9 * truth,
+                "{name}: {v} against {truth} (the pin's {want})"
             );
             assert_eq!(body.faces().count(), 8, "{name}");
         }

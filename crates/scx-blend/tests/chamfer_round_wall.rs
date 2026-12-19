@@ -220,10 +220,14 @@ impl RoundWall {
 
 /// The pin's `a_chamfer_wider_than_the_round_wall_beside_its_edge_is_refused_at_every_size`
 /// (#31445): every size up to the largest that fits adds its closed form; the pin refuses every
-/// size past it. The largest sizes, where the line from the plate's foot touches the circle,
-/// are 3 on the ring whose edge is level with its tube's centre, 2.0521 on the one sunk by half
-/// its tube's radius and 6.8404 on the ball (the same section at another scale); the tops are
-/// 4.243, 3 and 10 from the edge. Short of the top the line on the wall's curve runs through the
+/// size past it. Each size is measured along its face (ruling D59, row `PF5783`; the pin's test
+/// takes the chord on the wall, docs/12 `chamfer-section-chord-setback`, and its figures are
+/// 3, 2.0521 and 6.8404, the tops 4.243, 3 and 10). The largest sizes, where the line from the
+/// plate's foot touches the circle at its foot (`(F - C) . (F - P) = 0` for the centre `C`,
+/// the wall's foot `F` and the plate's `P`), are 3.1961 on the ring whose edge is level with
+/// its tube's centre, 2.1094 on the one sunk by half its tube's radius and 7.0313 on the ball;
+/// the tops are `3 pi / 2` = 4.7124, `pi` = 3.1416 and `10 pi / 3` = 10.4720 round the wall
+/// from the edge. Short of the top the line on the wall's curve runs through the
 /// wall: the pin's solver fails there, scx builds the closed form with the wall's sliver past
 /// the line taken off (row `PF4599`, beyond the pin). From the top up the straight section's
 /// foot lands on the wall: refused naming it, as the pin refuses.
@@ -237,18 +241,18 @@ fn a_chamfer_wider_than_the_round_wall_beside_its_edge_is_refused_at_every_size(
     for (wall, fit, too_large) in [
         (
             ring(17.0, 3.0, 0.0),
-            &[1.0, 2.0, 3.0, 3.01, 4.2][..],
-            &[4.25, 4.3, 5.0, 6.0, 7.0][..],
+            &[1.0, 2.0, 3.19, 3.2, 4.2, 4.3, 4.7][..],
+            &[4.75, 5.0, 6.0, 7.0][..],
         ),
         (
             ring(20.0, 3.0, -1.5),
-            &[1.0, 2.0, 2.052, 2.1, 2.9][..],
-            &[3.0, 3.1, 4.0, 5.0, 7.0][..],
+            &[1.0, 2.0, 2.109, 2.11, 2.9, 3.0, 3.1][..],
+            &[3.15, 4.0, 5.0, 7.0][..],
         ),
         (
             ring(0.0, 10.0, -5.0),
-            &[1.0, 3.0, 6.84, 6.85, 9.9][..],
-            &[10.0, 10.1, 12.0, 15.0, 21.0][..],
+            &[1.0, 3.0, 7.03, 7.04, 9.9, 10.0, 10.4][..],
+            &[10.5, 12.0, 15.0, 21.0][..],
         ),
     ] {
         let (b, edge) = wall.on_a_plate(None);
@@ -275,8 +279,9 @@ fn a_chamfer_wider_than_the_round_wall_beside_its_edge_is_refused_at_every_size(
 /// The pin's `a_chamfer_by_sides_or_along_a_lying_cylinder_wider_than_the_wall_is_refused`
 /// (#31445): as above for a chamfer by its sides (5 and 5, and 5 at 45 degrees, along either
 /// face), and for a wall that slides along the edge instead of turning about an axis: a
-/// cylinder of radius 3 lying in the plate, its top 4.243 from the edge, whose chamfers up to
-/// 3 take the triangle of the edge and the feet less the circle's segment, 70 long.
+/// cylinder of radius 3 lying in the plate, its top `3 pi / 2` = 4.7124 round it from the edge
+/// (ruling D59; the chord 4.243), whose chamfers up to there take the triangle of the edge and
+/// the feet less the circle's segment, 70 long.
 #[test]
 fn a_chamfer_by_sides_or_along_a_lying_cylinder_wider_than_the_wall_is_refused() {
     let ring = RoundWall {
@@ -319,7 +324,7 @@ fn a_chamfer_by_sides_or_along_a_lying_cylinder_wider_than_the_wall_is_refused()
     let before = vol(&lying);
     let edge = edges(&lying, |q| (q.x - 3.0).abs() < 1e-9 && q.z.abs() < 1e-9);
     assert_eq!(edge.len(), 1);
-    for d in [1.0, 2.0, 3.0] {
+    for d in [1.0, 2.0, 3.0, 4.3, 4.7] {
         let made = run(&lying, &chamfer(edge.clone(), Chamfer::Equal(mm(d))))
             .unwrap_or_else(|e| panic!("cylinder, {d}: {e:?}"));
         solid(&made);
@@ -329,7 +334,7 @@ fn a_chamfer_by_sides_or_along_a_lying_cylinder_wider_than_the_wall_is_refused()
         let added = vol(&made) - before;
         assert!(rel(added, want) < 1e-7, "cylinder, {d}: {added} vs {want}");
     }
-    for d in [4.3, 5.0, 7.0] {
+    for d in [4.75, 5.0, 7.0] {
         let err = run(&lying, &chamfer(edge.clone(), Chamfer::Equal(mm(d))))
             .err()
             .unwrap_or_else(|| panic!("cylinder, {d}: built"));
@@ -341,10 +346,14 @@ fn a_chamfer_by_sides_or_along_a_lying_cylinder_wider_than_the_wall_is_refused()
 }
 
 /// The pin's `a_chamfer_wider_than_a_cut_ring_beside_its_edge_is_refused` (#31445): the ring
-/// cut off level at z = 2, short of where the line from 4.5 or 5 out would touch its tube
-/// (2.75 and 2.78 up): the straight section's chamfer lands on the tube (1.875 up for 5), not
-/// at the size asked, and is refused naming it. One that clears the cut ring builds its closed
-/// form.
+/// cut off level at z = 2, its tube's face `3 asin(2 / 3)` = 2.189 round from the edge. Every
+/// size whose foot round the tube (ruling D59, row `PF5783`) lies past the cut has no chamfer
+/// on the face and is refused. Where the foot is past the tube's top too (5 is `5 / 3` rad
+/// round, past `pi / 2`), the line asked runs through the tube and the straight section's
+/// chamfer lands on the tube (1.875 up for 5), not at the size asked: refused naming it, as
+/// the pin refuses it. The pin's test names it at 4.5 too, whose chord foot is past the top;
+/// its arc foot, 1.5 rad round, is short of it, and 4.5 is refused as 3.5 is. One that clears
+/// the cut ring builds its closed form.
 #[test]
 fn a_chamfer_wider_than_a_cut_ring_beside_its_edge_is_refused() {
     let ring = RoundWall {
@@ -363,7 +372,7 @@ fn a_chamfer_wider_than_a_cut_ring_beside_its_edge_is_refused() {
             assert!(rel(added, want) < 1e-7, "{d}: {added} vs {want}");
         } else {
             let err = made.err().unwrap_or_else(|| panic!("{d}: built"));
-            if [4.5, 5.0].contains(&d) {
+            if [5.0].contains(&d) {
                 assert!(
                     matches!(size_cause(&err), Some(SizeError::ChamferThroughFace { .. })),
                     "{d}: {err:?}"

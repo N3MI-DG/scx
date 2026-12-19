@@ -128,12 +128,13 @@ fn split_disc_rim_chamfered(both: bool) -> Brep {
 /// and `d` round the cylinder, a turn of `d / 25`; it cuts the chord between them. The pin's
 /// feet are the straight `d` (a turn of `2 asin(d / 50)`, docs/12
 /// `chamfer-section-chord-setback`): its test's 0.7326059187, 0.6631040635, 1.1496301052,
-/// 19.4128554116 and 18.5749224519. Each slice square to the edge through the cones takes the
-/// disc of the slice's radius beyond the chamfer's line in the half `y >= 0`; integrated over
-/// the height that gives the pin's figures to 1e-10 at 0.4 and 0.5 and the ones below. At 2,
-/// past the cones onto the top and bottom faces, the move from the pin's figure is the same
-/// integral's, the two lines differing only next to the cylinder (0.0053560961 and
-/// 0.0051786595 less).
+/// 19.4128554116 and 18.5749224519. Each slice square to the edge takes the disc of the
+/// slice's radius (25 on the cylinder, the cones' `24 + z` and `34 - z` within 1 of the bottom
+/// and the top) beyond the chamfer's line in the half `y >= 0`; integrated over the height
+/// (Gauss on pieces split where the radius kinks or meets the line's foot `25 - d`) that gives
+/// the pin's five figures to 1e-10 with its chord and the ones below with the arc. At 2 the
+/// chamfer runs past the cones onto the top and bottom faces: there it is 9 (or 8) of the
+/// cylinder's slice, 2.0245254839, plus the cone's 1.1868183607 per chamfered rim.
 #[test]
 fn a_split_disc_edge_blend_runs_past_the_rim_cones_at_its_ends() {
     let mut failed = Vec::new();
@@ -142,8 +143,8 @@ fn a_split_disc_edge_blend_runs_past_the_rim_cones_at_its_ends() {
             (false, true, 0.4, 0.732_598_062_9),
             (true, true, 0.4, 0.663_096_952_6),
             (false, true, 0.5, 1.149_610_818_2),
-            (false, true, 2.0, 19.407_499_315_5),
-            (true, true, 2.0, 18.569_743_792_4),
+            (false, true, 2.0, 19.407_547_715_4),
+            (true, true, 2.0, 18.569_840_592_2),
             (true, false, 0.4, 0.288_027_579_4),
             (false, false, 0.5, 0.504_564_681_1),
             (false, false, 2.0, 9.243_631_012_4),

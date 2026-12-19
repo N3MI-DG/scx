@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Distance-and-angle chamfers whose other face is curved end on that face (row `BL30`; the
 //! pin's did not before its #25592: `bug:distance-angle-chamfer-foot-on-tangent-plane`), and a
-//! distance along a curved face is its chord (row `PF2094`, `crate::chamfer_section`).
+//! distance on a curved face is measured along it (row `PF2094`, `crate::chamfer_section`;
+//! ruling D59, row `PF5783`: the pin measures the chord, docs/12 `chamfer-section-chord-setback`).
 //!
 //! Each rim below is a circle on an axis, between a face whose meridian is a line (a plane
 //! square to the axis, or a cone on it: the face the distance and angle are measured on)
@@ -364,18 +365,18 @@ fn a_straight_edge_beside_a_cylinder_chamfer_ends_on_the_cylinder() {
     close(got, want, 1e-9);
 }
 
-/// Measured along the ball (row `PF2094`, the pin's #25592): the distance is the straight
-/// line from the rim to its foot on the ball, the chord `d` of the meridian circle, a turn of
-/// `t = 2 asin(d / 10)` to `f = 5 (cos t, sin t)`, and the angle is to the ball's tangent
+/// Measured along the ball (row `PF2094`, the pin's #25592; ruling D59, row `PF5783`): the
+/// distance runs from the rim to its foot along the ball's meridian circle of radius 5, a turn
+/// of `t = d / 5` to `f = 5 (cos t, sin t)`, and the angle is to the ball's tangent
 /// there. The chamfer's line runs from `f` along `(sin(t - θ), -cos(t - θ))` (back towards
 /// the rim, turned `θ` in) to the base at `a`.
 #[test]
-fn a_distance_along_the_ball_is_its_chord() {
+fn a_distance_along_the_ball_is_its_arc() {
     let body = hemisphere();
     let rim = circle(&body, 5.0, 0.0);
     let cap = face_of(&body, rim[0], |s| matches!(s, Surface::Sphere(_)));
     for (d, deg) in [(1.0, 45.0), (2.0, 30.0)] {
-        let t = 2.0 * fmath::asin(d / 10.0);
+        let t = d / 5.0;
         let (st, ct) = fmath::sin_cos(t);
         let f = (5.0 * ct, 5.0 * st);
         let (sk, ck) = fmath::sin_cos(t - f64::to_radians(deg));
@@ -400,7 +401,7 @@ fn equal(edges: Vec<EdgeId>, d: f64) -> [BlendAsk; 1] {
 /// The pin's `a_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_along_both_faces`: the
 /// ball of radius 15 cut by the coaxial cylinder of radius 10, the wall meeting the cap at the
 /// circle at height `h = sqrt(125)`. The chamfer of 2 is 2 down the wall, to `(10, h - 2)`,
-/// and the chord 2 round the sphere's meridian, a turn of `2 asin(2 / 30)` from the edge; the
+/// and 2 round the sphere's meridian (ruling D59), a turn of `2 / 15` from the edge; the
 /// line between the two feet turned about the axis takes off [`ring`]. The old definition, of
 /// the point 2 off both faces, gives a volume far from it (checked here from the same closed
 /// form).
@@ -426,7 +427,7 @@ fn a_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_along_both_faces() {
     close(vol(&body), whole, 1e-9);
     let edge = (rho, h);
     let taken = |a: P, f: P| ring(a, edge, f, (0.0, 0.0), r);
-    let b = fmath::asin(rho / r) - 2.0 * fmath::asin(d / (2.0 * r));
+    let b = fmath::asin(rho / r) - d / r;
     let along = taken((rho, h - d), (r * fmath::sin(b), r * fmath::cos(b)));
     let c = (rho - d, ((r - d) * (r - d) - (rho - d) * (rho - d)).sqrt());
     let offsets = taken((rho, c.1), (r * c.0 / (r - d), r * c.1 / (r - d)));
@@ -439,13 +440,13 @@ fn a_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_along_both_faces() {
 /// The pin's `a_chamfer_of_a_rim_through_a_spheres_poles_is_measured_along_the_sphere`: a
 /// ball of radius 10 centred on a plate's top face, its poles on the face (its axis along x,
 /// then y), added as a nub or taken as a socket. The rim's chamfer of 1 is 1 along the plate
-/// and the chord 1 round the ball, a turn `t = 2 asin(1 / 20)`, wherever the rim's edges end:
+/// and 1 round the ball (ruling D59), a turn `t = 1 / 10`, wherever the rim's edges end:
 /// it adds (or takes off) the ring of the corner `(10, 0)` and the feet `(11, 0)` and
 /// `(10 cos t, ±10 sin t)`, turned about the axis square to the plate.
 #[test]
 fn a_chamfer_of_a_rim_through_a_sphere_s_poles_is_measured_along_the_sphere() {
     let (r, d) = (10.0_f64, 1.0_f64);
-    let t = 2.0 * fmath::asin(d / (2.0 * r));
+    let t = d / r;
     let doc = Document::default();
     let plate = scx_make::block(
         &at(-20.0, -20.0, -15.0),
@@ -604,10 +605,11 @@ fn a_chamfer_of_a_bore_s_arch_whose_faces_turn_tangent_at_both_ends_builds() {
 
 /// The volume and area of a ball of radius 5 about the origin with a bore of radius 2 along z,
 /// its upper rim `E = (2, sqrt 21)` chamfered `on_ball` on the ball and `down_bore` down the
-/// bore, each the straight line from the edge to its foot in the plane through the axis (the
-/// pin's `bored_ball_rim_chamfer`, #33253). In `(rho, z)` the foot on the bore is
-/// `P = (2, sqrt 21 - down_bore)` and the foot on the ball `Q` the chord `on_ball` from `E`,
-/// turned `2 asin(on_ball / 10)` about the centre away from the bore. By Pappus on the section
+/// bore, each measured from the edge along its face in the plane through the axis (the pin's
+/// `bored_ball_rim_chamfer`, #33253, which takes the chord on the ball; ruling D59). In
+/// `(rho, z)` the foot on the bore is `P = (2, sqrt 21 - down_bore)` and the foot on the ball
+/// `Q` the arc `on_ball` from `E`, turned `on_ball / 5` about the centre away from the bore.
+/// By Pappus on the section
 /// bounded by the ball's arc from `(2, -sqrt 21)` up to `Q`, the chamfer's line `QP` and the
 /// bore from `P` down: the volume is `pi |∮ rho² dz|`, the arc's part
 /// `125 [sin t - sin³ t / 3]` at its angles, a straight piece's
@@ -617,7 +619,7 @@ fn a_chamfer_of_a_bore_s_arch_whose_faces_turn_tangent_at_both_ends_builds() {
 fn bored_ball_rim_chamfer(on_ball: f64, down_bore: f64) -> (f64, f64) {
     let root21 = 21f64.sqrt();
     let rim = fmath::atan2(root21, 2.0);
-    let t = rim - 2.0 * fmath::asin(on_ball / 10.0);
+    let t = rim - on_ball / 5.0;
     let (q_rho, q_z) = (5.0 * fmath::cos(t), 5.0 * fmath::sin(t));
     let (p_rho, p_z) = (2.0, root21 - down_bore);
     let arc = |t: f64| {

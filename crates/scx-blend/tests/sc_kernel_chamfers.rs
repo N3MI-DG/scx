@@ -371,10 +371,11 @@ fn holder() -> Brep {
 
 /// SolidCraft's `expected_removed`: the removed strips integrated across the capsule's width
 /// in closed form, then by Simpson in height. The chamfer is the straight line between its
-/// feet: `distance` along the top from the edge (at y = 10) and the chord `distance` round the
-/// cutter, a turn `2 asin(distance / 120)`.
+/// feet: `distance` along the top from the edge (at y = 10) and `distance` round the cutter's
+/// circle of radius 60, a turn `distance / 60` (ruling D59, row `PF5783`; SolidCraft's and the
+/// pin's take the chord, a turn `2 asin(distance / 120)`).
 fn expected_removed(distance: f64) -> f64 {
-    let turn = 2.0 * fmath::asin(distance / 120.0);
+    let turn = distance / 60.0;
     let center_y = 10.0 - distance;
     let contact_y = 70.0 - 60.0 * fmath::cos(turn);
     let depth = 60.0 * fmath::sin(turn);
@@ -405,8 +406,9 @@ fn expected_removed(distance: f64) -> f64 {
 
 /// `chamfer_curved_holder.rs::chamfer_the_top_lip_at_a_tangent_wall_junction` (#2408): the
 /// holder's top lip, chamfered 2 along its tangent chain, trims against the round wall: it
-/// takes [`expected_removed`] (39.6405...; the pin removes 39.640543764 by its volume, the
-/// test's comment of 37.76 is an old mesh figure), the old corner is gone and the material
+/// takes [`expected_removed`] (its foot round the cutter measured along it, ruling D59; the pin
+/// removes 39.640543764 by its volume, its chord setback: docs/12
+/// `chamfer-section-chord-setback`; the test's comment of 37.76 is an old mesh figure), the old corner is gone and the material
 /// behind and below the bevel stays. The cut it chamfers is two solids: the cutter also
 /// touches the floor along y = 70, which stays an edge of four fins (PF3057), as the pin
 /// keeps it (9 faces, 12 edges).

@@ -14,6 +14,7 @@
 use core::f64::consts::PI;
 
 use scx_brep::Brep;
+use scx_num::fmath;
 
 use crate::sc_b11::{block, chamfer, cut, shelled, sound, sphere, vol};
 
@@ -122,9 +123,13 @@ fn a_shell_short_of_a_ball_pockets_rim_chamfer_keeps_it() {
 /// through the side `x = 20`, so the rim is an arc ending on that side and its chamfer one
 /// loop of four edges, its rails on the top and on the ball, its ends on the side. At a wall
 /// of 1 the chamfer has no inset, as round the whole rim: the cavity is the plate's inset less
-/// the ball grown by 1 (14 faces), its volume the Boolean's of those two and the pin's recorded
-/// shell (4600.649515328 and 4584.115806264) to 1e-9. Short of it (0.4) the chamfer keeps its
-/// inset (15 faces).
+/// the ball grown by 1 (14 faces), its volume the Boolean's of those two to 1e-9. The pin's
+/// recorded shells (4600.649515328 and 4584.115806264) are a little less: its chamfer's foot on
+/// the ball is the chord 0.5 round it, scx's the arc (ruling D59, row `PF5783`; docs/12
+/// `chamfer-section-chord-setback`), so its pocket takes more by at most the two sections'
+/// difference turned round the whole rim, `2 pi (r + d)` times
+/// `[d r sin t - r^2 (t - sin t)] / 2` at the chord's turn `t = 2 asin(d / 2r)` less at the
+/// arc's `t = d / r` (0.0014). Short of it (0.4) the chamfer keeps its inset (15 faces).
 #[test]
 fn a_shell_past_a_rim_chamfer_sector_beside_a_ball_drops_it() {
     for (cx, pin) in [(16.0, 4_600.649_515_328), (17.0, 4_584.115_806_264)] {
@@ -138,7 +143,14 @@ fn a_shell_past_a_rim_chamfer_sector_beside_a_ball_drops_it() {
         let want = outer - vol(&cut(&inset, &sphere([cx, 0.0, 20.0], 7.0)));
         let got = vol(&s);
         assert!((got - want).abs() < 1e-9 * want, "{label}: {got} {want}");
-        assert!((got - pin).abs() < 1e-9 * pin, "{label}: {got} pin {pin}");
+        let (r, d) = (6.0_f64, 0.5_f64);
+        let section = |t: f64| 0.5 * (d * r * fmath::sin(t) - r * r * (t - fmath::sin(t)));
+        let most =
+            2.0 * PI * (r + d) * (section(2.0 * fmath::asin(d / (2.0 * r))) - section(d / r));
+        assert!(
+            got > pin && got - pin < most,
+            "{label}: {got} pin {pin}, {most}"
+        );
     }
     let (b, _) = pocket(16.0, 0.0, 6.0, 0.5);
     let s = shelled(&b, &[[-19.0, -19.0, 0.0]], 0.4).unwrap_or_else(|e| panic!("{e:?}"));

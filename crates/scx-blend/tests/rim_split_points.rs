@@ -228,11 +228,12 @@ fn along_cut_rim(
 
 /// The blend's depth below the top and its radius at depth `z`, for `blend` on the rim of a
 /// ball (pocket or joined) of radius `r`: a chamfer's foot lies `d` from the rim along the
-/// ball (a chord), a round touches the ball on the line of their centres.
+/// ball (its arc, ruling D59, row `PF5783`: a turn of `d / r` where the pin takes the chord),
+/// a round touches the ball on the line of their centres.
 fn on_ball(r: f64, blend: Blend) -> (f64, Box<dyn Fn(f64) -> f64>) {
     match blend {
         Blend::Chamfer(d) => {
-            let (sin, cos) = fmath::sin_cos(2.0 * fmath::asin(d / (2.0 * r)));
+            let (sin, cos) = fmath::sin_cos(d / r);
             (
                 r * sin,
                 Box::new(move |z| r + d - (r + d - r * cos) * z / (r * sin)),
@@ -320,7 +321,7 @@ fn a_ball_pockets_rim_cut_just_past_its_split_point_blends() {
 }
 
 /// The rest of the pin's test (row `PF4802`): a chamfer 3 whose foot on the ball passes
-/// behind the bore (its foot circle, radius `5 cos(2 asin(0.3))` = 4.1, inside the bore's
+/// behind the bore (its foot circle, radius `5 cos(0.6)` = 4.13, inside the bore's
 /// nearest point, 4.21 from the axis), the chain's two ends meeting there on one section
 /// (the pin's #32020); the first body is checked.
 #[test]
@@ -334,17 +335,19 @@ fn a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends() {
 /// The pin's #32020 kernel cases `32020-chamfer-ball-pocket-ends-meet-at-side-x-plus` and
 /// `-beside-seam` (row `PF4831`): a half-ball pocket R 5 on a plate's top, its centre 4 inside
 /// the plate's side, so the pocket is open there, and its rim chamfered 3.8. The chamfer's foot
-/// on the ball (radius `5 cos(2 asin(0.38))` = 3.556 < 4) passes inside the ball's edge on the
+/// on the ball (radius `5 cos(0.76)` = 3.62 < 4, its foot 3.8 round the ball: ruling D59)
+/// passes inside the ball's edge on the
 /// side, and the chain's two ends meet on one section where that edge comes nearest. The ball's
 /// seam splits that edge at its low point (the side square to the seam) or 0.007 beside it (the
 /// side turned 0.1 degrees either way, so the seam crosses one end's rail or the other's): the
 /// ends walk the edge across the seam's vertex (the pin's `side_edge_pieces`), the edge's
 /// pieces and the vertex go, and the seam re-ends on the chamfer's foot. The volume is the
-/// case's closed form (the chamfer's cone less the ball, each depth's disc cut by the side),
-/// 10386.4278707; the body turned the first way is checked.
+/// case's closed form (the chamfer's cone less the ball, each depth's disc cut by the side,
+/// integrated over the depth), 10388.1324315 (the pin's chord setback gives 10386.4278707:
+/// docs/12 `chamfer-section-chord-setback`); the body turned the first way is checked.
 #[test]
 fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
-    let want = 10386.4278707;
+    let want = 10_388.132_431_5;
     for (turn, checked) in [
         (0.0, false),
         (0.1_f64.to_radians(), true),

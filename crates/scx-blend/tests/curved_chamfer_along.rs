@@ -134,7 +134,7 @@ fn valley_z() -> f64 {
     (BALL * BALL - VALLEY * VALLEY).sqrt()
 }
 
-/// SolidCraft user case_27's body (row `PF5783`): a torus 10 / 9 about z united with a ball of
+/// SolidCraft user `case_27`'s body (row `PF5783`): a torus 10 / 9 about z united with a ball of
 /// radius 10, the lower valley rounded 2 and the upper valley chamfered `d`.
 fn case_27(d: f64, proofs: Proofs) -> Brep {
     let f = crate::sc::frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
@@ -148,7 +148,7 @@ fn case_27(d: f64, proofs: Proofs) -> Brep {
     chamfered(&rounded, high, d, proofs)
 }
 
-/// case_27's volume, closed form: the ball from its south pole to the round, the round
+/// `case_27`'s volume, closed form: the ball from its south pole to the round, the round
 /// (the ball of radius 2 touching both, its centre 12 from the origin and 11 from the tube's
 /// core), the tube round the outside to the chamfer's foot `d / 9` rad from the upper valley,
 /// the chamfer's line to the ball's foot `d / 10` rad from it, and the ball to its north pole.
@@ -192,7 +192,7 @@ fn phi_foot(c: f64, r: f64, a: f64) -> [f64; 2] {
     [c + r * co, r * s]
 }
 
-/// SolidCraft user case_27 (row `PF5783`, Brett's case via the peer): the torus 10 / 9 and
+/// SolidCraft user `case_27` (row `PF5783`, Brett's case via the peer): the torus 10 / 9 and
 /// ball 10, the lower valley rounded 2, the upper (concave) valley chamfered 1, halved through
 /// the axis. D59 puts the chamfer's feet 1 of arc from the valley on the tube and on the ball:
 /// the half is 8312.578568 (the whole body's closed form, halved). The pin and scx before
