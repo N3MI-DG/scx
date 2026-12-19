@@ -13,6 +13,10 @@ publish = false
 name = "scx-lab-pin"
 path = "src/main.rs"
 
+[[bin]]
+name = "scx-lab-edges"
+path = "src/edges_main.rs"
+
 # The comparison is its own crate, not a feature of scx-lab: cargo reads every path
 # dependency's manifest, optional or not, so a `pin` feature in scx-lab would make each build
 # of it (CI's lab job, the browser build) need the pin checkout and would put the pin's
