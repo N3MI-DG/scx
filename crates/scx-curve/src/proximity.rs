@@ -212,7 +212,8 @@ pub(crate) fn hull_breaks(curve: &Curve, a: f64, b: f64) -> Option<Vec<f64>> {
     if !(a.is_finite() && b.is_finite() && a <= b) {
         return None;
     }
-    let mut cuts = vec![a];
+    let mut cuts = Vec::with_capacity(2);
+    cuts.push(a);
     match curve {
         Curve::Circle(_) | Curve::Ellipse(_) => {
             let first = (a / FRAC_PI_2).floor() + 1.0;
@@ -250,13 +251,21 @@ pub(crate) fn hull_breaks(curve: &Curve, a: f64, b: f64) -> Option<Vec<f64>> {
     Some(cuts)
 }
 
-/// The enclosed control points of `curve`'s piece over `[x, y]`, a piece inside one break
-/// (module docs). Each point is a box. Returns `None` when a box is not finite, a weight is
-/// not positive, or the NURBS piece lies outside the knots.
-fn piece_boxes(curve: &Curve, x: f64, y: f64) -> Option<Vec<Point3<Ivl>>> {
+/// Append the middles of the control boxes of one piece inside a break, and
+/// return the largest rounding along any coordinate. Keep a single list even
+/// across breaks, with both copies of each shared end.
+fn append_piece(out: &mut Vec<Point3>, curve: &Curve, x: f64, y: f64) -> Option<f64> {
+    let mut e = 0.0_f64;
+    let mut push = |b| {
+        let (p, r) = mid_and_rounding(b)?;
+        out.push(p);
+        e = e.max(r);
+        Some(())
+    };
     let (xi, yi) = (Ivl::from(x), Ivl::from(y));
     if x == y {
-        return Some(vec![curve.point_over(xi)]);
+        push(curve.point_over(xi))?;
+        return Some(e);
     }
     let half = Ivl::from(0.5);
     let m = (xi + yi) * half;
@@ -292,48 +301,41 @@ fn piece_boxes(curve: &Curve, x: f64, y: f64) -> Option<Vec<Point3<Ivl>>> {
         Curve::Nurbs(n) => {
             let s = n.knot_vector().span(x, Approach::Above).ok()?;
             let pts = controls(n, s, x, y, None)?;
-            let mut out = Vec::with_capacity(pts.len());
             for c in pts {
                 if !above(c.w.lo, 0.0) {
                     return None;
                 }
                 let [px, py, pz] = c.p;
-                out.push(Point3::new(px / c.w, py / c.w, pz / c.w));
+                push(Point3::new(px / c.w, py / c.w, pz / c.w))?;
             }
-            return Some(out);
+            return Some(e);
         }
     };
-    let mut out = vec![curve.point_over(xi)];
-    out.extend(middle);
-    out.push(curve.point_over(yi));
-    Some(out)
+    push(curve.point_over(xi))?;
+    if let Some(p) = middle {
+        push(p)?;
+    }
+    push(curve.point_over(yi))?;
+    Some(e)
 }
 
-/// The middles of [`piece_boxes`], and the rounding: an upper bound of each middle's
-/// distance from its box's edge along any one coordinate.
+/// The hull points and rounding of one piece inside a break.
 pub(crate) fn piece_points(curve: &Curve, x: f64, y: f64) -> Option<(Vec<Point3>, f64)> {
-    let mut e = 0.0_f64;
-    let mut out = Vec::new();
-    for b in piece_boxes(curve, x, y)? {
-        let (p, r) = mid_and_rounding(b)?;
-        out.push(p);
-        e = e.max(r);
-    }
-    Some((out, e))
+    let mut points = Vec::new();
+    let rounding = append_piece(&mut points, curve, x, y)?;
+    Some((points, rounding))
 }
 
 /// The hull points of `curve` over `[a, b]`, collected break by break, with their rounding.
 pub(crate) fn hull_points(curve: &Curve, a: f64, b: f64) -> Option<(Vec<Point3>, f64)> {
     let cuts = hull_breaks(curve, a, b)?;
-    let mut points = Vec::new();
-    let mut rounding = 0.0_f64;
     if cuts.len() == 1 {
         return piece_points(curve, a, a);
     }
+    let mut points = Vec::new();
+    let mut rounding = 0.0_f64;
     for (&x, &y) in cuts.iter().zip(cuts.iter().skip(1)) {
-        let (pts, e) = piece_points(curve, x, y)?;
-        points.extend(pts);
-        rounding = rounding.max(e);
+        rounding = rounding.max(append_piece(&mut points, curve, x, y)?);
     }
     Some((points, rounding))
 }
