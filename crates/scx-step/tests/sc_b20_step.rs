@@ -3434,68 +3434,169 @@ fn cut_ball_with_slit(angles: &[f64], bounds: &str, cap: bool) -> String {
     t + TAIL
 }
 
+/// The faces, edges and vertices of `b`, and its edges by role: rims (a use on each of two
+/// faces), seams (two uses on one face, run opposite ways) and pole edges (collapsed). Every
+/// edge with a curve has exactly two uses.
+#[track_caller]
+fn topology(what: &str, b: &Brep) -> [usize; 6] {
+    let (mut rims, mut seams, mut poles) = (0, 0, 0);
+    for e in b.edges() {
+        let fins: Vec<_> = e.fins().collect();
+        if matches!(e.shape(), EdgeShape::Collapsed) {
+            poles += 1;
+            continue;
+        }
+        let [p, q] = fins.as_slice() else {
+            panic!("{what}: edge {:?} has {} uses", e.id(), fins.len());
+        };
+        if p.face == q.face {
+            assert_ne!(
+                p.sense,
+                q.sense,
+                "{what}: seam {:?} run one way twice",
+                e.id()
+            );
+            seams += 1;
+        } else {
+            rims += 1;
+        }
+    }
+    [
+        b.faces().len(),
+        b.edges().len(),
+        b.vertices().count(),
+        rims,
+        seams,
+        poles,
+    ]
+}
+
 /// Row PF5714 (SolidCraft's `a_cut_ball_whose_sphere_face_has_a_slit_imports_on_the_slits_side`,
-/// #34295): the cut ball's sphere face with a slit beside the rim, every way SolidCraft writes it.
-/// A slit along the whole meridian from pole to pole is the sphere's seam; a part of it, or one
-/// from a pole, lies on the face and says which side of the rim the face is (the pin's
-/// `complete_sphere_round_slit`): the ball, `4/3 pi 125 - pi 2^2 (15 - 2) / 3 = 448 pi / 3`, area
-/// `2 pi 5 8 + 16 pi = 96 pi`. A slit in the cap keeps the cap: `52 pi / 3`, area
-/// `2 pi 5 2 + 16 pi = 36 pi`. Before, a part of the seam left the face with no seam and its
-/// volume undecided.
+/// #34295): the cut ball's sphere face with a slit beside the rim, every way SolidCraft writes it,
+/// and t2's two cut balls whose slit turns are no poles (review 1218zzDR).
+/// A slit along the whole meridian from pole to pole, clear of the rim, is the sphere's seam
+/// (the pin's `mark_seam_outer`): the face keeps it, whichever bound comes first or is marked
+/// outer. Any other slit lies on the face and says which side of the rim the face is (the pin's
+/// `complete_sphere_round_slit`): the sphere is seated with its upper pole at the middle of the
+/// slit's first edge, and the slit is left out. The ball, `4/3 pi 125 - pi 2^2 (15 - 2) / 3 =
+/// 448 pi / 3`, area `2 pi 5 8 + 16 pi = 96 pi`.
+///
+/// Topology `[faces, edges, vertices, rims, seams, pole edges]`, every edge counted. A face
+/// whose seated lower pole is on its side of the rim (both poles on the face) gets the
+/// meridian from pole to pole: the rim, the seam and a collapsed edge at each pole, 4 edges;
+/// the rim's vertex and the two poles, 3 vertices (5 and 4 with the seam in two edges). A face
+/// whose seated lower pole is past the rim, in the cap, is the cap round the upper pole: the
+/// rim, its seam to the pole and the pole's edge, 3; the rim's vertex and the pole, 2. Pin
+/// counts (edges with a curve only): 2 and 3 vertices for the whole seam, 2 and 2 for each part
+/// of it, including the part from a pole (its middle at `(pi/2 + 4)/2` seats the lower pole at
+/// x = 4.69, in the cap).
 #[test]
 fn a_cut_ball_whose_sphere_face_has_a_slit_imports_on_the_slits_side() {
     let seam = [FRAC_PI_2, 3.0 * FRAC_PI_2];
     let ball = (448.0 * PI / 3.0, 96.0 * PI);
-    let cap = (52.0 * PI / 3.0, 36.0 * PI);
+    let whole = [2, 4, 3, 1, 1, 2];
+    let cap = [2, 3, 2, 1, 1, 1];
+    // t2's first: both turns at x = -3, so a turn seats the opposite pole on the rim.
+    let k = fmath::acos(0.6);
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
-    for (what, angles, bounds, is_cap, (volume, area)) in [
+    for (what, angles, bounds, counts, kept) in [
         (
             "the seam, as the issue writes it",
             &seam[..],
             "sc",
-            false,
-            ball,
+            whole,
+            true,
         ),
-        ("the rim first", &seam, "cs", false, ball),
-        ("the rim marked outer", &seam, "sC", false, ball),
-        ("the seam marked outer", &seam, "Sc", false, ball),
+        ("the rim first", &seam, "cs", whole, true),
+        ("the rim marked outer", &seam, "sC", whole, true),
+        ("the seam marked outer", &seam, "Sc", whole, true),
         (
             "the seam in two edges",
             &[FRAC_PI_2, 3.0, 3.0 * FRAC_PI_2],
             "sc",
-            false,
-            ball,
+            [2, 5, 4, 1, 2, 2],
+            true,
         ),
-        ("a part of the seam", &[2.5, 4.0], "sc", false, ball),
+        ("a part of the seam", &[2.5, 4.0], "sc", cap, false),
         (
             "a part of the seam, marked outer",
             &[2.5, 4.0],
             "Sc",
+            cap,
             false,
-            ball,
         ),
         (
             "a part of the seam from a pole",
             &[FRAC_PI_2, 4.0],
             "cs",
+            cap,
             false,
-            ball,
         ),
-        ("a slit in the cap", &[-0.3, 0.4], "sc", true, cap),
+        ("t2: turns at x = -3", &[PI - k, PI + k], "sc", cap, false),
+        (
+            "t2: turns at x = -3, split at pi",
+            &[PI - k, PI, PI + k],
+            "sc",
+            cap,
+            false,
+        ),
+        // t2's second: the turns are antipodes but no poles, and the slit passes the file's
+        // south pole: the middle of its first piece seats both poles on the face.
+        ("t2: antipodal turns", &[1.2, 1.2 + PI], "sc", whole, false),
+        (
+            "t2: antipodal turns, split at 2.4",
+            &[1.2, 2.4, 1.2 + PI],
+            "sc",
+            whole,
+            false,
+        ),
     ] {
-        let imp = import_with(&cut_ball_with_slit(angles, bounds, is_cap), &opts);
+        let imp = import_with(&cut_ball_with_slit(angles, bounds, false), &opts);
         let b = the_solid(&imp, what);
         sound(what, &b.body);
         let (v, a, _) = measure(&b.body);
-        assert!(rel(v, volume) < 1e-9, "{what}: volume {v} vs {volume}");
-        assert!(rel(a, area) < 1e-9, "{what}: area {a} vs {area}");
-        // The seam is kept as the seam; a slit that is not the seam is left out.
-        let whole = angles.first() == Some(&FRAC_PI_2) && angles.last() == Some(&(3.0 * FRAC_PI_2));
+        assert!(rel(v, ball.0) < 1e-9, "{what}: volume {v} vs {}", ball.0);
+        assert!(rel(a, ball.1) < 1e-9, "{what}: area {a} vs {}", ball.1);
+        assert_eq!(topology(what, &b.body), counts, "{what}");
         let dropped = b
             .notes
             .iter()
-            .any(|n| matches!(n, Note::SlitDropped { edges: 1, .. }));
-        assert_eq!(dropped, !whole, "{what}: {:?}", b.notes);
+            .any(|n| matches!(n, Note::SlitDropped { .. }));
+        assert_eq!(dropped, !kept, "{what}: {:?}", b.notes);
+    }
+}
+
+/// Row PF5714: a slit beside the rim of the cap past the cut (`cap`): the rim runs
+/// counter-clockwise about the sphere's own axis, round the cap, so no seat of the sphere on
+/// the slit makes it a hole and the face is the cap as its rim reads it (the pin's first test
+/// of each loop), the slit left out all the same (the pin's `drop_inner_slits`). The slit in
+/// the cap; and t2's contradictory file, the slit at x < 0, off the cap (review 1218zzDR: a
+/// rejected seat must leave the build as it was; it left a loose vertex). The cap: `pi 2^2 (15 -
+/// 2) / 3 = 52 pi / 3`, area `2 pi 5 2 + 16 pi = 36 pi`. Topology as in
+/// [`a_cut_ball_whose_sphere_face_has_a_slit_imports_on_the_slits_side`]: the rim and its
+/// vertex, no seam (the pin's 1 and 1).
+#[test]
+fn a_cut_ball_cap_with_a_slit_beside_its_rim_is_the_cap() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    for (what, angles) in [
+        ("a slit in the cap", &[-0.3, 0.4][..]),
+        ("a slit off the cap", &[2.5, 4.0]),
+    ] {
+        let imp = import_with(&cut_ball_with_slit(angles, "sc", true), &opts);
+        let b = the_solid(&imp, what);
+        sound(what, &b.body);
+        let (v, a, _) = measure(&b.body);
+        assert!(rel(v, 52.0 * PI / 3.0) < 1e-9, "{what}: volume {v}");
+        assert!(rel(a, 36.0 * PI) < 1e-9, "{what}: area {a}");
+        assert!(
+            b.notes
+                .iter()
+                .any(|n| matches!(n, Note::SlitDropped { edges: 1, .. })),
+            "{what}: {:?}",
+            b.notes
+        );
+        // The rim alone bounds the cap, a patch no seam crosses: the pin's counts.
+        assert_eq!(topology(what, &b.body), [2, 1, 1, 1, 0, 0], "{what}");
     }
 }
 

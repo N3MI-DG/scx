@@ -473,69 +473,11 @@ impl Assembler<'_> {
         s: &Sphere,
         work: &mut Work<'_>,
     ) -> Result<Option<Vec<(EdgeId, Sense)>>> {
-        let (c, z, r) = (s.frame().origin(), s.frame().z().as_vec(), s.radius().mm());
         let [south, north] = s.poles().map(|p| p.point);
-        let reach = self.allowance();
-        // One half meridian holds the whole slit (the pin's `on_meridian`: every point on one
-        // longitude): the one through the edge middle farthest from the axis, as the pin reads
-        // its longitude at the sample farthest from it. Each edge a circle on that half
-        // meridian's circle, its middle on that half and no pole inside its arc; or another
-        // curve on the half meridian from pole to pole (certified). A slit through a pole runs
-        // on two halves and is no meridian's: the sphere is seated on it instead.
-        let mut farthest: Option<(f64, Vec3)> = None;
-        for &(e, _) in path {
-            let Some(x) = self.edge_in(e) else {
-                return Ok(None);
-            };
-            let mid = x.curve.point(0.5 * (x.interval.min() + x.interval.max())) - c;
-            let off = mid - z * mid.dot(z);
-            if farthest.is_none_or(|(d, _)| off.length() > d) {
-                farthest = Some((off.length(), off));
-            }
-        }
-        let Some(radial) = farthest.and_then(|(_, off)| off.normalized()) else {
+        let c = s.frame().origin();
+        let z = s.frame().z().as_vec();
+        if self.half_meridian(path, s, work).is_none() {
             return Ok(None);
-        };
-        let radial = radial.as_vec();
-        // Started at the south pole, its normal turning it toward the slit.
-        let half = Ring {
-            centre: c,
-            normal: radial.cross(z),
-            radius: r,
-        };
-        for &(e, _) in path {
-            let Some(x) = self.edge_in(e) else {
-                return Ok(None);
-            };
-            // A circle off the centre (a small circle's arc within the allowance of the
-            // meridian) is read as any other curve.
-            let Some(k) = (match &x.curve {
-                Curve::Circle(k) if (k.frame().origin() - c).length() <= reach => Some(k),
-                _ => None,
-            }) else {
-                if !half
-                    .circle(south)
-                    .is_some_and(|k| self.lies_on(x, &k, core::f64::consts::PI, work))
-                {
-                    return Ok(None);
-                }
-                continue;
-            };
-            let mid = x.curve.point(0.5 * (x.interval.min() + x.interval.max())) - c;
-            let on_half = mid.dot(radial) > 0.0;
-            if !half.holds(&x.curve, reach) || !on_half {
-                return Ok(None);
-            }
-            let (lo, hi) = (x.interval.min(), x.interval.max());
-            let pad = reach / r;
-            for p in [south, north] {
-                let d = p - k.frame().origin();
-                let at = fmath::atan2(d.dot(k.frame().y().as_vec()), d.dot(k.frame().x().as_vec()));
-                let at = lo + (at - lo).rem_euclid(TAU);
-                if at > lo + pad && at < hi - pad {
-                    return Ok(None);
-                }
-            }
         }
         let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
             return Ok(None);
@@ -584,6 +526,72 @@ impl Assembler<'_> {
         let back = reversed(&merged);
         merged.extend(back);
         Ok(Some(merged))
+    }
+
+    /// The way from the axis of sphere `s` to the half meridian that holds the whole of `path`
+    /// (the pin's `on_meridian`: every point on one longitude), or `None`: the half through the
+    /// edge middle farthest from the axis, as the pin reads its longitude at the sample farthest
+    /// from it. Each edge a circle on that half meridian's circle, its middle on that half and no
+    /// pole inside its arc; or another curve on the half meridian from pole to pole (certified).
+    /// A path through a pole runs on two halves and is no meridian's.
+    pub(super) fn half_meridian(
+        &self,
+        path: &[(EdgeId, Sense)],
+        s: &Sphere,
+        work: &mut Work<'_>,
+    ) -> Option<Vec3> {
+        let (c, z, r) = (s.frame().origin(), s.frame().z().as_vec(), s.radius().mm());
+        let [south, north] = s.poles().map(|p| p.point);
+        let reach = self.allowance();
+        let mut farthest: Option<(f64, Vec3)> = None;
+        for &(e, _) in path {
+            let x = self.edge_in(e)?;
+            let mid = x.curve.point(0.5 * (x.interval.min() + x.interval.max())) - c;
+            let off = mid - z * mid.dot(z);
+            if farthest.is_none_or(|(d, _)| off.length() > d) {
+                farthest = Some((off.length(), off));
+            }
+        }
+        let radial = farthest.and_then(|(_, off)| off.normalized())?.as_vec();
+        // Started at the south pole, its normal turning it toward the slit.
+        let half = Ring {
+            centre: c,
+            normal: radial.cross(z),
+            radius: r,
+        };
+        for &(e, _) in path {
+            let x = self.edge_in(e)?;
+            // A circle off the centre (a small circle's arc within the allowance of the
+            // meridian) is read as any other curve.
+            let Some(k) = (match &x.curve {
+                Curve::Circle(k) if (k.frame().origin() - c).length() <= reach => Some(k),
+                _ => None,
+            }) else {
+                if !half
+                    .circle(south)
+                    .is_some_and(|k| self.lies_on(x, &k, core::f64::consts::PI, work))
+                {
+                    return None;
+                }
+                continue;
+            };
+            let mid = x.curve.point(0.5 * (x.interval.min() + x.interval.max())) - c;
+            let on_half = mid.dot(radial) > 0.0;
+            if !half.holds(&x.curve, reach) || !on_half {
+                return None;
+            }
+            let (lo, hi) = (x.interval.min(), x.interval.max());
+            let pad = reach / r;
+            for p in [south, north] {
+                let d = p - k.frame().origin();
+                let at = fmath::atan2(d.dot(k.frame().y().as_vec()), d.dot(k.frame().x().as_vec()));
+                let at = lo + (at - lo).rem_euclid(TAU);
+                if at > lo + pad && at < hi - pad {
+                    return None;
+                }
+            }
+        }
+        Some(radial)
     }
 
     /// A slit along a meridian of a revolution closed at both ends of its generator (the pin's

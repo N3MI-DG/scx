@@ -1,43 +1,66 @@
 // Written for solidcorex. Apache-2.0.
 //! A sphere face whose bounds are a slit and rims, the slit saying which side of the rims the
-//! face is (the pin's `complete_sphere_round_slit`, #34295; row PF5714).
+//! face is (the pin's `complete_sphere_round_slit` and `drop_inner_slits`, #34295; row PF5714),
+//! and a sphere face whose seam the source writes as a bound of its own (the pin's
+//! `mark_seam_outer`).
 //!
 //! A slit (a loop out along edges and straight back) that is not the sphere's seam encloses
 //! nothing, but it lies on the face. Where no other loop winds round the sphere's axis, the
-//! face could be either side of each rim; the slit says which. The sphere is turned (any frame
-//! about its centre is the same surface) to put its upper pole at a point of the slit, and the
-//! other loops are lifted about that axis:
+//! face could be either side of each rim; the slit says which. As in the pin, the sphere is
+//! turned (any frame about its centre is the same surface) to put its upper pole at a point
+//! of the slit, tried in the pin's order: the middle, the first quarter and the last quarter
+//! of each slit edge, at most [`MAX_SLIT_POINTS`]. About that axis every rim must settle the
+//! face before anything is built:
 //!
-//! - none winds: both poles are on the slit's side of every rim, so the face is the sphere
-//!   less what the rims enclose, and gets the sphere's seam, a meridian from pole to pole clear
-//!   of the rims, ending on the slit's vertex at the upper pole;
-//! - one winds once: the face is the cap round the upper pole that rim bounds, and gets its
-//!   seam from the rim to that pole;
-//! - any other mix is left as read, as in the pin.
+//! - no rim runs through either pole;
+//! - a rim that does not wind runs clockwise about the natural normal (a hole), judged on its
+//!   exact pcurves as the reader judges every face ([`FaceRecord::is_bounded_region`], where
+//!   the pin integrates samples of each use);
+//! - at most one rim winds, once, the way `u` rises: the upper pole is on its left, the
+//!   face's side.
 //!
-//! The slit is then left out ([`Assembler::drop_slit`], [`Note::SlitDropped`]), as the pin
-//! leaves it out: a slit inside a face is no valid bound (scx-check's `Finding::Slit`), and
-//! the edges that remain bound the same face. A slit that is the sphere's seam, pole to pole,
-//! is not one of these: the seam pass keeps it as the seam (docs/12
-//! `sphere-seam-loop-read-as-slit`).
+//! With no rim winding the face is the sphere less what the rims enclose, and gets the
+//! sphere's seam, a meridian from pole to pole clear of the rims; with one, the face is the
+//! cap round the upper pole that rim bounds, and gets its seam from the rim to that pole. The
+//! poles are new vertices. A point that leaves a rim unsettled is passed over with nothing
+//! built; where none settles the face (a rim that runs counter-clockwise about the file's own
+//! axis: a cap, or a slit off the cap its rim bounds), the face is left as its rims read, as in
+//! the pin.
 //!
-//! The pin tries points along the slit's edges; here the slit's two turns are tried, so that
-//! the upper pole is a vertex of the slit and the seam ends on it: no pole falls inside an
-//! edge. The pin also asks every rim to run clockwise; here the lift about the slit's axis
-//! decides alone, as the slit lies on the face whatever way the rims run.
+//! Either way the slit is then left out ([`Assembler::drop_slit`], [`Note::SlitDropped`]), as
+//! the pin leaves it out: a slit inside a face is no valid bound (scx-check's `Finding::Slit`), and
+//! the edges that remain bound the same face. A slit that is the sphere's seam, a clear half
+//! meridian from pole to pole, is not one of these: [`Assembler::seam_slit_outer`] makes it
+//! the outer bound, and it is kept as the seam (docs/12 `sphere-seam-loop-read-as-slit`).
 
-use scx_brep::{EdgeId, VertexId};
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::{EdgeId, FaceRecord, ShellId, VertexId};
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::UnitVec3;
+use scx_num::vector3d::Point3;
 use scx_surface::{Sphere, Surface};
 
 use super::slit::slit_path;
-use super::{Assembler, Result, Work, poles};
-use crate::import::Note;
+use super::{Assembler, Result, Seam, Work, poles, through_pole};
+use crate::import::{BuildError, Note, Waits};
+
+/// The most points along a face's slits tried for the upper pole (the pin's
+/// `MAX_SLIT_POINTS`).
+const MAX_SLIT_POINTS: usize = 12;
+
+/// Where along each slit edge, as a share of its interval, the upper pole is tried, in the
+/// pin's order.
+const SLIT_SHARES: [f64; 3] = [0.5, 0.25, 0.75];
 
 impl Assembler<'_> {
     /// Seam face `fi` (on `surface`, its loops `nat` about the natural normal, none winding
-    /// round the surface's axis) from a slit among its bounds (module docs). Returns whether
-    /// the face got its seam; `false` leaves it as read.
+    /// round the surface's axis) from a slit among its bounds (module docs), and leave the slit
+    /// out. Where no point of the slit settles the face, the face is as read and the slit is
+    /// left out all the same (the pin's `drop_inner_slits` runs whether or not the face was
+    /// completed): the face is seamed again from its other loops. Returns whether the face
+    /// had such a slit; `false` leaves it as read. A seam to the pole that cannot be placed
+    /// once the face is settled waits ([`Waits::Seamless`]), as the seam pass does.
     pub(super) fn sphere_round_slit(
         &mut self,
         fi: usize,
@@ -49,53 +72,85 @@ impl Assembler<'_> {
         let Surface::Sphere(sphere) = surface else {
             return Ok(false);
         };
-        if nat.len() < 2 {
+        let Some(f) = self.faces.get(fi) else {
+            return Ok(false);
+        };
+        // A slit still marked outer is the sphere's seam ([`Self::seam_slit_outer`]).
+        if f.marked && f.loops.first().is_some_and(|l| slit_path(l).is_some()) {
             return Ok(false);
         }
-        let centre = sphere.frame().origin();
-        // The slits whose edges this face alone uses, and the other loops (by index in `nat`).
-        let mut turns: Vec<VertexId> = Vec::new();
+        let uses = self.uses();
+        // The slits whose edges have no use but theirs (two each, out and back: the pin's
+        // `users`), and the rims (by index in `nat`).
         let mut slit: Vec<EdgeId> = Vec::new();
+        let mut rims: Vec<Vec<(EdgeId, Sense)>> = Vec::new();
         let mut others: Vec<usize> = Vec::new();
         for (li, l) in nat.iter().enumerate() {
             match slit_path(l) {
-                Some(path) if l.iter().all(|&(e, _)| self.only_on(fi, e)) => {
-                    let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
-                        return Ok(false);
-                    };
-                    let ends = [
-                        self.start_of(first),
-                        self.start_of((last.0, last.1.reversed())),
-                    ];
-                    // A slit from pole to pole (its turns antipodal) is the sphere's seam, as
-                    // the seam pass reads it: no side to settle (the pin's `mark_seam_outer`).
-                    if let [Some(a), Some(b)] = ends.map(|v| v.and_then(|v| self.point_of(v)))
-                        && ((a - centre) + (b - centre)).length() <= 2.0 * self.allowance()
-                    {
-                        return Ok(false);
-                    }
-                    turns.extend(ends.into_iter().flatten());
+                Some(path) if l.iter().all(|(e, _)| uses.get(e) == Some(&2)) => {
                     slit.extend(path.iter().map(|&(e, _)| e));
                 }
-                _ => others.push(li),
+                _ if l.is_empty() => return Ok(false),
+                _ => {
+                    others.push(li);
+                    rims.push(l.clone());
+                }
             }
         }
-        if turns.is_empty() || others.is_empty() {
+        if slit.is_empty() || rims.is_empty() {
             return Ok(false);
         }
-        let rims: Vec<Vec<(EdgeId, Sense)>> = others
-            .iter()
-            .filter_map(|&li| nat.get(li).cloned())
-            .collect();
+        let Some((seated, seam)) = self.seat_on_slit(sphere, &slit, &rims, entity, work)? else {
+            self.drop_slit(fi, &slit, &uses);
+            self.seam_face(fi, work)?;
+            return Ok(true);
+        };
+        let to_face = |i: Option<usize>| i.and_then(|i| others.get(i).copied());
+        let seam = Seam {
+            a: to_face(seam.a),
+            b: to_face(seam.b),
+            ..seam
+        };
+        if let Some(f) = self.faces.get_mut(fi) {
+            f.surface = seated;
+            f.given.clear();
+        }
+        self.add_seam(fi, entity, seam)?;
+        self.drop_slit(fi, &slit, &uses);
+        Ok(true)
+    }
+
+    /// The sphere `sphere` seated with its upper pole at a point of `slit` where every one of
+    /// `rims` settles the face, and the face's seam about it (module docs), its loops by index
+    /// in `rims`; `None`, with nothing built, where no point does. Every rim must first be a
+    /// hole about the file's own axis, or run through a pole of it (the pin's first test of
+    /// each loop).
+    fn seat_on_slit(
+        &mut self,
+        sphere: &Sphere,
+        slit: &[EdgeId],
+        rims: &[Vec<(EdgeId, Sense)>],
+        entity: u64,
+        work: &mut Work<'_>,
+    ) -> Result<Option<(Surface, Seam)>> {
+        let surface = Surface::Sphere(*sphere);
+        for l in rims {
+            if !self.through_a_pole(l, &surface) && !self.clockwise(&surface, l, work)? {
+                return Ok(None);
+            }
+        }
+        let mut points: Vec<Point3> = Vec::new();
+        for &e in slit.iter().take(MAX_SLIT_POINTS) {
+            let Some(x) = self.edge_in(e) else { continue };
+            let (lo, hi) = (x.interval.min(), x.interval.max());
+            points.extend(SLIT_SHARES.map(|s| x.curve.point(lo + (hi - lo) * s)));
+        }
         let frame = sphere.frame();
-        for v in turns {
-            let Some(at) = self.point_of(v) else { continue };
-            // Its upper pole at the turn; any x axis square to it, the file's own where it is
+        let centre = frame.origin();
+        for at in points.into_iter().take(MAX_SLIT_POINTS) {
+            // Its upper pole at the point; any x axis square to it, the file's own where it is
             // farthest from it.
-            let Some(up) = (at - centre)
-                .normalized()
-                .map(scx_num::math::UnitVec3::as_vec)
-            else {
+            let Some(up) = (at - centre).normalized().map(UnitVec3::as_vec) else {
                 continue;
             };
             let hint = [frame.x().as_vec(), frame.y().as_vec(), frame.z().as_vec()]
@@ -108,142 +163,269 @@ impl Assembler<'_> {
             else {
                 continue;
             };
+            // Settled before anything is built: a point passed over leaves the build as it was.
             let ps = poles(&seated);
-            let Some(lifted) = rims
-                .iter()
-                .map(|l| self.lift(l, &seated, &ps, work))
-                .collect::<Option<Vec<_>>>()
-            else {
-                continue;
-            };
-            let winding: Vec<usize> = (0..lifted.len())
-                .filter(|&i| lifted.get(i).is_some_and(|l| l.turns != [0, 0]))
-                .collect();
-            let d = seated.domain();
-            let pers = [d.u.period(), d.v.period()];
-            let mut points = vec![v];
-            let seam = match *winding.as_slice() {
-                [] => match self.clear_meridian(&seated, &rims, &[]) {
-                    Some(u) => self.whole_sphere(&seated, &mut points, u)?,
-                    None => None,
-                },
-                [a] => {
-                    let hull = self.hull(&seated, &rims, &[], [a, a]);
-                    self.seam_to_pole(&seated, &lifted, a, pers, hull.as_ref(), &mut points, work)?
+            let mut lifted = Vec::with_capacity(rims.len());
+            let mut round: Option<usize> = None;
+            let mut settled = true;
+            for (i, l) in rims.iter().enumerate() {
+                let Some(x) = self.lift(l, &seated, &ps, work) else {
+                    settled = false;
+                    break;
+                };
+                settled = !self.through_a_pole(l, &seated)
+                    && match x.turns {
+                        [0, 0] => self.clockwise(&seated, l, work)?,
+                        [1, 0] => round.replace(i).is_none(),
+                        _ => false,
+                    };
+                lifted.push(x);
+                if !settled {
+                    break;
                 }
-                _ => None,
-            };
-            // The seam must end on the slit's turn, taken from `points`.
-            let Some(seam) = seam.filter(|_| points.is_empty()) else {
-                continue;
-            };
-            let to_face = |i: Option<usize>| i.and_then(|i| others.get(i).copied());
-            let seam = super::Seam {
-                a: to_face(seam.a),
-                b: to_face(seam.b),
-                ..seam
-            };
-            if let Some(f) = self.faces.get_mut(fi) {
-                f.surface = seated;
-                f.given.clear();
             }
-            self.add_seam(fi, entity, seam)?;
-            self.drop_slit(fi, &slit);
-            return Ok(true);
+            if !settled {
+                continue;
+            }
+            let seam = match round {
+                None => {
+                    let Some(u) = self.clear_meridian(&seated, rims, &[]) else {
+                        continue;
+                    };
+                    // Builds nothing where it gives no seam.
+                    let Some(seam) = self.whole_sphere(&seated, &mut Vec::new(), u)? else {
+                        continue;
+                    };
+                    seam
+                }
+                Some(a) => {
+                    let hull = self.hull(&seated, rims, &[], [a, a]);
+                    let d = seated.domain();
+                    let pers = [d.u.period(), d.v.period()];
+                    let placed = self.seam_to_pole(
+                        &seated,
+                        &lifted,
+                        a,
+                        pers,
+                        hull.as_ref(),
+                        &mut Vec::new(),
+                        work,
+                    )?;
+                    let Some(seam) = placed else {
+                        return Err(BuildError::Pending {
+                            entity,
+                            waits: Waits::Seamless,
+                        });
+                    };
+                    seam
+                }
+            };
+            return Ok(Some((seated, seam)));
         }
-        Ok(false)
+        Ok(None)
     }
 
-    /// Make the outer bound of sphere face `fi` its slit that runs along a meridian from pole
-    /// to pole, its edges this face's alone (the pin's `mark_seam_outer`): that slit is the
-    /// sphere's seam, which bounds the face from outside whichever bound the source marks
-    /// outer or writes first. The other loops are then holes in it.
-    pub(super) fn seam_slit_outer(&mut self, fi: usize) {
+    /// Make the outer bound of sphere face `fi` its slit that is the sphere's seam (the pin's
+    /// `mark_seam_outer`): a slit from one pole to the other along one half meridian
+    /// ([`Self::half_meridian`]), at an angle about the axis no
+    /// other loop reaches ([`Self::hull`], at the middle of its edge farthest from the axis).
+    /// That slit bounds the face from outside whichever bound the source marks outer or
+    /// writes first, and the other loops are holes in it. Of several such slits the first
+    /// clear one is the seam; where other loops reach every one, the face is left as read.
+    /// A slit marked outer that is not the seam encloses nothing: beside an edge loop it is
+    /// no outer bound, and loses the mark.
+    pub(super) fn seam_slit_outer(&mut self, fi: usize, work: &mut Work<'_>) {
         let Some(f) = self.faces.get(fi) else { return };
-        let Surface::Sphere(_) = f.surface else {
+        let Surface::Sphere(sphere) = &f.surface else {
             return;
         };
         if f.loops.len() < 2 {
             return;
         }
-        let tol = self.allowance();
-        let ps: Vec<_> = poles(&f.surface).iter().map(|p| p.point).collect();
-        let at_pole = |v: Option<VertexId>| {
-            v.and_then(|v| self.point_of(v))
-                .and_then(|p| ps.iter().position(|q| (p - *q).length() <= tol))
-        };
-        let found = f.loops.iter().position(|l| {
-            let Some(path) = slit_path(l) else {
-                return false;
-            };
-            let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
-                return false;
-            };
-            let ends = [
-                at_pole(self.start_of(first)),
-                at_pole(self.start_of((last.0, last.1.reversed()))),
-            ];
-            l.iter().all(|&(e, _)| self.only_on(fi, e))
-                && matches!(ends, [Some(a), Some(b)] if a != b)
-        });
-        let Some(k) = found.filter(|&k| k > 0) else {
+        let slits: Vec<(usize, Vec<(EdgeId, Sense)>)> = f
+            .loops
+            .iter()
+            .enumerate()
+            .filter_map(|(li, l)| slit_path(l).map(|p| (li, p)))
+            .collect();
+        if slits.is_empty() {
+            return;
+        }
+        let is_slit = |li: usize| slits.iter().any(|(s, _)| *s == li);
+        let rest: Vec<Vec<(EdgeId, Sense)>> = f
+            .loops
+            .iter()
+            .enumerate()
+            .filter(|&(li, _)| !is_slit(li))
+            .map(|(_, l)| l.clone())
+            .collect();
+        let (sphere, surface, points) = (*sphere, f.surface.clone(), f.points.clone());
+        let (marked, beside) = (f.marked && is_slit(0), !rest.is_empty());
+        let [south, north] = sphere.poles().map(|p| p.point);
+        let none = rest.len();
+        let Some((frame, blocked)) = self.hull(&surface, &rest, &points, [none, none]) else {
             return;
         };
-        if let Some(f) = self.faces.get_mut(fi) {
-            let l = f.loops.remove(k);
-            f.loops.insert(0, l);
-            f.marked = true;
+        let (mut seam, mut meridians) = (None, false);
+        for (li, path) in &slits {
+            let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
+                continue;
+            };
+            let ends = [
+                self.start_of(first),
+                self.start_of((last.0, last.1.reversed())),
+            ];
+            let [Some(a), Some(b)] = ends.map(|v| v.and_then(|v| self.point_of(v))) else {
+                continue;
+            };
+            let reach = self.allowance();
+            let at = |p: Point3, q: Point3| (p - q).length() <= reach;
+            if !((at(a, south) && at(b, north)) || (at(a, north) && at(b, south))) {
+                continue;
+            }
+            let Some(radial) = self.half_meridian(path, &sphere, work) else {
+                continue;
+            };
+            meridians = true;
+            let far = sphere.frame().origin() + radial * sphere.radius().mm();
+            if blocked.clear(frame.angle(far)) {
+                seam = Some(*li);
+                break;
+            }
+        }
+        let Some(f) = self.faces.get_mut(fi) else {
+            return;
+        };
+        match seam {
+            Some(k) => {
+                let l = f.loops.remove(k);
+                f.loops.insert(0, l);
+                f.marked = true;
+            }
+            None if !meridians && marked && beside => f.marked = false,
+            None => {}
         }
     }
 
-    /// Whether face `fi` alone uses edge `e`.
-    fn only_on(&self, fi: usize, e: EdgeId) -> bool {
-        self.faces
-            .iter()
-            .enumerate()
-            .filter(|&(gi, _)| gi != fi)
-            .all(|(_, g)| g.loops.iter().flatten().all(|&(x, _)| x != e))
+    /// The number of uses of each edge in every face's loops, counted once for a pass.
+    fn uses(&self) -> BTreeMap<EdgeId, usize> {
+        let mut uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
+        for &(e, _) in self.faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+            *uses.entry(e).or_default() += 1;
+        }
+        uses
+    }
+
+    /// Whether loop `l` has a vertex at a pole of `surface` or an edge through one
+    /// ([`through_pole`]).
+    fn through_a_pole(&self, l: &[(EdgeId, Sense)], surface: &Surface) -> bool {
+        let ps: Vec<Point3> = poles(surface).iter().map(|p| p.point).collect();
+        let reach = self.allowance();
+        l.iter().any(|&(e, s)| {
+            self.start_of((e, s))
+                .and_then(|v| self.point_of(v))
+                .is_some_and(|p| ps.iter().any(|&q| (p - q).length() <= reach))
+                || self.edge_in(e).is_some_and(|x| {
+                    let eps = 1e-9 * x.interval.length();
+                    through_pole(x, surface, &ps, reach, eps).is_some()
+                })
+        })
+    }
+
+    /// Whether loop `l` (about the natural normal) runs clockwise on `surface`, round a patch
+    /// it holds as a hole: judged on its exact pcurves as the reader judges every face
+    /// ([`FaceRecord::is_bounded_region`]). `false` where they are not written.
+    fn clockwise(
+        &self,
+        surface: &Surface,
+        l: &[(EdgeId, Sense)],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        let one = [l.to_vec()];
+        let near = self.near_proofs(surface, &one, work)?;
+        let Ok(written) = self
+            .draft
+            .exact_loops_proved(surface, &one, &near, self.doc)
+        else {
+            return Ok(false);
+        };
+        let sides = [ShellId::from_raw(0); 2];
+        Ok(
+            FaceRecord::new(surface.clone(), sides, written.records).is_bounded_region()
+                == Some(false),
+        )
     }
 
     /// Leave the slit edges `slit` out of face `fi` and of the body, with the vertices only
     /// they used (the pin's `drop_inner_slits`): a slit inside a face is no valid bound (the
-    /// check's `Finding::Slit`), and it has said which side the face is.
-    fn drop_slit(&mut self, fi: usize, slit: &[EdgeId]) {
-        for &id in slit {
-            let Some(k) = self.edges.iter().position(|e| e.id == id) else {
-                continue;
-            };
-            let ends = self.edges.remove(k).ends;
+    /// check's `Finding::Slit`), and it has said which side the face is. An edge goes only
+    /// where `uses` (counted before the face was seamed) holds exactly its two uses, out and
+    /// back along this slit: a use anywhere else, a rim of this face included, keeps it. One
+    /// pass over the edges, the loops and the vertices.
+    fn drop_slit(&mut self, fi: usize, slit: &[EdgeId], uses: &BTreeMap<EdgeId, usize>) {
+        let gone: BTreeSet<EdgeId> = slit
+            .iter()
+            .copied()
+            .filter(|e| uses.get(e) == Some(&2))
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        // Each kept edge's new index, and the ends of those that go.
+        let mut moved: Vec<Option<usize>> = Vec::with_capacity(self.edges.len());
+        let mut ends: BTreeSet<VertexId> = BTreeSet::new();
+        let mut kept = 0;
+        for e in &self.edges {
+            if gone.contains(&e.id) {
+                moved.push(None);
+                ends.extend(e.ends);
+            } else {
+                moved.push(Some(kept));
+                kept += 1;
+            }
+        }
+        self.edges.retain(|e| !gone.contains(&e.id));
+        for &id in &gone {
             self.draft.remove_edge(id);
-            for list in self.by_ends.values_mut() {
-                list.retain(|&i| i != k);
-                for i in list.iter_mut().filter(|i| **i > k) {
-                    *i -= 1;
-                }
+        }
+        for list in self.by_ends.values_mut() {
+            *list = list
+                .iter()
+                .filter_map(|&i| moved.get(i).copied().flatten())
+                .collect();
+        }
+        self.by_ends.retain(|_, l| !l.is_empty());
+        self.edge_at.retain(|_, (e, _)| !gone.contains(e));
+        for f in &mut self.faces {
+            for l in &mut f.loops {
+                l.retain(|(u, _)| !gone.contains(u));
             }
-            self.by_ends.retain(|_, l| !l.is_empty());
-            self.edge_at.retain(|_, (e, _)| *e != id);
-            for f in &mut self.faces {
-                for l in &mut f.loops {
-                    l.retain(|&(u, _)| u != id);
-                }
-                f.loops.retain(|l| !l.is_empty());
-                f.given.retain(|g| g.0 != id);
+            f.loops.retain(|l| !l.is_empty());
+            f.given.retain(|g| !gone.contains(&g.0));
+        }
+        for e in &self.edges {
+            for v in e.ends {
+                ends.remove(&v);
             }
-            for v in ends {
-                let used = self.edges.iter().any(|e| e.ends.contains(&v))
-                    || self.faces.iter().any(|f| f.points.contains(&v));
-                if !used && self.draft.remove_vertex(v).is_some() {
-                    self.vertices.retain(|x| x.1 != v);
-                    self.vertex_at.retain(|_, s| s.0 != v);
-                    self.local.retain(|s| s.0 != v);
-                }
+        }
+        for f in &self.faces {
+            for v in &f.points {
+                ends.remove(v);
             }
+        }
+        let freed: BTreeSet<VertexId> = ends
+            .into_iter()
+            .filter(|&v| self.draft.remove_vertex(v).is_some())
+            .collect();
+        if !freed.is_empty() {
+            self.vertices.retain(|x| !freed.contains(&x.1));
+            self.vertex_at.retain(|_, s| !freed.contains(&s.0));
+            self.local.retain(|s| !freed.contains(&s.0));
         }
         if let Some(f) = self.faces.get(fi) {
             self.notes.push(Note::SlitDropped {
                 face: f.entity,
-                edges: slit.len(),
+                edges: gone.len(),
             });
         }
     }
