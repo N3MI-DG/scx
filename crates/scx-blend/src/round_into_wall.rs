@@ -1628,7 +1628,11 @@ pub(crate) fn blend_into_walls(
             return Ok(None);
         }
     }
-    let columns = plan(body, &picked, size, opts.wall_foot == WallFoot::Stop, cx)?;
+    // a wall carried on as its own solid (a cone's) only for a chamfer judged into it under
+    // [`WallFoot::Stop`] (row PF5612): the pin's retry after a round's refusal plans the walls
+    // it plans (a round into a leaning boss stays the pin's refusal naming its fit)
+    let carry = opts.wall_foot == WallFoot::Stop && matches!(route, Route::Chosen(_));
+    let columns = plan(body, &picked, size, carry, cx)?;
     if columns.is_empty() {
         return Ok(None);
     }
