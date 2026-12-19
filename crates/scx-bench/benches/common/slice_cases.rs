@@ -303,8 +303,15 @@ pub fn pin_step(k: &mut Kernel, acc: PinBrep, tool: PinBrep, o: Op) -> Option<Pi
     .ok()
 }
 
+/// A kernel for the pin's side, as SolidCraft runs the pin: every upstream fix on (PF5804).
+pub fn pin_kernel() -> Kernel {
+    let mut k = Kernel::new(&solidcore::KernelOptions::default());
+    k.fixes = solidcore::kernel::UpstreamFixes::all();
+    k
+}
+
 fn pin_build(r: &Recipe) -> Option<(Kernel, PinBrep)> {
-    let mut k = Kernel::default();
+    let mut k = pin_kernel();
     let mut acc = pin_part(&mut k, &r.base)?;
     for s in &r.steps {
         let tool = pin_part(&mut k, &s.tool)?;
@@ -336,14 +343,14 @@ fn make_case(r: &Recipe) -> Option<Case> {
     let doc = Document::default();
     // Both must be able to build it, else the case is dropped.
     scx_part(&r.base, doc)?;
-    pin_part(&mut Kernel::default(), &r.base)?;
+    pin_part(&mut pin_kernel(), &r.base)?;
     let name = format!("slice/make/{}", r.name);
     Some(fold(
         &name,
         r.base.clone(),
         r.base.clone(),
         move |p| scx_part(p, Document::default()).map_or(0, |b| count(b.faces().count())),
-        move |p| pin_part(&mut Kernel::default(), p).map_or(0, |b| count(b.face_list().len())),
+        move |p| pin_part(&mut pin_kernel(), p).map_or(0, |b| count(b.face_list().len())),
     ))
 }
 
@@ -373,7 +380,7 @@ fn parts_case(r: &Recipe) -> Option<Case> {
         n
     };
     let pin = |r: &Recipe| {
-        let mut k = Kernel::default();
+        let mut k = pin_kernel();
         let mut n = pin_part(&mut k, &r.base).map_or(0, |b| count(b.face_list().len()));
         for s in &r.steps {
             n += pin_part(&mut k, &s.tool).map_or(0, |b| count(b.face_list().len()));
@@ -381,7 +388,7 @@ fn parts_case(r: &Recipe) -> Option<Case> {
         n
     };
     scx_part(&r.base, doc)?;
-    pin_part(&mut Kernel::default(), &r.base)?;
+    pin_part(&mut pin_kernel(), &r.base)?;
     Some(fold(
         &format!("slice/parts/{}", r.name),
         r.clone(),
@@ -418,7 +425,7 @@ fn mass_case(full: bool, r: &Recipe, sb: &Brep, pb: PinBrep) -> Option<Case> {
     };
     // A fresh kernel and body per run: the pin's calls memoise on both.
     let pin = |b: &Mutex<PinBrep>| {
-        let k = Kernel::default();
+        let k = pin_kernel();
         let Ok(mut b) = b.lock() else { return 0 };
         let v = pin_mass::brep_volume_default(&k, &mut b, ACCURACY).unwrap_or(f64::NAN);
         let a = pin_mass::brep_area(&k, &mut b, ACCURACY).unwrap_or(f64::NAN);
@@ -458,7 +465,7 @@ fn classify_case(r: &Recipe, sb: &Brep, pb: PinBrep) -> Option<Case> {
         sum
     };
     let pin = move |(b, pts): &(PinBrep, Vec<[f64; 3]>)| {
-        let k = Kernel::default();
+        let k = pin_kernel();
         let mut classifier = BrepClassifier::of_brep(b);
         let mut sum = 0_u64;
         for p in pts {
@@ -490,7 +497,7 @@ fn tess_case(wire_only: bool, r: &Recipe, sb: &Brep, pb: PinBrep) -> Option<Case
             .map_or(0, |m| count(m.positions.len()))
     };
     let pin = |b: &PinBrep| {
-        let k = Kernel::default();
+        let k = pin_kernel();
         tessellate_boundaries(&k, b, PIN_ANGLE).map_or(0, |t| count(t.points.len()))
     };
     let phase = if wire_only { "wire" } else { "tess" };
@@ -518,7 +525,7 @@ fn check_case(full: bool, r: &Recipe, sb: &Brep, pb: PinBrep) -> Option<Case> {
     };
     let pin = |b: &Mutex<PinBrep>| {
         use solidcore::topology::brep::validation::{ValidityScope, check_brep_scoped};
-        let mut k = Kernel::default();
+        let mut k = pin_kernel();
         let Ok(mut b) = b.lock() else { return u64::MAX };
         check_brep_scoped(&mut k, &mut b, pin_check_level(), ValidityScope::Body)
             .map_or(u64::MAX, |c| count(c.lines().len()) + 1)
@@ -641,7 +648,7 @@ fn draw_case(r: &Recipe, sb: &Brep, mut pb: PinBrep) -> Option<Case> {
         })
     };
     // The pin draws from its record body (`solidcore-ops`), converted once in the setup.
-    let record = solidcore_convert::brep::to_record(&mut Kernel::default(), &mut pb)
+    let record = solidcore_convert::brep::to_record(&mut pin_kernel(), &mut pb)
         .ok()?
         .0;
     let pin = |b: &solidcore_record::brep::Brep| {
