@@ -424,13 +424,13 @@ fn resolve_face(
         .map(|lp| lp.iter().flatten().copied().collect())
         .collect();
     // Each loop alone, for its winding: `+1` inside a counter-clockwise loop, `-1` a clockwise.
-    let mut alone: Vec<(Region, i32)> = Vec::with_capacity(segs.len());
+    let mut alone = Vec::with_capacity(segs.len());
     for l in &segs {
         let Ok(r) = Region::new(l.clone(), Vec::new(), res) else {
             return Ok(None);
         };
         let turn = if r.outer_reversed() { -1 } else { 1 };
-        alone.push((r, turn));
+        alone.push((r, turn, disc_band(l, zone)));
     }
     let uses: Vec<Vec<EdgeId>> = face
         .loops()
@@ -511,6 +511,19 @@ fn resolve_face(
         .ok_or_else(|| absent(f.into()))?
         .record()
         .clone();
+    // perf: each split rim contributes several stretches. Index the uses
+    // leaving a crossing once instead of looking through the other loop
+    // for every stretch, retaining its first use if the loop returns.
+    let mut starts: BTreeMap<VertexId, Vec<(usize, &EdgeUse)>> =
+        crossing_vertices.iter().map(|&v| (v, Vec::new())).collect();
+    for (j, lp) in record.loops.iter().enumerate() {
+        for u in &lp.uses {
+            let g = draft.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+            if let Some(at) = starts.get_mut(&g.geometry().start(u.sense)) {
+                at.push((j, u));
+            }
+        }
+    }
     let mut bounding: Vec<Stretch> = Vec::new();
     let mut lens: Vec<Stretch> = Vec::new();
     for (from, lp) in record.loops.iter().enumerate() {
@@ -523,16 +536,23 @@ fn resolve_face(
                 return Ok(None);
             };
             let mid = plane_point(&fr, curve.point(interval.mid()));
-            let mut wind = alone.get(from).map_or(0, |(_, turn)| i32::from(*turn > 0));
-            for (j, (r, turn)) in alone.iter().enumerate() {
+            let at = [g.start(u.sense), g.end(u.sense)]
+                .map(|v| starts.get(&v).map_or(&[][..], Vec::as_slice));
+            let mut wind = alone
+                .get(from)
+                .map_or(0, |(_, turn, _)| i32::from(*turn > 0));
+            for (j, (r, turn, disc)) in alone.iter().enumerate() {
                 if j == from {
                     continue;
                 }
                 // At a crossing with loop `j`, the side the use leaves it on (or comes into it
                 // from) decides, as the pin's `side_left_at_crossing` reads it: a stretch a
                 // hair from the other loop has no middle its region places (#18301's rim).
-                let inside = match crossing_side(&draft, &fr, &record, &crossing_vertices, u, j)? {
+                let inside = match crossing_side(&draft, &fr, at, u, j) {
                     Some(left) => left == (*turn > 0),
+                    // perf: a distant circular hole contributes no winding.
+                    // The sides at a crossing still take precedence.
+                    None if disc.is_some_and(|(c, reach)| beyond(mid, c, reach)) => false,
                     None => match r.classify(mid) {
                         Ok(Place::Inside) => true,
                         Ok(Place::Outside) => false,
@@ -1082,39 +1102,38 @@ fn use_tangent(draft: &Draft, e: EdgeId, sense: Sense, leaving: bool) -> Option<
     Some(curve.jet::<1>(t, from).d[0] * sense.sign())
 }
 
+/// A whole circle's radius including its seam's distance (as in
+/// scx-planar's contact test) and the region's boundary band.
+fn disc_band(loop_segments: &[Segment], zone: f64) -> Option<(Point2, f64)> {
+    let [s @ Segment::Circle { centre, radius, .. }] = loop_segments else {
+        return None;
+    };
+    let p = s.start();
+    let x = Ivl::from(p.x) - Ivl::from(centre.x);
+    let y = Ivl::from(p.y) - Ivl::from(centre.y);
+    let r = Ivl::from(*radius).hull((x * x + y * y).sqrt());
+    let reach = r + Ivl::from(zone);
+    reach.is_finite().then_some((*centre, reach.hi))
+}
+
+/// A strict gap in either coordinate puts the point outside the disc.
+fn beyond(p: Point2, c: Point2, reach: f64) -> bool {
+    let past = |d: Ivl| d.is_finite() && (d.lo > reach || d.hi < -reach);
+    past(Ivl::from(p.x) - Ivl::from(c.x)) || past(Ivl::from(p.y) - Ivl::from(c.y))
+}
+
 /// Whether use `u` lies left of loop `j` where they cross: at its start, the side it leaves
 /// the crossing on; else at its end, the side it comes from. `None` where `u` touches no
 /// crossing with `j`, or the two run too nearly along each other there to tell.
 fn crossing_side(
     draft: &Draft,
     fr: &Frame,
-    record: &FaceRecord,
-    crossings: &[VertexId],
+    at: [&[(usize, &EdgeUse)]; 2],
     u: &EdgeUse,
     j: usize,
-) -> Result<Option<bool>, LocalError> {
-    let g = draft
-        .edge(u.edge)
-        .ok_or_else(|| absent(u.edge.into()))?
-        .geometry();
-    let Some(other) = record.loops.get(j) else {
-        return Ok(None);
-    };
-    for leaving in [true, false] {
-        let v = if leaving {
-            g.start(u.sense)
-        } else {
-            g.end(u.sense)
-        };
-        if !crossings.contains(&v) {
-            continue;
-        }
-        // Loop `j`'s use leaving `v`.
-        let Some(w) = other.uses.iter().find(|w| {
-            draft
-                .edge(w.edge)
-                .is_some_and(|e| e.geometry().start(w.sense) == v)
-        }) else {
+) -> Option<bool> {
+    for (leaving, starts) in [true, false].into_iter().zip(at) {
+        let Some((_, w)) = starts.iter().find(|(k, _)| *k == j) else {
             continue;
         };
         let (Some(tj), Some(tu)) = (
@@ -1129,10 +1148,10 @@ fn crossing_side(
         // The product's rounding is within a few units in the last place of the lengths'
         // product; the pin's `side_left_at_crossing` asks 64 of them.
         if cross.abs() > 64.0 * f64::EPSILON * tj.length() * tu.length() {
-            return Ok(Some(cross > 0.0));
+            return Some(cross > 0.0);
         }
     }
-    Ok(None)
+    None
 }
 
 /// Merges vertex `gone` into `keep`, the edges ending at `gone` ending at `keep` instead.
@@ -1980,6 +1999,19 @@ mod tests {
     use scx_num::vector3d::Vec3;
 
     use super::*;
+
+    #[test]
+    fn the_disc_band_holds_the_seam_and_the_zone() {
+        let c = Point2::new(1.0e16, 0.0);
+        let rim = Segment::circle(c, 1.5, Sense::Reversed);
+        // Here adding 1.5 to x places the seam two units from the centre.
+        let (centre, reach) = disc_band(&[rim], 0.125).unwrap();
+        assert_eq!(rim.start().x - c.x, 2.);
+        assert!(!beyond(rim.start(), centre, reach));
+        assert!(!beyond(Point2::new(c.x, -2.125), centre, reach));
+        assert!(beyond(Point2::new(c.x, 2.25), centre, reach));
+        assert!(disc_band(&[Segment::line(c, rim.start())], 0.125).is_none());
+    }
 
     /// PF1194: an arc's carrier is its edge's circle. The arc's ends stand off the circle of
     /// radius 10 by 1e-4 (a vertex gap far above the zone), and a line through the centre
