@@ -138612,3 +138612,21 @@ On slice 1 (t2 1218zzA0: slice 1 held for its sense past a quarter turn; option 
 - sampled: none. retries: none (one frame, chosen up front; no retry in other frames). splits: none. pin-shape:
   none. solidcore bugs: none. slow-downs: as rework 1 (one face box per face of the deciding layer, now in the
   direction's frame about the axis instead of the surface's own).
+
+## PF5621 rework 3 (12-19, area-rotate-delete-4): the cached frame made square to the current axis
+
+- **Was.** `Held::of` walks the body once per axis and caches the x it gives; a later round whose axis passes the
+  parallel test (`1 - |dot| <= 1e-12`, about 1.4e-6 rad) reused that x as it was. For nearly parallel deleted bores
+  x was then not square to the current z (x.z about 8e-7), the three axes not a rotation, and the transpose used as
+  the inverse wrong: t2 (1218zzBJ) measured a 4.08e-5 mm round-trip miss on a corner of the turned block, a wall's
+  box whose world corners no longer held its own vertex at z = 0, and `misses_boxes` clearing the base plane from
+  that box. The public deletion on that fixture refused; no invalid solid was seen.
+- **Now.** The cached x is made square to the current z and normalised before the frame is formed; where that fails
+  the candidate is skipped. One frame, chosen before the closure, as before (t2's tested fix).
+- **Test.** scx-local `delete::tests::near_parallel_bores_hold_a_square_frame`: an 80 x 50 x 10 block less three
+  r 3 h 20 bores at (15 + 25i, 25, -5), axis (q, q, 1), q = 8e-7 i, turned 0.3 about world z; `Held::of` on the top
+  and the three walls in face-id order; the corner's round trip under 1e-12, the first wall's hull holds its
+  vertices and its lowest world corner is not above them, and the base plane is not cleared from it. Earlier tests
+  unchanged.
+- sampled: none. retries: none. splits: none. pin-shape: none. solidcore bugs: none. slow-downs: one projection
+  and normalisation per cached reuse (not measured; negligible beside the walk).
