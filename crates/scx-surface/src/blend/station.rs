@@ -585,7 +585,8 @@ struct Wedge {
 /// wrong branches apart: the distances' mirror root across the edge (a clearance `-d`), or a
 /// taper's root on the clear face with both feet across the edge. `false` where the wedge has
 /// no reading ([`wedge_read`]'s `None`: the turn or a traversal not resolved, the root's law
-/// not decided).
+/// not decided), but for the tangent limit, both feet within `tol` of the spine's point (the
+/// chamfer tapered to nothing where its faces turn tangent: the law holds with no sides).
 ///
 /// `tol` is the rounding of the rows the root solves, not a modelling tolerance: Newton
 /// settles a held chamfer at its residual (`Settle::Residual`), whose rows are differences of
@@ -601,12 +602,25 @@ fn wedge_accepts(
     uv: [Point2; 2],
     held: [(f64, Vec3); 2],
 ) -> bool {
-    let Some(w) = wedge_read(blend, t, c, d, uv, held) else {
+    let Size::Chords([d1, d2]) = blend.size() else {
         return false;
     };
-    let [d1, d2] = w.ask;
-    let [l1, l2] = w.len;
+    let (d1, d2) = (d1.mm(), d2.mm());
     let tol = 1024.0 * f64::EPSILON * (c.length() + d1 + d2);
+    let Some(w) = wedge_read(blend, t, c, d, uv, held) else {
+        // the tangent limit: tapered to nothing, both feet on the spine's point, the law holds
+        // whatever the wedge's sides (no chord, no clearance to read)
+        let [s1, s2] = blend.supports();
+        let on_spine = |s: &super::Support, uv: Point2| {
+            s.surface()
+                .jet::<0>(uv, ABOVE)
+                .get(0, 0)
+                .is_some_and(|p| (p - c).length() <= tol)
+        };
+        let [k1, k2] = uv;
+        return on_spine(s1, k1) && on_spine(s2, k2);
+    };
+    let [l1, l2] = w.len;
     let clear = w.gap.iter().all(|g| *g >= -tol);
     let within = [(l1, d1), (l2, d2)]
         .iter()
