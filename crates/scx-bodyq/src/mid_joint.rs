@@ -551,14 +551,12 @@ impl ExactLine {
     }
 }
 
-/// The tolerances a joint line is read with: `zone`, the coincidence, for places; `sine`, the
-/// coincidence over the reach, for directions (the pin's zone tolerance and the sine of its
-/// angular tolerance); `reach` itself, for the exact tests that compare `sine` as
-/// `zone / reach` squared.
+/// The tolerances a joint line is read with: `zone`, the coincidence, for places (the pin's zone
+/// tolerance), and `reach`, over which the exact tests compare directions as `zone / reach`
+/// squared (the sine of the pin's angular tolerance).
 #[derive(Debug, Clone, Copy)]
 struct Tol {
     zone: f64,
-    sine: f64,
     reach: f64,
 }
 
@@ -652,11 +650,13 @@ fn read_sheet(
     }))
 }
 
-/// A wall on a stretch of a joint line: a unit normal of its plane, a point of it, and whether
-/// its sheets there lie on the line's plus and minus sides (square to the line, in the wall's
-/// plane, the sides read from `normal`).
+/// A wall on a stretch of a joint line: the normal `outward` of its first sheet's plane as
+/// given and its unit `normal`, a point of it, and whether its sheets there lie on the line's
+/// plus and minus sides (square to the line, in the wall's plane, the sides read from
+/// `normal`).
 #[derive(Debug, Clone, Copy)]
 struct WallOn {
+    outward: Vec3,
     normal: Vec3,
     point: Point3,
     plus: bool,
@@ -664,10 +664,32 @@ struct WallOn {
 }
 
 impl WallOn {
-    /// Whether the plane through `point` with the unit normal `normal` is this wall's.
-    fn holds(&self, normal: Vec3, point: Point3, tol: Tol) -> bool {
-        self.normal.cross(normal).length() <= tol.sine
-            && point.distance_along(self.point, self.normal).abs() <= tol.zone
+    /// Whether the plane through `point` with the normal `outward` (any length) is this wall's:
+    /// its point within coincidence of the wall's plane, `((Q - P) . N)^2 <= zone^2 (N . N)`,
+    /// and its normal within the angle coincidence over reach,
+    /// `|N x M|^2 reach^2 <= zone^2 (N . N) (M . M)`. Exact, from the normals as given: a unit
+    /// normal rounded misses a plane through a far point by its error times the distance (two
+    /// exactly coplanar halves of a diagonal wall, one placed at `2^40`, read as two walls).
+    // perf: exact sums of products (degree up to 6) per sheet and wall compared, where the pin
+    // rounds once; only the walls on one stretch of a line are compared.
+    fn holds(&self, outward: Vec3, point: Point3, tol: Tol) -> bool {
+        let n = exact3(self.outward);
+        let m = exact3(outward);
+        let nn = exact_dot(&n, &n);
+        let z = Expansion::of(tol.zone);
+        let zone2 = z.mul(&z);
+        let off = exact_dot(&exact_offset(point, self.point), &n);
+        if off.mul(&off).sub(&zone2.mul(&nn)).sign() > 0 {
+            return false;
+        }
+        let turn = exact_cross(&n, &m);
+        let r = Expansion::of(tol.reach);
+        exact_dot(&turn, &turn)
+            .mul(&r)
+            .mul(&r)
+            .sub(&zone2.mul(&nn).mul(&exact_dot(&m, &m)))
+            .sign()
+            <= 0
     }
 
     /// Whether the wall runs on past the line on both sides.
@@ -696,7 +718,7 @@ fn same_walls(a: &[WallOn], b: &[WallOn], tol: Tol) -> bool {
         return false;
     }
     let fits = |i: usize, j: usize| match (a.get(i), b.get(j)) {
-        (Some(w), Some(v)) => v.holds(w.normal, w.point, tol) && v.through() == w.through(),
+        (Some(w), Some(v)) => v.holds(w.outward, w.point, tol) && v.through() == w.through(),
         _ => false,
     };
     // The wall of `a` each wall of `b` is matched to, and the other way round.
@@ -776,16 +798,17 @@ fn piece(
         }
         edged |= !edges.is_empty();
         let Some(s) = sheets.get(*i) else { continue };
-        let plane_point = s.plane.point;
+        let plane = s.plane;
         let at = if let Some(w) = walls
             .iter()
-            .position(|w| w.holds(r.normal, plane_point, tol))
+            .position(|w| w.holds(plane.outward, plane.point, tol))
         {
             w
         } else {
             walls.push(WallOn {
+                outward: plane.outward,
                 normal: r.normal,
-                point: plane_point,
+                point: plane.point,
                 plus: false,
                 minus: false,
             });
@@ -888,7 +911,6 @@ pub fn joint_lines(
     let zone = near.coincidence().mm();
     let tol = Tol {
         zone,
-        sine: zone / near.reach().mm(),
         reach: near.reach().mm(),
     };
     // The meetings on one line, read together: the line (a point and its unit direction) and

@@ -1363,3 +1363,48 @@ fn one_meeting_split_in_two_or_repeated_reads_the_same_joint() {
         }
     }
 }
+
+#[test]
+fn two_exactly_coplanar_halves_of_a_wall_one_placed_far_away_are_one_wall() {
+    // t2 1218zzCS: with O the origin, R = (1, 1, 0), S = (0, 1/2, 1/2) and N = (1, -1, 1), a floor
+    // (O, R, (0, 2, 0), (-1, 1, 0), normal +z through O) and a diagonal wall in two halves, one
+    // above the line from O to R and one below (O, S, R + S, R through S, and O, -S, R - S, R
+    // through (a, a, 0), both with the normal N), on the line through O along (1, 1, 0). The
+    // halves are exactly coplanar for any a ((a, a - 1/2, -1/2) . N = 0): one wall running on
+    // past the line on both sides, so the floor stands on it in a tee from O to R, and the two
+    // halves alone are no joint. With the planes compared through a rounded unit normal, the
+    // point (a, a, 0) at a = 2^40 was read off the other half's plane, two walls: [0, 1, 2] a
+    // star and [1, 2] a corner.
+    let o = p(0.0, 0.0, 0.0);
+    let r = p(1.0, 1.0, 0.0);
+    let n = v(1.0, -1.0, 1.0);
+    let line = Line3 {
+        point: o,
+        direction: v(1.0, 1.0, 0.0),
+    };
+    for a in [0.0, B] {
+        let sheets = [
+            (
+                quad(o, r, p(0.0, 2.0, 0.0), p(-1.0, 1.0, 0.0)),
+                plane(o, v(0.0, 0.0, 1.0)),
+            ),
+            (
+                quad(o, p(0.0, 0.5, 0.5), p(1.0, 1.5, 0.5), r),
+                plane(p(0.0, 0.5, 0.5), n),
+            ),
+            (
+                quad(o, p(0.0, -0.5, -0.5), p(1.0, 0.5, -0.5), r),
+                plane(p(a, a, 0.0), n),
+            ),
+        ];
+        for reach in [20.0, 2.0 * B] {
+            let got = read_with(&sheets, &[(line, vec![0, 1, 2])], &near(reach)).unwrap();
+            assert_eq!(got.len(), 1, "a {a} reach {reach}: {got:?}");
+            assert_eq!(got[0].ends, [o, r], "a {a} reach {reach}");
+            assert_eq!(got[0].meet, WallsMeet::Tee, "a {a} reach {reach}");
+            assert_eq!(got[0].sheets, [0, 1, 2], "a {a} reach {reach}");
+            let got = read_with(&sheets, &[(line, vec![1, 2])], &near(reach)).unwrap();
+            assert!(got.is_empty(), "a {a} reach {reach}: {got:?}");
+        }
+    }
+}
