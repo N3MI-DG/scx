@@ -1830,11 +1830,13 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
         let Some(edge) = body.edge(edge_id(line.edge)) else {
             continue;
         };
-        let held = || {
-            edge.uses()
-                .filter(|u| ids.binary_search(&u.face().id()).is_ok())
+        // A fin already has the face and sense. Following it to the use
+        // would search the face's loops once per edge of the wireframe.
+        let fins = || {
+            edge.fins()
+                .filter(|fin| held.get(fin.face.index()).copied().unwrap_or(false))
         };
-        let uses = held().count();
+        let uses = fins().count();
         if uses == 0 {
             continue;
         }
@@ -1842,7 +1844,9 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
         // does, turned back on a face whose triangles are turned over ([`flipped`]). On a
         // sheet with one face turned over (the pin's `turn_over_listed`) they do.
         let same_way = uses == 2 && {
-            let mut s = held().map(|u| (u.sense() == Sense::Forward) != flipped(u.face()));
+            let mut s = fins().map(|fin| {
+                (fin.sense == Sense::Forward) != body.face(fin.face).is_some_and(flipped)
+            });
             s.next() == s.next()
         };
         for w in line.points.windows(2) {
