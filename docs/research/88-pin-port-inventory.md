@@ -138773,3 +138773,19 @@ Pin #30288: a loop's area and centre are summed about its first point when it li
   scx: see the hand-back (these cases were refused before).
 - sampled: none (exact plane, cylinders and sphere). retries: none. slow-downs: none known beyond the cases that now
   build instead of refusing. splits: none. PF4949 (#31628, drafted pocket corner) not covered (out of scope).
+- Review fix (12-19, area-turned-sphere-2, t2 1218zzBG): step 1 snapped every turned section with a foot within the
+  tolerance of the axis, so a frustum's top rim (`made::cone` r 5 / 3.5, h 3) rounded `r = (3.5 + d)(0.5 + sqrt
+  1.25)` built at `d = +-4.99e-6` with a sphere face whose definition was no sphere (`exact() == None` past the axis).
+  Now the band (`-tol <= least <= tol`) is refused as before PF5630 except for the fixed ball (`crease::fixed_ball`):
+  a circular `Size::Radius` round, no law, no wall, between the plane square to the axis and the coaxial cylinder,
+  cylinder radius = ball radius, plane foot and centre on the axis, cylinder foot at the cylinder's radius and both
+  feet on the ball, each to `1e-12 max(R, r)` (arithmetic precision; the target cases' residuals are `4e-16..9e-16`).
+  Then the plane foot and centre are moved onto the axis (by at most that) and the plane's rail is the pole; and the
+  built definition must be `ExactRound::Sphere` of that centre and radius, else Section (a section with no
+  definition built here, a traced chain, is refused in the band). Chords and other support pairs stay refused.
+  Tests: `mixed_saddle::a_frustum_rim_rounded_to_its_axis_is_refused` (d = +4.99e-6, -4.99e-6, +5.01e-6), and
+  `thin_block_corner_rounded_past_its_thickness` now checks every made sphere face is the sphere its record defines
+  (one per corner, four for the eight edges). Pin `ca90a33b45` on the frustum: refuses +4.99e-6, 0, +5.01e-6
+  (BlendFailed 1001, Fillet Surface Computation Failure); builds -4.99e-6 (`[2, 2, 2]`, 131.846689078139) and -5.01e-6
+  (131.846689505604): the -4.99e-6 gap and scx's -5.01e-6 sphere face defined as a spindle are a separate row.
+  retries: none. slow-downs: none (a few comparisons on refused/target turned sections). splits: none.
