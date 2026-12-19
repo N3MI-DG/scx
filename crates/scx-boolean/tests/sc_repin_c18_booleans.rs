@@ -47,8 +47,7 @@ fn op_with(
     let body = boolean(a, b, o, &mut cx)
         .map_err(|e| format!("{o:?}: {e:?}"))?
         .body;
-    scx_check::contract(&body, &mut cx, contacts)
-        .map_err(|e| format!("{o:?} contract: {e:?}"))?;
+    scx_check::contract(&body, &mut cx, contacts).map_err(|e| format!("{o:?} contract: {e:?}"))?;
     Ok(body)
 }
 
@@ -105,7 +104,11 @@ fn a_cone_and_a_rod_touching_along_a_ruling_cut_keep_both_solids() {
         let x = Vec3::new(c, s * n0.y, s * n0.z);
         let n = Vec3::new(-s, c * n0.y, c * n0.z);
         let cone = made::cone(
-            &frame(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)),
+            &frame(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            ),
             [mm(4.0), mm(1.0)],
             mm(6.0),
             &doc,
@@ -202,7 +205,9 @@ fn a_hole_whose_wall_dips_a_hair_into_a_crossing_hole_cuts_as_touching() {
                 let v = volume(&cut);
                 let lumps = cut.lumps().count();
                 if (v - want).abs() > 1e-7 * want || lumps != 1 {
-                    failures.push(format!("eps {eps}: {lumps} solids, volume {v}, want {want}"));
+                    failures.push(format!(
+                        "eps {eps}: {lumps} solids, volume {v}, want {want}"
+                    ));
                 }
             }
             Err(e) => failures.push(format!("eps {eps}: {e}")),
@@ -299,7 +304,12 @@ fn a_cylinder_cut_along_a_pocket_wall_leaning_a_hair_into_it_at_a_fillet_is_vali
         let corner = (c.0 - h, c.1 + h);
         let (foot, apex) = ((r - lean, -2.4), (8.15, 3.2071));
         let pocket = vec![
-            Segment::arc(p(c.0, c.1), p(r, 2.4), p(corner.0, corner.1), Sense::Reversed),
+            Segment::arc(
+                p(c.0, c.1),
+                p(r, 2.4),
+                p(corner.0, corner.1),
+                Sense::Reversed,
+            ),
             line(p(corner.0, corner.1), p(apex.0, apex.1)),
             line(p(apex.0, apex.1), p(foot.0, foot.1)),
             line(p(foot.0, foot.1), p(r, 2.4)),
