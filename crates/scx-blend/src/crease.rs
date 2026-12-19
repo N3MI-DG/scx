@@ -189,7 +189,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{
     Blend, ExactRound, Law, LawRound, Measure, NetError, Section, SmoothOrder, Support, linear,
 };
-use scx_surface::{Definition, ProceduralError, Surface, pcurve_of};
+use scx_surface::{Closest, Definition, ProceduralError, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
@@ -2722,14 +2722,38 @@ fn section(
         circle = circle.map(|_| (centre, offsets[0]));
     }
     // a circle's section lies on the axis's one side
+    let mut pole = None;
     if let Some(t) = turned {
         let x0 = unit(start - t.centre).unwrap_or(dir);
         let least = feet
             .iter()
             .map(|f| t.radius + f.dot(x0))
             .fold(t.radius, f64::min);
-        if least <= tol {
+        if least < -tol {
             return Ok(Err(RollWhy::Section));
+        }
+        // row PF5630: a section reaching the axis within the tolerance is refused, but for the
+        // fixed ball ([`fixed_ball`]): a circular round inside its coaxial cylinder as wide as
+        // the ball, against the plane square to the axis, its plane foot and centre on the
+        // axis to arithmetic precision (#34105's corner rounded past its thickness, the second
+        // pass's arc; the pin's sheet there is that sphere). Its plane foot and centre are put
+        // on the axis, so the region turns to a pole on the sphere. A foot in the band by any
+        // other way (a frustum's rim rounded to its axis, a chord) is not a collapsed offset
+        // (review 1218zzBG) and stays refused.
+        if least <= tol {
+            let Some((k, exact)) = fixed_ball(&t, x0, &on, &walls, circle, &feet)
+                .filter(|_| law.is_none() && matches!(ask.size, Size::Radius(_)))
+            else {
+                return Ok(Err(RollWhy::Section));
+            };
+            let onto = |v: &mut Vec3| *v -= x0 * (t.radius + v.dot(x0));
+            if let Some(f) = feet.get_mut(k) {
+                onto(f);
+            }
+            if let Some((c, _)) = circle.as_mut() {
+                onto(c);
+            }
+            pole = Some((k, exact));
         }
     }
     let blend = if off || law.is_some() || smooth {
@@ -2753,10 +2777,21 @@ fn section(
                 None => rail(curve, *interval, start, dir, *foot, reach, turned),
             })
             .collect();
+        // row PF5630: the fixed ball's plane foot, on the axis, rails at one point, the
+        // sphere's pole on the plane square to the axis; its rail circle has no radius
         let mut supports = Vec::with_capacity(2);
-        for ((s, rail), side) in on.iter().zip(rails).zip(sides) {
-            let pc = match rail {
-                Some((c, Some(over))) => pcurve_of(&c, s, over, cx.doc.resolution()).ok(),
+        for (k, (((s, rail), side), foot)) in on.iter().zip(rails).zip(sides).zip(&feet).enumerate()
+        {
+            let at_pole = pole.is_some_and(|(p, _)| p == k);
+            let pc = match (at_pole, s, rail) {
+                (true, Surface::Plane(pl), _) => match pl.closest(start + *foot) {
+                    Closest::One(f) => crate::closed::constant2(f.at),
+                    _ => None,
+                },
+                (false, _, Some((c, Some(over)))) => {
+                    pcurve_of(&c, s, over, cx.doc.resolution()).ok()
+                }
+                // a pole on a curved support, or no rail
                 _ => None,
             };
             let Some(pc) = pc else {
@@ -2781,6 +2816,20 @@ fn section(
     } else {
         None
     };
+    // row PF5630: the fixed ball's definition is that sphere, its centre where the section's
+    // ball is and of its radius (review 1218zzBG: the face and its record one analytic class)
+    if let Some((_, exact)) = pole {
+        let same = |b: &Blend| match (b.exact(), circle) {
+            (Some(ExactRound::Sphere(sp)), Some((c, r))) => {
+                (sp.frame().origin() - (start + c)).length() <= exact
+                    && (sp.radius().mm() - r).abs() <= exact
+            }
+            _ => false,
+        };
+        if !blend.as_ref().is_some_and(same) {
+            return Ok(Err(RollWhy::Section));
+        }
+    }
     let taper = match (law, &blend) {
         // a curvature section of constant size: the net, every section square to the edge
         // the start's; the law only carries that size
@@ -3191,6 +3240,46 @@ pub(crate) fn moved(before: &Brep, after: &Brep, face: FaceId, tol: f64) -> bool
             _ => true,
         }
     })
+}
+
+/// The fixed ball of a turned section reaching the axis (row `PF5630`, review 1218zzBG): a
+/// circular round (`circle`, the ball's centre and radius `r` from the edge's start) between
+/// the plane square to `t`'s axis and the coaxial cylinder as wide as the ball, the plane's
+/// foot and the centre on the axis and the cylinder's radius `r`, each to arithmetic precision
+/// (`1e-12` of the larger radius, as the section's two offsets are compared), both feet on the
+/// ball and the cylinder's foot on the cylinder. Every ball that touches both supports is then
+/// the one sphere about the axis (the pin's collapsed-offset ball, its sheet's sphere). The
+/// plane's index among `on`, and that precision; `None` for any other section (a wall's, a
+/// chord's, a cone's, or a foot only within the tolerance of the axis).
+fn fixed_ball(
+    t: &Turned,
+    x0: Vec3,
+    on: &[Surface],
+    walls: &[Option<Wall>; 2],
+    circle: Option<(Vec3, f64)>,
+    feet: &[Vec3; 2],
+) -> Option<(usize, f64)> {
+    let (c, r) = circle?;
+    if walls.iter().any(Option::is_some) {
+        return None;
+    }
+    let [a, b] = *feet;
+    let (k, cy, plane, wall) = match on {
+        [Surface::Plane(_), Surface::Cylinder(cy)] => (0, cy, a, b),
+        [Surface::Cylinder(cy), Surface::Plane(_)] => (1, cy, b, a),
+        _ => return None,
+    };
+    let big = cy.radius().mm();
+    let exact = 1e-12 * big.max(r);
+    let from_axis = |v: Vec3| t.radius + v.dot(x0);
+    let on_ball = |f: Vec3| ((f - c).length() - r).abs() <= exact;
+    ((big - r).abs() <= exact
+        && from_axis(plane).abs() <= exact
+        && from_axis(c).abs() <= exact
+        && (from_axis(wall) - big).abs() <= exact
+        && on_ball(plane)
+        && on_ball(wall))
+    .then_some((k, exact))
 }
 
 fn about_axis(t: &Turned, s: &Surface, tol: f64) -> bool {
@@ -7337,8 +7426,9 @@ fn turned_region(
     if let Some(p) = foot {
         w_body = less_foot(w_body, p, cx)?;
     }
-    // the round's face: the torus (or the chord's cone, plane or cylinder) through the feet
-    // and the section's middle, each taken at another angle
+    // the round's face: the torus (the fixed ball's sphere, row PF5630; or the chord's cone,
+    // plane or cylinder) through the feet and the section's middle, each taken at another
+    // angle
     let middle = match r.circle {
         Some((c, rad)) => {
             let m = unit((fa + fb) * 0.5 - c).unwrap_or(fa);
@@ -7348,17 +7438,26 @@ fn turned_region(
     };
     let samples =
         [(fa, 0.3), (middle, 0.5), (fb, 0.7)].map(|(f, s)| t.centre + t.turn(w + f, s * t.sweep));
+    // a sphere only for the fixed ball (row PF5630, review 1218zzBV): the round's definition is
+    // that same sphere, centre and radius to the precision `fixed_ball` snaps to; any other
+    // circular section's face is its torus, so the face and its record are one analytic class
+    let ball = |s: &Surface| match (s, r.blend.as_ref().and_then(Blend::exact), r.circle) {
+        (Surface::Sphere(sp), Some(ExactRound::Sphere(def)), Some((_, rad))) => {
+            let exact = 1e-12 * rad;
+            (sp.frame().origin() - def.frame().origin()).length() <= exact
+                && (sp.radius().mm() - def.radius().mm()).abs() <= exact
+        }
+        _ => false,
+    };
     let mut round = None;
     for f in w_body.faces() {
         let s = f.surface();
-        let kind = matches!(
-            (s, r.circle),
+        let kind = match (s, r.circle) {
+            (Surface::Sphere(_), Some(_)) => ball(s),
             (Surface::Torus(_), Some(_))
-                | (
-                    Surface::Cone(_) | Surface::Plane(_) | Surface::Cylinder(_),
-                    None
-                )
-        );
+            | (Surface::Cone(_) | Surface::Plane(_) | Surface::Cylinder(_), None) => true,
+            _ => false,
+        };
         if !kind {
             continue;
         }

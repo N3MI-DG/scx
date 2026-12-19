@@ -14,7 +14,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, Blended, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -27,7 +27,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{ExactRound, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -216,6 +216,47 @@ fn blended_named(body: &Brep, asks: &[BlendAsk], name: &str) -> (Brep, Vec<EdgeI
         }
     }
     (out.done.body, named)
+}
+
+/// Every made face of `asks` on `body` that is a sphere is the sphere its record defines (row
+/// `PF5630` review 1218zzBG: the fixed ball's face and its definition one analytic class, the
+/// same centre and radius); returns how many there are.
+fn spheres_as_defined(body: &Brep, asks: &[BlendAsk], name: &str) -> usize {
+    let out = with_cx(|cx| blend(body, asks, cx)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    made_spheres_as_defined(&out, name)
+}
+
+/// [`spheres_as_defined`] on a result: a made sphere face's record is that sphere (centre and
+/// radius to 1e-9), and a record that is a sphere makes a sphere face (review 1218zzBV).
+fn made_spheres_as_defined(out: &Blended, name: &str) -> usize {
+    let mut n = 0;
+    for m in &out.made {
+        let face = out.done.body.face(m.face()).map(|f| f.surface().clone());
+        let Some(Surface::Sphere(face)) = face else {
+            assert!(
+                !matches!(m.blend().exact(), Some(ExactRound::Sphere(_))),
+                "{name}: face {:?} is {face:?}, defined as a sphere",
+                m.face()
+            );
+            continue;
+        };
+        let Some(ExactRound::Sphere(def)) = m.blend().exact() else {
+            panic!(
+                "{name}: sphere face {:?} defined as {:?}",
+                m.face(),
+                m.blend().exact()
+            );
+        };
+        let gap = (def.frame().origin() - face.frame().origin()).length();
+        let dr = (def.radius().mm() - face.radius().mm()).abs();
+        assert!(
+            gap <= 1e-9 && dr <= 1e-9,
+            "{name}: face {:?} {gap} {dr}",
+            m.face()
+        );
+        n += 1;
+    }
+    n
 }
 
 fn blended(body: &Brep, asks: &[BlendAsk], name: &str) -> Brep {
@@ -783,5 +824,118 @@ fn a_split_corner_edge_names_each_half_by_the_chain_holding_it() {
             e.iter().all(|x| named.contains(x)),
             "{name}: every picked edge names a face"
         );
+    }
+}
+
+/// Row `PF5630` (the pin's `issue_34105_three_edges_at_thin_block_corner_round_past_thickness`,
+/// past the thickness): the three edges at a top corner of a `10 x 10 x 3` block rounded
+/// `r > 3` build in two passes. The second pass's arc (the foot the upright's round leaves on
+/// the top) is a turned round as wide as the upright's cylinder, its ball's centre on the
+/// axis: an eighth of a sphere, run on past the floor and cut there with the top rounds, as
+/// the pin's sheet is trimmed at its crease. Each is Full clean, named by its own asks
+/// ([`blended`]), `[7, 14, 9]` faces, edges and vertices as the pin's, and its volume the
+/// closed form [`plate_corner`] (the pin's figures at 3.5, 4 and 5, probe at pin `ca90a33b45`);
+/// so is `3.000001`, a millionth past. All four top and four upright edges at `3.5` build to
+/// the pin test's closed form.
+#[test]
+fn thin_block_corner_rounded_past_its_thickness() {
+    for (r, pin) in [
+        (3.000_001_f64, None),
+        (3.5, Some(246.823_735_774_199)),
+        (4.0, Some(232.506_993_213_157)),
+        (5.0, Some(202.358_512_023_676)),
+    ] {
+        let b = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 3.0]);
+        let e = [
+            edge_at(&b, p(5.0, 0.0, 3.0)),
+            edge_at(&b, p(0.0, 5.0, 3.0)),
+            edge_at(&b, p(0.0, 0.0, 1.5)),
+        ];
+        let name = format!("r {r}");
+        let asks = [ask(e[0], r), ask(e[1], r), ask(e[2], r)];
+        let out = blended(&b, &asks, &name);
+        assert_clean(&out, &name);
+        assert_eq!(counts(&out), [7, 14, 9], "{name}");
+        assert_eq!(spheres_as_defined(&b, &asks, &name), 1, "{name}");
+        let want = plate_corner(10.0, 10.0, 3.0, r);
+        if let Some(pin) = pin {
+            assert!(
+                rel(want, pin) < 1e-12,
+                "{name}: closed form {want} vs pin {pin}"
+            );
+        }
+        assert!(
+            rel(vol(&out), want) < 1e-9,
+            "{name}: {} vs {want}",
+            vol(&out)
+        );
+    }
+    let r = 3.5_f64;
+    let b = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 3.0]);
+    let all: Vec<BlendAsk> = [
+        p(5.0, 0.0, 3.0),
+        p(10.0, 5.0, 3.0),
+        p(5.0, 10.0, 3.0),
+        p(0.0, 5.0, 3.0),
+        p(0.0, 0.0, 1.5),
+        p(10.0, 0.0, 1.5),
+        p(10.0, 10.0, 1.5),
+        p(0.0, 10.0, 1.5),
+    ]
+    .into_iter()
+    .map(|q| ask(edge_at(&b, q), r))
+    .collect();
+    let out = blended(&b, &all, "all four corners at 3.5");
+    assert_clean(&out, "all four corners at 3.5");
+    assert_eq!(spheres_as_defined(&b, &all, "all four corners at 3.5"), 4);
+    // the pin test's closed form, `a = r - h` past the thickness
+    let a = r - 3.0;
+    let int_r =
+        0.5 * (r * r * (PI / 2.0 - scx_num::fmath::asin(a / r)) - a * (r * r - a * a).sqrt());
+    let int_r2 = r * r * 3.0 - (r * r * r - a * a * a) / 3.0;
+    let side = 10.0 - 2.0 * r;
+    let want = 3.0 * side * side + 4.0 * side * int_r + PI * int_r2;
+    assert!(
+        rel(vol(&out), want) < 1e-9,
+        "all four at 3.5: {} vs {want}",
+        vol(&out)
+    );
+}
+
+/// Row `PF5630` reviews 1218zzBG and 1218zzBV (t2): a solid frustum's top rim (radius 5 at the
+/// floor, 3.5 at the top, 3 high) rounded `r = (3.5 + d)(0.5 + sqrt 1.25)`, whose plane setback is
+/// `3.5 + d`: the round's foot on the top crosses the axis by `d`. Its feet are on a plane and a
+/// cone, no ball fixed on the axis (the fixed ball is only the coaxial cylinder's as wide as the
+/// ball, [`thin_block_corner_rounded_past_its_thickness`]), so its face is never a sphere its
+/// definition is not. Short of the axis (`d = +4.99e-6`, `+5.01e-6`) the pin (`ca90a33b45`)
+/// refuses (`Fillet Surface Computation Failure`), and so does scx. Past it the pin builds
+/// (`-4.99e-6`: the top's sub-resolution disc gone, 2 faces, `131.846689078139`; `-5.01e-6`:
+/// `131.846689505604`; `-7e-6`); scx refuses these today (row PF5694 builds them), and whatever
+/// it builds there must have each made face agree with its definition (a sphere face only for a
+/// sphere record of that centre and radius).
+#[test]
+fn a_frustum_rim_rounded_to_its_axis_names_no_sphere_it_does_not_define() {
+    let doc = Document::default();
+    for d in [4.99e-6, 5.01e-6, -4.99e-6, -5.01e-6, -7e-6] {
+        let r = (3.5 + d) * (0.5 + 1.25_f64.sqrt());
+        let b = made::cone(&Frame::WORLD, [mm(5.0), mm(3.5)], mm(3.0), &doc)
+            .unwrap()
+            .body;
+        let rim = b
+            .edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let q = curve.point(interval.mid());
+                    (q.z - 3.0).abs() < 1e-9 && (scx_num::fmath::hypot(q.x, q.y) - 3.5).abs() < 1e-9
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .expect("the top rim");
+        // short of the axis refused as the pin; past it a refusal is today's gap (PF5694)
+        if let Ok(out) = with_cx(|cx| blend(&b, &[ask(rim, r)], cx)) {
+            assert!(d < 0.0, "d {d:e}: built, the pin refuses");
+            made_spheres_as_defined(&out, &format!("frustum d {d:e}"));
+        }
     }
 }

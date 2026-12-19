@@ -138741,3 +138741,60 @@ Pin #30288: a loop's area and centre are summed about its first point when it li
 - Tests: `material_tests::a_material_stated_twice_is_the_lowest_ids_in_one_section_or_two` (t2's reproducer, one and two sections: Steel 7.85), `grammar::several_data_sections` (id order over sections, one section in place, none) and `grammar::a_repeated_id_in_id_order_is_its_first_definition`.
 - docs/12 `step-si-prefix-unknown-enum-is-one` (carried, pin too).
 - retries: none. slow-downs: a file of several DATA sections builds one merged id list per `material::read` (none for one section).
+
+## PF5630 as built (12-19, area-turned-sphere-1): a thin block's corner rounded past its thickness
+
+- Case: the pin's `issue_34105_three_edges_at_thin_block_corner_round_past_thickness` (#34105): the three edges at a
+  top corner of a `10 x 10 x 3` block rounded `r = 3.5, 4, 5` (pin probe at `ca90a33b45`: 246.823735774199,
+  232.506993213157, 202.358512023676, the closed form; `[7, 14, 9]` faces, edges, vertices), all four top and four
+  upright edges at 3.5, and a `20 x 20 x 5` plate's corner at `r = 6` (pin 1689.547200849233). scx refused all of them
+  in the second saddle pass (PF5591's two passes: the upright first, then the top pair and the arc it left).
+- Pin route: the profile feature's second pass, `fillet_executive` `create_fillet_brep` then
+  `session::trim_at_creases::trim_at_creases` (ledger: ported, `scx_blend::crease::crease`): the sheet over the arc
+  is the ball whose centre stands on the upright's axis (the pin's exact class, `classify_ball_on_collapsed_offset`:
+  a sphere), run on past the floor and trimmed at its crease. scx's counterpart is the crease region Boolean, where
+  the arc is a turned section (the top plane and the coaxial upright cylinder, `R = r`) whose foot on the plane and
+  ball centre lie on the axis.
+- Ported at logic level in `crease::section` (three steps, no new route):
+  1. A turned section reaching the axis to the tolerance (`|R - r| <= tol`, the pin's collapsed offset) is that
+     round, not "a section on both sides of the axis": its foot there and the ball's centre are put on the axis
+     (probe cf397f9eed, mixed-saddle-2). Past the axis (`least < -tol`) is refused as before.
+  2. Its blend definition rails at one point on the plane square to the axis (`closed::constant2` of the pole's uv,
+     as `closed`'s pole rails), the whole circle on the wall: `Blend::exact` reads it as the fixed-centre sphere
+     (`fixed_centre`), and the sphere's `MadeFace` record is kept (PF5591's review: every made face named). A foot on
+     the axis on a support other than a plane stays `NotExact`.
+  3. `turned_region` names the sphere a revolve makes there as the round's face (it looked only for a torus).
+- Tests: scx-blend `mixed_saddle::thin_block_corner_rounded_past_its_thickness` (r 3.000001, 3.5, 4, 5: Full clean,
+  `[7, 14, 9]`, each made face named by its own ask, volume the closed form to 1e-9 and the pin's figures to 1e-12;
+  all eight edges at 3.5 to the pin test's closed form 192.211013565238); `taken_whole::a_short_upright_its_corner_
+  takes_builds_in_two_passes` now expects r 6 built (1689.547200849233, closed form `past_floor`) instead of a
+  TooLarge naming 5 less the margin.
+- Cost (op only, instructions:u, one core): pin `10x10x3 r 3.5` 0.520G, `20x20x5 r 6` 0.522G (release probe, main box);
+  scx: see the hand-back (these cases were refused before).
+- sampled: none (exact plane, cylinders and sphere). retries: none. slow-downs: none known beyond the cases that now
+  build instead of refusing. splits: none. PF4949 (#31628, drafted pocket corner) not covered (out of scope).
+- Review fix (12-19, area-turned-sphere-2, t2 1218zzBG): step 1 snapped every turned section with a foot within the
+  tolerance of the axis, so a frustum's top rim (`made::cone` r 5 / 3.5, h 3) rounded `r = (3.5 + d)(0.5 + sqrt
+  1.25)` built at `d = +-4.99e-6` with a sphere face whose definition was no sphere (`exact() == None` past the axis).
+  Now the band (`-tol <= least <= tol`) is refused as before PF5630 except for the fixed ball (`crease::fixed_ball`):
+  a circular `Size::Radius` round, no law, no wall, between the plane square to the axis and the coaxial cylinder,
+  cylinder radius = ball radius, plane foot and centre on the axis, cylinder foot at the cylinder's radius and both
+  feet on the ball, each to `1e-12 max(R, r)` (arithmetic precision; the target cases' residuals are `4e-16..9e-16`).
+  Then the plane foot and centre are moved onto the axis (by at most that) and the plane's rail is the pole; and the
+  built definition must be `ExactRound::Sphere` of that centre and radius, else Section (a section with no
+  definition built here, a traced chain, is refused in the band). Chords and other support pairs stay refused.
+  Tests: `mixed_saddle::a_frustum_rim_rounded_to_its_axis_is_refused` (d = +4.99e-6, -4.99e-6, +5.01e-6; renamed by fix 2), and
+  `thin_block_corner_rounded_past_its_thickness` now checks every made sphere face is the sphere its record defines
+  (one per corner, four for the eight edges). Pin `ca90a33b45` on the frustum: refuses +4.99e-6, 0, +5.01e-6
+  (BlendFailed 1001, Fillet Surface Computation Failure); builds -4.99e-6 (`[2, 2, 2]`, 131.846689078139) and -5.01e-6
+  (131.846689505604): the -4.99e-6 gap and scx's -5.01e-6 sphere face defined as a spindle are a separate row.
+  retries: none. slow-downs: none (a few comparisons on refused/target turned sections). splits: none.
+- Review fix 2 (12-19, area-turned-sphere-3, t2 1218zzBV): step 3 admitted a sphere face for every circular
+  section, so past the band (`d = -5.01e-6`, `-7e-6`) the frustum built a sphere face whose definition was
+  `ExactRound::Spindle` (the base refused NoRound). `turned_region` now keeps its torus and chord selections and takes a
+  sphere face only when the round's definition is `ExactRound::Sphere` whose centre and radius agree with the face's to
+  `1e-12` times the section radius (the fixed ball); else NoRound, as the base. Test renamed
+  `mixed_saddle::a_frustum_rim_rounded_to_its_axis_names_no_sphere_it_does_not_define`: +4.99e-6 and +5.01e-6 refused
+  (pin refuses); -4.99e-6, -5.01e-6, -7e-6 (pin builds; scx refuses today, row PF5694) may build only with each made
+  face agreeing with its definition (a sphere face only for a sphere record, and a sphere record only on a sphere face).
+  retries: none. slow-downs: none. splits: none.
