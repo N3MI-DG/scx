@@ -122,32 +122,61 @@ fn a_cylinder_wall_a_hair_inside_a_balls_poles_cuts_it() {
         let turned = Some((Vec3::new(1.0, 2.0, 2.0), 0.7));
         let skew = Some((Vec3::new(2.0, -1.0, 3.0), 1.13));
         [
-            ("origin", Pose { turn: None, shift: none }),
+            (
+                "origin",
+                Pose {
+                    turn: None,
+                    shift: none,
+                },
+            ),
             ("far", Pose { turn: None, shift }),
-            ("turned", Pose { turn: turned, shift: none }),
-            ("turned+far", Pose { turn: turned, shift }),
-            ("skew", Pose { turn: skew, shift: none }),
+            (
+                "turned",
+                Pose {
+                    turn: turned,
+                    shift: none,
+                },
+            ),
+            (
+                "turned+far",
+                Pose {
+                    turn: turned,
+                    shift,
+                },
+            ),
+            (
+                "skew",
+                Pose {
+                    turn: skew,
+                    shift: none,
+                },
+            ),
             ("skew+far", Pose { turn: skew, shift }),
         ]
     };
-    let cases: Vec<(f64, f64, &str)> = ["origin", "far", "turned", "turned+far", "skew", "skew+far"]
-        .into_iter()
-        .map(|p| (10_000.0, -2e-5, p))
-        .chain(
-            [-1e-3, -3e-5, -1.5e-5, -1e-5, 0.0]
-                .into_iter()
-                .map(|g| (10_000.0, g, "origin")),
-        )
-        .chain([
-            (10.0, -2e-5, "origin"),
-            (10.0, -2e-5, "turned+far"),
-            (0.1, -2e-5, "origin"),
-        ])
-        .collect();
+    let cases: Vec<(f64, f64, &str)> =
+        ["origin", "far", "turned", "turned+far", "skew", "skew+far"]
+            .into_iter()
+            .map(|p| (10_000.0, -2e-5, p))
+            .chain(
+                [-1e-3, -3e-5, -1.5e-5, -1e-5, 0.0]
+                    .into_iter()
+                    .map(|g| (10_000.0, g, "origin")),
+            )
+            .chain([
+                (10.0, -2e-5, "origin"),
+                (10.0, -2e-5, "turned+far"),
+                (0.1, -2e-5, "origin"),
+            ])
+            .collect();
     let doc = Document::default();
     let mut failures = Vec::new();
     for (r, g, pose_name) in cases {
-        let pose = poses(r).into_iter().find(|(n, _)| *n == pose_name).unwrap().1;
+        let pose = poses(r)
+            .into_iter()
+            .find(|(n, _)| *n == pose_name)
+            .unwrap()
+            .1;
         let label = format!("R {r} g {g} {pose_name}");
         let rc = r / 2.0;
         let ball_frame = Frame::new(
@@ -252,9 +281,7 @@ const TORUS_FACE: f64 = 24.322_249_641_618_5;
 #[test]
 fn a_box_less_a_tangent_torus_keeps_its_face_area() {
     let doc = Document::default();
-    let up = |o: Point3| {
-        Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap()
-    };
+    let up = |o: Point3| Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
     let block = made::block(
         &up(Point3::new(22.5, 25.0, 22.5)),
         [mm(7.5), mm(7.5), mm(27.5)],

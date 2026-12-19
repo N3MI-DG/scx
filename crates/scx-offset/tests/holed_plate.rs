@@ -327,7 +327,11 @@ fn two_holes_grown_until_they_merge_are_cut_together() {
     let plate = || {
         let mut b = block([0.0; 3], [40.0, 30.0, 8.0]);
         for x in [15.0, 25.0] {
-            b = op(&b, &cylinder([x, 15.0, -1.0], 3.0, 10.0), BooleanOp::Subtract);
+            b = op(
+                &b,
+                &cylinder([x, 15.0, -1.0], 3.0, 10.0),
+                BooleanOp::Subtract,
+            );
         }
         b
     };

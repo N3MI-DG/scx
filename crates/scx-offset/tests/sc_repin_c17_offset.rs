@@ -6,15 +6,15 @@
 use core::f64::consts::PI;
 
 use scx_brep::Brep;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_check::{Class, Scope};
+use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::acos;
-use scx_num::units::Length;
-use scx_make::Span;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, offset_sheet, shell};
@@ -68,7 +68,8 @@ fn a_regular_tetrahedron_grown_round_is_steiners_body() {
     let t = tetrahedron();
     assert!((vol(&t) - 72.0).abs() <= 1e-10, "{}", vol(&t));
     for d in [0.03, 1.0] {
-        let want = 72.0 + 72.0 * 3.0_f64.sqrt() * d + 3.0 * e * th * d * d + 4.0 * PI * d * d * d / 3.0;
+        let want =
+            72.0 + 72.0 * 3.0_f64.sqrt() * d + 3.0 * e * th * d * d + 4.0 * PI * d * d * d / 3.0;
         let grown = with_cx(|cx| offset_sheet(&t, Length::from_mm(d), Join::Round, cx))
             .unwrap_or_else(|err| panic!("{d}: {err:?}"))
             .body;

@@ -2063,7 +2063,11 @@ fn largest_wall(
         return found;
     }
     let from_fold = from_fold().map_or(none, search);
-    if from_fold.0 < found.0 { from_fold } else { found }
+    if from_fold.0 < found.0 {
+        from_fold
+    } else {
+        found
+    }
 }
 
 /// The pattern search of [`largest_wall`] in one piece, its local `(s, t)` in `[0, 1]`, from

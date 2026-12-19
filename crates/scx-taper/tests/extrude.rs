@@ -881,7 +881,10 @@ fn a_draft_off_xy_keeps_plane_and_cone_walls_and_the_closed_form_volume() {
         let n = axis * (1.0 / axis.length());
         let (s, c) = (fmath::sin(angle), fmath::cos(angle));
         let turn = |q: Vec3| q * c + n.cross(q) * s + n * (n.dot(q) * (1.0 - c));
-        (turn(Vec3::new(1.0, 0.0, 0.0)), turn(Vec3::new(0.0, 1.0, 0.0)))
+        (
+            turn(Vec3::new(1.0, 0.0, 0.0)),
+            turn(Vec3::new(0.0, 1.0, 0.0)),
+        )
     };
     let mut frames = vec![plain()];
     for axis in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 2.0, 3.0)] {
