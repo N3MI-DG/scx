@@ -1442,3 +1442,102 @@ fn a_contact_whose_window_holds_the_node_does_not_move_a_foot_told_from_its_line
         }
     }
 }
+
+/// t2's quadratic floor (1218zzEV 1, row PF5616): degree 2 in `u` on knots
+/// `K + [-1, -1, -1, 0, 1, 1, 1]`, `x` controls `-1, -0.5, 0.5, 1` (so `x = q`, `q = u - K`),
+/// `z` controls `0, 0, 0, a / 2` (so `z = a max(q, 0)^2 / 2`), `y = v`.
+fn quadratic_floor(shift: f64, a: f64) -> Surface {
+    let mut pts = Vec::new();
+    for (x, z) in [(-1.0, 0.0), (-0.5, 0.0), (0.5, 0.0), (1.0, 0.5 * a)] {
+        for y in [-1.0, 2.0] {
+            pts.push([x, y, z]);
+        }
+    }
+    let u = [-1.0, -1.0, -1.0, 0.0, 1.0, 1.0, 1.0].map(|k| k + shift);
+    let u = KnotVector::new(2, u.to_vec()).unwrap();
+    let v = KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(4, 2, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// A station never reads one piece's rate at another piece's foot (t2 1218zzEV 1, row
+/// PF5616): on [`quadratic_floor`] at `K = 2^30`, `a = 1.01`, Newton's foot `q` stands
+/// strictly above the knot, where the upper piece's enclosure fails near the offset's fold
+/// (`dt/dq = 1 - a / w^3`, about `-1.94e-8`); the lower piece proves a root `0.0813` away,
+/// strictly below. Its rate `+1` was returned at Newton's upper foot with `moved` `0.0813`.
+/// No pick reads Newton's piece there, so the station is unresolved; at t2's second `q` both
+/// pieces prove a root inside and it is unresolved as well.
+#[test]
+fn a_station_does_not_take_its_rate_from_a_root_across_a_knot_from_newtons_foot() {
+    let (shift, a) = (1_073_741_824.0, 1.01);
+    let b = on_the_x_axis(quadratic_floor(shift, a));
+    for q in [0.080_774_068_832_397_46, 0.080_773_353_576_660_16] {
+        let w = (1.0 + a * a * q * q).sqrt();
+        let t = q - a * q / w;
+        let seed = [
+            Point2::new(shift + q, 1.0),
+            Point2::new(t, -0.5 * a * q * q - 1.0 / w),
+        ];
+        let got = b.feet_sides_bounded(t, seed, [true, true], None);
+        assert!(
+            matches!(got, Err(super::super::StationError::SideOffPiece { .. })),
+            "q {q}: {got:?}"
+        );
+    }
+}
+
+/// A node rounded onto a knot line is charged at the scale of the piece it is told on (t2
+/// 1218zzEV 2, row PF5616): a linear floor at `K = 2^31` on knots `K + [-1, -1, 0, 1, 1]`,
+/// `x` controls `-1024, 0, 1`, at `t = -2^-14`: the exact foot `u = K - 2^-24` rounds to `K`,
+/// read below with rates `1 / 1024`. Charged with the upper piece's partials the node and
+/// its control came to `9.54e-7` mm where the node alone is `6.10e-5` mm off, over six
+/// default zones; over every piece the box reaches the charge holds that.
+#[test]
+fn a_node_rounded_onto_a_knot_is_charged_at_its_own_pieces_scale() {
+    let shift = 2_147_483_648.0;
+    let mut pts = Vec::new();
+    for x in [-1024.0, 0.0, 1.0] {
+        for y in [-1.0, 2.0] {
+            pts.push([x, y, 0.0]);
+        }
+    }
+    let u = [-1.0, -1.0, 0.0, 1.0, 1.0].map(|k| k + shift);
+    let u = KnotVector::new(1, u.to_vec()).unwrap();
+    let v = KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap();
+    let floor = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(u, v, Net::new(3, 2, pts).unwrap(), None).unwrap(),
+    ));
+    let b = on_the_x_axis(floor.clone());
+    let t = -1.0 / 16_384.0;
+    let seed = [Point2::new(shift, 1.0), Point2::new(t, -1.0)];
+    let got = b.feet_sides_bounded(t, seed, [true, true], None).unwrap();
+    assert_eq!(got.x[0], shift);
+    for side in got.sides {
+        assert!((side[0] - 1.0 / 1024.0).abs() <= 1e-12, "{got:?}");
+    }
+    let node_off = 6.103_52e-5;
+    for side in [Approach::Below, Approach::Above] {
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let e = got
+            .lifted(&floor, 0, side, 301.0 / 4096.0, &mut budget)
+            .unwrap()
+            .unwrap();
+        assert!(e >= node_off, "{side:?}: {e}");
+    }
+}
+
+/// A crease's pieces share one rate (t2 1218zzEK (b)): a running intersection, so
+/// `[0, 2]`, `[1, 3]`, `[2.5, 4]`, each pair of neighbours overlapping, share none; `[0, 2]`,
+/// `[1, 3]`, `[2, 4]` share `2`.
+#[test]
+fn a_creases_pieces_share_one_rate_not_a_chain_of_overlaps() {
+    let r = |lo: f64, hi: f64| [scx_num::interval::Ivl::new(lo, hi); 4];
+    let meet = |rs: &[[scx_num::interval::Ivl; 4]]| {
+        rs.iter()
+            .skip(1)
+            .try_fold(rs[0], |c, &x| super::meet_rates(c, x))
+    };
+    assert!(meet(&[r(0.0, 2.0), r(1.0, 3.0), r(2.5, 4.0)]).is_none());
+    let touch = meet(&[r(0.0, 2.0), r(1.0, 3.0), r(2.0, 4.0)]).unwrap();
+    assert!(touch.iter().all(|c| c.lo == 2.0 && c.hi == 2.0));
+}

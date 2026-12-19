@@ -60,6 +60,7 @@ use super::station::{self, Over};
 use super::{Blend, FeetNear, Station, StationError, Support, TangentClose};
 use crate::Surface;
 use crate::patch::Patch;
+use scx_num::budget::{Budget, Exhausted};
 
 /// How far past each end, as a fraction of the span, the span's box is proved: the end
 /// stations' boxes are proved at their own `t` with the spine there rounded outward, so a
@@ -487,6 +488,21 @@ pub struct Contact {
     pub window: [f64; 2],
 }
 
+/// The meet of two pieces' rate enclosures, `None` where they share no value in some unknown
+/// (t2 1218zzEK (b): a crease's pieces agree on one value, a running intersection, not a
+/// hull of overlapping pairs).
+fn meet_rates(a: [Ivl; 4], b: [Ivl; 4]) -> Option<[Ivl; 4]> {
+    let mut out = a;
+    for (o, r) in out.iter_mut().zip(&b) {
+        let (lo, hi) = (o.lo.max(r.lo), o.hi.min(r.hi));
+        if !(lo <= hi) {
+            return None;
+        }
+        *o = Ivl::new(lo, hi);
+    }
+    Some(out)
+}
+
 /// One side's reading at a station: the rate, its enclosure's width and how far the solved
 /// root stands from the node, per unknown ([`Blend::feet_sides_bounded`]).
 type SideRead = ([f64; 4], [f64; 4], [f64; 4]);
@@ -503,6 +519,66 @@ pub struct StationSides {
     pub moved: [f64; 4],
     /// The width of each side's rate enclosure, per unknown.
     pub spread: [[f64; 4]; 2],
+}
+
+impl StationSides {
+    /// What a pcurve's node here and its span's control on `side` may stand off in model
+    /// space, a bound (row PF5616, t2 1218zzEK (d) and 1218zzEV 2): the control is the one a
+    /// cubic Hermite span builds, `x + k h / 3 d` with `k` `1` above and `-1` below and `d`
+    /// that side's rate, of the support `support` (`0` or `1`, its unknowns `2 support`,
+    /// `2 support + 1`) over a span of `h` in `t`. Per parameter the error is the node's
+    /// displacement, `|h| / 3` times the rate enclosure's width and the control's rounding;
+    /// it is lifted by the support's first partials bounded over the box from the node to
+    /// the control widened by it, every piece the box reaches ([`Patch::jet1_over_pieces`]):
+    /// a node rounded onto a knot line is charged at the scale of the piece below it too.
+    /// `Ok(None)` where the partials cannot be enclosed.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] where the pieces past the first exhaust `budget`.
+    pub fn lifted(
+        &self,
+        surface: &Surface,
+        support: usize,
+        side: Approach,
+        h: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<f64>, Exhausted> {
+        let (k, s) = match side {
+            Approach::Below => (-1.0, 0),
+            Approach::Above => (1.0, 1),
+        };
+        let rate = self.sides.get(s).copied().unwrap_or([f64::NAN; 4]);
+        let spread = self.spread.get(s).copied().unwrap_or([f64::INFINITY; 4]);
+        let axis = |i: usize| -> (Ivl, f64) {
+            let x = at4(self.x, i);
+            let term = k * h / 3.0 * at4(rate, i);
+            let c = x + term;
+            let ulp = |v: f64| v.abs().next_up() - v.abs();
+            let e = at4(self.moved, i)
+                + h.abs() / 3.0 * at4(spread, i)
+                + 4.0 * f64::EPSILON * term.abs()
+                + ulp(c);
+            let e = e.next_up();
+            (Ivl::new(x.min(c), x.max(c)) + Ivl::new(-e, e), e)
+        };
+        let (u, eu) = axis(2 * support);
+        let (v, ev) = axis(2 * support + 1);
+        if !(eu.is_finite() && ev.is_finite()) {
+            return Ok(None);
+        }
+        let Some(jet) = Patch::jet1_over_pieces(surface, u, v, budget)? else {
+            return Ok(None);
+        };
+        let norm = |d: Vec3<Ivl>| {
+            let sq = |c: Ivl| Ivl::from(c.mag()) * Ivl::from(c.mag());
+            let m = sq(d.x) + sq(d.y) + sq(d.z);
+            m.hi.sqrt().next_up()
+        };
+        let total =
+            Ivl::from(norm(jet.su)) * Ivl::from(eu) + Ivl::from(norm(jet.sv)) * Ivl::from(ev);
+        Ok(total.hi.is_finite().then_some(total.hi))
+    }
 }
 
 /// A [`RailJoint`] as the blend's net reads it ([`Blend::to_nurbs_across`]): the joint's
@@ -1606,17 +1682,22 @@ impl Blend {
                 *slot = Some((side, k));
             }
         };
-        // a foot within the pin's margin of a knot line (`sm_FeetOnKnots`): each piece beside
-        // the line, continued across, is solved about Newton's feet, and its root compared
-        // with the knot as an offset from it, `(x_i - k) + offset` with the subtraction first
-        // (t2 1218zzEK (a): `x_i + offset` rounded at `2^36` brings the knot back into an
-        // enclosure that left it out). A piece whose root lies strictly on its own side holds
-        // the exact foot: it is read there (a smooth knot too: the two pieces agree on the
-        // line only). Only where no piece's root lies inside its own side and some root's
-        // enclosure holds the knot is the foot on the line, held there within the pin's
-        // margin (a root in the gap between two pieces' roots is no evidence of it); a root
-        // strictly on the other side rules that piece out, and two pieces each holding a
-        // root, or none, leave the foot unresolved.
+        // a foot within the pin's margin of a knot line (`sm_FeetOnKnots`): each pick of the
+        // pieces beside the lines, each continued across, is solved about Newton's feet, and
+        // its root compared with each knot as an offset from it, `(x_i - k) + offset` with the
+        // subtraction first (t2 1218zzEK (a)). The station reads ONE local foot, chosen by
+        // whole picks, never per coordinate from different picks (t2 1218zzEV 1):
+        // - a pick is admissible where its enclosure holds, no root lies strictly on the far
+        //   side of its line, and it is coherent with Newton's foot: where Newton's coordinate
+        //   lies strictly on one side of a line and the pick reads the other piece, the pick
+        //   reading Newton's piece there must have held (failed, it is no evidence that the
+        //   other piece's root is Newton's foot; a coordinate on the knot itself is told by
+        //   the signed offsets alone);
+        // - a coordinate some admissible pick holds strictly inside its piece is told: one
+        //   side only (both: two feet, unresolved), and only the picks that tell it stay;
+        // - the rest are held on their lines, every remaining pick's root within the pin's
+        //   margin of the knot, and the remaining picks' enclosures must meet each other and
+        //   the lines: the same foot read from either piece of a line it stands on.
         let cand: Vec<(usize, f64)> = near
             .iter()
             .enumerate()
@@ -1628,86 +1709,117 @@ impl Blend {
         // whose Newton coordinate rounds to the knot but whose piece is told is not one)
         let mut creased: Vec<(usize, f64)> = Vec::new();
         if !cand.is_empty() {
-            // per candidate: below / above holds a root inside, some enclosure holds the knot
-            // (and the largest such offset from it)
-            let mut inside = vec![[false; 2]; cand.len()];
-            let mut touch: Vec<Option<f64>> = vec![None; cand.len()];
-            let mut valid = false;
-            for pick in 0..1_usize << cand.len() {
-                let mut lines = station::OFF_LINES;
-                let pieces: Vec<Approach> = (0..cand.len())
-                    .map(|bit| {
-                        if pick >> bit & 1 == 1 {
-                            Approach::Below
-                        } else {
-                            Approach::Above
-                        }
-                    })
-                    .collect();
-                for (&(i, k), &side) in cand.iter().zip(&pieces) {
-                    put(&mut lines, i, side, k);
+            let unresolved = || off_piece(cand.first().and_then(|&(i, _)| support_of(i)));
+            let piece_of = |pick: usize, bit: usize| {
+                if pick >> bit & 1 == 1 {
+                    Approach::Below
+                } else {
+                    Approach::Above
                 }
-                // a pick whose enclosure fails is no evidence either way: a root another pick
-                // proves strictly inside its own piece is unique in its box, which lies in that
-                // piece, so the exact system has it whatever this piece's continuation does
-                let Some(offs) = station::offsets_on(self, t, x, lines) else {
-                    continue;
-                };
-                valid = true;
-                let rel: Vec<Ivl> = cand
-                    .iter()
-                    .map(|&(i, k)| (Ivl::from(at4(x, i)) - Ivl::from(k)) + at4i(offs, i))
-                    .collect();
-                // a pick whose root lies strictly on the far side of a line is not a foot
-                let outside = rel.iter().zip(&pieces).any(|(r, side)| match side {
-                    Approach::Above => r.hi < 0.0,
-                    Approach::Below => r.lo > 0.0,
-                });
-                if outside {
-                    continue;
-                }
-                for (n, (r, side)) in rel.iter().zip(&pieces).enumerate() {
-                    let strictly = match side {
-                        Approach::Above => r.lo > 0.0,
-                        Approach::Below => r.hi < 0.0,
+            };
+            let read: Vec<Option<[Ivl; 4]>> = (0..1_usize << cand.len())
+                .map(|pick| {
+                    let mut lines = station::OFF_LINES;
+                    for (bit, &(i, k)) in cand.iter().enumerate() {
+                        put(&mut lines, i, piece_of(pick, bit), k);
+                    }
+                    station::offsets_on(self, t, x, lines)
+                })
+                .collect();
+            // Newton's feet, which every pick's offsets are taken from
+            let x0 = x;
+            let rel = |offs: &[Ivl; 4], bit: usize| {
+                cand.get(bit).map_or_else(Ivl::whole, |&(i, k)| {
+                    (Ivl::from(at4(x0, i)) - Ivl::from(k)) + at4i(*offs, i)
+                })
+            };
+            // per admissible pick, its offsets and per candidate whether its root is strictly
+            // inside its piece
+            let mut picks: Vec<(usize, [Ivl; 4], Vec<bool>)> = Vec::new();
+            for (pick, offs) in read.iter().enumerate() {
+                let Some(offs) = offs else { continue };
+                let mut inside = Vec::with_capacity(cand.len());
+                let mut admissible = true;
+                for (bit, &(i, k)) in cand.iter().enumerate() {
+                    let r = rel(offs, bit);
+                    let piece = piece_of(pick, bit);
+                    let (strictly, far) = match piece {
+                        Approach::Above => (r.lo > 0.0, r.hi < 0.0),
+                        Approach::Below => (r.hi < 0.0, r.lo > 0.0),
                     };
-                    if strictly {
-                        if let Some(slot) = inside.get_mut(n) {
-                            match side {
-                                Approach::Below => slot[0] = true,
-                                Approach::Above => slot[1] = true,
-                            }
-                        }
-                    } else if let Some(slot) = touch.get_mut(n) {
-                        *slot = Some(slot.unwrap_or(0.0).max(r.mag()));
+                    let newton = at4(x, i) - k;
+                    let across = match piece {
+                        Approach::Above => newton < 0.0,
+                        Approach::Below => newton > 0.0,
+                    };
+                    let flipped = pick ^ (1 << bit);
+                    let newtons_held = read.get(flipped).is_some_and(Option::is_some);
+                    if far || (across && !newtons_held) {
+                        admissible = false;
                     }
+                    inside.push(strictly);
+                }
+                if admissible {
+                    picks.push((pick, *offs, inside));
                 }
             }
-            if !valid {
-                return Err(off_piece(cand.first().and_then(|&(i, _)| support_of(i))));
-            }
-            for (n, &(i, k)) in cand.iter().enumerate() {
-                let ins = inside.get(n).copied().unwrap_or([false; 2]);
-                let crease = near.get(i).copied().flatten().is_some_and(|(_, c)| c);
-                match (ins, touch.get(n).copied().flatten()) {
-                    ([true, false], _) => put(&mut base, i, Approach::Below, k),
-                    ([false, true], _) => put(&mut base, i, Approach::Above, k),
-                    ([false, false], Some(d)) if d <= station::on_knot(k) => {
-                        if let Some(xi) = x.get_mut(i) {
-                            *xi = k;
-                        }
-                        if crease {
-                            creased.push((i, k));
-                        }
-                        if let Some(m) = moved.get_mut(i) {
-                            *m = d;
-                        }
-                        // on a smooth knot's line the two pieces share their jet
-                        if !crease {
-                            put(&mut base, i, Approach::Above, k);
-                        }
+            for bit in 0..cand.len() {
+                let told: Vec<Approach> = picks
+                    .iter()
+                    .filter(|(_, _, ins)| ins.get(bit).copied().unwrap_or(false))
+                    .map(|&(pick, _, _)| piece_of(pick, bit))
+                    .collect();
+                match told.first() {
+                    None => {}
+                    Some(&side) if told.iter().all(|&s| s == side) => {
+                        picks.retain(|(pick, _, ins)| {
+                            ins.get(bit).copied().unwrap_or(false) && piece_of(*pick, bit) == side
+                        })
                     }
-                    _ => return Err(off_piece(support_of(i))),
+                    Some(_) => return Err(unresolved()),
+                }
+            }
+            let Some((first, _, inside)) = picks.first().cloned() else {
+                return Err(unresolved());
+            };
+            // the remaining picks' enclosures meet each other, coordinate by coordinate
+            let mut common: [Ivl; 4] = [Ivl::whole(); 4];
+            for (_, offs, _) in &picks {
+                for (c, o) in common.iter_mut().zip(offs) {
+                    let (lo, hi) = (c.lo.max(o.lo), c.hi.min(o.hi));
+                    if !(lo <= hi) {
+                        return Err(unresolved());
+                    }
+                    *c = Ivl::new(lo, hi);
+                }
+            }
+            for (bit, &(i, k)) in cand.iter().enumerate() {
+                if inside.get(bit).copied().unwrap_or(false) {
+                    put(&mut base, i, piece_of(first, bit), k);
+                    continue;
+                }
+                // held: the line meets the common enclosure, and each pick's root is within
+                // the pin's margin of the knot
+                let d = picks
+                    .iter()
+                    .map(|(_, offs, _)| rel(offs, bit).mag())
+                    .fold(0.0_f64, f64::max);
+                let on_line = rel(&common, bit);
+                if !(on_line.lo <= 0.0 && 0.0 <= on_line.hi && d <= station::on_knot(k)) {
+                    return Err(off_piece(support_of(i)));
+                }
+                let crease = near.get(i).copied().flatten().is_some_and(|(_, c)| c);
+                if let Some(xi) = x.get_mut(i) {
+                    *xi = k;
+                }
+                if let Some(m) = moved.get_mut(i) {
+                    *m = d;
+                }
+                if crease {
+                    creased.push((i, k));
+                } else {
+                    // on a smooth knot's line the two pieces share their jet
+                    put(&mut base, i, Approach::Above, k);
                 }
             }
         }
@@ -1761,17 +1873,7 @@ impl Blend {
                 });
                 common = Some(match common {
                     None => rate,
-                    Some(c) => {
-                        let mut out = c;
-                        for (o, r) in out.iter_mut().zip(&rate) {
-                            let (lo, hi) = (o.lo.max(r.lo), o.hi.min(r.hi));
-                            if !(lo <= hi) {
-                                return Err(off_piece(first_crease));
-                            }
-                            *o = Ivl::new(lo, hi);
-                        }
-                        out
-                    }
+                    Some(c) => meet_rates(c, rate).ok_or_else(|| off_piece(first_crease))?,
                 });
             }
             let (Some(c), Some(h)) = (common, hull) else {

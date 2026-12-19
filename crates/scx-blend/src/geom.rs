@@ -104,7 +104,7 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{CurveBound, Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
     Blend, BlendNet, ExactRound, Leader, LuneClip, LuneClipError, LuneSide, NetError, NetFit,
-    RailError, Section, Spine, StationError, Support, ValleyLune,
+    RailError, Section, Spine, StationError, StationSides, Support, ValleyLune,
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
@@ -4404,11 +4404,9 @@ struct FootNode {
     x: [f64; 4],
     below: [f64; 4],
     above: [f64; 4],
-    /// How far `x` may stand from the exact feet, per unknown (a net station's,
-    /// [`scx_surface::blend::StationSides`]; zero where not bounded).
-    moved: [f64; 4],
-    /// The width of each side's rate enclosure, below and above (likewise).
-    spread: [[f64; 4]; 2],
+    /// A net station's reading, with what it may be off by ([`StationSides`]): every
+    /// station node is charged in model space ([`StationSides::lifted`]); `None` off one.
+    station: Option<StationSides>,
 }
 
 impl NetFeet {
@@ -4524,8 +4522,7 @@ impl NetFeet {
                     x: [0.0; 4],
                     below: [0.0; 4],
                     above: [0.0; 4],
-                    moved: [0.0; 4],
-                    spread: [[0.0; 4]; 2],
+                    station: None,
                 };
                 let p = rail.point(b.t);
                 put(&mut n.x, Vec2::new(p.x, p.y));
@@ -4660,31 +4657,18 @@ impl NetFeet {
         };
         let mut knots = vec![first.t; 4];
         let mut points = vec![[at(&first.x, iu), at(&first.x, iv)]];
-        // what a net station's node and its span's controls may be off by, lifted to model
-        // space by the support's first partials at the node, is charged against the
-        // operation's zone (row PF5616, t2 1218zzEK (d)): the node's distance from the exact
-        // feet, and `|h| / 3` times its rate enclosure's width plus the control's rounding
-        let ulp = |v: f64| v.abs().next_up() - v.abs();
-        let charge = |n: &FootNode, side: usize, h: f64| -> f64 {
-            let Some(s) = surface else { return 0.0 };
-            let spread = n.spread.get(side).copied().unwrap_or([0.0; 4]);
-            let err = |i: usize| {
-                let c = at(&n.x, i) + h / 3.0 * at(if side == 0 { &n.below } else { &n.above }, i);
-                at(&n.moved, i) + h.abs() / 3.0 * at(&spread, i) + ulp(c)
-            };
-            let jet = s.jet::<1>(
-                Point2::new(at(&n.x, iu), at(&n.x, iv)),
-                [Approach::Above; 2],
-            );
-            let len = |d: Option<Vec3>| d.map_or(f64::INFINITY, Vec3::length);
-            len(jet.get(1, 0)) * err(iu) + len(jet.get(0, 1)) * err(iv)
-        };
         for (a, b) in nodes.iter().zip(nodes.iter().skip(1)) {
             let h = b.t - a.t;
-            for (n, side) in [(a, 1), (b, 0)] {
-                let bounded =
-                    n.moved.iter().any(|&m| m > 0.0) || n.spread.iter().flatten().any(|&w| w > 0.0);
-                if bounded && !(charge(n, side, h) <= zone) {
+            // a net station's node and the control beside it, lifted to model space over
+            // every piece their uncertainty reaches, against the operation's zone (row
+            // PF5616, t2 1218zzEK (d), 1218zzEV 2): the control as built below
+            for (n, side) in [(a, Approach::Above), (b, Approach::Below)] {
+                let Some(st) = n.station else { continue };
+                let lifted = match surface {
+                    Some(s) => st.lifted(s, j, side, h, budget)?,
+                    None => None,
+                };
+                if !lifted.is_some_and(|e| e <= zone) {
                     return Err(GeomError::Station {
                         edge: cx.edge(),
                         cause: StationError::SideOffPiece {
@@ -5058,8 +5042,7 @@ impl Ctx<'_> {
             x: got.x,
             below,
             above,
-            moved: got.moved,
-            spread: got.spread,
+            station: Some(got),
         })
     }
 
@@ -5095,8 +5078,7 @@ impl Ctx<'_> {
             x,
             below,
             above,
-            moved: [0.0; 4],
-            spread: [[0.0; 4]; 2],
+            station: None,
         })
     }
 
