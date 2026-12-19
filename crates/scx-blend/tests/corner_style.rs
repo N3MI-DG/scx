@@ -516,7 +516,7 @@ fn a_turn_set_back_has_no_mitre_crease() {
     let got = blended(&body, &edges, &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
     assert!(!got.fills.is_empty(), "no fill");
-    full_clean(b, "turn");
+    full_no_findings(b, 0, "turn");
     g1_across(&got, 4, 1, "turn");
     let v = vertex(&body, C);
     let asked = BlendOptions {
@@ -1097,20 +1097,12 @@ fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
     let again = later(vec![up]).unwrap();
     assert_eq!(vol(m).to_bits(), vol(&again.done.body).to_bits());
     assert_eq!(again.done.body.faces().count(), m.faces().count());
-    // one face more, the round; Full finds nothing, and of the input's undecided surface
-    // crossings none the round adds stays (row `PF5876` decides the setback's at the top
-    // rounds): the cusp face's flat corner, cut off, is off its surface
-    // (`cut_off_flat_corners`)
+    // one face more, the round; Full finds nothing on the input or the result, a solid with
+    // no undecided crossing (row `PF5876` decides the setback's at the top rounds): the cusp
+    // face's flat corner, cut off, is off its surface (`cut_off_flat_corners`)
     assert_eq!(m.faces().count(), 14);
-    let check = |x: &Brep| with_cx(|cx| scx_check::check(x, cx, Scope::Full)).unwrap();
-    let (before, after) = (check(b), check(m));
-    assert_eq!(after.class, scx_check::Class::Solid, "{after:?}");
-    assert!(after.list.is_empty(), "{after:?}");
-    let was: Vec<String> = before.undecided.iter().map(|u| format!("{u:?}")).collect();
-    assert!(after.undecided.len() <= was.len(), "{was:?} {after:?}");
-    for u in &after.undecided {
-        assert!(was.contains(&format!("{u:?}")), "{u:?}");
-    }
+    full_no_findings(b, 0, "before");
+    full_no_findings(m, 0, "after");
     // the volume: the reference cut (the prism over [16, 20]^2 outside the round's disc,
     // through the whole height) from exact primitives, and its closed-form bounds
     let v0 = vol(b);
