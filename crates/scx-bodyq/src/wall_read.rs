@@ -36,28 +36,36 @@
 //! | a refused search or evaluation is no ball (`Err(_) => None`) | a search that does not settle ([`BodyqUnsupported::NotSettled`]) is no ball at that point, as is a point with no normal (a pole); any other refusal is the pair's ([`offset_walls`] lists it); the budget running out and cancelling stop the whole reading |
 //! | `NotConverged` past [`MAX_BALL_STEPS`] | [`BodyqUnsupported::NotSettled`]: the point's, never the budget's |
 //! | `analytic_wall`: parallel within the kernel's angle, on one line within the zone | one line within the body's coincidence over the wall's span ([`Near`]), as [`crate::face_pair`] reads walls |
-//! | `offset_relation`: closed form, by definition, or by proof (`certified_offset`) | the closed form, its thickness and bound read over the two patches, not at the frames' origins (docs/12 `offset-bound-at-origins`); cones along their physical axes (frame z times sense) and only where every point of both patches has its foot on the other's nappe, else [`Relation::Unproved`] (docs/12 `offset-bound-past-the-apex`); by definition as the pin (an offset sheet of the other face's surface, or two of one base, the sense from the bases' proved coincidence map), its bound the nets' kept bounds; a sheet must be proved free of folds and not placed ([`definition`]); a deferred net's bound is not proved and no `prove_kept_bound` is ported (Defer is being removed): [`Relation::Unproved`]; the proof route is slice 3b (PF4587): [`Relation::Unproved`] there |
+//! | `offset_relation`: closed form, by definition, or by proof (`certified_offset`) | the closed form, its thickness and bound read over the two patches, not at the frames' origins (docs/12 `offset-bound-at-origins`); cones along their physical axes (frame z times sense) and only where every point of both patches has its foot on the other's nappe, else [`Relation::Unproved`] (docs/12 `offset-bound-past-the-apex`); by definition as the pin (an offset sheet of the other face's surface, or two of one base, the sense from the bases' proved coincidence map), its bound the nets' kept bounds; a sheet must be proved free of folds and not placed ([`definition`]); a deferred net's bound is not proved and no `prove_kept_bound` is ported (Defer is being removed): [`Relation::Unproved`]; by proof ([`offset_bound`]: `G` the certified offset of the first face's own surface over its box, [`Offset::new`] in place of `certified_offset`, a fit past its aim or an undecided fold proving nothing, proved within the rest of the budget of the second's form over its box, [`coincide::within_tolerance_over`]): [`Relation::Certified`], the first face always the source (the pin swaps to offset a face without a definition: not ported, review 1218zzDH) |
+//! | `offset_bound`'s `patch`, `aligned`, `knots_to_add`, `with_knots_of`, `MAX_REFINED_POINTS`: the source and the target converted, restricted, turned and refined to each other's knots before the proof | not ported (review 1218zzDH: each step rounds the nets, and the pin's bound leaves that out): the source is offset on its own surface, the target read as its form over its box with that form's bound ([`target_form`]: a NURBS surface itself, a procedural surface's net, a plane's image with its corners' rounding bounded; other analytic kinds none), and the proximity proof reads both over their boxes as they are ([`coincide::within_tolerance_over`]), which tries the eight turns and splits at the other's knot lines itself |
+//! | `sheet_offset_bound` (`prove_kept_bound` on a copy first), ops `offset_sheet_bound` (record indices) | [`sheet_offset_bound`] on face ids, a deferred kept bound not proved ([`kept_bound_proved`]); ops [`offset_sheet_bound`] with the caller's [`Cx`] |
 //! | `point_on_face(.., tolerance)`: the drop within `tolerance`, classified face, edge or vertex within `tolerance` | [`on_face_within`]: the foot within it, inside the face's loops or within it of one of the face's edges, a collapsed edge read as its vertex |
 //! | `wall_holds`, `offset_wall_holds` (ops: record indices) | [`offset_wall_holds`] on face ids |
 //! | `offset_walls`: record indices, a refusal as its words | [`offset_walls`]: indices into the caller's faces, a refusal as its typed error |
 //!
 //! Not upstream: no counterpart in SMLib. No recursion.
 
+use std::borrow::Cow;
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::invert::Foot;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, coincide};
-use scx_surface::{Definition, Fold, NetProof, Offset, Surface};
+use scx_surface::{
+    ApproximateError, Definition, Fold, NetProof, Offset, ProceduralError, Surface, WholeBox,
+};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::face_pair::material_sense;
@@ -403,16 +411,43 @@ pub enum Relation {
         /// The bound on how far the wall's thickness departs from it.
         bound: f64,
     },
+    /// By proof (the pin's proof route, [`offset_bound`]): the second face's patch (its
+    /// surface over its uv box) and the sheet `G`, the **first** face's patch moved by
+    /// `thickness` into the material along the first face's own normal, are proved within
+    /// `bound` of each other as point sets, both ways. The first face is always the one
+    /// offset (the source): the same pair asked the other way round is another question and
+    /// may answer otherwise. `bound` is `G`'s fit's, the proximity proof's and the second
+    /// face's form's bounds, summed rounding up, never past the budget. Each part has its own
+    /// argument: the distance and the side are `G`'s by construction (the move is against the
+    /// first face's outward normal, on its own surface, `G`'s fold check proved over the
+    /// whole box, its fit certified); the proximity is the proof's alone, which pairs no
+    /// points (no identity of the two faces, no correspondence of their corners). Not
+    /// claimed: that the second face's normals oppose the first's, or that the wall is
+    /// `thickness ± bound` thick at every point by nearest feet (that needs a reach argument
+    /// the proof does not make). The patches are the uv boxes, not the faces' trims (as the
+    /// pin).
+    Certified {
+        /// The distance the first face is offset by: the wall's thickness as the balls
+        /// read it.
+        thickness: f64,
+        /// The proved bound on how far the second face's patch and that offset lie from
+        /// each other as point sets.
+        bound: f64,
+    },
     /// Not shown to be an offset wall within the budget.
     Unproved,
 }
 
 impl Relation {
-    /// The wall's thickness and its bound, for an offset wall.
+    /// The thickness and its bound: for [`Relation::Exact`] the wall's, everywhere; for
+    /// [`Relation::Certified`] the offset distance of the first face and how far the second
+    /// face's patch lies from that offset as a point set (not a thickness at every point).
     #[must_use]
     pub const fn thickness(&self) -> Option<(f64, f64)> {
         match *self {
-            Self::Exact { thickness, bound } => Some((thickness, bound)),
+            Self::Exact { thickness, bound } | Self::Certified { thickness, bound } => {
+                Some((thickness, bound))
+            }
             Self::Unproved => None,
         }
     }
@@ -705,24 +740,35 @@ fn patches(a: &Side<'_>, b: &Side<'_>) -> Option<Extent3d> {
 ///   identities, the bound the faces' kept bounds ([`kept_bound`]). A kept bound only
 ///   stated ([`kept_bound_proved`] false: a net built under [`scx_num::Proofs::Defer`])
 ///   never enters it.
-/// - Every other pair is [`Relation::Unproved`] (the pin's proof route, a certified offset
-///   of one patch proved near the other: PF4587 slice 3b).
+/// - **By proof** ([`offset_bound`]): every other pair, the first face's patch (`a`, always
+///   the source: which face is offset is part of the answer, review 1218zzDH) offset by
+///   `thickness` into the material and proved within `budget` of the second's, both ways:
+///   [`Relation::Certified`] at `thickness`. [`Relation::Unproved`] where the proof is
+///   refused, its offset is not certified, the second face has no form with a bound (an
+///   analytic kind other than a plane) or the bound passes `budget`; the same pair asked the
+///   other way round may then be proved, as offsetting the other face is another question.
 ///
 /// # Errors
 ///
-/// Refused for a `thickness`, `budget` or `coincidence` that is not finite and positive.
+/// Refused for a `thickness`, `budget` or `coincidence` that is not finite and positive, and
+/// for an `outward` other than `1` or `-1`; `work` running out ([`BodyqError::Exhausted`])
+/// and `stop` ([`BodyqError::Cancelled`]) in the proof's offset; a defect of the offset's
+/// fit.
 pub fn offset_relation(
     a: &Side<'_>,
     b: &Side<'_>,
     thickness: f64,
     budget: f64,
     coincidence: f64,
+    work: &mut Budget,
+    stop: &Stop,
 ) -> Result<Relation, BodyqError> {
     for (x, name) in [(thickness, "thickness"), (budget, "budget")] {
         if !(x.is_finite() && x > 0.0) {
             return Err(BodyqError::Refused(BodyqRefusal::BadOption { name }));
         }
     }
+    outward_signs(a, b)?;
     if let Some((t, bound)) = closed_form(a, b, coincidence)? {
         return Ok(if (t - thickness).abs() <= budget && bound <= budget {
             Relation::Exact {
@@ -749,7 +795,12 @@ pub fn offset_relation(
             Relation::Unproved
         });
     }
-    Ok(Relation::Unproved)
+    // The proof offsets the first face, as asked: exchanging which face is offset is another
+    // operation, not the same distance read the other way (review 1218zzDH).
+    Ok(match offset_bound(a, b, thickness, budget, work, stop)? {
+        Some(bound) => Relation::Certified { thickness, bound },
+        None => Relation::Unproved,
+    })
 }
 
 /// The closed form's thickness and bound for the wall between `a` and `b`, read over the two
@@ -942,6 +993,343 @@ fn agreed(values: &[f64], estimate: f64, budget: f64, bounds: f64) -> Option<f64
     (sound && (first - estimate).abs() <= budget + bounds).then_some(first)
 }
 
+/// `s`'s NURBS form over `over` in its own uv, read as the proximity proof's target, with a
+/// bound on how far the form's point at each `uv` of `over` lies from `s`'s (review
+/// 1218zzDH: every change made in reaching the form is counted, none left out):
+/// - a NURBS surface: itself, 0 (the proof reads it over `over` as it is,
+///   [`coincide::within_tolerance_over`]: nothing restricted, refined or rounded first);
+/// - a procedural surface: its net, which stands for it within its proved bound
+///   ([`Procedural::net_over`](scx_surface::Procedural::net_over), the larger of that and
+///   [`kept_bound`]), the net read over `over` as it is;
+/// - a plane: its bilinear image ([`Surface::to_nurbs`]), whose four control points are the
+///   plane's corners rounded: each corner's distance from the exact one is bounded by the
+///   plane's formula in outward interval arithmetic, and the image is the bilinear blend of
+///   its corners as the plane is of the exact ones, so no point is farther than the farthest
+///   corner;
+/// - any other kind: `None`. Its image's arcs carry weights no double holds, and nothing
+///   bounds how far that moves its points.
+fn target_form<'s>(s: &'s Surface, over: &Extent2d) -> Option<(Cow<'s, NurbsSurface<3>>, f64)> {
+    match s {
+        Surface::Nurbs(n) => Some((Cow::Borrowed(&**n), 0.0)),
+        Surface::Procedural(p) => {
+            let (net, pad) = p.net_over(over)?;
+            Some((Cow::Borrowed(&**net), pad.max(kept_bound(s))))
+        }
+        Surface::Plane(plane) => {
+            let form = s.to_nurbs(over).ok()?;
+            let net = form.points();
+            if (net.nrows(), net.ncols()) != (2, 2) || form.weights().is_some() {
+                return None;
+            }
+            let ([u0, u1], [v0, v1]) = (span(over.x_interval()), span(over.y_interval()));
+            let mut most = 0.0_f64;
+            for (i, u) in [u0, u1].into_iter().enumerate() {
+                for (j, v) in [v0, v1].into_iter().enumerate() {
+                    let c = net.get(i, j)?;
+                    let exact = plane.eval(Ivl::from(u), Ivl::from(v), Point2::new(u, v));
+                    let gap = |x: f64, e: Ivl| {
+                        let d = (x - e.lo).abs().max((e.hi - x).abs());
+                        Ivl::from(d) * Ivl::from(d)
+                    };
+                    let squared = gap(c[0], exact.x) + gap(c[1], exact.y) + gap(c[2], exact.z);
+                    most = most.max(squared.sqrt().hi);
+                }
+            }
+            most.is_finite().then_some((Cow::Owned(form), most))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `side`'s surface is proved regular over its box where that is in question, an
+/// offset sheet offset again (review 1218zzDY): its own fold check must have proved
+/// [`Fold::Clear`] over an [`Offset::regular`] holding the read box (both in the sheet's own
+/// coordinates: a reversed sheet's boxes are negated with it). A check run over a face's part
+/// only ([`Offset::on_region`]) may leave folds elsewhere in that box, so the read box, carried
+/// to the base's coordinates through the sheet's flips, is checked again over the whole box
+/// ([`Offset::fold_on`], [`WholeBox`], the sheet's own distance). Past a proved box the sheet
+/// may fold, where it has no normal to move along; the check of its own offset would then run
+/// to [`scx_surface::MAX_FOLD_PIECES`] pieces and still prove nothing (the folding parabola's
+/// sheet: minutes in a debug build). Every other surface: true (its offset's own fold check
+/// decides).
+///
+/// # Errors
+///
+/// As [`fit_failed`]: `work` running out, `stop`, a defect of the base.
+fn regular_source(side: &Side<'_>, work: &mut Budget, stop: &Stop) -> Result<bool, BodyqError> {
+    let Surface::Procedural(p) = side.surface else {
+        return Ok(true);
+    };
+    let Definition::Offset(o) = p.definition() else {
+        return Ok(true);
+    };
+    let ([u0, u1], [v0, v1]) = (
+        span(side.domain.x_interval()),
+        span(side.domain.y_interval()),
+    );
+    if !(o.proof().fold() == Fold::Clear && within(corners(o.regular()), [u0, u1, v0, v1])) {
+        return Ok(false);
+    }
+    if !o.on_region() {
+        return Ok(true);
+    }
+    // the read box in the base's coordinates: each flipped direction negated back
+    let [bu0, bu1, bv0, bv1] = on_base(side, o.flip());
+    let Some(base_box) = Extent2d::from_bounds(bu0, bv0, bu1, bv1) else {
+        return Ok(false);
+    };
+    match Offset::fold_on(o.base(), o.distance(), (base_box, &WholeBox), work, stop) {
+        Ok(fold) => Ok(fold == Fold::Clear),
+        Err(e) => fit_failed(e, side.face).map(|()| false),
+    }
+}
+
+/// A fit or fold check's error as the proof route reads it: `work` running out and `stop`
+/// carried through, a defect of `face`'s surface a defect; any other (a fold, no normal, a fit
+/// refused) `Ok`, nothing proved.
+fn fit_failed(e: ProceduralError, face: FaceId) -> Result<(), BodyqError> {
+    match e {
+        ProceduralError::Fit(ApproximateError::Exhausted(x)) => Err(BodyqError::of_budget(x)),
+        ProceduralError::Fit(ApproximateError::Stopped(_)) => Err(BodyqError::Cancelled),
+        e if e.kind() == ErrorKind::Defect => {
+            Err(BodyqError::Defect(BodyqDefect::Surface { face }))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a side whose `outward` is not `1` or `-1`, as [`medial_ball`] does: [`Side`] is
+/// built by direct callers too, and another sign would scale the proof's move while the
+/// answer names the depth asked (review 1218zzDY: depth 1 at outward -2 certified a wall 2
+/// thick as 1).
+fn outward_signs(a: &Side<'_>, b: &Side<'_>) -> Result<(), BodyqError> {
+    if [a, b].iter().all(|s| s.outward == 1.0 || s.outward == -1.0) {
+        Ok(())
+    } else {
+        Err(BodyqError::Refused(BodyqRefusal::BadOption {
+            name: "outward",
+        }))
+    }
+}
+
+/// The source moved by `m`, as the proof reads it: a net, the uv box it is read over and the
+/// bound of its distance from the exact move.
+enum Moved<'s> {
+    /// An offset fitted (certified: within its aim, its fold check `Clear` over the box).
+    Fit(Offset),
+    /// A surface's own form (the base itself, where the two moves cancel exactly).
+    Form(Cow<'s, NurbsSurface<3>>),
+}
+
+impl Moved<'_> {
+    fn net(&self) -> &NurbsSurface<3> {
+        match self {
+            Self::Fit(g) => g.net(),
+            Self::Form(f) => f,
+        }
+    }
+}
+
+/// `side`'s box carried to its offset definition's base through the definition's flips.
+fn on_base(side: &Side<'_>, flip: [bool; 2]) -> [f64; 4] {
+    let ([u0, u1], [v0, v1]) = (
+        span(side.domain.x_interval()),
+        span(side.domain.y_interval()),
+    );
+    let turned = |lo: f64, hi: f64, flip: bool| if flip { [-hi, -lo] } else { [lo, hi] };
+    let ([bu0, bu1], [bv0, bv1]) = (turned(u0, u1, flip[0]), turned(v0, v1, flip[1]));
+    [bu0, bu1, bv0, bv1]
+}
+
+/// `a` moved `m` along its own normal, fitted within `quarter` (the proof's allocation), chosen
+/// up front (review 1218zzEF; no swap, no second attempt):
+///
+/// - An offset sheet `S = B + h N` with no placement (already proved regular over the read box,
+///   [`regular_source`]) is moved on its base: `S`'s unit normal is `sigma N` (`sigma` -1 for
+///   one reversal of the definition, 1 for none or two), so `S + m sigma N` is exactly
+///   `B + (h + sigma m) N` (the identity of `Offset::normal_direction_over`). The sum is
+///   enclosed (an exact two-sum, else the doubles either side), the base offset by the end
+///   farther from zero and the enclosure's width charged to the fit (`N` is a unit vector);
+///   its fold check proves `1 - (h + sigma m) k > 0` at that end over the read box on the base,
+///   so between it and zero too (linear in the distance): with `1 - h k > 0` (the sheet's own
+///   check) the second fold factor `(1 - (h + sigma m) k) / (1 - h k)` is positive. Where the
+///   two cancel exactly the move is the base itself, read as its own form with its error
+///   ([`target_form`]). An enclosure holding zero, a sum not finite, or a fit and width past
+///   `quarter`: `None`.
+/// - Any other surface (a placed sheet among them: a shear or an uneven scale keeps no such
+///   identity) is offset on itself ([`Offset::new`], its fit and fold check of the surface as
+///   it is), over the read box.
+///
+/// # Errors
+///
+/// As [`fit_failed`].
+fn moved_source<'s>(
+    a: &Side<'s>,
+    m: f64,
+    quarter: f64,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Moved<'s>, [f64; 4], f64)>, BodyqError> {
+    let fitted = |g: Offset, charge: f64, over: [f64; 4]| {
+        // a fit past its aim or a fold left undecided proves nothing over the box (1218zzDH)
+        let bound = add_up(g.bound(), charge);
+        (g.proof().is_certified() && bound <= quarter).then_some((Moved::Fit(g), over, bound))
+    };
+    let on_itself = |work: &mut Budget| {
+        match Offset::new(
+            a.surface.clone(),
+            Length::from_mm(m),
+            a.domain,
+            quarter,
+            work,
+            stop,
+        ) {
+            Ok(g) => Ok(fitted(g, 0.0, corners(a.domain))),
+            // the offset folds, has no normal, or its fit is refused: nothing is proved
+            Err(e) => fit_failed(e, a.face).map(|()| None),
+        }
+    };
+    let Surface::Procedural(p) = a.surface else {
+        return on_itself(work);
+    };
+    let Definition::Offset(o) = p.definition() else {
+        return on_itself(work);
+    };
+    if *o.place() != Affine::IDENTITY {
+        return on_itself(work);
+    }
+    let [fu, fv] = o.flip();
+    let sm = if fu == fv { m } else { -m };
+    let h = o.distance().mm();
+    let s = h + sm;
+    if !s.is_finite() {
+        return Ok(None);
+    }
+    let over = on_base(a, o.flip());
+    let Some(base_box) = Extent2d::from_bounds(over[0], over[2], over[1], over[3]) else {
+        return Ok(None);
+    };
+    if s == 0.0 {
+        // `h = -sigma m` exactly (a rounded sum is zero only then): the base itself
+        return Ok(target_form(o.base(), &base_box).map(|(f, own)| (Moved::Form(f), over, own)));
+    }
+    // the rounding of `s` (two-sum, exact): zero only for an exact sum
+    let back = s - h;
+    let err = (h - (s - back)) + (sm - back);
+    let (lo, hi) = if err == 0.0 {
+        (s, s)
+    } else {
+        (s.next_down(), s.next_up())
+    };
+    if !(lo > 0.0 || hi < 0.0) {
+        return Ok(None);
+    }
+    let far = if lo > 0.0 { hi } else { lo };
+    // both ends of one sign within a factor of two: their difference is exact
+    let width = hi - lo;
+    let aim = (quarter - width).next_down();
+    if aim.is_nan() || aim <= 0.0 {
+        return Ok(None);
+    }
+    match Offset::new(
+        o.base().clone(),
+        Length::from_mm(far),
+        base_box,
+        aim,
+        work,
+        stop,
+    ) {
+        Ok(g) => Ok(fitted(g, width, over)),
+        Err(e) => fit_failed(e, a.face).map(|()| None),
+    }
+}
+
+/// `x + y` rounded up: at least the exact sum.
+fn add_up(x: f64, y: f64) -> f64 {
+    (x + y).next_up()
+}
+
+/// How far `b`'s patch lies from `a`'s patch offset by `depth` into the material (against
+/// `a`'s outward normal), proved within `budget` (the pin's `offset_bound`): `G`, the offset
+/// of `a`'s own surface over its uv box ([`Offset::new`], fitted within a quarter of
+/// `budget`), certified ([`scx_surface::OffsetProof::is_certified`]: its net within the aim
+/// of the offset and the box proved free of folds), is proved within what is left of `b`'s
+/// form over its box ([`target_form`]), both ways ([`coincide::within_tolerance_over`]). The
+/// bound is `G`'s, the proof's and the form's own, summed rounding up and checked against
+/// `budget`. `None` where any step is refused, `G` is not certified, `b` has no form with a
+/// bound, or the bound passes `budget`.
+///
+/// What the bound proves and why, part by part (reviews 1218zzCZ, 1218zzDH):
+/// - an offset sheet as the source must be proved regular over its box first
+///   ([`regular_source`]);
+/// - `a` is the source, always: the sheet is `a`'s own surface moved along its own normal
+///   (an analytic kind's, a NURBS surface's or a procedural surface's definition), never a
+///   converted or restricted copy of it, so the move and the fold check are of the original
+///   and no normal error enters;
+/// - `G`'s net is within `G`'s bound of that sheet over the box, the fold check proved
+///   ([`Fold::Clear`]) over the whole box, not a face's part of it;
+/// - the proximity proof gives two-way set proximity of `G`'s net and `b`'s form over their
+///   boxes and nothing else: it pairs no points, its corner check is a floating filter, and
+///   its cells are each surface's own over exact sub-rectangles ([`scx_nurbs_surface::bezier::patch_on`],
+///   each point with its rounding bound);
+/// - `b`'s form is within its own bound of `b` at each `uv` ([`target_form`]).
+///
+/// So every point of `b`'s patch lies within the bound of the sheet and every point of the
+/// sheet within it of `b`'s patch. It says nothing of `b`'s normals (they need not oppose
+/// `a`'s), and it is not a nearest-foot thickness everywhere: that needs a reach argument
+/// (the pin's `offset_wall` module conditions its ball argument on reach). The patches are the
+/// uv boxes, not the trims (the pin's).
+///
+/// # Errors
+///
+/// Refused for a `depth` or `budget` that is not finite and positive and for an `outward`
+/// other than `1` or `-1`; `work` running out and `stop` in the fold check and the offset's
+/// fit; a defect of either.
+fn offset_bound(
+    a: &Side<'_>,
+    b: &Side<'_>,
+    depth: f64,
+    budget: f64,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BodyqError> {
+    for (x, name) in [(depth, "depth"), (budget, "budget")] {
+        if !(x.is_finite() && x > 0.0) {
+            return Err(BodyqError::Refused(BodyqRefusal::BadOption { name }));
+        }
+    }
+    outward_signs(a, b)?;
+    stop.check()?;
+    let (sa, sb) = (a.surface, b.surface);
+    if !(kept_bound_proved(sa) && kept_bound_proved(sb)) {
+        return Ok(None);
+    }
+    let Some((form, own)) = target_form(sb, &b.domain) else {
+        return Ok(None);
+    };
+    if !regular_source(a, work, stop)? {
+        return Ok(None);
+    }
+    // into the material: against the outward normal, `a`'s own
+    let Some((g, over, fitted)) = moved_source(a, -a.outward * depth, 0.25 * budget, work, stop)?
+    else {
+        return Ok(None);
+    };
+    let spent = add_up(fitted, own);
+    let left = (budget - spent).next_down();
+    if left.is_nan() || left <= 0.0 {
+        return Ok(None);
+    }
+    stop.check()?;
+    let Some(e) =
+        coincide::within_tolerance_over((g.net(), over), (&form, corners(b.domain)), left)
+    else {
+        return Ok(None);
+    };
+    let bound = add_up(spent, e);
+    Ok((bound <= budget).then_some(bound))
+}
+
 /// What a wall may be (the pin's `WallLimits`, mm and degrees).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WallLimits {
@@ -1069,7 +1457,8 @@ pub struct WallReading {
     pub holes: [usize; 2],
     /// The wall's tolerance ([`WallLimits::tolerance_of`] its mean thickness).
     pub tolerance: f64,
-    /// Whether the wall is an offset wall ([`offset_relation`] within twice `tolerance`),
+    /// Whether the wall is an offset wall ([`offset_relation`] within twice `tolerance`, the
+    /// first face the one offset where the relation is [`Relation::Certified`]),
     /// asked only of a [`WallReading::whole`] wall.
     pub relation: Relation,
     /// The reading's basis: always [`Basis::Sampled`], owed [`Owed::WallReading`] (module
@@ -1780,7 +2169,8 @@ pub fn read_wall(
     };
     if let Some([mean, ..]) = thickness.filter(|_| reading.whole()) {
         let zone = coincidence(body, None);
-        reading.relation = offset_relation(&sa, &sb, mean, 2.0 * tolerance, zone)?;
+        reading.relation =
+            offset_relation(&sa, &sb, mean, 2.0 * tolerance, zone, run.budget, run.stop)?;
     }
     Ok(Some(reading))
 }
@@ -1818,6 +2208,67 @@ pub fn offset_wall_holds(
     };
     let (sa, sb) = (side(faces[0])?, side(faces[1])?);
     Run { body, budget, stop }.holds([&sa, &sb], thickness, points, slack, thickness)
+}
+
+/// How far face `fs` of `sheet`, a sheet made as face `f` of `body` offset by `depth` into
+/// its material, lies from that exact offset, proved within `budget` ([`offset_bound`]; the
+/// pin's `sheet_offset_bound`): what a sheet built halfway through a wall adds to its distance
+/// from the wall's true mid-surface. `None` where it is not proved within `budget`, `f` has
+/// material on both sides or neither, or a face's kept bound is only stated
+/// ([`kept_bound_proved`]: the pin proves it first on a copy, `prove_kept_bound`, not ported
+/// as Defer is being removed). The sheet's face is read on its surface alone: which side its
+/// material is on does not enter. `f` is the source, offset on its own surface; a sheet face
+/// of an analytic kind other than a plane has no form with a bound ([`offset_bound`]) and gives
+/// `None`.
+///
+/// # Errors
+///
+/// Refused for a `depth` or `budget` not finite and positive, or a face a body does not
+/// have; a defect for a face whose uv region has no box; `work` running out and `stop`; a
+/// defect of the offset's fit.
+pub fn sheet_offset_bound(
+    body: &Brep,
+    f: FaceId,
+    sheet: &Brep,
+    fs: FaceId,
+    depth: f64,
+    budget: f64,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BodyqError> {
+    let made = face_of(sheet, fs)?;
+    let made = Side {
+        face: fs,
+        surface: made.surface(),
+        domain: made
+            .uv_box()
+            .ok_or(BodyqError::Defect(BodyqDefect::NoUvBox { face: fs }))?,
+        outward: 1.0,
+    };
+    let Some(side) = wall_side(body, f)? else {
+        return Ok(None);
+    };
+    offset_bound(&side, &made, depth, budget, work, stop)
+}
+
+/// [`sheet_offset_bound`] under the caller's [`Cx`] (the pin's ops `offset_sheet_bound`,
+/// there on record indices): its budget and stop flag.
+///
+/// # Errors
+///
+/// As [`sheet_offset_bound`].
+pub fn offset_sheet_bound(
+    body: &Brep,
+    face: FaceId,
+    (sheet, sheet_face): (&Brep, FaceId),
+    depth: f64,
+    budget: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<f64>, BodyqError> {
+    let mut work = cx.budget();
+    sheet_offset_bound(
+        body, face, sheet, sheet_face, depth, budget, &mut work, cx.stop,
+    )
 }
 
 /// One pair [`offset_walls`] read.
@@ -1883,6 +2334,64 @@ pub fn offset_walls(
 #[cfg(test)]
 mod tests {
     use super::{agreed, spread};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::ParamAxis::U;
+    use scx_nurbs_surface::{Net, NurbsSurface, coincide};
+
+    /// The bicubic Bézier patch over `[0, 1]²` whose control points are `f` at the thirds
+    /// (the pin's `bezier`).
+    fn bezier(f: impl Fn(f64, f64) -> [f64; 3]) -> NurbsSurface<3> {
+        let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut points = Vec::new();
+        for i in 0..4 {
+            for j in 0..4 {
+                points.push(f(f64::from(i) / 3.0, f64::from(j) / 3.0));
+            }
+        }
+        NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), None).unwrap()
+    }
+
+    /// `s` with each of `ts` inserted once along `axis`.
+    fn inserted(
+        s: &NurbsSurface<3>,
+        axis: scx_nurbs_surface::ParamAxis,
+        ts: &[f64],
+    ) -> NurbsSurface<3> {
+        ts.iter()
+            .fold(s.clone(), |out, &t| out.insert_knot(axis, t, 1).unwrap())
+    }
+
+    fn size(s: &NurbsSurface<3>) -> (usize, usize) {
+        (s.points().nrows(), s.points().ncols())
+    }
+
+    /// The proof reads two nets of one surface broken at different knots, one run its
+    /// parameters another way, as they are: nothing is refined or turned first (the pin's
+    /// `knots_to_add`, `with_knots_of` and `aligned` are not ported, review 1218zzDH; their
+    /// tests `a_refinement_past_the_cap_on_control_points_is_not_made` and
+    /// `a_net_running_its_parameters_another_way_is_aligned_before_the_proof` as this
+    /// geometry check). The wavy patch broken at its u-tenths, and that net transposed and
+    /// reversed in u: each is proved within 1e-9 of the patch over its whole box (one surface:
+    /// only the rounding of the insertions and of the reversed knots sets them apart).
+    #[test]
+    fn nets_broken_or_run_another_way_are_read_as_they_are() {
+        let wavy = bezier(|u, v| [40.0 * u, 30.0 * v, 6.0 * u * (1.0 - u) + 4.0 * v * v]);
+        let tenths: Vec<f64> = (1..10).map(|i| f64::from(i) / 10.0).collect();
+        let fine = inserted(&wavy, U, &tenths);
+        assert_eq!(size(&fine), (13, 4));
+        let turned = fine.swapped().reversed(U);
+        assert_ne!(turned.knots(U), fine.knots(U));
+        let whole = |s: &NurbsSurface<3>| {
+            let d = s.domain();
+            [d.x_min(), d.x_max(), d.y_min(), d.y_max()]
+        };
+        for other in [&fine, &turned] {
+            let e =
+                coincide::within_tolerance_over((&wavy, whole(&wavy)), (other, whole(other)), 1e-6)
+                    .unwrap();
+            assert!(e <= 1e-9, "{e}");
+        }
+    }
 
     /// The values the definitions give are each exact: they must agree, and the balls' reading
     /// only checks the one they give; it never chooses between values (the pin's
