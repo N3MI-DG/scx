@@ -146,7 +146,7 @@ fn flat_through(b: &Brep, p: [f64; 3], n: [f64; 3]) -> FaceId {
                 let along = (z.x * n[0] + z.y * n[1] + z.z * n[2]).abs();
                 let off = (p[0] - o.x) * z.x + (p[1] - o.y) * z.y + (p[2] - o.z) * z.z;
                 along > 1.0 - 1e-9
-                    && off.abs() < 1e-6 * (1.0 + p.iter().map(|c| c.abs()).sum::<f64>())
+                    && off.abs() < 1e-9 * (1.0 + p.iter().map(|c| c.abs()).sum::<f64>())
             }
             _ => false,
         })
@@ -1137,7 +1137,12 @@ fn a_lofted_cone_with_a_tiny_tip_thickens_far_from_the_origin() {
                     wrong.push(format!("{what}: {k:?} {v} vs {want}"));
                 }
             }
-            Err(e) => wrong.push(format!("{what}: {e:?}")),
+            Err(e) => {
+                let other = [Thicken::Out(mm(t)), Thicken::In(mm(t))].map(|how| {
+                    with_cx(|cx| thicken(&sheet, how, Join::Extend, cx)).map(|g| vol(&g.body))
+                });
+                wrong.push(format!("{what}: {e:?}; out/in: {other:?}"));
+            }
         }
     }
     assert!(
