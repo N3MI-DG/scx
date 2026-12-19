@@ -338,3 +338,66 @@ fn a_round_run_on_across_a_pocket_under_a_stepped_rim_is_the_round_before_the_cu
     let (v, e) = (vol(&done), vol(&expected));
     assert!((v - e).abs() < 1e-6, "{v} vs {e}");
 }
+
+/// The volume the T-7369 foot round of radius `r` adds (the pin's closed form): at depth
+/// `s = 95 - y` from the wall the round adds `h(s) = r - sqrt(r^2 - (r - s)^2)` of height
+/// along the foot's run of 90, less the pocket's chord `2 sqrt(R^2 - (y - 82.5)^2)` there,
+/// integrated by Simpson's rule with `s = r t^2` taking off the root at 0.
+fn foot_round_added(r: f64) -> f64 {
+    let (rim, centre_y, run) = (12.5_f64, 82.5_f64, 90.0_f64);
+    let n = 20_000_u32;
+    let dt = 1.0 / f64::from(n);
+    let mut sum = 0.0;
+    for i in 0..=n {
+        let t = f64::from(i) * dt;
+        let s = r * t * t;
+        let weight = if i == 0 || i == n {
+            1.0
+        } else if i % 2 == 1 {
+            4.0
+        } else {
+            2.0
+        };
+        let h = r - (r * r - (r - s).powi(2)).max(0.0).sqrt();
+        let y = 95.0 - s;
+        let chord = 2.0 * (rim * rim - (y - centre_y).powi(2)).max(0.0).sqrt();
+        sum += weight * h * (run - chord) * 2.0 * r * t;
+    }
+    sum * dt / 3.0
+}
+
+/// T-7369's shape from plain values: a 100 x 100 x 25 block, a cavity `[5, 95]^2` down to
+/// the floor z = 15, and a pocket R 12.5 about (50, 82.5) cut 5 deep into the floor, its rim
+/// touching the foot of the cavity's wall y = 95 at (50, 95, 15).
+fn cavity_with_touching_pocket() -> Brep {
+    let part = block([0.0; 3], [100.0, 100.0, 25.0]);
+    let part = cut(&part, &block([5.0, 5.0, 15.0], [90.0, 90.0, 20.0]));
+    cut(
+        &part,
+        &cylinder([50.0, 82.5, 10.0], [0.0, 0.0, 1.0], 12.5, 5.0),
+    )
+}
+
+/// Pin `a_cavity_walls_foot_rounded_past_a_pocket_touching_it_runs_on_across_the_pocket`
+/// (#34594, T-7369, row PF5524): the wall's foot, two edges either side of the pocket's
+/// touch, rounded at 0.5, 1, 1.5 and 2 builds Full clean and adds the round's section along
+/// the foot less the pocket's chord, in closed form, to 1e-9. The pin refused it before
+/// #34594 (its Join at the touch, `RingEdgesShareNoFace`) and now builds it past the opening
+/// (fill, round, cut, cusp heal); scx's blend builds it directly, never refusing, so the
+/// round past an opening is not tried here.
+#[test]
+fn a_cavity_walls_foot_rounded_past_a_pocket_touching_it_runs_on_across_the_pocket() {
+    let b = cavity_with_touching_pocket();
+    let before = vol(&b);
+    let edges = [
+        edge_at(&b, [27.5, 95.0, 15.0]),
+        edge_at(&b, [72.5, 95.0, 15.0]),
+    ];
+    assert_ne!(edges[0], edges[1]);
+    for r in [0.5, 1.0, 1.5, 2.0] {
+        let done = round(&b, &edges, r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        sound("t7369", &done);
+        let (got, want) = (vol(&done) - before, foot_round_added(r));
+        assert!(((got - want) / want).abs() < 1e-9, "r {r}: {got} vs {want}");
+    }
+}
