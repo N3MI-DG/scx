@@ -50,7 +50,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 
@@ -594,8 +594,9 @@ pub struct RailJoint {
 /// (`1e-12 (1 + |k|)`, the pin's) and with the march's direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JointContact {
-    /// One station both pieces read: the round crosses the line where its foot does (and
-    /// the proved joint, [`Blend::knot_crossing`]'s).
+    /// The round crosses the line where both pieces' feet do: each piece's own station at
+    /// one `t`, both feet on the line in model units (t2 1218zzCA); and the proved joint,
+    /// [`Blend::knot_crossing`]'s.
     Crossing,
     /// A valley's change-over: each piece's foot on its own side of the line (or on it),
     /// one station of each at one `t`; a [`ValleyLune`] where their balls are one.
@@ -934,7 +935,15 @@ impl Blend {
     /// The joint's [`JointContact`] (t2 1218zzBI) is read from each piece's own stations
     /// before the far station is put at the near crossing: a ridge carries both crossings, a
     /// valley holds where each foot is on its own side of the line; any other reading is
-    /// [`JointContact::Unsided`], which the caller joins only within its tolerance.
+    /// [`JointContact::Unsided`], which the caller joins only within its tolerance. Each
+    /// piece's knot is read from that piece's own station, never another's (t2 1218zzCA).
+    /// A foot is on the line, or on a side of it, in model units: the secant runs on in
+    /// its bracket until the foot is on the line in model units as well as in the pin's
+    /// parameter residual. A [`JointContact::Crossing`] is where the far piece's foot meets
+    /// the line with the near piece's on it too; where the near piece's foot is still on
+    /// its own side there, the far piece's foot crossed first (a valley), and the joint is
+    /// the change-over station as below, with each foot on its own side, else the two
+    /// stations at the far crossing, [`JointContact::Unsided`].
     ///
     /// `Ok(None)` where the line does not turn there, or the far piece's foot at `t1` is not
     /// past it (the step does not cross).
@@ -994,29 +1003,71 @@ impl Blend {
         }
         let (s0, g0) = solve(t0)?;
         let reach = 1.0e-12 * (1.0 + k.abs());
-        // t2 1218zzBI: a valley's two stations each with its foot on its own piece's side
-        // of the line, or on it, to the solver's residual
-        let own_sides = |sn: &Station, sf: &Station| {
-            let g = |st: &Station| side * (at4(station_x(st), i) - k);
-            if g(sn) <= reach && g(sf) >= -reach {
-                JointContact::Valley
-            } else {
-                JointContact::Unsided
+        // t2 1218zzCA: the secant's residual is in the support's parameter units, which a
+        // support's parametrisation scales however it likes (u knots `h` apart read a foot
+        // `reach / h` from the line as on it): where a foot is read as on the line, or on
+        // one side of it, it is read in model units, its distance from the line's point at
+        // the same other parameter on the station's own piece, signed as the parameter's
+        // side; and on the line to the same residual read in model units, `1e-12 (1 + |x|)`
+        // for the foot `x` (as `valley_station` reads the pin's in the ball's units)
+        let s = line.support;
+        let fold = |piece: &Blend, st: &Station| -> Option<(f64, f64)> {
+            let uv = *st.uv().get(s)?;
+            let foot = *st.near().feet.get(s)?;
+            let at = match line.axis {
+                ParamAxis::U => Point2::new(k, uv.y),
+                ParamAxis::V => Point2::new(uv.x, k),
+            };
+            let miss = foot.distance(piece.supports().get(s)?.surface().point(at));
+            let g = side * (at4(station_x(st), i) - k);
+            let signed = if g == 0.0 { 0.0 } else { miss.copysign(g) };
+            Some((signed, 1.0e-12 * (1.0 + foot.distance(Point3::ORIGIN))))
+        };
+        let on_line =
+            |piece: &Blend, st: &Station| fold(piece, st).is_some_and(|(m, r)| m.abs() <= r);
+        // the far piece's (`far`) and the near piece's (`near`) stations each on the line,
+        // in model units, its residual in parameters the pin's
+        let far_settled = |st: &Station, g: f64| g.abs() <= reach && on_line(&far, st);
+        let near_settled = |st: &Station, g: f64| g.abs() <= reach && on_line(&near, st);
+        // t2 1218zzBI/zzCA: a valley's two stations each with its foot on its own piece's
+        // side of the line, or on it, read in model units
+        let own_sides = |[sn, sf]: &[Station; 2]| match (fold(&near, sn), fold(&far, sf)) {
+            (Some((mn, rn)), Some((mf, rf))) if mn <= rn && mf >= -rf => JointContact::Valley,
+            _ => JointContact::Unsided,
+        };
+        // the near piece's own station
+        let on_near = |t: f64| -> Result<(Station, f64), RailError> {
+            let st = near
+                .station_from(t, from.ahead(t - t0))
+                .map_err(|_| refuse())?;
+            let g = side * (at4(station_x(&st), i) - k);
+            Ok((st, g))
+        };
+        // t2 1218zzCA: the near piece's ball is that piece's only up to where its foot meets
+        // the line, so a valley's change-over is looked for on the step up to there; past
+        // it the near station stands on the piece's continuation, whose ball may stand
+        // clear of the far piece again (E134 at 14.08752: the change-over's sign read
+        // `+ - +` over the step)
+        let near_end = || -> Result<f64, RailError> {
+            let (_, gn1) = on_near(t1)?;
+            if !(gn1 > 0.0) {
+                return Ok(t1);
             }
+            let (_, gn0) = on_near(t0)?;
+            if !(gn0 < 0.0) {
+                return Ok(t1);
+            }
+            secant_until(&on_near, [t0, t1], [gn0, gn1], near_settled)
+                .map(|(t, _)| t)
+                .ok_or_else(refuse)
         };
         let (tc, near_knot, far_knot, contact) = if g0 < 0.0 {
-            let (tc, st) = secant(&solve, [t0, t1], [g0, g1], reach).ok_or_else(refuse)?;
-            // the near piece's own foot at the far piece's crossing: past the line there, the
-            // near foot met it first, at a ridge to the ball (row PF5308)
-            let on_near = |t: f64| -> Result<(Station, f64), RailError> {
-                let st = near
-                    .station_from(t, from.ahead(t - t0))
-                    .map_err(|_| refuse())?;
-                let g = side * (at4(station_x(&st), i) - k);
-                Ok((st, g))
-            };
-            let (_, gn) = on_near(tc)?;
-            if gn > 0.0 {
+            let (tc, st) =
+                secant_until(&solve, [t0, t1], [g0, g1], far_settled).ok_or_else(refuse)?;
+            // t2 1218zzCA: the near piece's own station at the far piece's crossing, kept
+            let (sn, gn) = on_near(tc)?;
+            let (mn, rn) = fold(&near, &sn).ok_or_else(refuse)?;
+            if mn > rn {
                 // A ridge: the near piece's foot reaches the line before the far piece's does,
                 // and between the two crossings the true ball pivots on the line, touching
                 // neither piece's inside. The contact passes to the far piece where the near
@@ -1030,14 +1081,16 @@ impl Blend {
                 if !(gn0 < 0.0) {
                     return Err(refuse());
                 }
-                let (tn, sn) = secant(&on_near, [t0, tc], [gn0, gn], reach).ok_or_else(refuse)?;
+                let (tn, sn) =
+                    secant_until(&on_near, [t0, tc], [gn0, gn], near_settled).ok_or_else(refuse)?;
                 // t2 1218zzBI: the two crossings are each piece's own, `tn` the near one's
                 // and `tc` the far one's; the far station put at `tn` has its foot on its
-                // piece's continuation, on the near side past the solver's residual, and the
-                // near foot was past the line at `tc` by more than it: else the sides are
-                // not settled
-                let (sf, gf) = solve(tn)?;
-                let contact = if gn > reach && gf < -reach {
+                // piece's continuation, on the near side past the residual (model units),
+                // and the near foot was past the line at `tc` by more than it: else the sides
+                // are not settled
+                let (sf, _) = solve(tn)?;
+                let (mf, rf) = fold(&far, &sf).ok_or_else(refuse)?;
+                let contact = if mf < -rf {
                     JointContact::Ridge { near: tn, far: tc }
                 } else {
                     JointContact::Unsided
@@ -1048,29 +1101,71 @@ impl Blend {
                     far.rail_knot_sampled(&sf, Approach::Above)?,
                     contact,
                 )
-            } else {
+            } else if mn >= -rn {
+                // both pieces' feet on the line at `tc`: the contacts agree at the fold
                 (
                     tc,
-                    near.rail_knot_sampled(&st, Approach::Above)?,
+                    near.rail_knot_sampled(&sn, Approach::Above)?,
                     far.rail_knot_sampled(&st, Approach::Above)?,
                     JointContact::Crossing,
                 )
+            } else {
+                // t2 1218zzCA: the far piece's foot reaches the line while the near piece's is
+                // still on its own side (a valley to the ball, from before its far foot
+                // crossed): the contact passes at the change-over station, where one ball
+                // touches the other support and both pieces, each foot on its own side;
+                // where that is not found so, the two stations at `tc` as they are, which
+                // the caller joins only within its tolerance
+                match valley_station(
+                    &near,
+                    &far,
+                    s,
+                    from,
+                    &s0,
+                    back.map(RailKnot::t),
+                    near_end()?,
+                ) {
+                    Some(ChangeOver::At(tv, st2)) if own_sides(&st2) == JointContact::Valley => {
+                        let [a, b] = *st2;
+                        (
+                            tv,
+                            near.rail_knot_sampled(&a, Approach::Above)?,
+                            far.rail_knot_sampled(&b, Approach::Above)?,
+                            JointContact::Valley,
+                        )
+                    }
+                    _ => (
+                        tc,
+                        near.rail_knot_sampled(&sn, Approach::Above)?,
+                        far.rail_knot_sampled(&st, Approach::Above)?,
+                        JointContact::Unsided,
+                    ),
+                }
             }
         } else {
             // the far piece's foot is past the line at `from` already (a valley to the
             // ball), where the pin's bracket misses: the contact passes from the near piece
             // to the far one at the change-over station, where one ball touches the other
             // support and both pieces at once (row PF5338)
-            match valley_station(&near, &far, from, &s0, back.map(RailKnot::t), t1)
-                .ok_or_else(refuse)?
+            match valley_station(
+                &near,
+                &far,
+                s,
+                from,
+                &s0,
+                back.map(RailKnot::t),
+                near_end()?,
+            )
+            .ok_or_else(refuse)?
             {
                 ChangeOver::At(tv, st) => {
+                    let contact = own_sides(&st);
                     let [sn, sf] = *st;
                     (
                         tv,
                         near.rail_knot_sampled(&sn, Approach::Above)?,
                         far.rail_knot_sampled(&sf, Approach::Above)?,
-                        own_sides(&sn, &sf),
+                        contact,
                     )
                 }
                 // `from`'s foot is on the near side (it chose the near piece), the far
@@ -1114,24 +1209,28 @@ impl Blend {
     }
 }
 
-/// The change-over station of a valley (row PF5338): the parameter where the near piece's
-/// ball and the far piece's are one ball, which touches the other support and both pieces at
-/// once, with the near and far stations there. Each piece's ball centre lies on the other
-/// support's offset in the station's plane, so the two centres part along one curve: their
-/// distance along the direction they stand apart at `from`, `s(t)`, is positive at `from`
-/// and changes sign at the change-over. Placed by the crossing's secant ([`secant`]) on `s`,
-/// to the pin's `1e-12 (1 + |t|)` read in the ball's units: in `(from, t1)` where `s(t1)`
-/// has changed sign (the balls meet along the step), else in `(back, from)` where `s(back)`
-/// has (they part along it: the march's last span, from `back`, ran past the change-over
-/// before the near foot's step crossed the line).
+/// The change-over station of a valley (row PF5338): the parameter where the near piece's ball and
+/// the far piece's are one ball, which touches the other support and both pieces at once, with the
+/// near and far stations there. Before it the near piece's ball stands clear of the far piece and
+/// after it cuts into it: the near ball's centre less the far ball's, read along the far ball's
+/// normal at its foot on the folded support `s` (the far piece's tangent plane there, the centre
+/// `r` off it), `d(t)`, changes sign there (for two planes at slope `s` it is `-2 s t / q`, `t`
+/// from the change-over). t2 1218zzCA: read along that normal, not along the direction the two
+/// centres stand apart at `from`, which is the direction of a difference of two near-equal points
+/// where the march's knot is near the change-over (`4.3e-8` on E134 at 14.08752). Placed by the
+/// crossing's secant ([`secant`]) on `d`, to the pin's `1e-12 (1 + |t|)` read in the ball's units:
+/// in `(from, t1)` (`t1` the step's end, or where the near piece's foot meets the line on it,
+/// [`Blend::rail_joint_sampled`]) where `d(t1)`'s sign differs from `d(from)`'s (the balls meet
+/// along the step), else in `(back, from)` where `d(back)`'s does (they part along it: the march's
+/// last span, from `back`, ran past the change-over before the near foot's step crossed the line).
 ///
-/// [`ChangeOver::From`] where the change-over is `from` itself (the balls agree there), or
-/// neither bracket holds it (no `back`, or the change-over is further behind; the caller
-/// holds that join to its tolerance). `None` where a station is not solved or the secant's
-/// rounds run out.
+/// [`ChangeOver::From`] where the change-over is `from` itself (the balls agree there), or neither
+/// bracket holds it (no `back`, or the change-over is further behind; the caller holds that join to
+/// its tolerance). `None` where a station is not solved or the secant's rounds run out.
 fn valley_station(
     near: &Blend,
     far: &Blend,
+    s: usize,
     from: &RailKnot,
     far_from: &Station,
     back: Option<f64>,
@@ -1139,19 +1238,31 @@ fn valley_station(
 ) -> Option<ChangeOver> {
     let t0 = from.t();
     let on = |piece: &Blend, t: f64| piece.station_from(t, from.ahead(t - t0)).ok();
-    let apart = far_from.near().centre - from.near().centre;
     let reach = 1.0e-12 * (1.0 + t0.abs());
-    if apart.length() <= reach {
+    if (far_from.near().centre - from.near().centre).length() <= reach {
         return Some(ChangeOver::From);
     }
-    let along = apart.normalized()?.as_vec();
+    let clear = |a: &FeetNear, b: &FeetNear| -> Option<f64> {
+        let normal = (b.centre - *b.feet.get(s)?).normalized()?.as_vec();
+        Some((a.centre - b.centre).dot(normal))
+    };
+    let at = |t: f64| -> Option<((Station, Station), f64)> {
+        let (a, b) = (on(near, t)?, on(far, t)?);
+        let d = clear(&a.near(), &b.near())?;
+        Some(((a, b), d))
+    };
+    let d0 = clear(&from.near(), &far_from.near())?;
+    if d0 == 0.0 {
+        return Some(ChangeOver::From);
+    }
+    // signed so `from` reads below 0, as the secant's bracket wants
+    let sign = -d0.signum();
     let sep = |t: f64| -> Result<((Station, Station), f64), RailError> {
-        let none = || RailError::KnotLine {
-            t: [t0.min(t1), t0.max(t1)],
-        };
-        let a = on(near, t).ok_or_else(none)?;
-        let b = on(far, t).ok_or_else(none)?;
-        Ok(((a, b), -(b.near().centre - a.near().centre).dot(along)))
+        at(t)
+            .map(|(st, d)| (st, sign * d))
+            .ok_or_else(|| RailError::KnotLine {
+                t: [t0.min(t1), t0.max(t1)],
+            })
     };
     let (_, g1) = sep(t1).ok()?;
     let end = if g1 > 0.0 {
@@ -1166,7 +1277,7 @@ fn valley_station(
         }
         (tb, gb)
     };
-    let (t, (a, b)) = secant(&sep, [t0, end.0], [-apart.length(), end.1], reach)?;
+    let (t, (a, b)) = secant(&sep, [t0, end.0], [sign * d0, end.1], reach)?;
     Some(ChangeOver::At(t, Box::new([a, b])))
 }
 
@@ -1189,6 +1300,18 @@ fn secant<S>(
     g: [f64; 2],
     reach: f64,
 ) -> Option<(f64, S)> {
+    secant_until(solve, t, g, |_, gx| gx.abs() <= reach)
+}
+
+/// [`secant`] stopping where `done` holds of a round's station and its signed distance: the
+/// pin's residual with the foot on the line in model units too (t2 1218zzCA,
+/// [`Blend::rail_joint_sampled`]), the same 60 rounds.
+fn secant_until<S>(
+    solve: &impl Fn(f64) -> Result<(S, f64), RailError>,
+    t: [f64; 2],
+    g: [f64; 2],
+    done: impl Fn(&S, f64) -> bool,
+) -> Option<(f64, S)> {
     let ([mut a, mut b], [mut ga, mut gb]) = (t, g);
     for _ in 0..60 {
         let mut x = a - ga * (b - a) / (gb - ga);
@@ -1196,7 +1319,7 @@ fn secant<S>(
             x = 0.5 * (a + b);
         }
         let (st, gx) = solve(x).ok()?;
-        if gx.abs() <= reach {
+        if done(&st, gx) {
             return Some((x, st));
         }
         if gx < 0.0 {

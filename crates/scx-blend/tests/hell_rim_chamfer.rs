@@ -320,18 +320,22 @@ fn e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot() {
 /// Fillet5's first pick (Brett's hell.sc): E136, the inner-loop edge on ruling D59's F20.
 const E136_PICK: [f64; 3] = [-20.839, -7.843, 13.970];
 
-/// Row PF5338 s3: E136 alone at 6.1 under `Proofs::Sample`, refused `Stalled`. On the edge's
-/// planes its march met the valley at t 29.4596 and five more at t 16.106 to 15.555, each a
-/// change-over to the ball's lune ([`scx_surface::blend::ValleyLune`], covered by
-/// `valley_lune.rs`), and stalled past them. Row PF5581: E136 is a spline whose knots of full
-/// multiplicity turn it by more than the tolerance over the ball's centre distance (6.66 off
-/// the edge, tol 5e-6), so its stations' feet jump there and the run takes the centre curve's
-/// route, where the march stalls (t 31.6395 on 12-18) before the first valley: still refused,
-/// `Stalled`, as before (the pin cannot run D59's F20). As row PF5622 asks, the stall is
-/// asserted by its order (before the valley at 29.4596), not its point.
+/// Row PF5338 s3: E136 alone at 6.1 under `Proofs::Sample`. Row PF5581: E136 is a spline whose
+/// knots of full multiplicity turn it by more than the tolerance over the ball's centre distance
+/// (6.66 off the edge, tol 5e-6), so its stations' feet jump there and the run takes the centre
+/// curve's route (the pin cannot run D59's F20). Marching up it meets the chamfer's knot line at
+/// t 29.59093, where the far piece's foot reaches the line with the near piece's still 0.0313
+/// short of it on its own side: the far foot crossed first, a valley. t2 1218zzCA: each piece's
+/// knot is its own station (before, the far station was copied into both and the join, feet
+/// 0.0313 and centres 1.5e-4 apart, went unchecked; the march then stalled at 31.6395). No
+/// change-over with each foot on its own side is bracketed on the step (the near ball stands
+/// into the far ball's tangent plane at both the march's knot, 4.1e-4, and the near foot's
+/// crossing, 1.2e-4), so the joint is the two stations, past the tolerance: refused by the
+/// pin's Defect, typed (`KnotLine`).
 #[test]
-fn e136_is_refused_stalled_on_its_centre_curve() {
+fn e136_is_refused_at_its_valley_on_its_centre_curve() {
     use scx_blend::{InsertError, PlanError, TraceError};
+    use scx_surface::blend::RailError;
     let b = f20(&before_f20());
     let ask = BlendAsk {
         edges: vec![edge_near(&b, E136_PICK)],
@@ -346,11 +350,15 @@ fn e136_is_refused_stalled_on_its_centre_curve() {
     match blend_with(&b, &[ask], &BlendOptions::default(), &mut cx) {
         Ok(_) => panic!("E136 built"),
         Err(InsertError::Plan(PlanError::Trace {
-            cause: TraceError::Stalled { edge, t, .. },
+            cause:
+                TraceError::Rail {
+                    edge,
+                    cause: RailError::KnotLine { t },
+                },
             ..
         })) => {
             assert_eq!(edge, EdgeId::from_raw(136));
-            assert!(t > 29.4596, "{t}");
+            assert!((t[0] - 29.590_93).abs() < 1e-5 && t[0] == t[1], "{t:?}");
         }
         Err(e) => panic!("{e} {e:?}"),
     }
