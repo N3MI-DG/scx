@@ -929,6 +929,33 @@ fn two_caps_turn_together_across_the_same_bore_walls() {
     }
 }
 
+/// Caps already tilted 50 degrees, turned back through level to -50: the old and new rims'
+/// planes are 100 degrees apart, so their normals point against each other, yet both rims
+/// still run the same way round each bore's axis. Each turn keeps the planes 8 apart, so the
+/// plate is 8 / cos(50 degrees) tall along every vertical line of its footprint.
+#[test]
+fn tilted_caps_turned_back_past_square_keep_their_winding() {
+    let m = two_holes();
+    let caps = [m.faces.start, m.faces.end];
+    let turn = |angle: f64| Motion::Rotate {
+        point: Point3::new(20.0, 15.0, 4.0),
+        axis: unit(0.0, 1.0, 0.0),
+        angle,
+    };
+    let want = 8.0 / scx_num::fmath::cos(50.0 * DEG) * (40.0 * 30.0 - 18.0 * PI);
+    for (first, then) in [(50.0, -100.0), (-50.0, 100.0)] {
+        let tilted = moved(&m.body, &caps, turn(first * DEG), want);
+        let done = moved(&tilted.body, &caps, turn(then * DEG), want);
+        let full = with_cx(|cx| scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap());
+        assert!(full.is_clean() && full.class == Class::Solid);
+        let reverse = mv(&tilted.body, &[caps[1], caps[0]], turn(then * DEG)).unwrap();
+        assert_eq!(
+            scx_record::encode(&done.body).unwrap(),
+            scx_record::encode(&reverse.body).unwrap()
+        );
+    }
+}
+
 #[test]
 fn holes_widened_until_they_overlap_merge_into_one_hole() {
     // Each hole's wall offset 3 into the plate is an r 6 bore; 10 apart, they overlap in a
