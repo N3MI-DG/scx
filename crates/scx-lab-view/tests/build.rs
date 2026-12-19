@@ -30,7 +30,7 @@ fn built(name: &str, point: Point, mode: Mode) -> (scx_lab::run::ModeReport, Sce
     let b = show(&Request {
         seq: 1,
         case: index(name),
-        source: source(name),
+        source: source(name).into(),
         point,
         mode,
     });
@@ -116,7 +116,7 @@ fn a_point_the_script_refuses_is_reported_and_nothing_is_drawn() {
     let b = show(&Request {
         seq: 2,
         case: index("sphere_box_fillet"),
-        source: source("sphere_box_fillet"),
+        source: source("sphere_box_fillet").into(),
         point: p,
         mode: Mode::Sample,
     });
@@ -385,7 +385,7 @@ fn the_build_workers_answer_is_the_scene_as_built() {
         let direct = show(&Request {
             seq: 3,
             case: index(name),
-            source: source(name),
+            source: source(name).into(),
             point: Point::new(),
             mode: Mode::Sample,
         });

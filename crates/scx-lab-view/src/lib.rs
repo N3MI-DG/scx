@@ -15,9 +15,20 @@ pub mod link;
 pub mod pin;
 pub mod render;
 pub mod scene;
+pub mod server;
 pub mod wire;
 
 include!(concat!(env!("OUT_DIR"), "/cases.rs"));
+
+/// A case offered: its name and script, shared (a server's list is replaced on each connect,
+/// never kept for the life of the program).
+pub type Offered = (std::sync::Arc<str>, std::sync::Arc<str>);
+
+/// [`cases`] as cases offered.
+#[must_use]
+pub fn offered() -> Vec<Offered> {
+    cases().iter().map(|&(n, s)| (n.into(), s.into())).collect()
+}
 
 /// The largest case script read from a cases folder.
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,8 +36,9 @@ const MOST: u64 = 1 << 20;
 
 /// The cases the viewer offers, by name. In the browser: the bundled ones ([`CASES`]).
 /// Natively: the bundled ones and the `.rhai` scripts of a cases folder (`SCX_LAB_CASES`, else
-/// `cases` beside the program: the Windows zip's), read once at start, a folder's script
-/// replacing the bundled one of its name. Brett adds or edits a case there and restarts.
+/// `cases` beside the program, if there is one), read once at start, a folder's script
+/// replacing the bundled one of its name. Connected to a lab server, the viewer offers the
+/// server's cases instead ([`crate::server`]).
 #[must_use]
 pub fn cases() -> &'static [(&'static str, &'static str)] {
     #[cfg(not(target_arch = "wasm32"))]
