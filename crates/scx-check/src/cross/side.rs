@@ -22,6 +22,20 @@
 //! `t_1` is `a` plus twice `(R prod)^(1/p)`, and `N_p(t_1) > R` is checked in outward
 //! interval arithmetic; `R = 0` (no row below the plane, the exact case) gives the side.
 //!
+//! **Fewer near rows** (row `PF5876`: a setback corner's patch tangent to the top of a block
+//! along its rim row, its tangent row on the plane to rounding). The split need not be at
+//! row `p`: for any `q <= p` whose rows `k >= q` all clear the plane (at least `H_min`) and
+//! whose rows `k < q` dip at most `H_neg`, the same sum gives `F_q(t) <= R` with
+//! `F_q = sum_{k >= q} N_k`, which does not decrease either
+//! (`F_q' = p N_{q, p-1} / (T_{q+p} - T_q) >= 0`). Where only the rim row and the tangent row
+//! lie on the plane (`q = 2`) and they dip by rounding alone, `F_q` grows as `(t - a)^q`, not
+//! `(t - a)^p`: on the quartic patch the reach goes from about `R^(1/4)`, past the allowance
+//! (the pair was asked and refused `Unresolved` along the tangent joint), to about `R^(1/2)`,
+//! far under it. Every `q` from the least that clears up to `p` is read, each `t_1` checked
+//! by evaluating the basis at it in outward interval arithmetic (Cox-de Boor,
+//! [`first_span_basis`]), and the narrowest strip is kept; `q = p` is read as before, so no
+//! pair it decided changes.
+//!
 //! **Within the allowance.** A point of the face at parameter `t < t_1` reaches the face's
 //! boundary along the iso-line to the domain's side within `t_1 - a` in parameter (the
 //! face lies in the domain, so the side's point, if in the face, is on its boundary), so
@@ -464,21 +478,24 @@ fn within(
         let x = heights.get(i * cols + j).copied()?;
         Some(if way > 0.0 { x } else { Ivl::new(-x.hi, -x.lo) })
     };
-    let mut h_min = f64::INFINITY;
-    for k in p..count {
+    // Each row's least height bound, rows counted from the side.
+    let mut lows = Vec::with_capacity(count);
+    for k in 0..count {
+        let mut low = f64::INFINITY;
         for j in 0..across {
             let lo = height(k, j)?.lo;
-            if lo.is_nan() || lo <= 0.0 {
+            if lo.is_nan() {
                 return None;
             }
-            h_min = h_min.min(lo);
+            low = low.min(lo);
         }
+        lows.push(low);
     }
-    let mut h_neg = 0.0f64;
-    for k in 0..p {
-        for j in 0..across {
-            h_neg = h_neg.max(-height(k, j)?.lo);
-        }
+    // The least split `q` whose far rows all clear the plane (module doc, "Fewer near
+    // rows"): none past `p`, as before.
+    let q_least = lows.iter().rposition(|&lo| lo <= 0.0).map_or(0, |k| k + 1);
+    if q_least > p {
+        return None;
     }
     // The knots read from the side: mirrored for the high end (exact).
     let mirrored;
@@ -488,21 +505,39 @@ fn within(
     } else {
         kv
     };
-    // The other face beyond the plane but for `extra` (module doc, "Beyond a rim's plane"):
-    // read as rows that much nearer and deeper. 0 against a plane face, which leaves both as
-    // they are.
-    let (h_min, h_neg) = if extra > 0.0 {
-        (
-            Ivl::from(h_min).sub_ulp(Ivl::from(extra)).lo,
-            Ivl::from(h_neg).add_ulp(Ivl::from(extra)).hi,
-        )
-    } else {
-        (h_min, h_neg)
-    };
-    if h_min.is_nan() || h_min <= 0.0 {
-        return None;
+    // Each split from the least up to `p`, the narrowest strip kept (module doc, "Fewer
+    // near rows"); `q = p` is read as before.
+    let mut best: Option<(f64, f64, f64)> = None;
+    for q in q_least..=p {
+        let (far, near) = (lows.get(q..)?, lows.get(..q)?);
+        let h_min = far.iter().copied().fold(f64::INFINITY, f64::min);
+        let h_neg = near.iter().fold(0.0f64, |m, &lo| m.max(-lo));
+        // The other face beyond the plane but for `extra` (module doc, "Beyond a rim's
+        // plane"): read as rows that much nearer and deeper. 0 against a plane face, which
+        // leaves both as they are.
+        let (h_min, h_neg) = if extra > 0.0 {
+            (
+                Ivl::from(h_min).sub_ulp(Ivl::from(extra)).lo,
+                Ivl::from(h_neg).add_ulp(Ivl::from(extra)).hi,
+            )
+        } else {
+            (h_min, h_neg)
+        };
+        if h_min.is_nan() || h_min <= 0.0 {
+            continue;
+        }
+        let got = if q == p {
+            reach(knots.knots(), p, h_min, h_neg)
+        } else {
+            reach_fewer(knots.knots(), p, q, h_min, h_neg)
+        };
+        if let Some(got) = got
+            && best.is_none_or(|b| got.2 < b.2)
+        {
+            best = Some(got);
+        }
     }
-    let (a, t1, width) = reach(knots.knots(), p, h_min, h_neg)?;
+    let (a, t1, width) = best?;
     // The strip `[a, t1]` from the side, in the surface's own parameters.
     let along = if high {
         Extent1d::new(-t1, -a)?
@@ -561,6 +596,73 @@ fn reach(t: &[f64], p: usize, h_min: f64, h_neg: f64) -> Option<(f64, f64, f64)>
         g = g.mul_ulp(x);
     }
     (g.div_ulp(prod).lo > r).then_some((a, t1, x.hi))
+}
+
+/// [`reach`] with the split at row `q < p` (module doc, "Fewer near rows"): `t1` from the
+/// first span's Bernstein form, then `F_q(t1) = sum_{k >= q} N_k(t1) > R` checked on the
+/// basis itself, evaluated at `t1` in outward interval arithmetic. `None` where `q` is 0 or
+/// not under `p`, or `t1` would leave the first span or fails the check.
+fn reach_fewer(t: &[f64], p: usize, q: usize, h_min: f64, h_neg: f64) -> Option<(f64, f64, f64)> {
+    let (a, b) = (*t.get(p)?, *t.get(p + 1)?);
+    if q == 0
+        || q >= p
+        || b.partial_cmp(&a) != Some(core::cmp::Ordering::Greater)
+        || !h_min.is_finite()
+        || !h_neg.is_finite()
+    {
+        return None;
+    }
+    if h_neg == 0.0 {
+        return Some((a, a, 0.0));
+    }
+    let r = Ivl::from(h_neg)
+        .div_ulp(Ivl::from(h_min).add_ulp(Ivl::from(h_neg)))
+        .hi;
+    // On a Bezier span `N_q` is `C(p, q) x^q (1 - x)^(p - q)`, `x = (t - a) / (b - a)`: twice
+    // the `q`-th root of `R / C(p, q)` is the choice of `t1`, which the check below proves or
+    // not (any `t1` it proves serves).
+    let binom = (1..=q).fold(1.0, |c, j| c * (p + 1 - j) as f64 / j as f64);
+    let t1 = a + (b - a) * 2.0 * fmath::powf(r / binom, 1.0 / q as f64);
+    if !(t1 > a && t1 <= b) {
+        return None;
+    }
+    let basis = first_span_basis(t, p, t1)?;
+    let far = basis
+        .get(q..)?
+        .iter()
+        .fold(Ivl::from(0.0), |sum, &n| sum.add_ulp(n));
+    (far.lo > r).then(|| (a, t1, Ivl::from(t1).sub_ulp(Ivl::from(a)).hi))
+}
+
+/// The `p + 1` basis functions of degree `p` that are not zero on the first span
+/// `[t_p, t_{p+1}]` of knots `t`, at `x` in that span, in outward interval arithmetic
+/// (Cox-de Boor's triangle, The NURBS Book A2.2); `None` where a knot is missing or a
+/// denominator is not positive.
+fn first_span_basis(t: &[f64], p: usize, x: f64) -> Option<Vec<Ivl>> {
+    let x = Ivl::from(x);
+    let mut n = vec![Ivl::from(1.0)];
+    for j in 1..=p {
+        let mut next = vec![Ivl::from(0.0); j + 1];
+        for (r, &nr) in n.iter().enumerate() {
+            // Degree `j - 1`'s function `r` on the span is shared out over the knots
+            // `t[p + 1 + r - j]` and `t[p + 1 + r]`.
+            let left = *t.get(p + 1 + r - j)?;
+            let right = *t.get(p + 1 + r)?;
+            let den = Ivl::from(right).sub_ulp(Ivl::from(left));
+            if den.lo <= 0.0 {
+                return None;
+            }
+            let w = nr.div_ulp(den);
+            let (to_r, to_next) = (
+                Ivl::from(right).sub_ulp(x).mul_ulp(w),
+                x.sub_ulp(Ivl::from(left)).mul_ulp(w),
+            );
+            *next.get_mut(r)? = next.get(r)?.add_ulp(to_r);
+            *next.get_mut(r + 1)? = next.get(r + 1)?.add_ulp(to_next);
+        }
+        n = next;
+    }
+    Some(n)
 }
 
 /// Each control's homogeneous height over the plane, `(w P - w O) . z` (`(P - O) . z` where
@@ -781,6 +883,79 @@ mod tests {
         let (a, t1, width) = reach_of(e);
         assert_eq!(a, 0.0);
         assert!(t1 > e.sqrt() && t1 * t1 > e && width >= t1, "{t1} {width}");
+    }
+
+    /// A quartic patch (rows along `v` at `y = 0..4`) whose rim row and tangent row sit `e`
+    /// below the floor and whose other rows clear it (row PF5876's setback patch beside the
+    /// top of a block): its height is `-e (B0 + B1) + 0.5 B2 + B3 + 2 B4`, zero at `v` about
+    /// `sqrt(e / 3)`, where `|S_v| >= 4`. Split at row 2 the reach is about `sqrt(e)`, inside
+    /// the allowance; split at row 4 alone, as before, about `e^(1/4)`, past it.
+    #[test]
+    fn a_quartic_patch_with_two_rows_on_the_floor_meets_it_beside_its_side() {
+        let e = 1e-12;
+        let mut pts = Vec::new();
+        for x in [0.0, 1.0] {
+            for (y, z) in [
+                (0.0, 3.0 - e),
+                (1.0, 3.0 - e),
+                (2.0, 3.5),
+                (3.0, 4.0),
+                (4.0, 5.0),
+            ] {
+                pts.push([x, y, z]);
+            }
+        }
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let quartic = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let kv = KnotVector::new(4, quartic.to_vec()).unwrap();
+        let n = NurbsSurface::new(ku, kv, Net::new(2, 5, pts).unwrap(), None).unwrap();
+        let Surface::Plane(p) = floor() else {
+            unreachable!()
+        };
+        let h = heights(at(&p), &n).unwrap();
+        let side = Side {
+            way: 1.0,
+            axis: ParamAxis::V,
+            high: false,
+        };
+        let s = Surface::Nurbs(Arc::new(n.clone()));
+        let (reach_got, strip) = within(&s, &n, &h, side, 0.0).unwrap();
+        assert!(strip.y_min() == 0.0 && strip.y_max() > 0.0, "{strip:?}");
+        let truth = 4.0 * (e / 3.0).sqrt();
+        assert!(reach_got >= truth, "{reach_got} < {truth}");
+        assert!(reach_got < 1e-5, "{reach_got}");
+        assert!(meets(&floor(), &s));
+        assert!(meets(&s, &floor()));
+        // Split at row 4 alone (the one row past the degree's): the strip in parameter is
+        // past the allowance at the patch's least speed.
+        let (_, _, width) = reach(&quartic, 4, 2.0, e).unwrap();
+        assert!(4.0 * width > ALLOWED, "{width}");
+    }
+
+    /// The basis on the first span sums to one, and on a Bezier span is Bernstein's.
+    #[test]
+    fn the_first_span_basis_is_bernstein_on_a_bezier_span() {
+        let quartic = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let x = 0.3f64;
+        let n = first_span_basis(&quartic, 4, x).unwrap();
+        let sum = n.iter().fold(Ivl::from(0.0), |s, &v| s.add_ulp(v));
+        assert!(sum.lo <= 1.0 && sum.hi >= 1.0, "{sum:?}");
+        let binom = [1.0, 4.0, 6.0, 4.0, 1.0];
+        for (k, (v, c)) in n.iter().zip(binom).enumerate() {
+            let want = c * fmath::powi(x, k as i32) * fmath::powi(1.0 - x, 4 - k as i32);
+            assert!(
+                (v.lo - want).abs() < 1e-15 && v.lo <= v.hi,
+                "{k} {v:?} {want}"
+            );
+        }
+        // Two spans: the first span's functions still sum to one.
+        let two = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+        let m = first_span_basis(&two, 2, 0.2).unwrap();
+        let sum = m.iter().fold(Ivl::from(0.0), |s, &v| s.add_ulp(v));
+        assert!(
+            sum.lo <= 1.0 && sum.hi >= 1.0 && sum.hi - sum.lo < 1e-14,
+            "{sum:?}"
+        );
     }
 
     fn reach_of(e: f64) -> (f64, f64, f64) {
