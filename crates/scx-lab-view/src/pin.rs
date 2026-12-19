@@ -331,16 +331,24 @@ fn measure(x: Option<f64>, digits: usize) -> String {
     x.map_or_else(|| "-".to_string(), |v| format!("{v:.digits$}"))
 }
 
-/// Two measures as text: six decimals, more where they differ but would read the same.
+/// Two measures as text: six decimals, more where they differ but would read the same, and
+/// in scientific notation where even 17 decimals read the same (tiny values).
 fn measures(x: Option<f64>, y: Option<f64>, differs: bool) -> (String, String) {
-    let mut digits = 6;
-    loop {
+    for digits in 6..=17 {
         let (a, b) = (measure(x, digits), measure(y, digits));
-        if !differs || a != b || digits >= 17 {
+        if !differs || a != b {
             return (a, b);
         }
-        digits += 1;
     }
+    let sci = |v: Option<f64>, d: usize| v.map_or_else(|| "-".to_string(), |v| format!("{v:.d$e}"));
+    let mut out = (sci(x, 6), sci(y, 6));
+    for digits in 6..=17 {
+        out = (sci(x, digits), sci(y, digits));
+        if out.0 != out.1 {
+            break;
+        }
+    }
+    out
 }
 
 fn kinds(m: &BTreeMap<String, usize>) -> String {
@@ -444,10 +452,28 @@ pub fn arguments(point: &Point, mode: Mode) -> Vec<String> {
     a
 }
 
-/// The server's address for the case `name` at `point` under `mode` (the browser's).
+/// The mark of a case script the server checks its own copy against: FNV-1a 64 of its bytes,
+/// carriage returns left out (a script saved on Windows is the same script), as 16 hex digits.
 #[must_use]
-pub fn query(name: &str, point: &Point, mode: Mode) -> String {
-    let mut q = format!("pin?case={}&mode={}", enc(name), mode.name());
+pub fn script_mark(source: &str) -> String {
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    for b in source.bytes().filter(|b| *b != b'\r') {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    format!("{h:016x}")
+}
+
+/// The server's address, relative to its root, for the case `name` (script `source`) at
+/// `point` under `mode`. The server answers only for its own copy of the script (412
+/// otherwise): a page left open across a publish never gets another script's comparison.
+#[must_use]
+pub fn query(name: &str, source: &str, point: &Point, mode: Mode) -> String {
+    let mut q = format!(
+        "pin?case={}&mode={}&src={}",
+        enc(name),
+        mode.name(),
+        script_mark(source)
+    );
     for (k, v) in point {
         let v = match v {
             Value::Num(x) => x.to_string(),
@@ -643,8 +669,7 @@ impl PinRunner {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = source;
-            let url = query(name, point, mode);
+            let url = query(name, source, point, mode);
             let inbox = self.receive.clone();
             let wake = self.wake.clone();
             wasm_bindgen_futures::spawn_local(async move {
@@ -745,9 +770,15 @@ mod tests {
             ["cross=a b", "r=0.25", "--mode", "sample", "--bodies"]
         );
         assert_eq!(
-            query("box_case", &p, Mode::Prove),
-            "pin?case=box_case&mode=prove&cross=a%20b&r=0.25"
+            query("box_case", "x\r\n", &p, Mode::Prove),
+            format!(
+                "pin?case=box_case&mode=prove&src={}&cross=a%20b&r=0.25",
+                script_mark("x\n")
+            )
         );
+        // FNV-1a 64 of nothing and of "a" (the server's script_mark gives the same)
+        assert_eq!(script_mark(""), "cbf29ce484222325");
+        assert_eq!(script_mark("a"), "af63dc4c8601ec8c");
     }
 
     fn a_side() -> Box<Side> {
@@ -821,6 +852,20 @@ mod tests {
         let v = r.iter().find(|r| r.what == "volume").expect("a volume row");
         assert!(v.differs);
         assert_eq!((v.scx.as_str(), v.pin.as_str()), ("1.0000004", "1.0000002"));
+        // apart, but the same even at 17 decimals: scientific notation
+        let line = line
+            .replace("1.0000002", "1e-20")
+            .replace("1.0000004", "2e-20");
+        let s = side_of(&line).expect("reads");
+        let v = rows(&s)
+            .into_iter()
+            .find(|r| r.what == "volume")
+            .expect("a volume row");
+        assert!(v.differs);
+        assert_eq!(
+            (v.scx.as_str(), v.pin.as_str()),
+            ("2.000000e-20", "1.000000e-20")
+        );
         assert_eq!(s.scx_edges, ["e3"]);
         assert_eq!(s.scx_unresolved, ["e4"]);
     }
