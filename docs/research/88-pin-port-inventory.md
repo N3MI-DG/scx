@@ -139475,3 +139475,28 @@ The STEP cut ball whose sphere face has a slit beside its rim (#34295), reworked
 - `drop_slit` takes the batched edge set and charges edges, by-ends, loop uses and vertices to the budget; `BuildError::Exhausted` (new, kind Exhausted) carries a spent budget, `Cancelled` a stop.
 - Tests: `a_cut_ball_whose_rim_winds_round_the_sphere_axis_leaves_its_slit_out` (`[2.25, 2.95]` ball, `[0.2, 0.4]` and `[-0.3, 0.4]` cap; 3 edges/2 vertices, one SlitDropped of 1 edge) and `a_cut_ball_keeps_its_seam_and_leaves_out_a_slit_beside_it` (sc, cs, Sc; 4 edges/3 vertices, seam kept, one SlitDropped of 1 edge; plus the meridian across the rim, sc and Sc).
 - 1218zzEN: the `twice` exit (a seam already in a rim loop: an edge used twice outside the slits) and the lift-failure exit of `seam_face` now drop the eligible inner slits and seam the face again, its seam kept; the pin's `drop_inner_slits` treats each loop alone. Test `a_cut_ball_cap_whose_rim_loop_holds_its_seam_leaves_a_slit_beside_it_out` (t2's fixture: rim, then a meridian to the pole at (5, 0, 0) and back; 52 pi/3, 36 pi, (2,3,2,1,1,1), one SlitDropped of one edge on #33 only with the slit). No fixture reaches the lift exit with an inner slit (audited, cleanup added). `inner` is searched by binary search; `seam_slit_outer` partitions loops in one pass.
+
+## PF5753 slice 2 as built (12-19, area-forms-pull-2): the limit surface's cells (form_limit, #32523)
+
+- Port of the pin's `form_limit` (solidcore-forms, #32523) into `scx_forms_model::cells`, whole: a face's
+  `Cell` (its regular bicubic patch, or its ring as a cage of its own), the hull points, `bend`, `centre`, `split`
+  (a patch's halves by de Casteljau, a ring's face's children), `patch_bends`, the rounding bounds
+  (`gamma` from `scx_num::certified`, `HALVING_UNDERFLOW`, the step's 512 roundings), `Cage::placed`, `Place`,
+  `Cut` and `Weights` (a place's shares of the controls, with the cancel check between passes).
+- scx shape: no second cage or links type. The pin's `ControlCage` is scx's `Cage` with the coordinate rounding
+  bound passed beside it (`error`); its `Links` are `model::Incidence`, now public, with `around` (the faces at
+  each control) and the pin's `ring_points`, `moved_faces` and `parts`. `Cage::incidence` now also refuses a cage
+  past the step's caps (`TooLarge`), a control not finite and a sharpness outside `0..=10` (the pin's `links`);
+  `Cage::refine` refused all three already, in `step_points`, so only the refusal's wording moves. `refine_with`
+  (refine over a given incidence, the pin's `step(links)`) and `stepped` (the pin's) are crate-internal.
+- A ring's creases are read from the incidence's edges (the pin reads them from the cage for a ring and from the
+  links for a patch); with an incidence as new as the cage, the same sharpness either way.
+- The cubic halving is the pin kernel's `eval::query::halves` for four points, ported here (halve, then add). scx's
+  others are not the same operation: `scx_surface` halves homogeneous nets adding before halving, `scx_algo`
+  halves scalar Bernstein functions, `scx_sheetmetal::cross::split` is private and lerps.
+- Tests: the pin's 11 inline tests (`cells::tests`), every expected value the pin's; one new,
+  `an_incidence_reads_rings_moved_faces_and_parts` (the pin tests those three only through form_clearance).
+- sampled: none (every bound is a proved rounding bound; `bend` only steers). retries: none. slow-downs: none
+  (new code no scx op calls yet; `Cage::incidence` checks finite controls and sharpness once more, O(controls +
+  creases), before the step that checked them already).
+- pin-shape: the cell's two shapes and the one-split-at-a-time API are the pin's.

@@ -9,7 +9,9 @@
 //! - [`model`]: the editable cage, [`Cage`] (controls, faces, [`Crease`]s with sharpness,
 //!   [`Corner`]s, pins, seams, a [`Symmetry`]), and its refinement by level;
 //! - [`limit`]: every control's [`LimitPoint`] (position, tangents, normal) by the standard
-//!   Catmull–Clark limit stencils, with creases, corners and boundaries.
+//!   Catmull–Clark limit stencils, with creases, corners and boundaries;
+//! - [`cells`]: the limit surface as [`cells::Cell`]s whose control points' hulls enclose it,
+//!   split one at a time, and the weights of places on it (what a clearance proof is made on).
 //!
 //! Every type is plain data with public fields: no serde and no `Display` (docs/07 §11).
 //! scx-forms re-exports these modules, so `scx_forms::cage` and `scx_forms::subdivision` paths
@@ -18,6 +20,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod cage;
+pub mod cells;
 mod error;
 pub mod limit;
 pub mod model;
@@ -25,7 +28,7 @@ pub mod subdivision;
 
 pub use error::{CageError, Result};
 pub use limit::{LimitPoint, LimitRule};
-pub use model::{Cage, Corner, Crease, PERMANENT, Symmetry};
+pub use model::{Cage, Corner, Crease, Incidence, PERMANENT, Symmetry};
 
 use scx_num::vector3d::Vec3;
 

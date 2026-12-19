@@ -42592,45 +42592,45 @@ solidcore::form_clearance::diagonal	solidcore-forms	form_clearance.rs	616	4	num	
 solidcore::form_clearance::about	solidcore-forms	form_clearance.rs	622	10	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore::form_clearance::common_origin	solidcore-forms	form_clearance.rs	634	13	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore::form_clearance::clearance	solidcore-forms	form_clearance.rs	656	87	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::bad	solidcore-forms	form_limit.rs	35	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::sharpnesses_checked	solidcore-forms	form_limit.rs	40	6	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Links::touching	solidcore-forms	form_limit.rs	74	4	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Links::ring_points	solidcore-forms	form_limit.rs	81	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Links::moved_faces	solidcore-forms	form_limit.rs	87	4	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Links::parts	solidcore-forms	form_limit.rs	94	23	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::key	solidcore-forms	form_limit.rs	119	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::largest	solidcore-forms	form_limit.rs	124	4	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::sides	solidcore-forms	form_limit.rs	130	6	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::ControlCage::placed	solidcore-forms	form_limit.rs	141	17	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::ControlCage::corners	solidcore-forms	form_limit.rs	160	4	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::ControlCage::first_child	solidcore-forms	form_limit.rs	167	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::ControlCage::creases_checked	solidcore-forms	form_limit.rs	177	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::ControlCage::links	solidcore-forms	form_limit.rs	187	53	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::ControlCage::stepped	solidcore-forms	form_limit.rs	242	6	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::ControlCage::step	solidcore-forms	form_limit.rs	254	30	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::ControlCage::net	solidcore-forms	form_limit.rs	291	7	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::ControlCage::ring	solidcore-forms	form_limit.rs	304	75	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Cell::of_face	solidcore-forms	form_limit.rs	427	25	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Cell::points	solidcore-forms	form_limit.rs	455	6	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Cell::bend	solidcore-forms	form_limit.rs	466	34	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Cell::centre	solidcore-forms	form_limit.rs	506	14	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Cell::split	solidcore-forms	form_limit.rs	527	38	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::patch_bends	solidcore-forms	form_limit.rs	571	26	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::split_across_u	solidcore-forms	form_limit.rs	600	11	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::halve	solidcore-forms	form_limit.rs	614	11	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::halves	solidcore-forms	form_limit.rs	627	34	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::patch_centre	solidcore-forms	form_limit.rs	663	10	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::limit_of_smooth	solidcore-forms	form_limit.rs	676	27	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::mixed	solidcore-forms	form_limit.rs	736	15	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::spline_weights	solidcore-forms	form_limit.rs	753	9	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Weights::new	solidcore-forms	form_limit.rs	766	7	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Weights::of	solidcore-forms	form_limit.rs	781	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Weights::of_watched	solidcore-forms	form_limit.rs	791	51	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::Weights::ring	solidcore-forms	form_limit.rs	844	63	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::on_net	solidcore-forms	form_limit.rs	910	9	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::unit_triples	solidcore-forms	form_limit.rs	927	13	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::no_such_cut	solidcore-forms	form_limit.rs	942	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_limit::refined_rows	solidcore-forms	form_limit.rs	948	25	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
+solidcore::form_limit::bad	solidcore-forms	form_limit.rs	35	3	num	ported	scx_forms_model::cells::bad	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523): typed CageError::Invalid, op cage::cells
+solidcore::form_limit::sharpnesses_checked	solidcore-forms	form_limit.rs	40	6	num	replaced	scx_forms_model::model::Cage::incidence	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523): the incidence refuses a crease or corner sharpness outside 0..=10; the net re-asks the face corners
+solidcore::form_limit::Links::touching	solidcore-forms	form_limit.rs	74	4	num	ported	scx_forms_model::cells::Incidence::touching	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::Links::ring_points	solidcore-forms	form_limit.rs	81	3	num	ported	scx_forms_model::cells::Incidence::ring_points	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::Links::moved_faces	solidcore-forms	form_limit.rs	87	4	num	ported	scx_forms_model::cells::Incidence::moved_faces	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::Links::parts	solidcore-forms	form_limit.rs	94	23	num	ported	scx_forms_model::cells::Incidence::parts	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::key	solidcore-forms	form_limit.rs	119	3	num	duplicate	scx_forms_model::model::key	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523): one canonical edge key
+solidcore::form_limit::largest	solidcore-forms	form_limit.rs	124	4	num	ported	scx_forms_model::cells::largest	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::sides	solidcore-forms	form_limit.rs	130	6	num	ported	scx_forms_model::cells::sides	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::ControlCage::placed	solidcore-forms	form_limit.rs	141	17	num	ported	scx_forms_model::cells::Cage::placed	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523): returns the cage and its rounding bound
+solidcore::form_limit::ControlCage::corners	solidcore-forms	form_limit.rs	160	4	num	ported	scx_forms_model::cells::corners	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::ControlCage::first_child	solidcore-forms	form_limit.rs	167	3	num	ported	scx_forms_model::cells::first_child	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::ControlCage::creases_checked	solidcore-forms	form_limit.rs	177	3	num	replaced	scx_forms_model::model::Cage::incidence	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523): sharpness range checked where the incidence is made
+solidcore::form_limit::ControlCage::links	solidcore-forms	form_limit.rs	187	53	num	ported	scx_forms_model::model::Cage::incidence	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523): Links are scx Incidence: around added; caps, finite controls and sharpness range checked
+solidcore::form_limit::ControlCage::stepped	solidcore-forms	form_limit.rs	242	6	num	ported	scx_forms_model::model::Cage::stepped	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::ControlCage::step	solidcore-forms	form_limit.rs	254	30	num	ported	scx_forms_model::model::Cage::refine_with	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523): refine over a given incidence; the rounding bound in cells::Cage::step_bounded
+solidcore::form_limit::ControlCage::net	solidcore-forms	form_limit.rs	291	7	num	ported	scx_forms_model::cells::Cage::net	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::ControlCage::ring	solidcore-forms	form_limit.rs	304	75	num	ported	scx_forms_model::cells::Cage::ring	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523): ring creases read from the incidence edges
+solidcore::form_limit::Cell::of_face	solidcore-forms	form_limit.rs	427	25	num	ported	scx_forms_model::cells::Cell::of_face	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::Cell::points	solidcore-forms	form_limit.rs	455	6	num	ported	scx_forms_model::cells::Cell::points	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::Cell::bend	solidcore-forms	form_limit.rs	466	34	num	ported	scx_forms_model::cells::Cell::bend	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::Cell::centre	solidcore-forms	form_limit.rs	506	14	num	ported	scx_forms_model::cells::Cell::centre	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::Cell::split	solidcore-forms	form_limit.rs	527	38	num	ported	scx_forms_model::cells::Cell::split	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::patch_bends	solidcore-forms	form_limit.rs	571	26	num	ported	scx_forms_model::cells::patch_bends	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::split_across_u	solidcore-forms	form_limit.rs	600	11	num	ported	scx_forms_model::cells::split_across_u	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::halve	solidcore-forms	form_limit.rs	614	11	num	ported	scx_forms_model::cells::halve	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523): the pin kernel eval::query::halves for a cubic, halve-then-add
+solidcore::form_limit::halves	solidcore-forms	form_limit.rs	627	34	num	ported	scx_forms_model::cells::halves	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::patch_centre	solidcore-forms	form_limit.rs	663	10	num	ported	scx_forms_model::cells::patch_centre	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::limit_of_smooth	solidcore-forms	form_limit.rs	676	27	num	ported	scx_forms_model::cells::limit_of_smooth	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::mixed	solidcore-forms	form_limit.rs	736	15	num	ported	scx_forms_model::cells::mixed	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::spline_weights	solidcore-forms	form_limit.rs	753	9	num	ported	scx_forms_model::cells::spline_weights	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::Weights::new	solidcore-forms	form_limit.rs	766	7	num	ported	scx_forms_model::cells::Weights::new	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::Weights::of	solidcore-forms	form_limit.rs	781	3	num	ported	scx_forms_model::cells::Weights::of	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::Weights::of_watched	solidcore-forms	form_limit.rs	791	51	num	ported	scx_forms_model::cells::Weights::of_watched	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523): ask returns the caller error type
+solidcore::form_limit::Weights::ring	solidcore-forms	form_limit.rs	844	63	num	ported	scx_forms_model::cells::Weights::ring	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::on_net	solidcore-forms	form_limit.rs	910	9	num	ported	scx_forms_model::cells::on_net	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::unit_triples	solidcore-forms	form_limit.rs	927	13	num	ported	scx_forms_model::cells::unit_triples	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::no_such_cut	solidcore-forms	form_limit.rs	942	3	num	ported	scx_forms_model::cells::no_such_cut	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_limit::refined_rows	solidcore-forms	form_limit.rs	948	25	num	ported	scx_forms_model::cells::refined_rows	JUDGED	PF5753	PF5753 forms-pull slice 2 (12-19): ported at pin a04dce878a (#32523)
 solidcore::form_subdivision::is_sharpness	solidcore-forms	form_subdivision.rs	58	3	num	ported	scx_forms_model::subdivision::is_sharpness	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
 solidcore::form_subdivision::step_faces	solidcore-forms	form_subdivision.rs	368	33	num	ported	scx_forms_model::subdivision::step_faces	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523) (Cage::refine builds its faces with it: one implementation)
 solidcore::form_subdivision::regular_net	solidcore-forms	form_subdivision.rs	479	70	num	ported	scx_forms_model::subdivision::regular_net	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
