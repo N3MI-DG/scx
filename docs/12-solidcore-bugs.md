@@ -277,6 +277,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`seam-split-blend-face`](#seam-split-blend-face): a blend running on across a closed support's seam is split into two faces there, though its surface runs on smoothly.
 
+- [`form-box-shell-loop-gap`](#form-box-shell-loop-gap): a closed form box of six bicubic patches shelled 0.125 in is refused in solidcore (a loop gap not bridged), though the wall is far under the least radius; scx builds it.
 - [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
 - [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
@@ -2585,6 +2586,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - scx: two faces, the pin's volume to 1e-9 (row PF2703, `geom/groups.rs` `paths`, `trace/joined_run.rs`): the members of a group join across a Join on a support's seam too, a NURBS support whose seam the joined run crosses is unrolled there (as for a single link, research 80 `BL45f`) and the run is then the pin's sampled one (`Owed::TraceAtSeam`), and a group that closes on itself is cut at its seam Joins. A procedural support (a revolved spindle's) has no unrolled copy to trace across, so there the pin's split stands (`slot_in_revolved_body.rs`). `open_shaft_flat` becomes 5 faces, 9 edges and 6 vertices at the pin's volumes; tracing on as one face costs more there (SD310).
 - Evidence: `hell_chamfer.rs` `a_chamfer_round_a_rim_split_at_the_walls_seam_is_one_face_across_the_seam`; `open_shaft_flat.rs` (every build); research 88, "chamfer-beyond-pin slice 2 as built". Beyond the pin by the SolidCraft owner's ruling (12-10); SolidCraft's pin-encoding test becomes a Test change.
 - Seen: current pin.
+
+### `form-box-shell-loop-gap`
+
+**A closed form box shelled a thin wall in, far under its least radius of curvature: solidcore refuses it at the gap closer (`LoopGapUncertified`); scx builds the shell (row `PF5794`).**
+
+- Input: SolidCraft's form box (scx-offset `tests/data/form_box.scx.txt`: a 40 mm box cage evaluated to six bicubic patches, 12 creased edges, star-point corners), shelled 0.125 in with no face open; the pin reads scx's STEP of the same body.
+- Truth: the least inward radius of curvature is 1.598375, at the star-point corners (the pin's own `WallFolds.largest`, and scx's fold room), so every face's offset by 0.125 is regular and the shell is a solid: the body less its inner offset, two shells.
+- Pin (a04dce878a, probe of `solidcore_ops::offset::shell`): `OffsetRefused { face: Some(0), why: LoopGapUncertified }` in 0.35 s (`offset_executive/step_gaps.rs::close_loop_gap`); the same at 0.25, 0.5 and 1; `WallFolds` (largest 1.598375) from 2. SolidCraft's adapter offers 0.125 as the hint after the 0.5 refusal.
+- scx (PF5743, PF5792): builds 12 faces, V 457.444980, Solid with no fault in a Full check, under `Proofs::Sample` (and Prove); 0.25 and 0.5 are refused `Join { Crease }` at the first crease met on the implicit offsets, as the pin refuses the loop's gap first.
+- Evidence: scx-offset `form_box_shell::an_eighth_in_builds`, `form_box_shell::a_quarter_and_a_half_in_are_refused_at_the_crease_before_any_fit`, `form_box_shell::two_in_is_refused_at_the_pins_fold_room`.
+- Seen: pin a04dce878a.
 
 ### `wall-fold-largest-overstated`
 

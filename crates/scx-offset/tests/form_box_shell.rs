@@ -8,7 +8,7 @@
 //! pin's order, row PF5792): 0.25 and 0.5 are refused at their first crease without a fit
 //! (before, every face's offset was fitted over its margin-grown Ruled continuation first,
 //! which folds past the star corners: 25 s and 447 s under `Proofs::Sample`). 0.125 builds
-//! (docs/12 `form-box-shell-loop-gap`, row PF5794). No time is asserted: the test runner times
+//! (`bug:form-box-shell-loop-gap`, row PF5794). No time is asserted: the test runner times
 //! each call.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -59,7 +59,7 @@ fn a_quarter_and_a_half_in_are_refused_at_the_crease_before_any_fit() {
 /// check, of the
 /// volume measured when it first built (before row PF5792, on nets fitted over each face's
 /// whole margin): the meets decided on the implicit offsets are the same. The pin kernel
-/// refuses this wall (docs/12 `form-box-shell-loop-gap`).
+/// refuses this wall (`bug:form-box-shell-loop-gap`).
 #[test]
 fn an_eighth_in_builds() {
     let body = shelled(0.125).unwrap();
