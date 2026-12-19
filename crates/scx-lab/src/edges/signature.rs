@@ -67,8 +67,7 @@ struct Side {
 
 fn names(j: Option<&Json>) -> String {
     let mut v: Vec<String> = j
-        .map(Json::items)
-        .unwrap_or_default()
+        .map_or(&[][..], Json::items)
         .iter()
         .map(|x| {
             x.text()

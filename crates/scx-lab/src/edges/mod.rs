@@ -200,7 +200,7 @@ pub fn parse_ctx(text: &str) -> Result<(String, Ctx), String> {
     Ok((name.to_string(), Ctx::List(values)))
 }
 
-/// A small deterministic generator (SplitMix64), the same on every machine.
+/// A small deterministic generator (`SplitMix64`), the same on every machine.
 struct Rng(u64);
 
 impl Rng {
@@ -276,7 +276,7 @@ pub fn contexts(
                         Ctx::List(vs) => vs
                             .get(i * vs.len() / count)
                             .cloned()
-                            .unwrap_or_else(|| Value::Num(0.0)),
+                            .unwrap_or(Value::Num(0.0)),
                     })
                     .collect();
                 for i in (1..col.len()).rev() {

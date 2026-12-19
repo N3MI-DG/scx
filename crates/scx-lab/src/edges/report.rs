@@ -215,10 +215,8 @@ pub fn summarize(lines: Vec<Line>) -> Summary {
             let (ka, kb) = (edge_keys(a), edge_keys(b));
             let all: BTreeSet<&EdgeKey> = ka.keys().chain(kb.keys()).collect();
             let mut note = |sig: &str, f: &mut dyn FnMut(&mut Moves)| {
-                if is_failure(sig) {
-                    if let Some(i) = sigs.get_mut(sig) {
-                        f(i.depends.entry(param.clone()).or_default());
-                    }
+                if let Some(i) = sigs.get_mut(sig).filter(|_| is_failure(sig)) {
+                    f(i.depends.entry(param.clone()).or_default());
                 }
             };
             for k in all {
@@ -311,7 +309,7 @@ impl Summary {
                 i.edges
             );
         }
-        let base = self.lines.first().map(|l| l.point.clone()).unwrap_or_default();
+        let base = self.lines.first().map_or_else(Point::new, |l| l.point.clone());
         let _ = writeln!(o, "\n## Regions along each scan\n");
         for l in &self.lines {
             let rs: Vec<String> = regions(l)
@@ -393,7 +391,7 @@ impl Summary {
             let i = order.iter().position(|o| o.as_str() == s).unwrap_or(0);
             PALETTE.get(i % PALETTE.len()).copied().unwrap_or("#000")
         };
-        let base = self.lines.first().map(|l| l.point.clone()).unwrap_or_default();
+        let base = self.lines.first().map_or_else(Point::new, |l| l.point.clone());
         let (left, width, row) = (250.0_f64, 900.0_f64, 16.0_f64);
         let legend = order.len() as f64 * 15.0 + 20.0;
         let h = 50.0 + self.lines.len() as f64 * row + legend;
@@ -439,7 +437,7 @@ impl Summary {
             }
             y += row;
         }
-        let axis = self.lines.first().map(|l| l.axis.as_str()).unwrap_or("");
+        let axis = self.lines.first().map_or("", |l| l.axis.as_str());
         if let Some(l) = self.lines.first() {
             let (lo, hi) = (
                 l.samples.first().map_or(0.0, |s| s.0),
