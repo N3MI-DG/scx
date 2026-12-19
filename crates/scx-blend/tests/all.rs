@@ -192,6 +192,7 @@ mod notch_across_seam;
 mod notch_ball_zone;
 mod notch_boss_seam;
 mod notch_equal_rounds;
+mod notch_wall_rim;
 mod nurbs_rim_chamfer;
 mod nurbs_support;
 mod nx1_overhang;
