@@ -708,8 +708,8 @@ fn a_valley_joint_passed_by_the_march_is_the_change_over_behind_it() {
     assert!((gap - 2.0 * s * t0).abs() <= 1e-12, "{gap}");
 }
 
-/// Row PF5338: the valley's lune ([`super::ValleyLune`]). At the change-over the ball's centre
-/// is `(0, 1, q)`, `q = sqrt(1 + s^2)`: its foot on the plane, the lune's apex, `(0, 0, q)`,
+/// Row PF5338: the valley's lune ([`super::ValleyLune`]), its joint a valley's
+/// ([`super::JointContact::Valley`]). At the change-over the ball's centre is `(0, 1, q)`, `q = sqrt(1 + s^2)`: its foot on the plane, the lune's apex, `(0, 0, q)`,
 /// and its feet on the pieces `(-+s / q, 1, q - 1 / q)`, so the arcs to them part by the
 /// fold's turn `2 atan(s)` about the axis `-y` and the arc from foot to foot lies in the plane
 /// `y = 1`. The fold's line (`x = z = 0`) is `q` from the centre: the ball misses it by
@@ -719,6 +719,8 @@ fn a_valley_joint_passed_by_the_march_is_the_change_over_behind_it() {
 fn a_valley_lune_is_the_ball_between_its_feet_and_misses_the_fold_by_the_secant() {
     for s in [1e-3, 3.2e-3, 2e-2] {
         let (j, root) = valley_joint(s);
+        // t2 1218zzBI: each foot on its own piece's side of the line
+        assert_eq!(j.contact, super::JointContact::Valley, "{s}");
         let lune = super::ValleyLune::of(&j, 1e-9).unwrap();
         assert!(
             lune.centre.distance(Point3::new(0.0, 1.0, root)) <= 1e-12,
@@ -757,11 +759,24 @@ fn a_valley_lune_is_the_ball_between_its_feet_and_misses_the_fold_by_the_secant(
 }
 
 /// Row PF5338: a ridge's joint is two balls, so it has no lune
-/// ([`a_ridge_joint_is_where_the_near_foot_meets_the_line`]).
+/// ([`a_ridge_joint_is_where_the_near_foot_meets_the_line`]). t2 1218zzBI: however shallow
+/// the ridge and wide the reach: at slope 1e-5 the centres stand `2 s^2 / q` (2e-10) apart
+/// and the far foot `2 s / q` (2e-5) short of the line on its piece's continuation, and the
+/// slope 1e-3's at 5e-6; each is a ridge carrying both crossings (`-+ s / q`).
 #[test]
 fn a_ridge_joint_has_no_lune() {
-    let j = ridge_joint(1e-3);
-    assert_eq!(super::ValleyLune::of(&j, 1e-9), None);
+    for s in [1e-3, 1e-5] {
+        let j = ridge_joint(s);
+        let q = (1.0 + s * s).sqrt();
+        let super::JointContact::Ridge { near, far } = j.contact else {
+            panic!("{s}: {:?}", j.contact);
+        };
+        assert!((near + s / q).abs() <= 1e-12, "{s}: {near}");
+        assert!((far - s / q).abs() <= 1e-12, "{s}: {far}");
+        for reach in [1e-9, 5e-6] {
+            assert_eq!(super::ValleyLune::of(&j, reach), None, "{s} {reach}");
+        }
+    }
 }
 
 /// Row PF5642: the pin traces a fillet over each support's domain grown by half its size at
@@ -930,4 +945,113 @@ fn a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain() {
         assert_eq!(d.min().x, if below { -2.0 } else { 0.0 }, "{d:?}");
         assert_eq!(piece.trace_domains(), whole);
     }
+}
+
+/// t2 1218zzCA: [`valley_joint`]'s round marched from `-0.01`, before the far piece's foot
+/// meets the line (at `-s / q`, the near foot then `2 s / q` short of it): the far foot
+/// crosses first, so the joint is the valley's change-over at `t = 0`, one ball, each foot
+/// `s / q` on its own side, never one station put for both pieces at the far crossing.
+#[test]
+fn a_valley_marched_from_before_its_far_foot_crosses_is_its_change_over() {
+    for s in [1e-3_f64, 1e-5] {
+        let root = (1.0 + s * s).sqrt();
+        let j = valley_joint_from(s, -0.01, None);
+        assert_eq!(j.contact, super::JointContact::Valley, "{s}");
+        assert!(j.t.abs() <= 1e-12, "{s}: {}", j.t);
+        let (near, far) = (j.near_knot.near(), j.far_knot.near());
+        assert_eq!((near.t, far.t), (j.t, j.t));
+        assert!(
+            near.centre.distance(far.centre) <= 1e-12,
+            "{s}: {near:?} {far:?}"
+        );
+        assert!(
+            (near.feet[0].x + s / root).abs() <= 1e-12,
+            "{s}: {:?}",
+            near.feet
+        );
+        assert!(
+            (far.feet[0].x - s / root).abs() <= 1e-12,
+            "{s}: {:?}",
+            far.feet
+        );
+    }
+}
+
+/// t2 1218zzCA: [`ridge_joint`]'s ridge `z = -s |x|` on a degree-2 wall whose `u` knots are
+/// scaled by `h` (the same geometry for every `h`: on `x < 0` the foot is `x = u / h`, on
+/// `x > 0` a quadratic in `u`), marched from `-0.01` to `0.01`. The secant's residual
+/// `1e-12` in `u` reads a foot `1e-12 / h` from the line as on it: at `h = 1e-8` that is
+/// `1e-4`, and the far crossing was placed `1e-5` early, the near foot's station copied in.
+/// Read in model units, each joint is the ridge, its two crossings `-+ s / q`, the near
+/// piece's own foot on the line and the far piece's `2 s / q` short of it.
+#[test]
+fn a_ridge_reads_its_feet_on_the_line_in_model_units_however_its_knots_are_scaled() {
+    for (s, h) in [(4e-6_f64, 1.0), (4e-6, 1e-8), (1e-6, 1.0), (1e-6, 1e-8)] {
+        let q = (1.0 + s * s).sqrt();
+        let j = scaled_ridge_joint(s, h);
+        let super::JointContact::Ridge { near, far } = j.contact else {
+            panic!("{s} {h}: {:?}", j.contact);
+        };
+        assert!((near + s / q).abs() <= 1e-12, "{s} {h}: {near}");
+        assert!((far - s / q).abs() <= 1e-12, "{s} {h}: {far}");
+        assert_eq!(j.t, near, "{s} {h}");
+        let (a, b) = (j.near_knot.near(), j.far_knot.near());
+        assert!(a.feet[0].x.abs() <= 1e-12, "{s} {h}: {:?}", a.feet);
+        assert!(
+            (b.feet[0].x + 2.0 * s / q).abs() <= 1e-12,
+            "{s} {h}: {:?}",
+            b.feet
+        );
+    }
+}
+
+/// [`a_ridge_reads_its_feet_on_the_line_in_model_units_however_its_knots_are_scaled`]'s
+/// joint: x control rows `[-2, -1, 0, 1, 1.5]`, `z = -s |x|` on each, `u` knots
+/// `h [-2, -2, -2, 0, 0, 2, 2, 2]`, seeded at the near foot `u = h (-0.01 + s / q)`.
+fn scaled_ridge_joint(s: f64, h: f64) -> RailJoint {
+    let points = [-2.0, -1.0, 0.0, 1.0, 1.5_f64]
+        .into_iter()
+        .flat_map(|x| [-1.0, 4.0].map(|y| [x, y, -s * x.abs()]))
+        .collect();
+    let ku = KnotVector::new(
+        2,
+        [-2.0, -2.0, -2.0, 0.0, 0.0, 2.0, 2.0, 2.0]
+            .map(|k| h * k)
+            .to_vec(),
+    )
+    .unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let wall = NurbsSurface::new(ku, kv, Net::new(5, 2, points).unwrap(), None).unwrap();
+    let spine = Curve::Line(
+        scx_curve::Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    );
+    let b = blend(
+        [
+            Surface::Nurbs(Arc::new(wall)),
+            plane(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            ),
+        ],
+        spine,
+        1.0,
+    );
+    let line = KnotLine {
+        support: 0,
+        axis: ParamAxis::U,
+        knot: 0.0,
+    };
+    let (t0, q) = (-0.01, (1.0 + s * s).sqrt());
+    let from = b
+        .rail_knot_sampled_from(
+            t0,
+            [Point2::new(h * (t0 + s / q), 0.4), Point2::new(t0, -1.0)],
+            Approach::Above,
+        )
+        .unwrap()
+        .unwrap();
+    b.rail_joint_sampled(line, &from, None, 0.01)
+        .unwrap()
+        .unwrap()
 }
