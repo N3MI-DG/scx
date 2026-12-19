@@ -140312,9 +140312,14 @@ refused every semi-angle at or under 1e-12 (`ConeShape`), so the whole solid was
   wall, two bands, ambiguous layouts), the offset test with t2's offset 100 on r 5 tan 0.06; `about` test
   `a_loops_turns_about_the_axis_are_read_from_its_pieces`; analytic
   `a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored` (t2's three datums, plain and mirrored).
+  Round 3 (zzGZ): each bound curve's heights are enclosed outward from its own data relative to the cone's origin
+  (a line's ends, a circle's or ellipse's centre and in-plane spread, a NURBS curve's control hull within its domain
+  and positive weights; any other curve keeps the cone), never read from `ends_along`'s world points, whose rounded
+  coordinates far from the world's origin lost the height; test `a_band_far_from_the_worlds_origin_keeps_its_taper`
+  (t2's tilted band at z 0 and 1e9, both x hints).
 - sampled: none. retries: none (the reading is decided from the bound before the face is built; `None` keeps the
   cone, no second attempt). slow-downs: not measured (STEP import is not a pin-cost op); added work is per face on a
-  cone only (the bound is built lazily): each edge use's Bezier pieces about the axis (`Perpendicular::pieces`) and one `ends_along` per edge (closed form for lines,
-  circles and ellipses, branch and bound for NURBS). pin-shape: the pin's datum cylinder and deviation ported (decision
+  cone only (the bound is built lazily): each edge use's Bezier pieces about the axis (`Perpendicular::pieces`) and one closed-form height enclosure per edge
+  (a NURBS curve's: its control points). pin-shape: the pin's datum cylinder and deviation ported (decision
   PF5836-1 (a)); its 9-point walk winding test replaced by the resolved turns. forgone: none. splits: none (a zero angle was already its cylinder, deviation 0: the same law at
   its limit). solidcore bugs: `cone-cap-window-read-as-band` (round 2).

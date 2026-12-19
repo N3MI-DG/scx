@@ -11,9 +11,10 @@
 //! frame's `z` the cone's radius is `r + s h`, `s` its slope signed by its sense (its `v` runs
 //! along `z` turned by the sense), so over a face lying clear of the apex its distance from
 //! that cylinder is largest at the face's least or greatest height: each bound curve's
-//! extremes along the axis ([`Curve::ends_along`]). The recorded deviation bounds it
-//! outwards, with the rounding of the stored radius, of the heights and of the extremes,
-//! added to any deviation of the cone from the written surface.
+//! heights along the axis, enclosed outward from the curve's own data relative to the cone's
+//! origin (never from world points, whose rounded coordinates far from the world's origin lose
+//! the height before the subtraction). The recorded deviation bounds it outwards, with the
+//! rounding of the stored radius, added to any deviation of the cone from the written surface.
 //!
 //! A face clear of the apex is one whose loops winding round the axis pair into bands: the
 //! loops' turns about the axis are resolved from their edges' Bezier pieces
@@ -23,8 +24,8 @@
 //! one nappe whose rims are even in number excludes the apex: the regions between rims
 //! alternate, the one past the last rim away from the apex is unbounded, so the one holding
 //! the apex is the face's only for an odd count (a cap, with or without windows in it). Any
-//! other layout, a turn not resolved, a curve with no extremes, or a face reaching the apex
-//! keeps the cone (the pin reads one loop that winds as a cap and takes any face of two or
+//! other layout, a turn not resolved, a curve with no enclosed heights, or a face reaching
+//! the apex keeps the cone (the pin reads one loop that winds as a cap and takes any face of two or
 //! more loops as a band, so a window in a cap passes there: this reads it as the cap it is).
 
 // `!(x <= bound)` is the test that refutes a NaN too.
@@ -33,8 +34,9 @@
 use scx_curve::Curve;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cone, Cylinder};
 
 /// One loop of a face's bound.
@@ -73,18 +75,15 @@ pub(crate) fn cylinder(
     let (o, k) = (frame.origin(), frame.z().as_vec());
     // The radius at height `h` along `k` is `r + s h`.
     let (r, s) = (cone.radius().mm(), cone.slope() * cone.sense().sign());
-    let height = |p: Point3| (p - o).dot(k);
-    // The face's heights, and the largest distance of a point measured from the origin.
-    let (mut lo, mut hi, mut size) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64);
+    // The face's heights, each enclosed outward relative to the origin ([`heights`]).
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut rims: Vec<([f64; 2], i32)> = Vec::new();
     for l in &bound.loops {
         let (curves, turns) = (l.curves.as_ref()?, l.turns?);
         let (mut a, mut b) = (f64::INFINITY, f64::NEG_INFINITY);
         for &(c, over) in curves {
-            for p in c.ends_along(over.min(), over.max(), k)? {
-                let h = height(p);
-                (a, b, size) = (a.min(h), b.max(h), size.max((p - o).length()));
-            }
+            let [x, y] = heights(c, over, o, k)?;
+            (a, b) = (a.min(x), b.max(y));
         }
         (lo, hi) = (lo.min(a), hi.max(b));
         match turns {
@@ -94,10 +93,10 @@ pub(crate) fn cylinder(
         }
     }
     for &p in bound.points.as_ref()? {
-        let h = height(p);
-        (lo, hi, size) = (lo.min(h), hi.max(h), size.max((p - o).length()));
+        let [x, y] = spread(along(p, o, k), 0.0);
+        (lo, hi) = (lo.min(x), hi.max(y));
     }
-    if !(lo <= hi && lo.is_finite() && hi.is_finite() && size.is_finite()) {
+    if !(lo <= hi && lo.is_finite() && hi.is_finite()) {
         return None;
     }
     // The rims pair into bands: apart along the axis and run opposite ways round it in pairs.
@@ -110,14 +109,11 @@ pub(crate) fn cylinder(
     {
         return None;
     }
-    let h0 = height(datum);
-    let radius = r + s * h0;
-    // Rounding: each height `(p - o) . k` (four operations on `size`) and each extreme
-    // (`ends_along`'s 16 eps of a cell, a curve's span: at most twice `size`); each radius
-    // `r + s h` and its difference from `radius` (three operations on their magnitudes).
+    let radius = r + s * along(datum, o, k).0;
+    // Rounding: each radius `r + s h` at the enclosed heights and its difference from
+    // `radius` (three operations on their magnitudes); the heights are already outward.
     let reach = lo.abs().max(hi.abs());
-    let heights = (gamma(4) + 32.0 * f64::EPSILON) * size;
-    let rounding = gamma(3) * (r + s.abs() * reach + radius.abs()) + s.abs() * heights;
+    let rounding = gamma(3) * (r + s.abs() * reach + radius.abs());
     let (at_lo, at_hi) = (r + s * lo, r + s * hi);
     // Clear of the apex: the cone's radius keeps one sign over the face, past rounding.
     if !(radius > 0.0 && at_lo.min(at_hi) > rounding) {
@@ -131,6 +127,91 @@ pub(crate) fn cylinder(
     }
     let cyl = Cylinder::new(frame, Length::from_mm(radius), cone.sense()).ok()?;
     Some((cyl, deviation))
+}
+
+/// `(p - o) . k` and a bound on its rounding: the three differences (each within a unit of
+/// its own magnitude) and the dot product, `gamma(4)` of the sum of the terms' magnitudes.
+/// Relative to the origin, so a point far from the world's origin keeps its height to the
+/// rounding of its distance from the cone's, not of its own coordinates.
+fn along(p: Point3, o: Point3, k: Vec3) -> (f64, f64) {
+    let d = p - o;
+    (d.dot(k), gamma(4) * magnitude(d, k))
+}
+
+/// The sum of the magnitudes of `v . k`'s terms.
+fn magnitude(v: Vec3, k: Vec3) -> f64 {
+    (v.x * k.x).abs() + (v.y * k.y).abs() + (v.z * k.z).abs()
+}
+
+/// An upper bound on `|v . k|`: its value and its dot product's rounding.
+fn reach_along(v: Vec3, k: Vec3) -> f64 {
+    (v.dot(k).abs() + gamma(3) * magnitude(v, k)) * (1.0 + f64::EPSILON)
+}
+
+/// The heights `centre +- (err + amp)`, rounded outward: the two sums and the centre's own
+/// rounding there.
+fn spread((centre, err): (f64, f64), amp: f64) -> [f64; 2] {
+    let w = (err + amp) * (1.0 + gamma(2)) + gamma(2) * centre.abs();
+    [centre - w, centre + w]
+}
+
+/// The heights along `k` over the origin `o` that curve `c` reaches over `over`, enclosed
+/// outward from the curve's own data relative to `o` (the pin's `support_bound`): a line's
+/// two ends, `(a - o) . k + t (d . k)`; a circle's or an ellipse's centre's height and its
+/// whole in-plane spread about `k` (`r |(x . k, y . k)|`, each semi-axis on its own direction),
+/// which holds any arc of it; a NURBS curve's control points' (the curve in their hull), over
+/// an interval within its knots' domain and with every weight positive. `None` for any other
+/// curve, an interval past a NURBS curve's domain or a weight not positive: no bound, and the
+/// cone is kept, as the pin's `f64::MAX`.
+fn heights(c: &Curve, over: Extent1d, o: Point3, k: Vec3) -> Option<[f64; 2]> {
+    let join = |[a, b]: [f64; 2], [x, y]: [f64; 2]| [a.min(x), b.max(y)];
+    let r = match c {
+        Curve::Line(l) => {
+            let (h, e) = along(l.origin(), o, k);
+            let d = l.direction();
+            let (m, em) = (d.dot(k), gamma(3) * magnitude(d, k));
+            let end = |t: f64| {
+                let ht = m * t;
+                let err = e + t.abs() * em + gamma(2) * (h.abs() + ht.abs());
+                spread((h + ht, err), 0.0)
+            };
+            join(end(over.min()), end(over.max()))
+        }
+        Curve::Circle(ci) => {
+            let f = ci.frame();
+            let (x, y) = (
+                reach_along(f.x().as_vec(), k),
+                reach_along(f.y().as_vec(), k),
+            );
+            let amp = ci.radius().mm() * fmath::hypot(x, y) * (1.0 + gamma(3));
+            spread(along(f.origin(), o, k), amp)
+        }
+        Curve::Ellipse(el) => {
+            let f = el.frame();
+            let x = el.semi_x().mm() * reach_along(f.x().as_vec(), k);
+            let y = el.semi_y().mm() * reach_along(f.y().as_vec(), k);
+            let amp = fmath::hypot(x, y) * (1.0 + gamma(3));
+            spread(along(f.origin(), o, k), amp)
+        }
+        Curve::Nurbs(n) => {
+            let d = n.domain();
+            if !(d.min() <= over.min() && over.max() <= d.max()) {
+                return None;
+            }
+            if n.weights()
+                .is_some_and(|w| w.iter().any(|&w| !(w > 0.0 && w.is_finite())))
+            {
+                return None;
+            }
+            let mut r = [f64::INFINITY, f64::NEG_INFINITY];
+            for p in n.points() {
+                r = join(r, spread(along(Point3::new(p[0], p[1], p[2]), o, k), 0.0));
+            }
+            r
+        }
+        _ => return None,
+    };
+    (r[0] <= r[1] && r[0].is_finite() && r[1].is_finite()).then_some(r)
 }
 
 #[cfg(test)]
@@ -491,5 +572,50 @@ mod tests {
             one_loop(vec![(&r0, whole)], 1),
             missing
         ]));
+    }
+
+    /// t2's translated band (zzGZ): a forward cone of radius 5 and tan a 0.0002000000002 on a
+    /// frame tilted in the xz plane, its origin at z `far`, with rims at heights 0 and 5 run
+    /// opposite ways. The taper over the band is 5 tan a = 0.001000000001 mm, past the
+    /// accuracy, so the cone is kept: at `far` 0 and at 1e9, where each rim's world z keeps
+    /// only 1.2e-7 of its height, with the frame's x either way round. The heights are
+    /// enclosed from each circle's centre and axes relative to the cone's origin, never read
+    /// back from its rounded world points.
+    #[test]
+    fn a_band_far_from_the_worlds_origin_keeps_its_taper() {
+        let tan = 0.000_200_000_000_2;
+        let k = Vec3::new(0.6, 0.0, 0.8);
+        for far in [0.0, 1e9] {
+            for x in [Vec3::new(-0.8, 0.0, 0.6), Vec3::new(0.8, 0.0, -0.6)] {
+                let at =
+                    |h: f64| Frame::new(Point3::new(0.6 * h, 0.0, far + 0.8 * h), k, x).unwrap();
+                let c = Cone::new(
+                    at(0.0),
+                    Length::from_mm(5.0),
+                    fmath::atan(tan),
+                    Sense::Forward,
+                )
+                .unwrap();
+                let circle = |h: f64| {
+                    let r = Length::from_mm(5.0 + h * c.slope());
+                    Curve::Circle(Circle::new(at(h), r, Sense::Forward).unwrap())
+                };
+                let (low, high) = (circle(0.0), circle(5.0));
+                let whole = Extent1d::new(0.0, TAU).unwrap();
+                let bound = FaceBound {
+                    loops: vec![
+                        one_loop(vec![(&low, whole)], 1),
+                        one_loop(vec![(&high, whole)], -1),
+                    ],
+                    points: Some(Vec::new()),
+                };
+                let read = cylinder(&c, at(0.0).origin(), &bound, 0.0, 1e-3);
+                assert!(read.is_none(), "{far} {x:?}: {read:?}");
+                // Within an accuracy past the taper the band reads as its cylinder, its bound
+                // at least the taper.
+                let (_, dev) = cylinder(&c, at(0.0).origin(), &bound, 0.0, 2e-3).unwrap();
+                assert!(dev >= 5.0 * c.slope(), "{far} {x:?}: {dev}");
+            }
+        }
     }
 }
