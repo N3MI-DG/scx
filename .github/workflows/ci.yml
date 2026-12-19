@@ -121,6 +121,7 @@ jobs:
         with:
           shared-key: lint
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo metadata --locked --format-version 1 > /dev/null # a stale Cargo.lock (a dependency added without committing the lock) fails here instead of being rewritten by every build (PF5925)
       - run: cargo xtask lint # conflicts, fmt --check, clippy -D warnings, layers, headers (no pin: the derivation records are compared where ../sc-wt/scx-pin is checked out)
       - run: cargo clippy --workspace --all-targets -- -D warnings # every member, difftest too
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' # the lane rules
