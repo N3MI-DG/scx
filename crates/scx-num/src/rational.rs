@@ -785,8 +785,10 @@ impl Rational {
     }
 }
 
-/// Exact power-of-2 scaling in `f64` without `ldexp` (the same on every target).
-fn scale_by_pow2(mut x: f64, mut exp: i64) -> f64 {
+/// `x 2^exp` in `f64` without `ldexp` (the same on every target): exact unless the result
+/// overflows or falls below the normal range (it is then the rounded steps' product).
+#[must_use]
+pub fn scale_by_pow2(mut x: f64, mut exp: i64) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return x;
     }

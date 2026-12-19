@@ -280,6 +280,41 @@ impl<const D: usize> NurbsSurface<D> {
         }
     }
 
+    /// This surface with its homogeneous points `(w P, w)` multiplied by `2^exp`: the same
+    /// surface, its points, knots and periods as they are (row PF5638: a restriction run in
+    /// the normal range). A polynomial surface is returned as it is; `None` where a weight or
+    /// homogeneous coordinate does not scale exactly both ways (past the range, or into the
+    /// subnormal range).
+    #[must_use]
+    pub fn with_weights_scaled(&self, exp: i64) -> Option<Self> {
+        use scx_num::rational::scale_by_pow2;
+        let Some(r) = &self.rational else {
+            return Some(self.clone());
+        };
+        let exact = |x: f64| {
+            let y = scale_by_pow2(x, exp);
+            (y.is_finite() && scale_by_pow2(y, -exp) == x).then_some(y)
+        };
+        let mut fine = true;
+        let mut scale = |x: f64| {
+            exact(x).unwrap_or_else(|| {
+                fine = false;
+                x
+            })
+        };
+        let weights = r.weights.map(|&x| scale(x));
+        let weighted = r.weighted.map(|p| p.map(&mut scale));
+        fine.then(|| {
+            Self::from_valid_parts(
+                self.u.clone(),
+                self.v.clone(),
+                self.points.clone(),
+                Some((weights, weighted)),
+            )
+            .with_periods_of(self.period)
+        })
+    }
+
     /// The proved canal ([`NurbsSurface::canal`]).
     pub(crate) fn canal_cell(&self) -> Option<&crate::canal::Canal> {
         self.canal.as_deref()
