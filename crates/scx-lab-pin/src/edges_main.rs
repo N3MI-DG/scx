@@ -175,7 +175,7 @@ fn lines_of(dir: &Path, prefix: &str) -> Result<Vec<(PathBuf, String)>, String> 
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(prefix) && n.ends_with(".jsonl"))
+                .is_some_and(|n| n.starts_with(prefix) && Path::new(n).extension().is_some_and(|x| x.eq_ignore_ascii_case("jsonl")))
         })
         .collect();
     names.sort();
