@@ -1,0 +1,299 @@
+// Written for solidcorex. Apache-2.0.
+//! What the viewer draws of a body: its display mesh with each triangle's face, its edges'
+//! polylines, and each face's and edge's id and kind; and picking them under the pointer.
+
+use scx_brep::{Brep, EdgeShape};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
+use scx_tess::{MeshTolerance, display_mesh, edge_id, extent, face_id};
+
+/// A face as the viewer lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceInfo {
+    /// The body's id for it (`F7`).
+    pub id: String,
+    /// Its surface's kind ([`scx_lab::run::surface_kind`]).
+    pub kind: &'static str,
+}
+
+/// An edge as the viewer lists and draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeInfo {
+    /// The body's id for it (`E12`).
+    pub id: String,
+    /// Its curve's kind, or `collapsed`.
+    pub kind: &'static str,
+    /// Its display polyline, start to end.
+    pub points: Vec<[f64; 3]>,
+}
+
+/// A body made ready to draw and pick.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Scene {
+    /// The mesh's points.
+    pub positions: Vec<[f64; 3]>,
+    /// The triangles, as point indices, each wound as the mesh winds it.
+    pub triangles: Vec<[u32; 3]>,
+    /// Each triangle's corner normals.
+    pub normals: Vec<[[f64; 3]; 3]>,
+    /// Each triangle's face, an index into [`Scene::faces`].
+    pub face_of: Vec<usize>,
+    /// The faces, in the body's order.
+    pub faces: Vec<FaceInfo>,
+    /// The edges, in the body's order.
+    pub edges: Vec<EdgeInfo>,
+    /// Faces the display mesh left out, with why.
+    pub unmeshed: Vec<String>,
+    /// The bounding box's centre.
+    pub centre: [f64; 3],
+    /// The bounding sphere's radius about the centre (at least a small positive size).
+    pub radius: f64,
+}
+
+/// A curve's kind, as the viewer names it.
+pub const fn curve_kind(c: &Curve) -> &'static str {
+    match c {
+        Curve::Line(_) => "line",
+        Curve::Circle(_) => "circle",
+        Curve::Ellipse(_) => "ellipse",
+        Curve::Parabola(_) => "parabola",
+        Curve::Hyperbola(_) => "hyperbola",
+        Curve::Nurbs(_) => "nurbs",
+        _ => "other",
+    }
+}
+
+impl Scene {
+    /// The display mesh of `body` at the display chord for its size (as SolidCraft's view),
+    /// and its faces and edges.
+    ///
+    /// # Errors
+    ///
+    /// The mesher's refusal of the whole body, as text.
+    pub fn of(body: &Brep) -> Result<Self, String> {
+        let size = extent(body);
+        let tol = MeshTolerance::display_of(size);
+        let spec = tol
+            .spec(size, body.resolution())
+            .map_err(|e| format!("mesh spec: {e:?}"))?;
+        let (mesh, stats) = display_mesh(body, &spec, &mut Budget::unlimited(), &Stop::new())
+            .map_err(|e| format!("display mesh: {e:?}"))?;
+        let faces: Vec<FaceInfo> = body
+            .faces()
+            .map(|f| FaceInfo {
+                id: f.id().to_string(),
+                kind: scx_lab::run::surface_kind(f.surface()),
+            })
+            .collect();
+        let face_slot = |i: scx_tess::FaceIndex| {
+            let id = face_id(i).to_string();
+            faces.iter().position(|f| f.id == id)
+        };
+        let positions: Vec<[f64; 3]> = mesh.positions().iter().map(|p| [p.x, p.y, p.z]).collect();
+        let mut edges: Vec<EdgeInfo> = body
+            .edges()
+            .map(|e| EdgeInfo {
+                id: e.id().to_string(),
+                kind: match &e.geometry().shape {
+                    EdgeShape::Curve { curve, .. } => curve_kind(curve),
+                    EdgeShape::Collapsed => "collapsed",
+                },
+                points: Vec::new(),
+            })
+            .collect();
+        for line in mesh.edges() {
+            let id = edge_id(line.edge).to_string();
+            if let Some(e) = edges.iter_mut().find(|e| e.id == id) {
+                e.points = line
+                    .points
+                    .iter()
+                    .filter_map(|&k| positions.get(k as usize).copied())
+                    .collect();
+            }
+        }
+        let mut triangles = Vec::new();
+        let mut normals = Vec::new();
+        let mut face_of = Vec::new();
+        for ((t, n), f) in mesh
+            .triangles()
+            .iter()
+            .zip(mesh.normals())
+            .zip(mesh.face_of())
+        {
+            let Some(slot) = face_slot(*f) else { continue };
+            triangles.push(*t);
+            normals.push(n.map(|v| [v.x, v.y, v.z]));
+            face_of.push(slot);
+        }
+        let unmeshed = stats
+            .unmeshed
+            .iter()
+            .map(|r| format!("{} not meshed: {:?}", face_id(r.face), r.reason))
+            .collect();
+        let (centre, radius) = bounds(&positions);
+        Ok(Self {
+            positions,
+            triangles,
+            normals,
+            face_of,
+            faces,
+            edges,
+            unmeshed,
+            centre,
+            radius,
+        })
+    }
+
+    /// The triangle's corners.
+    fn corners(&self, t: [u32; 3]) -> Option<[[f64; 3]; 3]> {
+        Some([
+            *self.positions.get(t[0] as usize)?,
+            *self.positions.get(t[1] as usize)?,
+            *self.positions.get(t[2] as usize)?,
+        ])
+    }
+
+    /// The face the ray from `origin` along `dir` meets first, and how far along it.
+    pub fn pick_face(&self, origin: [f64; 3], dir: [f64; 3]) -> Option<(usize, f64)> {
+        let mut best: Option<(usize, f64)> = None;
+        for (t, f) in self.triangles.iter().zip(&self.face_of) {
+            let Some(c) = self.corners(*t) else { continue };
+            if let Some(s) = ray_triangle(origin, dir, c)
+                && best.is_none_or(|(_, b)| s < b)
+            {
+                best = Some((*f, s));
+            }
+        }
+        best
+    }
+
+    /// The edge whose drawn polyline passes nearest `at` on screen, within `reach` pixels,
+    /// where `project` maps a point to the screen (`None` behind the eye).
+    pub fn pick_edge(
+        &self,
+        at: [f64; 2],
+        reach: f64,
+        project: impl Fn([f64; 3]) -> Option<[f64; 2]>,
+    ) -> Option<usize> {
+        let mut best: Option<(usize, f64)> = None;
+        for (i, e) in self.edges.iter().enumerate() {
+            let screen: Vec<Option<[f64; 2]>> = e.points.iter().map(|p| project(*p)).collect();
+            for w in screen.windows(2) {
+                if let [Some(a), Some(b)] = w {
+                    let d = segment_distance(at, *a, *b);
+                    if d <= reach && best.is_none_or(|(_, b)| d < b) {
+                        best = Some((i, d));
+                    }
+                }
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+}
+
+/// The centre of the points' box and the radius of the sphere about it holding them.
+fn bounds(points: &[[f64; 3]]) -> ([f64; 3], f64) {
+    let Some(first) = points.first() else {
+        return ([0.0; 3], 1.0);
+    };
+    let (mut lo, mut hi) = (*first, *first);
+    for p in points {
+        for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(p) {
+            *l = l.min(*x);
+            *h = h.max(*x);
+        }
+    }
+    let c = [
+        (lo[0] + hi[0]) / 2.0,
+        (lo[1] + hi[1]) / 2.0,
+        (lo[2] + hi[2]) / 2.0,
+    ];
+    let r = points
+        .iter()
+        .map(|p| norm(sub(*p, c)))
+        .fold(0.0_f64, f64::max);
+    (c, if r > 1e-9 { r } else { 1.0 })
+}
+
+/// `a - b`.
+pub const fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// `a · b`.
+pub const fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// `a × b`.
+pub const fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// `|a|`.
+pub fn norm(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+
+/// Where the ray meets the triangle, as a multiple of `dir` (Möller–Trumbore), either side.
+fn ray_triangle(o: [f64; 3], d: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> Option<f64> {
+    let e1 = sub(b, a);
+    let e2 = sub(c, a);
+    let p = cross(d, e2);
+    let det = dot(e1, p);
+    if det.abs() < 1e-300 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = sub(o, a);
+    let u = dot(s, p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(d, q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = dot(e2, q) * inv;
+    (t > 0.0).then_some(t)
+}
+
+/// The distance from `p` to the segment `ab`, in the plane.
+fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let ap = [p[0] - a[0], p[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if len2 > 0.0 {
+        ((ap[0] * ab[0] + ap[1] * ab[1]) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let q = [a[0] + t * ab[0] - p[0], a[1] + t * ab[1] - p[1]];
+    (q[0] * q[0] + q[1] * q[1]).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ray_triangle, segment_distance};
+
+    #[test]
+    fn a_ray_meets_a_triangle_inside_and_misses_outside() {
+        let tri = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let hit = ray_triangle([0.25, 0.25, 2.0], [0.0, 0.0, -1.0], tri);
+        assert_eq!(hit, Some(2.0));
+        assert_eq!(ray_triangle([0.75, 0.75, 2.0], [0.0, 0.0, -1.0], tri), None);
+        // behind the origin
+        assert_eq!(ray_triangle([0.25, 0.25, 2.0], [0.0, 0.0, 1.0], tri), None);
+    }
+
+    #[test]
+    fn a_point_is_nearest_a_segment_at_its_foot_or_an_end() {
+        assert_eq!(segment_distance([0.5, 2.0], [0.0, 0.0], [1.0, 0.0]), 2.0);
+        assert_eq!(segment_distance([4.0, 4.0], [0.0, 0.0], [1.0, 0.0]), 5.0);
+    }
+}

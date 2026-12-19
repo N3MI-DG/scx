@@ -1,0 +1,560 @@
+// Written for solidcorex. Apache-2.0.
+//! The viewer's window: the case and its parameters on the left, the body in the middle, the
+//! outcome, findings and the picked face or edge on the right.
+
+use std::sync::Arc;
+
+use eframe::egui_wgpu;
+use egui::{Color32, RichText, Sense};
+use scx_lab::case::{Param, Range};
+use scx_lab::run::ModeReport;
+use scx_lab::{Mode, Point, Value, load};
+
+use crate::CASES;
+use crate::camera::Camera;
+use crate::job::{Built, Request, Runner};
+use crate::render::{self, Geometry};
+use crate::scene::Scene;
+
+/// The surface kinds in the legend's order, with their colours (sRGB).
+pub const KINDS: [(&str, [u8; 3]); 8] = [
+    ("plane", [158, 168, 189]),
+    ("cylinder", [89, 166, 102]),
+    ("cone", [230, 140, 51]),
+    ("sphere", [140, 102, 199]),
+    ("torus", [51, 166, 179]),
+    ("nurbs", [217, 89, 115]),
+    ("procedural", [230, 204, 64]),
+    ("other", [128, 128, 128]),
+];
+
+/// The colour of a surface kind.
+pub fn kind_colour(kind: &str) -> [u8; 3] {
+    KINDS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or([128, 128, 128], |(_, c)| *c)
+}
+
+fn linear(c: [u8; 3]) -> [f32; 3] {
+    c.map(|x| scx_num::fmath::powf(f64::from(x) / 255.0, 2.2) as f32)
+}
+
+/// What is picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    /// A face, by its index in the scene.
+    Face(usize),
+    /// An edge, by its index in the scene.
+    Edge(usize),
+}
+
+/// The viewer.
+#[allow(clippy::struct_excessive_bools)] // independent switches of the view
+pub struct App {
+    case: usize,
+    params: Vec<Param>,
+    about: String,
+    point: Point,
+    mode: Mode,
+    runner: Runner,
+    seq: u64,
+    building: bool,
+    painted: bool,
+    built: Option<Built>,
+    geometry: Arc<Geometry>,
+    camera: Camera,
+    fit: bool,
+    faces: bool,
+    edges: bool,
+    pick: Option<Pick>,
+    gpu: bool,
+}
+
+/// The values of `params` at their defaults.
+fn defaults(params: &[Param]) -> Point {
+    params
+        .iter()
+        .map(|p| (p.name.clone(), p.default.clone()))
+        .collect()
+}
+
+impl App {
+    /// The viewer, its first case built.
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let gpu = cc.wgpu_render_state.as_ref().is_some_and(|rs| {
+            render::install(rs);
+            true
+        });
+        let ctx = cc.egui_ctx.clone();
+        let mut app = Self {
+            case: 0,
+            params: Vec::new(),
+            about: String::new(),
+            point: Point::new(),
+            mode: Mode::Prove,
+            runner: Runner::new(move || ctx.request_repaint()),
+            seq: 0,
+            building: false,
+            painted: false,
+            built: None,
+            geometry: Arc::new(Geometry::default()),
+            camera: Camera::framing([0.0; 3], 10.0),
+            fit: true,
+            faces: true,
+            edges: true,
+            pick: None,
+            gpu,
+        };
+        let (case, point, mode) = crate::link::read();
+        app.choose(
+            case.as_deref()
+                .and_then(|n| CASES.iter().position(|(c, _)| *c == n))
+                .unwrap_or(0),
+        );
+        for (k, v) in point {
+            if let Some(p) = app.params.iter().find(|p| p.name == k) {
+                let v = match p.range {
+                    Range::Number { .. } => v.parse().ok().map(Value::Num),
+                    Range::Choice(_) => Some(Value::Text(v)),
+                };
+                if let Some(v) = v.filter(|v| p.admits(v)) {
+                    app.point.insert(k, v);
+                }
+            }
+        }
+        if let Some(m) = mode.as_deref().and_then(Mode::named) {
+            app.mode = m;
+        }
+        app.ask();
+        app
+    }
+
+    /// Picks the case at `i`: its parameters at their defaults.
+    fn choose(&mut self, i: usize) {
+        self.case = i;
+        self.fit = true;
+        let source = CASES.get(i).map_or("", |c| c.1);
+        match load(source, &Point::new()) {
+            Ok(c) => {
+                self.point = defaults(&c.params);
+                self.params = c.params;
+                self.about = c.about;
+            }
+            Err(e) => {
+                self.params.clear();
+                self.point.clear();
+                self.about = format!("script error: {}", e.message);
+            }
+        }
+    }
+
+    /// Asks for a build at the current point and mode.
+    fn ask(&mut self) {
+        self.seq += 1;
+        self.building = true;
+        self.painted = false;
+        let source = CASES.get(self.case).map_or("", |c| c.1);
+        self.runner.ask(Request {
+            seq: self.seq,
+            source,
+            point: self.point.clone(),
+            mode: self.mode,
+        });
+        crate::link::write(
+            CASES.get(self.case).map_or("", |c| c.0),
+            &self.point,
+            self.mode,
+        );
+    }
+
+    fn scene(&self) -> Option<&Scene> {
+        self.built.as_ref().and_then(|b| b.scene.as_ref().ok())
+    }
+
+    fn report(&self) -> Option<&ModeReport> {
+        self.built.as_ref().and_then(|b| b.report.as_ref())
+    }
+
+    /// Makes the vertex data for the scene, the picked face or edge highlighted.
+    fn upload(&mut self) {
+        let mut g = Geometry {
+            generation: self.geometry.generation + 1,
+            ..Geometry::default()
+        };
+        if let Some(s) = self.scene() {
+            if self.faces {
+                for ((t, n), f) in s.triangles.iter().zip(&s.normals).zip(&s.face_of) {
+                    let kind = s.faces.get(*f).map_or("other", |f| f.kind);
+                    let mut c = kind_colour(kind);
+                    if self.pick == Some(Pick::Face(*f)) {
+                        c = c.map(|x| x / 3 + 170);
+                    }
+                    let c = linear(c);
+                    for (k, normal) in t.iter().zip(n) {
+                        if let Some(p) = s.positions.get(*k as usize) {
+                            Geometry::push(&mut g.faces, *p, *normal, c);
+                        }
+                    }
+                }
+            }
+            for (i, e) in s.edges.iter().enumerate() {
+                let picked = self.pick == Some(Pick::Edge(i));
+                if !self.edges && !picked {
+                    continue;
+                }
+                let c = linear(if picked { [255, 30, 30] } else { [20, 20, 26] });
+                for w in e.points.windows(2) {
+                    if let [a, b] = w {
+                        Geometry::push(&mut g.lines, *a, [0.0; 3], c);
+                        Geometry::push(&mut g.lines, *b, [0.0; 3], c);
+                    }
+                }
+            }
+        }
+        self.geometry = Arc::new(g);
+    }
+
+    fn take_built(&mut self, b: Built) {
+        if b.seq != self.seq {
+            return;
+        }
+        self.building = false;
+        if let (true, Ok(s)) = (self.fit, &b.scene) {
+            self.camera = Camera::framing(s.centre, s.radius);
+            self.fit = false;
+        }
+        self.pick = None;
+        self.built = Some(b);
+        self.upload();
+    }
+
+    fn left(&mut self, ui: &mut egui::Ui) {
+        ui.heading("scx case lab");
+        let mut choose = None;
+        egui::ComboBox::from_label("case")
+            .selected_text(CASES.get(self.case).map_or("", |c| c.0))
+            .show_ui(ui, |ui| {
+                for (i, (name, _)) in CASES.iter().enumerate() {
+                    if ui.selectable_label(i == self.case, *name).clicked() {
+                        choose = Some(i);
+                    }
+                }
+            });
+        if let Some(i) = choose.filter(|i| *i != self.case) {
+            self.choose(i);
+            self.ask();
+        }
+        ui.label(RichText::new(&self.about).small());
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("mode");
+            for m in Mode::BOTH {
+                if ui.radio(self.mode == m, m.name()).clicked() && self.mode != m {
+                    self.mode = m;
+                    self.ask();
+                }
+            }
+        });
+        ui.separator();
+        let mut changed = false;
+        for p in &self.params {
+            let Some(v) = self.point.get_mut(&p.name) else {
+                continue;
+            };
+            match (&p.range, v) {
+                (Range::Number { min, max, unit }, Value::Num(x)) => {
+                    let r = ui.add(
+                        egui::Slider::new(x, *min..=*max)
+                            .text(format!("{} ({unit})", p.name))
+                            .clamping(egui::SliderClamping::Always),
+                    );
+                    changed |= r.drag_stopped() || (r.changed() && !r.dragged());
+                }
+                (Range::Choice(options), Value::Text(s)) => {
+                    egui::ComboBox::from_label(&p.name)
+                        .selected_text(s.as_str())
+                        .show_ui(ui, |ui| {
+                            for o in options {
+                                if ui.selectable_label(s == o, o).clicked() && s != o {
+                                    s.clone_from(o);
+                                    changed = true;
+                                }
+                            }
+                        });
+                }
+                _ => {}
+            }
+        }
+        if ui.button("defaults").clicked() {
+            self.point = defaults(&self.params);
+            changed = true;
+        }
+        if changed {
+            self.ask();
+        }
+        ui.separator();
+        let (f, e) = (self.faces, self.edges);
+        ui.checkbox(&mut self.faces, "faces");
+        ui.checkbox(&mut self.edges, "edges");
+        if (f, e) != (self.faces, self.edges) {
+            self.upload();
+        }
+        if ui.button("fit view").clicked()
+            && let Some(s) = self.scene()
+        {
+            self.camera = Camera::framing(s.centre, s.radius);
+        }
+        ui.separator();
+        ui.label(RichText::new("surface kinds").strong());
+        let counts = self
+            .report()
+            .map_or_else(Default::default, |r| r.surfaces.clone());
+        for (kind, c) in KINDS {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, 2.0, Color32::from_rgb(c[0], c[1], c[2]));
+                let n = counts.get(kind).copied().unwrap_or(0);
+                ui.label(if n > 0 {
+                    format!("{kind}: {n}")
+                } else {
+                    kind.to_string()
+                });
+            });
+        }
+        ui.separator();
+        ui.label(
+            RichText::new("drag: orbit; right or shift drag: pan; wheel: zoom; click: pick")
+                .small(),
+        );
+    }
+
+    fn right(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.building {
+                ui.label(RichText::new("building...").italics());
+            }
+            let Some(b) = &self.built else { return };
+            if let Err(e) = &b.case {
+                ui.colored_label(Color32::LIGHT_RED, format!("case refused: {e}"));
+            }
+            if let Some(r) = &b.report {
+                report(ui, r);
+            }
+            if let Err(e) = &b.scene {
+                ui.colored_label(Color32::LIGHT_RED, format!("no body to show: {e}"));
+            }
+            let mut pick = None;
+            if let Ok(s) = &b.scene {
+                for u in &s.unmeshed {
+                    ui.colored_label(Color32::YELLOW, u);
+                }
+                ui.separator();
+                ui.label(RichText::new("picked").strong());
+                match self.pick {
+                    Some(Pick::Face(i)) => {
+                        if let Some(f) = s.faces.get(i) {
+                            ui.label(format!("face {} - {}", f.id, f.kind));
+                        }
+                    }
+                    Some(Pick::Edge(i)) => {
+                        if let Some(e) = s.edges.get(i) {
+                            ui.label(format!("edge {} - {}", e.id, e.kind));
+                        }
+                    }
+                    None => {
+                        ui.label("nothing (click the body)");
+                    }
+                }
+                egui::CollapsingHeader::new(format!("faces ({})", s.faces.len())).show(ui, |ui| {
+                    for (i, f) in s.faces.iter().enumerate() {
+                        let on = self.pick == Some(Pick::Face(i));
+                        if ui
+                            .selectable_label(on, format!("{} {}", f.id, f.kind))
+                            .clicked()
+                        {
+                            pick = Some(Pick::Face(i));
+                        }
+                    }
+                });
+                egui::CollapsingHeader::new(format!("edges ({})", s.edges.len())).show(ui, |ui| {
+                    for (i, e) in s.edges.iter().enumerate() {
+                        let on = self.pick == Some(Pick::Edge(i));
+                        if ui
+                            .selectable_label(on, format!("{} {}", e.id, e.kind))
+                            .clicked()
+                        {
+                            pick = Some(Pick::Edge(i));
+                        }
+                    }
+                });
+            }
+            if let Some(p) = pick {
+                self.pick = Some(p);
+                self.upload();
+            }
+        });
+    }
+
+    fn view(&mut self, ui: &mut egui::Ui) {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let aspect = f64::from(rect.width() / rect.height().max(1.0));
+        let shift = ui.input(|i| i.modifiers.shift);
+        let d = response.drag_delta();
+        let (dx, dy) = (f64::from(d.x), f64::from(d.y));
+        if response.dragged_by(egui::PointerButton::Secondary)
+            || response.dragged_by(egui::PointerButton::Middle)
+            || (shift && response.dragged_by(egui::PointerButton::Primary))
+        {
+            self.camera.pan(dx, dy, f64::from(rect.height()));
+        } else if response.dragged_by(egui::PointerButton::Primary) {
+            self.camera.orbit(dx, dy);
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                self.camera.zoom(f64::from(scroll));
+            }
+        }
+        let eye = self.camera.eye(aspect);
+        if response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+            && let Some(s) = self.scene()
+        {
+            let to_view = |p: egui::Pos2| {
+                [
+                    f64::from((p.x - rect.left()) / rect.width()) * 2.0 - 1.0,
+                    1.0 - f64::from((p.y - rect.top()) / rect.height()) * 2.0,
+                ]
+            };
+            let v = to_view(at);
+            let to_pixels = |q: [f64; 2]| {
+                [
+                    (q[0] + 1.0) / 2.0 * f64::from(rect.width()),
+                    (1.0 - q[1]) / 2.0 * f64::from(rect.height()),
+                ]
+            };
+            let px = to_pixels(v);
+            let edge = self
+                .edges
+                .then(|| s.pick_edge(px, 6.0, |p| eye.project(p).map(to_pixels)))
+                .flatten();
+            let (o, dir) = eye.ray(v[0], v[1]);
+            let pick = edge
+                .map(Pick::Edge)
+                .or_else(|| s.pick_face(o, dir).map(|(f, _)| Pick::Face(f)));
+            self.pick = pick;
+            self.upload();
+        }
+        ui.painter()
+            .rect_filled(rect, 0.0, Color32::from_rgb(235, 238, 242));
+        if self.gpu {
+            ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+                rect,
+                render::Frame {
+                    view_proj: eye.matrix(),
+                    eye: eye.at.map(|x| x as f32),
+                    geometry: Arc::clone(&self.geometry),
+                },
+            ));
+        } else {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "no wgpu device: the body cannot be drawn",
+                egui::FontId::proportional(16.0),
+                Color32::DARK_RED,
+            );
+        }
+        let status = if self.building {
+            Some("building...".to_string())
+        } else {
+            self.built
+                .as_ref()
+                .and_then(|b| b.scene.as_ref().err().cloned())
+        };
+        if let Some(s) = status {
+            ui.painter().text(
+                rect.left_top() + egui::vec2(10.0, 10.0),
+                egui::Align2::LEFT_TOP,
+                s,
+                egui::FontId::proportional(15.0),
+                Color32::from_rgb(60, 60, 70),
+            );
+        }
+    }
+}
+
+/// The colour of an outcome rank: 4 clean to 0 not made.
+fn rank_colour(rank: u8) -> Color32 {
+    match rank {
+        4 => Color32::from_rgb(40, 150, 60),
+        3 => Color32::from_rgb(200, 150, 20),
+        2 => Color32::from_rgb(220, 110, 20),
+        _ => Color32::from_rgb(210, 40, 40),
+    }
+}
+
+fn list(ui: &mut egui::Ui, title: &str, items: &[String]) {
+    ui.label(RichText::new(format!("{title} ({})", items.len())).strong());
+    for i in items {
+        ui.label(format!("  {i}"));
+    }
+}
+
+/// A mode's report: outcome, why not made, counts, volume, debts, findings.
+fn report(ui: &mut egui::Ui, r: &ModeReport) {
+    ui.label(
+        RichText::new(format!(
+            "{}: {} (rank {})",
+            r.mode.name(),
+            r.outcome.name,
+            r.outcome.rank
+        ))
+        .color(rank_colour(r.outcome.rank))
+        .strong()
+        .size(16.0),
+    );
+    if let Some(n) = &r.not_made {
+        ui.colored_label(
+            Color32::LIGHT_RED,
+            format!("not made: node {} - {} ({})", n.node, n.name, n.kind),
+        );
+    }
+    if let Some([f, e, v]) = r.counts {
+        ui.label(format!("faces {f}, edges {e}, vertices {v}"));
+    }
+    if let Some((v, err)) = r.volume {
+        ui.label(format!("volume {v:.9} (+/- {err:.1e})"));
+    }
+    ui.separator();
+    list(ui, "Full check findings", &r.findings);
+    if r.undecided > 0 {
+        ui.label(format!("undecided checks: {}", r.undecided));
+    }
+    list(ui, "Owed", &r.owed);
+    list(ui, "other warnings", &r.warnings);
+    list(ui, "unmet expectations", &r.unmet);
+    ui.label(RichText::new(format!("work {}", r.work)).small());
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(b) = self.runner.poll(self.painted) {
+            self.take_built(b);
+        }
+        if self.building && cfg!(target_arch = "wasm32") {
+            // in the browser the build runs at the next frame, once this one shows it started
+            self.painted = true;
+            ui.ctx().request_repaint();
+        }
+        egui::Panel::left("case")
+            .default_size(280.0)
+            .show(ui, |ui| self.left(ui));
+        egui::Panel::right("report")
+            .default_size(320.0)
+            .show(ui, |ui| self.right(ui));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui));
+    }
+}

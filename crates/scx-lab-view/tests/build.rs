@@ -1,0 +1,113 @@
+// Written for solidcorex. Apache-2.0.
+//! The viewer's build of a case: the drawn mesh matches the lab's report of the body (faces,
+//! edges, surface kinds), lies where the case's closed form puts it, and picks the faces a
+//! ray must meet.
+
+use std::collections::BTreeMap;
+
+use scx_lab::{Mode, Point, Value};
+use scx_lab_view::CASES;
+use scx_lab_view::job::{Request, build};
+use scx_lab_view::scene::{Scene, norm};
+
+fn source(name: &str) -> &'static str {
+    CASES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or("", |(_, s)| s)
+}
+
+fn built(name: &str, point: Point, mode: Mode) -> (scx_lab::run::ModeReport, Scene) {
+    let b = build(&Request {
+        seq: 1,
+        source: source(name),
+        point,
+        mode,
+    });
+    assert_eq!(b.seq, 1);
+    let report = b
+        .report
+        .unwrap_or_else(|| unreachable!("{name}: no report: {:?}", b.case));
+    let scene = b
+        .scene
+        .unwrap_or_else(|e| unreachable!("{name}: no scene: {e}"));
+    (report, scene)
+}
+
+/// The scene lists every face and edge of the body with the kinds the lab counted, meshes
+/// every face, and draws every edge that has a curve.
+fn agrees(report: &scx_lab::run::ModeReport, s: &Scene) {
+    let [f, e, _] = report.counts.unwrap_or_default();
+    assert_eq!(s.faces.len(), f);
+    assert_eq!(s.edges.len(), e);
+    let mut kinds = BTreeMap::new();
+    for face in &s.faces {
+        *kinds.entry(face.kind.to_string()).or_insert(0_usize) += 1;
+    }
+    assert_eq!(kinds, report.surfaces);
+    assert!(s.unmeshed.is_empty(), "{:?}", s.unmeshed);
+    for (i, face) in s.faces.iter().enumerate() {
+        assert!(s.face_of.contains(&i), "face {} has no triangle", face.id);
+    }
+    for edge in &s.edges {
+        if edge.kind != "collapsed" {
+            assert!(edge.points.len() >= 2, "edge {} not drawn", edge.id);
+        }
+    }
+}
+
+#[test]
+fn sphere_box_fillet_is_drawn_as_built_and_picked_where_its_faces_are() {
+    // defaults: sphere radius 10 at the origin, box 6 x 4 with its top 3 above the sphere
+    for mode in Mode::BOTH {
+        let (report, s) = built("sphere_box_fillet", Point::new(), mode);
+        assert!(report.not_made.is_none(), "{:?}", report.not_made);
+        agrees(&report, &s);
+        // Every point is within the farthest of the sphere (10) and the box's top corners
+        // (sqrt(3² + 2² + 13²)), plus the display chord (far below 0.1 at this size).
+        let reach = (3.0_f64 * 3.0 + 2.0 * 2.0 + 13.0 * 13.0).sqrt() + 0.1;
+        assert!(s.positions.iter().all(|p| norm(*p) <= reach));
+        // Straight down the axis: the box's top, a plane at z = 13.
+        let (f, t) = s
+            .pick_face([0.0, 0.0, 100.0], [0.0, 0.0, -1.0])
+            .unwrap_or_else(|| unreachable!("the axis misses"));
+        assert_eq!(s.faces.get(f).map(|f| f.kind), Some("plane"));
+        assert!((t - 87.0).abs() < 1e-9, "{t}");
+        // Along -x at z = -5: the sphere, at x = sqrt(100 - 25), within the chord.
+        let (f, t) = s
+            .pick_face([100.0, 0.0, -5.0], [-1.0, 0.0, 0.0])
+            .unwrap_or_else(|| unreachable!("the side misses"));
+        assert_eq!(s.faces.get(f).map(|f| f.kind), Some("sphere"));
+        assert!((t - (100.0 - 75.0_f64.sqrt())).abs() < 0.1, "{t}");
+        // The round's faces are there (the union alone has none).
+        assert!(
+            s.faces
+                .iter()
+                .any(|f| f.kind != "plane" && f.kind != "sphere")
+        );
+    }
+}
+
+#[test]
+fn every_bundled_case_builds_at_its_defaults_and_is_drawn_as_built() {
+    assert!(CASES.len() >= 2);
+    for (name, _) in CASES {
+        let (report, s) = built(name, Point::new(), Mode::Prove);
+        agrees(&report, &s);
+    }
+}
+
+#[test]
+fn a_point_the_script_refuses_is_reported_and_nothing_is_drawn() {
+    let mut p = Point::new();
+    p.insert("no_such_parameter".into(), Value::Num(1.0));
+    let b = build(&Request {
+        seq: 2,
+        source: source("sphere_box_fillet"),
+        point: p,
+        mode: Mode::Sample,
+    });
+    assert!(b.case.is_err());
+    assert!(b.report.is_none());
+    assert!(b.scene.is_err());
+}

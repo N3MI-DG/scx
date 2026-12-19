@@ -339,6 +339,25 @@ jobs:
       - run: cargo clippy --manifest-path crates/scx-lab-pin/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path crates/scx-lab-pin/Cargo.toml
 
+  # The case lab's viewer (PF5719, crates/scx-lab-view, its own workspace): clippy natively and
+  # for the browser, and its tests (a case built and meshed for drawing). Beside the lab job, on
+  # the same runs.
+  lab-view:
+    needs: gate
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || contains(github.ref, 'lab') || contains(github.head_ref, 'lab')) }}
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/scx-lab-view
+          shared-key: lab-view
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --manifest-path crates/scx-lab-view/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path crates/scx-lab-view/Cargo.toml
+      - run: rustup target add wasm32-unknown-unknown && cargo clippy --manifest-path crates/scx-lab-view/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+
   fast:
     needs: gate
     if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || contains(github.ref, 'fast-mode')) }}

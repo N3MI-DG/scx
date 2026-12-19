@@ -1,0 +1,4 @@
+# The viewer runs the kernel on the page's thread (a Web Worker is a later slice): a stack as
+# large as the kernel's deep cases need, not wasm's default 1 MiB.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=33554432"]

@@ -1,0 +1,90 @@
+# Written for solidcorex.
+[package]
+name = "scx-lab-view"
+description = "The case lab's viewer: a case's parameters as sliders, its shown body built under Prove or Sample, drawn with faces coloured by surface kind, picked by face and edge, beside its outcome and findings"
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+rust-version = "1.100"
+# Never published (layers.txt [lab]).
+publish = false
+
+[[bin]]
+name = "scx-lab-view"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+scx-lab = { path = "../scx-lab" }
+scx-num = { path = "../scx-num" }
+scx-brep = { path = "../scx-brep" }
+scx-surface = { path = "../scx-surface" }
+scx-curve = { path = "../scx-curve" }
+scx-tess = { path = "../scx-tess" }
+# The window and its widgets, SolidCraft's versions (layers.txt [lab-external], all MIT OR
+# Apache-2.0): eframe runs the app natively and in the browser, egui draws the panels, wgpu
+# draws the body (through eframe's renderer).
+egui = "0.37"
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
+# The page's canvas and address (the deep link), and the start of the app's future.
+web-sys = { version = "0.3", features = ["Document", "Window", "Element", "HtmlCanvasElement", "Location", "History"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+# Its own workspace (root Cargo.toml `exclude`), as scx-lab's: the window crates stay out of
+# the kernel's lock file.
+[workspace]
+
+# The repository workspace's lints, copied (`[workspace.lints]` in the root `Cargo.toml`).
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "allow"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+or_fun_call = "warn"
+result_large_err = "warn"
+float_cmp = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+unreadable_literal = "allow"
+excessive_precision = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+too_many_lines = "allow"
+too_many_arguments = "allow"
+manual_midpoint = "allow"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+assert_is_empty = "allow"
+
+# As scx-lab: the kernel crates optimised in a dev build, so a case builds at a usable speed.
+[profile.dev]
+opt-level = 2
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+debug = 0
