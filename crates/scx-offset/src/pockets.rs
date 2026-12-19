@@ -41,6 +41,8 @@
 //! pockets are filled one at a time and found again after each fill, as its faces renumber;
 //! scx keeps face ids across the deletion, so they are found once and filled one at a time.
 
+use std::collections::BTreeSet;
+
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeShape, FaceId};
@@ -81,20 +83,21 @@ fn sine(a: Vec3, b: Vec3) -> f64 {
     a.cross(b).length()
 }
 
-/// The faces across each edge of face `f` (not `f` itself), each edge once: none for an edge
-/// `f` has alone (a cylinder wall's own seam).
+/// The faces across each edge of face `f` (not `f` itself), each edge once, in the order `f`
+/// first uses it: none for an edge `f` has alone (a cylinder wall's own seam). The edges seen
+/// are kept in a set, as the pin's `GetEdges` keeps them (`loopuse::edges`), so a face with
+/// many edges (a comb's top) is read in `n log n`, not `n²`.
 fn across(body: &Brep, f: FaceId) -> Vec<Vec<FaceId>> {
     let Some(face) = body.face(f) else {
         return Vec::new();
     };
-    let mut seen = Vec::new();
+    let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for u in face.uses() {
         let e = u.edge();
-        if seen.contains(&e.id()) {
+        if !seen.insert(e.id()) {
             continue;
         }
-        seen.push(e.id());
         let mut others: Vec<FaceId> = Vec::new();
         for fin in e.fins() {
             if fin.face != f && !others.contains(&fin.face) {
@@ -279,12 +282,17 @@ fn clear_above(body: &Brep, pocket: &Pocket, host: FaceId, plane: Halfspace, tol
 pub(crate) fn closed_pockets(body: &Brep, moved: &[FaceId]) -> Vec<(Pocket, FaceId)> {
     let tol = body.resolution().zone().mm();
     let mut found: Vec<(Pocket, FaceId)> = Vec::new();
+    // perf: each host is looked at once (the pin looks again from every drafted face beside
+    // it, and skips only hosts it found a pocket on). Same result: looking again at a host
+    // finds nothing new, as each start gives what it gave before or is now skipped as one
+    // of a pocket's faces. PF5816 (a comb's top beside each of N tips: N² edges read).
+    let mut looked: BTreeSet<FaceId> = BTreeSet::new();
     for &m in moved {
         for others in across(body, m) {
             let &[host] = others.as_slice() else {
                 continue;
             };
-            if moved.contains(&host) || found.iter().any(|(_, h)| *h == host) {
+            if moved.contains(&host) || !looked.insert(host) {
                 continue;
             }
             let Some(plane) = plane_of(body, host) else {
