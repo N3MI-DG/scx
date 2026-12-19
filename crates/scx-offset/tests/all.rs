@@ -202,4 +202,5 @@ mod thicken_sphere_rim;
 mod thicken_spline;
 mod thicken_spot_mark;
 mod torus_seam_arms;
+mod torus_shell;
 mod warnings_carried;
