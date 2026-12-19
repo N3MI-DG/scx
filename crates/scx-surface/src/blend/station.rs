@@ -219,14 +219,12 @@ fn chords<T: Trig>(a: &Foot<T>, b: &Foot<T>, ds: [T; 2], c: Vec3<T>, d: Vec3<T>)
 /// The station's system of a held chamfer limited by the wedge ([`SizeAt::Tapered`], row
 /// `PF5703`): each foot `F_k` in the station's plane, `(F_k - c) . D = 0`; the feet's section
 /// lengths `L_k = |F_k - c| + short_k` one fraction of the asked distances,
-/// `L_1 d_2 - L_2 d_1 = 0`; and the chord touching foot `bind`'s face, read as the chord's
-/// angle with it, `(F_2 - F_1) . m_1 / |F_2 - F_1| = 0` (`bind` 0) or `(F_1 - F_2) . m_2 /
-/// |F_2 - F_1| = 0` (`bind` 1), with `m_k` the unit normal towards the wedge. Read as the
-/// clearance itself the row holds at zero width too, a root of the taper at every station
-/// (t2 1218zzFG: Newton from a closing piece's narrow start on a square-to-circle loft's
-/// clear crease slid to both feet on the spine's point); its angle tends to the wedge's at
-/// the edge, zero only where the faces turn tangent. Both offset points are the spine's
-/// point and the offsets the straight distances.
+/// `L_1 d_2 - L_2 d_1 = 0`; and the chord touching foot `bind`'s face, `(F_2 - F_1) . m_1 = 0`
+/// (`bind` 0) or `(F_1 - F_2) . m_2 = 0` (`bind` 1), with `m_k` the unit normal towards the
+/// wedge. Both offset points are the spine's point and the offsets the straight distances.
+/// The touch row holds at zero width too, a root at every station: [`taper_bind`] picks
+/// these equations only where the chord crosses a face, never at a narrow clear one, and
+/// [`wedge_accepts`] takes zero width only at a known tangent run-out.
 fn tapered<T: Trig>(
     a: &Foot<T>,
     b: &Foot<T>,
@@ -263,17 +261,7 @@ fn tapered<T: Trig>(
             ],
         )
     };
-    // the angle `q = touch / w` and its change, `(dtouch - q dw) / w`, `dw = chord . dchord / w`
-    let w = chord.dot(chord).sqrt();
-    let q = touch / w;
-    let dw = [
-        -(chord.dot(a.su)) / w,
-        -(chord.dot(a.sv)) / w,
-        chord.dot(b.su) / w,
-        chord.dot(b.sv) / w,
-    ];
-    let dt: [T; 4] = core::array::from_fn(|j| (pick(&dt, j, zero) - q * pick(&dw, j, zero)) / w);
-    let f = [e1.dot(d), (l1 + h1) * d2 - (l2 + h2) * d1, e2.dot(d), q];
+    let f = [e1.dot(d), (l1 + h1) * d2 - (l2 + h2) * d1, e2.dot(d), touch];
     let (k1, k2) = (d2 / l1, d1 / l2);
     let columns = [
         [a.su.dot(d), e1.dot(a.su) * k1, zero, pick(&dt, 0, zero)],
@@ -454,10 +442,10 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// lengths there (`held`, [`held_lengths`]): `None` where the distances hold. The law: the
 /// distances where their chord is clear of both faces, else the chord along them clear and
 /// touching one ([`wedge_read`]: `g_k` each foot's clearance). The iterate's chord picks:
-/// clear (`g_k >= 0` both), the distances' equations, which widen it to the asks (a clear
-/// chord short of them is no root of the taper: t2 1218zzFG, a narrow start on a clear crease
-/// scored by `(g_k - rho_k) / d_k`, `rho_k = d_k - L_k` the shortfall, picked the taper and
-/// its Newton slid to zero width); else the taper's touching the face it crosses most, least
+/// clear (`g_k >= 0` both), the distances' equations, which widen it to the asks (the
+/// taper's equations hold at zero width too, and a clear chord's only root of them there: t2
+/// 1218zzFG, a narrow start on a clear crease scored by `(g_k - rho_k) / d_k`, `rho_k = d_k -
+/// L_k` the shortfall, picked the taper and its Newton slid to both feet on the spine's point); else the taper's touching the face it crosses most, least
 /// `g_k` (the clearances share the chord, so a face clear of it is not picked: t2 1218zzEJ, a
 /// unit cylinder and a plane asked twice the tangency's lengths picked the plane by its
 /// shortfall in millimetres and settled with both feet across the edge). From inside a taper's
