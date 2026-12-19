@@ -20,14 +20,14 @@ use scx_nurbs::KnotVector;
 use super::*;
 use crate::{Net, NurbsSurface, ParamAxis};
 
-type Surf = NurbsSurface<3>;
+pub(super) type Surf = NurbsSurface<3>;
 
 fn rat(x: f64) -> Rational {
     exact(x).unwrap_or_else(Rational::zero)
 }
 
 /// A polynomial surface on `u_knots`, `v_knots` from rows `pts[i][j]` (the pin's `make_nurb`).
-fn make_nurb(
+pub(super) fn make_nurb(
     p: usize,
     q: usize,
     u_knots: Vec<f64>,
@@ -43,7 +43,7 @@ fn make_nurb(
 }
 
 /// A rational surface from Cartesian poles and weights (the pin's `make_rat_nurb`).
-fn make_rat_nurb(
+pub(super) fn make_rat_nurb(
     p: usize,
     q: usize,
     u_knots: Vec<f64>,
@@ -60,7 +60,7 @@ fn make_rat_nurb(
     Surf::new(u, v, net, Some(w)).ok()
 }
 
-fn wavy_cubic_nurb() -> Option<Surf> {
+pub(super) fn wavy_cubic_nurb() -> Option<Surf> {
     let u_knots = vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.75, 1.0, 1.0, 1.0, 1.0];
     let v_knots = vec![1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0];
     let mut pts = Vec::new();
@@ -82,7 +82,7 @@ fn wavy_cubic_nurb() -> Option<Surf> {
 /// the net's lines reversed), then each knot vector scaled and shifted (the pin's
 /// `transform_nurb_dihedral`). The homogeneous poles are kept bit for bit.
 #[expect(clippy::too_many_arguments, reason = "the pin's helper")]
-fn transform_nurb_dihedral(
+pub(super) fn transform_nurb_dihedral(
     s: &Surf,
     swap_uv: bool,
     flip_u: bool,

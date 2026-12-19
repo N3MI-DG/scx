@@ -2965,6 +2965,9 @@ fn norm3(a: [f64; 3]) -> f64 {
 }
 
 mod propose;
+mod proximity;
+
+pub use proximity::within_tolerance;
 
 #[cfg(test)]
 mod tests;

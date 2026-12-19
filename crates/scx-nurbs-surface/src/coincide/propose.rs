@@ -54,26 +54,26 @@ const PROBES: [(f64, f64); 9] = [
 /// A rational Bézier piece over `[u0, u1] x [v0, v1]` (the pin's `BezCell`, its points only):
 /// homogeneous points `(w x, w y, w z, w)`, `(i, j)` at `i (dv + 1) + j`, and its box.
 #[derive(Clone, Debug)]
-struct Piece {
-    u0: f64,
-    u1: f64,
-    v0: f64,
-    v1: f64,
-    du: usize,
-    dv: usize,
-    c: Vec<[f64; 4]>,
+pub(super) struct Piece {
+    pub(super) u0: f64,
+    pub(super) u1: f64,
+    pub(super) v0: f64,
+    pub(super) v1: f64,
+    pub(super) du: usize,
+    pub(super) dv: usize,
+    pub(super) c: Vec<[f64; 4]>,
     /// `[lo x, lo y, lo z, hi x, hi y, hi z]` of the Cartesian points (the pin's `cell_bounds`).
-    bounds: [f64; 6],
+    pub(super) bounds: [f64; 6],
 }
 
 /// A surface's floating Bézier pieces as Stage 2 reads them (the pin's `SurfaceNet` without
 /// its exact data).
 #[derive(Clone, Debug)]
 pub(super) struct Pieces {
-    domain: [f64; 4],
-    u_knots: Vec<f64>,
-    v_knots: Vec<f64>,
-    cells: Vec<Piece>,
+    pub(super) domain: [f64; 4],
+    pub(super) u_knots: Vec<f64>,
+    pub(super) v_knots: Vec<f64>,
+    pub(super) cells: Vec<Piece>,
     /// The box of every piece and the largest magnitude of a coordinate (the pin's
     /// `net_bounds`).
     bounds: [f64; 6],
@@ -141,7 +141,11 @@ impl Pieces {
     }
 
     /// `(point, dS/du, dS/dv)` at `(u, v)` (the pin's `SurfaceNet::eval_with_derivs`).
-    fn eval_with_derivs(&self, u: f64, v: f64) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
+    pub(super) fn eval_with_derivs(
+        &self,
+        u: f64,
+        v: f64,
+    ) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
         let piece = find_piece_at(&self.cells, u, v)?;
         let (du, dv) = (piece.u1 - piece.u0, piece.v1 - piece.v0);
         if !(du > 0.0 && dv > 0.0) {
@@ -616,7 +620,7 @@ fn derivative_hull_vectors(piece: &Piece, dir: usize) -> Option<Vec<[f64; 3]>> {
 }
 
 /// Gauss-Newton inversion of `p` onto `piece` from its middle (the pin's `newton_on_piece`).
-fn newton_on_piece(piece: &Piece, p: [f64; 3], pt_tol: f64) -> Option<(f64, f64)> {
+pub(super) fn newton_on_piece(piece: &Piece, p: [f64; 3], pt_tol: f64) -> Option<(f64, f64)> {
     let u0 = 0.5 * (piece.u0 + piece.u1);
     let v0 = 0.5 * (piece.v0 + piece.v1);
     newton_on_piece_from(piece, p, u0, v0, pt_tol)
@@ -625,7 +629,7 @@ fn newton_on_piece(piece: &Piece, p: [f64; 3], pt_tol: f64) -> Option<(f64, f64)
 /// Gauss-Newton inversion of `p` onto `piece` from `(u_init, v_init)` (the pin's
 /// `newton_on_piece_from`): `None` where a step leaves the piece by more than `0.05`, the
 /// frame degenerates, or the foot is farther than `pt_tol` from `p`.
-fn newton_on_piece_from(
+pub(super) fn newton_on_piece_from(
     piece: &Piece,
     p: [f64; 3],
     u_init: f64,
@@ -679,7 +683,7 @@ fn newton_on_piece_from(
 
 /// The first piece whose closed rectangle holds `(u, v)`, else the nearest (`1`-ulp drift
 /// at a boundary) (the pin's `find_piece_at`).
-fn find_piece_at(pieces: &[Piece], u: f64, v: f64) -> Option<&Piece> {
+pub(super) fn find_piece_at(pieces: &[Piece], u: f64, v: f64) -> Option<&Piece> {
     if let Some(p) = pieces
         .iter()
         .find(|p| p.u0 <= u && u <= p.u1 && p.v0 <= v && v <= p.v1)
@@ -701,7 +705,7 @@ fn find_piece_at(pieces: &[Piece], u: f64, v: f64) -> Option<&Piece> {
 
 /// `(point, dS/ds, dS/dt)` of a piece at local `(s, t)` in `[0, 1]^2` (the pin's
 /// `eval_bez_cell`).
-fn eval_piece(piece: &Piece, s: f64, t: f64) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
+pub(super) fn eval_piece(piece: &Piece, s: f64, t: f64) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
     eval_bez_cell(piece.du, piece.dv, &piece.c, s, t)
 }
 
