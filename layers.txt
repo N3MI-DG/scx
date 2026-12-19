@@ -23,6 +23,7 @@ scx-record
 scx-mass
 scx-tess
 scx-bodyq
+scx-forms-clearance
 scx-check
 scx-stitch
 scx-boolean

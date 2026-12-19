@@ -42518,21 +42518,21 @@ solidcore::form_clearance::raise::least_raises	solidcore-forms	form_clearance/ra
 solidcore::form_clearance::raise::Condition::with	solidcore-forms	form_clearance/raise.rs	131	6	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore::form_clearance::raise::raise	solidcore-forms	form_clearance/raise.rs	147	161	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore::form_clearance::raise::take	solidcore-forms	form_clearance/raise.rs	310	22	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::round::Round::of	solidcore-forms	form_clearance/round.rs	44	60	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::round::Round::reach	solidcore-forms	form_clearance/round.rs	106	29	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::round::Round::nearest	solidcore-forms	form_clearance/round.rs	139	68	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::round::Foot::of	solidcore-forms	form_clearance/round.rs	219	7	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::round::patch	solidcore-forms	form_clearance/round.rs	233	14	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::round::nearest_on	solidcore-forms	form_clearance/round.rs	251	34	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::round::nearest	solidcore-forms	form_clearance/round.rs	291	66	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::separate::least	solidcore-forms	form_clearance/separate.rs	16	12	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::separate::gap	solidcore-forms	form_clearance/separate.rs	31	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::separate::Simplex::of	solidcore-forms	form_clearance/separate.rs	43	11	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::separate::on_segment	solidcore-forms	form_clearance/separate.rs	57	12	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::separate::nearer	solidcore-forms	form_clearance/separate.rs	71	7	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::separate::on_triangle	solidcore-forms	form_clearance/separate.rs	80	12	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::separate::nearest	solidcore-forms	form_clearance/separate.rs	95	17	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_clearance::separate::between	solidcore-forms	form_clearance/separate.rs	117	43	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
+solidcore::form_clearance::round::Round::of	solidcore-forms	form_clearance/round.rs	44	60	num	ported	scx_forms_clearance::round::Round::of	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523): on scx Surface kinds; a cylinder is the pin's cone of no slope (Round::frustum)
+solidcore::form_clearance::round::Round::reach	solidcore-forms	form_clearance/round.rs	106	29	num	ported	scx_forms_clearance::round::Round::reach	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_clearance::round::Round::nearest	solidcore-forms	form_clearance/round.rs	139	68	num	ported	scx_forms_clearance::round::Round::nearest	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523): frustum arm in frustum_nearest
+solidcore::form_clearance::round::Foot::of	solidcore-forms	form_clearance/round.rs	219	7	num	ported	scx_forms_clearance::round::Foot::of	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523): from the patch jet (S, S_u, S_v); the pin's swapped evaluator order is gone
+solidcore::form_clearance::round::patch	solidcore-forms	form_clearance/round.rs	233	14	num	ported	scx_forms_clearance::round::patch	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523): a clamped Bezier NurbsSurface (any degree; None for controls it refuses) where the pin builds an EvalSurface of degree 1-16
+solidcore::form_clearance::round::nearest_on	solidcore-forms	form_clearance/round.rs	251	34	num	ported	scx_forms_clearance::round::nearest_on	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_clearance::round::nearest	solidcore-forms	form_clearance/round.rs	291	66	num	ported	scx_forms_clearance::round::nearest	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523): second partials from NurbsSurface::jet::<2>
+solidcore::form_clearance::separate::least	solidcore-forms	form_clearance/separate.rs	16	12	num	ported	scx_forms_clearance::separate::least	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_clearance::separate::gap	solidcore-forms	form_clearance/separate.rs	31	3	num	ported	scx_forms_clearance::separate::gap	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_clearance::separate::Simplex::of	solidcore-forms	form_clearance/separate.rs	43	11	num	ported	scx_forms_clearance::separate::Simplex::of	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_clearance::separate::on_segment	solidcore-forms	form_clearance/separate.rs	57	12	num	ported	scx_forms_clearance::separate::on_segment	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_clearance::separate::nearer	solidcore-forms	form_clearance/separate.rs	71	7	num	ported	scx_forms_clearance::separate::nearer	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_clearance::separate::on_triangle	solidcore-forms	form_clearance/separate.rs	80	12	num	ported	scx_forms_clearance::separate::on_triangle	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_clearance::separate::nearest	solidcore-forms	form_clearance/separate.rs	95	17	num	ported	scx_forms_clearance::separate::nearest	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_clearance::separate::between	solidcore-forms	form_clearance/separate.rs	117	43	num	ported	scx_forms_clearance::separate::between	JUDGED	PF5753	PF5753 forms-pull slice 4 (12-19): ported at pin a04dce878a (#32523)
 solidcore::form_clearance::target::norm1	solidcore-forms	form_clearance/target.rs	74	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore::form_clearance::target::largest	solidcore-forms	form_clearance/target.rs	79	4	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore::form_clearance::target::halved_error	solidcore-forms	form_clearance/target.rs	88	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
