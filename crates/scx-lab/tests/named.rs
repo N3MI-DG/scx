@@ -45,8 +45,7 @@ fn body_of(case: &scx_lab::case::Case, n: usize, mode: Mode) -> Brep {
 fn faces_of(body: &Brep, edge: EdgeId) -> Vec<FaceId> {
     body.edges()
         .find(|e| e.id() == edge)
-        .map(|e| e.fins().map(|f| f.face).collect())
-        .unwrap_or_default()
+        .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect())
 }
 
 /// The extreme coordinates `axis` of `face`'s vertices in `body`: (least, greatest).

@@ -22,6 +22,7 @@ pub struct FaceInfo {
 }
 
 /// An edge as the viewer lists and draws it.
+#[allow(clippy::struct_excessive_bools)] // independent marks of one edge
 #[derive(Debug, Clone, PartialEq)]
 pub struct EdgeInfo {
     /// The body's id for it (`E12`).
