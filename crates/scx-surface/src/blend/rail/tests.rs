@@ -1059,15 +1059,17 @@ fn scaled_ridge_joint(s: f64, h: f64) -> RailJoint {
 /// The floor `z = 0`, `y = v` in `[-1, 2]`, degree one both ways on `u` knots
 /// `-1, -1, 0, d, 1, 1` with columns at `x = -2, 0, d, 2 - d` (t2's 1218zzBF reproducer, row
 /// PF5616): `u` runs at `1/2` per unit of `x` below `0`, at `1` over `[0, d]` and at `1/2`
-/// again above `d`, a crease at each of the two knots though the floor is one plane.
-fn two_creased_floor(d: f64) -> Surface {
+/// again above `d`, a crease at each of the two knots though the floor is one plane. Every
+/// `u` knot is moved by `shift` (t2 1218zzBQ), the controls not.
+fn two_creased_floor(d: f64, shift: f64) -> Surface {
     let mut pts = Vec::new();
     for x in [-2.0, 0.0, d, 2.0 - d] {
         for y in [-1.0, 2.0] {
             pts.push([x, y, 0.0]);
         }
     }
-    let u = KnotVector::new(1, vec![-1.0, -1.0, 0.0, d, 1.0, 1.0]).unwrap();
+    let u = [-1.0, -1.0, 0.0, d, 1.0, 1.0].map(|k| k + shift);
+    let u = KnotVector::new(1, u.to_vec()).unwrap();
     let v = KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap();
     let n = NurbsSurface::new(u, v, Net::new(4, 2, pts).unwrap(), None).unwrap();
     Surface::Nurbs(Arc::new(n))
@@ -1093,7 +1095,7 @@ fn a_stations_sides_read_on_their_own_pieces_at_a_shifted_origin() {
             Vec3::new(0.0, 1.0, 0.0),
             Vec3::new(1.0, 0.0, 0.0),
         );
-        let b = blend([two_creased_floor(d), wall], spine, 1.0);
+        let b = blend([two_creased_floor(d, 0.0), wall], spine, 1.0);
         let seed = [Point2::new(0.0, 1.0), Point2::new(0.0, -1.0)];
         for (t, rates) in [(origin, [0.5, 1.0]), (origin + d, [1.0, 0.5])] {
             let (x, sides) = b.feet_sides(t, seed, [true, true]).unwrap();
@@ -1114,6 +1116,110 @@ fn a_stations_sides_read_on_their_own_pieces_at_a_shifted_origin() {
                 (below[0] - rates[1]).abs() < 1e-6 && below == above,
                 "T {origin}"
             );
+        }
+    }
+}
+
+/// The degree-one floor of [`a_stations_sides_read_on_their_own_pieces_at_a_shifted_origin`]
+/// with every `u` knot and the floor's `u` seed moved by `K = 1e6` (t2 1218zzBQ, row PF5616).
+/// The pin's on-knot margin there, `1e-9 (1 + K)`, is wider than the span `d = 2^-10`, so
+/// both knots were taken as the one the feet stand on and the inward side read past the far
+/// one (`du/dt` `1.2443`, not `1`); only the knot the foot is exactly on is passed over.
+#[test]
+fn a_stations_inward_side_stops_at_the_next_knot_inside_the_on_knot_margin() {
+    let (d, origin, shift) = (1.0 / 1024.0, 1000.0, 1.0e6);
+    let spine = Curve::Line(
+        scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    );
+    let wall = plane(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let b = blend([two_creased_floor(d, shift), wall], spine, 1.0);
+    let seed = [Point2::new(shift, 1.0), Point2::new(0.0, -1.0)];
+    for (t, read, inward) in [(origin, [false, true], 1), (origin + d, [true, false], 0)] {
+        let (x, sides) = b.feet_sides(t, seed, read).unwrap();
+        assert_eq!(x[0], t - origin + shift, "t {t}");
+        let got = sides[inward];
+        for (g, want) in got.iter().zip([1.0, 0.0, 1.0, 0.0]) {
+            assert!((g - want).abs() < 1e-6, "t {t}: {got:?}");
+        }
+        // both sides read: the inward one as alone, the outward at `1/2`
+        let (_, both) = b.feet_sides(t, seed, [true, true]).unwrap();
+        assert_eq!(both[inward], got, "t {t}");
+        assert!((both[1 - inward][0] - 0.5).abs() < 1e-6, "t {t}: {both:?}");
+    }
+}
+
+/// t2's 1218zzBQ floor, nonrational of degree `(2, 1)`: `u` knots `-1, -1, -1, 0, d, 1, 1, 1`,
+/// `v` knots `-1, -1, 2, 2`, columns at `x = -1, -1/2, d/2, (1 + d)/2, 1` (the Greville
+/// points, so `x = u`) and `z = c y` with `c = -1/2, 0, 0, 0, -(1 - d)^2 / 2`. It is flat over
+/// `[0, d]` and `z = -y` times half the squared distance to that interval outside: `C1`
+/// across both simple knots, its second partials differing there.
+fn quadratic_creased_floor(d: f64) -> Surface {
+    let mut pts = Vec::new();
+    for (x, c) in [
+        (-1.0, -0.5),
+        (-0.5, 0.0),
+        (0.5 * d, 0.0),
+        (0.5 * (1.0 + d), 0.0),
+        (1.0, -0.5 * (1.0 - d) * (1.0 - d)),
+    ] {
+        for y in [-1.0, 2.0] {
+            pts.push([x, y, c * y]);
+        }
+    }
+    let u = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 0.0, d, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(5, 2, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// A support only `C1` at a knot still bounds a side's steps (t2 1218zzBQ, row PF5616): the
+/// round's centre `S + r n` reads `S`'s second partials, so on [`quadratic_creased_floor`]
+/// (`d = 2^-10`) with the wall `y = 0` and the spine `(t - T, 0, 0)` the centre's `x` runs
+/// at `1` per unit of `u` over `[0, d]` and at `2` just outside (the normal tilts in `x` at
+/// rate `1`, radius `1`): `du/dt` is exactly `1` on the inward side of each knot and `1/2` on
+/// the outward. Counting only knots where the first partials differ, the inward side read
+/// past the far knot (`1.24425572` at `T = 1000`, `0.57678112` at `T = 10000`). The outward
+/// side's `du/dt` bends away from the knot (`u`'s third derivative about `0.19`), so its
+/// three-point difference on steps up to `h = 2^-20 (1 + T)` is held to `h^2`.
+#[test]
+fn a_stations_sides_stop_at_a_quadratic_supports_simple_knots() {
+    let d = 1.0 / 1024.0;
+    for origin in [0.0, 1000.0, 10_000.0] {
+        let spine = Curve::Line(
+            scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        let wall = plane(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let b = blend([quadratic_creased_floor(d), wall], spine, 1.0);
+        let seed = [Point2::new(0.0, 1.0), Point2::new(0.0, -1.0)];
+        let h = 2.0_f64.powi(-20) * (1.0 + origin);
+        for (t, inward) in [(origin, 1), (origin + d, 0)] {
+            let (x, sides) = b.feet_sides(t, seed, [true, true]).unwrap();
+            assert!(
+                (x[0] - (t - origin)).abs() < 1e-12,
+                "T {origin} t {t}: {x:?}"
+            );
+            for (g, want) in sides[inward].iter().zip([1.0, 0.0, 1.0, 0.0]) {
+                assert!((g - want).abs() < 1e-6, "T {origin} t {t}: {sides:?}");
+            }
+            for (g, want) in sides[1 - inward].iter().zip([0.5, 0.0, 1.0, 0.0]) {
+                assert!(
+                    (g - want).abs() < 1e-6 + h * h,
+                    "T {origin} t {t}: {sides:?}"
+                );
+            }
+            // the inward side alone, as at the end of a rail's piece
+            let mut read = [false; 2];
+            read[inward] = true;
+            let (_, alone) = b.feet_sides(t, seed, read).unwrap();
+            assert_eq!(alone, [sides[inward]; 2], "T {origin} t {t}");
         }
     }
 }

@@ -1946,6 +1946,12 @@ fn turn_stations(
 /// 25836 under `Proofs::Sample`: the rail's end 6.8e-5 along the seam from the station, the
 /// net's normal 1.9e-5 off the face's, past [`TOUCH`], and the rib from it declined). A
 /// station at a joint or a cut already there is that cut ([`Blend::to_nurbs_across`]).
+///
+/// The station is the selected leave, not the final trim endpoint: [`ready`]'s later steps
+/// can still move the rail's `over` end off [`leaves_at`]'s parameter (on the spline prism
+/// under `Proofs::Prove` the station is at `-1.3169e-8` and `over` ends at `-0`), so
+/// [`NetFeet::rail`] matches a station to the trace node at its place before a net knot,
+/// and the pcurve's end node is the trim's, never a second node beside it.
 fn tangent_end_stations(body: &Brep, run: &Run, leaves: &[Leave]) -> Vec<f64> {
     let tv = match body.edge(run.edge()).map(scx_brep::Edge::shape) {
         Some(scx_brep::EdgeShape::Curve { interval, .. }) => [interval.min(), interval.max()],
@@ -1969,6 +1975,7 @@ fn tangent_end_stations(body: &Brep, run: &Run, leaves: &[Leave]) -> Vec<f64> {
                 .map(scx_surface::blend::NetJoint::t)
                 .collect();
             let own = tv.get(l.end()).copied().unwrap_or(f64::NAN);
+            // the selected leave; the trim's endpoint is fixed later and may differ slightly
             leaves_at(run.blend().spine(), own, l.t(), &turns)
         })
         .collect()

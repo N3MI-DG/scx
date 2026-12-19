@@ -1008,14 +1008,16 @@ pub enum StationError {
     },
     /// The feet a step beside `t` on one side, where their derivative along `t` is read on
     /// that side ([`Blend::feet_sides`]), lie past a crease of support `support` (a knot line
-    /// where its first partials differ on the two sides) even at a step bounded to that
-    /// side's piece, so that side's derivative is not read; nor is the other side's taken for
-    /// it where the two may differ (row PF5616).
+    /// where its second partials may differ on the two sides, which the round's centre
+    /// `S + r n` reads) even at a step bounded to that side's piece, or that step rounds back
+    /// to `t`, so that side's derivative is not read; nor is the other side's taken for it
+    /// where the two may differ (row PF5616).
     SideOffPiece {
         /// The spine parameter.
         t: f64,
-        /// Which support, 0 or 1.
-        support: usize,
+        /// Which support, 0 or 1, whose crease bounds the step; `None` where the step to a
+        /// turning spine knot rounds back to `t`.
+        support: Option<usize>,
     },
 }
 
@@ -1066,9 +1068,16 @@ impl fmt::Display for StationError {
                 Some(r) => write!(f, "the station at t = {t} is not proved (residual {r})"),
                 None => write!(f, "the station at t = {t} is not proved (no Newton root)"),
             },
-            Self::SideOffPiece { t, support } => write!(
+            Self::SideOffPiece {
+                t,
+                support: Some(support),
+            } => write!(
                 f,
                 "the feet beside t = {t} on one side leave support {support}'s piece, so that side's derivative is not read"
+            ),
+            Self::SideOffPiece { t, support: None } => write!(
+                f,
+                "the step beside t = {t} on one side rounds back to t, so that side's derivative is not read"
             ),
         }
     }

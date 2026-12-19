@@ -1486,17 +1486,20 @@ impl Blend {
     /// at a net's exact station ([`Blend::to_nurbs_across`]'s `stations`, row PF5616).
     ///
     /// Both steps stay in the smooth piece next to `t` on the side read. A NURBS support's
-    /// crease (a knot line where its first partials differ on its two sides: a face's rim,
-    /// past which its support runs on as its ruled extension, the pin's G1R) changes the
-    /// feet's uv derivative though the rail runs on smoothly on the surface, and the trace
+    /// crease (a knot line where its second partials may differ on its two sides, which the
+    /// round's centre `S + r n` reads through the normal: a face's rim, past which its
+    /// support runs on as its ruled extension, the pin's G1R, or a simple knot of a quadratic
+    /// support) changes the feet's uv derivative though the rail runs on smoothly on the
+    /// surface, and the trace
     /// has no joint there where the rail does not turn (the pin's `knot_line_turns`). So the
     /// step, [`SAMPLED_STEP`] at `t`'s magnitude, is held to a quarter of the way to a
     /// turning spine knot beside `t`, and where the feet run on past the nearer step at its
     /// rate would meet a crease within two steps, to half the way there (the farther step
     /// then lands halfway to it: on a degree-1 floor whose span after the knot at `0` is
     /// `2^-10` long, the default step at `t = 1000` read its second sample past the next
-    /// knot, the derivative `1.244` where it is `1`). A crease the feet stand on is read on
-    /// past (the side asked for is that piece).
+    /// knot, the derivative `1.244` where it is `1`). The one crease a foot stands on (its
+    /// own coordinate exactly, else the only one within the pin's margin) is read on past (the
+    /// side asked for is that piece); a step that rounds back to `t` reads nothing.
     ///
     /// A side `read` does not ask for is not read: it holds the other's (a node at the end
     /// of a rail's piece, whose outer span is not drawn). A side asked for whose feet are not
@@ -1508,7 +1511,7 @@ impl Blend {
     ///
     /// [`Blend::feet_from`]'s where the feet at `t`, or those beside it on a side read, are not
     /// found and the other side's is not known to agree; [`StationError::SideOffPiece`] where
-    /// even the bounded nearer step lands past a crease.
+    /// even the bounded nearer step lands past a crease, or rounds back to `t`.
     pub fn feet_sides(
         &self,
         t: f64,
@@ -1531,20 +1534,35 @@ impl Blend {
             let mut h = self
                 .turning_knot_between(t, t + 2.0 * s * d)
                 .map_or(d, |k| d.min(0.25 * (k - t).abs()));
-            let mut n = near(t + s * h, at)?;
+            // a step that rounds back to `t` reads nothing on that side
+            let mut tn = t + s * h;
+            if tn == t {
+                return Err(StationError::SideOffPiece { t, support: None });
+            }
+            let mut n = near(tn, at)?;
             // within the supports' pieces: where the feet run on at the nearer step's rate
             // meet a crease within two steps, the farther step lands halfway to it
             let ahead: [f64; 4] = core::array::from_fn(|i| 2.0 * at4(n, i) - at4(x, i));
-            if let Some((share, _)) = breaks::crease_between(self, x, ahead) {
+            if let Some((share, support)) = breaks::crease_between(self, x, ahead) {
                 h *= 0.5 * share;
-                n = near(t + s * h, at)?;
+                tn = t + s * h;
+                if tn == t {
+                    return Err(StationError::SideOffPiece {
+                        t,
+                        support: Some(support),
+                    });
+                }
+                n = near(tn, at)?;
             }
             if let Some((_, support)) = breaks::crease_between(self, x, n) {
-                return Err(StationError::SideOffPiece { t, support });
+                return Err(StationError::SideOffPiece {
+                    t,
+                    support: Some(support),
+                });
             }
             // the steps as the parameters differ from `t`, so the difference is relative to
             // the centre sample however `t + h` rounds
-            let (tn, tf) = (t + s * h, t + 2.0 * s * h);
+            let tf = t + 2.0 * s * h;
             let (h1, h2) = (tn - t, tf - t);
             // first order where the farther feet are not found or leave the piece (as
             // [`breaks::one_sided`])
@@ -1552,14 +1570,17 @@ impl Blend {
                 .ok()
                 .filter(|f| h2 != h1 && breaks::crease_between(self, x, *f).is_none());
             Ok(core::array::from_fn(|i| {
-                let (x0, x1) = (at4(x, i), at4(n, i));
+                let x0 = at4(x, i);
+                let d1 = at4(n, i) - x0;
                 match far {
-                    // the three-point one-sided difference on steps `h1`, `h2`
+                    // the three-point one-sided difference on steps `h1`, `h2`, from the
+                    // samples' differences from the centre's, so a large common uv origin
+                    // cancels before the weights are applied
                     Some(f) => {
-                        -(h1 + h2) / (h1 * h2) * x0 + h2 / (h1 * (h2 - h1)) * x1
-                            - h1 / (h2 * (h2 - h1)) * at4(f, i)
+                        let d2 = at4(f, i) - x0;
+                        (h2 * h2 * d1 - h1 * h1 * d2) / (h1 * h2 * (h2 - h1))
                     }
-                    None => (x1 - x0) / h1,
+                    None => d1 / h1,
                 }
             }))
         };

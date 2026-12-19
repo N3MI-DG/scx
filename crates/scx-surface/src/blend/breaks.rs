@@ -98,22 +98,27 @@ pub(super) fn leaves_piece_on(s: &Surface, from: Point2, to: Point2, on_line: [b
 }
 
 /// Per unknown (`u1, v1, u2, v2`), with its support, the interior knots of a NURBS support
-/// where its first partials differ on the line's two sides: where it is only `C0`, its
-/// multiplicity at least its degree (as [`super::station::feet_on_lines`] reads lines to the
-/// first order). Across one the feet's uv derivative along `t` takes two values though the
-/// rail runs on smoothly on the surface: a face's rim, past which its support runs on as its
-/// ruled extension.
+/// where its second partials may differ on the line's two sides: where it is at most `C1`,
+/// its multiplicity plus two above its degree. The round's centre is `S + r n`, and the
+/// normal's derivative reads `S`'s second partials, so across such a line the feet's uv
+/// derivative along `t` may take two values though the rail runs on smoothly on the surface:
+/// a face's rim, past which its support runs on as its ruled extension, or a simple knot of a
+/// quadratic support (t2 1218zzBQ, row PF5616). Each knot's multiplicity is counted in one
+/// pass over the knot vector.
 fn creases(blend: &Blend) -> [(usize, Vec<f64>); 4] {
     let lines = |s: usize, axis: ParamAxis| -> (usize, Vec<f64>) {
         let Some(Surface::Nurbs(n)) = blend.supports().get(s).map(super::Support::surface) else {
             return (s, Vec::new());
         };
         let kv = n.knot_vector(axis);
-        let (d, all) = (kv.domain(), kv.knots());
-        let mut out: Vec<f64> = knots(kv, d.min(), d.max())
-            .filter(|&k| all.iter().filter(|&&kj| kj == k).count() >= kv.degree())
+        let (d, p) = (kv.domain(), kv.degree());
+        let out = kv
+            .knots()
+            .chunk_by(|a, b| a == b)
+            .filter(|run| run.len() + 2 > p)
+            .filter_map(|run| run.first().copied())
+            .filter(|&k| k > d.min() && k < d.max())
             .collect();
-        out.dedup();
         (s, out)
     };
     [
@@ -134,23 +139,39 @@ pub(super) fn on_a_crease(blend: &Blend, x: [f64; 4]) -> bool {
     })
 }
 
+/// The one crease of `ks` the coordinate `a` stands on: `a` itself where it is a knot, else
+/// the only knot within the pin's margin ([`super::station::on_knot`]) of `a`; `None` where
+/// none is, or more than one (at large coordinates the margin can span a whole knot gap: at
+/// `1e6` it is `0.001`, more than a span of `2^-10`, t2 1218zzBQ), so that no knot ahead is
+/// passed over as the one the feet stand on.
+fn standing_on(ks: &[f64], a: f64) -> Option<f64> {
+    if ks.contains(&a) {
+        return Some(a);
+    }
+    let mut near = ks
+        .iter()
+        .copied()
+        .filter(|&k| (a - k).abs() <= super::station::on_knot(k));
+    match (near.next(), near.next()) {
+        (Some(k), None) => Some(k),
+        _ => None,
+    }
+}
+
 /// The share of the straight way from the feet `from` to `to` (`u1, v1, u2, v2`) at which a
-/// foot first meets a crease of its support ([`creases`]), in `(0, 1]`, and that support; a
-/// crease `from` stands on (within [`super::station::on_knot`]) is passed over: the feet
-/// there are read on past it. `None` where no foot meets one by `to`.
+/// foot first meets a crease of its support ([`creases`]), in `(0, 1]`, and that support; the
+/// one crease a foot of `from` stands on ([`standing_on`]: at most one per coordinate) is
+/// passed over: the feet there are read on past it. `None` where no foot meets one by `to`.
 pub(super) fn crease_between(blend: &Blend, from: [f64; 4], to: [f64; 4]) -> Option<(f64, usize)> {
     let mut best: Option<(f64, usize)> = None;
     for (((s, ks), a), b) in creases(blend).into_iter().zip(from).zip(to) {
         if a == b || !a.is_finite() || !b.is_finite() {
             continue;
         }
+        let on = standing_on(&ks, a);
         for k in ks {
             let share = (k - a) / (b - a);
-            if share > 0.0
-                && share <= 1.0
-                && (a - k).abs() > super::station::on_knot(k)
-                && best.is_none_or(|(x, _)| share < x)
-            {
+            if share > 0.0 && share <= 1.0 && on != Some(k) && best.is_none_or(|(x, _)| share < x) {
                 best = Some((share, s));
             }
         }
