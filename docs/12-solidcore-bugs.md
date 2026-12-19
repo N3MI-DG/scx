@@ -4897,3 +4897,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5700): the heal takes its cuts from the certified test 14 reading in both modes (`scx_check::radius_failures`, each run's first failing place, plus each inner run end the turn reaches, `scx_check::radius_run_ends`): both sheets are split, every piece certified, the same pieces under Prove and Sample.
 - Evidence: scx-repair `cusps::a_sharp_end_is_split_off`, `cusps::a_foldback_hook_past_import_accuracy_splits` (both run in both modes).
 - Seen: pin bbb1e5b47b.
+
+### `regions-apart-unproved-margin`
+
+**`regions_apart` can say two regions are apart when they overlap or come within the gap: its margin (a quarter of the gap for each polyline) leaves out how far a polyline's stored ends lie from their curves, and its segment distance rebuilds the projected point in floats, losing coordinates far smaller than the segment.**
+- Input (t2 review 1218zzDF, resolution 1e-6, gap 1e-9): (1) the ellipse `x^2 + 4 y^2 = 1` as two halves joined at `(1, 0)` and `(-1 + 4e-7, 0)` against the unit square `[-2 + 1e-7, -1 + 1e-7] x [-0.5, 0.5]`. (2) Gap `2^-33`: the triangle `(-h,-h) (h,-h) (h,h)`, `h = 2^22`, against the unit square whose lower right corner is `(2^-32, 2^-32 + 2^-34)`.
+- Truth: (1) `(-1 + 8e-8, 1e-4)` lies inside both, so they overlap. (2) The corner is `2^-34 / sqrt 2` from the diagonal, less than the gap.
+- solidcore (22d4cd3e4c, `cad-geom` `profile.rs::regions_apart` and `segment_distance`): apart in both cases. This is known from the code: scx's 6710e930c6 port of these functions, line for line, answered `true` in both cases (t2's probes); the pin itself was not run.
+- scx (PF5068 slice 2): not apart in both cases, in both orders.
+  - The stray is an outward bound covering the chords' bulge, the rounding of the points, and the ends off their carriers (`Segment::traced`).
+  - Segment pairs are decided by exact crossings and interval lower bounds on distance; an unresolved pair counts as meeting.
+  - Every separation is rounded outward.
+- Evidence: scx-planar `clearance::an_end_off_its_ellipse_counts_in_the_stray`, `clearance::a_corner_nearer_a_long_edge_than_the_gap_is_not_apart`, `clearance::an_arc_with_ends_at_unequal_radii_counts_both`.
+- Seen: SolidCraft 22d4cd3e4c (vendored solidcore `cad-geom`).

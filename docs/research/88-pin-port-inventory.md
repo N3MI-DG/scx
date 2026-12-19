@@ -139000,3 +139000,20 @@ or new external dependency; determinism by plain f64 and `fmath` only.
 - sampled: `clearance.rs` `Region::inradius` / `Loop::inradius`, `Owed::InradiusGrid`, pending.
   retries: none. slow-downs: none (new functions; `regions_apart` adds one `chord_count` per
   segment).
+
+## PF5068 slice 2 as built (12-19): regions_apart margin proved, slab tolerance (t2 1218zzDF)
+
+- `regions_apart`: each loop's polyline is built with the crate-private `Segment::traced(tol, next)`. It gives the same points as `Loop::polyline` and an outward bound on the stray, which is the sum of:
+  - the chords' bulge, `D2 h^2 / 8`, with `D2` from the segment in intervals and `h` the step actually used (this covers the cap and the floors);
+  - the farthest any vertex lies from the carrier's enclosure at its parameter: rounded points, stored ends off the carrier (an ellipse end within resolution, an arc's unequal end radii), and the next segment's start in place of the end.
+
+  The old `polyline_stray` is removed. Segment pairs go through `may_meet`: a box prefilter, then exact crossings (`scx_num::predicates::orient2d`), then interval lower bounds on the four end distances against reach squared rounded up. An unresolved pair counts as meeting. The box rejections and the sorted break are rounded outward.
+- `Region::triangulate`: a tol that is not finite and above 0 is refused at entry (`SlabFillError::Polyline`). The docs no longer promise an exact fill where heights within 1e-12 are merged.
+- Pin: SolidCraft 22d4cd3e4c `cad-geom` `profile.rs::regions_apart` and `segment_distance` say apart in both of t2's cases. docs/12 `regions-apart-unproved-margin`.
+- Cost (release, op-only instructions:u, one call per process, best of 3): ring r 10 / 8 holding a disc r 7 plus two squares 0.01 apart, gap 1e-3. Before (6710e930c6): 284.3 M. After: 78.2 M (0.27x). The new box prefilter in `may_meet` outweighs the interval work. The pin was not run (no probe for SolidCraft's cad-geom); its loop is the 6710 one line for line.
+- Tests (scx-planar):
+  - `clearance::an_end_off_its_ellipse_counts_in_the_stray`
+  - `clearance::an_arc_with_ends_at_unequal_radii_counts_both`
+  - `clearance::a_corner_nearer_a_long_edge_than_the_gap_is_not_apart`
+  - `slab_fill::triangulation_refuses_bad_tolerances_and_too_many_edges`
+- sampled: no new site. retries: none. slow-downs: none (faster, above).
