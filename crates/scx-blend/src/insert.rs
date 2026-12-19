@@ -2253,37 +2253,38 @@ pub(crate) fn blend_given(
         .map_err(|e| once.error_as_given(e))
 }
 
-/// The rolling ball's corners ([`crate::CornerChoice::RollingBall`], row `PF5508`, Brett D65,
-/// D66; t2 1218zq) decided on the corners of `plan` as planned on `body`, before any pass
-/// takes one apart (the rounds wider than their faces first, the saddle passes, mixed rounds'
-/// two passes): where a corner styled so is refused by [`classify`], the blend is, naming
-/// its vertex and why. A corner it does not refuse is built by its own route, the style kept
-/// at every pass after. Nothing is read where no vertex asks the rolling ball.
+/// The explicit corner styles' corners ([`crate::CornerChoice::RollingBall`], row `PF5508`,
+/// Brett D65, D66; [`crate::CornerChoice::Setback`], row `PF5890`, Brett D85; t2 1218zq)
+/// decided on the corners of `plan` as planned on `body`, before any pass takes one apart
+/// (the rounds wider than their faces first, the saddle passes, mixed rounds' two passes):
+/// where a corner styled so is refused by [`classify`], the blend is, naming its vertex and
+/// why. A corner it does not refuse is built by its own route, the style kept at every pass
+/// after. Nothing is read where no vertex asks a style other than `Auto`.
 ///
 /// # Errors
 ///
-/// [`InsertError::Fill`] with [`FillError::RollingBall`].
-fn rolling_ball_checked(
+/// [`InsertError::Fill`] with [`FillError::RollingBall`] or [`FillError::Setback`].
+fn corner_styles_checked(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &BlendOptions,
 ) -> Result<(), InsertError> {
-    let rolling = crate::CornerChoice::RollingBall;
-    if opts.corner != rolling && !opts.corner_at.iter().any(|c| c.corner == rolling) {
+    let auto = crate::CornerChoice::Auto;
+    if opts.corner == auto && opts.corner_at.iter().all(|c| c.corner == auto) {
         return Ok(());
     }
     for c in plan.corners() {
         let vertex = c.vertex();
-        if opts.corner_style(vertex) != rolling {
+        if opts.corner_style(vertex) == auto {
             continue;
         }
-        if let CornerRoute::RollingBallRefused(why) = classify(body, plan, asks, c, opts) {
-            return Err(InsertError::Fill {
-                vertex,
-                cause: FillError::RollingBall { vertex, why },
-            });
-        }
+        let cause = match classify(body, plan, asks, c, opts) {
+            CornerRoute::RollingBallRefused(why) => FillError::RollingBall { vertex, why },
+            CornerRoute::SetbackRefused(why) => FillError::Setback { vertex, why },
+            _ => continue,
+        };
+        return Err(InsertError::Fill { vertex, cause });
     }
     Ok(())
 }
@@ -7625,9 +7626,9 @@ fn blend_metered(
         cx.settings.proofs,
     )?;
     let plan = swept_short(body, plan, asks, opts, budget)?;
-    // the rolling ball's corners decided on the corners as planned, before any pass below
-    // takes one apart (row PF5508)
-    rolling_ball_checked(body, &plan, asks, opts)?;
+    // the explicit styles' corners (the rolling ball's, row PF5508; the setback's, row
+    // PF5890) decided on the corners as planned, before any pass below takes one apart
+    corner_styles_checked(body, &plan, asks, opts)?;
     // so is a setback asked at a corner of both convexities, which is not set back (row
     // PF5803)
     mixed_setback_checked(body, &plan, asks, opts)?;
@@ -11723,6 +11724,15 @@ fn refuse_corners(
                 return Err(InsertError::Fill {
                     vertex: *vertex,
                     cause: FillError::RollingBall {
+                        vertex: *vertex,
+                        why: *why,
+                    },
+                });
+            }
+            CornerRoute::SetbackRefused(why) => {
+                return Err(InsertError::Fill {
+                    vertex: *vertex,
+                    cause: FillError::Setback {
                         vertex: *vertex,
                         why: *why,
                     },
