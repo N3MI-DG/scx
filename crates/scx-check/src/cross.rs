@@ -4719,13 +4719,16 @@ impl Pair<'_> {
     /// edge, not the piece's length; `INFINITY` where it cannot be had. The distance is asked
     /// against the allowance less `c`, the curve's own bound (a third of the item's claim),
     /// which the caller adds to it (module doc, row `PF3423`), and once where both faces'
-    /// nearest is one edge.
+    /// nearest is one edge. A distance decided past that allowance is asked against
+    /// `claim - allowed` where that is the larger ([`Self::futile`] reads it there).
+    #[allow(clippy::too_many_arguments)]
     fn beside(
         &self,
         curve: &Curve,
         (s0, s1): (f64, f64),
         near: [Option<usize>; 2],
         c: f64,
+        claim: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(f64, Option<f64>), Halt> {
@@ -4749,6 +4752,14 @@ impl Pair<'_> {
             allowance,
             width: self.width,
         };
+        // A claim past the allowance: the piece is set aside where its distance from the
+        // edges is under `claim - allowed` ([`Self::futile`]), so a distance decided past
+        // `allowance` is asked against that too.
+        let aside = claim - self.allowed;
+        let aim_aside = (aside > allowance).then_some(Aim::Decide {
+            allowance: aside,
+            width: self.width,
+        });
         let mut best = f64::INFINITY;
         let mut asked = None;
         // Each face's distance read, for [`Self::futile`]: one edge both faces' nearest is
@@ -4787,7 +4798,14 @@ impl Pair<'_> {
                 }
                 continue;
             }
-            match curve_curve_gap(curve, &over, b.curve, &b.over, aim, budget, stop) {
+            let first = curve_curve_gap(curve, &over, b.curve, &b.over, aim, budget, stop);
+            let asked = match (first, aim_aside) {
+                (Ok(r), Some(next)) if r.lower() > allowance => {
+                    curve_curve_gap(curve, &over, b.curve, &b.over, next, budget, stop)
+                }
+                (first, _) => first,
+            };
+            match asked {
                 Ok(r)
                 | Err(GapError::Undecided {
                     reached: r,
@@ -5460,7 +5478,7 @@ impl Pair<'_> {
         // `PF3423`).
         if self.offset == 0.0 && upper > self.allowed && lower <= self.allowed {
             let c = claim / 3.0;
-            let (beside, each) = self.beside(it.curve, (s0, s1), near, c, budget, stop)?;
+            let (beside, each) = self.beside(it.curve, (s0, s1), near, c, claim, budget, stop)?;
             upper = upper.min(up_sum(beside, c));
             edges = each;
         }
@@ -8223,6 +8241,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A long branch claiming past the allowance beside an edge is set aside whole, not halved until its edge distance narrows.
+    #[test]
+    fn a_long_loose_branch_beside_an_edge_is_set_aside_whole() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder")
+        };
+        let Some(side) = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        else {
+            panic!("its side")
+        };
+        let Some(ba) = bounds(side) else {
+            panic!("the side's edges")
+        };
+        let rims: Vec<(scx_curve::Circle, Extent1d)> = ba
+            .iter()
+            .filter_map(|b| match b.curve {
+                Curve::Circle(c) => Some((*c, b.over)),
+                _ => None,
+            })
+            .collect();
+        let [(rim, over), (other, _)] = rims[..] else {
+            panic!("two rims")
+        };
+        let f = rim.frame();
+        let Some(inward) = (other.frame().origin() - f.origin()).normalized() else {
+            panic!("the axis")
+        };
+        let a = 1e-5;
+        let claim = 2.5 * a;
+        let pair = Pair {
+            body: &body,
+            faces: [side, side],
+            bounds: [ba.clone(), ba],
+            caps: [side, side].map(span_of),
+            width: NEAR * a * 0.25,
+            allowed: a,
+            settles: settles(a, claim),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            runs: Vec::new(),
+            trims: Vec::new(),
+            claim,
+            locals: OnceCell::new(),
+            flat: [None, None],
+        };
+        let tp = over.min() + 0.25 * (over.max() - over.min());
+        let tp1 = tp + 0.25 * (over.max() - over.min());
+        let frame = Frame::new(
+            f.origin() + inward.as_vec() * (-0.7 * a),
+            f.z().as_vec(),
+            f.x().as_vec(),
+        );
+        let Some(arc) =
+            frame.and_then(|g| scx_curve::Circle::new(g, rim.radius(), rim.sense()).ok())
+        else {
+            panic!("the arc outside the rim")
+        };
+        let p_arc = Curve::Circle(arc);
+        let items = [Item {
+            claim,
+            ..Item::on(&p_arc, tp, tp1)
+        }];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let got = pair.search(&items, a, &mut budget, &stop);
+        assert!(
+            matches!(
+                got,
+                Ok(Outcome::Open {
+                    why: Why::AtAllowance,
+                    ..
+                })
+            ),
+            "{got:?}"
+        );
+        assert!(budget.used() < 1000, "{} units", budget.used());
     }
     /// Two rectangles of the plane `z = 0` side by side, sharing the edge `x = 5` (an open
     /// sheet), each rewritten as the NURBS image of its plane over its box, the same uv.
