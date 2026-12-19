@@ -2737,6 +2737,26 @@ fn station_from_as(
     }
 }
 
+/// A sampled span's estimate as the net decides and stores it: [`sampled`], times the pin's
+/// `SAMPLED_SAFETY` under [`How::Deferred`] (`sampled_span_error` with "Certify geometry" off;
+/// row PF3494). The one estimate a sampled span is both accepted on and stored with, whether
+/// [`decide`] laid it or [`collapse_pole_spans`] merged it.
+fn estimate(
+    blend: &Blend,
+    layout: Layout,
+    a: &Knot,
+    b: &Knot,
+    memo: &mut SectionMemo,
+    how: How,
+) -> f64 {
+    let s = sampled(blend, layout, a, b, memo, how);
+    if how == How::Deferred {
+        s * SAMPLED_SAFETY
+    } else {
+        s
+    }
+}
+
 /// The largest distance between the net and the blend at the span's sample points, their
 /// stations solved as `how` decides spans ([`station_as`]).
 fn sampled(
@@ -3450,7 +3470,7 @@ impl Blend {
             return Err(NetError::ContactNeedsExact { fit, order });
         }
         let mut memo = SectionMemo::new();
-        let cuts = stationed(self.spine(), cuts(self.spine(), along), stations, tolerance);
+        let (cuts, held) = stationed(self.spine(), cuts(self.spine(), along), stations, tolerance);
         let mut layout = self.layout();
         if layout == Layout::Arc && wide_angle(self, &cuts) {
             layout = Layout::TwoArcs;
@@ -3468,7 +3488,16 @@ impl Blend {
         meet_at_ends(&mut knots, tolerance, [true, true]);
         let pieces = Open::between(&knots).collect();
         finish(
-            self, along, tolerance, fit, layout, pieces, budget, stop, &mut memo, how,
+            self,
+            along,
+            tolerance,
+            fit,
+            layout,
+            (pieces, &held),
+            budget,
+            stop,
+            &mut memo,
+            how,
         )
     }
 }
@@ -3567,11 +3596,13 @@ impl Blend {
             How::Certified => joints_owed(self, layout, at.all())?,
             How::Sampled | How::Deferred => Vec::new(),
         };
+        let mut held = Vec::new();
         let mut laid: Vec<Vec<Knot>> = regions
             .iter()
             .map(|(b, run)| {
-                stationed(b.spine(), cuts(b.spine(), *run), stations, tolerance)
-                    .iter()
+                let (cuts, h) = stationed(b.spine(), cuts(b.spine(), *run), stations, tolerance);
+                held.extend(h);
+                cuts.iter()
                     .map(|&t| knot(b, layout, t, &mut memo, how))
                     .collect::<Result<Vec<_>, _>>()
             })
@@ -3613,7 +3644,16 @@ impl Blend {
             meet_at_ends(&mut knots, tolerance, [k == 0, k + 1 == regions.len()]);
             let pieces = Open::between(&knots).collect();
             let mut spans = decide(
-                b, *run, tolerance, fit, layout, pieces, budget, stop, &mut memo, how,
+                b,
+                *run,
+                tolerance,
+                fit,
+                layout,
+                (pieces, &held),
+                budget,
+                stop,
+                &mut memo,
+                how,
             )?;
             for span in &mut spans {
                 if let SpanProof::Certified { bound } = &mut span.proof {
@@ -3921,9 +3961,18 @@ const SHORT_SPAN: f64 = 6.055_454_452_393_343e-6;
 /// section mitre solves on (row PF2811: near-tangent joins put the crossing `8.9e-8` and
 /// `5.8e-7` past the edge's end, `4e-5` and `9.3e-5` along the spine, and the section's
 /// meeting never settled within its `1e-12` of the size).
-fn stationed(spine: &Spine, mut cuts: Vec<f64>, stations: &[f64], tolerance: f64) -> Vec<f64> {
+///
+/// With the cuts, each station's row: its own where it was inserted, else the cut it is.
+/// [`collapse_pole_spans`] holds those rows as it holds the run's ends.
+fn stationed(
+    spine: &Spine,
+    mut cuts: Vec<f64>,
+    stations: &[f64],
+    tolerance: f64,
+) -> (Vec<f64>, Vec<f64>) {
+    let mut held = Vec::new();
     let (Some(&t0), Some(&t1)) = (cuts.first(), cuts.last()) else {
-        return cuts;
+        return (cuts, held);
     };
     for &t in stations {
         if !(t > t0 && t < t1) {
@@ -3938,11 +3987,18 @@ fn stationed(spine: &Spine, mut cuts: Vec<f64>, stations: &[f64], tolerance: f64
                     || (spine.point(c) - p).length() <= tolerance
             })
         };
-        if !(near(at) || at.checked_sub(1).is_some_and(near)) {
+        if let Some(i) = [Some(at), at.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .find(|&i| near(i))
+        {
+            held.extend(cuts.get(i).copied());
+        } else {
             cuts.insert(at, t);
+            held.push(t);
         }
     }
-    cuts
+    (cuts, held)
 }
 
 /// Whether a circle's arc passes 120° at a first span end or middle. A rolling ball of
@@ -3979,7 +4035,7 @@ fn finish(
     tolerance: f64,
     fit: NetFit,
     layout: Layout,
-    pieces: Vec<Piece>,
+    pieces: (Vec<Piece>, &[f64]),
     budget: &mut Budget,
     stop: &Stop,
     memo: &mut SectionMemo,
@@ -3991,7 +4047,8 @@ fn finish(
     build(blend, along, tolerance, fit, layout, &done, Vec::new(), how)
 }
 
-/// Every piece decided, bisected where over the tolerance: the spans in order.
+/// Every piece decided, bisected where over the tolerance: the spans in order, their inner
+/// pole spans merged ([`collapse_pole_spans`]) but at the requested stations' rows `held`.
 #[allow(clippy::too_many_arguments)]
 fn decide(
     blend: &Blend,
@@ -3999,7 +4056,7 @@ fn decide(
     tolerance: f64,
     fit: NetFit,
     layout: Layout,
-    pieces: Vec<Piece>,
+    (pieces, held): (Vec<Piece>, &[f64]),
     budget: &mut Budget,
     stop: &Stop,
     memo: &mut SectionMemo,
@@ -4032,10 +4089,9 @@ fn decide(
             // halvings in a row that each fell by less than half is refused, as the pin's
             // refinement refuses (`NotConverged`). Not a retry: the pin's adaptive
             // subdivision by a stated estimate.
-            let mut s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
+            let s = estimate(blend, layout, &p.lo, &p.hi, memo, how);
             let mut stall = Stall::default();
             if how == How::Deferred {
-                s *= SAMPLED_SAFETY;
                 let run = p.stall.after(s);
                 if !(s <= allow) && run >= MAX_STALLED_HALVINGS {
                     return Err(NetError::Stalled {
@@ -4156,7 +4212,31 @@ fn decide(
         along,
         how,
     };
-    Ok(collapse_pole_spans(&tight, done, &ends, memo))
+    let mut spend = Spend {
+        budget,
+        stop,
+        out: out_of_budget,
+    };
+    collapse_pole_spans(&tight, done, &ends, held, &mut spend, memo)
+}
+
+/// The work a decision spends: the caller's budget, one unit a certificate attempted, and
+/// its stop flag. `out` keeps the budget's exhaustion: once a charge has failed, no
+/// certificate is attempted and nothing more is charged.
+struct Spend<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    out: bool,
+}
+
+impl Spend<'_> {
+    /// Charges one certificate: `false` where the budget has run out (now or before).
+    fn certificate(&mut self) -> bool {
+        if !self.out && self.budget.charge(1).is_err() {
+            self.out = true;
+        }
+        !self.out
+    }
 }
 
 /// What a span merged by [`collapse_pole_spans`] is decided against: the net's own.
@@ -4200,21 +4280,34 @@ fn rail_pole(rows: &[Vec<Hom<f64>>]) -> bool {
 /// The pin asks whether the merged span keeps the trace's accuracy
 /// (`run_span_keeps_accuracy`). Here the merged span is decided as the net decides any:
 /// certified within its allowance where the net certifies ([`certify`]), else, where the
-/// spans it replaces were unproven, by its sampled distance within the allowance
-/// ([`sampled`], unproven for the same reason). A merge is refused otherwise. A span end at
-/// a knot of the spine (each side reads its own series there) or next to a span kept as
-/// stored is never dropped, nor are the run's ends. A run with no pole span is returned
-/// unchanged after one test per span.
+/// spans it replaces were unproven, by its sampled estimate within the allowance
+/// ([`estimate`], the one a laid span is decided and stored with; unproven for the same
+/// reason). A merge is refused otherwise. Each certificate attempted is charged to `spend`'s
+/// budget as [`decide`] charges one, a refused merge's too; once the budget has run out none
+/// is attempted, and a merge of unproven spans is unproven for [`Undecided::Budget`]. The
+/// stop flag is polled before each merge, as the pin's flush polls its cancel per pass.
+///
+/// A span end at a knot of the spine (each side reads its own series there) or next to a
+/// span kept as stored is never dropped, nor are the run's ends, nor a requested station's
+/// row (`held`, row PF2811: another face meets the rail there exactly). A pole span between
+/// two such ends stays as laid. A run with no pole span is returned unchanged after one test
+/// per span.
+///
+/// # Errors
+///
+/// [`NetError::Stopped`] where the stop flag is set.
 fn collapse_pole_spans(
     tight: &Tight<'_>,
     done: Vec<Laid>,
     ends: &[Option<(Knot, Knot)>],
+    held: &[f64],
+    spend: &mut Spend<'_>,
     memo: &mut SectionMemo,
-) -> Vec<Laid> {
+) -> Result<Vec<Laid>, NetError> {
     use std::collections::BTreeMap;
     let n = done.len();
     if n < 2 || !done.iter().any(|l| rail_pole(&l.rows)) {
-        return done;
+        return Ok(done);
     }
     // span end `b` (0..=n): the knot the span `b` starts at, the last span's end for `n`
     let knot = |b: usize| -> Option<&Knot> {
@@ -4230,8 +4323,10 @@ fn collapse_pole_spans(
                 (ends.get(b - 1), ends.get(b)),
                 (Some(Some((_, x))), Some(Some((y, _))))
                     if x.t == y.t && x.before.is_none() && y.before.is_none()
+                        && !held.contains(&x.t)
             )
     };
+    let mut stopped = false;
     // the spans merged so far, by their ends, and each kept end's neighbours
     let mut merged: BTreeMap<(usize, usize), Laid> = BTreeMap::new();
     let mut prev: Vec<usize> = (0..=n).map(|b| b.saturating_sub(1)).collect();
@@ -4246,6 +4341,10 @@ fn collapse_pole_spans(
             _ => false,
         },
         |m, k| {
+            if stopped || spend.stop.is_set() {
+                stopped = true;
+                return false;
+            }
             if !droppable(m) {
                 return false;
             }
@@ -4272,15 +4371,27 @@ fn collapse_pole_spans(
             });
             let allow = tight.fit.allowance(tight.tolerance, tight.along, a.t, b.t);
             let proof = if tight.how.samples() {
-                let s = sampled(tight.blend, tight.layout, a, b, memo, tight.how);
+                let s = estimate(tight.blend, tight.layout, a, b, memo, tight.how);
                 (s <= allow).then_some(SpanProof::Unproven {
                     sampled: s,
                     why: tight.how.unproven(),
                 })
             } else {
-                let rows = coefs(a, b);
-                match certify(tight.blend, tight.layout, a, b, &rows, allow, memo) {
+                let cert = if spend.certificate() {
+                    let rows = coefs(a, b);
+                    certify(tight.blend, tight.layout, a, b, &rows, allow, memo)
+                } else {
+                    Cert::Failed(Undecided::Budget)
+                };
+                match cert {
                     Cert::Within(bound) => Some(SpanProof::Certified { bound }),
+                    Cert::Failed(Undecided::Budget) if unproven => {
+                        let s = sampled(tight.blend, tight.layout, a, b, memo, tight.how);
+                        (s <= allow).then_some(SpanProof::Unproven {
+                            sampled: s,
+                            why: Undecided::Budget,
+                        })
+                    }
                     _ if unproven => {
                         let s = sampled(tight.blend, tight.layout, a, b, memo, tight.how);
                         (s <= allow).then_some(SpanProof::Unproven {
@@ -4307,6 +4418,9 @@ fn collapse_pole_spans(
             true
         },
     );
+    if stopped {
+        return Err(NetError::Stopped);
+    }
     let mut out = Vec::with_capacity(kept.len().saturating_sub(1));
     let mut done: Vec<Option<Laid>> = done.into_iter().map(Some).collect();
     for w in kept.windows(2) {
@@ -4319,7 +4433,7 @@ fn collapse_pole_spans(
             out.extend(span);
         }
     }
-    out
+    Ok(out)
 }
 
 /// The exponent the certified bound is taken to fall by with the span's length, in
@@ -5712,7 +5826,7 @@ impl BlendNet {
             self.tolerance,
             self.fit,
             self.layout,
-            pieces,
+            (pieces, &[]),
             budget,
             stop,
             &mut memo,

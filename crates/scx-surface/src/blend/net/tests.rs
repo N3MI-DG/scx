@@ -2135,7 +2135,7 @@ fn a_station_inside_the_run_holds_the_exact_feet() {
 fn a_station_beside_a_cut_is_that_cut() {
     let b = square(1.0, Section::Circle, bent(1.0));
     let cuts = vec![1.2, 1.5, 1.8];
-    let kept = |st: &[f64]| super::stationed(b.spine(), cuts.clone(), st, 1e-9);
+    let kept = |st: &[f64]| super::stationed(b.spine(), cuts.clone(), st, 1e-9).0;
     assert_eq!(kept(&[1.5 + 3e-15]), cuts);
     assert_eq!(kept(&[1.5 - 8.9e-8, 1.8 - 5.8e-7]), cuts);
     assert_eq!(kept(&[1.5 + 1e-4]), vec![1.2, 1.5, 1.5 + 1e-4, 1.8]);
@@ -2823,4 +2823,207 @@ fn a_span_is_an_inner_pole_where_one_rail_stays_within_the_zone() {
     assert!(!super::rail_pole(&span(2.0 * INNER_POLE_ZONE, 1.0)));
     // not a cubic span's four rows
     assert!(!super::rail_pole(&span(0.0, 0.0)[..3]));
+}
+
+/// t2's reproducers (review 1218zzBN): the round of [`square`] whose spine is the forward
+/// circle of radius `10 r` about `+z` through the cylinder's axis point `(0, r, r)` at a
+/// quarter turn (centre `(0, -9r, r)`). At `r = 1e-6` the whole round is inside the inner
+/// pole zone, so every span is a pole span the net's flush tries to merge.
+fn pole_circle(r: f64) -> Blend {
+    let c = Point3::new(0.0, -9.0 * r, r);
+    let spine = Curve::Circle(
+        Circle::new(
+            frame(c, Vec3::new(0.0, 0.0, 1.0)),
+            mm(10.0 * r),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    square(r, Section::Circle, spine)
+}
+
+/// Whether `span` is one of the bisection's spans of `[t0, t0 + len]`: a power-of-two part of
+/// it, at a multiple of its own length. A span the flush merged from two is not.
+fn dyadic(span: Extent1d, t0: f64, len: f64) -> bool {
+    let w = span.max() - span.min();
+    let mut part = len;
+    while part > 1.5 * w {
+        part *= 0.5;
+    }
+    let at = (span.min() - t0) / w;
+    (part / w - 1.0).abs() < 1e-6 && (at - at.round()).abs() < 1e-6
+}
+
+/// Row PF5581 (t2 1218zzBN, 1): a merged sampled span is accepted and stored on the estimate
+/// every sampled span is decided on: under `Proofs::Defer` the pin's `SAMPLED_SAFETY` (2) times
+/// its sampled distance (row PF3494). On the pole circle at `r = 1e-6`, tolerance `1e-12`,
+/// the whole run's raw distance `8.7e-13` is in the allowance but twice it is not: the merge
+/// of the two halves was accepted on the raw distance and stored with it. Now no deferred span
+/// has an estimate over the tolerance, and the deferred net is still the sampled fit at half
+/// the tolerance span for span, each estimate exactly twice the sampled distance, on a run
+/// whose flush does merge spans (one not a bisection's).
+#[test]
+fn a_merged_deferred_span_keeps_the_deferred_estimate() {
+    let (b, stop) = (pole_circle(1e-6), Stop::new());
+    let all = Budget::unlimited;
+    for (t0, t1) in [(1.5, 1.6), (0.2, 2.9)] {
+        let along = run(t0, t1);
+        let deferred = b
+            .to_nurbs_deferred(along, &[], &[], 1e-12, NetFit::Exact, &mut all(), &stop)
+            .unwrap();
+        let sampled = b
+            .to_nurbs_sampled(along, &[], &[], 0.5e-12, NetFit::Exact, &mut all(), &stop)
+            .unwrap();
+        assert_eq!(deferred.spans().len(), sampled.spans().len());
+        for (d, s) in deferred.spans().iter().zip(sampled.spans()) {
+            assert_eq!(d.along(), s.along());
+            let SpanProof::Unproven { sampled: ds, why } = d.proof() else {
+                panic!("a deferred span is unproven: {d:?}");
+            };
+            assert_eq!(why, Undecided::Deferred);
+            assert!(ds <= 1e-12, "{t0}..{t1}: {ds}");
+            assert!(
+                matches!(s.proof(), SpanProof::Unproven { sampled, .. } if 2.0 * sampled == ds),
+                "{s:?} {ds}"
+            );
+        }
+        if t1 - t0 > 1.0 {
+            assert!(
+                deferred
+                    .spans()
+                    .iter()
+                    .any(|s| !dyadic(s.along(), t0, t1 - t0)),
+                "the flush merges a span on the long run"
+            );
+        }
+    }
+}
+
+/// Row PF5581 (t2 1218zzBN, 2): the flush never drops a requested station's row (row PF2811:
+/// another face meets the rail there exactly). On the pole circle at `r = 0.001`, tolerance
+/// `1e-8`, stations `1.55` and `1.55004` (about `4e-7` apart, a pole span between them) both
+/// stay span ends under every proof mode; the pole span between them stays as laid.
+#[test]
+fn the_flush_keeps_requested_stations() {
+    let (b, stop) = (pole_circle(0.001), Stop::new());
+    let along = run(1.5, 1.6);
+    let stations = [1.55, 1.55004];
+    let all = Budget::unlimited;
+    for net in [
+        b.to_nurbs_sampled(
+            along,
+            &[],
+            &stations,
+            1e-8,
+            NetFit::Exact,
+            &mut all(),
+            &stop,
+        ),
+        b.to_nurbs_deferred(
+            along,
+            &[],
+            &stations,
+            1e-8,
+            NetFit::Exact,
+            &mut all(),
+            &stop,
+        ),
+        b.to_nurbs_across(
+            along,
+            &[],
+            &stations,
+            1e-8,
+            NetFit::Exact,
+            &mut all(),
+            &stop,
+        ),
+    ] {
+        let net = net.unwrap();
+        let ends: Vec<f64> = net.spans().iter().map(|s| s.along().min()).collect();
+        for t in stations {
+            assert!(ends.contains(&t), "{t} in {ends:?}");
+        }
+    }
+}
+
+/// Row PF5581 (t2 1218zzBN, 3): the flush charges the caller's budget one unit a certificate
+/// attempted, as the decision does, and makes none once it has run out. With no budget the
+/// stationed line round's spans (spine through `(0, r, r)` along `(0.01, 0, 0)`, `r = 0.001`)
+/// are all unproven for the budget, and nothing more is charged than the one unit that ran
+/// out: the merge across the pole span was certified unpaid before.
+#[test]
+fn the_flush_certifies_nothing_without_budget() {
+    let r = 0.001;
+    let spine = Curve::Line(Line::new(Point3::new(0.0, r, r), Vec3::new(0.01, 0.0, 0.0)).unwrap());
+    let (b, stop) = (square(r, Section::Circle, spine), Stop::new());
+    let mut budget = Budget::new(0);
+    let net = b
+        .to_nurbs_across(
+            run(1.5, 1.6),
+            &[],
+            &[1.55, 1.55004],
+            1e-8,
+            NetFit::Exact,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+    assert_eq!(budget.used(), 1);
+    for s in net.spans() {
+        assert!(
+            matches!(
+                s.proof(),
+                SpanProof::Unproven {
+                    why: Undecided::Budget,
+                    ..
+                }
+            ),
+            "{s:?}"
+        );
+    }
+}
+
+/// Row PF5581 (t2 1218zzBN, 3): a budget that runs out partway through the decision or the
+/// flush stays out. On the pole circle at `r = 1e-6` over `[1, 2.2]`, decided left to right,
+/// every limit below the whole run's work charges exactly one unit past it and no more, and
+/// after the first span left unproven for the budget every span is: the flush merges such
+/// spans unproven (one not a bisection's, at some limit) and certifies none of them.
+#[test]
+fn a_budget_run_out_in_the_flush_stays_out() {
+    let (b, stop) = (pole_circle(1e-6), Stop::new());
+    let (t0, t1) = (1.0, 2.2);
+    let along = run(t0, t1);
+    let net = |budget: &mut Budget| {
+        b.to_nurbs_across(along, &[], &[], 1e-12, NetFit::Exact, budget, &stop)
+            .unwrap()
+    };
+    let mut whole = Budget::unlimited();
+    let full = net(&mut whole);
+    let work = whole.used();
+    assert!(full.spans().len() > 2, "{}", full.spans().len());
+    let mut merged_unpaid = false;
+    for limit in (0..work).step_by(3).chain([work - 1, work]) {
+        let mut budget = Budget::new(limit);
+        let n = net(&mut budget);
+        assert_eq!(budget.used(), (limit + 1).min(work), "limit {limit}");
+        let out = |s: &super::SpanBound| {
+            matches!(
+                s.proof(),
+                SpanProof::Unproven {
+                    why: Undecided::Budget,
+                    ..
+                }
+            )
+        };
+        let first = n
+            .spans()
+            .iter()
+            .position(out)
+            .unwrap_or_else(|| n.spans().len());
+        assert!(n.spans()[first..].iter().all(out), "limit {limit}");
+        merged_unpaid |= n.spans()[first..]
+            .iter()
+            .any(|s| !dyadic(s.along(), t0, t1 - t0));
+    }
+    assert!(merged_unpaid);
 }
