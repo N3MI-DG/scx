@@ -2182,45 +2182,50 @@ pub(crate) fn inside(
     Ok(view.surface().point(uv))
 }
 
-/// A union-find over faces.
+/// A union-find over faces. Keep the faces in id order so that the lower
+/// slot names the lower face, even when only a sparse subset survives.
 pub(crate) struct Joins {
-    up: BTreeMap<FaceId, FaceId>,
+    faces: Vec<FaceId>,
+    up: Vec<usize>,
 }
 
 impl Joins {
     pub(crate) fn new(faces: impl Iterator<Item = FaceId>) -> Self {
-        Self {
-            up: faces.map(|f| (f, f)).collect(),
+        let mut faces: Vec<_> = faces.collect();
+        faces.sort_unstable();
+        faces.dedup();
+        let up = (0..faces.len()).collect();
+        Self { faces, up }
+    }
+
+    /// Find a face once, then halve the path to its root using only slots.
+    fn find(&mut self, f: FaceId) -> Option<usize> {
+        let mut i = self.faces.binary_search(&f).ok()?;
+        loop {
+            let parent = *self.up.get(i)?;
+            if i == parent {
+                return Some(i);
+            }
+            let grand = *self.up.get(parent)?;
+            *self.up.get_mut(i)? = grand;
+            i = grand;
         }
     }
 
-    /// The component's root: its lowest face.
+    /// The component's lowest face. A face outside this set stands alone.
     pub(crate) fn root(&mut self, f: FaceId) -> FaceId {
-        let mut r = f;
-        while let Some(&u) = self.up.get(&r) {
-            if u == r {
-                break;
-            }
-            r = u;
-        }
-        let mut x = f;
-        while let Some(&u) = self.up.get(&x) {
-            if u == x {
-                break;
-            }
-            self.up.insert(x, r);
-            x = u;
-        }
-        r
+        self.find(f)
+            .and_then(|i| self.faces.get(i))
+            .copied()
+            .unwrap_or(f)
     }
 
-    /// Joins the components of `f` and `g`; the lower root stays.
+    /// Joins the components of two members, keeping the lower root.
     pub(crate) fn join(&mut self, f: FaceId, g: FaceId) {
-        let (rf, rg) = (self.root(f), self.root(g));
-        if rf == rg || !self.up.contains_key(&rf) || !self.up.contains_key(&rg) {
-            return;
+        if let (Some(a), Some(b)) = (self.find(f), self.find(g))
+            && let Some(parent) = self.up.get_mut(a.max(b))
+        {
+            *parent = a.min(b);
         }
-        let (lo, hi) = if rf < rg { (rf, rg) } else { (rg, rf) };
-        self.up.insert(hi, lo);
     }
 }
