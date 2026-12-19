@@ -2,7 +2,7 @@
 //! What the viewer draws of a body: its display mesh with each triangle's face, its edges'
 //! polylines, and each face's and edge's id and kind; and picking them under the pointer.
 
-use scx_brep::{Brep, EdgeShape};
+use scx_brep::{Brep, EdgeShape, Entity};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_tess::{MeshTolerance, display_mesh, edge_id, extent, face_id};
@@ -17,9 +17,12 @@ pub struct FaceInfo {
     /// A colour it is drawn in instead of its kind's (sRGB), when the scene shows the inputs
     /// of an operation that failed: the tool of a failed Boolean.
     pub tint: Option<[u8; 3]>,
+    /// Whether the failed operation's error names it: drawn in [`NAMED`]'s colour.
+    pub named: bool,
 }
 
 /// An edge as the viewer lists and draws it.
+#[allow(clippy::struct_excessive_bools)] // independent marks of one edge
 #[derive(Debug, Clone, PartialEq)]
 pub struct EdgeInfo {
     /// The body's id for it (`E12`).
@@ -37,10 +40,26 @@ pub struct EdgeInfo {
     /// Whether the comparison could neither pair it nor prove it apart (scx's unresolved):
     /// drawn in [`UNRESOLVED`]'s colour. Set on the page; not sent between workers.
     pub unresolved: bool,
+    /// Whether the failed operation's error names it: drawn in [`NAMED`]'s colour, over
+    /// [`TARGET`]'s.
+    pub named: bool,
+}
+
+/// A vertex the failed operation's error names, drawn as a small cross in [`NAMED`]'s
+/// colour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VertexMark {
+    /// The body's id for it (`V3`).
+    pub id: String,
+    /// Where it is.
+    pub at: [f64; 3],
 }
 
 /// The colour of a failed operation's target edges (sRGB).
 pub const TARGET: [u8; 3] = [230, 0, 200];
+
+/// The colour of the faces, edges and vertices a failed operation's error names (sRGB).
+pub const NAMED: [u8; 3] = [255, 215, 0];
 
 /// The colour of an edge the other kernel's body has no partner for (sRGB).
 pub const DIFFERS: [u8; 3] = [255, 150, 0];
@@ -65,6 +84,8 @@ pub struct Scene {
     pub edges: Vec<EdgeInfo>,
     /// Faces the display mesh left out, with why.
     pub unmeshed: Vec<String>,
+    /// The vertices a failed operation's error names ([`Scene::name`]).
+    pub vertices: Vec<VertexMark>,
     /// The bounding box's centre.
     pub centre: [f64; 3],
     /// The bounding sphere's radius about the centre (at least a small positive size).
@@ -105,6 +126,7 @@ impl Scene {
                 id: f.id().to_string(),
                 kind: scx_lab::run::surface_kind(f.surface()),
                 tint: None,
+                named: false,
             })
             .collect();
         let face_slot = |i: scx_tess::FaceIndex| {
@@ -124,6 +146,7 @@ impl Scene {
                 target: false,
                 differs: false,
                 unresolved: false,
+                named: false,
             })
             .collect();
         for line in mesh.edges() {
@@ -164,9 +187,49 @@ impl Scene {
             faces,
             edges,
             unmeshed,
+            vertices: Vec::new(),
             centre,
             radius,
         })
+    }
+
+    /// Marks the faces, edges and vertices of `entities` that `body` (the body this scene
+    /// was made [`of`](Self::of)) has, as an error names them; how many of them are drawn: a
+    /// face the mesh left out or an edge with no segment is marked but not counted. Shells
+    /// and regions are not drawn apart from their faces and are not counted.
+    pub fn name(&mut self, body: &Brep, entities: &[Entity]) -> usize {
+        let mut found = 0;
+        for x in entities {
+            let id = x.to_string();
+            // drawn: a face with a triangle of the mesh, an edge with a segment, a vertex
+            // the body holds (t2 1218zzHC: a mark the mesh left out is not counted)
+            let drawn = match x {
+                Entity::Face(_) => {
+                    let slot = self.faces.iter().position(|f| f.id == id);
+                    if let Some(f) = slot.and_then(|k| self.faces.get_mut(k)) {
+                        f.named = true;
+                    }
+                    slot.is_some_and(|k| self.face_of.contains(&k))
+                }
+                Entity::Edge(_) => self.edges.iter_mut().find(|e| e.id == id).is_some_and(|e| {
+                    e.named = true;
+                    e.points.len() >= 2
+                }),
+                Entity::Vertex(v) => body.vertex(*v).is_some_and(|v| {
+                    let p = v.point();
+                    if !self.vertices.iter().any(|m| m.id == id) {
+                        self.vertices.push(VertexMark {
+                            id: id.clone(),
+                            at: [p.x, p.y, p.z],
+                        });
+                    }
+                    true
+                }),
+                _ => false,
+            };
+            found += usize::from(drawn);
+        }
+        found
     }
 
     /// One scene of several, each part's ids prefixed with its label (`input f3`) and its
@@ -189,6 +252,7 @@ impl Scene {
                 id: format!("{label} {}", f.id),
                 kind: f.kind,
                 tint: tint.or(f.tint),
+                named: f.named,
             }));
             out.edges.extend(part.edges.into_iter().map(|e| EdgeInfo {
                 id: format!("{label} {}", e.id),
@@ -196,6 +260,11 @@ impl Scene {
             }));
             out.unmeshed
                 .extend(part.unmeshed.into_iter().map(|u| format!("{label}: {u}")));
+            out.vertices
+                .extend(part.vertices.into_iter().map(|v| VertexMark {
+                    id: format!("{label} {}", v.id),
+                    ..v
+                }));
         }
         let (centre, radius) = bounds(&out.positions);
         out.centre = centre;

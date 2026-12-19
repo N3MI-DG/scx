@@ -1,0 +1,194 @@
+// Written for solidcorex. Apache-2.0.
+//! What a failed node's kernel error names (row `PF5779`): the entities of its inputs the
+//! viewer marks, each in the input whose body holds it. One small case per kind of failure:
+//! a round and a chamfer too large for the step they run along, and a subtraction leaving a
+//! slab, and a bore leaving a wall, thinner than the resolution; and a blend refused at a
+//! corner.
+
+use scx_brep::{Brep, EdgeId, Entity, FaceId};
+use scx_lab::run::{Mode, NotMade, blend_targets, shown_body};
+use scx_lab::{Point, load};
+
+/// A 2 x 2 x 1 block `a` with a 1 x 1 x 1 block `b` standing on the middle of its top (0.5
+/// of `a`'s top showing round `b`), united; then `op` of the joint between them at `size`.
+fn step(op: &str, size: f64) -> String {
+    format!(
+        "describe(\"step\", \"a box on a box, the joint blended\");\n\
+         let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0, 2.0, 1.0);\n\
+         let b = box(frame([0.5, 0.5, 1.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+         let u = union(a, b);\n\
+         show({op}(u, between(a, b), {size:?}));"
+    )
+}
+
+/// The first shape not made of `source` in each mode, and the case.
+fn failed(source: &str) -> (scx_lab::case::Case, Vec<(Mode, NotMade)>) {
+    let case = load(source, &Point::new()).unwrap_or_else(|e| panic!("{}", e.message));
+    let fails = Mode::BOTH
+        .iter()
+        .map(|&m| {
+            let e = shown_body(&case, m).map(|_| ()).unwrap_err();
+            (m, e)
+        })
+        .collect();
+    (case, fails)
+}
+
+/// The body of node `n` of `case` under `mode`.
+fn body_of(case: &scx_lab::case::Case, n: usize, mode: Mode) -> Brep {
+    let mut c = case.clone();
+    c.show = Some(n);
+    c.expects.clear();
+    shown_body(&c, mode).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// The faces on either side of `edge` in `body`.
+fn faces_of(body: &Brep, edge: EdgeId) -> Vec<FaceId> {
+    body.edges()
+        .find(|e| e.id() == edge)
+        .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect())
+}
+
+/// The extreme coordinates `axis` of `face`'s vertices in `body`: (least, greatest).
+fn span(body: &Brep, face: FaceId, axis: usize) -> (f64, f64) {
+    let mut out = (f64::INFINITY, f64::NEG_INFINITY);
+    for e in body.edges() {
+        if !e.fins().any(|f| f.face == face) {
+            continue;
+        }
+        for p in [e.start().point(), e.end().point()] {
+            let x = [p.x, p.y, p.z][axis];
+            out = (out.0.min(x), out.1.max(x));
+        }
+    }
+    out
+}
+
+/// A round or chamfer too large for the step: refused, naming the edge of the ask that
+/// limits and the face its rail runs off, both in the blend's input (the union, node 2):
+/// one of the edges the blend took, and one of that edge's two faces.
+#[test]
+fn a_blend_too_large_names_an_edge_it_took_and_the_face_it_runs_off() {
+    for (op, size, name) in [
+        ("round", 3.0, "blend_too_large"),
+        ("round", 0.9, "blend_unrolled"),
+        ("chamfer", 0.9, "blend_unrolled"),
+    ] {
+        let (case, fails) = failed(&step(op, size));
+        for (mode, e) in fails {
+            let tag = format!("{op} {size} {mode:?}: {e:?}");
+            assert_eq!((e.node, e.name.as_str()), (3, name), "{tag}");
+            let (input, took) = blend_targets(&case, 3, mode).unwrap_or_else(|x| panic!("{x:?}"));
+            assert_eq!(took.len(), 4, "{tag}: the joint's four edges");
+            let [(2, Entity::Edge(edge)), (2, Entity::Face(face))] = e.entities.as_slice() else {
+                panic!("{tag}: not an edge and a face of the input");
+            };
+            assert!(took.contains(edge), "{tag}: {edge} not taken");
+            assert!(
+                faces_of(&input, *edge).contains(face),
+                "{tag}: {face} off {edge}"
+            );
+        }
+    }
+}
+
+/// `a` less a block `b` that covers all of it but a slab 1e-5 thick (the resolution, which no
+/// body of that resolution holds): refused `ThinnerThanResolution`, naming the two faces that
+/// bound the slab, `a`'s at x = 0 (node 0) and `b`'s at x = 1e-5 (node 1), each in its own
+/// operand.
+#[test]
+fn a_boolean_thinner_than_the_resolution_names_each_operands_face() {
+    let (case, fails) = failed(
+        "describe(\"slab\", \"a block less all of it but a slab at the resolution\");\n\
+         let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+         let b = box(frame([0.00001, -1.0, -1.0], [0.0, 0.0, 1.0]), 2.0, 3.0, 3.0);\n\
+         show(subtract(a, b));",
+    );
+    for (mode, e) in fails {
+        let tag = format!("{mode:?}: {e:?}");
+        assert_eq!(
+            (e.node, e.name.as_str()),
+            (2, "thinner_than_resolution"),
+            "{tag}"
+        );
+        let [(0, Entity::Face(fa)), (1, Entity::Face(fb))] = e.entities.as_slice() else {
+            panic!("{tag}: not a face of a, then one of b");
+        };
+        // each face lies in its plane x = const: a's at 0, b's at 1e-5
+        for (n, f, x) in [(0, *fa, 0.0), (1, *fb, 1e-5)] {
+            let (lo, hi) = span(&body_of(&case, n, mode), f, 0);
+            assert!(
+                (lo - x).abs() < 1e-12 && (hi - x).abs() < 1e-12,
+                "{tag}: node {n} {f} spans x {lo}..{hi}"
+            );
+        }
+    }
+}
+
+/// A 2 x 2 x 2 block bored through by a cylinder 2e-6 short of its sides' radius: the wall
+/// left at each side is thinner than the resolution, refused, naming a side of the block
+/// (node 0, a plane 1 from the axis) and the bore's wall (node 1, its cylinder).
+#[test]
+fn a_bore_leaving_a_wall_under_the_resolution_names_the_side_and_the_bore() {
+    let (case, fails) = failed(
+        "describe(\"wall\", \"a block bored to a wall under the resolution\");\n\
+         let a = box(frame([-1.0, -1.0, 0.0], [0.0, 0.0, 1.0]), 2.0, 2.0, 2.0);\n\
+         let b = cylinder(frame([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]), 0.999998, 4.0);\n\
+         show(subtract(a, b));",
+    );
+    for (mode, e) in fails {
+        let tag = format!("{mode:?}: {e:?}");
+        assert_eq!(
+            (e.node, e.name.as_str()),
+            (2, "thinner_than_resolution"),
+            "{tag}"
+        );
+        let [(0, Entity::Face(side)), (1, Entity::Face(bore))] = e.entities.as_slice() else {
+            panic!("{tag}: not a face of the block, then one of the bore");
+        };
+        let block = body_of(&case, 0, mode);
+        let (x, y) = (span(&block, *side, 0), span(&block, *side, 1));
+        let flat = |s: (f64, f64)| s.0 == s.1 && (s.0.abs() - 1.0).abs() < 1e-12;
+        assert!(flat(x) != flat(y), "{tag}: {side} spans x {x:?}, y {y:?}");
+        let tube = body_of(&case, 1, mode);
+        let kind = tube
+            .face(*bore)
+            .map(|f| scx_lab::run::surface_kind(f.surface()));
+        assert_eq!(kind, Some("cylinder"), "{tag}");
+    }
+}
+
+/// Two cylinders crossing at 15 degrees, the joint rounded or chamfered 0.4 (the bundled
+/// `two_cylinders` at rb 0.25): not built at a corner of the joint, naming that corner, a
+/// vertex of the input (the union, node 2) that ends one of the edges the blend took.
+#[test]
+fn a_blend_refused_at_a_corner_names_a_vertex_of_an_edge_it_took() {
+    let source = include_str!("../cases/two_cylinders.rhai");
+    for (blend, name) in [("round", "blend_via_setback"), ("chamfer", "blend_corner")] {
+        let point: Point = [
+            ("rb", scx_lab::case::Value::Num(0.25)),
+            ("lean", scx_lab::case::Value::Num(15.0)),
+            ("size", scx_lab::case::Value::Num(0.4)),
+            ("blend", scx_lab::case::Value::Text(blend.into())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let case = load(source, &point).unwrap_or_else(|e| panic!("{}", e.message));
+        let e = shown_body(&case, Mode::Sample).map(|_| ()).unwrap_err();
+        let tag = format!("{blend}: {e:?}");
+        assert_eq!((e.node, e.name.as_str()), (3, name), "{tag}");
+        let [(2, Entity::Vertex(v))] = e.entities.as_slice() else {
+            panic!("{tag}: not one vertex of the input");
+        };
+        let (input, took) =
+            blend_targets(&case, 3, Mode::Sample).unwrap_or_else(|x| panic!("{x:?}"));
+        assert!(
+            input
+                .edges()
+                .filter(|x| took.contains(&x.id()))
+                .any(|x| x.start().id() == *v || x.end().id() == *v),
+            "{tag}: {v} ends no edge taken"
+        );
+    }
+}

@@ -25,7 +25,7 @@
 //! both ends, an arc or a cap past the zone, a loop that does not write) leaves the draft as
 //! it was.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Proofs, Removal, Removed, Warning, WarningKind};
@@ -43,10 +43,14 @@ use scx_num::units::Accuracy;
 use scx_num::vector3d::Point3;
 use scx_surface::{Surface, SurfaceKind};
 
-use crate::classify::Classes;
 use crate::error::BooleanError;
 use crate::geom::{Operands, Side};
 use crate::imprint::Imprint;
+
+/// Each live face of the draft with its operand and the operand's face it is a piece of, as
+/// the build keeps them when the wafers are closed: a face split after classification is
+/// there with its piece's owner (t2 1218zzHN).
+pub(crate) type Owners = BTreeMap<FaceId, (Side, FaceId)>;
 
 /// Closes every wafer of `m`'s draft as the module docs read it, and names each in a
 /// [`WarningKind::FeatureRemoved`] warning on its lid; also the lids removed. The point's
@@ -60,7 +64,7 @@ use crate::imprint::Imprint;
 pub(crate) fn close(
     ops: Operands<'_>,
     m: &mut Imprint,
-    cls: &Classes,
+    owner: &Owners,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -71,14 +75,14 @@ pub(crate) fn close(
     let faces: Vec<FaceId> = m.draft.faces().map(scx_brep::Face::id).collect();
     for f in faces {
         stop.check()?;
-        let Some(height) = lid_height(m, cls, f, budget, stop)? else {
+        let Some(height) = lid_height(m, owner, f, budget, stop)? else {
             continue;
         };
         // At or past the zone: a wall of the result, kept.
         if height >= zone {
             continue;
         }
-        if let Some(w) = close_one(ops, m, cls, f, doc, budget, stop)? {
+        if let Some(w) = close_one(ops, m, owner, f, doc, budget, stop)? {
             warnings.push(w);
             gone.push(f);
         }
@@ -92,7 +96,7 @@ pub(crate) fn close(
 // perf: one certified foot per plane face of the draft with the two runs against a NURBS face.
 fn lid_height(
     m: &Imprint,
-    cls: &Classes,
+    owner: &Owners,
     f: FaceId,
     budget: &mut Budget,
     stop: &Stop,
@@ -103,7 +107,7 @@ fn lid_height(
     if !matches!(face.surface(), Surface::Plane(_)) {
         return Ok(None);
     }
-    let Some([_, rim]) = runs(m, cls, f) else {
+    let Some([_, rim]) = runs(m, owner, f) else {
         return Ok(None);
     };
     let Some(d) = rim.first().and_then(|u| m.draft.face(u.face)) else {
@@ -116,13 +120,12 @@ fn lid_height(
     let Some(uv) = face.inner_uv() else {
         return Ok(None);
     };
+    // `D` is owned ([`runs`]): its operand's face is what a failed foot names
+    let Some(&(side, g)) = owner.get(&d.id()) else {
+        return Ok(None);
+    };
     let q = face.surface().point(uv);
     let Some((foot, gap)) = s.invert_gapped(q, None, None, budget, stop).map_err(|e| {
-        let (side, g) = cls
-            .owner
-            .get(&d.id())
-            .copied()
-            .unwrap_or_else(|| (Side::A, d.id()));
         BooleanError::of_surface(e, side.operand(), g, crate::error::NurbsSite::SurfaceFoot)
     })?
     else {
@@ -139,6 +142,21 @@ struct Across {
     face: FaceId,
 }
 
+/// The operand faces of the draft faces `[own, other]` (a lid's own side's, the other
+/// side's) as `a`'s then `b`'s, with their surface kinds (`kinds`, in the draft faces' order)
+/// in that order too: `None` unless both are owned, by opposite operands.
+fn operand_pair(
+    owner: &Owners,
+    [own, other]: [FaceId; 2],
+    [k_own, k_other]: [SurfaceKind; 2],
+) -> Option<(FaceId, FaceId, [SurfaceKind; 2])> {
+    match (owner.get(&own).copied()?, owner.get(&other).copied()?) {
+        ((Side::A, fa), (Side::B, fb)) => Some((fa, fb, [k_own, k_other])),
+        ((Side::B, fb), (Side::A, fa)) => Some((fa, fb, [k_other, k_own])),
+        _ => None,
+    }
+}
+
 /// The vertex use `u` of `m`'s draft starts at (`last`: ends at).
 fn end(m: &Imprint, edge: EdgeId, sense: Sense, last: bool) -> Option<VertexId> {
     let [a, b] = m.draft.edge(edge)?.geometry().ends;
@@ -150,12 +168,12 @@ fn end(m: &Imprint, edge: EdgeId, sense: Sense, last: bool) -> Option<VertexId> 
 
 /// The lid `f`'s two runs, as the module docs read them: the run with its own operand's
 /// plane face, then the run with the other operand's face; `None` for any other loop.
-fn runs(m: &Imprint, cls: &Classes, f: FaceId) -> Option<[Vec<Across>; 2]> {
+fn runs(m: &Imprint, owner: &Owners, f: FaceId) -> Option<[Vec<Across>; 2]> {
     let face = m.draft.face(f)?;
     let [lp] = face.record().loops.as_slice() else {
         return None;
     };
-    let &(side, _) = cls.owner.get(&f)?;
+    let &(side, _) = owner.get(&f)?;
     let mut uses = Vec::with_capacity(lp.uses.len());
     for u in &lp.uses {
         let fins: Vec<FaceId> = m.draft.edge(u.edge)?.fins().map(|x| x.face).collect();
@@ -187,15 +205,17 @@ fn runs(m: &Imprint, cls: &Classes, f: FaceId) -> Option<[Vec<Across>; 2]> {
     if b.iter().any(|u| u.face != second) {
         return None;
     }
-    let own = |g: FaceId| cls.owner.get(&g).is_some_and(|&(s, _)| s == side);
+    let own = |g: FaceId| owner.get(&g).is_some_and(|&(s, _)| s == side);
+    // the other operand's: owned, and not by `f`'s (a face with no owner is neither)
+    let other = |g: FaceId| owner.get(&g).is_some_and(|&(s, _)| s != side);
     let plane = |g: FaceId| {
         m.draft
             .face(g)
             .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
     };
     match (own(first) && plane(first), own(second) && plane(second)) {
-        (true, false) if !own(second) => Some([a.to_vec(), b.to_vec()]),
-        (false, true) if !own(first) => Some([b.to_vec(), a.to_vec()]),
+        (true, false) if other(second) => Some([a.to_vec(), b.to_vec()]),
+        (false, true) if other(first) => Some([b.to_vec(), a.to_vec()]),
         _ => None,
     }
 }
@@ -307,7 +327,7 @@ fn cap_box(
 fn close_one(
     ops: Operands<'_>,
     m: &mut Imprint,
-    cls: &Classes,
+    owner: &Owners,
     f: FaceId,
     doc: Document,
     budget: &mut Budget,
@@ -316,7 +336,7 @@ fn close_one(
     let defect = super::defect;
     let res = doc.resolution();
     let zone = res.zone().mm();
-    let Some([cap, rim]) = runs(m, cls, f) else {
+    let Some([cap, rim]) = runs(m, owner, f) else {
         return Ok(None);
     };
     let (Some(c0), Some(r0)) = (cap.first(), rim.first()) else {
@@ -355,7 +375,7 @@ fn close_one(
     let acc = |x: Option<Accuracy>| x.unwrap_or(Accuracy::ZERO);
     // Each face's recorded accuracy, its operand face's.
     let of = |g: FaceId| {
-        cls.owner
+        owner
             .get(&g)
             .and_then(|&(side, x)| ops.of(side).face(x))
             .and_then(scx_brep::Face::accuracy)
@@ -372,6 +392,17 @@ fn close_one(
     ];
     let frame = *lid_plane.frame();
     let (o, n) = (frame.origin(), frame.z().as_vec());
+    // The pair as the caller's operands hold it, for a failed trace: `a`'s face, then `b`'s,
+    // each the operand face its live draft face is a piece of (`f1` on the lid's side, `d`
+    // on the other's; PF5779, t2 1218zzHC and zzHN). A lid without two opposite owners is
+    // not closed here. `SsiError` names a model-space point only, so the swap keeps its reading.
+    let Some((fa, fb, kinds)) = operand_pair(
+        owner,
+        [f1, d],
+        [SurfaceKind::of(&plane), SurfaceKind::of(&net)],
+    ) else {
+        return Ok(None);
+    };
     let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
     // perf: one plane-against-net trace per wafer lid under the zone.
     let traced = scx_ssi::general::intersect(
@@ -385,9 +416,7 @@ fn close_one(
         budget,
         stop,
     )
-    .map_err(|e| {
-        BooleanError::of_ssi(e, f1, d, [SurfaceKind::of(&plane), SurfaceKind::of(&net)])
-    })?;
+    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
     // The branch through both ends, cut there to the arc within the zone of the lid's plane.
     let mut found = None;
     for br in &traced.branches {
@@ -467,7 +496,7 @@ fn close_one(
     // Its origins, as a section's: the operand faces of `F1` and `D`, `a`'s as a face of
     // the draft's own, `b`'s as the tool's.
     for g in [f1, d] {
-        let Some(&(side, x)) = cls.owner.get(&g) else {
+        let Some(&(side, x)) = owner.get(&g) else {
             continue;
         };
         let origin = match side {
@@ -548,4 +577,49 @@ fn close_one(
             how: Removal::Opened,
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Owners, operand_pair};
+    use crate::geom::Side;
+    use scx_brep::FaceId;
+    use scx_surface::SurfaceKind;
+
+    fn f(i: u32) -> FaceId {
+        FaceId::from_raw(i)
+    }
+
+    /// The pair a failed trace names is `a`'s face then `b`'s, each the operand face its
+    /// draft face is a piece of, the lid on either side; a face split after classification
+    /// (draft `f9`, a piece of `b`'s `f7`) is named by its piece's owner; a face with no
+    /// owner, or two of one operand, is not taken (t2 1218zzHN).
+    #[test]
+    fn a_lids_pair_is_named_by_its_operand_faces_either_way_round() {
+        let (p, n) = (SurfaceKind::Plane, SurfaceKind::Nurbs);
+        let owner: Owners = [
+            (f(2), (Side::A, f(4))),
+            (f(3), (Side::B, f(2))),
+            (f(9), (Side::B, f(7))),
+            (f(5), (Side::A, f(1))),
+        ]
+        .into_iter()
+        .collect();
+        // the lid on `a`
+        assert_eq!(
+            operand_pair(&owner, [f(2), f(9)], [p, n]),
+            Some((f(4), f(7), [p, n]))
+        );
+        // the lid on `b` (the split face)
+        assert_eq!(
+            operand_pair(&owner, [f(9), f(2)], [p, n]),
+            Some((f(4), f(7), [n, p]))
+        );
+        assert_eq!(
+            operand_pair(&owner, [f(3), f(5)], [p, n]),
+            Some((f(1), f(2), [n, p]))
+        );
+        assert_eq!(operand_pair(&owner, [f(2), f(5)], [p, n]), None);
+        assert_eq!(operand_pair(&owner, [f(2), f(8)], [p, n]), None);
+    }
 }

@@ -24677,6 +24677,151 @@ impl scx_brep::Located for InsertError {
     }
 }
 
+impl InsertError {
+    /// The entities of the body asked this error names itself (row `PF5779`, t2 1218zzHC):
+    /// [`Located::loci`](scx_brep::Located::loci)'s entities without those of a cause from
+    /// another operation (a Boolean's, a local operation's, a nested blend's: their ids are of
+    /// bodies built on the way, and an id there can equal an unrelated live one of the body
+    /// asked). An id here is of the body asked or of a body built from it before compaction,
+    /// whose live ids are the body asked's where it has them (`scx_brep::id`).
+    #[must_use]
+    pub fn input_entities(&self) -> Vec<Entity> {
+        use scx_brep::Located;
+        let loci = match self {
+            Self::Plan(c0) => plan_own(c0),
+            Self::Overflow(c0) => overflow_own(c0),
+            Self::Unrolled { overflow, why } => [overflow_own(overflow), roll_own(why)].concat(),
+            Self::NoRoom { edge, .. }
+            | Self::ClosedTurn { edge, .. }
+            | Self::RimCone { edge, .. }
+            | Self::Swallowed { edge, .. }
+            | Self::Side { edge }
+            | Self::TooSmall { edge, .. } => edge.loci(),
+            Self::Crease { .. }
+            | Self::KeptEdge { .. }
+            | Self::Geom { .. }
+            | Self::Finish(..)
+            | Self::Lineage(..)
+            | Self::OtherDocument
+            | Self::Full
+            | Self::Exhausted(..)
+            | Self::Stopped
+            | Self::Foot(..)
+            | Self::BreaksThrough(..) => Vec::new(),
+            Self::Kept { face, .. }
+            | Self::SplitBack { face, .. }
+            | Self::SeamAcross { face, .. }
+            | Self::BandSample { face, .. }
+            | Self::FlatCorner { face, .. }
+            | Self::BandCrossings { face, .. }
+            | Self::Consumed { face, .. }
+            | Self::Ring { face }
+            | Self::Strip { face }
+            | Self::OneCurve { face }
+            | Self::Loop { face }
+            | Self::LoopSense { face } => face.loci(),
+            Self::Flatten { vertex, .. }
+            | Self::Fans { vertex, .. }
+            | Self::Touching { vertex, .. }
+            | Self::TurnRefused { vertex, .. }
+            | Self::EndFaces { vertex, .. }
+            | Self::Fill { vertex, .. }
+            | Self::CornerSolve { vertex, .. }
+            | Self::Mitre { vertex, .. }
+            | Self::Corner { vertex, .. }
+            | Self::ViaSetback { vertex, .. }
+            | Self::FaceClosesToPoint { vertex }
+            | Self::Crowded { vertex }
+            | Self::WrapSeam { vertex }
+            | Self::Rib { vertex }
+            | Self::NearStraight { vertex, .. }
+            | Self::CornerPick { vertex, .. }
+            | Self::NoHeight { vertex, .. }
+            | Self::MixedSetback { vertex, .. } => vertex.loci(),
+            Self::CliffTouch { vertex, cliff } => [vertex.loci(), cliff.loci()].concat(),
+            Self::RailsCross { vertex, edges, .. }
+            | Self::MixedRounds { vertex, edges, .. }
+            | Self::MixedOfFourEdges { vertex, edges, .. } => {
+                [vertex.loci(), edges.loci()].concat()
+            }
+            Self::BandsCross {
+                edges,
+                face,
+                past_ends,
+                near_ends,
+                ..
+            } => [
+                edges.loci(),
+                face.loci(),
+                past_ends.loci(),
+                near_ends.loci(),
+            ]
+            .concat(),
+            Self::Unbounded { edge, face } | Self::PastFace { edge, face } => {
+                [edge.loci(), face.loci()].concat()
+            }
+            Self::AtSeam { seam, face } => [seam.loci(), face.loci()].concat(),
+            Self::Trim { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
+            Self::IntoMaterial { edge, across, face } => {
+                [edge.loci(), across.loci(), face.loci()].concat()
+            }
+            Self::LeavesFace { face, across, .. } => [face.loci(), across.loci()].concat(),
+            Self::Joint { edge, across, .. } => [edge.loci(), across.loci()].concat(),
+            Self::FlatCornerNoEdge { face, sides } => [face.loci(), sides.loci()].concat(),
+            Self::TooLarge { edge, site, .. } => [
+                edge.loci(),
+                site.as_ref().map_or_else(Vec::new, |s| s.face.loci()),
+            ]
+            .concat(),
+        };
+        let mut out = Vec::new();
+        for l in loci {
+            if let scx_brep::Locus::Entity(x) = l
+                && !out.contains(&x)
+            {
+                out.push(x);
+            }
+        }
+        out
+    }
+}
+
+/// [`PlanError`]'s own entities, without a cause's.
+fn plan_own(e: &PlanError) -> Vec<scx_brep::Locus> {
+    use scx_brep::Located;
+    match e {
+        PlanError::Twice { edge } | PlanError::NoBend { edge } | PlanError::Read { edge, .. } => {
+            edge.loci()
+        }
+        PlanError::NoVertex { vertex } => vertex.loci(),
+        PlanError::IntoThePart { edge, vertex, .. } => [edge.loci(), vertex.loci()].concat(),
+        PlanError::Trace { .. }
+        | PlanError::NoEdges { .. }
+        | PlanError::SweptNotRound { .. }
+        | PlanError::Exhausted(..)
+        | PlanError::Stopped
+        | PlanError::Foot(..) => Vec::new(),
+    }
+}
+
+/// [`Overflow`]'s own entities, without a cause's.
+fn overflow_own(o: &Overflow) -> Vec<scx_brep::Locus> {
+    use scx_brep::Located;
+    match o {
+        Overflow::Unsettled { open, .. } => open.loci(),
+        _ => o.loci(),
+    }
+}
+
+/// [`RollWhy`]'s own entities, without a cause's.
+fn roll_own(w: &RollWhy) -> Vec<scx_brep::Locus> {
+    use scx_brep::Located;
+    match w {
+        RollWhy::ConeWall { face, .. } => face.loci(),
+        _ => w.loci(),
+    }
+}
+
 impl scx_brep::Located for SwallowedWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
@@ -26023,5 +26168,28 @@ fn refuse_lunes(chain: usize, got: &[BlendFace], res: f64) -> Result<(), InsertE
     match crate::geom::valley_refusal(edge, ts) {
         Some(cause) => Err(InsertError::Geom { chain, cause }),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod input_entities_tests {
+    use super::{InsertError, SwallowedWhy};
+    use scx_boolean::{BooleanError, BooleanRefusal};
+    use scx_brep::{EdgeId, Entity, FaceId, Located, Locus};
+
+    /// A swallowed round names its edge of the body asked and the Boolean's error that
+    /// refused it, whose face `f2` is of a body built on the way: `f2` is also a live face of
+    /// the body asked, unrelated, so only the edge is the body asked's (t2 1218zzHC).
+    #[test]
+    fn a_nested_booleans_ids_are_not_the_inputs() {
+        let (edge, f) = (EdgeId::from_raw(17), FaceId::from_raw(2));
+        let e = InsertError::Swallowed {
+            edge,
+            cause: Box::new(SwallowedWhy::Boolean(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { faces: [f, f] },
+            ))),
+        };
+        assert!(e.loci().contains(&Locus::Entity(Entity::Face(f))));
+        assert_eq!(e.input_entities(), vec![Entity::Edge(edge)]);
     }
 }

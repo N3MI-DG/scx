@@ -7,10 +7,11 @@
 
 use std::fmt::Write as _;
 
+use scx_brep::{EdgeId, Entity, FaceId, RegionId, ShellId, VertexId};
 use scx_lab::run::{ModeReport, NotMade, Outcome, Scope};
 use scx_lab::{Mode, Point, Value};
 
-use crate::scene::{EdgeInfo, FaceInfo, Scene};
+use crate::scene::{EdgeInfo, FaceInfo, Scene, VertexMark};
 
 /// A check asked of the worker: the request's number, the scope, the case (by its index in
 /// [`crate::CASES`]), the mode and the point.
@@ -152,10 +153,11 @@ pub fn report_text(seq: u64, scope: Scope, r: &ModeReport) -> String {
     if let Some(n) = &r.not_made {
         _ = writeln!(
             s,
-            "not_made\t{}\t{}\t{}",
+            "not_made\t{}\t{}\t{}\t{}",
             n.node,
             esc(&n.kind),
-            esc(&n.name)
+            esc(&n.name),
+            entities_text(&n.entities)
         );
     }
     _ = writeln!(s, "undecided\t{}\nwork\t{}", r.undecided, r.work);
@@ -219,11 +221,12 @@ pub fn report_of(text: &str) -> Option<(u64, Scope, ModeReport)> {
                     name: unesc(name),
                 };
             }
-            ["not_made", node, kind, name] => {
+            ["not_made", node, kind, name, entities] => {
                 r.not_made = Some(NotMade {
                     node: node.parse().ok()?,
                     kind: unesc(kind),
                     name: unesc(name),
+                    entities: entities_of(entities)?,
                 });
             }
             ["undecided", n] => r.undecided = n.parse().ok()?,
@@ -299,6 +302,34 @@ fn triples<T: Copy>(v: &[T]) -> Option<Vec<[T; 3]>> {
         .then(|| v.as_chunks::<3>().0.to_vec())
 }
 
+/// An error's named entities as text: `node:id` pairs (`2:e5`) joined by spaces.
+fn entities_text(v: &[(usize, Entity)]) -> String {
+    v.iter()
+        .map(|(n, x)| format!("{n}:{x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// [`entities_text`] read back.
+fn entities_of(s: &str) -> Option<Vec<(usize, Entity)>> {
+    s.split(' ')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let (n, x) = w.split_once(':')?;
+            let raw: u32 = x.get(1..)?.parse().ok()?;
+            let e = match x.get(..1)? {
+                "r" => Entity::Region(RegionId::from_raw(raw)),
+                "s" => Entity::Shell(ShellId::from_raw(raw)),
+                "f" => Entity::Face(FaceId::from_raw(raw)),
+                "e" => Entity::Edge(EdgeId::from_raw(raw)),
+                "v" => Entity::Vertex(VertexId::from_raw(raw)),
+                _ => return None,
+            };
+            Some((n.parse().ok()?, e))
+        })
+        .collect()
+}
+
 fn rgb(t: Option<[u8; 3]>) -> String {
     t.map_or_else(|| "-".to_string(), |[r, g, b]| format!("{r} {g} {b}"))
 }
@@ -334,21 +365,32 @@ pub fn shown_text(
             );
             _ = writeln!(s, "fof\t{}", ints(&sc.face_of));
             for f in &sc.faces {
-                _ = writeln!(s, "face\t{}\t{}\t{}", esc(&f.id), f.kind, rgb(f.tint));
+                _ = writeln!(
+                    s,
+                    "face\t{}\t{}\t{}\t{}",
+                    esc(&f.id),
+                    f.kind,
+                    rgb(f.tint),
+                    u8::from(f.named)
+                );
             }
             for e in &sc.edges {
                 _ = writeln!(
                     s,
-                    "edge\t{}\t{}\t{}\t{}\t{}",
+                    "edge\t{}\t{}\t{}\t{}\t{}\t{}",
                     esc(&e.id),
                     e.kind,
                     u8::from(e.target),
                     u8::from(e.differs),
+                    u8::from(e.named),
                     nums(e.points.iter().flatten().copied())
                 );
             }
             for u in &sc.unmeshed {
                 _ = writeln!(s, "unmeshed\t{}", esc(u));
+            }
+            for v in &sc.vertices {
+                _ = writeln!(s, "vertex\t{}\t{}", esc(&v.id), nums(v.at));
             }
         }
     }
@@ -386,20 +428,26 @@ pub fn shown_of(text: &str) -> Option<ShownWire> {
                 sc.normals = triples(&n)?;
             }
             ["fof", v] => sc.face_of = ints_of(v)?,
-            ["face", id, kind, tint] => sc.faces.push(FaceInfo {
+            ["face", id, kind, tint, named] => sc.faces.push(FaceInfo {
                 id: unesc(id),
                 kind: kind_of(kind),
                 tint: rgb_of(tint),
+                named: *named == "1",
             }),
-            ["edge", id, kind, target, differs, points] => sc.edges.push(EdgeInfo {
+            ["edge", id, kind, target, differs, named, points] => sc.edges.push(EdgeInfo {
                 id: unesc(id),
                 kind: kind_of(kind),
                 points: triples(&nums_of(points)?)?,
                 target: *target == "1",
                 differs: *differs == "1",
                 unresolved: false,
+                named: *named == "1",
             }),
             ["unmeshed", u] => sc.unmeshed.push(unesc(u)),
+            ["vertex", id, at] => sc.vertices.push(VertexMark {
+                id: unesc(id),
+                at: <[f64; 3]>::try_from(nums_of(at)?.as_slice()).ok()?,
+            }),
             _ => return None,
         }
     }
@@ -461,6 +509,11 @@ mod tests {
                 node: 3,
                 kind: "defect".into(),
                 name: "blend_trim".into(),
+                entities: vec![
+                    (2, Entity::Edge(EdgeId::from_raw(5))),
+                    (0, Entity::Vertex(VertexId::from_raw(11))),
+                    (1, Entity::Face(FaceId::from_raw(0))),
+                ],
             }),
             findings: vec!["gap".into(), "a\nb".into(), "c\r".into()],
             undecided: 2,

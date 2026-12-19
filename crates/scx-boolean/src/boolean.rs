@@ -156,8 +156,67 @@ pub fn boolean_with(
     across: MergeFaces,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
+    marked_with(a, b, op, across, cx).map_err(|f| f.error)
+}
+
+/// A Boolean's failure with the entities of the caller's operands it names, where the error is
+/// known to name them (row `PF5779`, t2 1218zzHC): what an app marks on the operands drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Failed {
+    /// The error, as [`boolean`] returns it.
+    pub error: BooleanError,
+    /// The entities of `a` (operand 0) and `b` (operand 1) the error names, each with its
+    /// operand; empty where the error came from a step
+    /// between bodies built on the way (a union taken a part at a time, [`crate::rejoin`]),
+    /// whose ids are not the operands'.
+    pub entities: Vec<(Operand, Entity)>,
+}
+
+/// [`boolean`], its failure with the operands' entities it names ([`Failed`]).
+///
+/// # Errors
+///
+/// As [`boolean`], in [`Failed::error`].
+pub fn boolean_marked(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, Failed> {
+    marked_with(a, b, op, MergeFaces::KeepOperandEdges, cx)
+}
+
+/// Which bodies an error's ids are in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    /// The caller's two operands: their entities are marked.
+    Operands,
+    /// Bodies built on the way (a step's accumulated body, an operand's part): none is.
+    Steps,
+}
+
+/// `error` with the entities it names as [`Failed`] holds them, its ids in the bodies `named`
+/// says.
+fn failed(error: BooleanError, named: Named) -> Failed {
+    let entities = match named {
+        Named::Operands => error.operand_entities(),
+        Named::Steps => Vec::new(),
+    };
+    Failed { error, entities }
+}
+
+/// [`boolean_with`] and [`boolean_marked`]: one Boolean, its failure marked by where it came
+/// from.
+fn marked_with(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    across: MergeFaces,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, Failed> {
+    let operands = |e| failed(e, Named::Operands);
     if one_body(a, b) {
-        return same_body(a, op, cx);
+        return same_body(a, op, cx).map_err(operands);
     }
     // PF3407: a union that could join the sides of an operand's own crevice line is asked a
     // part at a time ([`crate::rejoin`]).
@@ -167,8 +226,10 @@ pub fn boolean_with(
         None
     };
     let done = match rejoined {
-        Some(done) => done?,
-        None => combine_with(a, b, &Rule::of(op), across, cx)?,
+        // a step's operands are the body built so far and a part of `a` or `b`, as numbered
+        // by the step: not the caller's (t2 1218zzHC)
+        Some(done) => done.map_err(|e| failed(e, Named::Steps))?,
+        None => combine_with(a, b, &Rule::of(op), across, cx).map_err(operands)?,
     };
     if done.body.faces().next().is_none() {
         refute_empty(
@@ -178,7 +239,8 @@ pub fn boolean_with(
             opened_whole(&done.body),
             &mut cx.budget(),
             cx.stop,
-        )?;
+        )
+        .map_err(operands)?;
     }
     Ok(done)
 }
@@ -782,4 +844,28 @@ pub(crate) fn interfere_pairs(
         pinch: None,
         links: None,
     })
+}
+
+#[cfg(test)]
+mod marked_tests {
+    use super::{Named, failed};
+    use crate::error::{BooleanError, BooleanRefusal};
+    use scx_brep::{Entity, FaceId, Operand};
+
+    /// A step's error between bodies built on the way names ids of those bodies: a face id
+    /// that `a` and `b` also have (ids are per body) is not marked on them; the same error
+    /// from the operands themselves is (t2 1218zzHC).
+    #[test]
+    fn a_steps_ids_are_not_marked_on_the_operands() {
+        let f = FaceId::from_raw(2);
+        let e = BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces: [f, f] });
+        assert!(failed(e, Named::Steps).entities.is_empty());
+        assert_eq!(
+            failed(e, Named::Operands).entities,
+            vec![
+                (Operand::from_raw(0), Entity::Face(f)),
+                (Operand::from_raw(1), Entity::Face(f))
+            ]
+        );
+    }
 }

@@ -1817,7 +1817,9 @@ fn selected(
     // PF3434: a wafer under the resolution is closed with its lid's neighbour's plane
     // continued ([`wafer`]); a cellular build keeps its walls.
     if !cellular {
-        let (named, gone) = wafer::close(ops, &mut m, cls, doc, budget, stop)?;
+        // the owners as kept now: `one_loop` may have split a face (t2 1218zzHN)
+        let owner: wafer::Owners = kept.iter().map(|(&f, k)| (f, (k.side, k.of))).collect();
+        let (named, gone) = wafer::close(ops, &mut m, &owner, doc, budget, stop)?;
         for f in gone {
             kept.remove(&f);
         }
@@ -3465,6 +3467,15 @@ fn seam_through(
     }
 }
 
+/// [`BooleanUnsupported::LoopSense`] for a face of the draft kept as `k`: its operand and the
+/// operand's face it is a piece of.
+const fn loop_sense(k: Kept) -> BooleanError {
+    BooleanError::Unsupported(BooleanUnsupported::LoopSense {
+        operand: k.side.operand(),
+        face: k.of,
+    })
+}
+
 /// Joins a face's loops that pass one vertex into one loop: the face's boundary there
 /// touches itself, so it is one walk passing the vertex twice (the loop that runs to the
 /// vertex, round the other loop from it, and on). The first loop stays first; a lone
@@ -3540,7 +3551,9 @@ fn one_loop(
             let domain = surface.domain();
             let periods = [domain.u.period(), domain.v.period()];
             let (p, q) = along_shared(&view, l, k, periods).unwrap_or((p, q));
-            let operand = kept.get(&f).map(|k| k.side.operand());
+            // the face's operand and the operand's face it is a piece of, from one record:
+            // `f` is a draft id, not the operand's (t2 1218zzHN)
+            let source = kept.get(&f).copied();
             let split = m
                 .draft
                 .edit_face(f, |r| {
@@ -3566,14 +3579,7 @@ fn one_loop(
                         // The loop alone bounds its inside (a counter-clockwise loop) or
                         // all but it (a clockwise one), its turn proved by the certified
                         // area (EC2: a sampled polygon's area turns on a thin loop).
-                        let refuse = || {
-                            operand.map_or_else(defect, |operand| {
-                                BooleanError::Unsupported(BooleanUnsupported::LoopSense {
-                                    operand,
-                                    face: f,
-                                })
-                            })
-                        };
+                        let refuse = || source.map_or_else(defect, loop_sense);
                         let alone = FaceRecord::new(surface.clone(), r.sides, vec![other]);
                         let Some(turn) = alone.is_bounded_region() else {
                             return Some(Err(refuse()));
@@ -4731,5 +4737,32 @@ pub(crate) fn unused(m: &mut Imprint, claimed: &BTreeSet<ShellId>) {
         .collect();
     for r in gone {
         m.draft.remove_region(r);
+    }
+}
+
+#[cfg(test)]
+mod loop_sense_tests {
+    use super::{Kept, loop_sense};
+    use crate::cells::Membership;
+    use crate::geom::Side;
+    use scx_brep::{Entity, FaceId, Operand};
+
+    /// A face of the draft refused for its loop's sense is named by the operand face it is a
+    /// piece of: draft face 2, a piece of `b`'s face 7, names `b`'s face 7, not `b`'s live
+    /// face 2 (t2 1218zzHN).
+    #[test]
+    fn a_draft_face_is_named_by_its_operand_face() {
+        let k = Kept {
+            side: Side::B,
+            of: FaceId::from_raw(7),
+            back: false,
+            both: None,
+            cells: [Membership::NONE, Membership::B],
+        };
+        let e = loop_sense(k);
+        assert_eq!(
+            e.operand_entities(),
+            vec![(Operand::from_raw(1), Entity::Face(FaceId::from_raw(7)))]
+        );
     }
 }

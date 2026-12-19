@@ -125,6 +125,98 @@ fn a_point_the_script_refuses_is_reported_and_nothing_is_drawn() {
     assert!(b.failed.is_none());
 }
 
+/// The entities a failed node's error names (row `PF5779`) are marked on the inputs drawn,
+/// each on its own operand: a round too large for a box on a box names one edge it took and
+/// the face its rail runs off; a subtraction leaving a slab under the resolution names the
+/// slab's face on the body and on the tool. The line says how many are marked.
+#[test]
+fn what_a_failed_nodes_error_names_is_marked_on_its_inputs() {
+    use scx_lab_view::job::failed_inputs;
+    let step = "describe(\"step\", \"a box on a box, rounded too large\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0, 2.0, 1.0);\n\
+        let b = box(frame([0.5, 0.5, 1.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let u = union(a, b);\n\
+        show(round(u, between(a, b), 3.0));";
+    let slab = "describe(\"slab\", \"a block less all of it but a slab\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let b = box(frame([0.00001, -1.0, -1.0], [0.0, 0.0, 1.0]), 2.0, 3.0, 3.0);\n\
+        show(subtract(a, b));";
+    for (source, faces, edges) in [
+        (step, vec!["input f0"], vec!["input e17"]),
+        (slab, vec!["body f2", "tool f2"], vec![]),
+    ] {
+        let case = load(source, &Point::new()).unwrap_or_else(|e| unreachable!("{}", e.message));
+        let failed = scx_lab::run::shown_body(&case, Mode::Sample)
+            .map(|_| ())
+            .unwrap_err();
+        let (s, what) = failed_inputs(&case, &failed, Mode::Sample)
+            .unwrap_or_else(|| unreachable!("no inputs"));
+        let named_faces: Vec<&str> = s
+            .faces
+            .iter()
+            .filter(|f| f.named)
+            .map(|f| f.id.as_str())
+            .collect();
+        let named_edges: Vec<&str> = s
+            .edges
+            .iter()
+            .filter(|e| e.named)
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(named_faces, faces, "{what}");
+        assert_eq!(named_edges, edges, "{what}");
+        assert!(s.vertices.is_empty(), "{what}");
+        let n = faces.len() + edges.len();
+        assert!(
+            what.ends_with(&format!("; the {n} entities the error names marked")),
+            "{what}"
+        );
+    }
+}
+
+/// Only marks drawn are counted (t2 1218zzHC): a named face the mesh left out (no triangle)
+/// and a named edge with no segment (collapsed, or not meshed) are marked but not counted.
+#[test]
+fn a_named_face_with_no_mesh_or_edge_with_no_segment_is_not_counted() {
+    use scx_brep::Entity;
+    let step = "describe(\"step\", \"a box on a box, rounded too large\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0, 2.0, 1.0);\n\
+        let b = box(frame([0.5, 0.5, 1.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let u = union(a, b);\n\
+        show(round(u, between(a, b), 3.0));";
+    let case = load(step, &Point::new()).unwrap_or_else(|e| unreachable!("{}", e.message));
+    let (body, edges) = scx_lab::run::blend_targets(&case, 3, Mode::Sample)
+        .unwrap_or_else(|e| unreachable!("{e:?}"));
+    let face = body
+        .faces()
+        .next()
+        .map_or_else(|| unreachable!(), scx_brep::Face::id);
+    let edge = *edges.first().unwrap_or_else(|| unreachable!());
+    let named = [Entity::Face(face), Entity::Edge(edge)];
+    let fresh = || Scene::of(&body).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(fresh().name(&body, &named), 2);
+    // the face's mesh missing
+    let mut s = fresh();
+    let slot = s.faces.iter().position(|f| f.id == face.to_string());
+    let kept: Vec<bool> = s.face_of.iter().map(|&f| Some(f) != slot).collect();
+    let mut k = kept.iter();
+    s.triangles.retain(|_| *k.next().unwrap_or(&true));
+    let mut k = kept.iter();
+    s.normals.retain(|_| *k.next().unwrap_or(&true));
+    s.face_of.retain(|&f| Some(f) != slot);
+    assert_eq!(s.name(&body, &named), 1);
+    assert!(s.faces.iter().any(|f| f.named && f.id == face.to_string()));
+    // the edge collapsed to a point
+    let mut s = fresh();
+    for e in &mut s.edges {
+        if e.id == edge.to_string() {
+            e.points.truncate(1);
+        }
+    }
+    assert_eq!(s.name(&body, &named), 1);
+    assert!(s.edges.iter().any(|e| e.named && e.id == edge.to_string()));
+}
+
 #[test]
 fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     use scx_lab::case::Node;
@@ -140,8 +232,14 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     // The round's input: the sphere and box united, before the round (6 faces: the sphere's
     // and five of the box's, its bottom inside the sphere).
     let blend = node(|n| matches!(n, Node::Blend { .. }));
+    let at = |node: usize| scx_lab::run::NotMade {
+        node,
+        kind: "refused".into(),
+        name: "test".into(),
+        entities: Vec::new(),
+    };
     let (s, what) =
-        failed_inputs(&case, blend, Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
+        failed_inputs(&case, &at(blend), Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
     assert_eq!(s.faces.len(), 6, "{what}");
     assert!(
         s.faces
@@ -161,7 +259,7 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     // The union's inputs: the sphere as the body, the box as the tool, tinted.
     let union = node(|n| matches!(n, Node::Boolean { .. }));
     let (s, _) =
-        failed_inputs(&case, union, Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
+        failed_inputs(&case, &at(union), Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
     let tools: Vec<_> = s
         .faces
         .iter()
@@ -303,6 +401,7 @@ fn the_build_workers_answer_is_the_scene_as_built() {
         id: "tool f1".into(),
         kind: "torus",
         tint: Some(scx_lab_view::job::TOOL_TINT),
+        named: true,
     });
     s.edges.push(scx_lab_view::scene::EdgeInfo {
         id: "input e2".into(),
@@ -311,6 +410,11 @@ fn the_build_workers_answer_is_the_scene_as_built() {
         target: true,
         differs: true,
         unresolved: false,
+        named: true,
+    });
+    s.vertices.push(scx_lab_view::scene::VertexMark {
+        id: "tool v4".into(),
+        at: [-1.5, 0.0, 2.0],
     });
     s.unmeshed.push("f9 not meshed:\ttab".into());
     s.centre = [1.0, 2.0, 3.0];

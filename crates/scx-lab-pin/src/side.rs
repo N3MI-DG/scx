@@ -136,6 +136,8 @@ fn pin_error(node: usize, e: &ops::Error) -> NotMade {
         node,
         kind: "pin".to_string(),
         name: variant_name(&format!("{e:?}")),
+        // the pin's error names no scx entity
+        entities: Vec::new(),
     }
 }
 
@@ -144,6 +146,7 @@ fn lab_refusal(node: usize, name: &str) -> NotMade {
         node,
         kind: "refused".to_string(),
         name: name.to_string(),
+        entities: Vec::new(),
     }
 }
 

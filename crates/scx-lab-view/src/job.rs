@@ -12,7 +12,7 @@
 //! terminating its worker.
 
 use scx_lab::case::Node;
-use scx_lab::run::{ModeReport, Scope, blend_targets, run_mode_check, shown_body};
+use scx_lab::run::{ModeReport, NotMade, Scope, blend_targets, run_mode_check, shown_body};
 use scx_lab::{Case, Mode, Point, load};
 use scx_num::budget::Stop;
 
@@ -91,7 +91,7 @@ pub fn show(req: &Request) -> Shown {
                 Ok(b) => (Scene::of(&b), None),
                 Err(n) => {
                     let why = format!("not made: node {} {} ({})", n.node, n.name, n.kind);
-                    match failed_inputs(c, n.node, req.mode) {
+                    match failed_inputs(c, &n, req.mode) {
                         Some((s, what)) => (Ok(s), Some((why, what))),
                         None => (Err(why), None),
                     }
@@ -168,11 +168,35 @@ pub fn next_live<T>(
 /// The colour a failed Boolean's tool is drawn in (sRGB).
 pub const TOOL_TINT: [u8; 3] = [235, 90, 40];
 
-/// The inputs of the node `node` of `case` that was not made, built under `mode` and merged
-/// into one scene: a blend's body (its whole input), a Boolean's body and its tool (tinted
-/// [`TOOL_TINT`]); with a line saying what is shown. `None` for a primitive, or where no input
-/// could be built.
-pub fn failed_inputs(case: &Case, node: usize, mode: Mode) -> Option<(Scene, String)> {
+/// The entities of `failed` in the body of its input node `input`.
+fn named_in(failed: &NotMade, input: usize) -> Vec<scx_brep::Entity> {
+    failed
+        .entities
+        .iter()
+        .filter(|(n, _)| *n == input)
+        .map(|(_, x)| *x)
+        .collect()
+}
+
+/// What the error's named entities came to: none, or how many are marked and how many the
+/// drawn bodies do not have (shells, regions, or ids of a body the operation made on the way).
+fn named_said(named: usize, found: usize) -> String {
+    match (named, found) {
+        (0, _) => String::new(),
+        (1, 1) => "; the entity the error names marked".to_string(),
+        (n, f) if f == n => format!("; the {n} entities the error names marked"),
+        (n, f) => format!("; {f} of the {n} entities the error names marked (the rest not drawn)"),
+    }
+}
+
+/// The inputs of the node of `case` that was not made (`failed.node`), built under `mode`
+/// and merged into one scene: a blend's body (its whole input), a Boolean's body and its tool
+/// (tinted [`TOOL_TINT`]); with a line saying what is shown. The entities the kernel's error
+/// names ([`NotMade::entities`], row `PF5779`) are marked [`crate::scene::NAMED`]. `None`
+/// for a primitive, or where no input could be built.
+pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene, String)> {
+    let node = failed.node;
+    let named = failed.entities.len();
     let inputs: Vec<(usize, &str, Option<[u8; 3]>)> = match case.nodes.get(node)? {
         Node::Blend { body, .. } => {
             // the input with the edges the blend took, by the build's own selection
@@ -182,11 +206,15 @@ pub fn failed_inputs(case: &Case, node: usize, mode: Mode) -> Option<(Scene, Str
             for e in &mut s.edges {
                 e.target = ids.contains(&e.id);
             }
+            let found = s.name(&input, &named_in(failed, *body));
             let n = ids.len();
             let s = Scene::merge(vec![("input".to_string(), None, s)]);
             return Some((
                 s,
-                format!("showing the failed blend's input (node {body}), its {n} edges marked"),
+                format!(
+                    "showing the failed blend's input (node {body}), its {n} edges marked{}",
+                    named_said(named, found)
+                ),
             ));
         }
         Node::Boolean { a, b, .. } => vec![(*a, "body", None), (*b, "tool", Some(TOOL_TINT))],
@@ -194,14 +222,22 @@ pub fn failed_inputs(case: &Case, node: usize, mode: Mode) -> Option<(Scene, Str
     };
     let mut parts = Vec::new();
     let mut said = Vec::new();
+    let mut found = 0;
+    // an input node in both slots (`subtract(a, a)`) is marked on both and counted once
+    let mut counted = Vec::new();
     for (n, label, tint) in inputs {
         let mut c = case.clone();
         c.show = Some(n);
         c.expects.clear();
-        if let Ok(s) = shown_body(&c, mode)
-            .map_err(|_| ())
-            .and_then(|b| Scene::of(&b).map_err(|_| ()))
-        {
+        let Ok(body) = shown_body(&c, mode) else {
+            continue;
+        };
+        if let Ok(mut s) = Scene::of(&body) {
+            let drawn = s.name(&body, &named_in(failed, n));
+            if !counted.contains(&n) {
+                counted.push(n);
+                found += drawn;
+            }
             said.push(format!("{label} = node {n}"));
             parts.push((label.to_string(), tint, s));
         }
@@ -210,8 +246,9 @@ pub fn failed_inputs(case: &Case, node: usize, mode: Mode) -> Option<(Scene, Str
         (
             Scene::merge(parts),
             format!(
-                "showing the failed node {node}'s inputs: {}",
-                said.join(", ")
+                "showing the failed node {node}'s inputs: {}{}",
+                said.join(", "),
+                named_said(named, found)
             ),
         )
     })
