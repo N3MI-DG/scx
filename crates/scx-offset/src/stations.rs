@@ -17,7 +17,7 @@
 //! "PF1511 16806 SHELL: TANGENT-ENDED CREASE ROUTE"), since the exact offsets are the truth the
 //! nets approximate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
@@ -50,6 +50,33 @@ pub(crate) enum Far {
 pub(crate) struct Stations {
     pub(crate) curve: Curve,
     pub(crate) record: Arc<Recorded>,
+}
+
+/// Which of [`creases`]' edges a pass reads (row PF5792): the join meets the creases on the
+/// faces' implicit offsets before any net is fitted, the pin's order, and the rest after the
+/// fits, as before.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Pass<'a> {
+    /// Before the fits, on the exact offsets alone: the creases whose faces' moves agree at
+    /// one end or neither, but for an edge `later` holds (one the steps after the fits may
+    /// give, `crate::smooth::carried_candidates`) and a crease touching at an end of one
+    /// (`later_ends`: that end may go to its image, `crate::smooth::carried_end_images`).
+    Early {
+        /// The edges left to the steps after the fits.
+        later: &'a BTreeSet<EdgeId>,
+        /// Their ends.
+        later_ends: &'a BTreeSet<VertexId>,
+    },
+    /// After the fits, on the nets: every edge not given (the creases met before are given).
+    After,
+}
+
+/// A crease met at stations ([`creases`]), with the vertex at its touch end where it has one:
+/// the meet is dropped where that vertex later goes to its image (row PF5792, the join's
+/// `smooth::carried_end_images`, as [`creases`] passes over such a crease).
+pub(crate) struct Met {
+    pub(crate) stations: Stations,
+    pub(crate) touch: Option<VertexId>,
 }
 
 /// One station of a tangent-ended crease's meet: the point on both offsets `[sa, sb]` in the
@@ -858,18 +885,21 @@ fn cubic_through(points: &[(f64, Point3)]) -> Option<(scx_nurbs::NurbsCurve<3>, 
 /// [`OffsetError::Unsupported`] ([`crate::OffsetUnsupported::Join`] with
 /// [`crate::JoinWhy::Crease`]) where the meet of such a crease does not settle;
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+///
+/// `pass` names which of these edges are read (row PF5792, [`Pass`]): before the fits `nets`
+/// holds each face's offset as far as it is known (read for no point by the creases met then).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn creases(
     body: &Brep,
     alongs: &BTreeMap<FaceId, f64>,
     (exact, closed): (&BTreeMap<FaceId, Surface>, &BTreeMap<FaceId, &Surface>),
     (margins, images): (&BTreeMap<FaceId, f64>, &BTreeMap<VertexId, Point3>),
-    nets: &BTreeMap<FaceId, &Surface>,
+    (nets, pass): (&BTreeMap<FaceId, &Surface>, Pass<'_>),
     given: &BTreeMap<EdgeId, Curve>,
     bound: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BTreeMap<EdgeId, Stations>, OffsetError> {
+) -> Result<BTreeMap<EdgeId, Met>, OffsetError> {
     let res = body.resolution();
     let tol = res.zone().mm();
     let mut out = BTreeMap::new();
@@ -933,7 +963,13 @@ pub(crate) fn creases(
         // the moves agree at both ends: where they agree all along the faces are tangent
         // there and their offsets touch along the edge moved, which is not met but carried
         // ([`smooth_image`]), as `crate::smooth::moved_edges` carries a line or circle
-        if agree_lo.is_some() && agree_hi.is_some() {
+        let carried = agree_lo.is_some() && agree_hi.is_some();
+        if let Pass::Early { later, .. } = pass
+            && (carried || later.contains(&edge.id()))
+        {
+            continue;
+        }
+        if carried {
             // An end whose vertex does not go to its image is where the faces round it cut
             // the image, which may be past the source edge's end: a wall's moved edge reaches
             // an open face's plane only beyond its moved end where the wall leans over it
@@ -1005,7 +1041,13 @@ pub(crate) fn creases(
             match image {
                 Smooth::Parts => {}
                 Smooth::Image(made) => {
-                    out.insert(edge.id(), made);
+                    out.insert(
+                        edge.id(),
+                        Met {
+                            stations: made,
+                            touch: None,
+                        },
+                    );
                 }
                 Smooth::Refused => {
                     return Err(OffsetError::Unsupported(
@@ -1093,7 +1135,13 @@ pub(crate) fn creases(
                     why: crate::error::JoinWhy::Crease,
                 })
             })?;
-            out.insert(edge.id(), made);
+            out.insert(
+                edge.id(),
+                Met {
+                    stations: made,
+                    touch: None,
+                },
+            );
             continue;
         }
         // exactly one end where the moves agree: there the offsets touch, and the meet runs
@@ -1107,6 +1155,11 @@ pub(crate) fn creases(
         // does not (#21215 edge 10, the tube's round beside the flare's, touches at an image).
         let touch = if agree_lo.is_some() { va } else { vb };
         if images.contains_key(&touch) {
+            continue;
+        }
+        if let Pass::Early { later_ends, .. } = pass
+            && later_ends.contains(&touch)
+        {
             continue;
         }
         let point = |v| body.vertex(v).map(scx_brep::Vertex::point);
@@ -1157,7 +1210,13 @@ pub(crate) fn creases(
                 why: crate::error::JoinWhy::Crease,
             })
         })?;
-        out.insert(edge.id(), made);
+        out.insert(
+            edge.id(),
+            Met {
+                stations: made,
+                touch: Some(touch),
+            },
+        );
     }
     Ok(out)
 }
@@ -1715,7 +1774,7 @@ fn carried_station(at: Point3, (a, b): (Vec3, Vec3), tol: f64) -> Option<(Point3
 pub(crate) fn gaps(
     body: &Brep,
     alongs: &BTreeMap<FaceId, f64>,
-    nets: &std::collections::BTreeSet<FaceId>,
+    nets: &BTreeSet<FaceId>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BTreeMap<EdgeId, f64>, OffsetError> {

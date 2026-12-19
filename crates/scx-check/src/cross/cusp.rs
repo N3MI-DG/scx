@@ -844,30 +844,6 @@ pub(super) fn decided(
     Ok(())
 }
 
-/// The asks `asked` less the product `pa x pb`: each ask's part in `pa` against its part in
-/// `pb` is taken out, the rest kept (module doc, "What is taken").
-fn less_product(
-    asked: &[(Extent2d, Extent2d)],
-    pa: Extent2d,
-    pb: Extent2d,
-) -> Vec<(Extent2d, Extent2d)> {
-    let area = |b: &Extent2d| b.x_min() < b.x_max() && b.y_min() < b.y_max();
-    asked
-        .iter()
-        .flat_map(|&(x, y)| match (x.intersect(pa), y.intersect(pb)) {
-            (Some(xi), Some(yi)) if area(&xi) && area(&yi) => {
-                let mut out: Vec<(Extent2d, Extent2d)> = super::corner::less(x, pa)
-                    .into_iter()
-                    .map(|xr| (xr, y))
-                    .collect();
-                out.extend(super::corner::less(y, pb).into_iter().map(|yr| (xi, yr)));
-                out
-            }
-            _ => vec![(x, y)],
-        })
-        .collect()
-}
-
 /// Each chart's radial depth out to which its points lie within `room` of the joint on the
 /// whole chart's `Q` reading: `X_d = sqrt(room / w)`, `w` the larger diameter of either
 /// chart's `Q` hull over its whole sweep (its core, `(hull eta_ss / 2) / (hull X_s)^2`),
@@ -1354,26 +1330,19 @@ pub(super) struct Taken {
 }
 
 impl Taken {
-    /// The asks `asked` less what is taken.
-    pub(super) fn cut(&self, asked: &[(Extent2d, Extent2d)]) -> Vec<(Extent2d, Extent2d)> {
+    /// Takes what is taken out of the asks `asked`: each core alone out of every box of its
+    /// face, then each product out of the pairs it covers ([`super::asks::Asks::cut_product`]).
+    pub(super) fn cut(&self, asked: &mut super::asks::Asks) {
         let [ha, hb] = self.alone;
         let less = |bx: Extent2d, h: Option<Extent2d>| match h {
             Some(h) => super::corner::less(bx, h),
             None => vec![bx],
         };
-        let mut out: Vec<(Extent2d, Extent2d)> = asked
-            .iter()
-            .flat_map(|&(x, y)| {
-                let ys = less(y, hb);
-                less(x, ha)
-                    .into_iter()
-                    .flat_map(move |x| ys.clone().into_iter().map(move |y| (x, y)))
-            })
-            .collect();
+        let (cut_a, cut_b) = (|x| less(x, ha), |y| less(y, hb));
+        asked.cut([&cut_a, &cut_b]);
         for &[pa, pb] in &self.products {
-            out = less_product(&out, pa, pb);
+            asked.cut_product(pa, pb);
         }
-        out
     }
 }
 
@@ -1699,7 +1668,10 @@ mod tests {
             alone: [Some(bx(0.0, 0.1)), None],
             products: vec![[bx(0.1, 0.5), bx(0.0, 0.5)]],
         };
-        let asked = taken.cut(&[(bx(0.0, 1.0), bx(0.0, 1.0))]);
+        let mut asks = super::super::asks::Asks::new([(vec![bx(0.0, 1.0)], vec![bx(0.0, 1.0)])]);
+        taken.cut(&mut asks);
+        // no image is had, so no pair is apart: every pair
+        let asked = asks.pairs(0.0, |_, _| None);
         let has = |u: f64, v: f64| {
             asked
                 .iter()

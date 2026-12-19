@@ -29,6 +29,7 @@ mod ec1_probe;
 mod ec3_matrix;
 mod error_kinds;
 mod folding_form_wall;
+mod form_box_shell;
 mod half_ball_poles;
 mod holed_block_reblend;
 mod holed_plate;

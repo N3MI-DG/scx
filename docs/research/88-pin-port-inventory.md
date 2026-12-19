@@ -139781,6 +139781,72 @@ vertex where its round ends.
   only guide). retries: none. slow-downs: none (new code no op calls yet).
 - pin-shape: the GJK search and the Newton foot are the pin's.
 
+## PF5792 slice 2 as built (12-19, area-form-shell-slow-2): the creases met on the implicit offsets before any fit
+
+SolidCraft's form box (six bicubic patches, 12 creased edges; row `PF5794`, docs/12
+`form-box-shell-loop-gap`) shelled in took 25 s at 0.25 in and 380-450 s at 0.5 in before
+refusing `Join { Crease }`: every face's net was fitted over its whole margin box first, then
+the crease was met and refused. The pin decides a loop's gap on `create_offset_surface`'s
+implicit offsets (`offset_executive/step_gaps.rs` `close_loop_gaps`/`close_loop_gap`) before
+`replace_implicit_offsets` (p2.rs) fits anything. scx now takes the same order:
+
+1. `meets::meet_surface`: a net base on the Defined route (the revolved test first, which
+   stays exact) returns `Meet::Ask` with the implicit offset (`surface::implicit`, slice 1's
+   `Offset::implicit`) in place of a fitted net. PF3139's check that the offset exists past
+   the face (`Offset::defined_over`, the fit's `defined_past` made alone) runs first, over the
+   whole margin box as before, so an offset whose continuation turns back is still refused
+   `ContinuationUndefined`, not at a crease met on it (SolidCraft's form-offset fold cases,
+   sc-calls `offsets/shell-3ca5df7a03ae`, `-a922625cc3a8`, `-b24b12a324a9`, and the moved form,
+   row PF3365).
+2. `join::replaced_on_nets`: the creases met at stations (moves agreeing at one end or
+   neither) are met on the implicit offsets (`stations::Pass::Early`) before any fit; a crease
+   that does not settle refuses there. Left to the pass after the fits: the edges
+   `smooth::carried_candidates` names (the superset of what `moved_edges` may carry: lines,
+   circles, splines whose moves agree, and `PF2212`'s near-tangent splines) and the creases
+   touching at their ends (`carried_end_images` may move those ends).
+3. Each net is fitted once (`meets::Ask::fit`, `surface::fitted`) over the box it was asked
+   over, the face's box grown by its margins, as before. A first cut fitted it only as far as
+   the met creases reach (nine points of each read on the implicit offset); review 1218zzFK
+   held that: nine readings do not bound a crease between them, nor a later corner on a side
+   not met (a cubic crease `v = 1 + 0.1 t (0.1 - t) (1 - t)` left a station 2.4e-4 mm off the
+   shrunk net, 47.5 times the aim). Shrinking the box goes to PF5793, which needs an enclosure
+   of the curves kept and the later corners.
+4. `moved_edges`, the separators, the carried ends and the coincident chords then run as
+   before, and `stations::Pass::After` reads every crease not given, on the nets.
+
+Release, one machine, the op's own time, one call per process (pin a04dce878a probe of
+`solidcore_ops::offset::shell` on scx's STEP of the same body):
+
+| wall (in) | scx before | scx after | pin |
+|---|---|---|---|
+| 0.125 Sample | builds V 457.444980, 3.8 s | builds V 457.44498009682, Solid, 3.1-3.7 s (whole box, after review: 2.7 s on a faster machine) | `LoopGapUncertified` 0.35 s |
+| 0.125 Prove | builds, 16.3 s | builds V 457.44497082542, 12.1-14.1 s (whole box, after review: 10.4 s on a faster machine) | as above |
+| 0.25 | `Crease` 25-27 s (Prove 897 s) | `Join { edge 0, Crease }` 0.28 s (Prove 0.33 s) | `LoopGapUncertified` 4.49 s |
+| 0.5 | `Crease` 379-447 s | `Crease` 0.25 s (Prove 0.41 s) | `LoopGapUncertified` 6.88 s |
+| 1 | `ContinuationUndefined` 0.2 s | `ContinuationUndefined` 0.2 s (as before) | `LoopGapUncertified` 9.43 s |
+| 2 | `WallTooThin` 0.3-0.7 s | `WallTooThin` room 1.598375 (Fold) 0.57 s | `WallFolds` largest 1.598375, 0.16 s |
+| 12 | `WallTooThin` | `WallTooThin` 0.41 s | `WallFolds` 0.13 s |
+
+PF5793 (the 0.125 Prove time) is not met here: with each net fitted over its whole margin box
+(review 1218zzFK) the 0.125 shell fits what it fitted before; the time left is PF5793's.
+
+Behaviour changes: none outside the form box's 0.25-0.5 in walls (refused at the same crease,
+sooner). A first cut without the continuation check up front refused wall 1, the moved form and
+three SolidCraft fold cases at a crease where they were `ContinuationUndefined`; a second cut
+met every crease before the fits and refused the G2 corner shells, whose creases touch at the
+ends of near-tangent carries (row `PF2212`).
+
+Tests: scx-offset `form_box_shell` (data `form_box.scx.txt`): `an_eighth_in_builds`,
+`a_quarter_and_a_half_in_are_refused_at_the_crease_before_any_fit`,
+`two_in_is_refused_at_the_pins_fold_room`; unit `meets::tests::a_form_box_refused_at_a_crease_fits_no_net_and_one_that_builds_fits_each_face_once`
+(a test-only count of the asked fits: 0 at 0.25 and 0.5, 6 at 0.125). Removed: none.
+
+retries: none. sampled: no new site (the meets owe `CreaseStations` as before; the implicit
+offset is exact). slow-downs: one more `creases` pass over the edges (each edge read in one of
+the two); `carried_candidates` reads two normals per station per spline edge;
+the PF3139 check
+runs over the margin box before the meets and again over the fit box in the fit. pin-shape: none.
+forgone: the fit box grown only to the met creases (review 1218zzFK). splits: PF5793 (shrinking the fit box, with an enclosure of the curves kept and the later corners).
 ## PF5748 as built (12-19, area-mixed-lift-1): the stepped block's tangent chain rolls over
 
 SolidCraft's `small_fillet_arc_midpoint_on_a_large_stepped_block_is_accepted_for_fillet_and_chamfer`: a round of 0.3 over the tangent chain on the step's side face (the top line, the concave arc of the round 2 and the chamfer line). The top line and the arc meet tangent where the top face narrows to nothing: a Mixed corner of rounds, which the pin's session never builds (`MIXED_ROUNDS_NOT_BUILT`); it notes the vertex a Roll-over cusp and builds the chain in two passes (solidcore-ops `roll_over`, #22151), the app's fixes on (`fillet_trace_reaches_rails` lets the top line's round run out at the narrowing; without them the pin refuses, `NoRoom`). scx has the same route (row PF22, `rollover/cusp.rs`); no second route through `mixed::corner` (the RailsCross refusal stays).
@@ -139853,3 +139919,63 @@ Built in scx's shape (one behaviour per op: the mouth route of PF2786/PF5775, no
   linear part and the translation) and `tight_root_and_norm_keep_extreme_magnitudes`; plus
   `recentring_refuses_a_map_not_finite`.
 - sampled: none. retries: none. slow-downs: none in scx (new functions, no caller in scx). pin-shape: none.
+## PF5812 as built (12-19, area-notch-wall-2): the mixed End at a run-out end (user case_33)
+
+The grooved part of PF5770 with the notch's bottom edge left sharp, the notch wall's edge with the groove's upper cone
+rounded r 1 or 0.5. The wall's rail runs out past the groove's bottom (a `RunsOut` end), where the End is the mixed
+one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
+
+- Pin route (`make_nx1_corner_topology`, `mixed`): the rail on the side of the round's convexity is
+  `RailXExtendedEdgeuse` whatever kind of end it is, its end the crossing with the end face's surface continued, and
+  the end face is extended over the round (`finish_nx1_end`). `runout::crossing` already finds that crossing (on the
+  wall's edge with the lower cone continued back past the vertex); the cut then ran on the bounded cone only.
+- Ported: `geom::extends` is read at a run-out end too, for a crossing short of the vertex by more than the reach,
+  and both routes (run-out and PF5770's `stopped_past`) mark the end `Ready::mixed`. A mixed end's cut is read on the
+  end face's extended surface (`OnFace::Extended`): the closed form first, as at any end, then the rib's march on the
+  extended surface (owing `RibTrace`, the pin marches it too). PF5770 had set such an end `crossed` (row TB16's
+  march-first reading); taking that reading at run-out ends turned thirteen proved scx-blend results sampled
+  (turned_over_sides x8, touching_rails x2, run_out's slant k -5, rails_cross's peg chamfer, stepped_chamfers' curved
+  side face: their ends are mixed too, and their closed-form cuts hold). With the closed form first they keep their
+  proved answers; `geom::off_face` is gone. Decided from the geometry; no retry.
+- Tests: `tests/notch_wall_rim.rs` `the_run_out_wall_rail_ends_on_the_lower_cone_continued` (r 1: 8756.504683,
+  r 0.5: 8756.676702, the pin's at a04dce878a with every fix on; 9 faces, Full clean; sampled RibTrace/RailEnd only).
+  PF5770's two tests unchanged.
+- sampled: the rib's march on the extended cone (geom.rs `round_cut` -> `cut_between` -> `marched_rib`, Owed::RibTrace,
+  pending: the pin marches it). retries: none. slow-downs: two bend reads and a tangency read per rail, only at a
+  run-out crossing short of the vertex (not measured apart). pin-shape: none. forgone: none. splits: none.
+- Op cost (instructions:u, one P-core, scx dev profile with debug assertions; pin release, fixes on): r 1 pin 7.033G,
+  scx Sample 1.632G, Prove 8.797G; r 0.5 pin 3.772G, scx Sample 1.517G, Prove 27.516G (Prove over the pin: L row
+  asked, as PF5813).
+
+## PF5807 as built (12-19, area-twist-ssi-1): a net round's rib on a procedural end surface's continuation, marched
+
+- Case (PF5771's neighbour without the notch-bottom round, the SolidCraft peer's `H_f5_nof4`): the twisted six-notch
+  sweep cut to the sphere r 14, r 1 on one notch wall|cap edge. Main refused `geom_rib_trace` (`RibTrace { Procedural
+  { operand 1 } }`). The round's end at the notch bottom is cut by the other notch wall, a procedural twisted sweep:
+  the cap rail's end there (pin vertex (-7.025396, -4.943886, 20), rho 8.59) lies on that wall's surface past the
+  notch bottom line, 0.89 off its domain, so `Ctx::end_box` continues the surface and `cut_between` cut the net round
+  by it with the general intersector, which refuses a procedural surface before any work (no patch enclosure reads
+  its net, research 75 §13.27). The march on a continuation was taken only for a round that is not a net.
+- Not an SSI gap: the pin's route for this rib is `calc_fillet_int_side_face` on the corner's extended surface,
+  `srf_srf_intersection` with neither surface a plane, so its two-point march (`two_pnts_intersection`), which scx
+  already has (`rib_march::between`). The cap plane and the sphere against the twisted wall were already cut
+  (screw closed forms and the boolean); nothing in scx-ssi changed.
+- `geom::Ctx::cut_between`: a rail end past the end face's box whose continued surface is procedural is marched
+  there for a net round too, chosen from the surface's kind before any cut (the general intersector's refusal is
+  certain, so no retry). `marched_rib` no longer holds such a rib to the face's uv box (row `BL7s`): the rail end is
+  off the face, so the rib is, as the certified cut over the same box may be. Both changes reach only net rounds whose
+  end surface is a procedural continued past its face, which refused on main.
+- Results (Prove, the defaults): the case builds, 33 faces (capped body + 1, as the pin's 34 -> 35), Full clean,
+  V 7477.382620 (pin 7477.382619). The one-notch minimal builds within the test's bound of the pin's V 8888.471930.
+- Op cost, instructions:u on one P-core, best of 3, the op alone (the run with the round less the run that stops
+  before it), release: scx Sample 0.791G, Prove 1.910G against the pin's 10.20G (six notches); one notch scx Sample
+  0.407G, Prove 1.300G, pin 7.49G. scx and the pin probe (`sweep_controlled` + `make_sphere` + `blend`, every
+  upstream fix on) measured on two hosts.
+- Tests: `twist_wall_cap.rs` `twisted_wall_cap_round_ends_on_the_other_wall` (one notch) and
+  `six_notch_twisted_wall_cap_round` (the peer's case): one face more, Full clean, the volume the round takes against
+  the pin's within twice the approximation tolerance over its band (edge length by a quarter circle).
+- sampled: the marched rib's existing site (`geom::Ctx::marched_rib`, `Owed::RibTrace`, pending), now also reached by a
+  net round on a procedural continuation. retries: none (a route chosen from the surface kind before the cut).
+  slow-downs: none (the case refused on main; op cost below). pin-shape: none new (the pin's two-point march, as
+  ported in `BL7r`). forgone: none (a certified cut, the general intersector reading a procedural's net with its bound,
+  would be a tier-L row; the pin marches). splits: none. solidcore bugs: none.
