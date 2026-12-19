@@ -140440,3 +140440,43 @@ t2 1218zzHP held round 2's bounded placement. `onto_knots` admits `1e-9` of the 
 - Test `geom::tests::a_foot_past_a_bounded_end_is_read_on_its_continued_iso_line`: t2's net at `(0, 1)`, `(1e9, 1)`, `(0, 1e-9)`: half a span past not near (the continued gap 0.5 asserted), the end near, one rounding step past near at `(0, 1)` and `(0, 1e-9)` and not near at `(1e9, 1)` (the step `1.19e-7` is past the on-range slack of the unit span). Round 2's test (the `3 + 4ε` excursion near, 3.5 not) and the round-1 tests pass unchanged.
 - Answers: a temporary print of round 2 against round 3 at every reading over the scx-blend suite (3124 tests, 118346 distinct readings, 70 distinct near) differed nowhere; the shallow ellipse boss's foot at `v` 0.30000000000000016 reads near under both.
 - sampled: none. retries: none (a refused shift bound is a no, as a refused enclosure). slow-downs: one `strip_shift_bound` per line for a foot with a kept excursion only (none elsewhere); not measured separately. splits: none. pin-shape: none. forgone: none. solidcore bugs: none.
+## PF5853 as built (12-19, area-sides-overlap-1): sides that meet at both ends are no overlap
+
+- Cause: since PF5800 the Sample march of two_cylinders rb = RA (PF5739) halves its steps toward each vanishing end,
+  so each blend face's V sides (its rails, which meet at both tangent points and part there at a slope of about the
+  radius) end in knot spans about 1.2e-4 long. Health test 6 compared the sides span by span at the section tolerance
+  (2e-5) unless they met at one corner only, and each end span lies wholly within 2e-5 of the other rail: SidesOverlap
+  on both blend faces, set or not by where the march put its knots. The flag was false: the rails meet only at the
+  tangent points, and the pin's `assert_test_surface6` (`global_coincidence_checker`) on scx's exact sides finds no
+  solution and passes.
+- Change (`scx_surface::health::base::sides_overlap`): the pin's range. Each side is cut in three while a piece is
+  closed or turns half a turn or more (`Curve::coincidence_pieces`, the pin's `is_split_needed`/`split_in_three` as
+  already ported for the sampled arm of `MeetingsSeeded`), and two pieces overlap where the drops of their own ends
+  bound a run proved together at the section tolerance. Beyond the pin (the PF2121 ruling), span-by-span comparison
+  stays, at the length resolution only, for every pair of sides (it was only for sides meeting at one corner).
+  `Curve::ends_bound_a_run` had no other caller and is removed.
+- Tests: `sides_meeting_at_both_ends_and_parting_between_do_not_overlap_but_coinciding_ones_do` (scx-surface health:
+  a lens of slope 1/20 and two half circles 1/20 rad apart, end spans 1e-4, each end span proved within 2e-5, no
+  flaw; control: sides meeting at both ends that coincide over a quarter, flagged). Existing test 6 tests unchanged.
+- sampled: none new (health stays `Sampled { SurfaceHealth }`). retries: none. slow-downs: not measured (one
+  proved_overlap per pair of pin pieces, at most a few, before the span pass). pin-shape: none. forgone: none.
+  splits: none (the rule no longer depends on how many corners the sides share). solidcore bugs: none.
+
+### PF5853 round 2 (12-19, area-sides-overlap-2): the pin's polar box decides the split
+
+- Review 1218zzHQ: round 1's pieces could miss a real pin range. A clamped net (U degree 1; V degree 2, knots
+  [0,0,0,.205,.215,.23,.27,.28,.29,.35,.375,.625,.65,1,1,1]; rows `(X, Y, i Z)` with the middle three `Z` = `g`) has
+  sides that run back along `-x` at `v = 0.25` and lie `g` apart over [0.375, 0.625]. The pin's test 6 reports that
+  range for `g` = 0 and 1e-5 and nothing for 3e-5. Round 1 kept each side whole at 1e-5 (its turn sum over fifth
+  steps never saw the reversal) and the sides' own ends are too far apart to drop.
+- Change: `split_needed` (scx-curve `meetings::seeded`, read by `Curve::coincidence_pieces` and by the sampled arm of
+  `MeetingsSeeded`) takes the pin's `is_split_needed` whole: closed, or the polar box of the first derivatives
+  (`approximate_polar_box(.., 5)`: the middle tangent for axis, then the ends and quarters, stepped as the pin steps)
+  unbounded, or an arc or region spanning `PI - EFF_ZERO`. The box is `meetings::seeded::polar` (the pin's
+  `PolarBox::add_vector` without the preset basis, its `ComputePolarCoord` and the WR-9 transpose as at the pin).
+- Tests: `sides_turning_back_at_a_quarter_are_cut_in_three_as_the_pin_cuts_them` (scx-surface health: the net at
+  `g` = 0, 1e-5, 3e-5: [0.375, 0.625] is a piece; flagged, flagged, clear, as the pin); polar unit tests (an opposite
+  or perpendicular tangent unbounds, a quarter turn does not split, a tangent off the plane makes a region). Round 1's
+  lens, half circles and coincident-quarter control unchanged and green.
+- sampled: none new. retries: none. slow-downs: one polar box (six first derivatives, as the turn sum read) per
+  split test, no more work. pin-shape: none. forgone: none. splits: none. solidcore bugs: none.

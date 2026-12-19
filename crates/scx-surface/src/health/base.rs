@@ -354,20 +354,21 @@ fn hulled_pieces(c: &Curve) -> Option<Vec<(Extent1d, Extent3d)>> {
 /// iso curves at the direction's ends, exactly) run together over a stretch within the
 /// section tolerance, proved ([`Curve::proved_overlap`]), while the sides are not one (that
 /// is a closed direction). The pin's coincidence checker's `RangeOfValues`
-/// (`global_coincidence_checker` on `create_iso_boundaries`). A run of two NURBS curves
-/// ends at an end of a knot span of each (two polynomial pieces that agree over a stretch
-/// agree over the whole of it), so the pieces are paired span by span, those whose hull
-/// boxes come within the tolerance, and each pair's run is bounded by its spans' ends.
-/// A run not proved (its ends found within the tolerance, the curves parting between them,
-/// as two sides that only meet at both ends do) is not an overlap. Pieces stand in for the
-/// pin's thirds of a side that turns a half turn or more; a side that turns less is not cut
-/// by the pin, so its range needs two distinct drops of the sides' own ends
-/// ([`Curve::ends_bound_a_run`]). Sides whose ends bound none (they meet at one corner)
-/// are compared piece by piece at the length resolution ([`EPS_LEN`]) instead: sides that
-/// part from the corner are within the tolerance only over a stretch that shrinks to the
-/// corner with the radius, and are not flagged, as the pin does not flag them; sides that
-/// coincide from the corner are, though the pin does not flag them either. A side that cannot be read as a curve (an unclamped end) is not tested, as
-/// before.
+/// (`global_coincidence_checker` on `create_iso_boundaries`): each side is cut in three
+/// while a piece turns a half turn or more ([`Curve::coincidence_pieces`]), and two pieces
+/// overlap where the drops of their own ends on each other bound a run along which they
+/// are proved together
+/// ([`Curve::proved_overlap`]). Two sides that only meet (at a corner, or at both ends,
+/// parting between) have no such run, as the pin finds none. Beyond the pin (the
+/// coordinator's PF2121 ruling, truth over the pin), sides that coincide over a stretch
+/// whose ends are no such drops, as sides that coincide from a shared corner, are found
+/// span by span ([`hulled_pieces`]: a run of two NURBS curves that agree ends at an end of
+/// a knot span of each) at the length resolution ([`EPS_LEN`]). Not at the section
+/// tolerance: sides that part from where they meet lie within it over a stretch that
+/// shrinks to the meeting point with the radius, which a span next to it may hold whole
+/// (row PF5853: a blend's rails at its two vanishing ends, flagged or not by where the
+/// march put its knots). A side that cannot be read as a curve (an unclamped end) is not
+/// tested, as before.
 pub(super) fn sides_overlap(s: &NurbsSurface<3>) -> Option<Flaw> {
     // the pin's section tolerance of two boundaries of the default zone: their zones summed
     let x_tol = XSECT;
@@ -392,30 +393,40 @@ pub(super) fn sides_overlap(s: &NurbsSurface<3>) -> Option<Flaw> {
         // the search is bounded by the pieces of each pair (`proved_overlap`'s own cap);
         // the health check takes no budget from its caller
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        // row PF2121: sides that each turn less than a half turn are not cut by the pin,
-        // whose range must then be bounded by two distinct drops of the sides' own ends.
-        // Where their ends bound no run (one drop: a shared corner) the sides are compared
-        // at the length resolution instead of the section tolerance: two sides parting from
-        // the corner (a face that runs out tangent there) come within the tolerance over a
-        // stretch that shrinks to the corner as the radius does, while sides that coincide
-        // from the corner still run together (the coordinator's ruling: truth over the pin,
-        // which flags neither)
-        let whole = |c: &Curve| match c.domain() {
-            ParamDomain::Bounded(d) => c.tangent_cone(d.min(), d.max()).map(|_| d),
+        // the pin's range (rows PF2121, PF5853): each side cut in three while a piece turns
+        // a half turn or more, and two pieces overlap where the drops of their own ends
+        // bound a run along which they lie together at the section tolerance
+        let bounded = |c: &Curve| match c.domain() {
+            ParamDomain::Bounded(d) => Some(d),
             _ => None,
         };
-        let cornered = match (whole(&first), whole(&second)) {
-            (Some(d1), Some(d2)) => matches!(
-                first.ends_bound_a_run(&d1, &second, &d2, x_tol, &mut budget, &stop),
-                Ok(false)
-            ),
-            _ => false,
+        let (d1, d2) = (bounded(&first)?, bounded(&second)?);
+        let (Some(u1), Some(u2)) = (
+            first.coincidence_pieces(d1, x_tol),
+            second.coincidence_pieces(d2, x_tol),
+        ) else {
+            // as the pin's, a comparison that fails fails the test
+            return Some(Flaw::SidesOverlap { axis });
         };
-        let radius = if cornered {
-            EPS_LEN * (1.0 + size(&p1).max(size(&p2)))
-        } else {
-            x_tol
-        };
+        let ranged = u1.iter().any(|i1| {
+            u2.iter().any(|i2| {
+                matches!(
+                    first.proved_overlap(i1, &second, i2, x_tol, &mut budget, &stop),
+                    Ok(Overlap::Proved(_)) | Err(_)
+                )
+            })
+        });
+        if ranged {
+            return Some(Flaw::SidesOverlap { axis });
+        }
+        // beyond the pin (the coordinator's PF2121 ruling, truth over the pin): sides that
+        // coincide over a stretch whose ends are no drops of the pieces' ends, as sides that
+        // coincide from a shared corner, compared span by span at the length resolution.
+        // Not at the section tolerance: sides that only meet (at a corner, or at both ends
+        // as a blend's rails at its vanishing ends) part from the meeting point within the
+        // tolerance over a stretch that shrinks to it with the radius, and a span next to
+        // it may lie wholly in that stretch
+        let radius = EPS_LEN * (1.0 + size(&p1).max(size(&p2)));
         let overlaps = p1.iter().any(|(i1, h1)| {
             p2.iter().any(|(i2, h2)| {
                 h1.expanded(radius)

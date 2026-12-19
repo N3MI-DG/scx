@@ -511,6 +511,18 @@ impl Search<'_, '_> {
 }
 
 impl Curve {
+    /// The pieces the pin's coincidence check (`global_coincidence_checker`) cuts this curve
+    /// over `over` into before it drops their ends on another curve: `over` cut at 3/8 and
+    /// 5/8 of its length (`split_in_three`) while a piece is closed at `tol` or its tangents'
+    /// polar box (the middle's for axis, the ends' and quarters') is unbounded or spans half
+    /// a turn (`is_split_needed`), in order. The same cut as the sampled arm of
+    /// [`DecisionSite::MeetingsSeeded`]. `None` past the pin's deepest split, where the pin
+    /// refuses the call.
+    #[must_use]
+    pub fn coincidence_pieces(&self, over: Extent1d, tol: f64) -> Option<Vec<Extent1d>> {
+        seeded::coincidence_pieces(self, over, tol)
+    }
+
     /// Every place where this curve over `over` comes within `reach` of `other` over
     /// `other_over`: the points and the stretches they share (module docs).
     ///
