@@ -449,13 +449,16 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// clear face's positive clearance and pick it (t2 1218zzEJ: a unit cylinder and a plane asked
 /// twice the tangency's lengths, `(0.4, 0.8037)`, picked the plane and settled with both feet
 /// across the edge). The taper's equations hold at zero width too, a root at every station,
-/// and a narrow clear chord scores the taper (its shortfall above its clearance): where the
-/// chord the distances would stand is clear (`ahead`, each foot run on along its section's
-/// tangent by its shortfall) the distances hold whatever the score (t2 1218zzFG: a closing
-/// piece's narrow start on a square-to-circle loft's clear crease, clearances `+0.30` at
-/// widths `1.16` of `1.57`, slid to both feet on the spine's point). At a tapered root the
-/// run-on chord crosses the face it touches, so the score keeps the taper there, off the
-/// switch. Both systems have the same root where they meet (`L = d`, `g = 0`), so the choice
+/// and a narrow clear chord scores the taper (its shortfall above its clearance): where
+/// both sections bend away from the wedge or run straight, where they leave the edge and at
+/// the feet (`convex`: the wedge a convex region near them, every chord across it clear),
+/// the distances hold whatever the score (t2 1218zzFG: a closing piece's narrow start on a
+/// square-to-circle loft's clear crease, clearances `+0.30` at widths `1.16` of `1.57`,
+/// slid to both feet on the spine's point). A taper's root needs a face bending into the
+/// wedge, so the gate is never shut there and the score keeps the taper off the switch (a
+/// gate on the run-on chord's clearance, second order where the faces turn tangent, shut it
+/// at a hole's tangent end and Newton ran a foot 300 off). Read at the section's ends: a
+/// lead's face between them is not read. Both systems have the same root where they meet (`L = d`, `g = 0`), so the choice
 /// at an iterate near the root does not change the root; [`wedge_accepts`] checks the root
 /// against the law, not the pick. Sampled: the choice is read in `f64` at `uv` with no enclosure, as the held lengths
 /// are (`Owed::ChamferAlong`), and so is a run's switch between the two systems (a span's ends
@@ -471,7 +474,7 @@ fn taper_bind(
     held: [(f64, Vec3); 2],
 ) -> Option<usize> {
     let w = wedge_read(blend, t, c, d, uv, held)?;
-    if w.ahead.iter().all(|g| *g >= 0.0) {
+    if w.convex {
         return None;
     }
     let score = |g: f64, d: f64, l: f64| (g - (d - l)) / d;
@@ -578,19 +581,24 @@ fn wedge_read(
     let (m1, m2) = (n1 * o1.signum(), n2 * o2.signum());
     let (e1, e2) = (p1 - c, p2 - c);
     let len = [e1.length() + h1, e2.length() + h2];
-    // each foot run on along its section's tangent (`n_k x D`, forward with `G_k`) by its
-    // shortfall to its ask: the chord the distances would stand, to first order
-    let run = |n: Vec3, g: Vec3, short: f64| {
-        let tangent = n.cross(d);
-        tangent * (tangent.dot(g).signum() * short)
+    // each section's normal curvature towards the wedge, where it leaves the spine's point
+    // (on its first leg, the wedge's side there by the same turn) and at its foot
+    let at_foot = |s: &super::Support, uv: Point2, n: Vec3, m: Vec3| -> Option<f64> {
+        let surface = s.surface();
+        let up = Vec3::from(surface.normal(uv, ABOVE)?);
+        let bend = surface.normal_curvature(uv, ABOVE, n.cross(d))?.along;
+        Some(bend * up.dot(m).signum())
     };
-    let (r1, r2) = (
-        p1 + run(n1, g1, ask[0] - len[0]),
-        p2 + run(n2, g2, ask[1] - len[1]),
-    );
+    let at_edge = |q: Leaving, w: f64| q.bend * (w * q.normal.cross(d).dot(q.tangent)).signum();
+    let bends = [
+        at_edge(q1, w),
+        at_edge(q2, -w),
+        at_foot(s1, k1, n1, m1)?,
+        at_foot(s2, k2, n2, m2)?,
+    ];
     Some(Wedge {
         gap: [(p2 - p1).dot(m1), (p1 - p2).dot(m2)],
-        ahead: [(r2 - r1).dot(m1), (r1 - r2).dot(m2)],
+        convex: bends.iter().all(|b| *b <= 0.0),
         len,
         ask,
     })
@@ -788,9 +796,9 @@ fn runs_out(blend: &Blend, t: f64, c: Vec3, d: Vec3, uv: [Point2; 2], scale: f64
 #[derive(Clone, Copy, Debug)]
 struct Wedge {
     gap: [f64; 2],
-    /// The clearances of the chord the distances would stand ([`taper_bind`]): each foot run
-    /// on along its section's tangent at the foot by its shortfall `d_k - L_k`.
-    ahead: [f64; 2],
+    /// Whether both sections bend away from the wedge or run straight, where they leave the
+    /// edge and at the feet ([`taper_bind`]): the wedge convex, every chord across it clear.
+    convex: bool,
     len: [f64; 2],
     ask: [f64; 2],
 }
@@ -1074,6 +1082,14 @@ fn first_leg<'a>(
 ) -> Option<(&'a Surface, Vec3, Point2)> {
     match seam_crossing(lead, s, t, c, d, uv)? {
         Crossing::Own => Some((s, s.jet::<0>(uv, ABOVE).get(0, 0)?, uv)),
+        // a seam's point on the spine's to within its difference's rounding: nothing of the
+        // section lies on the face rolled off, it leaves the edge on `s` (row PF5703: its
+        // tangent's sense read from a chord of 1.2e-14 at 20 from the origin is noise)
+        Crossing::At(x, _, _)
+            if (x - Point3::ORIGIN - c).length() <= 4.0 * f64::EPSILON * c.length() =>
+        {
+            Some((s, s.jet::<0>(uv, ABOVE).get(0, 0)?, uv))
+        }
         Crossing::At(x, x_uv, _) => match lead.before.as_deref().filter(|b| b.holds(t)) {
             None => Some((&lead.surface, x - Point3::ORIGIN, x_uv)),
             Some(earlier) => first_leg(earlier, &lead.surface, t, c, d, x_uv),
