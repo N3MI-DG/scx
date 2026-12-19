@@ -301,7 +301,9 @@ pub fn fallen_lump(body: &Brep, picked: &[FaceId]) -> Option<Vec<FaceId>> {
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`] when the stop flag was set.
+/// [`LocalError::Stopped`] when the stop flag was set; a defect (the budget exhausted among
+/// them) or a Boolean's or sew's failure in the closure's plan, as it is: a partial answer
+/// could change which rule of the grown pick wins.
 pub fn emptied_rounds(
     body: &Brep,
     picked: &[FaceId],
@@ -322,53 +324,61 @@ pub fn emptied_rounds(
     Ok(rounds)
 }
 
-/// The planar faces outside `set` that a collapse of `set`'s gap would shrink to nothing (the
-/// pin's `Gap::emptied`): every loop had three or more distinct corners and has fewer once the
-/// junctions move where a candidate closure puts them ([`crate::delete::proposed_moves`],
-/// read whether or not that closure builds) and the corners on the gap alone go. A loop of
+/// The planar neighbours of `set` that its gap's closure shrinks to nothing (the pin's
+/// `Gap::emptied`): every loop had three or more distinct corners and has fewer once the
+/// vertices move where the closure puts them ([`crate::delete::closure_moves`]: the plan's
+/// own choice where a part of the gap closes, an unambiguous candidate collapse where it is
+/// refused, every independent part read) and the corners on the gap alone go. A loop of
 /// round edges (a counterbore's floor) has fewer to start with and never counts. Corners are
 /// one within a millionth of the body's span ([`Brep::span`]; the pin's `key` at ten times
-/// `size * 1e-7`).
+/// `size * 1e-7`), grouped by distance ([`distinct`]) where the pin rounds them to a grid.
 fn emptied(
     body: &Brep,
     set: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<BTreeSet<FaceId>, LocalError> {
-    let proposals = crate::delete::proposed_moves(body, set, cx)?;
+    let moved = crate::delete::closure_moves(body, set, cx)?;
     let q = body.span() * 1e-6;
     let gone = |v: VertexId| {
         body.vertex(v)
             .is_none_or(|x| x.edges().all(|e| e.fins().any(|f| set.contains(&f.face))))
     };
+    // the pin's `planes`: the gap's planar neighbours
+    let neighbours: BTreeSet<FaceId> = set
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(|f| f.uses().collect::<Vec<_>>())
+        .filter_map(|u| body.edge(u.record().edge))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .filter(|f| !set.contains(f))
+        .collect();
     let mut out = BTreeSet::new();
-    for moved in &proposals {
-        for face in body.faces() {
-            if set.contains(&face.id()) || !matches!(face.surface(), Surface::Plane(_)) {
-                continue;
-            }
-            let loops = &face.record().loops;
-            let shrinks = !loops.is_empty()
-                && loops.iter().all(|l| {
-                    let vertices: Vec<VertexId> = l
-                        .uses
-                        .iter()
-                        .filter_map(|u| body.edge(u.edge))
-                        .flat_map(|e| e.geometry().ends)
-                        .collect();
-                    let before = vertices
-                        .iter()
-                        .filter_map(|&v| body.vertex(v))
-                        .map(scx_brep::Vertex::point);
-                    let after = vertices.iter().filter_map(|&v| match moved.get(&v) {
-                        Some(p) => Some(*p),
-                        None if gone(v) => None,
-                        None => body.vertex(v).map(scx_brep::Vertex::point),
-                    });
-                    distinct(before, q) >= 3 && distinct(after, q) < 3
+    for face in neighbours.iter().filter_map(|&f| body.face(f)) {
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        let loops = &face.record().loops;
+        let shrinks = !loops.is_empty()
+            && loops.iter().all(|l| {
+                let vertices: Vec<VertexId> = l
+                    .uses
+                    .iter()
+                    .filter_map(|u| body.edge(u.edge))
+                    .flat_map(|e| e.geometry().ends)
+                    .collect();
+                let before = vertices
+                    .iter()
+                    .filter_map(|&v| body.vertex(v))
+                    .map(scx_brep::Vertex::point);
+                let after = vertices.iter().filter_map(|&v| match moved.get(&v) {
+                    Some(p) => Some(*p),
+                    None if gone(v) => None,
+                    None => body.vertex(v).map(scx_brep::Vertex::point),
                 });
-            if shrinks {
-                out.insert(face.id());
-            }
+                distinct(before, q) >= 3 && distinct(after, q) < 3
+            });
+        if shrinks {
+            out.insert(face.id());
         }
     }
     Ok(out)

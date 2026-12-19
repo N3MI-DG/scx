@@ -138541,3 +138541,29 @@ stays in SolidCraft (adapter half in coord's swap-time doc, "sc-911 G1 PF4915").
 - sampled: none. retries: none (`proposed_moves` reads a plan's proposals and drops its refusal: a query, not a
   retry; declared). slow-downs: none on the delete path (`proposed` is `None` there); each query round costs
   one plan. splits: none.
+
+## PF4915 slice 2 as built (12-19, area-grown-delete-2)
+
+t2's review 1218zzB6 held Emptied (Stranded, Lump, stands, open_direction OK). `emptied_rounds` reworked:
+- `delete::proposed_moves` -> `delete::closure_moves`: the gap is split into independent parts (`pieces`, with
+  pieces sharing a vertex joined) and each part's plain plan is read on its own under one budget, so one part's
+  `NoMeet` no longer ends the traversal (four notches heal in one round). A part whose plan closes gives the plan's
+  own choice (`placed`: survivors' points and vertices merged into them), never a losing candidate (t2's hull: the
+  discarded collapse to (+-10, 0, 0) no longer names the triangle). A refused part gives the junction moves its
+  candidates (`meet_point`, `meet_edge`, recorded before the spoke check) found, keeping only the unambiguous ones:
+  a candidate that puts a vertex more than the xsect tolerance from where another puts it is dropped with that
+  other (mutually exclusive alternatives are never unioned).
+- Errors: a stop, a defect (an exhausted budget among them) or a Boolean/sew failure in a part's plan is returned
+  (was `Ok([])` on exhaustion); a refusal or unsupported case of the plan is read as above.
+- `Gap::emptied`'s scope: only the gap's planar neighbours are tested (the pin's `planes`), was every plane face.
+  Corners still group by distance within `span * 1e-6` (`distinct`, greedy) where the pin rounds them to a grid
+  key of the same size: equal away from the grid's cell edges, scx's never splits two points closer than the
+  threshold; neither reproducer depends on it.
+- Tests (`tests/delete_grown.rs`): `a_collapse_the_closure_discards_empties_nothing` (t2's hull, top heals plain to
+  664 / five faces, the triangle never named), `an_independent_refusal_adds_only_its_own_emptied_face` (hull with
+  the notched block: round one is the notch's other wall alone; heals to 8264 / 11 faces),
+  `independent_gaps_are_emptied_in_one_round` (four-notch plate: all four mates in round one, 24000 / six faces),
+  `a_stop_or_an_exhausted_budget_is_not_an_empty_answer`. Adapter example in the swap-time doc passes errors on.
+- sampled: none. retries: none (each part's plan is read once; no plan re-run on another input). slow-downs: the
+  query plans each independent part separately (as many plans as parts, each over its own part only; the delete
+  path is unchanged). splits: none.

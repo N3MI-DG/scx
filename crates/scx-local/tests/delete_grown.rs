@@ -141,7 +141,12 @@ fn heals_to(what: &str, b: &Brep, pick: FaceId, added: &[FaceId], want: f64, fac
     let all: Vec<FaceId> = core::iter::once(pick)
         .chain(added.iter().copied())
         .collect();
-    let done = with_cx(|cx| delete_faces(b, &all, cx)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    heals_all(what, b, &all, want, faces);
+}
+
+/// [`heals_to`] for every face of `all` deleted at once.
+fn heals_all(what: &str, b: &Brep, all: &[FaceId], want: f64, faces: usize) {
+    let done = with_cx(|cx| delete_faces(b, all, cx)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
     let v = vol(&done.body);
     assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} != {want}");
     assert_eq!(done.body.faces().count(), faces, "{what}");
@@ -432,4 +437,134 @@ fn the_wall_side_left_standing_is_stranded_and_with_it_gives_the_plate() {
     let v = vol(&done.body);
     assert!((v - 3_200_000.0).abs() <= 1e-9 * 3_200_000.0, "{v}");
     assert_eq!(done.body.faces().count(), 6);
+}
+
+/// t2's hull (review 1218zzB6): its top's gap has two collapses, the four corners to
+/// (+-10, 0, 0) (shrinking the triangle at (6, 0, 4) to its tip) and to (0, +-10, 10), which
+/// the closure chooses. The top alone heals (five faces, volume 664: the wedge
+/// 20 x 20 x 10 / 2 = 2000 less the corners cut by the two end faces, by the divergence
+/// theorem over the healed faces), so the emptied rule names nothing of the losing collapse.
+fn clipped_hull() -> Brep {
+    hull(
+        &[
+            [-8.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [-2.0, -8.0, 8.0],
+            [2.0, -8.0, 8.0],
+            [2.0, 8.0, 8.0],
+            [-2.0, 8.0, 8.0],
+            [-8.0, -2.0, 2.0],
+            [-8.0, 2.0, 2.0],
+        ],
+        &[
+            &[2, 3, 4, 5],
+            &[0, 1, 3, 2, 6],
+            &[1, 3, 4],
+            &[1, 0, 7, 5, 4],
+            &[2, 5, 7, 6],
+            &[0, 6, 7],
+        ],
+    )
+}
+
+/// The losing collapse of a gap that closes is not read: the hull's top heals alone and its
+/// triangle (6, 0, 4), which only the discarded collapse empties, is never named.
+#[test]
+fn a_collapse_the_closure_discards_empties_nothing() {
+    let hull = clipped_hull();
+    let top = picked(&hull, [0.0, 0.0, 8.0]);
+    let tri = picked(&hull, [6.0, 0.0, 4.0]);
+    heals_all("hull top", &hull, &[top], 664.0, 5);
+    let rounds = with_cx(|cx| emptied_rounds(&hull, &[top], cx)).unwrap();
+    assert!(rounds.iter().all(|r| !r.contains(&tri)), "{rounds:?}");
+}
+
+/// The hull beside a block [12, 50] x [0, 20] x [0, 10] with a V notch through its front at
+/// x = 30: the hull's top and the notch's left wall picked. The top closes, the wall does
+/// not; the emptied rule adds the notch's other wall alone (not the hull's triangle), and
+/// with it both heal: 11 faces, 664 + 38 x 20 x 10 = 8264.
+#[test]
+fn an_independent_refusal_adds_only_its_own_emptied_face() {
+    let notch = hull(
+        &[
+            [24.0, -1.0, -1.0],
+            [36.0, -1.0, -1.0],
+            [30.0, 5.0, -1.0],
+            [24.0, -1.0, 11.0],
+            [36.0, -1.0, 11.0],
+            [30.0, 5.0, 11.0],
+        ],
+        &PRISM,
+    );
+    let notched = op(
+        &block([12.0, 0.0, 0.0], [50.0, 20.0, 10.0]),
+        &notch,
+        BooleanOp::Subtract,
+    );
+    let both = op(&clipped_hull(), &notched, BooleanOp::Union);
+    let top = picked(&both, [0.0, 0.0, 8.0]);
+    let wall = picked(&both, [27.5, 2.5, 5.0]);
+    let mate = picked(&both, [32.5, 2.5, 5.0]);
+    refused("hull and notch", &both, &[top, wall]);
+    let rounds = with_cx(|cx| emptied_rounds(&both, &[top, wall], cx)).unwrap();
+    assert_eq!(
+        rounds.first().map(Vec::as_slice),
+        Some(&[mate][..]),
+        "{rounds:?}"
+    );
+    heals_all("hull and notch", &both, &[top, wall, mate], 8264.0, 11);
+}
+
+/// Four V notches through the plate's front at x = 9, 23, 37, 51, one wall of each picked:
+/// the gaps are independent, so one round names every other wall, and with them the plate
+/// comes back (six faces, 24000).
+#[test]
+fn independent_gaps_are_emptied_in_one_round() {
+    let mut body = plate();
+    let at = [9.0, 23.0, 37.0, 51.0];
+    for x in at {
+        let notch = hull(
+            &[
+                [x - 6.0, -1.0, -1.0],
+                [x + 6.0, -1.0, -1.0],
+                [x, 5.0, -1.0],
+                [x - 6.0, -1.0, 11.0],
+                [x + 6.0, -1.0, 11.0],
+                [x, 5.0, 11.0],
+            ],
+            &PRISM,
+        );
+        body = op(&body, &notch, BooleanOp::Subtract);
+    }
+    let walls: Vec<FaceId> = at
+        .iter()
+        .map(|&x| picked(&body, [x - 2.5, 2.5, 5.0]))
+        .collect();
+    let mut mates: Vec<FaceId> = at
+        .iter()
+        .map(|&x| picked(&body, [x + 2.5, 2.5, 5.0]))
+        .collect();
+    mates.sort_unstable();
+    refused("four notches", &body, &walls);
+    let rounds = with_cx(|cx| emptied_rounds(&body, &walls, cx)).unwrap();
+    assert_eq!(rounds.first(), Some(&mates), "{rounds:?}");
+    let all: Vec<FaceId> = walls.iter().chain(&mates).copied().collect();
+    heals_all("four notches", &body, &all, 24000.0, 6);
+}
+
+/// A stop or an exhausted budget is the query's answer, not an empty one: the ramp's slope
+/// read with the stop set, or with no budget, is an error.
+#[test]
+fn a_stop_or_an_exhausted_budget_is_not_an_empty_answer() {
+    let ramp = ramp();
+    let slope = picked(&ramp, [30.0, 20.0, 15.0]);
+    let stop = Stop::new();
+    stop.set();
+    let d = doc();
+    let mut plain = PlainCx::new();
+    let stopped = emptied_rounds(&ramp, &[slope], &mut plain.cx_stopping(&d, &stop));
+    assert!(matches!(stopped, Err(LocalError::Stopped)), "{stopped:?}");
+    let mut none = PlainCx::with_budget(0);
+    let spent = emptied_rounds(&ramp, &[slope], &mut none.cx(&d));
+    assert!(spent.is_err(), "{spent:?}");
 }
