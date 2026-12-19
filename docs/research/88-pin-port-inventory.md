@@ -139735,3 +139735,11 @@ vertex where its round ends.
 - sampled: none (both modules prove nothing themselves: a direction's gap is proved by the caller's slack, the feet
   only guide). retries: none. slow-downs: none (new code no op calls yet).
 - pin-shape: the GJK search and the Newton foot are the pin's.
+
+## PF5748 as built (12-19, area-mixed-lift-1): the stepped block's tangent chain rolls over
+
+SolidCraft's `small_fillet_arc_midpoint_on_a_large_stepped_block_is_accepted_for_fillet_and_chamfer`: a round of 0.3 over the tangent chain on the step's side face (the top line, the concave arc of the round 2 and the chamfer line). The top line and the arc meet tangent where the top face narrows to nothing: a Mixed corner of rounds, which the pin's session never builds (`MIXED_ROUNDS_NOT_BUILT`); it notes the vertex a Roll-over cusp and builds the chain in two passes (solidcore-ops `roll_over`, #22151), the app's fixes on (`fillet_trace_reaches_rails` lets the top line's round run out at the narrowing; without them the pin refuses, `NoRoom`). scx has the same route (row PF22, `rollover/cusp.rs`); no second route through `mixed::corner` (the RailsCross refusal stays).
+
+scx's first pass (top line and chamfer line) met the pin; its second pass (the arc's remnant with the top round's end arc) refused, `Unrolled { End { .. }, NotLine }`: its end section at the chamfer's end lies in the first pass's cap face, along the chamfer round's end rib, and `end_fits` counted an edge running along the rib as a contact, so the end went to the crease trim, which takes no NURBS chain edge. The pin's end-section fit (`end_sections_fit_their_faces`) counts only stretches of the section off the end face; one along the face's boundary is on it. `end_fits` now does the same: an `Overlap` hit is no contact.
+
+Volumes added (pin a04dce878a with the fixes; scx): whole chain -0.3606978667 / -0.3606972238; top and chamfer lines -0.3706616622 / -0.3706616624; top line -0.4899388067 / -0.4899388070; top line and arc -0.4707125267 / -0.4707118839. Each within the resolution times the made faces' area. All Full-check Solid. Note: the top line and arc alone (-0.4707) is not the whole chain, as an earlier reading had it; the whole chain is the first pass (-0.3706616622) plus the second on its body (+0.0099637955). Tests: `stepped_arc_roll_over.rs`.
