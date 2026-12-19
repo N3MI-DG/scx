@@ -18358,3 +18358,5 @@ The pin moves from SolidCraft a04dce878a to 6b3886e7c2, whose `solidcore/` is th
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 42 bodies changed (15 ported rows turn partial, 25 more take a note), 188 new rows `unmapped`, 3 newly stale.
 
 **solidcore's tests.** 85 `#[test]` functions added or changed under `solidcore/` (73 added, 9 changed, 3 changed-moved), and 63 in SolidCraft outside it, 19 of them kernel or mixed (coord sc-test-inventory, repin-c18 row, `delta-repin-c18.tsv`).
+
+**Ports.** Geometry tests from #33861 (scx-offset `offset_faces`: a boss's foot round grown short of its wall's collapse keeps its identity; grown to and past the collapse, where the pin keeps the round's own offset, scx refuses a fold at the wall's rim, ignored on PF5839), #34342 (a cone and a rod touching along a ruling, cut, keep both solids) and #32373 (a hole dipping a hair into a crossing hole; a cylinder along a pocket wall leaning a hair into a fillet), all three of which scx already builds (scx-boolean `sc_repin_c18_booleans`).
