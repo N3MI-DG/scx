@@ -338,3 +338,167 @@ fn a_round_run_on_across_a_pocket_under_a_stepped_rim_is_the_round_before_the_cu
     let (v, e) = (vol(&done), vol(&expected));
     assert!((v - e).abs() < 1e-6, "{v} vs {e}");
 }
+
+/// The volume the T-7369 foot round of radius `r` adds (the pin's closed form): at depth
+/// `s = 95 - y` from the wall the round adds `h(s) = r - sqrt(r^2 - (r - s)^2)` of height
+/// along the foot's run of 90, less the pocket's chord `2 sqrt(R^2 - (y - 82.5)^2)` there,
+/// integrated by Simpson's rule with `s = r t^2` taking off the root at 0.
+fn foot_round_added(r: f64) -> f64 {
+    let (rim, centre_y, run) = (12.5_f64, 82.5_f64, 90.0_f64);
+    let n = 20_000_u32;
+    let dt = 1.0 / f64::from(n);
+    let mut sum = 0.0;
+    for i in 0..=n {
+        let t = f64::from(i) * dt;
+        let s = r * t * t;
+        let weight = if i == 0 || i == n {
+            1.0
+        } else if i % 2 == 1 {
+            4.0
+        } else {
+            2.0
+        };
+        let h = r - (r * r - (r - s) * (r - s)).max(0.0).sqrt();
+        let y = 95.0 - s;
+        let chord = 2.0
+            * (rim * rim - (y - centre_y) * (y - centre_y))
+                .max(0.0)
+                .sqrt();
+        sum += weight * h * (run - chord) * 2.0 * r * t;
+    }
+    sum * dt / 3.0
+}
+
+/// T-7369's part from plain values: a 100 x 100 x `height` block, a cavity `[5, 95]^2` down
+/// to the floor z = 15, and a pocket R 12.5 about (`x`, 82.5) from z = `base` up to the
+/// floor, its rim touching the foot of the cavity's wall y = 95 at (`x`, 95, 15). The
+/// pocket's wall has its seam along `seam` from its axis. The pin's fixture
+/// (`t7366_box_pocket_tangent_to_wall.json`) has it at +y, down from the touch: the rim one
+/// closed edge, both its ends at the touch (13 faces, 28 edges, 18 vertices). Elsewhere (as
+/// SolidCraft's primitive puts it, 0.6131 rad from +x) the rim is two edges (13, 29, 19).
+fn cavity_with_touching_pocket(height: f64, x: f64, base: f64, seam: [f64; 3]) -> Brep {
+    let part = block([0.0; 3], [100.0, 100.0, height]);
+    let part = cut(&part, &block([5.0, 5.0, 15.0], [90.0, 90.0, height]));
+    let pocket = with_cx(|cx| {
+        scx_make::cylinder(
+            &frame([x, 82.5, base], [0.0, 0.0, 1.0], seam),
+            mm(12.5),
+            mm(15.0 - base),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    cut(&part, &pocket)
+}
+
+/// The faces, edges and vertices of `b`.
+fn counts(b: &Brep) -> [usize; 3] {
+    [b.faces().count(), b.edges().count(), b.vertices().count()]
+}
+
+/// The foot of the wall y = 95 on `b`, the pocket's rim touching it at x = `x`, both edges
+/// either side of the touch picked, rounded at 0.5, 1, 1.5 and 2: each builds Full clean and
+/// adds the round's section along the foot less the pocket's chord, in closed form, to 1e-9.
+fn foot_rounded_past_the_touch(b: &Brep, x: f64) {
+    let before = vol(b);
+    let edges = [
+        edge_at(b, [(x + 5.0) / 2.0, 95.0, 15.0]),
+        edge_at(b, [(x + 95.0) / 2.0, 95.0, 15.0]),
+    ];
+    assert_ne!(edges[0], edges[1]);
+    for r in [0.5, 1.0, 1.5, 2.0] {
+        let done = round(b, &edges, r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        sound("t7369", &done);
+        let (got, want) = (vol(&done) - before, foot_round_added(r));
+        assert!(((got - want) / want).abs() < 1e-9, "r {r}: {got} vs {want}");
+    }
+}
+
+/// Pin `a_cavity_walls_foot_rounded_past_a_pocket_touching_it_runs_on_across_the_pocket`
+/// (#34594, T-7369, rows PF5524 and PF5686), the part as the pin's fixture has it: the
+/// pocket's seam at the touch, so the rim is one closed edge both of whose ends are there.
+/// The pin refused it before #34594 (its Join at the touch, `RingEdgesShareNoFace`) and now
+/// builds it past the opening (fill, round, cut, cusp heal). scx builds it directly: the rim
+/// leaves the touch at both its ends, two sharp side edges between the rounds, so the
+/// rounds join on a cliff there as where the rim is two edges (main refused it,
+/// `ViaSetback { Turn(Mitre), Crowded }`, reading the rim once as one sharp side edge). The
+/// fixture's dimensions (a 30 high block, the pocket about x = 48.98 from z = 5) and the
+/// submitted ones (25 high, x = 50 from z = 10); both truths are the same closed form (the
+/// pocket deeper than every radius): 4.667283793, 18.404812587, 40.958900686 and
+/// 72.145135402 mm3.
+#[test]
+fn a_cavity_walls_foot_rounded_past_a_pocket_touching_it_runs_on_across_the_pocket() {
+    let want = [
+        4.667_283_793,
+        18.404_812_587,
+        40.958_900_686,
+        72.145_135_402,
+    ];
+    for (r, w) in [0.5, 1.0, 1.5, 2.0].into_iter().zip(want) {
+        assert!((foot_round_added(r) - w).abs() < 1e-8, "r {r}");
+    }
+    for (height, x, base) in [(30.0, 48.984_437_760_364_7, 5.0), (25.0, 50.0, 10.0)] {
+        let b = cavity_with_touching_pocket(height, x, base, [0.0, 1.0, 0.0]);
+        sound("t7369 part", &b);
+        assert_eq!(counts(&b), [13, 28, 18], "the pin's topology");
+        foot_rounded_past_the_touch(&b, x);
+    }
+}
+
+/// The control of the test above: the pocket's seam turned 0.6131 rad from +x (SolidCraft's
+/// primitive), away from the touch, so the rim is two edges there. The same round, the same
+/// closed form.
+#[test]
+fn a_cavity_walls_foot_rounded_past_a_pocket_touching_it_with_its_seam_away() {
+    let (a, x) = (crate::sc::SEAM_ANGLE, 50.0);
+    let b = cavity_with_touching_pocket(
+        25.0,
+        x,
+        10.0,
+        [scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.0],
+    );
+    sound("t7369 part", &b);
+    assert_eq!(counts(&b), [13, 29, 19]);
+    foot_rounded_past_the_touch(&b, x);
+}
+
+/// The negative control of the touch (the pin's
+/// `an_l_turn_of_a_wall_foot_is_not_planned_as_an_opening`, #34594): an upright 10 x 10 x 5
+/// block on a 20 x 20 x 2 plate, two of its foot edges picked as an L. At their common
+/// vertex (5, 5, 2) three faces meet, but no rim touches: the chain turns there from one
+/// wall to the other across the block's upright edge, one sharp side edge that is not closed,
+/// so the rounds still turn there as on main (row PF5524 changes only a closed side edge).
+/// Full clean; each round's section `A = (1 - pi/4) r^2` runs its edge's 10, and the corner
+/// adds more, but less than two mitred run-ons to the bisector (`A` times the section's
+/// centroid distance `r (10 - 3 pi) / (3 (4 - pi))` each); and the volume is main's (before
+/// PF5524), read to 1e-9.
+#[test]
+fn an_l_turn_of_a_wall_foot_still_turns() {
+    let plate = block([0.0; 3], [20.0, 20.0, 2.0]);
+    let b = crate::sc::union(&plate, &block([5.0, 5.0, 2.0], [10.0, 10.0, 5.0]));
+    let before = vol(&b);
+    let edges = [edge_at(&b, [10.0, 5.0, 2.0]), edge_at(&b, [5.0, 10.0, 2.0])];
+    for (r, main) in [(0.5, MAIN_HALF), (1.0, MAIN_ONE)] {
+        let done = round(&b, &edges, r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        sound("l turn", &done);
+        let pi = std::f64::consts::PI;
+        let a = (1.0 - pi / 4.0) * r * r;
+        let centroid = r * (10.0 - 3.0 * pi) / (3.0 * (4.0 - pi));
+        let got = vol(&done) - before;
+        assert!(
+            got > 20.0 * a && got < a * (20.0 + 2.0 * centroid),
+            "r {r}: {got}"
+        );
+        assert!(
+            ((got - main) / main).abs() < 1e-9,
+            "r {r}: {got} vs main {main}"
+        );
+    }
+}
+
+/// The L turn's added volume at r 0.5 (read on main before row PF5524 and after it, the
+/// same) and 1 (read after it; the branch `side_at` takes for a side edge that is not
+/// closed is unchanged).
+const MAIN_HALF: f64 = 1.082_421_231_620_174;
+const MAIN_ONE: f64 = 4.367_333_120_910_644;
