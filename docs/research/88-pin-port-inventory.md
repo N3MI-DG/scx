@@ -139626,3 +139626,12 @@ One wall-foot setting for rounds and chamfers (Brett D69; design coord notes/wal
   enclosure, its midpoint used). retries: none. slow-downs: one Krawczyk enclosure plus one order-2 series per side
   (one per station where the spine turns smoothly and no foot is on a crease, `// perf:`), against four Newton solves
   before; not measured. splits: none.
+- t2 1218zzEK fixes: a foot within the pin's margin of any knot (crease or smooth) is classified by each piece's root
+  compared with the knot as `(x_i - k) + offset` (subtraction first): a root strictly inside its own piece is read
+  there; held on the line only where no piece holds the foot and an enclosure holds the knot (within the margin);
+  a root strictly on the far side rules its piece out. A crease's surviving pieces keep a running intersection
+  (empty: SideOffPiece), the hull kept for the spread. A contact only names its unknown's line. `feet_sides_bounded`
+  returns the node's displacement and the rates' widths; `NetFeet::rail` charges `|S_u| e_u + |S_v| e_v` (node
+  displacement + `|h|/3` x width + control rounding, partials at the node) against the operation's zone.
+  Tests: `a_foot_a_step_inside_a_span_by_a_far_knot_is_read_on_that_span`, `a_foot_by_a_smooth_knot_is_read_on_its_own_span`,
+  `a_contact_whose_window_holds_the_node_does_not_move_a_foot_told_from_its_line`.
