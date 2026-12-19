@@ -14,12 +14,13 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use along_common::doc;
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, Near, ParallelTurnError, closest_to_point, edge_at,
+    BodyqError, BodyqRefusal, BodyqUnsupported, Near, ParallelTurnError, PointClass,
+    classified_material, classify_point, closest_to_point, closest_to_points, edge_at,
     edge_closest_point, edge_distance, face_contains, face_contains_except, face_line_hits,
-    face_line_nearest, face_uv, faces_against, faces_at, outward_normal, rim_edges,
+    face_line_nearest, face_uv, faces_against, faces_at, outward_normal, rim_edges, trim_segments,
     turn_to_parallel,
 };
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, UvSide};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, UseGeom, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -494,4 +495,160 @@ fn a_face_with_its_hole_left_out_holds_the_points_over_the_hole() {
         );
     }
     assert_eq!(holds(over, &[7]), holds(over, &[]));
+}
+
+/// The pin's `closest_to_points_answers_each_point_as_its_own_query` (#32523): a 1 x 2 x 3
+/// block measured from several points at once, off a face, an edge and a vertex, and from
+/// inside, each in its own place and as the one-point query answers it.
+#[test]
+fn closest_to_points_answers_each_point_as_its_own_query() {
+    let m = block(&Frame::WORLD, [mm(1.0), mm(2.0), mm(3.0)], &doc()).unwrap();
+    let faces: Vec<FaceId> = m.body.faces().map(scx_brep::Face::id).collect();
+    let stop = Stop::new();
+    let cases = [
+        (pt(0.5, 1.0, 7.0), pt(0.5, 1.0, 3.0), 4.0),
+        (pt(4.0, 6.0, 1.5), pt(1.0, 2.0, 1.5), 5.0),
+        (pt(-1.0, -2.0, -2.0), pt(0.0, 0.0, 0.0), 3.0),
+        (pt(0.9, 1.0, 1.5), pt(1.0, 1.0, 1.5), 0.1),
+    ];
+    let points: Vec<Point3> = cases.iter().map(|c| c.0).collect();
+    let found = closest_to_points(&m.body, &faces, &points, &mut b(), &stop).unwrap();
+    assert_eq!(found.len(), cases.len());
+    for ((p, foot, distance), found) in cases.into_iter().zip(found) {
+        let found = found.unwrap().unwrap();
+        assert!((found.distance.mm() - distance).abs() <= 1e-9, "{found:?}");
+        assert!((found.point - foot).length() <= 1e-9, "{found:?}");
+        let alone = closest_to_point(&m.body, &faces, &[], p, &mut b(), &stop).unwrap();
+        assert_eq!(Some(found), alone);
+    }
+}
+
+/// The pin's `closest_to_points_stopped_at_a_point_is_the_calls_error` (#32523), in scx's
+/// terms: a stop is the call's error, never one point's beside measured points, and so is a
+/// spent budget; a point's own refusal (a coordinate that is not finite) is that point's, and
+/// the points after it are measured. A face the body does not have refuses the call.
+#[test]
+fn closest_to_points_stopped_is_the_calls_error_and_a_bad_point_is_its_own() {
+    let (body, faces) = the_block();
+    let all = [faces.top, faces.bottom];
+    let points = [
+        pt(3.0, 2.0, 9.0),
+        pt(f64::NAN, 0.0, 0.0),
+        pt(3.0, 2.0, -5.0),
+    ];
+    let found = closest_to_points(&body, &all, &points, &mut b(), &Stop::new()).unwrap();
+    assert!(near(found[0].as_ref().unwrap().unwrap().distance.mm(), 5.0));
+    assert!(
+        matches!(found[1], Err(BodyqError::Refused(BodyqRefusal::NotFinite))),
+        "{:?}",
+        found[1]
+    );
+    assert!(near(found[2].as_ref().unwrap().unwrap().distance.mm(), 5.0));
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        closest_to_points(&body, &all, &points, &mut b(), &stop),
+        Err(BodyqError::Cancelled)
+    ));
+    assert!(matches!(
+        closest_to_points(
+            &body,
+            &[FaceId::from_raw(9_999)],
+            &points,
+            &mut b(),
+            &Stop::new()
+        ),
+        Err(BodyqError::Refused(BodyqRefusal::NoEntity { .. }))
+    ));
+}
+
+/// The pin's `classified_material` (#32523): inside the block is material, outside is not, on
+/// its boundary is undecided; a classification that could not answer is undecided too, and a
+/// stop or a spent budget is the caller's.
+#[test]
+fn a_classification_reads_as_material_outside_or_undecided() {
+    let (body, _) = the_block();
+    let class = |p: Point3| classify_point(&body, p, &mut b(), &Stop::new());
+    assert_eq!(
+        classified_material(&body, class(pt(5.0, 3.0, 2.0))).unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        classified_material(&body, class(pt(15.0, 3.0, 2.0))).unwrap(),
+        Some(false)
+    );
+    let on = class(pt(5.0, 3.0, 4.0));
+    assert!(matches!(on, Ok(PointClass::On(_))), "{on:?}");
+    assert_eq!(classified_material(&body, on).unwrap(), None);
+    let failed = Err(BodyqError::Unsupported(BodyqUnsupported::RayUndecided {
+        at: Entity::Face(FaceId::from_raw(0)),
+    }));
+    assert_eq!(classified_material(&body, failed).unwrap(), None);
+    assert!(matches!(
+        classified_material(&body, Err(BodyqError::Cancelled)),
+        Err(BodyqError::Cancelled)
+    ));
+}
+
+/// A rational Bezier span's point at `t` (de Casteljau on the homogeneous points).
+fn span_point(span: &[([f64; 2], f64)], t: f64) -> Point2 {
+    let mut level: Vec<[f64; 3]> = span.iter().map(|&([x, y], w)| [x, y, w]).collect();
+    while level.len() > 1 {
+        level = level
+            .windows(2)
+            .map(|w| std::array::from_fn(|k| (1.0 - t) * w[0][k] + t * w[1][k]))
+            .collect();
+    }
+    let [x, y, w] = level[0];
+    Point2::new(x / w, y / w)
+}
+
+/// The pin's `trim_segments` (#32523): every use of a cylinder's faces (circles on the caps, the
+/// wall's seam and rims) and of a block's top (lines) has its pcurve's Bezier spans with
+/// positive weights, running from the pcurve's start to its end, every span's points on the
+/// use's edge where the face's surface carries them (truth: the edge's own curve).
+#[test]
+fn a_faces_trims_are_bezier_spans_on_their_edges() {
+    let c = cylinder(&Frame::WORLD, mm(3.0), mm(7.0), &doc()).unwrap();
+    let (block_body, block_faces) = the_block();
+    let stop = Stop::new();
+    let mut circles = 0;
+    for (body, face) in [
+        (&c.body, c.faces.bottom),
+        (&c.body, c.faces.top),
+        (&c.body, c.faces.wall),
+        (&block_body, block_faces.top),
+    ] {
+        let f = body.face(face).unwrap();
+        for u in f.uses() {
+            let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                continue;
+            };
+            let spans = trim_segments(u.geom()).unwrap();
+            assert!(!spans.is_empty());
+            if matches!(curve, scx_curve::Curve2::Circle(_)) {
+                circles += 1;
+                assert!(
+                    spans.iter().all(|s| s.len() == 3),
+                    "quadratic quarter arcs: {spans:?}"
+                );
+            }
+            assert!(spans.iter().flatten().all(|&(_, w)| w > 0.0));
+            let (first, last) = (spans.first().unwrap(), spans.last().unwrap());
+            assert!((span_point(first, 0.0) - curve.point(interval.min())).length() <= 1e-12);
+            assert!((span_point(last, 1.0) - curve.point(interval.max())).length() <= 1e-12);
+            let edge = u.edge().id();
+            for span in &spans {
+                for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let on = f.surface().point(span_point(span, t));
+                    let d = edge_distance(body, edge, on, &mut b(), &stop).unwrap();
+                    assert!(d.mm() <= 1e-9, "{face:?} {edge:?} at {t}: {d:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(circles, 2, "one rim circle on each cap");
+    // A collapsed edge's use is its point: one span of no length.
+    let spans = trim_segments(&UseGeom::Point(Point2::new(0.25, 0.5))).unwrap();
+    assert_eq!(spans, vec![vec![([0.25, 0.5], 1.0); 2]]);
 }

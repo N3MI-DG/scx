@@ -19,6 +19,7 @@
 //!
 //! Not upstream. Deviations: none (no upstream counterpart). No recursion.
 
+use crate::extent3d::Extent3d;
 use crate::vector3d::{Point3, Vec3};
 
 /// The unit roundoff of `f64`, `u = 2^-53` (half [`f64::EPSILON`]), for rounding to nearest.
@@ -225,6 +226,54 @@ pub fn scaled(x: Bounded, s: f64) -> Bounded {
     }
 }
 
+/// How far a computed quotient `v / w` of coefficients each within `err` of the exact ones may
+/// be from the exact quotient, for the least weight `w_min` and the largest quotient `size`;
+/// `None` for weights not proved positive (`w_min - err` not above nought, or NaN). The pin's
+/// `surface::distance_bound::quotient_error` (#32523).
+#[must_use]
+pub fn quotient_error(err: f64, w_min: f64, size: f64) -> Option<f64> {
+    // |(v + dv) / (w + dw) - v / w| <= err (1 + |v / w|) / (w - err), and the quotient's own
+    // rounding. The formula's own seven operations round as well, each by a share of a term
+    // no larger than the whole: gamma_8 takes them up.
+    above(w_min - err, 0.0)
+        .then(|| (err * (1.0 + size) / (w_min - err) + gamma(2) * size) * (1.0 + gamma(8)))
+}
+
+/// The least sum of squares whose terms' underflow is within the sum's own rounding: a square
+/// below the least normal number rounds by up to half the smallest positive one, far less than
+/// a rounding of a sum this large (the pin's `SQUARES_ROUND_BY_SHARE`).
+const SQUARES_ROUND_BY_SHARE: f64 = f64::MIN_POSITIVE / f64::EPSILON;
+
+/// The distance of two boxes rounded down, never above the exact distance of their points:
+/// the length of their gaps along the three axes, each gap rounded down by its subtraction's
+/// rounding, or the largest of the gaps (no more than the distance) where the squares do not
+/// round by a share of themselves, past the largest number or below
+/// [`SQUARES_ROUND_BY_SHARE`]. Nought for boxes that meet. The pin's
+/// `query::contact::boxes_apart` (#32523).
+#[must_use]
+pub fn boxes_apart(a: &Extent3d, b: &Extent3d) -> f64 {
+    let (al, ah, bl, bh) = (
+        a.min().to_array(),
+        a.max().to_array(),
+        b.min().to_array(),
+        b.max().to_array(),
+    );
+    let mut sum = 0.0_f64;
+    let mut widest = 0.0_f64;
+    for (((x0, x1), y0), y1) in al.into_iter().zip(ah).zip(bl).zip(bh) {
+        let gap = (y0 - x1).max(x0 - y1).max(0.0);
+        // (the difference rounded up by at most gamma_1 of its terms)
+        let gap = (gap - gamma(1) * (x0.abs() + x1.abs() + y0.abs() + y1.abs())).max(0.0);
+        widest = widest.max(gap);
+        sum += gap * gap;
+    }
+    if sum.is_finite() && sum >= SQUARES_ROUND_BY_SHARE {
+        sum.sqrt() * (1.0 - gamma(5))
+    } else {
+        widest
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,5 +465,46 @@ mod tests {
         assert!((d.value - 0.5).abs() <= d.bound);
         let c = cross_length(a, b, 0.0, 0.0);
         assert!((c.value - 0.75_f64.sqrt()).abs() <= c.bound);
+    }
+
+    /// Coefficients 0 and 4 within 1 can be 1 and 3: the quotient is off by a third, exactly.
+    /// The nearest number to a third is below it, so the bound is above that one. Weights
+    /// within their error of 0 have no bound. The pin's
+    /// `a_quotients_error_bound_is_not_below_the_error` (#32523).
+    #[test]
+    fn a_quotients_error_bound_is_not_below_the_error() {
+        let bound = quotient_error(1.0, 4.0, 0.0).unwrap_or(f64::NAN);
+        assert!(bound > 1.0 / 3.0 && bound < 1.0 / 3.0 + 1e-12, "{bound:e}");
+        // 2 and 4 within 1, the quotient 0.5 at most: 3 / 3 against 2 / 4 is off by a half
+        let bound = quotient_error(1.0, 4.0, 0.5).unwrap_or(f64::NAN);
+        assert!((0.5..0.5 + 1e-12).contains(&bound), "{bound:e}");
+        assert!(quotient_error(1.0, 1.0, 0.0).is_none());
+        assert!(quotient_error(2.0, 1.0, 0.0).is_none());
+        assert!(quotient_error(0.0, f64::NAN, 0.0).is_none());
+    }
+
+    /// Two points 3, 4 and 12 apart along the axes are 13 apart; the bound is just below. At
+    /// 1e155 the square is past the largest number, at 2e-162 it is below the smallest: the
+    /// bound stays below the distance there too (it was infinite, and 2.2e-162). The pin's
+    /// `the_distance_of_boxes_is_never_above_it` (#32523).
+    #[test]
+    fn the_distance_of_boxes_is_never_above_it() {
+        let point = |x: f64, y: f64, z: f64| Extent3d::from_point(Point3::new(x, y, z));
+        let apart = |a: Option<Extent3d>, b: Option<Extent3d>| match (a, b) {
+            (Some(a), Some(b)) => boxes_apart(&a, &b),
+            _ => f64::NAN,
+        };
+        let origin = point(0.0, 0.0, 0.0);
+        let d = apart(origin, point(3.0, 4.0, 12.0));
+        assert!(d <= 13.0 && d > 13.0 - 1e-12, "{d}");
+        let cube = Extent3d::from_corners(Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 2.0, 2.0));
+        let d = apart(point(1.0, 1.0, 1.0), cube);
+        assert!(d == 0.0, "{d}");
+        let d = apart(origin, point(1e155, 0.0, 0.0));
+        assert!(d <= 1e155 && d > 0.999_999e155, "{d:e}");
+        let d = apart(origin, point(0.0, 2e-162, 0.0));
+        assert!(d <= 2e-162 && d > 1.999_999e-162, "{d:e}");
+        let d = apart(origin, point(0.0, 0.0, 1e-200));
+        assert!(d <= 1e-200 && d > 0.999_999e-200, "{d:e}");
     }
 }

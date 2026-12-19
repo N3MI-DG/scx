@@ -134,7 +134,9 @@ mod pin_side {
 
     /// The pin's primitive `name`: its surfaces' kinds and sampled points.
     pub fn pin_run(name: &str) -> PinBody {
-        let mut k = Kernel::default();
+        let mut k = Kernel::new(&solidcore::KernelOptions::default());
+        // The pin as SolidCraft runs it: every upstream fix on (PF5804).
+        k.fixes = solidcore::kernel::UpstreamFixes::all();
         let pin = pin_body(name, &mut k);
         let mut out = PinBody {
             kinds: Default::default(),

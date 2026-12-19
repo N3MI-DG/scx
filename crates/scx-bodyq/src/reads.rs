@@ -19,6 +19,9 @@
 //! | `Query::face_contains`, `faces_at` | [`face_contains`], [`faces_at`] |
 //! | `Query::faces_against` | [`faces_against`] |
 //! | `closest_to_point` (`closest_to_members`) | [`closest_to_point`], with the proof stated |
+//! | `closest_to_points` (#32523) | [`closest_to_points`] |
+//! | `contact::classified_material` (#32523) | [`classified_material`], [`class_material`] |
+//! | `contact::trim_segments` (#32523) | [`trim_segments`] of a use's [`UseGeom`] |
 //! | `face_line_hits`, `face_line_nearest` | [`face_line_hits`], [`face_line_nearest`] |
 //! | `rim_edges` | [`rim_edges`] |
 //! | `turn_to_parallel`: a 1e-6 square test and 1e-9 along-axis test | [`turn_to_parallel`] against a [`Near`] |
@@ -26,7 +29,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
-    Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide, LoopRecord, UvSide,
+    Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide, LoopRecord, Region,
+    UseGeom, UvSide,
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -36,8 +40,10 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs::bezier::{HomogeneousSpan, bezier_spans};
 use scx_surface::{Contact, CurveSurfaceHit, Surface, intersect_curve, read_as};
 
+use crate::classify::PointClass;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::{ABOVE, coincidence, edge_foot, face_foot, recorded};
 use crate::reach::{Near, finite, finite_point, unit3};
@@ -682,6 +688,85 @@ pub fn closest_to_point(
         }
     }
     Ok(best)
+}
+
+/// [`closest_to_point`] of each of `points` against the faces `faces`, in order (the pin's
+/// `closest_to_points`, #32523): the faces are checked once for all the points. Each point has
+/// its own answer: a refusal of its own (a point that is not finite), a member the method does
+/// not take or a defect is that point's and leaves the others measured. A spent budget or a
+/// stop is never a point's: it ends the call at the point it comes at, and no later point is
+/// measured. `Ok(None)` for a point when `faces` is empty.
+///
+/// # Errors
+///
+/// Refused for a face the body does not have; Exhausted or Cancelled.
+pub fn closest_to_points(
+    body: &Brep,
+    faces: &[FaceId],
+    points: &[Point3],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Result<Option<Nearest>, BodyqError>>, BodyqError> {
+    for &id in faces {
+        face_of(body, id)?;
+    }
+    let mut found = Vec::with_capacity(points.len());
+    for &p in points {
+        match closest_to_point(body, faces, &[], p, budget, stop) {
+            // (a stop is the caller's, not this point's: the points after it are not measured)
+            Err(e @ (BodyqError::Exhausted { .. } | BodyqError::Cancelled)) => return Err(e),
+            one => found.push(one),
+        }
+    }
+    Ok(found)
+}
+
+/// Whether a point of class `class` is in the material of `body`: `Some(true)` in a solid
+/// region, `Some(false)` in a void or outside, `None` on the boundary.
+#[must_use]
+pub fn class_material(body: &Brep, class: PointClass) -> Option<bool> {
+    match class {
+        PointClass::In(r) => Some(body.region(r).is_some_and(Region::is_solid)),
+        PointClass::On(_) => None,
+    }
+}
+
+/// Whether a point of this classification is in the material of `body`; `None` on its boundary
+/// and for a classification that could not answer (refused, unsupported, a defect): the pin's
+/// `classified_material` (#32523), which reads a failed classification as undecided, never as a
+/// side. A spent budget or a stop is the caller's.
+///
+/// # Errors
+///
+/// Exhausted or Cancelled, as the classification was.
+pub fn classified_material(
+    body: &Brep,
+    class: Result<PointClass, BodyqError>,
+) -> Result<Option<bool>, BodyqError> {
+    match class {
+        Ok(class) => Ok(class_material(body, class)),
+        Err(e @ (BodyqError::Exhausted { .. } | BodyqError::Cancelled)) => Err(e),
+        // (undecided: the pin's answer for a classification that failed)
+        Err(_) => Ok(None),
+    }
+}
+
+/// The homogeneous control points of each Bézier span of a use's uv trim, in order along its
+/// interval (the pin's `trim_segments` and `nurb_segments`, #32523): its pcurve's NURBS form
+/// over the edge's interval ([`scx_curve::Curve2::nurbs_over`]) cut at every knot. A collapsed
+/// edge's use is its point, one span of no length. `None` for a pcurve with no NURBS form, or a
+/// span whose weights are not positive or whose values are not finite (no hull).
+#[must_use]
+pub fn trim_segments(geom: &UseGeom) -> Option<Vec<HomogeneousSpan<2>>> {
+    let spans = match geom {
+        UseGeom::Pcurve { curve, interval } => bezier_spans(&curve.nurbs_over(*interval)?)?,
+        UseGeom::Point(p) => vec![vec![(p.to_array(), 1.0); 2]],
+    };
+    spans
+        .iter()
+        .flatten()
+        .all(|(q, w)| *w > 0.0 && w.is_finite() && q.iter().all(|v| v.is_finite()))
+        .then_some(spans)
 }
 
 /// A place a line meets a face.

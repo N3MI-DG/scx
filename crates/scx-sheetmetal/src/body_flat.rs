@@ -24,19 +24,17 @@
 //! natural normal on a sheet (a caller wanting the other side passes `-depth`), and along
 //! the outward one on a solid.
 
-use core::f64::consts::TAU;
 use core::fmt;
 use std::collections::VecDeque;
 
 use scx_brep::{Brep, Face, FaceId, FaceSide, Finished};
 use scx_curve::Curve2;
-use scx_curve::arcs::Arcs;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::{Frame2, Sense};
+use scx_num::frame::Sense;
 use scx_num::motion2::Rigid2;
 use scx_num::vector2d::Point2;
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs::NurbsCurve;
 use scx_surface::Surface;
 
 use crate::face_chart::{ChartRefusal, FaceChart};
@@ -525,63 +523,9 @@ fn pcurve_form(c: &Curve2, interval: Extent1d) -> Option<UvPiece> {
     }
 }
 
-/// [`pcurve_form`]'s NURBS forms, over `lo < hi`.
+/// [`pcurve_form`]'s NURBS forms, over `lo < hi` ([`Curve2::nurbs_over`]).
 fn nurbs_pcurve(c: &Curve2, lo: f64, hi: f64) -> Option<NurbsCurve<2>> {
-    let interval = Extent1d::new(lo, hi)?;
-    match c {
-        Curve2::Line(l) => {
-            let k = KnotVector::new(1, vec![lo, lo, hi, hi]).ok()?;
-            NurbsCurve::new(
-                k,
-                vec![l.point(lo).to_array(), l.point(hi).to_array()],
-                None,
-            )
-            .ok()
-        }
-        Curve2::AngleLine(l) if l.rate() == 0.0 && hi - lo <= TAU => {
-            // Each end on the arc inside the interval: a whole turn's end is the turn's.
-            let (p, q) = (
-                l.jet::<0>(lo, Approach::Above).point,
-                l.jet::<0>(hi, Approach::Below).point,
-            );
-            let k = KnotVector::new(1, vec![lo, lo, hi, hi]).ok()?;
-            NurbsCurve::new(k, vec![p.to_array(), q.to_array()], None).ok()
-        }
-        Curve2::Circle(circle) => {
-            let r = circle.radius().mm();
-            conic(circle.frame(), [r, r * circle.sense().sign()], lo, hi)
-        }
-        // an ellipse's quarter arcs on the arcs parameter of its angle, as a circle's (PF1916)
-        Curve2::Ellipse(e) => conic(
-            e.frame(),
-            [e.semi_x().mm(), e.semi_y().mm() * e.sense().sign()],
-            lo,
-            hi,
-        ),
-        Curve2::Nurbs(_) => match c.restrict(interval).ok()? {
-            Curve2::Nurbs(n) => Some((*n).clone()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// The conic `o + x rx cos t + y ry sin t` of `frame` over the angles `lo..hi` as quarter
-/// arcs on the arcs parameter (scx-curve's `nurbs_form`, in the plane); `None` past a turn.
-fn conic(frame: &Frame2, [r, ry]: [f64; 2], lo: f64, hi: f64) -> Option<NurbsCurve<2>> {
-    let arcs = Arcs::turn(TAU);
-    let (a, b) = (arcs.parameter(lo), arcs.parameter(hi));
-    if !arcs.fits(a, b) {
-        return None;
-    }
-    let (knots, ctrl) = arcs.bezier(a, b);
-    let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
-    let points = ctrl
-        .iter()
-        .map(|&(cs, sn, _)| (o + x * (r * cs) + y * (ry * sn)).to_array())
-        .collect();
-    let weights = ctrl.iter().map(|&(_, _, w)| w).collect();
-    NurbsCurve::new(KnotVector::new(2, knots).ok()?, points, Some(weights)).ok()
+    c.nurbs_over(Extent1d::new(lo, hi)?)
 }
 
 impl scx_brep::Located for FlattenError {
@@ -597,7 +541,10 @@ impl scx_brep::Located for FlattenError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::f64::consts::TAU;
     use scx_curve::Ellipse2;
+    use scx_curve::arcs::Arcs;
+    use scx_num::frame::Frame2;
     use scx_num::units::Length;
     use scx_num::vector2d::Vec2;
     use scx_nurbs::Approach;

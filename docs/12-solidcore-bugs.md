@@ -13,6 +13,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - If the fault is fixed at a later pin, move the entry to [Fixed in solidcore](#fixed-in-solidcore) and drop its references.
 - `cargo xtask solidcore-bugs` lists slugs used without an entry, and entries nothing refers to. It is run by hand and is not part of any gate.
 - A refusal by solidcore is not a bug unless the input is one it claims to take.
+- The pin's answer is the pin as SolidCraft runs it: every `UpstreamFixes` flag on (`UpstreamFixes::all()`, as SolidCraft's smlib backend sets it for its own kernels and for solidcore-ops' session). solidcore's own default is every flag off, which is upstream behaviour, not what users get. A probe that calls `solidcore_ops` without `session::set_fixes`, or makes a `Kernel` without `k.fixes = UpstreamFixes::all()`, records that default; quote such an answer only on purpose and say "fixes off" beside it (PF5804).
 
 ## Index
 
