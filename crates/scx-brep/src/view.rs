@@ -704,6 +704,19 @@ impl<'a, S: Stage> Edge<'a, S> {
     }
 }
 
+impl<'a> Edge<'a, Finished> {
+    /// The uses on faces selected by `keep`, in radial order as in [`Self::uses`].
+    /// Tests the face of each fin before looking through its loops for the use.
+    pub fn uses_on(
+        self,
+        mut keep: impl FnMut(Face<'a>) -> bool,
+    ) -> impl DoubleEndedIterator<Item = Use<'a>> {
+        self.fins()
+            .filter(move |fin| keep(Finished::look(self.at.face(fin.face))))
+            .map(move |fin| Finished::look(self.at.fin_use(self.id, fin)))
+    }
+}
+
 /// A vertex.
 #[derive(Clone, Copy)]
 pub struct Vertex<'a, S: Stage = Finished> {
