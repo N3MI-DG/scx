@@ -369,7 +369,7 @@ fn held_at<T: Ring>(
     let lengths = held_lengths(blend, t, c, d, uv)?;
     let [(h1, _), (h2, _)] = lengths;
     let bind = match held {
-        Held::Read => taper_bind(blend, c, d, uv, lengths),
+        Held::Read => taper_bind(blend, t, c, d, uv, lengths),
         Held::Chords => None,
         Held::Tapered(bind) => Some(bind),
     };
@@ -454,12 +454,13 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// has no answer.
 fn taper_bind(
     blend: &Blend,
+    t: f64,
     c: Vec3,
     d: Vec3,
     uv: [Point2; 2],
     held: [(f64, Vec3); 2],
 ) -> Option<usize> {
-    let w = wedge_read(blend, c, d, uv, held)?;
+    let w = wedge_read(blend, t, c, d, uv, held)?;
     let score = |g: f64, d: f64, l: f64| (g - (d - l)) / d;
     let [g1, g2] = w.gap;
     let [d1, d2] = w.ask;
@@ -477,17 +478,25 @@ fn taper_bind(
 /// bending away from the wedge the face between the edge and the foot then lies behind the
 /// chord). `m_k` is read from the station's geometry, not the supports' sides (a held chamfer's
 /// sides are not part of its law: the same chamfer is asked by either side and either sense of
-/// a face): the feet's turn about `c`, `w = sign((e_1 x e_2) . d)`, and each section's
-/// traversal at its foot, the sense of its length's gradient `G_k` ([`held_lengths`]: along the
-/// section away from `c`, carried over a lead's seam by [`led_arc`]), put the wedge on the
-/// tangent `n_k x d`'s left for `w > 0`, so `m_1 = n_1 sign(w (n_1 x d) . G_1)` and `m_2 = n_2
-/// sign(-w (n_2 x d) . G_2)`; for two planes `m_k` is square to `e_k` towards the other foot.
-/// Not the chord `e_k`: after a straight lead the chord from `c` turns square to the foot's
-/// tangent well before the section does (t2 1218zzEJ: a lead 4 long and a unit round, at 1.9
-/// rad round). `None` for asks not both positive, a missing jet or normal, and a traversal not
-/// resolved (a zero gradient, the feet in line with `c`).
+/// a face): the wedge's turn about the spine, `w = sign((T_1 x T_2) . d)` with `T_k` each
+/// section's outgoing tangent at the spine's point ([`outgoing`]), and each section's traversal
+/// at its foot, the sense of its length's gradient `G_k` ([`held_lengths`]: along the section
+/// away from `c`, carried over a lead's seam by [`led_arc`]), put the wedge on the tangent `n_k
+/// x d`'s left for `w > 0`, so `m_1 = n_1 sign(w (n_1 x d) . G_1)` and `m_2 = n_2 sign(-w (n_2
+/// x d) . G_2)`; for two planes `m_k` is square to `e_k` towards the other foot.
+///
+/// The turn is the sections' at the spine, where they leave the edge, not the feet's chords
+/// `e_1 x e_2` (t2 1218zzEU: a unit round and a plane leaving it at 45 deg asked a quarter turn
+/// round; the chords' turn reverses at 0.9936 of the asks, so read at the full-size feet it
+/// turned both normals and read a clearance `+2` where the chord runs inside the round, which
+/// tapers at 0.3198). Nor the chord `e_k` for the traversal: after a straight lead the chord
+/// from `c` turns square to the foot's tangent well before the section does (t2 1218zzEJ: a lead
+/// 4 long and a unit round, at 1.9 rad round). `None` for asks not both positive, a missing jet
+/// or normal, and a turn or traversal not resolved (an outgoing tangent not read, the sections
+/// leaving the edge in line, a zero gradient): [`wedge_accepts`] refuses there.
 fn wedge_read(
     blend: &Blend,
+    t: f64,
     c: Vec3,
     d: Vec3,
     uv: [Point2; 2],
@@ -511,19 +520,56 @@ fn wedge_read(
     let (p1, n1) = at(s1, k1)?;
     let (p2, n2) = at(s2, k2)?;
     let [(h1, g1), (h2, g2)] = held;
-    let (e1, e2) = (p1 - c, p2 - c);
-    let w = e1.cross(e2).dot(d);
+    let w = outgoing(s1, t, c, d, k1)?
+        .cross(outgoing(s2, t, c, d, k2)?)
+        .dot(d);
     let o1 = w * n1.cross(d).dot(g1);
     let o2 = -w * n2.cross(d).dot(g2);
     if !(o1 != 0.0 && o2 != 0.0 && o1.is_finite() && o2.is_finite()) {
         return None;
     }
     let (m1, m2) = (n1 * o1.signum(), n2 * o2.signum());
+    let (e1, e2) = (p1 - c, p2 - c);
     Some(Wedge {
         gap: [(p2 - p1).dot(m1), (p1 - p2).dot(m2)],
         len: [e1.length() + h1, e2.length() + h2],
         ask,
     })
+}
+
+/// The unit tangent with which the section of support `s` by the station's plane (through `c`,
+/// square to `d`) leaves the spine's point towards the foot at `uv` ([`wedge_read`]'s turn): on
+/// the surface its first leg runs on ([`first_leg`]: a lead's face, the earliest of a chain, or
+/// `s` itself), `n x d` with `n` that surface's normal at its point nearest `c` (the spine lies
+/// on it), sensed towards the leg's far end `X` (the section is read as a graph over its chord,
+/// [`section_arc`], so it leaves `c` with `T . (X - c) > 0`); on a plane the chord's direction.
+/// `None` where the leg, the point or its normal is not read, or `T . (X - c)` is zero.
+/// `// perf:` a closed-form nearest point per support on the analytic kinds (Newton from the
+/// leg's end on a NURBS face) at each read of the wedge, as the held lengths' quadrature is.
+fn outgoing(s: &super::Support, t: f64, c: Vec3, d: Vec3, uv: Point2) -> Option<Vec3> {
+    let (surface, end, seed) = match s.lead().filter(|lead| lead.holds(t)) {
+        None => (
+            s.surface(),
+            s.surface().jet::<0>(uv, ABOVE).get(0, 0)? - Point3::ORIGIN,
+            uv,
+        ),
+        Some(lead) => first_leg(lead, s.surface(), t, c, d, uv)?,
+    };
+    let e = end - c;
+    if matches!(surface, Surface::Plane(_)) {
+        let len = e.length();
+        return (len > 0.0 && vec_finite(e)).then(|| e * (1.0 / len));
+    }
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let stop = scx_num::budget::Stop::new();
+    let at = surface
+        .point_near(Point3::ORIGIN + c, seed, &mut budget, &stop)
+        .ok()??;
+    let n = surface.normal(at, ABOVE)?;
+    let tangent = Vec3::from(n).cross(d);
+    let sense = tangent.dot(e);
+    let len = tangent.length();
+    (sense != 0.0 && len > 0.0 && sense.is_finite()).then(|| tangent * (sense.signum() / len))
 }
 
 /// [`wedge_read`]'s answer.
@@ -534,23 +580,46 @@ struct Wedge {
     ask: [f64; 2],
 }
 
-/// Whether the held chamfer's root `uv` is the wedge's law's (t2 1218zzEJ, at the station's
-/// acceptance): both clearances not below the edge's rounding, each section's length a fraction
-/// of its ask in `[0, 1]`, and where [`taper_bind`] reads the taper the two fractions one. A
-/// root of the chosen system alone does not tell the wrong branches apart: the distances'
-/// mirror root across the edge (a clearance `-d`), or a taper's root on the clear face with
-/// both feet across the edge. `true` where the wedge has no reading ([`wedge_read`]'s `None`:
-/// no taper is read there, as [`taper_bind`]).
-fn wedge_accepts(blend: &Blend, c: Vec3, d: Vec3, uv: [Point2; 2], held: [(f64, Vec3); 2]) -> bool {
-    let Some(w) = wedge_read(blend, c, d, uv, held) else {
-        return true;
+/// Whether the held chamfer's root `uv` is the wedge's law's (t2 1218zzEJ / 1218zzEU, at the
+/// station's acceptance), each in length units: both clearances not below `-tol`, each
+/// section's length within `[-tol, d_k + tol]` (no overrun of its ask), and where
+/// [`taper_bind`] reads the taper each length within `tol` of the common fraction `s = (L_1 +
+/// L_2) / (d_1 + d_2)` of its ask, `|L_k - s d_k| <= tol` (the fraction's mismatch as the
+/// length it moves each rail's foot). A root of the chosen system alone does not tell the
+/// wrong branches apart: the distances' mirror root across the edge (a clearance `-d`), or a
+/// taper's root on the clear face with both feet across the edge. `false` where the wedge has
+/// no reading ([`wedge_read`]'s `None`: the turn or a traversal not resolved, the root's law
+/// not decided).
+///
+/// `tol` is the rounding of the rows the root solves, not a modelling tolerance: Newton
+/// settles a held chamfer at its residual (`Settle::Residual`), whose rows are differences of
+/// points of size up to `|c| + d_1 + d_2`, each rounded to `eps` of that; `2^10 eps` of it
+/// covers their accumulation over the rows and the lengths' sums (the quadrature's error is
+/// the same function on both sides of each row, so it does not enter), and stays below the
+/// default 1e-5 mm zone for parts to 4e7 mm.
+fn wedge_accepts(
+    blend: &Blend,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: [Point2; 2],
+    held: [(f64, Vec3); 2],
+) -> bool {
+    let Some(w) = wedge_read(blend, t, c, d, uv, held) else {
+        return false;
     };
-    // the edge's rounding: lengths and clearances are differences of points `|e|` apart
-    let tol = 1e-9 * (1.0 + w.ask[0] + w.ask[1]);
-    let s = [w.len[0] / w.ask[0], w.len[1] / w.ask[1]];
+    let [d1, d2] = w.ask;
+    let [l1, l2] = w.len;
+    let tol = 1024.0 * f64::EPSILON * (c.length() + d1 + d2);
     let clear = w.gap.iter().all(|g| *g >= -tol);
-    let within = s.iter().all(|s| (-tol..=1.0 + tol).contains(s));
-    let common = taper_bind(blend, c, d, uv, held).is_none() || (s[0] - s[1]).abs() <= tol;
+    let within = [(l1, d1), (l2, d2)]
+        .iter()
+        .all(|(l, d)| *l >= -tol && *l <= d + tol);
+    let s = (l1 + l2) / (d1 + d2);
+    let common = taper_bind(blend, t, c, d, uv, held).is_none()
+        || [(l1, d1), (l2, d2)]
+            .iter()
+            .all(|(l, d)| (l - s * d).abs() <= tol);
     clear && within && common
 }
 
@@ -580,6 +649,65 @@ fn led_arc(
     d: Vec3,
     uv: Point2,
 ) -> Option<(f64, Vec3)> {
+    let Crossing::At(x, x_uv, s_at) = seam_crossing(lead, s, t, c, d, uv)? else {
+        return section_arc(s, c, d, c, uv).zip(arc_slope(s, d, c, uv));
+    };
+    let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
+    let on = lead_on(lead, x_uv, s_at, d)?;
+    // the slope's sense at the seam is the section's own way across it ([`lead_on`]), as the
+    // length's below: the chord `X - c` has no direction where the plane meets the seam at the
+    // spine's point
+    let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, on))?;
+    let x = x - Point3::ORIGIN;
+    // row PF1992: a lead rolled off an earlier lead's face measures over that one first (the
+    // spine's `t`: the seam's own parameter was read here once, shadowing it)
+    let before = match lead.before.as_deref().filter(|b| b.holds(t)) {
+        // row PF5695: the spine's point past the seam (on the support's side of it, as near
+        // the seam's end, two_distance_rim's arc 9e-5 past it) is short of nothing on the face
+        // rolled off: its part is read back, negative, as a foot short of the seam is. Signed by
+        // the chord `X - c`, whose direction is rounding only where its length is.
+        None => {
+            let arc = section_arc(&lead.surface, c, d, c, x_uv)?;
+            if (x - c).dot(on) >= 0.0 { arc } else { -arc }
+        }
+        Some(earlier) => led_arc(earlier, &lead.surface, t, c, d, x_uv)?.0,
+    };
+    let after = section_arc(s, c, d, x, uv)?;
+    // `before` reads only the spine's point and the seam's: the foot moves `after` alone
+    // signed: a foot short of the seam (the surface rolled onto read on back past it, as a
+    // support is) shortens the length, so the length runs on through the seam with no fold
+    // where the seam and the faces' boundary differ within the tolerance. Row PF5695: on is
+    // the section's own way across the seam, its side from the topology ([`lead_on`]), never
+    // the chord `X - c`: where the plane meets the seam at the spine's point (a station
+    // through the seam's end, `X = c` within rounding) the chord's direction was rounding and
+    // the length came out negated (-0.8 for 0.8)
+    let ahead = (f - x).dot(on) >= 0.0;
+    Some(if ahead {
+        (before + after, slope)
+    } else {
+        (before - after, slope)
+    })
+}
+
+/// Where [`led_arc`]'s section crosses from the face rolled off onto `s`: `Own` where the
+/// section is `s`'s own from the spine's point (the station through the seam's vertex, or a
+/// lead past a joint whose plane meets no seam), else the seam's point and its `uv` on the
+/// face rolled off and the seam's parameter there. `None` where no crossing is found or a
+/// solve fails.
+enum Crossing {
+    Own,
+    At(Point3, Point2, f64),
+}
+
+/// [`led_arc`]'s crossing ([`Crossing`]).
+fn seam_crossing(
+    lead: &super::RolledOff,
+    s: &Surface,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: Point2,
+) -> Option<Crossing> {
     // t2 1218zzB5: only a straight seam crossing the plane meets it at the vertex alone; a
     // curved one may meet it again nearer the foot (where the section reaches `s`), so it
     // keeps the search below
@@ -588,7 +716,7 @@ fn led_arc(
         matches!(lead.seam, scx_curve::Curve::Line(_)) && seam_jet(lead, at).d[0].dot(d) != 0.0
     };
     if lead.vertex.is_some_and(|v| v.t == t && transverse(&v)) {
-        return section_arc(s, c, d, c, uv).zip(arc_slope(s, d, c, uv));
+        return Some(Crossing::Own);
     }
     let g = |s: f64| {
         let j = seam_jet(lead, s);
@@ -656,11 +784,7 @@ fn led_arc(
     // has no section on the face rolled off: the section is the support's own from the
     // spine's point
     let Some((mut lo, mut hi, _)) = best else {
-        return if lead.past.is_some() {
-            section_arc(s, c, d, c, uv).zip(arc_slope(s, d, c, uv))
-        } else {
-            None
-        };
+        return lead.past.is_some().then_some(Crossing::Own);
     };
     // the seam's parameter at the crossing, `s`: the spine's `t` stays the station's (t2
     // 1218zzBX: read as the seam's root, an earlier lead's `past` and vertex were judged at the
@@ -694,39 +818,28 @@ fn led_arc(
         .surface
         .point_near(x, lead.seed, &mut budget, &stop)
         .ok()??;
-    let on = lead_on(lead, x_uv, s_at, d)?;
-    // the slope's sense at the seam is the section's own way across it ([`lead_on`]), as the
-    // length's below: the chord `X - c` has no direction where the plane meets the seam at the
-    // spine's point
-    let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, on))?;
-    let x = x - Point3::ORIGIN;
-    // row PF1992: a lead rolled off an earlier lead's face measures over that one first
-    let before = match lead.before.as_deref().filter(|b| b.holds(t)) {
-        // row PF5695: the spine's point past the seam (on the support's side of it, as near
-        // the seam's end, two_distance_rim's arc 9e-5 past it) is short of nothing on the face
-        // rolled off: its part is read back, negative, as a foot short of the seam is. Signed by
-        // the chord `X - c`, whose direction is rounding only where its length is.
-        None => {
-            let arc = section_arc(&lead.surface, c, d, c, x_uv)?;
-            if (x - c).dot(on) >= 0.0 { arc } else { -arc }
-        }
-        Some(earlier) => led_arc(earlier, &lead.surface, t, c, d, x_uv)?.0,
-    };
-    let after = section_arc(s, c, d, x, uv)?;
-    // `before` reads only the spine's point and the seam's: the foot moves `after` alone
-    // signed: a foot short of the seam (the surface rolled onto read on back past it, as a
-    // support is) shortens the length, so the length runs on through the seam with no fold
-    // where the seam and the faces' boundary differ within the tolerance. Row PF5695: on is
-    // the section's own way across the seam, its side from the topology ([`lead_on`]), never
-    // the chord `X - c`: where the plane meets the seam at the spine's point (a station
-    // through the seam's end, `X = c` within rounding) the chord's direction was rounding and
-    // the length came out negated (-0.8 for 0.8)
-    let ahead = (f - x).dot(on) >= 0.0;
-    Some(if ahead {
-        (before + after, slope)
-    } else {
-        (before - after, slope)
-    })
+    Some(Crossing::At(x, x_uv, s_at))
+}
+
+/// The first leg of a section from the spine's point to the foot at `uv` on `s` led by
+/// `lead` ([`led_arc`]): the surface it runs on, its far end (the seam's point, or the foot
+/// where the section is `s`'s own) and that end's `uv` there; over a chain of leads
+/// ([`super::RolledOff::before`]) the earliest's.
+fn first_leg<'a>(
+    lead: &'a super::RolledOff,
+    s: &'a Surface,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: Point2,
+) -> Option<(&'a Surface, Vec3, Point2)> {
+    match seam_crossing(lead, s, t, c, d, uv)? {
+        Crossing::Own => Some((s, s.jet::<0>(uv, ABOVE).get(0, 0)? - Point3::ORIGIN, uv)),
+        Crossing::At(x, x_uv, _) => match lead.before.as_deref().filter(|b| b.holds(t)) {
+            None => Some((&lead.surface, x - Point3::ORIGIN, x_uv)),
+            Some(earlier) => first_leg(earlier, &lead.surface, t, c, d, x_uv),
+        },
+    }
 }
 
 /// The gradient in the foot's point `F` (at `uv` on `s`) of [`led_arc`]'s signed second leg,
@@ -1008,7 +1121,7 @@ fn root_near(
         };
         // row PF5703: where the wedge limits the chord the iterate solves the taper's
         // equations ([`taper_bind`], as [`held_at`] picks them)
-        if let Some(bind) = taper_bind(blend, c, d, uvs(x), [(short1, g1), (short2, g2)]) {
+        if let Some(bind) = taper_bind(blend, t, c, d, uvs(x), [(short1, g1), (short2, g2)]) {
             let at = SizeAt::Tapered {
                 d: [d1, d2],
                 short: [short1, short2],
@@ -1035,7 +1148,7 @@ fn root_near(
     if matches!(size, Size::Chords(_)) {
         let held = held_lengths(blend, t, c, d, uvs(root))
             .map_err(|support| StationError::NoSection { t, support })?;
-        if !wedge_accepts(blend, c, d, uvs(root), held) {
+        if !wedge_accepts(blend, t, c, d, uvs(root), held) {
             return Err(StationError::Undecided { t, residual: None });
         }
     }

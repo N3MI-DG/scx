@@ -891,6 +891,78 @@ fn a_held_chamfer_asked_past_its_wedge_tapers_on_the_face_it_touches() {
     }
 }
 
+/// Row PF5703 (t2 1218zzEU): the wedge's turn is the sections' where they leave the edge. A unit
+/// cylinder about `z` (its `u = 0` at `+y`) and a plane leaving it at `c = (1, 0)` along `v =
+/// (a, -1)`, asked a quarter turn round the cylinder and `|v|` along the plane: the chord's
+/// clearance from the cylinder, `(1 + a s) cos(pi s / 2) - s sin(pi s / 2) - 1` at fraction `s`,
+/// falls to zero at 0.3198 for `a = 0.99` (0.3224 for `a = 1`), so the chamfer tapers there.
+/// Seeded at the full-size feet the feet's chords turned the other way about the spine (their
+/// turn reverses at `s = 4 atan(a) / pi`), both normals turned with it, the clearance read `+2`
+/// and both arms accepted the full size; seeded at 0.32 they tapered. Each seed now gives the
+/// taper, both arms, and `a = 1.01` (the control) the same from either seed. With the
+/// quarter turn asked at the length's own quadrature of it, `1.5707960137538457` against `a =
+/// 1`'s plane, the wedge was not read at the full-size root and the root was accepted as it
+/// stood: it tapers too.
+#[test]
+fn a_held_chamfer_s_wedge_turns_as_its_sections_leave_the_edge() {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_num::frame::Sense;
+
+    use crate::Cylinder;
+
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let c = Point3::new(1.0, 0.0, 0.0);
+    let f = Frame::new(Point3::ORIGIN, z, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let cyl = Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let spine = Curve::Line(Line::new(c, z).unwrap());
+    let cases = [
+        (0.99, FRAC_PI_2, Some(0.319_771)),
+        (1.0, FRAC_PI_2, Some(0.322_435)),
+        (1.0, 1.570_796_013_753_845_7, Some(0.322_435)),
+        (1.01, FRAC_PI_2, None),
+    ];
+    for (a, quarter, want) in cases {
+        let v = Vec3::new(a, -1.0, 0.0);
+        let reach = v.length();
+        let u = v * (1.0 / reach);
+        let plane = Surface::Plane(Plane::new(Frame::new(c + v, u.cross(z), u).unwrap()));
+        let b = Blend::new(
+            [
+                Support::new(Arc::new(Surface::Cylinder(cyl)), Side::Front, rail()),
+                Support::new(Arc::new(plane), Side::Front, rail()),
+            ],
+            spine.clone(),
+            Size::Chords([Length::from_mm(quarter), Length::from_mm(reach)]),
+            Section::Chord,
+        )
+        .unwrap();
+        let mut fractions = vec![];
+        for seed in [1.0, 0.32] {
+            let at = [
+                Point2::new((seed - 1.0) * FRAC_PI_2, 0.0),
+                Point2::new((seed - 1.0) * reach, 0.0),
+            ];
+            let sampled = b
+                .feet_from(0.0, at)
+                .unwrap_or_else(|e| panic!("{a} {seed}: {e:?}"));
+            let proved = b
+                .station_from(0.0, at)
+                .unwrap_or_else(|e| panic!("{a} {seed}: {e:?}"));
+            assert_eq!(proved.feet(), sampled.feet, "{a} {seed}");
+            let fraction = (sampled.feet[1] - c).length() / reach;
+            assert!(fraction < 0.99, "{a} {seed}: full size {fraction}");
+            if let Some(want) = want {
+                assert!((fraction - want).abs() <= 1e-6, "{a} {seed}: {fraction}");
+            }
+            fractions.push(fraction);
+        }
+        assert!(
+            (fractions[0] - fractions[1]).abs() <= 1e-12,
+            "{a}: {fractions:?}"
+        );
+    }
+}
+
 /// Row PF5703 (t2 1218zzEJ): the wedge's side of a face is read along its section's traversal,
 /// not its chord from the spine. The quarter-turn case with the spine 4 from the seam: `c =
 /// (1, -4)`, the lead plane `x = 1` up to the seam `(1, 0)`, then the unit cylinder round to
@@ -1031,7 +1103,7 @@ fn a_held_chamfer_s_switch_to_its_taper_lies_off_its_span_s_middle() {
         let (near, held) = station(t);
         let (c, d) = heading(&b, t);
         let lengths = held_lengths(&b, t, c, d, near.uv).unwrap();
-        let wedge = wedge_read(&b, c, d, near.uv, lengths).unwrap();
+        let wedge = wedge_read(&b, t, c, d, near.uv, lengths).unwrap();
         let s = [wedge.len[0] / wedge.ask[0], wedge.len[1] / wedge.ask[1]];
         match held {
             Held::Tapered(0) => {
