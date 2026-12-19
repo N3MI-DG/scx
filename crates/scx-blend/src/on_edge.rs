@@ -349,11 +349,26 @@ pub(crate) struct Touch {
     pub(crate) f: Point2,
     pub(crate) c: Point2,
     pub(crate) q: Point2,
+    /// Rolled past (row `PF5931`, [`crate::outline`]: **Rolled past**): the section region is
+    /// `P F (arc) X Q`, `Q` the far rim the ball runs past. `None` where the ball touches the
+    /// rim `Q` itself.
+    pub(crate) rolled: Option<RolledPast>,
     pub(crate) r: f64,
     /// A kept cylinder's axis in the section (row `PF1953`): `P F` is its arc about it, not a
     /// line.
     pub(crate) kept_centre: Option<Point2>,
     pub(crate) kept_side: Side,
+}
+
+/// A round rolled past the face's far rim (row `PF5931`, [`Touch::rolled`]).
+#[derive(Clone, Copy)]
+pub(crate) struct RolledPast {
+    /// Where the ball's arc from `F` crosses the face across.
+    pub(crate) x: Point2,
+    /// The ball's foot on the face rolled off, continued.
+    pub(crate) w: Point2,
+    /// The ball's side of the face rolled off.
+    pub(crate) off_side: Side,
 }
 
 /// An end face of a line edge's strip where some end is not a plane square to the edge (the
@@ -1090,6 +1105,7 @@ fn gates(
         f,
         c,
         q,
+        rolled: None,
         r,
         kept_centre,
         kept_side: side_k,
@@ -1430,18 +1446,30 @@ pub(crate) fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
             },
         ),
     };
-    let segs = if ccw {
-        vec![
+    let segs = match (t.rolled.map(|x| x.x), ccw) {
+        (None, true) => vec![
             kept(t.p, t.f),
             Segment::arc(t.c, t.f, t.q, short(t.f, t.q)),
             Segment::line(t.q, t.p),
-        ]
-    } else {
-        vec![
+        ],
+        (None, false) => vec![
             Segment::line(t.p, t.q),
             Segment::arc(t.c, t.q, t.f, short(t.q, t.f)),
             kept(t.f, t.p),
-        ]
+        ],
+        // rolled past: P F (arc) X Q, X on the face across (row `PF5931`)
+        (Some(x), true) => vec![
+            kept(t.p, t.f),
+            Segment::arc(t.c, t.f, x, short(t.f, x)),
+            Segment::line(x, t.q),
+            Segment::line(t.q, t.p),
+        ],
+        (Some(x), false) => vec![
+            Segment::line(t.p, t.q),
+            Segment::line(t.q, x),
+            Segment::arc(t.c, x, t.f, short(x, t.f)),
+            kept(t.f, t.p),
+        ],
     };
     Region::new(segs, Vec::new(), res).ok()
 }

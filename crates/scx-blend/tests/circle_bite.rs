@@ -311,3 +311,24 @@ fn a_rim_rounded_past_the_wall_and_the_axis_runs_onto_the_bottom() {
     // the top disc, the round and the bottom
     assert_eq!(out.faces().count(), 3);
 }
+
+#[test]
+fn zz_probe_roll_past() {
+    use scx_blend::{BlendOptions, EdgeOverflow, blend_with};
+    for (name, at) in [("user", BITE), ("repro", [49.471_238_414_780_3, -7.252_349_254_411_682]), ("at0", [50.0, 0.0])] {
+        let body = part(&[at]);
+        let e = top_arc(&body, PI);
+        for r in [22.0, 25.0, 30.0] {
+            let asks = [BlendAsk { edges: vec![e], size: Size::Radius(mm(r)), section: Section::Circle }];
+            let opts = BlendOptions { edge_overflow: EdgeOverflow::RollPast, ..BlendOptions::default() };
+            let out = with_cx(|cx| blend_with(&body, &asks, &opts, cx)).map(|d| d.done.body);
+            match out {
+                Ok(b) => {
+                    let class = with_cx(|cx| scx_check::check(&b, cx, Scope::Full).map(|r| (r.class, r.list.len(), r.undecided.len())));
+                    eprintln!("PROBE {name} r{r}: OK V {:.9} faces {} check {:?}", vol(&b), b.faces().count(), class);
+                }
+                Err(e) => eprintln!("PROBE {name} r{r}: ERR {e}"),
+            }
+        }
+    }
+}

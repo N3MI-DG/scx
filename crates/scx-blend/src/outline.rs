@@ -61,6 +61,8 @@
 // `!(a <= b)` also passes a NaN, on purpose
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::sync::Arc;
+
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
@@ -72,12 +74,12 @@ use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
-use scx_surface::blend::{Section, Size};
+use scx_surface::blend::{Blend, Section, Side, Size, Support};
+use scx_surface::{Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::crease::CreaseError;
-use crate::on_edge::{EndCut, Reach, Sect, Touch, face_edges, faces_of};
+use crate::on_edge::{EndCut, Reach, RolledPast, Sect, Touch, face_edges, faces_of};
 use crate::{
     Bend, BlendAsk, BlendOptions, EdgeOverflow, EdgeRoll, InsertError, MadeBlend, MadeFace,
     MadeFill, Overflow, Plan,
@@ -216,22 +218,16 @@ struct Outline {
     touches: [Option<Point2>; 2],
 }
 
-/// The ball of `radius` the round ends on the outline with, if it does (the pin's `decide`):
-/// `lines` the faces' lines in the section, `c2` the centre of the ball on the faces'
-/// continuations, `rims[i]` the rims of face `i` in the section.
-///
-/// A rim counts when the ball's rail on that face runs past it and the ball on the face's
-/// continuation passes inside it by more than `tol`. The ball then touches that rim and stays
-/// tangent to the other face, if its foot there lies on that face (up to that face's own
-/// nearest rim) and it cuts neither face. Otherwise (no rim passed, or no such ball, or two)
-/// `None`.
-fn decide(
+/// Each face's side in the section ([`SideAt`]) and whether the ball's rail on it runs past its
+/// nearest rim, the ball on the face's continuation passing inside that rim by more than `tol`
+/// ([`decide`]); with the edge's point. `None` where a rail does not leave the edge.
+fn sides_at(
     lines: [Line2; 2],
     c2: Point2,
     radius: f64,
     rims: [&[Point2]; 2],
     tol: f64,
-) -> Option<Outline> {
+) -> Option<(Point2, [SideAt; 2], [bool; 2])> {
     let [l0, l1] = lines;
     // the filleted edge: where the faces' lines meet
     let e = l0.meet(&l1)?;
@@ -265,7 +261,26 @@ fn decide(
     let [Some(s0), Some(s1)] = sides else {
         return None;
     };
-    let [p0, p1] = passed;
+    Some((e, [s0, s1], passed))
+}
+
+/// The ball of `radius` the round ends on the outline with, if it does (the pin's `decide`):
+/// `lines` the faces' lines in the section, `c2` the centre of the ball on the faces'
+/// continuations, `rims[i]` the rims of face `i` in the section.
+///
+/// A rim counts when the ball's rail on that face runs past it and the ball on the face's
+/// continuation passes inside it by more than `tol`. The ball then touches that rim and stays
+/// tangent to the other face, if its foot there lies on that face (up to that face's own
+/// nearest rim) and it cuts neither face. Otherwise (no rim passed, or no such ball, or two)
+/// `None`.
+fn decide(
+    lines: [Line2; 2],
+    c2: Point2,
+    radius: f64,
+    rims: [&[Point2]; 2],
+    tol: f64,
+) -> Option<Outline> {
+    let (e, [s0, s1], [p0, p1]) = sides_at(lines, c2, radius, rims, tol)?;
     if !p0 && !p1 {
         return None;
     }
@@ -507,25 +522,33 @@ pub(crate) fn decided(
     if opts.edge_overflow != EdgeOverflow::KeepEdges {
         return Ok(None);
     }
-    // a round asked alone (the pin's `edges.len() == 1`, its session's one solver), off a face
+    let Some((edge, r)) = lone(plan, asks) else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    touch(body, edge, r, budget, stop)
+}
+
+/// The edge and radius of `plan`'s round where it is a lone constant circular convex round off
+/// a face (the pin's `edges.len() == 1`, its session's one solver, a `ConstantRadius` solver of
+/// a `Circular` section); `None` otherwise.
+fn lone(plan: &Plan, asks: &[BlendAsk]) -> Option<(EdgeId, f64)> {
     let ([ask], [planned], [Overflow::Off { chain: 0, edge, .. }]) =
         (asks, plan.chains(), plan.overflows())
     else {
-        return Ok(None);
+        return None;
     };
     if ask.edges.len() != 1
         || planned.bend() != Bend::Convex
         || planned.chain().links().len() != 1
         || planned.ask() != 0
     {
-        return Ok(None);
+        return None;
     }
-    // a constant circular round (the pin's `ConstantRadius` solver of a `Circular` section)
     let (crate::Size::Radius(r), Section::Circle) = (&ask.size, ask.section) else {
-        return Ok(None);
+        return None;
     };
-    budget.charge(1)?;
-    touch(body, *edge, r.mm(), budget, stop)
+    Some((*edge, r.mm()))
 }
 
 /// The keep-edge round of `plan`, where it is one (module docs); `None` leaves the plan to the
@@ -605,21 +628,120 @@ pub(crate) fn keep(
     Ok(Some((done, changes, made, Vec::new())))
 }
 
-/// The ball of the round of radius `r` on convex edge `e` touching a rim, where the pin's
-/// outline takes it (module docs: **Decided**), as the edge roll's touch; `None` where it does
-/// not.
+/// The rolled-past round of `plan` on an open circular arc (row `PF5931`, module docs:
+/// **Rolled past**), where it is one; `None` leaves the plan to the routed path.
+///
+/// # Errors
+///
+/// [`InsertError::Crease`] where the region or its Boolean does not finish; a spent budget or
+/// a stop.
+pub(crate) fn roll_past(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Kept>, InsertError> {
+    let Some((e, r)) = lone(plan, asks) else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    let Some(t) = rolled(body, e, r, opts.edge_overflow, budget, cx.stop)? else {
+        cx.stop.check()?;
+        return Ok(None);
+    };
+    let res = cx.doc.resolution();
+    let refused = |cause: CreaseError| InsertError::Crease { chain: 0, cause };
+    let (done, changes, rounds, _) = region(body, &t, res, budget, cx)?;
+    if let Some(refused) = crate::room::opened(body, (body, None), (e, 0), Some(r), &done, &changes)
+    {
+        return Err(refused);
+    }
+    let def_res = Resolution::new(res.approx() * 2.0).ok_or(InsertError::Full)?;
+    let blend = rolled_blend(body, &t, def_res).ok_or_else(|| refused(CreaseError::NoRound))?;
+    let made: Vec<MadeFace> = changes
+        .faces
+        .created
+        .iter()
+        .filter(|(face, _)| rounds.contains(face))
+        .map(|(face, _)| MadeFace {
+            face: *face,
+            edge: e,
+            chain: 0,
+            ask: 0,
+            blend: MadeBlend::Rolled(blend.clone()),
+        })
+        .collect();
+    if made.is_empty() {
+        return Err(refused(CreaseError::NoRound));
+    }
+    Ok(Some((done, changes, made, Vec::new())))
+}
+
+/// The rolled-past round's definition (row `PF5931`): the ball rolling between the kept face
+/// and the face it rolls off, both continued, its rails the circles of its feet `F` and `W`.
+fn rolled_blend(body: &Brep, t: &Touch, res: Resolution) -> Option<Blend> {
+    let Curve::Circle(c) = &t.spine else {
+        return None;
+    };
+    let (kept, _) = crate::on_edge::kept_support(body, t, res)?;
+    let s_off = body.face(t.off)?.surface().clone();
+    let a: Vec3 = t.sect.frame.y().into();
+    let o = t.sect.frame.origin();
+    let x0: Vec3 = c.frame().x().into();
+    let RolledPast { w, off_side, .. } = t.rolled?;
+    let fr = Frame::new(o + a * w.y, a, x0)?;
+    let rail = Curve::Circle(scx_curve::Circle::new(fr, Length::from_mm(w.x), c.sense()).ok()?);
+    let off = Support::new(
+        Arc::new(s_off.clone()),
+        off_side,
+        pcurve_of(&rail, &s_off, t.over, res).ok()?,
+    );
+    Blend::new(
+        [kept, off],
+        t.spine.clone(),
+        Size::Constant(Length::from_mm(t.r)),
+        Section::Circle,
+    )
+    .ok()
+}
+
+/// A lone round's section, read for both overflow laws (module docs): the edge, its faces'
+/// lines and the ball's centre on their continuations, and each face's rims.
+struct Setup {
+    tol: f64,
+    closed: bool,
+    ends: Vec<FaceId>,
+    spine: Spine,
+    spine_curve: Curve,
+    over: Extent1d,
+    rd: crate::chain::Reading,
+    sides: [Side; 2],
+    sect: Sect,
+    p: Point2,
+    lines: [Line2; 2],
+    offsets: [f64; 2],
+    cylinder: [Option<f64>; 2],
+    c2: Point2,
+    ends3: [Point3; 2],
+    rims: [Vec<Point2>; 2],
+}
+
+/// The section of the round of radius `r` on convex edge `e` where the outline reads one
+/// (module docs: **Decided**, **Open arcs**); `None` where it does not.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
 #[allow(clippy::too_many_lines)]
-fn touch(
+fn setup(
     body: &Brep,
     e: EdgeId,
     r: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Touch>, InsertError> {
+) -> Result<Option<Setup>, InsertError> {
     // the body's tolerance, as the pin's `target.tolerance()`
     let tol = body.resolution().zone().mm();
     let Some(ed) = body.edge(e) else {
@@ -783,8 +905,64 @@ fn touch(
     for (slot, face) in rims.iter_mut().zip(rd.faces) {
         *slot = rims_of_face(body, e, ends3, face, spine, &sect, r, tol, budget, stop)?;
     }
+    Ok(Some(Setup {
+        tol,
+        closed,
+        ends,
+        spine,
+        spine_curve,
+        over,
+        rd,
+        sides,
+        sect,
+        p,
+        lines,
+        offsets,
+        cylinder,
+        c2,
+        ends3,
+        rims,
+    }))
+}
+
+/// The ball of the round of radius `r` on convex edge `e` touching a rim, where the pin's
+/// outline takes it (module docs: **Decided**), as the edge roll's touch; `None` where it does
+/// not.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+#[allow(clippy::too_many_lines)]
+fn touch(
+    body: &Brep,
+    e: EdgeId,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Touch>, InsertError> {
+    let Some(Setup {
+        tol,
+        closed,
+        ends,
+        spine,
+        spine_curve,
+        over,
+        rd,
+        sides,
+        sect,
+        p,
+        lines,
+        offsets,
+        cylinder,
+        c2,
+        ends3,
+        rims,
+    }) = setup(body, e, r, budget, stop)?
+    else {
+        return Ok(None);
+    };
     let [r0, r1] = &rims;
-    let Some(outline) = decide([l0, l1], c2, r, [r0, r1], tol) else {
+    let Some(outline) = decide(lines, c2, r, [r0, r1], tol) else {
         return Ok(None);
     };
     let (kk, q) = match outline.touches {
@@ -869,7 +1047,7 @@ fn touch(
             [kept, off, onto],
             &ends,
             (o, a),
-            [p, f, q],
+            ([p, f, q], None),
             (c, r),
             tol,
         )
@@ -878,11 +1056,11 @@ fn touch(
     }
     let (length, cuts, past) = match spine {
         Spine::Straight { du } => {
-            let length = (ed.end().point() - p3).dot(du);
+            let length = (ends3[1] - ends3[0]).dot(du);
             if length.is_nan() || length <= tol {
                 return Ok(None);
             }
-            let Ok(line) = Line::new(p3, du) else {
+            let Ok(line) = Line::new(ends3[0], du) else {
                 return Ok(None);
             };
             let mut cuts: Vec<(EndCut, f64)> = Vec::new();
@@ -890,7 +1068,7 @@ fn touch(
                 let Some(cut) = crate::on_edge::end_cut(body, *g, at, &line, tol) else {
                     return Ok(None);
                 };
-                cuts.push((cut, (at - p3).dot(du)));
+                cuts.push((cut, (at - ends3[0]).dot(du)));
             }
             // both ends planes square to the edge: the region ends on them as swept
             if cuts
@@ -931,9 +1109,171 @@ fn touch(
         f,
         c,
         q,
+        rolled: None,
         r,
         kept_centre: None,
         kept_side: side_k,
+    }))
+}
+
+/// The rolled-past round of radius `r` on the open circular edge `e` (row `PF5931`, module
+/// docs: **Rolled past**): the ball on the faces' continuations, its region `P F (arc) X Q`
+/// turned whole, as an open arc's kept round's is. Under [`EdgeOverflow::KeepEdges`] only a
+/// round the outline does not decide ([`decide`]) rolls past. `None` where it is not one.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+#[allow(clippy::too_many_lines)]
+fn rolled(
+    body: &Brep,
+    e: EdgeId,
+    r: f64,
+    law: EdgeOverflow,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Touch>, InsertError> {
+    let Some(Setup {
+        tol,
+        closed,
+        ends,
+        spine,
+        spine_curve,
+        over,
+        rd,
+        sides,
+        sect,
+        p,
+        lines,
+        offsets: _,
+        cylinder,
+        c2,
+        ends3: _,
+        rims,
+    }) = setup(body, e, r, budget, stop)?
+    else {
+        return Ok(None);
+    };
+    // an open arc only: a closed rim rolls past in [`crate::overflow`]'s analytic roll
+    let (Spine::Turned { o, a }, false) = (spine, closed) else {
+        return Ok(None);
+    };
+    let [r0, r1] = &rims;
+    if law == EdgeOverflow::KeepEdges && decide(lines, c2, r, [r0, r1], tol).is_some() {
+        return Ok(None);
+    }
+    let Some((pe, [s0, s1], _)) = sides_at(lines, c2, r, [r0, r1], tol) else {
+        return Ok(None);
+    };
+    // the face rolled off: the one whose rail runs past its nearest rim, exactly one
+    let runs_past = |sd: &SideAt| {
+        let reach = (sd.line.foot(c2) - pe).dot(sd.along);
+        sd.rim.is_some_and(|(_, s)| s < reach - tol)
+    };
+    let (kk, ko, sk, so) = match [runs_past(&s0), runs_past(&s1)] {
+        [true, false] => (1, 0, s1, s0),
+        [false, true] => (0, 1, s0, s1),
+        _ => return Ok(None),
+    };
+    let Some((q, _)) = so.rim else {
+        return Ok(None);
+    };
+    // the ball's foot on the kept face lies on it, short of its own rim
+    let f = sk.line.foot(c2);
+    let sf = (f - pe).dot(sk.along);
+    if !(sf > tol && sk.rim.is_none_or(|(_, limit)| sf <= limit + tol)) {
+        return Ok(None);
+    }
+    let (Some(&kept), Some(&off), Some(&kept_side), Some(&off_side), Some(Some(_))) = (
+        rd.faces.get(kk),
+        rd.faces.get(ko),
+        sides.get(kk),
+        sides.get(ko),
+        cylinder.get(ko),
+    ) else {
+        return Ok(None);
+    };
+    let Some(far) = far_of(body, off, q, &sect, spine, tol) else {
+        return Ok(None);
+    };
+    let Some(onto) = faces_of(body, far).into_iter().find(|g| *g != off) else {
+        return Ok(None);
+    };
+    // the face across: a plane square to the axis, its line through Q along the kept face's
+    let Some(Surface::Plane(pl)) = body.face(onto).map(scx_brep::Face::surface) else {
+        return Ok(None);
+    };
+    let n: Vec3 = pl.frame().z().into();
+    if !(n.cross(a).length() <= DIR_TOL) {
+        return Ok(None);
+    }
+    // X: where the ball's arc from F to its foot W on the face rolled off crosses that plane
+    let w = so.line.foot(c2);
+    let h = q.y - c2.y;
+    let s2 = r * r - h * h;
+    if !(s2 > tol * r) {
+        return Ok(None);
+    }
+    let between = |x: Point2| {
+        let turn = |u: Point2, v: Point2| (u - c2).cross(v - c2);
+        let way = turn(f, w);
+        turn(f, x) * way >= 0.0 && turn(x, w) * way >= 0.0
+    };
+    let hits: Vec<Point2> = [
+        Point2::new(c2.x + s2.sqrt(), q.y),
+        Point2::new(c2.x - s2.sqrt(), q.y),
+    ]
+    .into_iter()
+    .filter(|x| between(*x))
+    .collect();
+    let [x] = hits.as_slice() else {
+        return Ok(None);
+    };
+    let x = *x;
+    // X on the face across, past Q the way the kept face runs from the edge
+    if !((x - q).dot(sk.along) > tol && x.x > tol) {
+        return Ok(None);
+    }
+    // the round a ring or horn torus (a spindle's apple band is not turned here)
+    if !(c2.x - r >= -tol) {
+        return Ok(None);
+    }
+    if !open_arc_clear(
+        body,
+        (e, far),
+        [kept, off, onto],
+        &ends,
+        (o, a),
+        ([p, f, q], Some(x)),
+        (c2, r),
+        tol,
+    ) {
+        return Ok(None);
+    }
+    Ok(Some(Touch {
+        edge: e,
+        kept,
+        off,
+        onto,
+        far,
+        turn: Turn::Full,
+        sect,
+        spine: spine_curve,
+        over,
+        ends,
+        length: 0.0,
+        cuts: Vec::new(),
+        past: 0.0,
+        arc_cuts: [None, None],
+        arc_foot: Some(over),
+        p,
+        f,
+        c: c2,
+        q,
+        rolled: Some(RolledPast { x, w, off_side }),
+        r,
+        kept_centre: None,
+        kept_side,
     }))
 }
 
@@ -942,7 +1282,8 @@ fn touch(
 /// the face across; the face rolled off a strip between the edge and the far rim `far` closed
 /// on `g` at both ends; and no edge of the body on none of those four faces reaching the
 /// `(rho, z)` box of the section region `P F (arc) Q` turned about the axis (each edge's box
-/// proved clear of it, else not taken).
+/// proved clear of it, else not taken). Rolled past (row `PF5931`, [`rolled`]) the region is
+/// `P F (arc) X Q` instead, the arc ending at `X` on the face across: `x` is `Some(X)`.
 #[allow(clippy::too_many_arguments)]
 fn open_arc_clear(
     body: &Brep,
@@ -950,7 +1291,7 @@ fn open_arc_clear(
     [kept, off, onto]: [FaceId; 3],
     ends: &[FaceId],
     (o, a): (Point3, Vec3),
-    [p, f, q]: [Point2; 3],
+    ([p, f, q], x): ([Point2; 3], Option<Point2>),
     (c, r): (Point2, f64),
     tol: f64,
 ) -> bool {
@@ -966,7 +1307,8 @@ fn open_arc_clear(
     {
         return false;
     }
-    // the section region's box: P, F, Q and the ball's extremes on its arc from F to Q
+    // the section region's box: P, F, Q (and X) and the ball's extremes on its arc from F to
+    // its end (Q, or X)
     let (mut lo, mut hi) = (p, p);
     let mut take = |x: Point2| {
         lo = Point2::new(lo.x.min(x.x), lo.y.min(x.y));
@@ -974,8 +1316,10 @@ fn open_arc_clear(
     };
     take(f);
     take(q);
+    let end = x.unwrap_or(q);
+    take(end);
     let ang = |x: Point2| scx_num::fmath::atan2(x.y - c.y, x.x - c.x);
-    let (tf, tq) = (ang(f), ang(q));
+    let (tf, tq) = (ang(f), ang(end));
     let wrap = |x: f64| {
         let t = core::f64::consts::TAU;
         x - t * (x / t).round()
@@ -1097,7 +1441,13 @@ fn region(
     ),
     InsertError,
 > {
-    let refused = |cause: CreaseError| InsertError::KeptEdge { chain: 0, cause };
+    let refused = |cause: CreaseError| {
+        if t.rolled.is_some() {
+            InsertError::Crease { chain: 0, cause }
+        } else {
+            InsertError::KeptEdge { chain: 0, cause }
+        }
+    };
     let section =
         crate::on_edge::section_of(t, res).ok_or_else(|| refused(CreaseError::NoRound))?;
     budget.charge(1)?;

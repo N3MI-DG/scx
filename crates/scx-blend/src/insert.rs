@@ -10726,6 +10726,12 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // a lone convex round on an open arc rolled past its face's far rim (row PF5931, the
+    // closed rim's analytic roll continued until the arc's end face cuts it): built whole
+    if let Some(made) = crate::outline::roll_past(body, plan, asks, opts, budget, cx)? {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     // a concave chain along a plane's whole boundary on a cylinder, ending where the
     // cylinder runs on into rounds at a rim (research 80 `BL15r`): built whole, where the
     // routed path refuses its ends or the crease trim would take the plan (an overflow that
