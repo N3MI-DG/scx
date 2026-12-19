@@ -26,8 +26,9 @@ use scx_make::{Span, extrude_joined};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, UnitVec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_offset::{OffsetError, draft_faces};
 use scx_planar::spline::{Closure, fit_beziers};
 use scx_planar::{Region, Segment, Sense};
@@ -675,6 +676,112 @@ fn the_rounds_of_a_pocket_draft_with_the_planes_and_cylinders() {
     sound("placed rounded pocket", &turned.body);
     assert!(rel(vol(&turned.body), want) < 1e-10);
     assert_eq!(turned.body.faces().len(), 15);
+}
+
+/// PF5841: the same rounded pocket built in place in a turned frame
+/// 10 m out (#154 placed it 1 m out afterwards). The upright edge lines
+/// are then differences of far points 15 apart: their velocity is off
+/// the pull by up to 1.25e-13 rad (eps * 1e4 / 15 is 1.5e-13), past a
+/// fixed 64 eps (1.4e-14). The walls still meet along their common rulings. The pocket
+/// area is Green's theorem over the eight segments: (p x q) / 2 for a
+/// line, (r^2 s + c x (q - p)) / 2 for an arc turning s about c.
+#[test]
+fn a_rounded_pocket_built_in_place_far_out_drafts_along_its_rulings() {
+    let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let on = |c: [f64; 2], r: f64, t: f64| [c[0] + r * fmath::cos(t), c[1] + r * fmath::sin(t)];
+    let toward = |c: [f64; 2], o: [f64; 2]| fmath::atan2(o[1] - c[1], o[0] - c[0]);
+    // Rounds r 2 at x = +-10, tangent to the lines x = +-12 and outside
+    // the circles r 30 about (0, 0) and r 16 about (0, -80).
+    let (ca, cb) = (
+        -(1024.0_f64 - 100.).sqrt(),
+        -80. + (324.0_f64 - 100.).sqrt(),
+    );
+    let (oa, ob) = ([0., 0.], [0., -80.]);
+    let rounds = [
+        ([10., ca], 0., toward([10., ca], oa)),
+        ([-10., ca], toward([-10., ca], oa), PI),
+        ([-10., cb], PI, toward([-10., cb], ob) + 2. * PI),
+        ([10., cb], toward([10., cb], ob) + 2. * PI, 2. * PI),
+    ];
+    let ends = rounds.map(|(c, a0, a1)| (on(c, 2., a0), on(c, 2., a1)));
+    let p = |q: [f64; 2]| p2(q[0], q[1]);
+    let round = |i: usize| Segment::arc(p(rounds[i].0), p(ends[i].0), p(ends[i].1), Sense::Forward);
+    let outline = vec![
+        Segment::line(p(ends[3].1), p(ends[0].0)),
+        round(0),
+        Segment::arc(p(oa), p(ends[0].1), p(ends[1].0), Sense::Reversed),
+        round(1),
+        Segment::line(p(ends[1].1), p(ends[2].0)),
+        round(2),
+        Segment::arc(p(ob), p(ends[2].1), p(ends[3].0), Sense::Reversed),
+        round(3),
+    ];
+    let arc_area = |c: [f64; 2], r: f64, s: f64, a: [f64; 2], b: [f64; 2]| {
+        0.5 * (r * r * s + cross(c, sub(b, a)))
+    };
+    // The big arcs turn clockwise, by -2 asin(10 / R) with R = r + 2.
+    let big = |c: [f64; 2], r: f64, a: [f64; 2], b: [f64; 2]| {
+        arc_area(c, r, -2. * fmath::asin(10. / (r + 2.)), a, b)
+    };
+    let mut area = 0.5 * (cross(ends[3].1, ends[0].0) + cross(ends[1].1, ends[2].0));
+    for (i, &(c, a0, a1)) in rounds.iter().enumerate() {
+        area += arc_area(c, 2., a1 - a0, ends[i].0, ends[i].1);
+    }
+    area += big(oa, 30., ends[0].1, ends[1].0) + big(ob, 16., ends[2].1, ends[3].0);
+    let mut perimeter = 160.;
+    for r in [32.0_f64, 18.] {
+        let h = (r * r - 100.0_f64).sqrt();
+        perimeter += 2. * (r * fmath::asin(10. / r) + PI - h);
+    }
+
+    // Turned 0.7 about (1, 2, 3), then moved 1e4 (1, 1, 1).
+    let m = Affine::translation(Vec3::new(1e4, 1e4, 1e4))
+        * Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.7).unwrap();
+    let place = |q: [f64; 3]| m.apply(Point3::new(q[0], q[1], q[2])).to_array();
+    let (z, x) = (
+        m.apply_vec(Vec3::new(0., 0., 1.)).to_array(),
+        m.apply_vec(Vec3::new(1., 0., 0.)).to_array(),
+    );
+    let f = frame(place([0.; 3]), z, x);
+    let blk = with_cx(|cx| {
+        let corner = frame(place([-35., -105., 0.]), z, x);
+        scx_make::block(&corner, [mm(70.), mm(140.), mm(20.)], cx)
+            .unwrap()
+            .body
+    });
+    let body = cut(&blk, &extrude_in(&f, outline, Vec::new(), 10., 25.));
+    let mut picks = vec![
+        [12., -50., 15.],
+        [-12., -50., 15.],
+        [0., -30., 15.],
+        [0., -64., 15.],
+    ];
+    for &(c, a0, a1) in &rounds {
+        let q = on(c, 2., 0.5 * (a0 + a1));
+        picks.push([q[0], q[1], 15.]);
+    }
+    let picks: Vec<[f64; 3]> = picks.into_iter().map(place).collect();
+    let ids = faces_at(&body, &picks);
+    let plane = Plane::new(
+        scx_num::frame::Frame::new(
+            f.origin() + f.z().as_vec() * 10.,
+            f.z().as_vec(),
+            f.x().as_vec(),
+        )
+        .unwrap(),
+    );
+    let angle = 2. * DEG;
+    let out = with_cx(|cx| draft_faces(&body, &ids, &plane, f.z(), angle, cx)).unwrap();
+    sound("rounded pocket built far out", &out.body);
+    let t = fmath::tan(angle);
+    let want = 70. * 140. * 20. - 10. * area - 50. * perimeter * t - 1000. * PI * t * t / 3.;
+    assert!(
+        rel(vol(&out.body), want) < 1e-10,
+        "{} vs {want}",
+        vol(&out.body)
+    );
+    assert_eq!(out.body.faces().len(), 15);
 }
 
 /// Two tangent quarter cylinders on a long extrusion. After rotation the
