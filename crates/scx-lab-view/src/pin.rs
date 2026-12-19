@@ -45,8 +45,12 @@ pub struct Numbers {
 /// and the pin's body ready to draw.
 #[derive(Debug, Clone)]
 pub struct Side {
-    /// scx's numbers (scx-lab's report at the Full check, as the comparison ran it).
+    /// scx's numbers (scx-lab's report at the scope the comparison checked it at, [`Side::check`]).
     pub scx: Numbers,
+    /// The scope the comparison checked scx's side at (its `valid.check`: `full` or
+    /// `feature`), `None` for a reply that names none (a program from before scopes were
+    /// named: unknown, never taken for either).
+    pub check: Option<String>,
     /// The pin's numbers (its native body's).
     pub pin: Numbers,
     /// The pin's body as read into scx, where its counts differ from the native ones (a
@@ -210,6 +214,7 @@ pub fn side_of(line: &str) -> Result<Side, String> {
     };
     Ok(Side {
         scx: scx_numbers(scx, valid_of("scx")),
+        check: text(valid.and_then(|v| v.get("check"))),
         pin: pin_n,
         pin_opened,
         standing: text(j.get("pin_vs_scx")).unwrap_or_default(),
@@ -221,6 +226,18 @@ pub fn side_of(line: &str) -> Result<Side, String> {
         pin_edges,
         scene,
     })
+}
+
+impl Side {
+    /// The scope scx's side was checked at, as the labels name it (row PF5778).
+    #[must_use]
+    pub fn scope(&self) -> &'static str {
+        match self.check.as_deref() {
+            Some("full") => "Full check",
+            Some("feature") => "Feature check",
+            _ => "check scope unknown",
+        }
+    }
 }
 
 /// The pin's body from its record, the edges named in `differ` marked.
@@ -436,7 +453,10 @@ pub fn rows(s: &Side) -> Vec<Row> {
     out
 }
 
-/// The arguments `scx-lab-pin run CASE k=v.. --mode M --bodies` takes after the case.
+/// The arguments `scx-lab-pin run CASE k=v.. --mode M --check feature --bodies` takes after the
+/// case. The ask comes with each edit, so scx's side is checked at Feature, as the viewer's own
+/// per-edit check is (D77): the face pairs, nearly all of Full's cost, stay on the Full button
+/// (row PF5778).
 #[must_use]
 pub fn arguments(point: &Point, mode: Mode) -> Vec<String> {
     let mut a: Vec<String> = point
@@ -449,6 +469,8 @@ pub fn arguments(point: &Point, mode: Mode) -> Vec<String> {
     a.extend([
         "--mode".to_string(),
         mode.name().to_string(),
+        "--check".to_string(),
+        "feature".to_string(),
         "--bodies".to_string(),
     ]);
     a
@@ -468,6 +490,8 @@ pub fn script_mark(source: &str) -> String {
 /// The server's address, relative to its root, for the case `name` (script `source`) at
 /// `point` under `mode`. The server answers only for its own copy of the script (412
 /// otherwise): a page left open across a publish never gets another script's comparison.
+/// The server asks scx's side at Feature, as [`arguments`] does (row PF5778); the reply
+/// names the scope ([`Side::check`]).
 #[must_use]
 pub fn query(name: &str, source: &str, point: &Point, mode: Mode) -> String {
     let mut q = format!(
@@ -829,6 +853,37 @@ mod tests {
         assert_eq!(faces.pin, "6");
     }
 
+    /// Row PF5778: the scope the comparison checked scx's side at is read from the reply and
+    /// named on its labels; a reply naming none (an older program's) is unknown, not either.
+    #[test]
+    fn a_reply_names_the_scope_scx_was_checked_at_and_an_older_one_is_unknown() {
+        let line = |valid: &str| {
+            format!(
+                r#"{{"pin":{{"outcome":"valid","rank":4}},"scx":{{"outcome":"clean","rank":4}},"valid":{valid},"pin_vs_scx":"agree","diff":null}}"#
+            )
+        };
+        let scope = |valid: &str| {
+            let s = side_of(&line(valid)).expect("reads");
+            (s.check.clone(), s.scope())
+        };
+        assert_eq!(
+            scope(r#"{"check":"feature","pin":true,"scx":true}"#),
+            (Some("feature".to_string()), "Feature check")
+        );
+        assert_eq!(
+            scope(r#"{"check":"full","pin":true,"scx":true}"#),
+            (Some("full".to_string()), "Full check")
+        );
+        assert_eq!(
+            scope(r#"{"pin":true,"scx":true}"#),
+            (None, "check scope unknown")
+        );
+        assert_eq!(
+            scope(r#"{"check":null,"pin":true,"scx":true}"#),
+            (None, "check scope unknown")
+        );
+    }
+
     #[test]
     fn a_side_not_made_and_a_volume_apart_are_marked() {
         let line = r#"{"pin":{"outcome":"BlendFailed","rank":0,"not_made":{"node":2,"kind":"pin","name":"BlendFailed"}},"scx":{"outcome":"clean","rank":4,"volume":2.0,"faces":3,"edges":2,"vertices":0,"surfaces":{"sphere":1}},"valid":{"scx":true,"pin":null},"pin_vs_scx":"scx_only","diff":null}"#;
@@ -859,7 +914,15 @@ mod tests {
         p.insert("cross".into(), Value::Text("a b".into()));
         assert_eq!(
             arguments(&p, Mode::Sample),
-            ["cross=a b", "r=0.25", "--mode", "sample", "--bodies"]
+            [
+                "cross=a b",
+                "r=0.25",
+                "--mode",
+                "sample",
+                "--check",
+                "feature",
+                "--bodies"
+            ]
         );
         assert_eq!(
             query("box_case", "x\r\n", &p, Mode::Prove),

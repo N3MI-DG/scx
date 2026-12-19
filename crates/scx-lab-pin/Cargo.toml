@@ -20,6 +20,9 @@ path = "src/main.rs"
 [dependencies]
 scx-lab = { path = "../scx-lab" }
 scx-brep = { path = "../scx-brep" }
+# The stop scx's check polls (`scx_lab::run::run_mode_check`), and in the tests a
+# comparison's work budget, to show the standing reads what was proved, not the verdict.
+scx-num = { path = "../scx-num" }
 # The pin's body read into scx: its SCBREP05 file through scx's reader.
 scx-import-sc = { path = "../scx-import-sc" }
 # The bodies written for the viewer (scx-record's text record).
@@ -32,9 +35,6 @@ solidcore = { path = "../../.scx-pin/solidcore/crates/solidcore" }
 solidcore-ops = { path = "../../.scx-pin/solidcore/crates/solidcore-ops" }
 solidcore-record = { path = "../../.scx-pin/solidcore/crates/solidcore-record" }
 
-[dev-dependencies]
-# A comparison's work budget, to show the standing reads what was proved, not the verdict.
-scx-num = { path = "../scx-num" }
 
 # Its own workspace (root Cargo.toml `exclude`): it links the pin, which the repository's
 # workspace and the lab's never compile.

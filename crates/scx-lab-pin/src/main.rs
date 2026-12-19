@@ -2,16 +2,22 @@
 //! `scx-lab-pin`: the case lab's points built on scx and on the pinned solidcore, side by side.
 //!
 //! ```text
-//! scx-lab-pin run CASE.rhai [k=v ...] [--mode M] [--bodies]   one point, one JSON line
+//! scx-lab-pin run CASE.rhai [k=v ...] [--mode M] [--check C] [--bodies]
+//!                                                             one point, one JSON line
 //! scx-lab-pin sweep CASE.rhai [--sweep NAME] [--mode M]       every grid point, JSON Lines,
 //!                                                             then a summary line
 //! scx-lab-pin gate CASE.rhai [--mode M]                       the points proposed for pinning
 //! ```
 //!
-//! `M` is scx's proof mode, prove (the default) or sample. `--bodies` adds both bodies' text
+//! `M` is scx's proof mode, prove (the default) or sample. `C` is the scope scx's shown body is
+//! checked at: full (the default) or feature, every test but the face pairs, for a viewer's
+//! per-edit ask (D77; the face pairs are nearly all of Full's cost, row PF5778, and the pin
+//! asks none at any level). `--bodies` adds both bodies' text
 //! records, for a viewer. A point's `pin_vs_scx` says where the two kernels stand; the summary
-//! counts the points by it. Each command takes only its own arguments: `k=v` values belong to
-//! `run` alone (a sweep's grid and a gate's points carry their own), `--sweep` to `sweep`; any
+//! counts the points by it and names the scope checked. Each command takes only its own
+//! arguments: `k=v` values and `--check` belong to `run` alone (a sweep's grid and a gate's
+//! points carry their own; a sweep or gate always checks Full, a pass never resting on
+//! Feature), `--sweep` to `sweep`; any
 //! other is a usage error, as is a sweep or gate with no point (a run of nothing is never a
 //! pass). Exit 1 when some point does not agree, 2 for a usage or script error.
 
@@ -20,11 +26,13 @@ use std::process::ExitCode;
 
 use scx_lab::case::Value;
 use scx_lab::json::Json;
+use scx_lab::run::Scope;
 use scx_lab::{Mode, Point, sweep};
-use scx_lab_pin::{SideBySide, Standing, compare_point};
+use scx_lab_pin::{SideBySide, Standing, check_name, check_named, compare_point};
 
 struct Options {
     mode: Mode,
+    check: Scope,
     sweep: Option<String>,
     bodies: bool,
     point: Point,
@@ -34,11 +42,12 @@ struct Options {
 fn options(cmd: &str, args: &[String]) -> Result<Options, String> {
     let mut o = Options {
         mode: Mode::Prove,
+        check: Scope::Full,
         sweep: None,
         bodies: false,
         point: Point::new(),
     };
-    let mut mode_set = false;
+    let (mut mode_set, mut check_set) = (false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -47,6 +56,12 @@ fn options(cmd: &str, args: &[String]) -> Result<Options, String> {
                 mode_set = true;
                 let m = it.next().ok_or("--mode: a value")?;
                 o.mode = Mode::named(m).ok_or_else(|| format!("--mode: {m}"))?;
+            }
+            "--check" if check_set => return Err("--check given twice".to_string()),
+            "--check" if cmd == "run" => {
+                check_set = true;
+                let c = it.next().ok_or("--check: a value")?;
+                o.check = check_named(c).ok_or_else(|| format!("--check: {c} (full | feature)"))?;
             }
             "--sweep" if o.sweep.is_some() => return Err("--sweep given twice".to_string()),
             "--sweep" if cmd == "sweep" => {
@@ -121,14 +136,14 @@ fn emit(s: &SideBySide, bodies: bool, counts: &mut BTreeMap<&'static str, usize>
 
 fn main_() -> Result<bool, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: scx-lab-pin run|sweep|gate CASE.rhai [k=v ...] [--mode prove|sample] [--sweep NAME] [--bodies]";
+    let usage = "usage: scx-lab-pin run|sweep|gate CASE.rhai [k=v ...] [--mode prove|sample] [--check full|feature] [--sweep NAME] [--bodies]";
     let (cmd, rest) = args.split_first().ok_or(usage)?;
     let (file, rest) = rest.split_first().ok_or(usage)?;
     let source = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let o = options(cmd, rest)?;
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     each_point(cmd, &source, &o, |p| {
-        let s = compare_point(&source, p, o.mode).map_err(|e| e.to_string())?;
+        let s = compare_point(&source, p, o.mode, o.check).map_err(|e| e.to_string())?;
         emit(&s, o.bodies, &mut counts);
         Ok(())
     })?;
@@ -148,6 +163,7 @@ fn main_() -> Result<bool, String> {
             Json::obj()
                 .with("summary", summary)
                 .with("points", total)
+                .with("check", check_name(o.check))
                 .line()
         );
     }
@@ -170,7 +186,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Options, each_point, options};
+    use super::{Options, Scope, each_point, options};
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| (*s).to_string()).collect()
@@ -224,6 +240,24 @@ mod tests {
         // t2 1218zzEG: `--sweep absent --sweep sizes` ran sizes; repeats kept the last value
         assert!(options("sweep", &args(&["--sweep", "absent", "--sweep", "sizes"])).is_err());
         assert!(options("run", &args(&["--mode", "prove", "--mode", "sample"])).is_err());
+        // the check scope: full by default, feature on asking, anything else refused
+        let check = |a: &[&str]| options("run", &args(a)).map(|o| o.check);
+        assert_eq!(check(&[]), Ok(Scope::Full));
+        assert_eq!(check(&["--check", "feature"]), Ok(Scope::Feature));
+        assert_eq!(
+            check(&["--check", "full", "--mode", "sample"]),
+            Ok(Scope::Full)
+        );
+        assert!(check(&["--check", "import"]).is_err());
+        assert!(check(&["--check"]).is_err());
+        assert!(check(&["--check", "full", "--check", "feature"]).is_err());
+        // run alone takes it: a sweep or gate checks Full, its pass never resting on Feature
+        for c in ["full", "feature"] {
+            assert!(options("sweep", &args(&["--check", c])).is_err(), "{c}");
+            assert!(options("gate", &args(&["--check", c])).is_err(), "{c}");
+        }
+        assert_eq!(options("sweep", &[]).map(|o| o.check), Ok(Scope::Full));
+        assert_eq!(options("gate", &[]).map(|o| o.check), Ok(Scope::Full));
         assert!(options("run", &args(&["s=1", "s=2"])).is_err());
     }
 }
