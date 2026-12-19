@@ -1,9 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! SolidCraft's tests of chamfers between curved faces measured on the faces (row
 //! `PF3018`, batch B3; SolidCraft `crates/kernel-solidcore/src/blend.rs` at 3ca17ff6e4),
-//! restated on scx's blend. A distance along a curved face is the straight line from the edge
-//! to its foot: along a sphere the chord, a turn of `2 asin(d / 2R)` about its centre (row
-//! `PF2094`). Each truth is the volume taken off, `pi` times `∮ r² dx` round the section in
+//! restated on scx's blend. A distance along a curved face runs from the edge to its foot along
+//! the face's section (Brett's ruling D59, row `PF5783`): along a sphere the arc, a turn of
+//! `d / R` about its centre. SolidCraft's tests (and the pin, row `PF2094`) measure the
+//! straight line, the chord, a turn of `2 asin(d / 2R)`: their expected volumes differ from
+//! these by the arc's few millionths (docs/12 `chamfer-section-chord-setback`). Each truth is
+//! the volume taken off, `pi` times `∮ r² dx` round the section in
 //! the meridian half-plane (Green's theorem, Pappus), the arcs by Simpson's rule in 200 000
 //! steps as SolidCraft's test computes them.
 //!
@@ -141,9 +144,9 @@ fn pin_removed(on_cylinder: [f64; 2], on_sphere: [f64; 2]) -> f64 {
     (PI * loop_integral).abs()
 }
 
-/// The sphere's foot the chord `d` from the rim.
+/// The sphere's foot `d` along it from the rim (ruling D59): `d / 3` rad round.
 fn sphere_foot(d: f64) -> [f64; 2] {
-    let a = fmath::atan2(2.0, 5_f64.sqrt()) - 2.0 * fmath::asin(d / 6.0);
+    let a = fmath::atan2(2.0, 5_f64.sqrt()) - d / 3.0;
     [2.0 + 3.0 * fmath::cos(a), 3.0 * fmath::sin(a)]
 }
 
@@ -163,8 +166,8 @@ fn taken(pin: &Brep, out: &Brep) -> f64 {
 }
 
 /// SolidCraft `blend.rs::an_equal_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_along_both_faces`:
-/// 0.3 along the cylinder and the chord 0.3 on the sphere take 0.4315941 off the pin (where
-/// planar offsets took 0.5731503); 0.1 takes its own closed form.
+/// 0.3 along the cylinder and 0.3 of arc on the sphere take 0.4314074 off the pin (SolidCraft's
+/// chord 0.3 took 0.4315941, planar offsets 0.5731503); 0.1 takes its own closed form.
 #[test]
 fn an_equal_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_along_both_faces() {
     let pin = sphere_ended_pin();
@@ -177,12 +180,12 @@ fn an_equal_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_along_both_faces(
         full_clean(&out, &format!("{d}"));
     }
     let want = pin_removed([END - 0.3, 2.0], sphere_foot(0.3));
-    assert!((want - 0.4315941).abs() < 1e-6, "{want}");
+    assert!((want - 0.4314074).abs() < 1e-6, "{want}");
 }
 
 /// SolidCraft `blend.rs::a_distance_and_angle_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_on_the_faces`:
 /// 0.3 along the cylinder, the line at 30 degrees to it (meeting the sphere at x 4.4824),
-/// takes 0.5839245; the distance on the sphere (the chord 0.3) with the angle to the
+/// takes 0.5839245; the distance on the sphere (0.3 of arc, ruling D59) with the angle to the
 /// sphere's tangent there takes its own section's.
 #[test]
 fn a_distance_and_angle_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_on_the_faces() {
@@ -191,8 +194,8 @@ fn a_distance_and_angle_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_on_th
     let angle = 30_f64.to_radians();
     let on_cylinder = pin_removed([END - 0.3, 2.0], sphere_foot_of_slope(END - 0.3, angle));
     assert!((on_cylinder - 0.5839245).abs() < 1e-6, "{on_cylinder}");
-    let a = fmath::atan2(2.0, 5_f64.sqrt()) - 2.0 * fmath::asin(0.05);
-    let foot = [2.0 + 3.0 * fmath::cos(a), 3.0 * fmath::sin(a)];
+    let foot = sphere_foot(0.3);
+    let a = fmath::atan2(2.0, 5_f64.sqrt()) - 0.1;
     // the line leaves the sphere's tangent at the foot back towards the edge, turned in by
     // the angle, up to the cylinder's r = 2
     let run = (2.0 - foot[1]) / fmath::cos(a + angle);
@@ -223,8 +226,8 @@ fn a_distance_and_angle_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_on_th
 ///
 /// The result names the rim, chamfered at other sizes than asked (row `PF4823`): its
 /// `ChamferOnStraightSection` warning gives the asked sizes and the built ones measured the
-/// same way, the chord from the edge to the sphere's foot and the chamfer's angle to the
-/// sphere's tangent there (towards the edge).
+/// same way, the arc from the edge to the sphere's foot (ruling D59) and the chamfer's angle
+/// to the sphere's tangent there (towards the edge).
 #[test]
 fn a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section() {
     let pin = sphere_ended_pin();
@@ -256,10 +259,11 @@ fn a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_sect
         let got = before - vol(out);
         assert!((got - want).abs() < 1e-6, "{what}: took {got} of {want}");
         full_clean(out, &what);
-        // the sizes built: the chord from the rim (END, 2) to the sphere's foot, and the line
-        // to the cylinder's foot (x, 2) against the sphere's tangent towards the rim
-        let built_d = fmath::hypot(on_sphere[0] - END, on_sphere[1] - 2.0);
+        // the sizes built: the arc round the sphere (radius 3) from the rim (END, 2) to the
+        // sphere's foot, and the line to the cylinder's foot (x, 2) against the sphere's
+        // tangent towards the rim
         let phi = fmath::atan2(on_sphere[1], on_sphere[0] - 2.0);
+        let built_d = 3.0 * (fmath::atan2(2.0, 5_f64.sqrt()) - phi);
         let (sp, cp) = fmath::sin_cos(phi);
         let line = [x - on_sphere[0], 2.0 - on_sphere[1]];
         let built_a = fmath::atan2(-(line[0] * cp + line[1] * sp), -line[0] * sp + line[1] * cp);
@@ -306,8 +310,8 @@ fn a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_sect
 }
 
 /// SolidCraft `blend.rs::a_two_distance_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_on_the_faces`:
-/// 0.3 on the cylinder and 0.2 on the sphere, each the straight line from the edge to its
-/// foot, and the other way round.
+/// 0.3 on the cylinder and 0.2 on the sphere, each from the edge to its foot along its face
+/// (ruling D59), and the other way round.
 #[test]
 fn a_two_distance_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_on_the_faces() {
     let pin = sphere_ended_pin();
@@ -327,7 +331,7 @@ fn a_two_distance_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_on_the_face
 
 /// SolidCraft `blend.rs::an_equal_chamfer_of_a_plane_meeting_a_sphere_is_measured_along_both_faces`:
 /// a sphere of radius 3 cut flat at z = 2, the flat's rim chamfered 0.3 along the plane and
-/// the chord 0.3 on the sphere; the section is the plane's foot, the sphere's foot and the
+/// 0.3 of arc on the sphere (ruling D59); the section is the plane's foot, the sphere's foot and the
 /// arc between it and the rim, `pi ∫ r² dz` round it. And 0.1.
 #[test]
 fn an_equal_chamfer_of_a_plane_meeting_a_sphere_is_measured_along_both_faces() {
@@ -343,7 +347,7 @@ fn an_equal_chamfer_of_a_plane_meeting_a_sphere_is_measured_along_both_faces() {
         false,
     );
     for d in [0.3, 0.1] {
-        let turn = 2.0 * fmath::asin(d / 6.0);
+        let turn = d / 3.0;
         let a = top - turn;
         let foot = [3.0 * fmath::cos(a), 3.0 * fmath::sin(a)];
         let chord = (rim - d, 2.0);
@@ -372,7 +376,7 @@ fn an_equal_chamfer_of_a_plane_meeting_a_sphere_is_measured_along_both_faces() {
 
 /// SolidCraft `blend.rs::an_equal_chamfer_of_a_sphere_meeting_a_sphere_is_measured_along_both_faces`:
 /// the lens where two balls overlap (radius 3 about the origin, 2.5 about (4, 0, 0), turned
-/// about x), its rim chamfered by the chord `d` on both spheres; `pi ∫ r² dx` round the
+/// about x), its rim chamfered `d` of arc on both spheres (ruling D59); `pi ∫ r² dx` round the
 /// section (the rim, each sphere's arc to its foot, the chord between the feet).
 #[test]
 fn an_equal_chamfer_of_a_sphere_meeting_a_sphere_is_measured_along_both_faces() {
@@ -406,10 +410,7 @@ fn an_equal_chamfer_of_a_sphere_meeting_a_sphere_is_measured_along_both_faces() 
     let (s, c) = fmath::sin_cos(1.0);
     let rim = edge_at(&lens, p3(rim_x, rim_r * s, rim_r * c));
     for d in [0.3, 0.1] {
-        let (a1, a2) = (
-            phi1 - 2.0 * fmath::asin(d / (2.0 * r1)),
-            phi2 + 2.0 * fmath::asin(d / (2.0 * r2)),
-        );
+        let (a1, a2) = (phi1 - d / r1, phi2 + d / r2);
         let f1 = [r1 * fmath::cos(a1), r1 * fmath::sin(a1)];
         let f2 = [gap + r2 * fmath::cos(a2), r2 * fmath::sin(a2)];
         let chord = (f1[1] * f1[1] + f1[1] * f2[1] + f2[1] * f2[1]) / 3.0 * (f2[0] - f1[0]);

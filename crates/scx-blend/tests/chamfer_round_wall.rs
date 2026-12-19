@@ -168,9 +168,11 @@ impl RoundWall {
     }
 
     /// What a chamfer `d` of the edge adds, by Pappus about z: the triangle of the edge and
-    /// the two feet, less the wall's circular segment between the edge and the foot on it.
+    /// the two feet, less the wall's circular segment between the edge and the foot on it. The
+    /// wall's foot is `d` round its circle from the edge (Brett's ruling D59, row `PF5783`; the
+    /// pin's test takes the chord, `2 asin(d / 2 tube)`).
     fn chamfer_adds(self, d: f64) -> f64 {
-        let turn = 2.0 * fmath::asin(d / (2.0 * self.tube));
+        let turn = d / self.tube;
         let foot = self.edge_angle() + turn;
         let (x, z) = (
             self.major + self.tube * fmath::cos(foot),
@@ -321,7 +323,8 @@ fn a_chamfer_by_sides_or_along_a_lying_cylinder_wider_than_the_wall_is_refused()
         let made = run(&lying, &chamfer(edge.clone(), Chamfer::Equal(mm(d))))
             .unwrap_or_else(|e| panic!("cylinder, {d}: {e:?}"));
         solid(&made);
-        let turn = 2.0 * fmath::asin(d / 6.0);
+        // the cylinder's foot `d` round it (ruling D59; the pin's chord turns `2 asin(d / 6)`)
+        let turn = d / 3.0;
         let want = 70.0 * (0.5 * d * 3.0 * fmath::sin(turn) - 4.5 * (turn - fmath::sin(turn)));
         let added = vol(&made) - before;
         assert!(rel(added, want) < 1e-7, "cylinder, {d}: {added} vs {want}");

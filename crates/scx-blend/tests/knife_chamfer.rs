@@ -3,8 +3,9 @@
 //! #2793 and #33301; the fillets corpus's `851-chamfer-knife-edge-tip-*`; row PF5657). The
 //! part is a plate whose corner a circle of radius `R` about `(TIP, -R)` cuts, so its wall
 //! runs out tangent into the back face `y = 0` at the tip, extruded `H`. The faces fold back
-//! on each other along the edge, so there is no wedge. Each distance is the straight line from
-//! the edge to its foot on its face, in the plane square to the edge, as on any other edge:
+//! on each other along the edge, so there is no wedge. Each distance runs from the edge to its
+//! foot along its face, in the plane square to the edge, as on any other edge (Brett's ruling
+//! D59, row `PF5783`; the pin measures the straight line, docs/12 `chamfer-section-chord-setback`):
 //! the chamfer is the line between the feet, built on the offsets that stand off both faces
 //! there. An angle or a chord width has no wedge to be read at and stays refused, and a
 //! distance with no foot on its face is refused as a chamfer that runs through it.
@@ -102,16 +103,25 @@ fn before() -> f64 {
 }
 
 /// What the chamfer of `on_back` along the back face and `on_wall` round the wall takes off,
-/// each the straight line from the tip to its foot on its face in the plane square to the
-/// edge: the back face's foot is `on_back` from the tip; the wall's is the chord `on_wall` of
-/// its circle, `phi = 2 asin(on_wall / 2R)` round from the tip, so `on_wall^2 / 2R` below the
-/// back face. The chamfer takes the triangle tip, back foot, wall foot
-/// (`on_back on_wall^2 / 4R`) less the wall's circular segment `R^2 (phi - sin phi) / 2`
-/// between the tip and its foot, over the height.
+/// each from the tip to its foot along its face in the plane square to the edge (ruling D59):
+/// the back face's foot is `on_back` from the tip; the wall's is `phi = on_wall / R` round its
+/// circle from the tip, so `R (1 - cos phi)` below the back face. The chamfer takes the
+/// triangle tip, back foot, wall foot (`on_back R (1 - cos phi) / 2`) less the wall's circular
+/// segment `R^2 (phi - sin phi) / 2` between the tip and its foot, over the height.
 fn removed(on_back: f64, on_wall: f64) -> f64 {
-    let phi = 2.0 * fmath::asin(on_wall / (2.0 * R));
-    let triangle = on_back * on_wall * on_wall / (4.0 * R);
+    removed_at(on_back, on_wall / R)
+}
+
+/// [`removed`] with the wall's foot `phi` round its circle from the tip.
+fn removed_at(on_back: f64, phi: f64) -> f64 {
+    let triangle = 0.5 * on_back * R * (1.0 - fmath::cos(phi));
     (triangle - 0.5 * R * R * (phi - fmath::sin(phi))) * H
+}
+
+/// What the pin's chamfer takes off: the wall's foot the chord `on_wall` from the tip,
+/// `2 asin(on_wall / 2R)` round.
+fn pin_removed(on_back: f64, on_wall: f64) -> f64 {
+    removed_at(on_back, 2.0 * fmath::asin(on_wall / (2.0 * R)))
 }
 
 fn assert_near(v: f64, want: f64, rel: f64, what: &str) {
@@ -132,15 +142,15 @@ fn back_and_wall(b: &Brep) -> (FaceId, FaceId) {
 
 /// The pin's `equal_distances_are_along_each_face_from_the_tip`: equal distances `d` are `d`
 /// along each face from the tip, not the contacts of the ball of radius `d` (which put the
-/// back face's foot `sqrt(84 d)` from the tip: 13 for 2). The rig's values (the closed form
-/// to 1e-8): 9590.759395 at 2 (`851-chamfer-knife-edge-tip-2-*`), 9581.494716 at 5
-/// (`-tip-5`); built at 0.5, 2, 5 and 20 to 1e-9 of the closed form, the part's six faces
-/// and the chamfer's.
+/// back face's foot `sqrt(84 d)` from the tip: 13 for 2). The rig's values, the pin's chord
+/// (its closed form to 1e-8): 9590.759395 at 2 (`851-chamfer-knife-edge-tip-2-*`),
+/// 9581.494716 at 5 (`-tip-5`); D59's 9590.759754 and 9581.529590. Built at 0.5, 2, 5 and 20
+/// to 1e-9 of D59's closed form, the part's six faces and the chamfer's.
 #[test]
 fn equal_distances_are_along_each_face_from_the_tip() {
     assert!((before() - 9_591.394_099_417_254).abs() < 1e-8);
-    assert!((before() - removed(2.0, 2.0) - 9_590.759_395_004_457).abs() < 1e-8);
-    assert!((before() - removed(5.0, 5.0) - 9_581.494_715_888_106).abs() < 1e-8);
+    assert!((before() - pin_removed(2.0, 2.0) - 9_590.759_395_004_457).abs() < 1e-8);
+    assert!((before() - pin_removed(5.0, 5.0) - 9_581.494_715_888_106).abs() < 1e-8);
     for d in [0.5, 2.0, 5.0, 20.0] {
         let (v, faces) = chamfer(d).unwrap_or_else(|e| panic!("d {d}: {e}"));
         assert_near(v, before() - removed(d, d), 1e-9, &format!("d {d}"));
@@ -257,9 +267,9 @@ fn through(refused: &InsertError) -> Option<(EdgeId, FaceId)> {
 }
 
 /// The pin's `a_distance_past_the_walls_end_is_refused_naming_the_wall`: the wall is a
-/// quarter of the circle, so its far end, `(TIP - R, -R)`, is `R sqrt 2 = 29.70` from the tip
-/// in a straight line: no distance round it reaches farther, and a longer one (29.71, 42.5
-/// past the circle's diameter, and the row's 100) has no foot on the wall. Refused as a
+/// quarter of the circle, so its far end, `(TIP - R, -R)`, is `R pi / 2 = 32.99` from the tip
+/// along it (ruling D59): no distance round it reaches farther, and a longer one (33, 65.98
+/// past half the circle, and the row's 100) has no foot on the wall. Refused as a
 /// chamfer that runs through that face (the pin's `NoRoom(RailLeavesFace)` naming the wall),
 /// naming the edge and the wall; no other size is built in its place. 200 is past both faces
 /// (the back face is `TIP` long): refused naming one of them. One a little shorter than the
@@ -269,8 +279,8 @@ fn a_distance_past_the_wall_s_end_is_refused_naming_the_wall() {
     let b = part();
     let e = knife(&b);
     let (back, wall) = back_and_wall(&b);
-    let reach = R * core::f64::consts::SQRT_2;
-    for d in [reach + 0.01, 42.5, 100.0] {
+    let reach = R * core::f64::consts::FRAC_PI_2;
+    for d in [reach + 0.01, 65.98, 100.0] {
         let refused = chamfer(d).expect_err("refused");
         assert_eq!(through(&refused), Some((e, wall)), "d {d}: {refused:?}");
     }

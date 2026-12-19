@@ -123,20 +123,27 @@ fn split_disc_rim_chamfered(both: bool) -> Brep {
 /// #26203 (`a_split_disc_edge_blend_runs_past_the_rim_cones_at_its_ends`): a chamfer or round
 /// on either straight edge, at x = -25 and at x = 25, takes off the pin test's closed form to
 /// 1e-8 mm^3 and leaves one solid. The round rolls on the plane and the cylinder at the edge:
-/// the spine at `d` from both, the rails its feet, the arc about it. The chamfer's feet are the
-/// straight distance `d` from the edge on each face (row `PF2094`, the pin's #25592, whose
-/// test's closed forms moved with it): `(25 - d, 0)` on the plane and the chord `d` round the
-/// cylinder, a turn of `2 asin(d / 50)`; it cuts the chord between them.
+/// the spine at `d` from both, the rails its feet, the arc about it. The chamfer's feet are `d`
+/// from the edge along each face (Brett's ruling D59, row `PF5783`): `(25 - d, 0)` on the plane
+/// and `d` round the cylinder, a turn of `d / 25`; it cuts the chord between them. The pin's
+/// feet are the straight `d` (a turn of `2 asin(d / 50)`, docs/12
+/// `chamfer-section-chord-setback`): its test's 0.7326059187, 0.6631040635, 1.1496301052,
+/// 19.4128554116 and 18.5749224519. Each slice square to the edge through the cones takes the
+/// disc of the slice's radius beyond the chamfer's line in the half `y >= 0`; integrated over
+/// the height that gives the pin's figures to 1e-10 at 0.4 and 0.5 and the ones below. At 2,
+/// past the cones onto the top and bottom faces, the move from the pin's figure is the same
+/// integral's, the two lines differing only next to the cylinder (0.0053560961 and
+/// 0.0051786595 less).
 #[test]
 fn a_split_disc_edge_blend_runs_past_the_rim_cones_at_its_ends() {
     let mut failed = Vec::new();
     for x in [-25.0, 25.0] {
         for (both, chamfer, d, removed) in [
-            (false, true, 0.4, 0.732_605_918_7),
-            (true, true, 0.4, 0.663_104_063_5),
-            (false, true, 0.5, 1.149_630_105_2),
-            (false, true, 2.0, 19.412_855_411_6),
-            (true, true, 2.0, 18.574_922_451_9),
+            (false, true, 0.4, 0.732_598_062_9),
+            (true, true, 0.4, 0.663_096_952_6),
+            (false, true, 0.5, 1.149_610_818_2),
+            (false, true, 2.0, 19.407_499_315_5),
+            (true, true, 2.0, 18.569_743_792_4),
             (true, false, 0.4, 0.288_027_579_4),
             (false, false, 0.5, 0.504_564_681_1),
             (false, false, 2.0, 9.243_631_012_4),

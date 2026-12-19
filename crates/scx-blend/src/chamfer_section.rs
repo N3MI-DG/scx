@@ -1,19 +1,22 @@
 // Written for solidcorex. Apache-2.0.
 //! A chamfer's offsets on faces that bend in the section (row `PF2094`, the pin's #25592,
 //! `blend/chamfer_section.rs`): the offsets `r_1`, `r_2` whose point has its feet at the asked
-//! setbacks, each the straight line from the edge to its foot on the face's own curve, in the
-//! plane square to the edge.
+//! setbacks, each measured from the edge along the face's own curve, in the plane square to
+//! the edge (ruling D59).
 //!
 //! [`crate::size`] reads a chamfer's sizes on two straight sections (the supports' tangent
 //! lines), so a face that bends in the plane square to the edge (a sphere meeting a cylinder,
 //! a cylinder meeting a plane along its axis) puts the feet of those offsets at the wrong
 //! distances. Here each support is the circle of its normal curvature at the edge, which is
 //! the section itself only where the section is a circle or a line (the caller decides that,
-//! `crate::trace`'s chain pass, from the supports' exact class). A setback is the straight
-//! distance from the edge to its foot (a chord of the circle: the foot is
-//! `2 asin(kappa d / 2) / kappa` of arc round from the edge), as a drawing dimensions it, and
-//! an angle is the angle between the chamfer's line and the tangent of the face the distance
-//! is on, at that distance's foot. The feet are `F_i = C_i(s_i)` with the offsets' point
+//! `crate::trace`'s chain pass, from the supports' exact class). A setback is the distance
+//! from the edge to its foot along the face's section (Brett's ruling D59, row `PF5783`: the
+//! foot is `d` of arc round the circle from the edge, as a chamfer held from the edge measures
+//! it on any face, `scx_surface::blend::Size::Chords`; on a straight face the straight
+//! distance). The pin measures it as the straight line from the edge (a chord of the circle,
+//! `2 asin(kappa d / 2) / kappa` of arc round), docs/12 `chamfer-section-chord-setback`. An
+//! angle is the angle between the chamfer's line and the tangent of the face the distance is
+//! on, at that distance's foot. The feet are `F_i = C_i(s_i)` with the offsets' point
 //! `P = F_i + r_i m_i(s_i)`, `m_i` the circle's normal towards its centre: two equations for
 //! two offsets, solved exactly.
 //!
@@ -49,9 +52,9 @@ pub(crate) const STRAIGHT: f64 = 1e-12;
 /// A chamfer's size in the section, the first along support 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Asked {
-    /// The straight distances from the edge to the feet on supports 1 and 2.
+    /// The distances from the edge to the feet along supports 1 and 2 (ruling D59).
     Distances([f64; 2]),
-    /// The straight distance to the foot on support 1, and the chamfer's angle (radians) to
+    /// The distance to the foot along support 1, and the chamfer's angle (radians) to
     /// support 1's tangent there.
     DistanceAngle { distance: f64, angle: f64 },
 }
@@ -108,17 +111,13 @@ impl Support {
         self.m * c - self.t * sn
     }
 
-    /// The arc length along the face to the point the straight distance `d` from the edge (a
-    /// chord `d` of its circle), or `None` where the circle is not `d` across (`|kappa| d > 2`).
+    /// The arc length along the face to the foot of the setback `d`: `d` itself, the distance
+    /// along the face's section from the edge (ruling D59, row `PF5783`), or `None` where that
+    /// runs past half the face's circle (`|kappa| d > pi`: past the point farthest from the
+    /// edge, the foot would come back towards it).
     fn arc_at(&self, d: f64) -> Option<f64> {
-        let k = self.kappa;
-        if k.abs() < STRAIGHT {
-            return Some(d);
-        }
-        let half = 0.5 * k * d;
-        // at the diameter itself `half` may round a few ulps past 1
-        (half.abs() <= 1.0 + 4.0 * f64::EPSILON)
-            .then(|| 2.0 * fmath::asin(half.clamp(-1.0, 1.0)) / k)
+        // at half the circle itself the product may round a few ulps past pi
+        (self.kappa.abs() * d <= core::f64::consts::PI * (1.0 + 4.0 * f64::EPSILON)).then_some(d)
     }
 
     /// The arc length of the point `p` on the face's circle (from the edge), or `None` where
@@ -141,9 +140,9 @@ impl Support {
         self.inward(s) * sa - self.tangent(s) * ca
     }
 
-    /// Whether the line from `p`, on the other face, to the foot the straight distance `d` from
-    /// the edge runs through this face, which bends away from that one: the foot lies past the
-    /// last point of the face seen from `p`, or the face's circle is not `d` across.
+    /// Whether the line from `p`, on the other face, to the foot `d` along this face from the
+    /// edge runs through this face, which bends away from that one: the foot lies past the
+    /// last point of the face seen from `p`, or `d` runs past half the face's circle.
     fn cuts(&self, p: Vec2, d: f64) -> bool {
         self.arc_at(d).is_none_or(|s| {
             // `inward` is towards the other face, out of this one
@@ -254,7 +253,7 @@ fn ray_meets(b: &Support, from: Vec2, dir: Vec2) -> Option<f64> {
 /// `(0, pi)`) that bend towards the other face by `kappa` (1/length, per support), the first
 /// size along support 1 (module docs). The caller has read the sizes positive and finite.
 pub(crate) fn offsets(wedge: f64, kappa: [f64; 2], asked: Asked) -> Section {
-    const LONGER_THAN_ACROSS: &str = "a setback is longer than the face's curve is across";
+    const PAST_HALF_ITS_CIRCLE: &str = "a setback runs past half the face's circle";
     if !(wedge.is_finite() && wedge > 0.0 && wedge < core::f64::consts::PI) {
         return Section::NoChamfer("the wedge is not between 0 and pi");
     }
@@ -262,11 +261,11 @@ pub(crate) fn offsets(wedge: f64, kappa: [f64; 2], asked: Asked) -> Section {
     let (fa, fb) = match asked {
         Asked::Distances([da, db]) => match (a.arc_at(da), b.arc_at(db)) {
             (Some(fa), Some(fb)) => (fa, fb),
-            _ => return Section::NoChamfer(LONGER_THAN_ACROSS),
+            _ => return Section::NoChamfer(PAST_HALF_ITS_CIRCLE),
         },
         Asked::DistanceAngle { distance, angle } => {
             let Some(fa) = a.arc_at(distance) else {
-                return Section::NoChamfer(LONGER_THAN_ACROSS);
+                return Section::NoChamfer(PAST_HALF_ITS_CIRCLE);
             };
             let Some(fb) = ray_meets(&b, a.point(fa), a.leaving(fa, angle)) else {
                 return Section::NoChamfer("the chamfer's line does not meet the other face");
@@ -283,12 +282,12 @@ pub(crate) fn offsets(wedge: f64, kappa: [f64; 2], asked: Asked) -> Section {
 /// The offsets of a knife edge's chamfer of distances `[d_1, d_2]` (the first along support
 /// 1), whose faces are tangent along the edge and fold back on each other (no wedge), each
 /// bending towards the other by `kappa` (1/length, per support; they differ, or the faces would
-/// not part): the pin's `chamfer_section::knife` (#33301). Each distance is the straight line
-/// from the edge to its foot on its face, as on any other edge, so the chamfer is the line
+/// not part): the pin's `chamfer_section::knife` (#33301). Each distance runs from the edge to
+/// its foot along its face, as on any other edge (ruling D59), so the chamfer is the line
 /// between those feet; the offsets are those of the point that stands off both faces' curves
 /// at the feet (as [`offsets`]).
 ///
-/// [`Section::NoChamfer`] where a face's circle is not that far across, or where the point does
+/// [`Section::NoChamfer`] where a distance runs past half its face's circle, or where the point does
 /// not stand off both faces on their material side (an offset not positive: the feet cross).
 /// There is no straight section to measure the size on instead: the caller refuses it. The
 /// caller has read the distances positive and finite.
@@ -297,7 +296,7 @@ pub(crate) fn knife(kappa: [f64; 2], distances: [f64; 2]) -> Section {
     let [a, b] = supports(0.0, kappa);
     let [da, db] = distances;
     let (Some(fa), Some(fb)) = (a.arc_at(da), b.arc_at(db)) else {
-        return Section::NoChamfer("a setback is longer than the face's curve is across");
+        return Section::NoChamfer("a setback runs past half the face's circle");
     };
     match stand_off(&a, &b, fa, fb) {
         Ok([ra, rb]) if ra.is_finite() && rb.is_finite() && ra > 0.0 && rb > 0.0 => {
@@ -332,7 +331,7 @@ pub(crate) fn knife(kappa: [f64; 2], distances: [f64; 2]) -> Section {
 /// a round, distances whose feet cross ([`knife`]), or faces that do not part to second order
 /// (the pin's `ChamferSizeInvalid`); [`SizeError::NotPositive`] and [`SizeError::NotAlong`]
 /// for distances not positive or along neither face; [`SizeError::ChamferThroughFace`] naming
-/// the face a distance has no foot on, longer than its circle is across or past its end (the
+/// the face a distance has no foot on, past half its circle or past its end (the
 /// pin's `larger_than_face`, `NoRoom(RailLeavesFace)`); [`TraceError::NotTwoFaces`] and
 /// [`TraceError::NoFoot`] where a face or its curvature does not read; and the budget's and
 /// stop's causes.
@@ -472,7 +471,7 @@ pub(crate) fn knife_at(
 fn blocked_by(wedge: f64, kappa: [f64; 2], asked: Asked) -> Option<usize> {
     let [a, b] = &supports(wedge, kappa);
     let bends_away = |f: &Support| f.kappa < -STRAIGHT;
-    // the foot of the setback `d`; none on a face that bends away is farther than across it
+    // the foot of the setback `d`; none on a face that bends away is past half its circle
     let foot = |f: &Support, d: f64| {
         let across = || bends_away(f).then(|| core::f64::consts::PI / f.kappa.abs());
         Some(f.point(f.arc_at(d).or_else(across)?))
@@ -668,16 +667,17 @@ impl Exact {
         // the straight section's point stands `r_1` off support 1's tangent at its foot
         let near = flat + a.m * r[0];
         let p = offsets_meet([(&a, r[0]), (&b, r[1])], near)?;
-        let sa = a.arc_of(p)?;
-        let (fa, fb) = (a.point(sa), b.point(b.arc_of(p)?));
+        let (sa, sb) = (a.arc_of(p)?, b.arc_of(p)?);
+        let (fa, fb) = (a.point(sa), b.point(sb));
         Some(match self.asked {
-            Asked::Distances(_) => Asked::Distances([fa.length(), fb.length()]),
+            // measured along the faces from the edge, as asked (ruling D59)
+            Asked::Distances(_) => Asked::Distances([sa, sb]),
             Asked::DistanceAngle { .. } => {
                 let along = fb - fa;
                 // the angle `leaving` turns from the tangent back towards the edge
                 let angle = fmath::atan2(along.dot(a.inward(sa)), -along.dot(a.tangent(sa)));
                 Asked::DistanceAngle {
-                    distance: fa.length(),
+                    distance: sa,
                     angle,
                 }
             }
@@ -1121,14 +1121,16 @@ mod tests {
         }
     }
 
-    /// The pin's `a_knife_edge_s_feet_are_the_asked_distances_along_its_faces` (#33301): the
-    /// half-round groove's knife edge, a wall (straight) and the groove of radius 5 that meets
-    /// it tangentially, bending away from it, chamfered 3 on each. The wall's foot is 3 down
-    /// it; the groove's is the chord 3 round it, `2 asin(3 / 10)` about its axis, so
-    /// `(3 sqrt(91) / 10, 9 / 10)` from the edge. The chamfer is the line between them,
-    /// `sqrt(18 - 1.8 sqrt(91))` long, and its offsets stand off both faces there:
-    /// `r_b = (3 - 3 sqrt(91) / 10) / (3 sqrt(91) / 50)` along the groove's normal (away from
-    /// its axis), `r_a = 9 / 10 - (41 / 50) r_b` off the wall. Not the ball of radius 3 that
+    /// The pin's `a_knife_edge_s_feet_are_the_asked_distances_along_its_faces` (#33301), each
+    /// distance along its face (ruling D59): the half-round groove's knife edge, a wall
+    /// (straight) and the groove of radius 5 that meets it tangentially, bending away from it,
+    /// chamfered 3 on each. The wall's foot is 3 down it; the groove's is 3 of arc round it,
+    /// `0.6` rad about its axis, so `(5 sin 0.6, 5 (1 - cos 0.6))` from the edge, the chord
+    /// `10 sin 0.3` from it. The chamfer is the line between them, and its offsets stand off
+    /// both faces there: the point `(3, r_a)` is `r_b` out along the groove's normal at its
+    /// foot, `(sin 0.6, -cos 0.6)` (away from its axis), so `r_b = 3 / sin 0.6 - 5` and
+    /// `r_a = 5 (1 - cos 0.6) - r_b cos 0.6`. (The pin's straight 3 puts the groove's foot
+    /// `2 asin(3 / 10)` round, `(3 sqrt(91) / 10, 9 / 10)`.) Not the ball of radius 3 that
     /// touches both (its contact on the wall is `sqrt(60) = 7.75` down).
     #[test]
     fn a_knife_edge_s_feet_are_the_asked_distances_along_its_faces() {
@@ -1141,19 +1143,20 @@ mod tests {
         else {
             panic!("no chamfer");
         };
-        let root = 91.0_f64.sqrt();
-        let want_b = (3.0 - 0.3 * root) / (0.06 * root);
+        let (s6, c6) = fmath::sin_cos(0.6);
+        let want_b = 3.0 / s6 - 5.0;
         assert!(close(rb, want_b), "{rb} vs {want_b}");
-        assert!(close(ra, 0.9 - 0.82 * want_b), "{ra}");
+        assert!(close(ra, 5.0 * (1.0 - c6) - want_b * c6), "{ra}");
         assert!(
-            close(setbacks[0], 3.0) && close(setbacks[1], 3.0),
+            close(setbacks[0], 3.0) && close(setbacks[1], 10.0 * fmath::sin(0.3)),
             "{setbacks:?}"
         );
         assert!(close(pa.x, 3.0) && pa.y.abs() < 1e-15, "{pa:?}");
-        // the groove bends away from the wall, so its foot is 0.9 off the wall's line
-        assert!(close(pb.x, 0.3 * root) && close(pb.y, 0.9), "{pb:?}");
-        let chord = pb - pa;
-        assert!(close(chord.dot(chord), 18.0 - 1.8 * root));
+        // the groove bends away from the wall, so its foot is 5 (1 - cos 0.6) off the wall's line
+        assert!(
+            close(pb.x, 5.0 * s6) && close(pb.y, 5.0 * (1.0 - c6)),
+            "{pb:?}"
+        );
         // the faces in the other order give the offsets in the other order
         let Section::Fits {
             offsets: swapped, ..
@@ -1181,14 +1184,16 @@ mod tests {
         assert!(close(p.x, q.x) && close(p.y, q.y), "{p:?} {q:?}");
     }
 
-    /// The pin's `a_knife_edge_s_sizes_with_no_chamfer` (#33301): a distance past its face's
-    /// diameter has no foot, and distances that put the point behind a face are no chamfer
+    /// The pin's `a_knife_edge_s_sizes_with_no_chamfer` (#33301), each distance along its face
+    /// (ruling D59): a distance past half its face's circle (16 round the groove of radius 5,
+    /// past `5 pi`) has no foot, and distances that put the point behind a face are no chamfer
     /// either: at the edge the faces' normals are one line, so the point runs far off as the
-    /// feet part (2 down the wall and 4 round the groove put it 3.15 off the wall and -2.27
-    /// off the groove).
+    /// feet part (2 down the wall and 4 round the groove put it 3.06 off the wall and -2.21
+    /// off the groove; 3 down the wall and 10.5 round it, 6.75 and -1.52).
     #[test]
     fn a_knife_edge_s_sizes_with_no_chamfer() {
         let kappa = [0.0, -0.2];
+        assert!(matches!(knife(kappa, [3.0, 16.0]), Section::NoChamfer(_)));
         assert!(matches!(knife(kappa, [3.0, 10.5]), Section::NoChamfer(_)));
         // far down the wall and a hair round the groove: the groove's normal there crosses
         // the wall's line below the wall (its foot is behind the edge's tangent)
@@ -1236,10 +1241,12 @@ mod tests {
         assert!(close(q1, (d2 - c) / s) && close(q2, (1.0 - d2 * c) / s));
     }
 
-    /// The pin's `a_sphere_s_feet_are_the_asked_distance_from_the_edge`: on the sphere's
-    /// circle r 3 the chord 0.3 from the edge is `2 x 3 asin(0.3 / 6)` of arc round it.
+    /// The pin's `a_sphere_s_feet_are_the_asked_distance_from_the_edge`, the distance along
+    /// the face (ruling D59): on the sphere's circle r 3 the foot is 0.3 of arc round from the
+    /// edge, the chord `6 sin(0.05)` from it (the pin's foot is the chord 0.3,
+    /// `2 x 3 asin(0.3 / 6)` of arc round).
     #[test]
-    fn a_sphere_s_feet_are_the_asked_distance_from_the_edge() {
+    fn a_sphere_s_feet_are_the_asked_distance_along_it_from_the_edge() {
         // a cylinder r 2 with a spherical end r 3: they meet at 131.81 degrees inside
         let w = 2.3;
         let kappa = [0.0, 1.0 / 3.0];
@@ -1251,11 +1258,12 @@ mod tests {
         };
         let [ra, rb] = offsets;
         let [a, b] = supports(w, kappa);
-        let on_sphere = 6.0 * fmath::asin(0.3 / 6.0);
+        let on_sphere = 0.3;
         let foot = b.point(on_sphere);
-        assert!(close(foot.length(), 0.3));
+        let chord = 6.0 * fmath::sin(0.05);
+        assert!(close(foot.length(), chord));
         assert!(
-            close(setbacks[0], 0.3) && close(setbacks[1], 0.3),
+            close(setbacks[0], 0.3) && close(setbacks[1], chord),
             "{setbacks:?}"
         );
         let pa = a.point(0.3) + a.inward(0.3) * ra;
@@ -1290,8 +1298,9 @@ mod tests {
     /// A chamfer read on the straight section is built at the sizes the faces' curves give
     /// its offsets: on straight faces the asked ones; on the sphere-ended pin's rim (the
     /// sphere bending 1/3 towards the cylinder, wedge `acos(-2/3)`), 0.3 at 5 degrees along
-    /// the sphere is built at the chord to the sphere's foot of the point that stands off both
-    /// (row `PF4823`; SolidCraft's case in `tests/sc_curved_chamfers.rs`).
+    /// the sphere is built at the arc round the sphere (ruling D59) to the sphere's foot of the
+    /// point that stands off both, `6 asin(c / 6)` for its chord `c` (row `PF4823`;
+    /// SolidCraft's case in `tests/sc_curved_chamfers.rs`).
     #[test]
     fn a_straight_section_s_chamfer_is_built_at_its_curves_sizes() {
         let asked = Asked::DistanceAngle {
@@ -1337,11 +1346,8 @@ mod tests {
             .min_by(|x, y| (*x - flat).length().total_cmp(&(*y - flat).length()))
             .unwrap();
         let foot = centre + (p - centre) * (3.0 / (3.0 - r_s));
-        assert!(
-            (distance - foot.length()).abs() <= 1e-12,
-            "{distance} {}",
-            foot.length()
-        );
+        let round = 6.0 * fmath::asin(foot.length() / 6.0);
+        assert!((distance - round).abs() <= 1e-12, "{distance} {round}");
     }
 
     /// The pin's `a_slight_bend_keeps_its_rise`: 10 along a bend of 1e-10 rises
@@ -1359,8 +1365,8 @@ mod tests {
     /// `((0.1 - cos w) / sin w, (1 - 0.1 cos w) / sin w)`, the first -0.603 (0.1 <
     /// cos(0.3 pi) = 0.588: the point is past the first face). On a bored ball's rim (ball
     /// radius 5 bending towards the bore by 1/5, at a wedge of acos(2/5) to the straight bore),
-    /// 1 round the ball and 2 down the bore stand 0.188 inside the bore: `r_b` is negative and
-    /// each foot is still its point's nearest on its face's circle.
+    /// 1 round the ball (ruling D59: 0.2 rad) and 2 down the bore stand 0.189 inside the bore:
+    /// `r_b` is negative and each foot is still its point's nearest on its face's circle.
     #[test]
     fn an_offset_past_its_face_is_negative() {
         let w = 0.3 * PI;
@@ -1372,11 +1378,11 @@ mod tests {
         );
         assert!(r1 < 0.0);
         let [ra, rb] = fits(fmath::acos(0.4), [0.2, 0.0], Asked::Distances([1.0, 2.0]));
-        // the feet: the chord 1 round the circle of radius 5 from the rim (2, sqrt 21), and
-        // (2, sqrt 21 - 2) on the bore; the point is on the ball's radius through its foot at
-        // the bore foot's height: ra = 5 (1 - z_P / z_Q), rb = rho_Q (1 - ra / 5) - 2
+        // the feet: 1 of arc (0.2 rad) round the circle of radius 5 from the rim (2, sqrt 21),
+        // and (2, sqrt 21 - 2) on the bore; the point is on the ball's radius through its foot
+        // at the bore foot's height: ra = 5 (1 - z_P / z_Q), rb = rho_Q (1 - ra / 5) - 2
         let root21 = 21f64.sqrt();
-        let t = fmath::atan2(root21, 2.0) - 2.0 * fmath::asin(0.1);
+        let t = fmath::atan2(root21, 2.0) - 0.2;
         let (sin_t, cos_t) = fmath::sin_cos(t);
         let (rho_q, z_q) = (5.0 * cos_t, 5.0 * sin_t);
         let want_a = 5.0 * (1.0 - (root21 - 2.0) / z_q);
@@ -1389,13 +1395,14 @@ mod tests {
     }
 
     /// The pin's `sizes_with_no_chamfer_on_the_section_are_not_an_error` (less its chord
-    /// size, which scx has not), as of #33253: distances 3 and 1 at a bored ball's rim (as
-    /// above) stand off -1.855 from the ball and 3.845 from the bore, whose setbacks on the
-    /// straight section are 3.386 and -0.346, the second behind the edge; distances 2 and 0.1
-    /// at a wedge of 0.05 pi, the first face bending towards the second by 1/2 and the second
-    /// away from the first by 2, stand off -2.61 from the second face, past its circle's
-    /// centre 1/2 behind it (its foot is that circle's farthest point from the point); a
-    /// chord 3 on a circle of radius 1 is longer than it is across; a line at 0.5 rad off a
+    /// size, which scx has not), as of #33253, each distance along its face (ruling D59):
+    /// distances 3 and 1 at a bored ball's rim (as above) stand off -1.752 from the ball and
+    /// 3.723 from the bore, whose setbacks on the straight section are 3.298 and -0.287, the
+    /// second behind the edge; distances 2 and 0.1 at a wedge of 0.05 pi, the first face
+    /// bending towards the second by 1/2 and the second away from the first by 2, stand off
+    /// -2.68 from the second face, past its circle's centre 1/2 behind it (its foot is that
+    /// circle's farthest point from the point); 3.2 round a circle of radius 1 runs past half
+    /// of it (`pi`); a line at 0.5 rad off a
     /// face, beside a circle of radius 0.1 bending away (no point of it higher than 0.1),
     /// misses it; a wedge outside (0, pi) has no section.
     #[test]
@@ -1411,7 +1418,7 @@ mod tests {
             [0.5, -2.0],
             Asked::Distances([2.0, 0.1])
         )));
-        assert!(no(offsets(1.0, [0.0, 1.0], Asked::Distances([1.0, 3.0]))));
+        assert!(no(offsets(1.0, [0.0, 1.0], Asked::Distances([1.0, 3.2]))));
         assert!(no(offsets(
             0.5 * PI,
             [0.0, -10.0],
@@ -1424,24 +1431,26 @@ mod tests {
     }
 
     /// The pin's `a_face_that_bends_away_is_in_the_way_of_a_chamfer_past_its_tangent`
-    /// (#31445): a ring of tube radius 3 standing square on a plate (its section bends away
-    /// from the plate's normal line by 1/3) is in the way of a chamfer wider than 3, where the
-    /// line from the plate's foot, 6 from the tube's centre, touches the tube 60 degrees round,
-    /// its foot: short of the tube's top (3 sqrt(2) from the edge), past it and past the tube's
-    /// far side (6), whichever face the first size is along. Nothing is in the way of a
-    /// narrower one, or where no face bends away. From 5 out the tube is seen at up to
-    /// `asin(3 / 8)` = 22.02 degrees.
+    /// (#31445), each distance along its face (ruling D59): a ring of tube radius 3 standing
+    /// square on a plate (its section bends away from the plate's normal line by 1/3) is in the
+    /// way of an equal chamfer `d` wider than the root of `(d + 3) cos(d / 3) = 3`, 3.1961,
+    /// where the line from the plate's foot, `d + 3` from the tube's centre, touches the tube
+    /// at its foot `d / 3` rad round (the pin's straight `d` touches it at 3, 60 degrees
+    /// round): short of the tube's top, past it and past the tube's far side (`3 pi`),
+    /// whichever face the first size is along. Nothing is in the way of a narrower one, or
+    /// where no face bends away. From 5 out the tube is seen at up to `asin(3 / 8)` = 22.02
+    /// degrees.
     #[test]
     fn a_face_that_bends_away_is_in_the_way_of_a_chamfer_past_its_tangent() {
         let wedge = 0.5 * PI;
         let ring = -1.0 / 3.0;
         let on_plate = |asked| blocked_by(wedge, [0.0, ring], asked);
         let on_ring = |asked| blocked_by(wedge, [ring, 0.0], asked);
-        for d in [1.0, 2.0, 2.99] {
+        for d in [1.0, 2.0, 3.01, 3.19] {
             assert_eq!(on_plate(Asked::Distances([d, d])), None, "{d}");
             assert_eq!(on_ring(Asked::Distances([d, d])), None, "{d}");
         }
-        for d in [3.01, 4.2, 4.5, 5.0, 7.0] {
+        for d in [3.2, 4.2, 4.5, 5.0, 7.0, 9.5] {
             assert_eq!(on_plate(Asked::Distances([d, d])), Some(1), "{d}");
             assert_eq!(on_ring(Asked::Distances([d, d])), Some(0), "{d}");
         }
