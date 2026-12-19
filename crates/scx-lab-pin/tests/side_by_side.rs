@@ -84,7 +84,7 @@ fn seam_near_the_corner_is_built_by_scx_alone() {
     let s = case(
         "sphere_box_fillet",
         &[
-            ("cross", text("face_near_corner")),
+            ("angle", Value::Num(329.03624346792645)),
             ("blend", text("round")),
         ],
     );

@@ -8,6 +8,11 @@
 //! scx-lab-pin sweep CASE.rhai [--sweep NAME] [--mode M]       every grid point, JSON Lines,
 //!                                                             then a summary line
 //! scx-lab-pin gate CASE.rhai [--mode M]                       the points proposed for pinning
+//! scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA  the pin's recorded answers at every
+//!                                                             test point, rebuilt (PF5896)
+//! scx-lab-pin points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx]
+//!                        [--signature S] [--mode M] [--pin SHA]   a new test point, its
+//!                                                             expectation what scx does
 //! ```
 //!
 //! `M` is scx's proof mode, prove (the default) or sample. `C` is the scope scx's shown body is
@@ -34,7 +39,7 @@ use scx_lab::case::Value;
 use scx_lab::json::Json;
 use scx_lab::run::Scope;
 use scx_lab::{Mode, Point, sweep};
-use scx_lab_pin::{SideBySide, Standing, check_name, check_named, compare_point};
+use scx_lab_pin::{SideBySide, Standing, check_name, check_named, compare_point, points};
 
 struct Options {
     mode: Mode,
@@ -162,9 +167,85 @@ fn wall() -> f64 {
         .as_secs_f64()
 }
 
+/// `points refresh|add ...` (module docs): the test points file rewritten in place.
+fn points_cmd(rest: &[String]) -> Result<bool, String> {
+    use scx_lab::points::PointFile;
+    let usage = "usage: scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA | points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx] [--signature S] [--mode M] [--pin SHA]";
+    let [sub, case, file, args @ ..] = rest else {
+        return Err(usage.to_string());
+    };
+    let source = std::fs::read_to_string(case).map_err(|e| format!("{case}: {e}"))?;
+    let text = std::fs::read_to_string(file).ok();
+    let (mut sha, mut note, mut row, mut signature) = (None, None, None, None);
+    let mut mode = Mode::Sample;
+    let mut name = None;
+    let mut values = Point::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |what: &str| it.next().cloned().ok_or_else(|| format!("{what}: a value"));
+        match a.as_str() {
+            "--pin" => sha = Some(value("--pin")?),
+            "--note" => note = Some(value("--note")?),
+            "--row" => row = Some(value("--row")?),
+            "--signature" => signature = Some(value("--signature")?),
+            "--mode" => {
+                let m = value("--mode")?;
+                mode = Mode::named(&m).ok_or_else(|| format!("--mode: {m}"))?;
+            }
+            kv if kv.starts_with("--") => return Err(format!("no option {kv}")),
+            kv if sub == "add" && name.is_none() => name = Some(kv.to_string()),
+            kv if sub == "add" => {
+                let (k, v) = kv.split_once('=').ok_or_else(|| format!("not k=v: {kv}"))?;
+                let v = v
+                    .parse::<f64>()
+                    .map_or_else(|_| Value::Text(v.to_string()), Value::Num);
+                if values.insert(k.to_string(), v).is_some() {
+                    return Err(format!("{k} given twice"));
+                }
+            }
+            kv => return Err(format!("{kv}: not for refresh")),
+        }
+    }
+    match sub.as_str() {
+        "refresh" => {
+            let sha = sha.ok_or("refresh: --pin SHA, the pin commit the answers are taken at")?;
+            let text = text.ok_or_else(|| format!("{file}: not readable"))?;
+            let parsed = PointFile::parse(&text).map_err(|e| format!("{file}: {e}"))?;
+            let (out, lines) = points::refresh(&source, &parsed, &sha)?;
+            for l in lines {
+                println!("{l}");
+            }
+            std::fs::write(file, out.to_text()).map_err(|e| format!("{file}: {e}"))?;
+            Ok(true)
+        }
+        "add" => {
+            let name = name.ok_or(usage)?;
+            let mut parsed = match text {
+                Some(t) => PointFile::parse(&t).map_err(|e| format!("{file}: {e}"))?,
+                None => PointFile {
+                    pin_commit: sha.clone().ok_or("a new file needs --pin SHA")?,
+                    points: Vec::new(),
+                },
+            };
+            if sha.as_deref().is_some_and(|s| s != parsed.pin_commit) {
+                return Err("--pin differs from the file's pin commit: refresh the file first".to_string());
+            }
+            let note = note.ok_or("add: --note TEXT")?;
+            let p = points::add(&source, &mut parsed, &name, &note, row.as_deref(), signature.as_deref(), mode, &values)?;
+            std::fs::write(file, parsed.to_text()).map_err(|e| format!("{file}: {e}"))?;
+            println!("added {} (expect {})", p.name, p.expect.word());
+            Ok(true)
+        }
+        _ => Err(usage.to_string()),
+    }
+}
+
 fn main_() -> Result<bool, String> {
     wall();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("points") {
+        return points_cmd(args.get(1..).unwrap_or(&[]));
+    }
     let usage = "usage: scx-lab-pin run|sweep|gate CASE.rhai [k=v ...] [--mode prove|sample] [--check full|feature] [--sweep NAME] [--bodies] [--timing]";
     let (cmd, rest) = args.split_first().ok_or(usage)?;
     let (file, rest) = rest.split_first().ok_or(usage)?;
