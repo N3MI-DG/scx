@@ -116,6 +116,23 @@ pub struct App {
 pub const START_MODE: Mode = Mode::Sample;
 
 /// The values of `params` at their defaults.
+/// The release number the lab was built as (`SCX_LAB_RELEASE`, set by coord/lab-view-serve.sh),
+/// or "dev" for a build that was not given one.
+pub const RELEASE: &str = release_or_dev(option_env!("SCX_LAB_RELEASE"));
+
+/// `env` when the build named a release, else "dev".
+pub const fn release_or_dev(env: Option<&'static str>) -> &'static str {
+    match env {
+        Some(r) => r,
+        None => "dev",
+    }
+}
+
+/// The title of the window and the page: the lab's name and its release.
+pub fn title() -> String {
+    format!("scx case lab {RELEASE}")
+}
+
 fn defaults(params: &[Param]) -> Point {
     params
         .iter()
@@ -487,7 +504,10 @@ impl App {
     }
 
     fn left(&mut self, ui: &mut egui::Ui) {
-        ui.heading("scx case lab");
+        ui.horizontal(|ui| {
+            ui.heading("scx case lab");
+            ui.label(RichText::new(RELEASE).weak().monospace());
+        });
         #[cfg(not(target_arch = "wasm32"))]
         self.server_box(ui);
         let mut choose = None;
@@ -1207,6 +1227,15 @@ mod tests {
     use super::*;
 
     /// The viewer opens in Sample mode unless the address names a mode (Brett 12-19).
+    /// The release label holds the build's `SCX_LAB_RELEASE`, or "dev" when unset.
+    #[test]
+    fn the_release_label_is_the_env_value_or_dev() {
+        assert_eq!(release_or_dev(Some("r2-1a2b3c4d")), "r2-1a2b3c4d");
+        assert_eq!(release_or_dev(None), "dev");
+        assert_eq!(RELEASE, option_env!("SCX_LAB_RELEASE").unwrap_or("dev"));
+        assert!(title().ends_with(RELEASE));
+    }
+
     #[test]
     fn the_viewer_opens_in_sample_mode() {
         assert_eq!(START_MODE, Mode::Sample);
