@@ -52,6 +52,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_make::{Join, MakeError, RuledError, RuledSide, Turn, revolve_open, ruled, sheet};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -363,6 +364,26 @@ impl fmt::Display for StripError {
 }
 
 impl std::error::Error for StripError {}
+
+impl StripError {
+    /// What the caller can do about it, read from the cause (a nested one's own kind, so a
+    /// stop or a spent budget inside a maker reads as such, never as a refusal).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Unsupported(_)
+            | Self::Check(scx_surface::ruled_strip::StripError::NotEvaluated) => {
+                ErrorKind::Unsupported
+            }
+            Self::Refused(_) | Self::Check(_) => ErrorKind::Refused,
+            Self::Body(e) => e.kind(),
+            Self::Make(e) => e.kind(),
+            Self::Ruled(e) => e.kind(),
+            Self::Nurbs(e) => e.kind(),
+            Self::Stitch(e) => e.kind(),
+        }
+    }
+}
 
 impl From<BodyqError> for StripError {
     fn from(e: BodyqError) -> Self {
