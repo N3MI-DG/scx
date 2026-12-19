@@ -375,16 +375,70 @@ fn missing(entity: u64) -> StepError {
     P21Error::entity(entity, EntityCause::Missing).into()
 }
 
+/// The part of definition `d`. Its name is the `PRODUCT`'s, except that a bare number (the `'0'`
+/// Onshape gives every product) gives way to the name of the definition's first shape
+/// representation that has a usable one (row PF4945, the pin's `given_product_name` and
+/// `shape_name`, kernel `step_in/mod.rs`, #31491): Onshape writes each part's and
+/// sub-assembly's own name there. Any other name, a placeholder such as `(unnamed)` included,
+/// is the product's as the file gives it, and so is a number when no representation is named.
 fn part(ps: &ProductStructure, d: &Definition) -> Part {
+    let name = ps
+        .products
+        .get(d.product)
+        .map_or_else(String::new, |p| p.name.clone());
+    let name = if bare_number(&name) {
+        d.shapes
+            .iter()
+            .filter_map(|&r| ps.representations.get(r))
+            .map(|r| r.name.trim())
+            .find(|n| !placeholder_identifier(n))
+            .map_or(name, str::to_string)
+    } else {
+        name
+    };
     Part {
         definition: d.entity,
         id: d.id.clone(),
-        name: ps
-            .products
-            .get(d.product)
-            .map_or_else(String::new, |p| p.name.clone()),
+        name,
         description: d.description.clone(),
     }
+}
+
+/// A number and nothing else: digits, with only `.`, `-`, `_` and spaces between them (`0`,
+/// `12-34`; the pin's `bare_number`).
+fn bare_number(n: &str) -> bool {
+    let n = n.trim();
+    n.chars().any(|c| c.is_ascii_digit())
+        && n.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '_' | ' '))
+}
+
+/// A name that says nothing as an identifier: empty, an explicit placeholder an exporter gives
+/// (`(…)`, `import`, `unnamed`, `body`/`solid`/`shell` with a number, a STEP translator or
+/// processor, `none`). A bare number is an identifier here (the pin's `placeholder_identifier`
+/// and `generic_name`, kernel `step_in/mod.rs`).
+fn placeholder_identifier(n: &str) -> bool {
+    let n = n.trim();
+    let lower = n.to_ascii_lowercase();
+    let numbered = ["body", "solid", "shell"].iter().any(|prefix| {
+        n.get(..prefix.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+            && n.get(prefix.len()..).is_some_and(|s| {
+                s.chars().all(|c| {
+                    c.is_ascii_digit()
+                        || c.is_ascii_whitespace()
+                        || matches!(c, '_' | '-' | '(' | ')')
+                })
+            })
+    });
+    n.is_empty()
+        || n.starts_with('(')
+        || n.eq_ignore_ascii_case("import")
+        || n.eq_ignore_ascii_case("unnamed")
+        || numbered
+        || lower.contains("step translator")
+        || lower.contains("step processor")
+        || n.eq_ignore_ascii_case("none")
 }
 
 struct Walk<'a> {

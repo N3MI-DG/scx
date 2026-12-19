@@ -702,3 +702,49 @@ fn items_both_in_the_assemblys_representation_are_read_as_written() {
         );
     }
 }
+
+/// A product named by a bare number (Onshape names every product `'0'` and writes the part's own
+/// name on its shape representation) takes its shape representation's name, written as a simple
+/// or a complex instance. A product's own name stays, another placeholder such as `(unnamed)`
+/// too, and so does a number when the representation has no usable name (row PF4945, the pin's
+/// `given_product_name`, #31491; SolidCraft's
+/// `a_placeholder_product_takes_its_shape_representations_name`).
+#[test]
+fn a_placeholder_product_takes_its_shape_representations_name() {
+    let usual = part(10, 20, "#30") + &solid(30);
+    let named = |product: &str, shape: &str| {
+        usual
+            .replace(
+                "PRODUCT('p10','p10'",
+                &format!("PRODUCT('{product}','{product}'"),
+            )
+            .replace(
+                "#20=SHAPE_REPRESENTATION(''",
+                &format!("#20=SHAPE_REPRESENTATION('{shape}'"),
+            )
+    };
+    let complex = |product: &str, shape: &str| {
+        let t = named(product, "").replace(
+            "#20=SHAPE_REPRESENTATION('',(#30),#3);",
+            &format!("#20=(REPRESENTATION('{shape}',(#30),#3)SHAPE_REPRESENTATION());"),
+        );
+        assert!(t.contains("#20=(REPRESENTATION"), "{t}");
+        t
+    };
+    for (text, expected) in [
+        (named("0", "Hinge leaf"), "Hinge leaf"),
+        (named(" 12-34 ", "  Hinge leaf "), "Hinge leaf"),
+        (complex("0", "Hinge leaf"), "Hinge leaf"),
+        (named("(unnamed)", "Hinge leaf"), "(unnamed)"),
+        (named("Block", "Hinge leaf"), "Block"),
+        (named("0", ""), "0"),
+        (named("31082", ""), "31082"),
+        (named("0", "(unnamed)"), "0"),
+        (named("0", "Body 2"), "0"),
+        (named("0", "None"), "0"),
+    ] {
+        let t = tree(&text);
+        assert_eq!(t.parts.len(), 1, "{expected}");
+        assert_eq!(t.parts[0].name, expected, "{text}");
+    }
+}

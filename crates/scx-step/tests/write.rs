@@ -31,11 +31,12 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{Exchange, parse};
+use scx_step::material::{self as material, Stated, Target};
 use scx_step::presentation::presentation;
 use scx_step::validation::{self, Quantity};
 use scx_step::write::{
-    BadColour, Body, BodyCause, Child, Colour, ContextUncertainty, FaceName, Part, WriteError,
-    WriteOptions, Written, write, write_bodies,
+    BadColour, Body, BodyCause, Child, Colour, ContextUncertainty, FaceName, Material, Part,
+    WriteError, WriteOptions, Written, write, write_bodies,
 };
 use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
 
@@ -1631,6 +1632,126 @@ fn bad_colours_and_faces_are_refused() {
     };
     assert_eq!(cause.name(), "step_write_not_its_face");
     assert!(matches!(cause, BodyCause::NotItsFace { .. }));
+}
+
+/// A part whose bodies share a material states it on its product definition, and one whose
+/// bodies differ states each on a shape aspect of that body's solid; both read back as written
+/// ([`material::read`]) and the file still imports every body. A body with no material writes no
+/// material property, and a density that is not a number above 0 is refused (row PF4945, the
+/// pin's `materials_are_written_as_the_parts_or_each_bodys`, #25702; SolidCraft's
+/// `a_bodys_material_goes_out_and_comes_back`).
+#[test]
+fn materials_are_written_as_the_parts_or_each_bodys() {
+    let a = block([0.0, 0.0, 0.0], [10.0, 20.0, 30.0]);
+    let b = block([40.0, 0.0, 0.0], [4.0, 4.0, 8.0]);
+    let c = block([60.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+    let steel = Material {
+        name: "Steel".into(),
+        density: 7.85,
+    };
+    let brass = Material {
+        name: "Brass".into(),
+        density: 8.5,
+    };
+    fn made<'a>(name: &'a str, body: &'a Brep, m: Option<&'a Material>) -> Body<'a> {
+        Body {
+            material: m,
+            ..Body::new(name, body)
+        }
+    }
+    let text_of = |bodies: &[Body<'_>]| {
+        run(|cx| write_bodies("p", bodies, &WriteOptions::default(), cx))
+            .map(|w| w.into_parts().0.text)
+    };
+    let first = |ex: &Exchange, kind: &str| {
+        ex.instances()
+            .find(|(_, e)| e.name() == kind)
+            .map(|(id, _)| id)
+            .unwrap()
+    };
+
+    let text = text_of(&[made("A", &a, Some(&steel)), made("B", &b, Some(&steel))]).unwrap();
+    let ex = parse(&text).unwrap().exchange;
+    assert_eq!(
+        material::read(&ex),
+        vec![Stated {
+            target: Target::Definition(first(&ex, "PRODUCT_DEFINITION")),
+            name: Some("Steel".into()),
+            density: Some(7.85)
+        }]
+    );
+    assert!(text.contains("POSITIVE_RATIO_MEASURE(7.85)"), "{text}");
+    assert!(!text.contains("SHAPE_ASPECT"), "{text}");
+    assert_eq!(read_back(&text).1.built.len(), 2);
+
+    let text = text_of(&[
+        made("A", &a, Some(&steel)),
+        made("B", &b, Some(&brass)),
+        made("C", &c, None),
+    ])
+    .unwrap();
+    let ex = parse(&text).unwrap().exchange;
+    let definition = Some(first(&ex, "PRODUCT_DEFINITION"));
+    assert_eq!(
+        material::read(&ex),
+        vec![
+            Stated {
+                target: Target::Items {
+                    definition,
+                    items: vec![solid_named(&ex, "A")]
+                },
+                name: Some("Steel".into()),
+                density: Some(7.85)
+            },
+            Stated {
+                target: Target::Items {
+                    definition,
+                    items: vec![solid_named(&ex, "B")]
+                },
+                name: Some("Brass".into()),
+                density: Some(8.5)
+            },
+        ]
+    );
+    // One unit for both densities (the validation properties write area and volume units of
+    // their own): one gram, and both measures in it.
+    assert_eq!(text.matches(".GRAM.").count(), 1, "{text}");
+    let units: Vec<&Param> = ex
+        .instances()
+        .filter(|(_, e)| {
+            e.name() == "MEASURE_REPRESENTATION_ITEM"
+                && e.params().first() == Some(&Param::Str("density measure".into()))
+        })
+        .map(|(_, e)| &e.params()[2])
+        .collect();
+    assert_eq!(units.len(), 2, "{text}");
+    assert_eq!(units[0], units[1], "{text}");
+    assert_eq!(read_back(&text).1.built.len(), 3);
+
+    let plain = text_of(&[made("A", &a, None)]).unwrap();
+    assert!(
+        !plain.contains("material property") && !plain.contains("MASS_UNIT"),
+        "{plain}"
+    );
+    assert_eq!(material::read(&parse(&plain).unwrap().exchange), Vec::new());
+
+    for density in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let bad = Material {
+            name: "Bad".into(),
+            density,
+        };
+        let got = text_of(&[made("A", &a, None), made("B", &b, Some(&bad))]);
+        let Err(WriteError::Body {
+            part: 0,
+            body: 1,
+            cause,
+        }) = got
+        else {
+            panic!("{density}: {got:?}")
+        };
+        assert_eq!(cause, BodyCause::Density, "{density}");
+        assert_eq!(cause.name(), "step_write_density");
+    }
 }
 
 /// A planar region `[x0, x1] x [y0, y1]` of four lines.
