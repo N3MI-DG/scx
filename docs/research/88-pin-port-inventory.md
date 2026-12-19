@@ -140192,6 +140192,33 @@ length piece.
 - Deviations: scx's expansions never leave their range, so the pin's `OutOfRange`/`OutOfRangeFaces` items cannot arise and a closure near 1e308 is proven (docs/12 `local-events-closure-past-the-doubles`); a vertex of two turning planes is `Unclassified::TurningPlanes` (the pin files it under `OutOfRange`, sharing the construction's `None`); a face's outward side is read from its sides' material (front solid: `-n`; a sheet's face: `n`; solid on both sides: `Orientation`), the pin reads its face use; `Motion::Offset` and a turn with a shift are `Unclassified::Motion` (the pin's `FaceMotion` has no offset); an axis is a `UnitVec3`, so the pin's "turn with no axis" refusal is the type's.
 - Route evaluation: scx had no query of its own. `passes.rs` (PF3485) reads the faces that close while it builds a translation of planes; it is a build step, not a report, and is untouched (no layering). A later row could let it read these events (tier L).
 
+## PF5822 / PF5813 as built (12-19, area-notch-prove-cost-1): Prove's march refused from its sides
+
+Prove cost of case_33's notch rounds. Under Prove the run-out round's cut (geom.rs `round_cut` -> `cut_between` ->
+`cut_through`) asks the general intersector over the end cone's box continued; the box runs more than a turn round
+the cone and past the round's spine, so neither side has a NURBS form there (`march::certify::nurbs`:
+`OutsideDomain`). With no NURBS form no residual encloses a span, so under the proved rule no span can prove (the
+Krawczyk test, walls and bracket read the residuals; with no node there is no gap or node bound): `March::certify`
+split every span to the resolution (137,437 spans tested to depth 11 at r 0.5, 98% of the op) and refused
+`Uncertified`, and the cut took the march (Owed::RibTrace) as before.
+
+- Change: `March::certify` refuses `Uncertified` at once where, under the proved rule, with no tacnode and no node, a
+  side has no NURBS form (a stop asked for is checked first and still gives `Stopped`). Equivalence holds for
+  certifiability: such a branch never proved. Two things change and are disclosed: the refusal's point (a diagnostic
+  only) is the first span's middle, not the span that first reached the resolution; and the work is bounded up
+  front, so a caller whose budget the splits used to exhaust (a `Budget` refusal) now gets this geometric refusal
+  and goes on to its own route (`proved_through` reads it as no branch, `Ok(None)`). Sample, tacnode spans and
+  branches with nodes split as before. Decided from the sides; not a retry. Review t2 zzGJ.
+- Pin: the pin does no such work (it marches the rib, `calc_end_edge_geom`); nothing ported.
+- Test: scx-ssi `march::certify` `a_side_with_no_nurbs_form_refuses_before_any_split` (a plane and a cone over more
+  than a turn: refused within one budget unit; with the stop set, `Stopped`).
+- sampled: none new. retries: none. slow-downs: none (one check per certified branch). pin-shape: none. forgone: none.
+  splits: none.
+- Op cost (instructions:u, P-core, best of 3, release, part-only subtracted; pin release from PF5812 / PF5770):
+  run-out r 1 Prove 6.743G -> 1.518G (pin 7.033G), r 0.5 Prove 24.588G -> 1.304G (pin 3.772G); untwisted r1 chain
+  Prove 4.579G -> 2.420G (pin 4.948G). Sample unchanged (0.0996G, 0.0994G, 0.431G). What Prove spends now: the
+  round's net proof (`closing_net` -> `net::certify`, ~40%) and the general intersector's survey before the refusal
+  (~31% at run-out r 1).
 ## PF5826 as built (12-19, area-trim-rational-1-p26, split from area-forms-clear-trim-1-2): a hole wall is one turn
 
 - An explicit bounded policy on the pin's `trimmed` pieces route: the forms target reads a face's `uv_enclosure` (its
