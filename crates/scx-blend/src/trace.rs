@@ -12239,9 +12239,26 @@ impl<'a> Tracer<'a> {
         .map_err(rail)?;
         budget.charge(2)?;
         let span = self.span(cur, &knot).map_err(rail)?;
-        if matches!(self.blend.size(), DefSize::Setbacks(_) | DefSize::Chords(_)) {
-            budget.charge(2)?;
-            self.in_wedge(&span)?;
+        match self.blend.size() {
+            DefSize::Setbacks(_) => {
+                budget.charge(2)?;
+                self.in_wedge(&span)?;
+            }
+            // row PF5703 (Brett's ruling D75): a chamfer held from the edge is limited by the
+            // wedge at each station (the station's taper), so it never leaves it; only a wedge
+            // that turns over (the edge's convexity changes) is refused
+            DefSize::Chords(_) => {
+                budget.charge(2)?;
+                if self.wedge_turns(&span) {
+                    let t = span.t();
+                    return Err(TraceError::LeavesWedge {
+                        edge: self.edge,
+                        t: [t[0].min(t[1]), t[0].max(t[1])],
+                        turns: true,
+                    });
+                }
+            }
+            _ => {}
         }
         Ok((knot, span))
     }

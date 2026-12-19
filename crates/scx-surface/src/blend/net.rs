@@ -1490,6 +1490,8 @@ fn system_series(
     };
     let (r, r2) = match at {
         SizeAt::Chords(d1, d2) => (d1, d2),
+        // row PF5703: the held chord limited by the wedge reads only the feet too
+        SizeAt::Tapered { .. } => (Ser::lift(0.0), Ser::lift(0.0)),
         SizeAt::Radii(r1, r2) => (r1, r2),
         SizeAt::Width(w) => {
             let g = m1 - m2;
@@ -1502,7 +1504,31 @@ fn system_series(
             ((d2 + d1 * q) / s, (d1 + d2 * q) / s)
         }
     };
-    let (f, c) = if let Some((d1, d2)) = held {
+    let (f, c) = if let SizeAt::Tapered {
+        d: [d1, d2],
+        short: [sh1, sh2],
+        bind,
+    } = at
+    {
+        // station's `tapered`: the feet in the plane, their section lengths one fraction of
+        // the asked distances, the chord on the touching foot's tangent plane
+        let (e1, e2) = (p1 - c, p2 - c);
+        let chord = p2 - p1;
+        let touch = if bind == 0 {
+            chord.dot(m1)
+        } else {
+            -chord.dot(m2)
+        };
+        (
+            [
+                e1.dot(d),
+                (e1.dot(e1).sqrt() + sh1) * d2 - (e2.dot(e2).sqrt() + sh2) * d1,
+                e2.dot(d),
+                touch,
+            ],
+            c,
+        )
+    } else if let Some((d1, d2)) = held {
         let (e1, e2) = (p1 - c, p2 - c);
         let half = Ser::lift(0.5);
         (

@@ -80,6 +80,18 @@ pub(super) enum SizeAt<T> {
     /// A chamfer's straight distances from the spine's point to each foot, in the station's
     /// plane ([`Size::Chords`]).
     Chords(T, T),
+    /// A held chamfer limited by the wedge (row `PF5703`, Brett's ruling D75): the asked
+    /// distances `d` held at a common fraction, as far as the chord stays clear of the faces,
+    /// foot `bind`'s tangent plane through the other foot ([`held_at`]). `short` is each
+    /// section's length past the foot's straight distance, as [`SizeAt::Chords`] subtracts it.
+    Tapered {
+        /// The asked distances along support 1 and support 2.
+        d: [T; 2],
+        /// Each section's length to its foot less the foot's straight distance.
+        short: [T; 2],
+        /// The foot whose tangent plane holds the chord.
+        bind: usize,
+    },
 }
 
 /// `size` at `t`: a law evaluated in `t`'s ring (a point, an interval of spine parameters,
@@ -109,6 +121,9 @@ fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: SizeAt<T>, c: Vec3<T>, d: Vec
     if let SizeAt::Chords(d1, d2) = size {
         return chords(a, b, [d1, d2], c, d);
     }
+    if let SizeAt::Tapered { d: ds, short, bind } = size {
+        return tapered(a, b, ds, short, bind, c, d);
+    }
     // the change of m_1 - m_2 along each unknown
     let dm = [a.mu, a.mv, -b.mu, -b.mv];
     // each support's offset and their changes along each unknown
@@ -122,8 +137,8 @@ fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: SizeAt<T>, c: Vec3<T>, d: Vec
             let dr = dm.map(|k| -(r * gap.dot(k)) / q);
             (r, r, dr, dr)
         }
-        // the feet alone ([`chords`], above)
-        SizeAt::Chords(..) => (zero, zero, [zero; 4], [zero; 4]),
+        // the feet alone ([`chords`], [`tapered`], above)
+        SizeAt::Chords(..) | SizeAt::Tapered { .. } => (zero, zero, [zero; 4], [zero; 4]),
         SizeAt::Setbacks(d1, d2) => {
             // q = m_1 . m_2, s^2 = 1 - q^2: r_1 = (d_2 + d_1 q) / s, r_2 = (d_1 + d_2 q) / s,
             // and r_1' = q' r_2 / s^2, r_2' = q' r_1 / s^2
@@ -182,6 +197,64 @@ fn chords<T: Trig>(a: &Foot<T>, b: &Foot<T>, ds: [T; 2], c: Vec3<T>, d: Vec3<T>)
         columns,
         centres: [c, c],
         radii: [d1, d2],
+    }
+}
+
+/// The station's system of a held chamfer limited by the wedge ([`SizeAt::Tapered`], row
+/// `PF5703`): each foot `F_k` in the station's plane, `(F_k - c) . D = 0`; the feet's section
+/// lengths `L_k = |F_k - c| + short_k` one fraction of the asked distances,
+/// `L_1 d_2 - L_2 d_1 = 0`; and the chord touching foot `bind`'s face, `(F_2 - F_1) . m_1 = 0`
+/// (`bind` 0) or `(F_1 - F_2) . m_2 = 0` (`bind` 1), with `m_k` the unit normal towards the
+/// wedge. Both offset points are the spine's point and the offsets the straight distances.
+fn tapered<T: Trig>(
+    a: &Foot<T>,
+    b: &Foot<T>,
+    ds: [T; 2],
+    short: [T; 2],
+    bind: usize,
+    c: Vec3<T>,
+    d: Vec3<T>,
+) -> Value<T> {
+    let zero = T::lift(0.0);
+    let [d1, d2] = ds;
+    let [h1, h2] = short;
+    let (e1, e2) = (a.p - c, b.p - c);
+    let (l1, l2) = (e1.dot(e1).sqrt(), e2.dot(e2).sqrt());
+    let chord = b.p - a.p;
+    let (touch, dt) = if bind == 0 {
+        (
+            chord.dot(a.m),
+            [
+                chord.dot(a.mu) - a.su.dot(a.m),
+                chord.dot(a.mv) - a.sv.dot(a.m),
+                b.su.dot(a.m),
+                b.sv.dot(a.m),
+            ],
+        )
+    } else {
+        (
+            -chord.dot(b.m),
+            [
+                a.su.dot(b.m),
+                a.sv.dot(b.m),
+                -chord.dot(b.mu) - b.su.dot(b.m),
+                -chord.dot(b.mv) - b.sv.dot(b.m),
+            ],
+        )
+    };
+    let f = [e1.dot(d), (l1 + h1) * d2 - (l2 + h2) * d1, e2.dot(d), touch];
+    let (k1, k2) = (d2 / l1, d1 / l2);
+    let columns = [
+        [a.su.dot(d), e1.dot(a.su) * k1, zero, pick(&dt, 0, zero)],
+        [a.sv.dot(d), e1.dot(a.sv) * k1, zero, pick(&dt, 1, zero)],
+        [zero, -(e2.dot(b.su) * k2), b.su.dot(d), pick(&dt, 2, zero)],
+        [zero, -(e2.dot(b.sv) * k2), b.sv.dot(d), pick(&dt, 3, zero)],
+    ];
+    Value {
+        f,
+        columns,
+        centres: [c, c],
+        radii: [l1, l2],
     }
 }
 
@@ -276,8 +349,15 @@ fn held_at<T: Ring>(
     let SizeAt::Chords(d1, d2) = size else {
         return Ok(size);
     };
-    let [(s1, _), (s2, _)] = held_lengths(blend, t, c, d, uv)?;
-    Ok(SizeAt::Chords(d1 - T::lift(s1), d2 - T::lift(s2)))
+    let [(h1, _), (h2, _)] = held_lengths(blend, t, c, d, uv)?;
+    if let Some(bind) = taper_bind(blend, c, uv, [h1, h2]) {
+        return Ok(SizeAt::Tapered {
+            d: [d1, d2],
+            short: [T::lift(h1), T::lift(h2)],
+            bind,
+        });
+    }
+    Ok(SizeAt::Chords(d1 - T::lift(h1), d2 - T::lift(h2)))
 }
 
 /// What [`held_at`] takes off each chord at the feet `uv`, `L_k - |F_k - c|`, with `L_k`'s
@@ -327,6 +407,42 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
     let et = e.dot(tangent).abs();
     let g = e * (tangent.length() / et);
     (et != 0.0 && vec_finite(g)).then_some(g)
+}
+
+/// Which foot's face the held chord touches where the wedge limits it (row `PF5703`, Brett's
+/// ruling D75: a held chamfer's width is its distances limited by the wedge, `min(d, widest
+/// chord clear of the faces)`, tapering to nothing where its faces turn tangent), read at the
+/// feet `uv` (the station's Newton iterate, or the middle of a box or a series): `None` where
+/// the distances hold. The chord from foot 1 to foot 2 is clear of the faces near the feet
+/// while each foot's face keeps the other foot on its wedge side, `g_1 = (F_2 - F_1) . m_1 >=
+/// 0` and `g_2 = (F_1 - F_2) . m_2 >= 0` (`m_k` the unit normal towards the wedge; between
+/// faces bending away from the wedge the face between the edge and the foot then lies behind
+/// the chord). The law is the complementarity `min(d - L, g_1, g_2) = 0` (`L` the feet's
+/// section lengths, read as their mean shortfall `rho`): the distances' equations where the
+/// least `g` is not below `rho`, else the touching foot's ([`tapered`]). Both have the same
+/// root where they meet (`L = d`, `g = 0`), so the choice at an iterate near the root does not
+/// change the root. Sampled: the choice is read in `f64` at `uv` with no enclosure, as the held
+/// lengths are (`Owed::ChamferAlong`). `None` too where a foot's jet is missing.
+fn taper_bind(blend: &Blend, c: Vec3, uv: [Point2; 2], shorts: [f64; 2]) -> Option<usize> {
+    let Size::Chords([l1, l2]) = blend.size() else {
+        return None;
+    };
+    let [s1, s2] = blend.supports();
+    let [k1, k2] = uv;
+    let at = |s: &super::Support, uv: Point2| -> Option<(Vec3, Vec3)> {
+        let j = s.surface().jet::<1>(uv, ABOVE);
+        let n = j.get(1, 0)?.cross(j.get(0, 1)?);
+        let len = n.length();
+        (len > 0.0).then_some((j.get(0, 0)?, n * (s.side().sign() / len)))
+    };
+    let (p1, m1) = at(s1, k1)?;
+    let (p2, m2) = at(s2, k2)?;
+    let [h1, h2] = shorts;
+    let rho = 0.5 * ((l1.mm() - (p1 - c).length() - h1) + (l2.mm() - (p2 - c).length() - h2));
+    let g = [(p2 - p1).dot(m1), (p1 - p2).dot(m2)];
+    let [g1, g2] = g;
+    let (bind, least) = if g2 < g1 { (1, g2) } else { (0, g1) };
+    (least < rho).then_some(bind)
 }
 
 /// The length along the section from the spine's point `c` over the face rolled off (`lead`) to its
@@ -1993,7 +2109,7 @@ pub(super) fn crossing_feet(
             let g = m1 - m2;
             w / g.dot(g).sqrt()
         }
-        SizeAt::Setbacks(..) | SizeAt::Chords(..) => Ivl::whole(),
+        SizeAt::Setbacks(..) | SizeAt::Chords(..) | SizeAt::Tapered { .. } => Ivl::whole(),
     };
     let c = p1 + m1 * r;
     let out = CrossingFeet {
