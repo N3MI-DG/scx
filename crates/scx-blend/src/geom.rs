@@ -4536,7 +4536,6 @@ fn near_kink(surface: &Surface, p: Point2, zone: f64) -> bool {
         let kv = n.knot_vector(axis);
         let dom = kv.domain();
         let all = kv.knots();
-        let c = if axis == ParamAxis::U { p.x } else { p.y };
         all.iter().copied().any(|k| {
             let inner = dom.min() < k && k < dom.max();
             let mult = all.iter().filter(|&&kj| kj == k).count();

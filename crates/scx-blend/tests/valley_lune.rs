@@ -10,16 +10,16 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, BlendFace, FaceEnd, Size, blend, faces_under, plan_under};
 use scx_blend::NoItems;
+use scx_blend::{BlendAsk, BlendFace, FaceEnd, Size, blend, faces_under, plan_under};
 use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::math::Affine;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -619,7 +619,8 @@ fn common_section_uses(body: &Brep) -> Vec<(Option<f64>, f64)> {
         let EdgeShape::Curve { curve: c, interval } = e.shape() else {
             continue;
         };
-        let on = (0..=8).all(|i| (c.point(interval.evaluate(f64::from(i) / 8.0)).x - XK).abs() < 1e-3);
+        let on =
+            (0..=8).all(|i| (c.point(interval.evaluate(f64::from(i) / 8.0)).x - XK).abs() < 1e-3);
         if !on || matches!(c, Curve::Line(_)) {
             continue;
         }
@@ -672,7 +673,10 @@ fn a_folded_top_s_lune_within_the_resolution_is_one_shared_foot() {
         let body = &done.body;
         let removed = vol(&b) - vol(body);
         let within = 2.0 * R * L * 5e-6;
-        assert!((removed - want).abs() <= within, "mirror {mirror}: {removed} for {want}");
+        assert!(
+            (removed - want).abs() <= within,
+            "mirror {mirror}: {removed} for {want}"
+        );
         shared_foot_holds(&b, &done, edge, 0.5 * 7.5e-6 + 5e-6, mirror);
     }
 }
@@ -718,7 +722,11 @@ fn shared_foot_holds(b: &Brep, done: &Done<NoItems>, edge: EdgeId, most: f64, mi
     let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
     assert!(found.list.is_empty(), "mirror {mirror}: {found:?}");
     assert!(found.undecided.is_empty(), "mirror {mirror}: {found:?}");
-    assert_eq!(body.faces().count(), b.faces().count() + 2, "mirror {mirror}");
+    assert_eq!(
+        body.faces().count(),
+        b.faces().count() + 2,
+        "mirror {mirror}"
+    );
     assert!(
         !body
             .faces()
@@ -734,7 +742,13 @@ fn shared_foot_holds(b: &Brep, done: &Done<NoItems>, edge: EdgeId, most: f64, mi
     assert_eq!(uses.len(), 2, "mirror {mirror}: {uses:?}");
     for (bound, gap) in uses {
         let bound = bound.unwrap_or_else(|| panic!("mirror {mirror}: a use with no bound"));
-        assert!(0.0 < bound && bound <= most, "mirror {mirror}: bound {bound} past {most}");
-        assert!(gap <= bound, "mirror {mirror}: gap {gap} past its bound {bound}");
+        assert!(
+            0.0 < bound && bound <= most,
+            "mirror {mirror}: bound {bound} past {most}"
+        );
+        assert!(
+            gap <= bound,
+            "mirror {mirror}: gap {gap} past its bound {bound}"
+        );
     }
 }
