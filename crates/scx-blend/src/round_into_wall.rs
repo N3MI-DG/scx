@@ -73,7 +73,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Segment, nurbs_segments};
 use scx_surface::Surface;
 
-use crate::carry_on::{concave_edge, own, stopped, stops, wedge};
+use crate::carry_on::{Wedge, concave_edge, own, stopped, stops, wedge};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::past_opening::{edge_middle, edges_through, faces_of, op, prism, then};
@@ -189,10 +189,9 @@ impl Carried {
 
 /// The wall face `w` across the foot `foot` carried on as its own solid ([`Carried`]): a
 /// cone whose material side is read at the foot's middle (its outward normal there leaving
-/// the axis: the material inside it), over its face's span along the axis (read at
-/// [`SAMPLES`] spans of each edge of its loops: a cone's rims are circles square to the axis,
-/// read exactly at their ends; a cut rim between them read at its samples). `None` for
-/// any other face.
+/// the axis: the material inside it), over its face's span along the axis (each edge of its
+/// loops: a circle's exact span, any other edge's box's, t2's 1218zzCP). `None` for any other
+/// face.
 fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId) -> Option<Carried> {
     let face = body.face(w)?;
     let Surface::Cone(cone) = face.surface() else {
@@ -215,11 +214,24 @@ fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId) -> Option<Carried> {
     }
     c.inside = side > 0.0;
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
-        for i in 0..=SAMPLES {
-            let q = edge_point(body, u.edge().id(), f64::from(i) / f64::from(SAMPLES))?;
-            let h = (q - o).dot(a);
-            c.span = [c.span[0].min(h), c.span[1].max(h)];
-        }
+        let edge = u.edge();
+        // a circle (a rim) over its exact span along the axis, its centre's height and its
+        // radius times the sine of its plane's tilt either side; any other edge (a cut rim)
+        // over its box's span along the axis, which holds every extremum between readings
+        // (t2's 1218zzCP)
+        let [lo, hi] = match edge.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(r),
+                ..
+            } => {
+                let h = (r.frame().origin() - o).dot(a);
+                let tilt = r.frame().z().as_vec().cross(a).length();
+                let d = r.radius().mm() * tilt;
+                [h - d, h + d]
+            }
+            _ => edge.bounding_box()?.span_along(o, a),
+        };
+        c.span = [c.span[0].min(lo), c.span[1].max(hi)];
     }
     (c.span[1] > c.span[0]).then_some(c)
 }
@@ -1403,41 +1415,95 @@ fn given_back(body: &Brep, tool: &Brep, cx: &mut Cx<'_>) -> Result<Gave, InsertE
     Ok(given(op(body, tool, BooleanOp::Intersect, cx)?))
 }
 
-/// How far from its edge a pick's cut reaches on either face: a chamfer's or a chord width's
-/// larger setback, a round's radius over the tangent of half the faces' angle, read on an edge
-/// straight between planes ([`wedge`]); elsewhere, and for a law, [`REACH`] sizes, the farthest
-/// contact line [`plan`] takes (row PF5612, t2's 1218zzCP). The cut lies between the edge and
-/// its contact lines, so within this of the edge.
+/// A pick's cut across its edge, where its edge is straight between planes ([`wedge`]) and
+/// its size has fixed setbacks: the wedge and the setback on each of its faces (a chamfer's
+/// or a chord width's, a round's radius over the tangent of half the faces' angle). The cut
+/// lies within the triangle of the edge and its two contact lines. `None` elsewhere and for a
+/// law.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn cut_reach(body: &Brep, p: &Pick, ask: &BlendAsk, cx: &mut Cx<'_>) -> Result<f64, InsertError> {
-    let far = REACH * p.reach;
+fn section_of(
+    body: &Brep,
+    p: &Pick,
+    ask: &BlendAsk,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Wedge, [f64; 2])>, InsertError> {
     let mut budget = cx.budget();
     let w = wedge(body, p.edge, p.reach, &mut budget, cx);
     cx.scratch.note_charged(budget.used());
     let Some(w) = w? else {
-        return Ok(far);
+        return Ok(None);
     };
     let angle = scx_num::fmath::acos(w.into[0].dot(w.into[1]).clamp(-1.0, 1.0));
     let tan_h = scx_num::fmath::tan(0.5 * angle);
     if !(tan_h > 0.0 && tan_h.is_finite()) {
-        return Ok(far);
+        return Ok(None);
     }
-    let back = match &ask.size {
-        Size::Radius(r) => r.mm() / tan_h,
-        Size::Law(_) => far,
+    let backs = match &ask.size {
+        Size::Radius(r) => [r.mm() / tan_h; 2],
+        Size::Law(_) => return Ok(None),
         size => match size.setbacks(p.edge, w.faces, angle) {
-            Ok(Some([a, b])) => a.max(b),
-            _ => far,
+            Ok(Some(b)) => b,
+            _ => return Ok(None),
         },
     };
-    Ok(if back.is_finite() && back > 0.0 {
-        back
-    } else {
-        far
-    })
+    Ok(backs
+        .iter()
+        .all(|b| b.is_finite() && *b > 0.0)
+        .then_some((w, backs)))
+}
+
+/// How far from its edge a pick's cut `section` ([`section_of`]) reaches on either face: its
+/// larger setback; without one, [`REACH`] sizes of `p`, the farthest contact line [`plan`]
+/// takes (row PF5612, t2's 1218zzCP).
+fn cut_reach(p: &Pick, section: Option<&(Wedge, [f64; 2])>) -> f64 {
+    section.map_or(REACH * p.reach, |(_, [a, b])| a.max(*b))
+}
+
+/// Whether the cut `section` of a pick a carried column protects reaches the wall's material
+/// `c` outside the column's box (t2's 1218zzCP: the band box alone does not show the column
+/// holds the contact): read on a grid of the cut's triangle, [`SAMPLES`] spans along the edge
+/// and four across each setback.
+fn reaches_past(column: &WallColumn, c: &Carried, section: &(Wedge, [f64; 2])) -> bool {
+    const ACROSS: u32 = 4;
+    let (w, [s0, s1]) = section;
+    let (mut lo, mut hi) = (
+        Point2::new(f64::INFINITY, f64::INFINITY),
+        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for q in column.outer.iter().flat_map(|g| [g.start(), g.end()]) {
+        lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
+        hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
+    }
+    let tol = column.tolerance;
+    let (o, up) = (column.frame.origin(), column.frame.z().as_vec());
+    for i in 0..=SAMPLES {
+        let at = w.start + (w.end - w.start) * (f64::from(i) / f64::from(SAMPLES));
+        for j in 0..=ACROSS {
+            for k in 0..=(ACROSS - j) {
+                let p = at
+                    + w.into[0] * (s0 * f64::from(j) / f64::from(ACROSS))
+                    + w.into[1] * (s1 * f64::from(k) / f64::from(ACROSS));
+                if !c.holds(p, tol) {
+                    continue;
+                }
+                let q = seen(&column.frame, p);
+                let h = (p - o).dot(up);
+                if q.x < lo.x - tol
+                    || q.y < lo.y - tol
+                    || q.x > hi.x + tol
+                    || q.y > hi.y + tol
+                    || h < -column.above - tol
+                    || h > column.below + tol
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// The boxes of the edges of the walls `column` carries on: each face across one of its feet
@@ -1501,6 +1567,40 @@ fn solid_box(b: &Extent3d, cx: &mut Cx<'_>) -> Result<Option<Brep>, InsertError>
     prism(&frame, outer, Vec::new(), [lo.z, hi.z], cx)
 }
 
+/// `solid` less the bands `others` that meet it: what a column gives back without another
+/// pick's cut (t2's 1218zzCP). `None`, the route not taken, where a band `protected` shares
+/// the part of `solid` an other band meets (the two cuts not told apart there), or a Boolean
+/// refuses.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn less_others(
+    solid: Brep,
+    others: &[Extent3d],
+    protected: &[Extent3d],
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let Some(at) = solid.bounding_box() else {
+        return Ok(None);
+    };
+    let mut out = solid;
+    for q in others.iter().filter(|q| overlap(&[**q, at], tol)) {
+        if protected.iter().any(|p| overlap(&[*p, *q, at], tol)) {
+            return Ok(None);
+        }
+        let Some(other) = solid_box(q, cx)? else {
+            return Ok(None);
+        };
+        let Some(cut) = op(&out, &other, BooleanOp::Subtract, cx)? else {
+            return Ok(None);
+        };
+        out = cut.body;
+    }
+    Ok(Some(out))
+}
+
 /// The solid of the wall `c` within `column`'s box (its outline over `[-above, below]`): the
 /// box intersected with the cone's solid over the wall face's span (material inside), or
 /// the box within that span less it (material outside). `None` where a maker refuses.
@@ -1525,7 +1625,10 @@ fn carried_solid(
     };
     let (o, a) = c.axis();
     let [h0, h1] = c.span;
-    let Some(base) = Frame::new(o + a * h0, a, column.frame.x().into()) else {
+    // the frame across the axis toward the column's x, else its y (t2's 1218zzCP: the
+    // column's x may run along the axis)
+    let hints = [column.frame.x().into(), column.frame.y().into()];
+    let Some(base) = Frame::toward_first(o + a * h0, a, &hints) else {
         return Ok(None);
     };
     let height = Length::from_mm(h1 - h0);
@@ -1653,11 +1756,14 @@ pub(crate) fn blend_into_walls(
     // (t2's 1218zzCP: a column must not give back what another pick's cut takes)
     let tolerance = columns.iter().map(|c| c.tolerance).fold(0.0_f64, f64::max);
     let mut bands = Vec::with_capacity(each.len());
+    let mut sections = Vec::with_capacity(each.len());
     for p in &each {
         let Some(ask) = asks.get(p.ask) else {
             return Ok(None);
         };
-        let reach = cut_reach(body, p, ask, cx)?;
+        let section = section_of(body, p, ask, cx)?;
+        let reach = cut_reach(p, section.as_ref());
+        sections.push(section);
         let Some(band) = body
             .edge(p.edge)
             .and_then(scx_brep::Edge::bounding_box)
@@ -1681,18 +1787,66 @@ pub(crate) fn blend_into_walls(
     let mut back = Vec::with_capacity(2 * columns.len());
     let mut aboves = Vec::with_capacity(columns.len());
     for column in &columns {
+        // the picks this column's walls protect, whose bands hold an edge of a wall it
+        // carries on (a foot of it, on this face or another: a pocket's floor under every
+        // side's rim), and the others (t2's 1218zzCP): another pick's cut in the box below
+        // would be given back uncut, so that is refused; in the column above, and in a wall
+        // carried on as its own solid, it is carried through, the return cut by the other
+        // band, unless a protected band shares that part of it
+        let Some(feet) = wall_edges(body, column) else {
+            return Ok(None);
+        };
+        let holds: Vec<bool> = bands
+            .iter()
+            .map(|b| feet.iter().any(|f| !b.are_disjoint(f, tolerance)))
+            .collect();
+        let pick = |want: bool| -> Vec<Extent3d> {
+            bands
+                .iter()
+                .zip(&holds)
+                .filter(|&(_, &h)| h == want)
+                .map(|(b, _)| *b)
+                .collect()
+        };
+        let (protected, others) = (pick(true), pick(false));
         // a wall carried on as its own solid: the band's box in it cut away, and what the
         // part has there given back after the blend (only the part's own material: the
-        // wall's, and the face's under it)
+        // wall's, and the face's under it). A column that holds nothing of the wall, or
+        // does not hold the wall's material each protected band reaches, is no
+        // construction for the contact (t2's 1218zzCP): the route is not taken
         if let Some(c) = column.carried {
+            // each cut whose band holds the column's foot, on a straight edge, read against
+            // the column; a cut on any other edge is held by the band box alone
+            let mut own = Vec::with_capacity(column.feet.len());
+            for &g in &column.feet {
+                let Some(b) = body.edge(g).and_then(scx_brep::Edge::bounding_box) else {
+                    return Ok(None);
+                };
+                own.push(b);
+            }
+            let at_foot: Vec<bool> = bands
+                .iter()
+                .map(|b| own.iter().any(|f| !b.are_disjoint(f, tolerance)))
+                .collect();
+            if sections.iter().zip(&at_foot).any(|(sec, h)| {
+                *h && sec
+                    .as_ref()
+                    .is_some_and(|sec| reaches_past(column, &c, sec))
+            }) {
+                return Ok(None);
+            }
             let Some(solid) = carried_solid(column, &c, cx)? else {
                 return Ok(None);
             };
-            let solid = match solid {
-                Gave::Kept(s) => s,
-                Gave::Empty => continue,
-                Gave::Refused => return Ok(None),
+            let Gave::Kept(solid) = solid else {
+                return Ok(None);
             };
+            let Some(solid) = less_others(solid, &others, &protected, tolerance, cx)? else {
+                return Ok(None);
+            };
+            if solid.faces().len() == 0 {
+                return Ok(None);
+            }
             match given_back(body, &solid, cx)? {
                 Gave::Kept(under) => back.push(under),
                 Gave::Empty => {}
@@ -1715,18 +1869,6 @@ pub(crate) fn blend_into_walls(
         else {
             return Ok(None);
         };
-        // the picks this column's walls protect, whose bands hold an edge of a wall it
-        // carries on (a foot of it, on this face or another: a pocket's floor under every
-        // side's rim), and the others (t2's 1218zzCP): another pick's cut in the box below
-        // would be given back uncut, so that is refused; in the column above it is carried
-        // through, the column's return cut by the other band, unless a protected band shares
-        // that part of it
-        let Some(feet) = wall_edges(body, column) else {
-            return Ok(None);
-        };
-        let (protected, others): (Vec<Extent3d>, Vec<Extent3d>) = bands
-            .iter()
-            .partition(|b| feet.iter().any(|f| !b.are_disjoint(f, tolerance)));
         let Some(boxed_box) = boxed.bounding_box() else {
             return Ok(None);
         };
@@ -1759,28 +1901,10 @@ pub(crate) fn blend_into_walls(
         // is not given back: the blend cuts under the wall's foot, the wall standing whole
         // over it (row PF5612, Brett D69; PF5590's prototype)
         if opts.wall_foot == WallFoot::Stop {
-            let Some(above_box) = above.bounding_box() else {
+            let Some(returned) = less_others(above.clone(), &others, &protected, tolerance, cx)?
+            else {
                 return Ok(None);
             };
-            let mut returned = above.clone();
-            for q in others
-                .iter()
-                .filter(|q| overlap(&[**q, above_box], tolerance))
-            {
-                if protected
-                    .iter()
-                    .any(|p| overlap(&[*p, *q, above_box], tolerance))
-                {
-                    return Ok(None);
-                }
-                let Some(other) = solid_box(q, cx)? else {
-                    return Ok(None);
-                };
-                let Some(cut) = op(&returned, &other, BooleanOp::Subtract, cx)? else {
-                    return Ok(None);
-                };
-                returned = cut.body;
-            }
             // the other bands may take the whole column: nothing of it is given back
             let gave = if returned.faces().len() == 0 {
                 Gave::Empty
