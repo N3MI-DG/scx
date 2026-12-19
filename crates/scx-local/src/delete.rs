@@ -6909,30 +6909,34 @@ fn fuse_pair(
     let (Some(cb), Some(cd)) = (side_cuts(&eb, lb), side_cuts(&ed, ld)) else {
         return Ok(None);
     };
-    // The side faces grow from their runs to the new edges (and a side face up its carried
-    // seams); the pair, one face once fused, grows from either run to both.
-    let (pb, pd) = (
-        (eb.0.clone(), eb.1.min(), eb.1.max()),
-        (ed.0.clone(), ed.1.min(), ed.1.max()),
-    );
-    let mut up: [Vec<(Curve, f64, f64)>; 2] = [vec![pb.clone()], vec![pd.clone()]];
-    for x in carried {
-        if let (Some((curve, ivl)), Some(u)) =
-            (seams.get(&x.seam), up.get_mut(usize::from(x.run != t + 1)))
-        {
-            u.push((curve.clone(), ivl.min(), ivl.max()));
+    // As in the other closures, read the old boundaries only for a reach
+    // check. A long side may be shared by every gap closed in this move.
+    if runs.iter().any(|r| reach.contains_key(&r.face)) {
+        // The side faces grow from their runs to the new edges (and a side face up its carried
+        // seams); the pair, one face once fused, grows from either run to both.
+        let (pb, pd) = (
+            (eb.0.clone(), eb.1.min(), eb.1.max()),
+            (ed.0.clone(), ed.1.min(), ed.1.max()),
+        );
+        let mut up: [Vec<(Curve, f64, f64)>; 2] = [vec![pb.clone()], vec![pd.clone()]];
+        for x in carried {
+            if let (Some((curve, ivl)), Some(u)) =
+                (seams.get(&x.seam), up.get_mut(usize::from(x.run != t + 1)))
+            {
+                u.push((curve.clone(), ivl.min(), ivl.max()));
+            }
         }
+        let [ub, ud] = up;
+        let mut pair = face_curves(body, a.face)?;
+        pair.extend(face_curves(body, c.face)?);
+        let each = [
+            (a.face, pair.clone(), vec![pb.clone(), pd.clone()]),
+            (b.face, face_curves(body, b.face)?, ub),
+            (c.face, pair, vec![pb, pd]),
+            (d.face, face_curves(body, d.face)?, ud),
+        ];
+        grown_reach(work, faces, &each, reach)?;
     }
-    let [ub, ud] = up;
-    let mut pair = face_curves(body, a.face)?;
-    pair.extend(face_curves(body, c.face)?);
-    let each = [
-        (a.face, pair.clone(), vec![pb.clone(), pd.clone()]),
-        (b.face, face_curves(body, b.face)?, ub),
-        (c.face, pair, vec![pb, pd]),
-        (d.face, face_curves(body, d.face)?, ud),
-    ];
-    grown_reach(work, faces, &each, reach)?;
     let held = work.held;
     let mut patch = held.curve(&eb.0, eb.1.min(), eb.1.max())?.union(held.curve(
         &ed.0,
