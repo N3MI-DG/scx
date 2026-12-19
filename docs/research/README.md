@@ -128,3 +128,4 @@ names one by its slug, `bug:slug`.
 - [109-deviation-blossom.md](109-deviation-blossom.md) measures the work saved by sharing de Boor levels in curve deviation, checks the bounds against the old calculation and times both orders of the peg rounds.
 
 - [110-analytic-jet-products.md](110-analytic-jet-products.md) records the lifted-coefficient shortcut and paired reciprocal in the analytic surface jets (`patch::Jet2`), their endpoint-bit comparisons and the operation timings for the peg rounds.
+- [111-traced-columns.md](111-traced-columns.md) measures column formation and paired polynomial evaluation in field tracing, with bitwise comparisons and whole silhouette timings.
