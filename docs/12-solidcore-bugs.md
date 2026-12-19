@@ -4932,4 +4932,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Pin (bbb1e5b47b, `solidcore-kernel` `surface/offset_wall.rs::offset_bound` through `patch`, `aligned`, `with_knots_of`): `Certified { thickness: 2, bound: 1.18e-14 }` lower first and `6.66e-15` upper first, at every budget: the restricted copy of the upper net rounds that control to 0.46875 (its coordinates are near `2^40`, ulp `2^-12`).
 - scx (PF5726): the proof reads each surface over its box as it is (`coincide::within_tolerance_over`, cells cut by `patch_on` at exact ends, rounding bounded; breaks in place of inserted knots), the target's form error added rounding up and the sum checked against the budget: Unproved at `1e-5` and `1e-7`; at `1e-4` Unproved or a bound at least `2^-16`.
 - Evidence: scx-bodyq `wall_read::a_target_read_over_part_of_its_net_spends_nothing_unbounded`, scx-nurbs-surface `coincide::proximity::tests::a_box_read_is_the_surfaces_own_patch_its_rounding_counted`; the pin's answers from a probe of `offset_relation` on the pair.
+
+### `sphere-seam-near-box-corner-round-refused`
+
+**solidcore refuses to round the junction of a box standing out of a sphere wherever the sphere's seam meets the junction at one of the box's corners (`NotSolidBecause(PointersInvalid)`) or on a face near a corner (`NoRoom`); the same solid turned so the seam meets the middle of a face, or misses the junction, it builds. The solid does not depend on where the seam lies. scx builds all of them at one volume.**
+- Input: row `PF5718` (case-lab `sphere_box_fillet`): a sphere of radius 10 about the origin (poles on z, seam the meridian through +x) united with a `w` by `d` box from 1 below the junction's lowest point to 3 above the sphere's top, turned about z so the seam runs through its corner `(w/2, d/2)` (`corner`) or crosses its +x face 90% of the way to a corner (`face_near_corner`); the junction loop rounded (`blend(.., Blend::Round, .., Corners::Filled)` in a pin probe).
+- Truth: the volume of the same box square to x, which the pin and scx build alike: 4268.3279692979 for 6 x 4 with a round of 1, 4242.1762111694 for 2 x 8 with 0.5 (the seam is a parametrisation only).
+- solidcore (pin bbb1e5b47b): 6 x 4, round 1: `corner` `NotSolidBecause(PointersInvalid)`, `face_near_corner` `NoRoom`. Over the case's grid and wide sweeps (112 points): `corner` refused at 12 points (10 `PointersInvalid`, 2 x 2 boxes `NotSolidBecause(Invalid)`), `face_near_corner` at 11 (`NoRoom`), at every one of which `face_mid` builds.
+- scx: every one of them built, Full clean, within 2e-12 of the `face_mid` volume at the same size, in both modes.
+- Row: PF5718 (scx's own refusal there, `blend_trim`, fixed). Evidence: scx-blend `tests/sphere_box_seam_corner.rs`; coord sweeps note `seam-corner-1.md`.
+- Seen: pin bbb1e5b47b.
+
+### `sphere-seam-at-box-corner-round-volume`
+
+**Where it builds the round of a box standing out of a sphere with the sphere's seam through one of the box's corners, solidcore's volume is off the truth by 7e-4 to 1.2e-3 (the round's own volume is about 0.5), and the body checks valid.**
+- Input: as `sphere-seam-near-box-corner-round-refused`, `corner`; e.g. a 4 x 4 box, round 0.5.
+- Truth: 4239.4612837793 (the same box square to x, pin and scx alike).
+- solidcore (pin bbb1e5b47b): 4239.4624324833 (+1.149e-3), 13 faces, 29 edges, 18 vertices, `check(All)` valid; with all upstream fixes on (the case lab's pin runner) 4239.461956 (+6.7e-4), 13/29/18, valid. On the sweeps, every `corner` point it builds (8, rounds of 0.5) is off: -7.35e-4 (2 x 8, 8 x 2), -9.15e-4 (14 x 2), +8.61e-4 (8 x 8).
+- scx: 4239.461283779326, 10 faces, 22 edges, 13 vertices (the box's top and sides, the sphere, four tori mitred at the corners, the seam ending at the mitre), Full clean; within 1.1e-10 of the truth at every sweep point.
+- Row: none (scx right). Evidence: scx-blend `tests/sphere_box_seam_corner.rs` `a_sphere_seam_through_a_square_box_corner_meets_the_mitre`; coord picture `PF5718/corner-4x4.png`.
 - Seen: pin bbb1e5b47b.
