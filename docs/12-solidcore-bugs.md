@@ -5048,3 +5048,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5831): the same eight events, all `Exact`.
 - Evidence: scx-local `tests/local_events.rs::local_events_refuses_hostile_motion`.
 - Seen: pin 6b3886e7c2.
+
+### `rounded-pocket-draft-refused`
+
+**solidcore refuses to draft the eight walls of a rounded pocket (two concave cylinder walls and two straight walls, the four corners rounded) in every frame, the origin included: "the offset is refused at face 0". scx drafts it exactly, near and far, the part placed after construction or built in place.**
+- Input (#97's pocket, rows PRV154 and PF5841): a 70 x 140 x 20 block cut 10 deep by the pocket between the circles r 30 about (0, 0) and r 16 about (0, -80) and the lines x = +-12, its four upright corners rounded r 2 (four fillets on the sharp pocket, or the eight-segment rounded profile cut at once); all eight walls drafted 2 degrees (also -3 and 5) about the pocket's floor (neutral plane z 10), pull +z. Placed: at the origin; turned 0.7 rad about (1, 2, 3) and moved D(1, 1, 1) for D up to 10000; moved D(1, -1, 1) and D(1, 1, 1) for D 1000 and 10000; each frame either after construction or with the block, cut and rounds built in it.
+- Truth: `70 * 140 * 20 - 10 A - 50 p t - 1000 pi t^2 / 3`, with `t = tan(angle)`, `A` the pocket area by Green's theorem over its outline and `p` its perimeter (each wall advances `h t` at height `h` and the signed turns sum to one turn): 187140.6438375 at 2 degrees.
+- solidcore (pin a04dce878a, every upstream fix on): refused in all 72 frames and constructions probed (fil and prof, after and in, 2 / -3 / 5 degrees, obl 0 / 100 / 1000 / 10000, diag 1000 / 10000): "SMLib draft: operation: the offset is refused at face 0: how far its neighbours extend to meet ...". The same as row PF5773's round8.
+- scx: 187140.6438375 at 2 degrees, 15 faces, Full clean (Solid, 0 findings), within 2e-15 of the truth at the origin and 1.1e-14 at 10000. Since PR #154 (cylinder normal roundoff) parts placed far out after construction build; since PF5841 (edge-line direction roundoff) parts built in place in a turned frame at 3000 and 10000 build too: all 132 sweep cases.
+- Row: none for the pin's refusal (scx right). Evidence: scx-offset `sc_b24_draft` `the_rounds_of_a_pocket_draft_with_the_planes_and_cylinders` (origin and placed at 1000) and `a_rounded_pocket_built_in_place_far_out_drafts_along_its_rulings` (built in a turned frame at 10000); coord notes `area-pr-land-voki-12-handoff.md`, `area-draft-far-line-1-handoff.md`; coord picture `PF5773/round8-eight-walls-2deg.png` (the same body at the origin).
+- Seen: pin a04dce878a.

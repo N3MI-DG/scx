@@ -320,13 +320,27 @@ fn wall_error(e: ProceduralError, face: FaceId) -> LocalError {
 /// require that plane square to the pull. Compare the original outward
 /// normals directly: even a crease can have two nearly coincident rulings
 /// when the requested draft angle is very small.
-fn smooth(body: &Brep, [a, b]: [FaceId; 2], d: &Pull, w: Vec3, foot: Point3) -> bool {
+fn smooth(body: &Brep, [a, b]: [FaceId; 2], d: &Pull, line: &Line, foot: Point3) -> bool {
     const ROUND_OFF: f64 = 64.0 * f64::EPSILON;
+    // Never open a test past the angular scale at which the dot
+    // product of two unit vectors can resolve a crease.
+    let cap = f64::EPSILON.sqrt();
     let p = d.dir;
-    // A line's direction is its velocity, so compare angles independently of its speed.
+    let w = line.direction();
+    // A line's direction is its velocity, so compare angles independently
+    // of its speed. A line made through two points far from the origin
+    // has a velocity that is their difference: its absolute error is a
+    // few ulps of the coordinate scale (see `noise` below), so its angle
+    // is that error over the velocity's length.
+    let line_noise = 4.
+        * f64::EPSILON
+        * line
+            .origin()
+            .max_dimension()
+            .max((line.origin() + w).max_dimension());
     if a == b
         || d.normal.cross(p).length() > ROUND_OFF
-        || w.cross(p).length() > ROUND_OFF * w.length()
+        || w.cross(p).length() > (ROUND_OFF * w.length() + line_noise).min(cap * w.length())
     {
         return false;
     }
@@ -341,6 +355,11 @@ fn smooth(body: &Brep, [a, b]: [FaceId; 2], d: &Pull, w: Vec3, foot: Point3) -> 
                 // Each point loses precision on the scale of its coordinates.
                 // Normalizing their radial difference divides that error by
                 // the radius. Only this part of the test depends on position.
+                // The 4 ulps of the scale: about 2 for the foot (a product
+                // and a sum from the line's origin), 1 for the subtraction,
+                // and the two points' own rounding. It is an estimate of
+                // those steps, not a proved bound; the tangent gaps measured
+                // on PRV154's sweep sit at 1/8 to 1/30 of it.
                 let scale = foot.max_dimension().max(c.frame().origin().max_dimension());
                 let noise = 4. * f64::EPSILON * scale / c.radius().mm();
                 (
@@ -358,9 +377,7 @@ fn smooth(body: &Brep, [a, b]: [FaceId; 2], d: &Pull, w: Vec3, foot: Point3) -> 
     let (Some((u, du)), Some((v, dv))) = (normal(a), normal(b)) else {
         return false;
     };
-    // Never open the test past the angular scale at which the dot
-    // product of two unit vectors can resolve a crease.
-    let tol = (ROUND_OFF + du + dv).min(f64::EPSILON.sqrt());
+    let tol = (ROUND_OFF + du + dv).min(cap);
     (u - v).length() <= tol
 }
 
@@ -406,7 +423,7 @@ pub(super) fn given_edges(
             continue;
         }
         let foot = old.origin() + w * ((d.origin - old.origin()).dot(d.normal) / wn);
-        if analytic && !smooth(body, [fa, fb], d, w, foot) {
+        if analytic && !smooth(body, [fa, fb], d, old, foot) {
             continue;
         }
         let (Some((ga, da)), Some((_, db))) = (la.ruling(foot, p, zone), lb.ruling(foot, p, zone))
