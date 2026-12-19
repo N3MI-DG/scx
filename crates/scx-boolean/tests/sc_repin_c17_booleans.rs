@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! Booleans from the pin's repin-c17 range (a04dce878a), ported as geometry checks: each
 //! result passes the contract (Full check) and matches its closed form or a reference
 //! integral.

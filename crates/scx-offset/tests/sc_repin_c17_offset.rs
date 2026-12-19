@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! Offsets from SolidCraft's tests in the pin's repin-c17 range (a04dce878a), as geometry
 //! checks.
 
