@@ -14,18 +14,8 @@ use scx_lab::run::Scope;
 use scx_lab::{Mode, Point};
 use scx_lab_view::CASES;
 use scx_lab_view::job::{serve, serve_timed};
-use scx_lab_view::pin::{PinRunner, Source, local_line, rows, side_of, source};
+use scx_lab_view::pin::{PinRunner, Source, local_line, rows, side_of, source, timing_of};
 use scx_lab_view::wire::{Ask, compared_of, pin_text, untimed};
-
-/// A comparison's JSON line without its timings (row PF5877's `timing`: the clock's, never
-/// part of the answer), for comparing two runs.
-fn untimed_json(line: &str) -> scx_lab::json::Json {
-    let mut j = scx_lab::json::Json::parse(line.trim()).unwrap();
-    if let scx_lab::json::Json::Obj(m) = &mut j {
-        m.remove("timing");
-    }
-    j
-}
 
 /// Natively the viewer computes the solidcore side itself: no server is asked (none is
 /// running here), and the answer is the comparison of the published case, with its time.
@@ -57,6 +47,13 @@ fn a_published_case_is_compared_in_process_with_no_server() {
         assert_eq!(got.check.as_deref(), Some("feature"), "{name}");
         assert!(got.scene.is_ok(), "{name}: {:?}", got.scene.err());
         assert!(got.took.is_some_and(|t| t > 0.0), "{name}: no time");
+        assert!(
+            got.timing
+                .iter()
+                .any(|(k, t)| k == "pin_build_s" && *t > 0.0),
+            "{name}: {:?}",
+            got.timing
+        );
     }
 }
 
@@ -74,14 +71,28 @@ fn the_workers_comparison_is_the_viewers_line() {
     };
     let want = local_line(script, &Point::new(), Mode::Prove).unwrap();
     let answer = serve(&pin_text(&ask));
-    let (seq, line) = compared_of(&answer).unwrap_or_else(|| panic!("{name}: {answer:.200}"));
+    let (seq, line, timing) =
+        compared_of(&answer).unwrap_or_else(|| panic!("{name}: {answer:.200}"));
     assert_eq!(seq, 7);
-    assert_eq!(untimed_json(line), untimed_json(&want), "{name}");
+    // the line is the program's, to the byte; the timings come apart from it
+    assert_eq!(line, want, "{name}");
+    let stages: Vec<String> = timing_of(timing).into_iter().map(|(k, _)| k).collect();
+    for k in [
+        "scx_build_s",
+        "scx_check_s",
+        "pin_build_s",
+        "pin_check_s",
+        "pin_measure_s",
+        "pin_record_s",
+        "compare_s",
+    ] {
+        assert!(stages.iter().any(|s| s == k), "{name}: no {k} in {timing}");
+    }
     let timed = serve_timed(&pin_text(&ask));
     let (took, rest) = untimed(&timed);
     assert!(took.is_some_and(|t| t > 0.0), "{name}");
-    let (_, line) = compared_of(rest).unwrap();
-    assert_eq!(untimed_json(line), untimed_json(&want), "{name}");
+    let (_, line, _) = compared_of(rest).unwrap();
+    assert_eq!(line, want, "{name}");
 }
 
 /// A comparison ask for a case the worker does not have, or a script it refuses, is answered

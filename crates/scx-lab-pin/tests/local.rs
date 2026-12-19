@@ -1,25 +1,15 @@
 // Written for solidcorex. Apache-2.0.
 //! The viewer computes the comparison in-process (PF5889) through this library: for each
 //! published case its line is the one `scx-lab-pin run CASE --mode M --check feature --bodies`
-//! prints, the viewer's ask.
+//! prints, the viewer's ask (its timings apart, on a line of their own).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::PathBuf;
 use std::process::Command;
 
-use scx_lab::json::Json;
 use scx_lab::run::{Mode, Scope};
 use scx_lab_pin::compare_point;
-
-/// The line without its timings (row PF5877's `timing`, the clock's): what two runs share.
-fn untimed(line: &str) -> Json {
-    let mut j = Json::parse(line.trim()).unwrap();
-    if let Json::Obj(m) = &mut j {
-        m.remove("timing");
-    }
-    j
-}
 
 #[test]
 fn the_librarys_comparison_is_the_programs_line() {
@@ -43,11 +33,17 @@ fn the_librarys_comparison_is_the_programs_line() {
                 .unwrap();
             assert!(matches!(out.status.code(), Some(0 | 1)), "{name}: {out:?}");
             let program = String::from_utf8(out.stdout).unwrap();
-            let here = compare_point(&source, &scx_lab::Point::new(), mode, Scope::Feature)
-                .unwrap()
-                .json(true)
-                .line();
-            assert_eq!(untimed(&here), untimed(&program), "{name} {}", mode.name());
+            let here = compare_point(
+                &source,
+                &scx_lab::Point::new(),
+                mode,
+                Scope::Feature,
+                &|| 0.0,
+            )
+            .unwrap()
+            .json(true)
+            .line();
+            assert_eq!(here, program.trim_end(), "{name} {}", mode.name());
         }
     }
 }

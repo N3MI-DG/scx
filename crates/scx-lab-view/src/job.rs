@@ -102,7 +102,7 @@ pub fn check(case: &Case, mode: Mode, scope: Scope, stop: &Stop) -> ModeReport {
 /// A worker's answer to a message (the `lab-worker` program's whole work): for a build ask,
 /// the shown body built and meshed ([`show`], as [`crate::wire::shown_text`]); for a check
 /// ask, the report of the check; for a comparison ask (the `pin` feature), the comparison's
-/// JSON line ([`crate::pin::local_line`], as [`crate::wire::compared_text`]); or a failure
+/// JSON line and timing line ([`crate::pin::local`], as [`crate::wire::compared_text`]); or a failure
 /// message where the ask cannot be read or its case is refused (the page never waits on work
 /// that will not run).
 pub fn serve(message: &str) -> String {
@@ -110,8 +110,8 @@ pub fn serve(message: &str) -> String {
         let Some((_, source)) = crate::CASES.get(a.case) else {
             return crate::wire::failed_text(Some(a.seq), "no such case");
         };
-        return match crate::pin::local_line(source, &a.point, a.mode) {
-            Ok(line) => crate::wire::compared_text(a.seq, &line),
+        return match crate::pin::local(source, &a.point, a.mode) {
+            Ok((line, timing)) => crate::wire::compared_text(a.seq, &line, &timing),
             Err(e) => crate::wire::failed_text(Some(a.seq), &e),
         };
     }

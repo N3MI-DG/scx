@@ -79,8 +79,9 @@ pub struct Side {
     pub pin_edges: Vec<String>,
     /// The pin's body ready to draw (its differing edges marked), or why there is none.
     pub scene: Result<Scene, String>,
-    /// The comparison's own timings, where its JSON has them (its `timing` object, row
-    /// PF5877: seconds per stage, by key, in key order).
+    /// The comparison's own timings, for one computed here: scx-lab-pin's `timing` object
+    /// (row PF5877, the program's `--timing` line), timed by this viewer's clock: seconds per
+    /// stage, by key, in key order.
     pub timing: Vec<(String, f64)>,
     /// The seconds the whole comparison took where it ran, measured here ([`crate::clock`]):
     /// set by the runner for one computed in-process, `None` for a server's or a program's.
@@ -237,14 +238,17 @@ pub fn side_of(line: &str) -> Result<Side, String> {
         scx_unresolved,
         pin_edges,
         scene,
-        timing: timing_of(j.get("timing")),
+        timing: Vec::new(),
         took: None,
     })
 }
 
-/// The seconds per stage in a comparison's `timing` object (PF5877), its numbers in key order.
-fn timing_of(j: Option<&Json>) -> Vec<(String, f64)> {
-    match j {
+/// The seconds per stage of a comparison's timing line (`{"timing": {..}}`, row PF5877), its
+/// numbers in key order; nothing where the line is not one.
+#[must_use]
+pub fn timing_of(line: &str) -> Vec<(String, f64)> {
+    let j = Json::parse(line.trim()).ok();
+    match j.as_ref().and_then(|j| j.get("timing")) {
         Some(Json::Obj(m)) => m
             .iter()
             .filter_map(|(k, v)| v.num().map(|x| (k.clone(), x)))
@@ -256,16 +260,21 @@ fn timing_of(j: Option<&Json>) -> Vec<(String, f64)> {
 /// The comparison of the case `source` at `point` under `mode`, computed here (the `pin`
 /// feature: scx-lab-pin's library, which links the pin): the same JSON line
 /// `scx-lab-pin run CASE <`[`arguments`]`>` prints, scx's side checked at Feature with both
-/// bodies' records. Built without the feature it says so.
+/// bodies' records, and its timing line (`--timing`'s, without the program's total), each
+/// part timed by [`crate::clock`]. Built without the feature it says so.
 ///
 /// # Errors
 ///
 /// The script's refusal at that point (as the program's exit 2), or no `pin` feature.
-pub fn local_line(source: &str, point: &Point, mode: Mode) -> Result<String, String> {
+pub fn local(source: &str, point: &Point, mode: Mode) -> Result<(String, String), String> {
     #[cfg(feature = "pin")]
     {
-        scx_lab_pin::compare_point(source, point, mode, scx_lab::run::Scope::Feature)
-            .map(|s| s.json(true).line())
+        let clock = crate::clock::now;
+        scx_lab_pin::compare_point(source, point, mode, scx_lab::run::Scope::Feature, &clock)
+            .map(|s| {
+                let timing = Json::obj().with("timing", s.timing_json()).line();
+                (s.json(true).line(), timing)
+            })
             .map_err(|e| e.to_string())
     }
     #[cfg(not(feature = "pin"))]
@@ -273,6 +282,16 @@ pub fn local_line(source: &str, point: &Point, mode: Mode) -> Result<String, Str
         let _ = (source, point, mode);
         Err("this viewer was built without the pin feature".to_string())
     }
+}
+
+/// [`local`]'s comparison line alone: the line `scx-lab-pin run CASE <`[`arguments`]`>`
+/// prints.
+///
+/// # Errors
+///
+/// As [`local`].
+pub fn local_line(source: &str, point: &Point, mode: Mode) -> Result<String, String> {
+    local(source, point, mode).map(|(line, _)| line)
 }
 
 impl Side {
@@ -687,10 +706,15 @@ pub fn source() -> Option<Source> {
 /// The comparison computed here ([`local_line`]) as the side to show, `took` the seconds it
 /// took where it ran.
 #[cfg(feature = "pin")]
-fn computed(line: Result<String, String>, took: Option<f64>) -> Result<Box<Side>, String> {
-    line.and_then(|l| side_of(&l)).map(|mut s| {
+fn computed(
+    answer: Result<(String, String), String>,
+    took: Option<f64>,
+) -> Result<Box<Side>, String> {
+    answer.and_then(|(line, timing)| {
+        let mut s = side_of(&line)?;
+        s.timing = timing_of(&timing);
         s.took = took;
-        Box::new(s)
+        Ok(Box::new(s))
     })
 }
 
@@ -705,8 +729,8 @@ fn run_native(
         // takes only the newest)
         #[cfg(feature = "pin")]
         Source::Here => {
-            let (line, took) = crate::clock::timed(|| local_line(&req.2, &req.3, req.4));
-            let side = computed(line, Some(took));
+            let (answer, took) = crate::clock::timed(|| local(&req.2, &req.3, req.4));
+            let side = computed(answer, Some(took));
             Ok((PinDone { seq: req.0, side }, None))
         }
         Source::Server(root) => {
@@ -989,11 +1013,12 @@ impl PinRunner {
         }
         for t in got {
             let (took, t) = crate::wire::untimed(&t);
-            if let Some((seq, line)) = crate::wire::compared_of(t) {
+            if let Some((seq, line, timing)) = crate::wire::compared_of(t) {
                 if *busy == Some(seq) {
                     *busy = None;
                 }
-                done.push((seq, computed(Ok(line.to_string()), took)));
+                let answer = Ok((line.to_string(), timing.to_string()));
+                done.push((seq, computed(answer, took)));
             } else if let Some((seq, why)) = crate::wire::failed_of(t) {
                 if seq.is_none() {
                     worker.end();

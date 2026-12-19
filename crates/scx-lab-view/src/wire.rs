@@ -539,16 +539,22 @@ pub fn pin_of(text: &str) -> Option<Ask> {
 }
 
 /// A comparison's answer as a message: the ask's number, then scx-lab-pin's JSON line as it
-/// is (a JSON line holds no raw newline).
-pub fn compared_text(seq: u64, line: &str) -> String {
-    format!("compared\t{seq}\n{}\n", line.trim_end())
+/// is and its timing line (a JSON line holds no raw newline).
+pub fn compared_text(seq: u64, line: &str, timing: &str) -> String {
+    format!(
+        "compared\t{seq}\n{}\n{}\n",
+        line.trim_end(),
+        timing.trim_end()
+    )
 }
 
-/// The ask's number and the comparison's JSON line a comparison message carries.
-pub fn compared_of(text: &str) -> Option<(u64, &str)> {
-    let (head, line) = text.split_once('\n')?;
-    let seq = head.strip_prefix("compared\t")?.parse().ok()?;
-    Some((seq, line.trim_end_matches('\n')))
+/// The ask's number, the comparison's JSON line and its timing line a comparison message
+/// carries.
+pub fn compared_of(text: &str) -> Option<(u64, &str, &str)> {
+    let mut lines = text.split_terminator('\n');
+    let seq = lines.next()?.strip_prefix("compared\t")?.parse().ok()?;
+    let line = lines.next()?;
+    Some((seq, line, lines.next().unwrap_or("")))
 }
 
 /// A worker's answer with the seconds its work took, measured where it ran (the worker's
