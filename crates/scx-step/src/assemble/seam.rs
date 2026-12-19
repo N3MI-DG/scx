@@ -462,6 +462,17 @@ pub(super) struct Work<'w> {
     stop: &'w Stop,
 }
 
+impl Work<'_> {
+    /// Charge `n` units to the budget, after a check of the stop: [`BuildError::Cancelled`]
+    /// where it is set, [`BuildError::Exhausted`] where the budget runs out.
+    fn charge(&mut self, n: usize) -> Result<()> {
+        self.stop.check().map_err(|_| BuildError::Cancelled)?;
+        self.budget
+            .charge(u64::try_from(n).unwrap_or(u64::MAX))
+            .map_err(BuildError::Exhausted)
+    }
+}
+
 /// The pcurve of `curve` over `(lo, hi)` on a NURBS surface where it has no closed form, for
 /// the seam pass's lifting only: the polyline through the feet of [`STEPS`] samples
 /// ([`Surface::invert`], each started from the last), each moved by whole periods next to the
@@ -1366,6 +1377,22 @@ impl Assembler<'_> {
         }
         self.seam_slits(fi);
         self.seam_slit_outer(fi, work);
+        // A sphere face's inner slits (the pin's `drop_inner_slits`, row PF5714), classed
+        // before anything is built: beside a verified seam they are left out at once; beside
+        // a rim that winds, once the winding is known; else they say the face's side first
+        // ([`Self::sphere_round_slit`]).
+        let inner = self.inner_slits(fi, work)?;
+        if !inner.is_empty()
+            && self.faces.get(fi).is_some_and(|f| {
+                f.marked
+                    && f.loops
+                        .first()
+                        .is_some_and(|l| slit::slit_path(l).is_some())
+            })
+        {
+            self.drop_inner_slits(fi, &inner, work)?;
+            return self.seam_face(fi, work);
+        }
         // A band round a closed spline bounded by its own seam off the spline's start: the
         // spline started at the seam, so the seam's two uses are the knots' two ends.
         if let Some(surface) = self.faces.get(fi).map(|f| f.surface.clone()) {
@@ -1451,6 +1478,12 @@ impl Assembler<'_> {
         let winding: Vec<usize> = (0..lifted.len())
             .filter(|&i| lifted.get(i).is_some_and(|l| l.turns != [0, 0]))
             .collect();
+        // Inner slits beside a rim that winds, or a pole the file gives: the side is settled
+        // without them, and they are left out before the seam is chosen.
+        if !inner.is_empty() && (!winding.is_empty() || !points.is_empty()) {
+            self.drop_inner_slits(fi, &inner, work)?;
+            return self.seam_face(fi, work);
+        }
         // Loops winding round more than twice: one face per band, each seamed as its own.
         if winding.len() > 2 && self.split_bands(fi, &lifted, &winding, &points, work) {
             return self.seam_face(fi, work);
@@ -1473,7 +1506,7 @@ impl Assembler<'_> {
                 // A sphere face with a slit among its bounds: the slit, which lies on the face,
                 // says which side of the other loops the face is (the pin's
                 // `complete_sphere_round_slit`, row PF5714).
-                if self.sphere_round_slit(fi, entity, &surface, &nat, work)? {
+                if self.sphere_round_slit(fi, entity, &surface, &nat, &inner, work)? {
                     return Ok(());
                 }
                 // A sphere face that is the outside of its one loop: seated so the loop winds

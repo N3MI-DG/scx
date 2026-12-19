@@ -3600,6 +3600,131 @@ fn a_cut_ball_cap_with_a_slit_beside_its_rim_is_the_cap() {
     }
 }
 
+/// Row PF5714, t2's review 1218zzEE: the cut ball with the sphere's axis along x (its
+/// placement `(#1, #3, #6)`), so the rim already winds round the file's own axis and says the
+/// face's side; the slit, clear of the poles, is an inner slit all the same and is left out
+/// (the pin's `drop_inner_slits` runs whatever completed the face). The ball and the cap as
+/// in [`a_cut_ball_whose_sphere_face_has_a_slit_imports_on_the_slits_side`] and
+/// [`a_cut_ball_cap_with_a_slit_beside_its_rim_is_the_cap`]; the face is the cap round a pole
+/// of x its rim bounds, seamed from the rim to that pole: the rim, the seam and the pole's
+/// edge, the rim's vertex and the pole. And t2's slit in the cap through the pole at (5, 0, 0),
+/// its one edge split at the pole by the seam pass, so two edges go.
+#[test]
+fn a_cut_ball_whose_rim_winds_round_the_sphere_axis_leaves_its_slit_out() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let ball = (448.0 * PI / 3.0, 96.0 * PI);
+    let cap = (52.0 * PI / 3.0, 36.0 * PI);
+    for (what, angles, past, (vol, area), edges) in [
+        (
+            "the ball, a slit off the axis",
+            &[2.25, 2.95][..],
+            false,
+            ball,
+            1,
+        ),
+        ("the cap, a slit off the axis", &[0.2, 0.4], true, cap, 1),
+        (
+            "the cap, a slit through its pole",
+            &[-0.3, 0.4],
+            true,
+            cap,
+            2,
+        ),
+    ] {
+        let text = cut_ball_with_slit(angles, "sc", past).replace(
+            "#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);",
+            "#4=AXIS2_PLACEMENT_3D('',#1,#3,#6);",
+        );
+        let imp = import_with(&text, &opts);
+        let b = the_solid(&imp, what);
+        sound(what, &b.body);
+        let (v, a, _) = measure(&b.body);
+        assert!(rel(v, vol) < 1e-9, "{what}: volume {v} vs {vol}");
+        assert!(rel(a, area) < 1e-9, "{what}: area {a} vs {area}");
+        assert_eq!(topology(what, &b.body), [2, 3, 2, 1, 1, 1], "{what}");
+        let dropped: Vec<usize> = b
+            .notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::SlitDropped { edges, .. } => Some(*edges),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dropped, [edges], "{what}: {:?}", b.notes);
+    }
+}
+
+/// Row PF5714, t2's review 1218zzEE: the cut ball whose slit is the whole seam, with a second
+/// slit beside it, out and back on one edge along the equator from (0, 5, 0) to (-3, 4, 0),
+/// clear of the seam and of the rim. The seam is verified and kept; only the other slit is an
+/// inner slit, left out: its one edge, its two vertices. The ball and its counts as in
+/// [`a_cut_ball_whose_sphere_face_has_a_slit_imports_on_the_slits_side`], whichever bound is
+/// first or marked outer. And t2's contradictory mark: a slit marked outer from pole to pole
+/// through (5, 0, 0) crosses the rim, so it is no seam; it loses the mark and is left out as
+/// it is unmarked.
+#[test]
+fn a_cut_ball_keeps_its_seam_and_leaves_out_a_slit_beside_it() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let ball = (448.0 * PI / 3.0, 96.0 * PI);
+    let seam = [FRAC_PI_2, 3.0 * FRAC_PI_2];
+    let extra = "#200=CIRCLE('',#4,5.);
+#201=CARTESIAN_POINT('',(0.,5.,0.));
+#202=VERTEX_POINT('',#201);
+#203=CARTESIAN_POINT('',(-3.,4.,0.));
+#204=VERTEX_POINT('',#203);
+#205=EDGE_CURVE('',#202,#204,#200,.T.);
+#206=ORIENTED_EDGE('',*,*,#205,.T.);
+#207=ORIENTED_EDGE('',*,*,#205,.F.);
+#208=EDGE_LOOP('',(#206,#207));
+#209=FACE_BOUND('',#208,.T.);
+#33=ADVANCED_FACE('',(#31,#32,#209),#5,.T.);";
+    for bounds in ["sc", "cs", "Sc"] {
+        let what = format!("the seam and a slit beside it, {bounds}");
+        let text = cut_ball_with_slit(&seam, bounds, false)
+            .replace("#33=ADVANCED_FACE('',(#31,#32),#5,.T.);", extra);
+        let imp = import_with(&text, &opts);
+        let b = the_solid(&imp, &what);
+        sound(&what, &b.body);
+        let (v, a, _) = measure(&b.body);
+        assert!(rel(v, ball.0) < 1e-9, "{what}: volume {v}");
+        assert!(rel(a, ball.1) < 1e-9, "{what}: area {a}");
+        assert_eq!(topology(&what, &b.body), [2, 4, 3, 1, 1, 2], "{what}");
+        let dropped: Vec<usize> = b
+            .notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::SlitDropped { edges, .. } => Some(*edges),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dropped, [1], "{what}: {:?}", b.notes);
+    }
+    for bounds in ["sc", "Sc"] {
+        let what = format!("a meridian slit across the rim, {bounds}");
+        let imp = import_with(
+            &cut_ball_with_slit(&[-FRAC_PI_2, FRAC_PI_2], bounds, false),
+            &opts,
+        );
+        let b = the_solid(&imp, &what);
+        sound(&what, &b.body);
+        let (v, a, _) = measure(&b.body);
+        assert!(rel(v, ball.0) < 1e-9, "{what}: volume {v}");
+        assert!(rel(a, ball.1) < 1e-9, "{what}: area {a}");
+        let left = b
+            .notes
+            .iter()
+            .any(|n| matches!(n, Note::SeamMarkLeft { .. }));
+        assert_eq!(left, bounds == "Sc", "{what}: {:?}", b.notes);
+        assert!(
+            b.notes
+                .iter()
+                .any(|n| matches!(n, Note::SlitDropped { .. })),
+            "{what}: {:?}",
+            b.notes
+        );
+    }
+}
+
 /// Row PF5714 (SolidCraft's `a_bored_ball_and_a_cut_ellipsoid_with_their_seam_as_a_bound_import_whole`,
 /// #34295): the cut ball with a blind bore of radius 3 along x from x = 4 down to x = 0 in place
 /// of the flat, so no flat face lies beside the sphere's and only the slit says which side of

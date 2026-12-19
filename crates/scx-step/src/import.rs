@@ -209,6 +209,9 @@ pub enum BuildError {
     /// The caller's stop was set during the build: it ends without a body, whatever its
     /// steps decided before they saw the stop (the pin's `STEP import cancelled`, #25377).
     Cancelled,
+    /// The caller's budget ran out during the build's own counted work (the seam pass's
+    /// count of a sphere face's slit uses and their removal, row PF5714).
+    Exhausted(scx_num::budget::Exhausted),
 }
 
 impl BuildError {
@@ -243,6 +246,7 @@ impl BuildError {
             Self::TableFull(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
             Self::Cancelled => ErrorKind::Cancelled,
+            Self::Exhausted(e) => e.kind(),
         }
     }
 
@@ -268,6 +272,7 @@ impl BuildError {
             Self::TableFull(e) => e.name(),
             Self::Stitch(e) => e.name(),
             Self::Cancelled => "step_cancelled",
+            Self::Exhausted(e) => e.name(),
         }
     }
 }
@@ -317,6 +322,7 @@ impl fmt::Display for BuildError {
             Self::Check(e) => write!(f, "{e}"),
             Self::TableFull(e) => write!(f, "{e}"),
             Self::Cancelled => f.write_str("STEP import cancelled"),
+            Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stitch(e) => write!(f, "closing gaps: {e}"),
         }
     }
@@ -679,6 +685,14 @@ pub enum Note {
         /// The number of edges left out.
         edges: usize,
     },
+    /// A slit the file marks as a sphere face's outer bound, beside other loops, is no clear
+    /// seam: not one half meridian between the sphere's poles, or one another loop of the
+    /// face crosses. It encloses nothing, so it lost the mark and was read as an inner slit
+    /// (the pin leaves such a mark; row PF5714).
+    SeamMarkLeft {
+        /// The face.
+        face: u64,
+    },
     /// The face is a wall no wider than the file's allowance (the pin's
     /// `drop_hairpin_faces`, solidcore#3292): one loop whose two open edges are one curve over
     /// one interval between the same two vertices, its other edges closed and proved within
@@ -961,6 +975,7 @@ impl scx_brep::Located for BuildError {
             | Self::Flat { .. }
             | Self::Check(..)
             | Self::TableFull(..)
+            | Self::Exhausted(..)
             | Self::Cancelled => Vec::new(),
         }
     }

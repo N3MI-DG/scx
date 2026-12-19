@@ -55,8 +55,8 @@ const SLIT_SHARES: [f64; 3] = [0.5, 0.25, 0.75];
 
 impl Assembler<'_> {
     /// Seam face `fi` (on `surface`, its loops `nat` about the natural normal, none winding
-    /// round the surface's axis) from a slit among its bounds (module docs), and leave the slit
-    /// out. Where no point of the slit settles the face, the face is as read and the slit is
+    /// round the surface's axis) from its inner slits `inner` (by index in `nat`, as
+    /// [`Self::inner_slits`] classes them; module docs), and leave them out. Where no point of the slit settles the face, the face is as read and the slit is
     /// left out all the same (the pin's `drop_inner_slits` runs whether or not the face was
     /// completed): the face is seamed again from its other loops. Returns whether the face
     /// had such a slit; `false` leaves it as read. A seam to the pole that cannot be placed
@@ -67,41 +67,38 @@ impl Assembler<'_> {
         entity: u64,
         surface: &Surface,
         nat: &[Vec<(EdgeId, Sense)>],
+        inner: &[usize],
         work: &mut Work<'_>,
     ) -> Result<bool> {
         let Surface::Sphere(sphere) = surface else {
             return Ok(false);
         };
-        let Some(f) = self.faces.get(fi) else {
-            return Ok(false);
-        };
-        // A slit still marked outer is the sphere's seam ([`Self::seam_slit_outer`]).
-        if f.marked && f.loops.first().is_some_and(|l| slit_path(l).is_some()) {
+        if inner.is_empty() {
             return Ok(false);
         }
-        let uses = self.uses();
-        // The slits whose edges have no use but theirs (two each, out and back: the pin's
-        // `users`), and the rims (by index in `nat`).
+        // The slits' edges, in the order the pole is tried, and the rims (by index in `nat`).
         let mut slit: Vec<EdgeId> = Vec::new();
         let mut rims: Vec<Vec<(EdgeId, Sense)>> = Vec::new();
         let mut others: Vec<usize> = Vec::new();
         for (li, l) in nat.iter().enumerate() {
-            match slit_path(l) {
-                Some(path) if l.iter().all(|(e, _)| uses.get(e) == Some(&2)) => {
+            if inner.contains(&li) {
+                if let Some(path) = slit_path(l) {
                     slit.extend(path.iter().map(|&(e, _)| e));
                 }
-                _ if l.is_empty() => return Ok(false),
-                _ => {
-                    others.push(li);
-                    rims.push(l.clone());
-                }
+            } else if l.is_empty() {
+                return Ok(false);
+            } else {
+                others.push(li);
+                rims.push(l.clone());
             }
         }
         if slit.is_empty() || rims.is_empty() {
             return Ok(false);
         }
+        // The slits' edges, taken before the seam moves the loops.
+        let gone = self.slit_edges(fi, inner);
         let Some((seated, seam)) = self.seat_on_slit(sphere, &slit, &rims, entity, work)? else {
-            self.drop_slit(fi, &slit, &uses);
+            self.drop_slit(fi, &gone, work)?;
             self.seam_face(fi, work)?;
             return Ok(true);
         };
@@ -116,7 +113,7 @@ impl Assembler<'_> {
             f.given.clear();
         }
         self.add_seam(fi, entity, seam)?;
-        self.drop_slit(fi, &slit, &uses);
+        self.drop_slit(fi, &gone, work)?;
         Ok(true)
     }
 
@@ -232,8 +229,11 @@ impl Assembler<'_> {
     /// That slit bounds the face from outside whichever bound the source marks outer or
     /// writes first, and the other loops are holes in it. Of several such slits the first
     /// clear one is the seam; where other loops reach every one, the face is left as read.
-    /// A slit marked outer that is not the seam encloses nothing: beside an edge loop it is
-    /// no outer bound, and loses the mark.
+    /// A slit the file marks outer that is not a clear seam (no half meridian between the
+    /// poles, or one another loop crosses) encloses nothing: beside an edge loop it is no outer
+    /// bound, and loses the mark ([`Note::SeamMarkLeft`]); it is then an inner slit like any
+    /// other ([`Self::inner_slits`]). So a slit still marked outer at loop 0 beside other
+    /// loops is a verified seam, and the only slit kept.
     pub(super) fn seam_slit_outer(&mut self, fi: usize, work: &mut Work<'_>) {
         let Some(f) = self.faces.get(fi) else { return };
         let Surface::Sphere(sphere) = &f.surface else {
@@ -266,7 +266,7 @@ impl Assembler<'_> {
         let Some((frame, blocked)) = self.hull(&surface, &rest, &points, [none, none]) else {
             return;
         };
-        let (mut seam, mut meridians) = (None, false);
+        let mut seam = None;
         for (li, path) in &slits {
             let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
                 continue;
@@ -286,7 +286,6 @@ impl Assembler<'_> {
             let Some(radial) = self.half_meridian(path, &sphere, work) else {
                 continue;
             };
-            meridians = true;
             let far = sphere.frame().origin() + radial * sphere.radius().mm();
             if blocked.clear(frame.angle(far)) {
                 seam = Some(*li);
@@ -302,18 +301,109 @@ impl Assembler<'_> {
                 f.loops.insert(0, l);
                 f.marked = true;
             }
-            None if !meridians && marked && beside => f.marked = false,
+            None if marked && beside => {
+                f.marked = false;
+                let face = f.entity;
+                self.notes.push(Note::SeamMarkLeft { face });
+            }
             None => {}
         }
     }
 
-    /// The number of uses of each edge in every face's loops, counted once for a pass.
-    fn uses(&self) -> BTreeMap<EdgeId, usize> {
+    /// The inner slits of face `fi` (by loop index) the pin's `drop_inner_slits` leaves out,
+    /// classed before anything is built and apart from choosing a seat: on a sphere face with
+    /// a rim (a loop that is no slit), each loop that is a slit of at least two uses
+    /// ([`slit_path`]), is not the verified seam ([`Self::seam_slit_outer`]: a slit marked
+    /// outer at loop 0), and whose every edge has exactly its two uses in the body, out and
+    /// back along it (a use anywhere else, a rim of this face or a `VERTEX_LOOP`'s face
+    /// included, keeps it). A face of slits alone is left as it is. The face's own loops are
+    /// looked at first; the body's uses are counted only where it has both a slit and a rim,
+    /// for its slits' edges alone, the count charged to the work's budget.
+    pub(super) fn inner_slits(&self, fi: usize, work: &mut Work<'_>) -> Result<Vec<usize>> {
+        let Some(f) = self.faces.get(fi) else {
+            return Ok(Vec::new());
+        };
+        if !matches!(f.surface, Surface::Sphere(_)) {
+            return Ok(Vec::new());
+        }
+        let mut slits: Vec<usize> = Vec::new();
+        let mut rim = false;
+        for (li, l) in f.loops.iter().enumerate() {
+            match slit_path(l) {
+                Some(_) if li == 0 && f.marked => {}
+                Some(_) if l.len() >= 2 => slits.push(li),
+                Some(_) => {}
+                None => rim |= !l.is_empty(),
+            }
+        }
+        if slits.is_empty() || !rim {
+            return Ok(Vec::new());
+        }
+        let mine: BTreeSet<EdgeId> = slits
+            .iter()
+            .filter_map(|&li| f.loops.get(li))
+            .flatten()
+            .map(|&(e, _)| e)
+            .collect();
+        let uses = self.uses_of(&mine, work)?;
+        let Some(f) = self.faces.get(fi) else {
+            return Ok(Vec::new());
+        };
+        Ok(slits
+            .into_iter()
+            .filter(|&li| {
+                f.loops
+                    .get(li)
+                    .is_some_and(|l| l.iter().all(|(e, _)| uses.get(e) == Some(&2)))
+            })
+            .collect())
+    }
+
+    /// Leave the inner slits `inner` (loop indices, from [`Self::inner_slits`]) out of face
+    /// `fi` and of the body, all at once ([`Self::drop_slit`]).
+    pub(super) fn drop_inner_slits(
+        &mut self,
+        fi: usize,
+        inner: &[usize],
+        work: &mut Work<'_>,
+    ) -> Result<()> {
+        let gone = self.slit_edges(fi, inner);
+        self.drop_slit(fi, &gone, work)
+    }
+
+    /// The edges of face `fi`'s loops `inner` (by index).
+    fn slit_edges(&self, fi: usize, inner: &[usize]) -> BTreeSet<EdgeId> {
+        let Some(f) = self.faces.get(fi) else {
+            return BTreeSet::new();
+        };
+        inner
+            .iter()
+            .filter_map(|&li| f.loops.get(li))
+            .flatten()
+            .map(|&(e, _)| e)
+            .collect()
+    }
+
+    /// The number of uses in every face's loops of each edge of `of`: one scan of the body's
+    /// loops, charged to the work's budget, after a check of its stop.
+    fn uses_of(
+        &self,
+        of: &BTreeSet<EdgeId>,
+        work: &mut Work<'_>,
+    ) -> Result<BTreeMap<EdgeId, usize>> {
+        work.charge(
+            self.faces
+                .iter()
+                .map(|f| f.loops.iter().map(Vec::len).sum::<usize>())
+                .sum(),
+        )?;
         let mut uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
         for &(e, _) in self.faces.iter().flat_map(|f| f.loops.iter().flatten()) {
-            *uses.entry(e).or_default() += 1;
+            if of.contains(&e) {
+                *uses.entry(e).or_default() += 1;
+            }
         }
-        uses
+        Ok(uses)
     }
 
     /// Whether loop `l` has a vertex at a pole of `surface` or an edge through one
@@ -356,21 +446,21 @@ impl Assembler<'_> {
         )
     }
 
-    /// Leave the slit edges `slit` out of face `fi` and of the body, with the vertices only
+    /// Leave the slit edges `gone` out of face `fi` and of the body, with the vertices only
     /// they used (the pin's `drop_inner_slits`): a slit inside a face is no valid bound (the
-    /// check's `Finding::Slit`), and it has said which side the face is. An edge goes only
-    /// where `uses` (counted before the face was seamed) holds exactly its two uses, out and
-    /// back along this slit: a use anywhere else, a rim of this face included, keeps it. One
-    /// pass over the edges, the loops and the vertices.
-    fn drop_slit(&mut self, fi: usize, slit: &[EdgeId], uses: &BTreeMap<EdgeId, usize>) {
-        let gone: BTreeSet<EdgeId> = slit
-            .iter()
-            .copied()
-            .filter(|e| uses.get(e) == Some(&2))
-            .collect();
+    /// check's `Finding::Slit`). Each edge of `gone` has no use but its two along its slit
+    /// ([`Self::inner_slits`]). One pass over the edges, the loops and the vertices, charged to
+    /// the work's budget after a check of its stop; one [`Note::SlitDropped`] for the face.
+    fn drop_slit(&mut self, fi: usize, gone: &BTreeSet<EdgeId>, work: &mut Work<'_>) -> Result<()> {
         if gone.is_empty() {
-            return;
+            return Ok(());
         }
+        let loops: usize = self
+            .faces
+            .iter()
+            .map(|f| f.loops.iter().map(Vec::len).sum::<usize>())
+            .sum();
+        work.charge(self.edges.len() + self.by_ends.len() + loops + self.vertices.len())?;
         // Each kept edge's new index, and the ends of those that go.
         let mut moved: Vec<Option<usize>> = Vec::with_capacity(self.edges.len());
         let mut ends: BTreeSet<VertexId> = BTreeSet::new();
@@ -385,7 +475,7 @@ impl Assembler<'_> {
             }
         }
         self.edges.retain(|e| !gone.contains(&e.id));
-        for &id in &gone {
+        for &id in gone {
             self.draft.remove_edge(id);
         }
         for list in self.by_ends.values_mut() {
@@ -428,5 +518,6 @@ impl Assembler<'_> {
                 edges: gone.len(),
             });
         }
+        Ok(())
     }
 }
