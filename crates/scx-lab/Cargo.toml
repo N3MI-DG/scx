@@ -28,6 +28,7 @@ scx-curve = { path = "../scx-curve" }
 # The case scripts' interpreter (MIT OR Apache-2.0, layers.txt [lab-external]). No default
 # features: no run-time random hash seed, no clock (`no_time`), no file modules
 # (`no_module`: a script reaches nothing but what the lab registers).
+# rhai pulls in smartstring (MPL-2.0): approved for scx-lab only, D76 (layers.txt [lab-external]).
 rhai = { version = "1.27", default-features = false, features = ["std", "no_time", "no_module", "no_custom_syntax"] }
 
 [dev-dependencies]

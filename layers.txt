@@ -154,5 +154,8 @@ quote
 
 # Crates outside the workspace that a [lab] crate alone may use, as normal dependencies: the
 # case scripts' interpreter (MIT OR Apache-2.0).
+# Licence exception D76 (Brett, 12-19): rhai's mandatory dependency smartstring is MPL-2.0. It is
+# approved for scx-lab only, through rhai: no other crate may take rhai or smartstring (libraries'
+# [external] list stays empty, and [lab-external] is refused to every crate but a lab crate).
 [lab-external]
 rhai
