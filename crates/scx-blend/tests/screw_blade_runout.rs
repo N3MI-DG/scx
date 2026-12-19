@@ -210,7 +210,7 @@ fn tolerance(r: f64) -> f64 {
 
 /// Each helical edge `at` (its tangent chain, as SolidCraft picks it) of the blades with the
 /// bore's seam at `seam` degrees, rounded `r`: a solid blade at the closed form.
-fn rounds_at_truth(seam: f64, at: Point3, r: f64) {
+fn rounds_at_truth(seam: f64, at: Point3, r: f64) -> Brep {
     let b = blades(seam);
     let whole = vol(&b);
     let edges = chain(&b, edges_at(&b, at));
@@ -222,6 +222,14 @@ fn rounds_at_truth(seam: f64, at: Point3, r: f64) {
         truth(r)
     );
     assert!(solid(&done));
+    done
+}
+
+/// Every question of `b`'s Import check decided (row PF5625: the round's rail on the flank,
+/// a twisted path sweep, whose pcurve's end enclosure reached a rounding past the flank's net
+/// box, was undecided with no upper end until the sweep was read past its box).
+fn decided(b: &Brep) -> bool {
+    with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().undecided).is_empty()
 }
 
 /// Edge A, no seam on it (the user's Body1 A): the rail on the bore at the top cap crosses the
@@ -232,8 +240,8 @@ fn rounds_at_truth(seam: f64, at: Point3, r: f64) {
 #[test]
 fn a_helical_edge_rounds_past_half_a_turn_through_its_oblique_end_caps() {
     let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
-    rounds_at_truth(0.0, a, 0.5);
-    rounds_at_truth(0.0, a, 1.0);
+    assert!(decided(&rounds_at_truth(0.0, a, 0.5)));
+    assert!(decided(&rounds_at_truth(0.0, a, 1.0)));
 }
 
 /// Edge A at r 1.5 and 2 (row PF5521): the flank, a twisted path sweep, ended at its domain,
