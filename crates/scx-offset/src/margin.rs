@@ -31,7 +31,20 @@
 //! spline edges the join carries near-tangent (row `PF2212`, `crate::smooth::near_tangent`:
 //! a net beside a plane, cylinder or sphere, same distance, normals within the pin's
 //! tangent-sector angle): the carried edge lies over the edge in `uv` too, its gap from the
-//! net recorded. The pin has one margin for every side.
+//! net recorded. So does a station of a spline edge between two nets at a tangent sector,
+//! moved by one signed distance, whose signed reach lies on the face, at most the zone past
+//! the edge (row `PF5741`, [`crate::smooth::tangent_sector_nets`]): the two offsets cross
+//! there, inside both faces' boxes, and the section finds them. Where the reach lies past
+//! the edge the offsets part, and the station keeps its parting as any met edge's, and room
+//! for the crossing: twice its reach and the zone, not the offset's length, where every met
+//! station of the use (and of both uses at a corner) is such a pair. The angle alone cannot
+//! tell an inset from a parting (the same pair, offset the other way, parts); the sign of
+//! the reach does. The read is made at the stations and owes
+//! `Owed::PartedSampled` as the parting read does. Grown by the whole wall past such sides,
+//! a form's star-point corner took a continuation that turns back on itself within half a
+//! millimetre of the corner, Natural or Ruled alike, and the shell was refused there
+//! (SolidCraft's refit form box, walls 3 to 7, whose edges' offsets cross within about
+//! 1.7e-6 per millimetre of wall of their images). The pin has one margin for every side.
 //!
 //! **An inset corner.** A corner's reach above is the distance of its offset corner's foot
 //! from the vertex, whichever way it lies. Past a side, [`extension_margins`] counts it only
@@ -51,6 +64,9 @@
 //! value for every side (#21215 shelled 2 and 6, where less left the section of the tube's and
 //! the flare's top rounds unresolved at their touch end). That is the pin's sizing there, not a
 //! proved bound on the run: like every reach here it sizes the net only (**Sampled** below).
+//! A corner whose met uses are all tangent sectors between two nets (row `PF5741`) takes no
+//! such margin: their sections cross within the reach read at each station of the edge's
+//! image along its whole length, the ends included, and run on past no end of it.
 //!
 //! **Where offsets part.** A met edge whose signed reach lies past it, off the face, by more
 //! than the zone at some station is one where the neighbour's offset parts from the face's own
@@ -281,8 +297,37 @@ struct UseReach {
     /// neighbour is offset too, where the signed reach lies past the edge, off the face, by
     /// more than `zone`.
     parts: bool,
+    /// Whether every station a section meets is a tangent sector between two nets moved by
+    /// one signed distance (row `PF5741`): its room is its own reach, not the offset's length.
+    local: bool,
     /// The sides of the face's box it lies on.
     on: OnSides,
+}
+
+/// The signed reach of a tangent sector between two nets (row `PF5741`): the foot, on the
+/// face's tangent plane along its outward binormal `w`, of the line where the planes
+/// `x . n = d` and `x . m = e` cross (`n`, `m` the outward unit normals, `d` = `own`, `e` =
+/// `other`). On the first plane `x = d n + r w + s b`, `b` along the edge, square to both
+/// normals (the edge lies on both faces), so `r (m . w) = e - d (m . n)`, and `1 - m . n = |n - m|^2 / 2`
+/// keeps the small angle's cancellation out: `r = ((e - d) + d |n - m|^2 / 2) / (m . w)`.
+/// For equal distances it is [`signed_reach`]'s `d (m . w) / (1 + c)`. `None` where the
+/// division cannot resolve `r` to `zone` (`m . w` about nothing against the distances'
+/// rounding).
+fn sector_reach(n: Vec3, m: Vec3, w: Vec3, own: f64, other: f64, zone: f64) -> Option<f64> {
+    let mw = m.dot(w);
+    if mw.abs() * zone <= EFF_ZERO * (own.abs() + other.abs()) {
+        return None;
+    }
+    let r = ((other - own) + 0.5 * own * (n - m).length_squared()) / mw;
+    r.is_finite().then_some(r)
+}
+
+/// The room past a side for a reach `r` read at a tangent sector between two nets (row
+/// `PF5741`): the crossing's foot lies `r` past the edge on the face's tangent plane; twice
+/// that and the zone allow for the face's turn under it. A short room costs a refusal (module
+/// docs, "Sampled"), never a wrong body.
+fn sector_room(r: f64, zone: f64) -> f64 {
+    2.0 * r + zone
 }
 
 /// [`extension_margin`] (as `all`) and how much of it each side of the face's box needs
@@ -320,10 +365,15 @@ pub(crate) fn extension_margins(
             // A seam's other use is on the face itself (its offset runs on across), a lamina
             // edge has none: neither has a neighbour to meet.
             let other = edge.uses().find(|o| o.face().id() != face.id());
-            // Whether the join may carry it near-tangent (row `PF2212`): a spline between a
-            // net and a plane, cylinder or sphere.
+            // Whether the join may carry it near-tangent (row `PF2212`: a spline between a
+            // net and a plane, cylinder or sphere).
             let near = other.is_some_and(|o| {
                 crate::smooth::near_tangent_kinds(curve, face.surface(), o.face().surface())
+            });
+            // Whether it is a spline between two nets (row `PF5741`): at a tangent sector it
+            // needs no room where its offsets cross on the face, read station by station.
+            let nets = other.is_some_and(|o| {
+                crate::smooth::tangent_sector_nets(curve, face.surface(), o.face().surface())
             });
             let forward = u.sense() == Sense::Forward;
             let (lo, hi) = (interval.min(), interval.max());
@@ -332,6 +382,7 @@ pub(crate) fn extension_margins(
             let mut use_reach = 0.0_f64;
             let mut use_met = false;
             let mut use_parts = false;
+            let mut use_local = true;
             let mut uvs = Vec::new();
             for i in 0..=EDGE_SAMPLES {
                 let t = lo + (hi - lo) * f64::from(i) / f64::from(EDGE_SAMPLES);
@@ -368,18 +419,36 @@ pub(crate) fn extension_margins(
                         let alike = e != 0.0 && (n_own * own - n_other * e).length() <= zone;
                         // A near-tangent spline carried by the join is not met either (row
                         // `PF2212`, `crate::smooth::near_tangent`).
-                        let carried = alike
-                            || (near
-                                && e != 0.0
-                                && zone > 0.0
-                                && crate::smooth::near_tangent(n_own * own, n_other * e, zone));
+                        let sector = e != 0.0
+                            && zone > 0.0
+                            && crate::smooth::near_tangent(n_own * own, n_other * e, zone);
+                        // Between two nets at a tangent sector, moved by one signed distance
+                        // to the zone, the offsets cross where the tangent planes' reach says
+                        // ([`sector_reach`], which `signed_reach` leaves 0 inside the margin
+                        // angle unless the distances are identical): on the face (at most the
+                        // zone past the edge) the section is found inside both boxes and the
+                        // station needs no room; past it they part, and the station keeps its
+                        // room and its parting (row `PF5741`). The angle alone cannot tell:
+                        // the same pair parts one way and insets the other. A reach the
+                        // division cannot resolve to the zone is no pair: ordinary room.
+                        let sector_r = (nets && sector && (own - e).abs() <= zone)
+                            .then(|| sector_reach(n_own, n_other, outward, own, e, zone))
+                            .flatten();
+                        let pair = sector_r.is_some();
+                        let reach = sector_r.unwrap_or_else(|| {
+                            signed_reach(n_own, n_other, outward, own, e, tangent_sine)
+                        });
+                        let inset = pair && reach <= zone;
+                        let carried = alike || (near && sector) || inset;
                         use_met |= !carried;
-                        let reach = signed_reach(n_own, n_other, outward, own, e, tangent_sine);
+                        use_local &= carried || pair;
                         // Offsets part only where the neighbour is offset too: an open
                         // (removed) or unmoved neighbour keeps its own surface, which the
                         // continuation meets as it is (the joined slot loft's open top).
                         use_parts |= !carried && e != 0.0 && reach > zone;
-                        parted_read |= !carried && e != 0.0;
+                        // An inset read at stations is a parting read too: one that peaks
+                        // past the zone between them is missed (`Owed::PartedSampled`).
+                        parted_read |= (!carried || inset) && e != 0.0;
                         End {
                             reach,
                             outward,
@@ -400,13 +469,19 @@ pub(crate) fn extension_margins(
                     reach: use_reach,
                     met: use_met,
                     parts: use_parts,
+                    local: use_local,
                     on: fb.map_or(OnSides::ALL, |fb| OnSides::of(fb, &uvs)),
                 });
             }
         }
         for x in &uses {
             if x.met {
-                raise(&mut sides, x.on, x.reach + own.abs());
+                let room = if x.local {
+                    sector_room(x.reach, zone)
+                } else {
+                    x.reach + own.abs()
+                };
+                raise(&mut sides, x.on, room);
             }
             if x.met && x.parts {
                 parted = parted.or(x.on);
@@ -417,6 +492,10 @@ pub(crate) fn extension_margins(
         for (a, b) in uses.iter().zip(next) {
             let corner = corner_reach(a.ends.1, b.ends.0, tangent_sine);
             reach = reach.max(corner);
+            // Both uses' met stations are tangent sectors between two nets (row `PF5741`):
+            // their sections are read along their whole length, within their reach of the
+            // edges' images, and run on from no touch end.
+            let local = (!a.met || a.local) && (!b.met || b.local);
             if a.met || b.met {
                 // A foot on the face needs no room past it (module docs, "An inset corner").
                 let past = if corner_on_face(a.ends.1, b.ends.0, tangent_sine) {
@@ -424,9 +503,14 @@ pub(crate) fn extension_margins(
                 } else {
                     corner
                 };
-                raise(&mut sides, a.on.or(b.on), past + own.abs());
+                let room = if local {
+                    sector_room(past, zone)
+                } else {
+                    past + own.abs()
+                };
+                raise(&mut sides, a.on.or(b.on), room);
             }
-            if (a.met && a.ends.1.alike) || (b.met && b.ends.0.alike) {
+            if !local && ((a.met && a.ends.1.alike) || (b.met && b.ends.0.alike)) {
                 touched = touched.or(a.on.or(b.on));
             }
         }
@@ -473,6 +557,112 @@ mod tests {
     fn unit(x: f64, y: f64, z: f64) -> Vec3 {
         let v = Vec3::new(x, y, z);
         v * (1.0 / v.length())
+    }
+
+    /// Two degree (1, 2) nets on -1 <= y <= 1 joined along the curved edge x = 0 (row
+    /// `PF5741`, the reviewer's pair): left z = 0.01 y^2 - 0.002 x on [-1, 0], right
+    /// z = 0.01 y^2 + 0.002 x on [0, 1], both normals up (within 0.23 degrees of each other).
+    fn creased_pair() -> scx_brep::Brep {
+        use scx_brep::Document;
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_num::budget::Stop;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let patch = |x0: f64, x1: f64, slope: f64| {
+            let mut pts = Vec::new();
+            for x in [x0, x1] {
+                for (y, z) in [(-1.0, 0.01), (0.0, -0.01), (1.0, 0.01)] {
+                    pts.push([x, y, z + slope * x]);
+                }
+            }
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                Net::new(2, 3, pts).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        let d = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let a = scx_make::nurbs_sheet(patch(-1.0, 0.0, -0.002), None, &mut cx)
+            .unwrap()
+            .body;
+        let b = scx_make::nurbs_sheet(patch(0.0, 1.0, 0.002), None, &mut cx)
+            .unwrap()
+            .body;
+        scx_stitch::stitch(&[&a, &b], scx_stitch::Want::Sheets, &mut cx)
+            .unwrap()
+            .done
+            .body
+    }
+
+    /// Moved down 3 (against the normals) the pair's offsets part, at least 0.012 apart: the
+    /// side on the edge keeps its parting and room for the crossing, twice its reach (about
+    /// 0.006) and the zone, not the offset's 3; the corners give the free sides at its ends
+    /// the same. Moved up 3 they cross under the edge's image, on both faces: no side needs
+    /// room. Both reads are sampled (row `PF5741`).
+    #[test]
+    fn a_creased_pair_of_nets_parts_one_way_and_insets_the_other() {
+        let body = creased_pair();
+        assert_eq!(body.faces().len(), 2);
+        for face in body.faces() {
+            let mut distances = BTreeMap::new();
+            for d in [-3.0, 3.0] {
+                for f in body.faces() {
+                    distances.insert(f.id(), d);
+                }
+                let m = extension_margins(face, &distances, 1e-5).unwrap();
+                let s = [m.sides.u_min, m.sides.u_max, m.sides.v_min, m.sides.v_max];
+                let parted: Vec<usize> = (0..4).filter(|&i| m.parted[i]).collect();
+                assert!(m.parted_read, "{d}");
+                if d < 0.0 {
+                    assert_eq!(parted.len(), 1, "{d}: {parted:?}");
+                    let r = s[parted[0]];
+                    assert!((0.0120..0.01202).contains(&r), "{d}: room {r}");
+                    assert!(s.iter().all(|&x| x <= r), "{d}: {s:?}");
+                } else {
+                    assert!(
+                        s.iter().all(|&x| x == 0.0) && parted.is_empty(),
+                        "{d}: {s:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The pair moved down by distances unequal within the zone parts as at equal ones (the
+    /// reviewer's rows, row `PF5741`): one ulp apart, each face's edge side takes 0.01201; 5e-6
+    /// apart, the face moved further takes less, the other more (0.00951 and 0.01451), each
+    /// whichever face is moved by which. Before the tangent planes' reach both read 0.
+    #[test]
+    fn a_creased_pair_moved_unequally_within_the_zone_still_parts() {
+        let body = creased_pair();
+        let ids: Vec<FaceId> = body.faces().map(Face::id).collect();
+        for (second, want) in [
+            (-2.999_999_999_999_999_6, [0.01201, 0.01201]),
+            (-2.999_995, [0.009_51, 0.014_51]),
+        ] {
+            for order in [[0, 1], [1, 0]] {
+                let distances: BTreeMap<FaceId, f64> =
+                    [(ids[order[0]], -3.0), (ids[order[1]], second)].into();
+                let mut rooms = Vec::new();
+                for face in body.faces() {
+                    let m = extension_margins(face, &distances, 1e-5).unwrap();
+                    let s = [m.sides.u_min, m.sides.u_max, m.sides.v_min, m.sides.v_max];
+                    let parted: Vec<usize> = (0..4).filter(|&i| m.parted[i]).collect();
+                    assert!(m.parted_read && parted.len() == 1, "{second}: {parted:?}");
+                    let r = s[parted[0]];
+                    assert!(s.iter().all(|&x| x <= r), "{second}: {s:?}");
+                    rooms.push(r);
+                }
+                rooms.sort_by(f64::total_cmp);
+                for (r, w) in rooms.iter().zip(want) {
+                    assert!((r - w).abs() < 2e-7, "{second} {order:?}: {rooms:?}");
+                }
+            }
+        }
     }
 
     #[test]

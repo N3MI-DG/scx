@@ -2588,11 +2588,22 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 **Differs on purpose (row `PF3342`, coordinator ruling 12-12): the pin names the fold's wall as "the largest wall that works"; no wall under it builds on the pin's own run, so scx names it an upper bound.**
 
 - Input: SolidCraft's folding form wall (scx's `folding_form_wall`, a closed body whose face 0 is a 19 x 19 bicubic wall), shelled inward with no face open, walls 12 down to 0.5.
-- Truth: a wall at or past 7.1844 folds face 0's offset (the least radius of curvature on the inward side, 7.18439830925018). Walls from 7.184 down to 2.7 are refused anyway, because the continuation of the face past its sides that the meets need turns back on itself; 2.7 is refused by a crease; 2.6 and thinner build (2.0 is a solid of volume 6531.271).
-- solidcore (ba1011fe0d): `WallFolds.largest` is documented as the largest wall that works, and 7.3 reports 7.18439830925018; every wall tried from 7.184 down to 0.5 is refused too (not supported yet: an offset surface's normal is its base's only where it does not fold).
-- scx: `OffsetError::WallTooThin.room` is "the wall at or past which the offset folds or collapses, an upper bound on any wall that builds" (a fold's is the pin's search, sampled `Owed::FoldWall`), and a wall under it whose continuation is undefined is `OffsetError::ContinuationUndefined` naming the face and the wall. No search below the room (the coordinator's option b) unless asked for.
+- Truth: a wall at or past 7.1844 folds face 0's offset (the least radius of curvature on the inward side, 7.18439830925018, near each star-point corner). Under it the offset is regular and the shell's volume is Steiner's cubic `A t - M t^2 + (4 pi / 3) t^3` (A 3679.0430, M 215.0813): 7 mm is 16651.0710 (row PF5741).
+- solidcore (ba1011fe0d): `WallFolds.largest` is documented as the largest wall that works, and 7.3 reports 7.18439830925018; every wall tried from 7.184 down to 0.5 was refused (not supported yet: an offset surface's normal is its base's only where it does not fold). At bbb1e5b47b it builds 0.25 to 6 on the cubic and refuses 6.825178 and 7 (`form-wall-spline-cusp`).
+- scx: `OffsetError::WallTooThin.room` is "the wall at or past which the offset folds or collapses, an upper bound on any wall that builds" (a fold's is the pin's search, sampled `Owed::FoldWall`); here it equals the pin's largest. Since PF5741 every wall under it tried (0.25 to 7) builds on the cubic.
 - Evidence: scx-offset `folding_form_wall.rs`.
 - Seen: pin ba1011fe0d.
+
+### `form-wall-spline-cusp`
+
+**solidcore refuses (row `PF5741`): a wall under the fold's room of SolidCraft's refit form box is refused as an invalid result.**
+
+- Input: SolidCraft's folding form wall (scx's `folding_form_wall`, the refit 40 mm form box: six bicubic faces, tangent across every edge to 0.11 degrees), shelled inward with no face open at 6.825178 and 7 mm.
+- Truth: both walls are under the least inward radius of curvature, 7.184398, so the offset is regular; the volumes are Steiner's cubic (`wall-fold-largest-overstated`), 16422.7521 and 16651.0710. The cubic fits the pin's own builds at 0.25 to 6 within 7e-4.
+- solidcore (bbb1e5b47b, the body read from scx's STEP): "the body is not a closed solid facing out: its validity check fails" (`NotSolidBecause(Invalid)`) at both, after 39 and 43 s; the peer reads it as a B-spline cusp of its own fit.
+- scx: builds both, Full clean, 16422.75215 and 16651.07097 (Sample and Prove).
+- Evidence: scx-offset `folding_form_wall::ninety_five_hundredths_of_the_room_builds`.
+- Seen: pin bbb1e5b47b.
 
 ### `repeated-pick-refused`
 
