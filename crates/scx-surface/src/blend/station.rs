@@ -875,6 +875,17 @@ fn root_near(
                 return Ok(None);
             }
         };
+        // row PF5703: where the wedge limits the chord the iterate solves the taper's
+        // equations ([`taper_bind`], as [`held_at`] picks them)
+        if let Some(bind) = taper_bind(blend, c, uvs(x), [short1, short2]) {
+            let at = SizeAt::Tapered {
+                d: [d1, d2],
+                short: [short1, short2],
+                bind,
+            };
+            let v = system(&a, &b, at, c, d);
+            return Ok(value_finite(&v).then_some((v.f, v.columns)));
+        }
         let (h1, h2) = (d1 - short1, d2 - short2);
         let mut v = system(&a, &b, SizeAt::Chords(h1, h2), c, d);
         held_columns(&mut v.columns, [(&a, h1, g1, 0), (&b, h2, g2, 2)], c);
@@ -928,6 +939,76 @@ fn value_at(
     let [v1, v2] = v.centres;
     let centre = Point3::ORIGIN + (v1 + v2) * 0.5;
     Some(([Point3::ORIGIN + a.p, Point3::ORIGIN + b.p], centre, v))
+}
+
+/// The seed of a held chamfer's station at `t` from the station `near` before it (row
+/// `PF5703`, the coordinator's 12-19 ruling): each foot's offset from the spine's point,
+/// `F_k - c_0`, turned with the spine's direction (the least rotation taking `d_0` to `d`)
+/// into the new station's plane and stood off the new spine's point `c`, the foot then put on
+/// its support at that point's distance along that direction in the plane: Newton on
+/// `(S(uv) - c) . d = 0`, `(S(uv) - c) . w = |F_k - c_0|` (`w` the turned offset's direction)
+/// from the foot's own parameters. The rails' first-order prediction ([`super::RailKnot::ahead`])
+/// runs on in each support's parameters, which on a bending rim and a long step puts a foot
+/// past the edge (a plane support's foot 0.2 outside the outline of `cavity_rim_chamfer`,
+/// seeded 17 mm back along the rim): the held distances' Newton then settled at the mirror
+/// root across the edge, a foot at its distance on the wrong side, which the wedge's law
+/// refuses (gap `-d`). The turned offset keeps each foot on its face's side of the edge.
+/// Newton stops at its last finite iterate, the foot's own parameters at worst (a seed, not a
+/// result: the station's Newton and proof decide the root).
+pub(super) fn held_seed(blend: &Blend, near: &FeetNear, t: f64) -> [Point2; 2] {
+    let (c0, d0) = heading(blend, near.t);
+    let (c, d) = heading(blend, t);
+    let unit = |v: Vec3| v * (1.0 / v.length());
+    let (a, b) = (unit(d0), unit(d));
+    let w = a.cross(b);
+    let cos = a.dot(b);
+    // the least rotation taking `a` to `b`: `v + w x v + w x (w x v) / (1 + a . b)`
+    let turn = |v: Vec3| {
+        if cos > -1.0 {
+            v + w.cross(v) + w.cross(w.cross(v)) * (1.0 / (1.0 + cos))
+        } else {
+            v - b * v.dot(b)
+        }
+    };
+    let [s1, s2] = blend.supports();
+    let mut seed = near.uv;
+    for ((s, uv), f) in [s1.surface(), s2.surface()]
+        .into_iter()
+        .zip(&mut seed)
+        .zip(near.feet)
+    {
+        let e = turn(f - Point3::ORIGIN - c0);
+        let reach = e.length();
+        if !(reach > 0.0) || !vec_finite(e) {
+            continue;
+        }
+        let dir = e * (1.0 / reach);
+        // each iterate is kept only where its jet is read, so the seed stays on the support
+        let mut x = *uv;
+        for _ in 0..8 {
+            let j = s.jet::<1>(x, ABOVE);
+            let (Some(p), Some(su), Some(sv)) = (j.get(0, 0), j.get(1, 0), j.get(0, 1)) else {
+                break;
+            };
+            *uv = x;
+            let g = [(p - c).dot(d), (p - c).dot(dir) - reach];
+            let (m00, m01, m10, m11) = (su.dot(d), sv.dot(d), su.dot(dir), sv.dot(dir));
+            let det = m00 * m11 - m01 * m10;
+            let du = (m11 * g[0] - m01 * g[1]) / det;
+            let dv = (m00 * g[1] - m10 * g[0]) / det;
+            if !(du.is_finite() && dv.is_finite()) {
+                break;
+            }
+            x = Point2::new(x.x - du, x.y - dv);
+            if du.abs() + dv.abs() <= f64::EPSILON * (1.0 + x.x.abs() + x.y.abs()) {
+                if s.jet::<0>(x, ABOVE).get(0, 0).is_some() {
+                    *uv = x;
+                }
+                break;
+            }
+        }
+    }
+    seed
 }
 
 /// [`solve_from`] without its proof: the same root's feet and centre, and what is left of

@@ -12060,7 +12060,7 @@ impl<'a> Tracer<'a> {
         self.knots_by_newton()
             && self
                 .blend
-                .feet_from(t1, cur.ahead(t1 - cur.t()))
+                .feet_from(t1, self.blend.seed_toward(cur, t1))
                 .is_ok_and(|n| !self.blend.feet_in_domains(&n))
     }
 
@@ -12190,7 +12190,7 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
         budget.charge(1)?;
-        let (seed, side) = (cur.ahead(t1 - cur.t()), arriving(t1 - cur.t()));
+        let (seed, side) = (self.blend.seed_toward(cur, t1), arriving(t1 - cur.t()));
         let station = |cause| TraceError::Station {
             edge: self.edge,
             cause,

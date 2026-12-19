@@ -1693,6 +1693,19 @@ impl Blend {
         station::solve_from(self, t, [p.x, p.y, q.x, q.y])
     }
 
+    /// The seed a march's station at `t` is solved from after the knot `cur`: the rails'
+    /// first-order prediction ([`RailKnot::ahead`]); for a chamfer held from the edge
+    /// ([`super::Size::Chords`]) each foot turned with the spine from `cur`'s, which keeps it
+    /// on its face's side of the edge (row `PF5703`, `station::held_seed`).
+    #[must_use]
+    pub fn seed_toward(&self, cur: &RailKnot, t: f64) -> [Point2; 2] {
+        if matches!(self.size(), super::Size::Chords(_)) {
+            station::held_seed(self, &cur.near(), t)
+        } else {
+            cur.ahead(t - cur.t())
+        }
+    }
+
     /// The feet and the centre of [`Self::station_from`] without its proof (about a fifth of
     /// its cost): the same Newton's root, so the same values wherever that answers. A root
     /// that did not settle shows in its residual.
