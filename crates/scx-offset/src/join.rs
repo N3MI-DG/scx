@@ -718,20 +718,24 @@ fn gated(
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
     };
-    match gate_one_loops(done, body, asks, offsetting, &mut budget, cx) {
-        Ok(done) => Ok(Gated::passed(done)),
-        // A hole grown out through a face it shares no edge with is read by winding number
-        // as the filled body less the grown hole (the pin's breakthrough merge, #32905,
-        // `crate::breakthrough`): the route is chosen from the gate's crossing, as the pin
-        // chooses it from its own reading of the stitched offset.
-        Err(e) if matches!(offsetting, Offsetting::Faces) => {
-            match crate::breakthrough::opened(body, asks, &e, cx)? {
-                Some(done) => Ok(Gated::unpassed(done)),
-                None => resolve(body, asks, e, &mut budget, cx).map(Gated::unpassed),
-            }
+    let refused = if matches!(offsetting, Offsetting::Faces) {
+        let Err(e) = gate(&done.body, cx) else {
+            return Ok(Gated::passed(done));
+        };
+        // A hole grown out through a non-neighbour is the filled body less the
+        // grown hole (the pin's breakthrough merge, #32905). Keep the stitched
+        // body for the crossing the gate can see on a shared plane face.
+        if let Some(opened) = crate::breakthrough::opened(body, asks, &done, &e, cx)? {
+            return Ok(Gated::unpassed(opened));
         }
-        Err(e) => resolve(body, asks, e, &mut budget, cx).map(Gated::unpassed),
-    }
+        e
+    } else {
+        match gate_one_loops(done, body, asks, offsetting, &mut budget, cx) {
+            Ok(done) => return Ok(Gated::passed(done)),
+            Err(e) => e,
+        }
+    };
+    resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed)
 }
 
 /// The faces of `asks` offset and joined by [`Join::Extend`], not yet gated and never
