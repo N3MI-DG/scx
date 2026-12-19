@@ -1247,10 +1247,10 @@ struct Bx {
 /// Pieces [`uv_boxes_apart`] may hold before it gives up.
 const MAX_BOX_PIECES: usize = 1 << 15;
 
-/// The directions a run of pieces may advance along ([`uv_boxes_apart`]): sixteen round
-/// the circle, exact in binary, each opposite the one eight on. Two tangents less than
+/// The first half of sixteen directions round the circle, exact in binary.
+/// Bit `k + 8` is the direction opposite bit `k`. Two tangents less than
 /// about 153 degrees apart both advance along one of them.
-const RUN_DIRS: [(f64, f64); 16] = [
+const RUN_DIRS: [(f64, f64); 8] = [
     (1.0, 0.0),
     (2.0, 1.0),
     (1.0, 1.0),
@@ -1259,23 +1259,19 @@ const RUN_DIRS: [(f64, f64); 16] = [
     (-1.0, 2.0),
     (-1.0, 1.0),
     (-2.0, 1.0),
-    (-1.0, 0.0),
-    (-2.0, -1.0),
-    (-1.0, -1.0),
-    (-1.0, -2.0),
-    (0.0, -1.0),
-    (1.0, -2.0),
-    (1.0, -1.0),
-    (2.0, -1.0),
 ];
 
-/// The [`RUN_DIRS`] every tangent in `d` advances along, as bits.
+/// The directions every tangent in `d` advances along, as bits.
 fn advance_mask(d: Vec2<Ivl>) -> u16 {
     let mut m = 0u16;
     for (k, &(c, s)) in RUN_DIRS.iter().enumerate() {
         let dot = Ivl::from(c) * d.x + Ivl::from(s) * d.y;
         if dot.lo > 0.0 {
             m |= 1 << k;
+        }
+        // Outward rounding is symmetric: the opposite dot has lower bound -dot.hi.
+        if dot.hi < 0.0 {
+            m |= 1 << (k + 8);
         }
     }
     m
@@ -1349,15 +1345,15 @@ struct Ring<'c> {
     turn: [i64; 2],
 }
 
-/// The run of pieces round ring index `i` that advance along each of [`RUN_DIRS`]: the
-/// first and last index (counting on round the ring past its end, so a run may pass the
-/// end and wrap; unbounded for a ring that advances along it all the way round and turns),
-/// `None` where `i` does not advance along that direction.
-type Runs = [Option<(i64, i64)>; 16];
+/// Indices reachable from one piece along a single advancing run. Each
+/// direction's interval contains the piece's own index, so their union is
+/// exactly the interval from the earliest start to the latest end. Count
+/// past either end of the ring for runs across the seam.
+type Runs = Option<(i64, i64)>;
 
 fn runs(ring: &Ring<'_>) -> Vec<Runs> {
     let n = ring.pieces.len();
-    let mut out = vec![[None; 16]; n];
+    let mut out: Vec<Runs> = vec![None; n];
     for bit in 0..16 {
         let has = |k: usize| {
             ring.pieces
@@ -1368,12 +1364,9 @@ fn runs(ring: &Ring<'_>) -> Vec<Runs> {
             |k: usize| has(k) && has(k + 1) && ring.joined.get(k % n).copied().unwrap_or(false);
         // A cut: a joint the run does not pass.
         let Some(cut) = (0..n).find(|&k| !link(k)) else {
-            for r in &mut out {
-                if let Some(slot) = r.get_mut(bit) {
-                    *slot = Some((i64::MIN, i64::MAX));
-                }
-            }
-            continue;
+            // One direction advances all the way round with every joint intact.
+            out.fill(Some((i64::MIN, i64::MAX)));
+            return out;
         };
         let mut start: Option<usize> = None;
         for step in 1..=n {
@@ -1392,8 +1385,10 @@ fn runs(ring: &Ring<'_>) -> Vec<Runs> {
                         i64::try_from(s).unwrap_or(0) - base,
                         i64::try_from(k).unwrap_or(0) - base,
                     );
-                    if let Some(slot) = out.get_mut(at % n).and_then(|r| r.get_mut(bit)) {
-                        *slot = Some((s, e));
+                    if let Some(slot) = out.get_mut(at % n) {
+                        let (lo, hi) = slot.get_or_insert((s, e));
+                        *lo = (*lo).min(s);
+                        *hi = (*hi).max(e);
                     }
                 }
                 start = None;
@@ -1422,29 +1417,22 @@ fn along(ring: &Ring<'_>, runs: &[Runs], i: usize, j: usize, shift: [i64; 2]) ->
         return Along::Far;
     };
     let t = ring.turn;
-    let laps: Vec<i64> = if t == [0, 0] {
-        if shift == [0, 0] {
-            vec![-1, 0, 1]
-        } else {
-            Vec::new()
-        }
+    let laps = if t == [0, 0] {
+        (shift == [0, 0]).then_some(-1..=1)
     } else {
         let lap = if t[0] != 0 {
             shift[0] / t[0]
         } else {
             shift[1] / t[1]
         };
-        if [lap * t[0], lap * t[1]] == shift {
-            vec![lap]
-        } else {
-            Vec::new()
-        }
+        ([lap * t[0], lap * t[1]] == shift).then_some(lap..=lap)
     };
     let mut joint = false;
-    for lap in laps {
+    for lap in laps.into_iter().flatten() {
         let jj = ji + lap * ni;
-        if let Some(r) = runs.get(i)
-            && r.iter().flatten().any(|&(lo, hi)| lo <= jj && jj <= hi)
+        if let Some(&Some((lo, hi))) = runs.get(i)
+            && lo <= jj
+            && jj <= hi
         {
             return Along::OneRun;
         }
@@ -1506,7 +1494,7 @@ fn one_way(ring: &Ring<'_>, from: usize, to: usize) -> bool {
 /// parameter span, `4 (sqrt 2 - 1)` at its middle, rounded up.
 const QUARTER_SPEED: f64 = 1.656_854_249_492_381;
 
-/// Bounds on `|S_u|` and `|S_v|` over the face, `vs` the raw `v` its pcurves reach: the
+/// Bounds on `|S_u|` and `|S_v|` over the face: the
 /// scale [`uv_boxes_apart`] reads uv in, so that its zone and its run directions mean
 /// about what they mean in the model (a cone's or a sphere's `u` counts turns). Each is an
 /// upper bound, at least the least speed within a factor of about 1.2 (the quarter arcs'
@@ -1514,14 +1502,25 @@ const QUARTER_SPEED: f64 = 1.656_854_249_492_381;
 /// certificate depends on it: boxes apart stay apart, and a tangent strictly advancing
 /// along a direction keeps advancing along its image. NURBS and procedural surfaces keep
 /// raw uv (scale 1), as before.
-fn uv_scale(surface: &Surface, vs: Ivl) -> [f64; 2] {
+fn uv_scale(face: Face<'_>) -> [f64; 2] {
     // One turn is four quarter arcs, each a quarter of the period.
     let turn = 4.0 * QUARTER_SPEED;
     let up = |x: f64| x * (1.0 + 1e-12);
-    let s = match surface {
+    let s = match face.surface() {
         // `u` over `[0, 2 pi r]`: four arcs, each `pi r / 2` of the parameter and of length.
         Surface::Cylinder(_) => [up(QUARTER_SPEED / FRAC_PI_2), 1.0],
         Surface::Cone(c) => {
+            // Only a cone needs the raw v range of its pcurves.
+            let vs = face
+                .uses()
+                .filter_map(|u| {
+                    let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                        return None;
+                    };
+                    Some(Curve2::enclose_over(curve, interval.min(), interval.max()).y)
+                })
+                .reduce(Ivl::hull)
+                .unwrap_or_else(|| Ivl::from(0.0));
             let k = c.slope();
             let r = c.radius().mm();
             let rho = (r + k * vs.lo).abs().max((r + k * vs.hi).abs());
@@ -1564,19 +1563,7 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
     let pad = 0.5 * zone;
     let domain = face.surface().domain();
     let periods = [domain.u.period(), domain.v.period()];
-    // The raw `v` the face's pcurves reach, for a cone's radius.
-    let mut vs = Ivl::from(0.0);
-    let mut first = true;
-    for l in face.loops() {
-        for u in l.uses() {
-            if let UseGeom::Pcurve { curve, interval } = u.geom() {
-                let y = Curve2::enclose_over(curve, interval.min(), interval.max()).y;
-                vs = if first { y } else { vs.hull(y) };
-                first = false;
-            }
-        }
-    }
-    let sc = uv_scale(face.surface(), vs);
+    let sc = uv_scale(face);
     let boxed = |edge, curve, a, b, rev, off| piece(edge, curve, [a, b], rev, off, sc, pad);
     // The whole periods that bring `gap` within the zone of nought, if any.
     let whole = |gap: Vec2| -> Option<[i64; 2]> {
@@ -1638,8 +1625,12 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
             } else {
                 seen.push((edge, at_min));
             }
-            let (s0, e0) = if rev { (b, a) } else { (a, b) };
-            let (ps, pe) = (curve.point(s0), curve.point(e0));
+            let at_max = curve.point(b);
+            let (ps, pe) = if rev {
+                (at_max, at_min)
+            } else {
+                (at_min, at_max)
+            };
             match last_end {
                 Some(end) => {
                     // `end` is the use before's end, lifted: this use is lifted by the
@@ -1655,22 +1646,17 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
                 None => first_start = Some(ps),
             }
             let n = 8;
-            let mut part: Vec<Piece<'_>> = (0..n)
-                .map(|i| {
-                    let s = a + (b - a) * f64::from(i) / f64::from(n);
-                    let e = if i + 1 == n {
-                        b
-                    } else {
-                        a + (b - a) * f64::from(i + 1) / f64::from(n)
-                    };
-                    boxed(edge, curve, s, e, rev, off)
-                })
-                .collect();
-            if rev {
-                part.reverse();
-            }
-            joined.extend(core::iter::repeat_n(true, part.len()));
-            pieces.extend(part);
+            pieces.extend((0..n).map(|k| {
+                let i = if rev { n - 1 - k } else { k };
+                let s = a + (b - a) * f64::from(i) / f64::from(n);
+                let e = if i + 1 == n {
+                    b
+                } else {
+                    a + (b - a) * f64::from(i + 1) / f64::from(n)
+                };
+                boxed(edge, curve, s, e, rev, off)
+            }));
+            joined.resize(pieces.len(), true);
             last_end = Some(pe + off);
         }
         let mut turn = [0, 0];
@@ -1732,7 +1718,7 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
             }
         };
         let (ku, kv) = (reach(0, all.x1 - all.x0), reach(1, all.y1 - all.y0));
-        let mut entries: Vec<(usize, usize, [i64; 2], Bx)> = Vec::new();
+        let mut entries: Vec<(usize, usize, [i64; 2], Bx)> = Vec::with_capacity(total);
         for su in -ku..=ku {
             for sv in -kv..=kv {
                 let d = by([su, sv]);
@@ -1905,6 +1891,54 @@ mod tests {
         let body = polygon(corners);
         let face = body.faces().next().unwrap();
         uv_boxes_apart(face, body.resolution().zone().mm())
+    }
+
+    #[test]
+    fn only_strictly_advancing_directions_count() {
+        // With y in [-1, 1] and x in [1, 2], only (1, 0), (2, 1) and
+        // (2, -1) always advance. The diagonals can reach zero.
+        let y = Ivl::new(-1.0, 1.0);
+        let forward = advance_mask(Vec2::new(Ivl::new(1.0, 2.0), y));
+        let back = advance_mask(Vec2::new(Ivl::new(-2.0, -1.0), y));
+        assert_eq!(forward, 1 | (1 << 1) | (1 << 15));
+        assert_eq!(back, forward.rotate_left(8));
+        assert_eq!(advance_mask(Vec2::new(y, y)), 0);
+    }
+
+    #[test]
+    fn runs_through_the_seam_keep_both_directions() {
+        let line = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        let curve = Curve2::Line(line);
+        let mut ring = Ring {
+            pieces: [3, 1, 0, 2]
+                .into_iter()
+                .map(|mask| {
+                    let mut p = piece(
+                        EdgeId::from_raw(0),
+                        &curve,
+                        [0.0, 1.0],
+                        false,
+                        Vec2::new(0.0, 0.0),
+                        [1.0; 2],
+                        0.0,
+                    );
+                    p.mask = mask;
+                    p
+                })
+                .collect(),
+            joined: vec![true; 4],
+            turn: [1, 0],
+        };
+        // One run from 3 to 0 and another from 0 to 1. Neither reaches
+        // all the way from 3 to 1.
+        assert_eq!(
+            runs(&ring),
+            [Some((-1, 1)), Some((0, 1)), None, Some((3, 4))]
+        );
+        for p in &mut ring.pieces {
+            p.mask |= 4;
+        }
+        assert_eq!(runs(&ring), [Some((i64::MIN, i64::MAX)); 4]);
     }
 
     #[test]
