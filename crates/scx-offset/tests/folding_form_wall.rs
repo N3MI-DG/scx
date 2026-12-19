@@ -81,16 +81,33 @@ fn steiner(t: f64) -> f64 {
     a * t - m * t * t + 4.0 / 3.0 * std::f64::consts::PI * t * t * t
 }
 
-/// The shell of `by` mm is a solid, Full clean, of the volume `steiner` gives.
-fn builds_on_the_cubic(by: f64) {
+/// The shell of `by` mm is a solid, Full clean (no finding; undecided only across its own
+/// near-tangent edges), of the volume `steiner` gives; returns the volume.
+fn builds_on_the_cubic(by: f64) -> f64 {
     let body = shelled(-by).unwrap();
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let class = scx_check::check(&body, &mut cx, scx_check::Scope::Full).map(|r| r.class);
+    let r = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
     assert!(
-        matches!(class, Ok(scx_check::Class::Solid)),
-        "{by}: {class:?}"
+        r.class == scx_check::Class::Solid && r.list.is_empty(),
+        "{by}: {r:?}"
+    );
+    // What the check leaves undecided is only where two faces meet at one of the twelve
+    // near-tangent edges (0.1 degrees): the section of a pair across its own edge, one at most
+    // per edge. Main's 2 mm shell (before row PF5741) leaves the same twelve; the input none.
+    let shares_an_edge = |a: FaceId, b: FaceId| {
+        body.edges().any(|e| {
+            let f: Vec<FaceId> = e.uses().map(|u| u.face().id()).collect();
+            f.contains(&a) && f.contains(&b)
+        })
+    };
+    assert!(
+        r.undecided.len() <= body.edges().len()
+            && r.undecided.iter().all(|u| matches!(u,
+                scx_check::Undecided::SsiRefused { a, b, .. } if shares_an_edge(*a, *b))),
+        "{by}: {:?}",
+        r.undecided
     );
     let v = scx_mass::volume(
         &body,
@@ -106,6 +123,7 @@ fn builds_on_the_cubic(by: f64) {
         "{by}: {v} against {}",
         steiner(by)
     );
+    v
 }
 
 /// SolidCraft's second ask, 0.95 of that room, builds (row PF5741). Its edges are tangent
@@ -117,13 +135,21 @@ fn builds_on_the_cubic(by: f64) {
 /// cubic's, so the hint SolidCraft offers under a fold now builds.
 #[test]
 fn ninety_five_hundredths_of_the_room_builds() {
-    builds_on_the_cubic(6.825_178);
+    let _ = builds_on_the_cubic(6.825_178);
 }
 
 /// The first wall refused before row PF5741, which the pin builds (9214.494433).
 #[test]
 fn three_millimetres_in_builds() {
-    builds_on_the_cubic(3.0);
+    let _ = builds_on_the_cubic(3.0);
+}
+
+/// Five millimetres in, refused before row PF5741, builds the pin's volume (13541.780618,
+/// SolidCraft main bbb1e5b47b on the same body), a check apart from the cubic's fit.
+#[test]
+fn five_millimetres_in_builds_the_pins_volume() {
+    let v = builds_on_the_cubic(5.0);
+    assert!((v - 13_541.780_618).abs() < 1e-3, "{v}");
 }
 
 /// The room's own upper bound at 7.3 (face 0's fold, 7.184398, unshifted: PF3342; the pin's
