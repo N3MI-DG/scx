@@ -123,8 +123,7 @@ pub fn points_of(body: &str) -> crate::PointsText {
         return crate::PointsText::new();
     };
     j.get("cases")
-        .map(Json::items)
-        .unwrap_or_default()
+        .map_or(&[][..], Json::items)
         .iter()
         .filter_map(|c| {
             let name = c.get("name").and_then(Json::text)?;
