@@ -138,8 +138,13 @@ const KNOWN: [(&str, &str); 0] = [];
 ///
 /// The chamfers on curved faces listed with `bug:chamfer-section-chord-setback` (row
 /// `PF5783`, Brett D59) are scx's foot the arc `d` round the face's section, the pin's the
-/// chord: the corpus cases meet the arc's truths in [`TRUTHS`], and the pin tests' calls are
-/// those of the scx-blend tests that check the same bodies against the arc's closed forms.
+/// chord. The corpus cases meet the arc's truths in [`TRUTHS`]. The pin tests' calls
+/// (`pt-*`) are judged by [`side_progress`], which compares ranks and same-rank lines, the
+/// bucket included, and does not read this list: a bucket says how far scx is from the pin,
+/// not which side is right. Those with a truth here (the half tori, the end disc, the half
+/// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
+/// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
+/// and are listed so the list names every call the law moves.
 const DIFFERS: [(&str, &str); 38] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
     ("cov-fillet-g2-mixed-corner#0", "bug:g2-setback-fill-hooks"),
@@ -446,12 +451,28 @@ const DIFFERS: [(&str, &str); 38] = [
 ///   `both_flat_face_rims_of_a_large_half_torus_blend_to_their_closed_forms`, the Ø1000 / Ø1
 ///   ring): `pi^2 a b^2` less both rims' chamfers 0.05 by Pappus (the pin test's own
 ///   `half_torus_rim_blend_takes` with the foot at the turn `d / b`), a 500, b 0.5:
-///   1225.728817669. The test's two larger rings take the same turn and differ from the pin by
-///   the same 2.8e-6 (`pt-7185e676043b4b4c#0`, `pt-fb315feef96198d4#0`).
+///   1225.728817669; the two moments about the tube's centre cancel, so in closed form
+///   `pi a b^2 (pi - 2 ((d / b) sin t + t - sin t))`, `t = d / b`. The test's two larger rings
+///   by the same form: `pt-7185e676043b4b4c#0` (a 150, b 40, d 4) 2353399.329923568 and
+///   `pt-fb315feef96198d4#0` (a 1500, b 400, d 40) 2353399329.923568;
+/// - `pt-2a9feb56ac5daa17#0` and `pt-da065d23e5b038c4#0` (the pin test
+///   `the_chamfer_ends_on_the_end_disc`): the 11991 section, 6 long, at both end positions:
+///   11931.109252931;
+/// - `pt-5f64a1061ca82937#0` (the pin test
+///   `a_chamfer_or_round_of_a_half_capsule_s_outline_from_pole_to_pole_builds`, chamfer 1): the
+///   half capsule r 5, straight 10, `pi 25 10 / 2 + 2 pi 125 / 3`, less 10 times the strip
+///   between the circle `x = sqrt(25 - y^2)` and the line from (4, 0) to `(5 cos t, 5 sin t)`,
+///   `t = 1 / 5`, and less `pi` times its first moment in x (the two quarter turns, by Pappus),
+///   by the midpoint rule on 2e5 spans: 641.876437819;
+/// - `851-chamfer-knife-edge-tip-2-box-less-cylinder#3` and `851-chamfer-knife-edge-tip-2-sketched#3`:
+///   the tip 5's form at d 2, `t = 2 / 21`: 9590.75975448754 (the cases' 9590.75939500446 is
+///   the chord's, within their default tolerance).
+///
+/// With the chord's turn each form gives the pin's recorded volume to 1e-9.
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 48] = [
+const TRUTHS: [(&str, usize, f64, f64); 55] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -621,7 +642,7 @@ const TRUTHS: [(&str, usize, f64, f64); 48] = [
         "11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
         0,
         11931.109252931,
-        ACCURACY,
+        1e-9,
     ),
     (
         "cov-fillet-section-chamfer-pipe-on-plate-2",
@@ -655,6 +676,23 @@ const TRUTHS: [(&str, usize, f64, f64); 48] = [
         ACCURACY,
     ),
     ("pt-4952074070b19a50", 0, 1225.728817669, ACCURACY),
+    ("pt-7185e676043b4b4c", 0, 2353399.329923568, ACCURACY),
+    ("pt-fb315feef96198d4", 0, 2353399329.923568, ACCURACY),
+    ("pt-2a9feb56ac5daa17", 0, 11931.109252931, ACCURACY),
+    ("pt-da065d23e5b038c4", 0, 11931.109252931, ACCURACY),
+    ("pt-5f64a1061ca82937", 0, 641.876437819, ACCURACY),
+    (
+        "851-chamfer-knife-edge-tip-2-box-less-cylinder",
+        3,
+        9590.75975448754,
+        ACCURACY,
+    ),
+    (
+        "851-chamfer-knife-edge-tip-2-sketched",
+        3,
+        9590.75975448754,
+        ACCURACY,
+    ),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
 /// step and its one blend (blend-track's stand-ins; each entry read from the case's `what`,

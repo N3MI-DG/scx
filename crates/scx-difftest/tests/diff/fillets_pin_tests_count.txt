@@ -255,7 +255,7 @@ pt-2a414a0ca87b806d#0 refused - pin=refused blend_too_large
 pt-2a4de425577e800a#0 built - pin=built -
 pt-2a5c570edc8cdb79#0 built - pin=built -
 pt-2a90f4fa4c6724a2#0 built - pin=built -
-pt-2a9feb56ac5daa17#0 built - pin=built - differs=1e-6
+pt-2a9feb56ac5daa17#0 built truth pin=built - differs=1e-6
 pt-2ab8b09bf6165aeb#0 built - pin=refused -
 pt-2ab907bd6e8297f2#0 built - pin=built -
 pt-2ac0c537f25ae094#0 built sampled pin=built owed=PinRetry
@@ -624,7 +624,7 @@ pt-5e8d429cd5b58b56#0 built - pin=built -
 pt-5ee4421786858ca0#0 refused - pin=refused blend_breaks_through
 pt-5f4612b80f9c5208#0 built - pin=built -
 pt-5f4ad0182d6396e3#0 built - pin=built -
-pt-5f64a1061ca82937#0 built - pin=built - differs=1e-4
+pt-5f64a1061ca82937#0 built truth pin=built - differs=1e-4
 pt-5f9ad03b90549727#0 built sampled pin=built owed=VanishingNet
 pt-5fa96e051c51fa8c#0 built - pin=built -
 pt-5fcfc61146225e7b#0 built - pin=built -
@@ -756,7 +756,7 @@ pt-71165fc448146fe4#0 built - pin=built -
 pt-714558ac54c09435#0 built - pin=built -
 pt-716afb5e038a9504#0 built - pin=built -
 pt-717743420a23a6fe#0 built - pin=built -
-pt-7185e676043b4b4c#0 built - pin=built - differs=1e-5
+pt-7185e676043b4b4c#0 built truth pin=built - differs=1e-5
 pt-71b55bab57ee9eed#0 built - pin=built -
 pt-7250ec28dbb27d98#0 unsupported - pin=refused BL16: blend_unrolled NotPlane
 pt-725989e4c834a599#0 built - pin=built -
@@ -1467,7 +1467,7 @@ pt-d8e5a94180013d9e#0 built - pin=built -
 pt-d8e6e3fca69b323a#0 built - pin=built -
 pt-d9128fea1f75aa7b#0 built - pin=built -
 pt-d9f318c1503888b6#0 built - pin=built -
-pt-da065d23e5b038c4#0 built - pin=built - differs=1e-6
+pt-da065d23e5b038c4#0 built truth pin=built - differs=1e-6
 pt-da2c82159206624b#0 built - pin=built -
 pt-da3b7aaf39a738e9#0 built - pin=built -
 pt-da588ecde74236e9#0 built - pin=built -
@@ -1692,7 +1692,7 @@ pt-fa80fb2376806981#0 built - pin=built -
 pt-fae405a11be93b4d#0 built - pin=built -
 pt-fb0502ca5e03cc03#0 refused - pin=refused blend_breaks_through
 pt-fb0c08dfb7f2cbe1#0 built - pin=built -
-pt-fb315feef96198d4#0 built - pin=built - differs=1e-5
+pt-fb315feef96198d4#0 built truth pin=built - differs=1e-5
 pt-fb69463afbda2034#0 built - pin=built -
 pt-fb729a08c124caea#0 built - pin=built -
 pt-fb7b23a2da336575#0 built - pin=built -
