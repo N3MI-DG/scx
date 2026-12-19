@@ -139,8 +139,115 @@ pub(crate) enum Meet {
     },
     /// The fitted net of a round moved along its normals, and its rails on it.
     Round(MovedRound),
+    /// A NURBS face's offset on the definition's route, not fitted yet: the join decides its
+    /// crease meets on the implicit offset first and fits it after ([`Ask::fit`], row PF5792).
+    Ask(Ask),
     /// No stand-in.
     No(NetWhy),
+}
+
+/// What [`meet_surface`] fits for a NURBS face on the definition's route, and the pin's implicit
+/// offset its meets are decided on before ([`crate::surface::implicit`], row PF5792): the pin
+/// joins `create_offset_surface`'s offsets (`close_loop_gap` deciding a loop's gap on them) and
+/// approximates after; scx fits a net for the replacement, so the join meets the creases on
+/// the implicit offsets ([`crate::stations::creases`]) and fits each face once that has not
+/// refused.
+pub(crate) struct Ask {
+    /// The face's base, continued past its box.
+    base: Surface,
+    /// The offset.
+    along: Length,
+    /// The box the net is fitted over: the face's box grown by its margins, within `base`.
+    pub(crate) over: Extent2d,
+    /// The face's own box, where the fold is proved.
+    regular: Extent2d,
+    /// What the continuation owes.
+    owed: Vec<Owed>,
+    /// For a torus taken as its exact image: along which directions the net closes.
+    closes: Option<[bool; 2]>,
+    /// The implicit offset of `base` over `over`.
+    pub(crate) implicit: Surface,
+}
+
+impl Ask {
+    /// The certified net (deferred under `Proofs::Defer`, module docs) of the face's offset,
+    /// fitted over `over`, which holds the face's own box, or [`Meet::No`] where none is
+    /// taken: [`meet_surface`]'s fit.
+    ///
+    /// # Errors
+    ///
+    /// The fit's refusals ([`crate::surface::fitted`]): a fold, the budget, the stop.
+    pub(crate) fn fit(
+        self,
+        face: Face<'_>,
+        over: Extent2d,
+        (aim, proofs): (f64, Proofs),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Meet, OffsetSurfaceError> {
+        let on_face = OnFace(face);
+        let regular = Regular {
+            over: self.regular,
+            region: &on_face,
+        };
+        let made = crate::surface::fitted(
+            &self.base,
+            self.along,
+            (over, Some(regular)),
+            (aim, proofs),
+            budget,
+            stop,
+        )?;
+        Ok(taken_net(
+            &made,
+            &self.base,
+            self.closes,
+            self.owed,
+            (aim, proofs),
+        ))
+    }
+}
+
+/// The net of a fitted offset `made` of `base` that stands in for a face's offset ([`Meet::Net`]),
+/// or [`Meet::No`] where the proofs do not take it: certified under Prove, the sampled estimate
+/// within the bar under `Proofs::Defer` and `Proofs::Sample` (row PF2827). Closed where the base
+/// is, or along `closes` for a torus taken as its exact image.
+fn taken_net(
+    made: &crate::surface::SurfaceOffset,
+    base: &Surface,
+    closes: Option<[bool; 2]>,
+    owed: Vec<Owed>,
+    (aim, proofs): (f64, Proofs),
+) -> Meet {
+    let Surface::Procedural(p) = &made.surface else {
+        return Meet::No(NetWhy::Uncertified);
+    };
+    let Definition::Offset(o) = p.definition() else {
+        return Meet::No(NetWhy::Uncertified);
+    };
+    // Under `Proofs::Defer` the net's bound is the pin's sampled estimate (row PF2827),
+    // taken where a certified one would be; under Prove only a certified net is.
+    let taken = if proofs.defers() {
+        o.proof().is_deferred_within()
+    } else {
+        o.proof().is_certified()
+    };
+    if !(taken && o.bound() <= aim) {
+        return Meet::No(NetWhy::Uncertified);
+    }
+    // a torus's fitted net closes where its exact image does (proved on the fitted net's
+    // own end rows, as [`meet_surface`] does)
+    let net = match closes {
+        Some(along) => closed_where_closes(o.net().clone(), along),
+        None => closed_where_base_is(o.net(), base, o.over()),
+    };
+    Meet::Net {
+        net: Surface::Nurbs(Arc::new(net)),
+        exact: made.surface.clone(),
+        bound: o.bound(),
+        deferred: o.proof().deferred().is_some(),
+        owed,
+    }
 }
 
 impl Meet {
@@ -168,7 +275,7 @@ impl Meet {
                     owed: Owed::FitWithin,
                 }),
             ),
-            Self::Exact(_) | Self::Round(_) | Self::No(_) => return None,
+            Self::Exact(_) | Self::Round(_) | Self::Ask(_) | Self::No(_) => return None,
         };
         let acc = Accuracy::new(Length::from_mm(bound))?;
         Some(match basis {
@@ -592,6 +699,32 @@ pub(crate) fn meet_surface(
         (None, Surface::Cone(_)) => face.uv_extent(),
         (None, _) => face.uv_box(),
     };
+    // A NURBS base on the definition's route (not read as a revolution, [`offset_with`]'s
+    // order) is not fitted here: the join meets its creases on the implicit offset first and
+    // fits it after ([`Ask`], row PF5792).
+    if let (Some(over), Some(regular), Surface::Nurbs(_)) = (over, regular, &base) {
+        if let Some((made, ..)) =
+            crate::surface::revolved(&base, along, (aim, Proofs::Prove), budget, stop)?
+        {
+            return Ok(Meet::Exact(made.surface));
+        }
+        let implicit = crate::surface::implicit(&base, along, over)?;
+        let closes = match (ruled_torus, s) {
+            (true, Surface::Nurbs(n)) => {
+                Some([ParamAxis::U, ParamAxis::V].map(|a| n.param_domain(a).period().is_some()))
+            }
+            _ => None,
+        };
+        return Ok(Meet::Ask(Ask {
+            base,
+            along,
+            over,
+            regular,
+            owed,
+            closes,
+            implicit,
+        }));
+    }
     // The replacement makes the face's edges again: a cone is not held to its old radii.
     let on_face = OnFace(face);
     let regular = regular.map(|over| Regular {
@@ -610,39 +743,8 @@ pub(crate) fn meet_surface(
     if made.route != Route::Defined {
         return Ok(Meet::Exact(made.surface));
     }
-    let Surface::Procedural(p) = &made.surface else {
-        return Ok(Meet::No(NetWhy::Uncertified));
-    };
-    let Definition::Offset(o) = p.definition() else {
-        return Ok(Meet::No(NetWhy::Uncertified));
-    };
-    // Under `Proofs::Defer` the net's bound is the pin's sampled estimate (row PF2827), taken
-    // where a certified one would be; under Prove only a certified net is.
-    let taken = if proofs.defers() {
-        o.proof().is_deferred_within()
-    } else {
-        o.proof().is_certified()
-    };
-    if !(taken && o.bound() <= aim) {
-        return Ok(Meet::No(NetWhy::Uncertified));
-    }
-    // a torus's fitted net closes where its exact image does (proved on the fitted net's own
-    // end rows, as above)
-    let net = match (ruled_torus, s) {
-        (true, Surface::Nurbs(n)) => closed_where_closes(
-            o.net().clone(),
-            [ParamAxis::U, ParamAxis::V].map(|a| n.param_domain(a).period().is_some()),
-        ),
-        _ => closed_where_base_is(o.net(), &base, o.over()),
-    };
-    let net = Surface::Nurbs(Arc::new(net));
-    Ok(Meet::Net {
-        net,
-        exact: made.surface.clone(),
-        bound: o.bound(),
-        deferred: o.proof().deferred().is_some(),
-        owed,
-    })
+    // a torus's spindle, defined clear of its fold
+    Ok(taken_net(&made, &base, None, owed, (aim, proofs)))
 }
 
 /// The offset of a net proved on a canal surface (a pin record's exact round,
@@ -1007,6 +1109,20 @@ mod tests {
                 &Stop::new(),
             )
             .unwrap();
+            // the net is fitted once the join has met the creases (row PF5792)
+            let Meet::Ask(ask) = meet else {
+                panic!("not asked under {proofs:?}");
+            };
+            let over = ask.over;
+            let meet = ask
+                .fit(
+                    face,
+                    over,
+                    (aim, proofs),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
             let Meet::Net {
                 bound, deferred, ..
             } = &meet

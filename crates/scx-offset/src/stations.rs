@@ -52,6 +52,27 @@ pub(crate) struct Stations {
     pub(crate) record: Arc<Recorded>,
 }
 
+/// Which of [`creases`]' edges a pass reads (row PF5792): the join meets the creases on the
+/// faces' implicit offsets before any net is fitted, the pin's order, and carries the smooth
+/// edges, which read the nets, after the fits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Pass {
+    /// The creases whose faces' moves agree at one end or neither: met at stations on the
+    /// exact offsets alone.
+    Met,
+    /// The edges whose faces' moves agree at both ends: carried ([`smooth_image`]), their
+    /// stations read off the nets.
+    Carried,
+}
+
+/// A crease met at stations ([`creases`]), with the vertex at its touch end where it has one:
+/// the meet is dropped where that vertex later goes to its image (row PF5792, the join's
+/// `smooth::carried_end_images`, as [`creases`] passes over such a crease).
+pub(crate) struct Met {
+    pub(crate) stations: Stations,
+    pub(crate) touch: Option<VertexId>,
+}
+
 /// One station of a tangent-ended crease's meet: the point on both offsets `[sa, sb]` in the
 /// plane through `at` across `along`, by Newton's method on the four parameters from `near`
 /// (the last station's). Newton runs while its step shrinks (to rounding, which the bend's
@@ -858,18 +879,23 @@ fn cubic_through(points: &[(f64, Point3)]) -> Option<(scx_nurbs::NurbsCurve<3>, 
 /// [`OffsetError::Unsupported`] ([`crate::OffsetUnsupported::Join`] with
 /// [`crate::JoinWhy::Crease`]) where the meet of such a crease does not settle;
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+///
+/// `pass` names which of these edges are read (row PF5792): [`Pass::Met`] the creases met at
+/// stations (moves agreeing at one end or neither), on the exact offsets alone, before any
+/// net is fitted (`nets` then holds each face's offset as far as it is known, read for no
+/// point); [`Pass::Carried`] the carried edges, after the fits, on the nets.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn creases(
     body: &Brep,
     alongs: &BTreeMap<FaceId, f64>,
     (exact, closed): (&BTreeMap<FaceId, Surface>, &BTreeMap<FaceId, &Surface>),
     (margins, images): (&BTreeMap<FaceId, f64>, &BTreeMap<VertexId, Point3>),
-    nets: &BTreeMap<FaceId, &Surface>,
+    (nets, pass): (&BTreeMap<FaceId, &Surface>, Pass),
     given: &BTreeMap<EdgeId, Curve>,
     bound: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BTreeMap<EdgeId, Stations>, OffsetError> {
+) -> Result<BTreeMap<EdgeId, Met>, OffsetError> {
     let res = body.resolution();
     let tol = res.zone().mm();
     let mut out = BTreeMap::new();
@@ -933,7 +959,11 @@ pub(crate) fn creases(
         // the moves agree at both ends: where they agree all along the faces are tangent
         // there and their offsets touch along the edge moved, which is not met but carried
         // ([`smooth_image`]), as `crate::smooth::moved_edges` carries a line or circle
-        if agree_lo.is_some() && agree_hi.is_some() {
+        let carried = agree_lo.is_some() && agree_hi.is_some();
+        if carried != (pass == Pass::Carried) {
+            continue;
+        }
+        if carried {
             // An end whose vertex does not go to its image is where the faces round it cut
             // the image, which may be past the source edge's end: a wall's moved edge reaches
             // an open face's plane only beyond its moved end where the wall leans over it
@@ -1005,7 +1035,13 @@ pub(crate) fn creases(
             match image {
                 Smooth::Parts => {}
                 Smooth::Image(made) => {
-                    out.insert(edge.id(), made);
+                    out.insert(
+                        edge.id(),
+                        Met {
+                            stations: made,
+                            touch: None,
+                        },
+                    );
                 }
                 Smooth::Refused => {
                     return Err(OffsetError::Unsupported(
@@ -1093,7 +1129,13 @@ pub(crate) fn creases(
                     why: crate::error::JoinWhy::Crease,
                 })
             })?;
-            out.insert(edge.id(), made);
+            out.insert(
+                edge.id(),
+                Met {
+                    stations: made,
+                    touch: None,
+                },
+            );
             continue;
         }
         // exactly one end where the moves agree: there the offsets touch, and the meet runs
@@ -1157,7 +1199,13 @@ pub(crate) fn creases(
                 why: crate::error::JoinWhy::Crease,
             })
         })?;
-        out.insert(edge.id(), made);
+        out.insert(
+            edge.id(),
+            Met {
+                stations: made,
+                touch: Some(touch),
+            },
+        );
     }
     Ok(out)
 }
