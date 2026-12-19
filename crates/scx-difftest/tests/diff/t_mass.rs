@@ -57,6 +57,8 @@ mod pin_side {
     /// The pin's `(volume, area, centroid)` of the body `kind` at accuracy `acc`.
     pub fn pin_answer(kind: Kind, acc: f64) -> (f64, f64, [f64; 3]) {
         let mut k = Kernel::default();
+        // The pin as SolidCraft runs it: every upstream fix on (PF5804).
+        k.fixes = solidcore::kernel::UpstreamFixes::all();
         let mut p = pin_body(kind, &mut k);
         let v = pin::brep_volume_default(&k, &mut p, acc).unwrap();
         let a = pin::brep_area(&k, &mut p, acc).unwrap();

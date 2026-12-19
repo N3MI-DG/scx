@@ -747,7 +747,7 @@ fn scx_measure(b: &Brep) -> Result<(f64, f64), String> {
 // The pin
 
 fn pin_run(r: &Recipe) -> Result<(f64, f64), String> {
-    let mut k = Kernel::default();
+    let mut k = slice_cases::pin_kernel();
     let mut acc = slice_cases::pin_part(&mut k, &r.base).ok_or("refused")?;
     for s in &r.steps {
         let tool = slice_cases::pin_part(&mut k, &s.tool).ok_or("refused")?;

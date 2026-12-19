@@ -1022,6 +1022,8 @@ mod pin_side {
     /// The recipe on a fresh kernel: the parts, then each Boolean step on the running result.
     pub(super) fn pin_run(r: &Recipe, pts: &Points) -> PinRun {
         let mut k = Kernel::default();
+        // The pin as SolidCraft runs it: every upstream fix on (PF5804).
+        k.fixes = solidcore::kernel::UpstreamFixes::all();
         let all = sheets(r);
         let built = catch_unwind(AssertUnwindSafe(|| -> Result<PinBrep, PinOutcome> {
             let fail = |stage: String| {
