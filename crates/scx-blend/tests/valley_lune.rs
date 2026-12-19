@@ -613,8 +613,9 @@ fn shared_round(
 /// The common section a shared foot's pieces end on: the round's one curved edge in the
 /// plane `x = XK` (within the lune's few microns, the owner's section), with both its uses,
 /// each use's recorded bound and its gap to the edge read at 1025 parameters, and the
-/// widest distance from each of its end vertices to the ends of the edges there past that
-/// vertex's recorded accuracy and the edge's (0 where each is covered).
+/// widest distance from each of its end vertices to the ends of the edges incident on it (by
+/// each edge's own ends, as `cover_ends` reads them) past that vertex's recorded accuracy
+/// and the edge's (0 where each is covered).
 fn common_section_uses(body: &Brep) -> (Vec<(Option<f64>, f64)>, f64) {
     let mut found = Vec::new();
     let mut past = 0.0_f64;
@@ -647,10 +648,15 @@ fn common_section_uses(body: &Brep) -> (Vec<(Option<f64>, f64)>, f64) {
                     continue;
                 };
                 let own = x.accuracy().map_or(0.0, |r| r.acc.length().mm());
-                let ends =
-                    [interval.min(), interval.max()].map(|t| (curve.point(t) - v.point()).length());
-                let gap = ends[0].min(ends[1]);
-                past = past.max(gap - held - own);
+                // each end incident on `v`, as `cover_ends` reads it (a closed edge both)
+                let ends = [
+                    (x.start().id(), interval.min()),
+                    (x.end().id(), interval.max()),
+                ];
+                for (_, t) in ends.into_iter().filter(|e| e.0 == v.id()) {
+                    let gap = (curve.point(t) - v.point()).length();
+                    past = past.max(gap - held - own);
+                }
             }
         }
     }
