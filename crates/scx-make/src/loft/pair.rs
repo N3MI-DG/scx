@@ -813,7 +813,7 @@ impl Seg {
 
 /// How many times its own length a loop must lie from its plane's origin before its area and
 /// centre are summed about its first point rather than the origin (the pin's `FAR_LOOP`,
-/// sweep/loft_sections.rs, #30288).
+/// `sweep/loft_sections.rs`, #30288).
 const FAR_LOOP: f64 = 100.0;
 
 /// The point a loop's area and centre are summed about, the loop moved so that it is the
