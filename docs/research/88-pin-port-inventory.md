@@ -139947,6 +139947,33 @@ one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
   scx Sample 1.632G, Prove 8.797G; r 0.5 pin 3.772G, scx Sample 1.517G, Prove 27.516G (Prove over the pin: L row
   asked, as PF5813).
 
+## PF5817 as built (12-19, area-stacked-tori-1): two stacked tori a hair apart
+
+- Case: the block [-15, 15]^2 x [-8, 8] less the ring of radii 10 and 2.5 at z -2.5, then the same ring at
+  2.5 + dz. Pin (`a04dce878a`, every UpstreamFixes flag on): dz 0 the four-fin circle, 11932.598899728; +1e-6
+  (and 3e-6, 9e-6, 2e-5) two whole tori, the wall kept, the same volume; -1e-6 two crossing circles 3.2e-3
+  apart with one tube's lens band (0.1987 mm^2) left inside the cavity, two edges of three fins, 11932.598899860.
+  The pin reaches the pair by its general intersector (`torus_special_cases_into` sends torus-torus there).
+- Why scx gave the four-fin edge and an `Opened` record at +1e-6: they are one reading, PF3319's pinch (guard
+  `thin.pinch`, build's lost/pinched records): the coaxial section reads the tube circles 1e-6 apart as one
+  touch (`coaxial::circles`, a gap within the tolerance), the guard proves the wall under the zone all round, and
+  the pinch is built as D5's four-fin edge and recorded. Two parallel bores 1e-6 apart give the same pair of
+  outputs on main (record area 482.8), as does a bore a micron from a tube's wall (`bore_wall.rs`, Brett 12-12
+  ruling (b)). The pin keeps the wall for the bores too (two whole cylinders at +-1e-6).
+- Kept: one rule for both pairs (pinched under the zone, a touch at an overlap within the tolerance, the wall past
+  the zone). Keeping the wall for tori alone, as the pin's general route does, would split the boolean between
+  tori and cylinders; keeping it for both reverses ruling (b) and PF3319: Brett's call, in the hand-back.
+- Changed: the lost/pinched record bounds each face's area over its uv box in cells (`area_over_cells`,
+  PF3409), not one enclosure over the whole box: the stacked rings' record 24585 -> 1977 mm^2 (the tube's
+  987), bound 0.246 -> 0.0198 mm^3. Planes are unchanged (the cells add nothing there).
+- Test: `two_stacked_rings_in_a_block_keep_their_four_fin_circle` now runs dz 0, +1e-6 (four fins, one `Opened`
+  record of area between the tube's and 2.5 times it), -1e-6 (four fins, nothing removed) and 2e-5 (two fins,
+  nothing removed), each Radial/Refused contract and Full clean, volume the block less both rings (the pin's).
+- Op cost (instructions:u, one P-core, best of 3, op alone: the second cut's run less the first cut's; scx release
+  without debug assertions, the pin release with every fix on, one call per process): dz 0 scx 19.6M (main 19.6M),
+  pin 1221M; +1e-6 scx 42.0M (main 22.5M), pin 3042M; -1e-6 scx 21.1M (main 21.1M), pin 1920M.
+- sampled: none. retries: none. slow-downs: CELLS^2 normal enclosures per curved face of a lost/pinched record
+  (`// perf:` at the site): the stacked rings at +1e-6 22.5M -> 42.0M (1.86x main, 0.014x the pin).
 ## PF5807 as built (12-19, area-twist-ssi-1): a net round's rib on a procedural end surface's continuation, marched
 
 - Case (PF5771's neighbour without the notch-bottom round, the SolidCraft peer's `H_f5_nof4`): the twisted six-notch
