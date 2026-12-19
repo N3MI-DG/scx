@@ -1528,6 +1528,63 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
     })
 }
 
+/// The certified test 14 failures of the edges `edges` (none where it is empty): every
+/// [`Finding::CurveShape`] radius failure [`shapes`] lists under
+/// [`Proofs::Prove`](scx_num::cert::Proofs::Prove), one a run (the first place the run's
+/// radius is proved below the tolerance, the stretch a stopped end clears passed), whatever
+/// `cx`'s mode, by edge and then parameter. The cusp heal's one selection of where to cut
+/// (row PF5700): under [`Proofs::Sample`](scx_num::cert::Proofs::Sample) [`shapes`] lists the
+/// pin's sampled least radius, one an edge, which places no run's cut. An edge whose reading
+/// is undecided or spends its share lists nothing. With the failures, the work the reading
+/// spent (charged on `cx.scratch` as every check's), for a caller that reports its work to
+/// add once (row PF5700).
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] when `cx.stop` is set.
+pub fn radius_failures(
+    body: &Brep,
+    edges: &[EdgeId],
+    cx: &mut Cx<'_>,
+) -> Result<(Vec<(EdgeId, f64)>, Spent), CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    if edges.is_empty() {
+        return Ok((Vec::new(), Spent::default()));
+    }
+    charged(cx, |cx, budget| {
+        let mut knees = Vec::new();
+        let shaped = curves::run_on(
+            body,
+            cx.scratch,
+            Some(edges),
+            true,
+            scx_num::cert::Proofs::Prove,
+            &mut knees,
+            budget,
+            cx.stop,
+        )?;
+        let mut out: Vec<(EdgeId, f64)> = shaped
+            .list
+            .iter()
+            .filter_map(|f| match *f {
+                Finding::CurveShape {
+                    edge,
+                    test: ShapeTest::Radius,
+                    at,
+                } => Some((edge, at)),
+                _ => None,
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        Ok((
+            out,
+            Spent {
+                work: budget.used(),
+            },
+        ))
+    })
+}
+
 /// The trim shape tests of [`shapes`] (tests 11 and 13 of the pin's curve check on a UV trim,
 /// [`Finding::TrimShape`]) asked of one pcurve, `trim` over the edge's `interval`, read as
 /// the pcurve of the use `u` (the pin's `check_bspline` on a trim candidate with its surface

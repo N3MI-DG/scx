@@ -18,8 +18,8 @@
 //!   pcurve's sharp turn (the 2D trim path).
 //! - **A refit at an import's accuracy** (PF2258): a narrow bump within the zone; the refit's
 //!   trim sync gives the use the candidate's exact pcurve. The foldback hook at that accuracy
-//!   is refused under `Proofs::Sample` (the pin's answer) and split, every piece certified,
-//!   under `Proofs::Prove` (the check's failure at the stretch's start, row PF4556).
+//!   is split, every piece certified, in both modes (the heal cuts where the certified test
+//!   14 places each run's failure, rows PF4556 and PF5700); the pin refuses it.
 //! - **A drifted pcurve.** The foldback hook with its pcurve's stem `0.02` off the curve (past
 //!   the edge's tolerance, within the use's bound): the refit's trim sync rebuilds it.
 //! - **The pin's 2D spike.** A pcurve with a hairpin on a straight edge: the pcurve is rebuilt
@@ -31,7 +31,7 @@
 //! - **Two kinks on a rational curve.** No refit within a distance (rational), every bridge
 //!   leaves the other kink: the least-squares cubic on 8 even spans heals it.
 //! - **A sharp end.** A Bezier turning sharply at its end: the edge is split and every piece
-//!   passes (`split_sharp_ends`).
+//!   passes (`split_sharp_ends`), the same pieces in both modes (row PF5700); the pin refuses it.
 //! - **A trim leaving a bounded side.** A pcurve along a flat patch's side `v = 0` that leaves
 //!   it, with the pin's 2D spike: its rebuilt fits ring past the side and are clamped into
 //!   the patch's box (`UvBox::boxed`, the pin's `UvClamp`).
@@ -207,7 +207,30 @@ fn run_in<T>(proofs: Proofs, b: &Brep, stop: &Stop, f: impl FnOnce(&Brep, &mut C
 }
 
 fn shapes(b: &Brep) -> Findings {
-    run(b, &Stop::new(), |b, cx| scx_check::shapes(b, &[], cx)).unwrap()
+    shapes_in(Proofs::Prove, b)
+}
+
+fn shapes_in(proofs: Proofs, b: &Brep) -> Findings {
+    run_in(proofs, b, &Stop::new(), |b, cx| {
+        scx_check::shapes(b, &[], cx)
+    })
+    .unwrap()
+}
+
+/// Both modes, the certified one first: the heal answers alike in each (row PF5700).
+const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+
+/// The intervals of `b`'s NURBS edges, in edge order.
+fn nurbs_intervals(b: &Brep) -> Vec<Extent1d> {
+    b.edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(_),
+                interval,
+            } => Some(*interval),
+            _ => None,
+        })
+        .collect()
 }
 
 fn radius_fails(f: &Findings) -> usize {
@@ -558,15 +581,18 @@ fn sharp_end_sheet() -> Brep {
 #[test]
 fn a_3d_cusp_within_tolerance_heals() {
     let b = bump_sheet(1.5e-3, 5e-3, 1.0);
-    assert!(radius_fails(&shapes(&b)) >= 1);
-    let done = run(&b, &Stop::new(), |b, cx| {
-        heal_cusps(b, OnItemFailure::Stop, cx)
-    })
-    .unwrap();
-    assert!(!done.changes.is_empty());
-    assert!(shapes(&done.body).is_clean(), "{:?}", shapes(&done.body));
-    assert!(gaps(&done.body).is_clean());
-    no_accuracy_grew(&b, &done.body);
+    for proofs in MODES {
+        assert!(radius_fails(&shapes_in(proofs, &b)) >= 1, "{proofs:?}");
+        let done = run_in(proofs, &b, &Stop::new(), |b, cx| {
+            heal_cusps(b, OnItemFailure::Stop, cx)
+        })
+        .unwrap();
+        assert!(!done.changes.is_empty(), "{proofs:?}");
+        let after = shapes_in(proofs, &done.body);
+        assert!(after.is_clean(), "{proofs:?}: {after:?}");
+        assert!(gaps(&done.body).is_clean(), "{proofs:?}");
+        no_accuracy_grew(&b, &done.body);
+    }
 }
 
 /// The pin's foldback hook, the test-gaps case of a test 14 failure with a trim fault on the
@@ -613,22 +639,242 @@ fn a_foldback_hook_heals_its_curve_and_trim() {
 }
 
 /// The test-gaps case of a split that certifies: the sharp end of
-/// [`sharp_end_sheet`] fails test 14 against the whole curve; the heal cuts the edge (here
-/// into three: the check's failure place, then the end piece `split_sharp_ends` cuts off),
-/// and every piece passes, no gap opened, no accuracy grew.
+/// [`sharp_end_sheet`] fails test 14 against the whole curve; the heal cuts the edge into
+/// three (where the failing stretch starts, `t = 0.99694`, where the radius falls to the
+/// tolerance `1e-3`; then the long half's own sharp end, which `split_sharp_ends` cuts at
+/// `t = 0.49847`), and every piece passes, no gap opened, no accuracy grew.
+///
+/// In both modes alike (row PF5700). Under `Proofs::Sample` the check reports the pin's
+/// sampled least radius, `t = 0.99999833`, a hair short of the end; split there, the end
+/// piece (`5e-8` long) is shorter than the resolution and the split was refused, then every
+/// refit (`StillFails`), as the pin refuses this sheet (`heal_curve_cusps`: not kept; probe
+/// 12-19). The heal now takes its places from the certified reading in both modes
+/// (`scx_check::radius_failures`) and cuts the same pieces as under Prove.
 #[test]
 fn a_sharp_end_is_split_off() {
     let b = sharp_end_sheet();
-    assert!(radius_fails(&shapes(&b)) >= 1);
-    let done = run(&b, &Stop::new(), |b, cx| {
+    let mut cut = Vec::new();
+    for proofs in MODES {
+        assert!(radius_fails(&shapes_in(proofs, &b)) >= 1, "{proofs:?}");
+        let done = run_in(proofs, &b, &Stop::new(), |b, cx| {
+            heal_cusps(b, OnItemFailure::Stop, cx)
+        })
+        .unwrap();
+        assert_eq!(done.body.edges().len(), b.edges().len() + 2, "{proofs:?}");
+        let after = shapes_in(proofs, &done.body);
+        assert!(after.is_clean(), "{proofs:?}: {after:?}");
+        assert!(gaps(&done.body).is_clean(), "{proofs:?}");
+        no_accuracy_grew(&b, &done.body);
+        cut.push(nurbs_intervals(&done.body));
+    }
+    assert_eq!(cut[0], cut[1]);
+    let starts: Vec<f64> = cut[0].iter().map(|i| i.min()).collect();
+    assert!(
+        starts.iter().any(|&t| (t - 0.996_94).abs() < 1e-5),
+        "{starts:?}"
+    );
+}
+
+/// A sheet in `z = 0` whose first edge is the planar spline `knots`, `points` over its whole
+/// domain `[0, hi]`, closed through `(0, 5)`, at the accuracy `1e-6` (as [`sharp_end_sheet`]).
+fn planar_end_sheet(knots: Vec<f64>, points: &[[f64; 2]], hi: f64) -> Brep {
+    let pts: Vec<[f64; 3]> = points.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+    let ([x0, y0], [x1, y1]) = (points[0], points[points.len() - 1]);
+    sheet(
+        spline(knots, pts),
+        Extent1d::new(0.0, hi).unwrap(),
+        &[
+            Point3::new(x0, y0, 0.0),
+            Point3::new(x1, y1, 0.0),
+            Point3::new(0.0, 5.0, 0.0),
+        ],
+        1e-6,
+    )
+}
+
+/// The heal of `b` under `proofs` (stopping at the first item that fails): the first edge's
+/// pieces, the intervals of every NURBS edge after, or the error; the body after passes the
+/// shape tests in that mode and opens no gap where it heals.
+fn heal_pieces(proofs: Proofs, b: &Brep) -> Result<Vec<Extent1d>, RepairError> {
+    let done = run_in(proofs, b, &Stop::new(), |b, cx| {
         heal_cusps(b, OnItemFailure::Stop, cx)
+    })?;
+    let after = shapes_in(proofs, &done.body);
+    assert!(after.is_clean(), "{proofs:?}: {after:?}");
+    assert!(gaps(&done.body).is_clean(), "{proofs:?}");
+    no_accuracy_grew(b, &done.body);
+    Ok(nurbs_intervals(&done.body))
+}
+
+/// Row PF5700 review (t2, 1218zzCM): the heal's places are the same in both modes on three
+/// simple planar cubics where a read-back of the sampled least lost the run, its side or the
+/// stretch a stopped end clears. The pieces and success are asserted under `Proofs::Prove`
+/// and `Proofs::Sample`, each body after clean in its mode, no gap opened, no accuracy grown.
+///
+/// - **A stopped end.** `(0,0) (0,0) (10,0) (10,.005)` on `[0, 1]`: the start is a zero-speed
+///   end the plane bounds, whose stretch the certified check clears; test 14 fails near the
+///   far end, at `t = 0.99840946`. Prove heals, cut there and at `0.99920473` (the end
+///   piece's own sharp end). Sample cuts the same places, but its own check fails the stopped
+///   start (`t = 0`) on the first piece as on the whole edge, so every edit is refused
+///   (`StillFails`), as the pin refuses this sheet (its check passes the start and fails the
+///   end; probe 12-19): the sampled stopped-end reading is a follow-up row.
+/// - **A clamped high end.** `(0,0) (5,-.01) (10,0) (10,.01)`: Sample's least is at the end,
+///   `t = 1`. Cut in both modes at `0.49847` and `0.99694` (Prove's places), three pieces
+///   (the pin cuts at `0.984375` only, two pieces).
+/// - **The left side of a repeated knot.** 7 controls on knots `[0,0,0,0,1,1,1,2,2,2,2]`, the
+///   first derivatives agreeing at `1`: the turn ends the left run `[0, 1]` (radius `3e-5`
+///   there from below), as Sample's minimiser reads it; the straight right run `[1, 2]` has
+///   none. Cut in both modes at the left run's first failing place `0.99765`, its end `1`
+///   ([`scx_check::radius_run_ends`]) and the first piece's own sharp end `0.74823`, four
+///   pieces (the pin cuts at `0.984375` and `1`). Before, Prove cut at `0.99765` alone and
+///   left the turn inside `[0.99765, 2]` (`TrimFails`).
+#[test]
+fn the_heal_cuts_the_same_places_in_both_modes() {
+    let stopped = stopped_end_sheet();
+    let high_end = high_end_sheet();
+    let repeated = repeated_knot_sheet();
+    // the cuts of the first edge, in order: each piece's start past the domain's
+    let cuts = |pieces: &[Extent1d]| {
+        let mut starts: Vec<f64> = pieces.iter().map(Extent1d::min).collect();
+        starts.sort_by(f64::total_cmp);
+        starts.split_off(1)
+    };
+    let near = |got: &[f64], want: &[f64]| {
+        got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-7)
+    };
+    // Prove heals the stopped end; Sample's own check refuses every heal of it (it reads the
+    // stopped start as failing, row PF5700's follow-up), as the pin refuses this sheet
+    let [proved, sampled] = MODES.map(|proofs| heal_pieces(proofs, &stopped));
+    let got = cuts(&proved.unwrap());
+    assert!(
+        near(&got, &[0.998_409_46, 0.999_204_73]),
+        "stopped: {got:?}"
+    );
+    assert!(
+        matches!(
+            sampled,
+            Err(RepairError::Cause(scx_repair::RepairCause::Cusps(
+                CuspCause::StillFails { .. }
+            )))
+        ),
+        "{sampled:?}"
+    );
+    for (name, b, want) in [
+        (
+            "high end",
+            &high_end,
+            &[0.498_469_876_45, 0.996_939_752_9][..],
+        ),
+        (
+            "repeated",
+            &repeated,
+            &[0.748_234_582_15, 0.997_646_109_53, 1.0][..],
+        ),
+    ] {
+        let [proved, sampled] = MODES.map(|proofs| heal_pieces(proofs, b));
+        assert_eq!(proved, sampled, "{name}");
+        let got = cuts(&proved.unwrap_or_else(|e| panic!("{name}: {e:?}")));
+        assert!(near(&got, want), "{name}: {got:?}");
+    }
+}
+
+/// t2's stopped end (1218zzCM): `(0,0) (0,0) (10,0) (10,.005)` on `[0, 1]`.
+fn stopped_end_sheet() -> Brep {
+    planar_end_sheet(
+        vec![0., 0., 0., 0., 1., 1., 1., 1.],
+        &[[0., 0.], [0., 0.], [10., 0.], [10., 0.005]],
+        1.0,
+    )
+}
+
+/// t2's clamped high end (1218zzCM): `(0,0) (5,-.01) (10,0) (10,.01)` on `[0, 1]`.
+fn high_end_sheet() -> Brep {
+    planar_end_sheet(
+        vec![0., 0., 0., 0., 1., 1., 1., 1.],
+        &[[0., 0.], [5., -0.01], [10., 0.], [10., 0.01]],
+        1.0,
+    )
+}
+
+/// t2's repeated knot (1218zzCM): 7 controls on `[0,0,0,0,1,1,1,2,2,2,2]`.
+fn repeated_knot_sheet() -> Brep {
+    planar_end_sheet(
+        vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.],
+        &[
+            [0., 0.],
+            [5., -0.02],
+            [10., 0.],
+            [10., 0.01],
+            [10., 0.02],
+            [10., 0.7],
+            [10., 1.],
+        ],
+        2.0,
+    )
+}
+
+/// Row PF5700 review (t2, 1218zzCX): the work of the selection's certified reading of an edge
+/// the sampled minimiser failed (`scx_check::radius_failures`, charged on the scratch) is in
+/// the heal's report, once, on the supplied-findings path as on the whole one. Under
+/// `Proofs::Sample` the heal of t2's clamped high end reports 286 units with the shape check
+/// (232 before the fix, the reading's 54 lost) and the repeated knot 433 (292, 141 lost);
+/// `heal_cusps` reports the check's work plus what `heal_cusps_found` reports on the same
+/// findings. Under `Proofs::Prove` there is no
+/// such reading. A skipped item's report counts it too: the stopped end, which Sample's own
+/// check refuses (`StillFails`, row PF5720), skipped.
+#[test]
+fn the_selections_reading_is_in_the_report() {
+    let sampled = |b: &Brep| {
+        let edge = b.edges().next().unwrap().id();
+        let found = shapes_in(Proofs::Sample, b);
+        let (_, read) = run_in(Proofs::Sample, b, &Stop::new(), |b, cx| {
+            scx_check::radius_failures(b, &[edge], cx)
+        })
+        .unwrap();
+        assert!(read.work > 0);
+        (found, read.work)
+    };
+    for (name, b, total, read_want) in [
+        ("high end", high_end_sheet(), 286, 54),
+        ("repeated", repeated_knot_sheet(), 433, 141),
+    ] {
+        let (found, read) = sampled(&b);
+        let supplied = run_in(Proofs::Sample, &b, &Stop::new(), |b, cx| {
+            heal_cusps_found(b, &found, OnItemFailure::Stop, cx)
+        })
+        .unwrap()
+        .report
+        .work;
+        let whole = run_in(Proofs::Sample, &b, &Stop::new(), |b, cx| {
+            heal_cusps(b, OnItemFailure::Stop, cx)
+        })
+        .unwrap()
+        .report
+        .work;
+        assert_eq!(read, read_want, "{name}");
+        assert_eq!(found.spent.work + supplied, total, "{name}");
+        assert_eq!(whole, total, "{name}");
+        assert!(supplied >= read, "{name}");
+    }
+    let stopped = stopped_end_sheet();
+    let (found, read) = sampled(&stopped);
+    let done = run_in(Proofs::Sample, &stopped, &Stop::new(), |b, cx| {
+        heal_cusps_found(b, &found, OnItemFailure::Skip, cx)
     })
     .unwrap();
-    assert!(done.body.edges().len() > b.edges().len());
-    let after = shapes(&done.body);
-    assert!(after.is_clean(), "{after:?}");
-    assert!(gaps(&done.body).is_clean());
-    no_accuracy_grew(&b, &done.body);
+    assert!(
+        matches!(
+            done.report.skipped[..],
+            [scx_brep::op::Skipped {
+                cause: CuspCause::StillFails { .. },
+                ..
+            }]
+        ),
+        "{:?}",
+        done.report.skipped
+    );
+    assert!(done.changes.is_empty(), "the edge is skipped");
+    assert!(done.report.work >= read, "{}", done.report.work);
 }
 
 /// The pin's 3D cusp refused: a bump of `0.05` at accuracy `1e-4` is far outside what any
@@ -739,6 +985,31 @@ fn a_vertical_control_pair_is_decided() {
         .collect();
     assert_eq!(at.len(), 1, "{f:?}");
     assert!((at[0] - 0.499_37).abs() < 1e-5, "{at:?}");
+    // Under Sample the check reports the pin's sampled least (here past the stretch Prove
+    // reports, beyond a second dip); the heal's places are the certified reading's, where
+    // Prove reports it (row PF5700), whatever the mode.
+    let f = shapes_in(Proofs::Sample, &sheet);
+    let sampled: Vec<f64> = f
+        .list
+        .iter()
+        .filter_map(|x| match x {
+            Finding::CurveShape {
+                edge,
+                test: ShapeTest::Radius,
+                at,
+            } if *edge == first => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sampled.len(), 1, "{f:?}");
+    for proofs in MODES {
+        let places = run_in(proofs, &sheet, &Stop::new(), |b, cx| {
+            scx_check::radius_failures(b, &[first], cx)
+        })
+        .unwrap()
+        .0;
+        assert_eq!(places, vec![(first, at[0])], "{proofs:?}: {sampled:?}");
+    }
 }
 
 /// The pin's 2D spike (`heal_curve_cusps_rebuilds_2d_uv_trim_spike_on_box_and_pole_surface`,
@@ -1462,51 +1733,46 @@ fn a_refit_at_import_accuracy_takes_its_exact_trim() {
     no_accuracy_grew(&b, &done.body);
 }
 
-/// The pin's foldback hook at an import's accuracy (the zone, `1e-5`): the hook stands
-/// `3.5e-3` past the edge's end, far past the tolerance, so no refit within it mends it (each
-/// refit keeps the hook, each bridge leaves the curve by more).
+/// The pin's foldback hook at an import's accuracy (`1e-9`): the hook stands `3.5e-3` past the
+/// edge's end, far past the tolerance, so no refit within it mends it (each refit keeps the
+/// hook, each bridge leaves the curve by more). It is split, the geometry kept, in both modes.
 ///
-/// Under `Proofs::Sample` the answer is the pin's (run on the pin with this sheet, 12-15):
-/// the split at the sampled least radius leaves the long half failing test 14 inside it, so
-/// `split_sharp_ends` gives nothing and the split is refused, then every refit; the trim's
-/// sharp turn too: both skipped, the body as it was.
-#[test]
-fn a_foldback_hook_past_import_accuracy_is_refused() {
-    let b = foldback_at_import_accuracy();
-    let done = run_in(Proofs::Sample, &b, &Stop::new(), |b, cx| {
-        heal_cusps(b, OnItemFailure::Skip, cx)
-    })
-    .unwrap();
-    // the curve's item, then its sharp trim's (the 2D path)
-    assert_eq!(done.report.skipped.len(), 2, "{:?}", done.report.skipped);
-    assert!(done.changes.is_empty());
-}
-
-/// The same hook under `Proofs::Prove` is split, the geometry kept.
+/// The certified check reports where the failing stretch starts (`t = -0.0021463`). Split
+/// there, the short half holds the whole hook and passes test 14 against its own box; the long
+/// half fails only at its end beside it, and `split_sharp_ends` cuts off the longest end piece
+/// that passes (`[-0.0022418, -0.0021463]`). Every piece is certified by the check, its trims
+/// too (row PF4556 reads the trim radius against the pin's `bounded_radius_tol`, WR-560): the
+/// body is clean with the same point set.
 ///
-/// Changed on purpose with row PF4556 (before, `a_foldback_hook_past_import_accuracy_is_refused`
-/// proved this run refused, as the pin). The certified check reports where the failing
-/// stretch starts (`t = -0.0021463`), not the sampled least the pin splits at
-/// (`t = -0.0020881`). Split there, the short half holds the whole hook and passes test 14
-/// against its own box; the long half fails only at its end beside it, and
-/// `split_sharp_ends` cuts off the longest end piece that passes (`[-0.0022418, -0.0021463]`).
-/// Every piece is certified by the check, its trims too (row PF4556 reads the trim radius
-/// against the pin's `bounded_radius_tol`, WR-560): the body is clean with the same point set,
-/// which the pin's refusal is not. Truth over the pin: equally faithful geometry, a clean
-/// check.
+/// Changed on purpose with row PF5700: under `Proofs::Sample` the check reports the pin's
+/// sampled least (`t = -0.0020881`), and the heal split there, as the pin does: the long half
+/// then failed test 14 inside it, so `split_sharp_ends` gave nothing and the split was
+/// refused, then every refit, and the trim's sharp turn too (both skipped, the body as it was,
+/// the pin's answer, run on the pin 12-15). One behaviour for the heal in every mode: the heal
+/// takes its places from the certified reading (`scx_check::radius_failures`), so Sample cuts
+/// the pieces Prove cuts. Truth over the pin: equally faithful geometry, a clean check.
 #[test]
-fn a_foldback_hook_past_import_accuracy_splits_when_proved() {
+fn a_foldback_hook_past_import_accuracy_splits() {
     let b = foldback_at_import_accuracy();
-    let done = run(&b, &Stop::new(), |b, cx| {
-        heal_cusps(b, OnItemFailure::Skip, cx)
-    })
-    .unwrap();
-    assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
-    assert_eq!(done.body.edges().len(), b.edges().len() + 2);
-    let after = shapes(&done.body);
-    assert!(after.is_clean(), "{after:?}");
-    assert!(gaps(&done.body).is_clean());
-    no_accuracy_grew(&b, &done.body);
+    let mut cut = Vec::new();
+    for proofs in MODES {
+        let done = run_in(proofs, &b, &Stop::new(), |b, cx| {
+            heal_cusps(b, OnItemFailure::Skip, cx)
+        })
+        .unwrap();
+        assert!(
+            done.report.skipped.is_empty(),
+            "{proofs:?}: {:?}",
+            done.report.skipped
+        );
+        assert_eq!(done.body.edges().len(), b.edges().len() + 2, "{proofs:?}");
+        let after = shapes_in(proofs, &done.body);
+        assert!(after.is_clean(), "{proofs:?}: {after:?}");
+        assert!(gaps(&done.body).is_clean(), "{proofs:?}");
+        no_accuracy_grew(&b, &done.body);
+        cut.push(nurbs_intervals(&done.body));
+    }
+    assert_eq!(cut[0], cut[1]);
 }
 
 /// The pin's foldback hook on its sheet at the accuracy `1e-9`.

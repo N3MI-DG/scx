@@ -1239,18 +1239,28 @@ mod tests {
     /// lines back through `(0, 5)`; every record of accuracy `1e-6`. The heal's sharp-end
     /// split (the pin's `split_sharp_ends`) mends it (scx-repair's `a_sharp_end_is_split_off`).
     fn sharp_end_sheet() -> Brep {
+        cubic_sheet([[0., 0.], [5., 0.], [10., 0.], [10., 0.01]])
+    }
+
+    /// As [`sharp_end_sheet`] on t2's stopped cubic `(0, 0) (0, 0) (10, 0) (10, 0.005)`
+    /// (scx-repair's `the_heal_cuts_the_same_places_in_both_modes`): under Sample its own check
+    /// fails the stopped start, so every edit of the heal is refused (`StillFails`) and the
+    /// heal skips the edge (row PF5720).
+    fn stopped_end_sheet() -> Brep {
+        cubic_sheet([[0., 0.], [0., 0.], [10., 0.], [10., 0.005]])
+    }
+
+    /// A sheet in `z = 0` bounded by the cubic of the planar controls `xy` over `[0, 1]` and
+    /// two lines back through `(0, 5)`; every record of accuracy `1e-6`.
+    fn cubic_sheet(xy: [[f64; 2]; 4]) -> Brep {
+        let [x1, y1] = xy[3];
         let corners = [
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(10.0, 0.01, 0.0),
+            Point3::new(xy[0][0], xy[0][1], 0.0),
+            Point3::new(x1, y1, 0.0),
             Point3::new(0.0, 5.0, 0.0),
         ];
         let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
-        let points = vec![
-            [0.0, 0.0, 0.0],
-            [5.0, 0.0, 0.0],
-            [10.0, 0.0, 0.0],
-            [10.0, 0.01, 0.0],
-        ];
+        let points: Vec<[f64; 3]> = xy.iter().map(|&[x, y]| [x, y, 0.0]).collect();
         let first = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
         let mut d = Draft::new();
         let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
@@ -1333,40 +1343,53 @@ mod tests {
 
     /// The pin's heal after a round past an opening (T-7369): an edge whose curve turns
     /// sharply at its end fails test 14; the heal splits it there and the healed body, whose
-    /// touched edges fail fewer shape tests, is kept, owing nothing. Under Prove, as
-    /// scx-repair's own test: under Sample the radius test reads the failure at the very end
-    /// (`t = 0.99999833`, not `0.99694`) and the split there still fails, so the heal skips
-    /// the edge and the body is kept as it came, owing nothing either (the next test's
-    /// control).
+    /// touched edges fail fewer shape tests, is kept, owing nothing. In both modes alike (row
+    /// PF5700: the heal cuts at the certified places under Sample too, as scx-repair's
+    /// `a_sharp_end_is_split_off`), with the same pieces.
     #[test]
     fn a_cusp_left_by_the_cut_is_healed() {
         let b = sharp_end_sheet();
         assert!(radius_fails(&b) >= 1);
+        let mut edges = Vec::new();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (heal, notes) = healed(&b, b.resolution(), proofs);
+            let done = heal.done.expect("the healed body is kept");
+            assert!(!done.changes.is_empty(), "{proofs:?}");
+            assert_eq!(radius_fails(&done.body), 0, "{proofs:?}");
+            assert!(
+                done.body.edges().count() > b.edges().count(),
+                "{proofs:?}: the edge is split"
+            );
+            assert!(
+                notes.iter().all(|n| n.owed != Owed::PinRetry),
+                "{proofs:?}: a kept heal is no carry-on: {notes:?}"
+            );
+            assert!(heal.work > 0, "{proofs:?}");
+            edges.push(done.body.edges().count());
+        }
+        assert_eq!(edges[0], edges[1]);
+    }
+
+    /// Under Sample the heal skips t2's stopped cubic ([`stopped_end_sheet`]) and keeps the
+    /// body as it came, owing nothing: a skipped edge is no carry-on (the next test's control).
+    #[test]
+    fn a_skipped_cusp_keeps_the_body_owing_nothing() {
+        let b = stopped_end_sheet();
         let (skipped, notes) = healed(&b, b.resolution(), Proofs::Sample);
         assert!(skipped.done.is_none());
         assert!(notes.is_empty(), "a skipped edge is no carry-on: {notes:?}");
-        let (heal, notes) = healed(&b, b.resolution(), Proofs::Prove);
-        let done = heal.done.expect("the healed body is kept");
-        assert!(!done.changes.is_empty());
-        assert_eq!(radius_fails(&done.body), 0);
-        assert!(
-            done.body.edges().count() > b.edges().count(),
-            "the edge is split"
-        );
-        assert!(
-            notes.iter().all(|n| n.owed != Owed::PinRetry),
-            "a kept heal is no carry-on: {notes:?}"
-        );
-        assert!(heal.work > 0);
     }
 
     /// Row PF5686: the work a heal spends counts whether its body is kept or not. Under
-    /// Sample the heal skips the sharp edge (previous test) and keeps nothing, yet the work
+    /// Sample the heal skips the stopped edge (previous test) and keeps nothing, yet the work
     /// reported is the shape tests' plus all the skipped heal spent, as a direct call of the
-    /// same heal measures it (44 against 4023 work units before the fix).
+    /// same heal on the supplied findings measures it, under `Skip`: `Ok`, the body unchanged
+    /// (on the sharp end, before row PF5700 healed it under Sample: 44 against 4023 work
+    /// units before the fix). The skipped heal's work includes the selection's certified
+    /// reading of the edge (row PF5700), counted once.
     #[test]
     fn a_skipped_heal_still_counts_its_work() {
-        let b = sharp_end_sheet();
+        let b = stopped_end_sheet();
         let (heal, _) = healed(&b, b.resolution(), Proofs::Sample);
         assert!(heal.done.is_none());
         let doc = Document::with_resolution(b.resolution());
@@ -1379,6 +1402,12 @@ mod tests {
             scx_repair::heal_cusps_found(&b, &found, scx_repair::OnItemFailure::Skip, &mut cx)
                 .unwrap();
         assert!(skipped.changes.is_empty(), "the edge is skipped");
+        assert_eq!(
+            skipped.report.skipped.len(),
+            1,
+            "{:?}",
+            skipped.report.skipped
+        );
         assert!(skipped.report.work > 0);
         assert_eq!(heal.work, found.spent.work + skipped.report.work);
     }
