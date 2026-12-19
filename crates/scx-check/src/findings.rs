@@ -1535,7 +1535,9 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
 /// `cx`'s mode, by edge and then parameter. The cusp heal's one selection of where to cut
 /// (row PF5700): under [`Proofs::Sample`](scx_num::cert::Proofs::Sample) [`shapes`] lists the
 /// pin's sampled least radius, one an edge, which places no run's cut. An edge whose reading
-/// is undecided or spends its share lists nothing.
+/// is undecided or spends its share lists nothing. With the failures, the work the reading
+/// spent (charged on `cx.scratch` as every check's), for a caller that reports its work to
+/// add once (row PF5700).
 ///
 /// # Errors
 ///
@@ -1544,10 +1546,10 @@ pub fn radius_failures(
     body: &Brep,
     edges: &[EdgeId],
     cx: &mut Cx<'_>,
-) -> Result<Vec<(EdgeId, f64)>, CheckError> {
+) -> Result<(Vec<(EdgeId, f64)>, Spent), CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     if edges.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Spent::default()));
     }
     charged(cx, |cx, budget| {
         let mut knees = Vec::new();
@@ -1574,7 +1576,12 @@ pub fn radius_failures(
             })
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        Ok(out)
+        Ok((
+            out,
+            Spent {
+                work: budget.used(),
+            },
+        ))
     })
 }
 

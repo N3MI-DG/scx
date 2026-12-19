@@ -730,29 +730,9 @@ fn heal_pieces(proofs: Proofs, b: &Brep) -> Result<Vec<Extent1d>, RepairError> {
 ///   left the turn inside `[0.99765, 2]` (`TrimFails`).
 #[test]
 fn the_heal_cuts_the_same_places_in_both_modes() {
-    let stopped = planar_end_sheet(
-        vec![0., 0., 0., 0., 1., 1., 1., 1.],
-        &[[0., 0.], [0., 0.], [10., 0.], [10., 0.005]],
-        1.0,
-    );
-    let high_end = planar_end_sheet(
-        vec![0., 0., 0., 0., 1., 1., 1., 1.],
-        &[[0., 0.], [5., -0.01], [10., 0.], [10., 0.01]],
-        1.0,
-    );
-    let repeated = planar_end_sheet(
-        vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.],
-        &[
-            [0., 0.],
-            [5., -0.02],
-            [10., 0.],
-            [10., 0.01],
-            [10., 0.02],
-            [10., 0.7],
-            [10., 1.],
-        ],
-        2.0,
-    );
+    let stopped = stopped_end_sheet();
+    let high_end = high_end_sheet();
+    let repeated = repeated_knot_sheet();
     // the cuts of the first edge, in order: each piece's start past the domain's
     let cuts = |pieces: &[Extent1d]| {
         let mut starts: Vec<f64> = pieces.iter().map(Extent1d::min).collect();
@@ -796,6 +776,105 @@ fn the_heal_cuts_the_same_places_in_both_modes() {
         let got = cuts(&proved.unwrap_or_else(|e| panic!("{name}: {e:?}")));
         assert!(near(&got, want), "{name}: {got:?}");
     }
+}
+
+/// t2's stopped end (1218zzCM): `(0,0) (0,0) (10,0) (10,.005)` on `[0, 1]`.
+fn stopped_end_sheet() -> Brep {
+    planar_end_sheet(
+        vec![0., 0., 0., 0., 1., 1., 1., 1.],
+        &[[0., 0.], [0., 0.], [10., 0.], [10., 0.005]],
+        1.0,
+    )
+}
+
+/// t2's clamped high end (1218zzCM): `(0,0) (5,-.01) (10,0) (10,.01)` on `[0, 1]`.
+fn high_end_sheet() -> Brep {
+    planar_end_sheet(
+        vec![0., 0., 0., 0., 1., 1., 1., 1.],
+        &[[0., 0.], [5., -0.01], [10., 0.], [10., 0.01]],
+        1.0,
+    )
+}
+
+/// t2's repeated knot (1218zzCM): 7 controls on `[0,0,0,0,1,1,1,2,2,2,2]`.
+fn repeated_knot_sheet() -> Brep {
+    planar_end_sheet(
+        vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.],
+        &[
+            [0., 0.],
+            [5., -0.02],
+            [10., 0.],
+            [10., 0.01],
+            [10., 0.02],
+            [10., 0.7],
+            [10., 1.],
+        ],
+        2.0,
+    )
+}
+
+/// Row PF5700 review (t2, 1218zzCX): the work of the selection's certified reading of an edge
+/// the sampled minimiser failed (`scx_check::radius_failures`, charged on the scratch) is in
+/// the heal's report, once, on the supplied-findings path as on the whole one. Under
+/// `Proofs::Sample` the heal of t2's clamped high end reports 286 units with the shape check
+/// (232 before the fix, the reading's 54 lost) and the repeated knot 433 (292, 141 lost);
+/// `heal_cusps` reports the check's work plus what `heal_cusps_found` reports on the same
+/// findings. Under `Proofs::Prove` there is no
+/// such reading. A skipped item's report counts it too: the stopped end, which Sample's own
+/// check refuses (`StillFails`, row PF5720), skipped.
+#[test]
+fn the_selections_reading_is_in_the_report() {
+    let sampled = |b: &Brep| {
+        let edge = b.edges().next().unwrap().id();
+        let found = shapes_in(Proofs::Sample, b);
+        let (_, read) = run_in(Proofs::Sample, b, &Stop::new(), |b, cx| {
+            scx_check::radius_failures(b, &[edge], cx)
+        })
+        .unwrap();
+        assert!(read.work > 0);
+        (found, read.work)
+    };
+    for (name, b, total, read_want) in [
+        ("high end", high_end_sheet(), 286, 54),
+        ("repeated", repeated_knot_sheet(), 433, 141),
+    ] {
+        let (found, read) = sampled(&b);
+        let supplied = run_in(Proofs::Sample, &b, &Stop::new(), |b, cx| {
+            heal_cusps_found(b, &found, OnItemFailure::Stop, cx)
+        })
+        .unwrap()
+        .report
+        .work;
+        let whole = run_in(Proofs::Sample, &b, &Stop::new(), |b, cx| {
+            heal_cusps(b, OnItemFailure::Stop, cx)
+        })
+        .unwrap()
+        .report
+        .work;
+        assert_eq!(read, read_want, "{name}");
+        assert_eq!(found.spent.work + supplied, total, "{name}");
+        assert_eq!(whole, total, "{name}");
+        assert!(supplied >= read, "{name}");
+    }
+    let stopped = stopped_end_sheet();
+    let (found, read) = sampled(&stopped);
+    let done = run_in(Proofs::Sample, &stopped, &Stop::new(), |b, cx| {
+        heal_cusps_found(b, &found, OnItemFailure::Skip, cx)
+    })
+    .unwrap();
+    assert!(
+        matches!(
+            done.report.skipped[..],
+            [scx_brep::op::Skipped {
+                cause: CuspCause::StillFails { .. },
+                ..
+            }]
+        ),
+        "{:?}",
+        done.report.skipped
+    );
+    assert!(done.changes.is_empty(), "the edge is skipped");
+    assert!(done.report.work >= read, "{}", done.report.work);
 }
 
 /// The pin's 3D cusp refused: a bump of `0.05` at accuracy `1e-4` is far outside what any
@@ -927,7 +1006,8 @@ fn a_vertical_control_pair_is_decided() {
         let places = run_in(proofs, &sheet, &Stop::new(), |b, cx| {
             scx_check::radius_failures(b, &[first], cx)
         })
-        .unwrap();
+        .unwrap()
+        .0;
         assert_eq!(places, vec![(first, at[0])], "{proofs:?}: {sampled:?}");
     }
 }

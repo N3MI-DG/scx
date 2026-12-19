@@ -70,7 +70,9 @@
 //! minimiser reads that run's least: a cut at the run's first failing place alone leaves the
 //! turn inside the next piece, against the next run (t2's repeated-knot case). Both modes
 //! cut, bridge and refit at the same places, so Sample heals what
-//! Prove heals; the check's public finding stays the pin's least. An edge the sampled
+//! Prove heals, but for a stopped planar end, whose stretch Sample's own check does not yet
+//! clear as Prove's does (row PF5720); the check's public finding stays the pin's least. The
+//! certified reading's work is in the heal's report, as the rest of its work. An edge the sampled
 //! minimiser fails whose certified reading proves no failure (undecided, or its share spent)
 //! has no place to cut and is a failed item ([`CuspCause::NotCertified`]).
 //!
@@ -137,12 +139,13 @@ enum Edit {
 /// (listed in `found.unchecked` owing [`Owed::SampledCurveMinimum`]) at the places the
 /// certified reading of it proves ([`scx_check::radius_failures`], row PF5700), with no
 /// place where it proves none; with those, every inner run end the turn of the run before
-/// reaches ([`scx_check::radius_run_ends`]).
+/// reaches ([`scx_check::radius_run_ends`]). With them, the work the certified reading spent,
+/// which the heal reports (row PF5700): charged on `cx.scratch` already, never again.
 ///
 /// # Errors
 ///
 /// As [`scx_check::radius_failures`].
-fn items(body: &Brep, found: &Findings, cx: &mut Cx<'_>) -> Result<Vec<Cusp>, RepairError> {
+fn items(body: &Brep, found: &Findings, cx: &mut Cx<'_>) -> Result<(Vec<Cusp>, u64), RepairError> {
     let sampled = |e: EdgeId| {
         found
             .unchecked
@@ -175,7 +178,8 @@ fn items(body: &Brep, found: &Findings, cx: &mut Cx<'_>) -> Result<Vec<Cusp>, Re
         .map(|c| c.edge)
         .collect();
     // perf: one certified test 14 reading of each such edge under Sample (row PF5700)
-    for (edge, at) in scx_check::radius_failures(body, &reread, cx).map_err(checked)? {
+    let (failures, spent) = scx_check::radius_failures(body, &reread, cx).map_err(checked)?;
+    for (edge, at) in failures {
         if let Some(c) = out.iter_mut().find(|c| c.edge == edge) {
             c.at.push(at);
         }
@@ -192,7 +196,7 @@ fn items(body: &Brep, found: &Findings, cx: &mut Cx<'_>) -> Result<Vec<Cusp>, Re
         c.at.sort_by(f64::total_cmp);
         c.at.dedup();
     }
-    Ok(out)
+    Ok((out, spent.work))
 }
 
 /// The edge's NURBS curve and interval in `body`.
@@ -879,7 +883,8 @@ pub fn heal_cusps(
 /// [`TrimFault::Sharp`] failures (test 13), as [`scx_check::check`] under
 /// [`Scope::Full`](scx_check::Scope::Full) or [`scx_check::shapes`] lists them; every other
 /// finding is ignored, and none of the body is checked again before the edits (the caller
-/// paid for that reading). A finding of another body gives no edit or a refused one.
+/// paid for that reading) but the edges the pin's sampled minimiser failed, which the heal
+/// reads once certified to place its cuts, that work in its report. A finding of another body gives no edit or a refused one.
 ///
 /// # Errors
 ///
@@ -1031,7 +1036,9 @@ fn heal_found(
     cx: &mut Cx<'_>,
 ) -> Result<Done<CuspCause>, RepairError> {
     let mark = cx.scratch.owed_mark();
-    let items = items(body, found, cx)?;
+    // the selection's certified reading counts once, whatever becomes of the items (row PF5700)
+    let (items, selected) = items(body, found, cx)?;
+    work = work.saturating_add(selected);
     let mut d = body.edit();
     let mut cur = body.clone();
     let mut mended = false;
