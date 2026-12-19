@@ -140444,3 +140444,68 @@ refused it (`SheetWhy::Wall`, `spline_rim::rules` took lines and NURBS only) at 
 
 Test: `scx-offset` `thicken_tilted_rim` (3 tests, both signs of k, closed-form volume, Full
 Solid, face counts). sampled: none. retries: none. pin-shape: none (the pin's own ruled cone).
+## PF5772 as built (12-19, area-near-kink-span-1): near_kink encloses the way to the knot line
+
+t2 1218zzED (follow-up on PF5338 cause 2): `near_kink` (scx-blend geom.rs) read a foot as near a support's `C0`-capable knot line when the line's point was within the zone in space and the first-order reach, the parameter step times the surface's speed at the foot, was within it too. That reach changes under a regular reparameterization: t2's cubic-in-`u` extrusion (`u` knots `0⁴ 1³ 2³ 3⁴`, `x` controls `0, 10-d, d, 10, 8, 7, 5, 4, 3, 0`, the last six `1e-6` up) at `p = (0.5, 0.5)` read the line `u = 2` near under `d = 2e-6` (reach `4.5e-6`) and not near under the uniform `d = 20/3` (reach 15), though the way there runs out through `x = 10`.
+
+- Now the foot is near only where the piece of the iso-line from it to the line lies within the zone of its point, certified span by span from the Bézier hulls (`NurbsSurface::iso_within`, the existing certified enclosure). This covers t2's minimum (a knot between the foot and the line is a point of the piece, so one outside the zone fails it) and the general case, a single folded span included. The answer is the surface's, not its parameterization's. The first-order reading is gone (one behaviour: no threshold kept for it).
+- Where the hull does not certify locality (a piece leaving the zone, a looser hull, a weight not certified positive, a refused enclosure) the feet keep their solved rates, as t2 asked.
+- A foot off the net's domain is read where the surface's evaluation reads it (`place_foot`, round 2 after t2 1218zzGG, which held round 1's clamp by any distance: on t2's bilinear net periodic in `v` with period 3, `v` 4.5 and -1.5 clamped onto the seam read near where the foot is 1 from the line). A periodic direction is taken in by whole periods (`NurbsSurface::home`, the evaluator's own, now public). A bounded direction is put on its end only past it by rounding (`onto_knots`, the kernel's on-range slack, now public), the travel so left out (foot's point to the end's) charged against the zone. A foot materially past a bounded end is no neighbour: solved rates. The way to the line is the in-domain one; a line copy nearer across a periodic seam is not taken (solved rates). The shallow ellipse boss's foot at `v` 0.30000000000000016 on 0.3 is still read at 0.3, its answers unchanged.
+- Test `geom::tests::a_foot_off_the_domain_is_read_where_the_surface_reads_it`: t2's net periodic, `v` 1.5 / 4.5 / -1.5 not near and a foot `1e-9` short of the line near at each; the same net bounded, `v = 3.5` (the end piece's continuation, 0.5 from the line) not near while `v = 3` is near, and `v = 3 + 4 ε` near.
+- The line's own point is still checked first (`// perf:`, one evaluation; the piece ends there, so the enclosure would give the same no).
+- Pin: no counterpart predicate. The pin fits the feet's uv Hermite on its stations with each station's own per-piece rates (`fillet_section/section.rs` `solve_before`) and halves a span whose sampled error is too large (`sampled_span_error`); it never substitutes a traced rate near a knot line. scx's route (PF5338, t2 zzDO) is kept; nothing to port.
+- Answers: a temporary print of old against new over the whole scx-blend suite (3107 tests, 104 candidate readings) changed only the two new tests' trap readings; every other reading is unchanged. No body changes.
+- Tests: `geom::tests::a_knot_line_is_near_or_not_whatever_the_parameterization` (t2's sheet under both `d`: not near under both, the first-order reach asserted on either side of the zone, a foot `1e-9` short of `u = 2` near under both) and `geom::tests::a_folded_span_keeps_its_knot_line_remote` (one cubic span `0, 2e-6, 20, 0` returning to its start at `u = 1`: first-order reach `6e-6` inside the zone, the span out to `x ≈ 8.9`, not near).
+- sampled: none. retries: none (a refused enclosure is a no, not a second try). splits: none. pin-shape: none. forgone: none. solidcore bugs: none.
+
+### PF5772 round 3 (12-19, area-near-kink-span-2): a rounding excursion is held to its continued iso-line
+
+t2 1218zzHP held round 2's bounded placement. `onto_knots` admits `1e-9` of the range's magnitude (at least 1), so on t2's bounded bilinear net (`u` knots `0 0 1 2 2`, `v` knots `a a a+h a+h`, controls `(i 1e-6, j 1e-6, 2 (i - 0.5) (j - 1) + [i = 2])`) the foot `(0.5, a + 1.5 h)` was put on `v = a + h` at `(a, h)` = `(1e9, 1)` and `(0, 1e-9)`. The end's iso-line is flat, the continued one rises 0.5 to the line `u = 1`, and the foot read near.
+
+- `place_foot` (scx-blend geom.rs) now puts a foot on a bounded end only when the excursion is at rounding scale at that end (`γ(8)` of the larger of the end's magnitude and the knot span ending there) and at most the on-range slack (`ON_RANGE_SLACK`, the pin's `BOUNDARY_ROUNDING`) of that span. A larger excursion is material: not near, the solved rates kept. Periodic directions are unchanged (whole periods, a foot exactly on an end keeps it; the doc now says the evaluator reads the upper end on the lower end's piece, one point of the closed net, while the way to a line runs from the end the foot is on).
+- A kept excursion is charged by `PlacedFoot::shift`: `NurbsSurface::strip_shift_bound` over the excursion's strip and every parameter the way to the line takes across (the end piece's polynomial continued past the end; the rational bound on a rational net), summed over both directions and rounded up. The placed piece is enclosed within the zone less that shift, so the foot's actual continued iso-line is the one certified. A refused bound, or a shift that takes the zone, is not near. Round 2's left-out travel charge is subsumed and gone.
+- The line's own point (the `// perf:` early answer) is now read on the foot's continued iso-line.
+- `onto_knots` is private again (round 2's re-export reverted); `NurbsSurface::home` stays public.
+- Test `geom::tests::a_foot_past_a_bounded_end_is_read_on_its_continued_iso_line`: t2's net at `(0, 1)`, `(1e9, 1)`, `(0, 1e-9)`: half a span past not near (the continued gap 0.5 asserted), the end near, one rounding step past near at `(0, 1)` and `(0, 1e-9)` and not near at `(1e9, 1)` (the step `1.19e-7` is past the on-range slack of the unit span). Round 2's test (the `3 + 4ε` excursion near, 3.5 not) and the round-1 tests pass unchanged.
+- Answers: a temporary print of round 2 against round 3 at every reading over the scx-blend suite (3124 tests, 118346 distinct readings, 70 distinct near) differed nowhere; the shallow ellipse boss's foot at `v` 0.30000000000000016 reads near under both.
+- sampled: none. retries: none (a refused shift bound is a no, as a refused enclosure). slow-downs: one `strip_shift_bound` per line for a foot with a kept excursion only (none elsewhere); not measured separately. splits: none. pin-shape: none. forgone: none. solidcore bugs: none.
+## PF5853 as built (12-19, area-sides-overlap-1): sides that meet at both ends are no overlap
+
+- Cause: since PF5800 the Sample march of two_cylinders rb = RA (PF5739) halves its steps toward each vanishing end,
+  so each blend face's V sides (its rails, which meet at both tangent points and part there at a slope of about the
+  radius) end in knot spans about 1.2e-4 long. Health test 6 compared the sides span by span at the section tolerance
+  (2e-5) unless they met at one corner only, and each end span lies wholly within 2e-5 of the other rail: SidesOverlap
+  on both blend faces, set or not by where the march put its knots. The flag was false: the rails meet only at the
+  tangent points, and the pin's `assert_test_surface6` (`global_coincidence_checker`) on scx's exact sides finds no
+  solution and passes.
+- Change (`scx_surface::health::base::sides_overlap`): the pin's range. Each side is cut in three while a piece is
+  closed or turns half a turn or more (`Curve::coincidence_pieces`, the pin's `is_split_needed`/`split_in_three` as
+  already ported for the sampled arm of `MeetingsSeeded`), and two pieces overlap where the drops of their own ends
+  bound a run proved together at the section tolerance. Beyond the pin (the PF2121 ruling), span-by-span comparison
+  stays, at the length resolution only, for every pair of sides (it was only for sides meeting at one corner).
+  `Curve::ends_bound_a_run` had no other caller and is removed.
+- Tests: `sides_meeting_at_both_ends_and_parting_between_do_not_overlap_but_coinciding_ones_do` (scx-surface health:
+  a lens of slope 1/20 and two half circles 1/20 rad apart, end spans 1e-4, each end span proved within 2e-5, no
+  flaw; control: sides meeting at both ends that coincide over a quarter, flagged). Existing test 6 tests unchanged.
+- sampled: none new (health stays `Sampled { SurfaceHealth }`). retries: none. slow-downs: not measured (one
+  proved_overlap per pair of pin pieces, at most a few, before the span pass). pin-shape: none. forgone: none.
+  splits: none (the rule no longer depends on how many corners the sides share). solidcore bugs: none.
+
+### PF5853 round 2 (12-19, area-sides-overlap-2): the pin's polar box decides the split
+
+- Review 1218zzHQ: round 1's pieces could miss a real pin range. A clamped net (U degree 1; V degree 2, knots
+  [0,0,0,.205,.215,.23,.27,.28,.29,.35,.375,.625,.65,1,1,1]; rows `(X, Y, i Z)` with the middle three `Z` = `g`) has
+  sides that run back along `-x` at `v = 0.25` and lie `g` apart over [0.375, 0.625]. The pin's test 6 reports that
+  range for `g` = 0 and 1e-5 and nothing for 3e-5. Round 1 kept each side whole at 1e-5 (its turn sum over fifth
+  steps never saw the reversal) and the sides' own ends are too far apart to drop.
+- Change: `split_needed` (scx-curve `meetings::seeded`, read by `Curve::coincidence_pieces` and by the sampled arm of
+  `MeetingsSeeded`) takes the pin's `is_split_needed` whole: closed, or the polar box of the first derivatives
+  (`approximate_polar_box(.., 5)`: the middle tangent for axis, then the ends and quarters, stepped as the pin steps)
+  unbounded, or an arc or region spanning `PI - EFF_ZERO`. The box is `meetings::seeded::polar` (the pin's
+  `PolarBox::add_vector` without the preset basis, its `ComputePolarCoord` and the WR-9 transpose as at the pin).
+- Tests: `sides_turning_back_at_a_quarter_are_cut_in_three_as_the_pin_cuts_them` (scx-surface health: the net at
+  `g` = 0, 1e-5, 3e-5: [0.375, 0.625] is a piece; flagged, flagged, clear, as the pin); polar unit tests (an opposite
+  or perpendicular tangent unbounds, a quarter turn does not split, a tangent off the plane makes a region). Round 1's
+  lens, half circles and coincident-quarter control unchanged and green.
+- sampled: none new. retries: none. slow-downs: one polar box (six first derivatives, as the turn sum read) per
+  split test, no more work. pin-shape: none. forgone: none. splits: none. solidcore bugs: none.

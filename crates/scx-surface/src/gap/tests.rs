@@ -251,6 +251,40 @@ fn a_seam_line_a_hair_off_a_cylinder_decides_at_its_last_digits() {
     assert!(b.width() <= 1e-18, "{b:?}");
 }
 
+/// Row PF5872: a block's edge line at x = 0 under a face plane at x = 1e-5 (the case lab's
+/// slab blocks, intersected `b` first): the gap is the resolution to the last bit. The
+/// intervals' bracket, a few units of its last place wide, met the check's aim by its width
+/// while straddling the allowance (`AtAllowance`, undecided under Prove); read in exact sums
+/// it is the double 1e-5 itself, within an allowance of 1e-5 and past one a unit below.
+#[test]
+fn an_edge_exactly_the_resolution_off_a_plane_decides_at_the_allowance() {
+    let f = frame_at(
+        Point3::new(1e-5, 2.0, -1.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+    );
+    let c = line(Point3::new(0.0, 1.0, 1.0), Vec3::new(0.0, -1.0, 0.0));
+    let s = plane(f);
+    let ask = |aim: Aim| {
+        let mut budget = Budget::new(1_000_000);
+        let b = curve_surface_gap(&c, &over(0.0, 1.0), &s, aim, &mut budget, &Stop::new()).unwrap();
+        assert!(budget.used() <= 6, "{b:?}: {} units", budget.used());
+        b
+    };
+    let re = 1e-5;
+    let b = ask(Aim::Decide {
+        allowance: re,
+        width: NEAR * re,
+    });
+    assert_eq!((b.lower(), b.upper()), (re, re), "{b:?}");
+    assert_eq!(b.exceeds(re), Some(false));
+    let below = re - re * f64::EPSILON;
+    assert_eq!(ask(Aim::Against(below)).exceeds(below), Some(true));
+    // A width the intervals meet and no allowance: their bracket, not read again.
+    let b = ask(Aim::Width(W));
+    assert!(b.lower() <= re && re <= b.upper(), "{b:?}");
+}
+
 /// A line across a cylinder or a sphere: `rho` is least inside the range, so the gap is
 /// there (`r - h`) when the line runs deep, and at an end when it runs shallow and long.
 #[test]
