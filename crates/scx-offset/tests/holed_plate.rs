@@ -32,7 +32,7 @@ use scx_num::frame::Frame;
 use scx_num::math::SQRT3;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_sheet, shell};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces, offset_sheet, shell};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -313,4 +313,58 @@ fn a_round_past_a_curved_wall_meets_it() {
     );
     let cavity = PI * 4.5 * 4.5 * 9.0 + PI * 0.49 * 10.5 + moved_ring;
     near("#3329", vol(&done.body), body - cavity, 1e-8);
+}
+
+/// Two holes moved `d`, then cut: the helper of the two tests below.
+///
+/// Two holes grown until they merge are cut together (the pin's #34986
+/// `two_holes_grown_until_they_merge_are_cut_by_their_rings_together`): a 40 x 30 x 8 plate
+/// with holes of radius 3 at (15, 15) and (25, 15), their walls moved 3 into the material,
+/// is one solid with one through-hole, the union of two discs of radius 6 whose centres are
+/// 10 apart: `72 (π - a) + 10 √11` with `cos a = 5 / 6` (each disc less its half of the
+/// lens, plus the lens's chord triangles). Moved 1 either way (radius 4 and 2) they stay apart,
+/// `8 (1200 - 2 π r^2)`.
+fn two_holes_moved(d: f64, want: f64) {
+    let plate = || {
+        let mut b = block([0.0; 3], [40.0, 30.0, 8.0]);
+        for x in [15.0, 25.0] {
+            b = op(
+                &b,
+                &cylinder([x, 15.0, -1.0], 3.0, 10.0),
+                BooleanOp::Subtract,
+            );
+        }
+        b
+    };
+    let walls = |b: &Brep| -> Vec<FaceId> {
+        let ids: Vec<FaceId> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert!(ids.len() >= 2, "the two hole walls: {}", ids.len());
+        ids
+    };
+    let b = plate();
+    let asks: Vec<_> = walls(&b).into_iter().map(|f| (f, mm(d))).collect();
+    let done = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{d}: {e:?}"));
+    assert_eq!(class(&done.body), Class::Solid, "{d}");
+    near(&format!("two holes moved {d}"), vol(&done.body), want, 1e-9);
+}
+
+/// The merging case: the walls moved 3 into the material.
+#[test]
+#[ignore = "PF5774: scx offset_faces refuses Unsupported(TopologyChanges) where the pin cuts the merged holes (#34986)"]
+fn two_holes_grown_until_they_merge_are_cut_together() {
+    let a = acos(5.0 / 6.0);
+    let union = 72.0 * (PI - a) + 10.0 * 11.0_f64.sqrt();
+    two_holes_moved(-3.0, 8.0 * (1200.0 - union));
+}
+
+/// Moved 1 either way the holes stay apart: `8 (1200 - 2 π r^2)`, r 4 and 2.
+#[test]
+fn two_holes_moved_1_either_way_stay_apart() {
+    two_holes_moved(-1.0, 8.0 * (1200.0 - 2.0 * PI * 16.0));
+    two_holes_moved(1.0, 8.0 * (1200.0 - 2.0 * PI * 4.0));
 }

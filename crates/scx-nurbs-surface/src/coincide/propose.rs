@@ -27,9 +27,10 @@ use super::{
     AffineMap, ExactAffineMap, bern_product_ratios, cross3, eval_bez_cell, exact, norm3, scale3,
     try_vec,
 };
-use crate::bezier::patches;
+use crate::bezier::{Patch, patch_on, patches};
 use crate::{NurbsSurface, ParamAxis};
 use scx_num::rational::Rational;
+use scx_num::vector2d::Point2;
 
 /// Maximum Gauss-Newton iterations when proposing a sub-patch affine candidate (the pin's
 /// `MAX_NEWTON_ITERS`).
@@ -90,13 +91,74 @@ impl Pieces {
                 .filter(|w| matches!(w, [x, y] if x < y))
                 .count()
         };
+        let expected = spans(s.knots(ParamAxis::U)).checked_mul(spans(s.knots(ParamAxis::V)))?;
+        Self::of_patches(s, domain, expected, patches(s))
+    }
+
+    /// The pieces of `s` over the box `[u0, u1, v0, v1]` inside its knots' domain, broken
+    /// also at `extra` (`u` values, `v` values, each sorted; those not strictly inside a span
+    /// are ignored): each span pair meeting the box with width, cut to the box and at the
+    /// extra breaks ([`patch_on`] at the exact ends, so a break is the surface's own, not a
+    /// knot inserted into a rounded net; its points' error bounds are not read here, as in
+    /// [`Pieces::of`]). The box is then the domain. `None` for a box not finite, with no width
+    /// or past the knots' domain, and as [`Pieces::of`].
+    pub(super) fn over(
+        s: &NurbsSurface<3>,
+        [u0, u1, v0, v1]: [f64; 4],
+        extra: [&[f64]; 2],
+    ) -> Option<Self> {
+        let meeting = |axis: ParamAxis, lo: f64, hi: f64, extra: &[f64]| {
+            let (t, p) = (s.knots(axis), s.degree(axis));
+            let count = t.len().checked_sub(p + 1)?;
+            let (first, last) = (*t.get(p)?, *t.get(count)?);
+            if !(lo.is_finite() && hi.is_finite() && first <= lo && lo < hi && hi <= last) {
+                return None;
+            }
+            let mut out: Vec<(usize, f64, f64)> = Vec::new();
+            for i in p..count {
+                let (a, b) = (*t.get(i)?, *t.get(i + 1)?);
+                let (a, b) = (a.max(lo), b.min(hi));
+                if a >= b {
+                    continue;
+                }
+                let mut from = a;
+                for &x in extra.iter().filter(|&&x| a < x && x < b) {
+                    if from < x {
+                        out.push((i, from, x));
+                        from = x;
+                    }
+                }
+                out.push((i, from, b));
+            }
+            Some(out)
+        };
+        let (us, vs) = (
+            meeting(ParamAxis::U, u0, u1, extra[0])?,
+            meeting(ParamAxis::V, v0, v1, extra[1])?,
+        );
+        let expected = us.len().checked_mul(vs.len())?;
+        let mut cut = try_vec(expected)?;
+        for &(su, a, b) in &us {
+            for &(sv, c, d) in &vs {
+                cut.push(patch_on(s, su, sv, Point2::new(a, c), Point2::new(b, d))?);
+            }
+        }
+        Self::of_patches(s, [u0, u1, v0, v1], expected, cut)
+    }
+
+    /// The pieces of `s` from its patches `cut` over `domain`, `expected` of them.
+    fn of_patches(
+        s: &NurbsSurface<3>,
+        domain: [f64; 4],
+        expected: usize,
+        cut: Vec<Patch>,
+    ) -> Option<Self> {
         let (u_knots, v_knots) = (
             s.knots(ParamAxis::U).to_vec(),
             s.knots(ParamAxis::V).to_vec(),
         );
-        let expected = spans(&u_knots).checked_mul(spans(&v_knots))?;
         let mut pieces = try_vec(expected)?;
-        for p in patches(s) {
+        for p in cut {
             let c: Vec<[f64; 4]> = p.net.iter().map(|(h, _)| *h).collect();
             let bounds = cell_bounds(&c)?;
             pieces.push(Piece {

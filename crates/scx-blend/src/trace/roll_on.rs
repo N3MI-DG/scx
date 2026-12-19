@@ -805,7 +805,11 @@ fn march_piece(
     // exit ([`super::Tracer::led_off`]): the piece is the part before it, and the roll-on
     // past that exit carries the kept rail on to the join
     let led_out = pick(&leg.exits, swap).is_some() && tracer.led_off(swap);
-    let reached = (leg.reached == limit || led_out) && kept_on;
+    // row PF5642: a rolled-on rail that left its face and met its support's extended domain's
+    // boundary hands the leg over ([`super::Leg::handed`]): as above, the roll-on past its exit
+    // carries the kept rail on to the join
+    let handed = pick(&leg.exits, swap).is_some() && leg.handed;
+    let reached = (leg.reached == limit || led_out || handed) && kept_on;
     if leg.out || (if free { !left } else { !reached }) {
         return Ok(None);
     }
@@ -834,7 +838,11 @@ fn march_piece(
             [stop_at, start]
         }
     };
-    let mut rails = [lo_hi(if led_out { leg.reached } else { limit }); 2];
+    let mut rails = [lo_hi(if led_out || handed {
+        leg.reached
+    } else {
+        limit
+    }); 2];
     let mut ends = [[TraceEnd::RunsOut { t: start }; 2]; 2];
     for (j, end) in ends.iter_mut().enumerate() {
         if let Some(slot) = end.get_mut(at.end) {
@@ -897,6 +905,7 @@ fn march_piece(
             swapped: [None; 2],
             ruled: tracer.ruled,
             stalls: [None; 2],
+            handed: [false; 2],
             // a roll-on piece is the roll-on's own (its rails the march past the rollover)
             rolls_on: [true; 2],
             // the piece toward a join runs on into the next link there

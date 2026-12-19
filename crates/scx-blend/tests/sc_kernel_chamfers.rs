@@ -24,7 +24,7 @@ use scx_planar::{Segment, Sense};
 
 use crate::sc::{
     Where, arc, block, chain, chamfer, chamfer_chain, classify, cut, cylinder, edges_at,
-    extrude_in, extrude_xy, frame, line, p2, rect, refused, rel, sound, union, vol, with_cx,
+    extrude_in, extrude_xy, frame, line, p2, rect, rel, sound, union, vol, with_cx,
 };
 
 /// The plane z = `z` with the world's x and y.
@@ -319,7 +319,8 @@ fn tube_with_a_bar_on_top() -> Brep {
 /// `tests.rs::chamfer_never_removes_a_joined_bar` (T-5609): a chamfer of the tube's outer top
 /// rim narrower than the wall builds with the bar kept (its top still at 14, a point in it
 /// inside) and takes less than the triangle `d²/2` round the whole rim; one as wide as the
-/// wall or wider is refused, never built with the bar taken away.
+/// wall or wider stops on the bar's walls carried down by default (row PF5612), never built
+/// with the bar taken away.
 #[test]
 fn chamfer_never_removes_a_joined_bar() {
     let body = tube_with_a_bar_on_top();
@@ -340,9 +341,13 @@ fn chamfer_never_removes_a_joined_bar() {
         let v = vol(&b);
         assert!(v < before && v > before - most, "{d}: {v} of {before}");
     }
-    for d in [1.0, 1.2] {
-        let e = refused(chamfer(&body, &edges_at(&body, &rim), d));
-        eprintln!("{d}: {e:?}");
+    // as wide as the wall or wider: stopped on the bar's walls carried down (row PF5612, the
+    // default), the bar kept; cut under its feet, refused (`probe3_chamfer_bar`)
+    for (d, want) in [(1.0, 323.822_259_653), (1.2, 318.595_604_049)] {
+        let b = chamfer(&body, &edges_at(&body, &rim), d).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        sound("tube rim", &b);
+        let v = vol(&b);
+        assert!(rel(v, want) < 1e-8, "{d}: volume {v} against {want}");
     }
 }
 

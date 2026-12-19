@@ -356,3 +356,48 @@ fn an_offset_net_states_its_certified_bound_never_a_sampled_one() {
     let tight = made(1e-13);
     assert!(tight.is_finite() && tight > 1e-13, "{tight}");
 }
+
+/// The pin's implicit offset (`create_offset_surface`, row PF5792): `B + d N` read from the
+/// definition with nothing fitted, so a join can decide its meets before any net is. Its
+/// points are the hand-written ones over the whole box; a point's foot on it, found from the
+/// base's net and polished on the definition, has the point's own parameters; it states no
+/// bound and is not certified; and making it spends nothing (a fit spends 10^4 units and more).
+#[test]
+fn an_implicit_offset_is_read_from_its_definition_with_nothing_fitted() {
+    let base = biquadratic();
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    for d in [0.25, -0.25] {
+        let o = Offset::implicit(base.clone(), mm(d), whole).unwrap();
+        assert_eq!((o.base(), o.distance().mm()), (&base, d));
+        assert!(!o.proof().is_certified());
+        assert_eq!(o.bound(), f64::INFINITY);
+        let s = Surface::Procedural(Arc::new(Procedural::new(o).unwrap()));
+        let mut budget = Budget::new(1_000_000);
+        for uv in grid(small()) {
+            let w = want(uv, d);
+            let got = s.point(uv);
+            assert!(got.distance(w) <= 1e-12, "{d} {uv:?}: {got:?} {w:?}");
+            let foot = s.invert(w, None, None, &mut budget, &Stop::new()).unwrap();
+            let at = foot.foot().at;
+            assert!(at.distance(uv) <= 1e-7, "{d} {uv:?}: {at:?}");
+        }
+        assert!(budget.used() < 1_000_000);
+    }
+}
+
+/// An implicit offset is refused by name where its distance is not finite, its box is not
+/// wide, or its base has no net.
+#[test]
+fn an_implicit_offset_names_its_refusals() {
+    let base = biquadratic();
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    assert_eq!(
+        Offset::implicit(base.clone(), mm(f64::NAN), whole).unwrap_err(),
+        ProceduralError::NotFinite
+    );
+    let flat = Extent2d::from_bounds(0.0, 0.5, 1.0, 0.5).unwrap();
+    assert!(matches!(
+        Offset::implicit(base, mm(0.25), flat),
+        Err(ProceduralError::Fit(_))
+    ));
+}

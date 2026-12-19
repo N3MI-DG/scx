@@ -129,14 +129,15 @@
 //!
 //! **Pieces.** A region that leaves more separate solids than the body had (a boss that
 //! stood on the part cut off alone, a wall cut through) is refused ([`RollWhy::Loose`]).
-//! A region that takes the whole part (a knife edge's chamfer past where its chord keeps
-//! nothing, whose limit [`crate::keeps_nothing`] did not read) is refused
-//! ([`RollWhy::KeepsNothing`]); the insert names the faces' fit.
+//! A region that takes the whole part is refused ([`RollWhy::KeepsNothing`]); the insert
+//! names the faces' fit.
 //!
 //! **A knife edge on a wall** (row `PF1078`, pin #15250). Where the plane and the wall leave the
-//! edge together (a cusp, no wedge), the ball of the asked size is the trace's cusp seed
-//! ([`crate::trace`]'s `in_cusp`: an equal chamfer's distance), placed off the plane on the
-//! wall's axis side and outside its circle ([`walled`]); `W` is then the wall's section as above.
+//! edge together (a cusp, no wedge), a round's ball of the asked size is the trace's cusp seed
+//! ([`crate::trace`]'s `in_cusp`), and a chamfer's offsets are those whose feet are its
+//! distances along the faces from the edge (row `PF5657`, `crate::chamfer_section::knife_at`);
+//! either is placed off the plane on the wall's axis side and outside its circle ([`walled`]);
+//! `W` is then the wall's section as above.
 //!
 //! **Certified.** Every surface is exact: the planes, and the run's cylinder (a turned
 //! round's torus, or a linear law's cone) for a circular round; the Boolean's sections and its
@@ -2594,9 +2595,24 @@ fn section(
                 cause,
             })
         })?;
-        match gap.and_then(|gap| in_cusp(size, ask.section, gap)) {
-            Some(at) => at,
-            None => return Ok(Err(RollWhy::Section)),
+        // a chamfer's distances along the faces from the edge (row PF5657, the trace's
+        // `chamfer_section::knife_at`), its refusals the trace's
+        let knife =
+            gap.is_some() && ask.section == Section::Chord && matches!(size, Size::Chamfer(_));
+        if knife {
+            crate::chamfer_section::knife_at(body, edge, &reading, size, budget, cx.stop).map_err(
+                |cause| {
+                    InsertError::Plan(PlanError::Trace {
+                        ask: ask_index,
+                        cause,
+                    })
+                },
+            )?
+        } else {
+            match gap.and_then(|gap| in_cusp(size, ask.section, gap)) {
+                Some(at) => at,
+                None => return Ok(Err(RollWhy::Section)),
+            }
         }
     } else {
         let at = match law {

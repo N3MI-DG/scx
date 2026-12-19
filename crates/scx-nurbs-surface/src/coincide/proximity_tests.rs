@@ -246,3 +246,54 @@ fn a_tolerance_not_finite_and_positive_proves_nothing() {
         assert!(within_tolerance(&a, &a, tol).is_none());
     }
 }
+
+/// A surface read over a box is its own patch there, nothing restricted first (review
+/// 1218zzDH). Two degree (1, 1) strips along `y`, at `z` = 0: `big` from `x` = -2^40 to
+/// 2^40 + 67110913 read over `u` in `[s, t]`, `s` = 1/2 - 2^-16, `t` = s + 2^-41, whose patch
+/// runs from `x` = 0.46875 - 2^-16 = 0.4687347412109375 (67110913 = 2^26 + 2^11 + 1, so
+/// `-2^40 + (2^41 + 67110913) s` is exactly that; in doubles it rounds onto 0.46875) to that
+/// plus 1 + 2^-15 + 2^-30 + 2^-41; and `small` from 0.46875 to that right end plus 2^-16. Their left
+/// edges lie 2^-16 apart, so nothing within 1e-5 is proved (a copy of `big` restricted to the
+/// box first rounds its left control onto 0.46875, ulp 2^-12 at 2^40). The wavy cubic read
+/// over `[0.25, 0.75] x [1.25, 1.75]` is within 1e-12 of its own restriction there; a box past
+/// the knots is refused.
+#[test]
+fn a_box_read_is_the_surfaces_own_patch_its_rounding_counted() {
+    let big_x = powi(2.0, 40);
+    let strip = |x0: f64, x1: f64| {
+        make_nurb(
+            1,
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+            &[
+                vec![[x0, 0.0, 0.0], [x0, 1.0, 0.0]],
+                vec![[x1, 0.0, 0.0], [x1, 1.0, 0.0]],
+            ],
+        )
+        .unwrap()
+    };
+    let big = strip(-big_x, big_x + 67_110_913.0);
+    let s = 0.5 - powi(2.0, -16);
+    let t = s + powi(2.0, -41);
+    let left = 0.46875 - powi(2.0, -16);
+    assert_eq!(left, 0.468_734_741_210_937_5);
+    let right = left + 1.0 + powi(2.0, -15) + powi(2.0, -30) + powi(2.0, -41);
+    let small = strip(0.46875, right + powi(2.0, -16));
+    let whole = [0.0, 1.0, 0.0, 1.0];
+    assert_eq!(
+        within_tolerance_over((&big, [s, t, 0.0, 1.0]), (&small, whole), 1e-5),
+        None
+    );
+    let wavy = wavy_cubic_nurb().unwrap();
+    let part = [0.25, 0.75, 1.25, 1.75];
+    let cut = wavy
+        .restrict(&scx_num::extent2d::Extent2d::from_bounds(0.25, 1.25, 0.75, 1.75).unwrap())
+        .unwrap();
+    let e = within_tolerance_over((&wavy, part), (&cut, part), 1e-6).unwrap();
+    assert!(e <= 1e-12, "{e}");
+    assert_eq!(
+        within_tolerance_over((&wavy, [0.25, 1.5, 1.25, 1.75]), (&cut, part), 1e-6),
+        None
+    );
+}

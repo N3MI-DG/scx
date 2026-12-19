@@ -71,3 +71,11 @@ kernel cut, around one of its imported B-spline edges, from the part of CADGenBe
 HuggingAI4Engineering (https://huggingface.co/datasets/HuggingAI4Engineering/cadgenbench-data,
 revision f76f9655), and is licensed under the Open Data Commons Attribution License (ODC-By-1.0),
 as SolidCraft's attribution record for it says.
+
+coil_groove_sphere_g1066.step is SolidCraft's file base_nocham-g1066.step, unchanged: Body2 after
+the `solid.combine` cut of SolidCraft's command script base_nocham.json (a sphere of radius 10
+cut by a triangle-section coil groove, built from plain values), written by solidcraft-cli
+0.67.1 g1066 (SolidCraft fork r1066 2f9f6f1cc6 on scx 6275ee1dfc). SHA-256
+6c45a2264dc0f39cf6bf706764ca78e9345cdfd7be463aaf4dcea23631a4440c. It is generated from formulas
+by the kernel; none of it comes from another program. Same licence as SolidCraft (MIT OR
+Apache-2.0).

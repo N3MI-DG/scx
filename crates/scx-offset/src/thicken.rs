@@ -49,7 +49,15 @@
 //! where a seam's image crosses its image, row `PF2720`); [`Join::Round`]; a layer whose topology changes
 //! (a face collapsing, an edge turning back) is refused, not trimmed, except for a sheet
 //! of revolution, which is read in a meridian half-plane instead
-//! (`thick_section`: a bend thickened toward its centre past its radius).
+//! (`thick_section`: a bend thickened toward its centre past its radius), and a face whose
+//! offset collapses whole that is a strip between two neighbours with an open edge at each
+//! end (a bend of an open sheet thickened toward its axis by its radius or more, row
+//! `PF5727`, the pin's `collapsed_faces` and `side_walls_to_apexes`): the layer has no face
+//! for it, its neighbours' offsets meet in a crease across it, and each open edge's wall closes
+//! on the apex where that crease meets the wall. Its open edges' walls must be surfaces known
+//! from the sheet (a plane or cone through the apex); a strip with a ruled or extruded open
+//! wall, a spline strip or neighbour, a collapse on the kept layer of a [`Thicken::Both`],
+//! or any other collapsing face stays the collapse's refusal.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -204,7 +212,9 @@ enum Moved {
 ///   the sheet;
 /// - [`OffsetError::Faces`] for a face whose offset collapses (a cylinder, sphere or tube
 ///   thickened past its radius, a cone past its apex), unless the sheet is one of
-///   revolution whose thickened meridian is one region off the axis (built from that), and
+///   revolution whose thickened meridian is one region off the axis (built from that) or the
+///   face is a strip between two neighbours with open ends, mated across (module docs, row
+///   `PF5727`), and
 ///   for a NURBS face whose offset is proved to fold on the face ([`Part::Fold`](crate::Part::Fold),
 ///   the pin's fold test, row `PF2686`);
 /// - [`OffsetError::Unsupported`]: [`SheetWhy`] for a sheet not built, [`Join::Round`],
@@ -510,6 +520,11 @@ fn thickened(
         Moved::Layer(l) => l,
         Moved::Whole(done) => return Ok(*done),
     };
+    // The kept layer is written over the sheet's own records, ids kept: it has a face for
+    // each of the sheet's, so one that collapses there stays the refusal.
+    if !kept_layer.collapse.faces.is_empty() {
+        return Err(kept_layer.collapse.refusal());
+    }
     if kept != 0.0 {
         kept_layer.write_over(
             &mut draft,
@@ -593,6 +608,32 @@ fn thickened(
 
 /// Two unit vectors are one direction (a smooth join, one normal at a vertex).
 const SAME: f64 = 1e-8;
+
+/// Where the image `curve` of a sharp edge crosses the wall plane `pl`, the one nearest `near`
+/// on a conic; `None` where a line runs along the plane or there is no crossing.
+fn on_plane(
+    curve: &Curve,
+    pl: &Plane,
+    near: Point3,
+    res: scx_num::units::Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, OffsetError> {
+    let n = pl.frame().z().as_vec();
+    Ok(match curve {
+        Curve::Line(line) => {
+            let across = line.direction().dot(n);
+            if across.abs() <= SAME * line.direction().length() {
+                return Ok(None);
+            }
+            let t = (pl.frame().origin() - line.origin()).dot(n) / across;
+            Some(line.point(t))
+        }
+        Curve::Circle(_) | Curve::Ellipse(_) => conic_on_plane(curve, pl.frame().origin(), n, near),
+        Curve::Nurbs(_) => nurbs_on_plane(curve, pl, near, res, budget, stop)?,
+        _ => None,
+    })
+}
 
 fn same_dir(a: Vec3, b: Vec3) -> bool {
     (a - b).length() <= SAME
@@ -715,6 +756,77 @@ struct Layer {
     records: BTreeMap<EdgeId, Arc<Recorded>>,
     /// Each face whose offset was fitted under Defer or Sample, unproved (row PF4504).
     deferred: Vec<(FaceId, LayerFit)>,
+    /// The faces whose offsets collapse whole, mated across (row `PF5727`).
+    collapse: Box<Collapse>,
+}
+
+/// The faces of a layer whose offsets collapse whole (a bend thickened toward its axis by its
+/// radius or more), the pin's executive's `collapsed_faces` and `open_collapsed_faces` (row
+/// `PF5727`, solidcraft#13704): each is a strip between two neighbours, whose offsets are
+/// mated across it (they meet in a crease, as at a sharp edge), with an open edge at each end,
+/// whose wall closes on the point where that crease meets the wall (the apex). The layer has
+/// no face for it, one edge for its two edges to its neighbours, none for its open edges and
+/// one vertex, the apex, for the two ends of each open edge.
+#[derive(Debug, Default)]
+struct Collapse {
+    /// The collapsed faces.
+    faces: BTreeSet<FaceId>,
+    /// Each collapsed face's first edge to a neighbour, the crease of its two neighbours'
+    /// offsets: that neighbour's, then the other's (across the collapsed face).
+    mated: BTreeMap<EdgeId, [FaceId; 2]>,
+    /// Each collapsed face's other edge to a neighbour: the mated edge whose image it shares,
+    /// and whether it runs against it.
+    same: BTreeMap<EdgeId, (EdgeId, bool)>,
+    /// The collapsed faces' open edges: no image; each one's wall closes on the apex.
+    closed: BTreeSet<EdgeId>,
+    /// Each end of an open edge: the end of the mated edge whose image (the apex) it shares
+    /// (itself for that end).
+    apex: BTreeMap<VertexId, VertexId>,
+    /// The first collapsed face and its cause: the refusal where the collapse cannot be
+    /// built.
+    cause: Option<(FaceId, OffsetSurfaceError)>,
+}
+
+impl Collapse {
+    /// The refusal of the first collapsed face, as before the mating.
+    fn refusal(&self) -> OffsetError {
+        match self.cause {
+            Some((face, cause)) => OffsetError::Faces(OffsetFacesError::Face { face, cause }),
+            None => defect(),
+        }
+    }
+
+    /// The other end of the open edge at `v`, an end of a collapsed face's open edge.
+    fn partner(&self, v: VertexId) -> Option<VertexId> {
+        let rep = *self.apex.get(&v)?;
+        if rep == v {
+            self.apex
+                .iter()
+                .find(|&(&w, &r)| r == v && w != v)
+                .map(|(&w, _)| w)
+        } else {
+            Some(rep)
+        }
+    }
+
+    /// The vertex whose image `v`'s is: the apex's representative, else `v`.
+    fn vertex(&self, v: VertexId) -> VertexId {
+        self.apex.get(&v).map_or(v, |&r| r)
+    }
+
+    /// `e`'s use in a neighbour's loop, `sense` there, on the layer: the mated edge (and the
+    /// sense turned where it runs against it) for its twin, else `e` as it is; `None` for an
+    /// open edge.
+    fn use_of(&self, e: EdgeId, sense: Sense) -> Option<(EdgeId, Sense)> {
+        if self.closed.contains(&e) {
+            return None;
+        }
+        Some(match self.same.get(&e) {
+            Some(&(m, true)) => (m, sense.reversed()),
+            Some(&(m, false)) => (m, sense),
+            None => (e, sense),
+        })
+    }
 }
 
 /// Which of a layer face's fits was deferred (row PF4504).
@@ -1635,6 +1747,7 @@ impl Read {
         let mut deferred = Vec::new();
         let mut routes = BTreeMap::new();
         let ended = self.tangent_ended(body)?;
+        let mut collapsed: Vec<(FaceId, OffsetSurfaceError)> = Vec::new();
         for &f in &self.faces {
             let face = body.face(f).ok_or_else(defect)?;
             let along = h;
@@ -1658,7 +1771,7 @@ impl Read {
                 Surface::Cone(_) => face.uv_extent(),
                 _ => face.uv_box(),
             };
-            let made = offset_with(
+            let made = match offset_with(
                 face.surface(),
                 Length::from_mm(along),
                 (reach, None),
@@ -1666,8 +1779,29 @@ impl Read {
                 (aim, proofs),
                 budget,
                 stop,
-            )
-            .map_err(|cause| OffsetError::Faces(OffsetFacesError::Face { face: f, cause }))?;
+            ) {
+                Ok(made) => made,
+                // A face whose offset collapses whole (a bend thickened toward its axis by its
+                // radius or more) has no offset face: its neighbours are mated across it
+                // (`Read::mated`, row `PF5727`), as the pin's executive puts it in
+                // `collapsed_faces`; this is the closed form's answer for the face, read as
+                // the pin reads its offset's `None`, not a retry.
+                Err(
+                    cause @ OffsetSurfaceError::Collapses {
+                        part: Part::Radius | Part::Tube | Part::Round | Part::Everywhere,
+                        ..
+                    },
+                ) => {
+                    collapsed.push((f, cause));
+                    continue;
+                }
+                Err(cause) => {
+                    return Err(OffsetError::Faces(OffsetFacesError::Face {
+                        face: f,
+                        cause,
+                    }));
+                }
+            };
             // A revolution's offset is already its fitted net (`Route::Revolved`).
             let (surface, fit) = if h != 0.0
                 && is_spline(face.surface())
@@ -1703,8 +1837,21 @@ impl Read {
             };
             faces.insert(f, surface);
         }
+        // The faces whose offsets collapse whole, mated across (row `PF5727`); a collapse
+        // that cannot be mated is the refusal, as before.
+        let collapse = match collapsed.first() {
+            None => Collapse::default(),
+            Some(&(face, cause)) => {
+                let set = collapsed.iter().map(|&(f, _)| f).collect();
+                self.mated(body, set, (face, cause))
+                    .ok_or(OffsetError::Faces(OffsetFacesError::Face { face, cause }))?
+            }
+        };
         let mut points = BTreeMap::new();
         for v in body.vertices() {
+            if collapse.apex.contains_key(&v.id()) {
+                continue;
+            }
             if let Some(u) = self.smooth_up(v.id()) {
                 points.insert(v.id(), v.point() + u * h);
             }
@@ -1716,6 +1863,58 @@ impl Read {
         for (&id, &kind) in &self.kinds {
             let e = body.edge(id).ok_or_else(defect)?;
             let [a, b] = e.ends();
+            // A collapsed face's open edges close on the apex, and of the two edges it has to
+            // its neighbours the first is their crease, the other its twin.
+            if collapse.closed.contains(&id) || collapse.same.contains_key(&id) {
+                continue;
+            }
+            if let Some(&[f, g]) = collapse.mated.get(&id) {
+                let (Some(sf), Some(sg), Some(EdgeShape::Curve { curve, interval })) =
+                    (faces.get(&f), faces.get(&g), Some(e.shape()))
+                else {
+                    return Err(collapse.refusal());
+                };
+                // each end's hint between where the two neighbours move it, `f` at the end
+                // itself and `g` at its partner across the collapsed face
+                let hint = |v: VertexId| -> Result<Point3, OffsetError> {
+                    let w = collapse.partner(v).ok_or_else(defect)?;
+                    let pv = body.vertex(v).ok_or_else(defect)?.point() + self.up(v, f)? * h;
+                    let pw = body.vertex(w).ok_or_else(defect)?.point() + self.up(w, g)? * h;
+                    Ok(pv + (pw - pv) * 0.5)
+                };
+                let (ha, hb) = (hint(a)?, hint(b)?);
+                let met = if let Some(line) = plane_meet(sf, sg, ha, hb - ha) {
+                    Some(Met {
+                        curve: Curve::Line(line),
+                        interval: *interval,
+                        record: None,
+                    })
+                } else {
+                    let boxes = [f, g].map(|k| body.face(k).and_then(scx_brep::Face::uv_box));
+                    crease_meet(
+                        [sf, sg],
+                        boxes,
+                        (curve, *interval),
+                        [ha, hb],
+                        body.resolution(),
+                        budget,
+                        stop,
+                    )?
+                };
+                let met = met.ok_or_else(|| collapse.refusal())?;
+                refit.push(id);
+                if let Some(r) = met.record {
+                    records.insert(id, r);
+                }
+                edges.insert(
+                    id,
+                    EdgeShape::Curve {
+                        curve: met.curve,
+                        interval: met.interval,
+                    },
+                );
+                continue;
+            }
             let shape = match (kind, e.shape()) {
                 (Kind::Collapsed, _) => EdgeShape::Collapsed,
                 // On a procedural layer face, a line or circle the offset moves in closed form
@@ -1868,6 +2067,12 @@ impl Read {
             };
             edges.insert(id, shape);
         }
+        // Where a collapsed face's open edges close: the apex.
+        if !collapse.mated.is_empty()
+            && !self.apexes(body, &collapse, (&faces, &edges), &mut points, budget, stop)?
+        {
+            return Err(collapse.refusal());
+        }
         // Where sharp edges end: the meet of one with a wall or a third face's offset.
         for v in body.vertices() {
             if points.contains_key(&v.id()) {
@@ -1951,6 +2156,7 @@ impl Read {
             bounds,
             records,
             deferred,
+            collapse: Box::new(collapse),
         })
     }
 
@@ -1996,26 +2202,8 @@ impl Read {
             let Surface::Plane(pl) = target else {
                 return Err(fail());
             };
-            let n = pl.frame().z().as_vec();
-            match curve {
-                Curve::Line(line) => {
-                    let across = line.direction().dot(n);
-                    if across.abs() <= SAME * line.direction().length() {
-                        return Err(fail());
-                    }
-                    let t = (pl.frame().origin() - line.origin()).dot(n) / across;
-                    line.point(t)
-                }
-                Curve::Circle(_) | Curve::Ellipse(_) => {
-                    conic_on_plane(curve, pl.frame().origin(), n, vertex.point())
-                        .ok_or_else(fail)?
-                }
-                Curve::Nurbs(_) => {
-                    nurbs_on_plane(curve, pl, vertex.point(), body.resolution(), budget, stop)?
-                        .ok_or_else(fail)?
-                }
-                _ => return Err(fail()),
-            }
+            on_plane(curve, pl, vertex.point(), body.resolution(), budget, stop)?
+                .ok_or_else(fail)?
         } else {
             self.seam_on_crease(body, v, curve, edges)
                 .ok_or_else(fail)?
@@ -2027,6 +2215,191 @@ impl Read {
             }
         }
         Ok(p)
+    }
+
+    /// The faces `faces` whose offsets collapse whole, mated across (the pin's executive,
+    /// p2.rs, `collapsed_faces` with `open_collapsed_faces`, row `PF5727`): each a strip of
+    /// one loop of four edges, two to neighbours that stay (not on a spline: their loops take
+    /// the mated edge) between two open edges, each open edge from an end of one to an end of
+    /// the other, and each open edge's wall a surface known from the sheet between up edges.
+    /// `None` for any other collapse, which stays the refusal (`cause`).
+    fn mated(
+        &self,
+        body: &Brep,
+        faces: BTreeSet<FaceId>,
+        cause: (FaceId, OffsetSurfaceError),
+    ) -> Option<Collapse> {
+        let mut out = Collapse {
+            cause: Some(cause),
+            ..Collapse::default()
+        };
+        for &c in &faces {
+            let face = body.face(c)?;
+            if is_spline(face.surface()) {
+                return None;
+            }
+            let mut loops = face.loops();
+            let (Some(lp), None) = (loops.next(), loops.next()) else {
+                return None;
+            };
+            let uses: Vec<scx_brep::Edge<'_>> = lp.uses().map(scx_brep::Use::edge).collect();
+            let open: Vec<bool> = uses
+                .iter()
+                .map(|e| matches!(self.kinds.get(&e.id()), Some(Kind::Rim(_))))
+                .collect();
+            let [e1, r1, e2, r2] = match (open.as_slice(), uses.as_slice()) {
+                ([false, true, false, true], &[a, b, c, d]) => [a, b, c, d],
+                ([true, false, true, false], &[a, b, c, d]) => [b, c, d, a],
+                _ => return None,
+            };
+            let across = |e: scx_brep::Edge<'_>| -> Option<FaceId> {
+                let fins: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+                let n = match fins.as_slice() {
+                    [p, q] if *p == c => *q,
+                    [p, q] if *q == c => *p,
+                    _ => return None,
+                };
+                let stays = n != c && !faces.contains(&n) && !is_spline(body.face(n)?.surface());
+                stays.then_some(n)
+            };
+            let (n1, n2) = (across(e1)?, across(e2)?);
+            let ([a, b], [c0, c1]) = (e1.ends(), e2.ends());
+            if n1 == n2 || a == b || c0 == c1 {
+                return None;
+            }
+            // each open edge from an end of the mated edge to an end of its twin
+            let mut partner = BTreeMap::new();
+            for r in [r1, r2] {
+                let [p, q] = r.ends();
+                let (x, y) = if [a, b].contains(&p) && [c0, c1].contains(&q) {
+                    (p, q)
+                } else if [a, b].contains(&q) && [c0, c1].contains(&p) {
+                    (q, p)
+                } else {
+                    return None;
+                };
+                if partner.insert(y, x).is_some() {
+                    return None;
+                }
+                let chain = self
+                    .chains
+                    .iter()
+                    .find(|ch| ch.uses.iter().any(|u| u.edge == r.id()))?;
+                if !matches!(chain.wall, Wall::On(_)) || chain.ends != Ends::Open {
+                    return None;
+                }
+                out.closed.insert(r.id());
+            }
+            let against = match (partner.get(&c0), partner.get(&c1)) {
+                (Some(&x), Some(&y)) if x == a && y == b => false,
+                (Some(&x), Some(&y)) if x == b && y == a => true,
+                _ => return None,
+            };
+            for (y, x) in [(a, a), (b, b)].into_iter().chain(partner) {
+                if out.apex.insert(y, x).is_some() {
+                    return None;
+                }
+            }
+            out.mated.insert(e1.id(), [n1, n2]);
+            out.same.insert(e2.id(), (e1.id(), against));
+        }
+        out.faces = faces;
+        Some(out)
+    }
+
+    /// The apexes of the collapsed faces' open edges, written to `points` for both ends of
+    /// each: the pin's `apex_of_open_collapsed_edge` (p2.rs). At each end of a mated edge, and
+    /// at its partner across the open edge, the point where the mated crease's image meets
+    /// the wall plane of the neighbour's open edge there; it must lie on both neighbours'
+    /// offsets and the open edge's own wall within the zone, every neighbour's open edge's
+    /// image must pass within ten times the approximation tolerance (or the zone, the larger:
+    /// the pin's `10 * max(approximation tol, body tol)`) of it, and the two points must agree
+    /// as closely (the offsets of the open edges beside the collapsed edge end in one point).
+    /// `false` where they do not: the collapse is then refused.
+    fn apexes(
+        &self,
+        body: &Brep,
+        collapse: &Collapse,
+        (faces, edges): (&BTreeMap<FaceId, Surface>, &BTreeMap<EdgeId, EdgeShape>),
+        points: &mut BTreeMap<VertexId, Point3>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let zone = body.resolution().zone().mm();
+        let tol = 10.0 * body.resolution().approx().mm().max(zone);
+        // the wall of the rim edge of face `n` at `v`, and that edge
+        let rim_at = |v: VertexId, n: FaceId| {
+            self.chains.iter().find_map(|ch| {
+                ch.uses
+                    .iter()
+                    .find(|u| {
+                        (u.from == v || u.to == v)
+                            && matches!(self.kinds.get(&u.edge), Some(Kind::Rim(k)) if *k == n)
+                    })
+                    .map(|u| (&ch.wall, u.edge))
+            })
+        };
+        for (&m, &[f, g]) in &collapse.mated {
+            let Some(EdgeShape::Curve { curve, .. }) = edges.get(&m) else {
+                return Ok(false);
+            };
+            let (Some(sf), Some(sg)) = (faces.get(&f), faces.get(&g)) else {
+                return Err(defect());
+            };
+            for a in body.edge(m).ok_or_else(defect)?.ends() {
+                let w = collapse.partner(a).ok_or_else(defect)?;
+                let mut corners = Vec::with_capacity(2);
+                for (v, n) in [(a, f), (w, g)] {
+                    let Some((Wall::On(Surface::Plane(pl)), rim)) = rim_at(v, n) else {
+                        return Ok(false);
+                    };
+                    let near = body.vertex(v).ok_or_else(defect)?.point();
+                    let Some(p) = on_plane(curve, pl, near, body.resolution(), budget, stop)?
+                    else {
+                        return Ok(false);
+                    };
+                    let Some(EdgeShape::Curve { curve: image, .. }) = edges.get(&rim) else {
+                        return Ok(false);
+                    };
+                    let passes = curve_foot(image, p, budget, stop)?.is_some_and(|(_, d)| d <= tol);
+                    if !passes {
+                        return Ok(false);
+                    }
+                    corners.push(p);
+                }
+                let [p, q] = corners[..] else {
+                    return Err(defect());
+                };
+                if (p - q).length() > tol {
+                    return Ok(false);
+                }
+                // on both neighbours' offsets and on the open edge's own wall
+                let open = collapse.closed.iter().find_map(|&r| {
+                    let ends = body.edge(r)?.ends();
+                    (ends == [a, w] || ends == [w, a]).then_some(r)
+                });
+                let wall = open.and_then(|r| {
+                    self.chains
+                        .iter()
+                        .find(|ch| ch.uses.iter().any(|u| u.edge == r))
+                        .and_then(|ch| match &ch.wall {
+                            Wall::On(s) => Some(s),
+                            Wall::Ruled | Wall::Extruded { .. } => None,
+                        })
+                });
+                let Some(wall) = wall else {
+                    return Err(defect());
+                };
+                for s in [sf, sg, wall] {
+                    if !on(s, p, zone, budget, stop) {
+                        return Ok(false);
+                    }
+                }
+                points.insert(a, p);
+                points.insert(w, p);
+            }
+        }
+        Ok(true)
     }
 
     /// Where the image of a smooth edge at `v` (a line on its face's offset) crosses the
@@ -2814,6 +3187,7 @@ impl Layer {
             bounds: BTreeMap::new(),
             records: BTreeMap::new(),
             deferred: Vec::new(),
+            collapse: Box::default(),
         }
     }
 
@@ -3063,8 +3437,14 @@ fn build(
         let front_out = !is_low;
         if front_out { [out, mat] } else { [mat, out] }
     };
+    // A collapsed face (row `PF5727`) has no face on the new layer, its open edges no edge,
+    // its twin edge the mated edge's and each open edge's two ends one vertex, the apex.
+    let gone = &new.collapse;
     let mut nv: BTreeMap<VertexId, VertexId> = BTreeMap::new();
     for v in body.vertices() {
+        if gone.vertex(v.id()) != v.id() {
+            continue;
+        }
         let id = draft
             .add_vertex(VertexRecord::new(new.point(v.id())?))
             .map_err(table)?;
@@ -3074,9 +3454,16 @@ fn build(
         nv.insert(v.id(), id);
         work += 1;
     }
+    for (&v, &rep) in &gone.apex {
+        let id = nv.get(&rep).copied().ok_or_else(defect)?;
+        nv.insert(v, id);
+    }
     let mut ne: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
     let mut nf: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     for e in body.edges() {
+        if gone.closed.contains(&e.id()) || gone.same.contains_key(&e.id()) {
+            continue;
+        }
         let [a, b] = e.ends();
         let (Some(&na), Some(&nb), Some(shape)) = (nv.get(&a), nv.get(&b), new.edges.get(&e.id()))
         else {
@@ -3091,8 +3478,16 @@ fn build(
         ne.insert(e.id(), id);
         work += 1;
     }
+    for (&twin, &(m, _)) in &gone.same {
+        let id = ne.get(&m).copied().ok_or_else(defect)?;
+        ne.insert(twin, id);
+    }
     for face in body.faces() {
         let f = face.id();
+        if gone.faces.contains(&f) {
+            draft.face_mut(f).ok_or_else(defect)?.sides = sides(kept_low);
+            continue;
+        }
         let surface = new.faces.get(&f).ok_or_else(defect)?.clone();
         let records = if is_spline(&surface) {
             new.spline_loops(
@@ -3109,7 +3504,10 @@ fn build(
                 .loops()
                 .map(|lp| {
                     lp.uses()
-                        .map(|u| ne.get(&u.edge().id()).map(|&e| (e, u.sense())))
+                        .map(|u| {
+                            let (e, sense) = gone.use_of(u.edge().id(), u.sense())?;
+                            ne.get(&e).map(|&n| (n, sense))
+                        })
                         .collect::<Option<Vec<_>>>()
                 })
                 .collect::<Option<Vec<_>>>()
@@ -3273,9 +3671,11 @@ fn build(
                 continue;
             }
         };
+        // an open edge of a collapsed face has no image: its wall closes on the apex there
         let low_run = chain
             .uses
             .iter()
+            .filter(|r| kept_low || !gone.closed.contains(&r.edge))
             .map(|r| low_e(r.edge).map(|e| (e, r.travel)))
             .collect::<Option<Vec<_>>>()
             .ok_or_else(defect)?;
@@ -3283,6 +3683,7 @@ fn build(
             .uses
             .iter()
             .rev()
+            .filter(|r| !kept_low || !gone.closed.contains(&r.edge))
             .map(|r| high_e(r.edge).map(|e| (e, r.travel.reversed())))
             .collect::<Option<Vec<_>>>()
             .ok_or_else(defect)?;

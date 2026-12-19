@@ -22,7 +22,7 @@
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use super::{KnotLine, RailError, RailJoint, secant};
+use super::{JointContact, KnotLine, RailError, RailJoint, secant};
 use crate::blend::Spine;
 
 /// The most doublings [`ValleyLune::stations`] takes to bracket a piece's station from the
@@ -48,14 +48,20 @@ pub struct ValleyLune {
 }
 
 impl ValleyLune {
-    /// The lune of `joint` where it is a valley's change-over: its near and far stations one
+    /// The lune of `joint` where it is a valley's change-over ([`JointContact::Valley`]: each
+    /// piece's foot on its own side of the line, t2 1218zzBI): its near and far stations one
     /// ball, their centres within `reach` of each other and each `radius` from its feet
     /// within `reach`, their feet on the other support within `reach`, and their feet on
     /// the folded support (`joint.net`'s line's) apart by more than `reach`. `None` for any
-    /// other joint: a ridge's, whose two balls stand apart, or one across a line the round
-    /// crosses smoothly.
+    /// other joint: a ridge's, whose two balls stand apart (however near: a shallow ridge's
+    /// balls are within any `reach` of each other, its far foot on the near piece's side),
+    /// one whose feet's sides are not settled, or one across a line the round crosses
+    /// smoothly.
     #[must_use]
     pub fn of(joint: &RailJoint, reach: f64) -> Option<Self> {
+        if joint.contact != JointContact::Valley {
+            return None;
+        }
         let (a, b) = (joint.near_knot.near(), joint.far_knot.near());
         let s = joint.net.line.support;
         let o = s ^ 1;

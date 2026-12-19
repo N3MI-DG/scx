@@ -84,8 +84,12 @@ fn block(at: [f64; 3], size: [f64; 3]) -> Brep {
 }
 
 fn cylinder(at: [f64; 3], r: f64, h: f64) -> Brep {
+    cylinder_on(&up(at), r, h)
+}
+
+fn cylinder_on(f: &Frame, r: f64, h: f64) -> Brep {
     let d = Document::default();
-    scx_make::cylinder(&up(at), mm(r), mm(h), &mut PlainCx::new().cx(&d))
+    scx_make::cylinder(f, mm(r), mm(h), &mut PlainCx::new().cx(&d))
         .unwrap()
         .body
 }
@@ -187,14 +191,25 @@ fn poses(far: [f64; 3]) -> [(f64, [f64; 3]); 2] {
 }
 
 /// A block `60k x 40k x 25k` less a through bore of radius `5k` about `(30k, 20k)`, in the pose
-/// `(turn, far)`. The seam is at angle `seam` from world x.
-fn bored_block(k: f64, turn: f64, far: [f64; 3], seam: f64) -> Brep {
+/// `(turn, far)`: the whole bored block turned and moved, as the pin's test transforms it, so
+/// that the bore's seam stays on the block's `+x` side.
+fn bored_block(k: f64, turn: f64, far: [f64; 3]) -> Brep {
+    bored_block_with_seam(k, turn, far, turn)
+}
+
+fn bored_block_with_seam(k: f64, turn: f64, far: [f64; 3], seam: f64) -> Brep {
     let (c, s) = (fmath::cos(turn), fmath::sin(turn));
     let placed = |[x, y, z]: [f64; 3]| [c * x - s * y + far[0], s * x + c * y + far[1], z + far[2]];
     let b = block_on(&turned_at(far, turn), [60.0 * k, 40.0 * k, 25.0 * k]);
-    let frame = turned_at(placed([30.0 * k, 20.0 * k, 0.0]), seam);
-    let bore = with_cx(|cx| scx_make::cylinder(&frame, mm(5.0 * k), mm(25.0 * k), cx)).unwrap();
-    let got = op(&b, &bore.body, BooleanOp::Subtract);
+    let got = op(
+        &b,
+        &cylinder_on(
+            &turned_at(placed([30.0 * k, 20.0 * k, 0.0]), seam),
+            5.0 * k,
+            25.0 * k,
+        ),
+        BooleanOp::Subtract,
+    );
     assert_eq!(counts(&got), [7, 15, 10]);
     got
 }
@@ -208,7 +223,7 @@ fn a_large_bores_wall_moved_sideways_keeps_its_seam() {
     for (turn, far) in poses([1.0e6, -7.0e5, 3.0e5]) {
         let (c, s) = (fmath::cos(turn), fmath::sin(turn));
         for m in [6000.0, 8000.0, 10000.0, 24999.99998] {
-            let b = bored_block(1000.0, turn, far, 0.0);
+            let b = bored_block(1000.0, turn, far);
             let wall = walls(&b, 5000.0);
             let got = match moved(&b, &wall, [-m * c, -m * s, 0.0]) {
                 Ok(got) => got,
@@ -234,15 +249,14 @@ fn a_large_bores_wall_moved_sideways_keeps_its_seam() {
 #[test]
 fn a_bores_wall_moved_through_a_side_leaves_a_slot() {
     let mut wrong = Vec::new();
-    // Turn the whole part, including the bore. Also keep the original
-    // case where only the plate turns and the seam stays on world +x.
+    // Also leave the bore seam on world +x while turning the plate.
     let [plain, turned] = poses([1000.0, -700.0, 300.0]);
-    for ((turn, far), seam) in [(plain, 0.0), (turned, turned.0), (turned, 0.0)] {
+    for ((turn, far), seam) in [(plain, plain.0), (turned, turned.0), (turned, 0.)] {
         let (c, s) = (fmath::cos(turn), fmath::sin(turn));
         for (g, dir) in [(2.0_f64, -1.0), (0.01, -1.0), (2.0, 1.0), (0.01, 1.0)] {
             let d = 5.0 - g;
             let h = (25.0 - d * d).sqrt();
-            let b = bored_block(1.0, turn, far, seam);
+            let b = bored_block_with_seam(1.0, turn, far, seam);
             let wall = walls(&b, 5.0);
             let dx = dir * (30.0 - d);
             let got = match moved(&b, &wall, [dx * c, dx * s, 0.0]) {
@@ -254,16 +268,18 @@ fn a_bores_wall_moved_through_a_side_leaves_a_slot() {
             };
             let disc = 25.0 * PI - (25.0 * fmath::acos(d / 5.0) - d * h);
             let want = 60.0 * 40.0 * 25.0 - 25.0 * disc;
-            let (v, k, n) = (vol(&got), class(&got), counts(&got));
-            // The seam splits the wall only if its projection towards the
-            // opening falls short of the side. With the whole part turned
-            // this is always so at -x and never at +x. At 30 degrees a
-            // world +x seam reaches only 5 cos(30°) < 4.99 towards +x.
+            // Full clean: a solid, nothing found and nothing left undecided.
+            let full = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+            let clean = full.is_clean() && full.class == Class::Solid && full.undecided.is_empty();
+            let (v, n) = (vol(&got), counts(&got));
+            // A seam still inside the plate divides the surviving arc.
             let kept = dir * 5.0 * fmath::cos(turn - seam) < d;
             let n_want = if kept { [9, 21, 14] } else { [8, 18, 12] };
-            if k != Class::Solid || rel(v, want) > 1e-9 || n != n_want {
+            if !clean || rel(v, want) > 1e-9 || n != n_want {
                 wrong.push(format!(
-                    "turn {turn} seam {seam} g {g} dir {dir}: {k:?} {v} vs {want}, {n:?} vs {n_want:?}"
+                    "turn {turn} seam {seam} g {g} dir {dir}: {:?} clean {clean} {v} vs {want}, {n:?} vs \
+                     {n_want:?}",
+                    full.class
                 ));
             }
         }

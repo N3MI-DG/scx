@@ -47,6 +47,25 @@ fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
+/// [`offset_relation`] with work to spare and no stop.
+fn relate(
+    a: &Side<'_>,
+    b: &Side<'_>,
+    thickness: f64,
+    budget: f64,
+    coincidence: f64,
+) -> Result<Relation, BodyqError> {
+    offset_relation(
+        a,
+        b,
+        thickness,
+        budget,
+        coincidence,
+        &mut Budget::new(200_000_000),
+        &Stop::new(),
+    )
+}
+
 fn frame_at(o: Point3) -> Frame {
     Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap()
 }
@@ -190,7 +209,7 @@ fn concentric_spheres_give_balls_on_the_mean_sphere() {
     let near = scx_bodyq::Near::new(mm(zone), mm(40.0)).unwrap();
     assert_eq!(analytic_thickness(so.surface, si.surface, &near), Some(2.0));
     assert_eq!(
-        offset_relation(&so, &si, 2.0, 0.1, zone).unwrap(),
+        relate(&so, &si, 2.0, 0.1, zone).unwrap(),
         Relation::Exact {
             thickness: 2.0,
             bound: 0.0
@@ -208,7 +227,7 @@ fn concentric_spheres_give_balls_on_the_mean_sphere() {
         surface: &nudged,
         ..si
     };
-    match offset_relation(&so, &sn, 2.0, 0.1, zone).unwrap() {
+    match relate(&so, &sn, 2.0, 0.1, zone).unwrap() {
         Relation::Exact { thickness, bound } => {
             assert!((thickness - 2.0).abs() < 1e-12);
             assert!((bound - 5e-6).abs() < 1e-9, "{bound}");
@@ -635,7 +654,7 @@ fn an_offset_bound_is_read_over_the_patches_not_at_the_origins() {
             },
         );
         let Relation::Exact { thickness, bound } =
-            offset_relation(&sf, &sr, 2.0100004999999896, 0.04, 1e-5).unwrap()
+            relate(&sf, &sr, 2.0100004999999896, 0.04, 1e-5).unwrap()
         else {
             panic!("not exact");
         };
@@ -705,7 +724,7 @@ fn a_leaning_tube_far_up_its_axis_claims_no_tighter_bound_than_its_lean() {
             outward: 1.0,
         },
     );
-    match offset_relation(&si, &so, 2.0, 0.04, 1e-5).unwrap() {
+    match relate(&si, &so, 2.0, 0.04, 1e-5).unwrap() {
         Relation::Unproved => {}
         Relation::Exact { bound, .. } => assert!(bound >= 0.0099, "{bound}"),
         other => panic!("{other:?}"),
@@ -738,7 +757,7 @@ fn cone_relation(
             outward: -1.0,
         },
     );
-    offset_relation(&so, &si, thickness, 0.04, 1e-5).unwrap()
+    relate(&so, &si, thickness, 0.04, 1e-5).unwrap()
 }
 
 fn cone_on(frame_z: Vec3, r: f64, half: f64, sense: Sense) -> Surface {
@@ -941,8 +960,8 @@ fn relation_over(
         },
     );
     [
-        offset_relation(&su, &sl, estimate, budget, 1e-5).unwrap(),
-        offset_relation(&sl, &su, estimate, budget, 1e-5).unwrap(),
+        relate(&su, &sl, estimate, budget, 1e-5).unwrap(),
+        relate(&sl, &su, estimate, budget, 1e-5).unwrap(),
     ]
 }
 
@@ -1079,10 +1098,22 @@ fn extruded(degree: usize, knots: Vec<f64>, xz: &[[f64; 2]]) -> Surface {
 /// [0, 1]). The sheet 2 above `B` over `u` in [1.1, 1.9] is the offset of the tilted part
 /// alone; over the `x` span it projects to, `A` lies 1.99382 below its point at `u` = 1.25 and
 /// 2.00132 below its point at 1.75 (closed form: the sheet's points are `B + 2 N`, `N` the
-/// tilted segment's unit normal), so no exact wall 2 is proved, in either order. Control: `B`
-/// run on flat to (2, 0), the sheet over the unit box above `A`'s own part: Exact 2 both ways.
+/// tilted segment's unit normal), so no exact wall 2 is proved, in either order. The proof
+/// route ([`offset_relation`]'s last, PF5726) offsets the first face and only that one
+/// (review 1218zzDH):
+/// - `A` first: `A`'s patch moved 2 up is the flat `z` = 2 over the sheet's own `x` span, and
+///   the sheet lies 1.991574 above `A` at `u` = 1.1 and 2.003574 at 1.9 (`gap`), so its
+///   farthest point from that flat lies at least `spread` = 0.0084256 from it (a point's
+///   distance from the flat patch is at least its height off `z` = 2). Certified, its bound
+///   at least `spread` and within the budget.
+/// - the sheet first: the sheet moved 2 down along its own normal is `B`'s tilted part again,
+///   `x` in [1.015, 1.135], while `A`'s patch ends at `x` = 1.135 - 0.2 / sqrt(1.01) = 0.936:
+///   its right edge alone lies 0.199 from it, past the budget. Unproved.
+///
+/// Control: `B` run on flat to (2, 0), the sheet over the unit box above `A`'s own part:
+/// Exact 2 both ways.
 #[test]
-fn a_sheet_over_its_bases_part_past_the_other_face_is_not_its_offset() {
+fn a_sheet_over_its_bases_part_past_the_other_face_is_not_its_exact_offset() {
     let prove = scx_num::Proofs::Prove;
     let a = extruded(1, vec![0.0, 0.0, 1.0, 1.0], &[[0.0, 0.0], [1.0, 0.0]]);
     let knots = || vec![0.0, 0.0, 1.0, 2.0, 2.0];
@@ -1104,9 +1135,18 @@ fn a_sheet_over_its_bases_part_past_the_other_face_is_not_its_offset() {
         gap(1.75)
     );
     let below = uv_box(x(1.1), x(1.9), 0.0, 1.0);
-    for r in relation_over([(&upper, over), (&a, below)], 2.0, 0.04) {
-        assert_eq!(r, Relation::Unproved);
-    }
+    let spread = (2.0 - gap(1.1)).max(gap(1.9) - 2.0);
+    assert!((spread - 0.008_425_619_58).abs() < 1e-9, "{spread}");
+    let [sheet_first, flat_first] = relation_over([(&upper, over), (&a, below)], 2.0, 0.04);
+    assert_eq!(sheet_first, Relation::Unproved);
+    let Relation::Certified { thickness, bound } = flat_first else {
+        panic!("{flat_first:?}");
+    };
+    assert_eq!(thickness, 2.0);
+    // `spread` is a few roundings of numbers under 3 away from its exact value (each under
+    // 3 * 2^-53 = 3.3e-16): 1e-12 covers them with room; the bound is an upper one, never
+    // under the exact spread.
+    assert!((spread - 1e-12..=0.04).contains(&bound), "{bound} {spread}");
     let flat = extruded(1, knots(), &[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]);
     let upper = sheet_over(&flat, unit(), 2.0, AIM, prove);
     for r in relation_over([(&upper, unit()), (&a, unit())], 2.0, 0.04) {
@@ -1122,9 +1162,10 @@ fn a_sheet_over_its_bases_part_past_the_other_face_is_not_its_offset() {
 /// inward it is `0.1.next_down()` (the double 0.1 lies above 1/10). The sheet 2 above `B`
 /// over `[0, next_down(0.1)] x [0, 1]` lies 2 above `A` (Exact 2, both orders); over
 /// `[0, 0.1] x [0, 1]` it reaches past the proved overlap by a part of an ulp, and nothing
-/// is proved (Unproved, both orders).
+/// is proved by definition (not Exact, both orders); the proof route proves it 2 thick
+/// within the fits (Certified, PF5726): the sheet is the plane 2 above `A`.
 #[test]
-fn a_sheet_ending_at_the_double_past_an_overlaps_exact_end_is_unproved() {
+fn a_sheet_ending_at_the_double_past_an_overlaps_exact_end_is_not_exact() {
     let prove = scx_num::Proofs::Prove;
     let a = extruded(1, vec![0.0, 0.0, 1.0, 1.0], &[[0.0, 0.0], [1.0, 0.0]]);
     let long = extruded(1, vec![0.0, 0.0, 1.0, 1.0], &[[0.0, 0.0], [10.0, 0.0]]);
@@ -1138,7 +1179,7 @@ fn a_sheet_ending_at_the_double_past_an_overlaps_exact_end_is_unproved() {
     let past = uv_box(0.0, 0.1, 0.0, 1.0);
     let upper = sheet_over(&long, past, 2.0, AIM, prove);
     for r in relation_over([(&upper, past), (&a, unit())], 2.0, 0.04) {
-        assert_eq!(r, Relation::Unproved);
+        certified_within(r, 2.0, 1e-4);
     }
 }
 
@@ -1152,7 +1193,9 @@ fn a_sheet_ending_at_the_double_past_an_overlaps_exact_end_is_unproved() {
 /// over the part checked, `[0, 0.15] x [0, 1]`, Exact 1 (the curvature there is under 0.4, so
 /// every point lies 1 from its foot). The same flat-base sheet checked over its whole box,
 /// but marked as checked on a face's part only ([`scx_surface::FaceRegion`] not whole), is
-/// `Unproved` too: nothing says which part.
+/// not Exact: nothing says which part. The proof route then proves the flat wall 2 thick
+/// within the fits (Certified, PF5726); the folding sheet's wall it leaves `Unproved` (the
+/// base's offset by 1 into its hollow folds).
 #[test]
 fn a_sheet_proved_free_of_folds_over_part_of_its_box_is_no_wall_past_it() {
     let base = extruded(
@@ -1219,9 +1262,465 @@ fn a_sheet_proved_free_of_folds_over_part_of_its_box_is_no_wall_past_it() {
     .unwrap();
     assert!(o.on_region());
     let sheet: Surface = scx_surface::Procedural::new(o).unwrap().into();
-    for r in relation_over([(&sheet, unit()), (&flat, unit())], 2.0, 0.04) {
-        assert_eq!(r, Relation::Unproved);
-    }
+    // sheet first: the sheet moved 2 back is its base exactly (review 1218zzEF, the move
+    // composed on the base; no swap to the flat face); flat first: the plane moved 2 up is
+    // exact: both bounds rounding only
+    let [sheet_first, flat_first] = relation_over([(&sheet, unit()), (&flat, unit())], 2.0, 0.04);
+    certified_within(sheet_first, 2.0, 1e-4);
+    certified_within(flat_first, 2.0, 1e-4);
     let whole = sheet_of(&flat, 2.0, AIM, scx_num::Proofs::Prove);
     assert!(exact(defined_relation(&whole, &flat, 2.0, 0.04)).is_some());
+    // The folding sheet checked over its whole box but on the face's part `u <= 0.15` only
+    // (review 1218zzDY, its second point): its saved check is `Clear` and region-only, yet it
+    // folds at (1/2, 1/2) (the whole-box check above), so read first it is checked again over
+    // the read box on the base, which folds: `Unproved`, both orders.
+    struct Masked;
+    impl scx_surface::FaceRegion for Masked {
+        fn place(&self, b: scx_num::extent2d::Extent2d) -> scx_surface::Place {
+            if b.min().x > 0.15 {
+                scx_surface::Place::Outside
+            } else if b.max().x <= 0.15 {
+                scx_surface::Place::Inside
+            } else {
+                scx_surface::Place::Unknown
+            }
+        }
+        fn contains(&self, p: Point2) -> bool {
+            p.x <= 0.15
+        }
+    }
+    let o = scx_surface::Offset::regular_on(
+        base.clone(),
+        mm(1.0),
+        unit(),
+        (unit(), &Masked),
+        (1e-3, scx_num::Proofs::Prove),
+        &mut Budget::new(200_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(o.on_region() && o.proof().is_certified(), "{:?}", o.proof());
+    let masked: Surface = scx_surface::Procedural::new(o).unwrap().into();
+    for r in relation_over([(&masked, unit()), (&base, unit())], 1.0, 0.01) {
+        assert_eq!(r, Relation::Unproved);
+    }
+    // that check spends the caller's work and keeps its error typed: one unit runs out there
+    let (_, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    let (a, b) = (
+        Side {
+            face: top,
+            surface: &masked,
+            domain: unit(),
+            outward: 1.0,
+        },
+        Side {
+            face: bottom,
+            surface: &base,
+            domain: unit(),
+            outward: -1.0,
+        },
+    );
+    let r = offset_relation(&a, &b, 1.0, 0.01, 1e-5, &mut Budget::new(1), &Stop::new());
+    assert_eq!(r, Err(BodyqError::Exhausted { limit: 1 }));
+}
+
+/// A reversed sheet is read in its own coordinates (review 1218zzDY, its first point): the
+/// flat patch `(40 u, 20 v, 0)` moved 2 up (a sheet proved over the unit box), read first
+/// against the plane `z = 0` over `[0, 40] x [0, 20]` (analytic, so the proof route), depth 2
+/// within 0.04: Certified, the move composed on the base (the base itself, review 1218zzEF),
+/// its bound rounding only. Reversed in `u` (over `[-1, 0] x [0, 1]`) or in `v`
+/// (`[0, 1] x [-1, 0]`), its normal turned (outward -1), it is the same sheet: Certified
+/// alike. A sheet proved regular over `u`
+/// in `[0, 1/2]` only, reversed in `u` (that box now `[-1/2, 0]`), is Certified read over
+/// `[-1/2, 0]` against the plane's `[0, 20] x [0, 20]` (the same points) and `Unproved` read
+/// over `[-1, -1/2]` (base `u` in `[1/2, 1]`, past the proved box).
+#[test]
+fn a_reversed_sheet_is_read_in_its_own_coordinates() {
+    use scx_nurbs_surface::ParamAxis::{U, V};
+    let flat = nurbs(bezier(|u, v| [40.0 * u, 20.0 * v, 0.0]));
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+    ));
+    let (_, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    let read = |sheet: &Surface, over, outward, plane_over| {
+        let a = Side {
+            face: top,
+            surface: sheet,
+            domain: over,
+            outward,
+        };
+        let b = Side {
+            face: bottom,
+            surface: &plane,
+            domain: plane_over,
+            outward: -1.0,
+        };
+        relate(&a, &b, 2.0, 0.04, 1e-5).unwrap()
+    };
+    let whole_plane = uv_box(0.0, 40.0, 0.0, 20.0);
+    let sheet = sheet_of(&flat, 2.0, AIM, scx_num::Proofs::Prove);
+    // the sheet moved 2 back down its own normal is its base exactly (review 1218zzEF: the
+    // move composed on the base, `2 - 2 = 0`), read as its own net: rounding only (t2's
+    // reading 1.368e-11, the original and both reversals alike)
+    let most = 1e-10;
+    certified_within(read(&sheet, unit(), 1.0, whole_plane), 2.0, most);
+    let (in_u, _) = sheet.reversed(U);
+    let r = read(&in_u, uv_box(-1.0, 0.0, 0.0, 1.0), -1.0, whole_plane);
+    certified_within(r, 2.0, most);
+    let (in_v, _) = sheet.reversed(V);
+    let r = read(&in_v, uv_box(0.0, 1.0, -1.0, 0.0), -1.0, whole_plane);
+    certified_within(r, 2.0, most);
+    let o = scx_surface::Offset::regular_on(
+        flat.clone(),
+        mm(2.0),
+        unit(),
+        (uv_box(0.0, 0.5, 0.0, 1.0), &scx_surface::WholeBox),
+        (AIM, scx_num::Proofs::Prove),
+        &mut Budget::new(200_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    let half: Surface = scx_surface::Procedural::new(o).unwrap().into();
+    let (half_in_u, _) = half.reversed(U);
+    let half_plane = uv_box(0.0, 20.0, 0.0, 20.0);
+    let proved = read(&half_in_u, uv_box(-0.5, 0.0, 0.0, 1.0), -1.0, half_plane);
+    certified_within(proved, 2.0, 0.04);
+    let past = read(
+        &half_in_u,
+        uv_box(-1.0, -0.5, 0.0, 1.0),
+        -1.0,
+        uv_box(20.0, 40.0, 0.0, 20.0),
+    );
+    assert_eq!(past, Relation::Unproved);
+}
+
+/// A side's sign is `1` or `-1` (review 1218zzDY, its third point): the bilinear unit square
+/// at `z = 0` (material above, outward -1) against the plane `z = 2` is Certified at depth 2
+/// and `Unproved` at depth 1 (within `1e-5`); a sign of -2 at depth 1 or -1/2 at depth 4
+/// would move it 2 all the same and certify a wall it does not have: refused.
+#[test]
+fn a_side_whose_sign_is_not_one_is_refused() {
+    let square = extruded(1, vec![0.0, 0.0, 1.0, 1.0], &[[0.0, 0.0], [1.0, 0.0]]);
+    let o = Point3::new(0.0, 0.0, 2.0);
+    let plane = Surface::Plane(Plane::new(Frame::new(o, Vec3::Z, Vec3::X).unwrap()));
+    let (_, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    let read = |outward: f64, depth: f64| {
+        let a = Side {
+            face: bottom,
+            surface: &square,
+            domain: unit(),
+            outward,
+        };
+        let b = Side {
+            face: top,
+            surface: &plane,
+            domain: unit(),
+            outward: 1.0,
+        };
+        relate(&a, &b, depth, 1e-5, 1e-5)
+    };
+    certified_within(read(-1.0, 2.0).unwrap(), 2.0, 1e-5);
+    assert_eq!(read(-1.0, 1.0).unwrap(), Relation::Unproved);
+    for (outward, depth) in [(-2.0, 1.0), (-0.5, 4.0)] {
+        let r = read(outward, depth);
+        assert!(matches!(r, Err(BodyqError::Refused(_))), "{r:?}");
+    }
+}
+
+/// An offset whose fold the check leaves undecided proves no wall, though its fit comes
+/// within the aim (review 1218zzDH, its first point). `A` is the parabolic cylinder
+/// `(u, v, u^2)` over the unit square (the quadratic extrusion with `xz` controls (0, 0),
+/// (1/2, 0), (1, 1)), its material above (outward -1); `B` is `A` moved `d` = 1/2 + 2^-32 up
+/// along its normal, fitted within 0.0025 and written as a plain net (outward +1). `A`'s
+/// curvature is `2 / (1 + 4 u^2)^(3/2)`, so `1 - k d` is `-2^-31` at `u` = 0 and positive at
+/// `u` = 1: the offset folds inside the box (closed form), and the fold check stops with it
+/// undecided ([`scx_surface::Fold::Undecided`]). Read `A` first within 0.01, the proof route
+/// takes no such offset: `Unproved`. Beside the obvious folding parabola above.
+#[test]
+fn an_offset_whose_fold_is_left_undecided_proves_no_wall() {
+    let a = extruded(
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]],
+    );
+    let d = 0.5 + 2.0_f64.powi(-32);
+    let fold_factor = |u: f64| 1.0 - 2.0 * d / (1.0 + 4.0 * u * u).powf(1.5);
+    assert!(fold_factor(0.0) < 0.0 && fold_factor(1.0) > 0.0);
+    let g = scx_surface::Offset::new(
+        a.clone(),
+        mm(d),
+        unit(),
+        0.0025,
+        &mut Budget::new(200_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(!g.proof().is_certified(), "{:?}", g.proof());
+    assert!(
+        matches!(g.proof().fold(), scx_surface::Fold::Undecided { .. }),
+        "{:?}",
+        g.proof()
+    );
+    let b = nurbs(g.net().clone());
+    let [_, a_first] = relation_over([(&b, box_of(&b)), (&a, unit())], d, 0.01);
+    assert_eq!(a_first, Relation::Unproved);
+}
+
+/// A sheet moved again is the base moved by the sum, and that move's own fold is proved
+/// (review 1218zzEF, t2's control): `S` = `A + 1/4 N` over the unit square (`A` = `(u, v,
+/// u^2)`, its curvature at most 2, so `1 - k/4 > 0`: `S` regular), read first, moved on by
+/// `t - 1/4` along its own normal (read run as it is, reversed in `u`, in `v` and in both, each
+/// with the outward that moves it that way), against the net of `A + t N` fitted within
+/// `1e-4`. At `t = 3/8`, `1 - 3k/8 >= 1/4`: Certified within 0.01. At `t = 1/2 + 2^-32`, `1 - k t`
+/// is negative at `u = 0` (closed form): the second move folds though the first does not, so
+/// `Unproved`.
+#[test]
+fn a_sheet_moved_again_proves_the_summed_moves_fold() {
+    use scx_nurbs_surface::ParamAxis::{U, V};
+    let a = extruded(
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]],
+    );
+    let sheet = sheet_of(&a, 0.25, AIM, scx_num::Proofs::Prove);
+    let (in_u, _) = sheet.reversed(U);
+    let (in_v, _) = sheet.reversed(V);
+    let (in_both, _) = in_u.reversed(V);
+    // each reading: the sheet, its box and the outward whose move is `+(t - 1/4)` along `A`'s
+    // normal (one reversal turns the sheet's normal)
+    let readings = [
+        (&sheet, unit(), -1.0),
+        (&in_u, uv_box(-1.0, 0.0, 0.0, 1.0), 1.0),
+        (&in_v, uv_box(0.0, 1.0, -1.0, 0.0), 1.0),
+        (&in_both, uv_box(-1.0, 0.0, -1.0, 0.0), -1.0),
+    ];
+    let (_, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    for (t, proves) in [(0.375, true), (0.5 + 2.0_f64.powi(-32), false)] {
+        let g = scx_surface::Offset::new(
+            a.clone(),
+            mm(t),
+            unit(),
+            1e-4,
+            &mut Budget::new(200_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        let target = nurbs(g.net().clone());
+        for (s, over, outward) in &readings {
+            let first = Side {
+                face: top,
+                surface: s,
+                domain: *over,
+                outward: *outward,
+            };
+            let second = Side {
+                face: bottom,
+                surface: &target,
+                domain: unit(),
+                outward: -*outward,
+            };
+            let r = relate(&first, &second, t - 0.25, 0.01, 1e-5).unwrap();
+            if proves {
+                certified_within(r, t - 0.25, 0.01);
+            } else {
+                assert_eq!(r, Relation::Unproved, "{t} {over:?}");
+            }
+        }
+    }
+}
+
+/// A target read over part of its net is read as it is, its restriction's rounding never
+/// left out of the bound (review 1218zzDH, its second point). Two degree (1, 1) extrusions
+/// along `y`, clamped unit knots: the lower `x` from 0.46875 to 1.4687805185099023 at `z` = 0
+/// (outward -1, read first, over the unit box), the upper from `-B` to `B + 67110913` at
+/// `z` = 2, `B` = 2^40 (outward +1), over `u` in `[s, t]`, `s` = 1/2 - 2^-16, `t` = s + 2^-41.
+/// The upper patch's left edge is at `x = -B + (2B + 67110913) s`: with
+/// 67110913 = 2^26 + 2^11 + 1 that is `2^40 + 2^-1 - 2^-5 - 2^-16 - 2^40` = 0.46875 - 2^-16 =
+/// 0.4687347412109375 exactly (in doubles the product rounds to the ulp of 2^40, 2^-12, and
+/// lands on 0.46875), 2^-16 = 0.0000153 left of the lower's moved 2 up, which ends at 0.46875:
+/// no bound under 2^-16 is true. A restricted copy of the upper net rounds that control to
+/// 0.46875.
+/// Within 1e-5 and 1e-7: `Unproved`; within 1e-4 any bound proved is at least 2^-16.
+#[test]
+fn a_target_read_over_part_of_its_net_spends_nothing_unbounded() {
+    let big = 2.0_f64.powi(40);
+    let s = 0.5 - 2.0_f64.powi(-16);
+    let t = s + 2.0_f64.powi(-41);
+    let unit_knots = || vec![0.0, 0.0, 1.0, 1.0];
+    let lower = extruded(
+        1,
+        unit_knots(),
+        &[[0.46875, 0.0], [1.468_780_518_509_902_3, 0.0]],
+    );
+    let upper = extruded(1, unit_knots(), &[[-big, 2.0], [big + 67_110_913.0, 2.0]]);
+    assert_eq!(67_110_913.0, 2.0_f64.powi(26) + 2.0_f64.powi(11) + 1.0);
+    // the exact edge; the same sum in doubles rounds onto the lower's edge
+    let edge = 0.46875 - 2.0_f64.powi(-16);
+    assert_eq!(edge, 0.468_734_741_210_937_5);
+    assert_eq!(-big + (2.0 * big + 67_110_913.0) * s, 0.46875);
+    let gap = 0.46875 - edge;
+    let over = uv_box(s, t, 0.0, 1.0);
+    for budget in [1e-5, 1e-7] {
+        let [_, lower_first] = relation_over([(&upper, over), (&lower, unit())], 2.0, budget);
+        assert_eq!(lower_first, Relation::Unproved, "{budget}");
+    }
+    match relation_over([(&upper, over), (&lower, unit())], 2.0, 1e-4)[1] {
+        Relation::Unproved => {}
+        Relation::Certified { bound, .. } => assert!(bound >= gap, "{bound}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `r` is the proof route's, at `thickness`, its bound at most `most`.
+fn certified_within(r: Relation, thickness: f64, most: f64) {
+    match r {
+        Relation::Certified {
+            thickness: t,
+            bound,
+        } => {
+            assert_eq!(t, thickness);
+            assert!((0.0..=most).contains(&bound), "{bound}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `n` with every control point moved by `dz` along z (a re-fitted or exchanged face's
+/// drift).
+fn lifted(n: &scx_nurbs_surface::NurbsSurface<3>, dz: f64) -> scx_nurbs_surface::NurbsSurface<3> {
+    let net = n.points();
+    let points = net
+        .points()
+        .iter()
+        .map(|&[x, y, z]| [x, y, z + dz])
+        .collect();
+    n.with_points(scx_nurbs_surface::Net::new(net.nrows(), net.ncols(), points).unwrap())
+        .unwrap()
+}
+
+/// A wavy bicubic sheet over 60 × 40 and its certified offset by 2 into the material,
+/// written as a plain net (no definition, as an import would bring it): the wall is proved
+/// an offset wall 2 thick within the budget, read from either face (the pin's
+/// `a_b_spline_and_its_offset_written_as_a_plain_net_are_a_certified_wall`, PF5726). The
+/// same net lifted along z, as a re-fitted face drifts: 3 micrometres is proved within a
+/// budget of 0.04, its bound at least the drift less its slant (the net's normals lean at
+/// most a few degrees from z: 0.0029); 0.06 is not within 0.04, and is within 0.1, its bound
+/// at least 0.059. Truth: the net is the base's offset within 1e-4 by its certified fit.
+#[test]
+fn a_b_spline_and_its_offset_written_as_a_plain_net_are_a_certified_wall() {
+    let bump = bezier(|u, v| {
+        let mid = (1.0 / 3.0..=2.0 / 3.0).contains(&u) && (1.0 / 3.0..=2.0 / 3.0).contains(&v);
+        [60.0 * u, 40.0 * v, if mid { 4.0 } else { 0.0 }]
+    });
+    let a = nurbs(bump.clone());
+    // material on the +z side of the patch: its normal (u along x, v along y) runs into it
+    let o = scx_surface::Offset::new(
+        a.clone(),
+        mm(2.0),
+        unit(),
+        1e-4,
+        &mut Budget::new(200_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    let net = o.net().clone();
+    let b = nurbs(net.clone());
+    for r in relation_over([(&b, box_of(&b)), (&a, unit())], 2.0, 0.1) {
+        certified_within(r, 2.0, 0.1);
+    }
+    let drift = nurbs(lifted(&net, 0.003));
+    for r in relation_over([(&drift, unit()), (&a, unit())], 2.0, 0.04) {
+        let Relation::Certified { bound, .. } = r else {
+            panic!("{r:?}");
+        };
+        assert!((0.0029..=0.04).contains(&bound), "{bound}");
+    }
+    let far = nurbs(lifted(&net, 0.06));
+    for r in relation_over([(&far, unit()), (&a, unit())], 2.0, 0.04) {
+        assert_eq!(r, Relation::Unproved);
+    }
+    for r in relation_over([(&far, unit()), (&a, unit())], 2.0, 0.1) {
+        let Relation::Certified { bound, .. } = r else {
+            panic!("{r:?}");
+        };
+        assert!((0.059..=0.1).contains(&bound), "{bound}");
+    }
+}
+
+/// A wall 100 long whose thickness runs from 2.00 to 2.10 along it (the far face the plane
+/// `z = 2 + 0.1 u`, tilted by 0.001): read at its mean, 2.05, it is proved within 0.05 of
+/// that (the face lies ±0.05 off the offset at its two ends, along z; its distance from the
+/// offset is that times `cos(atan 0.001)`, 0.04999998), so a budget of 0.1 proves it and one
+/// of 0.02 does not (the pin's
+/// `a_wall_from_2_00_to_2_10_is_proved_at_a_loose_tolerance_and_not_a_tight_one`, PF5726).
+/// The proof is of the two patches (uv boxes) as point sets: offsetting the flat face (the
+/// pin's order) gives 0.05; offsetting the tilted one moves its far corner `2.05 sin` past
+/// the flat face's end, `(100.00205, 0.050001)` against the flat end at `x` = 100, so its
+/// bound is that corner's distance, `sqrt(0.00205² + 0.050001²)` = 0.0500430 (closed form).
+#[test]
+fn a_wall_from_2_00_to_2_10_is_proved_at_a_loose_tolerance_and_not_a_tight_one() {
+    let a = nurbs(bezier(|u, v| [100.0 * u, 20.0 * v, 0.0]));
+    let b = nurbs(bezier(|u, v| [100.0 * u, 20.0 * v, 2.0 + 0.1 * u]));
+    let unit_normal = 1.0 / (1.0 + 1e-6_f64).sqrt();
+    let corner = (2.05 * 1e-3 * unit_normal).hypot(2.1 - 2.05 * unit_normal);
+    assert!((corner - 0.050_043_03).abs() < 1e-8, "{corner}");
+    let [tilted_first, flat_first] = relation_over([(&b, unit()), (&a, unit())], 2.05, 0.1);
+    for (r, least) in [(tilted_first, corner), (flat_first, 0.05)] {
+        let Relation::Certified { thickness, bound } = r else {
+            panic!("{r:?}");
+        };
+        assert_eq!(thickness, 2.05);
+        assert!(
+            (least - 1e-7..=least + 1e-6).contains(&bound),
+            "{bound} {least}"
+        );
+    }
+    for r in relation_over([(&b, unit()), (&a, unit())], 2.05, 0.02) {
+        assert_eq!(r, Relation::Unproved);
+    }
+}
+
+/// A sheet's distance from the offset it stands for (the pin's `sheet_offset_bound`, ops
+/// `offset_sheet_bound`, PF5726), read on a plate 2 thick: the bottom is the top's offset by
+/// 2 into the material, and the top the bottom's, each within the fit (bound under 1e-6,
+/// within a budget of 0.01); by 1.9 the bottom lies 0.1 off, past the budget, and nothing is
+/// proved. Through the caller's `Cx` the same. Hostile depths and budgets are refused.
+#[test]
+fn a_plates_bottom_is_its_tops_offset_by_its_thickness() {
+    let (body, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    let bound = |f: FaceId, fs: FaceId, depth: f64, budget: f64| {
+        scx_bodyq::sheet_offset_bound(
+            &body,
+            f,
+            &body,
+            fs,
+            depth,
+            budget,
+            &mut Budget::new(200_000_000),
+            &Stop::new(),
+        )
+    };
+    for (f, fs) in [(top, bottom), (bottom, top)] {
+        let b = bound(f, fs, 2.0, 0.01).unwrap().unwrap();
+        assert!((0.0..=1e-6).contains(&b), "{b}");
+        assert_eq!(bound(f, fs, 1.9, 0.01).unwrap(), None);
+    }
+    let mut plain = PlainCx::new();
+    let doc = Document::default();
+    let b =
+        scx_bodyq::offset_sheet_bound(&body, top, (&body, bottom), 2.0, 0.01, &mut plain.cx(&doc))
+            .unwrap()
+            .unwrap();
+    assert!((0.0..=1e-6).contains(&b), "{b}");
+    for (depth, budget) in [
+        (f64::NAN, 0.01),
+        (0.0, 0.01),
+        (2.0, -1.0),
+        (2.0, f64::INFINITY),
+    ] {
+        assert!(
+            bound(top, bottom, depth, budget).is_err(),
+            "{depth} {budget}"
+        );
+    }
 }

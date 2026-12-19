@@ -8,14 +8,17 @@
 //! scx's analytic surfaces have none, so the face keeps it: a face the draft started with and
 //! wrote, still on the same analytic surface, keeps the box it already kept, or else takes
 //! its region before the write ([`FaceRecord::uv_extent`] of the record as it was); each
-//! piece of its split on that surface likewise (the pin's pieces share the surface). A face
-//! the draft made keeps none until a later draft writes it.
+//! piece of its split on that surface likewise (the pin's pieces share the surface), and a face
+//! the draft made whose one origin is such a face, on its surface (a Boolean's rebuild of a
+//! kept face, rows PF5781, PF5782). Any other face the draft made keeps none until a later
+//! draft writes it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_surface::Surface;
 
-use crate::changes::Changes;
+use crate::changes::{Changes, Origin};
 use crate::id::FaceId;
 use crate::record::{FaceRecord, MadeOver};
 use crate::tables::Tables;
@@ -46,6 +49,33 @@ pub(crate) fn carry(t: &mut Tables, written: &[(FaceId, Arc<FaceRecord>)], chang
             let surface = rec.surface.clone();
             Arc::make_mut(rec).made_over = Some(Arc::new(MadeOver::new(surface, uv)));
         }
+    }
+    // A face the draft made as a piece of one face it started with and wrote, still on that
+    // face's surface, keeps its box as a piece of a split does: a Boolean builds each kept face
+    // of its first operand anew, naming the old face its one origin, and the pin's piece is on
+    // the old face's surface, domain and all (rows PF5781, PF5782).
+    let old: BTreeMap<FaceId, &Arc<FaceRecord>> = written.iter().map(|(id, r)| (*id, r)).collect();
+    for (f, origins) in &changes.faces.created {
+        let [Origin::Face(from)] = origins.as_slice() else {
+            continue;
+        };
+        let Some(&old) = old.get(from) else {
+            continue;
+        };
+        if !analytic(&old.surface) {
+            continue;
+        }
+        let Some(rec) = t.faces.get_mut(*f) else {
+            continue;
+        };
+        if rec.surface != old.surface || rec.made_box().is_some() {
+            continue;
+        }
+        let Some(uv) = old.made_box().or_else(|| old.uv_extent()) else {
+            continue;
+        };
+        let surface = rec.surface.clone();
+        Arc::make_mut(rec).made_over = Some(Arc::new(MadeOver::new(surface, uv)));
     }
 }
 

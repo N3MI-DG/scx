@@ -241,15 +241,19 @@ fn through_holes_open_together_at_the_edge() {
     ));
     let done = grow(0.2).unwrap();
     let opened = done.body;
+    // Each wall's offset is a cylinder of the result: the wall kept in place (the walls cut
+    // where they pass through the side, the pin's `cut_passing_walls`, PF5721) or a face
+    // made from it.
     for wall in walls {
         let origin = scx_brep::Origin::Offset(scx_brep::Entity::Face(wall));
         assert!(opened.faces().any(|f| {
             matches!(f.surface(), scx_surface::Surface::Cylinder(_))
-                && done
-                    .changes
-                    .faces
-                    .origins(f.id())
-                    .is_some_and(|os| os.contains(origin))
+                && (f.id() == wall
+                    || done
+                        .changes
+                        .faces
+                        .origins(f.id())
+                        .is_some_and(|os| os.contains(origin)))
         }));
     }
     sound("two holes through the side", &opened);

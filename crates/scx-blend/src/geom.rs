@@ -1138,6 +1138,16 @@ pub enum GeomError {
         /// The face across.
         face: FaceId,
     },
+    /// The march toward the join at `vertex` ended at the boundary hit (row PF5642,
+    /// [`crate::trace::Run::handed`]): a rail that left its face met its support's extended
+    /// domain short of the join, and no roll-on past that rail's exit across a smooth seam
+    /// carries the run on to the join.
+    HandedShort {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The join's vertex.
+        vertex: VertexId,
+    },
     /// The tolerance is not finite and above zero, or a march's gap from its surfaces is
     /// not an accuracy (not finite and at least zero).
     Tolerance,
@@ -1263,6 +1273,7 @@ impl GeomError {
             | Self::RunOut { .. }
             | Self::PoleEnd { .. }
             | Self::HandOff { .. }
+            | Self::HandedShort { .. }
             | Self::RollingBallLaw { .. }
             | Self::Net { .. }
             | Self::Surface { .. }
@@ -1304,6 +1315,7 @@ impl GeomError {
             Self::PassesOverEndFace { .. } => "geom_passes_over_end_face",
             Self::PoleEnd { .. } => "geom_pole_end",
             Self::HandOff { .. } => "geom_hand_off",
+            Self::HandedShort { .. } => "geom_handed_short",
             Self::RollingBallLaw { .. } => "geom_rolling_ball_law",
             Self::Tolerance => "geom_tolerance",
             Self::Empty { .. } => "geom_empty",
@@ -1434,6 +1446,11 @@ impl fmt::Display for GeomError {
             Self::HandOff { .. } => write!(
                 f,
                 "the round along the edge is not proved to run on in the face to its join"
+            ),
+            Self::HandedShort { .. } => write!(
+                f,
+                "the round along the edge leaves its face and meets the end of the surface \
+                 beyond before its join, with nothing to carry it on to the join"
             ),
             Self::PoleEnd { .. } => write!(
                 f,
@@ -2468,6 +2485,17 @@ fn open_on_free_edges(
     Ok(())
 }
 
+/// Row PF5642 (t2 zzDC): whether an end the march handed over at the boundary hit
+/// ([`crate::trace::Run::handed`]), its rails ending `ends`, is carried on to its join: a rail
+/// that left its face there ([`TraceEnd::Boundary`]) rolls on past its exit across a smooth
+/// seam (`rolls`, per rail). A Join rail's own leave carries nothing: it ended at the march's
+/// last knot with the other.
+fn handed_join_carried(ends: [TraceEnd; 2], rolls: [bool; 2]) -> bool {
+    ends.iter()
+        .zip(rolls)
+        .any(|(e, r)| r && matches!(e, TraceEnd::Boundary { .. }))
+}
+
 /// A run's face made ready: its ends, rails and exact round, if any.
 #[allow(clippy::too_many_arguments)]
 fn ready(
@@ -3094,6 +3122,20 @@ fn ready(
         }
         if plain && let Some(frame) = run.join_cut(end) {
             return Ok(EndAt::JoinCut(v, frame));
+        }
+        // row PF5642 (t2 zzDC): an end the march handed over at the boundary hit ends its
+        // Join rail at the march's last knot, short of the join; that parameter is the join's
+        // only where the rail that left its face rolls on past its exit across a smooth seam,
+        // the roll-on carrying the run on to the join (the pin's rollover retraces the part
+        // past the exit, `ProcessRollOver`); without one nothing covers the part between, and
+        // the end is refused
+        let both = matches!((a, b), (TraceEnd::Join { .. }, TraceEnd::Join { .. }));
+        let joins = matches!(a, TraceEnd::Join { .. }) || matches!(b, TraceEnd::Join { .. });
+        if run.handed(end) && (both || (plain && joins)) {
+            let rolls = [0, 1].map(|j| leave(j, end).is_some_and(Leave::smooth));
+            if !handed_join_carried([a, b], rolls) {
+                return Err(GeomError::HandedShort { edge: e, vertex: v });
+            }
         }
         match (a, b) {
             (TraceEnd::Join { vertex }, TraceEnd::Join { .. }) => {
@@ -4311,8 +4353,10 @@ impl NetFeet {
     /// Rail `j`'s pcurve over `over` on the net's stations: the traced rail's ends and knots
     /// (each side's derivative as the trace stored it, `C0` where the trace joined across a
     /// support's knot line) and a node at each of the net's knots outside its tangent closes,
-    /// the feet there and their derivative ([`Blend::feet_jet`], seeded on the traced rails),
-    /// less any whose foot is within the zone of a trace node's; the cubic Hermite through the
+    /// the feet there and their derivative ([`Blend::feet_jet`], seeded on the traced rails;
+    /// the traced rail's where the foot stands within the zone of a support's `C0` knot line,
+    /// [`near_kink`]), less any whose foot is within the zone of a trace node's; the cubic
+    /// Hermite through the
     /// nodes. So the pcurve passes through the feet the net's row passes through (the pin's uv
     /// curves on its stations, the rails' knots and the net's). `None` for a
     /// revolution net, a net with no knot inside `over`, or a traced rail that is no NURBS.
@@ -4418,11 +4462,32 @@ impl NetFeet {
                 _ => p == q,
             })
         };
+        // a net knot whose foot stands within the zone of a support's knot line where the
+        // support is no more than `C0` (a drafted wall's fit, G0 across its knots) reads the
+        // feet's derivative there as the traced rail does: that line is a place, and the
+        // feet's local rate within the zone of it is the fit's sub-resolution transition
+        // across it, not the rail's (row PF5338: the drafted ellipse's wall foot 7e-8 short
+        // of its knot line read `du/dt` 1.1786 against the rail's 1.0, and the Hermite
+        // carried it over its 7.8e-3 span, 2.05e-4 off the rail in `u`). The trace holds the
+        // rail within its tolerance across such a line, joined there or not; a joint's node
+        // is that node already ([`one_place`]-like above)
+        let kinks = surface.map_or_else(Vec::new, kink_lines);
+        let traced_rate = |n: &mut FootNode| {
+            let p = Point2::new(at4(n.x, iu), at4(n.x, iv));
+            if surface.is_some_and(|s| near_kink(s, &kinks, p, zone)) {
+                put(&mut n.below, rail.jet::<1>(n.t, Approach::Below).d[0]);
+                put(&mut n.above, rail.jet::<1>(n.t, Approach::Above).d[0]);
+            }
+        };
         nodes.extend(
             solved
                 .iter()
                 .filter(|n| over.min() < n.t && n.t < over.max() && !one_place(n))
-                .copied(),
+                .copied()
+                .map(|mut n| {
+                    traced_rate(&mut n);
+                    n
+                }),
         );
         nodes.sort_by(|a, b| a.t.total_cmp(&b.t));
         let at = |x: &[f64; 4], i: usize| x.get(i).copied().unwrap_or(0.0);
@@ -4452,6 +4517,69 @@ impl NetFeet {
             .and_then(|kv| NurbsCurve::new(kv, points, None).ok());
         Ok(curve.map(|c| Curve2::Nurbs(Arc::new(c))))
     }
+}
+
+/// The `k`th of `x`, 0 past its end.
+fn at4(x: [f64; 4], k: usize) -> f64 {
+    x.get(k).copied().unwrap_or(0.0)
+}
+
+/// `surface`'s interior knot lines across which it may be no more than `C0`: each knot held
+/// `degree` times or more, once per line however many times it is held (t2 1218zzDO). Such
+/// multiplicity permits a kink, it does not establish one: a smooth repeated knot is listed
+/// too, where the traced rail's rate is the feet's own ([`NetFeet::rail`]).
+fn kink_lines(surface: &Surface) -> Vec<(ParamAxis, f64)> {
+    let Surface::Nurbs(n) = surface else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let kv = n.knot_vector(axis);
+        let dom = kv.domain();
+        let all = kv.knots();
+        let mut i = 0;
+        while let Some(&k) = all.get(i) {
+            let held = all
+                .get(i..)
+                .map_or(1, |rest| rest.iter().take_while(|&&x| x == k).count());
+            if dom.min() < k && k < dom.max() && held >= kv.degree() {
+                lines.push((axis, k));
+            }
+            i += held.max(1);
+        }
+    }
+    lines
+}
+
+/// Whether the point `p` of `surface` stands within `zone` (model units) of one of its knot
+/// lines `lines` ([`kink_lines`]), read from `p` along the line's direction to the line: in
+/// space, and along the surface to first order (the parameter step times the surface's
+/// speed that way at `p`, on the line's side), so a remote branch a fold brings near in
+/// space is no neighbour. A G0 fit's knot line, whose transition within the zone is below
+/// the resolution ([`NetFeet::rail`]).
+fn near_kink(surface: &Surface, lines: &[(ParamAxis, f64)], p: Point2, zone: f64) -> bool {
+    lines.iter().any(|&(axis, k)| {
+        let (on, from) = if axis == ParamAxis::U {
+            (Point2::new(k, p.y), p.x)
+        } else {
+            (Point2::new(p.x, k), p.y)
+        };
+        if !((surface.point(on) - surface.point(p)).length() <= zone) {
+            return false;
+        }
+        let side = if k < from {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let jet = surface.jet::<1>(p, [side; 2]);
+        let speed = if axis == ParamAxis::U {
+            jet.get(1, 0)
+        } else {
+            jet.get(0, 1)
+        };
+        speed.is_some_and(|d| (k - from).abs() * d.length() <= zone)
+    })
 }
 
 /// One node of a rail's pcurve read off the traced rail ([`rail_breaks`]): its parameter, and
@@ -9765,10 +9893,20 @@ fn stopped_past(
             }
             Err(_) => continue,
         };
+        // the rail whose side edge bends as the round does, at an End of mixed convexity,
+        // ends where it crosses the end face's surface wherever that is, short of the
+        // vertex too (the pin's `RailXExtendedEdgeuse`, row PF5770): off the face, on the
+        // side edge continued back past the vertex, it is past the face, which the pin
+        // extends
         let short = if end == 0 { t - t_v } else { t_v - t };
-        if short > (b - a).abs() {
-            continue;
-        }
+        let beyond = if short > (b - a).abs() {
+            if !extends(body, run, (v, f), k, t_v, budget, stop)? {
+                continue;
+            }
+            beyond || off_face(body, run, (k, t), f, budget, stop)?
+        } else {
+            beyond
+        };
         if let Some(slot) = runs.get_mut(k).and_then(|r| r.get_mut(end)) {
             *slot = t;
         }
@@ -9783,6 +9921,92 @@ fn stopped_past(
         }
     }
     Ok(())
+}
+
+/// Whether rail `k` of `run` at spine parameter `t` lies off face `f`
+/// ([`scx_bodyq::face_contains`]). A read that fails for a cause other than a stop or the
+/// budget is on the face: the end is read as before.
+fn off_face(
+    body: &Brep,
+    run: &Run,
+    (k, t): (usize, f64),
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GeomError> {
+    let Some(s) = run.blend().supports().get(k) else {
+        return Ok(false);
+    };
+    let p = s.surface().point(s.rail().point(t));
+    match scx_bodyq::face_contains(body, f, p, budget, stop) {
+        Ok(on) => Ok(!on),
+        Err(scx_bodyq::BodyqError::Cancelled) => Err(GeomError::Stopped),
+        Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+            Err(GeomError::Exhausted(Exhausted { limit }))
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether rail `k` of `run` ends on end face `f`'s surface continued at vertex `v`: the
+/// pin's End of mixed convexity (`make_nx1_corner_topology`, `mixed`), whose rail on the side
+/// of the round's convexity is `RailXExtendedEdgeuse`, its end the crossing with the end face
+/// extended. A side edge is of the round's convexity where it is sharp and bends as the
+/// blended edge does, or where its faces meet tangentially at `v` (the pin's
+/// `same_convexity_edges` and `tangent_sides_same_convexity`), read at the size of the
+/// round's section at the vertex (`t_v`). The End is mixed where the other rail's side edge
+/// is not. A tangency or bend not read, one that fell back (RD18), or a side edge not
+/// found, is no extension.
+fn extends(
+    body: &Brep,
+    run: &Run,
+    (v, f): (VertexId, FaceId),
+    k: usize,
+    t_v: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GeomError> {
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(false);
+    };
+    let e = run.edge();
+    let points: Vec<Point3> = run
+        .blend()
+        .supports()
+        .iter()
+        .map(|s| s.surface().point(s.rail().point(t_v)))
+        .collect();
+    let size = match points[..] {
+        [a, b] => (a - b).length(),
+        _ => return Ok(false),
+    };
+    let read = |x: EdgeId, budget: &mut Budget| match crate::plan::character(
+        body, x, size, budget, stop,
+    ) {
+        Ok(c) => Ok(Some(c)),
+        Err(crate::PlanError::Exhausted(x)) => Err(GeomError::Exhausted(x)),
+        Err(crate::PlanError::Stopped) => Err(GeomError::Stopped),
+        Err(_) => Ok(None),
+    };
+    let Some(own) = read(e, budget)? else {
+        return Ok(false);
+    };
+    let mut same = [false; 2];
+    for (g, slot) in run.faces().into_iter().zip(&mut same) {
+        let Some(side) = vertex.edges().find(|x| {
+            x.id() != e && x.fins().any(|h| h.face == g) && x.fins().any(|h| h.face == f)
+        }) else {
+            return Ok(false);
+        };
+        let tangent = match crate::corner::tangent_at(body, side.id(), v, budget, stop) {
+            Ok(got) if got.retried.is_none() => got,
+            Err(crate::TraceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+            Err(crate::TraceError::Stopped) => return Err(GeomError::Stopped),
+            _ => return Ok(false),
+        };
+        *slot = tangent.value || read(side.id(), budget)? == Some(own);
+    }
+    Ok(same.get(k) == Some(&true) && same.contains(&false))
 }
 
 /// [`stopped_past`]'s rail `k` that crossed no end face surface (`f`, at vertex `v`; `[t_v,
@@ -10929,9 +11153,9 @@ impl scx_brep::Located for GeomError {
             Self::RibTrace { edge, face, cause } => {
                 [edge.loci(), face.loci(), cause.at().loci()].concat()
             }
-            Self::OpenOffSection { edge, vertex } | Self::PoleEnd { edge, vertex } => {
-                [edge.loci(), vertex.loci()].concat()
-            }
+            Self::OpenOffSection { edge, vertex }
+            | Self::PoleEnd { edge, vertex }
+            | Self::HandedShort { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
             Self::RollOn { cause } => cause.loci(),
             Self::RollingBallLaw { edge }
             | Self::Empty { edge }
@@ -10973,6 +11197,35 @@ mod tests {
     /// A point just past an edge's end, within reach of it, is on the edge (the BL33 rule,
     /// row PF3169: its foot is the nearer end's); one beyond reach, or past the other end, is
     /// not. The inside-the-interval test this replaced read the first as off the edge.
+    /// Row PF5642 (t2 zzDC): an end the march handed over at the boundary hit has its Join
+    /// rail end at the march's last knot, short of the join. It is the join only where the
+    /// rail that left its face rolls on past its exit across a smooth seam. With no roll-on
+    /// (no leave of that rail, or one across a sharp edge) nothing carries the run on: refused.
+    /// A smooth leave of the Join rail itself carries nothing; nor does one of a rail that ran
+    /// out (`RunsOut`) rather than left its face.
+    #[test]
+    fn a_handed_end_is_a_join_only_where_its_rail_rolls_on_past_its_exit() {
+        use super::handed_join_carried;
+        use crate::TraceEnd;
+        let join = TraceEnd::Join {
+            vertex: scx_brep::VertexId::from_raw(3),
+        };
+        let left = TraceEnd::Boundary {
+            bracket: [4.0, 4.5],
+        };
+        let out = TraceEnd::RunsOut { t: 5.0 };
+        // the rail that left its face rolls on past its exit: carried
+        assert!(handed_join_carried([join, left], [false, true]));
+        assert!(handed_join_carried([left, join], [true, false]));
+        // no roll-on available: refused
+        assert!(!handed_join_carried([join, left], [false, false]));
+        assert!(!handed_join_carried([left, join], [false, false]));
+        // the Join rail's own smooth leave is no continuation of the one that left its face
+        assert!(!handed_join_carried([join, left], [true, false]));
+        assert!(!handed_join_carried([join, join], [true, true]));
+        assert!(!handed_join_carried([join, out], [false, true]));
+    }
+
     #[test]
     fn a_point_past_an_edges_end_within_reach_is_on_the_edge() {
         let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
@@ -11359,5 +11612,61 @@ mod tests {
         assert_eq!(at(20.1, left), CapCut::Untouched);
         assert_eq!(at(30.0, left), CapCut::Untouched);
         assert_eq!(at(30.0, right), CapCut::Removed);
+    }
+
+    /// Row PF5338 cause 2 (t2 1218zzDO): a degree-1 sheet in `u` (`v` across, `0..1`) run out
+    /// along `x` to 10 and folded back over itself `1e-6` above, its control points at `x`
+    /// 0, 10, 5, 0: knot lines at `u = 1` (the fold) and `u = 2` (on the upper branch). A foot
+    /// on the lower branch `1e-8` short of the fold is near it, in space and along the sheet;
+    /// one at `x = 5` on the lower branch stands `1e-6` under the upper branch's line in
+    /// space but `15` from it along the sheet: a remote branch, not near. And a flat degree-2
+    /// sheet, even in `u`, its knot at `u = 1` held twice (smooth there): listed once.
+    #[test]
+    fn a_knot_line_is_near_along_the_surface_once_per_line() {
+        use super::{kink_lines, near_kink};
+        use scx_num::vector2d::Point2;
+        use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+        let sheet = || {
+            let mut rows = [0.0, 10.0, 5.0, 0.0].map(|x| [[x, 0.0, 0.0], [x, 1.0, 0.0]]);
+            for r in rows.iter_mut().skip(2) {
+                for p in r.iter_mut() {
+                    p[2] = 1e-6;
+                }
+            }
+            let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(rows.len(), 2, rows.concat()).unwrap();
+            Surface::Nurbs(std::sync::Arc::new(
+                NurbsSurface::new(u, v, net, None).unwrap(),
+            ))
+        };
+        let zone = TOL;
+        let s = sheet();
+        let lines = kink_lines(&s);
+        assert_eq!(lines, vec![(ParamAxis::U, 1.0), (ParamAxis::U, 2.0)]);
+        assert!(near_kink(&s, &lines, Point2::new(1.0 - 1e-8, 0.5), zone));
+        assert!(!near_kink(&s, &lines, Point2::new(0.9, 0.5), zone));
+        let p = Point2::new(0.5, 0.5);
+        let gap = (s.point(Point2::new(2.0, 0.5)) - s.point(p)).length();
+        assert!(
+            gap <= zone,
+            "the upper branch's line {gap} from the foot in space"
+        );
+        assert!(
+            !near_kink(&s, &lines, p, zone),
+            "a remote branch read as near"
+        );
+        let rows = [0.0, 0.5, 1.0, 1.5, 2.0].map(|x| [[x, 0.0, 0.0], [x, 1.0, 0.0]]);
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(5, 2, rows.concat()).unwrap();
+        let flat = Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(u, v, net, None).unwrap(),
+        ));
+        assert_eq!(
+            kink_lines(&flat),
+            vec![(ParamAxis::U, 1.0)],
+            "a line held twice listed once"
+        );
     }
 }

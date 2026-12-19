@@ -683,3 +683,36 @@ fn a_shared_basis_bounds_a_copy_by_its_control_points() {
     .unwrap();
     assert_eq!(shared_basis_gap(&a, &squeezed), None);
 }
+
+/// A half circle has two tangent corners. The same hull comes from the
+/// two rational quadratic spans, with the shared end in both pieces.
+#[test]
+fn the_hull_keeps_each_quarters_ends_and_corner() {
+    let poles = [
+        [3.0, 0.0, 0.0],
+        [3.0, 3.0, 0.0],
+        [0.0, 3.0, 0.0],
+        [-3.0, 3.0, 0.0],
+        [-3.0, 0.0, 0.0],
+    ];
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let weights = vec![1.0, FRAC_1_SQRT_2, 1.0, FRAC_1_SQRT_2, 1.0];
+    let spline = NurbsCurve::new(knots, poles.to_vec(), Some(weights)).unwrap();
+    for (c, cut) in [
+        (circle([0.0; 3], 3.0), FRAC_PI_2),
+        (Curve::Nurbs(Arc::new(spline)), 1.0),
+    ] {
+        let (points, rounding) = c.hull_points(0.0, 2.0 * cut).unwrap();
+        let (mut left, a) = c.hull_points(0.0, cut).unwrap();
+        let (right, b) = c.hull_points(cut, 2.0 * cut).unwrap();
+        left.extend(right);
+        assert_eq!(points, left);
+        assert_eq!(rounding, a.max(b));
+        assert_eq!(points.len(), 6);
+        for (p, i) in points.iter().zip([0, 1, 2, 2, 3, 4]) {
+            let [x, y, z] = poles[i];
+            assert!(p.distance(Point3::new(x, y, z)) < 1e-12);
+        }
+        assert_eq!(c.hull_points(cut, cut).unwrap().0.len(), 1);
+    }
+}

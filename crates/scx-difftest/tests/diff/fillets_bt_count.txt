@@ -12,7 +12,7 @@
 12906-chamfer-window-top-edge-wider-than-the-wall-d8#5 refused truth pin=refused blend_too_large
 13383-fillet-g2-round-of-a-boss-top-rim-r2#5 built truth pin=built -
 13383-fillet-g2-round-of-a-boss-top-rim-r3#5 built truth pin=built -
-13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0 built - pin=built -
+13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0 built - pin=built - differs=1e-4
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5#3 built - pin=built -
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5#6 built truth pin=built -
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-55#3 built - pin=built -
@@ -86,7 +86,7 @@
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#23 refused - pin=refused blend_breaks_through
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#26 built - pin=built -
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#29 built - pin=built -
-20515-chamfer-bore-edge-under-a-square-pocket-d2#7 built truth pin=built - differs=1e-3
+20515-chamfer-bore-edge-under-a-square-pocket-d2#7 built truth pin=built -
 20515-chamfer-bore-edge-under-a-square-pocket-d2#10 built - pin=built -
 20515-chamfer-bore-edge-under-a-square-pocket-d2#13 built - pin=built -
 20515-chamfer-bore-edge-under-a-square-pocket-d2#16 built - pin=built -

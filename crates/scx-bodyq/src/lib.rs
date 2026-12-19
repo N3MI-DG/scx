@@ -270,10 +270,11 @@ pub use range_along::{box_along, face_range_along};
 pub use rays::RAYS;
 pub use reach::Near;
 pub use reads::{
-    EdgeClosest, EdgePoint, FaceUv, LineHit, Nearest, ParallelTurnError, closest_to_point, edge_at,
-    edge_closest_point, edge_distance, face_contains, face_contains_except, face_interior,
-    face_line_hits, face_line_nearest, face_normal_angle, face_uv, faces_against, faces_at,
-    outward_normal, point_on_face, point_within_face_outline, rim_edges, turn_to_parallel,
+    EdgeClosest, EdgePoint, FaceUv, LineHit, Nearest, ParallelTurnError, class_material,
+    classified_material, closest_to_point, closest_to_points, edge_at, edge_closest_point,
+    edge_distance, face_contains, face_contains_except, face_interior, face_line_hits,
+    face_line_nearest, face_normal_angle, face_uv, faces_against, faces_at, outward_normal,
+    point_on_face, point_within_face_outline, rim_edges, trim_segments, turn_to_parallel,
 };
 pub use recognize::{
     Bore, Equivalence, Layer, Lone, NotPrism, Options as StackOptions, Piece, PrismSection,
@@ -319,8 +320,8 @@ pub use wall_read::{
     Ball, CLEAR_BALLS, COARSE, EDGE_POINTS, GRID, MAX_BALL_STEPS, MAX_EDGE_POINTS, MAX_FIELD,
     OffsetWall, Relation, SQUARE_SINE, Side, SideReading, WallLimits, WallReading,
     analytic_thickness, ball_clear_of, boundary_edges, face_edge_points, kept_bound_proved,
-    medial_ball, offset_relation, offset_wall_holds, offset_walls, on_face_within, read_wall,
-    wall_candidates, wall_side,
+    medial_ball, offset_relation, offset_sheet_bound, offset_wall_holds, offset_walls,
+    on_face_within, read_wall, sheet_offset_bound, wall_candidates, wall_side,
 };
 pub use wall_scan::{
     TAPER_COS, WALL_LINE_TOLERANCE, WALL_MAX_FACES, WALL_MAX_LINES, WALL_MAX_POINTS,

@@ -28,8 +28,12 @@
 //! above, every rounding counted outward. The rectangles cover `A`'s domain with no gap, so a
 //! bump between samples cannot pass. The maps are found in floating point (corner feet by
 //! Gauss-Newton); a map proves nothing by itself, only the bound over it does. The same is
-//! asked from `B` to `A`, and the corners of the two domains must meet under one of the eight
-//! dihedral orientations.
+//! asked from `B` to `A`. Before either, the corners of the two domains are checked to meet
+//! under one of the eight dihedral orientations: a floating filter that picks the orientation
+//! the maps are sought under, not part of the proof. The directed proofs let a corner's
+//! nearest point be any point of the other surface, so the bound proves two-way set
+//! proximity only: no certified pairing of the corners, no identity, no corresponding trims
+//! and no orientation.
 
 use super::propose::{
     Piece, Pieces, eval_piece, find_piece_at, newton_on_piece, newton_on_piece_from,
@@ -52,8 +56,9 @@ const MAX_PROX_DEPTH: usize = 10;
 const MAX_NEWTON_ITERS: usize = 40;
 
 /// The proved bound on how far each of `a` and `b` lies from the other, where it is at most
-/// `tol` (mm): every point of `a` within it of `b` and every point of `b` within it of `a`,
-/// the corners of their domains meeting under one dihedral orientation (the pin's
+/// `tol` (mm): every point of `a` within it of `b` and every point of `b` within it of `a`
+/// (two-way set proximity, nothing more), the orientation the proofs run under chosen by a
+/// floating filter on the corners of their domains (the pin's
 /// `certify_nurbs_within_tolerance(a, b, tol, true)`). `None` where that is not proved: a
 /// tolerance not finite and positive, a net the pieces cannot read, boxes apart, no
 /// orientation whose corners meet, or a directed proof refused (a corner with no foot within
@@ -63,8 +68,97 @@ pub fn within_tolerance(a: &NurbsSurface<3>, b: &NurbsSurface<3>, tol: f64) -> O
     if !(tol.is_finite() && tol > 0.0) {
         return None;
     }
-    let net_a = Net::of(a)?;
-    let net_b = Net::of(b)?;
+    proximity(&Net::of(a)?, &Net::of(b)?, tol, None)
+}
+
+/// The most control points a net refined for [`within_tolerance_over`] may stand for (the
+/// pin's `offset_wall::MAX_REFINED_POINTS`, a 512 × 512 net): a pair whose refinement would
+/// pass it is proved on its pieces as they are.
+pub const MAX_REFINED_POINTS: usize = 1 << 18;
+
+/// [`within_tolerance`] of `a` over the uv box `over_a` and `b` over `over_b` (each
+/// `[u0, u1, v0, v1]`, inside its surface's knots' domain), nothing restricted, refined or
+/// turned first: the proof's cells are each surface's own over exact sub-rectangles of its box
+/// ([`patch_on`], each point with its error bound), so the bound is of the two patches as
+/// they are, with no rounding of a restricted, refined or turned net left out (review
+/// 1218zzDH). Under each orientation the corner filter admits, each surface's pieces also
+/// break at the other's piece breaks carried onto it by the map of the two boxes (the pin's
+/// `offset_wall::with_knots_of` and `knots_to_add`, which insert those knots into rounded
+/// nets; here a break is only where a cell ends), within [`MAX_REFINED_POINTS`] (as they are
+/// past it). `None` as [`within_tolerance`], and for a box not finite, with no width or past
+/// its surface's knots.
+#[must_use]
+pub fn within_tolerance_over<'s>(
+    (a, over_a): (&'s NurbsSurface<3>, [f64; 4]),
+    (b, over_b): (&'s NurbsSurface<3>, [f64; 4]),
+    tol: f64,
+) -> Option<f64> {
+    if !(tol.is_finite() && tol > 0.0) {
+        return None;
+    }
+    let none: [&[f64]; 2] = [&[], &[]];
+    let (net_a, net_b) = (Net::over(a, over_a, none)?, Net::over(b, over_b, none)?);
+    let refined = |turn: Turn| -> Option<(Net<'s>, Net<'s>)> {
+        let back = turn.back();
+        let ra = carried(&net_b, &net_a, turn);
+        let rb = carried(&net_a, &net_b, back);
+        let within = |s: &NurbsSurface<3>, [u, v]: &[Vec<f64>; 2]| {
+            let net = s.points();
+            (net.nrows() + u.len())
+                .checked_mul(net.ncols() + v.len())
+                .is_some_and(|n| n <= MAX_REFINED_POINTS)
+        };
+        if !(within(a, &ra) && within(b, &rb)) {
+            return Some((Net::over(a, over_a, none)?, Net::over(b, over_b, none)?));
+        }
+        Some((
+            Net::over(a, over_a, [&ra[0], &ra[1]])?,
+            Net::over(b, over_b, [&rb[0], &rb[1]])?,
+        ))
+    };
+    proximity(&net_a, &net_b, tol, Some(&refined))
+}
+
+/// `from`'s piece breaks carried onto `onto`'s box under `turn` (`onto`'s `(u, v)` against
+/// `from`'s), those `onto` does not already break at (the pin's `knots_to_add`: within `1e-12`
+/// of the box's span is one break), each sorted: `[u values, v values]`.
+fn carried(from: &Net<'_>, onto: &Net<'_>, turn: Turn) -> [Vec<f64>; 2] {
+    let (df, d) = (from.domain(), onto.domain());
+    let along = |onto_u: bool| {
+        let (lo, hi) = if onto_u { (d[0], d[1]) } else { (d[2], d[3]) };
+        // the axis of `from` this axis of `onto` runs along, and whether it runs reversed
+        let from_u = onto_u != turn.swap_uv;
+        let flip = if onto_u { turn.flip_u } else { turn.flip_v };
+        let (f0, f1) = if from_u {
+            (df[0], df[1])
+        } else {
+            (df[2], df[3])
+        };
+        let (t0, t1) = if flip { (f1, f0) } else { (f0, f1) };
+        let own = breaks(&onto.pieces.cells, onto_u);
+        let near = 1e-12 * (hi - lo);
+        let mut out: Vec<f64> = Vec::new();
+        for k in breaks(&from.pieces.cells, from_u) {
+            let x = lo + (k - t0) / (t1 - t0) * (hi - lo);
+            let inside = x > lo + near && x < hi - near;
+            if inside && !own.iter().chain(&out).any(|y| (x - y).abs() <= near) {
+                out.push(x);
+            }
+        }
+        out.sort_by(f64::total_cmp);
+        out
+    };
+    [along(true), along(false)]
+}
+
+/// The two-way proof of [`within_tolerance`] on the nets as read, or under each orientation
+/// on the nets `refined` gives for it.
+fn proximity<'s>(
+    net_a: &Net<'s>,
+    net_b: &Net<'s>,
+    tol: f64,
+    refined: Option<&dyn Fn(Turn) -> Option<(Net<'s>, Net<'s>)>>,
+) -> Option<f64> {
     let (box_a, mag_a) = net_a.pieces.bounds();
     let (box_b, mag_b) = net_b.pieces.bounds();
     let mag = mag_a.max(mag_b);
@@ -88,19 +182,26 @@ pub fn within_tolerance(a: &NurbsSurface<3>, b: &NurbsSurface<3>, tol: f64) -> O
                 let Some(map_ab) = dihedral_domain(net_a.domain(), net_b.domain(), turn) else {
                     continue;
                 };
-                let Some(bound_ab) = directed(&net_a, &net_b, map_ab, turn, tol, pad) else {
+                let own;
+                let (net_a, net_b) = match refined {
+                    Some(f) => {
+                        let Some(nets) = f(turn) else {
+                            continue;
+                        };
+                        own = nets;
+                        (&own.0, &own.1)
+                    }
+                    None => (net_a, net_b),
+                };
+                let Some(bound_ab) = directed(net_a, net_b, map_ab, turn, tol, pad) else {
                     continue;
                 };
                 // `B -> A` as well: the two cover each other
-                let back = Turn {
-                    swap_uv,
-                    flip_u: if swap_uv { flip_v } else { flip_u },
-                    flip_v: if swap_uv { flip_u } else { flip_v },
-                };
+                let back = turn.back();
                 let Some(map_ba) = dihedral_domain(net_b.domain(), net_a.domain(), back) else {
                     continue;
                 };
-                if let Some(bound_ba) = directed(&net_b, &net_a, map_ba, back, tol, pad) {
+                if let Some(bound_ba) = directed(net_b, net_a, map_ba, back, tol, pad) {
                     return Some(bound_ab.max(bound_ba));
                 }
             }
@@ -124,6 +225,16 @@ impl<'s> Net<'s> {
         Some(Self {
             surface: s,
             pieces: Pieces::of(s, raw.domain)?,
+        })
+    }
+
+    /// The net of `s` over the box `over`, broken also at `extra` ([`Pieces::over`]): `None`
+    /// as [`Net::of`] and for a box the pieces refuse.
+    fn over(s: &'s NurbsSurface<3>, over: [f64; 4], extra: [&[f64]; 2]) -> Option<Self> {
+        RawNet::of(s)?;
+        Some(Self {
+            surface: s,
+            pieces: Pieces::over(s, over, extra)?,
         })
     }
 
@@ -208,6 +319,25 @@ struct Turn {
     flip_v: bool,
 }
 
+impl Turn {
+    /// The same orientation read from `B` to `A`.
+    const fn back(self) -> Self {
+        Self {
+            swap_uv: self.swap_uv,
+            flip_u: if self.swap_uv {
+                self.flip_v
+            } else {
+                self.flip_u
+            },
+            flip_v: if self.swap_uv {
+                self.flip_u
+            } else {
+                self.flip_v
+            },
+        }
+    }
+}
+
 /// The affine map of `dom_a` onto `dom_b` under `turn` (the pin's floating
 /// `AffineMap::dihedral_domain`); `None` for an empty domain or a slope of zero or past the
 /// range.
@@ -239,8 +369,10 @@ fn dihedral_domain(dom_a: [f64; 4], dom_b: [f64; 4], turn: Turn) -> Option<Affin
     })
 }
 
-/// Whether `A`'s four corners lie within `tol` of `B`'s under `turn` (the pin's
-/// `corners_match_dihedral`; corner `iv * 2 + iu`).
+/// Whether `A`'s four corners lie within `tol` of `B`'s under `turn`, read in floating point
+/// (the pin's `corners_match_dihedral`; corner `iv * 2 + iu`): a filter choosing the
+/// orientation the directed proofs run under, not a certified pairing of the corners (each
+/// directed proof lets a corner's foot be anywhere on the other surface).
 fn corners_match(ca: &[[f64; 3]; 4], cb: &[[f64; 3]; 4], turn: Turn, tol: f64) -> bool {
     (0..2).all(|iu| {
         (0..2).all(|iv| {

@@ -116,7 +116,6 @@ mod insert;
 mod join_gap;
 pub mod keep_edge;
 mod keep_features;
-mod keeps_nothing;
 mod kept;
 mod law_ball;
 mod law_coons;
@@ -189,8 +188,8 @@ pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, CornerAt, CornerChoice, CornerError, CornerEvent, CornerRoute,
     EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetbackError, NamedFit, Order2Fill,
-    SetBack, SetbackError, SetbackWhy, SweptRefusal, TakenWhole, TurnChoice, TurnKind, classify,
-    least_setback, setbacks, vertex_least_setback,
+    SetBack, SetbackError, SetbackWhy, SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot,
+    classify, least_setback, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};

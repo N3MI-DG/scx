@@ -478,6 +478,33 @@ pub struct BlendOptions {
     /// ([`crate::InsertError::CornerPick`], [`crate::CornerPickWhy::Twice`]), as is a vertex
     /// not in the body or where no blended edge ends.
     pub corner_at: Vec<CornerAt>,
+    /// What a convex blend does where its band reaches the foot of a wall standing on a face
+    /// it rolls on (row `PF5612`, Brett D69 12-18): one setting for rounds and chamfers of
+    /// every section, one value per blend call.
+    pub wall_foot: WallFoot,
+}
+
+/// What a convex blend does where its band, from the edge to its contact or setback line on a
+/// face it rolls on, reaches the foot of a wall standing on that face (row `PF5612`, Brett D69
+/// 12-18). One setting for rounds and chamfers of every section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WallFoot {
+    /// The blend stops on the wall carried on down through the face: the material under the
+    /// wall's foot stays (the pin's rounds; new designs, and saved designs reopened).
+    #[default]
+    Stop,
+    /// The blend's exact section is cut under the wall's foot too, the wall standing whole
+    /// over it (the pin's chamfers, the owner's ruling d7 of 2026-10-30).
+    CutUnder,
+}
+
+impl WallFoot {
+    /// Whether this is [`WallFoot::Stop`], the default (a saved form's `skip_serializing_if`).
+    #[must_use]
+    pub const fn is_stop(&self) -> bool {
+        matches!(self, Self::Stop)
+    }
 }
 
 /// A corner style asked at one vertex ([`BlendOptions::corner_at`], row `PF5508`).
@@ -2434,6 +2461,82 @@ pub(crate) fn reflex_at(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> 
         found = Some(turn < 0.0);
     }
     found
+}
+
+/// The pin's `CONCAVITY_ANGLE_LIMIT_DEG` (`blend/fillet_corner/p1.rs`): a face's corner is
+/// concave where the sine of its angle is below minus this many degrees, read in radians as
+/// the pin compares it.
+const CONCAVITY_LIMIT_DEG: f64 = 2.0;
+
+/// Whether the turn at `v` of the faces at `[a, b]` is the pin's concave corner of a bevel
+/// (`adjust_topology_nx2`'s test before its `adjust_concave_corner_topology`, the fork's
+/// WR-644; row `PF5738`): `v` has three edges, the two rounded ones and one other, and the
+/// support the two rounds share has a concave corner at `v` between the two rounded edges
+/// (the pin's `check_face_complimentary_corner_concavity`): its angle there is past a half
+/// turn by more than [`CONCAVITY_LIMIT_DEG`]. The angle's sine is read off the face's loop at
+/// `v` about the support's normal there, as [`reflex_at`] reads a plane's: the loop arriving
+/// along one rounded edge and leaving along the other turns right by it. `false` where the
+/// vertex has other edges, the two share no support, or the loop or the normal cannot be read.
+///
+/// # Errors
+///
+/// [`CornerError::Faces`] where a face at `a` or `b` is missing.
+fn concave_support_corner(
+    body: &Brep,
+    plan: &Plan,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    [a, b]: [At; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CornerError> {
+    if !plan
+        .corner(v)
+        .is_some_and(|c| c.blended().len() == 2 && c.others().len() == 1)
+    {
+        return Ok(false);
+    }
+    let edges = [face_at(all, a)?.edge, face_at(all, b)?.edge];
+    let on_b: Vec<FaceId> = face_at(all, b)?.rails.iter().map(|r| r.face).collect();
+    let Some(shared) = face_at(all, a)?
+        .rails
+        .iter()
+        .map(|r| r.face)
+        .find(|f| on_b.contains(f))
+    else {
+        return Ok(false);
+    };
+    let (Some(f), Some(at)) = (
+        body.face(shared),
+        body.vertex(v).map(scx_brep::Vertex::point),
+    ) else {
+        return Ok(false);
+    };
+    let Ok(uv) = f.surface().invert(at, None, None, budget, stop) else {
+        return Ok(false);
+    };
+    let Some(n) = f
+        .surface()
+        .normal(uv.into_foot().at, [Approach::Above; 2])
+        .map(Vec3::from)
+    else {
+        return Ok(false);
+    };
+    let mut found = None;
+    for u in f.uses().filter(|u| u.end().id() == v) {
+        let (x, y) = (u.edge().id(), u.next().edge().id());
+        if !(edges.contains(&x) && edges.contains(&y) && x != y) {
+            continue;
+        }
+        let (Some(arrive), Some(leave)) = (
+            crate::runout::leaving(body, x, v).map(|d| -d),
+            crate::runout::leaving(body, y, v),
+        ) else {
+            return Ok(false);
+        };
+        found = Some(arrive.cross(leave).dot(n) < -CONCAVITY_LIMIT_DEG.to_radians());
+    }
+    Ok(found == Some(true))
 }
 
 /// The unit direction into `face` from line edge `e`, square to it at its end `v`: towards
@@ -6188,8 +6291,11 @@ pub(crate) fn mitre(
         let apart = !((xa - xb).length() <= within);
         // on one plane support, their side rails leaving apart: the pin's concave corner
         // with its bevel-gap patch (row `PF4342`, #31415), as a round and a net's (row
-        // `PF1144`)
-        if plane && apart {
+        // `PF1144`); on a curved support the same where the vertex has the two rounded edges
+        // and one sharp edge and the support's corner between the two is concave, the pin's
+        // own test for that route (`adjust_topology_nx2`, `blend/fillet_corner/p3.rs`, the
+        // fork's WR-644; row `PF5738`)
+        if apart && (plane || concave_support_corner(body, plan, all, v, [a, b], budget, stop)?) {
             return crate::turn::net_side_turn(
                 body,
                 all,

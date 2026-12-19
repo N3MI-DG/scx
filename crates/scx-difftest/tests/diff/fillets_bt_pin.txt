@@ -1,4 +1,4 @@
-# pin bbb1e5b47b32590da6314fed0638de20104cebe2 driver d7323f3f575e5a1f
+# pin a04dce878a240584f248ca927836ca20060cd85b driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -13,7 +13,7 @@
 12906-chamfer-window-top-edge-wider-than-the-wall-d8%235 4b0f6d6a227bf145 refused too%20large:%20it%20builds%20at%20a%20Distance%20of%202.9900000000000007
 13383-fillet-g2-round-of-a-boss-top-rim-r2%235 4ff9a1ab29756367 built ok 40e99db1ce447747 ok
 13383-fillet-g2-round-of-a-boss-top-rim-r3%235 3b223ea05447e0ca built ok 40e9944a3349da59 ok
-13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1%230 350e7dd82a7aa3d2 built ok 40d119ef9e3b0094 ok
+13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1%230 350e7dd82a7aa3d2 built ok 40d119b7e3a6dfee ok
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5%233 ce5e0b1e9717bf4a built ok 40bf195f25b9ff7d ok
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5%236 47addcd4e44a1ceb built ok 40bf186ba63faa12 ok
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-55%233 ce5e0b1e9717bf4a built ok 40bf195f25b9ff7d ok

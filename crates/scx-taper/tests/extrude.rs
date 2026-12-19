@@ -852,3 +852,63 @@ fn a_seamed_round_hole_tapers_as_its_frustum() {
         }
     }
 }
+
+/// A drafted rounded rectangle keeps plane and cone walls on any sketch plane, a hair off XY
+/// included (the pin's #30493 `a_draft_off_xy_keeps_plane_and_cone_walls_and_the_closed_form_volume`):
+/// 80 x 60 with corners of radius 6, drafted 2 degrees either way over a height of 30, on XY
+/// and on XY turned by 1e-6, 1e-4, 1e-2 and 0.7 about x and about (1, 2, 3). Each body is
+/// a solid of 6 planes and 4 cones whose volume is the closed form: its section, the
+/// rectangle less its corners `(4 - π) r^2`, moved out by `g z` (`g = -tan(angle)`), is
+/// `(a + 2gz)(b + 2gz) - (4 - π)(r + gz)^2`, integrated over the height.
+#[test]
+fn a_draft_off_xy_keeps_plane_and_cone_walls_and_the_closed_form_volume() {
+    let (a, b, r, h) = (80.0, 60.0, 6.0, 30.0);
+    let rounded = region(
+        vec![
+            Segment::line(p(r, 0.0), p(a - r, 0.0)),
+            Segment::arc(p(a - r, r), p(a - r, 0.0), p(a, r), Sense::Forward),
+            Segment::line(p(a, r), p(a, b - r)),
+            Segment::arc(p(a - r, b - r), p(a, b - r), p(a - r, b), Sense::Forward),
+            Segment::line(p(a - r, b), p(r, b)),
+            Segment::arc(p(r, b - r), p(r, b), p(0.0, b - r), Sense::Forward),
+            Segment::line(p(0.0, b - r), p(0.0, r)),
+            Segment::arc(p(r, r), p(0.0, r), p(r, 0.0), Sense::Forward),
+        ],
+        vec![],
+    );
+    // Rodrigues: x and y turned `angle` about the unit `axis`.
+    let turned = |axis: Vec3, angle: f64| {
+        let n = axis * (1.0 / axis.length());
+        let (s, c) = (fmath::sin(angle), fmath::cos(angle));
+        let turn = |q: Vec3| q * c + n.cross(q) * s + n * (n.dot(q) * (1.0 - c));
+        (
+            turn(Vec3::new(1.0, 0.0, 0.0)),
+            turn(Vec3::new(0.0, 1.0, 0.0)),
+        )
+    };
+    let mut frames = vec![plain()];
+    for axis in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 2.0, 3.0)] {
+        for eps in [1e-6, 1e-4, 1e-2, 0.7] {
+            let (u, v) = turned(axis, eps);
+            frames.push(Frame::new(Point3::new(5.0, -3.0, 2.0), u.cross(v), u).unwrap());
+        }
+    }
+    for deg in [-2.0_f64, 2.0] {
+        let g = -fmath::tan(deg.to_radians());
+        let exact = a * b * h + (a + b) * g * h * h + 4.0 / 3.0 * g * g * h * h * h
+            - (4.0 - PI) * (r * r * h + r * g * h * h + g * g * h * h * h / 3.0);
+        for frame in &frames {
+            let (body, _) = built(&rounded, frame, [0.0, h], deg, Corner::Extend);
+            let (mut planes, mut cones, mut others) = (0, 0, 0);
+            for f in body.faces() {
+                match f.surface() {
+                    scx_surface::Surface::Plane(_) => planes += 1,
+                    scx_surface::Surface::Cone(_) => cones += 1,
+                    _ => others += 1,
+                }
+            }
+            assert_eq!((planes, cones, others), (6, 4, 0), "{deg} on {frame:?}");
+            close(volume(&body, frame.origin()), exact, 1e-9);
+        }
+    }
+}

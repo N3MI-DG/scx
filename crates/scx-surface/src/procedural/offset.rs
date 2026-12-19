@@ -437,6 +437,58 @@ impl Offset {
     /// [`Offset::new`] (fitted over `over`, proved regular over `regular`, within it) with
     /// the fold check stopped at `cap` pieces: the tests reach the cap without the time
     /// [`MAX_FOLD_PIECES`] takes in a debug build.
+    /// The pin's implicit offset surface (`BSplineSurface::create_offset_surface`): `base`
+    /// moved by `distance` along its normal over `over`, read from the definition alone.
+    /// Nothing is fitted and no fold is checked: its net is the base's own over `over`, the
+    /// seed a point's foot is found from (the foot of a point on the offset lies over its
+    /// foot on the base), never a statement of where the offset lies, so its bound is
+    /// unbounded and it is [`OffsetProof::Unproven`]. A join decides its meets on it before
+    /// any net is fitted (row PF5792, the pin's order).
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::NotFinite`] for a distance not finite;
+    /// [`ProceduralError::Fit`] with [`ApproximateError::Domain`] for a box not finite and
+    /// wide or a base with no net; [`ProceduralError::Nested`] as [`Offset::new`].
+    pub fn implicit(
+        base: Surface,
+        distance: Length,
+        over: Extent2d,
+    ) -> Result<Self, ProceduralError> {
+        let d = distance.mm();
+        if !d.is_finite() {
+            return Err(ProceduralError::NotFinite);
+        }
+        check_nesting(&base, 1)?;
+        let (lo, hi) = (over.min(), over.max());
+        let finite = [lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite());
+        if !(finite && lo.x < hi.x && lo.y < hi.y) {
+            return Err(ProceduralError::Fit(ApproximateError::Domain));
+        }
+        let base = opened(base, &over);
+        let net = net_of(&base)
+            .cloned()
+            .ok_or(ProceduralError::Fit(ApproximateError::Domain))?;
+        let poles = poles_of(&base);
+        Ok(Self {
+            base,
+            distance: d,
+            place: Affine::IDENTITY,
+            flip: [false, false],
+            over,
+            regular: over,
+            on_region: false,
+            aim: f64::INFINITY,
+            net: Arc::new(net),
+            bound: f64::INFINITY,
+            proof: OffsetProof::Unproven {
+                ended: Ended::Cap,
+                fold: Fold::Undecided { at: over.mid() },
+            },
+            poles,
+        })
+    }
+
     fn capped(
         base: Surface,
         distance: Length,
@@ -1822,9 +1874,12 @@ fn fold(
                     return Ok(Fold::Undecided { at: mid });
                 }
             }
+            // The refusal names the point whose radius it names (the pin's #33871): the
+            // fold's own point can bend far less tightly than the wall it names.
+            let (radius, named) = largest_wall(base, poles, d, (&cu, &cv), region, [um, vm]);
             return Err(ProceduralError::SelfIntersecting {
-                at: mid,
-                radius: largest_wall(base, poles, d, (&cu, &cv), region, [um, vm]),
+                at: if radius.is_finite() { named } else { mid },
+                radius,
                 owed: Some(Owed::FoldWall),
             });
         }
@@ -1958,6 +2013,9 @@ const DESCEND_STEPS: usize = 60;
 /// Sampled, as the pin's: the refusal is proved (the fold at `fold`), the room it names is
 /// the least radius the search reached, not a certified minimum
 /// (the refusal carries `Owed::FoldWall`).
+///
+/// Returns the radius and the parameter point where the search reached it, the point the
+/// refusal names (the pin's `LeastWall` of `least_wall_at`, #33871).
 // perf: refusal path only, 81 shape readings per piece plus up to 480 for the two searches.
 fn largest_wall(
     base: &Surface,
@@ -1966,7 +2024,7 @@ fn largest_wall(
     (cu, cv): (&[f64], &[f64]),
     region: &dyn FaceRegion,
     fold: [f64; 2],
-) -> f64 {
+) -> (f64, Point2) {
     // Each piece with whether it lies on the face whole; those proved off it left out.
     let placed: Vec<([f64; 4], bool)> = cu
         .windows(2)
@@ -2039,29 +2097,39 @@ fn largest_wall(
     if best.is_none_or(|b| !b.0.is_finite()) {
         best = from_fold();
     }
+    let none = (f64::INFINITY, Point2::new(fold[0], fold[1]));
     let search = |(r, piece, s, t): (f64, [f64; 4], f64, f64)| {
         let inside = inside_of(piece);
-        descend(
+        let [u0, u1, v0, v1] = piece;
+        let (r, s, t) = descend(
             |s, t| {
-                let [u0, u1, v0, v1] = piece;
                 let (u, v) = (u0 + s * (u1 - u0), v0 + t * (v1 - v0));
                 on_face(inside, u, v, wall(base, pole_of(piece), d, u, v))
             },
             (r, s, t),
-        )
+        );
+        (r, Point2::new(u0 + s * (u1 - u0), v0 + t * (v1 - v0)))
     };
-    let found = best.map_or(f64::INFINITY, search);
-    if found < d.abs() {
-        found
+    let found = best.map_or(none, search);
+    if found.0 < d.abs() {
+        return found;
+    }
+    let from_fold = from_fold().map_or(none, search);
+    if from_fold.0 < found.0 {
+        from_fold
     } else {
-        found.min(from_fold().map_or(f64::INFINITY, search))
+        found
     }
 }
 
 /// The pattern search of [`largest_wall`] in one piece, its local `(s, t)` in `[0, 1]`, from
 /// the radius `r` at `(s, t)`: steps of a sixteenth along each local axis, halved where none
-/// lowers `wall`, [`DESCEND_STEPS`] times; the least radius reached (the pin's `descend`).
-fn descend(wall: impl Fn(f64, f64) -> f64, (mut r, mut s, mut t): (f64, f64, f64)) -> f64 {
+/// lowers `wall`, [`DESCEND_STEPS`] times; the least radius reached and the local point where
+/// it was reached (the pin's `descend`).
+fn descend(
+    wall: impl Fn(f64, f64) -> f64,
+    (mut r, mut s, mut t): (f64, f64, f64),
+) -> (f64, f64, f64) {
     let mut step = 1.0 / 16.0;
     for _ in 0..DESCEND_STEPS {
         let mut moved = false;
@@ -2076,7 +2144,7 @@ fn descend(wall: impl Fn(f64, f64) -> f64, (mut r, mut s, mut t): (f64, f64, f64
             step *= 0.5;
         }
     }
-    r
+    (r, s, t)
 }
 
 /// The knots of a NURBS base inside `over` across which its offset is not twice

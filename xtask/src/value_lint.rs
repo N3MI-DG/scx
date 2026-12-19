@@ -117,7 +117,10 @@ pub fn check(root: &Path) -> Result<String, String> {
             .iter()
             .find(|(m, _)| *m == name)
             .map(|(_, r)| *r);
-        if matches!(role, Some(Role::Difftest | Role::Bench)) {
+        if matches!(
+            role,
+            Some(Role::Difftest | Role::Bench | Role::Lab | Role::LabPin)
+        ) {
             continue;
         }
         crates += 1;

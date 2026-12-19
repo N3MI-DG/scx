@@ -300,6 +300,45 @@ jobs:
   # any difference is a named row. Apart from the main gate: it runs on main, to show drift,
   # and on fast-mode branches (`fast-mode` in the name), which it gates. It mounts `difftest`'s
   # build disk and never writes it; its wall time is about the rig job's.
+  # The case lab (PF5698, crates/scx-lab, its own workspace): clippy and its tests, the gate
+  # points among them. Opt-in like form-twin, on main and on branches named for the lab (a pull
+  # request's merge ref does not carry its branch's name, so its head_ref is read too), so the
+  # kernel's runs are as they were; it runs beside the tests, off their critical path.
+  lab:
+    needs: gate
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || contains(github.ref, 'lab') || contains(github.head_ref, 'lab')) }}
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/scx-lab
+          shared-key: lab
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --manifest-path crates/scx-lab/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path crates/scx-lab/Cargo.toml
+      # the library builds for the browser (the viewer's worker), the kernel crates under it too
+      - run: rustup target add wasm32-unknown-unknown && cargo build --manifest-path crates/scx-lab/Cargo.toml --lib --target wasm32-unknown-unknown
+
+  # The case lab's solidcore comparison (PF5730): its own workspace, which links the pin. Apart from
+  # the lab job, so the lab's own build never needs the pin; on lab branches and the gates only.
+  lab-pin:
+    needs: gate
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/heads/ci/gate-') || contains(github.ref, 'lab') || contains(github.head_ref, 'lab')) }}
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/pin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/scx-lab-pin
+          shared-key: lab-pin
+          save-if: ${{ startsWith(github.ref, 'refs/heads/ci/gate-') }}
+      - run: cargo clippy --manifest-path crates/scx-lab-pin/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path crates/scx-lab-pin/Cargo.toml
+
   fast:
     needs: gate
     if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || contains(github.ref, 'fast-mode')) }}
@@ -422,7 +461,7 @@ jobs:
       - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-pin-record/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'
-        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-bbb1e5b47b --check # the copied test inputs still match the pin
+        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-a04dce878a --check # the copied test inputs still match the pin
       - name: Seal the build directory
         if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
         run: cargo xtask warm-target seal --target target

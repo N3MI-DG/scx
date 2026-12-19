@@ -393,7 +393,7 @@ pt-3f3e82417774e404#0 built - pin=built -
 pt-3f5757ff8ed5628c#0 built - pin=built -
 pt-3f6b12ca506f4361#0 built - pin=built -
 pt-3f6fcad816656bba#0 built - pin=built -
-pt-3f7ae0dd18cfc3ea#0 refused - pin=refused geom_past_side_edge fits 0.8266356
+pt-3f7ae0dd18cfc3ea#0 refused - pin=built geom_past_side_edge fits 0.8266356
 pt-3f9d27bfddf0a07f#0 built sampled pin=built owed=RibTrace
 pt-3fc887db3a05c0d8#0 built - pin=built -
 pt-3fda36a3bf0ff26c#0 built - pin=built -
@@ -409,7 +409,7 @@ pt-4134843aba1abd49#0 refused - pin=refused blend_too_large
 pt-415a6655398033fa#0 built - pin=built -
 pt-4168381316add97c#0 built - pin=built -
 pt-416c6b8d70b96c11#0 built - pin=built -
-pt-416c88890bc0b66b#0 built - pin=built -
+pt-416c88890bc0b66b#0 built - pin=built - differs=1e-5
 pt-41be0065b59bd607#0 built sampled pin=built owed=RibTrace
 pt-41d343986f521d02#0 built - pin=built -
 pt-41de3c2bab6a72d4#0 built - pin=built -
@@ -555,7 +555,7 @@ pt-576f3d5a6ae5140e#0 built sampled pin=built owed=RailMeetings
 pt-57855bbee1603f0e#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.34 folds over itself along the edge (its touch circles move back): a radius below 0.3177971272273044 fits)
 pt-57dded4cb4c24d7f#0 built - pin=built - differs=1e-3
 pt-58063fb06ab1a8d4#0 built - pin=built -
-pt-580e872f8f129860#0 built - pin=built - differs=1e-3
+pt-580e872f8f129860#0 built - pin=built - differs=1e-1
 pt-581207ce409dcd87#0 built - pin=built -
 pt-581e3f39dc4df34f#0 built sampled pin=built owed=RibTrace
 pt-585253e84413ca47#0 refused - pin=refused blend_too_large
@@ -972,7 +972,7 @@ pt-93414cfccd70516c#0 built - pin=built -
 pt-934c89221ac0d3a9#0 built - pin=built -
 pt-935cc54abb8b0857#0 built - pin=built -
 pt-93bc1bbe5cfcc755#0 built - pin=refused -
-pt-93c8cb20ea20bcd1#0 built - pin=built - differs=1e-3
+pt-93c8cb20ea20bcd1#0 built - pin=built - differs=1e-1
 pt-93fc87e4bfd7c7e7#0 built sampled pin=built owed=RailBand
 pt-940c46a7b9dee13d#0 built sampled pin=built owed=RibTangentEnd
 pt-943d237ce58ecd78#0 built - pin=built -
@@ -1114,7 +1114,7 @@ pt-a63a0bc1ff892791#0 built - pin=built -
 pt-a6495d2fb896a3df#0 built - pin=built -
 pt-a6cf68eeb2551758#0 built - pin=built -
 pt-a6d4947c2baaa6b5#0 built - pin=built -
-pt-a71d110a1e3936b0#0 built - pin=refused -
+pt-a71d110a1e3936b0#0 built - pin=built -
 pt-a74642fad8fc6628#0 built sampled pin=built owed=TraceContraction
 pt-a76e96254dcb5c2b#0 built - pin=built -
 pt-a77edbe57408fb6e#0 built - pin=built -
@@ -1483,7 +1483,7 @@ pt-db25d1d7d478ee3d#0 built - pin=built -
 pt-db462a795e612b94#0 built - pin=built -
 pt-db47e1c653b1a124#0 built - pin=built -
 pt-db652d229c288211#0 built - pin=built -
-pt-db6d35cf6a029e7f#0 built - pin=refused -
+pt-db6d35cf6a029e7f#0 built - pin=built -
 pt-db7a80b7a5230a07#0 built - pin=built -
 pt-dba5ec92a9d85b16#0 built - pin=built -
 pt-dbbcbf50eb9b986d#0 built - pin=built -

@@ -15,7 +15,7 @@
     clippy::cast_precision_loss
 )]
 
-use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, WallFoot, blend, blend_with};
 use scx_bodyq::{ChainAngles, tangent_edge_chain};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -272,6 +272,41 @@ pub fn blended(
         section,
     };
     with_cx(|cx| blend(b, &[ask], cx).map(|d| d.done.body))
+}
+
+/// A blend of `edges` by `size` with `section`, its band cut under a wall's foot it reaches
+/// ([`WallFoot::CutUnder`], row `PF5612`).
+pub fn blended_cut_under(
+    b: &Brep,
+    edges: &[EdgeId],
+    size: Size,
+    section: Section,
+) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size,
+        section,
+    };
+    let opts = BlendOptions {
+        wall_foot: WallFoot::CutUnder,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(b, &[ask], &opts, cx).map(|d| d.done.body))
+}
+
+/// [`round`] cut under a wall's foot ([`WallFoot::CutUnder`]).
+pub fn round_cut_under(b: &Brep, edges: &[EdgeId], r: f64) -> Result<Brep, InsertError> {
+    blended_cut_under(b, edges, Size::Radius(mm(r)), Section::Circle)
+}
+
+/// [`chamfer`] cut under a wall's foot ([`WallFoot::CutUnder`]).
+pub fn chamfer_cut_under(b: &Brep, edges: &[EdgeId], d: f64) -> Result<Brep, InsertError> {
+    blended_cut_under(
+        b,
+        edges,
+        Size::Chamfer(Chamfer::Equal(mm(d))),
+        Section::Chord,
+    )
 }
 
 /// SolidCraft's `solid.fillet` of `edges` (no tangent chain) at radius `r`.

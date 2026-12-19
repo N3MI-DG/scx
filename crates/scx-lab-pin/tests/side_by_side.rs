@@ -1,0 +1,182 @@
+// Written for solidcorex. Apache-2.0.
+//! The bundled cases built on scx and on the pin, side by side (PF5730): the mapping of the
+//! host calls onto the pin's API, the pin's body read into scx, and the standing a sweep sorts
+//! on. The pin's answers below were recorded on the pin 12-19 (bbb1e5b47b).
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use scx_lab::case::Value;
+use scx_lab::json::Json;
+use scx_lab::pin::{Allowance, compare_within};
+use scx_lab::{Mode, Point};
+use scx_lab_pin::side::Read;
+use scx_lab_pin::{Bodies, Made, SideBySide, Standing, compare_point, edges};
+use scx_num::budget::Budget;
+
+fn case(name: &str, at: &[(&str, Value)]) -> SideBySide {
+    let path = format!(
+        "{}/../scx-lab/cases/{name}.rhai",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let source = std::fs::read_to_string(path).unwrap();
+    let point: Point = at
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect();
+    compare_point(&source, &point, Mode::Prove).unwrap()
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.to_string())
+}
+
+/// Two crossed cylinders united: both kernels build the same body, edge for edge within the
+/// two resolutions, with the same counts, kinds and volume.
+#[test]
+fn crossed_cylinders_united_agree() {
+    let s = case("two_cylinders", &[("blend", text("none"))]);
+    assert_eq!(s.standing, Standing::Agree, "{}", s.json(false).line());
+    assert_eq!(s.pin.outcome.name, "valid");
+    assert_eq!(s.pin.counts, Some([5, 6, 4]));
+    assert_eq!(s.scx.modes[0].counts, Some([5, 6, 4]));
+    assert_eq!(s.pin.surfaces, s.scx.modes[0].surfaces);
+    let (a, b) = (
+        s.scx.modes[0].volume.unwrap().0,
+        s.pin.volume.clone().unwrap().unwrap(),
+    );
+    // both integrated to 1e-10 relative
+    assert!((a - b).abs() <= 4e-10 * a, "{a} {b}");
+    let diff = s.diff.as_ref().unwrap().as_ref().unwrap();
+    assert!(diff.holds());
+}
+
+/// The joint rounded: every edge pairs within reach and the counts agree, but the pin's
+/// round face reads into scx as its NURBS form, where scx's is procedural: kinds differ.
+#[test]
+fn crossed_cylinders_rounded_differ_only_by_the_round_faces_kind() {
+    let s = case(
+        "two_cylinders",
+        &[("blend", text("round")), ("size", Value::Num(0.1))],
+    );
+    assert_eq!(
+        s.standing,
+        Standing::KindsDiffer,
+        "{}",
+        s.json(false).line()
+    );
+    let diff = s.diff.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(diff.counts, [[6, 8, 5], [6, 8, 5]]);
+    // every edge proved within reach of one of the other's, one to one
+    assert!(diff.proved_covers_both(), "{}", diff.json().line());
+    assert_eq!(edges(diff), "proved");
+    assert_eq!(diff.surfaces[0].get("procedural"), Some(&1));
+    assert_eq!(diff.surfaces[1].get("nurbs"), Some(&1));
+    // the pin's own record names the face a blend surface
+    assert_eq!(s.pin.surfaces.get("procedural"), Some(&1));
+    assert!(matches!(s.pin.read, Some(Read::Opened(_))));
+}
+
+/// The sphere's seam near the box's corner: scx builds the round, the pin refuses it at the
+/// round (node 3) with `NoRoom`.
+#[test]
+fn seam_near_the_corner_is_built_by_scx_alone() {
+    let s = case(
+        "sphere_box_fillet",
+        &[
+            ("cross", text("face_near_corner")),
+            ("blend", text("round")),
+        ],
+    );
+    assert_eq!(s.standing, Standing::ScxOnly, "{}", s.json(false).line());
+    let n = s.pin.not_made.as_ref().unwrap();
+    assert_eq!(
+        (n.node, n.kind.as_str(), n.name.as_str()),
+        (3, "pin", "NoRoom")
+    );
+    assert_eq!(s.pin.outcome.rank, 0);
+}
+
+/// The JSON a viewer reads: both sides, the diff and the standing, and the two bodies' text
+/// records when asked.
+#[test]
+fn the_json_carries_both_sides_and_the_bodies_when_asked() {
+    let s = case("two_cylinders", &[("blend", text("none"))]);
+    let j = s.json(true);
+    for key in [
+        "case",
+        "params",
+        "mode",
+        "scx",
+        "pin",
+        "diff",
+        "diff_bodies",
+        "edges",
+        "valid",
+        "volume_gap",
+        "pin_vs_scx",
+        "bodies",
+    ] {
+        assert!(j.get(key).is_some(), "no {key}");
+    }
+    assert_eq!(j.get("pin_vs_scx"), Some(&Json::Str("agree".to_string())));
+    let bodies = j.get("bodies").unwrap();
+    for side in ["scx", "pin"] {
+        assert!(
+            matches!(bodies.get(side), Some(Json::Str(t)) if !t.is_empty()),
+            "{side}"
+        );
+    }
+    assert!(s.json(false).get("bodies").is_none());
+}
+
+/// t2 1218zzDM: the same bodies compared with no work to spend prove no pair; the kinds fail
+/// first and leave the moved, extra and unresolved lists empty, so the lists alone would read
+/// as "only the kinds differ". The standing reads the proved pairing instead.
+#[test]
+fn kinds_differ_needs_the_edges_proved() {
+    let s = case(
+        "two_cylinders",
+        &[("blend", text("round")), ("size", Value::Num(0.1))],
+    );
+    let (Some(scx), Some(Read::Opened(pin))) = (&s.scx_body, &s.pin.read) else {
+        panic!("{}", s.json(false).line());
+    };
+    let c = compare_within(scx, pin, Allowance::NONE, &mut Budget::new(0)).unwrap();
+    assert!(c.moved.is_empty() && c.extra.is_empty() && c.unresolved.is_empty());
+    assert_eq!(c.counts[0], c.counts[1]);
+    assert_eq!(c.proved, 0);
+    let valid = Made {
+        made: true,
+        valid: true,
+    };
+    assert_eq!(
+        Standing::of(valid, valid, Bodies::Compared(&c)),
+        Standing::BodiesDiffer
+    );
+    assert_eq!(edges(&c), "unresolved");
+}
+
+/// A lone sphere: the pin's native body has one edge (the seam, its poles collapsed); opened
+/// in scx it has three (the seam and the two pole edges). The diff compares the opened body;
+/// the native counts stay beside it.
+#[test]
+fn the_pin_keeps_its_native_counts_beside_the_opened_ones() {
+    let source = "describe(\"ball\", \"a lone sphere\");\n\
+        show(sphere(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0));";
+    let s = compare_point(source, &Point::new(), Mode::Prove).unwrap();
+    assert_eq!(s.pin.counts, Some([1, 1, 2]), "{}", s.json(false).line());
+    let j = s.json(false);
+    let opened = j.get("pin").and_then(|p| p.get("opened")).unwrap();
+    assert_eq!(
+        opened.get("edges"),
+        Some(&Json::from(3usize)),
+        "{}",
+        j.line()
+    );
+    assert_eq!(
+        j.get("diff_bodies"),
+        Some(&Json::Str("scx_shown_vs_pin_opened".to_string()))
+    );
+    let diff = s.diff.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(diff.counts[1], [1, 3, 2]);
+}

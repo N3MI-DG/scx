@@ -874,7 +874,8 @@ fn lens_by(
 }
 
 /// Where `a` over `ae` and `b` over `be`, a plane and a cylinder along it, a plane and a
-/// sphere, or two cylinders on parallel axes (PF2995), part by no more than [`intersect`]'s
+/// sphere, a plane square to a torus's axis at its tube's top or bottom (PF5775), or two
+/// cylinders on parallel axes (PF2995), part by no more than [`intersect`]'s
 /// tolerance at their nearest: the opened mouth
 /// in place of the one tangent line or touch point `intersect` answers by the depth rule
 /// (PF2786, PF2787; [`section::mouth`]). The exact section where the quadric passes the plane,

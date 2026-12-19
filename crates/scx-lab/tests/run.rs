@@ -1,0 +1,155 @@
+// Written for solidcorex. Apache-2.0.
+//! Running points: the union and the round of the two cylinders, the joint chosen by
+//! origin, and the report's stable JSON.
+
+use scx_lab::case::Value;
+use scx_lab::run::{Mode, run};
+use scx_lab::{Point, load};
+
+const CASE: &str = include_str!("../cases/two_cylinders.rhai");
+
+fn at(pairs: &[(&str, Value)]) -> Point {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect()
+}
+
+#[test]
+fn the_union_square_to_a_is_clean_in_both_modes() {
+    let case = load(CASE, &at(&[("blend", Value::Text("none".into()))])).unwrap_or_default();
+    let r = run(&case, &Mode::BOTH);
+    // |A| + |B| - |A n B|: A is pi 1^2 6, B pi 0.5^2 3, their common part B's stub inside A,
+    // between pi 0.5^2 (1 - 0.5) and pi 0.5^2 1 (information here, not the lab's verdict).
+    let pi = core::f64::consts::PI;
+    let (lo, hi) = (pi * 6.0 + pi * 0.25 * 2.0, pi * 6.0 + pi * 0.25 * 2.5);
+    for m in &r.modes {
+        // Prove proves every bound; Sample owes the ones it sampled, by name.
+        match m.mode {
+            Mode::Prove => assert_eq!(m.outcome.rank, 4, "{m:?}"),
+            Mode::Sample => assert!(
+                m.outcome.rank == 4 || (m.outcome.rank == 3 && !m.owed.is_empty()),
+                "{m:?}"
+            ),
+        }
+        assert!(m.volume.is_some_and(|(v, _)| v > lo && v < hi), "{m:?}");
+        // A's wall and caps, B's wall and top cap: B's bottom cap is inside A.
+        assert_eq!(m.surfaces.get("plane"), Some(&3), "{m:?}");
+        assert_eq!(m.surfaces.get("cylinder"), Some(&2), "{m:?}");
+    }
+    assert!(r.modes_agree());
+    let line = r.json().line();
+    assert!(
+        // keys sorted: the bodies' verdict first
+        line.starts_with("{\"bodies_agree\":\"holds\",\"case\":\"two_cylinders\",\"modes\":["),
+        "{line}"
+    );
+}
+
+#[test]
+fn the_joint_is_rounded_by_origin() {
+    let case = load(CASE, &Point::new()).unwrap_or_default();
+    let r = run(&case, &[Mode::Sample]);
+    let m = r.modes.first();
+    assert!(
+        m.is_some_and(|m| m.not_made.is_none() && m.unmet.is_empty()),
+        "{m:?}"
+    );
+    // The round's faces are new: more faces than the union's five.
+    assert!(m.and_then(|m| m.counts).is_some_and(|c| c[0] > 5), "{m:?}");
+}
+
+#[test]
+fn a_point_runs_the_same_twice() {
+    let case = load(
+        CASE,
+        &at(&[
+            ("blend", Value::Text("chamfer".into())),
+            ("lean", Value::Num(60.0)),
+        ]),
+    )
+    .unwrap_or_default();
+    let (one, two) = (run(&case, &[Mode::Prove]), run(&case, &[Mode::Prove]));
+    assert_eq!(one.json().line(), two.json().line());
+}
+
+fn only(source: &str) -> scx_lab::PointReport {
+    let case = load(source, &Point::new());
+    let Ok(case) = case else {
+        panic!("{case:?}");
+    };
+    run(&case, &Mode::BOTH)
+}
+
+#[test]
+fn a_case_with_no_shape_is_not_made() {
+    let r = only("describe(\"empty\", \"test\");");
+    for m in &r.modes {
+        assert_eq!(
+            (m.outcome.rank, m.outcome.name.as_str()),
+            (0, "lab_no_shape"),
+            "{m:?}"
+        );
+    }
+    assert_eq!(r.rank(), 0);
+}
+
+#[test]
+fn an_empty_or_overlapping_selection_is_not_made() {
+    // Two boxes apart: their union has no edge between them.
+    let apart = "describe(\"apart\", \"two boxes apart\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let b = box(frame([5.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let u = union(a, b);\n\
+        show(round(u, between(a, b), 0.1));";
+    // A side named from the union itself shares its primitives with the other side.
+    let overlap = "describe(\"overlap\", \"a box on a box\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0, 2.0, 1.0);\n\
+        let b = box(frame([0.5, 0.5, 1.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let u = union(a, b);\n\
+        show(round(u, between(u, b), 0.1));";
+    for (source, name) in [(apart, "lab_no_edges"), (overlap, "lab_between_overlaps")] {
+        let r = only(source);
+        for m in &r.modes {
+            assert_eq!(m.outcome.name, name, "{m:?}");
+            assert_eq!(m.not_made.as_ref().map(|n| n.node), Some(3), "{m:?}");
+        }
+        // the same refusal in both modes: they agree
+        assert!(r.modes_agree(), "{}", r.json().line());
+    }
+}
+
+#[test]
+fn the_modes_are_compared_by_their_bodies() {
+    // The rounded joint: the modes' volumes differ by far more than their estimated errors
+    // (the old volume test called them different), but their bodies agree within twice the
+    // resolution, which is what agreement means now; the volume gap stays as a diagnostic.
+    let case = load(CASE, &Point::new()).unwrap_or_default();
+    let r = run(&case, &Mode::BOTH);
+    assert_eq!(
+        r.agreement.bodies,
+        Some(scx_lab::pin::Verdict::Holds),
+        "{}",
+        r.json().line()
+    );
+    assert!(r.agreement.volume_gap.is_some(), "{r:?}");
+    assert!(r.modes_agree(), "{}", r.json().line());
+}
+
+#[test]
+fn one_build_gives_the_report_and_the_shown_body() {
+    // the viewer's call (PF5719): the report and the body from one build, the same body
+    // shown_body makes
+    let Ok(case) = load(CASE, &Point::new()) else {
+        panic!("the two cylinders load");
+    };
+    for mode in [Mode::Prove, Mode::Sample] {
+        let (report, body) = scx_lab::run::run_mode_body(&case, mode);
+        assert_eq!(report.mode, mode);
+        let (Some(body), Ok(again)) = (body, scx_lab::run::shown_body(&case, mode)) else {
+            panic!("the shown body is made under {mode:?}");
+        };
+        assert_eq!(body.edges().count(), again.edges().count());
+        assert_eq!(body.faces().count(), again.faces().count());
+    }
+}

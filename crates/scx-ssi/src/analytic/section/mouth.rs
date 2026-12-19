@@ -4,7 +4,8 @@
 //!
 //! Where a plane and a cylinder along it, or a plane and a sphere, part by no more than the
 //! tolerance at their nearest, [`super::section`] answers one tangent line or a touch point
-//! (the depth rule). A caller that has read the place as a wall thinner than the resolution
+//! (the depth rule); a plane square to a torus's axis at its tube's top or bottom, the tangent
+//! circle there (PF5775: its mouth is two circles, [`torus`]). A caller that has read the place as a wall thinner than the resolution
 //! between two voids asks for the mouth instead: two lines or a circle, the edges of the
 //! opening, where the surfaces part by the zone: the section by the plane moved the zone
 //! towards the quadric. The curves lie on the quadric and stand the zone off the plane, each
@@ -44,7 +45,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Closed, Cylinder, Plane, Sphere, Surface};
+use scx_surface::{Closed, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::super::Intersection;
 use super::super::clip::{Axes, Clip, Part, step_bounds};
@@ -53,8 +54,8 @@ use super::super::quadric::Parallel;
 use super::{Found, Order, Transversal, Z, add, clipped, cut_heights, heights, lean, scale};
 
 /// The mouth of `s` over `se` against `plane` over `pe` (module docs), its curves oriented by
-/// `order`; `None` where the pair is no near-tangent plane and cylinder along it, or plane and
-/// sphere, within `tol` and past `-zone`.
+/// `order`; `None` where the pair is no near-tangent plane and cylinder along it, plane and
+/// sphere, or plane and torus at its tube's top or bottom, within `tol` and past `-zone`.
 pub(in crate::analytic) fn opened(
     s: &Surface,
     se: &Extent2d,
@@ -70,6 +71,10 @@ pub(in crate::analytic) fn opened(
         Surface::Cylinder(k) => cylinder(k, se, plane, pe, tol, zone, &mut found)?,
         Surface::Sphere(k) => {
             sphere(k, plane, p0, tol, zone, &mut found)?;
+            Mouth::Whole
+        }
+        Surface::Torus(k) => {
+            torus(k, plane, p0, tol, zone, &mut found)?;
             Mouth::Whole
         }
         _ => return None,
@@ -105,6 +110,9 @@ pub(in crate::analytic) fn opened(
                 (Surface::Sphere(k), Curve::Circle(l)) => {
                     let [to_plane, to_sphere] = circle_off(l, plane, k)?;
                     to_plane.max(to_sphere)
+                }
+                (Surface::Torus(k), Curve::Circle(l)) => {
+                    arc_off_torus(l, k)?.max(arc_off_plane(l, c.span, plane)?)
                 }
                 _ => return None,
             };
@@ -314,6 +322,59 @@ fn sphere(
     Some(())
 }
 
+/// A ring torus whose axis stands square to the plane, the plane at the tube's top or bottom
+/// within `tol` and past `-zone` (PF5775): the tube touches it along the circle of the core's
+/// radius, the section's tangent circle. The mouth is the torus's section by the plane moved
+/// towards the core circle's plane by the zone less the lean: two circles across the axis,
+/// the core's radius give or take `sqrt(small^2 - h^2)` (`h` the moved plane's height on the
+/// axis), as the sphere's one circle. The axis's lean `s` tips every circle across it by up to
+/// `s (big + small)` along the normal over its turn, so the circles are placed that much
+/// nearer the plane than the zone and stand within it everywhere, no wall the zone thick or
+/// more opened (clause (e)); a lean of half the zone or more leaves no mouth, and the depth
+/// rule's answer stands, as for a cylinder's (PF2937). Where the circles would stand no
+/// farther apart than twice the tolerance and the zone (a tube too thin to tell them from the
+/// tangent circle), or the inner one would pass the axis, there is no mouth either.
+fn torus(
+    k: &Torus,
+    plane: &Plane,
+    p0: Point3,
+    tol: f64,
+    zone: f64,
+    found: &mut Found,
+) -> Option<()> {
+    let axes = Axes::new(k.frame(), k.sense());
+    let (big, small) = (k.major().mm(), k.minor().mm());
+    let n = *plane.frame().z();
+    let (nl, s, _, _) = lean(&axes, n);
+    let nz = nl[2];
+    if nz == 0.0 {
+        return None;
+    }
+    // The plane's height on the axis, and how far the tube passes it at its top or bottom.
+    let h = n.dot(p0 - axes.o) / nz;
+    let depth = small - h.abs();
+    if !(depth <= tol && depth > -zone) {
+        return None;
+    }
+    let lean_by = s * (big + small);
+    if !matches!(lean_by.partial_cmp(&(0.5 * zone)), Some(Less)) {
+        return None;
+    }
+    let moved = h.abs() - (zone - lean_by);
+    if !(0.0..small).contains(&moved) {
+        return None;
+    }
+    let half = ((small - moved) * (small + moved)).sqrt();
+    if half.partial_cmp(&(tol + zone)) != Some(Greater) || half >= big {
+        return None;
+    }
+    let c = axes.point(scale(Z, moved * h.signum()));
+    for rho in [big + half, big - half] {
+        found.conic(c, axes.x * rho, axes.y * rho, true, Transversal);
+    }
+    Some(())
+}
+
 /// The mouth of two cylinders `a` over `ae` and `b` over `be` whose axes run parallel within
 /// `tol`, touching along a line within `tol` and past `-zone` (side by side, or the smaller
 /// inside the larger), curves in `a`'s order then `b`'s (module docs, PF2995): `None` for any
@@ -452,6 +513,34 @@ fn arc_off_cylinder(l: &scx_curve::Circle, k: &Cylinder) -> Option<f64> {
         + r * r * (xx.hull(yy) + unit * Ivl::from(x.dot(y).mag()))
         + Ivl::from(2.0) * r * unit * (Ivl::from(q.dot(x).mag()) + Ivl::from(q.dot(y).mag()));
     let gap = (rho2.sqrt() - Ivl::from(k.radius().mm())).mag();
+    gap.is_finite().then_some(gap)
+}
+
+/// A certified bound on how far the circle `l` stands from the torus `k`, over its whole turn,
+/// in outward-rounded intervals ([`Ivl`]): `|sqrt((rho - big)^2 + z^2) - small|`, with `z` the
+/// circle's point's height on the torus's axis and `rho` its distance from it, each angle term
+/// taken over its whole range as [`circle_off`] does (a mouth's circle lies across the axis, so
+/// only the rounding is left). `None` where it is not finite.
+fn arc_off_torus(l: &scx_curve::Circle, k: &Torus) -> Option<f64> {
+    let iv = |v: Vec3| v.map(Ivl::from);
+    let unit = Ivl::new(-1.0, 1.0);
+    let kf = k.frame();
+    let z = iv(*kf.z());
+    let zl = z.dot(z).sqrt();
+    let f = l.frame();
+    let q = f.origin().map(Ivl::from) - kf.origin().map(Ivl::from);
+    let (x, y) = (iv(*f.x()), iv(*f.y()));
+    let r = Ivl::from(l.radius().mm());
+    let (xx, yy) = (x.dot(x), y.dot(y));
+    let all2 = q.dot(q)
+        + r * r * (xx.hull(yy) + unit * Ivl::from(x.dot(y).mag()))
+        + Ivl::from(2.0) * r * unit * (Ivl::from(q.dot(x).mag()) + Ivl::from(q.dot(y).mag()));
+    let height =
+        (q.dot(z) + r * unit * (Ivl::from(x.dot(z).mag()) + Ivl::from(y.dot(z).mag()))) / zl;
+    let h2 = height * height;
+    let rho = (all2 - h2).sqrt();
+    let core = rho - Ivl::from(k.major().mm());
+    let gap = ((core * core + h2).sqrt() - Ivl::from(k.minor().mm())).mag();
     gap.is_finite().then_some(gap)
 }
 

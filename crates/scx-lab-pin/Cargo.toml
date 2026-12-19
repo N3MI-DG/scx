@@ -1,0 +1,90 @@
+# Written for solidcorex.
+[package]
+name = "scx-lab-pin"
+description = "The case lab's solidcore comparison (PF5730): each case built on the pinned solidcore beside scx, and the two reported side by side"
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+rust-version = "1.100"
+# Never published (layers.txt [lab-pin]).
+publish = false
+
+[[bin]]
+name = "scx-lab-pin"
+path = "src/main.rs"
+
+# The comparison is its own crate, not a feature of scx-lab: cargo reads every path
+# dependency's manifest, optional or not, so a `pin` feature in scx-lab would make each build
+# of it (CI's lab job, the browser build) need the pin checkout and would put the pin's
+# crates in its lock file. Here the pin is always linked; nothing depends on this crate.
+[dependencies]
+scx-lab = { path = "../scx-lab" }
+scx-brep = { path = "../scx-brep" }
+# The pin's body read into scx: its SCBREP05 file through scx's reader.
+scx-import-sc = { path = "../scx-import-sc" }
+# The bodies written for the viewer (scx-record's text record).
+scx-record = { path = "../scx-record" }
+# The pinned solidcore (commit bbb1e5b47b32590da6314fed0638de20104cebe2), as scx-pin-record
+# links it: a read-only worktree reached through the gitignored link `.scx-pin` at the
+# repository root (`cargo xtask link-pin`). Its application operations build the case, its
+# record crate writes the body's file, and its kernel names the fixes an application runs.
+solidcore = { path = "../../.scx-pin/solidcore/crates/solidcore" }
+solidcore-ops = { path = "../../.scx-pin/solidcore/crates/solidcore-ops" }
+solidcore-record = { path = "../../.scx-pin/solidcore/crates/solidcore-record" }
+
+[dev-dependencies]
+# A comparison's work budget, to show the standing reads what was proved, not the verdict.
+scx-num = { path = "../scx-num" }
+
+# Its own workspace (root Cargo.toml `exclude`): it links the pin, which the repository's
+# workspace and the lab's never compile.
+[workspace]
+
+# The repository workspace's lints, copied (`[workspace.lints]` in the root `Cargo.toml`).
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "allow"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+or_fun_call = "warn"
+# Research 62 D14: an error stays off the success path's size. Clippy's default threshold
+# (128 bytes); a cause field holding a lower error boxes it.
+result_large_err = "warn"
+float_cmp = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+unreadable_literal = "allow"
+excessive_precision = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+too_many_lines = "allow"
+too_many_arguments = "allow"
+manual_midpoint = "allow"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+assert_is_empty = "allow"
+
+# The repository workspace's dev profile: the kernel crates and the pin (not members here, so
+# `"*"`) optimised, as scx-pin-record builds them.
+[profile.dev]
+opt-level = 2
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.scx-mass]
+opt-level = 3

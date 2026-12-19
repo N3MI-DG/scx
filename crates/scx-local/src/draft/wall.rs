@@ -315,12 +315,44 @@ fn wall_error(e: ProceduralError, face: FaceId) -> LocalError {
     }
 }
 
-/// The edges between a drafted wall and another drafted wall, plane, cylinder or cone
-/// (`leans`) that are
-/// lines along the pull where both faces' new rulings agree (module docs): each the line
-/// through its point on the wall's generator along the wall's new ruling, running as the old
-/// edge did. Rulings that differ by more than the zone over the edge's heights (a corner of
-/// the outline) are left to be met.
+/// A common ruling between analytic walls of an extrusion (#97). The
+/// cylinder's radius is held where its axis meets the neutral plane, so
+/// require that plane square to the pull. Compare the original outward
+/// normals directly: even a crease can have two nearly coincident rulings
+/// when the requested draft angle is very small.
+fn smooth(body: &Brep, [a, b]: [FaceId; 2], d: &Pull, w: Vec3, foot: Point3) -> bool {
+    const ROUND_OFF: f64 = 64.0 * f64::EPSILON;
+    let p = d.dir;
+    // A line's direction is its velocity, so compare angles independently of its speed.
+    if a == b
+        || d.normal.cross(p).length() > ROUND_OFF
+        || w.cross(p).length() > ROUND_OFF * w.length()
+    {
+        return false;
+    }
+    let normal = |id| {
+        let n = match body.face(id)?.surface() {
+            Surface::Cylinder(c) => {
+                let z = c.frame().z().as_vec();
+                if z.cross(p).length() > ROUND_OFF {
+                    return None;
+                }
+                let q = foot - c.frame().origin();
+                (q - z * q.dot(z)).normalized()?.as_vec() * c.sense().sign()
+            }
+            Surface::Plane(q) if q.frame().z().as_vec().dot(p).abs() <= ROUND_OFF => {
+                q.frame().z().as_vec()
+            }
+            _ => return None,
+        };
+        Some(n * super::out_sign(body, id).ok()?)
+    };
+    matches!((normal(a), normal(b)), (Some(u), Some(v)) if (u - v).length() <= ROUND_OFF)
+}
+
+/// The common line along drafted faces' agreeing rulings, oriented as
+/// the old edge. Two cones (or cone and plane) can touch along it just
+/// as two drafted spline walls do. There is no transverse section there.
 pub(super) fn given_edges(
     body: &Brep,
     leans: &BTreeMap<FaceId, Lean>,
@@ -341,7 +373,8 @@ pub(super) fn given_edges(
         let (Some(la), Some(lb)) = (leans.get(&fa), leans.get(&fb)) else {
             continue;
         };
-        if !(la.is_wall() || lb.is_wall()) {
+        let analytic = !(la.is_wall() || lb.is_wall());
+        if matches!((la, lb), (Lean::Plane { .. }, Lean::Plane { .. })) {
             continue;
         }
         // The point on a wall's generator where there is one.
@@ -359,6 +392,9 @@ pub(super) fn given_edges(
             continue;
         }
         let foot = old.origin() + w * ((d.origin - old.origin()).dot(d.normal) / wn);
+        if analytic && !smooth(body, [fa, fb], d, w, foot) {
+            continue;
+        }
         let (Some((ga, da)), Some((_, db))) = (la.ruling(foot, p, zone), lb.ruling(foot, p, zone))
         else {
             continue;
