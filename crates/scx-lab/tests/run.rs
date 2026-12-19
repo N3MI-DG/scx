@@ -193,3 +193,28 @@ fn a_blends_targets_are_its_input_and_the_edges_it_takes() {
     let refused = blend_targets(&case, 0, Mode::Sample).err().map(|e| e.name);
     assert_eq!(refused.as_deref(), Some("lab_not_a_blend"));
 }
+
+#[test]
+fn an_edits_feature_check_agrees_with_the_full_one_on_a_clean_case() {
+    use scx_lab::run::{Scope, run_mode, run_mode_check};
+    use scx_num::budget::Stop;
+    let case = load(include_str!("../cases/two_cylinders.rhai"), &Point::new())
+        .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let full = run_mode(&case, Mode::Sample);
+    let (feature, body) = run_mode_check(&case, Mode::Sample, Scope::Feature, &Stop::new());
+    assert!(body.is_some());
+    // the two crossing cylinders' result is clean: no face pair crosses, so the scope that
+    // skips the pairs finds what the full one finds
+    assert_eq!(full.outcome, feature.outcome);
+    assert_eq!(full.findings, feature.findings);
+    assert_eq!(full.counts, feature.counts);
+    assert_eq!(full.volume, feature.volume);
+    // a set stop ends the check: the report is not the finished one
+    let stop = Stop::new();
+    stop.set();
+    let (stopped, _) = run_mode_check(&case, Mode::Sample, Scope::Feature, &stop);
+    assert!(
+        stopped.findings != feature.findings || stopped.volume.is_none(),
+        "{stopped:?}"
+    );
+}

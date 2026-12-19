@@ -8,10 +8,16 @@ version = "0.1.0"
 rust-version = "1.100"
 # Never published (layers.txt [lab]).
 publish = false
+default-run = "scx-lab-view"
 
 [[bin]]
 name = "scx-lab-view"
 path = "src/main.rs"
+
+# The browser's check worker (D77); natively it does nothing.
+[[bin]]
+name = "lab-worker"
+path = "src/bin/lab-worker.rs"
 
 [lib]
 path = "src/lib.rs"
@@ -35,7 +41,7 @@ eframe = { version = "0.37", default-features = false, features = ["wgpu", "defa
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
 # The page's canvas and address (the deep link), and the start of the app's future.
-web-sys = { version = "0.3", features = ["Document", "Window", "Element", "HtmlCanvasElement", "Location", "History"] }
+web-sys = { version = "0.3", features = ["Document", "Window", "Element", "HtmlCanvasElement", "Location", "History", "Worker", "MessageEvent", "DedicatedWorkerGlobalScope"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 

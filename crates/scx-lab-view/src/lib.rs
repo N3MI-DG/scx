@@ -13,5 +13,6 @@ pub mod job;
 pub mod link;
 pub mod render;
 pub mod scene;
+pub mod wire;
 
 include!(concat!(env!("OUT_DIR"), "/cases.rs"));

@@ -5,10 +5,19 @@
 
 use std::collections::BTreeMap;
 
-use scx_lab::{Mode, Point, Value};
+use scx_lab::run::Scope;
+use scx_lab::{Mode, Point, Value, load};
 use scx_lab_view::CASES;
 use scx_lab_view::job::{Request, check, show};
 use scx_lab_view::scene::{Scene, norm};
+use scx_num::budget::Stop;
+
+fn index(name: &str) -> usize {
+    CASES
+        .iter()
+        .position(|(n, _)| *n == name)
+        .unwrap_or(usize::MAX)
+}
 
 fn source(name: &str) -> &'static str {
     CASES
@@ -20,6 +29,7 @@ fn source(name: &str) -> &'static str {
 fn built(name: &str, point: Point, mode: Mode) -> (scx_lab::run::ModeReport, Scene) {
     let b = show(&Request {
         seq: 1,
+        case: index(name),
         source: source(name),
         point,
         mode,
@@ -29,7 +39,7 @@ fn built(name: &str, point: Point, mode: Mode) -> (scx_lab::run::ModeReport, Sce
     let case = b
         .case
         .unwrap_or_else(|e| unreachable!("{name}: case refused: {e}"));
-    let report = check(&case, mode);
+    let report = check(&case, mode, Scope::Feature, &Stop::new());
     let scene = b
         .scene
         .unwrap_or_else(|e| unreachable!("{name}: no scene: {e}"));
@@ -105,6 +115,7 @@ fn a_point_the_script_refuses_is_reported_and_nothing_is_drawn() {
     p.insert("no_such_parameter".into(), Value::Num(1.0));
     let b = show(&Request {
         seq: 2,
+        case: index("sphere_box_fillet"),
         source: source("sphere_box_fillet"),
         point: p,
         mode: Mode::Sample,
@@ -118,7 +129,7 @@ fn a_point_the_script_refuses_is_reported_and_nothing_is_drawn() {
 fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     use scx_lab::case::Node;
     use scx_lab_view::job::{TOOL_TINT, failed_inputs};
-    let case = scx_lab::load(source("sphere_box_fillet"), &Point::new())
+    let case = load(source("sphere_box_fillet"), &Point::new())
         .unwrap_or_else(|e| unreachable!("{}", e.message));
     let node = |want: fn(&Node) -> bool| {
         case.nodes
@@ -169,4 +180,27 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
         .unwrap_or_else(|| unreachable!("the axis misses"));
     assert_eq!(s.faces.get(f).and_then(|f| f.tint), Some(TOOL_TINT));
     assert!((t - 87.0).abs() < 1e-9, "{t}");
+}
+
+#[test]
+fn the_workers_answer_is_the_feature_check_of_the_case_asked() {
+    use scx_lab::run::run_mode_check;
+    use scx_lab_view::job::serve;
+    use scx_lab_view::wire::{Ask, ask_text, report_of};
+    let ask = Ask {
+        seq: 5,
+        scope: Scope::Feature,
+        case: index("two_cylinders"),
+        mode: Mode::Sample,
+        point: Point::new(),
+    };
+    let answer = serve(&ask_text(&ask)).unwrap_or_else(|| unreachable!("no answer"));
+    let (seq, scope, report) = report_of(&answer).unwrap_or_else(|| unreachable!("{answer}"));
+    let case = load(source("two_cylinders"), &Point::new())
+        .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let (direct, _) = run_mode_check(&case, Mode::Sample, Scope::Feature, &Stop::new());
+    assert_eq!((seq, scope), (5, Scope::Feature));
+    assert_eq!(report, direct);
+    // a message it cannot read has no answer
+    assert!(serve("ask\tnonsense").is_none());
 }

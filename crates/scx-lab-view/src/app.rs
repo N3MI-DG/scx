@@ -7,7 +7,7 @@ use std::sync::Arc;
 use eframe::egui_wgpu;
 use egui::{Color32, RichText, Sense};
 use scx_lab::case::{Param, Range};
-use scx_lab::run::ModeReport;
+use scx_lab::run::{ModeReport, Scope};
 use scx_lab::{Mode, Point, Value, load};
 
 use crate::CASES;
@@ -62,9 +62,11 @@ pub struct App {
     building: bool,
     painted: bool,
     built: Option<Shown>,
-    report: Option<Box<ModeReport>>,
-    checking: bool,
-    full_check: bool,
+    /// The newest request's check result, with its scope: [`Scope::Feature`] after each
+    /// edit, [`Scope::Full`] from the button (D77).
+    report: Option<(Scope, Box<ModeReport>)>,
+    /// The scope of the check running for the newest request.
+    checking: Option<Scope>,
     geometry: Arc<Geometry>,
     camera: Camera,
     fit: bool,
@@ -102,8 +104,7 @@ impl App {
             painted: false,
             built: None,
             report: None,
-            checking: false,
-            full_check: true,
+            checking: None,
             geometry: Arc::new(Geometry::default()),
             camera: Camera::framing([0.0; 3], 10.0),
             fit: true,
@@ -155,22 +156,32 @@ impl App {
         }
     }
 
+    /// The current case, point and mode, as the newest request.
+    fn request(&self) -> Request {
+        Request {
+            seq: self.seq,
+            case: self.case,
+            source: CASES.get(self.case).map_or("", |c| c.1),
+            point: self.point.clone(),
+            mode: self.mode,
+        }
+    }
+
+    /// Asks for the Full check of what is shown (the button): the face pairs too.
+    fn ask_full(&mut self) {
+        self.checking = Some(Scope::Full);
+        let req = self.request();
+        self.runner.ask_full(req);
+    }
+
     /// Asks for a build at the current point and mode.
     fn ask(&mut self) {
         self.seq += 1;
         self.building = true;
-        self.checking = self.full_check;
+        self.checking = Some(Scope::Feature);
         self.painted = false;
-        let source = CASES.get(self.case).map_or("", |c| c.1);
-        self.runner.ask(
-            Request {
-                seq: self.seq,
-                source,
-                point: self.point.clone(),
-                mode: self.mode,
-            },
-            self.full_check,
-        );
+        let req = self.request();
+        self.runner.ask(req);
         crate::link::write(
             CASES.get(self.case).map_or("", |c| c.0),
             &self.point,
@@ -183,7 +194,7 @@ impl App {
     }
 
     fn report(&self) -> Option<&ModeReport> {
-        self.report.as_deref()
+        self.report.as_ref().map(|(_, r)| &**r)
     }
 
     /// Makes the vertex data for the scene, the picked face or edge highlighted.
@@ -239,7 +250,7 @@ impl App {
                 self.building = false;
                 self.report = None;
                 if b.case.is_err() {
-                    self.checking = false;
+                    self.checking = None;
                 }
                 if let (true, Ok(s)) = (self.fit, &b.scene) {
                     self.camera = Camera::framing(s.centre, s.radius);
@@ -249,9 +260,17 @@ impl App {
                 self.built = Some(*b);
                 self.upload();
             }
-            Done::Checked { seq, report } if seq == self.seq => {
-                self.checking = false;
-                self.report = Some(report);
+            Done::Checked { seq, scope, report } if seq == self.seq => {
+                if self.checking == Some(scope) {
+                    self.checking = None;
+                }
+                // a Feature result never replaces the Full one of the same request
+                if !matches!(
+                    (&self.report, scope),
+                    (Some((Scope::Full, _)), Scope::Feature)
+                ) {
+                    self.report = Some((scope, report));
+                }
             }
             _ => {}
         }
@@ -325,11 +344,14 @@ impl App {
         let (f, e) = (self.faces, self.edges);
         ui.checkbox(&mut self.faces, "faces");
         ui.checkbox(&mut self.edges, "edges");
+        let full =
+            matches!(self.report, Some((Scope::Full, _))) || self.checking == Some(Scope::Full);
         if ui
-            .checkbox(&mut self.full_check, "Full check (the report)")
-            .changed()
+            .add_enabled(!full, egui::Button::new("Full check"))
+            .on_hover_text("check the face pairs too (slow); each edit checks everything else")
+            .clicked()
         {
-            self.ask();
+            self.ask_full();
         }
         if (f, e) != (self.faces, self.edges) {
             self.upload();
@@ -384,19 +406,11 @@ impl App {
             if let Err(e) = &b.case {
                 ui.colored_label(Color32::LIGHT_RED, format!("case refused: {e}"));
             }
-            if self.checking {
-                ui.label(RichText::new("Full check running...").italics());
+            if let Some(scope) = self.checking {
+                ui.label(RichText::new(format!("{} running...", check_name(scope))).italics());
             }
-            if let Some(r) = &self.report {
-                report(ui, r);
-            } else if !self.full_check
-                && let Ok(s) = &b.scene
-            {
-                ui.label(format!(
-                    "faces {}, edges {} (Full check off: no report)",
-                    s.faces.len(),
-                    s.edges.len()
-                ));
+            if let Some((scope, r)) = &self.report {
+                report(ui, *scope, r);
             }
             if let Some((why, what)) = &b.failed {
                 ui.colored_label(Color32::LIGHT_RED, why);
@@ -541,19 +555,21 @@ impl App {
                 lines.push((what.clone(), Color32::from_rgb(60, 60, 70)));
             }
         }
-        if let Some(r) = &self.report {
+        if let Some((scope, r)) = &self.report {
             lines.push((
                 format!(
-                    "{}: {} (rank {})",
+                    "{}: {} (rank {}), {}",
                     r.mode.name(),
                     r.outcome.name,
-                    r.outcome.rank
+                    r.outcome.rank,
+                    check_name(*scope)
                 ),
                 rank_colour(r.outcome.rank),
             ));
-        } else if self.checking {
+        }
+        if let Some(scope) = self.checking {
             lines.push((
-                "Full check running...".to_string(),
+                format!("{} running...", check_name(scope)),
                 Color32::from_rgb(60, 60, 70),
             ));
         }
@@ -588,8 +604,24 @@ fn list(ui: &mut egui::Ui, title: &str, items: &[String]) {
     }
 }
 
-/// A mode's report: outcome, why not made, counts, volume, debts, findings.
-fn report(ui: &mut egui::Ui, r: &ModeReport) {
+/// What a check at `scope` is called: the per-edit one is never shown as the Full one.
+fn check_name(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Full => "Full check",
+        _ => "Feature check",
+    }
+}
+
+/// A mode's report checked at `scope`: outcome, why not made, counts, volume, debts,
+/// findings.
+fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
+    ui.label(
+        RichText::new(match scope {
+            Scope::Full => "Full check: every test, the face pairs too",
+            _ => "Feature check (each edit): every test but the face pairs",
+        })
+        .strong(),
+    );
     ui.label(
         RichText::new(format!(
             "{}: {} (rank {})",
@@ -614,7 +646,7 @@ fn report(ui: &mut egui::Ui, r: &ModeReport) {
         ui.label(format!("volume {v:.9} (+/- {err:.1e})"));
     }
     ui.separator();
-    list(ui, "Full check findings", &r.findings);
+    list(ui, &format!("{} findings", check_name(scope)), &r.findings);
     if r.undecided > 0 {
         ui.label(format!("undecided checks: {}", r.undecided));
     }

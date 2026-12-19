@@ -37,7 +37,7 @@ use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Carry, EdgeId, FaceId, carry};
-use scx_check::Scope;
+pub use scx_check::Scope;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -619,11 +619,25 @@ pub fn run_mode(case: &Case, mode: Mode) -> ModeReport {
 /// alone ([`shown_body`] of the case with its expectations cleared).
 #[must_use]
 pub fn run_mode_body(case: &Case, mode: Mode) -> (ModeReport, Option<Brep>) {
+    run_mode_check(case, mode, Scope::Full, &Stop::new())
+}
+
+/// [`run_mode_body`], its check asked at `scope` and the work polling `stop`. The viewer
+/// checks each edit at [`Scope::Feature`] (D77: everything but the face pairs) and asks
+/// [`Scope::Full`] on a button; the sweep and the pin comparison ask [`Scope::Full`]. Once
+/// `stop` is set the report is incomplete (the check or the volume ends `stopped`; the
+/// build, milliseconds, does not poll it): a caller that sets it drops the report.
+#[must_use]
+pub fn run_mode_check(
+    case: &Case,
+    mode: Mode,
+    scope: Scope,
+    stop: &Stop,
+) -> (ModeReport, Option<Brep>) {
     let mut scratch = Scratch::new();
     let built = build_all(case, mode, &mut scratch);
     let doc = scx_brep::Document::default();
     let settings = Settings::new().with_proofs(mode.proofs());
-    let stop = Stop::new();
     let made = |j: usize| match built.get(j) {
         Some(Some(Ok(m))) => Some(m),
         _ => None,
@@ -676,8 +690,8 @@ pub fn run_mode_body(case: &Case, mode: Mode) -> (ModeReport, Option<Brep>) {
             return Some(c.clone());
         }
         let m = made(j)?;
-        let mut cx = Cx::new(&doc, &settings, scratch, &stop, &NoTrace);
-        let c = match scx_check::check(&m.body, &mut cx, Scope::Full) {
+        let mut cx = Cx::new(&doc, &settings, scratch, stop, &NoTrace);
+        let c = match scx_check::check(&m.body, &mut cx, scope) {
             Ok(f) => (f.list.iter().map(finding_name).collect(), f.undecided.len()),
             Err(e) => (vec![format!("check_{}", e.name())], 0),
         };
@@ -688,7 +702,7 @@ pub fn run_mode_body(case: &Case, mode: Mode) -> (ModeReport, Option<Brep>) {
         report.counts = Some(counts(&m.body));
         report.surfaces = surfaces(&m.body);
         report.volume = RelAccuracy::new(VOLUME_ACCURACY).ok().and_then(|acc| {
-            scx_mass::volume(&m.body, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+            scx_mass::volume(&m.body, acc, &mut scratch, &mut Budget::unlimited(), stop)
                 .ok()
                 .map(|e| (e.value, e.error))
         });
