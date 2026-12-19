@@ -430,8 +430,8 @@ pub enum CornerRoute {
 /// Why the setback corner ([`CornerChoice::Setback`]) is not built at a corner of two or
 /// more rounds (row `PF5890`, Brett D85 12-19: an explicit corner style that cannot build
 /// refuses; only [`CornerChoice::Auto`] chooses another corner). Decided from the corner as
-/// planned on the body given, before any pass takes it apart (`classify`); each names `Auto`,
-/// which builds it.
+/// planned on the body given, before any pass takes it apart (`classify`); each offers `Auto`
+/// to try instead, which may build the corner another way or refuse it too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SetbackStyleWhy {
@@ -446,6 +446,11 @@ pub enum SetbackStyleWhy {
     /// A round runs into a corner cylinder tighter than its ball ([`CornerKind::Bridge`]),
     /// bridged by one patch to the arc's other end, which no setback lays out.
     Bridge,
+    /// Two rounds join where both supports bend, each across one of the two other edges, so
+    /// the rounds share no support and meet on a mitre (the pin's bevel N x 2 corner, #19144;
+    /// `auto_route`'s crossed cliff): no mitre was asked there, and the setback corner does
+    /// not lay it out.
+    CrossedCliff,
 }
 
 impl SetbackStyleWhy {
@@ -453,7 +458,9 @@ impl SetbackStyleWhy {
     #[must_use]
     pub const fn kind(self) -> ErrorKind {
         match self {
-            Self::Mixed | Self::ExplicitTurn | Self::End | Self::Bridge => ErrorKind::Unsupported,
+            Self::Mixed | Self::ExplicitTurn | Self::End | Self::Bridge | Self::CrossedCliff => {
+                ErrorKind::Unsupported
+            }
         }
     }
 
@@ -465,6 +472,7 @@ impl SetbackStyleWhy {
             Self::ExplicitTurn => "explicit_turn",
             Self::End => "end",
             Self::Bridge => "bridge",
+            Self::CrossedCliff => "crossed_cliff",
         }
     }
 }
@@ -474,16 +482,20 @@ impl fmt::Display for SetbackStyleWhy {
         f.write_str(match self {
             Self::Mixed => {
                 "rounds of both convexities meet there, which the setback fill does not bend \
-                 both ways; choose Auto"
+                 both ways; try Auto"
             }
             Self::ExplicitTurn => {
                 "the turn there was asked as a mitre or a swept turn, which the setback corner \
-                 would replace; choose Auto"
+                 would replace; try Auto"
             }
-            Self::End => "the rounds end there rather than meet; choose Auto",
+            Self::End => "the rounds end there rather than meet; try Auto",
             Self::Bridge => {
                 "a round runs into a tighter corner cylinder there, which no setback lays out; \
-                 choose Auto"
+                 try Auto"
+            }
+            Self::CrossedCliff => {
+                "the two rounds share no support there and meet on a mitre, which the setback \
+                 corner does not lay out; try Auto"
             }
         })
     }
@@ -601,12 +613,13 @@ pub enum CornerChoice {
     /// `PF5177`; [`crate::fill`]); a sharp edge entering the corner is set back too and ends
     /// in a cusp at the patch. Setbacks not asked take the corner's default distances
     /// ([`setbacks`]). Corners of chords and chamfers alone are built as under `Auto`, and
-    /// so are joins, where the rounds run on into each other. Other corners of two or more
+    /// so are joins where the rounds run on into each other. Other corners of two or more
     /// rounds it does not set back are refused by name before anything is built
     /// ([`crate::FillError::Setback`], `setback_unsupported`; row `PF5890`, Brett D85): rounds
     /// of both convexities, an explicitly asked turn ([`TurnChoice::Mitre`],
-    /// [`TurnChoice::Swept`]), rounds ending at the vertex, a bridge ([`SetbackStyleWhy`]).
-    /// `Auto` builds each of them.
+    /// [`TurnChoice::Swept`]), rounds ending at the vertex, a bridge, a join whose rounds
+    /// share no support and meet on a mitre ([`SetbackStyleWhy`]). Each refusal offers `Auto`
+    /// to try instead.
     Setback,
     /// The corner a ball of the rounds' radius leaves where it rolls through it, built where
     /// the corner's own construction is the ball's (rows `PF5508`, Brett D65, D66 12-18):
@@ -1021,7 +1034,8 @@ fn setback_style_takes(
 /// set it back, the corner is refused by kind ([`SetbackStyleWhy`]), unless `Auto`'s own
 /// route is already the setback fill or a set-back closed form (the setback builds it then).
 /// A join (two rounds running on into each other, [`CornerKind::Join`]) is no corner to set
-/// back: its rounds continue whatever the style, so the style is not read there.
+/// back: its rounds continue whatever the style, so it is not refused there, unless `Auto`
+/// cuts them on a mitre (the crossed cliff, [`SetbackStyleWhy::CrossedCliff`]).
 fn setback_refused(
     plan: &Plan,
     asks: &[BlendAsk],
@@ -1044,7 +1058,14 @@ fn setback_refused_kind(
     route: &CornerRoute,
 ) -> Option<SetbackStyleWhy> {
     let why = match kind {
-        CornerKind::Meet { bend: Some(_) } | CornerKind::Join(_) => return None,
+        CornerKind::Meet { bend: Some(_) } => return None,
+        // a join's rounds run on into each other whatever the style; but where both supports
+        // bend across the two other edges (the crossed cliff, #19144) `Auto` cuts them on a
+        // mitre, which was not asked
+        CornerKind::Join(_) => {
+            return matches!(route, CornerRoute::Built(CornerEvent::Turn(_)))
+                .then_some(SetbackStyleWhy::CrossedCliff);
+        }
         CornerKind::Turn => match turn {
             TurnChoice::Auto | TurnChoice::MitreFirst => return None,
             TurnChoice::Mitre | TurnChoice::Swept => SetbackStyleWhy::ExplicitTurn,
@@ -9100,7 +9121,7 @@ mod setback_style {
     /// of two or more rounds, with `Auto`'s route a closed form: every kind it does not set
     /// back is refused by name, the end's among them (two rounds vanishing at one vertex,
     /// which no plain solid reaches), unless `Auto`'s route is already the setback fill; a
-    /// join is never read.
+    /// join only where `Auto` cuts it on a mitre (the crossed cliff).
     #[test]
     fn the_setback_style_refuses_each_kind_it_does_not_set_back() {
         let built = |e| CornerRoute::Built(e);
@@ -9139,11 +9160,39 @@ mod setback_style {
                 Some(SetbackStyleWhy::End),
             ),
             (CornerKind::Bridge, auto, Some(SetbackStyleWhy::Bridge)),
-            (CornerKind::Join(JoinKind::Plain), auto, None),
-            (CornerKind::Join(JoinKind::Cliff), auto, None),
         ];
         for (kind, turn, why) in cases {
             assert_eq!(read(kind, turn, &ball), why, "{kind:?} {turn:?}");
+        }
+        // joins by `Auto`'s own route there: a continuation (plain, a cliff, the step) is not
+        // refused, nor the unequal join `Auto` sets back; the crossed cliff `Auto` cuts on a
+        // mitre (#19144) is
+        let mitre = built(CornerEvent::Turn(TurnKind::Mitre));
+        let unequal = CornerRoute::ViaSetback {
+            event: CornerEvent::Join(JoinKind::Unequal),
+            why: SetbackWhy::UnequalSizes,
+            fallback: None,
+        };
+        let joins = [
+            (
+                JoinKind::Plain,
+                built(CornerEvent::Join(JoinKind::Plain)),
+                None,
+            ),
+            (
+                JoinKind::Cliff,
+                built(CornerEvent::Join(JoinKind::Cliff)),
+                None,
+            ),
+            (JoinKind::Unequal, unequal, None),
+            (JoinKind::Cliff, mitre, Some(SetbackStyleWhy::CrossedCliff)),
+        ];
+        for (join, route, why) in joins {
+            assert_eq!(
+                read(CornerKind::Join(join), auto, &route),
+                why,
+                "{join:?} {route:?}"
+            );
         }
         // `Auto` sets it back itself: the setback builds it
         let filled = CornerRoute::ViaSetback {
@@ -9165,8 +9214,9 @@ mod setback_style {
             SetbackStyleWhy::ExplicitTurn,
             SetbackStyleWhy::End,
             SetbackStyleWhy::Bridge,
+            SetbackStyleWhy::CrossedCliff,
         ] {
-            assert!(why.to_string().ends_with("choose Auto"), "{why:?}");
+            assert!(why.to_string().ends_with("try Auto"), "{why:?}");
             assert_eq!(why.kind(), ErrorKind::Unsupported);
         }
     }

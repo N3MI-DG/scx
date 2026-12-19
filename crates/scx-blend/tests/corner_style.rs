@@ -556,7 +556,7 @@ fn setback_refused_by(
         ) => {
             assert_eq!(e.name(), "blend_setback_fill");
             assert_eq!(e.kind(), scx_num::error::ErrorKind::Unsupported);
-            assert!(e.to_string().contains("choose Auto"), "{e}");
+            assert!(e.to_string().contains("try Auto"), "{e}");
             (body.vertex(vertex).unwrap().point(), why)
         }
         other => panic!("{other:?}"),
