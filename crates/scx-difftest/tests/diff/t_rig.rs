@@ -697,6 +697,11 @@ struct Retruth {
 /// One wall-foot setting, stop by default (row `PF5612`, Brett D69 12-18): the pocket's rim
 /// chamfered 5.5 all round stops on its floor carried on under the sides, 19278.333333333
 /// (t_fillets `TRUTHS`), where the case's 19265.666666667 is the cut under (ruling d7).
+///
+/// A chamfer's distance along a curved face (row `PF5783`, Brett D59): its foot lies the arc
+/// `d` round the face's section, where the cases' figures take the chord `d` (docs/12
+/// `chamfer-section-chord-setback`). Each case's own method with the arc's turn `d / R`
+/// (t_fillets `TRUTHS`, with each derivation).
 const RETRUTHED: &[Retruth] = &[
     Retruth {
         case: "fillets/4782-fillet-two-end-verticals-past-a-full-round",
@@ -715,6 +720,48 @@ const RETRUTHED: &[Retruth] = &[
         call: 3,
         volume: 19_278.333_333_333,
         row: "PF5612",
+    },
+    Retruth {
+        case: "fillets/11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
+        call: 0,
+        volume: 11_931.109_252_931,
+        row: "PF5783",
+    },
+    Retruth {
+        case: "fillets/cov-fillet-section-chamfer-pipe-on-plate-2",
+        call: 3,
+        volume: 40_264.329_916_673,
+        row: "PF5783",
+    },
+    Retruth {
+        case: "fillets/851-chamfer-knife-edge-tip-5",
+        call: 3,
+        volume: 9_581.529_590_18,
+        row: "PF5783",
+    },
+    Retruth {
+        case: "fillets/32020-chamfer-ball-pocket-ends-meet-at-side-x-plus",
+        call: 4,
+        volume: 10_388.132_431_497,
+        row: "PF5783",
+    },
+    Retruth {
+        case: "fillets/32020-chamfer-ball-pocket-ends-meet-beside-seam",
+        call: 4,
+        volume: 10_388.132_431_497,
+        row: "PF5783",
+    },
+    Retruth {
+        case: "fillets/32020-chamfer-ball-pocket-ends-meet-at-side-y-plus",
+        call: 4,
+        volume: 10_422.752_332_572,
+        row: "PF5783",
+    },
+    Retruth {
+        case: "fillets/32020-chamfer-ball-pocket-ends-meet-at-side-y-minus",
+        call: 4,
+        volume: 68_733.535_027_141,
+        row: "PF5783",
     },
 ];
 
