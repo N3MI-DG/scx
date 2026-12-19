@@ -38,15 +38,17 @@ use std::sync::Arc;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Frame2};
+use scx_num::jet::CurveJet2;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::arc_length::{ArcLengthError, AtLength, point_rounding};
 use scx_nurbs::length::{LengthBracket, LengthError};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
 use crate::arcs::Arcs;
 use crate::error::{CurveError, Degenerate};
-use crate::{Curve, Ellipse, Hyperbola, Parabola};
+use crate::{Curve, Curve2, Ellipse, Hyperbola, Parabola};
 
 /// How a form's parameter relates to its curve's.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -588,8 +590,8 @@ fn tangents_meet(p: Point3, a: Vec3, q: Point3, b: Vec3) -> Option<Point3> {
 /// where the end tangents meet (the pin's `Parabola::make_nurb`).
 fn parabola_form(p: &Parabola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3>> {
     let (s, e) = (
-        p.jet::<1>(lo, scx_nurbs::Approach::Above),
-        p.jet::<1>(hi, scx_nurbs::Approach::Below),
+        p.jet::<1>(lo, Approach::Above),
+        p.jet::<1>(hi, Approach::Below),
     );
     let mid = tangents_meet(s.point, s.d[0], e.point, e.d[0])
         .ok_or(CurveError::Degenerate(Degenerate::Extent { at: lo }))?;
@@ -606,8 +608,8 @@ fn parabola_form(p: &Parabola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3>>
 /// pin's `Hyperbola::make_nurb`).
 fn hyperbola_form(h: &Hyperbola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3>> {
     let (s, e) = (
-        h.jet::<1>(lo, scx_nurbs::Approach::Above),
-        h.jet::<1>(hi, scx_nurbs::Approach::Below),
+        h.jet::<1>(lo, Approach::Above),
+        h.jet::<1>(hi, Approach::Below),
     );
     let w = fmath::cosh(0.5 * (hi - lo));
     if !(s.point.is_finite() && e.point.is_finite() && w.is_finite()) {
@@ -621,6 +623,112 @@ fn hyperbola_form(h: &Hyperbola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3
         vec![s.point.to_array(), mid.to_array(), e.point.to_array()],
         Some(vec![1.0, w, 1.0]),
     )?)
+}
+
+impl Curve2 {
+    /// The pcurve's NURBS form over `lo < hi`, on the curve's own extent `over`: a line (and an
+    /// angle line with no rate, a line in the uv) as one degree-1 span; a circle
+    /// or an ellipse as quarter arcs on the arcs parameter of its angle ([`Arcs::bezier`]); a
+    /// parabola as the quadratic through its ends whose middle point is where the end tangents
+    /// meet, a hyperbola the same with middle weight `cosh h`, `h` half the extent (the pin's
+    /// `make_nurb` forms, as [`Curve::nurbs_form`] makes them in 3-D); a NURBS curve restricted
+    /// to `over`. Its ends are the curve's points at `over`'s ends; inside, its parameter need
+    /// not be the curve's. `None` for an angle wave, a boost line or a curve through a chart
+    /// (no NURBS form), an angle line with a rate, a conic over more than one turn, or an extent
+    /// of no length.
+    #[must_use]
+    pub fn nurbs_over(&self, over: Extent1d) -> Option<NurbsCurve<2>> {
+        let (lo, hi) = (over.min(), over.max());
+        if lo >= hi {
+            return None;
+        }
+        let segment = |p: Point2, q: Point2| {
+            let k = KnotVector::new(1, vec![lo, lo, hi, hi]).ok()?;
+            NurbsCurve::new(k, vec![p.to_array(), q.to_array()], None).ok()
+        };
+        match self {
+            Self::Line(l) => segment(l.point(lo), l.point(hi)),
+            Self::AngleLine(l) if l.rate() == 0.0 && hi - lo <= TAU => segment(
+                // each end on the arc inside the extent: a whole turn's end is the turn's
+                l.jet::<0>(lo, Approach::Above).point,
+                l.jet::<0>(hi, Approach::Below).point,
+            ),
+            Self::Circle(c) => {
+                let r = c.radius().mm();
+                conic2(c.frame(), [r, r * c.sense().sign()], lo, hi)
+            }
+            Self::Ellipse(e) => conic2(
+                e.frame(),
+                [e.semi_x().mm(), e.semi_y().mm() * e.sense().sign()],
+                lo,
+                hi,
+            ),
+            Self::Parabola(p) => quadratic2(
+                p.jet::<1>(lo, Approach::Above),
+                p.jet::<1>(hi, Approach::Below),
+                1.0,
+                [lo, hi],
+            ),
+            Self::Hyperbola(h) => quadratic2(
+                h.jet::<1>(lo, Approach::Above),
+                h.jet::<1>(hi, Approach::Below),
+                fmath::cosh(0.5 * (hi - lo)),
+                [lo, hi],
+            ),
+            Self::Nurbs(_) => match self.restrict(over).ok()? {
+                Self::Nurbs(n) => Some(Arc::unwrap_or_clone(n)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// The conic `o + x rx cos t + y ry sin t` of `frame` over the angles `lo..hi` as quarter
+/// arcs on the arcs parameter ([`conic_form`], in the plane); `None` past a turn.
+fn conic2(frame: &Frame2, [rx, ry]: [f64; 2], lo: f64, hi: f64) -> Option<NurbsCurve<2>> {
+    let arcs = Arcs::turn(TAU);
+    let (a, b) = (arcs.parameter(lo), arcs.parameter(hi));
+    if !arcs.fits(a, b) {
+        return None;
+    }
+    let (knots, ctrl) = arcs.bezier(a, b);
+    let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
+    let points = ctrl
+        .iter()
+        .map(|&(cs, sn, _)| (o + x * (rx * cs) + y * (ry * sn)).to_array())
+        .collect();
+    let weights = ctrl.iter().map(|&(_, _, w)| w).collect();
+    NurbsCurve::new(KnotVector::new(2, knots).ok()?, points, Some(weights)).ok()
+}
+
+/// The rational quadratic through the ends `s` and `e` whose middle point is where their
+/// tangents meet, with middle weight `w` ([`parabola_form`], [`hyperbola_form`] in the plane).
+fn quadratic2(
+    s: CurveJet2<1>,
+    e: CurveJet2<1>,
+    w: f64,
+    [lo, hi]: [f64; 2],
+) -> Option<NurbsCurve<2>> {
+    let lift = |p: Point2| Point3::new(p.x, p.y, 0.0);
+    let (sd, ed) = (s.d[0], e.d[0]);
+    let mid = tangents_meet(
+        lift(s.point),
+        Vec3::new(sd.x, sd.y, 0.0),
+        lift(e.point),
+        Vec3::new(ed.x, ed.y, 0.0),
+    )?;
+    if !(s.point.is_finite() && e.point.is_finite() && w.is_finite()) {
+        return None;
+    }
+    let k = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).ok()?;
+    let weights = (w != 1.0).then(|| vec![1.0, w, 1.0]);
+    NurbsCurve::new(
+        k,
+        vec![s.point.to_array(), [mid.x, mid.y], e.point.to_array()],
+        weights,
+    )
+    .ok()
 }
 
 #[cfg(test)]
@@ -685,7 +793,7 @@ mod tests {
             let form = c.nurbs_form(over).unwrap();
             let (f, g) = (form.curve.domain(), over);
             let at = |n: &NurbsCurve<3>, u: f64| {
-                let [x, y, z] = n.point(u, scx_nurbs::Approach::Above).unwrap();
+                let [x, y, z] = n.point(u, Approach::Above).unwrap();
                 Point3::new(x, y, z)
             };
             for i in 0..=64 {
@@ -702,5 +810,63 @@ mod tests {
                 assert!((p - c.point(t)).length() <= 1e-13, "{c:?} end {t}");
             }
         }
+    }
+
+    /// A pcurve's NURBS form in the plane (#32523, the pin's `trim_nurb` forms of its trims):
+    /// a parabola's and a hyperbola's quadratic every point of it on the conic (truth: `x =
+    /// y^2 / 4F` and `(x/a)^2 - (y/b)^2 = 1` in its frame), through the curve's own ends; a
+    /// line's two ends; an extent of no length has none.
+    #[test]
+    fn a_pcurves_form_lies_on_it_and_runs_end_to_end() {
+        use crate::{Hyperbola2, Line2, Parabola2};
+        use scx_num::vector2d::Vec2;
+        let frame = Frame2::new(Point2::new(1.0, -2.0), Vec2::new(0.6, 0.8)).unwrap();
+        let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
+        let local = |p: [f64; 2]| {
+            let w = Point2::new(p[0], p[1]) - o;
+            (w.dot(x), w.dot(y))
+        };
+        let (f, a, b) = (0.75, 2.0, 1.5);
+        let parabola =
+            Curve2::Parabola(Parabola2::new(frame, Length::from_mm(f), Sense::Forward).unwrap());
+        let hyperbola = Curve2::Hyperbola(
+            Hyperbola2::new(
+                frame,
+                Length::from_mm(a),
+                Length::from_mm(b),
+                Sense::Reversed,
+            )
+            .unwrap(),
+        );
+        let on_parabola = |(px, py): (f64, f64)| px - py * py / (4.0 * f);
+        let on_hyperbola = |(px, py): (f64, f64)| (px / a) * (px / a) - (py / b) * (py / b) - 1.0;
+        let over = Extent1d::new(-1.25, 0.8).unwrap();
+        for (c, on) in [
+            (&parabola, &on_parabola as &dyn Fn((f64, f64)) -> f64),
+            (&hyperbola, &on_hyperbola),
+        ] {
+            let n = c.nurbs_over(over).unwrap();
+            let d = n.domain();
+            for i in 0..=64 {
+                let t = d.min() + (d.max() - d.min()) * f64::from(i) / 64.0;
+                let p = n.point(t, Approach::Above).unwrap();
+                assert!(on(local(p)).abs() <= 1e-13, "{c:?} at {t}");
+            }
+            for (t, at) in [(d.min(), over.min()), (d.max(), over.max())] {
+                let [px, py] = n.point(t, Approach::Above).unwrap();
+                assert!(
+                    (Point2::new(px, py) - c.point(at)).length() <= 1e-14,
+                    "{c:?} end {at}"
+                );
+            }
+        }
+        let line = Curve2::Line(Line2::new(Point2::new(0.5, 0.25), Vec2::new(1.0, -2.0)).unwrap());
+        let n = line.nurbs_over(over).unwrap();
+        assert_eq!(n.degree(), 1);
+        assert_eq!(
+            n.points(),
+            &[line.point(-1.25).to_array(), line.point(0.8).to_array()]
+        );
+        assert!(Extent1d::new(0.5, 0.5).is_none_or(|e| line.nurbs_over(e).is_none()));
     }
 }

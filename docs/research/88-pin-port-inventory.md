@@ -139602,3 +139602,48 @@ One wall-foot setting for rounds and chamfers (Brett D69; design coord notes/wal
   - An unresolved end reaches through the part's whole extent. That can make the return refuse where it meets a protected band (a refusal, never a wrong return).
   - The 17-point extremum and the 17 x 15 cone coverage are unchanged and sampled.
 - retries: none. slow-downs: per pick end, one face loop scan. Not measured.
+
+## PF5753 slice 3 as built (12-19, area-forms-pull-3): the kernel query pieces (#32523)
+
+- `scx_bodyq::reads::closest_to_points`: the pin's `api_queries::closest_to_points`, `closest_to_point` of each
+  point against one face set, the faces checked once. A point's own refusal (not finite), an unsupported member
+  or a defect is that point's answer; Exhausted or Cancelled ends the call (the pin: a stop is never a point's).
+  The pin's `first_members_closest` (reading a solve's first solution) is scx's per-member `Nearest`; ops
+  `measure::Body::closest_to_points` is this call (scx callers take scx types). `closest_to_members` stays
+  partial for what it was before: a non-plane face whose foot lies outside it answers its boundary's nearest point,
+  an upper bound (`Nearest::exact` false), where the pin solves globally.
+- `scx_bodyq::reads::classified_material` (+ `class_material`, which `contact`'s `material` now reads too, one
+  copy): the pin's `contact::classified_material`. A classification that could not answer (refused, unsupported,
+  a defect) is undecided, `None`, as the pin's; Exhausted or Cancelled are the caller's. Declared: this reads a
+  failed classification as "not decided" (the pin's own), never as a side.
+- `scx_bodyq::reads::trim_segments`: the pin's `trim_segments` and `nurb_segments`, the homogeneous control points
+  of each Bézier span of a use's uv trim over the edge's interval, `None` without a NURBS form or with a weight not
+  positive or a value not finite. The NURBS form is the pin's `trim_nurb`, now `scx_curve::Curve2::nurbs_over`:
+  line, circle and ellipse (quarter arcs), parabola and hyperbola (the pin's `make_nurb` quadratics, as 3-D
+  `Curve::nurbs_form`), B-spline restricted; an angle line with no rate is a line. `scx_sheetmetal`'s private
+  `body_flat::nurbs_pcurve`/`conic` (the same forms for line, angle line, circle, ellipse, B-spline) now call it, so
+  the form has one copy; a flattened parabola or hyperbola pcurve now has a form there too (it had none). Angle
+  waves, boost lines and curves through a chart have none (scx kinds the pin has no counterpart of): slice 4's
+  target reads such a face's trims some other way or refuses it, as the pin refuses a trim with no form.
+- `scx_num::certified::{boxes_apart, quotient_error}`: the pin's `contact::boxes_apart` (on `Extent3d`) and
+  `distance_bound::quotient_error`, next to `gamma` (pure certified arithmetic that bodyq and the clearance crate
+  both read). The pin's #32523 `pair_lower` change is ported into `scx_bodyq::contact::lower`: its box bound reads
+  `boxes_apart` instead of `Extent3d::min_distance * (1 - ROUND)`, so it is never above the distance where the
+  squares overflow (1e155 gave infinity) or underflow (2e-162 gave 2.2e-162).
+- Not ported, replaced: `segment_boxes` and `trim_boxes_impl` (#32523 split them out; scx's contact classifies
+  cells by `Face::side_of_cell` instead of boxing the trims, as `nurb_boxes` was already); `euclid_box` (scx's
+  `Hull::of` divides by the weight in interval arithmetic rounded outward, so the pin's #32523 `gamma_8` on its
+  quotient formula has no counterpart). `bracket`: #32523 formatting only. `point_in`: #32523 factored
+  `classified_material` out, no behaviour change.
+- Tests: the pin's `the_distance_of_boxes_is_never_above_it` and `a_quotients_error_bound_is_not_below_the_error`
+  (scx_num certified), `closest_to_points_answers_each_point_as_its_own_query` (bodyq tests/reads.rs, same block
+  and expected values) and `closest_to_points_stopped_at_a_point_is_the_calls_error` (scx terms: a set Stop is the
+  call's Cancelled, a NaN point its own refusal, a missing face the call's); new:
+  `a_classification_reads_as_material_outside_or_undecided`, `a_faces_trims_are_bezier_spans_on_their_edges`
+  (a cylinder's caps, wall and a block's top: every span on its edge, by `edge_distance`, end to end),
+  `a_pcurves_form_lies_on_it_and_runs_end_to_end` (scx-curve: parabola and hyperbola on their implicit equations).
+- sampled: none. retries: none (the `Err(_) => Ok(None)` in `classified_material` is the pin's undecided answer,
+  declared above). slow-downs: `contact::lower` reads `boxes_apart` (a loop of three gaps and a sqrt) where it read
+  `min_distance` (the same work): not measured. pin-shape: the per-point result vector is the pin's. forgone: none.
+  splits: none. solidcore bugs: none (the overflow/underflow bound was the pin's own, fixed in #32523; scx had it
+  too and now has the fix).
