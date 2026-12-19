@@ -138546,3 +138546,43 @@ On slice 1 (t2 1218zzA0: slice 1 held for its sense past a quarter turn; option 
 - sampled: none. retries: none. splits: none. pin-shape: none. solidcore bugs: none (the pin builds every case).
   slow-downs: not measured op-only; added work is one pass over the body's faces (a dot product each) per deleted
   lone round with no square direction among the deleted faces.
+
+## PF5621 rework (12-19, area-rotate-delete-2): the hole's frame read from the nearest faces, weighed by size
+
+- **Review (t2, 1218zzB0).** The whole-body vote of `held::body_square` let distant geometry pick the frame: three
+  or more pockets 2 x 2 x 4 turned 0.6131 rad (the bore's seam) at the plate's far end (x 120 + 10 i) outvoted the
+  plate's 8 faces and held the reach in the seam's frame, which refused `PatchIntersectsFace { face: 1 }`; the base
+  healed. Asked: vote only within the first shared-edge layer from the deleted piece that has eligible directions,
+  frame chosen once before closure, no retry in other frames; fix the scope wording; avoid the quadratic scan.
+- **Now.** `body_square` walks the kept faces outwards from the deleted piece by shared edges, each face once, a
+  layer at a time; the first layer holding a direction square to the axis decides. In that layer each direction is
+  weighed by its face's size read in the surface's own frame (`own_size`: the diagonal of its box there, the same
+  however the body is moved), and the frame about the axis holding the most weight is taken (`most_along`: one sort
+  by turn modulo a quarter, `n log n`; ties within `ALONG_AXES` of the weight go to the first met in the walk). The
+  rounds of one axis share one walk. Deleted directions keep priority; the world completion stays only where no
+  face reached has a direction square to the axis (a body of revolution, or oblique or free-form faces there). The
+  frame is chosen once in `Held::of`, before the closure; nothing retries.
+- **Why weighed.** t2's layer vote counted faces. Pockets cut into the window's floor (the carrier the bore opens in)
+  are in the same layer as the plate's walls, and from two pockets on they outnumbered them: the count refused
+  `PatchIntersectsFace { face: 1 }` as built, where main heals (main's world rule). A face's box in a frame turned
+  from its own is loose by about its size times the turn, so the frame keeping the largest near faces tight keeps
+  the gate's boxes tightest; weighed, the plate's walls keep the frame and every count heals.
+- **Measured (scx-local probes, as built / pi/4 about x / 0.7 about (1, 2, 3) through (10, -20, 30)).**
+  far pockets in the top, 1 to 5: main heals / refuses / refuses; f739c97350 heals for 1-2, refuses from 3; now heals
+  all. Floor pockets, 1 to 4, from x 52 and from x 120: main heals / refuses / refuses; f739c97350 heals for 1-2,
+  refuses from 3; the unweighed layer count heals 1, refuses from 2 (as built too); now heals all, adding
+  1193.181431524106 to 1193.181431524165 against the closed form 1193.181431524131.
+- **Pin.** No pin function (the pin's defeature intersects patch and body faces behind a world box, no frame).
+  The pin was not run on the pocket inputs (t2 did not either).
+- **Tests.** scx-local tests/delete.rs `a_bore_into_a_ball_deleted_closes_beside_far_turned_pockets` (t2's 1 to 5
+  series, the 2-pocket tie included, as built and both turns), `..._beside_turned_pockets_in_its_floor` (the mixed
+  directions on one carrier), `a_turned_boss_deleted_over_a_cavity_refuses_it_by_name` (the real interference
+  control: a seam-turned boss on a cube deletes to the cube, 1000; a cavity crossing the closure's plane refuses
+  `PatchIntersectsFace` on the cavity in all three frames); each heal held to the closed form, Solid
+  classification and a second run's bytes (replay). held.rs unit `the_frame_holding_the_largest_faces_wins`
+  (weight, tie, quarter-turn wrap). Kept: the turned bore and block tests, and scx-blend's
+  `a_bore_exiting_through_a_ball_adds_the_same_however_turned` (upper, lower, both pick orders).
+- sampled: none. retries: none (one frame, chosen up front). splits: none. pin-shape: none. solidcore bugs: none.
+  slow-downs: not measured op-only; added work per deleted lone round with no square deleted direction: a
+  breadth-first walk out to the first layer holding a square direction (each face once), one own-frame face box per
+  face of that layer, one sort.
