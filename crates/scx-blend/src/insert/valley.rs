@@ -60,6 +60,12 @@ pub(super) struct ValleyMade {
     cap: Option<(Box<CapPiece>, Option<CapMade>)>,
     /// Row PF5338 s4e3c-3: the far piece's end where the cap cuts both sections.
     far: Option<FarMade>,
+    /// D64 for a whole lune (row PF5338, E132, the drafted ellipse's wall knots): where no cap
+    /// cuts it and its feet stand within the resolution, the lune is no face. Its two feet
+    /// are one vertex (`verts[1] == verts[2]`) halfway between them, both pieces end on the
+    /// section made first ([`Insert::valley_rib`]) and the folded support's loop runs from one
+    /// piece's rail to the other's through that vertex, with no arc. The merged foot.
+    shared: Option<Point3>,
 }
 
 /// Row PF5338 s4e3b (review-pf5338-capvalley-1218-response.md, construction step 3): what
@@ -437,14 +443,30 @@ impl Insert<'_> {
                 *q = far.b();
             }
         }
+        // D64 for a whole lune: an uncapped lune no wider than the resolution is gone, a
+        // sub-resolution removal recorded by its sphere's triangle `w`, `pa`, `pb`
+        // ([`shared_area`]); its two feet one vertex halfway
+        let apart = lune.feet[0].distance(lune.feet[1]);
+        let shared = (cap.is_none() && apart <= self.res.zone().mm())
+            .then(|| lune.feet[0] + (lune.feet[1] - lune.feet[0]) * 0.5);
+        if shared.is_some() {
+            let area = shared_area(&lune, lune.feet[1], lune.feet[0]).ok_or(InsertError::Full)?;
+            self.feet_shared.push((edge, area));
+        }
+        let corners = match shared {
+            Some(at) => vec![corners[0], at],
+            None => corners.to_vec(),
+        };
         let mut verts = Vec::with_capacity(3);
         for p in corners {
             let id = self.draft.add_vertex(VertexRecord::new(p))?;
             self.draft.derive(id, Origin::Edge(edge))?;
             verts.push(id);
         }
-        let [w, pa, pb] = verts[..] else {
-            return Err(InsertError::Full);
+        let [w, pa, pb] = match verts[..] {
+            [w, pa, pb] => [w, pa, pb],
+            [w, foot] => [w, foot, foot],
+            _ => return Err(InsertError::Full),
         };
         self.valleys.push(ValleyMade {
             edge,
@@ -457,6 +479,7 @@ impl Insert<'_> {
             sliver: None,
             cap: cap.map(|c| (c, None)),
             far: None,
+            shared,
         });
         Ok(self.valleys.len() - 1)
     }
@@ -505,7 +528,10 @@ impl Insert<'_> {
         let (id, at) = {
             let v = self.valleys.get(i).ok_or(InsertError::Full)?;
             let [w, pa, pb] = v.verts;
-            let feet = [(pa, lune.feet[0]), (pb, lune.feet[1])];
+            let feet = match v.shared {
+                Some(at) => [(pa, at), (pb, at)],
+                None => [(pa, lune.feet[0]), (pb, lune.feet[1])],
+            };
             let own = feet.get(foot).copied().ok_or(InsertError::Full)?;
             if (p - lune.other).length() <= (p - own.1).length() {
                 (w, lune.other)
@@ -541,6 +567,18 @@ impl Insert<'_> {
     ) -> Result<EdgeId, InsertError> {
         let (_, lune) = valley_end(f, k).ok_or(InsertError::Full)?;
         let i = self.valley_made(f, k)?;
+        let piece = usize::from(k == 0);
+        // D64 for a whole lune: the section made first stands for the other piece's too, its
+        // use on that piece's net within the bound recorded there (`against_rib`)
+        if let Some(v) = self.valleys.get_mut(i)
+            && v.shared.is_some()
+            && let Some(&Some(made)) = v.ribs.get(1 - piece)
+        {
+            if let Some(slot) = v.ribs.get_mut(piece) {
+                *slot = Some(made);
+            }
+            return Ok(made);
+        }
         // s4e3c-3: the far piece's section cut at `b` where the cap cuts both sections
         let far = valley_cap(f, k)
             .and_then(CapPiece::far)
@@ -578,7 +616,6 @@ impl Insert<'_> {
             _ => return Err(InsertError::Side { edge: f.edge() }),
         };
         let v = self.valleys.get_mut(i).ok_or(InsertError::Full)?;
-        let piece = usize::from(k == 0);
         if let Some(slot) = v.ribs.get_mut(piece) {
             *slot = Some(id);
         }
@@ -1575,6 +1612,7 @@ impl Insert<'_> {
         let feet: Vec<[VertexId; 2]> = self
             .valleys
             .iter()
+            .filter(|v| v.shared.is_none())
             .map(|v| [v.verts[1], v.verts[2]])
             .collect();
         for [pa, pb] in feet {
@@ -1740,6 +1778,10 @@ impl Insert<'_> {
             budget.charge(1)?;
             if self.valleys.get(i).is_some_and(|v| v.cap.is_some()) {
                 made.extend(self.capped_lune(i, budget)?);
+                continue;
+            }
+            // D64 for a whole lune: no face
+            if self.valleys.get(i).is_some_and(|v| v.shared.is_some()) {
                 continue;
             }
             let (arc, arc_over) = self.valley_arc(i)?;

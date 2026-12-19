@@ -25139,18 +25139,22 @@ fn same_circle(a: &Circle, b: &Circle) -> f64 {
 }
 
 /// Row PF5338 (s4c): a round split at a valley's change-over ends its pieces on the ball's
-/// lune ([`FaceEnd::Valley`]). s4d builds a lune whose feet stand more than `res` apart; one
-/// within it (E132's, whose base would be shorter than an edge may be) is not built yet:
-/// chain `chain`'s faces `got` are refused over the first edge with such a lune's
+/// lune ([`FaceEnd::Valley`]). s4d builds a lune whose feet stand more than `res` apart, and
+/// D64 one within it that no cap cuts (E132's, the drafted ellipse's wall knots: no face,
+/// one shared foot, `valley::ValleyMade::shared`); one within it that a cap cuts is not
+/// built yet: chain `chain`'s faces `got` are refused over the first edge with such a lune's
 /// change-overs (lowest and highest), the pin's Defect at a valley.
 fn refuse_lunes(chain: usize, got: &[BlendFace], res: f64) -> Result<(), InsertError> {
     let lunes = |f: &BlendFace| -> Vec<f64> {
         f.ends()
             .iter()
             .filter_map(|e| match e {
-                FaceEnd::Valley { t, lune, .. } if !(lune.feet[0].distance(lune.feet[1]) > res) => {
-                    Some(*t)
-                }
+                FaceEnd::Valley {
+                    t,
+                    lune,
+                    cap: Some(_),
+                    ..
+                } if !(lune.feet[0].distance(lune.feet[1]) > res) => Some(*t),
                 _ => None,
             })
             .collect()
