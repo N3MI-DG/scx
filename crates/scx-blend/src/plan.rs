@@ -4450,15 +4450,20 @@ fn side_at(
     // it: row PF5210, an elliptic post's side split where its rim crosses a gable's ridge);
     // only a sharp one parts the rounds' balls, so one sharp edge among smooth ones is the
     // side edge, as where it stands alone
+    //
+    // A closed edge through `v` (a pocket's rim whose seam is at the vertex, T-7369, row
+    // PF5524) leaves it at both its ends: two edges of the pin's ring of edge uses there, as
+    // the same rim split elsewhere is two edges. Sharp, it is two sharp side edges.
     let o = match others {
-        [o] => *o,
-        [_, _, ..] => {
+        [o] if !is_closed(body, *o)? => *o,
+        [] => return Ok(SideAt::Smooth),
+        _ => {
             let mut sharp = None;
             for &o in others {
                 if character(body, o, size, budget, stop)? == Character::Smooth {
                     continue;
                 }
-                if sharp.replace(o).is_some() {
+                if is_closed(body, o)? || sharp.replace(o).is_some() {
                     return Ok(SideAt::Smooth);
                 }
             }
@@ -4467,7 +4472,6 @@ fn side_at(
                 None => return Ok(SideAt::Smooth),
             }
         }
-        [] => return Ok(SideAt::Smooth),
     };
     // the side edge read along its whole length, as `joins_across` and the Cliff test read
     // it, with the rounds' reach at `v` (a pair without both asks reads it as before): at `v`
