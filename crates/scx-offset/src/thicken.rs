@@ -54,10 +54,15 @@
 //! end (a bend of an open sheet thickened toward its axis by its radius or more, row
 //! `PF5727`, the pin's `collapsed_faces` and `side_walls_to_apexes`): the layer has no face
 //! for it, its neighbours' offsets meet in a crease across it, and each open edge's wall closes
-//! on the apex where that crease meets the wall. Its open edges' walls must be surfaces known
-//! from the sheet (a plane or cone through the apex); a strip with a ruled or extruded open
-//! wall, a spline strip or neighbour, a collapse on the kept layer of a [`Thicken::Both`],
-//! or any other collapsing face stays the collapse's refusal.
+//! on the apex where that crease meets the wall. Its neighbours may be spline faces (their
+//! crease met as any spline crease's, row `PF5777`), and a [`Thicken::Both`] whose kept layer
+//! collapses and whose new layer does not keeps the new one instead (scx's choice: the pin's
+//! symmetric thicken takes a fixed half step back and shells across; scx keeps whichever
+//! layer keeps every face, at either sign and unequal distances). Its open edges' walls must
+//! be surfaces known from the sheet (a plane or cone through the apex). A rim whose wall
+//! needs a ruled face to the apex (a bend cut by a tilted plane: the pin's
+//! `build_side_wall_to_apex` rules it, row `PF5880`), a spline strip (row `PF5878`), a
+//! collapse on both layers, or any other collapsing face stays the collapse's refusal.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -508,7 +513,7 @@ fn thickened(
             .ok_or(e),
         Err(e) => Err(e),
     };
-    let kept_layer = if kept == 0.0 {
+    let mut kept_layer = if kept == 0.0 {
         Layer::own(sheet_body)
     } else {
         match layer(kept, &mut budget)? {
@@ -516,12 +521,28 @@ fn thickened(
             Moved::Whole(done) => return Ok(*done),
         }
     };
-    let new_layer = match layer(new, &mut budget)? {
+    let mut new_layer = match layer(new, &mut budget)? {
         Moved::Layer(l) => l,
         Moved::Whole(done) => return Ok(*done),
     };
-    // The kept layer is written over the sheet's own records, ids kept: it has a face for
-    // each of the sheet's, so one that collapses there stays the refusal.
+    // The kept layer is written over the sheet's own records, ids kept, so it needs a face for
+    // each of the sheet's. Grown both ways with a face collapsing on the low side only (a
+    // bend thickened both ways, its axis's side by its radius or more, row `PF5777`), the
+    // high layer is the one kept and the low one is mated across the collapse. This is scx's
+    // choice: the pin's symmetric thicken (`solidcore_ops::offset::thicken`) takes a fixed
+    // signed half step back and shells across, which loses the bend at the other sign
+    // (docs/12 `symmetric-thicken-past-a-bend-loses-the-bend`); scx keeps whichever layer
+    // keeps every face, at either sign and unequal distances. A collapse on both sides
+    // stays the refusal.
+    let (kept, new) = if kept != 0.0
+        && !kept_layer.collapse.faces.is_empty()
+        && new_layer.collapse.faces.is_empty()
+    {
+        core::mem::swap(&mut kept_layer, &mut new_layer);
+        (new, kept)
+    } else {
+        (kept, new)
+    };
     if !kept_layer.collapse.faces.is_empty() {
         return Err(kept_layer.collapse.refusal());
     }
@@ -2259,7 +2280,7 @@ impl Read {
                     [p, q] if *q == c => *p,
                     _ => return None,
                 };
-                let stays = n != c && !faces.contains(&n) && !is_spline(body.face(n)?.surface());
+                let stays = n != c && !faces.contains(&n);
                 stays.then_some(n)
             };
             let (n1, n2) = (across(e1)?, across(e2)?);
@@ -3268,7 +3289,11 @@ impl Layer {
         cx: &Cx<'_>,
         budget: &mut Budget,
     ) -> Result<Vec<LoopRecord>, OffsetError> {
-        let crease = |e: EdgeId| matches!(kinds.get(&e), Some(Kind::Crease(_)));
+        // A neighbour's edge to a collapsed face is the crease where it meets the neighbour
+        // across (row `PF5777`): its image is a meet, not its own pcurve moved.
+        let gone = &self.collapse;
+        let mated = |e: EdgeId| gone.mated.contains_key(&e) || gone.same.contains_key(&e);
+        let crease = |e: EdgeId| matches!(kinds.get(&e), Some(Kind::Crease(_))) || mated(e);
         let geom = |e: EdgeId, g: &UseGeom| match (g, self.edges.get(&e)) {
             (UseGeom::Pcurve { curve, .. }, Some(EdgeShape::Curve { interval, .. })) => {
                 UseGeom::Pcurve {
@@ -3278,7 +3303,11 @@ impl Layer {
             }
             _ => g.clone(),
         };
-        if !creased(face, kinds) {
+        let meets = face
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .any(|u| mated(u.edge().id()));
+        if !creased(face, kinds) && !meets {
             return face
                 .loops()
                 .map(|lp| {
@@ -3301,8 +3330,9 @@ impl Layer {
             let mut uses = Vec::new();
             for u in lp.uses() {
                 let e = u.edge().id();
-                let to = id(e).ok_or_else(defect)?;
-                uses.push((to, u.sense()));
+                let (at, sense) = gone.use_of(e, u.sense()).ok_or_else(defect)?;
+                let to = id(at).ok_or_else(defect)?;
+                uses.push((to, sense));
                 if crease(e) {
                     continue;
                 }
