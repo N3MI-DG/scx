@@ -1795,6 +1795,64 @@ fn a_fold_names_the_least_radius_over_the_box() {
     assert_eq!(folds, 1);
 }
 
+/// A fold's refusal names the point whose radius it names, not the point where the fold was
+/// proved (the pin's #33871, SolidCraft's `a_fold_refusal_names_the_point_that_sets_the_wall`):
+/// a sheet extruded 10 along z from two cubic Bezier spans, `(0,0) (4,0) (6,1) (6,6)` and
+/// `(6,6) (6,9) (6,12) (5,12)`, thickened 2 into its bends. The second span's tightest bend,
+/// radius 0.44796 at (5.1227, 11.9838) (its curvature `|B' x B''| / |B'|^3` sampled at
+/// 100 000 steps; the first span bends no tighter than 1.9), is both the wall named and the
+/// place named.
+#[test]
+fn a_fold_names_the_point_whose_radius_it_names() {
+    let profile = [
+        (0.0, 0.0),
+        (4.0, 0.0),
+        (6.0, 1.0),
+        (6.0, 6.0),
+        (6.0, 9.0),
+        (6.0, 12.0),
+        (5.0, 12.0),
+    ];
+    let points = profile
+        .iter()
+        .flat_map(|&(x, y)| [[x, y, 0.0], [x, y, 10.0]])
+        .collect();
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(
+                3,
+                vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+            )
+            .unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(7, 2, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let over = boxed(0.0, 0.0, 2.0, 1.0);
+    let (least, tightest) = (0.44796, [5.1227, 11.9838]);
+    let mut named = 0;
+    for d in [-2.0, 2.0] {
+        let Err(ProceduralError::SelfIntersecting { at, radius, owed }) =
+            try_offset(&s, d, over, AIM)
+        else {
+            continue;
+        };
+        assert_eq!(owed, Some(Owed::FoldWall));
+        if (radius - least).abs() < 0.01 {
+            named += 1;
+            let p = s.point(at);
+            let off = (p.x - tightest[0]).abs().max((p.y - tightest[1]).abs());
+            assert!(
+                off < 0.05 && (-1e-9..=10.0 + 1e-9).contains(&p.z),
+                "{d}: the least radius {least} is at {tightest:?}, the refusal names {p:?}"
+            );
+        }
+    }
+    assert_eq!(named, 1, "one side folds on the radius {least}");
+}
+
 /// A bicubic patch over `[0, 10]^2` (knots `0, 5, 10`, control points at the Greville
 /// abscissae on z = 5, so `u = x`, `v = y`), its corner control point lowered by 2: flat on
 /// the triangle `x + y <= 10`, bent only over `[5, 10]^2`, tightest on its lower side (radius
