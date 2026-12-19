@@ -14,7 +14,7 @@ use super::{
     Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, node_reach, set_coord, solve4,
     span_length, up,
 };
-use scx_algo::bernstein::{Bernstein2, Bounded, Half};
+use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_nurbs_surface::{About, Expansion, NurbsSurface};
 
 /// A span's residual on each surface may be at most this many coincidences.
@@ -2601,8 +2601,7 @@ fn fourth_weights(b: &[Vec2<Ivl>; 4], dl: Ivl) -> Option<FourthWeights> {
     // value at the middle and two coefficients a quarter as far above (PF2726: 6.6e-6 to
     // 2.9e-6, and no closer for more splits).
     let range = |x: &Bounded| {
-        [Half::Lower, Half::Upper]
-            .map(|h| x.quarter(h, Half::Lower))
+        x.halves_u()
             .iter()
             .try_fold(None, |out: Option<Ivl>, q| {
                 let r = Ivl::new(q.f.min_coefficient(), q.f.max_coefficient())
