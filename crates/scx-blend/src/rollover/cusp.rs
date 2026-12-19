@@ -267,7 +267,7 @@ fn renamed(mut b: Blended, plan: &Plan) -> Blended {
 /// concave sharp edge: answers from the topology and the sides, decided up front. Any
 /// other failure to read the edge refuses (the pin's `concave_chain` propagates
 /// `is_concave_edge`'s error), rather than being read as "not concave" (PF1218).
-fn is_concave(
+pub(crate) fn is_concave(
     body: &Brep,
     e: EdgeId,
     ball: f64,

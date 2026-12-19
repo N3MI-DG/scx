@@ -2872,7 +2872,11 @@ fn blend_asked(
     let (sized_body, sized_asks) = clean
         .as_ref()
         .map_or((body, asks), |c| (&c.body, c.asks.as_slice()));
-    if let Some(refused) = crate::taken_whole::corners_take(sized_body, sized_asks, cx)? {
+    // a corner the saddle passes build is not refused here (row PF5591): the pin decides its
+    // `mixed_saddle_passes` before the session that reads its corners taking an edge
+    if let Some(refused) = crate::taken_whole::corners_take(sized_body, sized_asks, cx)?
+        && !saddle_ahead(sized_body, sized_asks, opts, cx)?
+    {
         return Err(refused);
     }
     // a knife edge's equal chamfer whose chord takes the whole part, refused naming the
@@ -7317,6 +7321,14 @@ fn blend_metered(
     for w in plan.straight() {
         cx.scratch.note_warning(w);
     }
+    // corners of three plane rounds with one odd round (row PF2160, the pin's
+    // `mixed_saddle_passes`): the odd rounds first, then the others with the arcs they left,
+    // decided from the plan; ahead of the cutting check and the overflowing rounds' passes, as
+    // the pin's `blend_on_body_inner` takes it before the session that reads those (row
+    // PF5591: the plate corner whose top rounds overflow its sides)
+    if let Some(done) = saddle_first(body, &plan, asks, opts, cx, budget)? {
+        return Ok(done);
+    }
     // a convex blend that would take all of the part between its rails somewhere along its
     // edge, cutting it in pieces, refused naming the size that keeps it whole (row `PF1258`,
     // the pin's `refuse_blends_cutting_the_part`, #21937): after the trace, as the pin's
@@ -7331,12 +7343,6 @@ fn blend_metered(
     // the rounds wider than their faces go first, the others round what they leave (row
     // PF1271, the pin's `overflow_first`), decided from the plan
     if let Some(done) = overflow_first(body, &plan, asks, opts, cx, budget)? {
-        return Ok(done);
-    }
-    // corners of three plane rounds with one odd round (row PF2160, the pin's
-    // `mixed_saddle_passes`): the odd rounds first, then the others with the arcs they left,
-    // decided from the plan
-    if let Some(done) = saddle_first(body, &plan, asks, opts, cx, budget)? {
         return Ok(done);
     }
     let routes = route(body, &plan, asks, opts);
@@ -8691,6 +8697,46 @@ fn room_holds(
     })
 }
 
+/// Whether the saddle passes ([`saddle_first`]) take `asks` on `body` (row `PF5591`): the
+/// pin's `blend_on_body_inner` decides its `mixed_saddle_passes` before the session that reads
+/// a corner taking a straight edge whole (`corner_takes_per_radius`), which scx reads before the
+/// blend ([`crate::taken_whole::corners_take`]); so a saddle plan goes ahead of that refusal.
+/// Read only where that refusal stands, on the same body and asks. A plan that does not read
+/// keeps the refusal (no saddle is planned on it, and the blend refuses at that plan in any
+/// case): not a retry, the refusal is returned as it was.
+///
+/// # Errors
+///
+/// A spent budget or a stop, or a cliff edge whose convexity cannot be read (as
+/// [`corner::saddle::saddle`]).
+// perf: one plan read more, only on a blend `corners_take` refuses
+fn saddle_ahead(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mut budget = cx.budget();
+    let plan = crate::plan::plan_after(
+        body,
+        asks,
+        &[],
+        cx.doc.resolution().approx(),
+        &mut budget,
+        cx.stop,
+        cx.settings.proofs,
+    );
+    let found = match plan {
+        Ok(plan) => corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop)
+            .map(|s| s.is_some()),
+        Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => Err(InsertError::Stopped),
+        Err(_) => Ok(false),
+    };
+    cx.scratch.note_charged(budget.used());
+    found
+}
+
 /// Row `PF2160`, the pin's `mixed_saddle_passes` (solidcore-ops `blend.rs`, #26824): where
 /// `plan` has saddle corners ([`corner::saddle::saddle`]), the odd rounds go first, on
 /// `body`; then what that pass left of every other asked edge, with the tangent arc it left
@@ -8711,7 +8757,7 @@ fn saddle_first(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
-    let Some(saddle) = corner::saddle::saddle(body, plan, asks, opts) else {
+    let Some(saddle) = corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)? else {
         return Ok(None);
     };
     // the asks split by edge: the odd edges first, each part keeping its ask's size and section
@@ -8742,6 +8788,11 @@ fn saddle_first(
     // the asked edges the odd rounds took away whole, carried after (row PF2798)
     let mut swallowed = Vec::new();
     let (mut second, mut places, mut turns) = (Vec::new(), Vec::new(), Vec::new());
+    // each edge the second pass rounds, with the asked edge it is a piece of (or the pair
+    // edge the arc bridges from) and that edge's ask, so its faces are named by the asked
+    // edge, ask and chain, not by the chain the second pass joins it into (the pin's
+    // `origin_pick`)
+    let mut origin: Vec<(EdgeId, EdgeId, usize)> = Vec::new();
     for (a, &i) in rest.iter().zip(&rest_places) {
         let mut edges = Vec::new();
         for &e in &a.edges {
@@ -8759,6 +8810,7 @@ fn saddle_first(
                     .filter(|t| t.edge == e)
                     .flat_map(|t| pieces.iter().map(|&edge| EdgeTurn { edge, ..*t })),
             );
+            origin.extend(pieces.iter().map(|&piece| (piece, e, i)));
             edges.extend(pieces);
         }
         if !edges.is_empty() {
@@ -8816,21 +8868,36 @@ fn saddle_first(
                         }),
                 );
                 bridged.push((arc, c.pair[0]));
+                origin.push((arc, c.pair[0], places.get(ask).copied().unwrap_or(ask)));
             }
         }
     }
-    let chain_of = |ask: usize| plan.chains().iter().position(|c| c.ask() == ask);
+    // the plan chain holding the asked edge `edge` (the pin's `origin_pick`; as
+    // `corner::planned_of`): by link membership alone, since the plan joins tangent edges of
+    // different asks into one chain led by the first pick's ask; the ask comes from the pick
+    // itself. A bridge arc is resolved to its pair edge first (`origin`). A miss is scx's own
+    // defect (every asked edge is in the plan), never guessed from the ask or a pass's own
+    // chain number (each pass plans its asks again)
+    let chain_of = |edge: EdgeId| {
+        plan.chains()
+            .iter()
+            .position(|c| c.chain().links().iter().any(|l| l.edge() == edge))
+            .ok_or(InsertError::Full)
+    };
     let named = |mut m: MadeFace, places: &[usize]| {
         m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
-        m.chain = chain_of(m.ask).unwrap_or(m.chain);
-        m
+        m.chain = chain_of(m.edge)?;
+        Ok::<_, InsertError>(m)
     };
     let Blended {
         done,
         made,
         mut fills,
     } = first;
-    let mut made: Vec<MadeFace> = made.into_iter().map(|m| named(m, &lead_places)).collect();
+    let mut made: Vec<MadeFace> = made
+        .into_iter()
+        .map(|m| named(m, &lead_places))
+        .collect::<Result<_, _>>()?;
     let (out, changes, work) = if second.is_empty() {
         (done.body, done.changes, done.report.work)
     } else {
@@ -8839,12 +8906,25 @@ fn saddle_first(
             ..opts.clone()
         };
         let then = blend_once(&done.body, &second, &opts, cx)?;
-        made.extend(then.made.into_iter().map(|mut m| {
-            if let Some(&(_, asked)) = bridged.iter().find(|(arc, _)| *arc == m.edge) {
-                m.edge = asked;
+        // the first pass's faces as the second left them: the ones it took away dropped, the
+        // ones it split carried to their pieces (the pin's `take_first_pass_faces`)
+        crate::keep_features::carry_made(
+            &mut made,
+            &mut fills,
+            &then.done.changes,
+            &then.done.body,
+        );
+        for mut m in then.made {
+            match origin.iter().find(|(piece, _, _)| *piece == m.edge) {
+                Some(&(_, asked, i)) => {
+                    m.edge = asked;
+                    m.ask = i;
+                    m.chain = chain_of(asked)?;
+                    made.push(m);
+                }
+                None => made.push(named(m, &places)?),
             }
-            named(m, &places)
-        }));
+        }
         fills.extend(then.fills);
         let changes = done.changes.then(then.done.changes, &then.done.body, |o| o);
         (
