@@ -139960,3 +139960,35 @@ one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
   slow-downs: none (the case refused on main; op cost below). pin-shape: none new (the pin's two-point march, as
   ported in `BL7r`). forgone: none (a certified cut, the general intersector reading a procedural's net with its bound,
   would be a tier-L row; the pin marches). splits: none. solidcore bugs: none.
+
+## PF5753 slice 4b as built (12-19, area-forms-pull-5): the target, faces as a tree of certified pieces (#32523)
+
+- `scx_surface::Surface::pieces_about(uv, origin) -> Option<(Vec<FormPiece>, slack)>` (new `pieces.rs`, next to
+  `hull.rs`): the pin's `surface::distance_bound::pieces_about` with its `measurable`. A NURBS or procedural surface's
+  pieces are `bezier_patches_over(uv)` cut to the box (`BezierPatch::clipped`), each coefficient's certified error
+  carried, translated about the origin by `nurbs_invert::shifted` (now `pub(crate)`); a procedural net's pad is the
+  slack. An analytic kind's are its exact image over the box (`Surface::to_nurbs`, same uv) with a control-data
+  error bound `gamma_512 (net + far)` and the weights' own `gamma_512 max w` (`analytic_error`, derivation in its doc): **scx's own bound**, not the pin's
+  `gamma_32 (2 net + far)`, because the pin's constant is not shown to cover scx's `build` (`O + f D + g Z` at the
+  arcs' rounded `(c, s, w)`, products of two angles' values on a sphere or torus). It is a bound on rounding only
+  (about 1e-13 of the coordinates); a looser bound only widens the pieces.
+- `scx_forms_clearance::target` (the pin's `form_clearance/target.rs`, whole): `Target::{new, all, not_clear, seen}`,
+  `Seen`, `Near`, `boxed`, with the trim parts (`Part`), the clip of a trimmed piece (module docs 1, 2), the strip
+  beside a trim, the BVH (`grouped`), the halving with `halved_error`, the feet (`foot`, `trim_foot`,
+  `stretches_in_square`) and `look`/`told`. scx reads: `trim_segments` per use, `Face::contains_uv` (Outside) for
+  `off_face`, `Face::uv_box` for the pieces' box, the face shells' regions for `solid` and `outward` (the natural
+  normal leads into the front shell), the tolerance from `zone_for_size`, the resolution and the edges' and vertices'
+  recorded accuracies. The pin's `halves` is `scx_nurbs::bezier::split` at a half (the same arithmetic). Cancel is a
+  caller's `ask` closure polled where the pin calls `check_cancelled`.
+- A face with a use whose pcurve has no NURBS form (angle wave, boost line, chart: `trim_segments` None) keeps its
+  pieces whole (the pin's `trimmed: false`): a superset of the face, so such answers can only come out unproven.
+- Differs from the pin in shape only: no `create_missing_uv_trim_curves` (scx uses always carry a pcurve or a point);
+  `walked` asks each loop for a pcurve use (a point-only loop decides nothing, the pin's "vertex alone"); a body
+  without faces is `None` (pin: invalid input).
+- Tests: the pin's 11 in `target/tests.rs` (on scx block and cylinder bodies); `a_face_without_loops_has_no_outside`
+  keeps its first half only (an scx body is not edited below its records to take a wall's loops out); plus
+  `a_cubes_target_is_its_six_faces`, and in scx-surface `analytic_pieces_lie_on_their_surface_within_their_error`
+  (cylinder, sphere, torus 5e4 mm out: image points on the closed-form surface within the pieces' bound) and
+  `a_nets_pieces_are_its_patches_cut_to_the_box`.
+- sampled: none (the target proves by hulls; `seen` is a guide). retries: none. slow-downs: none on existing ops (no
+  caller yet; `form_clearance` is slice 5). pin-shape: the tree, its halving and the feet are the pin's.

@@ -457,7 +457,7 @@ fn nearest(
 /// `D = w P - q w` of a patch's net, and `w`: each coordinate's error is its inputs' (`q`
 /// exact) and the rounding of the product and the difference, under
 /// `2 eps (|w P| + |q w|)`, rounded up.
-fn shifted(patch: &Patch, q: Point3) -> Vec<Hb> {
+pub(crate) fn shifted(patch: &Patch, q: Point3) -> Vec<Hb> {
     let qs = [q.x, q.y, q.z];
     patch
         .net
