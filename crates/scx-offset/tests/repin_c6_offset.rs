@@ -786,12 +786,17 @@ fn a_chamfered_cylinder_shells_far_from_the_origin() {
     assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
 }
 
-/// The pin's wall 0.05999 at scale 0.01 far from the origin, the inner chamfer 5e-6 wide:
-/// scx builds a solid 9.2e-6 (relative) over the closed form, 0.0222022551 for 0.0222020498.
+/// The pin's wall 0.05999 at scale 0.01 far from the origin (and the same at the origin), the
+/// inner chamfer left 5e-6 wide, under the tolerance: the band goes and the cavity's side and
+/// top meet each at its own inset, as the pin builds it (row `PF5724`). Before, scx's offset
+/// refused the hair and its plane section closed it by moving the top halfway down the hair,
+/// 9.2e-6 (relative) over the closed form, 0.0222022551 for 0.0222020498.
 #[test]
-#[ignore = "PF4590 follow-up (row to come): wrong volume, inner chamfer 5e-6 wide far from the origin"]
 fn a_chamfered_cylinder_shells_far_from_the_origin_past_a_hair_chamfer() {
-    let (wrong, n) = chamfered_cylinder_misses(&[("s=0.01 far", FAR, 0.01, &[0.05999])]);
+    let (wrong, n) = chamfered_cylinder_misses(&[
+        ("s=0.01 far", FAR, 0.01, &[0.05999]),
+        ("s=0.01 origin", [0.0; 3], 0.01, &[0.05998, 0.05999]),
+    ]);
     assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
 }
 

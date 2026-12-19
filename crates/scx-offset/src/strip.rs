@@ -44,9 +44,16 @@
 //! two spheres' centres). The ridge is then one of two crossings of a line and a circle (or of
 //! two circles), followed from the unchamfered ridge to the inset ([`curved`]): a ball
 //! pocket's rim chamfer that ends on a side the ball breaks through is eliminated as the plane
-//! strips' sectors are. A whole band round a rim (two circles, no ends) is not this module's:
-//! the shell's join already leaves it out (row `PF4955`'s probe of the pin's #30700 and #32485
-//! cases).
+//! strips' sectors are.
+//!
+//! **Whole bands** (the pin's `band`, solidcraft#29963; row `PF5724`). A band round a rim (two
+//! circles, no ends: a chamfer or cone between a cylinder and a plane, every edge but its seams
+//! on one of two neighbours) is eliminated by the same section test, where the neighbours'
+//! ridge stays off the axis ([`band`]). Its inset may still stand a hair wide when the ridge is
+//! within the tolerance of it: the neighbours' insets then meet each at its own place, as the
+//! pin's do, and no face of the cavity moves to close the hair (row `PF5724`, #32419's chamfered
+//! cylinder at the wall that leaves its inner chamfer 5e-6 wide). Two bands found beside each
+//! other are left to the offset, as the pin leaves them.
 
 use std::collections::BTreeSet;
 
@@ -78,10 +85,12 @@ pub(crate) fn eliminated(
     body: &Brep,
     asks: &[(FaceId, Length)],
 ) -> (BTreeSet<FaceId>, BTreeSet<FaceId>) {
-    let tol = body.resolution().xsect().mm();
+    // the pin's `b.tolerance()`, its zone
+    let tol = body.resolution().zone().mm();
     let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
     let mut faces = BTreeSet::new();
     let mut cylinders = BTreeSet::new();
+    let mut bands: Vec<(FaceId, [FaceId; 2])> = Vec::new();
     for &(f, along) in asks.iter().filter(|&&(_, along)| along.mm() < 0.0) {
         match rails(body, f, -along.mm(), tol, &asked) {
             Some(Eliminated::Mated) => {
@@ -91,10 +100,63 @@ pub(crate) fn eliminated(
                 faces.insert(f);
                 cylinders.insert(c);
             }
-            None => {}
+            None => {
+                if let Some(beside) = band(body, f, -along.mm(), tol, &asked) {
+                    bands.push((f, beside));
+                }
+            }
+        }
+    }
+    // Two bands that close beside each other are not decided here (the pin's
+    // `eliminate_closed_bands`): each is offset as any other face.
+    for &(f, beside) in &bands {
+        if !beside.iter().any(|n| bands.iter().any(|&(g, _)| g == *n)) {
+            faces.insert(f);
         }
     }
     (faces, cylinders)
+}
+
+/// The two neighbours of face `p` where it is a whole band of revolution (every edge but its
+/// seams shared with one other face, two faces in all, both in `moved`) whose inset by `d` is
+/// empty between theirs with their ridge off the axis (module docs, "Sectors of a band": the
+/// same section test, [`closed_section`]); `None` for any other face. The pin's
+/// `eliminated_strip::band` (solidcraft#29963): a rim's chamfer the wall leaves no wider than
+/// the tolerance goes, and its neighbours' insets meet where they cross.
+fn band(body: &Brep, p: FaceId, d: f64, tol: f64, moved: &BTreeSet<FaceId>) -> Option<[FaceId; 2]> {
+    if !one_sided(body, p) {
+        return None;
+    }
+    let face = body.face(p)?;
+    let mut beside: Vec<FaceId> = Vec::new();
+    for u in face.uses() {
+        let fins: Vec<FaceId> = u.edge().fins().map(|n| n.face).collect();
+        // a seam: the face meets only itself across it
+        if fins.iter().all(|&f| f == p) {
+            continue;
+        }
+        let (&[a, b], 2) = (fins.as_slice(), fins.len()) else {
+            return None;
+        };
+        let other = match (a == p, b == p) {
+            (true, false) => b,
+            (false, true) => a,
+            _ => return None,
+        };
+        if !beside.contains(&other) {
+            beside.push(other);
+        }
+    }
+    let &[f1, f2] = beside.as_slice() else {
+        return None;
+    };
+    if !moved.contains(&f1) || !moved.contains(&f2) {
+        return None;
+    }
+    // the neighbours' circle after the inset lies off the axis too: the ridge moves on a
+    // line, so it does all the way
+    let ridge = closed_section(body, [p, f1, f2], d, tol)?;
+    (ridge > tol).then_some([f1, f2])
 }
 
 /// The face beyond edge `e` of face `p`: its one other fin's face.
