@@ -694,6 +694,61 @@ fn sides_meeting_at_both_ends_and_parting_between_do_not_overlap_but_coinciding_
     );
 }
 
+/// Row PF5853 round 2 (review 1218zzHQ): sides that turn back on themselves at a quarter and
+/// lie a constant `g` apart over `[0.375, 0.625]`. The pin's split test (`is_split_needed`)
+/// reads its tangents' polar box about the middle tangent: at `v = 0.25` the sides run back
+/// along `-x`, the box is unbounded and the sides are cut in three (at 3/8 and 5/8), so the
+/// middle pieces' ends drop onto each other and the run between is checked at the section
+/// tolerance (2e-5). The pin (6b3886e7c2, `global_coincidence_checker`) reports that range on
+/// both sides for `g` = 0 and 1e-5 and nothing for 3e-5. A turn added over fifth steps never
+/// sees the reversal, keeps the sides whole, and their own ends are too far apart to drop.
+#[test]
+fn sides_turning_back_at_a_quarter_are_cut_in_three_as_the_pin_cuts_them() {
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
+    const X: [f64; 13] = [
+        0.0, 0.1, 0.2, 0.22, 0.18, 0.16, 0.17, 0.22, 0.26, 0.4, 0.54, 0.7, 0.9,
+    ];
+    const Y: [f64; 13] = [
+        0.0, 0.0, 0.0, 0.02, 0.02, 0.02, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04,
+    ];
+    let net = |g: f64| {
+        let z = [
+            0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.002, g, g, g, 0.002, 0.01,
+        ];
+        let v = clamped(
+            2,
+            &[
+                0.205, 0.215, 0.23, 0.27, 0.28, 0.29, 0.35, 0.375, 0.625, 0.65,
+            ],
+        );
+        #[allow(clippy::cast_precision_loss)]
+        surface(clamped(1, &[]), v, |i, j| [X[j], Y[j], i as f64 * z[j]])
+    };
+    for (g, flagged) in [(0.0, true), (1e-5, true), (3e-5, false)] {
+        let s = net(g);
+        // the gap over the middle third is `g` throughout
+        for v in [0.375, 0.5, 0.625] {
+            let a = s.point([0.0, v], [Approach::Above; 2]).unwrap();
+            let b = s.point([1.0, v], [Approach::Above; 2]).unwrap();
+            assert!(((b[2] - a[2]) - g).abs() < 1e-15, "g {g} v {v}");
+        }
+        let side = Curve::Nurbs(std::sync::Arc::new(s.iso(ParamAxis::U, 0.0).unwrap()));
+        let pieces = side
+            .coincidence_pieces(Extent1d::new(0.0, 1.0).unwrap(), crate::health::SECTION_TOL)
+            .unwrap();
+        assert!(
+            pieces.iter().any(|p| p.min() == 0.375 && p.max() == 0.625),
+            "g {g}: {pieces:?}"
+        );
+        assert_eq!(
+            super::base::sides_overlap(&s),
+            flagged.then_some(Flaw::SidesOverlap { axis: ParamAxis::U }),
+            "g {g}"
+        );
+    }
+}
+
 /// The pin's #32401 (`small_square_planes_are_checked_for_point_size_in_model_units`): point
 /// size is measured in model units, `NET_TOL` = 1e-6 mm. A flat square 0.00005 mm across (the
 /// small cap a taper leaves) is no point; one 0.0000005 mm across, all of whose net lies within

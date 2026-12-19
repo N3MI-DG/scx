@@ -140436,3 +140436,22 @@ refused every semi-angle at or under 1e-12 (`ConeShape`), so the whole solid was
 - sampled: none new (health stays `Sampled { SurfaceHealth }`). retries: none. slow-downs: not measured (one
   proved_overlap per pair of pin pieces, at most a few, before the span pass). pin-shape: none. forgone: none.
   splits: none (the rule no longer depends on how many corners the sides share). solidcore bugs: none.
+
+### PF5853 round 2 (12-19, area-sides-overlap-2): the pin's polar box decides the split
+
+- Review 1218zzHQ: round 1's pieces could miss a real pin range. A clamped net (U degree 1; V degree 2, knots
+  [0,0,0,.205,.215,.23,.27,.28,.29,.35,.375,.625,.65,1,1,1]; rows `(X, Y, i Z)` with the middle three `Z` = `g`) has
+  sides that run back along `-x` at `v = 0.25` and lie `g` apart over [0.375, 0.625]. The pin's test 6 reports that
+  range for `g` = 0 and 1e-5 and nothing for 3e-5. Round 1 kept each side whole at 1e-5 (its turn sum over fifth
+  steps never saw the reversal) and the sides' own ends are too far apart to drop.
+- Change: `split_needed` (scx-curve `meetings::seeded`, read by `Curve::coincidence_pieces` and by the sampled arm of
+  `MeetingsSeeded`) takes the pin's `is_split_needed` whole: closed, or the polar box of the first derivatives
+  (`approximate_polar_box(.., 5)`: the middle tangent for axis, then the ends and quarters, stepped as the pin steps)
+  unbounded, or an arc or region spanning `PI - EFF_ZERO`. The box is `meetings::seeded::polar` (the pin's
+  `PolarBox::add_vector` without the preset basis, its `ComputePolarCoord` and the WR-9 transpose as at the pin).
+- Tests: `sides_turning_back_at_a_quarter_are_cut_in_three_as_the_pin_cuts_them` (scx-surface health: the net at
+  `g` = 0, 1e-5, 3e-5: [0.375, 0.625] is a piece; flagged, flagged, clear, as the pin); polar unit tests (an opposite
+  or perpendicular tangent unbounds, a quarter turn does not split, a tangent off the plane makes a region). Round 1's
+  lens, half circles and coincident-quarter control unchanged and green.
+- sampled: none new. retries: none. slow-downs: one polar box (six first derivatives, as the turn sum read) per
+  split test, no more work. pin-shape: none. forgone: none. splits: none. solidcore bugs: none.
