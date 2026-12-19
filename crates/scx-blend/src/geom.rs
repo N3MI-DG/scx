@@ -4781,19 +4781,27 @@ fn kink_lines(surface: &Surface) -> Vec<(ParamAxis, f64)> {
 /// looser hull, a weight not certified positive, a refused enclosure) the line is not near, and the
 /// feet keep their solved rates. A G0 fit's knot line, whose transition within the zone is below
 /// the resolution ([`NetFeet::rail`]).
+///
+/// `p` is read where the surface's evaluation reads it ([`place_foot`]): a periodic direction
+/// taken into the domain by whole periods, a foot past a bounded end by rounding only at that
+/// end, the travel left out of the piece so (from `p`'s point to the end's) charged against the
+/// zone; a foot materially past a bounded end is no neighbour of any line (t2 1218zzGG: a clamp by
+/// any distance certified another iso-line). The way to the line is the one inside the domain: a
+/// line nearer across a periodic seam is not taken, and the solved rates stand.
 fn near_kink(surface: &Surface, lines: &[(ParamAxis, f64)], p: Point2, zone: f64) -> bool {
     let Surface::Nurbs(net) = surface else {
         return false;
     };
-    // a foot solved an ulp or so past the net's domain (`v` 0.30000000000000016 on a side
-    // ending at 0.3, the shallow ellipse boss's round) is read at the domain's end, where
-    // the enclosure's iso-line is
-    let onto = |axis: ParamAxis, t: f64| {
-        let (lo, hi) = net.knot_vector(axis).ends();
-        t.clamp(lo, hi)
-    };
-    let p = Point2::new(onto(ParamAxis::U, p.x), onto(ParamAxis::V, p.y));
     let at = surface.point(p);
+    let Some(p) = place_foot(net, p) else {
+        return false;
+    };
+    // the travel from the foot's point to the point the piece starts at: zero where a period
+    // takes the foot home, the step over a rounding excursion past a bounded end otherwise
+    let left_out = (surface.point(p) - at).length();
+    if !(left_out <= zone) {
+        return false;
+    }
     lines.iter().any(|&(axis, k)| {
         let (on, from) = if axis == ParamAxis::U {
             (Point2::new(k, p.y), p.x)
@@ -4812,6 +4820,30 @@ fn near_kink(surface: &Surface, lines: &[(ParamAxis, f64)], p: Point2, zone: f64
             Ok(true)
         )
     })
+}
+
+/// The foot `p` on `net`'s domain where the evaluator reads it: along a direction the net repeats
+/// in, taken in by whole periods ([`scx_nurbs_surface::NurbsSurface::home`]); along a bounded one,
+/// kept inside, put on the end it is past by rounding only (the kernel's on-range slack,
+/// [`scx_nurbs_surface::onto_knots`], as the enclosures place a parameter), and `None` past that:
+/// the end piece's continuation there is no part of the net the knot lines bound (row PF5772, t2
+/// 1218zzGG). The shallow ellipse boss's round solves a foot at `v` 0.30000000000000016 on a side
+/// ending at 0.3: read at 0.3.
+fn place_foot(net: &scx_nurbs_surface::NurbsSurface<3>, p: Point2) -> Option<Point2> {
+    let place = |axis: ParamAxis, t: f64| {
+        if !t.is_finite() {
+            return None;
+        }
+        let (lo, hi) = net.knot_vector(axis).ends();
+        if net.period(axis).is_some() && !(lo..=hi).contains(&t) {
+            return Some(net.home(axis, t, Approach::Above).0);
+        }
+        scx_nurbs_surface::onto_knots(t, (lo, hi))
+    };
+    Some(Point2::new(
+        place(ParamAxis::U, p.x)?,
+        place(ParamAxis::V, p.y)?,
+    ))
 }
 
 /// One node of a rail's pcurve read off the traced rail ([`rail_breaks`]): its parameter, and
@@ -12035,5 +12067,84 @@ mod tests {
             "a folded span read as near"
         );
         assert!(near_kink(&s, &lines, Point2::new(1.0 - 1e-9, 0.5), zone));
+    }
+
+    /// t2 1218zzGG's net: bilinear, unit weights, `u` knots `0 0 1 2 2`, `v` knots
+    /// `0 0 1 2 3 3`, row `i` (0, 1, 2) of `v` controls `(i 1e-6, 0, 0), (2i, f, 0), (2i, 0, f),
+    /// (i 1e-6, 0, 0)` with `f` 1, 1, 1.5: closed in `v` (its first and last controls one),
+    /// with that period where `periodic`. At `v` 0 (and 3) the rows meet within `2e-6` of the
+    /// origin; at `v = 1.5` the foot `u = 0.5` is `(1, 0.5, 0.5)`, 1 from the line `u = 1`.
+    fn lifted_net(periodic: bool) -> Surface {
+        use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+        let rows: Vec<[[f64; 3]; 4]> = [1.0, 1.0, 1.5]
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| {
+                let i = f64::from(u8::try_from(i).unwrap());
+                let (x, e) = (2.0 * i, i * 1e-6);
+                [[e, 0.0, 0.0], [x, f, 0.0], [x, 0.0, f], [e, 0.0, 0.0]]
+            })
+            .collect();
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+        let net = Net::new(3, 4, rows.concat()).unwrap();
+        let mut s = NurbsSurface::new(u, v, net, None).unwrap();
+        if periodic {
+            s = s.with_period(ParamAxis::V).unwrap();
+        }
+        Surface::Nurbs(std::sync::Arc::new(s))
+    }
+
+    /// Row PF5772 (t2 1218zzGG): a foot past the domain is read where the surface reads it. On
+    /// the net periodic in `v`, `v` 4.5 and -1.5 are `v` 1.5, the foot `(1, 0.5, 0.5)` 1 from
+    /// the line `u = 1`: not near, as at 1.5 (a clamp onto the seam read near there, the rows
+    /// `5e-7` from the line); a foot `1e-9` short of the line, lifted, is near. On the bounded
+    /// net a foot half a span past `v = 3` is on the end piece's continuation: not near, though
+    /// at the end itself it is; a foot past the end by rounding only (`4 ε`, as the shallow
+    /// ellipse boss's `0.30000000000000016` on 0.3) is read at the end: near.
+    #[test]
+    fn a_foot_off_the_domain_is_read_where_the_surface_reads_it() {
+        use super::{kink_lines, near_kink};
+        use scx_num::vector2d::Point2;
+        use scx_nurbs_surface::ParamAxis;
+        let zone = TOL;
+        let s = lifted_net(true);
+        let lines = kink_lines(&s);
+        assert!(lines.contains(&(ParamAxis::U, 1.0)), "{lines:?}");
+        for v in [1.5, 4.5, -1.5] {
+            let p = Point2::new(0.5, v);
+            let at = s.point(p);
+            assert!(
+                (at - Point3::new(1.0, 0.5, 0.5)).length() < 1e-12,
+                "v {v}: {at:?}"
+            );
+            assert!(
+                !near_kink(&s, &lines, p, zone),
+                "v {v}: a foot 1 from the line read as near"
+            );
+            assert!(
+                near_kink(&s, &lines, Point2::new(1.0 - 1e-9, v), zone),
+                "v {v}: a foot 1e-9 short of the line"
+            );
+        }
+        let s = lifted_net(false);
+        let lines = kink_lines(&s);
+        assert!(
+            near_kink(&s, &lines, Point2::new(0.5, 3.0), zone),
+            "at the end"
+        );
+        let past = Point2::new(0.5, 3.5);
+        let gap = (s.point(Point2::new(1.0, 3.5)) - s.point(past)).length();
+        assert!(gap > 0.1, "the continuation's foot {gap} from the line's");
+        assert!(
+            !near_kink(&s, &lines, past, zone),
+            "an extrapolated foot read as near"
+        );
+        let rounding = Point2::new(0.5, 3.0 + 4.0 * f64::EPSILON);
+        assert!(rounding.y > 3.0);
+        assert!(
+            near_kink(&s, &lines, rounding, zone),
+            "a rounding excursion"
+        );
     }
 }

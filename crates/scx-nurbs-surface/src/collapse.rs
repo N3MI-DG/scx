@@ -727,7 +727,7 @@ fn cross_f(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 mod near;
 
-pub use near::{ON_RANGE_SLACK, OntoKnots, RATIONAL_BOUND_LEVELS};
+pub use near::{ON_RANGE_SLACK, OntoKnots, RATIONAL_BOUND_LEVELS, onto_knots};
 
 #[cfg(test)]
 mod tests;
