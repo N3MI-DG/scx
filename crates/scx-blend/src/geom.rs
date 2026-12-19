@@ -4684,7 +4684,7 @@ impl NetFeet {
                     Some(s) => st.lifted(s, j, side, h, span, budget)?,
                     None => None,
                 };
-                total += lifted.unwrap_or(f64::INFINITY);
+                total = (total + lifted.unwrap_or(f64::INFINITY)).next_up();
             }
             if !(total <= zone) {
                 return Err(GeomError::Station {
