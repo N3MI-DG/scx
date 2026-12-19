@@ -269,6 +269,36 @@ fn a_cylinder_wall_beyond_its_height_is_bounded_not_proved() {
     assert!(!n.exact);
 }
 
+/// t2 zzFW: the least over several members is exact only where no member with an upper bound
+/// only can be nearer. Above a cylinder's rim, the top's boundary distance is a plane's (exact
+/// for the top alone), but the wall's is a bound and its box comes as near: not exact.
+#[test]
+fn the_least_of_several_members_is_exact_only_where_no_bound_can_be_nearer() {
+    let m = cylinder(&Frame::WORLD, mm(3.0), mm(7.0), &doc()).unwrap();
+    let stop = Stop::new();
+    let at = pt(0.0, 20.0, 10.0);
+    let top = closest_to_point(&m.body, &[m.faces.top], &[], at, &mut b(), &stop)
+        .unwrap()
+        .unwrap();
+    assert!(top.exact, "{top:?}");
+    let all: Vec<FaceId> = m.body.faces().map(scx_brep::Face::id).collect();
+    let n = closest_to_point(&m.body, &all, &[], at, &mut b(), &stop)
+        .unwrap()
+        .unwrap();
+    assert!(
+        near(n.distance.mm(), (17.0_f64 * 17.0 + 9.0).sqrt()),
+        "{n:?}"
+    );
+    assert!(!n.exact, "{n:?}");
+    // Planes only: every member exact, so the least is.
+    let (body, _) = the_block();
+    let all: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    let n = closest_to_point(&body, &all, &[], pt(15.0, 2.0, 9.0), &mut b(), &stop)
+        .unwrap()
+        .unwrap();
+    assert!(n.exact, "{n:?}");
+}
+
 #[test]
 fn a_line_meets_a_face_where_the_geometry_says() {
     let (body, faces) = the_block();

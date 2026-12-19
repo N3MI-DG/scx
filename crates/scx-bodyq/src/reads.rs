@@ -609,10 +609,13 @@ pub struct Nearest {
     pub point: Point3,
     /// Its distance from the point.
     pub distance: Length,
-    /// Whether `distance` is the least over the whole member: always for an edge and for a
-    /// face whose foot is inside it or that is a plane; a face of another kind whose foot
-    /// lies outside it gives its boundary's nearest point, an upper bound (the member may
-    /// have a nearer interior point at another local minimum of the distance).
+    /// Whether `distance` is the least over every member asked for, not only over `member`. A
+    /// member's own distance is exact for an edge and for a face whose foot is inside it or
+    /// that is a plane; a face of another kind whose foot lies outside it gives its boundary's
+    /// nearest point, an upper bound (it may have a nearer interior point at another local
+    /// minimum of the distance). So the least is exact only where its member's is and every
+    /// member with an upper bound only is proved no nearer by its box (t2 zzFW: an exact 3
+    /// from a plane is not the body's distance while a trimmed face's 7.2 may really be 1).
     pub exact: bool,
 }
 
@@ -639,6 +642,8 @@ pub fn closest_to_point(
         edges.iter().copied().collect(),
     );
     let mut best: Option<Nearest> = None;
+    // (the boxes of the members whose own distance is an upper bound only)
+    let mut open: Vec<Option<Extent3d>> = Vec::new();
     let mut keep = |c: Nearest| {
         if best.is_none_or(|b| c.distance.mm() < b.distance.mm()) {
             best = Some(c);
@@ -678,16 +683,40 @@ pub fn closest_to_point(
                 near = Some((q, d));
             }
         }
+        let exact = foot.side.is_some() && matches!(f.surface(), Surface::Plane(_));
+        if !exact {
+            open.push(f.bounding_box());
+        }
         if let Some((point, d)) = near {
             keep(Nearest {
                 member: Entity::Face(id),
                 point,
                 distance: Length::from_mm(d),
-                exact: foot.side.is_some() && matches!(f.surface(), Surface::Plane(_)),
+                exact,
             });
         }
     }
+    if let Some(b) = &mut best {
+        // A member with an upper bound only is no nearer than the least where its box is
+        // farther (the box holds the face; its distance is rounded, so by a margin).
+        let least = b.distance.mm();
+        b.exact &= open.iter().all(|bx| {
+            bx.is_some_and(|bx| box_gap(bx, p) * (1.0 - scx_num::certified::gamma(8)) > least)
+        });
+    }
     Ok(best)
+}
+
+/// The distance from `p` to box `bx`; none inside it.
+fn box_gap(bx: Extent3d, p: Point3) -> f64 {
+    let (lo, hi) = (bx.min(), bx.max());
+    let out = |v: f64, a: f64, b: f64| (a - v).max(v - b).max(0.0);
+    Vec3::new(
+        out(p.x, lo.x, hi.x),
+        out(p.y, lo.y, hi.y),
+        out(p.z, lo.z, hi.z),
+    )
+    .length()
 }
 
 /// [`closest_to_point`] of each of `points` against the faces `faces`, in order (the pin's

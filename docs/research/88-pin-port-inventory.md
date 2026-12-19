@@ -140064,3 +140064,35 @@ one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
 - sampled: none (the proof is by hulls; the raises are a guide the caller proves). retries: none. slow-downs: none
   (no existing caller). pin-shape: the pin's search (coarse look, lowest places, full look, shadow, side), its look
   accounting and its exchange method for the raises.
+
+## PF5753 slice 4b review 3 as built (12-19, area-forms-clear-trim-1): the whole box is admitted before it is cut (t2 zzFV)
+
+- `Surface::pieces_about` checks the whole uv box against the image the converter would make of it before any break
+  is enumerated: `to_nurbs::admit(axis, extent, reach)` is the check `Dir::new` makes (now split out), and each
+  analytic kind gives its directions' reaches once (`Cylinder::reaches`, with the coordinate-scale slack of PF3011;
+  `Cone::reaches`, the apex side; `Plane::REACHES`, `Sphere::REACHES`, `Torus::REACHES`), read by both `to_nurbs`
+  and `pieces_about`. A box of several turns (t2: a torus over [0, 2]^2 gave 64 pieces, and [0, 1024]^2 would make
+  16.7M patches before the next poll) is declined whole, as before the zzFR cuts; admitted boxes keep the strict
+  interior cuts.
+- Tests: `a_box_the_converter_refuses_has_no_pieces` (t2's torus, a torus 1024 turns long in v, a cylinder's turn and
+  a half, a cone across its apex), `a_far_single_turn_is_admitted_with_the_converters_slack` (a far cylinder's turn
+  run past by its coordinates' rounding: admitted, five pieces); the sliver tests stand.
+- For PF5826 (the drilled rod's hole wall, a uv box of 1.5 turns): the refusal stands by this check; any multi-turn
+  coverage is to be an explicit bounded policy on the pin's route.
+- sampled: none. retries: none. slow-downs: none (a check before the cuts).
+
+## PF5753 slice 5 review as built (12-19, area-forms-clear-trim-1): a bound is not the body's distance (t2 zzFW)
+
+- `scx_bodyq::closest_to_point`'s `Nearest::exact` is now over every member asked for: the least is exact only where
+  its member's distance is and every member whose own distance is an upper bound only (a curved face whose foot is
+  off it) is proved no nearer by its box (`box_gap`, rounded down). t2's case: the bottom's exact 3 against a NURBS
+  top whose boundary bound is 7.2 while it is really 1 away: no longer exact. `closest_to_points` reads it per
+  point. The one other reader, `scx-boolean` interference's `clearance`, asks one face at a time: unchanged.
+- `clearance`'s `measured`: a distance that is not exact stays on the side asked for (an upper bound of the value
+  there); on the other side it counts 0, the most the value can be where the classification puts the place, so the
+  side alone breaks a request that allows no depth and a depth is never shown. `Clearance::least` documents it.
+- Test: `an_exact_face_does_not_break_a_place_a_bounded_face_may_be_nearer` (t2's block with the NURBS top, its knots
+  and net; panel(0.1, 2, 0), error 0, offset 0, tolerance 2: not Broken, least never below -1.01);
+  `the_least_of_several_members_is_exact_only_where_no_bound_can_be_nearer` (scx-bodyq).
+- sampled: none. retries: none. slow-downs: one box distance per inexact face per point (no existing caller of the
+  clearance).

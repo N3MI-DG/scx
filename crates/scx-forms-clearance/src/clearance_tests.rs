@@ -717,3 +717,57 @@ fn a_cage_creased_twice_at_one_place_is_refused() {
     vertex.corners = vec![corner(12, 2.0), corner(12, 0.0)];
     refused(&vertex, looks);
 }
+
+/// t2's repro (zzFW): a block whose top is a NURBS surface that dips to (0, 0, 1) over the face
+/// and runs on, outside it, down near the origin. From the origin the top's distance is a
+/// boundary point's, 7.2, an upper bound only (its true distance is 1); the bottom's 3 is exact
+/// for the bottom alone, not for the body. A panel at the origin, every point within 1.003 of
+/// the top's middle, asked to keep offset 0 within 2: never Broken, and the least never shows
+/// the -3 a plane alone gives.
+#[test]
+fn an_exact_face_does_not_break_a_place_a_bounded_face_may_be_nearer() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use std::sync::Arc;
+    let made = block(&at(v(-4.0, -4.0, -3.0)), [8.0, 8.0, 9.0].map(mm), &doc()).unwrap();
+    let rows: [(f64, [f64; 3]); 6] = [
+        (-4.0, [6.0, 6.0, 6.0]),
+        (0.0, [6.0, -14.0, 6.0]),
+        (4.5, [6.0, 8.5, 6.0]),
+        (5.5, [0.1, 0.1, 0.1]),
+        (4.0, [0.1, 0.1, 0.1]),
+        (0.0, [0.1, 0.1, 0.1]),
+    ];
+    let points: Vec<[f64; 3]> = rows
+        .iter()
+        .flat_map(|&(x, zs)| {
+            [-4.0, 0.0, 4.0]
+                .into_iter()
+                .zip(zs)
+                .map(move |(y, z)| [x, y, z])
+        })
+        .collect();
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 8.0, 9.0, 10.0, 11.0, 11.0, 11.0]).unwrap();
+    let w = KnotVector::new(2, vec![0.0, 0.0, 0.0, 8.0, 8.0, 8.0]).unwrap();
+    let top = NurbsSurface::new(u, w, Net::new(6, 3, points).unwrap(), None).unwrap();
+    let mut draft = made.body.into_draft();
+    draft.face_mut(made.faces.top).unwrap().surface = scx_surface::Surface::Nurbs(Arc::new(top));
+    let body = draft.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+    let form = panel(0.1, 2, 0.0);
+    let faces: Vec<usize> = (0..form.cage.faces.len()).collect();
+    let stop = Stop::new();
+    let found = clearance(
+        &body,
+        (&form.cage, 0.0),
+        &faces,
+        Want {
+            offset: 0.0,
+            tolerance: 2.0,
+        },
+        &mut { MAX_LOOKS },
+        &stop,
+    )
+    .unwrap();
+    assert_ne!(found.answer, Answer::Broken, "{found:?}");
+    assert!(found.least.is_none_or(|(d, _)| d > -1.01), "{found:?}");
+}

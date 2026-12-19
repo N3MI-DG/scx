@@ -111,7 +111,11 @@ pub struct Clearance {
     pub answer: Answer,
     /// Of the places measured the one that keeps it least: its signed distance from the material
     /// and where it is. The surface may be a little lower between the places measured; what
-    /// holds for all of it is the answer.
+    /// holds for all of it is the answer. Where the body gives a distance only as an upper bound
+    /// (a curved face's boundary point, its foot being off it) the value is an upper bound of
+    /// the place's value on the side asked for: the bound itself on that side, and 0 on the
+    /// other, where the place is known to be but not how deep. So a place is never shown lower
+    /// than it is, and a Broken from it is sound (t2 zzFW).
     pub least: Option<(f64, Point3)>,
     /// How many cells of the surface were compared with the body.
     pub cells: usize,
@@ -581,9 +585,11 @@ impl<'a> Work<'a> {
 
     /// `points` (about the origin) measured on the body itself: each one's signed distance from
     /// the material; `None` where the body gives no answer. A distance that is only an upper
-    /// bound (the nearest point of a curved face's boundary, its foot being off it) is taken on
-    /// the side asked for, where it can only make the place look farther, and is `None` on the
-    /// other.
+    /// bound over the whole body (a curved face's boundary point, its foot being off it, or the
+    /// least of the faces while such a face may be nearer: [`closest_to_points`]'s `exact`) is
+    /// taken on the side asked for, where it can only make the place look farther; on the other
+    /// side it is no bound of the depth, and the place counts 0, the most it can be there: the
+    /// side alone breaks a request that allows no depth (t2 zzFW).
     fn measured(&mut self, points: &[Vec3]) -> Result<Vec<Option<f64>>, ClearanceError> {
         let faces: Vec<FaceId> = self.body.faces().map(scx_brep::Face::id).collect();
         let at: Vec<Point3> = points.iter().map(|&p| self.target.origin + p).collect();
@@ -611,8 +617,8 @@ impl<'a> Work<'a> {
                 None => None,
             };
             // (an upper bound of the distance is an upper bound of the value on the side asked
-            // for only where the place is on that side)
-            out.push(signed.filter(|&d| exact || side * d >= 0.0));
+            // for only where the place is on that side; on the other the value is below 0)
+            out.push(signed.map(|d| if exact || side * d >= 0.0 { d } else { 0.0 }));
         }
         Ok(out)
     }
