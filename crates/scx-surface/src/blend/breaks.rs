@@ -141,7 +141,7 @@ pub(super) fn on_a_crease(blend: &Blend, x: [f64; 4]) -> bool {
 
 /// The first crease of its support ([`creases`]) a foot of `x` stands within the pin's
 /// margin of ([`super::station::on_knot`]) without its coordinate being that knot, and the
-/// enclosure `enclosed` of the exact feet ([`super::station::feet_enclosed`]) does not tell
+/// enclosure `enclosed` of the exact feet's offsets from `x` ([`super::station::feet_enclosed`]) does not tell
 /// the foot from: `(unknown, knot, support)`. `None` where every such crease is told apart
 /// (the box proved to hold the exact foot leaves it out) or there is none. The margin alone,
 /// in parameters, does not tell a knot from the foot: it grows with the coordinate's
@@ -157,10 +157,12 @@ pub(super) fn untold(
 ) -> Option<(usize, f64, usize)> {
     creases(blend).iter().enumerate().find_map(|(i, (s, ks))| {
         let a = at(x, i);
+        // the knot's offset from the foot's coordinate against the exact foot's
         let told = |k: f64| {
-            enclosed
-                .and_then(|e| e.get(i).copied())
-                .is_some_and(|e| k < e.lo || k > e.hi)
+            enclosed.and_then(|e| e.get(i).copied()).is_some_and(|e| {
+                let off = Ivl::from(k) - Ivl::from(a);
+                off.hi < e.lo || off.lo > e.hi
+            })
         };
         ks.iter()
             .copied()

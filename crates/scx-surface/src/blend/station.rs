@@ -5,7 +5,7 @@ use core::convert::Infallible;
 use std::sync::OnceLock;
 
 use scx_algo::krawczyk::{
-    Invert, KRAWCZYK_STEPS, Settle, contraction, k_operator, krawczyk_region, newton,
+    Invert, KRAWCZYK_STEPS, Settle, contraction, krawczyk_region, newton,
     newton_until, plus_c_times, scaled_contraction, start_minus_y,
 };
 use scx_num::interval::{Ivl, round_down, round_up};
@@ -1022,64 +1022,51 @@ pub(super) fn over_met_on(
     })
 }
 
-/// A box proved to hold the exact feet of the station at `t` near Newton's feet `x`, as tight
-/// as the system's evaluation allows: Krawczyk's test ([`k_operator`]) about `x`, each
-/// support's patch homed at `x`, on the box of radii twice Newton's step from `x` (the
-/// system's value at `x` enclosed, so its residual and its evaluation's rounding both) plus
-/// one unit in the last place of each coordinate, widened at most [`KRAWCZYK_STEPS`] times
-/// to twice the larger of a radius and `K`'s reach. [`over_met`]'s first box adds
-/// `1e-12 (1 + |x|)` to each radius, which at a coordinate of `5e5` is wider than a knot
-/// span a foot stands `2^-30` inside; this box tells such a foot from the knot (row PF5616,
-/// t2 1218zzDE). `None` where the test fails, or a box meets a NURBS support's knot line
-/// (the home piece's polynomial would be read past its end): the foot is then not told from
-/// that line.
+/// How far the exact feet of the station at `t` stand from Newton's feet `x`, proved: per
+/// unknown an interval holding `foot - x`. Krawczyk's test ([`plus_c_times`] on
+/// [`start_minus_y`]) in the feet's own offsets from `x`, each support's patch homed at `x`:
+/// the box `x + [-r, r]` with `r` twice Newton's step at `x` (the system's value there
+/// enclosed, so its residual and its evaluation's rounding both), widened at most
+/// [`KRAWCZYK_STEPS`] times to twice the larger of a radius and `K`'s reach. The offsets
+/// are never added back to `x`: a coordinate of `5e5` rounds each sum to `2^-34`, and the
+/// test then needs a box sixteen of those wide, more than a foot standing `2^-30` (eight
+/// units in its last place) inside a knot span (t2 1218zzDE, row PF5616), where the
+/// offsets tell it from the knot to the system's own accuracy. [`over_met`]'s first box,
+/// `1e-12 (1 + |x|)` wider, does not either. `None` where the test fails, or a box meets a
+/// NURBS support's knot line (the home piece's polynomial would be read past its end): the
+/// foot is then not told from that line.
 pub(super) fn feet_enclosed(blend: &Blend, t: f64, x: [f64; 4]) -> Option<[Ivl; 4]> {
     let value = system_over_on(blend, Ivl::from(t), Approach::Above, x, OFF_LINES)?;
-    let at = value(x.map(Ivl::from)).ok()??;
-    let c = point_columns(Some(&at))?.inverse_of_columns()?;
-    let f = at.f;
-    let mut radius: [f64; 4] = core::array::from_fn(|i| {
-        let row = c.get(i).copied().unwrap_or([f64::NAN; 4]);
-        let step = row
-            .iter()
-            .zip(&f)
-            .fold(Ivl::from(0.0), |s, (&r, &v)| s + Ivl::from(r) * v);
-        let m = x.get(i).copied().unwrap_or(f64::NAN).abs();
-        round_up(2.0 * step.mag() + (m.next_up() - m))
-    });
+    let here = value(x.map(Ivl::from)).ok()??;
+    let c = point_columns(Some(&here))?.inverse_of_columns()?;
+    // `-C f(x)`: Newton's step, enclosed
+    let step = start_minus_y([Ivl::from(0.0); 4], &c, &here.f);
+    if step.iter().all(|s| s.lo == 0.0 && s.hi == 0.0) {
+        // the system is exactly zero at `x`: the feet are `x`
+        return Some([Ivl::from(0.0); 4]);
+    }
+    let mut radius: [f64; 4] = core::array::from_fn(|i| round_up(2.0 * at_ivl(step, i).mag()));
     for _ in 0..KRAWCZYK_STEPS {
         if radius.iter().any(|r| !r.is_finite()) {
             return None;
         }
-        let y: [Ivl; 4] = core::array::from_fn(|i| {
-            let (m, r) = (x.get(i).copied().unwrap_or(f64::NAN), radius.get(i).copied().unwrap_or(f64::NAN));
-            Ivl::new(round_down(m - r), round_up(m + r))
-        });
-        let columns = value(y).ok()??.columns;
-        let rows: [[Ivl; 4]; 4] = core::array::from_fn(|r| {
-            core::array::from_fn(|k| {
-                columns
-                    .get(k)
-                    .and_then(|col| col.get(r))
-                    .copied()
-                    .unwrap_or(Ivl::from(f64::NAN))
-            })
-        });
+        let delta: [Ivl; 4] = radius.map(|r| Ivl::new(-r, r));
+        let y: [Ivl; 4] = core::array::from_fn(|i| Ivl::from(at(x, i)) + at_ivl(delta, i));
+        let rows = rows_of(&value(y).ok()??.columns);
         let (cm, _) = contraction(&c, &rows);
-        let k = k_operator(&x, &c, &f, &cm, &y);
-        if k.iter().zip(&y).all(|(a, b)| a.lo > b.lo && a.hi < b.hi) {
-            return Some(core::array::from_fn(|i| {
-                let (a, b) = (k.get(i).copied()?, y.get(i).copied()?);
-                Some(Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi)))
-            })
-            .map(|v: Option<Ivl>| v.unwrap_or(Ivl::from(f64::NAN))));
+        let k = plus_c_times(step, &cm, &delta);
+        if k.iter().zip(&radius).all(|(k, &r)| -r < k.lo && k.hi < r) {
+            return Some(k);
         }
-        for ((r, ki), &m) in radius.iter_mut().zip(&k).zip(&x) {
-            let reach = (ki.lo - m).abs().max((ki.hi - m).abs());
-            *r = round_up(2.0 * reach.max(*r));
+        for (r, ki) in radius.iter_mut().zip(&k) {
+            *r = round_up(2.0 * ki.mag().max(*r));
         }
     }
     None
+}
+
+fn at_ivl(v: [Ivl; 4], i: usize) -> Ivl {
+    v.get(i).copied().unwrap_or_else(Ivl::whole)
 }
 
 /// Where each foot of a station stands on a knot line of its NURBS support and which piece

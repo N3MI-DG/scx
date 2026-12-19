@@ -74,6 +74,17 @@ const PROBE: f64 = 1.0 / 1024.0;
 /// by ([`Blend::rail_knot_sampled`]).
 const SAMPLED_STEP: f64 = 1.0 / 1_048_576.0;
 
+/// The share of a foot's derivative along `t` the rounding of its samples may move it by
+/// before a side of a station is not read ([`Blend::feet_sides`], row PF5616, a decision
+/// for review).
+const UNRESOLVED: f64 = 0.5;
+
+/// A unit in the last place of `x`.
+fn ulp(x: f64) -> f64 {
+    let a = x.abs();
+    a.next_up() - a
+}
+
 /// Where across a span a sampled rail span solves the station it measures its deviation
 /// against ([`Blend::rail_span_sampled`]).
 const SAMPLED_AT: [f64; 3] = [0.25, 0.5, 0.75];
@@ -1583,20 +1594,38 @@ impl Blend {
             let far = near(tf, at)
                 .ok()
                 .filter(|f| h2 != h1 && breaks::crease_between(self, x, *f).is_none());
-            Ok(core::array::from_fn(|i| {
+            // per unknown, the derivative and the most the feet's rounding moves it: each
+            // sample's coordinate stands up to a unit in its last place off the exact foot
+            let read: [(f64, f64); 4] = core::array::from_fn(|i| {
                 let x0 = at4(x, i);
                 let d1 = at4(n, i) - x0;
+                let (e0, e1) = (ulp(x0), ulp(at4(n, i)));
                 match far {
                     // the three-point one-sided difference on steps `h1`, `h2`, from the
                     // samples' differences from the centre's, so a large common uv origin
                     // cancels before the weights are applied
                     Some(f) => {
                         let d2 = at4(f, i) - x0;
-                        (h2 * h2 * d1 - h1 * h1 * d2) / (h1 * h2 * (h2 - h1))
+                        let w = h1 * h2 * (h2 - h1);
+                        let e2 = ulp(at4(f, i));
+                        let err = (h2 * h2 * e1 + h1 * h1 * e2 + (h2 * h2 - h1 * h1).abs() * e0)
+                            / w.abs();
+                        ((h2 * h2 * d1 - h1 * h1 * d2) / w, err)
                     }
-                    None => d1 / h1,
+                    None => (d1 / h1, (e0 + e1) / h1.abs()),
                 }
-            }))
+            });
+            // a derivative the rounding of a foot's samples does not resolve is not read
+            // (t2 1218zzDE: at a uv origin of `2^36` a step a crease bounds moves `u` by two
+            // units in its last place, and the side read `0.59` or `1.27` where it is `1`)
+            let scale = read.iter().fold(0.0_f64, |m, (d, _)| m.max(d.abs()));
+            if let Some(i) = read.iter().position(|&(_, e)| !(e <= UNRESOLVED * scale)) {
+                return Err(StationError::SideOffPiece {
+                    t,
+                    support: Some(i / 2),
+                });
+            }
+            Ok(read.map(|(d, _)| d))
         };
         // the two sides agree where the feet stand on no crease and the spine turns smoothly
         let agree = || self.feet_turn_smoothly(t) && !breaks::on_a_crease(self, x);
