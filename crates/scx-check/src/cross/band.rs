@@ -390,10 +390,36 @@
 //! definition instead, whose points are the face's: no pad, and every enclosure the proof
 //! reads (speeds, partials, boxes, images) is the face's own. Its asks still read the net;
 //! the band's proof is of the face's points, which is all the asks' cut needs. Only where
-//! the two pads alone leave no band ([`pads_leave_no_band`]): elsewhere the net's tighter
-//! enclosures prove more (a drafted wall's net within 1e-6 proves its smooth joints' bands,
-//! its definition's wider partials none, which left the pairs refused). Decided from the
-//! pads and the surfaces before anything is asked (`cross`, `pair`).
+//! the two pads alone are predicted to leave no band ([`pads_leave_no_band`]): elsewhere
+//! the net's tighter enclosures prove more (a drafted wall's net within 1e-6 proves its
+//! smooth joints' bands, its definition's wider partials none, which left the pairs
+//! refused). Decided from the pads and the surfaces before anything is asked (`cross`,
+//! `pair`).
+//!
+//! **Sharp creases** (row `PF5874`). [`pads_leave_no_band`] predicts, from the pads alone,
+//! when the individual estimate through an edge (Cramer's, each side on its own) consumes
+//! the allowance; it is an estimate of what the nets can prove, not a bound on it. The
+//! least bound above is a right angle's. With the partials across projected square to the
+//! edge `theta < pi / 2` apart, `det` is `|tau| |alpha| |beta| sin theta`, so Cramer's rule's
+//! estimate of `|s| |alpha|` is at least `e / sin theta`, and the same angle limits how well
+//! a separating direction bounds either side on its own; [`least_at`] grows the link's share
+//! `acc + acc'` by `1 / sin theta` there, and is [`least_of`] from a right angle up. The
+//! angle is the pair's sharpest crease as its midpoint readings see it ([`crate::parting`]
+//! of each shared edge, at its middle, as the fold is; a right angle where none is read): a
+//! midpoint need not see a varying crease's sharpest point, and the definition's leaving
+//! angle need not be the projected angle of the fitted partials about the tangent the proof
+//! uses. So the estimate only chooses, up front, which surface the band proof reads (the
+//! nets or the definitions, PF2461's route); it never discards a pair, and the proof's own
+//! enclosures still settle every cut. The nets can prove where the estimate says they
+//! cannot: the tie between the depths (module doc, "Both sides at once") or images measured
+//! against each other ([`Images::of`], whose link can be well under the pads' `acc + acc'`)
+//! both can (the counterexamples in the tests, review 1218zzIE); and a definition's wider
+//! enclosures can lose a proof the net would have found on another pair. Measured: a 6 x 6
+//! square tilted 0.5 under two turns up 40 (`scx-paths` `sc_b16_sweep`), its walls fitted
+//! within 1.4e-6, meets at corners where the twist carries them forward at 32 degrees; on
+//! the nets no count to 512 proved the band (a link of 4.0e-6, a side's 2.6e-6), the pair
+//! was asked whole along the joint and refused at the start corner. On the definitions the
+//! link is 1.8e-6 and the band proves at 512 pieces.
 //!
 //! **Framed sweeps** (row `PF2580`). A chain swept by a twist, an end scale or an upright
 //! direction (`scx-make` `sweep_open`, the bent chain round the quarter turn) has walls
@@ -2092,13 +2118,29 @@ fn padded(x: f64, pad: f64) -> f64 {
     }
 }
 
-/// Whether a procedural pair's nets' pads leave no band on their own (module doc,
-/// "Procedural definitions"): each side's accuracy on its net holds twice its pad, so the
-/// least bound a band through an edge holds is at least [`least_of`] the two, whatever the
-/// faces' recorded accuracies.
-pub(super) fn pads_leave_no_band([pad_a, pad_b]: [f64; 2], allowed: f64) -> bool {
+/// Whether a procedural pair's nets' pads are predicted to leave no band on their own
+/// (module doc, "Procedural definitions", "Sharp creases"): each side's accuracy on its net
+/// holds twice its pad, and [`least_at`] the two at the pair's sharpest crease `theta` as
+/// read (the least [`crate::parting`] of its shared edges at their middles) reaches the
+/// allowance, whatever the faces' recorded accuracies. A prediction of when the individual
+/// through-edge estimate consumes the allowance, not a bound: it chooses which surface the
+/// band proof reads, and the proof settles every cut.
+pub(super) fn pads_leave_no_band([pad_a, pad_b]: [f64; 2], allowed: f64, theta: f64) -> bool {
     let twice = |p: f64| (Ivl::from(2.0) * Ivl::from(p)).lo;
-    (pad_a > 0.0 || pad_b > 0.0) && least_of(twice(pad_a), twice(pad_b)) >= allowed
+    (pad_a > 0.0 || pad_b > 0.0) && least_at(twice(pad_a), twice(pad_b), theta) >= allowed
+}
+
+/// [`least_of`] at a crease whose faces leave the edge `theta` apart (module doc, "Sharp
+/// creases"): the link's share `acc + acc'` over `sin theta` below a right angle, rounded
+/// down; [`least_of`] itself from a right angle up. The individual through-edge estimate,
+/// not a least bound: the tie between the depths or a measured link can prove under it.
+fn least_at(a: f64, b: f64, theta: f64) -> f64 {
+    let sin = fmath::sin(theta.clamp(0.0, core::f64::consts::FRAC_PI_2));
+    if sin >= 1.0 {
+        return least_of(a, b);
+    }
+    let up = 1.0 + 16.0 * f64::EPSILON;
+    (Ivl::from(a.min(b)) + (Ivl::from(a) + Ivl::from(b)) / Ivl::from(sin * up)).lo
 }
 
 /// The least bound a band through an edge holds, `2 acc + acc'` for the sides' accuracies
@@ -4822,5 +4864,124 @@ mod tests {
             panic!("past the knot")
         };
         assert!(!split && none == 0.0);
+    }
+
+    /// PF5874 (module doc, "Sharp creases"): the pads' estimate is a right angle's from a
+    /// right angle up, and grows by `1 / sin theta` in the link below it. The tilted square's
+    /// walls under two turns, padded 1.443e-6 and 1.427e-6, are predicted to leave a band at
+    /// their right-angled corners (82 degrees) and none at the 32-degree ones, where the
+    /// bands read the definitions.
+    #[test]
+    fn a_sharp_crease_leaves_the_pads_less_room() {
+        let (a, b) = (2.0e-6, 3.0e-6);
+        for theta in [core::f64::consts::FRAC_PI_2, 2.0, core::f64::consts::PI] {
+            assert_eq!(least_at(a, b, theta), least_of(a, b));
+        }
+        let at = least_at(a, b, core::f64::consts::FRAC_PI_6);
+        assert!((at - (a + 2.0 * (a + b))).abs() <= 1e-18, "{at:e}");
+        assert!(least_at(a, b, 1.0) > least_of(a, b));
+        let pads = [1.443e-6, 1.427e-6];
+        assert!(!pads_leave_no_band(pads, 1e-5, 1.4367));
+        assert!(pads_leave_no_band(pads, 1e-5, 0.5635));
+        assert!(!pads_leave_no_band([0.0, 0.0], 1e-5, 0.1));
+    }
+
+    /// PF5874's estimate is not a bound the nets cannot prove under (review 1218zzIE): two
+    /// planar nets along `x` over `[0, 28 pi]`, `a` below `v = 0` (normal `+z`) and `b` above
+    /// it (normal `(0, -sin theta, -cos theta)`), leaving the edge `theta` apart, each side's
+    /// accuracy twice its pad, eight even pieces, allowance 1e-5. Both pads' [`least_at`] pass
+    /// the allowance, so [`pads_leave_no_band`] has the bands read the definitions; yet at 60
+    /// degrees the tie between the depths (module doc, "Both sides at once") proves the band
+    /// through the edge, and at the walls' 0.5635 the images measured against each other
+    /// ([`Images::of`], a link of about 2.87e-6, not the 5.74e-6 assumed) prove it.
+    #[test]
+    fn a_sharp_creases_pads_estimate_is_not_a_bound_on_the_nets() {
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::Vec2;
+        use scx_num::vector3d::Point3;
+        let allowed = 1e-5;
+        let length = 28.0 * core::f64::consts::PI;
+        let span = (0.0, length);
+        let edge = Curve::Line(
+            scx_curve::Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X)
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        let pcurve = Curve2::Line(
+            scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        let boxes = [(-1.0, 0.0), (0.0, 1.0)].map(|(lo, hi)| {
+            Extent2d::from_bounds(0.0, lo, length, hi).unwrap_or_else(|| unreachable!())
+        });
+        let net = |normal: Vec3, bx: &Extent2d| {
+            let plane = scx_surface::Plane::new(
+                Frame::new(Point3::new(0.0, 0.0, 0.0), normal, Vec3::X)
+                    .unwrap_or_else(|| unreachable!()),
+            );
+            Surface::Nurbs(plane.to_nurbs(bx).unwrap_or_else(|_| unreachable!()).into())
+        };
+        for (theta, pads, by_edge) in [
+            (core::f64::consts::FRAC_PI_3, [1.55e-6, 1.55e-6], true),
+            (0.5635, [1.443e-6, 1.427e-6], false),
+        ] {
+            assert!(pads_leave_no_band(pads, allowed, theta), "{theta}");
+            let (s, c) = (fmath::sin(theta), fmath::cos(theta));
+            let surfaces = [
+                net(Vec3::Z, &boxes[0]),
+                net(Vec3::new(0.0, -s, -c), &boxes[1]),
+            ];
+            let side = |k: usize| {
+                let band = Band {
+                    across: 1,
+                    high: k == 0,
+                    side: 0.0,
+                    width: 0.05,
+                    along: None,
+                };
+                Side {
+                    acc: 2.0 * pads[k],
+                    pad: pads[k],
+                    ends: (&[], boxes[k]),
+                    kind: Kind::Side {
+                        surface: &surfaces[k],
+                        pcurve: &pcurve,
+                        band,
+                        uv: band.whole(boxes[k]).unwrap_or_else(|| unreachable!()),
+                        off: 0.0,
+                        speeds: OnceCell::new(),
+                    },
+                }
+            };
+            let sides = [side(0), side(1)];
+            let at = |via: Option<&Images<'_>>, budget: &mut Budget| {
+                proved(
+                    &edge,
+                    via,
+                    span,
+                    false,
+                    &sides,
+                    Cut::even(8),
+                    allowed,
+                    false,
+                    None,
+                    &mut KeptBoxes::default(),
+                    budget,
+                )
+                .unwrap_or_else(|| unreachable!())
+            };
+            let mut budget = Budget::unlimited();
+            assert_eq!(
+                matches!(at(None, &mut budget), Verdict::Proved(..)),
+                by_edge,
+                "{theta}"
+            );
+            let via = Images::of(&sides[0], &sides[1], span, false, allowed, &mut budget)
+                .unwrap_or_else(|| unreachable!());
+            assert!(
+                matches!(at(Some(&via), &mut budget), Verdict::Proved(..)),
+                "{theta} {:e}",
+                via.gap
+            );
+        }
     }
 }
