@@ -11,7 +11,7 @@
 //! scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA  the pin's recorded answers at every
 //!                                                             test point, rebuilt (PF5896)
 //! scx-lab-pin points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx]
-//!                        [--signature S] [--mode M] [--pin SHA]   a new test point, its
+//!                        [--signature S] [--mode M] [--known] [--pin SHA]   a new test point, its
 //!                                                             expectation what scx does
 //! ```
 //!
@@ -178,6 +178,7 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
     let text = std::fs::read_to_string(file).ok();
     let (mut sha, mut note, mut row, mut signature) = (None, None, None, None);
     let mut mode = Mode::Sample;
+    let mut known = false;
     let mut name = None;
     let mut values = Point::new();
     let mut it = args.iter();
@@ -185,6 +186,7 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
         let mut value = |what: &str| it.next().cloned().ok_or_else(|| format!("{what}: a value"));
         match a.as_str() {
             "--pin" => sha = Some(value("--pin")?),
+            "--known" => known = true,
             "--note" => note = Some(value("--note")?),
             "--row" => row = Some(value("--row")?),
             "--signature" => signature = Some(value("--signature")?),
@@ -242,6 +244,7 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
                 signature.as_deref(),
                 mode,
                 &values,
+                known,
             )?;
             std::fs::write(file, parsed.to_text()).map_err(|e| format!("{file}: {e}"))?;
             println!("added {} (expect {})", p.name, p.expect.word());

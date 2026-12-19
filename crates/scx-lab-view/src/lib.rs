@@ -15,6 +15,7 @@ pub mod editor;
 pub mod job;
 pub mod link;
 pub mod pin;
+pub mod points;
 pub mod render;
 pub mod scene;
 pub mod sched;
@@ -45,6 +46,24 @@ pub fn offered() -> Vec<Offered> {
     {
         cases().iter().map(|&(n, s)| (n.into(), s.into())).collect()
     }
+}
+
+/// Each case's test points file text, by the case's name (PF5896): the bundled ones
+/// ([`POINTS`]), natively the `.points` files of a cases folder replacing them, or a server's.
+pub type PointsText = std::collections::BTreeMap<String, std::sync::Arc<str>>;
+
+/// The bundled test points, with a cases folder's natively (as [`cases`]).
+#[must_use]
+pub fn bundled_points() -> PointsText {
+    let mut out: PointsText = POINTS
+        .iter()
+        .map(|&(n, t)| (n.to_string(), t.into()))
+        .collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    for (name, text) in folder_files("points") {
+        out.insert(name, text.into());
+    }
+    out
 }
 
 /// The largest case script read from a cases folder.
@@ -83,6 +102,12 @@ pub fn cases() -> &'static [(&'static str, &'static str)] {
 /// The scripts of the cases folder ([`editor::user_dir`]), if there is one, by name.
 #[cfg(not(target_arch = "wasm32"))]
 fn folder_cases() -> Vec<(String, String)> {
+    folder_files("rhai")
+}
+
+/// The files of the cases folder with extension `ext`, by plain name: at most 1 MiB each.
+#[cfg(not(target_arch = "wasm32"))]
+fn folder_files(ext: &str) -> Vec<(String, String)> {
     let Some(entries) = editor::user_dir().and_then(|d| std::fs::read_dir(d).ok()) else {
         return Vec::new();
     };
@@ -94,8 +119,7 @@ fn folder_cases() -> Vec<(String, String)> {
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
             .map(str::to_string);
         let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MOST);
-        if let (true, true, Some(name)) =
-            (path.extension().is_some_and(|e| e == "rhai"), small, name)
+        if let (true, true, Some(name)) = (path.extension().is_some_and(|e| e == ext), small, name)
             && let Ok(source) = std::fs::read_to_string(&path)
         {
             out.push((name, source));

@@ -14,6 +14,7 @@ use crate::camera::Camera;
 use crate::display::{self, DisplayMode, View};
 use crate::job::{Done, Request, Runner, Shown};
 use crate::pin::{Pairing, PinDone, PinRunner, Side};
+use crate::points::{self, Points};
 use crate::render::{self, Geometry};
 use crate::scene::Scene;
 use crate::sched::{Action, Event, Sched};
@@ -64,7 +65,10 @@ struct Remote {
 
 /// A connection's end: the server, and its cases or why there are none.
 #[cfg(not(target_arch = "wasm32"))]
-type Connected = (String, Result<Vec<crate::Offered>, String>);
+type Connected = (
+    String,
+    Result<(Vec<crate::Offered>, crate::PointsText), String>,
+);
 
 /// The viewer.
 #[allow(clippy::struct_excessive_bools)] // independent switches of the view
@@ -80,6 +84,10 @@ pub struct App {
     /// not the one offered.
     editor: crate::editor::Editor,
     running: Option<Arc<str>>,
+    /// Each case's test points file text, by case name (PF5896), and the current case's
+    /// points: picked to set every parameter, left by any edit.
+    test_points_text: crate::PointsText,
+    test_points: Points,
     #[cfg(not(target_arch = "wasm32"))]
     remote: Remote,
     case: usize,
@@ -177,6 +185,8 @@ impl App {
                 .collect(),
             editor: crate::editor::Editor::default(),
             running: None,
+            test_points_text: crate::bundled_points(),
+            test_points: Points::default(),
             #[cfg(not(target_arch = "wasm32"))]
             remote: Remote {
                 text: crate::server::default_server().unwrap_or_default(),
@@ -257,6 +267,12 @@ impl App {
             self.editor.show(name, source);
         }
         let source = self.list.get(i).map(|c| c.1.clone());
+        self.test_points = Points::load(
+            self.list
+                .get(i)
+                .and_then(|c| self.test_points_text.get(&*c.0))
+                .map(|t| &**t),
+        );
         match load(source.as_deref().unwrap_or(""), &Point::new()) {
             Ok(c) => {
                 self.point = defaults(&c.params);
@@ -697,9 +713,10 @@ impl App {
     /// Offers `list` as the cases (a server's, or the local ones), keeping the case shown
     /// where the new list has one of its name.
     #[cfg(not(target_arch = "wasm32"))]
-    fn offer(&mut self, list: Vec<crate::Offered>) {
+    fn offer(&mut self, list: Vec<crate::Offered>, points: crate::PointsText) {
         let name = self.list.get(self.case).map(|c| c.0.clone());
         self.list = list;
+        self.test_points_text = points;
         let i = name
             .and_then(|n| self.list.iter().position(|(c, _)| *c == n))
             .unwrap_or(0);
@@ -723,11 +740,11 @@ impl App {
             Ok((root, got)) => {
                 self.remote.connecting = None;
                 match got {
-                    Ok(list) => {
+                    Ok((list, points)) => {
                         crate::server::set_connected(Some(root.clone()));
                         self.remote.connected = Some(root);
                         self.comparable.clone_from(&list);
-                        self.offer(list);
+                        self.offer(list, points);
                     }
                     Err(why) => self.remote.note = why,
                 }
@@ -758,7 +775,7 @@ impl App {
                         .iter()
                         .map(|&(n, s)| (n.into(), s.into()))
                         .collect();
-                    self.offer(crate::offered());
+                    self.offer(crate::offered(), crate::bundled_points());
                 }
             }
         });
@@ -814,6 +831,8 @@ impl App {
         // a slider's value builds at once while dragged (row PF5901); a click, a choice or
         // the defaults are an edit the user has stopped at
         let (mut changed, mut held, mut released) = (false, false, false);
+        // picking a test point sets every parameter at once: a click, an edit stopped at
+        changed |= self.points_ui(ui);
         for p in &self.params {
             let Some(v) = self.point.get_mut(&p.name) else {
                 continue;
@@ -1001,6 +1020,76 @@ impl App {
             });
         }
         ui.separator();
+    }
+
+    /// The case's test points (PF5896): name, status and row of each; picking one sets every
+    /// parameter and the mode, and editing any of them leaves it ("custom"). Whether it was
+    /// picked is read from the values, so no edit path need forget it. True when a point was
+    /// picked (the parameters changed).
+    fn points_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        if let Some(e) = &self.test_points.error {
+            ui.colored_label(Color32::LIGHT_RED, e);
+        }
+        if self.test_points.list().is_empty() {
+            return false;
+        }
+        let current = self.test_points.current(&self.point, self.mode);
+        let mut pick = None;
+        egui::CollapsingHeader::new(RichText::new("test points").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(match current {
+                        Some(i) => format!(
+                            "point: {}",
+                            self.test_points.list().get(i).map_or("", |p| p.name.as_str())
+                        ),
+                        None => "custom".to_string(),
+                    })
+                    .small(),
+                );
+                for (i, p) in self.test_points.list().iter().enumerate() {
+                    let row = p
+                        .row
+                        .as_ref()
+                        .map_or_else(String::new, |r| format!(" [{r}]"));
+                    let label = format!("{}{row}: {}", p.name, points::status_text(p));
+                    if ui
+                        .selectable_label(current == Some(i), label)
+                        .on_hover_text(&p.note)
+                        .clicked()
+                    {
+                        pick = Some(i);
+                    }
+                }
+                if let Some(p) = current.and_then(|i| self.test_points.list().get(i)) {
+                    ui.label(RichText::new(&p.note).small());
+                    if let Some(sig) = &p.signature {
+                        ui.label(RichText::new(format!("signature {sig}")).small());
+                    }
+                    // the CI's judgement is of the Full check: say so when it is that
+                    match self.report.as_ref().filter(|(s, _)| *s == Scope::Full) {
+                        Some((_, r)) if !self.building => {
+                            ui.label(
+                                RichText::new(format!("now: {}", points::live_text(p, r))).small(),
+                            );
+                        }
+                        _ => {
+                            ui.label(RichText::new("Full check for its standing").small());
+                        }
+                    }
+                }
+            });
+        if let Some(i) = pick {
+            match self
+                .points
+                .pick(i, &self.params, &mut self.point, &mut self.mode)
+            {
+                Ok(()) => return true,
+                Err(e) => self.test_points.error = Some(e),
+            }
+        }
+        false
     }
 
     fn right(&mut self, ui: &mut egui::Ui) {

@@ -6,7 +6,8 @@
 //! written out), a name, a note, the row (`PFxxxx`) it stands for where it stands for a known
 //! bug, a cause signature (PF5894's, kept as an opaque token) and what is expected of it:
 //!
-//! - the pin's recorded answer ([`Answer`]: outcome, validity, volume, area, counts), taken at
+//! - the pin's recorded answer ([`Answer`]: outcome, validity, volume, area, counts as
+//!   information), taken at
 //!   the pin commit the file's `pin` line names and refreshed on a repin
 //!   (`scx-lab-pin points refresh`);
 //! - scx's expected outcome ([`Expect`]): it `match`es the pin; it is `ahead` (scx builds a
@@ -52,13 +53,16 @@ pub const VERSION: u32 = 1;
 pub const MOST_POINTS: usize = 256;
 const MOST_NOTE: usize = 400;
 
-/// The relative gap two volumes (or areas) may differ by and still be one answer. The kernels
-/// integrate to 1e-10 ([`crate::run`]); the pin writes its blend faces as NURBS fits, and the
-/// bodies of the lab's cases differ by about 1e-5 of the volume at the loosest (measured on
-/// `sphere_box_fillet`, PF5896). The allowance is a hundred times that, as small as keeps a
-/// point from failing on the pin's own fit and still fails a wrong blend, whose volume is off
-/// by a whole fraction of a fillet's section.
-pub const MEASURE_GAP: f64 = 1e-3;
+/// The relative gap two volumes (or two areas) may differ by and still be one answer: 1e-4.
+/// The kernels integrate to 1e-10 ([`crate::run`]) and the pin keeps its bodies to a
+/// tolerance of 1e-5 mm. Measured at the published cases' points (PF5896, pin 6b3886e7c2) the
+/// two agree on a volume to 1.6e-7 of it at the worst and on an area to 3.5e-5 (a small
+/// square box's corner round), most points to 1e-9; the allowance is three times the worst
+/// and still fails a missing or wrong blend, which moves a volume by 5e-4 of it
+/// (`sphere_box_fillet` with and without its round). Counts are not compared: the pin splits
+/// edges and faces its own way (13 faces against scx's 11 on the same body), a difference the
+/// bodies' comparison (`scx-lab-pin run`) reports; they are recorded for information.
+pub const MEASURE_GAP: f64 = 1e-4;
 
 /// One kernel's answer at a point: what a point's pin line and known-failure line record.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,7 +179,7 @@ impl Answer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Agreement {
     /// The same answer: both not made, both invalid, or both made and valid with the same
-    /// volume, area and counts.
+    /// volume and area (to [`MEASURE_GAP`]; counts are information).
     Match,
     /// scx made a valid body and the pin did not (not made, or invalid).
     Ahead,
@@ -222,14 +226,7 @@ pub fn agreement(scx: &Answer, pin: &Answer) -> Agreement {
                     }
                 }
             }
-            if scx.counts == pin.counts {
-                Agreement::Match
-            } else {
-                Agreement::Differ(format!(
-                    "faces, edges, vertices: scx {:?}, the pin {:?}",
-                    scx.counts, pin.counts
-                ))
-            }
+            Agreement::Match
         }
     }
 }
@@ -241,8 +238,9 @@ pub enum Expect {
     Match,
     /// scx builds a valid body where the pin does not (a pin bug).
     Ahead,
-    /// A known failure, owned by the point's row: scx's answer is this one (it does not
-    /// match the pin's).
+    /// A known failure, owned by the point's row: scx's answer is this one. It is a failure
+    /// against the truth, usually one the pin does not share; where the pin refuses too, it
+    /// is scx's refusal of what could be built (a beyond-pin row).
     Known(Answer),
 }
 
@@ -565,7 +563,16 @@ impl Status {
 ///
 /// The first thing wrong, in words.
 pub fn fits(case: &Case, values: &Point) -> Result<(), String> {
-    for p in &case.params {
+    fits_params(&case.params, values)
+}
+
+/// [`fits`] against a list of parameters (the viewer holds only these).
+///
+/// # Errors
+///
+/// The first thing wrong, in words.
+pub fn fits_params(params: &[crate::case::Param], values: &Point) -> Result<(), String> {
+    for p in params {
         match values.get(&p.name) {
             None => return Err(format!("parameter {} is not given", p.name)),
             Some(v) if !p.admits(v) => {
@@ -576,7 +583,7 @@ pub fn fits(case: &Case, values: &Point) -> Result<(), String> {
     }
     if let Some(k) = values
         .keys()
-        .find(|k| !case.params.iter().any(|p| &p.name == *k))
+        .find(|k| !params.iter().any(|p| &p.name == *k))
     {
         return Err(format!("the case has no parameter {k}"));
     }
@@ -626,11 +633,14 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
                 )),
         )),
         Expect::Known(was) => {
-            if !matches!(now, Agreement::Differ(_)) {
-                Status::Fixed(now)
-            } else if same_failure(answer, was) {
+            // the failure as recorded holds, whether or not the pin fails there too (a refusal
+            // the pin makes as well is still scx's failure to build the truth)
+            if same_failure(answer, was) {
                 Status::Holds
+            } else if answer.valid() && !matches!(now, Agreement::Differ(_)) {
+                Status::Fixed(now)
             } else {
+                // another failure (another refusal, another wrong body) is not a fix
                 Status::Regressed(format!(
                     "the known failure changed: was {}, now {} (rank {})",
                     describe(was),
@@ -651,7 +661,7 @@ fn describe(a: &Answer) -> String {
 }
 
 /// Whether `now` is the failure `was` records: the same outcome, rank and place, and the same
-/// measures where it made a body.
+/// volume and area where it made a body.
 fn same_failure(now: &Answer, was: &Answer) -> bool {
     let measure = |a: Option<f64>, b: Option<f64>| match (a, b) {
         (Some(a), Some(b)) => near(a, b),
@@ -663,7 +673,6 @@ fn same_failure(now: &Answer, was: &Answer) -> bool {
         && now.not_made == was.not_made
         && measure(now.volume, was.volume)
         && measure(now.area, was.area)
-        && now.counts == was.counts
 }
 
 /// One point's result.
@@ -734,8 +743,9 @@ pub fn report_line(c: &Checked) -> String {
 }
 
 /// A new point from the case at `values` (every parameter given or defaulted), with the pin's
-/// `pin` answer and scx's `answer`: its expectation is what they show, a known failure
-/// needing `row`.
+/// `pin` answer: its expectation is what scx's answer and the pin's show, a known failure
+/// needing `row`. With `known`, scx's answer is recorded as a known failure even where it is
+/// the pin's own (both refuse a case that can be built).
 ///
 /// # Errors
 ///
@@ -749,6 +759,7 @@ pub fn new_point(
     mode: Mode,
     values: &Point,
     pin: &Answer,
+    known: bool,
 ) -> Result<TestPoint, String> {
     if !plain(name) {
         return Err("a point's name is letters, digits and _, 1 to 64".to_string());
@@ -765,7 +776,11 @@ pub fn new_point(
         expect: Expect::Match,
     };
     let answer = scx_answer(source, &point)?;
+    if known && row.is_none() {
+        return Err("a known failure is owned by a row: --row PFxxxx".to_string());
+    }
     let expect = match agreement(&answer, pin) {
+        _ if known => Expect::Known(answer),
         Agreement::Match => Expect::Match,
         Agreement::Ahead => Expect::Ahead,
         Agreement::Differ(_) if row.is_some() => Expect::Known(answer),
@@ -919,17 +934,21 @@ mod tests {
         );
         // within the allowance, and beyond it
         assert_eq!(
-            super::agreement(&clean(312.5 * 1.0005), &clean(312.5)),
+            super::agreement(&clean(312.5 * 1.00005), &clean(312.5)),
             Agreement::Match
         );
         assert!(matches!(
-            super::agreement(&clean(312.5 * 1.01), &clean(312.5)),
+            super::agreement(&clean(312.5 * 1.001), &clean(312.5)),
             Agreement::Differ(_)
         ));
+        // counts are information: the pin splits faces and edges its own way
         let mut other = clean(312.5);
         other.counts = Some([7, 12, 8]);
+        assert_eq!(super::agreement(&other, &clean(312.5)), Agreement::Match);
+        let mut more_area = clean(312.5);
+        more_area.area = Some(100.5);
         assert!(matches!(
-            super::agreement(&other, &clean(312.5)),
+            super::agreement(&more_area, &clean(312.5)),
             Agreement::Differ(_)
         ));
         // neither made
@@ -973,5 +992,19 @@ mod tests {
         ));
         assert_eq!(judge(&k, &clean(10.0)), Status::Fixed(Agreement::Match));
         assert!(!judge(&k, &clean(10.0)).passes());
+        // a refusal the pin makes too is still a known failure; building it is ahead of the pin
+        let both = point(
+            refused(3, "TooLarge"),
+            Expect::Known(refused(3, "blend_via_setback")),
+        );
+        assert_eq!(
+            judge(&both, &refused(3, "blend_via_setback")),
+            Status::Holds
+        );
+        assert_eq!(judge(&both, &clean(1.0)), Status::Fixed(Agreement::Ahead));
+        assert!(matches!(
+            judge(&both, &refused(3, "other")),
+            Status::Regressed(_)
+        ));
     }
 }

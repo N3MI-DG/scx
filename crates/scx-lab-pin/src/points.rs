@@ -87,13 +87,16 @@ pub fn add(
     signature: Option<&str>,
     mode: Mode,
     values: &Point,
+    known: bool,
 ) -> Result<TestPoint, String> {
     if file.get(name).is_some() {
         return Err(format!("point {name} is already in the file"));
     }
     let case = scx_lab::load(source, values).map_err(|e| e.to_string())?;
     let pin = pin_answer(source, &case.point)?;
-    let p = new_point(source, name, note, row, signature, mode, values, &pin)?;
+    let p = new_point(
+        source, name, note, row, signature, mode, values, &pin, known,
+    )?;
     file.points.push(p.clone());
     Ok(p)
 }
