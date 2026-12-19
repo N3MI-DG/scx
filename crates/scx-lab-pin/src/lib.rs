@@ -558,7 +558,10 @@ fn sources_json(p: &PinRun, asks: Asks, scx_check: Option<&CheckAgreement>) -> J
         .with(
             "scx_check_of_pin",
             Json::obj()
-                .with("geometry", "solidcore, its SCBREP05 record opened in scx (Trust::Exact)")
+                .with(
+                    "geometry",
+                    "solidcore, its SCBREP05 record opened in scx (Trust::Exact)",
+                )
                 .with("check", view::CHECK_SCX)
                 .with("beside", view::CHECK_PIN)
                 .with("available", scx_check.is_some())

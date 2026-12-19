@@ -60,7 +60,7 @@ impl PinSource {
 pub const ONE_SIDE: [u8; 3] = [220, 30, 30];
 
 /// One face of the pin's body, by record position.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PinFace {
     /// The scx id it was opened as, where it was.
     pub id: Option<String>,
@@ -148,10 +148,18 @@ pub struct PinView {
 /// A surface kind the pin's record names, as the scenes keep it (the lab's names, which
 /// colour the faces).
 fn kind_name(kind: &str) -> &'static str {
-    ["plane", "cylinder", "cone", "sphere", "torus", "nurbs", "procedural"]
-        .into_iter()
-        .find(|k| *k == kind)
-        .unwrap_or("other")
+    [
+        "plane",
+        "cylinder",
+        "cone",
+        "sphere",
+        "torus",
+        "nurbs",
+        "procedural",
+    ]
+    .into_iter()
+    .find(|k| *k == kind)
+    .unwrap_or("other")
 }
 
 fn text(j: Option<&Json>) -> Option<String> {
@@ -170,8 +178,7 @@ fn point(j: &Json) -> Option<[f64; 3]> {
 }
 
 fn ids(j: Option<&Json>) -> Vec<Option<String>> {
-    j.map(Json::items)
-        .unwrap_or_default()
+    j.map_or(&[][..], Json::items)
         .iter()
         .map(|s| s.text().map(str::to_string))
         .collect()
@@ -195,23 +202,23 @@ fn provenance(j: Option<&Json>) -> Provenance {
             .and_then(|j| j.get("available"))
             .and_then(Json::boolean)
             .unwrap_or(false),
-        why: text(j.and_then(|j| j.get("why")))
-            .or_else(|| j.is_none().then(|| "the comparison does not say (an older one)".to_string())),
+        why: text(j.and_then(|j| j.get("why"))).or_else(|| {
+            j.is_none()
+                .then(|| "the comparison does not say (an older one)".to_string())
+        }),
     }
 }
 
 fn check_view(j: &Json) -> CheckView {
     let findings = |key: &str, what: &dyn Fn(&Json) -> String| {
         j.get(key)
-            .map(Json::items)
-            .unwrap_or_default()
+            .map_or(&[][..], Json::items)
             .iter()
             .map(|f| Finding {
                 what: what(f),
                 sites: f
                     .get("sites")
-                    .map(Json::items)
-                    .unwrap_or_default()
+                    .map_or(&[][..], Json::items)
                     .iter()
                     .filter_map(site)
                     .chain(f.get("edge").and_then(index).map(Site::Edge))
@@ -236,28 +243,29 @@ fn check_view(j: &Json) -> CheckView {
 /// # Errors
 ///
 /// Where the comparison carries no mesh, or a malformed one.
-pub fn full_scene(mesh: &Json, faces: &[PinFace], edge_ids: &[Option<String>]) -> Result<Scene, String> {
+pub fn full_scene(
+    mesh: &Json,
+    faces: &[PinFace],
+    edge_ids: &[Option<String>],
+) -> Result<Scene, String> {
     let bad = |what: &str| format!("the pin's mesh: {what}");
     let positions: Vec<[f64; 3]> = mesh
         .get("positions")
-        .map(Json::items)
-        .unwrap_or_default()
+        .map_or(&[][..], Json::items)
         .iter()
         .map(point)
         .collect::<Option<_>>()
         .ok_or_else(|| bad("a point"))?;
     let normals: Vec<[f64; 3]> = mesh
         .get("normals")
-        .map(Json::items)
-        .unwrap_or_default()
+        .map_or(&[][..], Json::items)
         .iter()
         .map(point)
         .collect::<Option<_>>()
         .ok_or_else(|| bad("a normal"))?;
     let face_of: Vec<usize> = mesh
         .get("face_of")
-        .map(Json::items)
-        .unwrap_or_default()
+        .map_or(&[][..], Json::items)
         .iter()
         .map(index)
         .collect::<Option<_>>()
@@ -278,8 +286,7 @@ pub fn full_scene(mesh: &Json, faces: &[PinFace], edge_ids: &[Option<String>]) -
     let corner = |i: u32| -> Option<[f64; 3]> { normals.get(i as usize).copied() };
     for (t, f) in mesh
         .get("triangles")
-        .map(Json::items)
-        .unwrap_or_default()
+        .map_or(&[][..], Json::items)
         .iter()
         .zip(&face_of)
     {
@@ -302,8 +309,7 @@ pub fn full_scene(mesh: &Json, faces: &[PinFace], edge_ids: &[Option<String>]) -
     }
     scene.edges = mesh
         .get("edges")
-        .map(Json::items)
-        .unwrap_or_default()
+        .map_or(&[][..], Json::items)
         .iter()
         .enumerate()
         .map(|(i, e)| EdgeInfo {
@@ -322,8 +328,7 @@ pub fn full_scene(mesh: &Json, faces: &[PinFace], edge_ids: &[Option<String>]) -
         .collect();
     scene.unmeshed = mesh
         .get("refused")
-        .map(Json::items)
-        .unwrap_or_default()
+        .map_or(&[][..], Json::items)
         .iter()
         .map(|r| {
             format!(
@@ -351,8 +356,7 @@ impl PinView {
         let edge_ids = ids(opened.and_then(|o| o.get("edges")));
         let faces: Vec<PinFace> = pin
             .and_then(|p| p.get("face_list"))
-            .map(Json::items)
-            .unwrap_or_default()
+            .map_or(&[][..], Json::items)
             .iter()
             .enumerate()
             .map(|(i, f)| PinFace {
@@ -371,9 +375,11 @@ impl PinView {
                 crate::pin::mark(&mut s, differ, &[]);
                 s
             }),
-            _ => Err(provenance(sources.and_then(|s| s.get(PinSource::Full.key())))
-                .why
-                .unwrap_or_else(|| "the comparison carries no solidcore mesh".to_string())),
+            _ => Err(
+                provenance(sources.and_then(|s| s.get(PinSource::Full.key())))
+                    .why
+                    .unwrap_or_else(|| "the comparison carries no solidcore mesh".to_string()),
+            ),
         };
         Self {
             full,
@@ -384,8 +390,7 @@ impl PinView {
             check_source: provenance(sources.and_then(|s| s.get("scx_check_of_pin"))),
             edge_faces: mesh
                 .and_then(|m| m.get("edge_faces"))
-                .map(Json::items)
-                .unwrap_or_default()
+                .map_or(&[][..], Json::items)
                 .iter()
                 .map(|fs| fs.items().iter().filter_map(index).collect())
                 .collect(),
@@ -393,10 +398,14 @@ impl PinView {
             edge_ids,
             lines: pin
                 .and_then(|p| p.get("check_lines"))
-                .map(Json::items)
-                .unwrap_or_default()
+                .map_or(&[][..], Json::items)
                 .iter()
-                .map(|l| (text(l.get("text")).unwrap_or_default(), l.get("edge").and_then(index)))
+                .map(|l| {
+                    (
+                        text(l.get("text")).unwrap_or_default(),
+                        l.get("edge").and_then(index),
+                    )
+                })
                 .collect(),
             check: j
                 .get("scx_check_of_pin")
@@ -654,7 +663,10 @@ mod tests {
         assert!(l.iter().any(|x| x == "scx: SurfaceFlaw [scx_only]"));
         let c = super::check_lines(v.check.as_ref().unwrap());
         assert_eq!(c[0], ("verdicts agree".to_string(), false));
-        assert!(c.iter().any(|(t, one)| *one && t.starts_with("scx: SurfaceFlaw at [face 1]")));
+        assert!(
+            c.iter()
+                .any(|(t, one)| *one && t.starts_with("scx: SurfaceFlaw at [face 1]"))
+        );
     }
 
     #[test]

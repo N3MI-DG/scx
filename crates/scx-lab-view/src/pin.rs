@@ -822,7 +822,9 @@ fn run_native(
             ));
             std::fs::write(&file, &*req.2).map_err(|e| format!("case file: {e}"))?;
             let mut run = Command::new(bin);
-            run.arg("run").arg(&file).args(arguments(&req.3, req.4, req.5));
+            run.arg("run")
+                .arg(&file)
+                .args(arguments(&req.3, req.4, req.5));
             // the script is removed however the run ends: done, superseded or not started
             let got = run_child(asks, req.0, run, Answer::Program);
             let _ = std::fs::remove_file(&file);

@@ -318,7 +318,12 @@ impl PinMesh {
             )
             .with(
                 "face_of",
-                Json::Arr(self.face_of.iter().map(|&f| Json::from(u64::from(f))).collect()),
+                Json::Arr(
+                    self.face_of
+                        .iter()
+                        .map(|&f| Json::from(u64::from(f)))
+                        .collect(),
+                ),
             )
             .with(
                 "edges",
@@ -428,7 +433,9 @@ pub fn agree(
             _ => None,
         })
         .collect();
-    let scx_valid = error.is_none().then_some(findings.is_empty() && undecided == 0);
+    let scx_valid = error
+        .is_none()
+        .then_some(findings.is_empty() && undecided == 0);
     CheckAgreement {
         scx: findings
             .into_iter()
@@ -473,8 +480,8 @@ pub fn scx_check(
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let found = scx_check::check(body, &mut cx, Scope::Full)
-        .map_err(|e| format!("check_{}", e.name()))?;
+    let found =
+        scx_check::check(body, &mut cx, Scope::Full).map_err(|e| format!("check_{}", e.name()))?;
     let findings = found
         .list
         .iter()
@@ -495,7 +502,12 @@ impl CheckAgreement {
     #[must_use]
     pub fn json(&self) -> Json {
         let mut counts = std::collections::BTreeMap::<String, Json>::new();
-        for a in [Agree::Both, Agree::ScxOnly, Agree::PinOnly, Agree::Unlocated] {
+        for a in [
+            Agree::Both,
+            Agree::ScxOnly,
+            Agree::PinOnly,
+            Agree::Unlocated,
+        ] {
             let n = self.scx.iter().filter(|(_, x)| *x == a).count()
                 + self.pin.iter().filter(|(_, x)| *x == a).count();
             counts.insert(a.name().to_string(), Json::from(n));

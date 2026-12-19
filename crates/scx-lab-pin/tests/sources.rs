@@ -36,8 +36,9 @@ const ALL: Asks = Asks {
 };
 
 fn at<'a>(j: &'a Json, path: &[&str]) -> &'a Json {
-    path.iter()
-        .fold(j, |j, k| j.get(k).unwrap_or_else(|| panic!("no {k} in {path:?}")))
+    path.iter().fold(j, |j, k| {
+        j.get(k).unwrap_or_else(|| panic!("no {k} in {path:?}"))
+    })
 }
 
 fn str_at(j: &Json, path: &[&str]) -> String {
@@ -70,7 +71,10 @@ fn each_source_names_its_provenance() {
     assert_eq!(str_at(&j, &[chk[0], chk[1], "check"]), view::CHECK_SCX);
     assert_eq!(at(&j, &[chk[0], chk[1], "available"]), &Json::Bool(true));
     // the mesh itself names its mesher too, and comes with the bodies only
-    assert_eq!(str_at(&j, &["bodies", "pin_mesh", "mesher"]), view::MESHER_PIN);
+    assert_eq!(
+        str_at(&j, &["bodies", "pin_mesh", "mesher"]),
+        view::MESHER_PIN
+    );
     assert!(s.json(false).get("bodies").is_none());
 
     // nothing asked: the sources say so, and no mesh or check is made

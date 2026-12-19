@@ -1284,7 +1284,10 @@ impl App {
         let v = &s.view;
         ui.separator();
         ui.label(RichText::new(format!("solidcore view: {}", self.pin_source.label())).strong());
-        if let Some(p) = v.sources.get(usize::from(self.pin_source == PinSource::ScxMesher)) {
+        if let Some(p) = v
+            .sources
+            .get(usize::from(self.pin_source == PinSource::ScxMesher))
+        {
             ui.label(RichText::new(format!("geometry: {}", p.geometry)).small());
             ui.label(RichText::new(format!("mesh: {}", p.mesh)).small());
             ui.label(RichText::new(format!("check: {}", p.check)).small());
