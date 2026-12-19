@@ -1774,7 +1774,7 @@ impl Blend {
                     Some(&side) if told.iter().all(|&s| s == side) => {
                         picks.retain(|(pick, _, ins)| {
                             ins.get(bit).copied().unwrap_or(false) && piece_of(*pick, bit) == side
-                        })
+                        });
                     }
                     Some(_) => return Err(unresolved()),
                 }
