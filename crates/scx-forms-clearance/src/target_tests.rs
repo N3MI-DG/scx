@@ -4,6 +4,7 @@
 use super::*;
 use core::convert::Infallible;
 use scx_brep::Document;
+use scx_num::domain::ParamDomain;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_testkit::bodies::made::{block, cylinder};
@@ -410,4 +411,35 @@ fn a_cubes_target_is_its_six_faces() {
         .filter(|n| matches!(n.kind, Kind::Piece(_)))
         .count();
     assert_eq!(pieces, 6);
+}
+
+/// PF5826: a periodic box wider than a turn (the drilled hole wall's enclosure, 1.5 turns) is
+/// cut to the one turn from its lower end, and its trims are read a period either side; more
+/// than two turns is refused, and a box within a turn is left as it is.
+#[test]
+fn a_box_past_one_turn_is_cut_to_a_turn_with_its_trims_moved_both_ways() {
+    let p = 8.0 * core::f64::consts::PI;
+    let domain = UvDomain::new(
+        ParamDomain::periodic(p, 0.0).unwrap(),
+        ParamDomain::Unbounded,
+    );
+    let wide = Extent2d::from_bounds(-1.5 * p, -2.0, 0.0, 3.0).unwrap();
+    let (turn, shifts) = one_turn(wide, domain).unwrap();
+    assert_eq!(
+        turn,
+        Extent2d::from_bounds(-1.5 * p, -2.0, -0.5 * p, 3.0).unwrap()
+    );
+    assert_eq!(shifts, vec![[-p, 0.0], [p, 0.0]]);
+    let within = Extent2d::from_bounds(-p, -2.0, 0.0, 3.0).unwrap();
+    assert_eq!(one_turn(within, domain), Some((within, vec![])));
+    let far = Extent2d::from_bounds(-2.5 * p, -2.0, 0.0, 3.0).unwrap();
+    assert_eq!(one_turn(far, domain), None);
+    // both directions periodic (a torus): every move but none
+    let both = UvDomain::new(domain.u, domain.u);
+    let (_, shifts) = one_turn(
+        Extent2d::from_bounds(0.0, 0.0, 1.2 * p, 1.2 * p).unwrap(),
+        both,
+    )
+    .unwrap();
+    assert_eq!(shifts.len(), 8);
 }
