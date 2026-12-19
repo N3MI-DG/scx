@@ -138933,3 +138933,21 @@ live through `offset_bound`.
   the `up_to_target` length search in `up_to_tools` (RD62, `Owed::PinRetry` when more than one strip), as before; a
   strip that can't be rebuilt at the missed length tells the search's refusal, as the pin (not a retry).
   slow-downs: work only on cases that refused before. splits: none.
+
+## PF4942 slice 2 as built (12-19, area-extend-upto-6): review 1218zzDB fixes
+- Stops, spent budgets and defects are told as they are (`LawError::kind`, `StripError::kind` read nested causes;
+  `ends_search`): in `law_past_the_body` the pin's let-else now passes them on and tells the search's refusal only
+  for a strip that can't be rebuilt otherwise; in `law_up_to_body`'s length probe they end the search before the
+  `built || folds` reading (the pin's bisection reads every failure after a built strip as a fold), nested strip
+  errors included. A defect nested in a strip is now a defect (`defect` reads the kind): noted, as the stop's.
+- `inside_points` gives a point for every face of the sheet, as the pin's `surface_untrim::face_points` requires
+  (it fails a face with no internal point): a face with no point clear of its edges is refused
+  `LawRefusal::NoPointInside(face)`, never skipped.
+- Trace phases `law.strip` (each strip of the search), `law.missed` (one the body missed), `law.past_the_body`
+  (the rebuild): the stop tests set the caller's stop at them.
+- Two faces met first (pin probe on bbb1e5b47b, 12-19): faces x = 13 over y 0..3 and y 6..9 of one body: 130, two
+  faces (the second tool, the same plane, cuts nothing and is passed over); the second set back at x = 16: refused
+  `StopsOff` at 0 and 30 degrees, as the pin.
+- `LawRefusal::kind`: `HoleEdge`, `TooManyFaces` unsupported, the rest refused.
+- sampled: unchanged. retries: none added (the let-else is the pin's, now narrower). slow-downs: none (a trace event
+  per strip). splits: none.

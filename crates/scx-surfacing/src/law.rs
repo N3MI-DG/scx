@@ -38,7 +38,7 @@ use std::collections::BTreeSet;
 use scx_bodyq::{BodyqError, BodyqRefusal};
 use scx_boolean::stop::{MetFirst, Stop, StopError, faces_met_first, stop_extension};
 use scx_boolean::{BooleanError, BooleanRefusal, Tool, TrimRefusal, split_faces, trim_by};
-use scx_brep::op::{Cx, Done, OwedMark, Report, settle};
+use scx_brep::op::{Cx, Done, Event, OwedMark, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Operand, Origin, VertexId};
 use scx_make::{MakeError, Refusal};
 use scx_num::cert::Owed;
@@ -96,6 +96,10 @@ pub enum LawRefusal {
     /// extended, stop it elsewhere than on those faces where it meets them (one stops it short
     /// of another, or a curved face's surface cuts it where there is no body).
     StopsOff,
+    /// Up to a body smaller than the extension: this face of the sheet has no point clear of
+    /// its edges to tell the pieces of the strip joined to the sheet from the rest (the pin's
+    /// face points, one inside each face, fail as well).
+    NoPointInside(FaceId),
 }
 
 /// Why a law extension was not made.
@@ -159,6 +163,11 @@ impl fmt::Display for LawRefusal {
             Self::StopsOff => f.write_str(
                 "the surfaces of the faces of the body the extension meets first, extended, don't stop it on those faces: one stops it short of another, or a curved face's surface cuts it where there is no body (extend up to one face instead)",
             ),
+            Self::NoPointInside(face) => write!(
+                f,
+                "face {} of the surface has no point clear of its edges to tell where the extension starts from",
+                face.raw()
+            ),
         }
     }
 }
@@ -177,6 +186,34 @@ impl fmt::Display for LawError {
 }
 
 impl core::error::Error for LawError {}
+
+impl LawRefusal {
+    /// What the caller can do about it: [`ErrorKind::Unsupported`] for what this build does
+    /// not extend yet (a hole's edge, more faces than [`MAX_STOP_FACES`]), else
+    /// [`ErrorKind::Refused`].
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::HoleEdge(_) | Self::TooManyFaces(_) => ErrorKind::Unsupported,
+            _ => ErrorKind::Refused,
+        }
+    }
+}
+
+impl LawError {
+    /// What the caller can do about it, read from the cause (a nested one's own kind).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Refused(r) => r.kind(),
+            Self::Strip(e) => e.kind(),
+            Self::Stitch(e) => e.kind(),
+            Self::Trim(e) => e.kind(),
+            Self::Stop(e) => e.kind(),
+            Self::Query(e) => e.kind(),
+        }
+    }
+}
 
 impl From<StripError> for LawError {
     fn from(e: StripError) -> Self {
@@ -486,15 +523,19 @@ fn reach_of(body: &Brep, from: Point3, target: &Brep) -> f64 {
         .map_or(own, |b| own.max(b.max_distance_to_point(from) + 2.0 * size))
 }
 
-/// Whether `e` is a defect (the pin's internal failure).
+/// Whether `e` is a defect (the pin's internal failure), a nested one too.
 fn defect(e: &LawError) -> bool {
-    match e {
-        LawError::Stop(e) => e.kind() == ErrorKind::Defect,
-        LawError::Stitch(e) => e.kind() == ErrorKind::Defect,
-        LawError::Trim(e) => e.kind() == ErrorKind::Defect,
-        LawError::Query(e) => e.kind() == ErrorKind::Defect,
-        LawError::Refused(_) | LawError::Strip(_) => false,
-    }
+    e.kind() == ErrorKind::Defect
+}
+
+/// Whether `e` ends a law extension wherever it happens, never read as a geometric answer (a
+/// fold, a miss): the caller stopped it, its budget ran out, or a defect. A strip of another
+/// length would not be built either.
+fn ends_search(e: &LawError) -> bool {
+    matches!(
+        e.kind(),
+        ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
+    )
 }
 
 /// `e`, a failure of a law strip up to a body (`stopped`: the stop's, else building the
@@ -554,9 +595,10 @@ enum Probe {
 /// long strip folds over itself, the pin's length search ([`up_to_target`], RD62, as
 /// [`law_up_to`]) builds shorter ones: only a target the strip reaches before it folds is
 /// taken, else [`LawRefusal::FoldsBefore`]. As in the pin, once some strip was built every
-/// later failure counts as folding in the search, and the first refusal of the stop (or the
-/// first defect, over any refusal) is told instead of a miss or a fold, unless a strip found
-/// later is cut ([`reached_body`]).
+/// later failure counts as folding in the search, and the first refusal of the stop is told
+/// instead of a miss or a fold, unless a strip found later is cut ([`reached_body`]). A stop,
+/// a spent budget or a defect, the stop's or one nested in a strip's maker, ends the search
+/// wherever it happens and is told as it is ([`ends_search`]): never a fold or a miss.
 ///
 /// Where no strip that was built meets the body all along (a body smaller than the extension,
 /// the long strip folding or not) and the stop refused none, the longest of them that the body
@@ -612,8 +654,11 @@ pub fn law_up_to_body(
     let mut tries = 0_usize;
     let attempt = |length: f64| -> Result<Option<Done<NoItems>>, Probe> {
         tries += 1;
+        cx.trace.event(Event::Phase("law.strip"));
         let probe = |e: LawError, built: bool| {
-            if built || folds(&e) {
+            if ends_search(&e) {
+                Probe::Fail(e)
+            } else if built || folds(&e) {
                 Probe::Fold
             } else {
                 Probe::Fail(e)
@@ -634,6 +679,7 @@ pub fn law_up_to_body(
         built = true;
         Ok(match stopped {
             Stop::Clear { .. } => {
+                cx.trace.event(Event::Phase("law.missed"));
                 longest_missed = Some(longest_missed.map_or(length, |l| l.max(length)));
                 None
             }
@@ -704,7 +750,8 @@ pub const MAX_STOP_FACES: usize = 64;
 /// where the strip can't be built or meets no face from in front, as in the pin. Refused
 /// [`LawRefusal::RunsPast`] where part of it still runs on past every such surface, and
 /// [`LawRefusal::StopsOff`] where the cut does not end on those faces where the strip meets
-/// them ([`ends_on`]).
+/// them ([`ends_on`]). A stop, a spent budget or a defect anywhere in it (the rebuild
+/// included) is told as it is, never as `missed`.
 ///
 /// Sampled as [`faces_met_first`] is ([`Owed::ExtensionSide`], owed when it sampled a side).
 fn law_past_the_body(
@@ -716,13 +763,17 @@ fn law_past_the_body(
     missed: LawError,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, LawError> {
-    // As the pin: a strip that can't be built at the length it was built at before tells the
-    // search's refusal.
+    cx.trace.event(Event::Phase("law.past_the_body"));
     let mark = cx.scratch.owed_mark();
-    let Ok(long) =
-        strip(body, edges, ruled, reach, cx).and_then(|s| sewn_to(body, &s, edges.len(), mark, cx))
-    else {
-        return Err(missed);
+    let long = match strip(body, edges, ruled, reach, cx)
+        .and_then(|s| sewn_to(body, &s, edges.len(), mark, cx))
+    {
+        Ok(long) => long,
+        // Stopped, out of budget or a defect: told as it is.
+        Err(e) if ends_search(&e) => return Err(e),
+        // As the pin: a strip that can't be built at the length it was built at before tells
+        // the search's refusal.
+        Err(_) => return Err(missed),
     };
     let inside = inside_points(body, cx)?;
     let met = faces_met_first(&long.body, body, &inside, target, cx).map_err(LawError::Stop)?;
@@ -748,7 +799,10 @@ fn law_past_the_body(
 
 /// A point inside each face of `body`, clear of its edges (the pin's `inside_points`, a face
 /// point of each face): [`scx_bodyq::face_point_clear_of_edges`] near the face's first vertex,
-/// as far in as the face has room for, up to the body's size.
+/// as far in as the face has room for, up to the body's size. Every face gets one, as the
+/// pin's face points require (a face left out could lose a piece of the strip joined to the
+/// sheet, and with it the faces it meets first): a face with none is refused
+/// [`LawRefusal::NoPointInside`].
 fn inside_points(body: &Brep, cx: &mut Cx<'_>) -> Result<Vec<Point3>, LawError> {
     let reach = size_of(body);
     let mut budget = cx.budget();
@@ -762,7 +816,7 @@ fn inside_points(body: &Brep, cx: &mut Cx<'_>) -> Result<Vec<Point3>, LawError> 
             .and_then(|u| body.edge(u.edge))
             .and_then(|e| body.vertex(e.ends()[0]))
             .map(scx_brep::Vertex::point)
-            .ok_or(LawError::Refused(LawRefusal::NoEdges))?;
+            .ok_or_else(|| LawError::Refused(LawRefusal::NoPointInside(face.id())))?;
         let p = scx_bodyq::face_point_clear_of_edges(
             body,
             face.id(),
@@ -771,8 +825,9 @@ fn inside_points(body: &Brep, cx: &mut Cx<'_>) -> Result<Vec<Point3>, LawError> 
             &mut budget,
             cx.stop,
         )
-        .map_err(LawError::Query)?;
-        inside.extend(p);
+        .map_err(LawError::Query)?
+        .ok_or_else(|| LawError::Refused(LawRefusal::NoPointInside(face.id())))?;
+        inside.push(p);
     }
     Ok(inside)
 }
@@ -926,6 +981,7 @@ impl scx_brep::Located for LawRefusal {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::NotBoundary(c0) | Self::HoleEdge(c0) => c0.loci(),
+            Self::NoPointInside(c0) => c0.loci(),
             Self::Distance(..)
             | Self::Angle(..)
             | Self::NoEdges
@@ -945,6 +1001,7 @@ impl scx_brep::Located for LawRefusal {
 mod tests {
     use super::*;
     use scx_boolean::stop::{Phase, StopCause};
+    use scx_make::RuledError;
 
     fn stop(cause: StopCause) -> LawError {
         LawError::Stop(StopError {
@@ -995,5 +1052,44 @@ mod tests {
         noted(&mut refused, internal.clone(), false);
         assert_eq!(refused, Some(internal.clone()));
         assert_eq!(reached_body(Reach::Cut(7), refused), Err(internal));
+    }
+
+    /// A stop, a spent budget or a defect, nested in a strip's maker or the stop's, ends the
+    /// search and is told as it is; a fold, a miss or another refusal does not. A defect nested
+    /// in a strip is one (it is noted, as the stop's are).
+    #[test]
+    fn a_stop_a_spent_budget_or_a_defect_ends_the_search() {
+        let stopped = LawError::Strip(StripError::Make(MakeError::Stopped(
+            scx_num::budget::Stopped,
+        )));
+        assert_eq!(stopped.kind(), ErrorKind::Cancelled);
+        assert!(ends_search(&stopped));
+        assert!(!defect(&stopped));
+        for (e, kind) in [
+            (stop(StopCause::Cancelled), ErrorKind::Cancelled),
+            (stop(StopCause::Exhausted), ErrorKind::Exhausted),
+            (stop(StopCause::Build), ErrorKind::Defect),
+        ] {
+            assert_eq!(e.kind(), kind);
+            assert!(ends_search(&e), "{e:?}");
+        }
+        let nested = LawError::Strip(StripError::Ruled(RuledError::Defect { why: "test" }));
+        assert!(ends_search(&nested));
+        assert!(defect(&nested));
+        let mut refused = None;
+        noted(&mut refused, nested.clone(), false);
+        assert_eq!(refused, Some(nested));
+        for e in [
+            LawError::Strip(StripError::Refused(StripRefusal::Folds { strip: 0 })),
+            LawError::Refused(LawRefusal::Missed),
+            LawError::Refused(LawRefusal::NoPointInside(FaceId::from_raw(2))),
+            stop(StopCause::PartialShadow(EdgeId::from_raw(3))),
+        ] {
+            assert!(!ends_search(&e), "{e:?}");
+        }
+        assert_eq!(
+            LawError::Refused(LawRefusal::TooManyFaces(65)).kind(),
+            ErrorKind::Unsupported
+        );
     }
 }

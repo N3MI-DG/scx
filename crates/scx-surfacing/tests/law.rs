@@ -22,6 +22,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -949,4 +950,114 @@ fn a_law_strip_just_short_of_its_fold_never_meets_a_slab_over_part_of_the_arc() 
         let top = vertex_box(&cut.body).1.z;
         assert!((top - 22.0).abs() < 1e-9, "{length}: {top}");
     }
+}
+
+/// The comb of the two-stopping-face cases: the boxes x 13..20, y 0..3 and
+/// `second`, bridged above the strip (z 4..7, x from `bridge_x` to 20, y 0..9), all z -5..5.
+fn comb(second: Point3, bridge_x: f64) -> Brep {
+    let a = cuboid(p(13.0, 0.0, -5.0), [7.0, 3.0, 10.0]);
+    let b = cuboid(second, [20.0 - second.x, 3.0, 10.0]);
+    let bridge = cuboid(p(bridge_x, 0.0, 4.0), [20.0 - bridge_x, 9.0, 3.0]);
+    united(&united(&a, &b), &bridge)
+}
+
+/// Two faces of a body met first, a law extension past it: the square's edge x = 10 at 0
+/// degrees meets the face x = 13 over y 0..3 and a second face over y 6..9; between them and
+/// past y 9 it runs on under the bridge. With the second face in the same plane x = 13, the
+/// first face's surface, extended, cuts the strip at x = 13 and the second's no longer
+/// crosses it (a tool that cuts nothing is passed over where there are several): 100 + 10 x 3
+/// = 130, two faces (pin 130, probed 12-19). With the second face set back at x = 16, the
+/// plane x = 13 stops the strip short of it: the cut does not end where the strip meets that
+/// face, refused [`LawRefusal::StopsOff`] at 0 and 30 degrees (the pin refuses both, its
+/// `ends_on`, probed 12-19).
+#[test]
+fn a_law_extension_up_to_two_faces_of_a_body_met_first() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let level = comb(p(13.0, 6.0, -5.0), 13.0);
+    let out = up_to_body(&s, &e, 0.0, &level).unwrap();
+    assert!(rel(area_of(&out), 130.0) < 1e-9, "{}", area_of(&out));
+    assert_eq!(out.faces().len(), 2);
+    assert!((vertex_box(&out).1.x - 13.0).abs() < 1e-9);
+    let set_back = comb(p(16.0, 6.0, -5.0), 16.0);
+    for deg in [0.0, 30.0] {
+        assert_eq!(
+            up_to_body(&s, &e, deg, &set_back).unwrap_err(),
+            LawError::Refused(LawRefusal::StopsOff),
+            "{deg}"
+        );
+    }
+}
+
+/// A trace that sets the stop flag when it sees the phase `name` the `at`-th time.
+struct StopAt<'a> {
+    stop: &'a Stop,
+    name: &'static str,
+    at: usize,
+    seen: std::sync::atomic::AtomicUsize,
+}
+
+impl scx_brep::op::Trace for StopAt<'_> {
+    fn event(&self, event: scx_brep::op::Event) {
+        if let scx_brep::op::Event::Phase(n) = event
+            && n == self.name
+            && self.seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 == self.at
+        {
+            self.stop.set();
+        }
+    }
+}
+
+/// [`up_to_body`] with the caller stopping it at the `at`-th phase `name`.
+fn up_to_body_stopped(
+    b: &Brep,
+    edges: &[EdgeId],
+    deg: f64,
+    target: &Brep,
+    name: &'static str,
+    at: usize,
+) -> Result<Brep, LawError> {
+    let d = Document::default();
+    let settings = Settings::default();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let trace = StopAt {
+        stop: &stop,
+        name,
+        at,
+        seen: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &trace);
+    law_up_to_body(b, edges, deg.to_radians(), target, &mut cx).map(|done| done.body)
+}
+
+/// A law extension up to a body the caller stops is told as stopped, never as a fold or a
+/// miss: the box over half the square's edge (the strip the box misses in part, then rebuilt
+/// to be cut by its face's plane), stopped as the rebuild starts and right after the strip the
+/// box missed; the quarter cylinder's arc at -60 degrees up to the slab over part of it (a
+/// long strip that folds, shorter ones the slab misses, lengthened again between them),
+/// stopped right after the first strip the slab missed, so the next length is never built.
+/// Unstopped, both build ([`a_law_extension_up_to_half_a_body`],
+/// [`a_law_extension_up_to_part_of_a_slab_short_of_a_fold`]).
+#[test]
+fn a_law_extension_up_to_a_body_stopped_is_told_as_stopped() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let half = cuboid(p(13.0, -5.0, -5.0), [7.0, 10.0, 10.0]);
+    for (name, at) in [("law.past_the_body", 1), ("law.missed", 1)] {
+        let err = up_to_body_stopped(&s, &e, 0.0, &half, name, at).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Cancelled, "{name}: {err:?}");
+    }
+    let c = quarter_cylinder();
+    let top = [edge_at(
+        &c,
+        p(
+            10.0 * fmath::cos(FRAC_PI_4),
+            10.0 * fmath::sin(FRAC_PI_4),
+            20.0,
+        ),
+    )];
+    let part = cuboid(p(-1.0, -1.0, 22.0), [4.0, 13.0, 0.2]);
+    let err = up_to_body_stopped(&c, &top, -60.0, &part, "law.missed", 1).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Cancelled, "{err:?}");
 }
