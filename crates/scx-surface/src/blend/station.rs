@@ -450,12 +450,12 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// twice the tangency's lengths, `(0.4, 0.8037)`, picked the plane and settled with both feet
 /// across the edge). The taper's equations hold at zero width too, a root at every station,
 /// and a narrow clear chord scores the taper (its shortfall above its clearance): where
-/// both sections bend away from the wedge or run straight, where they leave the edge and at
+/// both sections bend towards the wedge or run straight, where they leave the edge and at
 /// the feet (`convex`: the wedge a convex region near them, every chord across it clear),
 /// the distances hold whatever the score (t2 1218zzFG: a closing piece's narrow start on a
 /// square-to-circle loft's clear crease, clearances `+0.30` at widths `1.16` of `1.57`,
-/// slid to both feet on the spine's point). A taper's root needs a face bending into the
-/// wedge, so the gate is never shut there and the score keeps the taper off the switch (a
+/// slid to both feet on the spine's point). A taper's root needs a face bending away from
+/// the wedge (a round hole's wall, the wedge outside it), so the gate is never shut there and the score keeps the taper off the switch (a
 /// gate on the run-on chord's clearance, second order where the faces turn tangent, shut it
 /// at a hole's tangent end and Newton ran a foot 300 off). Read at the section's ends: a
 /// lead's face between them is not read. Both systems have the same root where they meet (`L = d`, `g = 0`), so the choice
@@ -598,7 +598,7 @@ fn wedge_read(
     ];
     Some(Wedge {
         gap: [(p2 - p1).dot(m1), (p1 - p2).dot(m2)],
-        convex: bends.iter().all(|b| *b <= 0.0),
+        convex: bends.iter().all(|b| *b >= 0.0),
         len,
         ask,
     })
@@ -796,7 +796,7 @@ fn runs_out(blend: &Blend, t: f64, c: Vec3, d: Vec3, uv: [Point2; 2], scale: f64
 #[derive(Clone, Copy, Debug)]
 struct Wedge {
     gap: [f64; 2],
-    /// Whether both sections bend away from the wedge or run straight, where they leave the
+    /// Whether both sections bend towards the wedge or run straight, where they leave the
     /// edge and at the feet ([`taper_bind`]): the wedge convex, every chord across it clear.
     convex: bool,
     len: [f64; 2],
