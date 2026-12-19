@@ -139602,3 +139602,27 @@ One wall-foot setting for rounds and chamfers (Brett D69; design coord notes/wal
   - An unresolved end reaches through the part's whole extent. That can make the return refuse where it meets a protected band (a refusal, never a wrong return).
   - The 17-point extremum and the 17 x 15 cone coverage are unchanged and sampled.
 - retries: none. slow-downs: per pick end, one face loop scan. Not measured.
+## PF5803 as built (12-19, area-convexity-word-1): a setback at a corner of both convexities
+
+The case: SolidCraft `the_default_corner_is_the_rolling_ball_and_g2_sets_it_back_for_its_patch`, the notched block's
+corner (40, 20, 20) (the notch's inner edge concave, its walls' top edges convex), rounds r 3 with a G2 corner's
+setback of 1.5 r there. The pin refuses it, `CornerRefused { corner: 0 }`, Open and Filled (probed at a04dce878a with
+the app's fixes); its rounds without the setback build. scx refused it too, but as `ViaSetback { why: AtEnd }`: the
+concave-first passes (`Fallback::ConcaveFirst`) took the corner apart, and the second pass met the setback at a
+vertex where its round ends.
+- Pin route ported: solidcore-ops `blend.rs` `corners`, which reads each setback's corner in the session before the
+  blend and refuses one that is neither its same-convexity N x N corner nor a corner whose event is the setback.
+  Ported for corners of rounds of both convexities: `corner::mixed_setback` (a Mixed or a Meet of no one bend, a
+  setback asked along one of its rounds, no chord or chamfer there, not `smooth_mixed`'s curvature-continuous
+  setback corner), read on the plan's corners before any pass by `insert::mixed_setback_checked`, beside the rolling
+  ball's check (PF5508). New refusal `InsertError::MixedSetback { vertex, at }` (Unsupported,
+  `blend_mixed_setback`), whose words name the point and "all convex or all concave". One route: nothing is
+  checked after AtEnd; AtEnd stays for a setback where a round truly ends.
+- Route evaluation: scx had no route for the case (both refuse); the pin's check decides it up front, at main's
+  cost or below.
+- Tests: `setback_both_convexities::a_setback_at_a_corner_of_both_convexities_is_refused_naming_it` (blend_with and
+  blend_open with the three setbacks, one setback alone, all refused naming vertex and point; the same rounds with
+  no setback built, one Solid under the Full check).
+- Op cost (instructions:u, one core, best of 3, op less load): pin 4.20M (release, Open); scx main 6.03M, now 1.41M
+  (debug test build, Open). Refused at about a quarter of main's cost.
+- sampled: none. retries: none. slow-downs: none (one pass over the plan's corners where a setback is asked).
