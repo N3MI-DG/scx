@@ -642,6 +642,76 @@ fn one_join_by_name() {
 }
 
 #[test]
+fn repeated_splits_keep_the_other_rims_and_both_uses_of_a_seam() {
+    use scx_num::vector2d::Point2;
+    use scx_testkit::bodies::made::{Hole, plate};
+
+    let holes = [2., 4., 6., 8.].map(|x| Hole {
+        centre: [x, 2.],
+        radius: 0.5,
+    });
+    let made = plate(
+        &Frame::WORLD,
+        [10., 4.],
+        Length::from_mm(2.),
+        &holes,
+        &doc(),
+    )
+    .unwrap();
+    let body = made.body;
+    let top = body.face(made.faces.end).unwrap();
+    let rims: Vec<_> = top
+        .loops()
+        .map(|l| l.uses().next().unwrap().edge().id())
+        .collect();
+    let seam = body
+        .edges()
+        .find(|e| {
+            let mut fins = e.fins();
+            matches!((fins.next(), fins.next()), (Some(a), Some(b)) if a.face == b.face)
+        })
+        .unwrap()
+        .id();
+    // Read the cap before editing. The first cut can keep its other loops;
+    // a later cut changes one of those, with no read between the cuts.
+    let before = top.surface_box().unwrap();
+    let mut d = body.edit();
+    for edge in [rims[0], rims[1], rims[3], seam] {
+        let old = body.edge(edge).unwrap();
+        let EdgeShape::Curve { interval, .. } = old.shape() else {
+            panic!("a curve")
+        };
+        let (_, new) = d.split_edge(edge, interval.mid()).unwrap();
+        let fins = old.fins().collect::<Vec<_>>();
+        for id in [edge, new] {
+            assert_eq!(d.edge(id).unwrap().fins().collect::<Vec<_>>(), fins);
+        }
+    }
+    checked(&d);
+    let mut cold = d.clone();
+    for f in body.faces() {
+        cold.face_mut(f.id()).unwrap();
+    }
+    let (fresh, _) = cold.finish_checking_all(&doc()).unwrap();
+    let (got, _) = d.finish(&doc()).unwrap();
+    for f in got.faces() {
+        let other = fresh.face(f.id()).unwrap();
+        assert_eq!(f.uv_box(), other.uv_box());
+        assert_eq!(f.surface_box(), other.surface_box());
+    }
+    let cap = got.face(top.id()).unwrap();
+    for i in 1..10 {
+        let p = Point2::new(f64::from(i), 2.);
+        assert_eq!(cap.contains_uv(p), top.contains_uv(p));
+    }
+    assert_eq!(top.surface_box(), Some(before));
+    assert_eq!(
+        cap.loops().map(|l| l.uses().len()).collect::<Vec<_>>(),
+        [5, 2, 1, 2, 1]
+    );
+}
+
+#[test]
 fn a_split_edge_is_two_edges_and_joins_back() {
     // A cube edge cut at a quarter (`Draft::split_edge`, row PT200): one more edge and
     // vertex, the faces' area and volume unchanged, and the cut joined back is the edge.

@@ -410,7 +410,7 @@ impl Draft {
         self.t.shells.get_mut(id)
     }
 
-    /// The face's record, to write: the only mutable path to it. Resets its cells, and
+    /// The face's record, to write. Resets its cells, and
     /// copies the record first if it is shared.
     ///
     /// The fins do not follow a loop edit: a caller that adds, removes or re-senses a use
@@ -419,12 +419,18 @@ impl Draft {
     /// The first write to a face the draft started with keeps its record as it was, for
     /// [`Changes`]: after [`Brep::into_draft`] that write copies the record once.
     pub fn face_mut(&mut self, id: FaceId) -> Option<&mut FaceRecord> {
+        self.take_face_cells(id).map(|(face, _)| face)
+    }
+
+    /// The one write path. Leave empty cells on the record. A split can
+    /// take the old cells with it to keep just the loops it did not touch.
+    fn take_face_cells(&mut self, id: FaceId) -> Option<(&mut FaceRecord, FaceCells)> {
         self.touched.face(&self.t, id);
         let face = self.t.faces.get_mut(id)?;
         self.log.face_written(id, face);
         let face = Arc::make_mut(face);
-        face.cells.reset();
-        Some(face)
+        let cells = core::mem::take(&mut face.cells);
+        Some((face, cells))
     }
 
     /// Edits the face's record with `edit`, as [`Draft::face_mut`], and then keeps its
