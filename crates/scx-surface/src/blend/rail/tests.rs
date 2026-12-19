@@ -763,3 +763,80 @@ fn a_ridge_joint_has_no_lune() {
     let j = ridge_joint(1e-3);
     assert_eq!(super::ValleyLune::of(&j, 1e-9), None);
 }
+
+/// Row PF5642: the pin traces a fillet over each support's domain grown by half its size at
+/// each corner (`SetupOffsetExtension`, factor 0.5). A bilinear sheet over `u` in `[2, 6]`,
+/// `v` in `[0, 1]`: its extended domain is `u` in `[0, 8]`, `v` in `[-0.5, 1.5]`. The same
+/// sheet with its side `u = 2` collapsed to a point (a triangle): there only `v` grows (the
+/// pin's corner singular in `v`), so `u = 2` is the domain's end; the far side still grows to
+/// 8. A plane's endless directions hold everything.
+#[test]
+fn a_supports_trace_domain_is_its_own_grown_by_half_its_size() {
+    use super::extended;
+    let sheet = |collapsed: bool| {
+        let lo = if collapsed {
+            [[2.0, 0.5, 0.0], [2.0, 0.5, 0.0]]
+        } else {
+            [[2.0, 0.0, 0.0], [2.0, 1.0, 0.0]]
+        };
+        let points = vec![lo[0], lo[1], [6.0, 0.0, 0.0], [6.0, 1.0, 0.0]];
+        let ku = KnotVector::new(1, vec![2.0, 2.0, 6.0, 6.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(ku, kv, Net::new(2, 2, points).unwrap(), None).unwrap(),
+        ))
+    };
+    assert_eq!(extended(&sheet(false)), [[0.0, 8.0], [-0.5, 1.5]]);
+    let tri = sheet(true);
+    assert!(tri.collapsed_side(scx_nurbs_surface::Boundary::UMin));
+    assert_eq!(extended(&tri), [[2.0, 8.0], [-0.5, 1.5]]);
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+    ));
+    let all = [f64::NEG_INFINITY, f64::INFINITY];
+    assert_eq!(extended(&plane), [all, all]);
+}
+
+/// Row PF5642: the pin's `ClipLine` on one axis of `[0, 8]`. A step whose end stays inside
+/// is whole, of either sign; one leading past a bound is cut where the line meets it (from
+/// 6 at rate 1, a step of 4 to 2; backward from 1 at rate 1, a step of -3 to -1); from on a
+/// bound, or past it, a step leading further out is nothing (the boundary hit) and one
+/// leading back in is whole.
+#[test]
+fn a_step_is_clipped_where_its_prediction_leaves_the_trace_domain() {
+    use super::clip_axis;
+    let d = [0.0, 8.0];
+    assert_eq!(clip_axis(d, 4.0, 1.0, 3.0), 3.0);
+    assert_eq!(clip_axis(d, 4.0, 1.0, -3.0), -3.0);
+    assert_eq!(clip_axis(d, 6.0, 1.0, 4.0), 2.0);
+    assert_eq!(clip_axis(d, 1.0, 1.0, -3.0), -1.0);
+    assert_eq!(clip_axis(d, 8.0, 1.0, 1.0), 0.0);
+    assert_eq!(clip_axis(d, 0.0, 2.0, -1.0), 0.0);
+    assert_eq!(clip_axis(d, 9.0, 1.0, 1.0), 0.0);
+    assert_eq!(clip_axis(d, 9.0, 1.0, -0.5), -0.5);
+    assert_eq!(clip_axis(d, 4.0, 0.0, 5.0), 5.0);
+}
+
+/// Row PF5642: the pin grows its base surface's whole natural domain
+/// (`SetupOffsetExtension`), not a piece of it. [`wall_round`]'s wall is one NURBS over `u`
+/// in `[-2, 2]`, `v` in `[0, 1]`, with a knot at `u = 0`: its trace domain is `u` in
+/// `[-4, 4]`, `v` in `[-0.5, 1.5]`. The march's piece of it below that knot
+/// ([`Blend::piece`], `u` in `[-2, 0]`) is traced over the same domain, not its own grown by
+/// half its size (`u` in `[-3, 1]`); so is the piece above it. The plane's endless directions
+/// hold everything.
+#[test]
+fn a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain() {
+    let (b, line, _) = wall_round(0.3);
+    let all = [f64::NEG_INFINITY, f64::INFINITY];
+    let whole = [[[-4.0, 4.0], [-0.5, 1.5]], [all, all]];
+    assert_eq!(b.trace_domains(), whole);
+    for below in [true, false] {
+        let piece = b.piece(line, below).unwrap();
+        let Surface::Nurbs(n) = piece.supports()[0].surface() else {
+            panic!("the piece is a NURBS surface");
+        };
+        let d = n.domain();
+        assert_eq!(d.min().x, if below { -2.0 } else { 0.0 }, "{d:?}");
+        assert_eq!(piece.trace_domains(), whole);
+    }
+}

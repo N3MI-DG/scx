@@ -138917,3 +138917,34 @@ live through `offset_bound`.
 - Not equal yet: t2's stopped-end cubic `(0,0) (0,0) (10,0) (10,.005)`: Prove heals (cuts `0.99841`, `0.99920`); Sample cuts the same places but its own check fails the stopped start (`t = 0`) on every piece, `StillFails` (the pin refuses this sheet too). The sampled arm reads the planar stopped end's stretch certificate from `s` where the pin's `stretch_clears(s)` and the certified arm read `2 s`, and with that fixed its minimiser misses the end's least (`3.75e-6` at `t = 1`, which the pin reports), so the check would pass a failing curve: follow-up row asked.
 - Tests: scx-curve `shape_check::tests::a_run_end_a_turn_reaches_is_listed`; scx-repair `cusps::the_heal_cuts_the_same_places_in_both_modes` (t2's three cases, pieces and success per mode), `a_sharp_end_is_split_off`, `a_3d_cusp_within_tolerance_heals`, `a_foldback_hook_past_import_accuracy_splits` (both modes, same intervals), `a_vertical_control_pair_is_decided` (the certified places in both modes).
 - sampled: no new site (the selection reads the certified arm; the final check is the caller's mode). retries: none. slow-downs: under Sample, one certified test 14 reading of each edge the sampled minimiser failed (the certified check's cost on that edge), and one enclosed radius reading per inner run end of each item; not measured (no corpus case reaches the heal; the item's split plan and certify run the full check on its pieces). pin-shape: none. splits: none.
+
+## PF5642 as built (12-19, area-e136-frontier-3, continuing area-e136-frontier-1/-2)
+
+- Pin route: `FilletSolver::step_solve` (fillet_solver/p3.rs) clips each step to the domains the trace runs over
+  (`Extent2d::ClipLine`), and a rail on that boundary with the step leading out is the boundary hit that ends the
+  trace; the domains are `setup_offset_extension` (fillet_solver/p1.rs) of each base surface's natural domain
+  (`natural_uv_domain_if_built`), grown by the extension factor 0.5 of its size at each corner.
+- Ported (frontier-2's commits, kept): `scx_surface::blend::Blend::clip_to_extension` (`extended`, `clip_axis`), used
+  by `Tracer::march` for rails that have left their faces (not for supports traced past from the start, which the pin
+  does not trace over); a step cut again right after a cut knot is the same hit. The leg ends there as run out.
+- This slice: the domain is the whole support's (`Blend::trace_domains`, the uncut supports), not the piece of it the
+  march cut at a knot line (`Blend::piece`). Frontier-2 grew the piece's own domain: on hell.sc F21 (D59 F20) the round
+  of edge 134 has its rail on the chamfer's net (face 55, `u` over 13.9305..15.7161) leave its face at t 15.5297 on the
+  piece over 15.700..15.716, whose box ends at 15.724, 0.008 past the face; the leg ended there (t 15.5361) short of
+  the End's plane at the edge's end, and the roll-on to the End read its kept rail short (`EndPlane{134, 47}` in four
+  tests). The pin's box for that face ends at 16.609. With it the four tests are back to main's PF5338 refusals.
+- E136 (edge 136, face 56, `u` over 15.716..29.8225, box from 8.67): frontier-2's ends at 15.516 and 29.566 came
+  from the pieces' boxes (15.70019 is the 15.716..15.748 piece's), not from the pin's. On current main E136 takes
+  the centre curve's route (PF5581) and stalls past 29.4596; with the pin's box that is unchanged (main's test). The
+  stall is the continuation's; the pin runs on the ruled G1R extension past the domain (`extend_surface`; scx
+  `ruled_past` past open ends only, PF1955): frontier-2's suggested row.
+- Hand-over: no boundary hit reaches E134's leg before the End's plane now, so no hand-over is needed for these
+  cases. scx's port of the pin's rollover retrace (`Recovery::segments`; `process_roll_over` itself has no caller in
+  the pin) is the roll-on piece (`trace::roll_on`, rows BL47b, PF1002, PF1157): split at the crossing, the support
+  swapped for the face beyond, retraced from there.
+- Tests: scx-surface `a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain` (new), frontier-2's
+  `a_supports_trace_domain_is_its_own_grown_by_half_its_size` and `a_step_is_clipped_where_its_prediction_leaves_the_trace_domain`;
+  scx-blend hell_rim_chamfer's tests unchanged from main (all pass).
+- Left: `reaching_extension` (the WR-609 reach across the edge, a box at least that far) and the periodic 0.2 factor.
+- sampled: none. retries: none. slow-downs: one prediction and two axis clips per step of a rail off its face; not
+  measured. pin-shape: scx's knot lands near the boundary, not on it, so a second cut is the hit. splits: none.

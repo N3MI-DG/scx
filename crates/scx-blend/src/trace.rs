@@ -10312,6 +10312,9 @@ impl<'a> Tracer<'a> {
         let mut back: Option<Back> = None;
         // each rail's foot held on its face since its last foot read on it (ruling 12-09)
         let mut held: [Option<Held>; 2] = [None, None];
+        // row PF5642: whether `cur` is the knot of a step cut at a support's extended domain,
+        // which the pin's clipped step lands on (`StepSolve`'s point on the boundary)
+        let mut at_bound = false;
         while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
             stop.check()?;
             // past a knot of the spine the next piece's derivatives (the trace the caller
@@ -10402,6 +10405,39 @@ impl<'a> Tracer<'a> {
                 });
             }
             let t1 = if h >= rem { limit } else { cur.t() + dir * h };
+            // row PF5642: the step is cut where the prediction of a rail that has left its
+            // face leaves its support's extended domain, the domain the pin traces a fillet
+            // over (`SetupOffsetExtension`, `StepSolve`'s clip): the whole support's, not a
+            // piece cut at a knot line ([`Blend::clip_to_extension`]); such a rail standing on its
+            // boundary with the step leading out is the pin's boundary hit, which ends that
+            // face pair's trace: the leg ends there as one run out, its rails' exits as found
+            // (the rail that left its face ends at its exit, the other where the leg reached),
+            // as where a step past the edge's end cannot continue (below), and the plan carries
+            // the rails on from there. A rail still on its face meets its face's boundary
+            // first (its exit); a rail the tracer runs on a support continued past its face
+            // from the start ([`Tracer::past`]) is on a domain the pin does not trace over.
+            // Neither is clipped.
+            //
+            // The pin's clipped step lands on the boundary, from where any step leading out
+            // clips to nothing; scx's knot at the cut step lies on it only to the first-order
+            // prediction's error. So a step from such a knot that is cut again is the same
+            // hit: the march does not creep the rest of the way to the boundary.
+            let asked = t1 - cur.t();
+            let clipped = here.blend.clip_to_extension(
+                &cur,
+                asked,
+                [0, 1].map(|j| {
+                    !here.past.get(j).copied().unwrap_or(true)
+                        && !open.get(j).copied().unwrap_or(true)
+                }),
+            );
+            if asked * dir > 0.0 && (clipped * dir <= 0.0 || (at_bound && clipped != asked)) {
+                leg.out = true;
+                break;
+            }
+            at_bound = false;
+            let bound = (clipped != asked).then(|| cur.t() + clipped);
+            let t1 = bound.unwrap_or(t1);
             // on a piece cut at a knot line, a step whose feet turn back across the line goes
             // on on the whole supports, where it meets the line as a knot line again; not at
             // the joint itself, whose first span owes it ([`Blend::turned_back`], row PF2589)
@@ -10839,6 +10875,7 @@ impl<'a> Tracer<'a> {
                 last = Some(cur);
                 cur = kout;
             } else {
+                at_bound = bound == Some(knot.t());
                 leg.spans.push(span);
                 last = Some(cur);
                 cur = knot;
