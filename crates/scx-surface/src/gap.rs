@@ -773,7 +773,8 @@ struct Narrowing {
 /// bounded past the allowance. Each time the work since the search began has doubled, the
 /// largest bound left must be past the allowance by at most half what it was the last time,
 /// else the search ends [`Short::Precision`], as [`Narrowing`] ends a bracket that stopped
-/// narrowing. A lower end past the allowance under a peak is read as its top pieces are
+/// narrowing. A bound that was infinite is no measure: a piece bounded so may still be cut
+/// to a finite bound (row PF5558), and the search goes on as before. A lower end past the allowance under a peak is read as its top pieces are
 /// cut, at a cost no more than the work that made them (t2 1218zz97: one cut); a gap that
 /// runs at the allowance to rounding is not. There every piece's bound sits a few
 /// roundings over the allowance, and its points' lower ends a few under: a join's column
@@ -941,7 +942,9 @@ impl<F: Field> Search<F> {
                 match held_since {
                     None => *held_since = Some(Held { next, over }),
                     Some(h) if used >= h.next => {
-                        if over > 0.5 * h.over {
+                        // an infinite bound (a piece still to be cut, row PF5558) is no
+                        // measure yet: only a finite one must have halved
+                        if h.over.is_finite() && over > 0.5 * h.over {
                             return Err(undecided(Short::Precision));
                         }
                         *h = Held { next, over };

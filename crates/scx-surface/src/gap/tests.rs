@@ -5183,3 +5183,50 @@ fn a_held_search_that_stops_getting_on_ends_undecided() {
     // the four ends, then cuts until the work has doubled: 4 more
     assert_eq!(budget.used(), 8, "{} units", budget.used());
 }
+
+/// `d(t) = max(0, 0.25 - |t - 0.3|)` on `[0, 1]`, exact but at 0, whose bracket has no
+/// upper end; a piece a quarter wide or more is bounded by infinity, a narrower one by its
+/// larger end plus its length (`d` is 1-Lipschitz) (row PF5628).
+struct OpenTillCut;
+
+fn open_till_cut_d(t: f64) -> f64 {
+    (0.25 - (t - 0.3).abs()).max(0.0)
+}
+
+impl Field for OpenTillCut {
+    type Mark = ();
+    fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        let d = open_till_cut_d(t);
+        let upper = if t == 0.0 { f64::INFINITY } else { d };
+        Ok((Bracket { lower: d, upper }, ()))
+    }
+    fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        let w = b.0 - a.0;
+        Ok(if w >= 0.25 {
+            f64::INFINITY
+        } else {
+            open_till_cut_d(a.0).max(open_till_cut_d(b.0)) + w
+        })
+    }
+}
+
+/// Held open by a point, a search whose pieces are bounded by infinity until cut is not
+/// ended by [`Held`] while the largest bound is infinite: it cuts on and finds the lower end
+/// past 0.22 near 0.3 (row PF5558's rule; a first [`Held`] ended it after four units).
+#[test]
+fn a_held_search_cuts_pieces_bounded_by_infinity_until_their_bound_is_finite() {
+    let stop = Stop::new();
+    let mut budget = Budget::new(10_000_000);
+    let (b, t) = search(
+        &OpenTillCut,
+        &[0.0, 1.0],
+        Aim::Against(0.22),
+        &mut budget,
+        &stop,
+    )
+    .expect("a lower end past 0.22 lies near 0.3");
+    assert_eq!(b.exceeds(0.22), Some(true), "{b:?}");
+    assert_eq!(t, 0.3125);
+    assert_eq!(budget.used(), 11);
+}
