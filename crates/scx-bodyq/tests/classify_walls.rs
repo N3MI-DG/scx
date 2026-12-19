@@ -254,7 +254,7 @@ fn points_whose_axis_rays_graze_a_cylinder_read_by_where_they_are() {
         ([ax, ay, 50.0], out),
     ] {
         // the closed form first: inside within the radius and the height, by more than C
-        let radial = (p[0] - ax).hypot(p[1] - ay);
+        let radial = ((p[0] - ax) * (p[0] - ax) + (p[1] - ay) * (p[1] - ay)).sqrt();
         let truth = if radial < r - C && p[2] > C && p[2] < h - C {
             inside
         } else {
