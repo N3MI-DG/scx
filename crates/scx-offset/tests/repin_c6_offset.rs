@@ -889,3 +889,190 @@ fn a_slot_through_a_plates_rounded_bottom_edge_shells_open() {
     ]);
     assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
 }
+
+/// The area of the disc of radius `r` on the near side of a line `h` from its centre.
+fn disc_below(r: f64, h: f64) -> f64 {
+    if h >= r {
+        return PI * r * r;
+    }
+    PI * r * r - (r * r * (h / r).acos() - h * (r * r - h * h).sqrt())
+}
+
+fn shell_misses(
+    b: &Brep,
+    open: &[FaceId],
+    t: f64,
+    want: f64,
+    what: &str,
+    tol: f64,
+) -> Option<String> {
+    match shelled(b, open, t) {
+        Ok(got) => {
+            let (v, k) = (vol(&got), class(&got));
+            (k != Class::Solid || rel(v, want) > tol)
+                .then(|| format!("{what}, wall {t}: {k:?} {v} vs {want}"))
+        }
+        Err(e) => Some(format!("{what}, wall {t}: {e:?}")),
+    }
+}
+
+/// #32183 (`a_cylinder_wall_split_beside_a_flat_shells_alike_modelled_and_read_back`, #27815):
+/// a cylinder wall its seam splits in two, a short face beside a flat and the rest: a D plate
+/// R 25 cut at y = 15 (its seam turned 0.6131 rad, as SolidCraft's are) shelled open at its top,
+/// and a block with a round groove r 5 along its top, closed. The shell is the body less the
+/// cavity in closed form. The pin's read-back variant rewrites its own record's NURBS form and
+/// has no scx counterpart; the modelled bodies are the same faces on the same surfaces.
+#[test]
+fn a_cylinder_wall_split_beside_a_flat_shells() {
+    let mut wrong = Vec::new();
+    for wall in [1.0, 1.45, 2.0, 3.0] {
+        let c = {
+            let d = Document::default();
+            scx_make::cylinder(
+                &turned_at([0.0; 3], 0.6131),
+                mm(25.0),
+                mm(10.0),
+                &mut PlainCx::new().cx(&d),
+            )
+            .unwrap()
+            .body
+        };
+        let b = op(
+            &c,
+            &block([-30.0, 15.0, -5.0], [60.0, 20.0, 20.0]),
+            BooleanOp::Subtract,
+        );
+        let want =
+            disc_below(25.0, 15.0) * 10.0 - disc_below(25.0 - wall, 15.0 - wall) * (10.0 - wall);
+        let top = flat_through(&b, [0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
+        wrong.extend(shell_misses(&b, &[top], wall, want, "D plate", 1e-9));
+    }
+    let (s, c) = 0.6131_f64.sin_cos();
+    for arc in [252.0_f64, 272.0, 300.0, 340.0] {
+        let depth = 5.0 * (180.0 - arc / 2.0).to_radians().cos();
+        let groove = {
+            let d = Document::default();
+            let f = Frame::new(
+                Point3::new(0.0, -30.0, 20.0 - depth),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(c, 0.0, s),
+            )
+            .unwrap();
+            scx_make::cylinder(&f, mm(5.0), mm(60.0), &mut PlainCx::new().cx(&d))
+                .unwrap()
+                .body
+        };
+        let b = op(
+            &block([-25.0, -25.0, 0.0], [50.0, 50.0, 20.0]),
+            &groove,
+            BooleanOp::Subtract,
+        );
+        for wall in [0.5, 1.0, 2.0] {
+            let want = (1000.0 - disc_below(5.0, depth)) * 50.0
+                - ((50.0 - 2.0 * wall) * (20.0 - 2.0 * wall)
+                    - disc_below(5.0 + wall, depth - wall))
+                    * (50.0 - 2.0 * wall);
+            wrong.extend(shell_misses(
+                &b,
+                &[],
+                wall,
+                want,
+                &format!("groove of {arc} degrees"),
+                1e-9,
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Gauss-Legendre, 8 points on each of 8 equal pieces of `[a, b]` (the pin test's rule).
+fn gauss(a: f64, b: f64, f: &dyn Fn(f64) -> f64) -> f64 {
+    const X: [(f64, f64); 4] = [
+        (0.183_434_642_495_649_8, 0.362_683_783_378_362),
+        (0.525_532_409_916_329, 0.313_706_645_877_887_3),
+        (0.796_666_477_413_626_7, 0.222_381_034_453_374_48),
+        (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+    ];
+    let h = (b - a) / 16.0;
+    (0..8)
+        .map(|i| a + h * f64::from(2 * i + 1))
+        .map(|m| {
+            X.iter()
+                .map(|&(x, w)| w * h * (f(m - h * x) + f(m + h * x)))
+                .sum::<f64>()
+        })
+        .sum()
+}
+
+/// #31919 (`a_closed_hollow_with_a_short_sphere_or_torus_patch_builds`, #31382): a closed
+/// hollow whose sphere or torus faces show a short arc: a 60 x 40 x 25 box's corners cut by a
+/// ball about its centre, and a ring R 50, r 0.5 cut by a ball r 0.6 about its tube's centre,
+/// shelled closed. The solid is the body less its inward offset, in closed form but for one
+/// smooth Gauss sum.
+#[test]
+fn a_closed_hollow_with_a_short_sphere_or_torus_patch_builds() {
+    let boxed = |a: f64, b: f64, c: f64, r: f64| {
+        let beyond = |z: f64| {
+            let q = r * r - z * z;
+            let x0 = (q - b * b).sqrt();
+            let under = |x: f64| 0.5 * (x * (q - x * x).sqrt() + q * (x / q.sqrt()).asin());
+            b * (a - x0) - (under(a) - under(x0))
+        };
+        8.0 * (a * b * c - gauss((r * r - a * a - b * b).max(0.0).sqrt(), c, &beyond))
+    };
+    let mut wrong = Vec::new();
+    for (r, wall) in [
+        (37.0, 0.8),
+        (37.0, 1.4),
+        (37.0, 1.6),
+        (37.0, 1.7),
+        (36.5, 2.2),
+        (36.5, 2.4),
+        (35.75, 3.5),
+        (35.75, 3.8),
+    ] {
+        let b = op(
+            &block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
+            &sphere([0.0, 0.0, 12.5], r),
+            BooleanOp::Intersect,
+        );
+        let want =
+            boxed(30.0, 20.0, 12.5, r) - boxed(30.0 - wall, 20.0 - wall, 12.5 - wall, r - wall);
+        wrong.extend(shell_misses(
+            &b,
+            &[],
+            wall,
+            want,
+            &format!("ball {r}"),
+            1e-9,
+        ));
+    }
+    let lens = |m: f64, r: f64| {
+        let n = 48;
+        gauss(0.0, m, &|rho| {
+            let ring = (0..n).map(|j| {
+                let s = 50.0 + rho * (2.0 * PI * f64::from(j) / f64::from(n)).cos();
+                4.0 * s * ((r * r - rho * rho) / (200.0 * s)).sqrt().asin()
+            });
+            rho * 2.0 * PI / f64::from(n) * ring.sum::<f64>()
+        })
+    };
+    for wall in [0.02, 0.03, 0.04, 0.05] {
+        let ring = {
+            let d = Document::default();
+            let f = Frame::new(
+                Point3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            scx_make::torus(&f, mm(50.0), mm(0.5), &mut PlainCx::new().cx(&d))
+                .unwrap()
+                .body
+        };
+        let b = op(&ring, &sphere([50.0, 0.0, 0.0], 0.6), BooleanOp::Intersect);
+        let want = lens(0.5, 0.6) - lens(0.5 - wall, 0.6 - wall);
+        wrong.extend(shell_misses(&b, &[], wall, want, "ring", 1e-9));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
