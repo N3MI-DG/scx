@@ -78,7 +78,6 @@ use scx_testkit::profile::Seg;
 use scx_testkit::recipe::{Op, Part, Shape, Step};
 use scx_testkit::relations::{self, Map};
 use sha2::{Digest, Sha256};
-use solidcore::Kernel;
 use solidcore::mass::integrator::properties as pin_mass;
 
 const MANIFEST: &str = include_str!("../../../corpus/brep-bench.tsv");
