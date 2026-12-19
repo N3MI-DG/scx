@@ -1408,3 +1408,77 @@ fn two_exactly_coplanar_halves_of_a_wall_one_placed_far_away_are_one_wall() {
         }
     }
 }
+
+#[test]
+fn a_long_thin_sheet_turns_the_same_way_from_whichever_corner_it_is_read() {
+    // t2 1218zzDG: a triangle O, R, A with R = (h, h, 0), h = 1.5 * 2^40, and A a distance
+    // u / sqrt 2 (u = 2^-13, more than eight zones) to the left of O-R, normal +z, and a wall
+    // O, R, R + Z, Z with the normal (1, -1, 0), meeting along O-R: twice the triangle's area is
+    // h u = 201326592, the same outline whichever corner is first, so every order is a corner
+    // from O to R. Summed in doubles about the first corner, two large products rounded to one
+    // value and the orders O, R, A and R, A, O read no turn and no joint. A apart from O-R by
+    // nothing (on the line) has no turn in any order: no joint.
+    let h = 1.5 * B;
+    let u = 2f64.powi(-13);
+    let o = p(0.0, 0.0, 0.0);
+    let r = p(h, h, 0.0);
+    let z = p(0.0, 0.0, 1.0);
+    let line = Line3 {
+        point: o,
+        direction: v(1.0, 1.0, 0.0),
+    };
+    let wall = (
+        quad(o, r, r + v(0.0, 0.0, 1.0), z),
+        plane(o, v(1.0, -1.0, 0.0)),
+    );
+    for (a, joint) in [
+        (p(h / 2.0 + 2.0 * u, h / 2.0 + 3.0 * u, 0.0), true),
+        (p(h / 2.0, h / 2.0, 0.0), false),
+    ] {
+        for order in [[o, r, a], [r, a, o], [a, o, r]] {
+            let sheets = [(order.to_vec(), plane(o, v(0.0, 0.0, 1.0))), wall.clone()];
+            let got = read_with(&sheets, &[(line, vec![0, 1])], &near(4.0 * B)).unwrap();
+            if joint {
+                assert_eq!(got.len(), 1, "{order:?}: {got:?}");
+                assert!(ends_are(&got[0], o, r), "{order:?}: {got:?}");
+                assert_eq!(got[0].meet, WallsMeet::Corner, "{order:?}");
+                assert_eq!(got[0].sheets, [0, 1], "{order:?}");
+            } else {
+                assert!(got.is_empty(), "{order:?}: {got:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edge_on_the_line_strictly_longer_than_the_zone_is_a_joint() {
+    // t2 1218zzDG: a zone of 1, a floor O, R, R + Y, Y (normal +z) and a wall O, R, R + Z, Z
+    // (normal (d, -1, 0)) meeting along O-R, R = (1, d, 0), Y = (-4d, 4, 0), Z = (0, 0, 4). The
+    // edge O-R has squared length 1 + d^2: at d = 0 exactly the zone, no joint; at d = 2^-20
+    // and d = 2^-28 strictly longer, a corner from O to R. At 2^-28 the length in doubles rounds
+    // to 1 and the joint was lost.
+    let o = p(0.0, 0.0, 0.0);
+    let n = Near::new(mm(1.0), mm(20.0)).unwrap();
+    for (d, joint) in [(0.0, false), (2f64.powi(-20), true), (2f64.powi(-28), true)] {
+        let r = p(1.0, d, 0.0);
+        let y = v(-4.0 * d, 4.0, 0.0);
+        let z = v(0.0, 0.0, 4.0);
+        let sheets = [
+            (quad(o, r, r + y, o + y), plane(o, v(0.0, 0.0, 1.0))),
+            (quad(o, r, r + z, o + z), plane(o, v(d, -1.0, 0.0))),
+        ];
+        let line = Line3 {
+            point: o,
+            direction: r - o,
+        };
+        let got = read_with(&sheets, &[(line, vec![0, 1])], &n).unwrap();
+        if joint {
+            assert_eq!(got.len(), 1, "d {d}: {got:?}");
+            assert!(ends_are(&got[0], o, r), "d {d}: {got:?}");
+            assert_eq!(got[0].meet, WallsMeet::Corner, "d {d}");
+            assert_eq!(got[0].sheets, [0, 1], "d {d}");
+        } else {
+            assert!(got.is_empty(), "d {d}: {got:?}");
+        }
+    }
+}

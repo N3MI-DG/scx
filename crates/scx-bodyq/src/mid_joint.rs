@@ -568,7 +568,6 @@ fn read_sheet(
     line: &ExactLine,
     tol: Tol,
 ) -> Result<Option<Reading>, BodyqError> {
-    let zone = tol.zone;
     let normal = unit3(s.plane.outward)?;
     if !line.in_plane(s.plane, tol.reach) {
         return Ok(None);
@@ -580,20 +579,31 @@ fn read_sheet(
             .copied()
             .ok_or(BodyqError::Refused(BodyqRefusal::Corners))
     };
-    // The polygon's own turn (Newell's normal): its interior lies to the left of each edge seen
-    // from the side this points to. Summed about the first corner, not the origin: far from the
-    // origin each corner's cross product is huge and their sum, twice the area, rounds away (a
-    // unit square at (2^30, 2^30) sums to 0).
+    // The polygon's own turn along the plane's normal N as given: D = sum N.((Pi-P0) x (Pi+1-P0)),
+    // twice the area times |N|, its interior to the left of each edge seen from the side D's
+    // sign says. Formed exactly from exact differences: in doubles two large products can round
+    // to one value, so the same outline read from another first corner loses its turn (t2
+    // 1218zzDG: a 2^40-long sliver of altitude 2^-13 read O,R,A summed to 0). A turn with
+    // D^2 <= z^4 (N.N), an area within the zone squared, has no sense.
     let first = corner(0)?;
-    let mut turn = Vec3::new(0.0, 0.0, 0.0);
-    for i in 0..count {
-        turn += (corner(i)? - first).cross(corner(i + 1)? - first);
+    let n = exact3(s.plane.outward);
+    let mut turn = Expansion::default();
+    for i in 1..count {
+        let side = exact_cross(
+            &exact_offset(corner(i)?, first),
+            &exact_offset(corner(i + 1)?, first),
+        );
+        turn = turn.add(&exact_dot(&n, &side));
     }
-    let sense = turn.dot(normal);
-    if sense.abs() <= zone * zone {
+    if turn
+        .mul(&turn)
+        .sub(&line.zone2.mul(&line.zone2).mul(&exact_dot(&n, &n)))
+        .sign()
+        <= 0
+    {
         return Ok(None);
     }
-    let sense = if sense > 0.0 { 1.0 } else { -1.0 };
+    let sense = if turn.sign() > 0 { 1.0 } else { -1.0 };
     // Square to the line in the sheet's plane, from the vectors as given, exactly.
     let across = exact_cross(&exact3(s.plane.outward), &line.d);
     let across2 = exact_dot(&across, &across);
@@ -602,7 +612,10 @@ fn read_sheet(
     for i in 0..count {
         let (a, b) = (corner(i)?, corner(i + 1)?);
         if line.on_line(a) && line.on_line(b) {
-            if (b - a).length() > zone {
+            // Longer than the zone, exactly: |b - a| rounded can equal the zone when its
+            // square is strictly above (t2 1218zzDG: 1 + 2^-56 against a zone of 1).
+            let side = exact_offset(b, a);
+            if exact_dot(&side, &side).sub(&line.zone2).sign() > 0 {
                 edges.push(OnLine {
                     from: Along::whole(line.along(a)),
                     to: Along::whole(line.along(b)),
