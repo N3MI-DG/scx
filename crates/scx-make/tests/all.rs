@@ -237,6 +237,7 @@ mod thread_cross_hole_mesh;
 mod thread_in_bore;
 mod thread_on_shank;
 mod thread_tip_ease;
+mod tilted_hole_boundary_ends;
 mod torus_profiles;
 mod tp_kernel_d;
 mod tube_caps_union;

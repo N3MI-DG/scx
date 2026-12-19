@@ -5025,3 +5025,278 @@ fn a_point_with_no_upper_end_still_lets_a_lower_end_pass_the_allowance() {
     assert_eq!(b.exceeds(0.05), Some(true), "{b:?}");
     assert!(budget.used() < 10, "{}", budget.used());
 }
+
+/// Two runs: on `[0, 1]`, `d(t) = peak (1 - |2t - 1|)`, a triangle with `peak` at the
+/// middle, each piece bounded by the largest value on it (exact); on `[2, next_up(2)]`, a
+/// piece too narrow to cut, `d = 0` at both ends and bounded by `narrow` (t2 1218zz97, row
+/// PF5628).
+struct TriangleAndNarrow {
+    peak: f64,
+    narrow: f64,
+}
+
+impl Field for TriangleAndNarrow {
+    type Mark = ();
+    fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        let d = if t <= 1.0 {
+            self.peak * (1.0 - (2.0 * t - 1.0).abs())
+        } else {
+            0.0
+        };
+        Ok((Bracket { lower: d, upper: d }, ()))
+    }
+    fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        let (a, b) = (a.0, b.0);
+        if a >= 2.0 {
+            return Ok(self.narrow);
+        }
+        let d = |t: f64| self.peak * (1.0 - (2.0 * t - 1.0).abs());
+        Ok(if a <= 0.5 && b >= 0.5 {
+            self.peak
+        } else {
+            d(a).max(d(b))
+        })
+    }
+}
+
+/// A piece too narrow to cut holds the bracket's upper end at its bound, but a piece under
+/// that bound can still hold a lower end past the allowance: the search cuts it rather than
+/// ending undecided (row PF5628, t2 1218zz97: before, the narrow piece's infinite bound
+/// ended the search at `[0, +inf]` before reading the triangle's middle, though the first
+/// run alone decides the gap past 0.5).
+#[test]
+fn a_piece_too_narrow_to_cut_leaves_the_pieces_under_it_to_meet_the_aim() {
+    let stop = Stop::new();
+    let narrow = [2.0, 2.0f64.next_up()];
+    // an infinite narrow bound: only a lower end past the allowance decides, at t = 0.5
+    let field = TriangleAndNarrow {
+        peak: 1.0,
+        narrow: f64::INFINITY,
+    };
+    for aim in [
+        Aim::Against(0.5),
+        Aim::Decide {
+            allowance: 0.5,
+            width: 1e-3,
+        },
+        Aim::Bound {
+            allowance: 0.5,
+            width: 1e-9,
+        },
+    ] {
+        let mut budget = Budget::new(10_000_000);
+        let (b, t) = search_from(
+            &field,
+            &[&[0.0, 1.0][..], &narrow[..]],
+            None,
+            aim,
+            &mut budget,
+            &stop,
+        )
+        .unwrap_or_else(|e| panic!("{aim:?}: {e:?}"));
+        assert_eq!(b.exceeds(0.5), Some(true), "{aim:?}: {b:?}");
+        assert_eq!((b.lower, t), (1.0, 0.5), "{aim:?}");
+        // the four ends and the middle
+        assert_eq!(budget.used(), 5, "{aim:?}");
+    }
+    // a finite narrow bound of 1 over a triangle peaking at 0.75: Against(0.5) is decided
+    // past it at the middle, as above
+    let field = TriangleAndNarrow {
+        peak: 0.75,
+        narrow: 1.0,
+    };
+    let mut budget = Budget::new(10_000_000);
+    let (b, t) = search_from(
+        &field,
+        &[&[0.0, 1.0][..], &narrow[..]],
+        None,
+        Aim::Against(0.5),
+        &mut budget,
+        &stop,
+    )
+    .expect("the triangle's middle passes 0.5");
+    assert_eq!((b.lower, b.upper, t), (0.75, 1.0, 0.5));
+    // a width is not met by a lower end past an allowance: under the held upper end the
+    // search ends at once, as before (the points' own brackets may never close it)
+    for aim in [Aim::Width(0.5), Aim::Against(0.75)] {
+        let mut budget = Budget::new(10_000_000);
+        let got = search_from(
+            &field,
+            &[&[0.0, 1.0][..], &narrow[..]],
+            None,
+            aim,
+            &mut budget,
+            &stop,
+        );
+        let Err(GapError::Undecided { reached, why }) = got else {
+            panic!("{aim:?}: {got:?}");
+        };
+        assert_eq!(why, Short::Precision, "{aim:?}");
+        assert_eq!((reached.lower, reached.upper), (0.0, 1.0), "{aim:?}");
+        assert_eq!(budget.used(), 4, "{aim:?}: the four ends alone");
+    }
+}
+
+/// `d = 0` on `[0, 1]`, every piece there bounded by `0.75` however it is cut (a bound
+/// at rounding that never falls), beside `[2, next_up(2)]` bounded by 1 (row PF5628).
+struct Stalled;
+
+impl Field for Stalled {
+    type Mark = ();
+    fn at(&self, _: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        Ok((
+            Bracket {
+                lower: 0.0,
+                upper: 0.0,
+            },
+            (),
+        ))
+    }
+    fn over(&self, a: (f64, ()), _: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(if a.0 >= 2.0 { 1.0 } else { 0.75 })
+    }
+}
+
+/// Held under a narrow piece's bound, a search whose pieces keep their bound over the
+/// allowance however they are cut ends undecided once its work has doubled without closing
+/// on the allowance ([`Held`]), not on the budget (row PF5628: a join's column on a curved
+/// wall ran ten million units so).
+#[test]
+fn a_held_search_that_stops_getting_on_ends_undecided() {
+    let stop = Stop::new();
+    let mut budget = Budget::new(10_000_000);
+    let got = search_from(
+        &Stalled,
+        &[&[0.0, 1.0][..], &[2.0, 2.0f64.next_up()][..]],
+        None,
+        Aim::Against(0.5),
+        &mut budget,
+        &stop,
+    );
+    let Err(GapError::Undecided { reached, why }) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(why, Short::Precision);
+    assert_eq!((reached.lower, reached.upper), (0.0, 1.0));
+    // the four ends, then cuts until the work has doubled: 4 more
+    assert_eq!(budget.used(), 8, "{} units", budget.used());
+}
+
+/// `d(t) = max(0, 0.25 - |t - 0.3|)` on `[0, 1]`, exact but at 0, whose bracket has no
+/// upper end; a piece a quarter wide or more is bounded by `.0` (infinity, or t2 1218zzDD's
+/// finite 1.0), a narrower one by its larger end plus its length (`d` is 1-Lipschitz) (row
+/// PF5628).
+struct OpenTillCut(f64);
+
+fn open_till_cut_d(t: f64) -> f64 {
+    (0.25 - (t - 0.3).abs()).max(0.0)
+}
+
+impl Field for OpenTillCut {
+    type Mark = ();
+    fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        let d = open_till_cut_d(t);
+        let upper = if t == 0.0 { f64::INFINITY } else { d };
+        Ok((Bracket { lower: d, upper }, ()))
+    }
+    fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        let w = b.0 - a.0;
+        Ok(if w >= 0.25 {
+            self.0
+        } else {
+            open_till_cut_d(a.0).max(open_till_cut_d(b.0)) + w
+        })
+    }
+}
+
+/// Held open by a point, a search whose pieces are bounded by infinity until cut is not
+/// ended by [`Held`] while the largest bound is infinite: it cuts on and finds the lower end
+/// past 0.22 near 0.3 (row PF5558's rule; a first [`Held`] ended it after four units).
+#[test]
+fn a_held_search_cuts_pieces_bounded_by_infinity_until_their_bound_is_finite() {
+    let stop = Stop::new();
+    let mut budget = Budget::new(10_000_000);
+    let (b, t) = search(
+        &OpenTillCut(f64::INFINITY),
+        &[0.0, 1.0],
+        Aim::Against(0.22),
+        &mut budget,
+        &stop,
+    )
+    .expect("a lower end past 0.22 lies near 0.3");
+    assert_eq!(b.exceeds(0.22), Some(true), "{b:?}");
+    assert_eq!(t, 0.3125);
+    assert_eq!(budget.used(), 11);
+}
+
+/// As above with the wide pieces bounded by 1.0, a valid finite plateau over the field's
+/// peak of 0.25: the search is as before, the held guard ([`Held`]) only on work past where
+/// the search used to end, and it finds the same lower end past 0.22 in the same 11 units
+/// (t2 1218zzDD: a halving rule on all the work ended it undecided, [0.2, inf], at 4).
+#[test]
+fn a_held_search_cuts_pieces_bounded_by_a_finite_plateau_as_before() {
+    let stop = Stop::new();
+    let mut budget = Budget::new(10_000_000);
+    let (b, t) = search(
+        &OpenTillCut(1.0),
+        &[0.0, 1.0],
+        Aim::Against(0.22),
+        &mut budget,
+        &stop,
+    )
+    .expect("a lower end past 0.22 lies near 0.3");
+    assert_eq!(b.exceeds(0.22), Some(true), "{b:?}");
+    assert_eq!(t, 0.3125);
+    assert!((b.lower - 0.2375).abs() < 1e-15, "{b:?}");
+    assert_eq!(budget.used(), 11);
+}
+
+/// `d = 0` on `[1, 2]`, whose points' brackets have no upper end and whose pieces, however
+/// narrow, are bounded by infinity: cutting never bounds them (row PF5628, the bar end
+/// turned's pcurve check).
+struct NeverBounded;
+
+impl Field for NeverBounded {
+    type Mark = ();
+    fn at(&self, _: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        Ok((
+            Bracket {
+                lower: 0.0,
+                upper: f64::INFINITY,
+            },
+            (),
+        ))
+    }
+    fn over(&self, _: (f64, ()), _: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(f64::INFINITY)
+    }
+}
+
+/// Once a piece too narrow to cut is still bounded by infinity, the search used to end; it
+/// now cuts on toward a witness, but an excess still infinite at the next doubling of its
+/// work has not halved, and it ends undecided there ([`Held`]: a bound on the extra work,
+/// not a proof that no piece could be cut to a witness), where gap-over-1's rule cut on to
+/// the budget.
+#[test]
+fn a_held_search_whose_pieces_stay_unbounded_when_too_narrow_to_cut_ends_undecided() {
+    let stop = Stop::new();
+    let mut budget = Budget::new(10_000_000);
+    let Err(GapError::Undecided { reached, why }) = search(
+        &NeverBounded,
+        &[1.0, 2.0],
+        Aim::Against(0.5),
+        &mut budget,
+        &stop,
+    ) else {
+        panic!("no piece is ever bounded");
+    };
+    assert_eq!(why, Short::Precision);
+    assert_eq!((reached.lower, reached.upper), (0.0, f64::INFINITY));
+    // the two ends and 52 halvings of [1, 2] to a piece too narrow to cut (54 units, where
+    // the search used to end), then cuts until the work has doubled
+    assert_eq!(budget.used(), 108, "{} units", budget.used());
+}
