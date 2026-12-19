@@ -213,11 +213,9 @@ fn a_hole_whose_wall_dips_a_hair_into_a_crossing_hole_cuts_as_touching() {
 
 /// Twice the signed area of the polygon through `p`.
 fn twice_area(p: &[(f64, f64)]) -> f64 {
-    (0..p.len())
-        .map(|i| {
-            let ((ax, ay), (bx, by)) = (p[i], p[(i + 1) % p.len()]);
-            ax * by - bx * ay
-        })
+    p.iter()
+        .zip(p.iter().cycle().skip(1))
+        .map(|(&(ax, ay), &(bx, by))| ax * by - bx * ay)
         .sum()
 }
 
