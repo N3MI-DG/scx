@@ -110,6 +110,32 @@ impl FaceCells {
         self.seed.is_some()
     }
 
+    /// Before cutting an edge: the same surface and the same loop indices.
+    /// Keep a seed for these loops, forgetting each one the cut changes.
+    /// Repeated cuts move the seed instead of cloning every other loop.
+    pub(crate) fn before_split(self, rec: &FaceRecord) -> Self {
+        if rec.loops.len() <= 1 {
+            return Self::default();
+        }
+        let seed = if let Some(b) = self.boundary.get() {
+            let bx = self.surface_box.get().map(|sb| &*sb.runs);
+            Seed::of_boundary(rec, b, bx, rec).map(Box::new)
+        } else {
+            self.seed
+        };
+        Self {
+            seed,
+            ..Self::default()
+        }
+    }
+
+    /// The loop at this index has changed in place.
+    pub(crate) fn forget_loop(&mut self, index: usize) {
+        if let Some(seed) = &mut self.seed {
+            seed.forget(index);
+        }
+    }
+
     /// The cells of `rec`, a write of `old`'s record: empty, but seeded with what `old`'s
     /// hold of each loop equal to one of `old`'s, so the first reads of `rec` fill the
     /// same bits as from nothing while enclosing only the new loops. Nothing is evaluated

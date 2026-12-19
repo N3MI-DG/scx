@@ -259,15 +259,27 @@ impl Seed {
         c: Option<u64>,
         take: impl Fn(usize) -> Option<Kept>,
     ) -> Option<Self> {
-        let loops: Vec<_> = rec
-            .loops
-            .iter()
-            .map(|lp| take(was.loops.iter().position(|l| l == lp)?))
-            .collect();
+        // perf: a cut takes the seed before editing the face. Every
+        // loop is then at its own index, without searching for a match.
+        let loops: Vec<_> = if core::ptr::eq(was, rec) {
+            (0..rec.loops.len()).map(take).collect()
+        } else {
+            rec.loops
+                .iter()
+                .map(|lp| take(was.loops.iter().position(|l| l == lp)?))
+                .collect()
+        };
         loops
             .iter()
             .any(Option::is_some)
             .then_some(Self { c, loops })
+    }
+
+    /// Invalidate a loop without disturbing the indices of its neighbours.
+    pub(crate) fn forget(&mut self, index: usize) {
+        if let Some(entry) = self.loops.get_mut(index) {
+            *entry = None;
+        }
     }
 
     /// Loop `lp`'s part of the surface box, where it was kept.
