@@ -657,9 +657,12 @@ struct Leaving {
 /// plane its normal crossed with the heading, a direction read to rounding (`8 eps`, not a
 /// chord of subtracted points: t2 1218zzFG); else at the surface's point nearest `c`
 /// (`point_near` from `seed`: closed form on the analytic kinds, Newton on NURBS), whose
-/// normal moves by `largest` times the distance it stands off `c` (the spine's point off the
-/// surface, its rounding or a fitted spine's error) and the rounding of reading it,
-/// `16 eps (1 + largest |c|)`, over `|n x D|`. `None` where the point, normal or curvature is
+/// normal moves by `largest` times the point's misplacement along the surface (the part of
+/// `c - p` in its tangent plane: zero at a nearest point, what Newton left where it stopped
+/// early) and the rounding of reading it, `16 eps (1 + largest (|c| + |c - p|))`, over `|n x
+/// D|`. The distance `c` stands off the surface is not uncertain (a station whose spine is
+/// off a support, a foot rolled onto it or a spine run on past a joint, reads the section at
+/// its point nearest the spine's). `None` where the point, normal or curvature is
 /// not read or the heading is along the normal.
 fn leaving(surface: &Surface, c: Vec3, d: Vec3, seed: Point2) -> Option<Leaving> {
     let eps = f64::EPSILON;
@@ -689,8 +692,14 @@ fn leaving(surface: &Surface, c: Vec3, d: Vec3, seed: Point2) -> Option<Leaving>
     }
     let tangent = t * (1.0 / len);
     let curv = surface.normal_curvature(at, ABOVE, tangent)?;
-    let err =
-        (curv.largest * (p - c).length() + 16.0 * eps * (1.0 + curv.largest * c.length())) / len;
+    // the nearest point's misplacement along the surface: the part of `c - p` in its tangent
+    // plane (zero at a nearest point, to rounding on the analytic kinds; where Newton stopped
+    // early on a NURBS face, what it left)
+    let off = c - p;
+    let slip = (off - normal * off.dot(normal)).length();
+    let err = (curv.largest * slip
+        + 16.0 * eps * (1.0 + curv.largest * (c.length() + off.length())))
+        / len;
     (curv.along.is_finite() && curv.largest.is_finite() && err.is_finite()).then_some(Leaving {
         normal,
         tangent,
