@@ -113,8 +113,7 @@ fn grow(o: f64, h: f64, power: usize) -> f64 {
 
 /// `t` on the range `[lo, hi]`: itself, or the end it is past by no more than
 /// [`ON_RANGE_SLACK`] of the range's magnitude; `None` past that.
-#[must_use]
-pub fn onto_knots(t: f64, (lo, hi): (f64, f64)) -> Option<f64> {
+fn onto_knots(t: f64, (lo, hi): (f64, f64)) -> Option<f64> {
     let slack = ON_RANGE_SLACK * (hi - lo).abs().max(lo.abs()).max(hi.abs()).max(1.0);
     if t < lo {
         (t >= lo - slack).then_some(lo)

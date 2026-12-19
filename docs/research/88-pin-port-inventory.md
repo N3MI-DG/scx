@@ -140414,6 +140414,7 @@ refused every semi-angle at or under 1e-12 (`ConeShape`), so the whole solid was
   the one join's gap 4 sin(psi / 2) = 1e-3 (within 0.01), every face point 2 from the sheet within
   sqrt(4 + gap^2) - 2 = 2.5e-7 (a face carried to the kept edge), Full check clean.
 - sampled: none. retries: none. slow-downs: none added (the same stitch, its open reaches widened to `aim`).
+
 ## PF5772 as built (12-19, area-near-kink-span-1): near_kink encloses the way to the knot line
 
 t2 1218zzED (follow-up on PF5338 cause 2): `near_kink` (scx-blend geom.rs) read a foot as near a support's `C0`-capable knot line when the line's point was within the zone in space and the first-order reach, the parameter step times the surface's speed at the foot, was within it too. That reach changes under a regular reparameterization: t2's cubic-in-`u` extrusion (`u` knots `0⁴ 1³ 2³ 3⁴`, `x` controls `0, 10-d, d, 10, 8, 7, 5, 4, 3, 0`, the last six `1e-6` up) at `p = (0.5, 0.5)` read the line `u = 2` near under `d = 2e-6` (reach `4.5e-6`) and not near under the uniform `d = 20/3` (reach 15), though the way there runs out through `x = 10`.

@@ -86,7 +86,7 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
 };
-use scx_num::certified::UNIT;
+use scx_num::certified::{UNIT, gamma};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -4783,67 +4783,158 @@ fn kink_lines(surface: &Surface) -> Vec<(ParamAxis, f64)> {
 /// the resolution ([`NetFeet::rail`]).
 ///
 /// `p` is read where the surface's evaluation reads it ([`place_foot`]): a periodic direction
-/// taken into the domain by whole periods, a foot past a bounded end by rounding only at that
-/// end, the travel left out of the piece so (from `p`'s point to the end's) charged against the
-/// zone; a foot materially past a bounded end is no neighbour of any line (t2 1218zzGG: a clamp by
-/// any distance certified another iso-line). The way to the line is the one inside the domain: a
-/// line nearer across a periodic seam is not taken, and the solved rates stand.
+/// taken into the domain by whole periods; a foot past a bounded end by a rounding excursion is
+/// put on that end, and the piece enclosed is the one from there, held within the zone less a
+/// certified bound on how far the surface moves over the excursion at every point of the way to
+/// the line ([`scx_nurbs_surface::NurbsSurface::strip_shift_bound`]), so it is the foot's actual,
+/// continued iso-line that stands within the zone. A foot materially past a bounded end, or an
+/// excursion whose bound is refused or takes the zone, is no neighbour of any line (t2 1218zzGG: a
+/// clamp by any distance certified another iso-line; t2 1218zzHP: the kernel's on-range slack let
+/// a foot half a domain past read the end's iso-line, flat where the continued one rises 0.5). The
+/// way to the line is the one inside the domain: a line nearer across a periodic seam is not
+/// taken, and the solved rates stand.
 fn near_kink(surface: &Surface, lines: &[(ParamAxis, f64)], p: Point2, zone: f64) -> bool {
     let Surface::Nurbs(net) = surface else {
         return false;
     };
     let at = surface.point(p);
-    let Some(p) = place_foot(net, p) else {
+    let Some(foot) = place_foot(net, p) else {
         return false;
     };
-    // the travel from the foot's point to the point the piece starts at: zero where a period
-    // takes the foot home, the step over a rounding excursion past a bounded end otherwise
-    let left_out = (surface.point(p) - at).length();
-    if !(left_out <= zone) {
-        return false;
-    }
+    let (real, q) = (foot.real, foot.at);
     lines.iter().any(|&(axis, k)| {
         let (on, from) = if axis == ParamAxis::U {
-            (Point2::new(k, p.y), p.x)
+            (Point2::new(k, real.y), q.x)
         } else {
-            (Point2::new(p.x, k), p.y)
+            (Point2::new(real.x, k), q.y)
         };
-        // perf: the line's own point first, one evaluation; the piece ends there, so a
-        // point outside the zone is an answer the enclosure would give too
+        // perf: the line's own point on the foot's iso-line first, one evaluation; the piece
+        // ends there, so a point outside the zone is an answer the enclosure would give too
         if !((surface.point(on) - at).length() <= zone) {
             return false;
         }
+        // the piece enclosed runs from the end the foot is placed on: the zone it is held in
+        // gives up how far the excursion moves the surface anywhere along the way
+        let Some(shift) = foot.shift(net, axis, k) else {
+            return false;
+        };
+        let reach = if shift > 0.0 {
+            (zone - shift) * (1.0 - 2.0 * UNIT)
+        } else {
+            zone
+        };
         // an enclosure refused (a parameter off the knot range, a rounding not bounded)
         // certifies nothing: the solved rates stand, as for an uncertified hull
-        matches!(
-            net.iso_within(axis, [p.x, p.y], [from, k], [at.x, at.y, at.z], zone),
-            Ok(true)
-        )
+        reach > 0.0
+            && matches!(
+                net.iso_within(axis, [q.x, q.y], [from, k], [at.x, at.y, at.z], reach),
+                Ok(true)
+            )
     })
+}
+
+/// A foot placed on a net's domain ([`place_foot`]).
+#[derive(Clone, Copy, Debug)]
+struct PlacedFoot {
+    /// The foot as the evaluator reads it: taken into the domain by whole periods along a
+    /// direction the net repeats in, as solved along a bounded one.
+    real: Point2,
+    /// The foot on the domain: `real` put on the bounded end it is past by a rounding excursion.
+    at: Point2,
+    /// How far `real` is past a bounded end along `u` and along `v`, rounded up; 0 on the domain.
+    past: [f64; 2],
+}
+
+impl PlacedFoot {
+    /// A certified bound on how far the surface moves between any point of the iso-line piece
+    /// from `real` to the knot line at `k` along `line` and its counterpart on the piece from
+    /// `at`, both parameters put on the domain: the excursion along each direction, over the
+    /// strip it spans and every parameter the way takes across, by
+    /// [`scx_nurbs_surface::NurbsSurface::strip_shift_bound`] (the end piece's polynomial
+    /// continued past the end), summed and rounded up. 0 on the domain; `None` where a bound is
+    /// refused.
+    fn shift(
+        &self,
+        net: &scx_nurbs_surface::NurbsSurface<3>,
+        line: ParamAxis,
+        k: f64,
+    ) -> Option<f64> {
+        let of = |x: Point2, axis: ParamAxis| if axis == ParamAxis::U { x.x } else { x.y };
+        let mut total = 0.0;
+        for (axis, o) in [(ParamAxis::U, self.past[0]), (ParamAxis::V, self.past[1])] {
+            if o == 0.0 {
+                continue;
+            }
+            let across_axis = if axis == ParamAxis::U {
+                ParamAxis::V
+            } else {
+                ParamAxis::U
+            };
+            let (a, b) = (of(self.real, axis), of(self.at, axis));
+            let (c, d) = (of(self.real, across_axis), of(self.at, across_axis));
+            let (mut lo, mut hi) = (c.min(d), c.max(d));
+            if across_axis == line {
+                (lo, hi) = (lo.min(k), hi.max(k));
+            }
+            total += net
+                .strip_shift_bound(axis, [a.min(b), a.max(b)], [lo, hi], o)
+                .ok()?;
+        }
+        Some(total * (1.0 + gamma(2)))
+    }
 }
 
 /// The foot `p` on `net`'s domain where the evaluator reads it: along a direction the net repeats
 /// in, taken in by whole periods ([`scx_nurbs_surface::NurbsSurface::home`]); along a bounded one,
-/// kept inside, put on the end it is past by rounding only (the kernel's on-range slack,
-/// [`scx_nurbs_surface::onto_knots`], as the enclosures place a parameter), and `None` past that:
-/// the end piece's continuation there is no part of the net the knot lines bound (row PF5772, t2
-/// 1218zzGG). The shallow ellipse boss's round solves a foot at `v` 0.30000000000000016 on a side
-/// ending at 0.3: read at 0.3.
-fn place_foot(net: &scx_nurbs_surface::NurbsSurface<3>, p: Point2) -> Option<Point2> {
-    let place = |axis: ParamAxis, t: f64| {
+/// kept inside, and put on the end it is past by a rounding excursion only: at rounding scale at
+/// that end (within `γ(8)` of the larger of the end's magnitude and the knot span ending there,
+/// the few roundings of a solved parameter) and a small fraction of that span (the kernel's
+/// on-range slack [`scx_nurbs_surface::ON_RANGE_SLACK`], the pin's `BOUNDARY_ROUNDING`, of the
+/// span rather than of the range's magnitude). `None` past that: the end piece's continuation is
+/// no part of the net the knot lines bound (row PF5772, t2 1218zzGG, 1218zzHP: on the range's
+/// magnitude the slack admitted half a domain at `v` near 1e9, and half a span 1e-9 long). The
+/// excursion kept is charged by [`PlacedFoot::shift`]. The shallow ellipse boss's round solves a
+/// foot at `v` 0.30000000000000016 on a side ending at 0.3: read at 0.3. A periodic foot exactly
+/// on the upper end keeps it: the evaluator reads that point on the lower end's piece
+/// (`home` with [`Approach::Above`]), the same point of the closed net, but the way to a line
+/// runs from the end the foot is on.
+fn place_foot(net: &scx_nurbs_surface::NurbsSurface<3>, p: Point2) -> Option<PlacedFoot> {
+    // (the foot as read, on the domain, the excursion)
+    let place = |axis: ParamAxis, t: f64| -> Option<(f64, f64, f64)> {
         if !t.is_finite() {
             return None;
         }
-        let (lo, hi) = net.knot_vector(axis).ends();
-        if net.period(axis).is_some() && !(lo..=hi).contains(&t) {
-            return Some(net.home(axis, t, Approach::Above).0);
+        let kv = net.knot_vector(axis);
+        let (lo, hi) = kv.ends();
+        if net.period(axis).is_some() {
+            let t = if (lo..=hi).contains(&t) {
+                t
+            } else {
+                net.home(axis, t, Approach::Above).0
+            };
+            return Some((t, t, 0.0));
         }
-        scx_nurbs_surface::onto_knots(t, (lo, hi))
+        let (end, over, span) = if t > hi {
+            let inner = kv.knots().iter().rev().find(|&&x| x < hi)?;
+            (hi, t - hi, hi - inner)
+        } else if t < lo {
+            let inner = kv.knots().iter().find(|&&x| x > lo)?;
+            (lo, lo - t, inner - lo)
+        } else {
+            return Some((t, t, 0.0));
+        };
+        let over = over * (1.0 + gamma(2));
+        let rounding = gamma(8) * end.abs().max(span);
+        (over <= rounding && over <= scx_nurbs_surface::ON_RANGE_SLACK * span)
+            .then_some((t, end, over))
     };
-    Some(Point2::new(
-        place(ParamAxis::U, p.x)?,
-        place(ParamAxis::V, p.y)?,
-    ))
+    let (ru, u, ou) = place(ParamAxis::U, p.x)?;
+    let (rv, v, ov) = place(ParamAxis::V, p.y)?;
+    Some(PlacedFoot {
+        real: Point2::new(ru, rv),
+        at: Point2::new(u, v),
+        past: [ou, ov],
+    })
 }
 
 /// One node of a rail's pcurve read off the traced rail ([`rail_breaks`]): its parameter, and
@@ -12146,5 +12237,73 @@ mod tests {
             near_kink(&s, &lines, rounding, zone),
             "a rounding excursion"
         );
+    }
+
+    /// t2 1218zzHP's bounded net: bilinear, unit weights, `u` knots `0 0 1 2 2`, `v` knots
+    /// `a a a+h a+h`, control `(i, j)` (`i` 0, 1, 2 along `u`, `j` 0, 1 along `v`) at
+    /// `(i 1e-6, j 1e-6, 2 (i - 0.5) (j - 1) + [i = 2])`. At `v = a + h` the iso-line is flat
+    /// from `u = 0` to the line `u = 1`, within `1.5e-6` of the origin; continued half a span
+    /// past it (`(v - a) / h = 1.5`) its `z` is `-0.5, 0.5, 2.5` at `u` 0, 1, 2: the foot
+    /// `u = 0.5` at `z = 0`, the line 0.5 above it.
+    fn bounded_net(a: f64, h: f64) -> Surface {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let points: Vec<[f64; 3]> = (0..3u8)
+            .flat_map(|i| {
+                (0..2u8).map(move |j| {
+                    let (x, y) = (f64::from(i), f64::from(j));
+                    let lift = if i == 2 { 1.0 } else { 0.0 };
+                    [x * 1e-6, y * 1e-6, 2.0 * (x - 0.5) * (y - 1.0) + lift]
+                })
+            })
+            .collect();
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let v = KnotVector::new(1, vec![a, a, a + h, a + h]).unwrap();
+        let net = Net::new(3, 2, points).unwrap();
+        Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(u, v, net, None).unwrap(),
+        ))
+    }
+
+    /// Row PF5772 (t2 1218zzHP): a foot half a span past a bounded end is not near, whatever the
+    /// end's magnitude or the span's length. At `(a, h)` = `(0, 1)`, `(1e9, 1)` and `(0, 1e-9)`
+    /// the foot `(0.5, a + 1.5 h)` is 0.5 from the line `u = 1` along its continued iso-line; the
+    /// kernel's on-range slack, `1e-9` of the range's magnitude, admitted the excursion at the
+    /// second and third and read the end's flat iso-line: near. At the end itself the foot is
+    /// near. One rounding step past the end is near at `(0, 1)` and `(0, 1e-9)`, the excursion's
+    /// shift (at most its length times the rate `2 / h` across) far inside the zone; at
+    /// `(1e9, 1)` the step is `1.19e-7`, more than the on-range slack of the unit span: not near,
+    /// the solved rates kept.
+    #[test]
+    fn a_foot_past_a_bounded_end_is_read_on_its_continued_iso_line() {
+        use super::{kink_lines, near_kink};
+        use scx_num::vector2d::Point2;
+        use scx_nurbs_surface::ParamAxis;
+        let zone = TOL;
+        for (a, h, step_near) in [(0.0, 1.0, true), (1e9, 1.0, false), (0.0, 1e-9, true)] {
+            let s = bounded_net(a, h);
+            let lines = kink_lines(&s);
+            assert_eq!(lines, vec![(ParamAxis::U, 1.0)], "a {a}, h {h}");
+            let past = Point2::new(0.5, a + 1.5 * h);
+            let gap = (s.point(Point2::new(1.0, past.y)) - s.point(past)).length();
+            assert!(
+                (gap - 0.5).abs() < 1e-6,
+                "a {a}, h {h}: the line {gap} away"
+            );
+            assert!(
+                !near_kink(&s, &lines, past, zone),
+                "a {a}, h {h}: a foot half a span past read as near"
+            );
+            let end = a + h;
+            assert!(
+                near_kink(&s, &lines, Point2::new(0.5, end), zone),
+                "a {a}, h {h}: at the end"
+            );
+            let step = Point2::new(0.5, end.next_up());
+            assert_eq!(
+                near_kink(&s, &lines, step, zone),
+                step_near,
+                "a {a}, h {h}: one rounding step past the end"
+            );
+        }
     }
 }
