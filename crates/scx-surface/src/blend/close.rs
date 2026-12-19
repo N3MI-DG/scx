@@ -281,7 +281,7 @@ impl Blend {
     /// limited by the wedge (Brett's ruling D75) closes to its tangent end linearly in the
     /// spine, so the parabola's own error falls as the cube of the run (3.6e-7 a run of
     /// 0.0114 of the inner elbow half's angle at 0.5, 1.8e-9 at 0.00195).
-    /// `// perf:` HELD_NODES - 1 station solves per piece tried.
+    /// `// perf:` `HELD_NODES - 1` station solves per piece tried.
     ///
     /// # Errors
     ///
@@ -317,7 +317,7 @@ impl Blend {
                 worst = worst.max((foot - (Point3::ORIGIN + on)).length());
             }
         }
-        if !(worst <= tol) {
+        if worst > tol {
             return Err(RailError::Open {
                 t: span,
                 gap: worst,
