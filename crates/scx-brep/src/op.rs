@@ -1475,15 +1475,47 @@ impl Marks {
     }
 
     fn of<'r>(records: impl IntoIterator<Item = &'r Recorded>) -> Self {
+        records.into_iter().fold(Self::default(), Self::with_record)
+    }
+
+    fn with_record(self, r: &Recorded) -> Self {
         let least = |a: Option<Owed>, b: Option<Owed>| match (a, b) {
             (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+            _ => a.or(b),
         };
-        records.into_iter().fold(Self::default(), |m, r| Self {
-            sampled: least(m.sampled, r.basis.owed()),
-            deferred: least(m.deferred, r.basis.deferred()),
-            decided: least(m.decided, r.basis.decided()),
-        })
+        Self {
+            sampled: least(self.sampled, r.basis.owed()),
+            deferred: least(self.deferred, r.basis.deferred()),
+            decided: least(self.decided, r.basis.decided()),
+        }
+    }
+
+    /// One pass over a finished body's records. Each fin has exactly one matching
+    /// use. Read the bounds in face order so an edge need not search its faces'
+    /// loops. Keep one slot per edge only if a bound carries a mark.
+    fn on_body(body: &Brep) -> impl Iterator<Item = (Entity, Self)> + '_ {
+        let mut uses = Vec::new();
+        for u in body.faces().flat_map(crate::Face::uses) {
+            if let Some(r) = u.bound().filter(|r| r.basis.owes().is_some()) {
+                if uses.is_empty() {
+                    uses.resize(body.edge_slots(), Self::default());
+                }
+                if let Some(m) = uses.get_mut(u.record().edge.index()) {
+                    *m = m.with_record(r);
+                }
+            }
+        }
+        let edges = body.edges().map(move |e| {
+            let m = uses.get(e.id().index()).copied().unwrap_or_default();
+            (
+                Entity::Edge(e.id()),
+                e.accuracy().map_or(m, |r| m.with_record(r)),
+            )
+        });
+        edges.chain(
+            body.vertices()
+                .map(|v| (Entity::Vertex(v.id()), Self::of_vertex(v))),
+        )
     }
 }
 
@@ -1493,14 +1525,8 @@ impl Marks {
 /// operation that builds or carries Sampled records adds these to its [`Report`].
 #[must_use]
 pub fn sampled_warnings(body: &Brep) -> Vec<Warning> {
-    let mut out: Vec<Warning> = body
-        .edges()
-        .filter_map(|e| Marks::of_edge(e).sampled.map(|o| (Entity::Edge(e.id()), o)))
-        .chain(body.vertices().filter_map(|v| {
-            Marks::of_vertex(v)
-                .sampled
-                .map(|o| (Entity::Vertex(v.id()), o))
-        }))
+    let mut out: Vec<Warning> = Marks::on_body(body)
+        .filter_map(|(entity, m)| m.sampled.map(|owed| (entity, owed)))
         .map(|(entity, owed)| Warning {
             entity,
             kind: WarningKind::Sampled { owed },
@@ -1517,18 +1543,8 @@ pub fn sampled_warnings(body: &Brep) -> Vec<Warning> {
 /// ([`Basis::join`]) and listed by [`sampled_warnings`] instead.
 #[must_use]
 pub fn deferred(body: &Brep) -> Vec<(Entity, Owed)> {
-    let mut out: Vec<(Entity, Owed)> = body
-        .edges()
-        .filter_map(|e| {
-            Marks::of_edge(e)
-                .deferred
-                .map(|o| (Entity::Edge(e.id()), o))
-        })
-        .chain(body.vertices().filter_map(|v| {
-            Marks::of_vertex(v)
-                .deferred
-                .map(|o| (Entity::Vertex(v.id()), o))
-        }))
+    let mut out: Vec<(Entity, Owed)> = Marks::on_body(body)
+        .filter_map(|(entity, m)| m.deferred.map(|owed| (entity, owed)))
         .collect();
     out.sort();
     out
@@ -1540,14 +1556,8 @@ pub fn deferred(body: &Brep) -> Vec<(Entity, Owed)> {
 /// for a body built under [`Proofs::Prove`] or [`Proofs::Defer`].
 #[must_use]
 pub fn decided(body: &Brep) -> Vec<(Entity, Owed)> {
-    let mut out: Vec<(Entity, Owed)> = body
-        .edges()
-        .filter_map(|e| Marks::of_edge(e).decided.map(|o| (Entity::Edge(e.id()), o)))
-        .chain(body.vertices().filter_map(|v| {
-            Marks::of_vertex(v)
-                .decided
-                .map(|o| (Entity::Vertex(v.id()), o))
-        }))
+    let mut out: Vec<(Entity, Owed)> = Marks::on_body(body)
+        .filter_map(|(entity, m)| m.decided.map(|owed| (entity, owed)))
         .collect();
     out.sort();
     out
@@ -1981,14 +1991,7 @@ pub fn marked(warnings: Vec<Warning>, body: &Brep) -> Vec<Warning> {
             out.push(w);
         }
     }
-    let read = body
-        .edges()
-        .map(|e| (Entity::Edge(e.id()), Marks::of_edge(e)))
-        .chain(
-            body.vertices()
-                .map(|v| (Entity::Vertex(v.id()), Marks::of_vertex(v))),
-        );
-    for (entity, m) in read {
+    for (entity, m) in Marks::on_body(body) {
         let kinds = [
             m.sampled.map(|owed| WarningKind::Sampled { owed }),
             m.decided.map(|owed| WarningKind::Decided { owed }),
