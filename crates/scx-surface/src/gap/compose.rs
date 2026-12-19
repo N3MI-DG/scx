@@ -51,7 +51,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap, btree_map::Entry};
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use scx_curve::{ChartKind, Curve, Curve2, OnChart, ParamShift};
@@ -1040,7 +1040,7 @@ pub(super) struct Closed {
 pub(super) struct PcurveOnCells<'a>(pub(super) &'a PcurveOnNurbs<'a>);
 
 /// The homogeneous Bernstein nets of the cells met so far.
-type Nets = Vec<((usize, usize), Vec<Vec<[Ivl; 4]>>)>;
+pub(super) type Nets = BTreeMap<(usize, usize), Vec<Vec<[Ivl; 4]>>>;
 
 impl PcurveOnCells<'_> {
     /// Whether the edge has a closed form at all: the curve a line, a circle, an ellipse or a
@@ -1077,6 +1077,7 @@ impl PcurveOnCells<'_> {
         &self,
         cuts: &[f64],
         aim: Aim,
+        nets: &mut Nets,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Closed, (Bracket, Short)> {
@@ -1089,7 +1090,6 @@ impl PcurveOnCells<'_> {
             left: Vec::new(),
         };
         let mut heap = BinaryHeap::new();
-        let mut nets = Nets::new();
         let mut todo: Vec<(f64, f64, u32)> = cuts
             .iter()
             .zip(cuts.iter().skip(1))
@@ -1106,7 +1106,7 @@ impl PcurveOnCells<'_> {
             stop.check().map_err(|_| short(Short::Stopped))?;
             budget.charge(1).map_err(|e| short(Short::Exhausted(e)))?;
             built += 1;
-            if let Some(lower) = self.build((a, b), pad, &mut nets, &mut heap) {
+            if let Some(lower) = self.build((a, b), pad, nets, &mut heap) {
                 out.bracket.lower = out.bracket.lower.max(lower);
                 continue;
             }
@@ -1294,12 +1294,10 @@ fn net_of<'a>(
     n: &NurbsSurface<3>,
     cell: (usize, usize),
 ) -> Option<&'a [Vec<[Ivl; 4]>]> {
-    let met = nets.iter().position(|(c, _)| *c == cell);
-    if met.is_none() {
-        nets.push((cell, cell_net(n, cell)?));
-    }
-    let at = met.unwrap_or(nets.len() - 1);
-    nets.get(at).map(|(_, net)| net.as_slice())
+    Some(match nets.entry(cell) {
+        Entry::Occupied(e) => e.into_mut(),
+        Entry::Vacant(e) => e.insert(cell_net(n, cell)?),
+    })
 }
 
 /// `S(p(t)) = sum_i B_i(s) sum_j Q_ij B_j(r)` by its homogeneous Bernstein coefficients. The

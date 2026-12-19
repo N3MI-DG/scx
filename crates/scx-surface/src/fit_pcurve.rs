@@ -97,7 +97,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 
 use crate::common::Axes;
-use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, pcurve_edge_gap};
+use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, span_gaps};
 use crate::nurbs_invert::{invert, local_foot};
 use crate::pcurve::{DENSE, PcurveError, axis_crossing, coord, in_window, pcurve_of, walk_samples};
 use crate::{NetProof, Surface, SurfaceError};
@@ -2657,6 +2657,9 @@ impl SpanCertificate<2> for EdgeGap<'_> {
                 floor: false,
             })
             .collect();
+        // perf: neighbouring spans often lie on the same knot cell.
+        // Build its Bernstein net once for the whole round.
+        let mut gap = span_gaps(self.surface, &pcurve, self.curve, aim);
         for (k, at) in order {
             let (Some(span), Some(slot)) = (spans.get(k), out.get_mut(k)) else {
                 continue;
@@ -2711,25 +2714,24 @@ impl SpanCertificate<2> for EdgeGap<'_> {
             // was seen; ranked by it, the span not proved within would lose to the spans left
             // unproven (ranked by what was seen on them), and the search would halve one of
             // those to the rounding, never this one (PF1905).
-            *slot =
-                match pcurve_edge_gap(self.surface, &pcurve, self.curve, span, aim, budget, stop) {
-                    Ok(b) => Certified {
-                        bound: b.upper(),
-                        lower: b.lower().max(at),
-                        method: Method::Interval,
-                        floor: false,
-                    },
-                    Err(GapError::Undecided {
-                        reached,
-                        why: Short::Precision,
-                    }) => Certified {
-                        bound: reached.upper(),
-                        lower: reached.lower().max(at),
-                        method: Method::Interval,
-                        floor: true,
-                    },
-                    Err(e) => return Err(e.into()),
-                };
+            *slot = match gap(span, budget, stop) {
+                Ok(b) => Certified {
+                    bound: b.upper(),
+                    lower: b.lower().max(at),
+                    method: Method::Interval,
+                    floor: false,
+                },
+                Err(GapError::Undecided {
+                    reached,
+                    why: Short::Precision,
+                }) => Certified {
+                    bound: reached.upper(),
+                    lower: reached.lower().max(at),
+                    method: Method::Interval,
+                    floor: true,
+                },
+                Err(e) => return Err(e.into()),
+            };
             if slot.bound > within {
                 break;
             }
