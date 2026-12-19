@@ -139060,3 +139060,17 @@ live through `offset_bound`.
 - sampled: none. retries: none. slow-downs: each sheet named on a line is admitted by exact products of degree up to
   6, and each meeting is checked against each line before it with exact places of its corners (`// perf:` at
   `ExactLine`); not measured (no pin case reaches it). splits: none.
+
+### PF4932 fifth review fix (12-19, area-mid-joints-6, t2 1218zzCS)
+
+- `joint_lines`, wall grouping (`WallOn::holds`, called by `piece` and `same_walls`): a wall keeps its first sheet's
+  normal `N` as given beside its unit normal. A sheet's plane `(Q, M)` is the wall's `(P, N)` when
+  `((Q - P) . N)^2 <= zone^2 (N . N)` and `|N x M|^2 reach^2 <= zone^2 (N . N) (M . M)`, all exact (`Expansion`). Read
+  along the rounded unit normal, the plane point (2^40, 2^40, 0) of one exactly coplanar half of a diagonal wall was
+  off the other half's plane: [0, 1, 2] a star, [1, 2] a corner. The one-to-one matching in `same_walls` and the side
+  sense (unit normal) are unchanged. `Tol.sine` is gone (no user left).
+- Test: `two_exactly_coplanar_halves_of_a_wall_one_placed_far_away_are_one_wall` (a = 0 and 2^40, reaches 20 and 2^41).
+- Pin (bbb1e5b47b probe): a = 0 Tee and none; a = 2^40 Star and Corner (the same doubles test). docs/12
+  `joint-lines-far-anchor-rounding` (i).
+- sampled: none. retries: none. slow-downs: exact products of degree up to 6 per sheet and wall compared on a stretch
+  (`// perf:` at `WallOn::holds`); not measured (no pin or corpus case reaches it). splits: none.
