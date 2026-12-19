@@ -2221,27 +2221,33 @@ fn wide_fillets_corpus_transformed() {
 /// first, the front round's rail crosses onto the first round before the turned joint at the
 /// arc's end, and the two rounds meet in one section there, on the first round's edge's centre
 /// curve run on past the joint (row PF3332, the pin's `join::rolled_sides`): one face fewer
-/// than with a roll-on piece, the pin's 10 faces. Front first, the roll-on piece stays (row
-/// `BL47b`, PF842).
+/// than with a roll-on piece, the pin's 10 faces. Front first, the concave round is traced
+/// from its tangent end as the pin's `c3_trace_start` starts it (row PF5581), and its two
+/// patches of the same canal surface join into one face (the summed areas of the former
+/// roll-on piece and its neighbour match the joined face's): the same counts as concave
+/// first, the pin's 10 faces and 14 vertices. The volumes stay the quadrature's, so the order
+/// changes the shape, not the counts. scx's 23 edges to the pin's 22 (one collapsed edge at
+/// the vanishing section) is row PF5691. Before PF5581 the front-first order kept the roll-on
+/// piece (row `BL47b`, PF842): 11 faces, 26 edges, 16 vertices.
 #[test]
 fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
     let cs = calls();
-    let (rolled, joined) = ((11, 26, 16), (10, 23, 14));
+    let joined = (10, 23, 14);
     for (case, truth, want) in [
         (
             "report-peg-front-round-then-concave-round-r2",
             9_399.383_265_9,
-            rolled,
+            joined,
         ),
         (
             "report-fillet-edge-tangent-at-one-end-into-cylinder",
             9_399.383_265_9,
-            rolled,
+            joined,
         ),
         (
             "report-peg-front-round-r1-5-then-concave-round-r3",
             9_432.862_229_5,
-            rolled,
+            joined,
         ),
         (
             "report-peg-concave-round-then-front-round-r2",

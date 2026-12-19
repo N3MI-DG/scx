@@ -317,24 +317,17 @@ fn e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot() {
 /// Fillet5's first pick (Brett's hell.sc): E136, the inner-loop edge on ruling D59's F20.
 const E136_PICK: [f64; 3] = [-20.839, -7.843, 13.970];
 
-/// Row PF5338 s3: E136 alone at 6.1 under `Proofs::Sample`. Its march meets the valley at t
-/// 29.4596 (one ball touching both pieces of D59's chamfer, its feet there 0.03415 apart) and
-/// five more at t 16.106 to 15.555 whose feet step 1.3e-5 to 2.8e-5, past the 5e-6 traced to.
-/// Each is a change-over to the ball's lune ([`scx_surface::blend::ValleyLune`]), so each leg
-/// goes on along the far piece instead of refusing at the first. The lunes are refused where
-/// the net is built (s4b), so the plan first reads the run's stall past them (row PF5363),
-/// which it refuses: no roll-on to an End settles it.
-///
-/// Row PF5622 (t2 1218zzA0): the stall is asserted by its order, not its point. Past the last
-/// valley (15.555) the leg runs down toward its limit (7.828) with its rails on a support's
-/// continuation past its domain, where each knot's station is proved (row PF4119). Below about
-/// 15.0127 that station is undecided (Newton's residual 0.058, every halving), above it
-/// proved, so the sampled march halves its steps into that frontier until its feet move less
-/// than the tolerance and stalls there (15.01273; 15.01303 before PF5609's held Jacobian, the
-/// frontier moving with the trace's last bits: it is no point of the geometry). So: edge 136
-/// `Stalled` strictly between the last valley and the leg's limit.
+/// Row PF5338 s3: E136 alone at 6.1 under `Proofs::Sample`, refused `Stalled`. On the edge's
+/// planes its march met the valley at t 29.4596 and five more at t 16.106 to 15.555, each a
+/// change-over to the ball's lune ([`scx_surface::blend::ValleyLune`], covered by
+/// `valley_lune.rs`), and stalled past them. Row PF5581: E136 is a spline whose knots of full
+/// multiplicity turn it by more than the tolerance over the ball's centre distance (6.66 off
+/// the edge, tol 5e-6), so its stations' feet jump there and the run takes the centre curve's
+/// route, where the march stalls (t 31.6395 on 12-18) before the first valley: still refused,
+/// `Stalled`, as before (the pin cannot run D59's F20). As row PF5622 asks, the stall is
+/// asserted by its order (before the valley at 29.4596), not its point.
 #[test]
-fn e136_goes_on_past_its_valleys_lunes_to_its_stall() {
+fn e136_is_refused_stalled_on_its_centre_curve() {
     use scx_blend::{InsertError, PlanError, TraceError};
     let b = f20(&before_f20());
     let ask = BlendAsk {
@@ -354,7 +347,7 @@ fn e136_goes_on_past_its_valleys_lunes_to_its_stall() {
             ..
         })) => {
             assert_eq!(edge, EdgeId::from_raw(136));
-            assert!(t > 7.828 && t < 15.555, "{t}");
+            assert!(t > 29.4596, "{t}");
         }
         Err(e) => panic!("{e} {e:?}"),
     }

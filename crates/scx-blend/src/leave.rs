@@ -759,7 +759,10 @@ fn leave_read(
     // only across a smooth seam ([`crate::sides`]) and, as the analytic face's double root
     // below, only where `seams` reads such crossings (a pass without them leaves the rail
     // on, as before); and only where the chain runs on at this end, the other rail joining
-    // the next link there ([`crate::TraceEnd::Join`]): the rail crossing onto the plane meets
+    // the next link there ([`crate::TraceEnd::Join`]) or, both rails leaving their faces
+    // before it, the run asked to join it there (row PF5581, [`Run::chain_on`]: hex_nut's
+    // corner seam between two r 1 rounds on its centre curve, both rails rolling on before
+    // the join, one onto the plane across a smooth seam): the rail crossing onto the plane meets
     // that link's supports (the floor's edge beyond the lens's tip, row PF1029's join at the
     // crossing). Where the chain ends instead, the cap cuts the round as the pin's does and
     // the rail is left as before (`run_out`'s round beside a cubic wall, whose rail reaches
@@ -769,7 +772,8 @@ fn leave_read(
         .ends()
         .get(usize::from(j == 0))
         .and_then(|other| other.get(end))
-        .is_some_and(|x| matches!(x, TraceEnd::Join { .. }));
+        .is_some_and(|x| matches!(x, TraceEnd::Join { .. }))
+        || run.chain_on(end);
     if best.is_none() && seams && joins {
         for (k, c) in candidates.iter().enumerate() {
             // a flat NURBS face across as its plane is, read on its own surface
