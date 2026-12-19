@@ -957,9 +957,11 @@ fn a_held_chamfer_after_a_long_lead_keeps_its_wedge_side_past_its_chord_s_turn()
                 .station_from(0.0, seed)
                 .unwrap_or_else(|e| panic!("{sense:?} {axis:?} {th}: {e:?}"));
             assert_eq!(proved.feet(), sampled.feet, "{sense:?} {axis:?} {th}");
-            for (got, want) in sampled.feet.iter().zip(want) {
+            // the round's foot to the length's quadrature (eight nodes over the lead and a turn
+            // of up to 1.9 rad: 4e-6), the plane's exactly
+            for ((got, want), tol) in sampled.feet.iter().zip(want).zip([5e-5, 1e-12]) {
                 assert!(
-                    (*got - want).length() <= 1e-6,
+                    (*got - want).length() <= tol,
                     "{sense:?} {axis:?} {th}: {got:?} vs {want:?}"
                 );
             }
