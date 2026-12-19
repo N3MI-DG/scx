@@ -271,7 +271,8 @@ pub(crate) struct Valley {
     /// ([`ValleyLune::stations`]). Both `t` where the spine is smooth there; apart where it
     /// kinks at the fold.
     pub(crate) pieces: [f64; 2],
-    /// The ball's lune there.
+    /// The ball's lune there, its feet up the spine as `pieces` ([`ValleyLune::feet`]: the
+    /// piece below's foot, then the piece above's), whichever way the march ran.
     pub(crate) lune: ValleyLune,
 }
 
@@ -10782,7 +10783,14 @@ impl<'a> Tracer<'a> {
                         t: [joint.t, joint.t],
                     })
                 })?;
-            let pieces = if dir > 0.0 { [near, far] } else { [far, near] };
+            // up the spine: the stations, and (t2 1218zzAB) the lune's feet with them, each
+            // piece's foot its own whichever way the march ran (a backward march's near
+            // piece is the one above)
+            let (pieces, lune) = if dir > 0.0 {
+                ([near, far], lune)
+            } else {
+                ([far, near], lune.reversed())
+            };
             let at = Valley {
                 t: joint.t,
                 pieces,

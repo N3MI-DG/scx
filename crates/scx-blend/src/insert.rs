@@ -11013,6 +11013,7 @@ fn once_routed(
         past: Vec::new(),
         grown: Vec::new(),
         gaps_gone: Vec::new(),
+        feet_shared: Vec::new(),
         capped: Vec::new(),
         crowded,
         open,
@@ -11056,6 +11057,7 @@ fn once_routed(
     let joined = ins.joined.clone();
     let planar = core::mem::take(&mut ins.planar);
     let gaps_gone = core::mem::take(&mut ins.gaps_gone);
+    let feet_shared = core::mem::take(&mut ins.feet_shared);
     retried.append(&mut ins.retried);
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
     // the faces built on one group's shared net (row PF2489) become one face across their
@@ -11079,6 +11081,15 @@ fn once_routed(
             bound: area * zone,
         });
     }
+    // each valley's lune clipped no wider than the resolution where two pieces share one foot
+    // (row PF5338 item 3, D64): its area of sphere times the resolution, as a bevel gap's
+    for &(_, area) in &feet_shared {
+        draft.note_removed(Removed {
+            how: Removal::Collapsed,
+            area,
+            bound: area * zone,
+        });
+    }
     cx.stop.check()?;
     let (out, changes) = draft
         .finish(cx.doc)
@@ -11095,6 +11106,15 @@ fn once_routed(
     for (face, _) in gaps_gone {
         cx.scratch.note_warning(Warning {
             entity: Entity::Face(face),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Collapsed,
+            },
+        });
+    }
+    // and each shared foot's, named on the rounded edge
+    for (edge, _) in feet_shared {
+        cx.scratch.note_warning(Warning {
+            entity: Entity::Edge(edge),
             kind: WarningKind::FeatureRemoved {
                 how: Removal::Collapsed,
             },
@@ -11949,6 +11969,11 @@ struct Insert<'a> {
     /// ([`SideGap::Gone`], row `PF4342`), with a bound on the gap's area: recorded on the
     /// result and named by a warning.
     gaps_gone: Vec<(FaceId, f64)>,
+    /// Row PF5338 item 3 (D64): each valley inside a cap whose lune clipped is no wider than
+    /// the resolution, its two pieces sharing one foot ([`crate::SharedFoot`]): the rounded
+    /// edge and a bound on the sphere's area left out (`valley::shared_area`); recorded on the
+    /// result and named by a warning, as [`Self::gaps_gone`].
+    feet_shared: Vec<(EdgeId, f64)>,
     /// Each seam a roll's strip took the foot of, with its vertex there (#15767, a boss's
     /// seam inside the strip the roll takes; [`Self::reend_across_seams`]): the rail does
     /// not cross it, so it re-ends where the turned-back cap crosses it
@@ -14175,17 +14200,20 @@ impl Insert<'_> {
                         against,
                         news,
                         ends: [first, last],
+                        olds: *ends,
                     };
-                    // s4e3b: beside a lune a cap cuts in part, the cap-side piece's rail or
-                    // the line from the fold to the kept foot, at the cap's end of the run
+                    // s4e3b: beside a lune a cap cuts in part, the cap-side piece's rail (each
+                    // piece's of a chain of valleys inside the cap, s4e3c-2) or the line from
+                    // the fold to the kept foot, at the cap's end of the run
                     match self.valley_cap_use(chain, f, j, budget)? {
-                        Some((u, ends, before)) => {
+                        Some((news, ends, before)) => {
                             let cap = valley::HeldUses {
                                 support,
                                 old,
                                 against,
-                                news: vec![u],
+                                news,
                                 ends,
+                                olds: own.olds,
                             };
                             if before {
                                 held.extend([cap, own]);

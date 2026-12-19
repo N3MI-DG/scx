@@ -100,6 +100,17 @@ impl ValleyLune {
         Some(scx_num::fmath::atan2(x.cross(y).length(), x.dot(y)))
     }
 
+    /// The same lune with its two pieces' roles exchanged: the far piece's foot first. A
+    /// march down the spine meets the piece above first (its near piece); the lune up the
+    /// spine is this (t2 1218zzAB: each piece's foot its own, row PF5338).
+    #[must_use]
+    pub const fn reversed(self) -> Self {
+        Self {
+            feet: [self.feet[1], self.feet[0]],
+            ..self
+        }
+    }
+
     /// Each piece's own station (row PF5338 s4d2): the spine parameter where that piece's
     /// family of sections passes through the ball's centre, the near piece's (the march's
     /// side, `dir` its sign along the spine) then the far piece's; the change-over `t`
