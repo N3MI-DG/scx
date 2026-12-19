@@ -905,6 +905,7 @@ fn march_piece(
             swapped: [None; 2],
             ruled: tracer.ruled,
             stalls: [None; 2],
+            handed: [false; 2],
             // a roll-on piece is the roll-on's own (its rails the march past the rollover)
             rolls_on: [true; 2],
             // the piece toward a join runs on into the next link there

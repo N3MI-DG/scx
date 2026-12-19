@@ -799,22 +799,113 @@ fn a_supports_trace_domain_is_its_own_grown_by_half_its_size() {
 
 /// Row PF5642: the pin's `ClipLine` on one axis of `[0, 8]`. A step whose end stays inside
 /// is whole, of either sign; one leading past a bound is cut where the line meets it (from
-/// 6 at rate 1, a step of 4 to 2; backward from 1 at rate 1, a step of -3 to -1); from on a
-/// bound, or past it, a step leading further out is nothing (the boundary hit) and one
-/// leading back in is whole.
+/// 6 at rate 1, a step of 4 to 2 at the upper bound; backward from 1 at rate 1, a step of -3
+/// to -1 at the lower); from on a bound, or past it, a step leading further out is nothing
+/// (the boundary hit) and one leading back in is whole while it stays past the bound.
 #[test]
 fn a_step_is_clipped_where_its_prediction_leaves_the_trace_domain() {
     use super::clip_axis;
     let d = [0.0, 8.0];
-    assert_eq!(clip_axis(d, 4.0, 1.0, 3.0), 3.0);
-    assert_eq!(clip_axis(d, 4.0, 1.0, -3.0), -3.0);
-    assert_eq!(clip_axis(d, 6.0, 1.0, 4.0), 2.0);
-    assert_eq!(clip_axis(d, 1.0, 1.0, -3.0), -1.0);
-    assert_eq!(clip_axis(d, 8.0, 1.0, 1.0), 0.0);
-    assert_eq!(clip_axis(d, 0.0, 2.0, -1.0), 0.0);
-    assert_eq!(clip_axis(d, 9.0, 1.0, 1.0), 0.0);
-    assert_eq!(clip_axis(d, 9.0, 1.0, -0.5), -0.5);
-    assert_eq!(clip_axis(d, 4.0, 0.0, 5.0), 5.0);
+    assert_eq!(clip_axis(d, 4.0, 1.0, 3.0), None);
+    assert_eq!(clip_axis(d, 4.0, 1.0, -3.0), None);
+    assert_eq!(clip_axis(d, 6.0, 1.0, 4.0), Some((2.0, true)));
+    assert_eq!(clip_axis(d, 1.0, 1.0, -3.0), Some((-1.0, false)));
+    assert_eq!(clip_axis(d, 8.0, 1.0, 1.0), Some((0.0, true)));
+    assert_eq!(clip_axis(d, 0.0, 2.0, -1.0), Some((0.0, false)));
+    assert_eq!(clip_axis(d, 9.0, 1.0, 1.0), Some((0.0, true)));
+    assert_eq!(clip_axis(d, 9.0, 1.0, -0.5), None);
+    assert_eq!(clip_axis(d, 4.0, 0.0, 5.0), None);
+}
+
+/// Row PF5642, t2 zzDC: the five steps the first port returned wrong, on `[0, 8]`. A
+/// stationary axis is left alone, past either bound (`-1` or `9` at rate `0`: the step of 1
+/// is whole; the first port read a foot below the lower bound as moving out and cut it to
+/// 0). A step leading back in that crosses the whole domain stops at its far side: from 9 at
+/// rate -1, a step of 10 ends at -1, cut at 0 to 9; from -1 at rate 1 the same, cut at 8; a
+/// reverse march from 9 at rate 1, step -10, cut at 0 to -9. A step back in that stays past
+/// its bound keeps its length (from -5 at rate 1, a step of 2 ends at -3).
+#[test]
+fn a_stationary_axis_is_left_alone_and_a_step_across_the_domain_stops_at_its_far_side() {
+    use super::clip_axis;
+    let d = [0.0, 8.0];
+    assert_eq!(clip_axis(d, -1.0, 0.0, 1.0), None);
+    assert_eq!(clip_axis(d, 9.0, 0.0, 1.0), None);
+    assert_eq!(clip_axis(d, 9.0, -1.0, 10.0), Some((9.0, false)));
+    assert_eq!(clip_axis(d, -1.0, 1.0, 10.0), Some((9.0, true)));
+    assert_eq!(clip_axis(d, 9.0, 1.0, -10.0), Some((-9.0, false)));
+    assert_eq!(clip_axis(d, -1.0, -1.0, -10.0), Some((-9.0, true)));
+    assert_eq!(clip_axis(d, -5.0, 1.0, 2.0), None);
+    assert_eq!(clip_axis(d, 13.0, 1.0, -2.0), None);
+    // on a bound and stationary: whole
+    assert_eq!(clip_axis(d, 8.0, 0.0, 3.0), None);
+}
+
+/// Row PF5642, t2 zzDC: each axis cuts the step the one before left, and the clip names the
+/// bound that cut it last (the pin's surface index and iso side). Support 0 over
+/// `[0, 8] x [0, 8]`, its foot at (6, 4) predicted to (10, 10) over a step of 4: `u` cuts it to
+/// 2 at `u = 8`; over that step `v` reaches 7, inside, so `u = 8` limits. Support 1 over
+/// `[0, 4] x [0, 4]`, its foot at (1, 1) predicted to (3, 9): its `v` cuts the step of 2 left
+/// (to `v` 5) to 1.5 at `v = 4`, the limit. A reverse march over the same rates (step -4)
+/// is cut three times: support 0's `v` to -8/3, support 1's `u` to -2, its `v` to -1/2, each
+/// at a lower bound. A support left out is not clipped.
+#[test]
+fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_the_other() {
+    use super::{ExtensionClip, ExtensionLimit, clip_to_domains};
+    let doms = [[[0.0, 8.0], [0.0, 8.0]], [[0.0, 4.0], [0.0, 4.0]]];
+    let at = [[6.0, 4.0], [1.0, 1.0]];
+    let lim = |support, axis, upper| {
+        Some(ExtensionLimit {
+            support,
+            axis,
+            upper,
+        })
+    };
+    // support 0 alone: u cuts 4 to 2, v (rate 1.5) then reaches 7: inside
+    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [true, false]);
+    assert_eq!(
+        c,
+        ExtensionClip {
+            h: 2.0,
+            limit: lim(0, 0, true)
+        }
+    );
+    // both: support 1's v (rate 2) over the step of 2 left reaches 5: cut to 1.5 at v = 4
+    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [true, true]);
+    assert_eq!(
+        c,
+        ExtensionClip {
+            h: 1.5,
+            limit: lim(1, 1, true)
+        }
+    );
+    // support 1 alone: u (rate 0.5) reaches 3 over 4, inside; v cuts 4 to 1.5
+    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [false, true]);
+    assert_eq!(
+        c,
+        ExtensionClip {
+            h: 1.5,
+            limit: lim(1, 1, true)
+        }
+    );
+    // a reverse march, the same rates over the step -4: support 0's u reaches 2 (inside), its
+    // v 4 - 1.5 * 4 = -2: cut to -8/3 at v = 0; support 1's u then reaches 1 - 0.5 * 8/3 =
+    // -1/3: cut to -2 at u = 0; its v then 1 - 2 * 2 = -3: cut to -1/2 at v = 0
+    let c = clip_to_domains(doms, at, [[2.0, -2.0], [-1.0, -7.0]], -4.0, [true, true]);
+    assert!((c.h + 0.5).abs() < 1e-12, "{c:?}");
+    assert_eq!(c.limit, lim(1, 1, false));
+    // support 0 alone backward: only its v cuts
+    let c = clip_to_domains(doms, at, [[2.0, -2.0], [-1.0, -7.0]], -4.0, [true, false]);
+    assert!((c.h + 8.0 / 3.0).abs() < 1e-12, "{c:?}");
+    assert_eq!(c.limit, lim(0, 1, false));
+    // no support clipped: whole
+    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [false, false]);
+    assert_eq!(
+        c,
+        ExtensionClip {
+            h: 4.0,
+            limit: None
+        }
+    );
 }
 
 /// Row PF5642: the pin grows its base surface's whole natural domain

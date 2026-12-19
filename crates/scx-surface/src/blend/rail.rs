@@ -1533,23 +1533,15 @@ impl Blend {
     /// on the F20 chamfer's net (u over 13.93..15.716) leave its face at 15.5297 on the
     /// piece over 15.700..15.716, whose own box ends 0.008 past the face, where the pin's
     /// ends 0.89 past it (row PF5642).
+    ///
+    /// The clip also names the bound that cut the step last ([`ExtensionLimit`]), as the pin
+    /// keeps the surface index and the iso side its clipped step lands on: support 0's axes
+    /// first, then support 1's, each `u` then `v`, each cutting what the one before left.
     #[must_use]
-    pub fn clip_to_extension(&self, k: &RailKnot, h: f64, which: [bool; 2]) -> f64 {
-        let (at, ahead) = (k.near().uv, k.ahead(h));
-        self.trace_domains()
-            .into_iter()
-            .zip(at.iter().zip(ahead))
-            .zip(which)
-            .filter(|(_, w)| *w)
-            .fold(h, |r, (([u, v], (p, q)), _)| {
-                // the rate along the spine: the prediction over the whole step, scaled to `r`
-                let (du, dv) = if h == 0.0 {
-                    (0.0, 0.0)
-                } else {
-                    ((q.x - p.x) / h, (q.y - p.y) / h)
-                };
-                clip_axis(v, p.y, dv, clip_axis(u, p.x, du, r))
-            })
+    pub fn clip_to_extension(&self, k: &RailKnot, h: f64, which: [bool; 2]) -> ExtensionClip {
+        let at = k.near().uv.map(|p| [p.x, p.y]);
+        let ahead = k.ahead(h).map(|q| [q.x, q.y]);
+        clip_to_domains(self.trace_domains(), at, ahead, h, which)
     }
 
     /// Each support's extended domain, `[u, v]` each `[lo, hi]` ([`Blend::clip_to_extension`]):
@@ -2158,19 +2150,91 @@ fn extended(s: &Surface) -> [[f64; 2]; 2] {
     [axis(d.u, lo.0, hi.0), axis(d.v, lo.1, hi.1)]
 }
 
+/// A step cut at a support's extended domain ([`Blend::clip_to_extension`]): the step left,
+/// of the asked one's sign or `0`, and the bound that cut it last, `None` when whole.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExtensionClip {
+    /// The step left.
+    pub h: f64,
+    /// The bound that cut it last.
+    pub limit: Option<ExtensionLimit>,
+}
+
+/// The bound of a support's extended domain that cut a step ([`ExtensionClip`]): the
+/// support's index, its axis (`0` for `u`, `1` for `v`) and whether its upper bound, as the
+/// pin's clipped step keeps the surface index and the iso side it lands on (`StepSolve`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtensionLimit {
+    /// The support, `0` or `1`.
+    pub support: usize,
+    /// The axis, `0` for `u`, `1` for `v`.
+    pub axis: usize,
+    /// Whether the upper bound.
+    pub upper: bool,
+}
+
+/// [`Blend::clip_to_extension`] on the extended domains `domains`: the step `h` from the
+/// feet `at`, whose first-order predictions over the whole step are `ahead`, cut on each
+/// support `which` names, `u` then `v`, each axis cutting what the one before left (the pin's
+/// `StepSolve` clips by its first domain, then the shortened step by its second).
+fn clip_to_domains(
+    domains: [[[f64; 2]; 2]; 2],
+    at: [[f64; 2]; 2],
+    ahead: [[f64; 2]; 2],
+    h: f64,
+    which: [bool; 2],
+) -> ExtensionClip {
+    let mut clip = ExtensionClip { h, limit: None };
+    for (support, (((axes, p), q), w)) in domains
+        .into_iter()
+        .zip(at)
+        .zip(ahead)
+        .zip(which)
+        .enumerate()
+    {
+        if !w {
+            continue;
+        }
+        for (axis, ((bounds, a), b)) in axes.into_iter().zip(p).zip(q).enumerate() {
+            // the rate along the spine: the prediction over the whole step, scaled to the
+            // step left
+            let rate = if h == 0.0 { 0.0 } else { (b - a) / h };
+            if let Some((r, upper)) = clip_axis(bounds, a, rate, clip.h) {
+                let limit = ExtensionLimit {
+                    support,
+                    axis,
+                    upper,
+                };
+                clip = ExtensionClip {
+                    h: r,
+                    limit: Some(limit),
+                };
+            }
+        }
+    }
+    clip
+}
+
 /// The pin's `Extent2d::clip_line` on one axis of an extended domain: the step `r` (of
-/// either sign) from `p` along the rate `dp`, cut where `p + r dp` leaves `[lo, hi]`; `0`
-/// where `p` is already on or past a bound and moves outward.
-fn clip_axis([lo, hi]: [f64; 2], p: f64, dp: f64, r: f64) -> f64 {
+/// either sign) from `p` along the rate `dp`, cut where `p + r dp` leaves `[lo, hi]`, with
+/// whether at `hi`; `None` when the step is whole.
+///
+/// In the order the pin's `clip_line` checks: a step moving strictly outward from on or past
+/// a bound is nothing (`0`, the boundary hit); a stationary axis is left alone; a step
+/// leading in (from inside, or from past one bound back inward) is cut where it meets the
+/// opposite bound, so one that crosses the whole domain stops at its far side; a step back
+/// inward that stays past its bound keeps its length (row PF5642, t2 zzDC).
+fn clip_axis([lo, hi]: [f64; 2], p: f64, dp: f64, r: f64) -> Option<(f64, bool)> {
     let end = p + r * dp;
-    if p > hi || p < lo {
-        // already past a bound: no step outward, the whole step back inward
-        if (p > hi) == (end > p) { 0.0 } else { r }
-    } else if end > hi {
-        r * (hi - p) / (end - p)
-    } else if end < lo {
-        r * (lo - p) / (end - p)
+    if p >= hi && end > p {
+        Some((0.0, true))
+    } else if p <= lo && end < p {
+        Some((0.0, false))
+    } else if p < hi && end > hi {
+        Some((r * (hi - p) / (end - p), true))
+    } else if p > lo && end < lo {
+        Some((r * (lo - p) / (end - p), false))
     } else {
-        r
+        None
     }
 }

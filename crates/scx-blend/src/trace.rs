@@ -27,9 +27,9 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::blend::{
-    Blend, BlendError, EndTurn, ExactRound, FeetNear, JointEnd, Law, Measure, NetJoint, RailError,
-    RailJoint, RailKnot, RailSpan, Section, Side, Size as DefSize, Spine, Station, StationError,
-    Support, TangentClose, ValleyLune, rail_curve_closed,
+    Blend, BlendError, EndTurn, ExactRound, ExtensionLimit, FeetNear, JointEnd, Law, Measure,
+    NetJoint, RailError, RailJoint, RailKnot, RailSpan, Section, Side, Size as DefSize, Spine,
+    Station, StationError, Support, TangentClose, ValleyLune, rail_curve_closed,
 };
 use scx_surface::{Cone, Surface};
 
@@ -229,6 +229,9 @@ pub struct Run {
     /// the plan settles by its roll-on to an End (the parameter and the last step,
     /// [`Run::stall`]).
     stalls: [Option<[f64; 2]>; 2],
+    /// Per end, whether its march ended there at the boundary hit, handed over to the roll-on
+    /// past a rail's exit ([`Run::handed`], row PF5642).
+    handed: [bool; 2],
     /// Per end, whether it belongs to a roll-on to an End ([`Run::rolls_on`]).
     rolls_on: [bool; 2],
     /// Per end, whether the chain runs on there into its next link ([`Run::chain_on`]).
@@ -329,6 +332,18 @@ impl Run {
     #[must_use]
     pub(crate) fn chain_on(&self, end: usize) -> bool {
         self.chain_on.get(end).copied().unwrap_or(false)
+    }
+
+    /// Row PF5642: whether the march toward end `end` ended at the boundary hit
+    /// ([`Blend::clip_to_extension`]): a rail that left its face met its support's extended
+    /// domain, and the leg was handed over to the roll-on past that rail's exit, as the pin's
+    /// rollover retraces the part past the exit (`ProcessRollOver`). The other rail's end
+    /// there ([`TraceEnd::Join`] or [`TraceEnd::Vanishes`] at the march's last knot) is short
+    /// of the join: only a roll-on past the exit carries the run on to it, and the plan reads
+    /// that parameter as the join's only where one does ([`crate::geom`]).
+    #[must_use]
+    pub(crate) fn handed(&self, end: usize) -> bool {
+        self.handed.get(end).copied().unwrap_or(false)
     }
 
     /// Where the march toward end `end` stalled after a rail had already left its face
@@ -623,8 +638,12 @@ impl Run {
     /// the tie by its rounding either way: drawn one way it reads the rail on the face to
     /// the end, drawn the other way just off it, and the first link at the Join is the
     /// other link.
+    ///
+    /// Not at an end the march handed over ([`Run::handed`], row PF5642): there the rail that
+    /// left its face met its support's extended domain short of the join, and the Join rail
+    /// ended with it; both are short of the vertex, and the end keeps its labels.
     fn join_tie(&mut self, end: usize, frame: Frame, vertex: VertexId) {
-        if self.side_crossing(end, frame).is_some() {
+        if self.handed(end) || self.side_crossing(end, frame).is_some() {
             return;
         }
         let kinds = self.ends.map(|e| e.get(end).copied());
@@ -5204,6 +5223,7 @@ fn run<R: Reach>(
                 swapped: [None; 2],
                 ruled: tracer.ruled,
                 stalls: [None; 2],
+                handed: [false; 2],
                 rolls_on: [false; 2],
                 chain_on: joins.map(|j| j.is_some()),
                 retried: None,
@@ -7427,6 +7447,7 @@ fn march_run<R: Reach>(
         swapped: tracer.swapped,
         ruled: tracer.ruled,
         stalls: [bwd.stall, fwd.stall],
+        handed: [bwd.handed, fwd.handed],
         rolls_on: tracer.runs_out,
         chain_on: joins.map(|j| j.is_some()),
         retried: None,
@@ -10321,9 +10342,9 @@ impl<'a> Tracer<'a> {
         let mut back: Option<Back> = None;
         // each rail's foot held on its face since its last foot read on it (ruling 12-09)
         let mut held: [Option<Held>; 2] = [None, None];
-        // row PF5642: whether `cur` is the knot of a step cut at a support's extended domain,
-        // which the pin's clipped step lands on (`StepSolve`'s point on the boundary)
-        let mut at_bound = false;
+        // row PF5642: the bound (support, axis, side) whose cut step's knot `cur` is, which the
+        // pin's clipped step lands on (`StepSolve`'s point on that support's iso boundary)
+        let mut at_bound: Option<ExtensionLimit> = None;
         while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
             stop.check()?;
             // past a knot of the spine the next piece's derivatives (the trace the caller
@@ -10432,10 +10453,14 @@ impl<'a> Tracer<'a> {
             //
             // The pin's clipped step lands on the boundary, from where any step leading out
             // clips to nothing; scx's knot at the cut step lies on it only to the first-order
-            // prediction's error. So a step from such a knot that is cut again is the same
-            // hit: the march does not creep the rest of the way to the boundary.
+            // prediction's error. So a step from such a knot cut again by the same bound (the
+            // same support, axis and side: the pin's iso boundary) is the same hit: the march
+            // does not creep the rest of the way to it. A corrected foot that turned or crossed
+            // a corner, so that another bound cuts the step, has not met this one: the march
+            // goes on to that bound. A cut step too short to move `t` off `cur.t()` is the
+            // pin's zero clipped step (`StepSolve`: `is_zero(step_size)`), the hit too.
             let asked = t1 - cur.t();
-            let clipped = here.blend.clip_to_extension(
+            let clip = here.blend.clip_to_extension(
                 &cur,
                 asked,
                 [0, 1].map(|j| {
@@ -10443,13 +10468,15 @@ impl<'a> Tracer<'a> {
                         && !open.get(j).copied().unwrap_or(true)
                 }),
             );
-            if asked * dir > 0.0 && (clipped * dir <= 0.0 || (at_bound && clipped != asked)) {
+            let bound = clip.limit.map(|l| (cur.t() + clip.h, l));
+            if asked * dir > 0.0
+                && bound.is_some_and(|(b, l)| (b - cur.t()) * dir <= 0.0 || at_bound == Some(l))
+            {
                 leg.handed = true;
                 break;
             }
-            at_bound = false;
-            let bound = (clipped != asked).then(|| cur.t() + clipped);
-            let t1 = bound.unwrap_or(t1);
+            at_bound = None;
+            let t1 = bound.map_or(t1, |(b, _)| b);
             // on a piece cut at a knot line, a step whose feet turn back across the line goes
             // on on the whole supports, where it meets the line as a knot line again; not at
             // the joint itself, whose first span owes it ([`Blend::turned_back`], row PF2589)
@@ -10887,7 +10914,7 @@ impl<'a> Tracer<'a> {
                 last = Some(cur);
                 cur = kout;
             } else {
-                at_bound = bound == Some(knot.t());
+                at_bound = bound.and_then(|(b, l)| (b == knot.t()).then_some(l));
                 leg.spans.push(span);
                 last = Some(cur);
                 cur = knot;

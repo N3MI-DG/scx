@@ -138971,3 +138971,28 @@ live through `offset_bound`.
 - sampled: none. retries: none (a hit ends the leg; nothing is tried again). slow-downs: the clip's per-step work
   (frontier-1..3) on rails off their faces; a handed piece ends at the hit, so it traces less than main's
   (0.811 short of the limit on pt-59fe). pin-shape: none new. splits: none. forgone: none. solidcore bugs: none.
+
+## PF5642 as built (12-19, area-e136-frontier-5: t2 zzDC hold fixes)
+
+- `clip_axis` (scx-surface blend/rail.rs) checks in the pin's `Extent2d::clip_line` order: a step moving strictly
+  outward from on or past a bound is nothing (the hit); a stationary axis is left alone (the first port read a foot
+  below the lower bound as moving out); a step leading in, from inside or from past one bound, is cut where it meets
+  the opposite bound (a step across the whole domain stops at its far side); a step back in that stays past its
+  bound keeps its length. It returns the cut step with the side that cut it.
+- `Blend::clip_to_extension` returns `ExtensionClip { h, limit }`: the bound (support, axis, side) that cut the step
+  last, the pin's surface index and iso side (`StepSolve`, `step_was_clipped`). Each axis cuts what the one before
+  left (`clip_to_domains`).
+- The march (`Tracer::march`) keeps that bound for the knot of a cut step. A step from that knot cut again by the
+  same bound is the hit; one cut by another bound (a corrected foot that turned or crossed a corner) goes on to that
+  bound. A cut step too short to move `t` off the knot (it rounds back to `cur.t()`) is the hit, the pin's zero
+  clipped step.
+- `Run::handed` (per end) keeps the march's hand-over on the run. `join_tie` leaves a handed end's labels alone, and
+  geom takes a handed end's Join rail parameter as the join's only where the rail that left its face rolls on past
+  its exit across a smooth seam (`handed_join_carried`); otherwise `GeomError::HandedShort` (`geom_handed_short`).
+- pin-shape: `clip_axis` is a per-axis form of `scx_num::Extent2d::clip_line` (the pin's `ClipLine2d`, ported for its
+  other callers): scx's feet may stand past a bound (the pin's never do), the domains may be unbounded, and the march
+  needs the cutting side. Exact comparisons stand for the pin's `are_same`/`EFF_ZERO` tolerances.
+- Tests: rail/tests.rs `a_stationary_axis_is_left_alone_and_a_step_across_the_domain_stops_at_its_far_side` (t2's five
+  rows, reverse marches), `a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_the_other`,
+  the existing clip test re-expected to the side; geom.rs `a_handed_end_is_a_join_only_where_its_rail_rolls_on_past_its_exit`
+  (the negative case with no roll-on, at the decision; no body reduces to it yet).
