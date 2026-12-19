@@ -520,9 +520,18 @@ fn wedge_read(
     let (p1, n1) = at(s1, k1)?;
     let (p2, n2) = at(s2, k2)?;
     let [(h1, g1), (h2, g2)] = held;
-    let w = outgoing(s1, t, c, d, k1)?
-        .cross(outgoing(s2, t, c, d, k2)?)
-        .dot(d);
+    let ((t1, a1), (t2, a2)) = (outgoing(s1, t, c, d, k1)?, outgoing(s2, t, c, d, k2)?);
+    // the sections `c + s T_k + s^2 A_k / 2` turn by `s^2 (T_1 x T_2) + s^3 (T_1 x A_2 + A_1 x
+    // T_2) / 2`: the first where they leave the edge at an angle; where they leave it in line
+    // (the faces tangent along it, a crease running out) the second, the one that bends more
+    // keeping the wedge on its side; within the tangents' rounding of in line the first's sign
+    // is noise
+    let first = t1.cross(t2).dot(d);
+    let w = if first.abs() > 1e-12 {
+        first
+    } else {
+        (t1.cross(a2) + a1.cross(t2)).dot(d)
+    };
     let o1 = w * n1.cross(d).dot(g1);
     let o2 = -w * n2.cross(d).dot(g2);
     if !(o1 != 0.0 && o2 != 0.0 && o1.is_finite() && o2.is_finite()) {
@@ -543,10 +552,12 @@ fn wedge_read(
 /// `s` itself), `n x d` with `n` that surface's normal at its point nearest `c` (the spine lies
 /// on it), sensed towards the leg's far end `X` (the section is read as a graph over its chord,
 /// [`section_arc`], so it leaves `c` with `T . (X - c) > 0`); on a plane the chord's direction.
-/// `None` where the leg, the point or its normal is not read, or `T . (X - c)` is zero.
-/// `// perf:` a closed-form nearest point per support on the analytic kinds (Newton from the
-/// leg's end on a NURBS face) at each read of the wedge, as the held lengths' quadrature is.
-fn outgoing(s: &super::Support, t: f64, c: Vec3, d: Vec3, uv: Point2) -> Option<Vec3> {
+/// With it the section's curvature vector there, `A = kappa (d x T)`, `kappa = II(T, T) / ((d x
+/// T) . n)` (Meusnier: the section lies in the plane square to `d`), zero on a plane. `None`
+/// where the leg, the point, its normal or its curvature is not read, or `T . (X - c)` is
+/// zero. `// perf:` a closed-form nearest point per support on the analytic kinds (Newton from
+/// the leg's end on a NURBS face) at each read of the wedge, as the held lengths' quadrature is.
+fn outgoing(s: &super::Support, t: f64, c: Vec3, d: Vec3, uv: Point2) -> Option<(Vec3, Vec3)> {
     let (surface, end, seed) = match s.lead().filter(|lead| lead.holds(t)) {
         None => (s.surface(), s.surface().jet::<0>(uv, ABOVE).get(0, 0)?, uv),
         Some(lead) => first_leg(lead, s.surface(), t, c, d, uv)?,
@@ -554,18 +565,25 @@ fn outgoing(s: &super::Support, t: f64, c: Vec3, d: Vec3, uv: Point2) -> Option<
     let e = end - c;
     if matches!(surface, Surface::Plane(_)) {
         let len = e.length();
-        return (len > 0.0 && vec_finite(e)).then(|| e * (1.0 / len));
+        return (len > 0.0 && vec_finite(e)).then(|| (e * (1.0 / len), Vec3::new(0.0, 0.0, 0.0)));
     }
     let mut budget = scx_num::budget::Budget::unlimited();
     let stop = scx_num::budget::Stop::new();
     let at = surface
         .point_near(Point3::ORIGIN + c, seed, &mut budget, &stop)
         .ok()??;
-    let n = surface.normal(at, ABOVE)?;
-    let tangent = Vec3::from(n).cross(d);
+    let n = Vec3::from(surface.normal(at, ABOVE)?);
+    let tangent = n.cross(d);
     let sense = tangent.dot(e);
     let len = tangent.length();
-    (sense != 0.0 && len > 0.0 && sense.is_finite()).then(|| tangent * (sense.signum() / len))
+    if !(sense != 0.0 && len > 0.0 && sense.is_finite()) {
+        return None;
+    }
+    let tangent = tangent * (sense.signum() / len);
+    let across = d.cross(tangent);
+    let kappa = surface.normal_curvature(at, ABOVE, tangent)?.along / across.dot(n);
+    let bend = across * kappa;
+    vec_finite(bend).then_some((tangent, bend))
 }
 
 /// [`wedge_read`]'s answer.
