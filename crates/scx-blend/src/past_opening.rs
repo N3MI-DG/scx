@@ -964,7 +964,7 @@ pub(crate) struct Heal {
 /// The heal only ever helps (pin #34868): where the heal fails on the body (anything but a
 /// stop or the budget: a body of another document, a defect in its draft), `body` goes on as
 /// it came, the heal's notes set aside (the pin's `note_back`), and the result owes
-/// [`Owed::PinRetry`] at body level (RD row of PF5686): the pin's own carry-on past a failed
+/// [`Owed::PinRetry`] at body level (RD107, row PF5686): the pin's own carry-on past a failed
 /// step.
 ///
 /// # Errors
