@@ -520,6 +520,17 @@ fn an_independent_refusal_adds_only_its_own_emptied_face() {
 /// comes back (six faces, 24000).
 #[test]
 fn independent_gaps_are_emptied_in_one_round() {
+    let (body, walls, mates) = four_notches();
+    refused("four notches", &body, &walls);
+    let rounds = with_cx(|cx| emptied_rounds(&body, &walls, cx)).unwrap();
+    assert_eq!(rounds.first(), Some(&mates), "{rounds:?}");
+    let all: Vec<FaceId> = walls.iter().chain(&mates).copied().collect();
+    heals_all("four notches", &body, &all, 24000.0, 6);
+}
+
+/// The plate with four V notches through its front at x = 9, 23, 37, 51: the body, one wall
+/// of each notch (the pick) and the other walls (its mates) in id order.
+fn four_notches() -> (Brep, Vec<FaceId>, Vec<FaceId>) {
     let mut body = plate();
     let at = [9.0, 23.0, 37.0, 51.0];
     for x in at {
@@ -545,11 +556,56 @@ fn independent_gaps_are_emptied_in_one_round() {
         .map(|&x| picked(&body, [x + 2.5, 2.5, 5.0]))
         .collect();
     mates.sort_unstable();
-    refused("four notches", &body, &walls);
-    let rounds = with_cx(|cx| emptied_rounds(&body, &walls, cx)).unwrap();
-    assert_eq!(rounds.first(), Some(&mates), "{rounds:?}");
+    (body, walls, mates)
+}
+
+/// The least budget limit under which `query` answers (doubling, then halving the gap).
+fn least_limit<T>(mut query: impl FnMut(u64) -> Result<T, LocalError>) -> u64 {
+    let mut hi = 1;
+    while query(hi).is_err() {
+        hi *= 2;
+        assert!(hi < 1 << 30, "no limit answers");
+    }
+    let mut lo = 0;
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if query(mid).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
+/// One budget for the whole query (t2 1218zzBM): the four-notch pick's rounds share it.
+/// Round one closes the walls and names the mates; round two closes walls and mates and
+/// finds nothing more, and is paid for too. Round two's cost is the least limit of the
+/// query on walls and mates (its one round); a limit that covers round one but not both
+/// rounds is exhausted in round two, an error with no partial answer, where a budget made
+/// afresh per round would have answered.
+#[test]
+fn a_budget_spent_in_a_later_round_is_exhausted_not_partial() {
+    let (body, walls, mates) = four_notches();
+    let d = doc();
+    let query = |faces: &[FaceId], limit: u64| {
+        let mut plain = PlainCx::with_budget(limit);
+        emptied_rounds(&body, faces, &mut plain.cx(&d))
+    };
     let all: Vec<FaceId> = walls.iter().chain(&mates).copied().collect();
-    heals_all("four notches", &body, &all, 24000.0, 6);
+    let second = least_limit(|limit| query(&all, limit));
+    let whole = least_limit(|limit| query(&walls, limit));
+    assert!(second > 0 && whole > second, "{second} {whole}");
+    let first = whole - second;
+    let answer = query(&walls, whole).unwrap();
+    assert_eq!(answer, [mates], "{answer:?}");
+    for limit in [first, whole - 1] {
+        let spent = query(&walls, limit);
+        assert!(
+            matches!(&spent, Err(e) if format!("{e:?}").contains("Exhausted")),
+            "limit {limit} of {whole} ({first} + {second}): {spent:?}"
+        );
+    }
 }
 
 /// A stop or an exhausted budget is the query's answer, not an empty one: the ramp's slope

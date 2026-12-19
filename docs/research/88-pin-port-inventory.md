@@ -138557,8 +138557,10 @@ t2's review 1218zzB6 held Emptied (Stranded, Lump, stands, open_direction OK). `
   (was `Ok([])` on exhaustion); a refusal or unsupported case of the plan is read as above.
 - `Gap::emptied`'s scope: only the gap's planar neighbours are tested (the pin's `planes`), was every plane face.
   Corners still group by distance within `span * 1e-6` (`distinct`, greedy) where the pin rounds them to a grid
-  key of the same size: equal away from the grid's cell edges, scx's never splits two points closer than the
-  threshold; neither reproducer depends on it.
+  key of the same size. The greedy pass keeps a point when it is farther than the threshold from every point kept
+  before it, so the kept representatives are pairwise farther apart than the threshold; which and how many are
+  kept can depend on the order (points at 0, 0.75q and 1.5q: one kept starting from the middle, two starting from
+  0). Neither reproducer depends on it.
 - Tests (`tests/delete_grown.rs`): `a_collapse_the_closure_discards_empties_nothing` (t2's hull, top heals plain to
   664 / five faces, the triangle never named), `an_independent_refusal_adds_only_its_own_emptied_face` (hull with
   the notched block: round one is the notch's other wall alone; heals to 8264 / 11 faces),
@@ -138567,3 +138569,18 @@ t2's review 1218zzB6 held Emptied (Stranded, Lump, stands, open_direction OK). `
 - sampled: none. retries: none (each part's plan is read once; no plan re-run on another input). slow-downs: the
   query plans each independent part separately (as many plans as parts, each over its own part only; the delete
   path is unchanged). splits: none.
+
+## PF4915 slice 3 as built (12-19, area-grown-delete-3)
+
+t2's review 1218zzBM released the zzB6 geometry hold and held Emptied for one budget fix: `closure_moves` made its
+budget from `Cx::budget` on every call, so each round of `emptied_rounds` got the whole limit again (four-notch
+pick: round one spends 24 units and round two 16; limits 24 to 39 answered where one running total exhausts).
+- `emptied_rounds` makes one `Budget` before its loop and passes it `&mut` through `emptied` and `closure_moves` into
+  every part's `planning`, so all rounds, the last one that finds nothing more included, draw on one total
+  (architecture 6.3, `scx_num::budget`). Running out in any round is the error; no partial rounds are returned.
+- Test `a_budget_spent_in_a_later_round_is_exhausted_not_partial` (`tests/delete_grown.rs`, four-notch plate): the
+  least limit of the query on walls and mates (round two alone) and of the query on the walls (both rounds) are
+  found by search, not hard-coded; the walls' answer at its least limit is round one's mates, and a limit equal to
+  round one's cost, or one short of the total, is `Exhausted` with no partial answer.
+- docs above: the greedy grouping wording (kept representatives pairwise farther apart than the threshold).
+- sampled: none. retries: none. slow-downs: none (the same plans, one budget). splits: none.

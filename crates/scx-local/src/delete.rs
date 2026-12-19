@@ -776,7 +776,8 @@ fn planning<'a, 'b>(
 /// checked (`Work::proposed`, from [`meet_point`] and [`meet_edge`]), each kept only where it
 /// is unambiguous: a candidate that puts a vertex some other candidate puts elsewhere (two
 /// collapses of one cycle, mutually exclusive) is dropped with that other. The parts share
-/// no vertex, so their moves are one map. Faces not in `body` or every face give none.
+/// no vertex, so their moves are one map. Faces not in `body` or every face give none. Every
+/// part's plan draws on `budget`, the caller's running total for its whole query.
 ///
 /// # Errors
 ///
@@ -787,6 +788,7 @@ fn planning<'a, 'b>(
 pub(crate) fn closure_moves(
     body: &Brep,
     faces: &BTreeSet<FaceId>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<BTreeMap<VertexId, Point3>, LocalError> {
     let mut moved = BTreeMap::new();
@@ -799,10 +801,9 @@ pub(crate) fn closure_moves(
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let res = cx.doc.resolution();
     let tol = res.xsect().mm();
-    // one budget over every part, as one deletion's plan has
-    let mut budget: Budget = cx.budget();
+    // the caller's budget over every part, as one deletion's plan has one
     for part in vertex_parts(body, faces)? {
-        let mut work = planning(body, (res, tol), &mut budget, cx.stop, Distances::Automatic);
+        let mut work = planning(body, (res, tol), budget, cx.stop, Distances::Automatic);
         work.proposed = Some(Vec::new());
         let planned = plan(
             &mut work,

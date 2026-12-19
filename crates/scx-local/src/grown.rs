@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_num::budget::Budget;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -297,7 +298,9 @@ pub fn fallen_lump(body: &Brep, picked: &[FaceId]) -> Option<Vec<FaceId>> {
 /// `emptied_rounds`): each round the planar neighbours the closure of the selection so far
 /// shrinks to fewer than three corners ([`emptied`]), added to it; each entry is every face
 /// added so far, in id order. It stops at a round that adds nothing or would leave the body
-/// no face. Empty where the pick has a face not in `body`.
+/// no face. Empty where the pick has a face not in `body`. One budget ([`Cx::budget`]) is
+/// drawn on by every round's plans, the last round's included: running out in any round is
+/// the error below, never the rounds before it.
 ///
 /// # Errors
 ///
@@ -313,8 +316,11 @@ pub fn emptied_rounds(
     let n = body.faces().len();
     let mut set = del.clone();
     let mut rounds = Vec::new();
+    // one budget for the whole query, every round's plans drawing on it (a round never
+    // starts afresh: the last round, the one that finds nothing more, is paid for too)
+    let mut budget: Budget = cx.budget();
     for _ in 0..3 {
-        let more = emptied(body, &set, cx)?;
+        let more = emptied(body, &set, &mut budget, cx)?;
         if more.is_empty() || set.len() + more.len() >= n {
             break;
         }
@@ -335,9 +341,10 @@ pub fn emptied_rounds(
 fn emptied(
     body: &Brep,
     set: &BTreeSet<FaceId>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<BTreeSet<FaceId>, LocalError> {
-    let moved = crate::delete::closure_moves(body, set, cx)?;
+    let moved = crate::delete::closure_moves(body, set, budget, cx)?;
     let q = body.span() * 1e-6;
     let gone = |v: VertexId| {
         body.vertex(v)
@@ -384,7 +391,10 @@ fn emptied(
     Ok(out)
 }
 
-/// How many of `points` stand apart, each counted once with every point within `q` of it.
+/// How many representatives a greedy pass over `points` keeps: a point is kept when it is
+/// farther than `q` from every point kept before it, so the kept ones are pairwise farther
+/// apart than `q`. Which and how many are kept can depend on the order (points at 0, 0.75q
+/// and 1.5q keep two starting from 0, one starting from the middle).
 fn distinct(points: impl Iterator<Item = Point3>, q: f64) -> usize {
     let mut seen: Vec<Point3> = Vec::new();
     for p in points {
