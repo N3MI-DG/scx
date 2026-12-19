@@ -446,7 +446,10 @@ fn a_grouped_chamfer_stops_on_a_wall_another_pick_stands_on() {
                 sound(&format!("{at} cut under"), &got);
                 let under = whole - 160.0 - taken;
                 let v = vol(&got);
-                assert!(rel(v, under) < 1e-9, "{at} cut under: volume {v} against {under}");
+                assert!(
+                    rel(v, under) < 1e-9,
+                    "{at} cut under: volume {v} against {under}"
+                );
             }
         }
     }
