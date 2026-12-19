@@ -1353,6 +1353,34 @@ pub(crate) fn smooth_mixed(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: 
     ) && smooth_rounds(plan, asks, corner, |e| plane_round(body, e))
 }
 
+/// Whether a setback is asked at `corner` along one of its rounds where the rounds are of both
+/// convexities, a corner the blend does not set back (row `PF5803`). The pin sets back a
+/// corner only where it is its same-convexity N x N corner, all convex or all concave, or a
+/// corner whose event is the setback, curvature-continuous rounds of both convexities between
+/// planes ([`smooth_mixed`]), and refuses a setback at any other (solidcore-ops `blend.rs`
+/// `corners`, `CornerRefused`), before its session takes the rounds in passes; so here,
+/// before [`Fallback::ConcaveFirst`]'s passes take the corner apart. A chord or chamfer at
+/// the corner is left to its own route (the pin refuses a chamfer's setback before it reads
+/// a corner).
+pub(crate) fn mixed_setback(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> bool {
+    let v = corner.vertex();
+    let blended = corner.blended();
+    matches!(
+        corner.kind(),
+        CornerKind::Mixed | CornerKind::Meet { bend: None }
+    ) && blended.iter().any(|&e| opts.asked(e, v).is_some())
+        && !blended
+            .iter()
+            .any(|&e| ask_of(plan, asks, e).is_none_or(|a| a.section == Section::Chord))
+        && !smooth_mixed(body, plan, asks, corner)
+}
+
 /// Whether every edge at `corner`, three or more, carries a round of a Gⁿ section along a
 /// line between planes, each of a constant radius, of one convexity or both: the corners the
 /// order-2 fill between planes takes (PF911; the pin's `fill_hole_with` at order 2, no face

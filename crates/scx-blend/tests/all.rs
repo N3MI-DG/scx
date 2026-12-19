@@ -365,6 +365,7 @@ mod seam_spline;
 mod section_ends;
 mod separate_ends;
 mod setback;
+mod setback_both_convexities;
 mod setback_fill;
 mod setback_insert;
 mod setback_overlap;
