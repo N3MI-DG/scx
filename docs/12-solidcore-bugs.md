@@ -4856,3 +4856,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5614): a bisection meeting a point that does not read drops its bracket; `None`, and a clean bracket elsewhere on the edge stays the meeting.
 - Evidence: scx-blend `fit::tests::a_bisection_meeting_a_point_that_does_not_read_is_no_meeting`.
 - Seen: pin ca90a33b45.
+
+### `cove-ring-shrunk-off-its-plane-refused`
+
+**The pin refuses to move a ring (torus) face whose tube touches a flat neighbour along its crest or trough circle (`offset_executive/reach.rs` `plane_touches_torus`, #32501: "which side the faces keep is not proved"), also where the move takes the tube off the plane and the result is plain: the plane's old circle and the tube's new crest joined by a band of the cylinder through them.**
+- Input: a block 35 x 38 x 14 less a hole r 4.5 from z = 2 up at (-2, 7), less a ring (R 4.5, r 1) about the hole's axis at z = 13: a cove at the hole's mouth, the tube's top circle the hole's rim on the top face. Offset Face on the ring's face by +0.3 (away from the material: the tube shrinks to r 0.7).
+- Truth: the tube's crest drops to z = 13.7 and the hole's wall returns from there to the top; the body is the drilled block less the half of the tube r 0.7 outside the hole, `35·38·14 - π 4.5² 12 - (π² 4.5 · 0.7² + 4/3 π 0.7³)` = 17833.394 (Pappus).
+- Pin (ca90a33b45, its test `a_ring_that_touches_a_flat_face_stays_refused_when_it_moves`): refused, `OffsetRefusal::ReachUncertified`, the body as it was.
+- scx (PF4581): builds it at that volume, a solid, the band a second face on the hole's cylinder (the ring step's wall, `scx_local::replace::step`). Grown by 0.5 instead, the tube crosses the top on both sides of the circle and scx refuses (`TopologyChanges`), as the pin.
+- Evidence: scx-offset `offset_ring_reach::a_ring_that_touches_a_flat_face_shrunk_off_it_opens_the_hole_wall_between`.
+- Seen: pin ca90a33b45.

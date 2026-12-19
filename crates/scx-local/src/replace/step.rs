@@ -2666,6 +2666,12 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
     ))?;
     draft.derive(rail, Origin::Edge(s.edge)).map_err(lineage)?;
     let (s0, s1) = hand_over(draft, s, rail)?;
+    // The wall runs its two rails, which share one parametrisation, against each other: the
+    // step edge against the first face's use (`s0` reversed) and the rail with `s0`. That is
+    // against the second face's use too where the faces leave the edge on opposite sides
+    // (`s1 = -s0`: a crease, or a round tangent to its plane), and still a band where they
+    // leave it on one side, a cusp (`s1 = s0`: a ring groove whose tube touches the plane
+    // along its crest, #32501's cove, row PF4581).
     // The wall's normal at the vertex: along the step edge as the wall runs it (against
     // the first face), its inside towards the new vertex on its left.
     let t = r.rails[0].jet::<1>(r.interval.min(), Approach::Above).d[0];
@@ -2686,7 +2692,7 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
                 Frame::new(frame.origin(), z, *frame.x()).ok_or_else(|| absent(s.edge.into()))?;
             // The outer loop first: the larger rail.
             let step_loop = LoopRecord::new(vec![use_of(s.edge, s0.reversed())]);
-            let rail_loop = LoopRecord::new(vec![use_of(rail, s1.reversed())]);
+            let rail_loop = LoopRecord::new(vec![use_of(rail, s0)]);
             let reach = |c: &Curve| c.point(r.interval.min()).distance(frame.origin());
             let loops = if reach(&r.rails[0]) > reach(&r.rails[1]) {
                 vec![step_loop, rail_loop]
@@ -2717,7 +2723,7 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
             let uses = vec![
                 use_of(s.edge, s0.reversed()),
                 use_of(seam, Sense::Forward),
-                use_of(rail, s1.reversed()),
+                use_of(rail, s0),
                 use_of(seam, Sense::Reversed),
             ];
             draft.add_face(FaceRecord::new(
@@ -2738,7 +2744,7 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
             let uses = vec![
                 use_of(s.edge, s0.reversed()),
                 use_of(seam, Sense::Forward),
-                use_of(rail, s1.reversed()),
+                use_of(rail, s0),
                 use_of(seam, Sense::Reversed),
             ];
             draft.add_face(FaceRecord::new(wall, sides_of, vec![LoopRecord::new(uses)]))?
@@ -2765,7 +2771,7 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
             let uses = vec![
                 use_of(s.edge, s0.reversed()),
                 use_of(seam, Sense::Forward),
-                use_of(rail, s1.reversed()),
+                use_of(rail, s0),
                 use_of(seam, Sense::Reversed),
             ];
             draft.add_face(FaceRecord::new(
@@ -2785,7 +2791,7 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
             let uses = vec![
                 use_of(s.edge, s0.reversed()),
                 use_of(seam, Sense::Forward),
-                use_of(rail, s1.reversed()),
+                use_of(rail, s0),
                 use_of(seam, Sense::Reversed),
             ];
             draft.add_face(FaceRecord::new(wall, sides_of, vec![LoopRecord::new(uses)]))?
