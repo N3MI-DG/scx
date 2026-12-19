@@ -1478,6 +1478,55 @@ impl Blend {
         Ok((x, dx))
     }
 
+    /// The feet at `t` (Newton from `seed`, [`Blend::feet_from`]) and their derivative along
+    /// `t` read on each side, below and above: one-sided differences of feet solved
+    /// [`SAMPLED_STEP`] steps away on that side only ([`breaks::one_sided`]), in `f64` with
+    /// no proof. Where the feet stand on a NURBS support's knot line (a face's rim, past
+    /// which its support runs on as its ruled extension, the pin's G1R), the two sides' uv
+    /// derivatives differ though the rail is smooth on the surface: a central difference, or
+    /// the station's series read on one patch, would give one side the other's. A side whose
+    /// feet are not found takes the other side's (as [`Blend::feet_jet`]'s differences do
+    /// where one side's are missing). What a rail's pcurve reads at a net's exact station
+    /// ([`Blend::to_nurbs_across`]'s `stations`, row PF5616); nothing here is claimed.
+    ///
+    /// # Errors
+    ///
+    /// [`Blend::feet_from`]'s where the feet at `t`, or those beside it on both sides, are
+    /// not found.
+    pub fn feet_sides(
+        &self,
+        t: f64,
+        seed: [Point2; 2],
+    ) -> Result<([f64; 4], [[f64; 4]; 2]), StationError> {
+        let near = |u: f64, seed: [Point2; 2]| -> Result<[f64; 4], StationError> {
+            let f = self.feet_from(u, seed)?;
+            let [p, q] = f.uv;
+            Ok([p.x, p.y, q.x, q.y])
+        };
+        let x = near(t, seed)?;
+        let at = [
+            Point2::new(at4(x, 0), at4(x, 1)),
+            Point2::new(at4(x, 2), at4(x, 3)),
+        ];
+        let d = SAMPLED_STEP * (1.0 + t.abs());
+        let combine = |rows: &[(&[f64; 4], f64)], h: f64| -> [f64; 4] {
+            core::array::from_fn(|i| rows.iter().map(|(r, c)| c * at4(**r, i)).sum::<f64>() / h)
+        };
+        let side = |s: f64| {
+            near(t + s * d, at).map(|n| {
+                let far = near(t + 2.0 * s * d, at).ok();
+                breaks::one_sided(&x, &n, far.as_ref(), s * d, combine)
+            })
+        };
+        let sides = match (side(-1.0), side(1.0)) {
+            (Ok(b), Ok(a)) => [b, a],
+            (Ok(b), Err(_)) => [b, b],
+            (Err(_), Ok(a)) => [a, a],
+            (Err(e), Err(_)) => return Err(e),
+        };
+        Ok((x, sides))
+    }
+
     /// The feet's derivative along `t` at `t` (feet `x` there) by differences of the feet
     /// `near` solves at [`SAMPLED_STEP`] steps, in `f64` with no proof: central differences
     /// either side, but one-sided where a spine knot the feet turn at

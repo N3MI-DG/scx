@@ -4395,7 +4395,17 @@ impl NetFeet {
         let Curve2::Nurbs(traced) = rail else {
             return Ok(None);
         };
-        if j > 1 || !self.at.iter().any(|&t| over.min() < t && t < over.max()) {
+        // the net's exact stations on the rail's piece (row PF5616, [`Run::stations`])
+        let stations: Vec<f64> = cx
+            .run
+            .stations()
+            .iter()
+            .copied()
+            .filter(|&t| over.min() <= t && t <= over.max())
+            .collect();
+        if j > 1
+            || (stations.is_empty() && !self.at.iter().any(|&t| over.min() < t && t < over.max()))
+        {
             return Ok(None);
         }
         if self.solved.is_none() {
@@ -4455,6 +4465,38 @@ impl NetFeet {
                 n
             })
             .collect();
+        // a station of the net (row PF5616) is an exact place: the node there is the
+        // station's own feet, each side's derivative read on its side ([`Ctx::station_node`]),
+        // in place of the traced rail's node at that place (an end of `over` at a tangent
+        // end's station, or a knot), else a node of its own. A sampled trace runs with no
+        // joint across a support's knot line its rail does not turn at (the pin's
+        // `knot_line_turns`), so there its own node stands off the station by up to the
+        // trace's allowance and its derivative mixes the two sides' (case 25836 under
+        // `Proofs::Sample`: the rail's node at the tangent end on face 17's rim, `V = 3`, read
+        // `dv/dt` -0.336 where the rail runs on at -0.222, a knee of radius 3.9e-5 in the trim
+        // 1.5e-5 along it); a certified trace's joint there is the station's to the rounding
+        let mut held: Vec<Point2> = Vec::with_capacity(stations.len());
+        for &s in &stations {
+            let at = breaks
+                .iter()
+                .position(|b| b.t == s || same(place(b.t), place(s)));
+            let t = at.and_then(|i| breaks.get(i)).map_or(s, |b| b.t);
+            let mut n = cx.station_node(t)?;
+            // a node at an end of `over` reads its derivative inside it only
+            if t == over.min() {
+                n.below = n.above;
+            } else if t == over.max() {
+                n.above = n.below;
+            }
+            held.push(Point2::new(
+                n.x.get(iu).copied().unwrap_or(0.0),
+                n.x.get(iv).copied().unwrap_or(0.0),
+            ));
+            match at.and_then(|i| nodes.get_mut(i)) {
+                Some(m) => *m = n,
+                None => nodes.push(n),
+            }
+        }
         // a net knot whose foot is within the zone of a trace node's is that node, the one
         // station solved twice (a seam's or a knot line's crossing, solved by the trace and
         // reached again by the net's bisection, lands a hair apart): the operation holds
@@ -4499,10 +4541,19 @@ impl NetFeet {
                 put(&mut n.above, rail.jet::<1>(n.t, Approach::Above).d[0]);
             }
         };
+        let at_station = |n: &FootNode| {
+            let p = Point2::new(
+                n.x.get(iu).copied().unwrap_or(0.0),
+                n.x.get(iv).copied().unwrap_or(0.0),
+            );
+            held.iter().any(|&q| same(p, q))
+        };
         nodes.extend(
             solved
                 .iter()
-                .filter(|n| over.min() < n.t && n.t < over.max() && !one_place(n))
+                .filter(|n| {
+                    over.min() < n.t && n.t < over.max() && !one_place(n) && !at_station(n)
+                })
                 .copied()
                 .map(|mut n| {
                     traced_rate(&mut n);
@@ -4850,6 +4901,26 @@ impl Ctx<'_> {
             Err(e) => Err(e),
         };
         self.placed(face, reach, got)
+    }
+
+    /// The feet at the net's exact station `t` (row PF5616) and their derivative read on
+    /// each side ([`Blend::feet_sides`]): at a support's knot line the rail's uv derivative
+    /// differs across it, and each span of the rail's pcurve takes its own side's.
+    fn station_node(&self, t: f64) -> Result<FootNode, GeomError> {
+        let supports = self.blend.supports();
+        let rail_at = |j: usize| {
+            supports
+                .get(j)
+                .map_or(Point2::ORIGIN, |s| s.rail().point(t))
+        };
+        let (x, [below, above]) =
+            self.blend
+                .feet_sides(t, [rail_at(0), rail_at(1)])
+                .map_err(|cause| GeomError::Station {
+                    edge: self.edge(),
+                    cause,
+                })?;
+        Ok(FootNode { t, x, below, above })
     }
 
     /// The feet at the spine parameter `t` and their derivatives from each side
