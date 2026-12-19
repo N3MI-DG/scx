@@ -55,6 +55,8 @@
 //! area) and on the volume the join moved (that area times the gap, read to what the inputs
 //! tell apart).
 
+use std::collections::BTreeMap;
+
 use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeShape, Entity, EntityChanges, FaceId, Merge};
 use scx_curve::{Curve, PointQuery, Zero};
@@ -472,6 +474,7 @@ fn then<K>(prev: Option<Done<K>>, cut: Done<K>) -> Done<K> {
 fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Landing> {
     let mut landed = Vec::new();
     let mut gone = Vec::new();
+    let mut misses = Misses::default();
     let mut steps = Vec::new();
     let mut joins = Vec::new();
     for &f in moved {
@@ -486,7 +489,9 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
                 if moved.contains(&c) {
                     continue;
                 }
-                let Some(closing) = closes_at(body, c, p, moved, tol) else {
+                let Some(closing) = misses.read(body, c, Level::Plane(p), || {
+                    closes_at(body, c, p, moved, tol)
+                }) else {
                     continue;
                 };
                 let gap = (closing.height.abs() - distance.abs()).abs();
@@ -736,6 +741,7 @@ fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64, stop: &
     // Each closing face beside the moved planes: its height and slack, and where it closes
     // past the distance by more than the inputs tell apart, the moved plane and the height
     // it is left.
+    let mut misses = Misses::default();
     let mut closing: Vec<Closer> = Vec::new();
     let mut stays: Option<f64> = None;
     for &(f, p) in &planes {
@@ -747,7 +753,9 @@ fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64, stop: &
                 if moved.contains(&c) {
                     continue;
                 }
-                let Some(k) = closes_at_any(body, c, p, moved, tol, stop) else {
+                let Some(k) =
+                    misses.read(body, c, p, || closes_at_any(body, c, p, moved, tol, stop))
+                else {
                     continue;
                 };
                 let (height, tolerance) = (k.height, k.tolerance);
@@ -934,6 +942,48 @@ fn height(p: Plane, x: Point3, acc: f64) -> (f64, f64) {
     let (n, d) = (p.normal, x - p.origin);
     let magnitude = n.x.abs() * d.x.abs() + n.y.abs() * d.y.abs() + n.z.abs() * d.z.abs();
     (n.dot(d), acc + gamma(5) * magnitude)
+}
+
+/// Within one walk of one body and set of moved faces, remember a planar neighbour
+/// that did not close. A long side can border every tooth of a comb.
+#[derive(Default)]
+struct Misses(BTreeMap<FaceId, Plane>);
+
+impl Misses {
+    fn read(
+        &mut self,
+        body: &Brep,
+        c: FaceId,
+        level: Level,
+        close: impl FnOnce() -> Option<Closing>,
+    ) -> Option<Closing> {
+        let Level::Plane(p) = level else {
+            return close();
+        };
+        if self.0.get(&c).is_some_and(|&q| same_heights(p, q)) {
+            return None;
+        }
+        let result = close();
+        // A closing's rounding bound (`told`) uses the full origin, even along
+        // the plane. Only the decision that a plane does not close can be reused.
+        if result.is_none() && matches!(body.face(c)?.surface(), Surface::Plane(_)) {
+            self.0.insert(c, p);
+        }
+        result
+    }
+}
+
+/// Identical heights and slacks in [`height`]. An origin coordinate can differ
+/// only where its product is zero and subtracting it from any finite coordinate
+/// cannot overflow. The sign of a zero height does not affect the on-plane test.
+fn same_heights(p: Plane, q: Plane) -> bool {
+    let same = |a: f64, b: f64, n: f64| {
+        a == b || (n == 0.0 && (f64::MAX + a.abs()).is_finite() && (f64::MAX + b.abs()).is_finite())
+    };
+    p.normal == q.normal
+        && same(p.origin.x, q.origin.x, p.normal.x)
+        && same(p.origin.y, q.origin.y, p.normal.y)
+        && same(p.origin.z, q.origin.z, p.normal.z)
 }
 
 /// The height along `p`'s normal at which face `c`, beside a moved face on the plane `p`,
