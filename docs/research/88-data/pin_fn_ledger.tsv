@@ -27323,7 +27323,7 @@ solidcore_ops::affine::extent_along	solidcore-ops	affine.rs	569	14	ops	replaced	
 solidcore_ops::affine::along_own_axes	solidcore-ops	affine.rs	589	3	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::square_plane_offset	solidcore-ops	affine.rs	601	14	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::ray_meets_box	solidcore-ops	affine.rs	620	15	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
-solidcore_ops::affine::transformed_box	solidcore-ops	affine.rs	678	21	ops	ported	scx_num::math::Affine::transformed_box	JUDGED	R8	distinct name elsewhere in scx
+solidcore_ops::affine::transformed_box	solidcore-ops	affine.rs	678	21	ops	ported	scx_num::math::Affine::finite_box	JUDGED	PF5801	depth-overflow-1 (12-19): the checked wrapper (non-finite map or image refused, NotFinite) over Affine::transformed_box; empty boxes unrepresentable in Extent3d
 solidcore_ops::affine::pivot_displacement	solidcore-ops	affine.rs	706	11	ops	ported	scx_num::math::Affine::pivot_displacement	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::affine::same_sense	solidcore-ops	affine.rs	727	4	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::chord_coordinates	solidcore-ops	affine.rs	746	13	ops	ported	scx_planar::transform::chord_coordinates	JUDGED	R8	distinct name elsewhere in scx
@@ -40254,8 +40254,8 @@ cad_geom::interval::rounded::gamma	cad-geom	interval/rounded.rs	25	5	?	replaced	
 cad_geom::interval::rounded::widening	cad-geom	interval/rounded.rs	76	7	?	replaced	scx_num::interval::widening	JUDGED	PI-ledger	ledger-recent-1 12-16: pin #28513 STALE | was: new at pin 1dd23931a8 (repin4)
 cad_geom::interval::rounded::Ivl::sqrt	cad-geom	interval/rounded.rs	252	11	?	replaced	scx_num::interval::Ivl::sqrt	JUDGED	PI-ledger	ledger-recent-1 12-16: pin #28513 STALE | was: new at pin 1dd23931a8 (repin4)
 cad_geom::interval::rounded::Ivl::square	cad-geom	interval/rounded.rs	267	8	?	not-needed		JUDGED	PI-ledger	ledger-recent-1 12-16: pin #14683 STALE; interval plumbing for the MISSING ThreadReach only (F-THREAD-REACH); scx_num::interval has the outward ops | was: new at pin 1dd23931a8 (repin4)
-cad_geom::interval::rounded::Ivl::sqrt_ulp	cad-geom	interval/rounded.rs	338	13	?	replaced	scx_num::interval	JUDGED	PI-ledger	ledger-recent-1 12-16: pin #28231 STALE | was: new at pin 1dd23931a8 (repin4)
-cad_geom::interval::rounded::norm3_upper	cad-geom	interval/rounded.rs	444	20	?	replaced	scx_num::interval	JUDGED	PI-ledger	ledger-recent-1 12-16: pin #28231 STALE | was: new at pin 1dd23931a8 (repin4)
+cad_geom::interval::rounded::Ivl::sqrt_ulp	cad-geom	interval/rounded.rs	338	13	?	ported	scx_num::interval::Ivl::sqrt_ulp	JUDGED	PF5801	depth-overflow-1 (12-19): whole, for recentred_pair
+cad_geom::interval::rounded::norm3_upper	cad-geom	interval/rounded.rs	444	20	?	ported	scx_num::interval::norm3_upper	JUDGED	PF5801	depth-overflow-1 (12-19): whole, for recentred_pair
 cad_geom::interval::rounded::tan_certified	cad-geom	interval/rounded.rs	624	13	?	not-ported	PF4931	JUDGED	PI-ledger	ledger-recent-1 12-16: pin #14683 STALE; pin route/home: PF4537 (thread offset faces lift, open) | was: new at pin 1dd23931a8 (repin4)
 cad_geom::lean_geom::v_of	cad-geom	lean_geom.rs	33	3	?	not-needed		JUDGED	PI-ledger	ledger-recent-1 12-16: APP: cad-geom lean_geom is SolidCraft app maths moved into the pin; no solidcore crate imports this module | was: new at pin 1dd23931a8 (repin4)
 cad_geom::lean_geom::LeanWall::clearance	cad-geom	lean_geom.rs	41	12	?	not-needed		JUDGED	PI-ledger	ledger-recent-1 12-16: APP: cad-geom lean_geom is SolidCraft app maths moved into the pin; no solidcore crate imports this module | was: new at pin 1dd23931a8 (repin4)
@@ -42669,7 +42669,7 @@ solidcore_ops::form_clearance::FormCage::moved_faces	solidcore-ops	form_clearanc
 solidcore_ops::form_clearance::Body::form_clearance	solidcore-ops	form_clearance.rs	104	18	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore_ops::form_clearance::Body::form_raises	solidcore-ops	form_clearance.rs	130	20	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore_ops::measure::Body::closest_to_points	solidcore-ops	measure.rs	1685	35	ops	replaced	scx_bodyq::reads::closest_to_points	JUDGED	PF5753	PF5753 forms-pull slice 3 (12-19): scx callers take scx types (no Order/array wrapper)
-cad_geom::affine::recenter_pair	cad-geom	affine.rs	119	28	?	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5754
+cad_geom::affine::recenter_pair	cad-geom	affine.rs	119	28	?	ported	scx_num::math::Affine::recentred_pair	JUDGED	PF5801	depth-overflow-1 (12-19): whole; refusals as typed NotFinite; then/translation_between composed as local * map
 cad_geom::circle_points::line_ends	cad-geom	circle_points.rs	44	12	?	not-needed			PI-ledger	new at pin a04dce878a (repin-c17); #32423 cad-geom app maths (drawing centre marks / cable ribbons), not kernel
 cad_geom::circle_points::along	cad-geom	circle_points.rs	96	4	?	not-needed			PI-ledger	new at pin a04dce878a (repin-c17); #32423 cad-geom app maths (drawing centre marks / cable ribbons), not kernel
 cad_geom::circle_points::moved_along	cad-geom	circle_points.rs	105	4	?	not-needed			PI-ledger	new at pin a04dce878a (repin-c17); #32423 cad-geom app maths (drawing centre marks / cable ribbons), not kernel

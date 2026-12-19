@@ -139900,6 +139900,25 @@ Built in scx's shape (one behaviour per op: the mouth route of PF2786/PF5775, no
   up for the mouth (docs/12, sixth input). Op cost: not measured (no corpus row for these cases; pin-cost.sh reads
   corpus rows).
 
+## PF5801 as built (12-19, area-depth-overflow-1): a placement with no finite box refuses contact depth
+
+- SolidCraft's `contact_depth_refuses_an_overflowing_placement` (c17) places a body by a frame with `f64::MAX` in its
+  linear part and expects "the operation failed: measure: invalid argument". On the port the adapter's own
+  `transform_matrix` coordinate ceiling answers first ("invalid input: non-finite or excessive coordinate", or
+  "invalid input: non-finite transform" for an infinity or a NaN); scx is never reached.
+- The pin checks it in two kernel helpers that SolidCraft's `penetration_at` calls before moving either solid:
+  cad-geom `affine::recenter_pair` (a frame not affine or not finite, or a moved frame not finite: `Refused`) and
+  solidcore-ops `affine::transformed_box` (a map not finite or an image not finite: `Error::Argument`, which the
+  adapter words "measure: invalid argument"). The `f64::MAX` scale recentres and is refused by the box.
+- Ported to scx-num: `Affine::recentred_pair` (whole, with the rounding bound), `Affine::finite_box` (the checked
+  wrapper over `Affine::transformed_box`), `Ivl::sqrt_ulp` and `interval::norm3_upper` (for the bound). Refusals are
+  `InvalidInput` / `NotFinite`. The adapter line (coord swap-time doc) maps them to main's words.
+- Tests: the pin's `recentring_encloses_a_displacement_smaller_than_one_ulp`,
+  `transformed_box_holds_the_moved_box_and_refuses_numbers_not_finite` (as
+  `a_finite_box_holds_the_moved_box_and_refuses_numbers_not_finite`, with `f64::MAX`, infinities and NaN in the
+  linear part and the translation) and `tight_root_and_norm_keep_extreme_magnitudes`; plus
+  `recentring_refuses_a_map_not_finite`.
+- sampled: none. retries: none. slow-downs: none in scx (new functions, no caller in scx). pin-shape: none.
 ## PF5812 as built (12-19, area-notch-wall-2): the mixed End at a run-out end (user case_33)
 
 The grooved part of PF5770 with the notch's bottom edge left sharp, the notch wall's edge with the groove's upper cone
