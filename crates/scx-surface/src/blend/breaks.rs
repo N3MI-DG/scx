@@ -134,6 +134,13 @@ fn creases(blend: &Blend) -> [(usize, Vec<f64>); 4] {
 /// `sm_FeetOnKnots`), and whether its line is a crease ([`creases`]: the feet's derivative
 /// along `t` may take two values there, one per piece). A coordinate equal to a knot is
 /// within the margin. `None` where no knot is that near (row PF5616, t2 1218zzDV).
+///
+/// Scope (t2 1218zzEV): ONE line per coordinate, the nearest; [`super::Blend::feet_sides`]
+/// classifies the foot against it alone, and an identified contact may name another line
+/// for its unknown in its place. Other knots within the margin are not classified: the
+/// enclosures still refuse a box that meets one of them ([`super::station::offsets_on`]
+/// reads each foot in its home span, past the classified line only), so they guard the
+/// home span rather than choose a piece.
 pub(super) fn knots_near(blend: &Blend, x: [f64; 4]) -> [Option<(f64, bool)>; 4] {
     let creased = creases(blend);
     let mut out = [None; 4];

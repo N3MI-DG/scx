@@ -1609,7 +1609,9 @@ impl Blend {
     /// strictly inside its own piece holds the exact foot, which is read there (also by a
     /// smooth knot: the pieces share their jet on the line only). Only where no piece holds
     /// it and some root's enclosure holds the knot is the foot held on the line, within the
-    /// pin's margin; a piece whose enclosure fails is no evidence either way. A foot on a crease (a knot line where the support's second partials may
+    /// pin's margin. The foot is chosen by whole picks of pieces, one local foot: a pick
+    /// reading the piece across a line from Newton's coordinate counts only where the pick
+    /// reading Newton's own piece held; one whose enclosure fails is otherwise no evidence. A foot on a crease (a knot line where the support's second partials may
     /// differ on its two sides, which the round's centre `S + r n` reads: a face's rim, past
     /// which its support runs on as its ruled extension, the pin's G1R, or a simple knot of a
     /// quadratic support) reads each side on each piece beside it and keeps the pieces whose
