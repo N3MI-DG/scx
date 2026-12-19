@@ -385,6 +385,7 @@ mod slot_rim_chamfer;
 mod slotted_hole;
 mod smooth_end_crease;
 mod smooth_end_twice;
+mod sphere_box_seam_corner;
 mod sphere_cliff;
 mod sphere_flat_chain;
 mod sphere_rim_beside_seam;
