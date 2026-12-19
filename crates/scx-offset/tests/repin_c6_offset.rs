@@ -781,15 +781,17 @@ fn a_chamfered_cylinder_shells_far_from_the_origin() {
     assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
 }
 
-/// #32726 (`issue_32553_shell_slot_floor_just_past_round_inset`): a 60 x 40 x 12 plate, its
-/// uprights rounded 8 and its bottom loop rounded `r`, a 15 wide slot cut down to `h` at its
-/// front, shelled `t` inward open at its top, for walls just past `h - t = r` where the moved
-/// slot floor cuts into the moved bottom round; the pin's closed form.
-#[test]
-fn a_slotted_rounded_plate_shells_just_past_the_round_inset() {
+/// A 60 x 40 x 12 plate, its uprights rounded 8 and its bottom loop rounded `r`, a 15 wide
+/// slot cut down to `h` at its front, shelled `t` inward open at its top, for each
+/// `(r, h, walls)`: the misses against the pin's closed form (#32837's, which reads #32726's
+/// where the moved round and slot floor are both there), and the count of cases.
+fn slotted_plate_misses(cases: &[(f64, f64, &[f64])]) -> (Vec<String>, usize) {
     let (l, w, hb, rc) = (60.0, 40.0, 12.0_f64, 8.0);
     let exact = |r: f64, h: f64, t: f64| {
         let loop_round = |len: f64, wid: f64, c: f64, b: f64| {
+            if b <= 0.0 {
+                return 0.0;
+            }
             let straight = 2.0 * (len - 2.0 * c) + 2.0 * (wid - 2.0 * c);
             (1.0 - 0.25 * PI) * b * b * straight
                 + PI * b * b * ((2.0 - 0.5 * PI) * c - (5.0 / 3.0 - 0.5 * PI) * b)
@@ -798,27 +800,23 @@ fn a_slotted_rounded_plate_shells_just_past_the_round_inset() {
             - (4.0 - PI) * rc * rc * hb
             - loop_round(l, w, rc, r)
             - 15.0 * 8.0 * (hb - h);
-        let (li, wi, hi, rci, ri) = (l - 2.0 * t, w - 2.0 * t, hb - t, rc - t, r - t);
-        let dz = (r - (h - t)).max(0.0);
-        let overlap = if dz > 0.0 {
-            let sq = (ri * ri - dz * dz).sqrt();
-            ri * dz - 0.5 * (dz * sq + ri * ri * (dz / ri).asin())
+        let (li, wi, hi, rci, ri) = (l - 2.0 * t, w - 2.0 * t, hb - t, rc - t, (r - t).max(0.0));
+        let z_slot = (h - t).max(t);
+        let dz = (r - z_slot).clamp(0.0, ri);
+        let overlap = if dz > 0.0 && ri > 0.0 {
+            let sq = (ri * ri - dz * dz).max(0.0).sqrt();
+            ri * dz - 0.5 * (dz * sq + ri * ri * (dz / ri).min(1.0).asin())
         } else {
             0.0
         };
-        let slot_in = (15.0 + 2.0 * t) * 8.0 * (hb - (h - t)) - overlap * (15.0 + 2.0 * t);
+        let slot_in = (15.0 + 2.0 * t) * 8.0 * (hb - z_slot) - overlap * (15.0 + 2.0 * t);
         outer - (li * wi * hi - (4.0 - PI) * rci * rci * hi - loop_round(li, wi, rci, ri) - slot_in)
     };
     assert!((exact(4.0, 6.0, 2.01) - 8350.6714).abs() < 1e-3);
     let k = rc * (1.0 - core::f64::consts::FRAC_1_SQRT_2);
     let mut wrong = Vec::new();
     let mut n = 0;
-    for (r, h, walls) in [
-        (3.5, 5.5, &[2.0, 2.008, 2.009, 2.012][..]),
-        (4.0, 6.0, &[2.0, 2.009, 2.0095, 2.01, 2.0105, 2.011][..]),
-        (4.5, 6.5, &[2.0, 2.0105, 2.011, 2.012, 2.014][..]),
-        (5.0, 7.0, &[2.0, 2.011, 2.012, 2.014][..]),
-    ] {
+    for &(r, h, walls) in cases {
         let plate = block([-30.0, -20.0, 0.0], [l, w, hb]);
         let uprights = [[-30.0, -20.0], [-30.0, 20.0], [30.0, -20.0], [30.0, 20.0]]
             .map(|[x, y]| edge_at(&plate, [x, y, 6.0]));
@@ -855,5 +853,39 @@ fn a_slotted_rounded_plate_shells_just_past_the_round_inset() {
             }
         }
     }
+    (wrong, n)
+}
+
+/// #32726 (`issue_32553_shell_slot_floor_just_past_round_inset`): walls just past
+/// `h - t = r`, where the moved slot floor cuts into the moved bottom round.
+#[test]
+fn a_slotted_rounded_plate_shells_just_past_the_round_inset() {
+    let (wrong, n) = slotted_plate_misses(&[
+        (3.5, 5.5, &[2.0, 2.008, 2.009, 2.012]),
+        (4.0, 6.0, &[2.0, 2.009, 2.0095, 2.01, 2.0105, 2.011]),
+        (4.5, 6.5, &[2.0, 2.0105, 2.011, 2.012, 2.014]),
+        (5.0, 7.0, &[2.0, 2.011, 2.012, 2.014]),
+    ]);
+    assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
+}
+
+/// #32837 (`issue_32555_shell_open_plate_slot_through_rounded_bottom_edge`): the slot down
+/// through the bottom round, walls on both sides of the round's inset.
+#[test]
+fn a_slot_through_a_plates_rounded_bottom_edge_shells_open() {
+    let w5: &[f64] = &[1.5, 2.2, 2.5, 2.8, 3.2];
+    let w3: &[f64] = &[1.5, 2.5, 3.2];
+    let (wrong, n) = slotted_plate_misses(&[
+        (2.5, 5.0, w5),
+        (3.0, 5.0, &[1.5, 2.0, 2.001, 2.2, 2.5, 2.8, 3.2]),
+        (3.25, 5.0, w5),
+        (3.5, 5.0, w5),
+        (4.0, 5.0, w5),
+        (4.0, 6.0, w5),
+        (4.0, 7.0, w5),
+        (3.0, 6.0, w3),
+        (5.0, 7.0, w3),
+        (6.0, 8.0, w3),
+    ]);
     assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
 }
