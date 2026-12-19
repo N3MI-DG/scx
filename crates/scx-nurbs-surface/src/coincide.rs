@@ -93,6 +93,15 @@ impl AffineMap {
         ((x - self.bu) / self.au, (y - self.bv) / self.av)
     }
 
+    /// Whether the map keeps the parameters' orientation (the pin's
+    /// `AffineMap::keeps_orientation`): its Jacobian's determinant, `au av` without the swap
+    /// and `-au av` with it, is positive. Where `A = B o phi`, `A`'s normal `A_u x A_v` is that
+    /// determinant times `B`'s `B_s x B_t`, so it runs `B`'s way exactly when this holds.
+    #[must_use]
+    pub fn keeps_orientation(&self) -> bool {
+        (self.au * self.av > 0.0) != self.swap_uv
+    }
+
     /// [`AffineMap::apply`] with each end's drift clamped into `dom_b` (the pin's
     /// `AffineMap::apply_clamped`).
     fn apply_clamped(&self, u: f64, v: f64, dom_b: [f64; 4]) -> (f64, f64) {

@@ -179,6 +179,32 @@ fn all_eight_dihedral_orientations_and_affine_domains_certify_exact_identity() {
     }
 }
 
+/// The proved map's orientation (the pin's `AffineMap::keeps_orientation`, which its wall
+/// relation reads as the two surfaces' normal sense): each reversal of a direction and the swap
+/// of the two turns the normal, so the map keeps it exactly where an even number of them were
+/// made. Truth: `A_u x A_v` changes sign under each.
+#[test]
+fn a_maps_orientation_is_kept_exactly_where_the_normal_runs_the_same_way() {
+    let a = wavy_cubic_nurb().expect("surface");
+    for swap_uv in [false, true] {
+        for flip_u in [false, true] {
+            for flip_v in [false, true] {
+                let b = transform_nurb_dihedral(&a, swap_uv, flip_u, flip_v, 2.5, 3.0, 0.5, -7.0)
+                    .expect("surface");
+                let at = format!("swap_uv={swap_uv} flip_u={flip_u} flip_v={flip_v}");
+                let Some(proved) = full(&a, &b, true) else {
+                    panic!("not proved: {at}");
+                };
+                assert_eq!(
+                    proved.map.keeps_orientation(),
+                    !(swap_uv ^ flip_u ^ flip_v),
+                    "{at}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn rational_scaled_weights_degree_elevated_and_swapped_certifies_exact_identity() {
     // Exact dyadic rational bicubic (degree 3 -> 4 elevation uses exact 1/4, 2/4, 3/4).

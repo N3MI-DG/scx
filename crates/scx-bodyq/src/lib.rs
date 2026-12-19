@@ -315,9 +315,9 @@ pub use twin::{Kept, Twin, TwinError, nurbs_twin, nurbs_twin_of};
 pub use wall_read::{
     Ball, CLEAR_BALLS, COARSE, EDGE_POINTS, GRID, MAX_BALL_STEPS, MAX_EDGE_POINTS, MAX_FIELD,
     OffsetWall, Relation, SQUARE_SINE, Side, SideReading, WallLimits, WallReading,
-    analytic_thickness, ball_clear_of, boundary_edges, face_edge_points, medial_ball,
-    offset_relation, offset_wall_holds, offset_walls, on_face_within, read_wall, wall_candidates,
-    wall_side,
+    analytic_thickness, ball_clear_of, boundary_edges, face_edge_points, kept_bound_proved,
+    medial_ball, offset_relation, offset_wall_holds, offset_walls, on_face_within, read_wall,
+    wall_candidates, wall_side,
 };
 pub use wall_scan::{
     TAPER_COS, WALL_LINE_TOLERANCE, WALL_MAX_FACES, WALL_MAX_LINES, WALL_MAX_POINTS,
