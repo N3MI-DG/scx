@@ -1,25 +1,18 @@
 // Written for solidcorex. Apache-2.0.
-//! A knife edge chamfered at equal distances `d` (the pin's
-//! `chamfer_knife_edge_equal_distances.rs`, #2793 and #15250; the fillets corpus's
-//! `851-chamfer-knife-edge-tip-*`). The part is a plate whose corner a circle of radius
-//! `R` about `(TIP, -R)` cuts, so its wall runs out tangent into the back face `y = 0` at the
-//! tip, extruded `H`. The faces fold back on each other along the edge, so there is no wedge:
-//! the chamfer is the chord between the contacts of the ball of radius `d` that touches both
-//! faces.
-//!
-//! In the profile from the tip (`x` back along the plane, `y` out of it), with `s = sqrt(R d)`,
-//! the contacts are `(-2s, 0)` and `(-2R²s / (R² + s²), -2Rs² / (R² + s²))`, and every chord
-//! passes through `A = (0, -2R)`. Past `R` the wall's contact lies past the wall's foot and
-//! past `TIP² / 4R` the plane's lies past the far side: the chamfer runs on past its faces
-//! and is trimmed where it meets the body's other faces (the crease trim on a wall), keeping
-//! what lies on the far side of the chord. Past `TIP² / R` the chord takes all the part:
-//! refused, naming that distance less the fit margin.
+//! A knife edge chamfered by distances (the pin's `chamfer_knife_edge_equal_distances.rs`,
+//! #2793 and #33301; the fillets corpus's `851-chamfer-knife-edge-tip-*`; row PF5657). The
+//! part is a plate whose corner a circle of radius `R` about `(TIP, -R)` cuts, so its wall
+//! runs out tangent into the back face `y = 0` at the tip, extruded `H`. The faces fold back
+//! on each other along the edge, so there is no wedge. Each distance is the straight line from
+//! the edge to its foot on its face, in the plane square to the edge, as on any other edge:
+//! the chamfer is the line between the feet, built on the offsets that stand off both faces
+//! there. An angle or a chord width has no wedge to be read at and stays refused, and a
+//! distance with no foot on its face is refused as a chamfer that runs through it.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend};
-use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -28,20 +21,13 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 const R: f64 = 21.0;
 const TIP: f64 = 62.0 + 1.0 / 6.0;
 const H: f64 = 10.0;
-
-/// The chamfer's largest distance: the part's far bottom corner `(0, -R)` lies at `x = -TIP`,
-/// `y = -R` from the tip, and the chord through it, `d = R (TIP / (2R - R))² = TIP² / R`,
-/// takes all the part.
-const KEEPS_NOTHING: f64 = TIP * TIP / R;
-
-/// The pin's fit margin, a thousand of the edge's accuracy (the resolution's zone, 1e-5).
-const MARGIN: f64 = 0.01;
 
 fn extrude(segs: Vec<Segment>) -> Brep {
     let doc = Document::default();
@@ -52,27 +38,15 @@ fn extrude(segs: Vec<Segment>) -> Brep {
         .body
 }
 
-/// The part, its wall one arc, or two arcs split at 45 degrees (`split`).
-fn part(split: bool) -> Brep {
+/// The part: the plate less the circle's quarter at the tip.
+fn part() -> Brep {
     let p = Point2::new;
-    let c = p(TIP, -R);
-    let mut segs = vec![Segment::line(p(0.0, -R), p(TIP - R, -R))];
-    if split {
-        let h = core::f64::consts::FRAC_1_SQRT_2 * R;
-        let mid = p(TIP - h, -R + h);
-        segs.push(Segment::arc(c, p(TIP - R, -R), mid, Sense::Reversed));
-        segs.push(Segment::arc(c, mid, p(TIP, 0.0), Sense::Reversed));
-    } else {
-        segs.push(Segment::arc(
-            c,
-            p(TIP - R, -R),
-            p(TIP, 0.0),
-            Sense::Reversed,
-        ));
-    }
-    segs.push(Segment::line(p(TIP, 0.0), p(0.0, 0.0)));
-    segs.push(Segment::line(p(0.0, 0.0), p(0.0, -R)));
-    extrude(segs)
+    extrude(vec![
+        Segment::line(p(0.0, -R), p(TIP - R, -R)),
+        Segment::arc(p(TIP, -R), p(TIP - R, -R), p(TIP, 0.0), Sense::Reversed),
+        Segment::line(p(TIP, 0.0), p(0.0, 0.0)),
+        Segment::line(p(0.0, 0.0), p(0.0, -R)),
+    ])
 }
 
 /// The knife edge: the upright edge at the tip.
@@ -119,41 +93,25 @@ fn chamfer_with(b: &Brep, size: Size) -> Result<(f64, usize), InsertError> {
 }
 
 fn chamfer(d: f64) -> Result<(f64, usize), InsertError> {
-    chamfer_with(
-        &part(false),
-        Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
-    )
+    chamfer_with(&part(), Size::Chamfer(Chamfer::Equal(Length::from_mm(d))))
 }
 
-/// The part before the chamfer.
+/// The part before the chamfer: `10 (TIP R - pi R^2 / 4)`.
 fn before() -> f64 {
     (TIP - R) * R * H + R * R * (1.0 - core::f64::consts::PI / 4.0) * H
 }
 
-/// What the chord takes off while both contacts are on their faces (`d <= R`): the triangle
-/// back contact, tip, wall contact, less the wall's circular segment, over the height.
-fn removed(d: f64) -> f64 {
-    let flat = TIP - (4.0 * R * d).sqrt();
-    let wy = -R + (R - d) * R / (R + d);
-    let triangle = 0.5 * ((TIP - flat) * wy).abs();
-    let b = fmath::acos((R - d) / (R + d));
-    (triangle - 0.5 * R * R * (b - fmath::sin(b))) * H
-}
-
-/// What the chord of distance `d` keeps, past `R` (its wall contact past the wall's foot,
-/// the chord clear of the arc, through `(-2s, 0)` on the top and `(-s, -R)` on the bottom)
-/// and short of `TIP² / 4R` (its flat contact on the top): the trapezoid beyond it.
-fn kept_on_top(d: f64) -> f64 {
-    let s = (R * d).sqrt();
-    0.5 * R * ((TIP - 2.0 * s) + (TIP - s)) * H
-}
-
-/// What the chord of distance `d` keeps past `TIP² / 4R` and short of `KEEPS_NOTHING`: the
-/// triangle at the far bottom corner cut off by the chord through `A` and `(-2s, 0)`, which
-/// meets the far side at `y = R TIP / s - 2R` and the bottom at `x = -s`.
-fn kept(d: f64) -> f64 {
-    let s = (R * d).sqrt();
-    0.5 * (R * TIP / s - R) * (TIP - s) * H
+/// What the chamfer of `on_back` along the back face and `on_wall` round the wall takes off,
+/// each the straight line from the tip to its foot on its face in the plane square to the
+/// edge: the back face's foot is `on_back` from the tip; the wall's is the chord `on_wall` of
+/// its circle, `phi = 2 asin(on_wall / 2R)` round from the tip, so `on_wall^2 / 2R` below the
+/// back face. The chamfer takes the triangle tip, back foot, wall foot
+/// (`on_back on_wall^2 / 4R`) less the wall's circular segment `R^2 (phi - sin phi) / 2`
+/// between the tip and its foot, over the height.
+fn removed(on_back: f64, on_wall: f64) -> f64 {
+    let phi = 2.0 * fmath::asin(on_wall / (2.0 * R));
+    let triangle = on_back * on_wall * on_wall / (4.0 * R);
+    (triangle - 0.5 * R * R * (phi - fmath::sin(phi))) * H
 }
 
 fn assert_near(v: f64, want: f64, rel: f64, what: &str) {
@@ -163,142 +121,96 @@ fn assert_near(v: f64, want: f64, rel: f64, what: &str) {
     );
 }
 
-/// The pin's `equal_distances_are_the_chord_between_the_balls_contacts`: d 0.5, 2 and 5,
-/// both contacts on their faces, at the closed form to 1e-9.
-#[test]
-fn equal_distances_are_the_chord_between_the_balls_contacts() {
-    // the rig's values: 9432.157649 at d 2, 9027.684392 at d 5
-    assert!((before() - removed(2.0) - 9_432.157_648_674_35).abs() < 1e-6);
-    assert!((before() - removed(5.0) - 9_027.684_392_451_565).abs() < 1e-6);
-    for d in [0.5, 2.0, 5.0] {
-        let (v, _) = chamfer(d).unwrap_or_else(|e| panic!("d {d}: {e}"));
-        assert_near(v, before() - removed(d), 1e-9, &format!("d {d}"));
-    }
+/// The knife edge's back face (the plane) and wall (the cylinder).
+fn back_and_wall(b: &Brep) -> (FaceId, FaceId) {
+    let faces: Vec<FaceId> = b.edge(knife(b)).unwrap().fins().map(|f| f.face).collect();
+    let plane = |f: &FaceId| matches!(b.face(*f).unwrap().surface(), Surface::Plane(_));
+    let back = *faces.iter().find(|f| plane(f)).unwrap();
+    let wall = *faces.iter().find(|f| !plane(f)).unwrap();
+    (back, wall)
 }
 
-/// Past the wall's foot (d 30, 40) the chamfer runs on past the wall and is trimmed on the
-/// bottom: the trapezoid beyond the chord, 6 faces (the wall taken).
+/// The pin's `equal_distances_are_along_each_face_from_the_tip`: equal distances `d` are `d`
+/// along each face from the tip, not the contacts of the ball of radius `d` (which put the
+/// back face's foot `sqrt(84 d)` from the tip: 13 for 2). The rig's values (the closed form
+/// to 1e-8): 9590.759395 at 2 (`851-chamfer-knife-edge-tip-2-*`), 9581.494716 at 5
+/// (`-tip-5`); built at 0.5, 2, 5 and 20 to 1e-9 of the closed form, the part's six faces
+/// and the chamfer's.
 #[test]
-fn a_chamfer_past_the_wall_s_foot_is_trimmed_on_the_bottom() {
-    for d in [30.0, 40.0] {
+fn equal_distances_are_along_each_face_from_the_tip() {
+    assert!((before() - 9_591.394_099_417_254).abs() < 1e-8);
+    assert!((before() - removed(2.0, 2.0) - 9_590.759_395_004_457).abs() < 1e-8);
+    assert!((before() - removed(5.0, 5.0) - 9_581.494_715_888_106).abs() < 1e-8);
+    for d in [0.5, 2.0, 5.0, 20.0] {
         let (v, faces) = chamfer(d).unwrap_or_else(|e| panic!("d {d}: {e}"));
-        assert_near(v, kept_on_top(d), 1e-9, &format!("d {d}"));
-        assert_eq!(faces, 6, "d {d}");
+        assert_near(v, before() - removed(d, d), 1e-9, &format!("d {d}"));
+        assert_eq!(faces, 7, "d {d}");
     }
 }
 
-/// The pin's `the_distance_named_builds_the_sliver_the_chord_keeps`: past the far side
-/// (d 100, where the issue's part kept 611.83) the chord keeps the triangle at the far
-/// bottom corner, 5 faces, to 1e-9; the distance named builds the sliver (4.8e-6) the chord
-/// keeps there. The sliver's volume goes as the square of what the distance falls short of
-/// `KEEPS_NOTHING`, so contact noise is amplified: it is judged to 1e-6 of itself.
+/// Unequal distances whose feet do not cross build too: 2 along the back face and 2.001 round
+/// the wall (the point standing off both feet stays on the material side of each, offsets
+/// 0.082 and 0.013; at the tip the faces' normals are one line, so only distances within
+/// about 0.0025 of each other do at 2), at the closed form to 1e-9, given along either face.
 #[test]
-fn the_distance_named_builds_the_sliver_the_chord_keeps() {
-    let (v, faces) = chamfer(100.0).unwrap_or_else(|e| panic!("d 100: {e}"));
-    assert_near(v, kept(100.0), 1e-9, "d 100");
-    assert_eq!(faces, 5);
-    assert!((kept(100.0) - 611.83).abs() < 0.01);
-    let named = KEEPS_NOTHING - MARGIN;
-    let (v, _) = chamfer(named).unwrap_or_else(|e| panic!("d {named}: {e}"));
-    assert_near(v, kept(named), 1e-6, "named");
-}
-
-/// The fit the pin names: `TIP² / R` less the margin, on the knife edge.
-fn assert_named(refused: &InsertError, e: EdgeId, closed: f64) {
-    let InsertError::TooLarge { edge, fits, .. } = *refused else {
-        panic!("{refused}");
-    };
-    assert_eq!(edge, e);
-    assert!((fits - closed).abs() <= 1e-9 * closed, "{fits} vs {closed}");
-}
-
-/// The pin's `a_chamfer_wider_than_the_part_names_where_it_keeps_nothing` and
-/// `a_chamfer_just_past_the_distance_named_is_refused`: 200, and 184.04 just past 184.033,
-/// are refused naming `TIP² / R` less the margin.
-#[test]
-fn a_chamfer_wider_than_the_part_names_where_it_keeps_nothing() {
-    assert!((KEEPS_NOTHING - 184.033_068_783_068_8).abs() < 1e-9);
-    let e = knife(&part(false));
-    for d in [200.0, 184.04] {
-        let refused = chamfer(d).expect_err("refused");
-        assert_named(&refused, e, KEEPS_NOTHING - MARGIN);
+fn unequal_distances_near_enough_are_along_each_face() {
+    let b = part();
+    let (back, wall) = back_and_wall(&b);
+    let mm = Length::from_mm;
+    for (first, second, along, on_back, on_wall) in [
+        (2.0, 2.001, back, 2.0, 2.001),
+        (2.001, 2.0, wall, 2.0, 2.001),
+    ] {
+        let size = Size::Chamfer(Chamfer::Distances {
+            first: mm(first),
+            second: mm(second),
+            along,
+        });
+        let (v, _) = chamfer_with(&b, size).unwrap_or_else(|e| panic!("{first} {second}: {e}"));
+        assert_near(
+            v,
+            before() - removed(on_back, on_wall),
+            1e-9,
+            &format!("{first} {second}"),
+        );
     }
 }
 
-/// The pin's `the_limit_holds_with_the_wall_split_along_its_length`: the wall split along
-/// its length into two faces of one cylinder, the edge between them a line along the axis;
-/// the limit is still read, and 200 is refused as too large on the knife edge. The limit less
-/// the margin is built once and is refused there (the rail rolls over onto the split's other
-/// face), so no size is named (row `PF3038`, the pin's #27797). The pin's test reads the
-/// limit alone, `TIP² / R`.
-#[test]
-fn the_limit_holds_with_the_wall_split_along_its_length() {
-    let b = part(true);
-    let refused = chamfer_with(&b, Size::Chamfer(Chamfer::Equal(Length::from_mm(200.0))))
-        .expect_err("refused");
-    assert_named(&refused, knife(&b), 0.0);
-    let named = KEEPS_NOTHING - MARGIN;
-    let at = chamfer_with(&b, Size::Chamfer(Chamfer::Equal(Length::from_mm(named))));
-    assert!(
-        matches!(at, Err(InsertError::Unrolled { .. })),
-        "{named}: {at:?}"
-    );
-}
-
-/// The pin's `a_knife_edge_the_limit_is_not_read_off_names_its_faces_bound`: a spherical
-/// dimple in the bottom, far from the knife edge, is no plane or cylinder, so the limit is
-/// not read off the geometry; the chamfer that then keeps nothing is refused naming the
-/// size at which its rails stay on their faces, the arc's radius less the margin.
-#[test]
-fn a_knife_edge_the_limit_is_not_read_off_names_its_faces_bound() {
-    let doc = Document::default();
-    let plain = part(false);
-    let dimple = made::sphere(
-        &Frame::new(
-            Point3::new(10.0, -10.0, 0.0),
-            scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
-            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
-        )
-        .unwrap(),
-        Length::from_mm(3.0),
-        &doc,
-    )
-    .unwrap()
-    .body;
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let b = boolean(&plain, &dimple, BooleanOp::Subtract, &mut cx)
-        .unwrap()
-        .body;
-    let refused = chamfer_with(&b, Size::Chamfer(Chamfer::Equal(Length::from_mm(200.0))))
-        .expect_err("refused");
-    assert_named(&refused, knife(&b), R - MARGIN);
-}
-
-/// The pin's `other_sizes_stay_refused`: unequal distances, a distance and angle, and a
-/// chord width have no definition in a cusp.
+/// The pin's `other_sizes_stay_refused`: an angle or a chord width has no wedge to be read at
+/// on a knife edge, and distances apart enough that the point standing off both feet lies on
+/// the far side of a face (2 along the back face and 3 round the wall put it 7.1 off the back
+/// face and -7.0 off the wall) have no chamfer: refused, no other size built in their place.
 #[test]
 fn other_sizes_stay_refused() {
-    let b = part(false);
-    let back = b
-        .edge(knife(&b))
-        .unwrap()
-        .fins()
-        .map(|f| f.face)
-        .next()
-        .unwrap();
+    let b = part();
+    let e = knife(&b);
+    let (back, wall) = back_and_wall(&b);
+    let mm = Length::from_mm;
+    for along in [back, wall] {
+        let size = Size::Chamfer(Chamfer::Distances {
+            first: mm(2.0),
+            second: mm(3.0),
+            along,
+        });
+        let refused = chamfer_with(&b, size).expect_err("refused");
+        assert!(
+            matches!(
+                refused,
+                InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::KnifeEdge { edge },
+                    ..
+                }) if edge == e
+            ),
+            "{refused:?}"
+        );
+    }
     for size in [
-        Size::Chamfer(Chamfer::Distances {
-            first: Length::from_mm(2.0),
-            second: Length::from_mm(3.0),
-            along: back,
-        }),
         Size::Chamfer(Chamfer::DistanceAngle {
-            distance: Length::from_mm(2.0),
+            distance: mm(2.0),
             angle: 0.5,
             along: back,
         }),
-        Size::ChordWidth(Length::from_mm(2.0)),
+        Size::ChordWidth(mm(2.0)),
     ] {
         assert!(chamfer_with(&b, size.clone()).is_err(), "{size:?} built");
     }
@@ -309,7 +221,7 @@ fn other_sizes_stay_refused() {
 /// and the distance, as any other chamfer's setbacks are.
 #[test]
 fn a_distance_below_resolution_is_refused_on_a_knife_edge() {
-    let b = part(false);
+    let b = part();
     let e = knife(&b);
     let zone = Document::default().resolution().zone();
     let err = chamfer_with(&b, Size::Chamfer(Chamfer::Equal(zone))).unwrap_err();
@@ -327,4 +239,48 @@ fn a_distance_below_resolution_is_refused_on_a_knife_edge() {
     assert_eq!(edge, e);
     assert_eq!(size, zone);
     assert_eq!(z, zone);
+}
+
+/// The face a refusal names as the one the chamfer runs through, on the knife edge.
+fn through(refused: &InsertError) -> Option<(EdgeId, FaceId)> {
+    match *refused {
+        InsertError::Plan(PlanError::Trace {
+            cause:
+                TraceError::Size {
+                    cause: SizeError::ChamferThroughFace { edge, face },
+                    ..
+                },
+            ..
+        }) => Some((edge, face)),
+        _ => None,
+    }
+}
+
+/// The pin's `a_distance_past_the_walls_end_is_refused_naming_the_wall`: the wall is a
+/// quarter of the circle, so its far end, `(TIP - R, -R)`, is `R sqrt 2 = 29.70` from the tip
+/// in a straight line: no distance round it reaches farther, and a longer one (29.71, 42.5
+/// past the circle's diameter, and the row's 100) has no foot on the wall. Refused as a
+/// chamfer that runs through that face (the pin's `NoRoom(RailLeavesFace)` naming the wall),
+/// naming the edge and the wall; no other size is built in its place. 200 is past both faces
+/// (the back face is `TIP` long): refused naming one of them. One a little shorter than the
+/// reach builds, at the closed form to 1e-9.
+#[test]
+fn a_distance_past_the_wall_s_end_is_refused_naming_the_wall() {
+    let b = part();
+    let e = knife(&b);
+    let (back, wall) = back_and_wall(&b);
+    let reach = R * core::f64::consts::SQRT_2;
+    for d in [reach + 0.01, 42.5, 100.0] {
+        let refused = chamfer(d).expect_err("refused");
+        assert_eq!(through(&refused), Some((e, wall)), "d {d}: {refused:?}");
+    }
+    let refused = chamfer(200.0).expect_err("refused");
+    let named = through(&refused);
+    assert!(
+        named == Some((e, wall)) || named == Some((e, back)),
+        "200: {refused:?}"
+    );
+    let d = reach - 0.01;
+    let (v, _) = chamfer(d).unwrap_or_else(|e| panic!("d {d}: {e}"));
+    assert_near(v, before() - removed(d, d), 1e-9, &format!("d {d}"));
 }

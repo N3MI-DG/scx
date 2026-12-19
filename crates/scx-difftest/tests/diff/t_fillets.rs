@@ -129,21 +129,13 @@ const HANGS: [(&str, &str); 0] = [];
 ///
 /// The re-pin to bbb1e5b47b (research 80, "repin-c16 as built") moved the truths of the three
 /// #851 knife-edge chamfers: since #33301 the pin measures a knife edge's distances along its
-/// faces, as on any other edge, where scx still takes the linear section on the ball of
-/// radius the distance (the pin's answer for designs saved before). Row PF5657 ports it.
-const KNOWN: [(&str, &str); 3] = [
-    ("851-chamfer-knife-edge-tip-2-box-less-cylinder#3", "PF5657"),
-    ("851-chamfer-knife-edge-tip-2-sketched#3", "PF5657"),
-    ("851-chamfer-knife-edge-tip-5#3", "PF5657"),
-];
+/// faces, as on any other edge. PF5657 ported it and took them off this list.
+const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 14] = [
-    ("851-chamfer-knife-edge-tip-2-box-less-cylinder#3", "PF5657"),
-    ("851-chamfer-knife-edge-tip-2-sketched#3", "PF5657"),
-    ("851-chamfer-knife-edge-tip-5#3", "PF5657"),
+const DIFFERS: [(&str, &str); 11] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
     ("cov-fillet-g2-mixed-corner#0", "bug:g2-setback-fill-hooks"),
     (

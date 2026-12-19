@@ -39,7 +39,7 @@ use crate::closed::{self, Closed};
 use crate::cone_join::{Conic, conic_between};
 use crate::flat::{Flatness, Halt};
 use crate::retried::Retried;
-use crate::size::{Chamfer, Size, SizeError};
+use crate::size::{Size, SizeError};
 use crate::unroll;
 
 mod ball_regular;
@@ -3676,16 +3676,15 @@ fn starts([ta, tb]: [f64; 2], joins: [Option<VertexId>; 2], open: bool) -> Vec<f
 }
 
 /// The size of a ball in a cusp whose faces part by `gap` (`1/mm`, [`decide_sides`]): a
-/// circular round of radius `r`, or an equal chamfer `d` cut along the chord of the ball of radius
-/// `d` that fits there (the cusp has no wedge to measure a setback along), its feet
-/// `sqrt(4 r / gap)` back from the edge, where the faces part by `2 r` to second order (the
-/// seed; the station is solved from it). `None` for any other size or section: a chamfer by
-/// distances or by an angle, a chord width, a law, and a conic or smooth section (whose
-/// apex the near-parallel tangents put far off) are not defined in a cusp.
+/// circular round of radius `r` that fits there (the cusp has no wedge to measure a setback
+/// along), its feet `sqrt(4 r / gap)` back from the edge, where the faces part by `2 r` to
+/// second order (the seed; the station is solved from it). `None` for any other size or
+/// section: a chamfer (measured along its faces from the edge, row PF5657:
+/// `crate::chamfer_section::knife_at`), a chord width, a law, and a conic or smooth section
+/// (whose apex the near-parallel tangents put far off) are not defined by a ball in a cusp.
 pub(crate) fn in_cusp(asked: &Size, section: Section, gap: f64) -> Option<crate::size::AtWedge> {
     let r = match *asked {
         Size::Radius(r) if section == Section::Circle => r,
-        Size::Chamfer(Chamfer::Equal(d)) if section == Section::Chord => d,
         _ => return None,
     };
     let x = r.mm();
@@ -4534,8 +4533,13 @@ fn run<R: Reach>(
         None => (middle_on_knot(&spine, 0.5 * (ta + tb)), m.reading?),
     };
     let (sides, cusp) = decide_sides(body, e, &reading, asked.scale().mm())?;
-    // at a cusp the ball sits back from the edge where the faces part by its diameter
+    // at a cusp a round's ball sits back from the edge where the faces part by its diameter;
+    // a chamfer's distances are measured along the faces from the edge, as on any other edge
+    // (row PF5657, the pin's #33301: `chamfer_section::knife_at`)
     let cusp = match cusp {
+        Some(_) if section == Section::Chord && matches!(asked, Size::Chamfer(_)) => Some(
+            crate::chamfer_section::knife_at(body, e, &reading, asked, budget, stop)?,
+        ),
         Some(gap) => Some(in_cusp(asked, section, gap).ok_or(TraceError::KnifeEdge { edge: e })?),
         None => None,
     };
@@ -4566,7 +4570,7 @@ fn run<R: Reach>(
     // #21004). Not a retry or a swallowed refusal: a size whose setbacks are not read here
     // (a cause from `held` or `setbacks`) is refused by the reading just below
     // (`at_wedge`), which reads the same setbacks first and returns that cause; a cusp's
-    // non-equal sizes are refused by `in_cusp` above. A chamfer's conic (the pin's
+    // sizes with no chamfer are refused by `knife_at` above. A chamfer's conic (the pin's
     // two-distance fillet, row `PF1391`) has its setbacks read alike (the pin's
     // `prepare_sized_offsets`)
     if section == Section::Chord
@@ -14580,8 +14584,8 @@ mod tests {
 
     /// A cusp between a plane and a wall of radius `R` tangent to it: the ball of radius `r`
     /// touching both sits `sqrt((R + r)^2 - (R - r)^2) = sqrt(4 R r)` back from the edge,
-    /// and the faces' curvature gap is `1 / R`; an equal chamfer takes the ball of its
-    /// distance, and the sizes a cusp does not define are refused.
+    /// and the faces' curvature gap is `1 / R`; a chamfer is measured along the faces, not
+    /// by a ball (row PF5657), and the sizes a cusp does not define by a ball are refused.
     #[test]
     fn a_cusp_seats_its_ball_where_the_faces_part_by_its_diameter() {
         let (big, r) = (21.0, 2.0);
@@ -14595,8 +14599,8 @@ mod tests {
                 .all(|s| (s - back).abs() <= 1e-12 * back)
         );
         assert_eq!(round.offsets, [r; 2]);
-        let cut = Size::Chamfer(Chamfer::Equal(mm(r)));
-        assert_eq!(in_cusp(&cut, Section::Chord, 1.0 / big), Some(round));
+        let cut = Size::Chamfer(crate::size::Chamfer::Equal(mm(r)));
+        assert_eq!(in_cusp(&cut, Section::Chord, 1.0 / big), None);
         assert_eq!(in_cusp(&cut, Section::Circle, 1.0 / big), None);
         assert_eq!(
             in_cusp(&Size::ChordWidth(mm(r)), Section::Chord, 1.0 / big),
