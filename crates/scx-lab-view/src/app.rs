@@ -113,6 +113,8 @@ pub struct App {
     now: f64,
     asked: f64,
     timings: Vec<(String, f64)>,
+    /// What scx's stages took where they ran, for the newest request (the details panel).
+    scx_times: crate::pin::ScxTimes,
     camera: Camera,
     fit: bool,
     faces: bool,
@@ -194,6 +196,7 @@ impl App {
             generations: 0,
             now: 0.0,
             asked: 0.0,
+            scx_times: crate::pin::ScxTimes::default(),
             timings: Vec::new(),
             camera: Camera::framing([0.0; 3], 10.0),
             fit: true,
@@ -307,6 +310,7 @@ impl App {
         self.seq += 1;
         self.asked = self.now;
         self.timings.clear();
+        self.scx_times = crate::pin::ScxTimes::default();
         self.building = true;
         self.report = None;
         self.checking = None;
@@ -458,7 +462,16 @@ impl App {
                     self.shown(*b, point);
                 }
             }
-            Done::Checked { seq, scope, report } if seq == self.seq => {
+            Done::Checked {
+                seq,
+                scope,
+                report,
+                took,
+            } if seq == self.seq => {
+                match scope {
+                    Scope::Full => self.scx_times.full_check = took,
+                    _ => self.scx_times.feature_check = took,
+                }
                 if self.checking == Some(scope) {
                     self.checking = None;
                 }
@@ -501,6 +514,9 @@ impl App {
             self.fit = false;
         }
         self.pick = None;
+        if current {
+            self.scx_times.build = b.took;
+        }
         self.built = Some(b);
         self.built_point = point.filter(|_| !current);
         if current {
@@ -839,6 +855,7 @@ impl App {
                 self.beside_table(ui);
                 ui.separator();
             }
+            self.timing_table(ui);
             let Some(b) = &self.built else { return };
             if let Err(e) = &b.case {
                 ui.colored_label(Color32::LIGHT_RED, format!("case refused: {e}"));
@@ -1002,6 +1019,29 @@ impl App {
             ))
             .small(),
         );
+    }
+
+    /// Each kernel's time for the request shown, measured where the work ran (PF5889).
+    fn timing_table(&self, ui: &mut egui::Ui) {
+        let rows = crate::pin::timing_rows(&self.scx_times, self.side());
+        if rows.is_empty() {
+            return;
+        }
+        egui::CollapsingHeader::new(RichText::new("timings (in-process)").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::Grid::new("timings")
+                    .striped(true)
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        for (what, t) in rows {
+                            ui.label(what);
+                            ui.label(t);
+                            ui.end_row();
+                        }
+                    });
+            });
+        ui.separator();
     }
 
     fn view(&mut self, ui: &mut egui::Ui) {

@@ -1,0 +1,104 @@
+// Written for solidcorex. Apache-2.0.
+//! The solidcore side computed in-process (PF5889, the `pin` feature): with no server and no
+//! scx-lab-pin program, a published case's comparison comes from the viewer itself, natively
+//! on the runner's thread and in the browser's worker (whose work, `job::serve`, is run here
+//! natively), as the same JSON line scx-lab-pin prints (scx-lab-pin's tests/local.rs holds its
+//! library's line to its program's).
+
+#![cfg(feature = "pin")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::time::Duration;
+
+use scx_lab::run::Scope;
+use scx_lab::{Mode, Point};
+use scx_lab_view::CASES;
+use scx_lab_view::job::{serve, serve_timed};
+use scx_lab_view::pin::{PinRunner, Source, local_line, rows, side_of, source};
+use scx_lab_view::wire::{Ask, compared_of, pin_text, untimed};
+
+/// A comparison's JSON line without its timings (row PF5877's `timing`: the clock's, never
+/// part of the answer), for comparing two runs.
+fn untimed_json(line: &str) -> scx_lab::json::Json {
+    let mut j = scx_lab::json::Json::parse(line.trim()).unwrap();
+    if let scx_lab::json::Json::Obj(m) = &mut j {
+        m.remove("timing");
+    }
+    j
+}
+
+/// Natively the viewer computes the solidcore side itself: no server is asked (none is
+/// running here), and the answer is the comparison of the published case, with its time.
+#[test]
+fn a_published_case_is_compared_in_process_with_no_server() {
+    if std::env::var_os("SCX_LAB_PIN").is_none() {
+        assert_eq!(source(), Some(Source::Here));
+    }
+    let runner = PinRunner::new(|| {});
+    for (i, (name, script)) in CASES.iter().enumerate() {
+        let seq = i as u64 + 1;
+        let want = local_line(script, &Point::new(), Mode::Sample).unwrap();
+        runner.ask(seq, name, &(*script).into(), &Point::new(), Mode::Sample);
+        // at most 15 minutes, in 20 ms waits
+        let mut waits = 0;
+        let done = loop {
+            if let Some(d) = runner.poll().pop() {
+                break d;
+            }
+            waits += 1;
+            assert!(waits < 45_000, "{name}: no answer");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(done.seq, seq);
+        let got = done.side.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let expected = side_of(&want).unwrap();
+        assert_eq!(rows(&got), rows(&expected), "{name}");
+        assert_eq!(got.standing, expected.standing, "{name}");
+        assert_eq!(got.check.as_deref(), Some("feature"), "{name}");
+        assert!(got.scene.is_ok(), "{name}: {:?}", got.scene.err());
+        assert!(got.took.is_some_and(|t| t > 0.0), "{name}: no time");
+    }
+}
+
+/// The browser's comparing worker answers a comparison ask with the same line, numbered as
+/// asked, and its timed answer carries the seconds apart from the line.
+#[test]
+fn the_workers_comparison_is_the_viewers_line() {
+    let (name, script) = CASES[0];
+    let ask = Ask {
+        seq: 7,
+        scope: Scope::Feature,
+        case: 0,
+        mode: Mode::Prove,
+        point: Point::new(),
+    };
+    let want = local_line(script, &Point::new(), Mode::Prove).unwrap();
+    let answer = serve(&pin_text(&ask));
+    let (seq, line) = compared_of(&answer).unwrap_or_else(|| panic!("{name}: {answer:.200}"));
+    assert_eq!(seq, 7);
+    assert_eq!(untimed_json(line), untimed_json(&want), "{name}");
+    let timed = serve_timed(&pin_text(&ask));
+    let (took, rest) = untimed(&timed);
+    assert!(took.is_some_and(|t| t > 0.0), "{name}");
+    let (_, line) = compared_of(rest).unwrap();
+    assert_eq!(untimed_json(line), untimed_json(&want), "{name}");
+}
+
+/// A comparison ask for a case the worker does not have, or a script it refuses, is answered
+/// as a failure with the ask's number (the page never waits on it).
+#[test]
+fn a_comparison_the_worker_cannot_run_fails_with_its_number() {
+    let ask = Ask {
+        seq: 3,
+        scope: Scope::Feature,
+        case: usize::MAX,
+        mode: Mode::Sample,
+        point: Point::new(),
+    };
+    let answer = serve(&pin_text(&ask));
+    assert_eq!(
+        scx_lab_view::wire::failed_of(&answer),
+        Some((Some(3), "no such case".to_string()))
+    );
+    assert!(local_line("not a script (", &Point::new(), Mode::Sample).is_err());
+}

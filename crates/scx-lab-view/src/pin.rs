@@ -1,14 +1,19 @@
 // Written for solidcorex. Apache-2.0.
 //! The solidcore side (PF5719, Brett: the pin's result beside scx's): the case at the same
-//! point and mode built on the pinned solidcore by `scx-lab-pin` (PF5730), read from its JSON
-//! line, never by linking it. In the browser the page asks the site's server
-//! (`./api/v1/pin?case=..`), which runs it on the host. Natively ([`Source`]) the viewer asks such a
-//! server too (its versioned API, [`crate::server`]: the one connected to, else the
-//! default), through the system's `curl`, so no solidcore code ships with it; or, in a
-//! private build only, runs the program itself (`SCX_LAB_PIN`). Either way the answer is the
-//! comparison's one JSON line with both bodies' records
-//! (`--bodies`); the pin's body is drawn from its record, and the two sides' numbers are set
-//! out in [`rows`], a row marked where they differ.
+//! point and mode built on the pinned solidcore by scx-lab-pin (PF5730), read from its JSON
+//! line.
+//!
+//! With the `pin` feature (on by default; PF5889, Brett 12-19) the viewer links scx-lab-pin's
+//! library and computes the comparison itself, with no server: in the browser in a Web Worker
+//! of its own (the `lab-worker` program, [`crate::wire::pin_text`]), natively on a thread
+//! ([`local_line`]). Built without it (`--no-default-features`, a faster build) the browser
+//! page asks the site's server (`./api/v1/pin?case=..`), which runs scx-lab-pin on the host, and
+//! the native viewer ([`Source`]) asks such a server too (its versioned API,
+//! [`crate::server`]: the one connected to, else the default) through the system's `curl`.
+//! Natively `SCX_LAB_PIN` names a scx-lab-pin program to run instead (a private build beside a
+//! pin checkout). Every route gives the same line: the comparison's JSON with both bodies'
+//! records (`--bodies`); the pin's body is drawn from its record, and the two sides' numbers
+//! are set out in [`rows`], a row marked where they differ.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -74,6 +79,12 @@ pub struct Side {
     pub pin_edges: Vec<String>,
     /// The pin's body ready to draw (its differing edges marked), or why there is none.
     pub scene: Result<Scene, String>,
+    /// The comparison's own timings, where its JSON has them (its `timing` object, row
+    /// PF5877: seconds per stage, by key, in key order).
+    pub timing: Vec<(String, f64)>,
+    /// The seconds the whole comparison took where it ran, measured here ([`crate::clock`]):
+    /// set by the runner for one computed in-process, `None` for a server's or a program's.
+    pub took: Option<f64>,
 }
 
 fn text(j: Option<&Json>) -> Option<String> {
@@ -226,7 +237,42 @@ pub fn side_of(line: &str) -> Result<Side, String> {
         scx_unresolved,
         pin_edges,
         scene,
+        timing: timing_of(j.get("timing")),
+        took: None,
     })
+}
+
+/// The seconds per stage in a comparison's `timing` object (PF5877), its numbers in key order.
+fn timing_of(j: Option<&Json>) -> Vec<(String, f64)> {
+    match j {
+        Some(Json::Obj(m)) => m
+            .iter()
+            .filter_map(|(k, v)| v.num().map(|x| (k.clone(), x)))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The comparison of the case `source` at `point` under `mode`, computed here (the `pin`
+/// feature: scx-lab-pin's library, which links the pin): the same JSON line
+/// `scx-lab-pin run CASE <`[`arguments`]`>` prints, scx's side checked at Feature with both
+/// bodies' records. Built without the feature it says so.
+///
+/// # Errors
+///
+/// The script's refusal at that point (as the program's exit 2), or no `pin` feature.
+pub fn local_line(source: &str, point: &Point, mode: Mode) -> Result<String, String> {
+    #[cfg(feature = "pin")]
+    {
+        scx_lab_pin::compare_point(source, point, mode, scx_lab::run::Scope::Feature)
+            .map(|s| s.json(true).line())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(feature = "pin"))]
+    {
+        let _ = (source, point, mode);
+        Err("this viewer was built without the pin feature".to_string())
+    }
 }
 
 impl Side {
@@ -454,6 +500,55 @@ pub fn rows(s: &Side) -> Vec<Row> {
     out
 }
 
+/// The seconds each of scx's own stages took for the request shown, where they ran (the
+/// build and check threads, or the workers): the details panel's first timings.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ScxTimes {
+    /// The shown body's build and mesh.
+    pub build: Option<f64>,
+    /// The Feature check (each edit's).
+    pub feature_check: Option<f64>,
+    /// The Full check (the button's).
+    pub full_check: Option<f64>,
+}
+
+/// Seconds as the panel shows them: milliseconds below a second.
+#[must_use]
+pub fn seconds(t: f64) -> String {
+    if t < 1.0 {
+        format!("{:.1} ms", t * 1000.0)
+    } else {
+        format!("{t:.3} s")
+    }
+}
+
+/// The details panel's timings, each kernel's in-process (PF5889): scx's own stages, then the
+/// comparison as a whole where it ran here ([`Side::took`]), then the comparison's stages as
+/// its JSON gives them ([`Side::timing`], row PF5877's keys: `pin_build_s` reads "pin build").
+#[must_use]
+pub fn timing_rows(scx: &ScxTimes, side: Option<&Side>) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    for (what, t) in [
+        ("scx build and mesh", scx.build),
+        ("scx Feature check", scx.feature_check),
+        ("scx Full check", scx.full_check),
+    ] {
+        if let Some(t) = t {
+            rows.push((what.to_string(), seconds(t)));
+        }
+    }
+    if let Some(s) = side {
+        if let Some(t) = s.took {
+            rows.push(("comparison, whole (here)".to_string(), seconds(t)));
+        }
+        for (k, t) in &s.timing {
+            let what = k.strip_suffix("_s").unwrap_or(k).replace('_', " ");
+            rows.push((format!("comparison: {what}"), seconds(*t)));
+        }
+    }
+    rows
+}
+
 /// The arguments `scx-lab-pin run CASE k=v.. --mode M --check feature --bodies` takes after the
 /// case. The ask comes with each edit, so scx's side is checked at Feature, as the viewer's own
 /// per-edit check is (D77): the face pairs, nearly all of Full's cost, stay on the Full button
@@ -535,14 +630,20 @@ pub struct PinDone {
     pub side: Result<Box<Side>, String>,
 }
 
-/// Runs the comparison for the newest request off the drawing path: natively a thread that
-/// runs `scx-lab-pin` (a newer request kills the running one), in the browser a fetch.
+/// Runs the comparison for the newest request off the drawing path. Natively a thread: with
+/// the `pin` feature it computes the comparison itself (a newer request waits for the running
+/// one, then only the newest runs), else it runs `scx-lab-pin` or asks a server (a newer
+/// request kills the running child). In the browser: with the feature, a Web Worker of its own
+/// (a newer request ends a running comparison's worker), else a fetch from the site's server.
 pub struct PinRunner {
     #[cfg(not(target_arch = "wasm32"))]
     asks: std::sync::mpsc::Sender<Ask>,
     receive: std::sync::Arc<std::sync::Mutex<Vec<PinDone>>>,
     #[cfg(target_arch = "wasm32")]
     wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    /// The comparing worker and the ask it is running (posted or held while it loads).
+    #[cfg(all(target_arch = "wasm32", feature = "pin"))]
+    worker: std::sync::Mutex<(crate::job::web::Worker, Option<u64>)>,
 }
 
 /// A comparison asked natively: the ask's number, the case's name and script, the point and
@@ -554,6 +655,9 @@ type Ask = (u64, String, std::sync::Arc<str>, Point, Mode);
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
+    /// Computed here, in this program ([`local_line`]; the `pin` feature): no server.
+    #[cfg(feature = "pin")]
+    Here,
     /// A lab server's root (`https://host:port`), asked `GET api/v1/pin?..` ([`query`]) through the
     /// system's `curl` (on Windows 10 and 11, `curl.exe` comes with the system).
     Server(String),
@@ -562,15 +666,32 @@ pub enum Source {
     Program(std::path::PathBuf),
 }
 
-/// The native viewer's solidcore side: `SCX_LAB_PIN` (a program), else the lab server
-/// ([`crate::server::current`]: the one connected to, else the default); none: no solidcore
-/// side.
+/// The native viewer's solidcore side: `SCX_LAB_PIN` (a program), else with the `pin` feature
+/// this program itself, else the lab server ([`crate::server::current`]: the one connected
+/// to, else the default); none: no solidcore side.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn source() -> Option<Source> {
     if let Some(p) = std::env::var_os("SCX_LAB_PIN") {
         return Some(Source::Program(p.into()));
     }
-    crate::server::current().map(Source::Server)
+    #[cfg(feature = "pin")]
+    {
+        Some(Source::Here)
+    }
+    #[cfg(not(feature = "pin"))]
+    {
+        crate::server::current().map(Source::Server)
+    }
+}
+
+/// The comparison computed here ([`local_line`]) as the side to show, `took` the seconds it
+/// took where it ran.
+#[cfg(feature = "pin")]
+fn computed(line: Result<String, String>, took: Option<f64>) -> Result<Box<Side>, String> {
+    line.and_then(|l| side_of(&l)).map(|mut s| {
+        s.took = took;
+        Box::new(s)
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -580,6 +701,14 @@ fn run_native(
 ) -> Result<(PinDone, Option<Ask>), String> {
     use std::process::Command;
     match source().ok_or("no solidcore side: connect to a lab server")? {
+        // in-process work cannot be killed: a newer ask waits for this one (the thread then
+        // takes only the newest)
+        #[cfg(feature = "pin")]
+        Source::Here => {
+            let (line, took) = crate::clock::timed(|| local_line(&req.2, &req.3, req.4));
+            let side = computed(line, Some(took));
+            Ok((PinDone { seq: req.0, side }, None))
+        }
         Source::Server(root) => {
             let url = format!("{root}/{}", query(&req.1, &req.2, &req.3, req.4));
             let curl = crate::server::curl(&url, 900, ANSWER_MOST);
@@ -717,9 +846,11 @@ impl PinRunner {
         let (asks, rx) = std::sync::mpsc::channel::<Ask>();
         let receive = Arc::new(Mutex::new(Vec::new()));
         let inbox = receive.clone();
+        // a large stack, as the build and check threads': with the `pin` feature both kernels
+        // build the case on it
         let spawned = std::thread::Builder::new()
             .name("lab-pin".into())
-            .stack_size(64 << 20)
+            .stack_size(256 << 20)
             .spawn(move || {
                 let mut next = rx.recv().ok();
                 while let Some(mut req) = next.take() {
@@ -740,12 +871,16 @@ impl PinRunner {
         Self { asks, receive }
     }
 
-    /// A runner; the comparison is fetched from the site's server.
+    /// A runner; the comparison is computed in its own Web Worker (the `pin` feature), else
+    /// fetched from the site's server.
     #[cfg(target_arch = "wasm32")]
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(wake);
         Self {
             receive: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-            wake: std::sync::Arc::new(wake),
+            #[cfg(feature = "pin")]
+            worker: std::sync::Mutex::new((crate::job::web::Worker::new(&wake), None)),
+            wake,
         }
     }
 
@@ -765,7 +900,12 @@ impl PinRunner {
                 .asks
                 .send((seq, name.to_string(), source.clone(), point.clone(), mode));
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", feature = "pin"))]
+        {
+            let _ = source;
+            self.ask_worker(seq, name, point, mode);
+        }
+        #[cfg(all(target_arch = "wasm32", not(feature = "pin")))]
         {
             let url = query(name, source, point, mode);
             let inbox = self.receive.clone();
@@ -782,14 +922,99 @@ impl PinRunner {
 
     /// The comparisons finished since the last poll.
     pub fn poll(&self) -> Vec<PinDone> {
+        #[cfg(all(target_arch = "wasm32", feature = "pin"))]
+        self.poll_worker();
         self.receive
             .lock()
             .map_or_else(|_| Vec::new(), |mut i| i.drain(..).collect())
     }
+
+    #[cfg(all(target_arch = "wasm32", feature = "pin"))]
+    fn give(&self, seq: u64, side: Result<Box<Side>, String>) {
+        if let Ok(mut i) = self.receive.lock() {
+            i.push(PinDone { seq, side });
+        }
+    }
+
+    /// Posts the comparison to the comparing worker (the bundled case of that name, as the
+    /// worker has the bundled cases only); a comparison still running is ended with its worker.
+    #[cfg(all(target_arch = "wasm32", feature = "pin"))]
+    fn ask_worker(&self, seq: u64, name: &str, point: &Point, mode: Mode) {
+        let Some(case) = crate::CASES.iter().position(|(n, _)| *n == name) else {
+            self.give(seq, Err(format!("{name} is not a bundled case")));
+            (self.wake)();
+            return;
+        };
+        let Ok(mut w) = self.worker.lock() else {
+            return;
+        };
+        let (worker, busy) = &mut *w;
+        // a held ask is simply replaced; a posted one cannot be stopped, so its worker ends
+        if busy.take().is_some() && worker.outbox.take().is_none() {
+            worker.end();
+        }
+        let ask = crate::wire::Ask {
+            seq,
+            scope: scx_lab::run::Scope::Feature,
+            case,
+            mode,
+            point: point.clone(),
+        };
+        match worker.send(crate::wire::pin_text(&ask), &self.wake) {
+            Ok(()) => *busy = Some(seq),
+            Err(why) => {
+                worker.end();
+                drop(w);
+                self.give(seq, Err(format!("comparison {why}")));
+                (self.wake)();
+            }
+        }
+    }
+
+    /// Takes the comparing worker's answers: a comparison, or why there is none (a worker that
+    /// failed itself is ended, and the next ask starts a new one).
+    #[cfg(all(target_arch = "wasm32", feature = "pin"))]
+    fn poll_worker(&self) {
+        let Ok(mut w) = self.worker.lock() else {
+            return;
+        };
+        let (worker, busy) = &mut *w;
+        let (got, posted) = worker.take();
+        let mut done = Vec::new();
+        if let Err(why) = posted {
+            worker.end();
+            if let Some(seq) = busy.take() {
+                done.push((seq, Err(format!("comparison {why}"))));
+            }
+        }
+        for t in got {
+            let (took, t) = crate::wire::untimed(&t);
+            if let Some((seq, line)) = crate::wire::compared_of(t) {
+                if *busy == Some(seq) {
+                    *busy = None;
+                }
+                done.push((seq, computed(Ok(line.to_string()), took)));
+            } else if let Some((seq, why)) = crate::wire::failed_of(t) {
+                if seq.is_none() {
+                    worker.end();
+                }
+                if let Some(s) = seq.or(*busy) {
+                    if *busy == Some(s) {
+                        *busy = None;
+                    }
+                    done.push((s, Err(why)));
+                }
+            }
+        }
+        drop(w);
+        for (seq, side) in done {
+            self.give(seq, side);
+        }
+    }
 }
 
 /// The server's answer at `url`, as text.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "pin")))]
 async fn fetch(url: &str) -> Result<String, String> {
     use wasm_bindgen::JsCast as _;
     let window = web_sys::window().ok_or("no window")?;

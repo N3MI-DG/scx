@@ -526,6 +526,44 @@ pub fn failed_of(text: &str) -> Option<(Option<u64>, String)> {
     }
 }
 
+/// The ask as a comparison message (PF5889): the case at the point built on scx and on the
+/// pinned solidcore in the worker ([`crate::pin::local_line`]), its scope unused (the
+/// comparison checks scx's side at Feature, as [`crate::pin::arguments`] asks).
+pub fn pin_text(a: &Ask) -> String {
+    tagged("pin", a)
+}
+
+/// The comparison ask a message carries.
+pub fn pin_of(text: &str) -> Option<Ask> {
+    ask_tagged("pin", text)
+}
+
+/// A comparison's answer as a message: the ask's number, then scx-lab-pin's JSON line as it
+/// is (a JSON line holds no raw newline).
+pub fn compared_text(seq: u64, line: &str) -> String {
+    format!("compared\t{seq}\n{}\n", line.trim_end())
+}
+
+/// The ask's number and the comparison's JSON line a comparison message carries.
+pub fn compared_of(text: &str) -> Option<(u64, &str)> {
+    let (head, line) = text.split_once('\n')?;
+    let seq = head.strip_prefix("compared\t")?.parse().ok()?;
+    Some((seq, line.trim_end_matches('\n')))
+}
+
+/// A worker's answer with the seconds its work took, measured where it ran (the worker's
+/// own clock, [`crate::clock`]): shown in the details panel, never part of the answer.
+pub fn timed_text(took: f64, answer: &str) -> String {
+    format!("took\t{}\n{answer}", num(took))
+}
+
+/// The seconds an answer says its work took (where it says) and the answer itself.
+pub fn untimed(text: &str) -> (Option<f64>, &str) {
+    text.split_once('\n')
+        .and_then(|(head, rest)| Some((num_of(head.strip_prefix("took\t")?)?, rest)))
+        .map_or((None, text), |(t, rest)| (Some(t), rest))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
