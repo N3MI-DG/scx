@@ -163,10 +163,57 @@ pub(super) fn on_neighbour(
         }
         let [a, b] = tracer.blend.supports();
         let swapped = Support::new(Arc::new(nf.surface().clone()), side, placeholder(seed)?);
+        // row PF5695 (ruling D59): a chamfer held from the edge measures its foot on the
+        // neighbour along the section from the spine's point, over the edge's own face to
+        // their seam and on, as a roll-on piece's ([`super::roll_on`]); read on the
+        // neighbour alone, the run's foot where it rolls back onto the edge's face was not
+        // the piece's (chain_beside_a_window's slot face, 0.009 apart)
+        let swapped = match (&start.size, tracer.blend.supports().get(k)) {
+            (DefSize::Chords(_), Some(was)) => {
+                let (curve, span) = crate::chain::curve_of(body, seam)?;
+                swapped.led_by(scx_surface::blend::RolledOff {
+                    surface: was.shared().clone(),
+                    seam: curve.clone(),
+                    span,
+                    seed: start.seeds.get(k).copied().unwrap_or(seed),
+                    past: None,
+                    vertex: None,
+                    before: was.lead().map(|earlier| Arc::new(earlier.clone())),
+                })
+            }
+            _ => swapped,
+        };
         let pair = if k == 0 {
             [swapped, b.clone()]
         } else {
             [a.clone(), swapped]
+        };
+        // row PF5695: where the seam ends at a vertex of the edge, the station through that
+        // vertex has nothing of its section on the edge's face (row PF5629's roll-on piece
+        // end, [`super::roll_on::at_seam_vertex`]): known from the topology, never from how
+        // near the plane comes to the seam (chain_beside_a_window's round link on the groove,
+        // the seam ending at the link's end: read by signs there the foot was behind the
+        // seam, and the station refused `Undecided`)
+        let pair = match body.edge(tracer.edge) {
+            Some(edge) if matches!(start.size, DefSize::Chords(_)) => {
+                let mut pair = pair;
+                for vertex in edge.ends() {
+                    for t_v in tracer.edge_t {
+                        pair = super::roll_on::at_seam_vertex(
+                            body,
+                            pair,
+                            k,
+                            seam,
+                            vertex,
+                            tracer.blend.spine(),
+                            t_v,
+                            tracer.tol,
+                        );
+                    }
+                }
+                pair
+            }
+            _ => pair,
         };
         let Ok(blend) = Blend::new(
             pair,

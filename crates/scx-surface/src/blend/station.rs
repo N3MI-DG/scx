@@ -331,7 +331,8 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 
 /// The length along the section from the spine's point `c` over the face rolled off (`lead`) to its
 /// seam and on over `s` to the foot at `uv` (row `PF5145`): the seam's point `X` in the plane
-/// through `c` square to `d` (the sign change of `(C(s) - c) . d` among sixteen samples of the
+/// through `c` square to `d` (on a straight seam, its line's one crossing, past the span too
+/// (row PF5695); else the sign change of `(C(s) - c) . d` among sixteen samples of the
 /// seam's span nearest the foot, or a sample where it is zero, then Newton), its `uv` on the
 /// surface rolled off (Newton from the lead's seed, no search), and [`section_arc`] on each side of
 /// it, the second signed: negative for a foot on `s` read back short of the seam (away from `c`'s
@@ -375,9 +376,24 @@ fn led_arc(
     };
     let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
     let [a, b] = lead.span;
-    let n = 16;
+    // row PF5695: a straight seam is its line, over every `t` (as the faces' surfaces run on
+    // past their edges): the plane meets it once, in closed form, also where the edge's span
+    // ends short of the plane (a neighbour run's station near the vertex the seam ends at,
+    // chain_beside_a_window's slot face, seam_neighbour's rounds, creased_island's side
+    // edge at t 3.09: no sample in the span changed sign, the station refused `NoSection`).
+    // A seam parallel to the plane meets it nowhere. Other seams are read over their span.
+    let straight = lead.seam.as_line().is_some();
+    let n = if straight { 0 } else { 16 };
     let at = |k: usize| a + (b - a) * (k as f64) / (n as f64);
     let mut best: Option<(f64, f64, f64)> = None;
+    if straight {
+        let m = 0.5 * (a + b);
+        let (v, dv, _) = g(m);
+        let t = m - v / dv;
+        if dv != 0.0 && t.is_finite() {
+            best = Some((t, t, 0.0));
+        }
+    }
     for k in 0..n {
         let (t0, t1) = (at(k), at(k + 1));
         let ((g0, _, p0), (g1, _, p1)) = (g(t0), g(t1));

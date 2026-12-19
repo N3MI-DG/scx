@@ -1105,3 +1105,44 @@ fn a_chain_of_leads_measures_over_each_face_rolled_off() {
     let one = super::led_arc(&alone, &top, 0.0, c, d, foot);
     assert!(one.is_none_or(|one| (one - want).abs() > 0.1), "{one:?}");
 }
+
+/// Row PF5695: a straight seam is its line, also past its edge's span. The seam `x = 1` on
+/// the plane `z = 0`, its edge's span reaching only `y` in `[-8, -2]`, short of the station's
+/// plane `y = 0` through `c = 0` (a held neighbour run's station near the vertex its seam
+/// ends at): the section runs 1 along the plane rolled off to the seam's line and 0.5 up the
+/// 45 degree plane to the foot. Read over the span alone no sample changed sign and the
+/// station refused `NoSection`.
+#[test]
+fn a_straight_seam_is_crossed_past_its_edge_s_span() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let plane =
+        |o: Point3, n: Vec3, u: Vec3| Surface::Plane(Plane::new(Frame::new(o, n, u).unwrap()));
+    let floor = plane(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let ramp = plane(
+        Point3::new(1.0, 0.0, 0.0),
+        Vec3::new(-h, 0.0, h),
+        Vec3::new(h, 0.0, h),
+    );
+    let lead = super::super::RolledOff {
+        surface: Arc::new(floor),
+        seam: Curve::Line(
+            Line::new(Point3::new(1.0, -8.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap(),
+        ),
+        span: [0.0, 6.0],
+        seed: Point2::new(1.0, -2.0),
+        past: None,
+        vertex: None,
+        before: None,
+    };
+    let c = Vec3::new(0.0, 0.0, 0.0);
+    let d = Vec3::new(0.0, 1.0, 0.0);
+    let l = super::led_arc(&lead, &ramp, 0.0, c, d, Point2::new(0.5, 0.0)).unwrap();
+    assert!((l - 1.5).abs() < 1e-12, "{l}");
+    // the foot back on the far side of the seam's line, 0.25 short of it: signed, 0.75
+    let back = super::led_arc(&lead, &ramp, 0.0, c, d, Point2::new(-0.25, 0.0)).unwrap();
+    assert!((back - 0.75).abs() < 1e-12, "{back}");
+}

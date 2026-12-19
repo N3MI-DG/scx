@@ -1764,7 +1764,7 @@ fn first_exit(side: impl Fn(f64) -> f64, [t_v, reach]: [f64; 2], tol: f64) -> Op
 /// positions, never read from how near a station's plane comes to the seam (t2 1218zzAA,
 /// 1218zzB5). `pair` unchanged elsewhere.
 #[allow(clippy::too_many_arguments)]
-fn at_seam_vertex(
+pub(super) fn at_seam_vertex(
     body: &Brep,
     pair: [Support; 2],
     swap: usize,
