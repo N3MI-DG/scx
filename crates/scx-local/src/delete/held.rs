@@ -13,6 +13,14 @@
 //! the axes), the reach is held in world coordinates and every box is the one it was, bit for
 //! bit. Any frame is correct: each box holds what it bounds in its own frame, and every test
 //! reads points and boxes in the same frame. The choice only makes the boxes tight.
+//!
+//! A lone round's axis (a hole) is completed by the kept faces nearest it square to it (row
+//! PF5621: the first layer of faces, walked out from the hole by shared edges, holding one;
+//! there the frame its faces' extents across the axis weigh most), never by the world first,
+//! so a body moved rigidly holds its reach in about the same frame moved with it, and deletes
+//! as it does unmoved. A heuristic: faces far off can still be in that layer.
+
+use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Face, FaceId, Finished};
 use scx_curve::Curve;
@@ -49,6 +57,131 @@ fn shared(frames: Vec<[Vec3; 3]>, dirs: &[Vec3]) -> Option<[Vec3; 3]> {
         .find(|axes| dirs.iter().all(|d| axes.iter().any(|a| parallel(a, d))))
 }
 
+/// The direction of a surface's own frame that fixes it: a plane's normal, a cylinder's,
+/// cone's or torus's axis; none for a sphere, a NURBS or procedural surface.
+fn direction(s: &Surface) -> Option<Vec3> {
+    match s {
+        Surface::Plane(s) => Some(*s.frame().z()),
+        Surface::Cylinder(s) => Some(*s.frame().z()),
+        Surface::Cone(s) => Some(*s.frame().z()),
+        Surface::Torus(s) => Some(*s.frame().z()),
+        _ => None,
+    }
+}
+
+/// The frame about the axis `z` of a deleted round (row PF5621) given by the kept faces
+/// nearest the deleted faces `faces`: its x axis. The faces are walked outwards from the
+/// deleted piece by shared edges, each face once, a layer at a time (a layer: the faces one
+/// more edge away); the first layer holding a face whose direction ([`direction`]) is square
+/// to `z` decides. Each such face is weighed by its extent across `z` ([`across`]: the
+/// diagonal of its box's x and y in the frame its own direction gives about `z`); the frame
+/// about `z` holding the most weight is taken, on a tie the frame of the first met in the
+/// walk. A turn about `z` loosens a face's box by about its extent across `z` times the turn,
+/// so a face's extent along `z` does not count: deep pockets turned beside a hole do not
+/// outweigh the plate's walls. This is a heuristic for a tight frame, not a bound: the
+/// layer can reach far faces on a large carrier, and the frame taken need not keep the boxes
+/// tightest. Read from the body alone, so a body moved rigidly takes about the same frame
+/// moved with it, and a hole in a block turned in space is held along the block's faces as it
+/// is unturned (along the world axes, there the world). `None` where no face reached has a
+/// direction square to `z` (a body of revolution about the axis, or one whose faces there are
+/// oblique or free-form).
+fn body_square(body: &Brep, faces: &[FaceId], z: Vec3) -> Option<Vec3> {
+    let square = |a: &Vec3, b: &Vec3| a.dot(*b).abs() <= ALONG_AXES;
+    let mut seen: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let mut layer: Vec<FaceId> = faces.to_vec();
+    while !layer.is_empty() {
+        let mut next = Vec::new();
+        for &f in &layer {
+            for n in super::adjacent(body, f) {
+                if seen.insert(n) {
+                    next.push(n);
+                }
+            }
+        }
+        // this layer's directions square to `z`, each a unit vector, with its face's extent
+        // across `z`
+        let dirs: Vec<(Vec3, f64)> = next
+            .iter()
+            .filter_map(|&f| body.face(f))
+            .filter_map(|f| {
+                let d = direction(f.surface()).filter(|d| square(d, &z))?;
+                let u = (d - z * d.dot(z)).normalized().map(|u| *u)?;
+                Some((u, across(f, u, z)))
+            })
+            .collect();
+        if let Some(x) = most_along(&dirs, z) {
+            return Some(x);
+        }
+        layer = next;
+    }
+    None
+}
+
+/// The extent of face `f` across the axis `z`, in the frame about `z` with x along `u`
+/// (the face's own direction projected square to `z`): the diagonal of its box's x and y
+/// there. [`Held::face`] bounds the face's curves and may fall back to its stored box moved
+/// into the frame, so the weight is not exactly the same however the body is moved.
+fn across(f: Face<'_, Finished>, u: Vec3, z: Vec3) -> f64 {
+    Held::along([u, z.cross(u), z])
+        .face(f, 0.0)
+        .map_or(0.0, |b| scx_num::fmath::hypot(b.size().x, b.size().y))
+}
+
+/// Of the unit vectors `dirs`, each square to `z` and weighed by its face's extent across
+/// `z`, the one whose frame about `z` holds the most weight (a direction counts along the
+/// frame's x or y: their turns about `z` equal modulo a quarter turn, within
+/// [`ALONG_AXES`]); on a tie (equal to [`ALONG_AXES`] of the weight, so rounding never
+/// decides) the first in `dirs`. One sort, so many distinct turns cost `n log n`, not a scan
+/// of every frame met for each direction.
+fn most_along(dirs: &[(Vec3, f64)], z: Vec3) -> Option<Vec3> {
+    let first = dirs.first()?.0;
+    let (u, v) = (first, z.cross(first));
+    let quarter = core::f64::consts::FRAC_PI_2;
+    // each direction's turn from `first` about `z`, modulo a quarter turn, with its place
+    let mut turns: Vec<(f64, usize)> = dirs
+        .iter()
+        .enumerate()
+        .map(|(i, (d, _))| {
+            (
+                scx_num::fmath::atan2(d.dot(v), d.dot(u)).rem_euclid(quarter),
+                i,
+            )
+        })
+        .collect();
+    turns.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let weight = |i: usize| dirs.get(i).map_or(0.0, |d| d.1);
+    // runs of equal turns: (their weight, the first place among them)
+    let mut runs: Vec<(f64, usize)> = Vec::new();
+    let mut last = f64::NEG_INFINITY;
+    for &(t, i) in &turns {
+        match runs.last_mut() {
+            Some(r) if t - last <= ALONG_AXES => {
+                r.0 += weight(i);
+                r.1 = r.1.min(i);
+            }
+            _ => runs.push((weight(i), i)),
+        }
+        last = t;
+    }
+    // a turn just under a quarter is one just over none: the last run joins the first
+    if runs.len() > 1
+        && let (Some(&(t0, _)), Some(&(tn, _))) = (turns.first(), turns.last())
+        && t0 + quarter - tn <= ALONG_AXES
+        && let Some((w, i)) = runs.pop()
+        && let Some(r) = runs.first_mut()
+    {
+        r.0 += w;
+        r.1 = r.1.min(i);
+    }
+    // the heaviest; within rounding of it, the first place
+    let top = runs.iter().map(|r| r.0).fold(f64::NEG_INFINITY, f64::max);
+    let best = runs
+        .iter()
+        .filter(|r| r.0 >= top - ALONG_AXES * top.abs())
+        .min_by_key(|r| r.1)?;
+    dirs.get(best.1).map(|d| d.0)
+}
+
 /// A rotation about the origin and its inverse.
 #[derive(Debug, Clone, Copy)]
 struct Turn {
@@ -65,9 +198,12 @@ impl Held {
     /// the origin, along whose axes every face's own direction lies (a plane's normal, a
     /// cylinder's, cone's or torus's axis; a sphere, a NURBS or procedural surface has none).
     /// A surface of revolution is the same turned about its axis, so its frame's other axes
-    /// are not its own: they are taken from another face's direction square to the axis where
-    /// one is, else from the world where the axis lies along a world axis (a hole whose seam
-    /// is turned in a body built along the axes, PF1485), else its frame as made.
+    /// are not its own: they are taken from another deleted face's direction square to the
+    /// axis where one is, else from the kept faces nearest the piece ([`body_square`]: a hole
+    /// whose seam is turned in a block, however the block is turned, PF1485 and PF5621), else
+    /// from the world where the axis lies along a world axis (no face reached is square to
+    /// it), else its frame as made. The frame is chosen once, here, before the closure; a
+    /// refusal is never tried again in another.
     /// Where no frame holds them all (mitred chamfers deleted together), the first round's axis
     /// completed by another face's direction turned square to it (row PF4092: a chamfer run
     /// round rounded corners, its cones' axis and its strips' normals); world coordinates where
@@ -98,6 +234,8 @@ impl Held {
         // turned square to it (mitred chamfers round a rounded corner: the cone's axis and a
         // strip's normal give the block's frame, row PF4092).
         let mut leaning = Vec::new();
+        // the axes walked by [`body_square`] and what each gave
+        let mut walked: Vec<(Vec3, Option<Vec3>)> = Vec::new();
         for (axes, round) in made {
             if round {
                 let z = axes[2];
@@ -113,6 +251,26 @@ impl Held {
                         frames.push([x, z.cross(x), z]);
                     }
                 }
+                // No deleted face turns the frame about the axis: the kept faces nearest the
+                // piece do (PF5621), so the body turned in space holds its reach as it did
+                // unturned.
+                // One walk per axis: rounds on one axis (a hole cut in two) share its answer.
+                if !dirs.iter().any(|d| square(d, &z)) {
+                    let x = if let Some(&(_, x)) = walked.iter().find(|(a, _)| parallel(a)) {
+                        x
+                    } else {
+                        let x = body_square(body, faces, z);
+                        walked.push((z, x));
+                        x
+                    };
+                    // A cached x was made square to the axis that walked, which `parallel` lets
+                    // differ from this one by ~1.4e-6 rad: made square again to this z, so the
+                    // three stay a rotation and the transpose its inverse (t2 1218zzBJ); none
+                    // where it cannot be (one frame, chosen before the closure, as ever).
+                    if let Some(x) = x.and_then(|x| (x - z * x.dot(z)).normalized().map(|u| *u)) {
+                        frames.push([x, z.cross(x), z]);
+                    }
+                }
                 if along(&z) {
                     frames.push([Vec3::X, Vec3::Y, Vec3::Z]);
                 }
@@ -125,6 +283,11 @@ impl Held {
         if axes.iter().all(along) {
             return Self::WORLD;
         }
+        Self::along(axes)
+    }
+
+    /// The frame whose axes are `axes` (x, y and z, a rotation).
+    fn along(axes: [Vec3; 3]) -> Self {
         let [x, y, z] = axes;
         let back = Affine::from_axes(x, y, z, Point3::ORIGIN);
         // The inverse of a rotation is its transpose.
@@ -277,5 +440,46 @@ mod tests {
         let normals: Vec<Vec3> = chamfers.iter().map(|f| f[2]).collect();
         assert!(shared(chamfers.to_vec(), &normals).is_none());
         assert!(shared(chamfers[..2].to_vec(), &normals[..2]).is_some());
+    }
+    /// A unit vector square to z, turned `t` about z from x.
+    fn at(t: f64) -> Vec3 {
+        Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.0)
+    }
+
+    /// The frame holding the most weight wins (a direction along its y counts, its turn a
+    /// quarter on); on a tie the first met; a turn just under a quarter is one of none.
+    #[test]
+    fn the_frame_holding_the_largest_faces_wins() {
+        let (q, t) = (core::f64::consts::FRAC_PI_2, 0.6131);
+        let z = Vec3::Z;
+        let one = |v: &[Vec3]| v.iter().map(|d| (*d, 1.0)).collect::<Vec<_>>();
+        // two along the world frame (x and -y), three turned
+        let dirs = one(&[at(0.0), at(t), at(-q), at(t + q), at(t + 2.0 * q)]);
+        let x = most_along(&dirs, z).unwrap();
+        assert!((x.dot(at(t)) - 1.0).abs() < 1e-15);
+        // the same, the world's two four times the size: the world
+        let mut heavy = dirs.clone();
+        heavy[0].1 = 4.0;
+        heavy[2].1 = 4.0;
+        let x = most_along(&heavy, z).unwrap();
+        assert!((x.dot(Vec3::X) - 1.0).abs() < 1e-15);
+        // a tie: the first met
+        let x = most_along(&dirs[..4], z).unwrap();
+        assert!((x.dot(Vec3::X) - 1.0).abs() < 1e-15);
+        let tied = one(&[at(t), at(0.0), at(t + q), at(q)]);
+        let x = most_along(&tied, z).unwrap();
+        assert!((x.dot(at(t)) - 1.0).abs() < 1e-15);
+        // a turn of a quarter less a rounding is one of none: three each, the first met wins
+        let wrap = one(&[
+            at(0.0),
+            at(q - 1e-14),
+            at(t),
+            at(t + q),
+            at(t + 2.0 * q),
+            at(2.0 * q),
+        ]);
+        let x = most_along(&wrap, z).unwrap();
+        assert!(x.dot(Vec3::X).abs() > 1.0 - 1e-12, "{x:?}");
+        assert!(most_along(&[], z).is_none());
     }
 }

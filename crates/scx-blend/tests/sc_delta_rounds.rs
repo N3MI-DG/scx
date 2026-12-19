@@ -498,6 +498,30 @@ fn a_corner_over_a_hole_and_a_corner_below_its_exit_add_each_alone() {
 /// the walls' rim (0.573 mm^3) is not left behind as a second lump in the bore.
 #[test]
 fn a_bore_exiting_through_a_ball_leaves_no_plug_between_two_rounds() {
+    bore_exiting_through_a_ball("as built", None);
+}
+
+/// Row PF5621 (t2, 1218zz92): the input of
+/// [`a_bore_exiting_through_a_ball_leaves_no_plug_between_two_rounds`] turned rigidly, by
+/// `pi/4` about world x and by 0.7 about the generic axis (1, 2, 3) through (10, -20, 30). A
+/// rigid motion changes no volume: each pick adds what it adds as built (upper alone the whole
+/// round less the fill over the bore, lower alone the whole round, both the sum, one lump),
+/// and the bore under the walls' rim stays open.
+#[test]
+fn a_bore_exiting_through_a_ball_adds_the_same_however_turned() {
+    let quarter = Affine::rotation(Point3::ORIGIN, Vec3::X, FRAC_PI_4).unwrap();
+    let generic = Affine::rotation(
+        Point3::new(10.0, -20.0, 30.0),
+        Vec3::new(1.0, 2.0, 3.0),
+        0.7,
+    )
+    .unwrap();
+    bore_exiting_through_a_ball("pi/4 about x", Some(&quarter));
+    bore_exiting_through_a_ball("0.7 about (1, 2, 3)", Some(&generic));
+}
+
+/// The ball exit case of the two tests above, moved by `turn` (a rigid motion) when given.
+fn bore_exiting_through_a_ball(how: &str, turn: Option<&Affine>) {
     let h = 24.1;
     let stock = block([0.0, 34.0, -60.0], [200.0, 12.0, 145.0]);
     let upper = cut(&stock, &block([40.0, -1.0, 25.0], [130.0, 82.0, 40.0]));
@@ -513,17 +537,24 @@ fn a_bore_exiting_through_a_ball_leaves_no_plug_between_two_rounds() {
     });
     let window = cut(&block([40.0, 33.0, -h], [20.0, 14.0, h]), &ceiling);
     let lower = cut(&stepped, &window);
-    let body = cut(
+    let built = cut(
         &lower,
         &cylinder([45.54, 40.0, 1.0 - h], [0.0, 0.0, 1.0], 3.4, 25.0 + h),
     );
+    let body = turn.map_or_else(|| built.clone(), |a| moved_by(&built, a));
+    let at = |p: [f64; 3]| {
+        let q = Point3::new(p[0], p[1], p[2]);
+        let q = turn.map_or(q, |a| a.apply(q));
+        [q.x, q.y, q.z]
+    };
     let whole = (1.0 - FRAC_PI_4) * 256.0 * 12.0;
-    let (top, bottom) = ([40.0, 35.0, 25.0], [40.0, 35.0, -h]);
+    let (top, bottom) = (at([40.0, 35.0, 25.0]), at([40.0, 35.0, -h]));
     let tol = 1e-6 * vol(&body);
     let added = |picks: &[[f64; 3]], case: &str| -> (Brep, f64) {
         let edges: Vec<_> = picks.iter().map(|&p| edge_at(&body, p)).collect();
+        let case = format!("{how}: {case}");
         let out = round(&body, &edges, 16.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));
-        sound(case, &out);
+        sound(&case, &out);
         assert_eq!(out.lumps().count(), 1, "{case}: lumps");
         let d = vol(&out) - vol(&body);
         (out, d)
@@ -532,12 +563,12 @@ fn a_bore_exiting_through_a_ball_leaves_no_plug_between_two_rounds() {
     let want_up = whole - fill_over_bore(16.0);
     assert!(
         (up - want_up).abs() < tol,
-        "upper: {up}, expected {want_up}"
+        "{how}: upper: {up}, expected {want_up}"
     );
     let down = added(&[bottom], "lower").1;
     assert!(
         (down - whole).abs() < tol,
-        "lower: {down}, expected {whole}"
+        "{how}: lower: {down}, expected {whole}"
     );
     for (picks, case) in [
         ([top, bottom], "both"),
@@ -546,10 +577,10 @@ fn a_bore_exiting_through_a_ball_leaves_no_plug_between_two_rounds() {
         let (both, got) = added(&picks, case);
         assert!(
             (got - (want_up + whole)).abs() < tol,
-            "{case}: {got}, expected {want_up} + {whole}"
+            "{how}: {case}: {got}, expected {want_up} + {whole}"
         );
         // in the bore, between the walls' rim on the ball and the healed ball's pole
-        let witness = [45.54, 40.0, -7.99];
+        let witness = at([45.54, 40.0, -7.99]);
         let c = scx_bodyq::classify_point(
             &both,
             Point3::new(witness[0], witness[1], witness[2]),
@@ -560,7 +591,7 @@ fn a_bore_exiting_through_a_ball_leaves_no_plug_between_two_rounds() {
         assert_eq!(
             c,
             scx_bodyq::PointClass::In(scx_brep::RegionId::OUTSIDE),
-            "{case}: {witness:?}"
+            "{how}: {case}: {witness:?}"
         );
     }
 }

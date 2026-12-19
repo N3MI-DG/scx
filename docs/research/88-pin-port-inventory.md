@@ -138514,6 +138514,122 @@ On slice 1 (t2 1218zzA0: slice 1 held for its sense past a quarter turn; option 
 - Review fix 2 (12-19, area-mixed-saddle-3, t2 1218zzAD): the first pass named its faces by the lead ask's first plan chain, so with the three edges of the `10 x 10 x 3` corner in one ask (pick order upright last) the surviving upright sliver at `2.999955` named the top edge's chain. Both passes now name a face through one lookup: the plan chain of the face's asked edge within its own ask (else that ask's first chain), never the pass's own chain number. Tests: `blended` checks each record against `scx_blend::plan` of the operand (the chain's ask is the record's, its links hold the record's edge) instead of one chain per ask; `a_corner_asked_as_one_names_each_face_by_its_own_chain` (one ask, all six orders, r 2, 2.9, 2.999955, 3: Full clean, closed-form volume, the upright named just below the thickness and not at it). The same first-chain lookup in the other passes of insert.rs (lines near 6352, 7650, 7816) is not touched.
 - Review fix 3 (12-19, area-mixed-saddle-4, t2 1218zzB3): fix 2 looked the chain up by ask and edge, but the plan joins tangent edges of different asks into one chain led by the first pick's ask (a split top edge's halves in two asks), so the face on the second half named an unrelated chain. Both passes now find the chain by link membership alone (as `corner::planned_of`, the pin's `origin_pick`), the ask from the pick, a bridge arc through its pair edge first; a miss is `Full`, never a guess. `mixed_saddle::blended` asserts the chain's ask only where every link is of one ask; `a_split_corner_edge_names_each_half_by_the_chain_holding_it` covers the review's three groupings plus one-ask and one-each controls at r 2.999955. The split block at r 3 refusing Unrolled/Section is PF5667, not touched.
 
+## PF5621 as built (12-18, area-rotate-delete-1): a deleted hole in a turned body is held along the body's faces
+
+- **Case (t2, 1218zz92).** The centred h 24.1 bore-through-ball input of sc_delta_rounds
+  `a_bore_exiting_through_a_ball_leaves_no_plug_between_two_rounds`, moved by `pi/4` about world x: the upper round
+  (whose cut is kept by deleting the bore's wall, `keep_features::blend_kept`) refused
+  `Kept { cause: Delete(PatchIntersectsFace { face: 1 }) }` alone and in both orders; unturned it builds.
+- **Cause.** `scx_local::delete::Held::of` holds the heal's boxes in one frame. A lone deleted round (the bore's
+  wall: no other deleted face turns its frame about the axis) took the world axes where its axis lay along a world
+  axis (PF1485), else its own frame as made, whose x is the bore's seam (turned `SEAM_ANGLE` about the axis from the
+  block's faces). Unturned the reach was held along the block; turned, 0.61 rad off it, so the plane faces' boxes
+  in that frame were loose and the gate named face 1. The choice read world coordinates; a rigid motion changed it.
+- **Now.** Such a round's axis is completed from the body itself (`held::body_square`): of the kept faces' directions
+  (plane normals, round axes) square to the axis, the frame about the axis most of them lie along, the first on a tie.
+  It comes before the world completion, which stays only for a body with no direction square to the axis (a body of
+  revolution). For a body built along the axes it is the world frame, so the boxes are bit for bit those of main; for
+  the same body moved rigidly it is that frame moved with it. Any frame is correct (each box holds what it bounds);
+  only tightness changed.
+- **Pin.** No pin function: the pin's defeature (`feature_executive.rs` quality test 2) intersects each patch face
+  with each body face behind a world box quick-reject, and has no frame choice. Pin (ca90a33b45, kernel-solidcore
+  `fillet_removing`, release probe) at 0, pi/4 about x and 0.7 about (1, 2, 3) through (10, -20, 30): upper
+  509.914856, lower 659.256842, both and both reversed 1169.171698, one shell each, in all three.
+- **Tests.** scx-blend sc_delta_rounds `a_bore_exiting_through_a_ball_adds_the_same_however_turned` (t2's case at
+  pi/4 about x and the generic turn: the as-built closed forms, one lump, the witness in the bore outside; the as-built
+  test now shares the body); scx-local tests/delete.rs `a_bore_into_a_ball_deleted_closes_however_the_plate_is_turned`
+  (the minimal case, the deletion alone: plate, ball-ceilinged window, bore with a turned seam, as built and turned
+  both ways; the wall deleted adds `13 pi 3.4^2 + (2 pi / 3) (20^3 - (400 - 3.4^2)^(3/2))`; on main it refuses
+  `PatchIntersectsFace { face: 1 }` as t2 saw) and `a_hole_beside_a_round_deleted_closes_however_the_block_is_turned`
+  (PF1485's block turned both ways, closes to `8000 - (9 - 9 pi / 4) 20`, counts [7, 15, 10]; passes on main too, an
+  invariance check only).
+- sampled: none. retries: none. splits: none. pin-shape: none. solidcore bugs: none (the pin builds every case).
+  slow-downs: not measured op-only; added work is one pass over the body's faces (a dot product each) per deleted
+  lone round with no square direction among the deleted faces.
+
+## PF5621 rework (12-19, area-rotate-delete-2): the hole's frame read from the nearest faces, weighed by size
+
+- **Review (t2, 1218zzB0).** The whole-body vote of `held::body_square` let distant geometry pick the frame: three
+  or more pockets 2 x 2 x 4 turned 0.6131 rad (the bore's seam) at the plate's far end (x 120 + 10 i) outvoted the
+  plate's 8 faces and held the reach in the seam's frame, which refused `PatchIntersectsFace { face: 1 }`; the base
+  healed. Asked: vote only within the first shared-edge layer from the deleted piece that has eligible directions,
+  frame chosen once before closure, no retry in other frames; fix the scope wording; avoid the quadratic scan.
+- **Now.** `body_square` walks the kept faces outwards from the deleted piece by shared edges, each face once, a
+  layer at a time; the first layer holding a direction square to the axis decides. In that layer each direction is
+  weighed by its face's size read in the surface's own frame (`own_size`: the diagonal of its box there, the same
+  however the body is moved), and the frame about the axis holding the most weight is taken (`most_along`: one sort
+  by turn modulo a quarter, `n log n`; ties within `ALONG_AXES` of the weight go to the first met in the walk). The
+  rounds of one axis share one walk. Deleted directions keep priority; the world completion stays only where no
+  face reached has a direction square to the axis (a body of revolution, or oblique or free-form faces there). The
+  frame is chosen once in `Held::of`, before the closure; nothing retries.
+- **Why weighed.** t2's layer vote counted faces. Pockets cut into the window's floor (the carrier the bore opens in)
+  are in the same layer as the plate's walls, and from two pockets on they outnumbered them: the count refused
+  `PatchIntersectsFace { face: 1 }` as built, where main heals (main's world rule). A face's box in a frame turned
+  from its own is loose by about its size times the turn, so the frame keeping the largest near faces tight keeps
+  the gate's boxes tightest; weighed, the plate's walls keep the frame and every count heals.
+- **Measured (scx-local probes, as built / pi/4 about x / 0.7 about (1, 2, 3) through (10, -20, 30)).**
+  far pockets in the top, 1 to 5: main heals / refuses / refuses; f739c97350 heals for 1-2, refuses from 3; now heals
+  all. Floor pockets, 1 to 4, from x 52 and from x 120: main heals / refuses / refuses; f739c97350 heals for 1-2,
+  refuses from 3; the unweighed layer count heals 1, refuses from 2 (as built too); now heals all, adding
+  1193.181431524106 to 1193.181431524165 against the closed form 1193.181431524131.
+- **Pin.** No pin function (the pin's defeature intersects patch and body faces behind a world box, no frame).
+  The pin was not run on the pocket inputs (t2 did not either).
+- **Tests.** scx-local tests/delete.rs `a_bore_into_a_ball_deleted_closes_beside_far_turned_pockets` (t2's 1 to 5
+  series, the 2-pocket tie included, as built and both turns), `..._beside_turned_pockets_in_its_floor` (the mixed
+  directions on one carrier), `a_turned_boss_deleted_over_a_cavity_refuses_it_by_name` (the real interference
+  control: a seam-turned boss on a cube deletes to the cube, 1000; a cavity crossing the closure's plane refuses
+  `PatchIntersectsFace` on the cavity in all three frames); each heal held to the closed form, Solid
+  classification and a second run's bytes (replay). held.rs unit `the_frame_holding_the_largest_faces_wins`
+  (weight, tie, quarter-turn wrap). Kept: the turned bore and block tests, and scx-blend's
+  `a_bore_exiting_through_a_ball_adds_the_same_however_turned` (upper, lower, both pick orders).
+- sampled: none. retries: none (one frame, chosen up front). splits: none. pin-shape: none. solidcore bugs: none.
+  slow-downs: not measured op-only; added work per deleted lone round with no square deleted direction: a
+  breadth-first walk out to the first layer holding a square direction (each face once), one own-frame face box per
+  face of that layer, one sort.
+
+## PF5621 rework 2 (12-19, area-rotate-delete-3): the nearest faces weighed by their extent across the axis
+
+- **Review (t2, 1218zzBB).** Held the 3D diagonal weight: two pockets 2 x 2 turned 0.6131 rad cut `d` = 84 down from
+  the window's floor (x 120, 130; the tool from z -59), with two pockets 2 x 2 x 4 along the plate (x 80, 90), keep
+  the plate's directions the most faces of the layer (14 to 8), but the turned walls' 3D diagonals outweighed the
+  plate (672.19 to 654.46): the frame turned to the seam and refused `PatchIntersectsFace { face: 1 }` even as built
+  (the base a262cbe4ef heals as built). Kept: the first eligible layer, deleted-direction priority, one frame and the
+  added controls.
+- **Now.** Each face of the deciding layer is weighed by its extent across the axis `z`, in the frame about `z` its
+  own direction gives (x along the direction projected square to `z`): `across` = the diagonal of the x and y of
+  `Held::along([u, z x u, z]).face(f, 0)`. A turn about `z` loosens a face's box by about its extent across `z`
+  times the turn; its extent along `z` adds nothing, so depth no longer counts. At `d` = 84 the plate wins 464 to
+  16 (t2's figures).
+- **Limits (stated, not promised away).** A heuristic for a tight frame, not a bound: on a large carrier the first
+  layer can still reach distant walls, and the weight does not prove the frame minimises the boxes' looseness.
+  `Held::face` bounds the face's curves and may fall back to its stored world box moved into the frame, so the
+  weight is not exactly invariant under a rigid motion. The stronger per-face reach bound stays PF5673 (open).
+- **Tests.** scx-local tests/delete.rs `a_bore_into_a_ball_deleted_closes_beside_deep_turned_pockets` (t2's
+  reproducer at `d` 3 and 84, as built, pi/4 about x and 0.7 about (1, 2, 3) through (10, -20, 30)) and
+  `..._beside_three_deep_turned_pockets` (three turned pockets 84 deep, none aligned, where a face count refuses);
+  each held by `healed_by_plug` (1193.181431524131 closed form, Solid classification, replay bytes). The far, floor,
+  turned bore/block and boss-over-cavity controls are kept unchanged.
+- sampled: none. retries: none (one frame, chosen up front; no retry in other frames). splits: none. pin-shape:
+  none. solidcore bugs: none. slow-downs: as rework 1 (one face box per face of the deciding layer, now in the
+  direction's frame about the axis instead of the surface's own).
+
+## PF5621 rework 3 (12-19, area-rotate-delete-4): the cached frame made square to the current axis
+
+- **Was.** `Held::of` walks the body once per axis and caches the x it gives; a later round whose axis passes the
+  parallel test (`1 - |dot| <= 1e-12`, about 1.4e-6 rad) reused that x as it was. For nearly parallel deleted bores
+  x was then not square to the current z (x.z about 8e-7), the three axes not a rotation, and the transpose used as
+  the inverse wrong: t2 (1218zzBJ) measured a 4.08e-5 mm round-trip miss on a corner of the turned block, a wall's
+  box whose world corners no longer held its own vertex at z = 0, and `misses_boxes` clearing the base plane from
+  that box. The public deletion on that fixture refused; no invalid solid was seen.
+- **Now.** The cached x is made square to the current z and normalised before the frame is formed; where that fails
+  the candidate is skipped. One frame, chosen before the closure, as before (t2's tested fix).
+- **Test.** scx-local `delete::tests::near_parallel_bores_hold_a_square_frame`: an 80 x 50 x 10 block less three
+  r 3 h 20 bores at (15 + 25i, 25, -5), axis (q, q, 1), q = 8e-7 i, turned 0.3 about world z; `Held::of` on the top
+  and the three walls in face-id order; the corner's round trip under 1e-12, the first wall's hull holds its
+  vertices and its lowest world corner is not above them, and the base plane is not cleared from it. Earlier tests
+  unchanged.
+- sampled: none. retries: none. splits: none. pin-shape: none. solidcore bugs: none. slow-downs: one projection
+  and normalisation per cached reuse (not measured; negligible beside the walk).
 ## PF4943 as built (12-19, area-loft-far-1)
 
 Pin #30288: a loop's area and centre are summed about its first point when it lies more than `FAR_LOOP` (100) times its length from its plane's origin (`about_start`), so a small section drawn far from its sketch origin pairs as it does near it. scx summed about the plane origin in both places the pin's `signed_area`/`centroid` feed: `loft::section::area_centroid` (winding, starts, circle breaks, middles) and `loft::pair::Loop::new` (the pairing frame, the pin's `Frame::new`). Both now take the point from `loft::pair::about_start` and sum the loop moved by it, then move the centre back; a nearer loop keeps its sums about the origin (the pin's ties).

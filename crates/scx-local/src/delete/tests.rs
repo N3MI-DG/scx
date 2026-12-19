@@ -644,3 +644,77 @@ fn a_ring_box_past_the_seam_stands_over_its_face() {
     let inside = moved.face(made.faces).unwrap().contains_uv(face.mid());
     assert_eq!(inside, Some(scx_brep::UvSide::Inside));
 }
+
+/// Three bores, radius 3, through an 80 x 50 x 10 block, their axes (q, q, 1) for q 0, 8e-7
+/// and 1.6e-6: the outer two fail the parallel test against each other and each passes it
+/// against the middle one, so the middle bore's frame reuses the x the first bore's walk
+/// made square to its own axis. The block is turned 0.3 about world z. Held on the top and
+/// the three walls, points go into the frame and back, a box in the frame holds the points it
+/// was made of, and the block's base plane is not cleared from a wall's box that reaches it
+/// (t2 1218zzBJ: the cached x, square to another axis, left the frame skew; the round trip
+/// missed by 4.08e-5 and the base plane was cleared).
+#[test]
+fn near_parallel_bores_hold_a_square_frame() {
+    let doc = Document::default();
+    let mut body = scx_make::block(
+        &Frame::WORLD,
+        [mm(80.0), mm(50.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    for i in 0..3 {
+        let k = f64::from(i);
+        let q = 8e-7 * k;
+        let f = Frame::new(
+            Point3::new(15.0 + 25.0 * k, 25.0, -5.0),
+            Vec3::new(q, q, 1.0),
+            Vec3::X,
+        )
+        .unwrap();
+        let bore = scx_make::cylinder(&f, mm(3.0), mm(20.0), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        body = scx_boolean::boolean(
+            &body,
+            &bore,
+            scx_boolean::BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+    }
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::Z, 0.3).unwrap();
+    let mut d = body.into_draft();
+    d.transform(&turn, &doc).unwrap();
+    let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let walls: Vec<_> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .collect();
+    assert_eq!(walls.len(), 3);
+    let top = bottom_at(&body, 10.0 - doc.resolution().zone().mm());
+    let mut faces: Vec<_> = walls.iter().map(|f| f.id()).chain([top.id()]).collect();
+    faces.sort();
+    let held = Held::of(&body, &faces);
+    assert!(!held.is_world());
+    let corner = turn.apply(Point3::new(80.0, 50.0, 10.0));
+    let miss = held.world(held.point(corner)).distance(corner);
+    assert!(miss < 1e-12, "{miss}");
+    let wall = walls.iter().min_by_key(|f| f.id()).unwrap();
+    let feet: Vec<Point3> = wall.uses().map(|u| u.start().point()).collect();
+    let low = feet.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+    assert!(low.abs() < 1e-9, "{low}");
+    let hull = held.hull(feet.iter().copied()).unwrap();
+    for p in &feet {
+        assert!(held.contains(&hull, *p, 1e-12), "{p:?}");
+    }
+    let lowest = held
+        .corners(&hull)
+        .iter()
+        .map(|p| p.z)
+        .fold(f64::INFINITY, f64::min);
+    assert!(lowest <= low + 1e-12, "{lowest} over {low}");
+    let base = Surface::Plane(Plane::new(Frame::WORLD));
+    assert!(!super::misses_boxes(&base, held, &[hull], 1e-5));
+}
