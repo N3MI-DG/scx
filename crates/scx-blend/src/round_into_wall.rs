@@ -1820,19 +1820,34 @@ pub(crate) fn blend_into_walls(
     let mut cuts: Option<Changes> = None;
     let mut back = Vec::with_capacity(2 * columns.len());
     let mut aboves = Vec::with_capacity(columns.len());
+    // every planned foot: a pick whose band holds one is stopped on a wall itself
+    let mut all_feet = Vec::new();
+    for column in &columns {
+        for &g in &column.feet {
+            let Some(b) = body.edge(g).and_then(scx_brep::Edge::bounding_box) else {
+                return Ok(None);
+            };
+            all_feet.push(b);
+        }
+    }
     for column in &columns {
         // the picks this column's walls protect, whose bands hold an edge of a wall it
         // carries on (a foot of it, on this face or another: a pocket's floor under every
-        // side's rim), and the others (t2's 1218zzCP): another pick's cut in the box below
-        // would be given back uncut, so that is refused; in the column above, and in a wall
-        // carried on as its own solid, it is carried through, the return cut by the other
-        // band, unless a protected band shares that part of it
+        // side's rim) or a foot of any column (a pick stopped on a wall itself: the key's
+        // other edge on the cone's other face), and the others (t2's 1218zzCP): another
+        // pick's cut in the box below would be given back uncut, so that is refused; in the
+        // column above, and in a wall carried on as its own solid, it is carried through,
+        // the return cut by the other band, unless a protected band shares that part of it
         let Some(feet) = wall_edges(body, column) else {
             return Ok(None);
         };
         let holds: Vec<bool> = bands
             .iter()
-            .map(|b| feet.iter().any(|f| !b.are_disjoint(f, tolerance)))
+            .map(|b| {
+                feet.iter()
+                    .chain(&all_feet)
+                    .any(|f| !b.are_disjoint(f, tolerance))
+            })
             .collect();
         let pick = |want: bool| -> Vec<Extent3d> {
             bands
