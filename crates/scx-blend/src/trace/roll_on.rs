@@ -28,7 +28,7 @@ use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, RailSpan, Side, Size, Spine, Support, rail_curve};
 
@@ -154,13 +154,35 @@ pub(crate) fn piece(
     } else {
         KeptLeave::Stays
     };
+    // row PF5769: the join's section, the one holding the next link's ball: `next`'s
+    // station at its end at the join
+    let section = joined_section(next, at.vertex);
     match march_piece(
-        body, run, size, at, swap, side, tol, scale, leave, budget, stop,
+        body, run, size, at, swap, side, tol, scale, leave, section, budget, stop,
     )? {
         Some(p) if p.whole => Ok(Some(p.run)),
         Some(p) if side_end && p.left == Some(keep) => Ok(Some(p.run)),
         _ => Ok(None),
     }
+}
+
+/// Row `PF5769`: `next`'s station plane at its end at the join `vertex` (the point and the
+/// normal, read on its side of that end): where a roll-on's piece toward the join meets
+/// `next`'s ball, both on `next`'s supports. `None` where `next` does not end at `vertex`.
+fn joined_section(next: &Run, vertex: VertexId) -> Option<(Point3, Vec3)> {
+    let ends = next.ends();
+    let rails = next.rails();
+    let (j, k) = (0..2)
+        .flat_map(|j| (0..2).map(move |k| (j, k)))
+        .find(|&(j, k)| pick(&ends, j).get(k).copied() == Some(TraceEnd::Join { vertex }))?;
+    let t = pick(&rails, j).get(k).copied()?;
+    let side = if k == 0 {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    let at = next.blend().spine().jet::<1>(t, side);
+    Some((at.point, at.d[0]))
 }
 
 /// Row `PF4438`: whether rail `keep` of `run` leaves its face at `at.end` across an edge `x`
@@ -325,7 +347,7 @@ fn over_crease(
     uv: scx_num::vector2d::Point2,
     swap: usize,
     spine: Vec3,
-) -> Option<(scx_num::vector3d::Point3, [scx_num::vector3d::Point3; 2])> {
+) -> Option<(Point3, [Point3; 2])> {
     let keep = 1 - swap;
     let c = before.centre();
     let feet = before.feet();
@@ -420,6 +442,7 @@ fn march_piece(
     tol: f64,
     scale: f64,
     leave: KeptLeave,
+    section: Option<(Point3, Vec3)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Marched>, TraceError> {
@@ -613,8 +636,16 @@ fn march_piece(
     // offsets. A chord width, a law or held setbacks change their offsets with the wedge or
     // along the spine, and a chamfer held from the edge has no such offsets: those keep the
     // run's spine
+    // Row `PF5769`: so does a piece toward a join off a run on a centre spine (the edge's
+    // supports' centre curve, rows `PF1087`, `PF1144`, `PF5581`), whatever the kept rail
+    // does: the run's centre curve past the crossing is the ball's on the support it has left,
+    // and its planes fold about the rolled ball's centre as they do toward an End (row
+    // `PF1568` below). The pin retraces every rollover's piece the same way. A twisted notch
+    // wall's rim chain (user `case_33`) rolls onto an r 3 round near its join with the next
+    // link, and the run's centre planes fold 0.016 short of the join
+    let centred_run = own.spine().single() != Some(edge_curve);
     let refold = at.to == Toward::Join
-        && leave == KeptLeave::AcrossBoth
+        && (leave == KeptLeave::AcrossBoth || centred_run)
         && at.beyond.is_none()
         && matches!(size, Size::Constant(_) | Size::Offsets(_));
     // row `PF1568`: a piece to the End's plane off a run on a centre spine (not the edge's own
@@ -632,8 +663,7 @@ fn march_piece(
             return Ok(None);
         };
         Spine::from(scx_curve::Curve::Line(line))
-    } else if refold || (at.to == Toward::End && !free && own.spine().single() != Some(edge_curve))
-    {
+    } else if refold || (at.to == Toward::End && !free && centred_run) {
         // read on the run's side of the crossing where it is the run's own end (row PF2076)
         let side = if (dir > 0.0) == seam_end {
             Approach::Below
@@ -642,7 +672,12 @@ fn march_piece(
         };
         let from = own.spine().jet::<1>(at.t, side);
         let plane = Some((from.point, from.d[0]));
-        // toward the join, the run's station plane at its end there, read on the run's side
+        // toward the join, the join's section: the next link's station there where the
+        // caller has it (row PF5769: off a centred run the run's station plane at its end is
+        // its own spine's, which holds the old ball, not the next link's), else the run's
+        // station plane at its end there, read on the run's side
+        // (its normal turned to run the run's way: the next link's spine may run either way
+        // into the join)
         let far = refold.then(|| {
             let end_side = if dir > 0.0 {
                 Approach::Below
@@ -650,7 +685,11 @@ fn march_piece(
                 Approach::Above
             };
             let to = own.spine().jet::<1>(limit, end_side);
-            (to.point, to.d[0])
+            match section {
+                Some((p, n)) if n.dot(to.d[0]) < 0.0 => (p, -n),
+                Some(held) => held,
+                None => (to.point, to.d[0]),
+            }
         });
         let (span, planes) = if dir > 0.0 {
             ([start, limit], [plane, far])
@@ -992,6 +1031,7 @@ pub(crate) fn chained(
             } else {
                 KeptLeave::Stays
             },
+            None,
             budget,
             stop,
         )?
@@ -1233,6 +1273,7 @@ pub(crate) fn to_end(
         tol,
         scale,
         KeptLeave::Stays,
+        None,
         budget,
         stop,
     )? {
