@@ -38,13 +38,17 @@ fn options(cmd: &str, args: &[String]) -> Result<Options, String> {
         bodies: false,
         point: Point::new(),
     };
+    let mut mode_set = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--mode" if mode_set => return Err("--mode given twice".to_string()),
             "--mode" => {
+                mode_set = true;
                 let m = it.next().ok_or("--mode: a value")?;
                 o.mode = Mode::named(m).ok_or_else(|| format!("--mode: {m}"))?;
             }
+            "--sweep" if o.sweep.is_some() => return Err("--sweep given twice".to_string()),
             "--sweep" if cmd == "sweep" => {
                 o.sweep = Some(it.next().ok_or("--sweep: a value")?.clone());
             }
@@ -56,7 +60,9 @@ fn options(cmd: &str, args: &[String]) -> Result<Options, String> {
                 let v = v
                     .parse::<f64>()
                     .map_or_else(|_| Value::Text(v.to_string()), Value::Num);
-                o.point.insert(k.to_string(), v);
+                if o.point.insert(k.to_string(), v).is_some() {
+                    return Err(format!("{k} given twice"));
+                }
             }
             kv => {
                 return Err(format!(
@@ -68,26 +74,43 @@ fn options(cmd: &str, args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-/// The points `cmd` runs: one for `run`, the grid for `sweep`, the proposed ones for `gate`;
-/// a sweep or gate with none is an error, not an empty pass.
-fn points(cmd: &str, source: &str, o: &Options) -> Result<Vec<Point>, String> {
+/// Visits the points `cmd` runs, one at a time as they are made (a grid is streamed, never
+/// held): one for `run`, the grid for `sweep`, the proposed ones for `gate`. Returns how many
+/// were visited; a sweep or gate with none is an error, not an empty pass.
+fn each_point(
+    cmd: &str,
+    source: &str,
+    o: &Options,
+    mut visit: impl FnMut(&Point) -> Result<(), String>,
+) -> Result<usize, String> {
     let err = |e: scx_lab::ScriptError| e.to_string();
-    let points: Vec<Point> = match cmd {
-        "run" => vec![o.point.clone()],
-        "sweep" => sweep::grid(source, o.sweep.as_deref())
-            .map_err(err)?
-            .points()
-            .collect(),
-        "gate" => sweep::gate_points(source).map_err(err)?,
-        other => return Err(format!("no command {other}")),
+    let mut n = 0usize;
+    let mut go = |p: &Point| {
+        n += 1;
+        visit(p)
     };
-    if points.is_empty() {
+    match cmd {
+        "run" => go(&o.point)?,
+        "sweep" => {
+            let grid = sweep::grid(source, o.sweep.as_deref()).map_err(err)?;
+            for p in grid.points() {
+                go(&p)?;
+            }
+        }
+        "gate" => {
+            for p in sweep::gate_points(source).map_err(err)? {
+                go(&p)?;
+            }
+        }
+        other => return Err(format!("no command {other}")),
+    }
+    if n == 0 {
         return Err(match cmd {
             "gate" => "gate: the case proposes no point (no gate(...))".to_string(),
             _ => format!("{cmd}: no point to run"),
         });
     }
-    Ok(points)
+    Ok(n)
 }
 
 /// Prints one point and counts it.
@@ -104,10 +127,11 @@ fn main_() -> Result<bool, String> {
     let source = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let o = options(cmd, rest)?;
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
-    for p in points(cmd, &source, &o)? {
-        let s = compare_point(&source, &p, o.mode).map_err(|e| e.to_string())?;
+    each_point(cmd, &source, &o, |p| {
+        let s = compare_point(&source, p, o.mode).map_err(|e| e.to_string())?;
         emit(&s, o.bodies, &mut counts);
-    }
+        Ok(())
+    })?;
     if cmd != "run" {
         let summary = Standing::ALL
             .iter()
@@ -146,7 +170,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{options, points};
+    use super::{Options, each_point, options};
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| (*s).to_string()).collect()
@@ -170,6 +194,17 @@ mod tests {
         assert!(options("gate", &args(&["--mode", "prove"])).is_ok());
     }
 
+    /// The points visited, by count.
+    fn count(cmd: &str, o: &Options) -> Result<usize, String> {
+        let mut seen = 0;
+        let n = each_point(cmd, NO_GATE, o, |_| {
+            seen += 1;
+            Ok(())
+        })?;
+        assert_eq!(n, seen);
+        Ok(n)
+    }
+
     #[test]
     fn a_run_of_nothing_is_an_error() {
         // t2 1218zzDM: `gate` with no gate point exited 0 with every count zero
@@ -177,11 +212,18 @@ mod tests {
         let Ok(o) = o else {
             panic!("options");
         };
-        let p = points("gate", NO_GATE, &o);
+        let p = count("gate", &o);
         assert!(p.as_ref().is_err_and(|e| e.contains("no point")), "{p:?}");
-        let p = points("sweep", NO_GATE, &o);
-        assert_eq!(p.map(|p| p.len()), Ok(2));
-        assert!(points("run", NO_GATE, &o).is_ok_and(|p| p.len() == 1));
-        assert!(points("nope", NO_GATE, &o).is_err());
+        assert_eq!(count("sweep", &o), Ok(2));
+        assert_eq!(count("run", &o), Ok(1));
+        assert!(count("nope", &o).is_err());
+    }
+
+    #[test]
+    fn an_option_or_value_given_twice_is_refused() {
+        // t2 1218zzEG: `--sweep absent --sweep sizes` ran sizes; repeats kept the last value
+        assert!(options("sweep", &args(&["--sweep", "absent", "--sweep", "sizes"])).is_err());
+        assert!(options("run", &args(&["--mode", "prove", "--mode", "sample"])).is_err());
+        assert!(options("run", &args(&["s=1", "s=2"])).is_err());
     }
 }
