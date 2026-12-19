@@ -88,6 +88,17 @@ pub(crate) fn near_tangent(wa: Vec3, wb: Vec3, tol: f64) -> bool {
     (wa - wb).length() <= tol || ((la - lb).abs() <= tol && (wa - wb).length() <= chord * la)
 }
 
+/// Whether the edge `curve` between faces on `a` and `b` is a spline between two nets (row
+/// `PF5741`): at a tangent sector ([`near_tangent`]) the margins give a station of it no room
+/// where its signed reach lies on the face, and room where its offsets part
+/// (`crate::margin`). The section still meets it; nothing carries it.
+pub(crate) fn tangent_sector_nets(curve: &Curve, a: &Surface, b: &Surface) -> bool {
+    matches!(curve, Curve::Nurbs(_))
+        && curve.as_line().is_none()
+        && matches!(a, Surface::Nurbs(_))
+        && matches!(b, Surface::Nurbs(_))
+}
+
 /// Whether the edge `curve` between faces on `a` and `b` is one a near-tangent carry may take
 /// (module docs): a spline, one face on a plane, cylinder or sphere ([`moved_on_quadric`]'s
 /// kinds) and the other on a net.

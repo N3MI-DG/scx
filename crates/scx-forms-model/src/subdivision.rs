@@ -83,6 +83,13 @@ pub fn extrusion_delta(delta: Vec3) -> bool {
     delta.is_finite() && delta.length() >= MIN_DELTA
 }
 
+/// Whether a crease or corner can have this sharpness: a number from 0, smooth, to [`PERMANENT`].
+/// The one range every check of a sharpness asks ([`step_points`], the cage's stencil levels;
+/// the pin's `is_sharpness`, #32523).
+pub(crate) fn is_sharpness(sharpness: f64) -> bool {
+    (0.0..=PERMANENT).contains(&sharpness)
+}
+
 /// Decay one uniform semi-sharp constraint, retaining the permanent value ten.
 #[must_use]
 pub fn decay_sharpness(sharpness: f64) -> f64 {
@@ -221,8 +228,7 @@ fn bad_edge(edge: &StepEdge, points: usize, faces: usize) -> bool {
         || edge.faces.iter().flatten().any(|&id| id >= faces)
         || first.is_none()
         || first == second
-        || !edge.sharpness.is_finite()
-        || !(0.0..=PERMANENT).contains(&edge.sharpness)
+        || !is_sharpness(edge.sharpness)
 }
 
 /// Evaluate one Catmull–Clark step, retaining the supplied face/edge incidence
@@ -257,9 +263,7 @@ pub fn step_points(
         || incident.len() != points.len()
         || corners.len() != points.len()
         || points.iter().any(|p| !p.is_finite())
-        || corners
-            .iter()
-            .any(|s| !s.is_finite() || !(0.0..=PERMANENT).contains(s))
+        || corners.iter().any(|&s| !is_sharpness(s))
         || faces.iter().any(|face| !(3..=32).contains(&face.len()))
         || incident
             .iter()
@@ -477,6 +481,126 @@ pub fn smooth_limit(
 #[must_use]
 pub fn converged_limit(current: Point3, previous: Point3) -> bool {
     current.distance(previous) < CONVERGED * current.to_vec().length().max(1.0)
+}
+
+/// The faces of the step [`step_points`] makes of `faces`, in its output order: a quad at each
+/// corner of each face, `[v, middle of the side after v, the face's centre, middle of the side
+/// before v]` in its winding, from the old vertex. `points` and `edges` count the old ones;
+/// `edge` gives the index of the edge between two vertices (the pin's `step_faces`, #32523).
+///
+/// # Errors
+///
+/// [`CageError::TooLarge`] for more points, edges and faces together than
+/// [`MAX_STEP_POINTS`] or more faces than [`MAX_STEP_FACES`]; [`CageError::Invalid`] for a
+/// corner that is not one of the `points`, or a side `edge` gives no index below `edges` for.
+pub fn step_faces(
+    faces: &[Vec<usize>],
+    points: usize,
+    edges: usize,
+    edge: impl Fn(usize, usize) -> Option<usize>,
+) -> Result<Vec<Vec<usize>>> {
+    let size = points
+        .checked_add(edges)
+        .and_then(|n| n.checked_add(faces.len()));
+    if size.is_none_or(|size| size > MAX_STEP_POINTS) || faces.len() > MAX_STEP_FACES {
+        return Err(CageError::TooLarge { op: OP });
+    }
+    // (within the budget no sum below overflows)
+    let middle = |a, b| {
+        edge(a, b)
+            .filter(|&id| id < edges)
+            .map(|id| points + id)
+            .ok_or_else(|| invalid(OP, "a face's side is not an edge"))
+    };
+    let mut out = Vec::with_capacity(faces.iter().map(Vec::len).sum());
+    for (id, face) in faces.iter().enumerate() {
+        if face.iter().any(|&v| v >= points) {
+            return Err(invalid(OP, "invalid subdivision vertex"));
+        }
+        let before = face.iter().cycle().skip(face.len().max(1) - 1);
+        let after = face.iter().cycle().skip(1);
+        let centre = points + edges + id;
+        for ((&v, &next), &previous) in face.iter().zip(after).zip(before) {
+            out.push(vec![v, middle(v, next)?, centre, middle(previous, v)?]);
+        }
+    }
+    Ok(out)
+}
+
+/// The net of 4 x 4 vertices around quad `face` (its first side runs along the faster index)
+/// when the surface over it is one bicubic patch, the one [`regular_bezier`] makes of them: four
+/// quads at each of its corners, no boundary and no crease. `incident` lists the edges at each
+/// vertex, `sharp` tells the creased vertices (the pin's `regular_net`, #32523).
+#[must_use]
+pub fn regular_net(
+    faces: &[Vec<usize>],
+    edges: &[StepEdge],
+    incident: &[Vec<usize>],
+    sharp: impl Fn(usize) -> bool,
+    face: usize,
+) -> Option<[usize; 16]> {
+    let &[a, b, c, d] = faces.get(face)?.as_slice() else {
+        return None;
+    };
+    let fan = |v: usize| -> Option<BTreeSet<usize>> {
+        let mut quads = BTreeSet::new();
+        let at = incident.get(v)?;
+        for &edge in at {
+            let edge = edges.get(edge)?;
+            if edge.sharpness != 0.0 {
+                return None;
+            }
+            for side in edge.faces {
+                quads.insert(side.filter(|&f| faces.get(f).is_some_and(|f| f.len() == 4))?);
+            }
+        }
+        (at.len() == 4 && quads.len() == 4 && !sharp(v)).then_some(quads)
+    };
+    let fans = [fan(a)?, fan(b)?, fan(c)?, fan(d)?];
+    // the quad across the side from `p` to `q`, and its two far corners, next to `p` and `q`
+    let across = |p: usize, q: usize| -> Option<(usize, usize, usize)> {
+        let mut sides = incident.get(p)?.iter().filter_map(|&edge| edges.get(edge));
+        let side = sides.find(|edge| edge.vertices.contains(&q))?;
+        let other = side.faces.into_iter().flatten().find(|&f| f != face)?;
+        let quad = faces.get(other)?;
+        let at = quad.iter().position(|&v| v == q)?;
+        let mut cycle = quad.iter().copied().cycle().skip(at + 1);
+        (cycle.next()? == p).then_some((other, cycle.next()?, cycle.next()?))
+    };
+    let (f0, a0, b0) = across(a, b)?;
+    let (f1, b1, c1) = across(b, c)?;
+    let (f2, c2, d2) = across(c, d)?;
+    let (f3, d3, a3) = across(d, a)?;
+    let beside = BTreeSet::from([f0, f1, f2, f3]);
+    if beside.len() != 4 {
+        return None;
+    }
+    // the far corner of the quad that touches the face only at `v`
+    let diagonal = |v: usize, fan: &BTreeSet<usize>| -> Option<usize> {
+        let quad = fan.difference(&beside).find(|&&f| f != face)?;
+        let quad = faces.get(*quad)?;
+        let at = quad.iter().position(|&w| w == v)?;
+        quad.iter().copied().cycle().nth(at + 2)
+    };
+    let [at_a, at_b, at_c, at_d] = &fans;
+    Some([
+        diagonal(a, at_a)?,
+        a0,
+        b0,
+        diagonal(b, at_b)?,
+        a3,
+        a,
+        b,
+        b1,
+        d3,
+        d,
+        c,
+        c1,
+        diagonal(d, at_d)?,
+        d2,
+        c2,
+        diagonal(c, at_c)?,
+    ])
 }
 
 /// Uniform cubic B-spline span to Bézier in both directions, U fastest.
@@ -831,5 +955,70 @@ mod tests {
             Some(Vec3::new(0.0, 2.0, -5.0))
         );
         assert_eq!(mirror_tangent(Vec3::X, Axis::X), None);
+    }
+
+    /// A triangle of points 0, 1, 2 with edges 0 (0-1), 1 (1-2) and 2 (0-2): its step has a quad
+    /// a corner, from the old vertex over the next side's middle (3 + edge), the face's middle
+    /// (3 + 3 + 0) and the previous side's middle. Counts that overflow, a corner past the points
+    /// and an edge past the edges are refused, none of them made into a face (the pin's test,
+    /// #32523).
+    #[test]
+    fn a_steps_faces_are_made_of_what_is_there_only() {
+        let triangle = [vec![0, 1, 2]];
+        let edge = |a: usize, b: usize| match [a.min(b), a.max(b)] {
+            [0, 1] => Some(0),
+            [1, 2] => Some(1),
+            [0, 2] => Some(2),
+            _ => None,
+        };
+        assert_eq!(
+            step_faces(&triangle, 3, 3, edge).unwrap(),
+            [[0, 3, 6, 5], [1, 4, 6, 3], [2, 5, 6, 4]]
+        );
+        // an edge past the three: its middle would be the face's own
+        let past = |a: usize, b: usize| edge(a, b).map(|id| if id == 2 { 3 } else { id });
+        assert!(step_faces(&triangle, 3, 3, past).is_err());
+        // a corner past the points
+        assert!(step_faces(&[vec![0, 1, 3]], 3, 3, |_, _| Some(0)).is_err());
+        // counts whose sum is past every index
+        assert!(step_faces(&triangle, usize::MAX, 1, edge).is_err());
+        assert!(step_faces(&triangle, MAX_STEP_POINTS, 3, edge).is_err());
+    }
+
+    /// A 4 x 4 grid of quads on 5 x 5 points (point `x + 5 y`): the face between points 6, 7, 12
+    /// and 11 has four quads at each corner and no crease, so its net is the 4 x 4 points
+    /// `x + 5 y`, x and y 0..=3, with x the faster index. A face on the grid's rim has none; a
+    /// creased side or a sharp corner has none.
+    #[test]
+    fn a_regular_face_has_the_four_by_four_net_around_it() {
+        let mut faces = Vec::new();
+        for y in 0..4 {
+            for x in 0..4 {
+                let v = x + 5 * y;
+                faces.push(vec![v, v + 1, v + 6, v + 5]);
+            }
+        }
+        let (edges, incident) = incidence(&faces, 25);
+        let inner = faces.iter().position(|f| f[0] == 6).unwrap();
+        let net = regular_net(&faces, &edges, &incident, |_| false, inner).unwrap();
+        let want: Vec<usize> = (0..4)
+            .flat_map(|y| (0..4).map(move |x| x + 5 * y))
+            .collect();
+        assert_eq!(net.to_vec(), want);
+        assert_eq!(regular_net(&faces, &edges, &incident, |_| false, 0), None);
+        assert_eq!(
+            regular_net(&faces, &edges, &incident, |v| v == 12, inner),
+            None
+        );
+        let mut creased = edges.clone();
+        for edge in &mut creased {
+            if edge.vertices == [6, 7] {
+                edge.sharpness = 1.0;
+            }
+        }
+        assert_eq!(
+            regular_net(&faces, &creased, &incident, |_| false, inner),
+            None
+        );
     }
 }

@@ -14,7 +14,7 @@ use scx_num::vector3d::{Axis, Point3};
 
 use crate::cage::CageGeometry;
 use crate::error::{Result, invalid};
-use crate::subdivision::{StepEdge, decay_sharpness, step_points};
+use crate::subdivision::{StepEdge, decay_sharpness, is_sharpness, step_faces, step_points};
 
 pub(crate) const OP: &str = "cage::refine";
 
@@ -274,22 +274,9 @@ impl Cage {
                 .map(|id| n + id)
                 .ok_or_else(|| invalid(OP, "edge slot"))
         };
-        let mut faces = Vec::with_capacity(self.faces.iter().map(Vec::len).sum());
-        for (face_id, face) in self.faces.iter().enumerate() {
-            let k = face.len();
-            for (i, &v) in face.iter().enumerate() {
-                let next = *face.get((i + 1) % k).ok_or_else(|| invalid(OP, "face"))?;
-                let prev = *face
-                    .get((i + k - 1) % k)
-                    .ok_or_else(|| invalid(OP, "face"))?;
-                faces.push(vec![
-                    v,
-                    edge_point(v, next)?,
-                    n + e + face_id,
-                    edge_point(prev, v)?,
-                ]);
-            }
-        }
+        let faces = step_faces(&self.faces, n, e, |a, b| {
+            inc.lookup.get(&key(a, b)).copied()
+        })?;
         let mut creases = Vec::new();
         for crease in &self.creases {
             let sharpness = decay_sharpness(crease.sharpness);
@@ -359,7 +346,7 @@ impl Cage {
             .map(|c| c.sharpness)
             .chain(self.corners.iter().map(|c| c.sharpness))
         {
-            if !s.is_finite() || !(0.0..=PERMANENT).contains(&s) {
+            if !is_sharpness(s) {
                 return Err(invalid(OP, "sharpness must be within 0..=10"));
             }
             if s < PERMANENT {
