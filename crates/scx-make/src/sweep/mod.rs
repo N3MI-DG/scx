@@ -11,7 +11,11 @@
 //! **The shape laws**, `u` the fraction of the path's arc length run and `n` the profile's
 //! normal turned to point the way the path leaves it:
 //! - `twist` turns the profile about `n` by `twist u`, right-handed;
-//! - `end_scale` scales it about the path by `1 + (end_scale - 1) u`;
+//! - `end_scale` scales it about the path by `1 + (end_scale - 1) u`, square to `n` only:
+//!   a point's part along `n` is kept (the pin's `controlled_stations`; a profile square to
+//!   the path has none). A profile tilted from the start under a twist or an end scale
+//!   ([`tilted_by_laws`], PF3565, PF5849) is turned and sized about the start's tangent
+//!   `t0` in place of `n`, keeping its lean;
 //! - then the orientation turns it: [`Orientation::Perpendicular`] by the path's
 //!   rotation-minimising frame ([`frames`]); [`Orientation::Parallel`] not at all (the
 //!   profile only moves), the path crossing its plane by more than the least angle asked;
@@ -624,6 +628,125 @@ fn law(
         at: st.at,
         m,
     })
+}
+
+/// Whether the laws of `shape` carry a profile drawn in the plane of unit normal `normal`
+/// tilted from the path's start tangent `t0` (unit), keeping its lean (PF3565, PF5849; the
+/// pin's `controlled_stations`, solidcraft#12337): the plane past [`G1_TANGENTS`] from
+/// square to the start, facing either way, yet crossing the path (`|n . t0|` past its
+/// rounding, `gamma(8)`; a plane holding the tangent sweeps nothing and stays
+/// `Refusal::Placement`), turned or sized by a finite twist or a positive end scale, and
+/// not parallel (a parallel profile keeps its plane whatever its tilt). The twist turns
+/// and the scale sizes it about `t0`, as at the stations ([`placement_at`]).
+///
+/// [`G1_TANGENTS`]: crate::frames::G1_TANGENTS
+#[must_use]
+pub fn tilted_by_laws(normal: Vec3, t0: Vec3, shape: &Shape) -> bool {
+    let c = normal.dot(t0);
+    let facing = if c < 0.0 { -normal } else { normal };
+    let (twist, end) = (shape.twist, shape.end_scale);
+    (facing - t0).length() > crate::frames::G1_TANGENTS
+        && c.abs() > scx_num::certified::gamma(8)
+        && (twist != 0.0 || end != 1.0)
+        && twist.is_finite()
+        && end.is_finite()
+        && end > 0.0
+        && !matches!(shape.orientation, Orientation::Parallel { .. })
+}
+
+/// A bound on how fast a frame kept upright to a direction spins about the path's tangent
+/// past the rotation-minimising frame, `|r' . b| = |a . T| |T' . b| / beta <= most kappa /
+/// sqrt(1 - most^2)` ([`law_lean`]): `most` a bound on `|a . T|` over the path (the cosine
+/// of the least angle between the tangent and the direction), `kappa` one on its curvature.
+/// Zero where the path does not bend; infinite (refused by [`law_lean`]) where the bound
+/// does not keep the tangent off the direction or is not a number.
+#[must_use]
+pub fn frame_spin(most: f64, kappa: f64) -> f64 {
+    if kappa == 0.0 {
+        return 0.0;
+    }
+    let beta2 = 1.0 - most * most;
+    if !(beta2 > 0.0 && kappa.is_finite() && most.is_finite()) {
+        return f64::INFINITY;
+    }
+    most.abs() * kappa / beta2.sqrt()
+}
+
+/// How far a profile tilted from the path's start leans under a twist or an end scale
+/// ([`tilted_by_laws`]; PF3565, PF5849), decided from the laws before any wall: the factor
+/// by which its reach `r` from the path's start counts against the path's bend. `normal`
+/// is its plane's unit normal, `t0` the start's unit tangent, `length` the path's length.
+///
+/// The laws carry the profile's point `p` (taken from the path's start, at most `r` from
+/// it) to `C(s) + F(s) M(s) p`: `F` the rotation-minimising frame from the start's, `M = R
+/// S` the twist `R`, a turn by `theta(s)` about `t0`, after the scale `S`, by `k(s)` square
+/// to `t0` and none along it. Both laws are linear in arc length, so `theta' = twist / L`,
+/// `k' = (end_scale - 1) / L` and `k` lies between 1 and the end scale. The walls fold
+/// where the Jacobian of that map in `(s, p)` changes sign. With `c = |n . t0|`, `sigma =
+/// |n x t0|`, `n_perp` the part of `n` square to `t0` and `w = k^2 c t0 + k n_perp` (`M
+/// e_u x M e_v = det(M) M^-T n = R w`), the Jacobian is
+///
+/// `k^2 c` + `(M' p) . R w` + `(Omega x M p) . R w`,
+///
+/// the first term the tangent's own (`R` keeps `t0`); the second the twist's `theta' k (t0
+/// x S p) . n_perp` plus the scale's `k' k p_perp . n_perp`, at most `sigma r (k^2
+/// |theta'| + k |k'|)` in size; the third the frame's turn (`Omega` its rate in the start's
+/// axes, `|Omega| = kappa`), at most `kappa max(k, 1) r |w|`. Divided by `k^2`, the walls
+/// cross every section one way wherever
+///
+/// `kappa r W(k) < m(k)`, `m(k) = c - sigma r (|theta'| + |k'| / k)`, `W(k) = max(k, 1)
+/// sqrt(k^2 c^2 + sigma^2) / k`.
+///
+/// `m` is least at the least `k` and `W` greatest at an end of `k`'s range, so the walls
+/// do not fold where `m` at the least scale is positive, and the bend rule holds for the
+/// reach times `W`'s greatest over `m`'s least: the lean. For a square profile that is the
+/// end scale, as the square sweep reads it. On a straight path (`kappa = 0`) the bound is
+/// the law's own, so a twisted bar leaning 30 degrees folds within a few turns over a few
+/// times its width: the bound is sufficient, not necessary (`r` bounds `|p_perp|` and the
+/// twist's and scale's terms at once), so it refuses a little early. The pin's
+/// `controlled_stations` carries such a profile without a test and folds the walls.
+///
+/// A frame kept upright to a direction `a` (`Orientation::Direction`) is not the
+/// rotation-minimising one: it spins about the tangent `T` at `r' . b = -(a . T)(T' . b) /
+/// beta` (`beta = |T x a|`, `r` the upright, `b = T x r`) past it, even along a plane arc
+/// (t2 zzHE). That spin turns the profile about the tangent as a twist does, so it is
+/// charged with the twist's rate: `spin`, a bound on `|a . T| kappa / beta` over the path
+/// ([`frame_spin`]), adds to `|theta'|` in `m`. Zero for the other frames.
+///
+/// # Errors
+///
+/// [`Refusal::Law`] [`LawFault::Crossing`] where `m` at the least scale is not positive,
+/// at the first fraction of the path where `m(k)` is not.
+pub fn law_lean(
+    normal: Vec3,
+    t0: Vec3,
+    shape: &Shape,
+    r: f64,
+    length: f64,
+    spin: f64,
+) -> Result<f64, MakeError> {
+    let c = normal.dot(t0).abs();
+    let sigma = normal.cross(t0).length();
+    let (twist, end) = (shape.twist, shape.end_scale);
+    let (turn, grow) = (twist.abs() / length + spin, (end - 1.0).abs() / length);
+    let (least, most) = (end.min(1.0), end.max(1.0));
+    let margin = |k: f64| c - sigma * r * (turn + grow / k);
+    let low = margin(least);
+    if low.is_nan() || low <= 0.0 {
+        // the first fraction where `m(k)` is not positive: at the start when the twist's
+        // term alone is not, else where `k` falls to `sigma r |k'| / (c - sigma r theta')`
+        let spare = c - sigma * r * turn;
+        let at = if spare > 0.0 && end < 1.0 {
+            ((1.0 - sigma * r * grow / spare) / (1.0 - end)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        return Err(MakeError::Refused(Refusal::Law(LawFault::Crossing {
+            stop: Stop::At(at),
+        })));
+    }
+    let wide = fmath::hypot(most * c, sigma).max(fmath::hypot(c, sigma / least));
+    Ok(wide / low)
 }
 
 /// The map that turns `along` (unit) onto `along_to`, `across` (unit, square to `along`) onto

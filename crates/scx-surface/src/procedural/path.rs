@@ -9,12 +9,16 @@
 //! frame from the start ([`crate::frames`]), `t0` the start tangent, `P0` the start point and
 //! `C(v)` the profile:
 //!
-//! `S(u, v) = place(P(a) + R(a) k(a) Rot(t0, twist a / L) (C(v) - P0))`,
-//! `k(a) = 1 + (end_scale - 1) a / L`.
+//! `S(u, v) = place(P(a) + R(a) K(a) Rot(t0, twist a / L) (C(v) - P0))`,
+//! `K(a) w = (w . t0) t0 + k(a) (w - (w . t0) t0)`, `k(a) = 1 + (end_scale - 1) a / L`.
 //!
 //! The profile is drawn where it stands at the path's start and is carried rigidly, turned
-//! by the twist about the start tangent and scaled about the path, both in proportion to the
-//! arc length (`MK7b`'s law). `place` is the identity until the surface is transformed.
+//! by the twist about the start tangent and scaled about the path square to it, both in
+//! proportion to the arc length (`MK7b`'s law): a point's part along `t0` is kept, as the
+//! stations' law (`scx_make::sweep`) and the pin's `controlled_stations` keep it, so a
+//! profile drawn tilted from the start keeps its lean (PF5849); one square to the start has
+//! no such part. A parallel profile turns and scales about its normal in place of `t0`.
+//! `place` is the identity until the surface is transformed.
 //!
 //! `P` and `R` are `MK7a`'s closed forms, written once more over any [`Trig`] scalar: on a
 //! line `R` is constant; on an arc or helix about the unit axis `n`, of radius `r` and rise
@@ -608,7 +612,18 @@ impl PathMotion {
             let (st, ct) = (l(self.twist) * f).sin_cos();
             rotate(self.axis.as_vec().map(l), st, ct, w)
         };
-        let w = w * (one + l(self.end_scale - 1.0) * f);
+        // Scaled square to the axis, its part along the axis kept (the stations' law,
+        // `scx_make`'s, and the pin's `controlled_stations`, PF5849): a profile tilted from
+        // the start keeps its lean; one square to the axis has no part along it. The twist
+        // keeps that part too, so the order of the two does not matter.
+        let k = one + l(self.end_scale - 1.0) * f;
+        let w = if self.end_scale == 1.0 {
+            w
+        } else {
+            let n = self.axis.as_vec().map(l);
+            let along = n * n.dot(w);
+            along + (w - along) * k
+        };
         let s = a - l(leg.start);
         let mend = leg.mend.map(l) * (one - s / l(leg.length));
         match leg.form {

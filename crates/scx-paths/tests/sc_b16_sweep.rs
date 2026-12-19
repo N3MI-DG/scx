@@ -31,7 +31,6 @@ use scx_make::{
 };
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -574,18 +573,16 @@ fn full(body: &Brep, what: &str) {
     assert_eq!(report.class, scx_check::Class::Solid, "{what}");
 }
 
-/// The skin's body and its basis.
-fn skinned(
-    region: &Region,
-    plane: &Frame,
-    path: &PointPath,
-    frame: &PathFrame,
-) -> (Brep, Option<Basis>) {
-    run(|cx| {
+/// The body of `region` in `plane` swept by `frame` along `path`, built on the exact walls
+/// (no skin stations).
+fn walled(region: &Region, plane: &Frame, path: &PointPath, frame: &PathFrame) -> Brep {
+    let (b, stations) = run(|cx| {
         sweep_point_path(region, plane, path, frame, cx, &mut Budget::unlimited())
-            .map(|m| (m.body, m.faces.basis))
+            .map(|m| (m.body, m.faces.stations))
     })
-    .unwrap()
+    .unwrap();
+    assert_eq!(stations, 0, "the exact walls, not the skin");
+    b
 }
 
 fn placement_refused(e: &PathSweepCause) -> bool {
@@ -602,8 +599,8 @@ fn placement_refused(e: &PathSweepCause) -> bool {
 /// `(u, v)` and the height `s` is `(k x, k y, z + s)`, `k = 1 + s / 40`, whose Jacobian is
 /// `k^2 cos(tilt)` plus a term odd in `v` (the twist adds one odd in the centroid's offset,
 /// here zero), so the volume is `36 cos(tilt) 40 (e^2 + e + 1) / 3` with `e = 2`. These
-/// refused `Placement` before and take the skin, Sampled (`Owed::PathSkin`), held to the
-/// application's bound and Full clean. The square drawn facing back down the axis (flat on the
+/// refused `Placement` before, then took the skin (PF3565); along the line they now take the
+/// exact procedural walls (PF5849), Full clean. The square drawn facing back down the axis (flat on the
 /// plane `-z`) under both laws, or twisted up a line into a bend, is built on the procedural
 /// walls (PF3673); a tilted one twisted through a polyline's corners is still refused (PF3672,
 /// PF3708).
@@ -611,13 +608,9 @@ fn placement_refused(e: &PathSweepCause) -> bool {
 fn a_tilted_profile_turns_and_grows_about_the_path_s_start() {
     let laws = shaped(Orientation::Perpendicular, FRAC_PI_2, 2.0);
     let grown = 40.0 * (4.0 + 2.0 + 1.0) / 3.0;
-    let skin = Some(Basis::Sampled {
-        owed: Owed::PathSkin,
-    });
     for tilt in [0.3f64, -0.6] {
-        let (b, basis) = skinned(&square(3.0), &tilted(tilt), &up(40.0), &laws);
+        let b = walled(&square(3.0), &tilted(tilt), &up(40.0), &laws);
         full(&b, "tilted");
-        assert_eq!(basis, skin, "tilted {tilt}");
         near(
             measure(&b).volume,
             36.0 * tilt.cos() * grown,
@@ -676,9 +669,8 @@ fn a_tilted_profile_turns_and_grows_about_the_path_s_start() {
         FRAC_PI_4,
         1.0,
     );
-    let (b, basis) = skinned(&square(3.0), &tilted(0.3), &up(40.0), &upright);
+    let b = walled(&square(3.0), &tilted(0.3), &up(40.0), &upright);
     full(&b, "upright twisted");
-    assert_eq!(basis, skin, "upright twisted");
     near(
         measure(&b).volume,
         36.0 * 0.3f64.cos() * 40.0,
@@ -734,19 +726,46 @@ fn a_tilted_profile_whose_laws_fold_it_is_refused() {
         "where the scale folds",
     );
     for (tilt, twist) in [(1.2, FRAC_PI_2), (0.5, 2.0 * TAU)] {
-        let (b, basis) = skinned(
+        let b = walled(
             &square(3.0),
             &tilted(tilt),
             &up(40.0),
             &perpendicular(twist, 1.0),
         );
-        full(&b, "within the bound");
-        assert_eq!(
-            basis,
-            Some(Basis::Sampled {
-                owed: Owed::PathSkin
-            })
-        );
+        // The quarter turn is Full clean. Two turns at 0.5 lean neighbouring walls close to
+        // each other along the corners' paths: Full finds nothing, but may leave a pair of
+        // walls meeting at a start corner undecided (PF5874). Only those: walls 0 and 1 at
+        // the corner `(3, -3 cos t, -3 sin t)`, walls 1 and 2 at `(3, 3 cos t, 3 sin t)`, each
+        // unresolved over a region of at most 1e-4, each pair at most once.
+        let d = doc();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let report = scx_check::check(&b, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+        assert!(report.list.is_empty(), "{tilt}: {:?}", report.list);
+        assert_eq!(report.class, scx_check::Class::Solid);
+        let known = [
+            ((0, 1), p3(3.0, -3.0 * tilt.cos(), -3.0 * tilt.sin())),
+            ((1, 2), p3(3.0, 3.0 * tilt.cos(), 3.0 * tilt.sin())),
+        ];
+        let mut seen = Vec::new();
+        for u in &report.undecided {
+            let scx_check::Undecided::SsiRefused {
+                a,
+                b: other,
+                cause: scx_ssi::SsiError::Unresolved { at, size },
+            } = u
+            else {
+                panic!("{tilt}: {u:?}");
+            };
+            let pair = (a.index(), other.index());
+            let ok = tilt == 0.5
+                && !seen.contains(&pair)
+                && size.mm() <= 1e-4
+                && known
+                    .iter()
+                    .any(|&(p, corner)| p == pair && at.distance(corner) <= 1e-4);
+            assert!(ok, "{tilt}: {u:?}");
+            seen.push(pair);
+        }
         near(
             measure(&b).volume,
             36.0 * tilt.cos() * 40.0,
@@ -1237,4 +1256,267 @@ fn sweep_sheet_along_a_wavy_closed_spline_is_one_closed_wall() {
     let wall = sheet_by(&radial, &flat_at, &closed_spline(wavy), &PLAIN).unwrap();
     checked(&wall, scx_check::Class::Sheet);
     assert_eq!((wall.faces().count(), wall.edges().count()), (1, 3));
+}
+
+/// The body of `region` in `plane` swept by `frame` along `path` through both entry points:
+/// `scx_make::sweep` on the exact path, and `sweep_point_path`, which takes the same exact
+/// walls (no skin stations).
+fn both_entries(
+    region: &Region,
+    plane: &Frame,
+    pieces: &[scx_make::Piece],
+    segs_of: &[PathSeg],
+    frame: &PathFrame,
+) -> [Brep; 2] {
+    let path = scx_make::Path::new(pieces, doc().resolution()).unwrap();
+    let made = run(|cx| scx_make::sweep(region, plane, &path, frame, cx).map(|m| m.body)).unwrap();
+    let (points, stations) = run(|cx| {
+        sweep_point_path(
+            region,
+            plane,
+            &segs(segs_of.to_vec()),
+            frame,
+            cx,
+            &mut Budget::unlimited(),
+        )
+        .map(|m| (m.body, m.faces.stations))
+    })
+    .unwrap();
+    assert_eq!(stations, 0, "the exact walls, not the skin");
+    [made, points]
+}
+
+/// Each of `want` is a vertex of `b` within `tol`, and `b` has no other.
+fn vertices_are(b: &Brep, want: &[Point3], tol: f64, what: &str) {
+    let got: Vec<Point3> = b.vertices().map(scx_brep::Vertex::point).collect();
+    assert_eq!(got.len(), want.len(), "{what}: {got:?}");
+    for w in want {
+        let d = got
+            .iter()
+            .map(|g| g.distance(*w))
+            .fold(f64::INFINITY, f64::min);
+        assert!(d <= tol, "{what}: no vertex at {w:?} ({d}) in {got:?}");
+    }
+}
+
+/// PF5849 (the pin's `controlled_stations`, axis `t0`, solidcraft#12337): a 2 x 2 square
+/// tilted `g` = 20 degrees about x off square to the z axis, swept 10 up it with an end
+/// scale `e` = 0.5, keeps its lean: the laws scale each point's part square to the start's
+/// tangent and keep its part along it. Its corner `(1, 1)` stands at `(1, cos g, sin g)`
+/// and at the end at `(e, e cos g, 10 + sin g)`; scaling the whole offset, as the procedural
+/// walls did before, puts it at `10 + e sin g` (0.34202014 against 0.17101007 above the
+/// path's end). The edges along the path are the lines between, so at the middle the corner
+/// is `5 + sin g` up: the walls carry the stations' law between the ends, and the end cap
+/// is the wall's rim. The map's Jacobian is `k^2 cos g` (its other terms odd in the
+/// profile), so the volume is `4 cos g 10 (e^2 + e + 1) / 3`, the pin's 21.926161151671195.
+/// Both entry points build it on the same exact walls (it was refused `Placement` on
+/// `scx_make::sweep` and skinned by `sweep_point_path`), Full clean, with the pin's eight
+/// vertices.
+///
+/// Round a quarter bend of radius 20 (leaving the origin up z, turning to +y), the same
+/// square ends at `(+-e, 20 + sin g, 20 - e cos g)` and `(+-e, 20 - sin g, 20 + e cos g)`,
+/// the pin's, and its volume is `cos g` times the square one's,
+/// `4 cos g (10 pi) (e^2 + e + 1) / 3` (the centroid on the path), the pin's 68.8830667810169.
+#[test]
+fn a_tilted_profile_keeps_its_lean_under_the_end_scale() {
+    use scx_make::Piece;
+    let g = 20f64.to_radians();
+    let (c, s) = (g.cos(), g.sin());
+    let e = 0.5;
+    let laws = shaped(Orientation::Perpendicular, 0.0, e);
+    let zone = doc().resolution().zone().mm();
+    let square = square(1.0);
+    let frustum = (e * e + e + 1.0) / 3.0;
+    let line = [Piece::Line {
+        from: Point3::ORIGIN,
+        to: p3(0.0, 0.0, 10.0),
+    }];
+    let line_seg = [PathSeg::Line {
+        a: Point3::ORIGIN,
+        b: p3(0.0, 0.0, 10.0),
+    }];
+    let mut corners = Vec::new();
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        corners.push(p3(x, y * c, y * s));
+        corners.push(p3(e * x, e * y * c, 10.0 + y * s));
+    }
+    let bodies = both_entries(&square, &tilted(g), &line, &line_seg, &laws);
+    for b in &bodies {
+        full(b, "tilted line");
+        assert_eq!(b.faces().count(), 6);
+        near(
+            measure(b).volume,
+            4.0 * c * 10.0 * frustum,
+            1e-9,
+            "tilted line volume",
+        );
+        vertices_are(b, &corners, 1e-9, "tilted line");
+        // every edge point on one of the square's edges at a section or on a line between
+        // a corner and its image at the end
+        let lines: Vec<(Point3, Point3)> = (0..4)
+            .map(|i| (corners[2 * i], corners[2 * i + 1]))
+            .chain((0..4).flat_map(|i| {
+                let j = (i + 1) % 4;
+                [
+                    (corners[2 * i], corners[2 * j]),
+                    (corners[2 * i + 1], corners[2 * j + 1]),
+                ]
+            }))
+            .collect();
+        let off = |q: Point3| {
+            lines
+                .iter()
+                .map(|&(a, b)| {
+                    let d = b - a;
+                    let t = ((q - a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
+                    q.distance(a + d * t)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        for q in edge_points(b, 16).into_iter().flatten() {
+            assert!(off(q) <= zone, "{q:?} off the law's edges by {}", off(q));
+        }
+        // the middle: the corner `(1, 1)`'s own edge, from `(1, cos g, sin g)` to its image
+        // at the end, passes `5 + sin g` up (half way along the path) at `(0.75, 0.75 cos
+        // g)`, read on the edge itself where it crosses that height
+        let (from, to) = (corners[4], corners[5]);
+        let path_edge = b
+            .edges()
+            .find_map(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return None;
+                };
+                let ends = [curve.point(interval.min()), curve.point(interval.max())];
+                let runs = (ends[0].distance(from) <= 1e-9 && ends[1].distance(to) <= 1e-9)
+                    || (ends[0].distance(to) <= 1e-9 && ends[1].distance(from) <= 1e-9);
+                runs.then_some((curve.clone(), interval))
+            })
+            .expect("the corner's edge");
+        let (curve, interval) = path_edge;
+        let height = 5.0 + s;
+        let (mut lo, mut hi) = (interval.min(), interval.max());
+        let rising = curve.point(hi).z > curve.point(lo).z;
+        for _ in 0..200 {
+            let m = 0.5 * (lo + hi);
+            if (curve.point(m).z < height) == rising {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
+        let mid = curve.point(0.5 * (lo + hi));
+        assert!(
+            mid.distance(p3(0.75, 0.75 * c, height)) <= 1e-9,
+            "the corner's path at mid-span: {mid:?}"
+        );
+    }
+    // a quarter bend of radius 20 about -x, up z at the origin, +y at its end
+    let bend = [Piece::Arc {
+        centre: p3(0.0, 20.0, 0.0),
+        axis: unit(Vec3::new(-1.0, 0.0, 0.0)),
+        start: Point3::ORIGIN,
+        angle: FRAC_PI_2,
+    }];
+    let bend_seg = [PathSeg::Arc {
+        a: Point3::ORIGIN,
+        centre: p3(0.0, 20.0, 0.0),
+        axis: Vec3::new(-1.0, 0.0, 0.0),
+        angle: FRAC_PI_2,
+    }];
+    let mut corners = Vec::new();
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        corners.push(p3(x, y * c, y * s));
+        corners.push(p3(e * x, 20.0 + y * s, 20.0 - e * y * c));
+    }
+    let bodies = both_entries(&square, &tilted(g), &bend, &bend_seg, &laws);
+    for b in &bodies {
+        full(b, "tilted bend");
+        near(
+            measure(b).volume,
+            4.0 * c * 10.0 * PI * frustum,
+            1e-9,
+            "tilted bend volume",
+        );
+        vertices_are(b, &corners, 1e-9, "tilted bend");
+    }
+}
+
+/// A frame kept upright to a direction spins about the tangent past the rotation-minimising
+/// one, at `|a . T| |T' . b| / beta` (`beta = |T x a|`), even along a plane arc, and that
+/// spin turns a tilted profile as a twist does (t2 zzHE, PF5849): the unit square tilted
+/// `pi / 6` about y, kept upright to `(0, 0.05, 1)`, end scale 0.8, along an arc of radius
+/// 10 through 0.15 from the origin about y (leaving up z, nearly along the direction) built
+/// walls crossing the start cap (Full `FacesCross` at depths 0.13 and 0.09). The spin's
+/// bound here, `|a . T| kappa / beta` about 2 a unit length, takes `sigma r` 0.71 a radian
+/// past `c = cos(pi / 6)`, so both entry points refuse it `LawFault::Crossing`. Kept
+/// upright to `y`, the arc's axis, the frame does not spin (`a . T = 0`): the same square
+/// builds on the exact walls, Full clean, at `A cos(pi / 6) L (1 + k + k^2) / 3`.
+#[test]
+fn a_tilted_profile_kept_upright_is_refused_where_the_frame_spins() {
+    use core::f64::consts::PI;
+    let g = PI / 6.0;
+    let plane = Frame::new(Point3::ORIGIN, Vec3::new(g.sin(), 0.0, g.cos()), Vec3::Y).unwrap();
+    let pieces = [scx_make::Piece::Arc {
+        centre: p3(10.0, 0.0, 0.0),
+        axis: unit(Vec3::Y),
+        start: Point3::ORIGIN,
+        angle: 0.15,
+    }];
+    let arc = [PathSeg::Arc {
+        a: Point3::ORIGIN,
+        centre: p3(10.0, 0.0, 0.0),
+        axis: Vec3::Y,
+        angle: 0.15,
+    }];
+    let upright = |a: Vec3| {
+        shaped(
+            Orientation::Direction {
+                along: unit(a),
+                least_sine: 0.01,
+            },
+            0.0,
+            0.8,
+        )
+    };
+    let spinning = upright(Vec3::new(0.0, 0.05, 1.0));
+    let path = scx_make::Path::new(&pieces, doc().resolution()).unwrap();
+    let e = run(|cx| scx_make::sweep(&square(1.0), &plane, &path, &spinning, cx).map(|_| ()))
+        .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            MakeError::Refused(Refusal::Law(LawFault::Crossing { .. }))
+        ),
+        "direct: {e:?}"
+    );
+    let e = run(|cx| {
+        sweep_point_path(
+            &square(1.0),
+            &plane,
+            &segs(arc.to_vec()),
+            &spinning,
+            cx,
+            &mut Budget::unlimited(),
+        )
+        .map(|_| ())
+    })
+    .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(MakeError::Refused(Refusal::Law(LawFault::Crossing { .. })))
+        ),
+        "feature: {e:?}"
+    );
+    let k: f64 = 0.8;
+    for b in both_entries(&square(1.0), &plane, &pieces, &arc, &upright(Vec3::Y)) {
+        full(&b, "kept upright to the arc's axis");
+        assert_eq!(b.faces().count(), 6);
+        near(
+            measure(&b).volume,
+            4.0 * g.cos() * 1.5 * (1.0 + k + k * k) / 3.0,
+            1e-9,
+            "kept upright to the arc's axis",
+        );
+    }
 }
