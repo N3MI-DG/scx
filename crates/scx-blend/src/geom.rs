@@ -1829,7 +1829,15 @@ pub(crate) fn chain_faces(
         stop.check()?;
         budget.charge(1)?;
         let piece = roll_on_run(body, runs, planned.rolled(), s, tol, budget, stop)?;
-        let seams = planned.seam_ends(s.piece);
+        let mut seams = planned.seam_ends(s.piece);
+        // row PF5771: a piece to a join off a run on its centre curve that runs on the edge's
+        // own curve starts at the edge's section through the run's ball at the crossing, the
+        // station it carries ([`crate::trace::Run::seam_station`]): its seam end is read there
+        if let Some(t) = piece.seam_station()
+            && let Some(slot) = seams.get_mut(1 - s.at.end).and_then(Option::as_mut)
+        {
+            slot.t = t;
+        }
         // a piece to a free end is cut there as the run would have been (row PF953)
         let leaves = s.traced.map_or(&[][..], |i| planned.rolled_leaves(i));
         let r = ready(body, plan, &piece, leaves, seams, tol, res, budget, stop)?;

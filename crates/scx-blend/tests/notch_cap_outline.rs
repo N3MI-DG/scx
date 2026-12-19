@@ -320,6 +320,30 @@ fn twisted_notch_cap_rolls_over_onto_the_round() {
     }
 }
 
+/// Row `PF5771` (t2 1218zzIL): the mirror image of [`twisted_notch_cap_rolls_over_onto_the_round`]
+/// (the profile is symmetric about x = 0, so the sweep twisted -60 degrees is the 60 degree
+/// one reflected in that plane). Its profile's edges still run counter-clockwise, so the
+/// chain runs the other way along its edges and the wall round's piece rolls on toward the
+/// join from the other end: the same 41 faces, the reflected vertices and the same volume
+/// change, under both modes.
+#[test]
+fn twisted_notch_cap_rolls_over_onto_the_round_mirrored() {
+    let mirror = |q: Point3| Point3::new(-q.x, q.y, q.z);
+    let b = capped(-60.0);
+    let b = round(&b, &bottoms(), 1.0).unwrap().done.body;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let g = round_edges_under(&b, cap_chain(&b, mirror(CAP_PICK)), 1.0, proofs)
+            .unwrap()
+            .done
+            .body;
+        assert_eq!(g.faces().count(), 41, "{proofs:?}");
+        cap_round_as_the_pin_s(&b, &g, PIN_CAP_ROUND[0]);
+        for q in [V2, V3].map(mirror) {
+            assert!(has_vertex(&g, q, 1e-4), "{proofs:?}: no vertex at {q:?}");
+        }
+    }
+}
+
 /// Row `PF5771`: the same chain without the sphere cap (the notch's top a plane): the pin's 29
 /// faces, the cap round's volume change the pin's ([`cap_round_as_the_pin_s`]).
 #[test]

@@ -267,6 +267,9 @@ pub struct Run {
     /// Row PF5338: the valleys' change-overs its march passed, up the spine
     /// ([`Run::valleys`]).
     valleys: Vec<Valley>,
+    /// Row `PF5771`: a roll-on piece's spine parameter at its first station where the piece
+    /// chose it off the run's crossing parameter ([`Run::seam_station`]).
+    seam_station: Option<f64>,
 }
 
 /// Row PF5338: a valley's change-over a march passed, its step over the tolerance on the far
@@ -346,6 +349,16 @@ impl Run {
     /// there ([`TraceEnd::Join`] or [`TraceEnd::Vanishes`] at the march's last knot) is short
     /// of the join: only a roll-on past the exit carries the run on to it, and the plan reads
     /// that parameter as the join's only where one does ([`crate::geom`]).
+    /// Row `PF5771`: where a roll-on piece toward a join runs on the edge's own curve off a
+    /// run on its supports' centre curve, the edge's parameter its first station is at (the
+    /// edge's section through the run's ball at the crossing, not the run's crossing
+    /// parameter): the plan's seam end is read there ([`crate::geom`]). `None` for any other
+    /// run or piece.
+    #[must_use]
+    pub(crate) fn seam_station(&self) -> Option<f64> {
+        self.seam_station
+    }
+
     #[must_use]
     pub(crate) fn handed(&self, end: usize) -> bool {
         self.handed.get(end).copied().unwrap_or(false)
@@ -5658,6 +5671,7 @@ fn run<R: Reach>(
                 folds: None,
                 seam_crosses: [None; 2],
                 valleys: Vec::new(),
+                seam_station: None,
             }));
         }
         // a ball as wide as a face by its definition that the closed form did not build
@@ -7942,6 +7956,7 @@ fn march_run<R: Reach>(
             .chain(&fwd.valleys)
             .map(|v| v.1)
             .collect(),
+        seam_station: None,
     }))
 }
 
