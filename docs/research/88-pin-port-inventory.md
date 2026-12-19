@@ -139408,3 +139408,26 @@ Pin route (`crossing_loops::cut_passing_walls`, `cut_wall`; p1's crossing polish
     cylinder may be the wall kept in place. Its volume and soundness checks hold unchanged.
 - sampled: none. retries: none (one decided dispatch). slow-downs: a move whose touched faces have no crossing
   loops pays one loop check per face. Not measured against the pin.
+
+## PF5753 slice 1 as built (12-19, area-forms-pull-1): Forms Pull's walks (#32523)
+
+- Port of the pin's `form_cage::pull` (solidcore-forms, #32523) into `scx_forms_model::cage::pull`, whole: the
+  signed distance and its gradient from a caller's probe, the side and line probes, the first guess, the line
+  and sheet line starts, the walks (`land`: Newton's step along the gradient; along a line Newton's step, the
+  doubling grazing step bounded by the coordinate budget's diagonal, and the Illinois bracket), the raise ways
+  (three looks for faces as near), point normals, raises, the largest move, `way_between`/`crosses_target` and
+  `lever`. The target is a caller's `measure` closure, as in the pin: this slice knows no body.
+- The pin's `form_cage::control_normals` (n-gon vector areas about the first corner) is ported in
+  `scx_forms_model::cage`; `offset_controls` uses it and checks quad faces first, as the pin now does.
+- The pin's ops wrappers (`solidcore_ops::form_cage::pull`) only convert record types: not needed.
+- Tests: the pin's 18 inline tests, ported whole (`cage::pull::tests`), every expected value the pin's hand
+  derivation.
+- sampled: none (every landing is measured; a walk out of steps is `Missed`). retries: none (the walks are the
+  pin's adaptive steps refined by the measured miss). slow-downs: none (new code; no scx op called it before).
+- pin-shape: the walk's state machine (`Walk`) and the closure API are the pin's.
+- Also in this slice, the #32523 subdivision pieces form_limit needs: `is_sharpness` (one sharpness range for
+  `step_points`, its edges and `Cage::levels_to_stencils`), `step_faces` (the step's quads; `Cage::refine` now
+  builds its faces with it instead of its own copy of the same loop, same order) and `regular_net` (the 4 x 4
+  net of a regular quad). Tests: the pin's `a_steps_faces_are_made_of_what_is_there_only`, and a new
+  `a_regular_face_has_the_four_by_four_net_around_it` (the pin tests `regular_net` only through form_limit,
+  not yet ported).

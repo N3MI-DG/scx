@@ -32307,7 +32307,7 @@ solidcore::form_cage::sphere	solidcore-forms	form_cage.rs	235	42	num	ported	scx_
 solidcore::form_cage::torus	solidcore-forms	form_cage.rs	277	33	num	ported	scx_forms_model::cage::torus	JUDGED	PF858	Forms slice 2 (12-04) PF2556 (12-06): moved to scx-forms-model.
 solidcore::form_cage::tube	solidcore-forms	form_cage.rs	310	72	num	ported	scx_forms_model::cage::tube	JUDGED	PF858	Forms slice 2 (12-04) PF2556 (12-06): moved to scx-forms-model.
 solidcore::geom::form_cage::pipe	solidcore-kernel	geom/form_cage.rs	380	86	num	ported	scx_forms_model::cage::pipe	JUDGED	PF858	Forms slice 2 (12-04) PF2556 (12-06): moved to scx-forms-model.; stale at pin 1dd23931a8 (repin4): gone from the pin
-solidcore::form_cage::offset_controls	solidcore-forms	form_cage.rs	506	17	num	partial	scx_forms_model::cage::offset_controls	JUDGED	PF858	Forms slice 2 (12-04) PF2556 (12-06): moved to scx-forms-model.; changed at pin a04dce878a (repin-c17): port of the old behaviour, #32523; row PF5753
+solidcore::form_cage::offset_controls	solidcore-forms	form_cage.rs	506	17	num	ported	scx_forms_model::cage::offset_controls	JUDGED	PF858	Forms slice 2 (12-04) PF2556 (12-06): moved to scx-forms-model.; changed at pin a04dce878a (repin-c17): port of the old behaviour, #32523; row PF5753; PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523) (quad check first, normals by control_normals)
 solidcore::form_cage::ruled_strip	solidcore-forms	form_cage.rs	526	45	num	ported	scx_forms_model::cage::ruled_strip	JUDGED	PF858	Forms slice 2 (12-04) PF2556 (12-06): moved to scx-forms-model.
 solidcore::form_curves::sampling::chord_samples	solidcore-forms	form_curves/sampling.rs	13	101	num	ported	scx_forms::curves::sampling::chord_samples	JUDGED	PF858	Forms slice 3 (12-04); PF1000: target path corrected
 solidcore::form_curves::sampling::Span::bezier	solidcore-forms	form_curves/sampling.rs	123	36	num	ported	scx_forms::curves::sampling::Span::bezier	JUDGED	PF858	Forms slice 3 (12-04)
@@ -39592,7 +39592,7 @@ solidcore::form_match::MirrorColumns::new	solidcore-forms	form_match.rs	172	11	?
 solidcore::form_match::MirrorColumns::project	solidcore-forms	form_match.rs	185	24	?	unmapped			PI-ledger	ledger-recent-1 12-16: pin #29479 MISSING; cage_symmetry/pairing.rs; cage_symmetry/settling.rs; symmetry.rs: needs the pin case run on scx; new at pin 1dd23931a8 (repin4)
 solidcore::form_match::step	solidcore-forms	form_match.rs	290	163	?	not-needed		JUDGED	PI-ledger	ledger-recent-1 12-16: pin #31558 Plan evaluator moves from kernel eval into solidcore-nurbs on cad_values::Vec3 (type plum~; Pin-internal plumbing: Vec3 conversions and crate move; scx_num Vec3 throughout | was: new at pin 1dd23931a8 (repin4)
 solidcore::form_subdivision::bad	solidcore-forms	form_subdivision.rs	23	3	?	replaced	scx_forms::error::invalid	JUDGED	PF858	ledger-recent-1 12-16: same body as the old key solidcore::geom::form_subdivision::bad (the file moved, the key changed); old note: Forms slice 3 (12-04): replaced by the crate's typed FormsError::Invalid helper | was: new at pin 1dd23931a8 (repin4)
-solidcore::form_subdivision::step_points	solidcore-forms	form_subdivision.rs	192	167	?	partial	scx_forms::subdivision::step_points	JUDGED	PF858	ledger-recent-1 12-16: same body as the old key solidcore::geom::form_subdivision::step_points (the file moved, the key changed); old note: Forms slice 3 (12-04) | was: new at pin 1dd23931a8 (repin4); changed at pin a04dce878a (repin-c17): port of the old behaviour, #32523; row PF5753
+solidcore::form_subdivision::step_points	solidcore-forms	form_subdivision.rs	192	167	?	ported	scx_forms_model::subdivision::step_points	JUDGED	PF858	ledger-recent-1 12-16: same body as the old key solidcore::geom::form_subdivision::step_points (the file moved, the key changed); old note: Forms slice 3 (12-04) | was: new at pin 1dd23931a8 (repin4); changed at pin a04dce878a (repin-c17): port of the old behaviour, #32523; row PF5753; PF5753 forms-pull slice 1 (12-19): the #32523 change (sharpness checked by is_sharpness) ported, same range
 solidcore::form_subdivision::star_tangents	solidcore-forms	form_subdivision.rs	460	9	?	not-ported	PF3908	JUDGED	PI-ledger	ledger-recent-1 12-16: pin #25513 Forms: finished Forms can be hollowed with Shell (Inside) and thickened one side (Form of~; pin route/home: pin curve/surface cubic_start_tangent etc.; scx home scx_offset | was: new at pin 1dd23931a8 (repin4)
 solidcore::form_subdivision::validate_trim_wall_delta	solidcore-forms	form_subdivision.rs	585	12	?	ported	scx_forms::subdivision::validate_trim_wall_delta	JUDGED	PF858	ledger-recent-1 12-16: same body as the old key solidcore::geom::form_subdivision::validate_trim_wall_delta (the file moved, the key changed); old note: Forms slice 3 (12-04) | was: new at pin 1dd23931a8 (repin4)
 solidcore::form_subdivision::trim_wall	solidcore-forms	form_subdivision.rs	606	37	?	ported	scx_forms::subdivision::trim_wall	JUDGED	PF858	ledger-recent-1 12-16: same body as the old key solidcore::geom::form_subdivision::trim_wall (the file moved, the key changed); old note: Forms slice 3 (12-04) | was: new at pin 1dd23931a8 (repin4)
@@ -42492,28 +42492,28 @@ solidcore::prism::shell::only_face	solidcore-sweep	prism/shell.rs	311	34	planar	
 solidcore::sweep::api_brep::square_to_z	solidcore-sweep	sweep/api_brep.rs	932	29	make	unmapped			PI-ledger	new at pin a04dce878a (repin-c17)
 solidcore::sweep::swept_volume::torus_slid_aslant	solidcore-sweep	sweep/swept_volume.rs	507	58	make	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5759
 solidcore::sweep::swept_volume::face_bulges_out	solidcore-sweep	sweep/swept_volume.rs	2254	76	make	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5759
-solidcore::form_cage::pull::signed_distance	solidcore-forms	form_cage/pull.rs	100	23	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::side_probe	solidcore-forms	form_cage/pull.rs	130	9	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::first_guess	solidcore-forms	form_cage/pull.rs	151	37	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::line_probes	solidcore-forms	form_cage/pull.rs	193	8	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::line_start	solidcore-forms	form_cage/pull.rs	208	30	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::sheet_line_start	solidcore-forms	form_cage/pull.rs	245	23	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::Walk::at	solidcore-forms	form_cage/pull.rs	328	17	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::land	solidcore-forms	form_cage/pull.rs	358	83	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::missed	solidcore-forms	form_cage/pull.rs	442	5	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::step	solidcore-forms	form_cage/pull.rs	450	78	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::bracketed	solidcore-forms	form_cage/pull.rs	531	19	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::raise_direction	solidcore-forms	form_cage/pull.rs	555	18	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::raise_ways	solidcore-forms	form_cage/pull.rs	581	29	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::point_normals	solidcore-forms	form_cage/pull.rs	619	4	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::raised	solidcore-forms	form_cage/pull.rs	627	8	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::largest_move	solidcore-forms	form_cage/pull.rs	638	6	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::way_between	solidcore-forms	form_cage/pull.rs	648	4	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::crosses_target	solidcore-forms	form_cage/pull.rs	659	7	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::lever	solidcore-forms	form_cage/pull.rs	677	29	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::check_offset	solidcore-forms	form_cage/pull.rs	707	7	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::pull::bounded	solidcore-forms	form_cage/pull.rs	715	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_cage::control_normals	solidcore-forms	form_cage.rs	472	32	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
+solidcore::form_cage::pull::signed_distance	solidcore-forms	form_cage/pull.rs	100	23	num	ported	scx_forms_model::cage::pull::signed_distance	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::side_probe	solidcore-forms	form_cage/pull.rs	130	9	num	ported	scx_forms_model::cage::pull::side_probe	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::first_guess	solidcore-forms	form_cage/pull.rs	151	37	num	ported	scx_forms_model::cage::pull::first_guess	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::line_probes	solidcore-forms	form_cage/pull.rs	193	8	num	ported	scx_forms_model::cage::pull::line_probes	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::line_start	solidcore-forms	form_cage/pull.rs	208	30	num	ported	scx_forms_model::cage::pull::line_start	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::sheet_line_start	solidcore-forms	form_cage/pull.rs	245	23	num	ported	scx_forms_model::cage::pull::sheet_line_start	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::Walk::at	solidcore-forms	form_cage/pull.rs	328	17	num	ported	scx_forms_model::cage::pull::Walk::at	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::land	solidcore-forms	form_cage/pull.rs	358	83	num	ported	scx_forms_model::cage::pull::land	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::missed	solidcore-forms	form_cage/pull.rs	442	5	num	ported	scx_forms_model::cage::pull::missed	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::step	solidcore-forms	form_cage/pull.rs	450	78	num	ported	scx_forms_model::cage::pull::step	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::bracketed	solidcore-forms	form_cage/pull.rs	531	19	num	ported	scx_forms_model::cage::pull::bracketed	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::raise_direction	solidcore-forms	form_cage/pull.rs	555	18	num	ported	scx_forms_model::cage::pull::raise_direction	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::raise_ways	solidcore-forms	form_cage/pull.rs	581	29	num	ported	scx_forms_model::cage::pull::raise_ways	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::point_normals	solidcore-forms	form_cage/pull.rs	619	4	num	ported	scx_forms_model::cage::pull::point_normals	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::raised	solidcore-forms	form_cage/pull.rs	627	8	num	ported	scx_forms_model::cage::pull::raised	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::largest_move	solidcore-forms	form_cage/pull.rs	638	6	num	ported	scx_forms_model::cage::pull::largest_move	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::way_between	solidcore-forms	form_cage/pull.rs	648	4	num	ported	scx_forms_model::cage::pull::way_between	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::crosses_target	solidcore-forms	form_cage/pull.rs	659	7	num	ported	scx_forms_model::cage::pull::crosses_target	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::lever	solidcore-forms	form_cage/pull.rs	677	29	num	ported	scx_forms_model::cage::pull::lever	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::check_offset	solidcore-forms	form_cage/pull.rs	707	7	num	ported	scx_forms_model::cage::pull::check_offset	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::pull::bounded	solidcore-forms	form_cage/pull.rs	715	3	num	ported	scx_forms_model::cage::pull::bounded	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_cage::control_normals	solidcore-forms	form_cage.rs	472	32	num	ported	scx_forms_model::cage::control_normals	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
 solidcore::form_clearance::raise::least_raises	solidcore-forms	form_clearance/raise.rs	71	49	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore::form_clearance::raise::Condition::with	solidcore-forms	form_clearance/raise.rs	131	6	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore::form_clearance::raise::raise	solidcore-forms	form_clearance/raise.rs	147	161	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
@@ -42631,9 +42631,9 @@ solidcore::form_limit::on_net	solidcore-forms	form_limit.rs	910	9	num	unmapped		
 solidcore::form_limit::unit_triples	solidcore-forms	form_limit.rs	927	13	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore::form_limit::no_such_cut	solidcore-forms	form_limit.rs	942	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore::form_limit::refined_rows	solidcore-forms	form_limit.rs	948	25	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_subdivision::is_sharpness	solidcore-forms	form_subdivision.rs	58	3	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_subdivision::step_faces	solidcore-forms	form_subdivision.rs	368	33	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore::form_subdivision::regular_net	solidcore-forms	form_subdivision.rs	479	70	num	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
+solidcore::form_subdivision::is_sharpness	solidcore-forms	form_subdivision.rs	58	3	num	ported	scx_forms_model::subdivision::is_sharpness	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
+solidcore::form_subdivision::step_faces	solidcore-forms	form_subdivision.rs	368	33	num	ported	scx_forms_model::subdivision::step_faces	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523) (Cage::refine builds its faces with it: one implementation)
+solidcore::form_subdivision::regular_net	solidcore-forms	form_subdivision.rs	479	70	num	ported	scx_forms_model::subdivision::regular_net	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): ported at pin a04dce878a (#32523)
 solidcore_ops::blend::bore_cone::chamfer_through_bore	solidcore-ops	blend/bore_cone.rs	31	65	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5756
 solidcore_ops::blend::bore_cone::cut_by_cone	solidcore-ops	blend/bore_cone.rs	103	58	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5756
 solidcore_ops::blend::bore_cone::picked	solidcore-ops	blend/bore_cone.rs	164	10	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5756
@@ -42646,24 +42646,24 @@ solidcore_ops::contact::Body::penetration	solidcore-ops	contact.rs	84	46	ops	unm
 solidcore_ops::error::degrees	solidcore-ops	error.rs	3613	6	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17)
 solidcore_ops::error::degrees_down	solidcore-ops	error.rs	3627	6	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17)
 solidcore_ops::face_surface::found_cone_on_form	solidcore-ops	face_surface.rs	503	7	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17)
-solidcore_ops::form_cage::pull::Probe::kernel	solidcore-ops	form_cage/pull.rs	24	7	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::Aim::kernel	solidcore-ops	form_cage/pull.rs	53	6	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::signed_distance	solidcore-ops	form_cage/pull.rs	85	6	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::side_probe	solidcore-ops	form_cage/pull.rs	95	3	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::first_guess	solidcore-ops	form_cage/pull.rs	104	18	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::line_probes	solidcore-ops	form_cage/pull.rs	126	3	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::line_start	solidcore-ops	form_cage/pull.rs	133	18	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::sheet_line_start	solidcore-ops	form_cage/pull.rs	155	16	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::kernel_starts	solidcore-ops	form_cage/pull.rs	172	7	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::kernel_measure	solidcore-ops	form_cage/pull.rs	180	10	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::land	solidcore-ops	form_cage/pull.rs	196	20	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::raise_ways	solidcore-ops	form_cage/pull.rs	222	11	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::point_normals	solidcore-ops	form_cage/pull.rs	239	14	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::raised	solidcore-ops	form_cage/pull.rs	257	6	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::largest_move	solidcore-ops	form_cage/pull.rs	267	5	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::way_between	solidcore-ops	form_cage/pull.rs	277	3	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::crosses_target	solidcore-ops	form_cage/pull.rs	285	4	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
-solidcore_ops::form_cage::pull::lever	solidcore-ops	form_cage/pull.rs	295	13	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
+solidcore_ops::form_cage::pull::Probe::kernel	solidcore-ops	form_cage/pull.rs	24	7	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::Aim::kernel	solidcore-ops	form_cage/pull.rs	53	6	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::signed_distance	solidcore-ops	form_cage/pull.rs	85	6	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::side_probe	solidcore-ops	form_cage/pull.rs	95	3	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::first_guess	solidcore-ops	form_cage/pull.rs	104	18	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::line_probes	solidcore-ops	form_cage/pull.rs	126	3	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::line_start	solidcore-ops	form_cage/pull.rs	133	18	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::sheet_line_start	solidcore-ops	form_cage/pull.rs	155	16	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::kernel_starts	solidcore-ops	form_cage/pull.rs	172	7	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::kernel_measure	solidcore-ops	form_cage/pull.rs	180	10	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::land	solidcore-ops	form_cage/pull.rs	196	20	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::raise_ways	solidcore-ops	form_cage/pull.rs	222	11	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::point_normals	solidcore-ops	form_cage/pull.rs	239	14	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::raised	solidcore-ops	form_cage/pull.rs	257	6	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::largest_move	solidcore-ops	form_cage/pull.rs	267	5	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::way_between	solidcore-ops	form_cage/pull.rs	277	3	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::crosses_target	solidcore-ops	form_cage/pull.rs	285	4	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
+solidcore_ops::form_cage::pull::lever	solidcore-ops	form_cage/pull.rs	295	13	ops	not-needed	scx API takes scx types	JUDGED	PF5753	PF5753 forms-pull slice 1 (12-19): a record-type wrapper; scx callers call scx_forms_model::cage::pull
 solidcore_ops::form_clearance::FormCage::kernel	solidcore-ops	form_clearance.rs	46	25	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore_ops::form_clearance::FormCage::moved_faces	solidcore-ops	form_clearance.rs	77	6	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
 solidcore_ops::form_clearance::Body::form_clearance	solidcore-ops	form_clearance.rs	104	18	ops	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5753
