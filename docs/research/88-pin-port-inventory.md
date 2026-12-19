@@ -139240,3 +139240,38 @@ or new external dependency; determinism by plain f64 and `fmath` only.
 - Tests: scx-offset `thicken_open_bend` (by 2 and 3: volume and area to closed form 1e-8, Full check `Solid`, 9 faces, equal record bytes on a second run; by 1: volume, as before).
 - Cost (instructions:u, op only, one P-core, release, `Thicken::In`): t 2: main refused 0.66M (Prove) / 0.11M (Sample) -> 3.86M / 3.37M built; t 3: 0.66M / 0.11M refused -> 3.76M / 3.28M built; t 1 unchanged 4.87M. Pin (bbb1e5b47b, SolidCraft `thicken`, op only): t 1 476.8M, t 2 272.8M, t 3 779.5M.
 - sampled: none (closed-form planes; no new site). retries: none (the pin's turn-over retry is not needed). slow-downs: the refused cases now build (0.66M -> 3.86M Prove), no built case changed. pin-shape: none. splits: none. solidcore bugs: none (pin matches truth).
+
+
+## PF5726 as built (12-19, area-mid-wall-8): PF4587 slice 3b part 2, the proof route of `offset_relation`
+- `scx_bodyq::wall_read::offset_bound` ports the pin's `surface::offset_wall::offset_bound` (#32295) at logic level:
+  `G` = `scx_surface::Offset::new` of one face's patch over its uv box (aim a quarter of the budget; the pin's
+  `certified_offset`), proved within the rest of the budget of the other face's patch both ways
+  (`scx_nurbs_surface::coincide::within_tolerance`, part 1), after `aligned` (the eight ways to run the other net,
+  nearest corners) and `with_knots_of` (knots of each carried onto the other, `MAX_REFINED_POINTS` = 1 << 18; as they
+  are past it). The bound is `G`'s fit bound + the proof's + both faces' kept bounds.
+- `patch`: `Surface::to_nurbs` (exact, in the surface's own uv) or a procedural surface's net restricted, in place of
+  `as_b_spline` + `extract_patch` + the nine-point parameter check. The form's normal is read against the surface's at
+  the box middle (the same uv, so they agree or are opposite everywhere) and the move turned with it.
+- `offset_relation` gets `work: &mut Budget, stop: &Stop`; its last `Unproved` is now the proof route
+  (`Relation::Certified { thickness, bound }`, `thickness()` covers it), offsetting the face with no definition where
+  only one has one (the pin's swap). Fit refusals (folds, no normal) are `Unproved`; the fit's budget running out and
+  the stop propagate; a fit defect is the face's defect.
+- What `Certified` proves (review 1218zzCZ): two-way set proximity of the second patch and `G`; distance and side are
+  `G`'s by construction (move against the outward normal, fold check, certified fit); no point pairing, no identity,
+  no corner correspondence (the dihedral corner check is a floating filter; docs of `proximity.rs` say so now), and the
+  patches are the uv boxes, not the trims (as the pin).
+- query `sheet_offset_bound` (face ids; `prove_kept_bound` not ported, Defer being removed: a stated kept bound gives
+  None; the sheet face read on its surface alone) and ops `offset_sheet_bound` (the caller's `Cx`; no same-body refusal,
+  the pin's lock artefact).
+- Tests: unit `knots_are_carried_onto_another_vector_once`, `a_refinement_past_the_cap_on_control_points_is_not_made`,
+  `a_net_running_its_parameters_another_way_is_aligned_before_the_proof` (pin offset_wall_tests.rs:664, as a geometry
+  check: knots and points equal at a 9 x 9 grid, proximity <= 1e-9); integration
+  `a_b_spline_and_its_offset_written_as_a_plain_net_are_a_certified_wall`,
+  `a_wall_from_2_00_to_2_10_is_proved_at_a_loose_tolerance_and_not_a_tight_one` (both orders; the tilted-first order
+  0.0500430, the corner past the flat end, closed form), `a_plates_bottom_is_its_tops_offset_by_its_thickness`.
+  Re-truthed (Unproved -> Certified, both orders; pictures coord PF5726): the tilted overhang (bound 0.0084256 = true
+  spread), the sheet past the overlap by part of an ulp (1.2e-12), the on-region flat sheet (2.7e-11). The folding
+  sheet stays Unproved (its base's offset folds).
+- sampled: none (the route is certified). retries: none (route chosen up front; fit refusal is the answer, not a
+  retry). slow-downs: pairs that reached the final `Unproved` at once now run an offset fit and a proximity proof
+  (not measured against the pin: no pin-cost case reads a wall relation).

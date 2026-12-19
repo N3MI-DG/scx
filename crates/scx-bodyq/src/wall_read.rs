@@ -36,17 +36,22 @@
 //! | a refused search or evaluation is no ball (`Err(_) => None`) | a search that does not settle ([`BodyqUnsupported::NotSettled`]) is no ball at that point, as is a point with no normal (a pole); any other refusal is the pair's ([`offset_walls`] lists it); the budget running out and cancelling stop the whole reading |
 //! | `NotConverged` past [`MAX_BALL_STEPS`] | [`BodyqUnsupported::NotSettled`]: the point's, never the budget's |
 //! | `analytic_wall`: parallel within the kernel's angle, on one line within the zone | one line within the body's coincidence over the wall's span ([`Near`]), as [`crate::face_pair`] reads walls |
-//! | `offset_relation`: closed form, by definition, or by proof (`certified_offset`) | the closed form, its thickness and bound read over the two patches, not at the frames' origins (docs/12 `offset-bound-at-origins`); cones along their physical axes (frame z times sense) and only where every point of both patches has its foot on the other's nappe, else [`Relation::Unproved`] (docs/12 `offset-bound-past-the-apex`); by definition as the pin (an offset sheet of the other face's surface, or two of one base, the sense from the bases' proved coincidence map), its bound the nets' kept bounds; a sheet must be proved free of folds and not placed ([`definition`]); a deferred net's bound is not proved and no `prove_kept_bound` is ported (Defer is being removed): [`Relation::Unproved`]; the proof route is slice 3b (PF4587): [`Relation::Unproved`] there |
+//! | `offset_relation`: closed form, by definition, or by proof (`certified_offset`) | the closed form, its thickness and bound read over the two patches, not at the frames' origins (docs/12 `offset-bound-at-origins`); cones along their physical axes (frame z times sense) and only where every point of both patches has its foot on the other's nappe, else [`Relation::Unproved`] (docs/12 `offset-bound-past-the-apex`); by definition as the pin (an offset sheet of the other face's surface, or two of one base, the sense from the bases' proved coincidence map), its bound the nets' kept bounds; a sheet must be proved free of folds and not placed ([`definition`]); a deferred net's bound is not proved and no `prove_kept_bound` is ported (Defer is being removed): [`Relation::Unproved`]; by proof as the pin ([`offset_bound`]: `G` the certified offset of one face's patch, [`Offset::new`] in place of `certified_offset`, proved within the rest of the budget of the other's patch, [`coincide::within_tolerance`]): [`Relation::Certified`] |
+//! | `offset_bound`'s `patch`: `as_b_spline` and `extract_patch`, the form's parameters checked at nine points | [`patch`]: [`Surface::to_nurbs`] (the exact image in the surface's own uv, so no check), a procedural surface's net restricted ([`NurbsSurface::restrict`]); the form's normal sense read against the surface's at the box's middle (an analytic kind may run its normal against its form's) |
+//! | `sheet_offset_bound` (`prove_kept_bound` on a copy first), ops `offset_sheet_bound` (record indices) | [`sheet_offset_bound`] on face ids, a deferred kept bound not proved ([`kept_bound_proved`]); ops [`offset_sheet_bound`] with the caller's [`Cx`] |
 //! | `point_on_face(.., tolerance)`: the drop within `tolerance`, classified face, edge or vertex within `tolerance` | [`on_face_within`]: the foot within it, inside the face's loops or within it of one of the face's edges, a collapsed edge read as its vertex |
 //! | `wall_holds`, `offset_wall_holds` (ops: record indices) | [`offset_wall_holds`] on face ids |
 //! | `offset_walls`: record indices, a refusal as its words | [`offset_walls`]: indices into the caller's faces, a refusal as its typed error |
 //!
 //! Not upstream: no counterpart in SMLib. No recursion.
 
+use std::sync::Arc;
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -57,7 +62,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, coincide};
-use scx_surface::{Definition, Fold, NetProof, Offset, Surface};
+use scx_surface::{ApproximateError, Definition, Fold, NetProof, Offset, ProceduralError, Surface};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::face_pair::material_sense;
@@ -403,6 +408,21 @@ pub enum Relation {
         /// The bound on how far the wall's thickness departs from it.
         bound: f64,
     },
+    /// By proof (the pin's proof route, [`offset_bound`]): the second face's patch (its
+    /// surface over its uv box) and the sheet `G`, the first's patch moved by `thickness`
+    /// into the material along its normal, are proved within `bound` of each other as point
+    /// sets, both ways. `bound` is `G`'s fit's, the proximity proof's and the faces' kept
+    /// bounds. Each part has its own argument: the distance and the side are `G`'s by
+    /// construction (the move is against the outward normal, `G`'s fold check proved over
+    /// the box, its fit certified); the proximity is the proof's alone, which pairs no
+    /// points (no identity of the two faces, no correspondence of their corners); and the
+    /// patches are the uv boxes, not the faces' trims (as the pin).
+    Certified {
+        /// The wall's thickness, as the balls read it.
+        thickness: f64,
+        /// The proved bound on how far the wall's thickness departs from it.
+        bound: f64,
+    },
     /// Not shown to be an offset wall within the budget.
     Unproved,
 }
@@ -412,7 +432,9 @@ impl Relation {
     #[must_use]
     pub const fn thickness(&self) -> Option<(f64, f64)> {
         match *self {
-            Self::Exact { thickness, bound } => Some((thickness, bound)),
+            Self::Exact { thickness, bound } | Self::Certified { thickness, bound } => {
+                Some((thickness, bound))
+            }
             Self::Unproved => None,
         }
     }
@@ -705,18 +727,26 @@ fn patches(a: &Side<'_>, b: &Side<'_>) -> Option<Extent3d> {
 ///   identities, the bound the faces' kept bounds ([`kept_bound`]). A kept bound only
 ///   stated ([`kept_bound_proved`] false: a net built under [`scx_num::Proofs::Defer`])
 ///   never enters it.
-/// - Every other pair is [`Relation::Unproved`] (the pin's proof route, a certified offset
-///   of one patch proved near the other: PF4587 slice 3b).
+/// - **By proof** ([`offset_bound`]): every other pair, one face's patch offset by
+///   `thickness` into the material and proved within the rest of `budget` of the other's,
+///   both ways: [`Relation::Certified`] at `thickness`. The face offset is the one without a
+///   definition where only one has one (its net is its geometry); either is sound, as the
+///   proof bounds distances and a net that stands for its definition moves them by at most
+///   its kept bound. [`Relation::Unproved`] where the proof is refused or passes `budget`.
 ///
 /// # Errors
 ///
-/// Refused for a `thickness`, `budget` or `coincidence` that is not finite and positive.
+/// Refused for a `thickness`, `budget` or `coincidence` that is not finite and positive;
+/// `work` running out ([`BodyqError::Exhausted`]) and `stop` ([`BodyqError::Cancelled`]) in
+/// the proof's offset; a defect of the offset's fit.
 pub fn offset_relation(
     a: &Side<'_>,
     b: &Side<'_>,
     thickness: f64,
     budget: f64,
     coincidence: f64,
+    work: &mut Budget,
+    stop: &Stop,
 ) -> Result<Relation, BodyqError> {
     for (x, name) in [(thickness, "thickness"), (budget, "budget")] {
         if !(x.is_finite() && x > 0.0) {
@@ -749,7 +779,19 @@ pub fn offset_relation(
             Relation::Unproved
         });
     }
-    Ok(Relation::Unproved)
+    // The proof offsets one face: the one without a definition where only one has one (its
+    // net is its geometry). Either is sound: the proof bounds distances, and a face's distance
+    // from a point moves by at most its own kept bound when its net stands for its definition.
+    let defined = |s: &Surface| matches!(s, Surface::Procedural(_));
+    let (a, b) = if defined(sa) && !defined(sb) {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    Ok(match offset_bound(a, b, thickness, budget, work, stop)? {
+        Some(bound) => Relation::Certified { thickness, bound },
+        None => Relation::Unproved,
+    })
 }
 
 /// The closed form's thickness and bound for the wall between `a` and `b`, read over the two
@@ -940,6 +982,216 @@ fn agreed(values: &[f64], estimate: f64, budget: f64, bounds: f64) -> Option<f64
         .iter()
         .all(|t| t.is_finite() && *t > 0.0 && (t - first).abs() <= bounds);
     (sound && (first - estimate).abs() <= budget + bounds).then_some(first)
+}
+
+/// `s`'s NURBS form over `over` in its own uv (the pin's `patch`): the exact image
+/// ([`Surface::to_nurbs`]: an analytic kind's form, a NURBS surface's restriction), and for a
+/// procedural surface its net restricted to `over` ([`NurbsSurface::restrict`]), which stands
+/// for the surface within its kept bound ([`kept_bound`]). `None` for a box the form does not
+/// span. The pin checks the form's parameters against the surface's at nine points of the
+/// box; both forms here are in the surface's own uv by construction.
+fn patch(s: &Surface, over: &Extent2d) -> Option<NurbsSurface<3>> {
+    match s {
+        Surface::Procedural(p) => p.net_over(over)?.0.restrict(over).ok(),
+        _ => s.to_nurbs(over).ok(),
+    }
+}
+
+/// The distinct knots strictly inside `knots` (a clamped knot vector), carried by the affine
+/// map of its ends onto `to`, that `to` (another clamped vector) does not already have (the
+/// pin's `knots_to_add`): what refines `to`'s surface to break wherever `knots`' does. Two
+/// knots within `1e-12` of `to`'s span (the pin's) are one.
+fn knots_to_add(knots: &[f64], to: &[f64]) -> Vec<f64> {
+    let (Some(&a0), Some(&a1), Some(&b0), Some(&b1)) =
+        (knots.first(), knots.last(), to.first(), to.last())
+    else {
+        return Vec::new();
+    };
+    if !(a1 > a0 && b1 > b0) {
+        return Vec::new();
+    }
+    let near = 1e-12 * (b1 - b0);
+    let mut out: Vec<f64> = Vec::new();
+    for &t in knots {
+        let x = b0 + (t - a0) / (a1 - a0) * (b1 - b0);
+        let inside = x > b0 + near && x < b1 - near;
+        let new = !to.iter().chain(&out).any(|y| (x - y).abs() <= near);
+        if inside && new {
+            out.push(x);
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+/// The four corner points of `s`'s domain, each read on the piece inside it.
+fn domain_corners(s: &NurbsSurface<3>) -> Option<[[f64; 3]; 4]> {
+    use scx_nurbs::Approach::{Above, Below};
+    let d = s.domain();
+    let ([u0, u1], [v0, v1]) = (span(d.x_interval()), span(d.y_interval()));
+    Some([
+        s.point([u0, v0], [Above, Above]).ok()?,
+        s.point([u1, v0], [Below, Above]).ok()?,
+        s.point([u0, v1], [Above, Below]).ok()?,
+        s.point([u1, v1], [Below, Below]).ok()?,
+    ])
+}
+
+/// `b`, or `b` with its parameters swapped, each as it is or reversed in u, in v or both:
+/// the one whose corners lie nearest `g`'s (the pin's `aligned`). Which correspondence the
+/// proximity proof's refinement ([`with_knots_of`]) is made for, not part of the proof: any
+/// the proof proves bounds the two surfaces' distance. `None` where no corner evaluates.
+fn aligned(g: &NurbsSurface<3>, b: &NurbsSurface<3>) -> Option<NurbsSurface<3>> {
+    use scx_nurbs_surface::ParamAxis::{U, V};
+    let target = domain_corners(g)?;
+    let mut best: Option<(f64, NurbsSurface<3>)> = None;
+    for swap in [false, true] {
+        for (ru, rv) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut c = if swap { b.swapped() } else { b.clone() };
+            if ru {
+                c = c.reversed(U);
+            }
+            if rv {
+                c = c.reversed(V);
+            }
+            let Some(at) = domain_corners(&c) else {
+                continue;
+            };
+            let gap: f64 = target
+                .iter()
+                .zip(&at)
+                .map(|(x, y)| (Point3::from_array(*x) - Point3::from_array(*y)).length())
+                .sum();
+            if best.as_ref().is_none_or(|(least, _)| gap < *least) {
+                best = Some((gap, c));
+            }
+        }
+    }
+    best.map(|(_, c)| c)
+}
+
+/// The most control points a net refined for the proximity proof may hold (the pin's
+/// `MAX_REFINED_POINTS`): a 512 × 512 net. A pair whose refinement would pass it is proved on
+/// its nets as they are.
+pub const MAX_REFINED_POINTS: usize = 1 << 18;
+
+/// `s` refined by knot insertion (the same surface, exactly) to break wherever `other` does
+/// in its parameters carried onto `s`'s (the pin's `with_knots_of`): two nets with a piece for
+/// each other's piece, which the proximity proof ([`coincide::within_tolerance`]) needs where
+/// one is far finer than the other. `None` where the refined net would hold more than `cap`
+/// control points (checked before anything is made), or an insertion is refused.
+fn with_knots_of(
+    s: &NurbsSurface<3>,
+    other: &NurbsSurface<3>,
+    cap: usize,
+) -> Option<NurbsSurface<3>> {
+    use scx_nurbs_surface::ParamAxis::{U, V};
+    let (u, v) = (
+        knots_to_add(other.knots(U), s.knots(U)),
+        knots_to_add(other.knots(V), s.knots(V)),
+    );
+    let net = s.points();
+    let points = (net.nrows() + u.len()).checked_mul(net.ncols() + v.len())?;
+    if points > cap {
+        return None;
+    }
+    let mut out = s.clone();
+    for (axis, x) in [(U, u), (V, v)] {
+        for t in x {
+            out = out.insert_knot(axis, t, 1).ok()?;
+        }
+    }
+    Some(out)
+}
+
+/// How far `b` lies from `a`'s offset by `depth` into the material (against `a`'s outward
+/// normal), proved within `budget` (the pin's `offset_bound`): `G`, the certified offset of
+/// `a`'s patch ([`patch`]) over its uv box ([`Offset::new`], fitted within a quarter of
+/// `budget`), is proved within what is left of `b`'s patch over its box, both ways
+/// ([`coincide::within_tolerance`]), the two refined to each other's pieces within
+/// [`MAX_REFINED_POINTS`] (as they are past it). The bound is `G`'s, the proof's and the
+/// faces' own kept bounds ([`kept_bound`]), which must be proved ([`kept_bound_proved`]).
+/// `None` where any step is refused or the bound passes `budget`.
+///
+/// What the bound proves and why, part by part (review 1218zzCZ): the proximity proof gives
+/// two-way set proximity of `G` and `b`'s patch and nothing else (it pairs no points, and its
+/// corner check is a floating filter choosing the orientation it runs under). The offset
+/// distance and its side are `G`'s own: `depth` against the outward normal, `G` proved free
+/// of folds over the box and fitted within its certified bound ([`Offset::new`]). The form's
+/// normal is read against the surface's at the box's middle: the form is in the surface's
+/// own uv, so the two normals agree or are opposite everywhere, and an analytic kind whose
+/// normal runs against its form's turns the move with it. The patches are the uv boxes, not
+/// the trims (the pin's).
+///
+/// # Errors
+///
+/// Refused for a `depth` or `budget` that is not finite and positive; `work` running out and
+/// `stop` in the offset's fit; a defect of the fit.
+fn offset_bound(
+    a: &Side<'_>,
+    b: &Side<'_>,
+    depth: f64,
+    budget: f64,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BodyqError> {
+    for (x, name) in [(depth, "depth"), (budget, "budget")] {
+        if !(x.is_finite() && x > 0.0) {
+            return Err(BodyqError::Refused(BodyqRefusal::BadOption { name }));
+        }
+    }
+    stop.check()?;
+    let (sa, sb) = (a.surface, b.surface);
+    if !(kept_bound_proved(sa) && kept_bound_proved(sb)) {
+        return Ok(None);
+    }
+    let (Some(pa), Some(pb)) = (patch(sa, &a.domain), patch(sb, &b.domain)) else {
+        return Ok(None);
+    };
+    let base = Surface::Nurbs(Arc::new(pa));
+    // the form's normal against the surface's: the same for a NURBS or procedural surface
+    let mid = a.domain.mid();
+    let (Some(n_surface), Some(n_form)) = (sa.normal(mid, ABOVE), base.normal(mid, ABOVE)) else {
+        return Ok(None);
+    };
+    let along = if n_surface.as_vec().dot(n_form.as_vec()) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    // into the material: against the outward normal
+    let d = Length::from_mm(-a.outward * along * depth);
+    let g = match Offset::new(base, d, a.domain, 0.25 * budget, work, stop) {
+        Ok(g) => g,
+        Err(ProceduralError::Fit(ApproximateError::Exhausted(x))) => {
+            return Err(BodyqError::of_budget(x));
+        }
+        Err(ProceduralError::Fit(ApproximateError::Stopped(_))) => {
+            return Err(BodyqError::Cancelled);
+        }
+        Err(e) if e.kind() == ErrorKind::Defect => {
+            return Err(BodyqError::Defect(BodyqDefect::Surface { face: a.face }));
+        }
+        // the offset folds, has no normal, or its fit is refused: nothing is proved
+        Err(_) => return Ok(None),
+    };
+    let own = kept_bound(sa) + kept_bound(sb);
+    let left = budget - g.bound() - own;
+    if left.is_nan() || left <= 0.0 {
+        return Ok(None);
+    }
+    let gs: &NurbsSurface<3> = g.net();
+    // `b`'s net run as `G`'s does (a sheet made by another construction may run its
+    // parameters the other way, or swap them)
+    let Some(pb) = aligned(gs, &pb) else {
+        return Ok(None);
+    };
+    // refined to each other's pieces where that stays within the cap; as they are otherwise
+    let refined =
+        with_knots_of(gs, &pb, MAX_REFINED_POINTS).zip(with_knots_of(&pb, gs, MAX_REFINED_POINTS));
+    let (rg, rb) = refined.as_ref().map_or((gs, &pb), |(rg, rb)| (rg, rb));
+    stop.check()?;
+    Ok(coincide::within_tolerance(rg, rb, left).map(|e| g.bound() + e + own))
 }
 
 /// What a wall may be (the pin's `WallLimits`, mm and degrees).
@@ -1780,7 +2032,8 @@ pub fn read_wall(
     };
     if let Some([mean, ..]) = thickness.filter(|_| reading.whole()) {
         let zone = coincidence(body, None);
-        reading.relation = offset_relation(&sa, &sb, mean, 2.0 * tolerance, zone)?;
+        reading.relation =
+            offset_relation(&sa, &sb, mean, 2.0 * tolerance, zone, run.budget, run.stop)?;
     }
     Ok(Some(reading))
 }
@@ -1818,6 +2071,65 @@ pub fn offset_wall_holds(
     };
     let (sa, sb) = (side(faces[0])?, side(faces[1])?);
     Run { body, budget, stop }.holds([&sa, &sb], thickness, points, slack, thickness)
+}
+
+/// How far face `fs` of `sheet`, a sheet made as face `f` of `body` offset by `depth` into
+/// its material, lies from that exact offset, proved within `budget` ([`offset_bound`]; the
+/// pin's `sheet_offset_bound`): what a sheet built halfway through a wall adds to its distance
+/// from the wall's true mid-surface. `None` where it is not proved within `budget`, `f` has
+/// material on both sides or neither, or a face's kept bound is only stated
+/// ([`kept_bound_proved`]: the pin proves it first on a copy, `prove_kept_bound`, not ported
+/// as Defer is being removed). The sheet's face is read on its surface alone: which side its
+/// material is on does not enter.
+///
+/// # Errors
+///
+/// Refused for a `depth` or `budget` not finite and positive, or a face a body does not
+/// have; a defect for a face whose uv region has no box; `work` running out and `stop`; a
+/// defect of the offset's fit.
+pub fn sheet_offset_bound(
+    body: &Brep,
+    f: FaceId,
+    sheet: &Brep,
+    fs: FaceId,
+    depth: f64,
+    budget: f64,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BodyqError> {
+    let made = face_of(sheet, fs)?;
+    let made = Side {
+        face: fs,
+        surface: made.surface(),
+        domain: made
+            .uv_box()
+            .ok_or(BodyqError::Defect(BodyqDefect::NoUvBox { face: fs }))?,
+        outward: 1.0,
+    };
+    let Some(side) = wall_side(body, f)? else {
+        return Ok(None);
+    };
+    offset_bound(&side, &made, depth, budget, work, stop)
+}
+
+/// [`sheet_offset_bound`] under the caller's [`Cx`] (the pin's ops `offset_sheet_bound`,
+/// there on record indices): its budget and stop flag.
+///
+/// # Errors
+///
+/// As [`sheet_offset_bound`].
+pub fn offset_sheet_bound(
+    body: &Brep,
+    face: FaceId,
+    (sheet, sheet_face): (&Brep, FaceId),
+    depth: f64,
+    budget: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<f64>, BodyqError> {
+    let mut work = cx.budget();
+    sheet_offset_bound(
+        body, face, sheet, sheet_face, depth, budget, &mut work, cx.stop,
+    )
 }
 
 /// One pair [`offset_walls`] read.
@@ -1882,7 +2194,120 @@ pub fn offset_walls(
 
 #[cfg(test)]
 mod tests {
-    use super::{agreed, spread};
+    use super::{agreed, aligned, knots_to_add, spread, with_knots_of};
+    use scx_nurbs::Approach::{Above, Below};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::ParamAxis::{U, V};
+    use scx_nurbs_surface::{Net, NurbsSurface, coincide};
+
+    /// The bicubic Bézier patch over `[0, 1]²` whose control points are `f` at the thirds
+    /// (the pin's `bezier`).
+    fn bezier(f: impl Fn(f64, f64) -> [f64; 3]) -> NurbsSurface<3> {
+        let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut points = Vec::new();
+        for i in 0..4 {
+            for j in 0..4 {
+                points.push(f(f64::from(i) / 3.0, f64::from(j) / 3.0));
+            }
+        }
+        NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), None).unwrap()
+    }
+
+    /// `s` with each of `ts` inserted once along `axis`.
+    fn inserted(
+        s: &NurbsSurface<3>,
+        axis: scx_nurbs_surface::ParamAxis,
+        ts: &[f64],
+    ) -> NurbsSurface<3> {
+        ts.iter()
+            .fold(s.clone(), |out, &t| out.insert_knot(axis, t, 1).unwrap())
+    }
+
+    fn size(s: &NurbsSurface<3>) -> (usize, usize) {
+        (s.points().nrows(), s.points().ncols())
+    }
+
+    /// Knots carried from one clamped vector onto another by the map of their ends, each new
+    /// one once, none already there and none at an end (the pin's
+    /// `knots_are_carried_onto_another_vector_once`).
+    #[test]
+    fn knots_are_carried_onto_another_vector_once() {
+        let fine = [0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0];
+        let coarse = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        assert_eq!(knots_to_add(&fine, &coarse), vec![0.5, 1.5]);
+        assert!(knots_to_add(&coarse, &coarse).is_empty());
+        assert!(knots_to_add(&[], &coarse).is_empty());
+        assert!(knots_to_add(&[1.0, 1.0], &coarse).is_empty());
+    }
+
+    /// A refinement that would pass the cap on control points is not made (the pin's
+    /// `a_refinement_past_the_cap_on_control_points_is_not_made`): the 4 × 4 patch broken at
+    /// every tenth in u holds 13 × 4 = 52 points, refined at a cap of 52 and not at 51; the
+    /// refined net is the same surface.
+    #[test]
+    fn a_refinement_past_the_cap_on_control_points_is_not_made() {
+        let coarse = bezier(|u, v| [40.0 * u, 30.0 * v, 6.0 * u * (1.0 - u)]);
+        let tenths: Vec<f64> = (1..10).map(|i| f64::from(i) / 10.0).collect();
+        let fine = inserted(&coarse, U, &tenths);
+        assert_eq!(size(&fine), (13, 4));
+        let refined = with_knots_of(&coarse, &fine, 52).unwrap();
+        assert_eq!(size(&refined), (13, 4));
+        assert!(with_knots_of(&coarse, &fine, 51).is_none());
+        // the other way, nothing to add: the net as it is
+        let same = with_knots_of(&fine, &coarse, 52).unwrap();
+        assert_eq!(size(&same), (13, 4));
+        for i in 0..=8 {
+            for j in 0..=8 {
+                let uv = [f64::from(i) / 8.0, f64::from(j) / 8.0];
+                let (p, q) = (
+                    coarse.point(uv, [Above, Above]).unwrap(),
+                    refined.point(uv, [Above, Above]).unwrap(),
+                );
+                let gap = p
+                    .iter()
+                    .zip(&q)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0, f64::max);
+                assert!(gap <= 1e-12, "{uv:?}: {gap}");
+            }
+        }
+    }
+
+    /// A net made by another construction may run its parameters the other way or swap them:
+    /// of the eight ways to run it, the one whose corners match is taken (the pin's
+    /// `a_net_running_its_parameters_another_way_is_aligned_before_the_proof`, ported as a
+    /// geometry check). The wavy patch broken at its u-tenths, transposed and reversed in u:
+    /// aligned, it runs as the patch does again, its knots the patch's, and it is the patch
+    /// point for point at the same parameters (a 9 × 9 grid, within 1e-12); the proximity proof bounds the two within 1e-9.
+    #[test]
+    fn a_net_running_its_parameters_another_way_is_aligned_before_the_proof() {
+        let wavy = bezier(|u, v| [40.0 * u, 30.0 * v, 6.0 * u * (1.0 - u) + 4.0 * v * v]);
+        let tenths: Vec<f64> = (1..10).map(|i| f64::from(i) / 10.0).collect();
+        let g = inserted(&wavy, U, &tenths);
+        let other = g.swapped().reversed(U);
+        assert_ne!(other.knots(U), g.knots(U));
+        let turned = aligned(&g, &other).unwrap();
+        assert_eq!(turned.knots(U), g.knots(U));
+        assert_eq!(turned.knots(V), g.knots(V));
+        for i in 0..=8 {
+            for j in 0..=8 {
+                let uv = [f64::from(i) / 8.0, f64::from(j) / 8.0];
+                let side = [
+                    if i == 8 { Below } else { Above },
+                    if j == 8 { Below } else { Above },
+                ];
+                let (p, q) = (g.point(uv, side).unwrap(), turned.point(uv, side).unwrap());
+                let gap = p
+                    .iter()
+                    .zip(&q)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0, f64::max);
+                assert!(gap <= 1e-12, "{uv:?}: {gap}");
+            }
+        }
+        let e = coincide::within_tolerance(&g, &turned, 1e-6).unwrap();
+        assert!(e <= 1e-9, "{e}");
+    }
 
     /// The values the definitions give are each exact: they must agree, and the balls' reading
     /// only checks the one they give; it never chooses between values (the pin's
