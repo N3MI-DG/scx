@@ -140008,6 +140008,20 @@ one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
   its 10432nd break), each checking the kind's own points at the uv corners (and t2's reference point) lie in the
   pieces' widened boxes.
 
+### PF5753 slice 4b review fix 2 (12-19, t2 zzFR)
+
+- t2 held the merged quarter breaks: over a box whose end runs a few ulps past a break, `to_nurbs` runs the arc
+  before on to that end (its sliver policy). The point is as exact, but that arc's weight has the opposite slope to
+  the kind's at the break, so `W` differs from the kind's `1 + tau^2` by `4 b a d`, first order in the overrun `d`
+  (1.7e-10 against a piece error of 6.2e-11 on a unit cylinder at its 10432nd break; 3.5e-5 against 2.6e-9 at
+  `far_frame` with r = 1e-5, through the cylinder's point-scale slack). `pieces_about` now cuts an analytic box at
+  every break strictly inside it in each angular direction (`Arcs::breaks`), so each image is one arc a direction
+  by the kind's own formula, and it declines an image that has another span. `to_nurbs` itself keeps its sliver
+  policy.
+- Test: `an_end_just_past_a_break_has_the_kinds_own_weight`, t2's two frames, a trailing and a leading overrun: the
+  end corner controls' `W` against the kind's `1 + tau^2` within the piece's error, and the corner points in the
+  pieces' boxes. It fails without the cut.
+
 ## PF5753 slice 5 as built (12-19, area-forms-pull-6): the clearance proof and the raises (#32523)
 
 - `scx_forms_clearance::clearance` (the pin's `form_clearance.rs`, whole): `clearance(body, (cage, error), faces,

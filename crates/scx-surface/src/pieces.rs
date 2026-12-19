@@ -10,11 +10,12 @@
 //! An analytic kind's pieces are its exact rational image over the box ([`Surface::to_nurbs`],
 //! the same uv), whose control data are rounded: [`analytic_error`] bounds that.
 
+use scx_curve::arcs::Arcs;
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector3d::Point3;
-use scx_nurbs_surface::NurbsSurface;
 use scx_nurbs_surface::bezier::{Patch, patches, up};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::hull::BezierPatch;
 use crate::nurbs_invert::shifted;
@@ -78,8 +79,9 @@ impl Along {
     /// within `eps |t|`-ish of their exact values, so the two differ by at most
     /// `4 eps (a (max |t| + 2 L) + 1)`, which covers both and the rate's own rounding. Inside a
     /// knot span both are affine in `t`, so no point between knots is off by more than at its
-    /// ends. (An end the image runs past a break by its slack uses the arc before, whose
-    /// formula meets the next one's at the break within that same rounding.)
+    /// ends. The image is one arc over its whole interval: `pieces_about` cuts the box at
+    /// every break inside it (an image run on past a break has the arc before's weights,
+    /// whose slope is the opposite of the kind's there).
     fn tau_shift(self) -> f64 {
         match self {
             Self::Length => 0.0,
@@ -172,60 +174,84 @@ impl Surface {
                 let (lo_u, hi_u) = (uv.x_min(), uv.x_max());
                 let (lo_v, hi_v) = (uv.y_min(), uv.y_max());
                 let most = |a: f64, b: f64| a.abs().max(b.abs());
-                let turn = |span: f64| Along::Angle {
-                    span,
-                    lo: lo_u,
-                    hi: hi_u,
-                };
-                let (o, scale, dirs) = match self {
+                let (o, scale, arcs): (Point3, f64, [Option<Arcs>; 2]) = match self {
                     Self::Plane(k) => (
                         k.frame().origin(),
                         most(lo_u, hi_u) + most(lo_v, hi_v),
-                        [Along::Length; 2],
+                        [None, None],
                     ),
                     Self::Cylinder(k) => (
                         k.frame().origin(),
                         k.radius().mm() + most(lo_v, hi_v),
-                        [turn(k.arcs().span()), Along::Length],
+                        [Some(k.arcs()), None],
                     ),
                     Self::Cone(k) => {
                         let h = most(lo_v, hi_v);
                         (
                             k.frame().origin(),
                             k.radius().mm() + k.slope().abs() * h + h,
-                            [turn(crate::cone::U.span()), Along::Length],
+                            [Some(crate::cone::U), None],
                         )
                     }
                     Self::Sphere(k) => (
                         k.frame().origin(),
                         k.radius().mm(),
-                        [
-                            turn(crate::sphere::U.span()),
-                            Along::Angle {
-                                span: crate::sphere::V.span(),
-                                lo: lo_v,
-                                hi: hi_v,
-                            },
-                        ],
+                        [Some(crate::sphere::U), Some(crate::sphere::V)],
                     ),
                     Self::Torus(k) => (
                         k.frame().origin(),
                         k.major().mm() + k.minor().mm(),
-                        [
-                            turn(crate::torus::TURN.span()),
-                            Along::Angle {
-                                span: crate::torus::TURN.span(),
-                                lo: lo_v,
-                                hi: hi_v,
-                            },
-                        ],
+                        [Some(crate::torus::TURN); 2],
                     ),
                     Self::Nurbs(_) | Self::Procedural(_) => return None,
                 };
-                let image = self.to_nurbs(uv).ok()?;
+                // The box is cut at every break strictly inside it, in each angular direction, so
+                // each image is one arc a direction by the kind's own formula. Over the whole box
+                // `to_nurbs` lets an end a few ulps past a break run on the arc before it (its
+                // sliver policy): the point is as exact, but that arc's weight has the opposite
+                // slope to the kind's at the break, so `W` differs from the kind's by `4 b a d`,
+                // first order in the overrun `d` (t2 zzFR). An image with another span is
+                // declined.
+                let cuts = |a: Option<Arcs>, lo: f64, hi: f64| -> Option<Vec<f64>> {
+                    let mut c = vec![lo];
+                    if let Some(a) = a {
+                        c.extend(a.breaks(lo, hi)?);
+                    }
+                    c.push(hi);
+                    Some(c)
+                };
+                let (us, vs) = (cuts(arcs[0], lo_u, hi_u)?, cuts(arcs[1], lo_v, hi_v)?);
+                let along = |a: Option<Arcs>, lo: f64, hi: f64| {
+                    a.map_or(Along::Length, |a| Along::Angle {
+                        span: a.span(),
+                        lo,
+                        hi,
+                    })
+                };
                 let far = o.x.abs().max(o.y.abs()).max(o.z.abs());
-                let form = analytic_error(&image, far, scale, dirs);
-                (patches(&image), 0.0, form)
+                let (mut made, mut form) = (Vec::new(), (0.0_f64, 0.0_f64));
+                for u in us.windows(2) {
+                    for v in vs.windows(2) {
+                        let (&[u0, u1], &[v0, v1]) = (u, v) else {
+                            return None;
+                        };
+                        let image = self
+                            .to_nurbs(&Extent2d::from_bounds(u0, v0, u1, v1)?)
+                            .ok()?;
+                        for (axis, a) in [(ParamAxis::U, arcs[0]), (ParamAxis::V, arcs[1])] {
+                            let knots = image.knots(axis);
+                            let (first, last) = (knots.first()?, knots.last()?);
+                            if a.is_some() && knots.iter().any(|t| t != first && t != last) {
+                                return None;
+                            }
+                        }
+                        let dirs = [along(arcs[0], u0, u1), along(arcs[1], v0, v1)];
+                        let (e, w) = analytic_error(&image, far, scale, dirs);
+                        form = (form.0.max(e), form.1.max(w));
+                        made.extend(patches(&image));
+                    }
+                }
+                (made, 0.0, form)
             }
         };
         if made.is_empty() {
@@ -475,5 +501,57 @@ mod tests {
         let y = s.point(scx_num::vector2d::Point2::new(u0, 0.0)).y;
         assert!(y < -1e-12, "{y:e}");
         holds_its_corners(&s, &uv, &[]);
+    }
+
+    /// t2's repros (zzFR): a box whose end runs a few ulps past a break. `to_nurbs` over it would
+    /// run the arc before on to that end, whose weight there differs from the kind's by
+    /// `4 b a d`; cut at the break, the piece at that end is the kind's next arc, and its
+    /// corner control's `W` is the kind's `1 + tau^2` within the piece's error, at a trailing
+    /// and at a leading end, as its points are within its box. The second frame is far from
+    /// the origin with a small radius, where the cylinder's `to_nurbs` allows more slack.
+    #[test]
+    fn an_end_just_past_a_break_has_the_kinds_own_weight() {
+        const B: f64 = 0.414_213_562_373_095_05;
+        for (frame, r, k, d) in [
+            (Frame::WORLD, 1.0, 10432.0, 2e-10),
+            (far_frame(), 1e-5, 4.0, 4e-10),
+        ] {
+            let c = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            let span = c.arcs().span();
+            let at = k * span;
+            let s = Surface::Cylinder(c);
+            // (the end, the box, the middle of the kind's arc that holds the end)
+            for (end, (u0, u1), middle) in [
+                (at + d, (at - 0.1 * r, at + d), at + 0.5 * span),
+                (at - d, (at - d, at + 0.1 * r), at - 0.5 * span),
+            ] {
+                let uv = Extent2d::from_bounds(u0, 0.0, u1, 0.001 * r).unwrap();
+                holds_its_corners(&s, &uv, &[]);
+                let (pieces, _) = s.pieces_about(&uv, Point3::ORIGIN).unwrap();
+                let tau = (end - middle) * (2.0 * B / span);
+                let kind = 1.0 + tau * tau;
+                let mut seen = false;
+                for piece in &pieces {
+                    let [p, q] = piece.degrees;
+                    let row = if piece.uv[0] == end {
+                        0
+                    } else if piece.uv[1] == end {
+                        p
+                    } else {
+                        continue;
+                    };
+                    for j in [0, q] {
+                        let w = piece.controls[row * (q + 1) + j][3];
+                        assert!(
+                            (w - kind).abs() <= piece.error,
+                            "{r} {end}: {w} {kind} {:e}",
+                            piece.error
+                        );
+                    }
+                    seen = true;
+                }
+                assert!(seen, "{r} {end}");
+            }
+        }
     }
 }
