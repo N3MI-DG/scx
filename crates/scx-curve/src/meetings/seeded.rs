@@ -685,6 +685,27 @@ fn split_in_three(x: Extent1d) -> [Option<Extent1d>; 3] {
     ]
 }
 
+/// The pieces the pin's coincidence check cuts `curve` over `over` into before it drops their
+/// ends on the other curve: `over` cut in three ([`split_in_three`]) while a piece is closed
+/// or turns half a turn or more ([`split_needed`] at `tol`), in order. `None` past the pin's
+/// deepest split ([`MAX_COINCIDENCE_DEPTH`]), where the pin refuses the call.
+pub(super) fn coincidence_pieces(curve: &Curve, over: Extent1d, tol: f64) -> Option<Vec<Extent1d>> {
+    let mut out = Vec::new();
+    let mut stack = vec![(over, 0_usize)];
+    while let Some((piece, depth)) = stack.pop() {
+        if depth > MAX_COINCIDENCE_DEPTH {
+            return None;
+        }
+        match split_in_three(piece) {
+            [Some(a), Some(b), Some(c)] if split_needed(curve, piece, tol) => {
+                stack.extend([(c, depth + 1), (b, depth + 1), (a, depth + 1)]);
+            }
+            _ => out.push(piece),
+        }
+    }
+    Some(out)
+}
+
 /// The ranges the general solve looks over once the coincident `ranges` are taken off their
 /// ends (the pin's interval trim after its coincidence check); `None` where a range holds all
 /// of either curve's range. The pin trims its first interval where a range ends its second

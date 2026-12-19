@@ -140414,3 +140414,25 @@ refused every semi-angle at or under 1e-12 (`ConeShape`), so the whole solid was
   the one join's gap 4 sin(psi / 2) = 1e-3 (within 0.01), every face point 2 from the sheet within
   sqrt(4 + gap^2) - 2 = 2.5e-7 (a face carried to the kept edge), Full check clean.
 - sampled: none. retries: none. slow-downs: none added (the same stitch, its open reaches widened to `aim`).
+
+## PF5853 as built (12-19, area-sides-overlap-1): sides that meet at both ends are no overlap
+
+- Cause: since PF5800 the Sample march of two_cylinders rb = RA (PF5739) halves its steps toward each vanishing end,
+  so each blend face's V sides (its rails, which meet at both tangent points and part there at a slope of about the
+  radius) end in knot spans about 1.2e-4 long. Health test 6 compared the sides span by span at the section tolerance
+  (2e-5) unless they met at one corner only, and each end span lies wholly within 2e-5 of the other rail: SidesOverlap
+  on both blend faces, set or not by where the march put its knots. The flag was false: the rails meet only at the
+  tangent points, and the pin's `assert_test_surface6` (`global_coincidence_checker`) on scx's exact sides finds no
+  solution and passes.
+- Change (`scx_surface::health::base::sides_overlap`): the pin's range. Each side is cut in three while a piece is
+  closed or turns half a turn or more (`Curve::coincidence_pieces`, the pin's `is_split_needed`/`split_in_three` as
+  already ported for the sampled arm of `MeetingsSeeded`), and two pieces overlap where the drops of their own ends
+  bound a run proved together at the section tolerance. Beyond the pin (the PF2121 ruling), span-by-span comparison
+  stays, at the length resolution only, for every pair of sides (it was only for sides meeting at one corner).
+  `Curve::ends_bound_a_run` had no other caller and is removed.
+- Tests: `sides_meeting_at_both_ends_and_parting_between_do_not_overlap_but_coinciding_ones_do` (scx-surface health:
+  a lens of slope 1/20 and two half circles 1/20 rad apart, end spans 1e-4, each end span proved within 2e-5, no
+  flaw; control: sides meeting at both ends that coincide over a quarter, flagged). Existing test 6 tests unchanged.
+- sampled: none new (health stays `Sampled { SurfaceHealth }`). retries: none. slow-downs: not measured (one
+  proved_overlap per pair of pin pieces, at most a few, before the span pass). pin-shape: none. forgone: none.
+  splits: none (the rule no longer depends on how many corners the sides share). solidcore bugs: none.
