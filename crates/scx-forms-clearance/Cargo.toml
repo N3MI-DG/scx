@@ -1,0 +1,20 @@
+# Written for solidcorex.
+[package]
+name = "scx-forms-clearance"
+description = "solidcorex: proving a Forms limit surface clear of a body (Forms Pull): the body's faces as a tree of certified pieces, planes between hulls and the round faces' closed-form hulls"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Above scx-forms and scx-bodyq (PF5753): scx-bodyq stays free of forms knowledge and
+# scx-forms free of the Brep.
+[dependencies]
+scx-num = { path = "../scx-num" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
+scx-surface = { path = "../scx-surface" }
+
+[lints]
+workspace = true

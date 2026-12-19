@@ -139684,3 +139684,29 @@ One wall-foot setting for rounds and chamfers (Brett D69; design coord notes/wal
   `min_distance` (the same work): not measured. pin-shape: the per-point result vector is the pin's. forgone: none.
   splits: none. solidcore bugs: none (the overflow/underflow bound was the pin's own, fixed in #32523; scx had it
   too and now has the fix).
+
+## PF5753 slice 4 as built (12-19, area-forms-pull-4): the clearance crate, planes between hulls and round faces (#32523)
+
+- New crate `scx-forms-clearance` (layers: above `scx-bodyq`, so above `scx-forms` too), as the coordinator ruled for
+  slices 4-5: `scx-bodyq` stays free of forms knowledge and `scx-forms` free of the Brep.
+- `separate`: the pin's `form_clearance::separate`, whole. `gap` (a direction's gap between two point sets, a lower
+  bound of their hulls' distance over `|u|`) and `between` (Gilbert, Johnson and Keerthi's search for a good
+  direction, the pin's 24 steps and 1e-9 relative stop), with `least`, `Simplex`, `on_segment`, `on_triangle`,
+  `nearer`, `nearest`.
+- `round`: the pin's `form_clearance::round`, whole. `Round` (sphere, frustum, torus) `of` an scx `Surface` (a
+  cylinder is the pin's cone of no slope, through one `Round::frustum`; planes, NURBS and procedural surfaces have
+  none), `reach` (the closed-form support with its rounding) and `nearest` (from outside). `patch` builds the clamped
+  Bézier `NurbsSurface` of homogeneous controls, so `nearest` (Newton on the patch, first-order matrix where the full
+  one has no minimum) and `nearest_on` (parabola steps along a curve in the unit square) read
+  `NurbsSurface::jet::<2>`; the pin's evaluator takes degrees 1 to 16 only and its parameters swapped, scx's takes
+  any degree. `patch` is `None` for controls the surface refuses (a weight not positive, a value not finite).
+- Tests: the pin's 2 (`separate::tests`) and 4 (`round::tests`). `the_rounds_of_kernel_surfaces_enclose_them` takes
+  the face points from the closed forms of the pin's cylinder, cone and torus (not the surface's own evaluation), and
+  `the_nearest_point_of_a_patch_is_found` checks a degree-17 patch's foot where the pin asserts its evaluator has none.
+- Not yet: `target` (the faces as a tree of certified pieces). Its piece source is the pin's `pieces_about` (every
+  face's NURBS form over its uv box, analytic kinds included, translated about the origin with the form's error):
+  scx has the certified extraction (`scx_nurbs_surface::bezier::patches`) and the analytic images (`Surface::to_nurbs`,
+  same uv), not yet the pieces with the form's error; see the hand-off.
+- sampled: none (both modules prove nothing themselves: a direction's gap is proved by the caller's slack, the feet
+  only guide). retries: none. slow-downs: none (new code no op calls yet).
+- pin-shape: the GJK search and the Newton foot are the pin's.
