@@ -208,6 +208,21 @@ pub enum BodyqRefusal {
         /// The part of the query: `faces`, `points`, `lines`, `reach` or `front`.
         part: &'static str,
     },
+    /// A joint meeting that names a sheet past those given ([`joint_lines`](crate::joint_lines),
+    /// #24556).
+    NoSheet {
+        /// The meeting, an index into those given.
+        meeting: usize,
+    },
+    /// A sheet whose outline crosses a joint line an odd number of times, so no stretch of
+    /// the line is read as inside it ([`joint_lines`](crate::joint_lines), #24556).
+    OddCrossings {
+        /// The sheet, an index into those given.
+        sheet: usize,
+    },
+    /// A direction across a round wall that runs along its axis within coincidence, so no
+    /// direction round the axis follows ([`wall_steps`](crate::wall_steps), #21904).
+    AlongAxis,
 }
 
 /// What this method does not answer yet.
@@ -414,6 +429,9 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::IsoCount { .. }) => "iso_count",
             Self::Refused(BodyqRefusal::NoExtent { .. }) => "no_extent",
             Self::Refused(BodyqRefusal::WallQuery { .. }) => "wall_query",
+            Self::Refused(BodyqRefusal::NoSheet { .. }) => "no_sheet",
+            Self::Refused(BodyqRefusal::OddCrossings { .. }) => "odd_crossings",
+            Self::Refused(BodyqRefusal::AlongAxis) => "along_axis",
             Self::Unsupported(BodyqUnsupported::ExtentUndecided { .. }) => "extent_undecided",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
@@ -624,6 +642,16 @@ impl fmt::Display for BodyqError {
             Self::Refused(BodyqRefusal::WallQuery { part }) => {
                 write!(f, "the wall scan's `{part}` is outside what the scan takes")
             }
+            Self::Refused(BodyqRefusal::NoSheet { meeting }) => {
+                write!(f, "joint meeting {meeting} names a sheet past those given")
+            }
+            Self::Refused(BodyqRefusal::OddCrossings { sheet }) => write!(
+                f,
+                "sheet {sheet}'s outline crosses the joint line an odd number of times"
+            ),
+            Self::Refused(BodyqRefusal::AlongAxis) => {
+                f.write_str("the direction across the wall runs along its axis")
+            }
             Self::Unsupported(BodyqUnsupported::ExtentUndecided { face }) => {
                 write!(
                     f,
@@ -749,7 +777,10 @@ impl scx_brep::Located for BodyqRefusal {
             | Self::PickNone { .. }
             | Self::PickAmbiguous { .. }
             | Self::IsoCount { .. }
-            | Self::WallQuery { .. } => Vec::new(),
+            | Self::WallQuery { .. }
+            | Self::NoSheet { .. }
+            | Self::OddCrossings { .. }
+            | Self::AlongAxis => Vec::new(),
         }
     }
 }

@@ -138961,3 +138961,130 @@ live through `offset_bound`.
 - Not equal yet: t2's stopped-end cubic `(0,0) (0,0) (10,0) (10,.005)`: Prove heals (cuts `0.99841`, `0.99920`); Sample cuts the same places but its own check fails the stopped start (`t = 0`) on every piece, `StillFails` (the pin refuses this sheet too). The sampled arm reads the planar stopped end's stretch certificate from `s` where the pin's `stretch_clears(s)` and the certified arm read `2 s`, and with that fixed its minimiser misses the end's least (`3.75e-6` at `t = 1`, which the pin reports), so the check would pass a failing curve: follow-up row asked.
 - Tests: scx-curve `shape_check::tests::a_run_end_a_turn_reaches_is_listed`; scx-repair `cusps::the_heal_cuts_the_same_places_in_both_modes` (t2's three cases, pieces and success per mode), `a_sharp_end_is_split_off`, `a_3d_cusp_within_tolerance_heals`, `a_foldback_hook_past_import_accuracy_splits` (both modes, same intervals), `a_vertical_control_pair_is_decided` (the certified places in both modes).
 - sampled: no new site (the selection reads the certified arm; the final check is the caller's mode). retries: none. slow-downs: under Sample, one certified test 14 reading of each edge the sampled minimiser failed (the certified check's cost on that edge), and one enclosed radius reading per inner run end of each item; not measured (no corpus case reaches the heal; the item's split plan and certify run the full check on its pieces). pin-shape: none. splits: none.
+## PF4932 as built (2026-12-19): midsurface joint lines, planes angle, wall steps
+
+- **Ported (whole).** pin `surface::mid_joint::{joint_lines, read_sheet, piece, same_walls, WallOn, planes_angle}`
+  (#24556) -> `scx_bodyq::mid_joint::{joint_lines, planes_angle}` with `SheetOnPlane`, `SheetsMeeting` (the pin's
+  `Meeting`; scx's `Meeting` is `planes_meeting`'s answer), `JointLine`, `WallsMeet`, `PlanesAngle`; pin
+  `surface::face_pair_cylinder::wall_steps` (#21904) -> `scx_bodyq::face_pair::wall_steps`. The ops wrappers are the
+  same functions (no `run`, no copy). `direction` is `reach::unit3`; `joint_lines_counts` is not needed (no caps).
+- **Idiom.** The pin's half degree and zone tolerance are the caller's `Near` (coincidence over reach; 01 §4.2):
+  `zone` = coincidence, `sine` = coincidence / reach; `square` = the normals' cosine over the reach within
+  coincidence. `MAX_SHEETS` / `MAX_CORNERS` go; the kernel's cancel token polls become the caller's `Stop` at the
+  same places (each sheet and meeting checked, each line, each stretch). Typed refusals: `NoSheet { meeting }`,
+  `OddCrossings { sheet }`, `Corners`, `NotFinite`, `NoDirection`; `wall_steps`' billionth (`UNIT_MIN`) is the
+  caller's coincidence, refused as `AlongAxis`. A meeting naming one sheet twice reads it once (the pin refused
+  more names than sheets).
+- **Tests.** tests/mid_joint.rs carries every pin test of `joint_lines`, `planes_angle` and `wall_steps`; those that
+  turned on the half degree read at `half_degree()` (the document's coincidence over the reach whose angle is that
+  sine) and again at the sheets' own reach. Not portable: the pin's `CancelToken::after_polls(7)` (scx's `Stop` has
+  no poll counter; the stop-before-the-call cases are ported) and the cap cases (no caps).
+- sampled: none (no sampled site; both are closed-form readings). retries: none. slow-downs: none (new API; the
+  matching of meetings to lines is the pin's quadratic). pin-shape: none. splits: none.
+- **Review fix (12-19, area-mid-joints-2, t2 1218zzBD).** `square` keeps the reach reading (the transverse miss
+  over the reach within coincidence); its limit is documented: over a reach no longer than the coincidence every pair
+  of planes is square. `joint_lines`: a new line is read from its point halfway along the stretch its sheets reach
+  (not the meeting's anchor); after snapping, an edge or stretch inside a sheet covers `[lo, hi]` when
+  `min <= lo && hi <= max` (not the midpoint strictly inside); a stretch continues the last only when it starts on the
+  cut the last ended on (not within the zone of it); sheet ids are deduplicated before the corner scan. The pin's
+  midpoint and zone-add are a pin bug (docs/12 `joint-lines-far-anchor-rounding`, pin-probed). `wall_steps`: the part
+  off the axis is `unit axis x across` read directly (normalising `across` first made the decision depend on its
+  axial part), `across` and the coincidence halved together past `f64::MAX / 2` and the length compared scaled, so
+  nothing overflows; a negative coincidence is refused (`NotPositive`, as `Near::new`), zero stays valid. Tests: t2's
+  three reproducers (anchor -2^36 reach 1, floor and two ribs reach 4, unit squares anchor -2^52), the two far-along
+  cases with the origin fix in place, the square limit, the h 0/10/20/100 table at pred/eq/succ of c, the
+  (MAX, MAX, c/2) oblique case and a 4c control, negative and zero coincidence. sampled: none. retries: none.
+  slow-downs: none (one sort and dedup of each meeting's ids). splits: none.
+
+### PF4932 second review fix (12-19, area-mid-joints-3, t2 1218zzBL)
+
+- `joint_lines`: the line keeps its first meeting's point (line identity and the drift test stay in doubles), but every
+  distance along it is an exact `scx_num::expansion::Expansion`: corners and crossings projected exactly, a corner's
+  distance off the line and its side compared exactly with the coincidence, cuts sorted, merged and snapped exactly,
+  stretches covered and joined by exact comparison, and the ends formed exactly and rounded once. The halfway origin
+  of the first review fix is gone: one origin cannot serve a short joint at 0 and another at 2^40 (t2: the first
+  meeting decided whether the short corner was kept). Nothing is left unresolved: the comparisons are exact for the
+  rounded unit direction and the corners as given, so no uncertainty is reported.
+- `wall_steps`: `axis x across` from the vectors as given, exactly, and `|axis x across| > coincidence |axis|` compared
+  squared and exactly; the direction is each component over the largest (exact comparison, quotients read once), made
+  unit. An `across` along the axis (a multiple of it) has no step at any coincidence; no absolute epsilon.
+- Tests: `a_short_corner_and_one_far_along_the_same_line_are_both_kept_in_any_order` (t2's four sheets, both orders and
+  one meeting, line anchored at 0 and at 2^40), `an_across_along_the_axis_has_no_step_round_it_and_a_small_part_off_it_has`
+  (axis (1,3,7): across equal at coincidence 0, 2^40 times at 1e-5, a 2^-40 perpendicular part each side of its
+  threshold, 2^40 (1,3,7) + 2^-10 (7,0,-1) at 1e-5); the MAX controls kept.
+- sampled: none. retries: none. slow-downs: exact sums per corner distance and per wall step (`// perf:` at
+  `exact_along`; a few short allocations each); not measured against the pin (no pin case reaches a far line).
+  splits: none.
+
+
+### PF4932 third review fix (12-19, area-mid-joints-4, t2 1218zzBZ)
+
+- `joint_lines`, ends: a line's places are `(p - o) . D` with `D` the first meeting's vector as given (not its rounded
+  unit), and an end is rebuilt as `(o (D . D) + D T) / (D . D)`, formed exactly and divided once. Taking the rounded
+  unit's `D . D` as one moved both ends of a corner by 1.9e-4 when the line's point moved to 2^40 along it. The
+  off-line test is `|(p - o) x D|^2 <= zone^2 (D . D)`; a side is `(p - o) . (normal x D)`, zero when its square is
+  within `zone^2 |normal x D|^2`, every factor from the vectors as given.
+- `joint_lines`, crossings: where an edge crosses the line its place is kept as the fraction
+  `(ha tb - hb ta) / (ha - hb)` with a positive denominator (`Along`); places are sorted, snapped and compared for
+  coverage and joins by cross multiplication, cuts merged when `gap^2 <= zone^2 (D . D) dens^2`, and the end point
+  divides once. The fraction rounded before it was multiplied by the edge's span put a crossing at 0, read from corners
+  3 * 2^40 apart, at -2^-14 one way round and +2^-13 the other (past a 2^-16 rib: the tee was lost).
+- Tests: `moving_a_line_point_along_the_line_moves_no_end` (t2's floor and wall through the origin, the line along
+  (1,1,0) and its rounded unit, through (0,0,0) and (2^40,2^40,0): ends exactly (0,0,0), (1,1,0)),
+  `a_floor_crossing_the_line_far_from_its_corners_keeps_a_short_tee_either_way_round` (t2's rib 0..2^-16 on the floor
+  (-B,-B), (2B,2B), (3B,2B), (3B,-B), both corner orders, anchors 0 and B: one tee, ends exactly).
+- sampled: none. retries: none. slow-downs: a crossing is now a fraction, so comparing two places multiplies
+  expansions of degree up to 5 by ones of degree up to 3, and the merge test squares them (`// perf:` at `ExactLine`);
+  not measured against the pin (no pin case reaches a far line). splits: none.
+
+### PF4932 fourth review fix (12-19, area-mid-joints-5, t2 1218zzCI)
+
+- `joint_lines`, sheet admission (`read_sheet`): the line lies in a sheet's plane when
+  `((o - P) . N)^2 <= zone^2 (N . N)` and `(N . D)^2 reach^2 <= zone^2 (N . N) (D . D)`, with `N` the plane's normal and
+  `D` the line's vector as given, `o - P` formed exactly (`ExactLine::in_plane`). Read from the rounded unit normal, a
+  line through (2^40, 2^40, 0) along (h, h, 0) was 2.1e-5 off a diagonal wall it lies in exactly, and a line along
+  (c, c, c) through the origin tilted out of a plane with the normal (1, 4, -5) over a reach of 2^41: both corners lost.
+- `joint_lines`, meetings on one line (`ExactLine::holds_line`): a meeting `(o, d)` joins a line `(p, D)` when
+  `|d x D|^2 reach^2 <= zone^2 (d . d) (D . D)` and, at the least and greatest place `T` of `(c - o) . d` over its
+  sheets' corners and zero (the pin's anchor and both extrema), `|U x D|^2 <= zone^2 s^2 (D . D)` with `s = d . d` and
+  `U = (o - p) s + d T`, all exact. Rebuilding the reach's ends from the rounded unit put the identical line far out
+  (through (3 * 2^40, 4 * 2^40, 0)) off itself, so one meeting [0, 1, 2] was a tee and [0, 1] + [0, 2] two corners on
+  the same stretch, and [0, 1] twice two corners. The diverging-ribs control
+  (`two_ribs_a_fraction_of_a_degree_apart_through_one_point_are_two_joints`) is unchanged.
+- Tests: `a_line_far_from_the_origin_lies_in_a_diagonal_wall_exactly` (anchors 0 and 2^40),
+  `a_line_square_to_both_normals_exactly_lies_in_both_planes_over_a_long_reach`,
+  `one_meeting_split_in_two_or_repeated_reads_the_same_joint` (five meeting lists, anchors (3B, 4B, 0) and the origin).
+- Pin (bbb1e5b47b probe): the diagonal wall: corner at a = 0 (far end 0.9999999999999998), none at 2^40; the
+  (c, c, c) walls: refused, odd crossings; the split meeting: no joint line for any list or anchor (the wall's plane
+  point is far out, and the rounded unit normal puts the line off it). docs/12 `joint-lines-far-anchor-rounding` (f)-(h).
+- sampled: none. retries: none. slow-downs: each sheet named on a line is admitted by exact products of degree up to
+  6, and each meeting is checked against each line before it with exact places of its corners (`// perf:` at
+  `ExactLine`); not measured (no pin case reaches it). splits: none.
+
+### PF4932 fifth review fix (12-19, area-mid-joints-6, t2 1218zzCS)
+
+- `joint_lines`, wall grouping (`WallOn::holds`, called by `piece` and `same_walls`): a wall keeps its first sheet's
+  normal `N` as given beside its unit normal. A sheet's plane `(Q, M)` is the wall's `(P, N)` when
+  `((Q - P) . N)^2 <= zone^2 (N . N)` and `|N x M|^2 reach^2 <= zone^2 (N . N) (M . M)`, all exact (`Expansion`). Read
+  along the rounded unit normal, the plane point (2^40, 2^40, 0) of one exactly coplanar half of a diagonal wall was
+  off the other half's plane: [0, 1, 2] a star, [1, 2] a corner. The one-to-one matching in `same_walls` and the side
+  sense (unit normal) are unchanged. `Tol.sine` is gone (no user left).
+- Test: `two_exactly_coplanar_halves_of_a_wall_one_placed_far_away_are_one_wall` (a = 0 and 2^40, reaches 20 and 2^41).
+- Pin (bbb1e5b47b probe): a = 0 Tee and none; a = 2^40 Star and Corner (the same doubles test). docs/12
+  `joint-lines-far-anchor-rounding` (i).
+- sampled: none. retries: none. slow-downs: exact products of degree up to 6 per sheet and wall compared on a stretch
+  (`// perf:` at `WallOn::holds`); not measured (no pin or corpus case reaches it). splits: none.
+
+### PF4932 sixth review fix (12-19, area-mid-joints-7, t2 1218zzDG)
+
+- `read_sheet`, the polygon's turn: `D = sum N . ((Pi - P0) x (Pi+1 - P0))` accumulated exactly (`Expansion`) from
+  exact differences with the plane normal `N` as given; no sense when `D^2 <= zone^4 (N . N)`; the sense is `D`'s sign.
+  In doubles, a 2^40-long sliver of altitude 2^-13 summed to 0 when read from O or R first and lost its corner.
+- `read_sheet`, an edge on the line: counted when `U . U > zone^2` exactly, `U = exact_offset(b, a)`, equality
+  excluded; the rounded length of a squared length 1 + 2^-56 was the zone 1 and dropped the edge.
+- Tests: `a_long_thin_sheet_turns_the_same_way_from_whichever_corner_it_is_read` (three orders; A on O-R none),
+  `an_edge_on_the_line_strictly_longer_than_the_zone_is_a_joint` (d = 0 none, 2^-20 and 2^-28 a corner).
+- Pin (bbb1e5b47b probe): the sliver O,R,A and R,A,O none, A,O,R a Corner; the edge at the pin's 1e-5 zone d = 2^-28
+  none. docs/12 `joint-lines-far-anchor-rounding` (j), (k).
+- sampled: none. retries: none. slow-downs: per sheet, exact sums of degree-3 products over its corners (`// perf:`
+  at the turn); not measured (no pin or corpus case reaches it). splits: none.
