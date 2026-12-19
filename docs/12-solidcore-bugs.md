@@ -5037,3 +5037,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Why scx's is the one to keep: a user who chamfers a turned part and shells it expects the inner chamfer wall to be a cone (it is, exactly); an analytic face keeps exact measurement, cheaper evaluation and exact STEP export, and the spline adds nothing (the solids agree to 1e-9).
 - Evidence: scx-offset `torus_shell::a_chamfered_valley_shelled_keeps_its_wall_a_cone`, `cone_offset_wall::a_frustum_shelled_keeps_its_wall_a_cone`; pin probe `solidcore_ops::shell` on the same plain values.
 - Seen: pin a04dce878a.
+
+### `local-events-closure-past-the-doubles`
+
+**Weaker answer, not a wrong one (row PF5831): solidcore's `local_events` proves that a face's edges vanish together by exact products of their lengths' coefficients; where a product leaves the doubles' range it cannot prove it and names the face's closure `Ambiguous` (counted as an event). scx's expansions have unbounded exponents, so the same proof goes through.**
+- Input: the 10 x 10 x 15 box, its top moved by (0, 0, -1e308).
+- Truth: the four vertical edges reach zero length together at t = 15 / 1e308 = 1.5e-307 (each is 15 - 1e308 t), so each side closes to an edge there, exactly.
+- solidcore (pin 6b3886e7c2, its own test `local_events_refuses_hostile_motion`): the four edge events `Exact`, the four sides' `FaceToEdge` events `Ambiguous`, all enclosing 1.5e-307.
+- scx (PF5831): the same eight events, all `Exact`.
+- Evidence: scx-local `tests/local_events.rs::local_events_refuses_hostile_motion`.
+- Seen: pin 6b3886e7c2.
