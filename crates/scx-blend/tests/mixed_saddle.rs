@@ -14,7 +14,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, Blended, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -223,10 +223,21 @@ fn blended_named(body: &Brep, asks: &[BlendAsk], name: &str) -> (Brep, Vec<EdgeI
 /// same centre and radius); returns how many there are.
 fn spheres_as_defined(body: &Brep, asks: &[BlendAsk], name: &str) -> usize {
     let out = with_cx(|cx| blend(body, asks, cx)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    made_spheres_as_defined(&out, name)
+}
+
+/// [`spheres_as_defined`] on a result: a made sphere face's record is that sphere (centre and
+/// radius to 1e-9), and a record that is a sphere makes a sphere face (review 1218zzBV).
+fn made_spheres_as_defined(out: &Blended, name: &str) -> usize {
     let mut n = 0;
     for m in &out.made {
-        let Some(Surface::Sphere(face)) = out.done.body.face(m.face()).map(|f| f.surface().clone())
-        else {
+        let face = out.done.body.face(m.face()).map(|f| f.surface().clone());
+        let Some(Surface::Sphere(face)) = face else {
+            assert!(
+                !matches!(m.blend().exact(), Some(ExactRound::Sphere(_))),
+                "{name}: face {:?} is {face:?}, defined as a sphere",
+                m.face()
+            );
             continue;
         };
         let Some(ExactRound::Sphere(def)) = m.blend().exact() else {
@@ -891,20 +902,21 @@ fn thin_block_corner_rounded_past_its_thickness() {
     );
 }
 
-/// Row `PF5630` review 1218zzBG (t2): a solid frustum's top rim (radius 5 at the floor, 3.5 at
-/// the top, 3 high) rounded `r = (3.5 + d)(0.5 + sqrt 1.25)`, whose plane setback is `3.5 + d`:
-/// the round's foot on the top crosses the axis by `d`. Within the tolerance of the axis
-/// (`d = +-4.99e-6`) and past it (`+5.01e-6`) it is refused: its feet are on a plane and a cone,
-/// no ball fixed on the axis, and a foot moved onto the axis would make a sphere face its
-/// definition is not (the fixed ball is only the coaxial cylinder's as wide as the ball,
-/// [`thin_block_corner_rounded_past_its_thickness`]). The pin (`ca90a33b45`) refuses `+4.99e-6`
-/// and `+5.01e-6` (`Fillet Surface Computation Failure`) and builds `-4.99e-6`, the top's
-/// sub-resolution disc gone (2 faces, `131.846689078139`); that and `-5.01e-6` (which scx builds,
-/// a sphere face whose definition is a spindle) are a row of their own.
+/// Row `PF5630` reviews 1218zzBG and 1218zzBV (t2): a solid frustum's top rim (radius 5 at the
+/// floor, 3.5 at the top, 3 high) rounded `r = (3.5 + d)(0.5 + sqrt 1.25)`, whose plane setback is
+/// `3.5 + d`: the round's foot on the top crosses the axis by `d`. Its feet are on a plane and a
+/// cone, no ball fixed on the axis (the fixed ball is only the coaxial cylinder's as wide as the
+/// ball, [`thin_block_corner_rounded_past_its_thickness`]), so its face is never a sphere its
+/// definition is not. Short of the axis (`d = +4.99e-6`, `+5.01e-6`) the pin (`ca90a33b45`)
+/// refuses (`Fillet Surface Computation Failure`), and so does scx. Past it the pin builds
+/// (`-4.99e-6`: the top's sub-resolution disc gone, 2 faces, `131.846689078139`; `-5.01e-6`:
+/// `131.846689505604`; `-7e-6`); scx refuses these today (row PF5694 builds them), and whatever
+/// it builds there must have each made face agree with its definition (a sphere face only for a
+/// sphere record of that centre and radius).
 #[test]
-fn a_frustum_rim_rounded_to_its_axis_is_refused() {
+fn a_frustum_rim_rounded_to_its_axis_names_no_sphere_it_does_not_define() {
     let doc = Document::default();
-    for d in [4.99e-6, -4.99e-6, 5.01e-6] {
+    for d in [4.99e-6, 5.01e-6, -4.99e-6, -5.01e-6, -7e-6] {
         let r = (3.5 + d) * (0.5 + 1.25_f64.sqrt());
         let b = made::cone(&Frame::WORLD, [mm(5.0), mm(3.5)], mm(3.0), &doc)
             .unwrap()
@@ -920,7 +932,10 @@ fn a_frustum_rim_rounded_to_its_axis_is_refused() {
             })
             .map(scx_brep::Edge::id)
             .expect("the top rim");
-        let got = with_cx(|cx| blend(&b, &[ask(rim, r)], cx));
-        assert!(got.is_err(), "d {d:e}: built, want refused");
+        // short of the axis refused as the pin; past it a refusal is today's gap (PF5694)
+        if let Ok(out) = with_cx(|cx| blend(&b, &[ask(rim, r)], cx)) {
+            assert!(d < 0.0, "d {d:e}: built, the pin refuses");
+            made_spheres_as_defined(&out, &format!("frustum d {d:e}"));
+        }
     }
 }

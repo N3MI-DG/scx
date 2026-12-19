@@ -138783,9 +138783,18 @@ Pin #30288: a loop's area and centre are summed about its first point when it li
   Then the plane foot and centre are moved onto the axis (by at most that) and the plane's rail is the pole; and the
   built definition must be `ExactRound::Sphere` of that centre and radius, else Section (a section with no
   definition built here, a traced chain, is refused in the band). Chords and other support pairs stay refused.
-  Tests: `mixed_saddle::a_frustum_rim_rounded_to_its_axis_is_refused` (d = +4.99e-6, -4.99e-6, +5.01e-6), and
+  Tests: `mixed_saddle::a_frustum_rim_rounded_to_its_axis_is_refused` (d = +4.99e-6, -4.99e-6, +5.01e-6; renamed by fix 2), and
   `thin_block_corner_rounded_past_its_thickness` now checks every made sphere face is the sphere its record defines
   (one per corner, four for the eight edges). Pin `ca90a33b45` on the frustum: refuses +4.99e-6, 0, +5.01e-6
   (BlendFailed 1001, Fillet Surface Computation Failure); builds -4.99e-6 (`[2, 2, 2]`, 131.846689078139) and -5.01e-6
   (131.846689505604): the -4.99e-6 gap and scx's -5.01e-6 sphere face defined as a spindle are a separate row.
   retries: none. slow-downs: none (a few comparisons on refused/target turned sections). splits: none.
+- Review fix 2 (12-19, area-turned-sphere-3, t2 1218zzBV): step 3 admitted a sphere face for every circular
+  section, so past the band (`d = -5.01e-6`, `-7e-6`) the frustum built a sphere face whose definition was
+  `ExactRound::Spindle` (the base refused NoRound). `turned_region` now keeps its torus and chord selections and takes a
+  sphere face only when the round's definition is `ExactRound::Sphere` whose centre and radius agree with the face's to
+  `1e-12` times the section radius (the fixed ball); else NoRound, as the base. Test renamed
+  `mixed_saddle::a_frustum_rim_rounded_to_its_axis_names_no_sphere_it_does_not_define`: +4.99e-6 and +5.01e-6 refused
+  (pin refuses); -4.99e-6, -5.01e-6, -7e-6 (pin builds; scx refuses today, row PF5694) may build only with each made
+  face agreeing with its definition (a sphere face only for a sphere record, and a sphere record only on a sphere face).
+  retries: none. slow-downs: none. splits: none.

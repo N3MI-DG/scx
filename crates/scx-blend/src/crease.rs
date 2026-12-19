@@ -7426,9 +7426,9 @@ fn turned_region(
     if let Some(p) = foot {
         w_body = less_foot(w_body, p, cx)?;
     }
-    // the round's face: the torus (the sphere where the ball's centre is on the axis, row
-    // PF5630; or the chord's cone, plane or cylinder) through the feet and the section's
-    // middle, each taken at another angle
+    // the round's face: the torus (the fixed ball's sphere, row PF5630; or the chord's cone,
+    // plane or cylinder) through the feet and the section's middle, each taken at another
+    // angle
     let middle = match r.circle {
         Some((c, rad)) => {
             let m = unit((fa + fb) * 0.5 - c).unwrap_or(fa);
@@ -7438,17 +7438,26 @@ fn turned_region(
     };
     let samples =
         [(fa, 0.3), (middle, 0.5), (fb, 0.7)].map(|(f, s)| t.centre + t.turn(w + f, s * t.sweep));
+    // a sphere only for the fixed ball (row PF5630, review 1218zzBV): the round's definition is
+    // that same sphere, centre and radius to the precision `fixed_ball` snaps to; any other
+    // circular section's face is its torus, so the face and its record are one analytic class
+    let ball = |s: &Surface| match (s, r.blend.as_ref().and_then(Blend::exact), r.circle) {
+        (Surface::Sphere(sp), Some(ExactRound::Sphere(def)), Some((_, rad))) => {
+            let exact = 1e-12 * rad;
+            (sp.frame().origin() - def.frame().origin()).length() <= exact
+                && (sp.radius().mm() - def.radius().mm()).abs() <= exact
+        }
+        _ => false,
+    };
     let mut round = None;
     for f in w_body.faces() {
         let s = f.surface();
-        let kind = matches!(
-            (s, r.circle),
-            (Surface::Torus(_) | Surface::Sphere(_), Some(_))
-                | (
-                    Surface::Cone(_) | Surface::Plane(_) | Surface::Cylinder(_),
-                    None
-                )
-        );
+        let kind = match (s, r.circle) {
+            (Surface::Sphere(_), Some(_)) => ball(s),
+            (Surface::Torus(_), Some(_))
+            | (Surface::Cone(_) | Surface::Plane(_) | Surface::Cylinder(_), None) => true,
+            _ => false,
+        };
         if !kind {
             continue;
         }
