@@ -437,7 +437,8 @@ impl<const D: usize> NurbsSurface<D> {
     /// approached from outside is read at the other end from inside, so the piece the side
     /// picks is the one the period continues with. Elsewhere `(t, side)` as given.
     #[inline]
-    pub(crate) fn home(&self, axis: ParamAxis, t: f64, side: Approach) -> (f64, Approach) {
+    #[must_use]
+    pub fn home(&self, axis: ParamAxis, t: f64, side: Approach) -> (f64, Approach) {
         match self.period(axis) {
             None => (t, side),
             Some(p) => self.home_by(axis, p, t, side),
