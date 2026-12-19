@@ -1871,8 +1871,16 @@ fn pair<'n, 'b: 'n>(
         // the pads and the surfaces before anything is asked.
         // perf: one definition `axis_speeds` per such face (kept for its other pairs), and
         // the band proof's enclosures on the definition's formula in place of the net's, only
-        // on pairs whose bands the nets could not prove (row PF2461).
-        let by_definition = !shared.is_empty() && band::pads_leave_no_band(pads, allowed);
+        // on pairs whose bands the nets are predicted not to prove (row PF2461).
+        // The sharpest crease the pair shares as its edges' midpoint readings see it (`band`
+        // module doc, "Sharp creases"); a right angle where none is read. It predicts when the
+        // individual through-edge estimate consumes the allowance, to choose the surface the
+        // band proof reads: it discards nothing, and the proof still settles every cut.
+        let sharpest = shared
+            .iter()
+            .filter_map(|&e| crate::parting(body.edge(e)?, [ia, ib], zone))
+            .fold(FRAC_PI_2, f64::min);
+        let by_definition = !shared.is_empty() && band::pads_leave_no_band(pads, allowed, sharpest);
         let own_speeds = [(a, ea, pad_a), (b, eb, pad_b)].map(|(f, bx, pad)| {
             if by_definition && pad > 0.0 {
                 *speeds

@@ -688,7 +688,8 @@ fn a_tilted_profile_turns_and_grows_about_the_path_s_start() {
 /// fails: at the start for a twist, where `k` has shrunk for an end scale. A quarter turn at
 /// the same tilt keeps the bound and builds, Full clean, at the carried volume `36 cos(1.2)
 /// 40`. The bound is sufficient, not necessary: a tilt of 0.5 under four turns folds by the
-/// Jacobian at the square's corners and is refused, and 0.5 under two turns builds.
+/// Jacobian at the square's corners and is refused, and 0.5 under two turns builds, Full
+/// clean too (PF5874).
 #[test]
 fn a_tilted_profile_whose_laws_fold_it_is_refused() {
     let perpendicular = |twist, end_scale| shaped(Orientation::Perpendicular, twist, end_scale);
@@ -732,40 +733,12 @@ fn a_tilted_profile_whose_laws_fold_it_is_refused() {
             &up(40.0),
             &perpendicular(twist, 1.0),
         );
-        // The quarter turn is Full clean. Two turns at 0.5 lean neighbouring walls close to
-        // each other along the corners' paths: Full finds nothing, but may leave a pair of
-        // walls meeting at a start corner undecided (PF5874). Only those: walls 0 and 1 at
-        // the corner `(3, -3 cos t, -3 sin t)`, walls 1 and 2 at `(3, 3 cos t, 3 sin t)`, each
-        // unresolved over a region of at most 1e-4, each pair at most once.
-        let d = doc();
-        let mut plain = scx_brep::op::PlainCx::new();
-        let report = scx_check::check(&b, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
-        assert!(report.list.is_empty(), "{tilt}: {:?}", report.list);
-        assert_eq!(report.class, scx_check::Class::Solid);
-        let known = [
-            ((0, 1), p3(3.0, -3.0 * tilt.cos(), -3.0 * tilt.sin())),
-            ((1, 2), p3(3.0, 3.0 * tilt.cos(), 3.0 * tilt.sin())),
-        ];
-        let mut seen = Vec::new();
-        for u in &report.undecided {
-            let scx_check::Undecided::SsiRefused {
-                a,
-                b: other,
-                cause: scx_ssi::SsiError::Unresolved { at, size },
-            } = u
-            else {
-                panic!("{tilt}: {u:?}");
-            };
-            let pair = (a.index(), other.index());
-            let ok = tilt == 0.5
-                && !seen.contains(&pair)
-                && size.mm() <= 1e-4
-                && known
-                    .iter()
-                    .any(|&(p, corner)| p == pair && at.distance(corner) <= 1e-4);
-            assert!(ok, "{tilt}: {u:?}");
-            seen.push(pair);
-        }
+        // Both Full clean. Two turns at 0.5 lean neighbouring walls to each other at the
+        // corners `(3, -+3 cos t, -+3 sin t)`, which they leave 32 degrees apart: the bands
+        // there are proved on the walls' definitions (PF5874, `scx-check` band "Sharp
+        // creases"), where on their nets the pair was asked whole and left undecided at the
+        // start corner.
+        full(&b, &format!("tilt {tilt} twist {twist}"));
         near(
             measure(&b).volume,
             36.0 * tilt.cos() * 40.0,

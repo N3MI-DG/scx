@@ -140509,3 +140509,37 @@ t2 1218zzHP held round 2's bounded placement. `onto_knots` admits `1e-9` of the 
   lens, half circles and coincident-quarter control unchanged and green.
 - sampled: none new. retries: none. slow-downs: one polar box (six first derivatives, as the turn sum read) per
   split test, no more work. pin-shape: none. forgone: none. splits: none. solidcore bugs: none.
+
+## PF5874 as built (12-19, area-tilt-start-pairs-1): a sharp crease's pads leave a band no room
+- Cause: the 6 x 6 square tilted 0.5 under two turns up 40 (PF5849's fold test). Its walls, procedural nets padded
+  1.43e-6 and 1.44e-6 off their definitions, meet at two corners (edges 1 and 2, the profile's `x = 3` corners)
+  where the twist carries them forward 32 degrees apart (the other two corners: 82 degrees). Measured on the nets:
+  the images' link 4.0e-6 and a side's 2.6e-6, no count from 8 to 512 proved the band, so the pair was asked whole
+  and the intersector refused at the start corner (`SsiRefused` `Unresolved`, 9.67e-6). The pads' prediction
+  (`pads_leave_no_band`) was read at a right angle and left the bands on the nets.
+- Change (scx-check, no pin counterpart: the pin has no Full check): `band::pads_leave_no_band` reads the pair's
+  sharpest crease as its midpoint readings see it (`crate::parting` of its shared edges at their middles, as the
+  fold is), through `band::least_at` (`least_of` from a right angle up; below it the link's share `acc + acc'`
+  over `sin theta`, since `det = |tau| |alpha_perp| |beta_perp| sin theta` for the partials projected square to the
+  edge, so Cramer's individual estimate of `|s| |alpha|` is at least `e / sin theta`). Where it predicts no band,
+  the bands read the walls' definitions (PF2461's route, unchanged): link 1.8e-6, bands proved at 512 pieces, Full
+  clean.
+- What the estimate means (review 1218zzIE): it predicts when the individual through-edge estimate consumes the
+  allowance. It is not a proof that the nets cannot prove: a midpoint need not see a varying crease's sharpest
+  point, and the definition's leaving angle need not be the projected angle of the fitted partials about the
+  tangent the proof uses. It only chooses, up front, which surface the band proof reads; it discards no pair, and
+  the proof's enclosures still settle every cut. t2's two band-level counterexamples (planar nets along a straight
+  edge, eight pieces, allowance 1e-5): at 60 degrees, pads 1.55e-6 each (estimate 10.26e-6), the tie between the
+  depths proves the band through the edge; at 0.5635, pads 1.443e-6 and 1.427e-6 (estimate 13.60e-6), the edge
+  does not prove it but the images measured against each other (a link of 2.87e-6, not the 5.74e-6 assumed) do.
+  A definition's wider enclosures can still lose a net's proof on another pair; no end-to-end regression or false
+  clean result is known.
+- Tests: `sc_b16_sweep::a_tilted_profile_whose_laws_fold_it_is_refused` (both bodies Full clean, the PF5849
+  allowance for the two undecided pairs removed; volume `36 cos(t) 40` to 1e-8 unchanged);
+  `cross::band::tests::a_sharp_crease_leaves_the_pads_less_room` (`least_at` equals `least_of` from a right angle
+  up and adds `(a + b)(1 / sin theta - 1)` below; the walls' pads are predicted to leave a band at 82 degrees and
+  none at 32); `cross::band::tests::a_sharp_creases_pads_estimate_is_not_a_bound_on_the_nets` (t2's two
+  counterexamples).
+- sampled: none. retries: none. slow-downs: see the hand-back (the Full check of the body; the definition reading
+  runs only where the pads are predicted to leave no band at the crease). Follow-up (t2): skip the parting walk
+  when both pads are zero.
