@@ -773,9 +773,11 @@ struct Narrowing {
 /// bounded past the allowance. Each time the work since the search began has doubled, the
 /// largest bound left must be past the allowance by at most half what it was the last time,
 /// else the search ends [`Short::Precision`], as [`Narrowing`] ends a bracket that stopped
-/// narrowing. A bound that was infinite is no measure: a piece bounded so may still be cut
-/// to a finite bound (row PF5558), and the search goes on as before. A lower end past the allowance under a peak is read as its top pieces are
-/// cut, at a cost no more than the work that made them (t2 1218zz97: one cut); a gap that
+/// narrowing. A bound that was infinite is no measure while a piece bounded so may still be
+/// cut to a finite bound (row PF5558), and the search goes on as before; once a piece too
+/// narrow to cut is bounded by infinity, that is shown not to hold, and an excess still
+/// infinite has not halved. A lower end past the allowance under a peak is read as its top
+/// pieces are cut, at a cost no more than the work that made them (t2 1218zz97: one cut); a gap that
 /// runs at the allowance to rounding is not. There every piece's bound sits a few
 /// roundings over the allowance, and its points' lower ends a few under: a join's column
 /// on a curved wall held every bound 2.8e-17 over an allowance of 1.0000000107e-5 through
@@ -942,9 +944,15 @@ impl<F: Field> Search<F> {
                 match held_since {
                     None => *held_since = Some(Held { next, over }),
                     Some(h) if used >= h.next => {
-                        // an infinite bound (a piece still to be cut, row PF5558) is no
-                        // measure yet: only a finite one must have halved
-                        if h.over.is_finite() && over > 0.5 * h.over {
+                        // An infinite bound is no measure while a piece bounded so may yet
+                        // be cut to a finite bound (row PF5558): only a finite one must
+                        // have halved. Once a piece too narrow to cut is still bounded by
+                        // infinity, cutting is shown not to bound such pieces, and an
+                        // infinite excess is not closing in (the bar end turned's check:
+                        // a pcurve's pieces stayed unbounded through 134M units, where the
+                        // older `p.upper <= stuck` return ended at once).
+                        let measured = h.over.is_finite() || *stuck == f64::INFINITY;
+                        if measured && !(over.is_finite() && over <= 0.5 * h.over) {
                             return Err(undecided(Short::Precision));
                         }
                         *h = Held { next, over };

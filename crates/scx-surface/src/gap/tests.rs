@@ -5230,3 +5230,48 @@ fn a_held_search_cuts_pieces_bounded_by_infinity_until_their_bound_is_finite() {
     assert_eq!(t, 0.3125);
     assert_eq!(budget.used(), 11);
 }
+
+/// `d = 0` on `[1, 2]`, whose points' brackets have no upper end and whose pieces, however
+/// narrow, are bounded by infinity: cutting never bounds them (row PF5628, the bar end
+/// turned's pcurve check).
+struct NeverBounded;
+
+impl Field for NeverBounded {
+    type Mark = ();
+    fn at(&self, _: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        Ok((
+            Bracket {
+                lower: 0.0,
+                upper: f64::INFINITY,
+            },
+            (),
+        ))
+    }
+    fn over(&self, _: (f64, ()), _: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(f64::INFINITY)
+    }
+}
+
+/// Once a piece too narrow to cut is still bounded by infinity, a held search whose
+/// largest bound stays infinite is not closing in: it ends undecided at the next doubling
+/// of its work, where it cut on to the budget before.
+#[test]
+fn a_held_search_whose_pieces_stay_unbounded_when_too_narrow_to_cut_ends_undecided() {
+    let stop = Stop::new();
+    let mut budget = Budget::new(10_000_000);
+    let Err(GapError::Undecided { reached, why }) = search(
+        &NeverBounded,
+        &[1.0, 2.0],
+        Aim::Against(0.5),
+        &mut budget,
+        &stop,
+    ) else {
+        panic!("no piece is ever bounded");
+    };
+    assert_eq!(why, Short::Precision);
+    assert_eq!((reached.lower, reached.upper), (0.0, f64::INFINITY));
+    // the two ends, about 52 halvings of [1, 2] to a piece too narrow to cut, then cuts
+    // until the next doubling of the work (before: the whole budget, Exhausted)
+    assert_eq!(budget.used(), 64, "{} units", budget.used());
+}
