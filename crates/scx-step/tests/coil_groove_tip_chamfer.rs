@@ -10,11 +10,15 @@
 //!
 //! The truth (ruling D59): each rim's chamfer stands off both faces by its distance measured
 //! along each face's section curve, constant along the rim, and the two bevels meet at the
-//! first crossing past each tip (t2's review 1218zzET). The removal is 7.5126 at 0.3 and
-//! 0.2087 at 0.05; the pin tapers the setback along each rim (docs/12
-//! `coil-groove-rim-chamfer-tapered-setback`), removing 3.84 at 0.3 and 0.105 at 0.05, so the
-//! tolerances here reject its answer. scx refuses at a tip ("two rail ends are ... apart"):
-//! the tip corner's closure is owed on PF5768.
+//! first crossing past each tip (t2's review 1218zzET). The targets are estimates, not the
+//! closed volume: t2's leading removal (the integral of d^2 sin(alpha) / 2 over both rims) is
+//! 7.51271 at 0.3 and 0.208686 at 0.05, its curved estimate before the tips are trimmed 7.5230
+//! and 0.208744 (1218zzEX); the tip closure's own end effect is not in either, so the
+//! tolerances below leave room for it while still rejecting the pin. The pin tapers the
+//! setback along each rim (docs/12 `coil-groove-rim-chamfer-tapered-setback`), removing 3.84
+//! at 0.3 and 0.105 at 0.05. scx reaches the net side turn at each tip and refuses there (its
+//! mitre from the large net's side meeting is not traced): the tip corner's closure is owed on
+//! PF5768.
 
 #![allow(
     clippy::unwrap_used,
@@ -138,22 +142,24 @@ fn the_g1066_body_imports_as_solidcraft_wrote_it() {
 }
 
 #[test]
-#[ignore = "PF5768: the groove tip's corner does not close (two rail ends 5.11 mm apart)"]
+#[ignore = "PF5768: the groove tip's side turn does not close (its mitre is not traced)"]
 fn both_rims_chamfered_by_0_3_take_the_d59_volume() {
     let b = body();
     for edges in orders(&b) {
         let v = V0 - removal(&b, edges, 0.3);
+        // an estimate (V0 less t2's curved removal 7.5230 is 3977.8365), +- 0.1 for the tips
         assert!((v - 3977.85).abs() < 0.1, "V {v}");
     }
 }
 
 #[test]
-#[ignore = "PF5768: the groove tip's corner does not close (two rail ends 0.28 mm apart)"]
+#[ignore = "PF5768: the groove tip's side turn does not close (its mitre is not traced)"]
 fn both_rims_chamfered_by_0_05_take_the_d59_removal() {
     let b = body();
     for edges in orders(&b) {
         let r = removal(&b, edges, 0.05);
-        // the pin's tapered setback removes 0.105
+        // an estimate (t2's leading 0.208686, curved 0.208744), +- 0.02 for the tips; the
+        // pin's tapered setback removes 0.105
         assert!((r - 0.2087).abs() < 0.02, "removal {r}");
     }
 }
