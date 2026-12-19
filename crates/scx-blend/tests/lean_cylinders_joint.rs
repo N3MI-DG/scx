@@ -25,6 +25,8 @@
     clippy::panic
 )]
 
+use std::f64::consts::PI;
+
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -286,4 +288,126 @@ fn a_leaning_joint_s_link_between_its_tangent_points_is_traced_sampled() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Adaptive Gauss-Kronrod (7, 15) quadrature of `f` over `[a, b]` to `tol`.
+fn integral(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64) -> f64 {
+    const XK: [f64; 7] = [
+        0.991_455_371_120_812_6,
+        0.949_107_912_342_758_5,
+        0.864_864_423_359_769_1,
+        0.741_531_185_599_394_4,
+        0.586_087_235_467_691_1,
+        0.405_845_151_377_397_2,
+        0.207_784_955_007_898_5,
+    ];
+    const WK: [f64; 8] = [
+        0.022_935_322_010_529_225,
+        0.063_092_092_629_978_55,
+        0.104_790_010_322_250_18,
+        0.140_653_259_715_525_92,
+        0.169_004_726_639_267_9,
+        0.190_350_578_064_785_4,
+        0.204_432_940_075_298_9,
+        0.209_482_141_084_727_83,
+    ];
+    const WG: [f64; 4] = [
+        0.129_484_966_168_869_7,
+        0.279_705_391_489_276_7,
+        0.381_830_050_505_118_9,
+        0.417_959_183_673_469_4,
+    ];
+    let (c, h) = ((a + b) / 2.0, (b - a) / 2.0);
+    let fc = f(c);
+    let (mut k, mut g) = (WK[7] * fc, WG[3] * fc);
+    for (j, x) in XK.iter().enumerate() {
+        let v = f(c - h * x) + f(c + h * x);
+        k += WK[j] * v;
+        if j % 2 == 1 {
+            g += WG[j / 2] * v;
+        }
+    }
+    if ((k - g) * h).abs() <= tol || h < 1e-12 {
+        return k * h;
+    }
+    integral(f, a, c, tol / 2.0) + integral(f, c, b, tol / 2.0)
+}
+
+/// The volume of `a` and `b` united at `rb` = `RA` = 1: `a`'s and `b`'s volumes less their
+/// common part, taken along `b`'s rulings. A point of `b` is `t b + s n + w y` (`n` square to
+/// `b`'s axis in the plane y = 0, towards +z; `s^2 + w^2 <= 1`); on each ruling the part in
+/// `a` is an interval of `t`, as `a` is convex: `t` in `[0, lb]` (`b`'s ends), `z = t/2 +
+/// s sqrt(3)/2` within `+-sqrt(1 - w^2)` (`a`'s wall) and `x = t sqrt(3)/2 - s/2` within
+/// `+-3` (its end discs). The interval's length is piecewise linear in `s`, so it is
+/// integrated exactly between its kinks, then over `w`.
+fn lean_union_truth() -> f64 {
+    let lb = RA / fmath::sin(LEAN.to_radians()) + 2.0;
+    let s3 = 3.0_f64.sqrt();
+    let half = LA / 2.0;
+    let length = |s: f64, w: f64| {
+        let q = (1.0 - w * w).max(0.0).sqrt();
+        let hi = lb.min(2.0 * q - s3 * s).min((s / 2.0 + half) * 2.0 / s3);
+        let lo = 0.0_f64
+            .max(-2.0 * q - s3 * s)
+            .max((s / 2.0 - half) * 2.0 / s3);
+        (hi - lo).max(0.0)
+    };
+    let across = |w: f64| {
+        let q = (1.0 - w * w).max(0.0).sqrt();
+        // each bound `m s + c`; the kinks are where two of them cross
+        let bounds = [
+            (0.0, lb),
+            (-s3, 2.0 * q),
+            (1.0 / s3, 2.0 * half / s3),
+            (0.0, 0.0),
+            (-s3, -2.0 * q),
+            (1.0 / s3, -2.0 * half / s3),
+        ];
+        let mut cuts = vec![-q, q];
+        for (i, (m0, c0)) in bounds.iter().enumerate() {
+            for (m1, c1) in bounds.iter().skip(i + 1) {
+                if m0 != m1 {
+                    let s = (c1 - c0) / (m0 - m1);
+                    if s > -q && s < q {
+                        cuts.push(s);
+                    }
+                }
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        cuts.windows(2)
+            .map(|c| integral(&|s| length(s, w), c[0], c[1], 1e-14))
+            .sum::<f64>()
+    };
+    // w = sin(p), for the square root's end at |w| = 1
+    let common = 2.0
+        * integral(
+            &|p| across(fmath::sin(p)) * fmath::cos(p),
+            0.0,
+            PI / 2.0,
+            1e-13,
+        );
+    PI * RA * RA * LA + PI * RA * RA * lb - common
+}
+
+/// Row `PF5740` (a): at `rb` 1 the union keeps `a`'s wall one face. `b`'s footprint on it
+/// (between the two half ellipses its wall meets `a`'s in, cut off by the end disc's rim)
+/// has a corner at (0, 1, 0) on `a`'s seam, and the wall on both sides of the seam beyond it
+/// is one piece of one cylinder: 5 faces (each cylinder's wall, `a`'s end discs, `b`'s end
+/// disc), 10 edges and 7 vertices. Its volume is the closed form. The pin splits `a`'s wall
+/// in two along its seam from that corner to the end disc (6/12/8, the same volume): docs/12
+/// `union-splits-wall-on-seam-past-footprint-corner`.
+#[test]
+fn the_lean_union_at_equal_radii_keeps_a_s_wall_one_face() {
+    let b = joined(1.0);
+    let counts = [b.faces().len(), b.edges().len(), b.vertices().len()];
+    assert_eq!(counts, [5, 10, 7]);
+    let walls = b
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .count();
+    assert_eq!(walls, 2);
+    let (v, _) = measures(&b);
+    let truth = lean_union_truth();
+    assert!((v - truth).abs() <= 1e-9, "{v} vs {truth}");
 }
