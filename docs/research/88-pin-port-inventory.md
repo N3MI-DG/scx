@@ -139780,3 +139780,60 @@ vertex where its round ends.
 - sampled: none (both modules prove nothing themselves: a direction's gap is proved by the caller's slack, the feet
   only guide). retries: none. slow-downs: none (new code no op calls yet).
 - pin-shape: the GJK search and the Newton foot are the pin's.
+
+## PF5792 slice 2 as built (12-19, area-form-shell-slow-2): the creases met on the implicit offsets before any fit
+
+SolidCraft's form box (six bicubic patches, 12 creased edges; row `PF5794`, docs/12
+`form-box-shell-loop-gap`) shelled in took 25 s at 0.25 in and 380-450 s at 0.5 in before
+refusing `Join { Crease }`: every face's net was fitted over its whole margin box first, then
+the crease was met and refused. The pin decides a loop's gap on `create_offset_surface`'s
+implicit offsets (`offset_executive/step_gaps.rs` `close_loop_gaps`/`close_loop_gap`) before
+`replace_implicit_offsets` (p2.rs) fits anything. scx now takes the same order:
+
+1. `meets::meet_surface`: a net base on the Defined route (the revolved test first, which
+   stays exact) returns `Meet::Ask` with the implicit offset (`surface::implicit`, slice 1's
+   `Offset::implicit`) in place of a fitted net.
+2. `join::replaced_on_nets`: the creases met at stations (moves agreeing at one end or
+   neither) are met on the implicit offsets (`stations::Pass::Early`) before any fit; a crease
+   that does not settle refuses there. Left to the pass after the fits: the edges
+   `smooth::carried_candidates` names (the superset of what `moved_edges` may carry: lines,
+   circles, splines whose moves agree, and `PF2212`'s near-tangent splines) and the creases
+   touching at their ends (`carried_end_images` may move those ends).
+3. Each net is fitted once (`meets::Ask::fit`, `surface::fitted`), over `join::fit_box`: the
+   face's box grown to the uv of the met creases on the implicit offset, and by the whole
+   margin past a side holding an edge not met.
+4. `moved_edges`, the separators, the carried ends and the coincident chords then run as
+   before, and `stations::Pass::After` reads every crease not given, on the nets.
+
+Release, one machine, the op's own time, one call per process (pin a04dce878a probe of
+`solidcore_ops::offset::shell` on scx's STEP of the same body):
+
+| wall (in) | scx before | scx after | pin |
+|---|---|---|---|
+| 0.125 Sample | builds V 457.444980, 3.8 s | builds V 457.44498009682, Solid, 3.67 s | `LoopGapUncertified` 0.35 s |
+| 0.125 Prove | builds, 16.3 s | builds V 457.44497082542, 14.09 s | as above |
+| 0.25 | `Crease` 25-27 s (Prove 897 s) | `Join { edge 0, Crease }` 0.28 s (Prove 0.33 s) | `LoopGapUncertified` 4.49 s |
+| 0.5 | `Crease` 379-447 s | `Crease` 0.25 s (Prove 0.41 s) | `LoopGapUncertified` 6.88 s |
+| 1 | `ContinuationUndefined` 0.2 s | `Crease` 0.32 s | `LoopGapUncertified` 9.43 s |
+| 2 | `WallTooThin` 0.3-0.7 s | `WallTooThin` room 1.598375 (Fold) 0.57 s | `WallFolds` largest 1.598375, 0.16 s |
+| 12 | `WallTooThin` | `WallTooThin` 0.41 s | `WallFolds` 0.13 s |
+
+PF5793 (the 0.125 Prove time) is only partly met: 16.3 -> 14.1 s. The met creases run on past
+the corners (`Far::Past` by the margin), so the grown fit box stays close to the margin box.
+
+Behaviour changes: wall 1 is refused at the crease (the pin's order) where it was refused
+`ContinuationUndefined`. SolidCraft's moved form (row `PF3365`) shelled -0.8 is now refused
+`Join { edge 13, Crease }` in both modes where it was `ContinuationUndefined` on face 0; the pin
+refuses it too (normals fold). `moved_form_shell`'s test now asserts the crease, equal in both
+modes.
+
+Tests: scx-offset `form_box_shell` (data `form_box.scx.txt`): `an_eighth_in_builds`,
+`a_quarter_and_a_half_in_are_refused_at_the_crease_before_any_fit`,
+`two_in_is_refused_at_the_pins_fold_room`; `moved_form_shell::the_moved_form_is_refused_at_a_crease_before_any_fit_in_either_mode`
+(renamed, expectation changed as above). Removed: none.
+
+retries: none. sampled: no new site (the meets owe `CreaseStations` as before; the implicit
+offset is exact). slow-downs: one more `creases` pass over the edges (each edge read in one of
+the two); `carried_candidates` reads two normals per station per spline edge;
+`fit_box` inverts 9 points per met crease per face on the implicit offset. pin-shape: none.
+forgone: none. splits: PF5793's remaining Prove time (the run-on keeps the box wide).
