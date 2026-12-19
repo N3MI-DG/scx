@@ -139409,6 +139409,43 @@ Pin route (`crossing_loops::cut_passing_walls`, `cut_wall`; p1's crossing polish
 - sampled: none. retries: none (one decided dispatch). slow-downs: a move whose touched faces have no crossing
   loops pays one loop check per face. Not measured against the pin.
 
+## PF5770 as built (12-19, area-notch-wall-1): the notch wall's rim round at the groove's bottom (user case_33)
+
+A disc r 12.5 notched by a hexagon and grooved round its axis, the notch's bottom edge rounded r 2 and the groove's
+rims r 3; the notch wall's rim chain rounded r 1 (the wall's edges with the groove's upper cone, the r 3 rim round
+and the cylinder). scx refused `RibNeedsGeneral` (BL7n) at the groove's bottom, where the round's End is of mixed
+convexity: the wall's edge with the lower cone bends as the round does, the groove's bottom circle the other way.
+
+- Pin route (`make_nx1_corner_topology`, `mixed`; `finish_nx1_end`): the rail on the side of the round's convexity
+  is `RailXExtendedEdgeuse`, its end the crossing with the end face extended, its cap edge `OnExtendEdge`; the end
+  face is extended over the round. Here that crossing lies on the wall's edge with the lower cone continued back
+  past the vertex, 0.33 above the groove's bottom, inside the run. scx's `OnEndFace` end (the wall rail stopped on
+  the r 2 round's seam past the vertex, PF1598's `stopped_past`) dropped a crossing short of the vertex, so both
+  rails ended at the vertex's section and the end rib, cut on the bounded cone, found nothing.
+- Ported in scx's shape, one route: `geom::extends` (the pin's `same_convexity_edges` and
+  `tangent_sides_same_convexity` per rail, read at the section's size at the vertex; mixed where the other rail's
+  side is not). In `stopped_past` such a rail's crossing short of the vertex is its end; where it lies off the end
+  face (`geom::off_face`) it is past the face and takes row TB16's extended cut (the end face's surface continued,
+  the face grown), the pin's extension. PF1598's upright round (no mixed End) keeps its stop. Decided from the
+  geometry up front; no retry, nothing sampled.
+- Tests (`tests/notch_wall_rim.rs`, the part built in the test, every value the pin's at a04dce878a built the same
+  way): `the_wall_rail_ends_on_the_lower_cone_continued` (after r 2, the wall's edge with the upper cone alone, r 1
+  and 0.5: V 8760.804802 / 8760.976822, 10 faces, Full clean) and
+  `the_notch_wall_rim_chain_rounds_at_the_pin_volume` (r 2, r 3, then the r 1 chain: 8761.029957, 8753.406136,
+  8752.993835, 14 faces, Full clean).
+- sampled: none. retries: none. slow-downs: none (two bend reads, a tangency read per rail and a face read, only at
+  a crossing short of the vertex). pin-shape: none.
+- Op cost (instructions:u, op only: the run less the same run stopped before r 1; release, one P-core): pin 4.948G;
+  scx Sample 0.443G, Prove 2.270G. scx main refused the case, so no slow-down against main. Prove's 5x over Sample
+  is the proofs the round's net and cut carry; reported for a tier-L row (Prove perf), not sped up here.
+- Left (follow-up row asked): the same End at a `RunsOut` end. Without the r 2 round the wall's rail runs out
+  along the wall, and the run-out crossing (`runout::crossing`) takes the same crossing as on the face, so the cut
+  still refuses (`RibTrace` Unresolved at the groove's bottom); pin V 8756.504683 / 8756.676702 (r 1 / 0.5).
+  Reading it as past the face there, as here, changed ten scx-blend tests whose run-out crossings lie off their
+  end faces short of the vertex and build today on the bounded face (end box growth), so it needs its own slice.
+- Not in this slice: PF5769 (the twisted case), whose scx refusal on this construction is a trace spine kink on the
+  twisted wall, not this End.
+
 ## PF5775 as built (12-19, area-torus-tangent-1): a box less a torus tangent to its bottom (#33647)
 
 Pin route (the exact pinch: its plane-torus section answers the tangent circle and the merge keeps the edge of four
