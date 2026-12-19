@@ -138854,3 +138854,39 @@ t2's hold 1218zzCJ on slice 3a: three fixes, no new route.
   `an_exact_end_is_rounded_to_the_double_on_its_side`.
 - sampled: none. retries: none. slow-downs: none added (a few comparisons; up to 8+8 exact comparisons per rounded
   end, once per certified coincidence).
+
+## PF4587 slice 3b part 1 as built (12-19, area-mid-wall-7): certified tolerance proximity of two NURBS surfaces
+
+The pin's `certify_nurbs_within_tolerance(a, b, tol, true)` (bspline_coincide.rs, read by #32295's
+`offset_wall::offset_bound`) as `scx_nurbs_surface::coincide::within_tolerance` (new module `coincide/proximity.rs`).
+The ledger's `not-needed, dead code` judgement on the proximity keys (bool-coincide-1, PF4497) is reversed: they are
+live through `offset_bound`.
+- Route: the pin's, logic-level. Net bounds and a box-disjoint check; the domain corners under the eight dihedral
+  orientations; the floating `AffineMap::dihedral_domain`; `certify_directed_proximity` both ways (the inverse
+  orientation for `B -> A`); the larger bound.
+- Directed proof: the pin's stack of `A`'s rectangles (8192 cells, depth 10), the corners' feet on `B` by
+  Gauss-Newton (`invert_onto_net`), the target rectangle from the averaged feet, `B`'s knot lines inside it snapped
+  (moved at most `tol / 20`) or split at the line's foot on `A`, the target inside one of `B`'s pieces, the
+  Bernstein bound of `A - B o psi` (`bezier_distance_upper_bound`), a midpoint refusal, then halving across the
+  direction whose midpoints differ most.
+- Changed: a cell's Bézier points over a sub-rectangle are `bezier::patch_on` of the surface (the net blossomed at
+  the rectangle's exact ends, each point with its error bound), in place of the pin's `restrict_cell_outward` /
+  `restrict_cell_inward` (de Casteljau at rounded fractions of the floating piece, one error per cell). The cell
+  is the surface's own over the exact rectangle, so it is both the pin's outward superset and its inward subset;
+  the bound reads each point's own error. The pin's `norm3_upper` (`sqrt_ulp`) is the root rounded once and moved
+  one ulp up. The `whole_surface == false` path is not moved (no scx caller).
+- tests (scx-nurbs-surface `coincide::proximity::tests`): the pin's
+  `adversarial_interior_unsampled_bump_and_proximity_are_not_exact_identity` (proximity half: bump refused; the
+  quadratic `eps` case proved in [4.9e-6, 1e-5] at 1e-5, refused at 4e-6), `p0_narrow_sliver_2_pow_neg_48_is_never_omitted`
+  (the sliver on the surface itself: scx nets are never clipped), `bezier_distance_upper_bound_no_underflow_at_two_to_minus_600`;
+  new `a_lifted_copy_is_within_its_lift_however_it_is_parametrised` (all eight orientations on a moved and scaled
+  domain, both ways, bound in [7e-5, 1e-3], refused at 5e-5), `a_refined_copy_is_split_at_its_knots_and_proved_near`,
+  `a_tolerance_not_finite_and_positive_proves_nothing`.
+- t2's regression from review 1218zzCQ through `offset_relation` (scx-bodyq
+  `a_sheet_ending_at_the_double_past_an_overlaps_exact_end_is_unproved`): planes `x = 10u` and `x = u`; the +2
+  sheet on the long plane over `v` in `[0, next_down(0.1)]` is Exact 2 both orders, over `[0, 0.1]` Unproved both.
+- sampled: none. retries: none new; `invert_onto_net`'s padded-box seeds kept as the pin's (a foot search: the bound
+  over the map proves, not the foot). slow-downs: none in existing routes (no caller yet).
+- Left for part 2: `offset_bound` and its helpers (`patch`, `knots_to_add`, `aligned`, `with_knots_of`,
+  `MAX_REFINED_POINTS`) in scx-bodyq `wall_read`, a `Relation::Certified` and its route in `offset_relation`,
+  query `sheet_offset_bound`, ops `offset_sheet_bound`, the pin's offset_wall_tests.rs:664 test.
