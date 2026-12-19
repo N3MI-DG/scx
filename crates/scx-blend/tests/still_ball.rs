@@ -720,3 +720,53 @@ fn a_still_ball_s_circle_across_a_span_break_of_a_nurbs_round_builds() {
         }
     }
 }
+
+/// A round across the top of a rounded upright, as wide as the upright.
+/// Rounding the bottom first puts a procedural face across its far edge.
+/// The top still takes the same sphere while the two rails are apart.
+#[test]
+fn the_still_ball_clears_a_smaller_round_at_the_other_end() {
+    let doc = Document::default();
+    let (a, r, s) = (20., 4.7, 2.5);
+    let p = Point3::new;
+    let rim = |z| {
+        let k = r * (1. - FRAC_1_SQRT_2);
+        [
+            p(10., 0., z),
+            p(20., 10., z),
+            p(10., 20., z),
+            p(0., 10., z),
+            p(k, k, z),
+            p(a - k, a - k, z),
+        ]
+    };
+    let block = made::block(&Frame::WORLD, [Length::from_mm(a); 3], &doc)
+        .unwrap()
+        .body;
+    let walls = round(&block, &[p(0., 0., 10.), p(a, a, 10.)], r).unwrap();
+    let bottom = round(&walls, &rim(0.), s).unwrap();
+    let both = round(&bottom, &rim(a), r).unwrap();
+    let top = round(&walls, &rim(a), r).unwrap();
+    let other = round(&top, &rim(0.), s).unwrap();
+    // At inset d the section is a square of side a - 2d with two
+    // corners of radius r - d. Along a round of radius b, the integrals
+    // of d and d^2 are b^2 (1 - pi/4) and b^3 (5/3 - pi/2).
+    let k = 1. - FRAC_PI_4;
+    let change =
+        |b: f64| 4. * (k * r - a) * k * b * b + (4. - 2. * k) * (5. / 3. - FRAC_PI_2) * b * b * b;
+    let want = (a * a - 2. * k * r * r) * a + change(s) + change(r);
+    for b in [&both, &other] {
+        let v = mass(b);
+        assert!((v - want).abs() < 1e-9 * want, "{v} {want}");
+        for c in [p(r, r, a - r), p(a - r, a - r, a - r)] {
+            assert!(b.faces().any(|f| {
+                matches!(f.surface(), Surface::Sphere(ball)
+                    if (ball.radius().mm() - r).abs() < 1e-8
+                    && ball.frame().origin().distance(c) < 1e-8)
+            }));
+        }
+        let report =
+            scx_check::check(b, &mut scx_brep::op::PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(report.is_clean(), "{report:?}");
+    }
+}
