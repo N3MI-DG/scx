@@ -14,6 +14,8 @@
 //! - **B.** The determinant of the rounded coordinate differences, exactly, in double
 //!   expansions on the stack; its sign when it clears `ccwerrboundB` / `iccerrboundB` /
 //!   `o3derrboundB`, or when every difference was exact.
+//!   Before building expansions for `incircle`, exact differences also
+//!   allow a compensated estimate with a second-order error bound.
 //! - **C.** B plus the differences' first-order rounding errors, against `ccwerrboundC` /
 //!   `iccerrboundC` / `o3derrboundC`.
 //! - **D.** The determinant exactly, in the crate's own expansions, whose terms carry their
@@ -147,11 +149,70 @@ pub fn incircle(a: Point2, b: Point2, c: Point2, d: Point2) -> Ordering {
     incircle_exact(a, b, c, d)
 }
 
+/// For exact differences within `in_range`, try a compensated determinant
+/// before building expansions. Write u = EPS and P for the exact permanent.
+/// All intermediate values are multiples of at least 2^-1008 and below
+/// 2^1010 in magnitude. The computed permanent is within a factor two of
+/// P (positive sums and products, at most six roundings on any path).
+///
+/// For each `pair`, let M be the sum of the two product magnitudes.
+/// The exact transforms leave three errors of total magnitude <= 3uM.
+/// Adding them costs < 8u²M, with |high| <= 2M and |low| <= 4uM.
+/// With N the other pair's M, forming a row costs at most, in units of
+/// u²MN, 24 for the two pair errors, 16 for omitting low times low,
+/// and 80 for rounding the correction (terms totalling <= 20uMN,
+/// through at most three operations, relative error < 4u per term).
+///
+/// The row highs are at most 5MN each. The two exact sums of highs
+/// leave errors totalling <= 11uP. With the three row corrections
+/// (<= 21uP together), summing the lows costs at most 128u²P. Before
+/// the last addition rounds the total error is thus below 256u²P.
+/// Even a factor two on that last rounding and on the permanent leaves
+/// room in the test. The caller's floor keeps the threshold normal.
+fn incircle_compensated(a: [f64; 2], b: [f64; 2], c: [f64; 2], permanent: f64) -> Option<Ordering> {
+    let pair = |x, y, z, w| {
+        let (p, pe) = two_prod(x, y);
+        let (q, qe) = two_prod(z, w);
+        let (s, se) = two_sum(p, q);
+        (s, (pe + qe) + se)
+    };
+    let row = |[x, y]: [f64; 2], [u, v]: [f64; 2], [r, s]: [f64; 2]| {
+        let (l, le) = pair(x, x, y, y);
+        let (m, me) = pair(u, s, -v, r);
+        let (h, e) = two_prod(l, m);
+        (h, (le * m + l * me) + e)
+    };
+    let (x, xe) = row(a, b, c);
+    let (y, ye) = row(b, c, a);
+    let (z, ze) = row(c, a, b);
+    let (xy, e) = two_sum(x, y);
+    let (sum, f) = two_sum(xy, z);
+    let det = sum + (((xe + ye) + ze) + (e + f));
+    (det.abs() > (4096.0 * EPS * EPS) * permanent).then(|| sgn(det))
+}
+
 /// Stages B and C of [`incircle`]; `None` when neither proves the sign.
 fn incircle_adapt(a: Point2, b: Point2, c: Point2, d: Point2, permanent: f64) -> Option<Ordering> {
     let (adx, ady) = (a.x - d.x, a.y - d.y);
     let (bdx, bdy) = (b.x - d.x, b.y - d.y);
     let (cdx, cdy) = (c.x - d.x, c.y - d.y);
+    let tails = [
+        diff_tail(a.x, d.x, adx),
+        diff_tail(a.y, d.y, ady),
+        diff_tail(b.x, d.x, bdx),
+        diff_tail(b.y, d.y, bdy),
+        diff_tail(c.x, d.x, cdx),
+        diff_tail(c.y, d.y, cdy),
+    ];
+    // Where both axes have a zero difference, common on rectangular
+    // grids, the expansion is cheap and an exact tie is frequent.
+    if !([adx, bdx, cdx].contains(&0.0) && [ady, bdy, cdy].contains(&0.0))
+        && tails == [0.0; 6]
+        && permanent >= FILTER_FLOOR
+        && let Some(sign) = incircle_compensated([adx, ady], [bdx, bdy], [cdx, cdy], permanent)
+    {
+        return Some(sign);
+    }
     // `x * (p * q - r * s) * x + y * (...) * y` for one row, exactly.
     let row = |x: f64, y: f64, p: f64, q: f64, r: f64, s: f64| {
         let (l1, l0) = two_prod(p, q);
@@ -170,14 +231,6 @@ fn incircle_adapt(a: Point2, b: Point2, c: Point2, d: Point2, permanent: f64) ->
     if det >= bound || -det >= bound {
         return Some(sgn(det));
     }
-    let tails = [
-        diff_tail(a.x, d.x, adx),
-        diff_tail(a.y, d.y, ady),
-        diff_tail(b.x, d.x, bdx),
-        diff_tail(b.y, d.y, bdy),
-        diff_tail(c.x, d.x, cdx),
-        diff_tail(c.y, d.y, cdy),
-    ];
     if tails == [0.0; 6] {
         return Some(fin.sign());
     }
@@ -644,6 +697,22 @@ mod tests {
         assert_eq!(incircle(sq[0], sq[1], sq[2], next), Ordering::Less);
         let prev = p(o, (o + 1.0).next_down());
         assert_eq!(incircle(sq[0], sq[1], sq[2], prev), Ordering::Greater);
+    }
+
+    /// Four points on one circle. All differences from d are exact
+    /// even one ulp to either side. Each component is smaller than 9,
+    /// so 3 * (2 * 9^2)^2 bounds the permanent.
+    #[test]
+    fn a_compensated_circle_defers_the_tie_and_separates_its_neighbours() {
+        let (a, b, c) = (p(19.0, 20.0), p(12.0, 19.0), p(13.0, 12.0));
+        for x in [20.0_f64.next_down(), 20.0, 20.0_f64.next_up()] {
+            let d = p(x, 13.0);
+            let delta = |q: Point2| [q.x - d.x, q.y - d.y];
+            let got = incircle_compensated(delta(a), delta(b), delta(c), 80_000.0);
+            let want = incircle_exact(a, b, c, d);
+            assert_eq!(got, (want != Ordering::Equal).then_some(want));
+            assert_eq!(incircle(a, b, c, d), want);
+        }
     }
 
     #[test]
