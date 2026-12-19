@@ -5229,6 +5229,21 @@ fn a_fin_on_a_moebius_bands_closing_rung_keeps_the_band_open() {
 /// half circle, the ruling up, the upper half circle back and the ruling down), else one band.
 /// The file's uncertainty is `uncertainty` mm.
 fn shaft(r: f64, semi_angle: f64, split: bool, uncertainty: f64) -> Exchange {
+    shaft_at(r, semi_angle, split, uncertainty, 10.0, false)
+}
+
+/// [`shaft`] with its shoulder's cone written with its origin at height `datum` (its radius
+/// there `r - (10 - datum) tan a`, the same cone), and with `mirror` as a `SURFACE_REPLICA` of
+/// that cone reflecting x through zero, the shoulder's face written against the replica's
+/// turned normal (t2's mirrored shoulder, zzGP).
+fn shaft_at(
+    r: f64,
+    semi_angle: f64,
+    split: bool,
+    uncertainty: f64,
+    datum: f64,
+    mirror: bool,
+) -> Exchange {
     let r_top = r + 10.0 * fmath::tan(semi_angle);
     let mut w = W::default();
     let z = [0.0, 0.0, 1.0];
@@ -5239,14 +5254,25 @@ fn shaft(r: f64, semi_angle: f64, split: bool, uncertainty: f64) -> Exchange {
         w.add(format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)"))
     };
     let cone = |w: &mut W| {
-        let a = w.axis([0.0, 0.0, 10.0], z, x);
-        w.add(format!(
+        let a = w.axis([0.0, 0.0, datum], z, x);
+        let at_datum = r - (10.0 - datum) * fmath::tan(semi_angle);
+        let parent = w.add(format!(
             "CONICAL_SURFACE('',#{a},{},{})",
-            real(r),
+            real(at_datum),
             real(semi_angle)
-        ))
+        ));
+        if !mirror {
+            return parent;
+        }
+        let axes = [
+            Some([-1.0, 0.0, 0.0]),
+            Some([0.0, 1.0, 0.0]),
+            Some([0.0, 0.0, 1.0]),
+        ];
+        let op = operator(w, axes, [0.0; 3], None);
+        w.add(format!("SURFACE_REPLICA('',#{parent},#{op})"))
     };
-    let face = |w: &mut W, loops: &[&[(u64, bool)]], surface: u64| {
+    let face = |w: &mut W, loops: &[&[(u64, bool)]], surface: u64, same_sense: bool| {
         let bounds: Vec<u64> = loops
             .iter()
             .enumerate()
@@ -5255,7 +5281,7 @@ fn shaft(r: f64, semi_angle: f64, split: bool, uncertainty: f64) -> Exchange {
                 w.bound(&oes, k == 0, true)
             })
             .collect();
-        w.face(&bounds, surface, true)
+        w.face(&bounds, surface, same_sense)
     };
     let c0 = ring(&mut w, r, 0.0);
     let bottom = w.plane([0.0; 3], [0.0, 0.0, -1.0], x);
@@ -5278,11 +5304,12 @@ fn shaft(r: f64, semi_angle: f64, split: bool, uncertainty: f64) -> Exchange {
         let rule_w = w.line_edge(w1, w2, true);
         let (cone_a, cone_b) = (cone(&mut w), cone(&mut w));
         vec![
-            face(&mut w, &[&[(c0, false)]], bottom),
+            face(&mut w, &[&[(c0, false)]], bottom, true),
             face(
                 &mut w,
                 &[&[(c0, true)], &[(arc1_w, false), (arc1_e, false)]],
                 wall,
+                true,
             ),
             face(
                 &mut w,
@@ -5293,6 +5320,7 @@ fn shaft(r: f64, semi_angle: f64, split: bool, uncertainty: f64) -> Exchange {
                     (rule_e, false),
                 ]],
                 cone_a,
+                !mirror,
             ),
             face(
                 &mut w,
@@ -5303,18 +5331,19 @@ fn shaft(r: f64, semi_angle: f64, split: bool, uncertainty: f64) -> Exchange {
                     (rule_w, false),
                 ]],
                 cone_b,
+                !mirror,
             ),
-            face(&mut w, &[&[(arc2_e, true), (arc2_w, true)]], top),
+            face(&mut w, &[&[(arc2_e, true), (arc2_w, true)]], top, true),
         ]
     } else {
         let c1 = ring(&mut w, r, 10.0);
         let c2 = ring(&mut w, r_top, 20.0);
         let shoulder = cone(&mut w);
         vec![
-            face(&mut w, &[&[(c0, false)]], bottom),
-            face(&mut w, &[&[(c0, true)], &[(c1, false)]], wall),
-            face(&mut w, &[&[(c1, true)], &[(c2, false)]], shoulder),
-            face(&mut w, &[&[(c2, true)]], top),
+            face(&mut w, &[&[(c0, false)]], bottom, true),
+            face(&mut w, &[&[(c0, true)], &[(c1, false)]], wall, true),
+            face(&mut w, &[&[(c1, true)], &[(c2, false)]], shoulder, !mirror),
+            face(&mut w, &[&[(c2, true)]], top, true),
         ]
     };
     let shell = closed_shell(&mut w, &faces);
@@ -5391,6 +5420,73 @@ fn a_shallow_shoulder_just_past_the_accuracy_stays_a_cone_with_its_frustum_volum
             // The cylinder within the taper: the volume within the band the taper sweeps.
             let band = 2.0 * PI * r * 10.0 * 10.0 * fmath::tan(a);
             assert!((v - PI * r * r * 20.0).abs() <= band, "{a}: {v}");
+        }
+    }
+}
+
+/// t2's mirrored shoulder (zzGP): the unsplit shoulder at tan a 5e-5 and a file uncertainty of
+/// 1e-3 mm, its cone written with its origin at z 10, 8 or -90 (the same cone), plain or as a
+/// `SURFACE_REPLICA` reflecting x through zero with the face written against it. The reading
+/// measures from the written datum, the pin's: from z 10 the face is 10 mm away at most
+/// (5e-4 mm) and from z 8 12 mm (6e-4 mm), each read as the cylinder of the cone's radius at
+/// the datum, with a recorded bound at least the distance at both rims; from z -90 it is
+/// 110 mm away (5.5e-3 mm, past the accuracy) and the shoulder stays the cone, with its
+/// frustum's volume (the pin's answers for the plain shoulders; the pin refuses the mirrored
+/// replica). A mirror changes none of it.
+#[test]
+fn a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored() {
+    let r = 6.0;
+    let a = fmath::atan(5e-5);
+    let tan = fmath::tan(a);
+    let r_top = r + 10.0 * tan;
+    let frustum = PI * 10.0 * (r * r + r * r_top + r_top * r_top) / 3.0;
+    let want = PI * r * r * 10.0 + frustum;
+    for mirror in [false, true] {
+        for (datum, cylinder) in [(10.0, true), (8.0, true), (-90.0, false)] {
+            let case = format!("datum {datum}, mirror {mirror}");
+            let b = built(&shaft_at(r, a, false, 1e-3, datum, mirror));
+            assert_eq!(b.findings.class, Class::Solid, "{case}");
+            assert!(
+                b.findings.list.is_empty() && b.findings.undecided.is_empty(),
+                "{case}: {:?}",
+                b.findings
+            );
+            if !cylinder {
+                assert_eq!(cones_and_cylinders(&b), [1, 1], "{case}");
+                assert!(b.recognized.is_empty(), "{case}: {:?}", b.recognized);
+                near(vol(&b), want);
+                continue;
+            }
+            assert_eq!(cones_and_cylinders(&b), [0, 2], "{case}");
+            // The cone's radius at the datum, `r - (10 - datum) tan a`.
+            let at_datum = r - (10.0 - datum) * tan;
+            let radii: Vec<f64> = b
+                .body
+                .faces()
+                .filter_map(|f| match f.surface() {
+                    Surface::Cylinder(c) => Some(c.radius().mm()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                radii.iter().any(|x| (x - at_datum).abs() <= 1e-12),
+                "{case}: {radii:?}"
+            );
+            let [rec] = b.recognized.as_slice() else {
+                panic!("{case}: {:?}", b.recognized)
+            };
+            let dev = rec.deviation.mm();
+            let far = (r - at_datum).abs().max((r_top - at_datum).abs());
+            assert!(far <= dev && dev <= 1e-3, "{case}: {far} > {dev}");
+            // The pin's volume (the wall and the cylinder at the datum, 2261.946710584651 and
+            // 2261.9090117869673 at the pin's probe, plain; the pin refuses the mirrored
+            // replica), within `dev` over the shoulder's side of the true frustum's.
+            let v = vol(&b);
+            near(v, PI * (r * r + at_datum * at_datum) * 10.0);
+            assert!(
+                (v - want).abs() <= 2.0 * PI * r_top * 10.0 * dev,
+                "{case}: {v}"
+            );
         }
     }
 }

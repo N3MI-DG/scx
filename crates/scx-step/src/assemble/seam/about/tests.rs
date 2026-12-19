@@ -277,3 +277,114 @@ fn a_loop_winds_by_its_pieces_ends_followed_along_it() {
     round.extend((0..4).rev().map(|i| quarter(i, -1.0)));
     assert!(!winds(&round), "out a turn and back is a turn wide");
 }
+
+/// A loop's pieces about `frame` in its order: each use `(curve, over, forward)` cut to its
+/// NURBS form over `over`, its pieces turned where it runs backwards (as `pieces_of`).
+fn loop_pieces(frame: &Perpendicular, uses: &[(&scx_curve::Curve, f64, f64, bool)]) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for &(c, a, b, forward) in uses {
+        let over = scx_num::extent1d::Extent1d::new(a, b).unwrap_or_else(|| panic!("{a} {b}"));
+        let form = c.nurbs_form(over).unwrap_or_else(|e| panic!("{e:?}"));
+        let mut own = frame.pieces(Some(&form.curve), 1e-6);
+        if !forward {
+            own.reverse();
+            own = own.into_iter().map(Piece::reversed).collect();
+        }
+        out.extend(own);
+    }
+    out
+}
+
+/// A loop's whole turns about the axis (zzGP, PF5836): a rim's circle winds once, either way;
+/// t2's window on a cone of radius 5 and tan a 1e-4 (two arcs at z -1 and -2 over angles
+/// 0..0.5 and the two rulings between them) and the split shaft's half wall wind nothing; a
+/// polyline round the axis whose knots crowd its first span winds once, though nine equal
+/// parameter steps all fall within that span's eighth of a turn; a loop through the axis is not resolved.
+#[test]
+fn a_loops_turns_about_the_axis_are_read_from_its_pieces() {
+    use scx_curve::{Circle, Curve, Line};
+    use scx_num::frame::Sense;
+    use scx_num::units::Length;
+    let frame = about_z();
+    let tan = 1e-4;
+    let circle = |z: f64| {
+        let f = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X)
+            .unwrap_or_else(|| panic!("frame"));
+        Curve::Circle(
+            Circle::new(f, Length::from_mm(5.0 + z * tan), Sense::Forward)
+                .unwrap_or_else(|e| panic!("{e:?}")),
+        )
+    };
+    let at = |t: f64, z: f64| {
+        let r = 5.0 + z * tan;
+        Point3::new(r * fmath::cos(t), r * fmath::sin(t), z)
+    };
+    let line =
+        |p: Point3, q: Point3| Curve::Line(Line::new(p, q - p).unwrap_or_else(|e| panic!("{e:?}")));
+    let rim = circle(0.0);
+    assert_eq!(
+        turns(&loop_pieces(&frame, &[(&rim, 0.0, TAU, true)])),
+        Some(1)
+    );
+    assert_eq!(
+        turns(&loop_pieces(&frame, &[(&rim, 0.0, TAU, false)])),
+        Some(-1)
+    );
+    // The window: up the arc at z -1, down the ruling at 0.5, back along the arc at z -2,
+    // up the ruling at 0.
+    let (low, lower) = (circle(-1.0), circle(-2.0));
+    let (r0, r1) = (
+        line(at(0.0, -2.0), at(0.0, -1.0)),
+        line(at(0.5, -1.0), at(0.5, -2.0)),
+    );
+    let window = [
+        (&low, 0.0, 0.5, true),
+        (&r1, 0.0, 1.0, true),
+        (&lower, 0.0, 0.5, false),
+        (&r0, 0.0, 1.0, true),
+    ];
+    assert_eq!(turns(&loop_pieces(&frame, &window)), Some(0));
+    // The half wall: half the rim at z 0, the ruling up at pi, the half rim at z 10 back, the
+    // ruling down at 0.
+    let top = circle(10.0);
+    let (up, down) = (
+        line(at(PI, 0.0), at(PI, 10.0)),
+        line(at(0.0, 10.0), at(0.0, 0.0)),
+    );
+    let wall = [
+        (&rim, 0.0, PI, true),
+        (&up, 0.0, 1.0, true),
+        (&top, 0.0, PI, false),
+        (&down, 0.0, 1.0, true),
+    ];
+    assert_eq!(turns(&loop_pieces(&frame, &wall)), Some(0));
+    // Eight sides round the axis, the first over 0.99 of the parameter.
+    let corners: Vec<[f64; 3]> = (0..=8)
+        .map(|k| {
+            let p = at(f64::from(k % 8) * TAU / 8.0, 0.0);
+            [p.x, p.y, p.z]
+        })
+        .collect();
+    let mut knots = vec![0.0, 0.0, 0.99];
+    knots.extend((1..=6).map(|k| 0.99 + 0.01 * f64::from(k) / 7.0));
+    knots.extend([1.0, 1.0]);
+    let crowded = curve(1, knots, corners, None);
+    let walk: Vec<f64> = (0..9)
+        .map(|i| {
+            let p = crowded
+                .point(f64::from(i) / 8.0, Approach::Above)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            fmath::atan2(p[1], p[0])
+        })
+        .collect();
+    assert!(
+        walk.iter().all(|a| (0.0..TAU / 8.0).contains(a)),
+        "{walk:?}"
+    );
+    let pieces = frame.pieces(Some(&crowded), 1e-6);
+    assert_eq!(turns(&pieces), Some(1));
+    // Through the axis: no arc of its own.
+    let across = line(at(0.0, 0.0), at(PI, 0.0));
+    let through = [(&across, 0.0, 1.0, true), (&rim, PI, TAU, true)];
+    assert_eq!(turns(&loop_pieces(&frame, &through)), None);
+}
