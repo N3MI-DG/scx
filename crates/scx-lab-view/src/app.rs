@@ -1469,13 +1469,14 @@ impl App {
                 .iter()
                 .map(|(k, v)| format!("{k} {v:.2} s"))
                 .collect();
-            ui.painter().text(
-                whole.left_bottom() + egui::vec2(10.0, -8.0),
-                egui::Align2::LEFT_BOTTOM,
+            let painter = ui.painter().with_clip_rect(whole);
+            let galley = painter.layout_no_wrap(
                 format!("edit to screen: {}", t.join(", ")),
                 egui::FontId::proportional(12.0),
                 Color32::from_rgb(60, 60, 70),
             );
+            let pos = whole.left_bottom() + egui::vec2(10.0, -8.0 - galley.size().y);
+            backed(&painter, vec![(pos, galley)]);
         }
         if let Some(r) = pin_rect {
             overlay(ui, r, self.pin_lines());
@@ -1655,18 +1656,44 @@ fn iso_lines(s: &Scene, g: &mut Geometry) {
     }
 }
 
-/// Draws `lines` over the top left of `rect`.
+/// The backing under the view's text: the panel's light grey, nearly opaque, so a line stays
+/// legible wherever the body lies under it (row PF5927: orange on the body's grey faces read
+/// as hidden).
+const BACKING: Color32 = Color32::from_rgba_premultiplied(232, 235, 240, 235);
+
+/// The margin between the text and the edge of its backing, points.
+const BACKING_MARGIN: f32 = 4.0;
+
+/// Draws `lines` over the top left of `rect`, on one backing drawn after the 3D view's paint
+/// callback (so above the body), clipped to `rect`.
 fn overlay(ui: &egui::Ui, rect: egui::Rect, lines: Vec<(String, Color32)>) {
+    let painter = ui.painter().with_clip_rect(rect);
+    let font = egui::FontId::proportional(15.0);
     let mut at = rect.left_top() + egui::vec2(10.0, 10.0);
-    for (text, colour) in lines {
-        let r = ui.painter().text(
-            at,
-            egui::Align2::LEFT_TOP,
-            text,
-            egui::FontId::proportional(15.0),
-            colour,
-        );
-        at.y = r.bottom() + 4.0;
+    let placed: Vec<_> = lines
+        .into_iter()
+        .map(|(text, colour)| {
+            let galley = painter.layout_no_wrap(text, font.clone(), colour);
+            let pos = at;
+            at.y += galley.size().y + 4.0;
+            (pos, galley)
+        })
+        .collect();
+    backed(&painter, placed);
+}
+
+/// Draws each galley at its position on one backing that covers them all.
+fn backed(painter: &egui::Painter, placed: Vec<(egui::Pos2, Arc<egui::Galley>)>) {
+    let Some(cover) = placed
+        .iter()
+        .map(|(pos, g)| egui::Rect::from_min_size(*pos, g.size()))
+        .reduce(egui::Rect::union)
+    else {
+        return;
+    };
+    painter.rect_filled(cover.expand(BACKING_MARGIN), 3.0, BACKING);
+    for (pos, galley) in placed {
+        painter.galley(pos, galley, Color32::BLACK);
     }
 }
 
@@ -1845,5 +1872,66 @@ mod tests {
     #[test]
     fn the_viewer_opens_in_sample_mode() {
         assert_eq!(START_MODE, Mode::Sample);
+    }
+
+    /// The shapes `overlay` paints over a 400 x 300 view, one headless frame.
+    fn painted(lines: &[(String, Color32)]) -> Vec<egui::Shape> {
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(50.0, 40.0), egui::vec2(400.0, 300.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            overlay(ui, rect, lines.to_vec());
+        });
+        // no renderer here: the font atlas upload is dropped on purpose
+        out.textures_delta.clear();
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    #[test]
+    fn the_view_text_lies_on_a_backing_drawn_before_it() {
+        // PF5927: the outcome line and the "shown: older value" label over the body. The
+        // backing is painted first, then every line inside it, all after anything painted
+        // before the call (the 3D view's callback), so the body never shows through the text.
+        let shapes = painted(&[
+            ("scx".to_string(), Color32::BLACK),
+            (
+                "shown: w=7.700 (now 9.000)".to_string(),
+                Color32::from_rgb(170, 110, 20),
+            ),
+        ]);
+        let backing = shapes
+            .iter()
+            .position(|s| matches!(s, egui::Shape::Rect(r) if r.fill == BACKING))
+            .expect("a backing");
+        let egui::Shape::Rect(cover) = &shapes[backing] else {
+            unreachable!()
+        };
+        let texts: Vec<(usize, egui::Rect)> = shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| match s {
+                egui::Shape::Text(t) => Some((i, t.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 2);
+        for (i, r) in texts {
+            assert!(i > backing, "text {i} painted before its backing {backing}");
+            assert!(
+                cover.rect.contains_rect(r),
+                "{r:?} outside {:?}",
+                cover.rect
+            );
+        }
+        // nearly opaque: the body's colours hardly reach the text
+        assert!(BACKING.a() >= 220);
+    }
+
+    #[test]
+    fn no_lines_no_backing() {
+        assert!(!painted(&[]).iter().any(|s| match s {
+            egui::Shape::Rect(r) => r.fill == BACKING,
+            egui::Shape::Text(_) => true,
+            _ => false,
+        }));
     }
 }
