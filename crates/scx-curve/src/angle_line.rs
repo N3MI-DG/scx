@@ -303,6 +303,13 @@ fn angle_jet<T: Trig, const D: usize>(
     (a, da)
 }
 
+/// The most weight [`AngleWave2::rational_spans`]' bound takes: an arc's `1 + tan^2(pi / 8)`,
+/// `1.1716`, rounded up.
+const W_MOST: f64 = 1.18;
+
+/// One span of [`AngleWave2::rational_spans`]: per control point `([u w, v w], w)`.
+pub type RationalSpan = Vec<([f64; 2], f64)>;
+
 /// A plane's section of a cylinder in its uv: `u` the [`Arcs`] parameter of the angle
 /// `start + s t`, `v = mean + c cos t + d sin t`; see the [module](self) docs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -440,6 +447,141 @@ impl AngleWave2 {
             point: Point2::new(u, v),
             d: out,
         }
+    }
+
+    /// Its exact rational form over `lo < hi`, as homogeneous Bézier spans along `t`, each
+    /// `([u w, v w], w)` per control point, and one bound of every coordinate's error: per arc
+    /// of the angle, a rational cubic in the arc parameter (the pin's pcurve of the same
+    /// section, WR-680, is a rational curve in the azimuth: its trims are its NURBS form's
+    /// Bézier segments, `contact::trim_segments`).
+    ///
+    /// On an arc, `(cos theta, sin theta)` is the rational quadratic `(X, Y) / W` of
+    /// [`Arcs::bezier`] in `tau`, the arc parameter, with `t = s (theta - start)`. So
+    /// `v = mean + P cos theta + Q sin theta`, `P = c cos start - s d sin start`,
+    /// `Q = c sin start + s d cos start`, is `(mean W + P X + Q Y) / W`, and `u = tau` is
+    /// `tau W / W`, `tau` affine over the span: degree 3, the others raised to it.
+    ///
+    /// **Error.** The arc data `(c, s, w)` are within a few ulps of the unit circle's blossom,
+    /// `w <= 1.18` (`1 + tan^2(pi / 8)`); `P`, `Q` and each control are sums of a few products
+    /// of numbers at most `|mean| + |c| + |d|` and `max |tau|` times 1.18, so rounded by
+    /// `gamma_64` of `4 (largest + |mean| + |c| + |d| + max |tau|)`. The arcs' break and
+    /// middle parameters are rounded too: a point's `tau` is off its angle's by at most
+    /// `4 eps (max |tau| + 3.3 L)` along `u` (`L` an arc's length; as scx-surface's pieces
+    /// bound it, `Along::tau_shift`), and the angle moves `v` by at most
+    /// `|dv / du| <= 1.66 (|c| + |d|) / L` times that. Twice both is carried, as the bound of
+    /// every homogeneous coordinate and of the point's. `None` for an extent of no length or
+    /// more than a turn (`hi - lo` past `2 pi` by more than 8 ulps of it), a weight past 1.18
+    /// (a far range's rounding), or values not finite.
+    /// The spans are cut at every break of the arcs strictly inside.
+    #[must_use]
+    pub fn rational_spans(&self, lo: f64, hi: f64) -> Option<(Vec<RationalSpan>, f64)> {
+        if lo.partial_cmp(&hi) != Some(core::cmp::Ordering::Less) {
+            return None;
+        }
+        // At most a turn of the angle (`t` is the angle's own measure), by `hi - lo` against
+        // the turn with a few ulps of the turn for its rounding: not by `Arcs::fits` alone,
+        // whose slack grows with the size of the arc parameter, so far out it admits more
+        // than a turn (zzGQ: 7 at a start of 1e14). A far range whose own rounding puts its
+        // width past that is declined too (the face stays untrimmed).
+        if hi - lo > 2.0 * core::f64::consts::PI * (1.0 + 8.0 * f64::EPSILON) {
+            return None;
+        }
+        let s = self.sense.sign();
+        let (pa, pb) = (self.angle(lo), self.angle(hi));
+        let (a, b) = (self.arcs.parameter(pa), self.arcs.parameter(pb));
+        let (a, b) = (a.min(b), a.max(b));
+        if !(a < b && self.arcs.fits(a, b)) {
+            return None;
+        }
+        // Cut at every break strictly inside, each piece on one arc by that arc's formula
+        // (`Arcs::bezier` on a range no break is strictly inside is one span, from the side
+        // inside it at either end). Not `bezier(a, b)` itself: it lets an arc run on past a
+        // break within its slack, which grows with the parameter's size, so far out it can
+        // carry an arc a good part of a quarter past its end, with weights past 1.18 (zzGC).
+        let mut ends = vec![a];
+        ends.extend(self.arcs.breaks(a, b)?);
+        ends.push(b);
+        let mut ctrl = Vec::with_capacity(2 * ends.len());
+        for w2 in ends.windows(2) {
+            let &[t0, t1] = w2 else {
+                return None;
+            };
+            let (_, three) = self.arcs.bezier(t0, t1);
+            if three.len() != 3 || ctrl.last().is_some_and(|l| three.first() != Some(l)) {
+                return None;
+            }
+            // (each piece's end is the next one's start: a break's exact axis point)
+            ctrl.extend(three.into_iter().skip(usize::from(!ctrl.is_empty())));
+        }
+        // The bound below takes every weight at most 1.18 (`1 + tan^2(pi / 8)` rounded up), as
+        // on an arc; a far range's rounding of `tau` past its arc could break that.
+        if ctrl.iter().any(|&(_, _, w)| !(w > 0.0 && w <= W_MOST)) {
+            return None;
+        }
+        let (sin0, cos0) = (
+            scx_num::fmath::sin(self.start),
+            scx_num::fmath::cos(self.start),
+        );
+        let (c, d) = (self.amp_cos, self.amp_sin);
+        let p = c * cos0 - s * d * sin0;
+        let q = c * sin0 + s * d * cos0;
+        let mean = self.mean;
+        let mut spans = Vec::with_capacity(ends.len().saturating_sub(1));
+        let mut largest = 0.0_f64;
+        for (i, w2) in ends.windows(2).enumerate() {
+            let (&[t0, t1], Some(three)) = (w2, ctrl.get(2 * i..2 * i + 3)) else {
+                return None;
+            };
+            // the quadratic's homogeneous W and V
+            let w: Vec<f64> = three.iter().map(|&(_, _, w)| w).collect();
+            let v: Vec<f64> = three
+                .iter()
+                .map(|&(x, y, w)| mean * w + p * (x * w) + q * (y * w))
+                .collect();
+            let (&[w0, w1, w2], &[v0, v1, v2]) = (w.as_slice(), v.as_slice()) else {
+                return None;
+            };
+            let raise =
+                |x0: f64, x1: f64, x2: f64| [x0, (x0 + 2.0 * x1) / 3.0, (2.0 * x1 + x2) / 3.0, x2];
+            let ww = raise(w0, w1, w2);
+            let vv = raise(v0, v1, v2);
+            let uu = [
+                t0 * w0,
+                (t1 * w0 + 2.0 * t0 * w1) / 3.0,
+                (2.0 * t1 * w1 + t0 * w2) / 3.0,
+                t1 * w2,
+            ];
+            let span: RationalSpan = uu
+                .into_iter()
+                .zip(vv)
+                .zip(ww)
+                .map(|((u, v), w)| ([u, v], w))
+                .collect();
+            for &([x, y], _) in &span {
+                largest = largest.max(x.abs()).max(y.abs());
+            }
+            spans.push(span);
+        }
+        if s < 0.0 {
+            // (along `t` the angle falls)
+            spans.reverse();
+            for span in &mut spans {
+                span.reverse();
+            }
+        }
+        let size = mean.abs() + c.abs() + d.abs();
+        let far = a.abs().max(b.abs());
+        let arc = self.arcs.length() / 4.0;
+        let shift = 4.0 * f64::EPSILON * (far + 3.3 * arc);
+        let error = 2.0
+            * (scx_num::certified::gamma(64) * 4.0 * (largest + size + far)
+                + shift * (1.0 + 1.66 * (c.abs() + d.abs()) / arc));
+        let finite = error.is_finite()
+            && spans
+                .iter()
+                .flatten()
+                .all(|([x, y], w)| x.is_finite() && y.is_finite() && *w > 0.0);
+        finite.then_some((spans, error))
     }
 
     /// The same curve run the other way, `C'(t) = C(-t)`: the sense and the sine's
@@ -639,6 +781,114 @@ mod tests {
                 let v = 1.5 - 0.25 * scx_num::fmath::cos(t) + 0.75 * scx_num::fmath::sin(t);
                 assert!((p.y - v).abs() < 1e-15 * 4.0, "{c:?} {t}");
             }
+        }
+    }
+
+    /// The rational spans hold the wave: at each `t` the span whose `u` range holds `u(t)` has
+    /// that `u` at its local `(u - u0) / (u1 - u0)` (the arc parameter is affine there) and the
+    /// wave's `v` within the error carried; the spans run along `t`, end to end, from `u(lo)`
+    /// to `u(hi)`; positive weights. A far start and a wave of a turn are taken; more than a
+    /// turn is refused.
+    #[test]
+    fn a_wave_s_rational_spans_hold_it() {
+        let mut all = waves();
+        all.push(
+            AngleWave2::new(
+                Arcs::turn(2.0 * PI * 10.0),
+                2000.3,
+                Sense::Forward,
+                -40.0,
+                8.0,
+                -3.0,
+            )
+            .unwrap(),
+        );
+        for c in all {
+            for (lo, hi) in [(-0.4, 1.3), (0.2, 0.2 + 2.0 * PI), (-3.0, 2.5)] {
+                let (spans, error) = c.rational_spans(lo, hi).unwrap();
+                let far = c.point(lo).x.abs().max(c.point(hi).x.abs());
+                assert!(error > 0.0 && error < 1e-12 * (1.0 + far), "{error:e}");
+                let at = |span: &Vec<([f64; 2], f64)>, x: f64| {
+                    let mut level: Vec<[f64; 3]> =
+                        span.iter().map(|&([u, v], w)| [u, v, w]).collect();
+                    while level.len() > 1 {
+                        level = level
+                            .windows(2)
+                            .map(|p| core::array::from_fn(|k| (1.0 - x) * p[0][k] + x * p[1][k]))
+                            .collect();
+                    }
+                    [level[0][0] / level[0][2], level[0][1] / level[0][2]]
+                };
+                let (first, last) = (spans.first().unwrap(), spans.last().unwrap());
+                let ends = [at(first, 0.0), at(last, 1.0)];
+                for (e, t) in ends.iter().zip([lo, hi]) {
+                    let p = c.point(t);
+                    let tol = 1e-13 * (1.0 + p.x.abs());
+                    assert!(
+                        (e[0] - p.x).abs() < tol && (e[1] - p.y).abs() < error,
+                        "{c:?} {t}"
+                    );
+                }
+                for i in 0..=200 {
+                    let t = lo + (hi - lo) * f64::from(i) / 200.0;
+                    let p = c.point(t);
+                    let held = spans.iter().any(|span| {
+                        let (u0, u1) = (at(span, 0.0)[0], at(span, 1.0)[0]);
+                        let x = (p.x - u0) / (u1 - u0);
+                        (-1e-9..=1.0 + 1e-9).contains(&x) && {
+                            let q = at(span, x.clamp(0.0, 1.0));
+                            (q[0] - p.x).abs() <= 1e-13 * (1.0 + p.x.abs())
+                                && (q[1] - p.y).abs() <= error
+                        }
+                    });
+                    assert!(held, "{c:?} {t}");
+                }
+                assert!(spans.iter().flatten().all(|&(_, w)| w > 0.0));
+            }
+            assert!(c.rational_spans(0.0, 2.0 * PI + 0.5).is_none());
+            assert!(c.rational_spans(1.0, 1.0).is_none());
+        }
+    }
+
+    /// zzGC: far out the arcs' break slack grows with the parameter, and `Arcs::bezier` ran
+    /// an arc on past a break 2.25e-4 after the start (a turn of 1e-3 at 1.6e10), weight 2.34:
+    /// the first span's start was 0.48 off the wave's true height 0 with an error of 0.19.
+    /// Cut at every break, each span's ends are the wave's within the error carried (or the
+    /// spans are declined), here and at a period of 1 with amplitude 100.
+    #[test]
+    fn a_far_wave_s_spans_are_cut_at_every_break() {
+        let far = [
+            (
+                Arcs::try_turn(0.001).unwrap(),
+                100_000_000_000_001.5,
+                0.0,
+                1.0,
+            ),
+            (
+                Arcs::try_turn(1.0).unwrap(),
+                100_000_000_000_001.5,
+                0.0,
+                100.0,
+            ),
+        ];
+        for (arcs, start, c, d) in far {
+            let w = AngleWave2::new(arcs, start, Sense::Forward, 0.0, c, d).unwrap();
+            let (spans, error) = w.rational_spans(0.0, 6.0).unwrap();
+            let (a, b) = (
+                w.arcs.parameter(w.angle(0.0)),
+                w.arcs.parameter(w.angle(6.0)),
+            );
+            let breaks = w.arcs.breaks(a.min(b), a.max(b)).unwrap();
+            assert_eq!(spans.len(), breaks.len() + 1);
+            let ([_, v], weight) = spans[0][0];
+            assert!((v / weight - w.point(0.0).y).abs() <= error, "{error}");
+            let ([_, v], weight) = *spans[spans.len() - 1].last().unwrap();
+            assert!((v / weight - w.point(6.0).y).abs() <= error, "{error}");
+            for span in &spans {
+                assert!(span.iter().all(|&(_, w)| w > 0.0 && w <= W_MOST));
+            }
+            // (zzGQ: past a turn, here 7, is declined however far out the arcs' slack reaches)
+            assert!(w.rational_spans(0.0, 7.0).is_none());
         }
     }
 

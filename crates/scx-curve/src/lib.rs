@@ -92,7 +92,7 @@ mod sharp_ends;
 mod span;
 mod tangent;
 
-pub use angle_line::{AngleAxis, AngleLine2, AngleWave2};
+pub use angle_line::{AngleAxis, AngleLine2, AngleWave2, RationalSpan};
 pub use area::AreaPart;
 pub use axial::{AxialExtent, AxialRange};
 pub use blend::{BlendEnd, BlendError, Contact, End, HermiteScales, Side, fair_hermite};

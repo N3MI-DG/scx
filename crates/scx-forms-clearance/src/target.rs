@@ -37,9 +37,8 @@
 //! length. A piece to which 1 does not apply (a corner of the trim, a classification not decided)
 //! keeps its whole surface: never less than the face.
 //!
-//! **Faces without trims.** A face a use of which has no NURBS form in scx (an angle wave, a
-//! boost line or a chart pcurve: [`trim_segments`] is `None`; the pin has no such kinds) keeps
-//! its pieces whole, the pin's `trimmed: false`: the surface over the face's uv box, a superset
+//! **Faces without trims.** A face a use of which has no rational form in scx (a boost line or a
+//! chart pcurve: [`trim_segments`] is `None`; the pin has no such kinds) keeps its pieces whole, the pin's `trimmed: false`: the surface over the face's uv box, a superset
 //! of the face, so a proof stays sound and the answer can only come out unproven.
 //!
 //! Polls: every [`POLL_EVERY`] nodes of a walk and every piece made, the caller's `ask` (the
@@ -558,10 +557,12 @@ impl Target {
         let face = body.face(f)?;
         let mut made = Vec::new();
         for u in face.uses() {
-            for span in trim_segments(u.geom())? {
+            for (span, off) in trim_segments(u.geom())? {
                 let controls: Vec<[f64; 3]> = span.iter().map(|&([u, v], w)| [u, v, w]).collect();
-                // the extraction's knot insertions, as the surface pieces count them
-                let error = gamma(16 * controls.len()) * largest(&controls);
+                // the extraction's knot insertions, as the surface pieces count them, and how
+                // far the trim is from its form (an angle wave's rounding); a coordinate's
+                // error in `[u w, v w, w]` is at most the weight (`<= 1.18`) times that
+                let error = gamma(16 * controls.len()) * largest(&controls) + 1.25 * off;
                 for &[du, dv] in shifts {
                     // `[u w + du w, v w + dv w, w]`: each sum and product rounds once
                     let heaviest = controls.iter().fold(0.0_f64, |m, c| m.max(c[2]));

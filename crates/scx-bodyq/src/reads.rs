@@ -32,7 +32,7 @@ use scx_brep::{
     Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide, LoopRecord, Region,
     UseGeom, UvSide,
 };
-use scx_curve::{Curve, Line};
+use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -781,19 +781,33 @@ pub fn classified_material(
 }
 
 /// The homogeneous control points of each Bézier span of a use's uv trim, in order along its
-/// interval (the pin's `trim_segments` and `nurb_segments`, #32523): its pcurve's NURBS form
-/// over the edge's interval ([`scx_curve::Curve2::nurbs_over`]) cut at every knot. A collapsed
-/// edge's use is its point, one span of no length. `None` for a pcurve with no NURBS form, or a
-/// span whose weights are not positive or whose values are not finite (no hull).
+/// interval, each with a bound of how far the trim may be from the span, per coordinate (the
+/// pin's `trim_segments` and `nurb_segments`, #32523): its pcurve's NURBS form over the edge's
+/// interval ([`scx_curve::Curve2::nurbs_over`]) cut at every knot, the bound 0; an angle wave
+/// (a plane's oblique section of a cylinder, which the pin's pcurve is a rational curve of)
+/// as its exact rational form, per arc a cubic ([`scx_curve::AngleWave2::rational_spans`]),
+/// the bound its rounding's. A collapsed edge's use is its point, one span of no length. `None`
+/// for a pcurve with no such form, or a span whose weights are not positive or whose values
+/// are not finite (no hull).
 #[must_use]
-pub fn trim_segments(geom: &UseGeom) -> Option<Vec<HomogeneousSpan<2>>> {
-    let spans = match geom {
-        UseGeom::Pcurve { curve, interval } => bezier_spans(&curve.nurbs_over(*interval)?)?,
-        UseGeom::Point(p) => vec![vec![(p.to_array(), 1.0); 2]],
+pub fn trim_segments(geom: &UseGeom) -> Option<Vec<(HomogeneousSpan<2>, f64)>> {
+    let spans: Vec<(HomogeneousSpan<2>, f64)> = match geom {
+        UseGeom::Pcurve {
+            curve: Curve2::AngleWave(w),
+            interval,
+        } => {
+            let (spans, error) = w.rational_spans(interval.min(), interval.max())?;
+            spans.into_iter().map(|s| (s, error)).collect()
+        }
+        UseGeom::Pcurve { curve, interval } => bezier_spans(&curve.nurbs_over(*interval)?)?
+            .into_iter()
+            .map(|s| (s, 0.0))
+            .collect(),
+        UseGeom::Point(p) => vec![(vec![(p.to_array(), 1.0); 2], 0.0)],
     };
     spans
         .iter()
-        .flatten()
+        .flat_map(|(s, _)| s)
         .all(|(q, w)| *w > 0.0 && w.is_finite() && q.iter().all(|v| v.is_finite()))
         .then_some(spans)
 }
