@@ -353,6 +353,35 @@ fn an_oblique_neutral_plane_hinges_on_its_trace() {
     // its trace on the neutral plane stays put
     plane_is(&p, Point3::new(10.0, -8.0, 6.0), normal);
     assert!((p.frame().z().dot(*up()).abs() - fmath::sin(t)).abs() < 1e-15);
+    // PF5888: a zero draft stands the side back up about the same trace, named once with its
+    // draft before, 5 degrees (not its 6.25 degree turn about the oblique hinge). Drafting the
+    // upright side by the angle named gives the tilted plane back; a second zero names nothing.
+    let reset = drafted(&done.body, &[side], &n, up(), 0.0, 1000.0);
+    plane_is(
+        &plane_of(&reset.body, side),
+        Point3::new(10.0, -8.0, 6.0),
+        Vec3::X,
+    );
+    let named = straightened(&reset);
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0].0, side);
+    assert!((named[0].1 - t).abs() < 1e-12, "{named:?}");
+    assert_eq!(
+        reset.report.warnings.len(),
+        1,
+        "{:?}",
+        reset.report.warnings
+    );
+    let redone = drafted(&reset.body, &[side], &n, up(), named[0].1, want);
+    let q = plane_of(&redone.body, side);
+    plane_is(&q, Point3::new(10.0, 0.0, 0.0), normal);
+    plane_is(&q, Point3::new(10.0, -8.0, 6.0), normal);
+    let twice = drafted(&reset.body, &[side], &n, up(), 0.0, 1000.0);
+    assert!(
+        twice.report.warnings.is_empty(),
+        "{:?}",
+        twice.report.warnings
+    );
 }
 
 #[test]

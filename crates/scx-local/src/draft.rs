@@ -1090,9 +1090,11 @@ fn plane_draft(
     let normal = n * cp + lean_dir * sp;
     let frame = Frame::new(hinge, normal * out, axis).ok_or(parallel)?;
     let mv = if tilted {
-        // The old normal's turn from the upright one about the hinge, toward the pull.
+        // The old draft angle: the outward normal's signed angle off the plane square to
+        // the pull (`sin theta = n . p`), not its turn about the hinge, which differs from it
+        // where the hinge is not square to the pull (an oblique neutral plane).
         Move::Tilted {
-            tilt: fmath::atan2(was.dot(lean_dir), was.dot(n)),
+            tilt: fmath::atan2(was.dot(p), was.cross(p).length()),
         }
     } else {
         Move::Plane {
