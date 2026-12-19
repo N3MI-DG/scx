@@ -36,13 +36,13 @@
 
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::Scope;
 use scx_make::{block, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -119,9 +119,26 @@ fn vol(b: &Brep) -> f64 {
 
 /// The junction rounded with `fillet` under `proofs`: built, Full-clean, and its counts.
 fn rounded(w: f64, d: f64, turn: f64, fillet: f64, proofs: Proofs) -> (Brep, [usize; 3]) {
+    rounded_in(w, d, turn, fillet, proofs, false)
+}
+
+/// [`rounded`], the junction's edges asked in the body's order or, with `reversed`, the
+/// other way round.
+fn rounded_in(
+    w: f64,
+    d: f64,
+    turn: f64,
+    fillet: f64,
+    proofs: Proofs,
+    reversed: bool,
+) -> (Brep, [usize; 3]) {
     let body = joined(w, d, turn, proofs);
+    let mut edges = junction(&body);
+    if reversed {
+        edges.reverse();
+    }
     let asks = [BlendAsk {
-        edges: junction(&body),
+        edges,
         size: Size::Radius(mm(fillet)),
         section: Section::Circle,
     }];
@@ -192,5 +209,69 @@ fn a_sphere_seam_beside_a_box_corner_crosses_the_next_round() {
         let (out, counts) = rounded(w, d, -fmath::atan2(0.9 * d, w), 0.5, proofs);
         assert_eq!(counts, [11, 30, 20], "{proofs:?}");
         same_solid(vol(&out), 4_242.176_211_169_4);
+    }
+}
+
+/// The 2 x 8 box turned so the seam meets one of its 8-long faces `a` of the way from the face's
+/// middle to its corner (`sign` picks which corner): the seam meets the junction loop there,
+/// a plain join. The corner of the box extended to the ball's centre stands (1.5, 4.5) from the
+/// face's middle, so the Turn's mitre lies on the seam at `a = 0.75`.
+fn on_face(a: f64, sign: f64) -> f64 {
+    sign * fmath::atan2(a * 8.0, 2.0)
+}
+
+/// At `a = 0.75` the seam runs through the rails' common end at the mitre, on neither round's
+/// run (t2 review 1218zzDZ found it refused, `Trim`, in either pick order). That end's vertex
+/// is the seam's new end: the seam-free solid's 10 faces and the joint's split of one round,
+/// 29 edges and 19 vertices (one vertex and edge fewer than where the seam crosses a rail, as
+/// at `a = 0.9`). A millionth either side the seam passes the mitre within the zone (1e-5),
+/// one place with it, and ends there the same way. The pin refuses all of them (`NoRoom`).
+#[test]
+fn a_sphere_seam_through_a_box_corner_s_mitre_ends_at_it() {
+    for sign in [1.0, -1.0] {
+        for reversed in [false, true] {
+            for (a, proofs) in [
+                (0.75, Proofs::Prove),
+                (0.75, Proofs::Sample),
+                (0.749_999, Proofs::Prove),
+                (0.750_001, Proofs::Prove),
+            ] {
+                let (out, counts) = rounded_in(2.0, 8.0, on_face(a, sign), 0.5, proofs, reversed);
+                let at = format!("a {a}, sign {sign}, reversed {reversed}, {proofs:?}");
+                assert_eq!(counts, [11, 29, 19], "{at}");
+                same_solid(vol(&out), 4_242.176_211_169_4);
+            }
+        }
+    }
+}
+
+/// Either side of the mitre, beyond the reach, the seam crosses one of the two rails at the
+/// Turn: the join's own short rail (`a = 0.6`, `0.7499`), or the next round's past the mitre
+/// (`a = 0.7501`, `0.91`), in either pick order. The next round's search for the seam accounts
+/// for every place where its rail comes within reach of the seam (a crossing, or the rail's
+/// offset across the seam keeping one sign there), so the Prove build owes no rail end (row
+/// PF853's `RailEnd`) for it.
+#[test]
+fn a_sphere_seam_beside_a_box_corner_s_mitre_crosses_one_rail_in_either_order() {
+    for sign in [1.0, -1.0] {
+        for a in [0.6, 0.749_9, 0.750_1, 0.91] {
+            for reversed in [false, true] {
+                let proofs = Proofs::Prove;
+                let (out, counts) = rounded_in(2.0, 8.0, on_face(a, sign), 0.5, proofs, reversed);
+                let at = format!("a {a}, sign {sign}, reversed {reversed}");
+                assert_eq!(counts, [11, 30, 20], "{at}");
+                same_solid(vol(&out), 4_242.176_211_169_4);
+                let owed = scx_brep::op::sampled_warnings(&out);
+                assert!(
+                    owed.iter().all(|x| !matches!(
+                        x.kind,
+                        WarningKind::Sampled {
+                            owed: Owed::RailEnd
+                        }
+                    )),
+                    "{at}: {owed:?}"
+                );
+            }
+        }
     }
 }

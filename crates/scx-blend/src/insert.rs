@@ -12272,11 +12272,10 @@ struct Insert<'a> {
     capped: Vec<(EdgeId, VertexId)>,
     /// Each crowded run-out end (row `PT15g`, [`crowded_ends`]).
     crowded: Vec<Crowded>,
-    /// Each seam a rail crosses away from the rails' ends at its corner (row `PF5718`): a
-    /// Turn's shared seam crossed short of the mitre, or a plain join's seam a Turn's rail
-    /// crosses past the Turn ([`Self::crossings`]). Re-ended at its corner, it is carried
-    /// across that rail; a seam met at the rails' ends is already in place.
-    cut_seams: Vec<EdgeId>,
+    /// Each seam a rail meets away from the rails' ends at its corner, with the vertex made
+    /// for it (row `PF5718`, [`SeamCut`]). Re-ended there by its corner, it is carried across
+    /// that rail; a seam met at the rails' ends is already in place.
+    cut_seams: Vec<SeamCut>,
     /// What rails owe for being read at samples only (row `PF853`).
     open: Vec<OpenRail>,
     /// Each side edge's corner kept between it and its continuation (row `TB16`), joined
@@ -12731,11 +12730,41 @@ struct Cut {
 #[derive(Debug, Default)]
 struct Crossings {
     cuts: Vec<Cut>,
-    /// Cuts made for a seam that ends at another corner, with that corner's vertex: the key
-    /// the seam is re-ended against there ([`Insert::crossings`], row PF5718).
-    far: Vec<(Cut, VertexId, EdgeId)>,
-    /// A Turn's shared seams cut here (row PF5718): carried across the rail when re-ended.
-    turn_seams: Vec<EdgeId>,
+    /// The seams met away from the rails' ends at their corners (row PF5718): each re-ended
+    /// at the vertex made for it and carried across the rail ([`SeamHit`]).
+    seams: Vec<SeamHit>,
+    unproved: bool,
+}
+
+/// A seam of a rail's support that the rail meets away from the rails' common end at the
+/// seam's corner (row PF5718, [`Insert::crossings`]): a Turn's shared seam crossed short of
+/// the mitre (`key` the Turn), or a plain join's seam crossed by the next round's rail past
+/// the Turn (`key` the join). `cut` is where the rail is cut for it; `None` where the seam
+/// runs through the rail's own end at the corner the rail was asked at, that end's vertex
+/// taken for the seam's.
+#[derive(Debug, Clone, Copy)]
+struct SeamHit {
+    seam: EdgeId,
+    key: VertexId,
+    cut: Option<Cut>,
+}
+
+/// A seam to be re-ended at a vertex a rail made for it ([`SeamHit`]), by the re-end at
+/// corner `key`, which carries it across the rail there; `taken` once that is done. Every one
+/// is taken by the time the corners are re-ended, or the insert is refused there.
+#[derive(Debug, Clone, Copy)]
+struct SeamCut {
+    seam: EdgeId,
+    key: VertexId,
+    vertex: VertexId,
+    taken: bool,
+}
+
+/// What [`Insert::far_seam_crossings`] finds on one rail: its hits, and whether a place where
+/// the rail comes within reach of such a seam is left unaccounted for.
+#[derive(Debug, Default)]
+struct FarSeams {
+    hits: Vec<SeamHit>,
     unproved: bool,
 }
 
@@ -13311,33 +13340,29 @@ impl Insert<'_> {
                     self.reend(x, v, at, budget)?;
                     continue;
                 }
+                // row PF5718: a seam a rail meets away from the rails' ends at this corner
+                // ([`Self::crossings`]: a Turn's shared seam crossed short of the mitre, a
+                // plain join's met past the next Turn's) is re-ended at the vertex made for
+                // it, and carried across that rail in its face's loop, as a seam a rail
+                // crosses past a side edge's far end ([`Self::carry_seam`]); one met at the
+                // rails' ends is already in place and re-ended as any other edge
+                if let Some(i) = self
+                    .cut_seams
+                    .iter()
+                    .position(|c| c.seam == x && c.key == v)
+                {
+                    self.reend_seam_cut(i, budget)?;
+                    continue;
+                }
                 // a side edge on an end face whose rib ran past it runs on along the face's
                 // continued surface to the rail's end, as one past a bounded side edge's end
                 // (blend-corner-ends slice 20: a cubic end face's edge, the pin's
                 // `OnExtendEdge`)
-                // a seam a rail crosses away from the rails' ends here (read before it is
-                // re-ended)
-                let seam = self.cut_seams.contains(&x);
-                let k = self
-                    .draft
-                    .edge(x)
-                    .and_then(|e| e.ends().iter().position(|&w| w == v));
                 match self.reend(x, v, v, budget) {
                     Err(e @ (InsertError::Trim { .. } | InsertError::PastFace { .. })) => {
                         extended.push(self.extend_past(x, v, budget)?.ok_or(e)?);
                     }
                     done => done?,
-                }
-                // row PF5718: a seam re-ended where a rail crosses it away from the rails'
-                // ends at its corner ([`Self::crossings`]: a Turn's shared seam crossed short
-                // of the mitre, a plain join's crossed past the next Turn's) is carried across
-                // that rail in its face's loop, as a seam a rail crosses past a side edge's
-                // far end ([`Self::carry_seam`]); one already in place is left as it is
-                if seam
-                    && let Some(q) =
-                        k.and_then(|k| self.draft.edge(x).and_then(|e| e.ends().get(k).copied()))
-                {
-                    self.carry_seam(x, q)?;
                 }
             }
             if let Some(c) = crowd {
@@ -13349,6 +13374,19 @@ impl Insert<'_> {
         }
         for (x, w, v) in self.rolls.reends() {
             self.reend(x, w, v, budget)?;
+        }
+        // row PF5718: a seam cut for its corner that the corner did not re-end there (an
+        // edge the corner leaves to another step, or no re-end at all) would leave the cut's
+        // vertex on the rail with nothing ending at it
+        if let Some(c) = self
+            .cut_seams
+            .iter()
+            .find(|c| !c.taken && self.draft.edge(c.seam).is_some())
+        {
+            return Err(InsertError::Trim {
+                edge: c.seam,
+                vertex: c.key,
+            });
         }
         // each open end's new edge on the face rolled onto and the end face (row PF1871)
         for c in self.cleared.cuts.clone() {
@@ -14154,6 +14192,8 @@ impl Insert<'_> {
                 let is_piece = self.is_piece(f);
                 let closed = ends[0] == ends[1] && !is_piece;
                 let mut cuts = Vec::new();
+                // row PF5718: seams through this rail's own ends, by end
+                let mut seam_ends = Vec::new();
                 let mut unproved = [false; 2];
                 let at_ends = if closed { &ends[..1] } else { &ends[..] };
                 for (k, (v, unproved)) in at_ends.iter().zip(&mut unproved).enumerate() {
@@ -14161,15 +14201,12 @@ impl Insert<'_> {
                     if valley::valley_end(f, k).is_some() {
                         continue;
                     }
-                    let found = self.crossings(*v, r, closed, facing, budget)?;
-                    cuts.extend(found.cuts.into_iter().map(|cut| (cut, *v)));
-                    let far = found.far.into_iter().map(|(cut, w, x)| {
-                        cuts.push((cut, w));
-                        x
-                    });
-                    for x in found.turn_seams.into_iter().chain(far).collect::<Vec<_>>() {
-                        if !self.cut_seams.contains(&x) {
-                            self.cut_seams.push(x);
+                    let found = self.crossings(*v, r, closed, facing, (k, *ends), budget)?;
+                    cuts.extend(found.cuts.into_iter().map(|cut| (cut, *v, None)));
+                    for h in found.seams {
+                        match h.cut {
+                            Some(cut) => cuts.push((cut, h.key, Some(h.seam))),
+                            None => seam_ends.push((k, h)),
                         }
                     }
                     *unproved = found.unproved;
@@ -14190,7 +14227,7 @@ impl Insert<'_> {
                     )?,
                 };
                 let mut inner = Vec::with_capacity(cuts.len());
-                for (Cut { t, gap, proved }, v) in cuts {
+                for (Cut { t, gap, proved }, v, seam) in cuts {
                     let id = self.vertex_within(
                         v,
                         r.curve().point(t),
@@ -14200,6 +14237,9 @@ impl Insert<'_> {
                     )?;
                     if !proved {
                         self.owe(id, gap, Owed::RailEnd);
+                    }
+                    if let Some(x) = seam {
+                        self.seam_cut(x, v, id)?;
                     }
                     inner.push((t, id));
                 }
@@ -14261,6 +14301,9 @@ impl Insert<'_> {
                     )?,
                 };
                 knots.push((over.max(), last));
+                for (k, h) in seam_ends {
+                    self.seam_cut(h.seam, h.key, if k == 0 { first } else { last })?;
+                }
                 for (id, unproved) in [first, last].into_iter().zip(unproved) {
                     if unproved {
                         self.owe(id, 0.0, Owed::RailEnd);
@@ -16370,6 +16413,7 @@ impl Insert<'_> {
         r: &FaceRail,
         closed: bool,
         facing: &[(VertexId, EdgeId, VertexId)],
+        (end, own): (usize, [VertexId; 2]),
         budget: &mut Budget,
     ) -> Result<Crossings, InsertError> {
         let mut found = Crossings::default();
@@ -16382,7 +16426,9 @@ impl Insert<'_> {
         // at any other corner, a Turn's shared seam (row PF4882) that the rounds' rails do not
         // meet at their common end: the rail of one of the two rounds crosses it short of the
         // corner, and it is re-ended there (row PF5718: a sphere's seam through the corner
-        // edge of a box standing on it, the turn's mitre off the seam's plane)
+        // edge of a box standing on it, the turn's mitre off the seam's plane). Only a seam,
+        // two uses of the rail's support: a smooth split of the support between the rounds
+        // (row PF5210) is among them only where both rails cross it at their common end
         let seams_only = !closed && corner.kind() != CornerKind::Join(JoinKind::Plain);
         // a closed rail at a cliff (row SE1g) leaves the cliff at both its ends
         let both = !closed || corner.kind() == CornerKind::Join(JoinKind::Cliff);
@@ -16424,6 +16470,9 @@ impl Insert<'_> {
                 .clone();
             budget.charge(1)?;
             let seam = e.fins().filter(|fin| fin.face == r.face()).count() == 2;
+            if seams_only && !seam {
+                continue;
+            }
             // the edge's end at the corner, where it is cut first (both ends at a closed one)
             let ends = e.geometry().ends;
             let from = (ends[0] != ends[1]).then(|| {
@@ -16481,9 +16530,15 @@ impl Insert<'_> {
                     let proved = places
                         .as_deref()
                         .is_some_and(|ps| ps.iter().any(|p| p.at[0].contains_value(t, 0.0)));
-                    found.cuts.push(Cut { t, gap, proved });
+                    let cut = Cut { t, gap, proved };
                     if seams_only {
-                        found.turn_seams.push(x);
+                        found.seams.push(SeamHit {
+                            seam: x,
+                            key: v,
+                            cut: Some(cut),
+                        });
+                    } else {
+                        found.cuts.push(cut);
                     }
                 }
                 None if closed && seam => {
@@ -16507,28 +16562,51 @@ impl Insert<'_> {
         // section and at the Turn's mitre): this round's rail, past the mitre, crosses it.
         // The cut is the join's, where the seam is re-ended ([`Self::reend`])
         if seams_only && corner.kind() == CornerKind::Turn {
-            found.far = self.far_seam_crossings(v, r, budget)?;
+            let far = self.far_seam_crossings(v, r, (end, own), budget)?;
+            found.seams.extend(far.hits);
+            found.unproved |= far.unproved;
         }
         Ok(found)
     }
 
-    /// Where open rail `r`, ending at Turn `v`, crosses a seam of its support that ends at
-    /// the far vertex of a rounded edge at `v`, a plain join of its chain
-    /// ([`JoinKind::Plain`]): each such crossing inside the rail's run and not at one of its
-    /// ends (row PF4882's roof: a seam met at the rail's end, an ulp in), keyed to the join's
-    /// vertex ([`Self::crossings`]). The crossing is the root of the rail's signed offset
-    /// across the seam, from the seam's end at the join ([`crossing`]).
+    /// Where open rail `r`, its end `end` at Turn `v` (`own` its old vertices), meets a seam of
+    /// its support that ends at the far vertex `w` of a rounded edge at `v`, a plain join of
+    /// its chain ([`JoinKind::Plain`]), neither of whose rails reaches it (a sphere's seam
+    /// meeting the junction loop within a round of a box's corner, row PF5718). Each hit is
+    /// keyed to `w`, where the seam is re-ended ([`Self::reend`]):
+    /// - a crossing inside the rail's run, beyond the reach of both its ends: the rail is cut
+    ///   there. It is the root of the rail's signed offset across the seam, from the seam's
+    ///   end at the join ([`crossing`]).
+    /// - the seam through the rail's end at `v` (the Turn's mitre on the seam), the rail on
+    ///   one side of it all along its run (no root inside it): that end's vertex is the seam's
+    ///   new end, no cut. A root within the reach of that end, inside the run, puts the rail's
+    ///   first stretch across the seam: neither is taken, and the seam's own re-end refuses.
+    ///
+    /// A rail whose own end is `w` is the join's, whose own scan has the seam
+    /// ([`Self::crossings`]). Every place where the rail comes within the reach of such a
+    /// seam ([`Curve::proved_places`]) is accounted for by a hit, or by the rail's offset
+    /// keeping one strict sign across it; any other place, or none proved, leaves the rail's
+    /// end at `v` unproved (row PF853).
     fn far_seam_crossings(
         &self,
         v: VertexId,
         r: &FaceRail,
+        (end, own): (usize, [VertexId; 2]),
         budget: &mut Budget,
-    ) -> Result<Vec<(Cut, VertexId, EdgeId)>, InsertError> {
-        let mut far = Vec::new();
+    ) -> Result<FarSeams, InsertError> {
+        let mut far = FarSeams::default();
         let Some(corner) = self.plan.corner(v) else {
             return Ok(far);
         };
         let over = r.over();
+        let (end_t, other_t) = if end == 0 {
+            (over.min(), over.max())
+        } else {
+            (over.max(), over.min())
+        };
+        let at = |t: f64| r.curve().point(t);
+        let near = |t: f64, e: f64| at(t).distance(at(e)) <= self.reach;
+        let zone = self.body.resolution().zone().mm();
         for &b in corner.blended() {
             let Some(w) = self
                 .body
@@ -16537,6 +16615,8 @@ impl Insert<'_> {
             else {
                 continue;
             };
+            // the rail's own link, back to the join: the join's own scan has its seams
+            let own_link = own.contains(&w);
             let Some(join) = self
                 .plan
                 .corner(w)
@@ -16571,7 +16651,7 @@ impl Insert<'_> {
                     .surface
                     .clone();
                 budget.charge(1)?;
-                let found = crossing(
+                let root = crossing(
                     &curve,
                     &interval,
                     r,
@@ -16582,22 +16662,84 @@ impl Insert<'_> {
                     self.stop,
                 )?
                 .filter(|(t, _)| over.min() < *t && *t < over.max());
-                // a crossing at the rail's end is that end's own vertex, met there (a seam
-                // through the join's section or the Turn's mitre): no cut
-                let at = |t: f64| r.curve().point(t);
-                let found = found.filter(|&(t, _)| {
-                    [over.min(), over.max()]
-                        .iter()
-                        .all(|&end| !(at(t).distance(at(end)) <= self.reach))
-                });
-                if let Some((t, gap)) = found {
-                    let places = r
-                        .curve()
-                        .proved_places(over, &curve, interval, self.reach, self.stop)?;
-                    let proved = places
-                        .as_deref()
-                        .is_some_and(|ps| ps.iter().any(|p| p.at[0].contains_value(t, 0.0)));
-                    far.push((Cut { t, gap, proved }, w, x));
+                let places = r
+                    .curve()
+                    .proved_places(over, &curve, interval, self.reach, self.stop)?;
+                // how far the rail's end at the Turn stands off the seam
+                let end_off = piece_distance(&curve, &interval, at(end_t), budget, self.stop)?;
+                let met = |d: Option<f64>| d.is_some_and(|d| d <= self.reach);
+                // the join's scan of its own link passes over a seam met at either of the
+                // rail's ends ([`Self::crossings`]): read at the end at the Turn, by its
+                // distance square off the seam, where the seam crosses the rail at a slant
+                // beyond the reach of that end. That crossing is cut here, keyed to the join,
+                // as the join's scan cuts one, unless the end lies within the zone of the
+                // seam, one place with it (the other rail's scan ends the seam there, below);
+                // any other the join's scan has
+                if own_link
+                    && !(met(end_off)
+                        && end_off.is_some_and(|d| d > zone)
+                        && !met(piece_distance(
+                            &curve,
+                            &interval,
+                            at(other_t),
+                            budget,
+                            self.stop,
+                        )?))
+                {
+                    continue;
+                }
+                // the hit, and the rail parameter it accounts for
+                let mut hit = None;
+                match root {
+                    Some((t, gap)) if !near(t, end_t) && !near(t, other_t) => {
+                        let proved = places
+                            .as_deref()
+                            .is_some_and(|ps| ps.iter().any(|p| p.at[0].contains_value(t, 0.0)));
+                        far.hits.push(SeamHit {
+                            seam: x,
+                            key: w,
+                            cut: Some(Cut { t, gap, proved }),
+                        });
+                        hit = Some(t);
+                    }
+                    // the seam through the rail's end at the Turn, within the zone of it: one
+                    // place with the end, as the face's wrap check reads two places within the
+                    // zone (the stretch of a rail between its end and a crossing that near lies
+                    // across the seam by no more). Not where it crosses the rail beyond that
+                    // (a stretch of the rail across the seam, wider than the zone, would cover
+                    // the face's place twice), nor on the rail's own link, whose end the
+                    // other rail's scan takes
+                    _ if !own_link
+                        && end_off.is_some_and(|d| d <= zone)
+                        && root.is_none_or(|(t, _)| near(t, end_t) && !near(t, other_t)) =>
+                    {
+                        far.hits.push(SeamHit {
+                            seam: x,
+                            key: w,
+                            cut: None,
+                        });
+                        hit = Some(end_t);
+                    }
+                    _ => {}
+                }
+                let Some(places) = places else {
+                    far.unproved = true;
+                    continue;
+                };
+                for p in places {
+                    if hit.is_some_and(|t| p.at[0].contains_value(t, 0.0)) {
+                        continue;
+                    }
+                    // the rail's offset across the seam of one strict sign at both ends of
+                    // the place, which holds at most one meeting, a crossing: none in it
+                    let (lo, hi) = (p.at[0].min().max(over.min()), p.at[0].max().min(over.max()));
+                    let sides = [
+                        rail_offset(&curve, &interval, r, &support, lo, budget, self.stop)?,
+                        rail_offset(&curve, &interval, r, &support, hi, budget, self.stop)?,
+                    ];
+                    let apart = matches!(sides, [Some(a), Some(b)]
+                        if a != 0.0 && b != 0.0 && (a < 0.0) == (b < 0.0));
+                    far.unproved |= !apart;
                 }
             }
         }
@@ -19294,6 +19436,19 @@ impl Insert<'_> {
         key: VertexId,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
+        self.reend_onto(x, v, key, None, budget)
+    }
+
+    /// [`Self::reend`], with `only` the one new vertex it may take (row PF5718: a seam cut
+    /// for its corner, [`SeamCut`]), whatever old vertex it was made at.
+    fn reend_onto(
+        &mut self,
+        x: EdgeId,
+        v: VertexId,
+        key: VertexId,
+        only: Option<VertexId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
         if self.reend_across_seams(x, v, key, budget)? {
             return Ok(());
         }
@@ -19336,7 +19491,11 @@ impl Insert<'_> {
         // where the rails vanish at `v` every edge there ends at their one point, an edge of
         // neither support with them
         let one = self.vanishes(v);
-        for n in self.verts.iter().filter(|n| n.at == key) {
+        for n in self
+            .verts
+            .iter()
+            .filter(|n| only.map_or(n.at == key, |o| n.id == o))
+        {
             if !one && !n.faces.iter().any(|f| on.contains(f)) {
                 continue;
             }
@@ -19800,6 +19959,86 @@ impl Insert<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Records that seam `seam` is re-ended by corner `key` at `vertex`, made for it on a rail
+    /// ([`SeamHit`], row PF5718). The same seam and corner at another vertex is ambiguous and
+    /// refused there.
+    fn seam_cut(
+        &mut self,
+        seam: EdgeId,
+        key: VertexId,
+        vertex: VertexId,
+    ) -> Result<(), InsertError> {
+        match self
+            .cut_seams
+            .iter()
+            .find(|c| c.seam == seam && c.key == key)
+        {
+            Some(c) if c.vertex == vertex => Ok(()),
+            Some(_) => Err(InsertError::Trim {
+                edge: seam,
+                vertex: key,
+            }),
+            None => {
+                self.cut_seams.push(SeamCut {
+                    seam,
+                    key,
+                    vertex,
+                    taken: false,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    /// Re-ends the seam of [`SeamCut`] `i` by its corner at the vertex made for it, and carries
+    /// it across the rail there ([`Self::carry_seam`], row PF5718). Refused where another new
+    /// vertex of the corner lies on the seam too (which of the two ends it is not decided),
+    /// or where the re-end does not take the vertex.
+    fn reend_seam_cut(&mut self, i: usize, budget: &mut Budget) -> Result<(), InsertError> {
+        let Some(&SeamCut {
+            seam, key, vertex, ..
+        }) = self.cut_seams.get(i)
+        else {
+            return Ok(());
+        };
+        let refused = InsertError::Trim {
+            edge: seam,
+            vertex: key,
+        };
+        let Some(EdgeShape::Curve { curve, interval }) =
+            self.draft.edge(seam).map(|e| e.geometry().shape.clone())
+        else {
+            return Err(refused);
+        };
+        let rivals: Vec<Point3> = self
+            .verts
+            .iter()
+            .filter(|n| n.at == key && n.id != vertex)
+            .map(|n| n.point)
+            .collect();
+        for p in rivals {
+            if piece_distance(&curve, &interval, p, budget, self.stop)?
+                .is_some_and(|d| d <= self.reach)
+            {
+                return Err(refused);
+            }
+        }
+        let k = self
+            .draft
+            .edge(seam)
+            .and_then(|e| e.ends().iter().position(|&w| w == key))
+            .ok_or_else(|| refused.clone())?;
+        self.reend_onto(seam, key, key, Some(vertex), budget)?;
+        if self.draft.edge(seam).and_then(|e| e.ends().get(k).copied()) != Some(vertex) {
+            return Err(refused);
+        }
+        self.carry_seam(seam, vertex)?;
+        if let Some(c) = self.cut_seams.get_mut(i) {
+            c.taken = true;
+        }
+        Ok(())
     }
 
     /// Seam `seam`, re-ended at `q` where a rail crosses it ([`Self::reend_across_seams`]):
@@ -23596,6 +23835,37 @@ const CROSS_GRID: u32 = 32;
 /// The bisection steps that close a crossing's bracket below an ulp of the run.
 const CROSS_STEPS: u32 = 64;
 
+/// Rail `r`'s signed offset at `t` across `curve` (over `interval`) on `support`,
+/// `(R(t) - C(s)) . (C'(s) x N)`, `C(s)` the rail point's foot on the curve and `N` the
+/// support's normal there ([`crossing`]); `None` where either is not found.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+fn rail_offset(
+    curve: &Curve,
+    interval: &Extent1d,
+    r: &FaceRail,
+    support: &Surface,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    let q = r.curve().point(t);
+    let Some(Inversion::Inside(foot) | Inversion::Outside(foot)) =
+        invert_on(curve, interval, q, budget, stop)?
+    else {
+        return Ok(None);
+    };
+    let jet = curve.jet::<1>(foot.at, Approach::Above);
+    let (uv, _) = crate::unroll::home(support, r.on_support().point(t));
+    let Some(n) = support.normal(uv, ABOVE) else {
+        return Ok(None);
+    };
+    let across = jet.d[0].cross(Vec3::from(n));
+    Ok(Some((q - foot.point).dot(across)))
+}
+
 /// Where rail `r` crosses `curve` (over `interval`) on `support`: the root of the rail's
 /// signed offset across the curve whose foot lies on it within `reach`, and its distance
 /// from it. Of several, `from` (the curve's parameter at the corner it is asked for) keeps
@@ -23620,21 +23890,8 @@ pub(crate) fn crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64)>, InsertError> {
-    let side = |t: f64, budget: &mut Budget| -> Result<Option<f64>, InsertError> {
-        let q = r.curve().point(t);
-        let Some(Inversion::Inside(foot) | Inversion::Outside(foot)) =
-            invert_on(curve, interval, q, budget, stop)?
-        else {
-            return Ok(None);
-        };
-        let jet = curve.jet::<1>(foot.at, Approach::Above);
-        let (uv, _) = crate::unroll::home(support, r.on_support().point(t));
-        let Some(n) = support.normal(uv, ABOVE) else {
-            return Ok(None);
-        };
-        let across = jet.d[0].cross(Vec3::from(n));
-        Ok(Some((q - foot.point).dot(across)))
-    };
+    let side =
+        |t: f64, budget: &mut Budget| rail_offset(curve, interval, r, support, t, budget, stop);
     let over = r.over();
     let at = |k: u32| over.min() + over.length() * f64::from(k) / f64::from(CROSS_GRID);
     // the kept root, its distance from the curve and its rank (the distance, or how far its
