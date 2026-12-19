@@ -548,11 +548,7 @@ fn wedge_read(
 /// leg's end on a NURBS face) at each read of the wedge, as the held lengths' quadrature is.
 fn outgoing(s: &super::Support, t: f64, c: Vec3, d: Vec3, uv: Point2) -> Option<Vec3> {
     let (surface, end, seed) = match s.lead().filter(|lead| lead.holds(t)) {
-        None => (
-            s.surface(),
-            s.surface().jet::<0>(uv, ABOVE).get(0, 0)? - Point3::ORIGIN,
-            uv,
-        ),
+        None => (s.surface(), s.surface().jet::<0>(uv, ABOVE).get(0, 0)?, uv),
         Some(lead) => first_leg(lead, s.surface(), t, c, d, uv)?,
     };
     let e = end - c;
@@ -834,7 +830,7 @@ fn first_leg<'a>(
     uv: Point2,
 ) -> Option<(&'a Surface, Vec3, Point2)> {
     match seam_crossing(lead, s, t, c, d, uv)? {
-        Crossing::Own => Some((s, s.jet::<0>(uv, ABOVE).get(0, 0)? - Point3::ORIGIN, uv)),
+        Crossing::Own => Some((s, s.jet::<0>(uv, ABOVE).get(0, 0)?, uv)),
         Crossing::At(x, x_uv, _) => match lead.before.as_deref().filter(|b| b.holds(t)) {
             None => Some((&lead.surface, x - Point3::ORIGIN, x_uv)),
             Some(earlier) => first_leg(earlier, &lead.surface, t, c, d, x_uv),
