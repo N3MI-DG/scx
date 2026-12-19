@@ -6,11 +6,17 @@
 //! as the lab does ([`scx_lab::run`]) and the pin builds it through its application operations
 //! ([`side`], which maps each host call onto the pin's API). For the shown shape the report gives,
 //! per side: the outcome (made or not, and why by the kernel's own error name), the kernel's
-//! validity check (scx's Full check; the pin's `Body::check`, every test), the volume, the face,
-//! edge and vertex counts and the faces by surface kind. Then the two bodies are compared as the
-//! lab compares a rebuild with a pinned body ([`scx_lab::pin::compare`], no allowance: edge by
-//! edge within the two bodies' resolutions summed), the pin's body read into scx through its
-//! `SCBREP05` record. One word sums a point up ([`Standing`]), the column a sweep sorts on.
+//! validity check of the **shown** body on both sides (scx's Full check of it, the findings and
+//! the undecided; the pin's `Body::check`, every test: a failed `expect(clean)` of an
+//! intermediate shape, which lowers scx's rank, is not compared, as the pin checks only the
+//! shown one), the volume, the face, edge and vertex counts and the faces by surface kind. Then
+//! the two bodies are compared as the lab compares a rebuild with a pinned body
+//! ([`scx_lab::pin::compare`], no allowance: edge by edge within the two bodies' resolutions
+//! summed): scx's shown body as built, beside the pin's **opened** body, its `SCBREP05` record
+//! read into scx and opened under `Trust::Exact`. Opening can change the counts (a sphere's
+//! collapsed pole edges: native 1/1/2, opened 1/3/2; touching lines joined), so the pin's
+//! native counts are kept beside the opened ones. One word sums a point up ([`Standing`]), the
+//! column a sweep sorts on.
 //!
 //! This crate links the pin, so it is its own workspace like `scx-pin-record` (`.scx-pin`,
 //! `cargo xtask link-pin`); nothing depends on it, and neither scx-lab, its CI job nor the
@@ -28,13 +34,23 @@
 //! pin         { outcome: "valid" | "invalid" | <error name>, rank: 4 | 1 | 0,
 //!               not_made: {node, kind: "pin" | "refused", name} | null,
 //!               valid: bool | null, failures, failed_tests: [n...], check_error,
-//!               volume, volume_error, faces, edges, vertices, surfaces: {kind: n},
-//!               tolerance, read: "opened" | <why the body did not read into scx> | null }
+//!               volume, volume_error, tolerance,
+//!               faces, edges, vertices, surfaces: {kind: n}   the pin's native body,
+//!               read: "opened" | <why the body did not read into scx> | null,
+//!               opened: {faces, edges, vertices, surfaces} | null   the body read into scx }
+//! valid       {scope: "shown", scx: bool | null, pin: bool | null}: each side's check of the
+//!             shown body, the scopes the standing compares (null where not made)
 //! diff        null unless both bodies are there: scx-lab's comparison object with scx's body
-//!             recorded and the pin's current (verdict "holds" | "fails" | "inconclusive",
-//!             counts [[scx f, e, v], [pin f, e, v]], surfaces [scx, pin], moved / extra /
-//!             unresolved: [{edge: scx edge id, nearest: pin edge id, ...}]; extra lists pin
-//!             edges with scx's nearest), or {"error": ...}
+//!             recorded and the pin's **opened** body current (verdict "holds" | "fails" |
+//!             "inconclusive", counts [[scx f, e, v], [pin opened f, e, v]], surfaces [scx, pin
+//!             opened], moved / extra / unresolved: [{edge: scx edge id, nearest: pin edge id,
+//!             ...}]; extra lists pin edges with scx's nearest; proved_pairs and
+//!             proved_covers_both: the pairing by proved matches alone, whatever the verdict),
+//!             or {"error": ...}
+//! diff_bodies "scx_shown_vs_pin_opened": what the diff compares
+//! edges       "proved" (the proved pairing covers both bodies) | "unpaired" (an edge with no
+//!             partner even counting undecided matches) | "unresolved" (paired only through
+//!             matches not proved) | null (no comparison)
 //! volume_gap  |scx volume - pin volume| where both are measured
 //! pin_vs_scx  the standing ([`Standing::name`])
 //! bodies      only when asked: {scx, pin}, each scx-record's text record (the ids the diff names)
@@ -46,15 +62,16 @@ use scx_brep::Brep;
 use scx_lab::case::Case;
 use scx_lab::json::Json;
 use scx_lab::pin::{Allowance, Comparison, Verdict, compare};
-use scx_lab::run::{self, Mode, PointReport, point_json};
+use scx_lab::run::{self, Agreement, Mode, ModeReport, PointReport, point_json};
 
 use crate::side::{PinRun, Read};
 
 /// Where scx and the pin stand at a point, the sweep column: what was made first, then the
-/// validity checks, then the bodies.
+/// shown bodies' validity checks, then the bodies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Standing {
-    /// Both made, both valid or both not, and the bodies compare as a pinned body does.
+    /// Both made, both shown bodies valid or both not (then parity only, not a good body), and
+    /// the bodies compare as a pinned body does.
     Agree,
     /// Neither made it.
     Neither,
@@ -62,18 +79,40 @@ pub enum Standing {
     ScxOnly,
     /// The pin made it, scx did not.
     PinOnly,
-    /// One kernel's check passes and the other's fails.
+    /// One kernel's check of the shown body passes and the other's fails.
     Validity,
     /// Both made, the pin's body did not read into scx: no body comparison.
     PinUnread,
-    /// Every edge of each body is proved within reach of one of the other's, one to one, and
-    /// the counts are equal, but a face's surface kind differs: most often the pin's blend face,
-    /// which its record carries with a NURBS form that scx reads as a NURBS surface.
+    /// Proved matches alone pair every edge of each body with one of the other's, one to one,
+    /// and the face, edge and vertex counts are equal, but the faces by surface kind differ:
+    /// most often the pin's blend face, which its record carries with a NURBS form that scx
+    /// reads as a NURBS surface.
     KindsDiffer,
-    /// The bodies differ: an edge proved apart, an edge with no partner, or counts that differ.
+    /// The comparison fails otherwise: an edge proved apart, an edge with no partner, counts
+    /// that differ, or kinds that differ with an edge paired only through a match not proved.
     BodiesDiffer,
-    /// The comparison did not decide.
+    /// The comparison did not decide, or could not run.
     BodiesUndecided,
+}
+
+/// One kernel's side of a point, as the standing reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Made {
+    /// The shown shape was made.
+    pub made: bool,
+    /// The kernel's check of the shown body passes (false where not made).
+    pub valid: bool,
+}
+
+/// The two bodies' comparison, as the standing reads it.
+#[derive(Debug, Clone, Copy)]
+pub enum Bodies<'a> {
+    /// Compared.
+    Compared(&'a Comparison),
+    /// The comparison could not run (its error is in the diff).
+    Failed,
+    /// The pin's body did not read into scx.
+    PinUnread,
 }
 
 impl Standing {
@@ -106,38 +145,49 @@ impl Standing {
         }
     }
 
-    /// The standing of a point: scx's rank (0 not made, 1 invalid, 2 and up made and valid),
-    /// the pin's (0, 1, 4 likewise), and the bodies' comparison where both were compared
-    /// (`None` where the pin's body did not read into scx, `Some(None)` where the comparison
-    /// could not run).
+    /// The standing of a point: what each side made, then each shown body's check, then the
+    /// bodies (read only where both were made and agree on validity).
     #[must_use]
-    pub fn of(scx_rank: u8, pin_rank: u8, diff: Option<Option<&Comparison>>) -> Self {
-        match (scx_rank > 0, pin_rank > 0) {
+    pub fn of(scx: Made, pin: Made, bodies: Bodies<'_>) -> Self {
+        match (scx.made, pin.made) {
             (false, false) => return Self::Neither,
             (true, false) => return Self::ScxOnly,
             (false, true) => return Self::PinOnly,
             (true, true) => {}
         }
-        if (scx_rank > 1) != (pin_rank > 1) {
+        if scx.valid != pin.valid {
             return Self::Validity;
         }
-        match diff {
-            None => Self::PinUnread,
-            Some(None) => Self::BodiesUndecided,
-            Some(Some(c)) => match c.verdict {
+        match bodies {
+            Bodies::PinUnread => Self::PinUnread,
+            Bodies::Failed => Self::BodiesUndecided,
+            Bodies::Compared(c) => match c.verdict {
                 Verdict::Holds => Self::Agree,
                 Verdict::Inconclusive => Self::BodiesUndecided,
                 Verdict::Fails
-                    if c.moved.is_empty()
-                        && c.extra.is_empty()
-                        && c.unresolved.is_empty()
-                        && c.counts[0] == c.counts[1] =>
+                    if c.proved_covers_both()
+                        && c.counts[0] == c.counts[1]
+                        && c.surfaces[0] != c.surfaces[1] =>
                 {
                     Self::KindsDiffer
                 }
                 Verdict::Fails => Self::BodiesDiffer,
             },
         }
+    }
+}
+
+/// The edges' standing in a comparison, whatever its verdict: `proved` where proved matches
+/// alone pair both bodies' edges, `unpaired` where an edge has no partner even counting the
+/// matches not decided, else `unresolved`.
+#[must_use]
+pub fn edges(c: &Comparison) -> &'static str {
+    if c.proved_covers_both() {
+        "proved"
+    } else if !c.moved.is_empty() || !c.extra.is_empty() || c.counts[0][1] != c.counts[1][1] {
+        "unpaired"
+    } else {
+        "unresolved"
     }
 }
 
@@ -150,35 +200,56 @@ pub struct SideBySide {
     pub scx_body: Option<Brep>,
     /// The pin's side.
     pub pin: PinRun,
-    /// The bodies compared (scx's recorded, the pin's current), where both are there.
+    /// scx's shown body compared with the pin's opened one (scx's recorded, the pin's
+    /// current), where both are there.
     pub diff: Option<Result<Comparison, String>>,
     /// Where the two stand.
     pub standing: Standing,
 }
 
-/// Builds `case` on scx under `mode` and on the pin, and compares them.
-///
-/// scx's shown body is built a second time for the comparison (the lab's report does not keep
-/// it): a lab tool's cost, twice scx's build per point.
+/// scx's check of the shown body: no finding and nothing undecided (the findings include a
+/// check that could not run).
+fn scx_shown_valid(m: &ModeReport) -> bool {
+    m.not_made.is_none() && m.findings.is_empty() && m.undecided == 0
+}
+
+/// Builds `case` on scx under `mode` (once: the report and the shown body together) and on the
+/// pin, and compares them.
 #[must_use]
 pub fn compare_case(case: &Case, mode: Mode) -> SideBySide {
-    let scx = run::run(case, &[mode]);
-    let scx_rank = scx.modes.first().map_or(0, |m| m.outcome.rank);
-    let scx_body = if scx_rank > 0 {
-        run::shown_body(case, mode).ok()
-    } else {
-        None
+    let (report, scx_body) = run::run_mode_body(case, mode);
+    let scx_side = Made {
+        made: report.outcome.rank > 0,
+        valid: scx_shown_valid(&report),
     };
     let pin = side::run(case);
+    let pin_side = Made {
+        made: pin.outcome.rank > 0,
+        valid: pin.validity.as_ref().is_some_and(|v| v.failures == 0),
+    };
     let diff = match (&scx_body, &pin.read) {
         (Some(s), Some(Read::Opened(p))) => Some(compare(s, p, Allowance::NONE).map_err(|e| e.0)),
+        // made, yet no body: never on one build, but said as scx's, not the pin's
+        (None, Some(Read::Opened(_))) if scx_side.made => Some(Err(
+            "scx: the shown body was made but not returned".to_string(),
+        )),
         _ => None,
     };
-    let standing = Standing::of(
-        scx_rank,
-        pin.outcome.rank,
-        diff.as_ref().map(|d| d.as_ref().ok()),
-    );
+    let bodies = match &diff {
+        Some(Ok(c)) => Bodies::Compared(c),
+        Some(Err(_)) => Bodies::Failed,
+        None => Bodies::PinUnread,
+    };
+    let standing = Standing::of(scx_side, pin_side, bodies);
+    // one mode run: its outcome agrees with itself and there is no second body
+    let scx = PointReport {
+        case: case.clone(),
+        modes: vec![report],
+        agreement: Agreement {
+            outcomes: true,
+            ..Agreement::default()
+        },
+    };
     SideBySide {
         scx,
         scx_body,
@@ -201,16 +272,26 @@ pub fn compare_point(
     Ok(compare_case(&scx_lab::load(source, point)?, mode))
 }
 
+fn kinds_json(m: &std::collections::BTreeMap<String, usize>) -> Json {
+    Json::Obj(m.iter().map(|(k, v)| (k.clone(), Json::from(*v))).collect())
+}
+
 fn pin_json(p: &PinRun) -> Json {
-    let surfaces = p
-        .surfaces
-        .iter()
-        .map(|(k, v)| (k.clone(), Json::from(*v)))
-        .collect::<std::collections::BTreeMap<_, _>>();
     let read = p.read.as_ref().map(|r| match r {
         Read::Opened(_) => "opened".to_string(),
         Read::Refused(why) => why.clone(),
     });
+    let opened = match &p.read {
+        Some(Read::Opened(b)) => {
+            let [f, e, v] = run::counts(b);
+            Json::obj()
+                .with("faces", f)
+                .with("edges", e)
+                .with("vertices", v)
+                .with("surfaces", kinds_json(&run::surfaces(b)))
+        }
+        _ => Json::Null,
+    };
     let mut j = Json::obj()
         .with("outcome", p.outcome.name.as_str())
         .with("rank", u64::from(p.outcome.rank))
@@ -231,9 +312,10 @@ fn pin_json(p: &PinRun) -> Json {
             "volume_error",
             p.volume.as_ref().and_then(|v| v.as_ref().err().cloned()),
         )
-        .with("surfaces", surfaces)
+        .with("surfaces", kinds_json(&p.surfaces))
         .with("tolerance", p.tolerance)
         .with("read", read)
+        .with("opened", opened)
         .with(
             "not_made",
             p.not_made.as_ref().map(|n| {
@@ -281,14 +363,32 @@ impl SideBySide {
             .scx_volume()
             .zip(pin_volume)
             .map(|(a, b)| (a - b).abs());
-        let mode = self.scx.modes.first().map_or("", |m| m.mode.name());
+        let first = self.scx.modes.first();
+        let mode = first.map_or("", |m| m.mode.name());
+        let valid = Json::obj()
+            .with("scope", "shown")
+            .with(
+                "scx",
+                first.filter(|m| m.not_made.is_none()).map(scx_shown_valid),
+            )
+            .with(
+                "pin",
+                (self.pin.outcome.rank > 0)
+                    .then(|| self.pin.validity.as_ref().is_some_and(|v| v.failures == 0)),
+            );
         let mut j = Json::obj()
             .with("case", self.scx.case.name.as_str())
             .with("params", point_json(&self.scx.case.point))
             .with("mode", mode)
             .with("scx", scx)
             .with("pin", pin_json(&self.pin))
+            .with("valid", valid)
             .with("diff", diff)
+            .with("diff_bodies", "scx_shown_vs_pin_opened")
+            .with(
+                "edges",
+                self.diff.as_ref().and_then(|d| d.as_ref().ok()).map(edges),
+            )
             .with("volume_gap", gap)
             .with("pin_vs_scx", self.standing.name());
         if bodies {
@@ -316,27 +416,51 @@ mod tests {
 
     use scx_lab::pin::{Allowance, Comparison, EdgeDiff, Verdict};
 
-    use super::Standing;
+    use super::{Bodies, Made, Standing, edges};
 
-    fn comparison(verdict: Verdict, moved: usize, counts: [[usize; 3]; 2]) -> Comparison {
-        let kinds = |k: &str| BTreeMap::from([(k.to_string(), 1)]);
+    const VALID: Made = Made {
+        made: true,
+        valid: true,
+    };
+    const INVALID: Made = Made {
+        made: true,
+        valid: false,
+    };
+    const NOT_MADE: Made = Made {
+        made: false,
+        valid: false,
+    };
+
+    fn diff(e: u32) -> EdgeDiff {
+        EdgeDiff {
+            edge: e,
+            nearest: None,
+            distance: 1.0,
+            apart: None,
+        }
+    }
+
+    /// A comparison of two bodies with `counts`, the second's faces of `kinds`, `moved` recorded
+    /// edges unpaired and `proved` pairs proved.
+    fn comparison(
+        verdict: Verdict,
+        counts: [[usize; 3]; 2],
+        kinds: [&str; 2],
+        moved: u32,
+        proved: usize,
+    ) -> Comparison {
+        let kind = |k: &str| BTreeMap::from([(k.to_string(), counts[0][0])]);
         Comparison {
             verdict,
             resolutions: [1e-5; 2],
             allowance: Allowance::NONE,
             reach: 2e-5,
             counts,
-            surfaces: [kinds("procedural"), kinds("nurbs")],
-            moved: (0..moved)
-                .map(|e| EdgeDiff {
-                    edge: e as u32,
-                    nearest: None,
-                    distance: 1.0,
-                    apart: None,
-                })
-                .collect(),
+            surfaces: [kind(kinds[0]), kind(kinds[1])],
+            moved: (0..moved).map(diff).collect(),
             extra: Vec::new(),
             unresolved: Vec::new(),
+            proved,
             worst: 0.0,
             work: 0,
         }
@@ -345,43 +469,84 @@ mod tests {
     #[test]
     fn made_first_then_validity_then_bodies() {
         let same = [[1, 2, 3]; 2];
-        let holds = comparison(Verdict::Holds, 0, same);
-        let h = Some(Some(&holds));
-        assert_eq!(Standing::of(0, 0, None), Standing::Neither);
-        assert_eq!(Standing::of(4, 0, None), Standing::ScxOnly);
-        assert_eq!(Standing::of(0, 4, None), Standing::PinOnly);
-        // a check failing on one side outranks the bodies
-        assert_eq!(Standing::of(1, 4, h), Standing::Validity);
-        assert_eq!(Standing::of(3, 1, h), Standing::Validity);
-        // scx's warned and differs ranks are made and valid, as the pin's valid is
-        assert_eq!(Standing::of(3, 4, h), Standing::Agree);
-        assert_eq!(Standing::of(2, 4, h), Standing::Agree);
-        assert_eq!(Standing::of(1, 1, h), Standing::Agree);
-        assert_eq!(Standing::of(4, 4, None), Standing::PinUnread);
-        assert_eq!(Standing::of(4, 4, Some(None)), Standing::BodiesUndecided);
-        let open = comparison(Verdict::Inconclusive, 0, same);
+        let holds = comparison(Verdict::Holds, same, ["plane"; 2], 0, 2);
+        let h = Bodies::Compared(&holds);
         assert_eq!(
-            Standing::of(4, 4, Some(Some(&open))),
+            Standing::of(NOT_MADE, NOT_MADE, Bodies::PinUnread),
+            Standing::Neither
+        );
+        assert_eq!(
+            Standing::of(VALID, NOT_MADE, Bodies::PinUnread),
+            Standing::ScxOnly
+        );
+        assert_eq!(
+            Standing::of(NOT_MADE, VALID, Bodies::PinUnread),
+            Standing::PinOnly
+        );
+        // a shown body's check failing on one side outranks the bodies
+        assert_eq!(Standing::of(INVALID, VALID, h), Standing::Validity);
+        assert_eq!(Standing::of(VALID, INVALID, h), Standing::Validity);
+        assert_eq!(Standing::of(VALID, VALID, h), Standing::Agree);
+        // both invalid: parity only
+        assert_eq!(Standing::of(INVALID, INVALID, h), Standing::Agree);
+        assert_eq!(
+            Standing::of(VALID, VALID, Bodies::PinUnread),
+            Standing::PinUnread
+        );
+        assert_eq!(
+            Standing::of(VALID, VALID, Bodies::Failed),
             Standing::BodiesUndecided
         );
-        // every edge paired, the counts equal: only a kind differs
-        let kinds = comparison(Verdict::Fails, 0, same);
+        let open = comparison(Verdict::Inconclusive, same, ["plane"; 2], 0, 1);
         assert_eq!(
-            Standing::of(4, 4, Some(Some(&kinds))),
-            Standing::KindsDiffer
-        );
-        // an edge apart, or counts that differ, is a body that differs
-        let moved = comparison(Verdict::Fails, 1, same);
-        assert_eq!(
-            Standing::of(4, 4, Some(Some(&moved))),
-            Standing::BodiesDiffer
-        );
-        let counts = comparison(Verdict::Fails, 0, [[1, 2, 3], [1, 3, 4]]);
-        assert_eq!(
-            Standing::of(4, 4, Some(Some(&counts))),
-            Standing::BodiesDiffer
+            Standing::of(VALID, VALID, Bodies::Compared(&open)),
+            Standing::BodiesUndecided
         );
         let names: std::collections::BTreeSet<_> = Standing::ALL.iter().map(|s| s.name()).collect();
         assert_eq!(names.len(), Standing::ALL.len());
+    }
+
+    #[test]
+    fn kinds_differ_only_with_every_edge_proved() {
+        let same = [[1, 2, 3]; 2];
+        let kinds = ["procedural", "nurbs"];
+        // every edge proved one to one, counts equal, a kind differs
+        let proved = comparison(Verdict::Fails, same, kinds, 0, 2);
+        assert_eq!(
+            Standing::of(VALID, VALID, Bodies::Compared(&proved)),
+            Standing::KindsDiffer
+        );
+        assert_eq!(edges(&proved), "proved");
+        // t2 1218zzDM: the same lists, the work out before any pair was proved (budget 0): the
+        // kinds fail first and leave the lists empty, but no edge was proved
+        let none = comparison(Verdict::Fails, same, kinds, 0, 0);
+        assert_eq!(
+            Standing::of(VALID, VALID, Bodies::Compared(&none)),
+            Standing::BodiesDiffer
+        );
+        assert_eq!(edges(&none), "unresolved");
+        let some = comparison(Verdict::Fails, same, kinds, 0, 1);
+        assert_eq!(
+            Standing::of(VALID, VALID, Bodies::Compared(&some)),
+            Standing::BodiesDiffer
+        );
+        // every edge proved, but the kinds the same: the fault is elsewhere
+        let kinds_same = comparison(Verdict::Fails, same, ["nurbs"; 2], 0, 2);
+        assert_eq!(
+            Standing::of(VALID, VALID, Bodies::Compared(&kinds_same)),
+            Standing::BodiesDiffer
+        );
+        // an edge apart, or counts that differ, is a body that differs
+        let moved = comparison(Verdict::Fails, same, kinds, 1, 1);
+        assert_eq!(
+            Standing::of(VALID, VALID, Bodies::Compared(&moved)),
+            Standing::BodiesDiffer
+        );
+        assert_eq!(edges(&moved), "unpaired");
+        let counts = comparison(Verdict::Fails, [[1, 2, 3], [1, 2, 4]], kinds, 0, 2);
+        assert_eq!(
+            Standing::of(VALID, VALID, Bodies::Compared(&counts)),
+            Standing::BodiesDiffer
+        );
     }
 }

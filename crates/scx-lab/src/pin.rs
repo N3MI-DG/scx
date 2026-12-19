@@ -270,6 +270,11 @@ pub struct Comparison {
     pub extra: Vec<EdgeDiff>,
     /// The recorded edges paired only through matches not yet proved (inconclusive).
     pub unresolved: Vec<EdgeDiff>,
+    /// The pairs in the largest one-to-one pairing of edges by proved matches only, whatever
+    /// the verdict: the moved, extra and unresolved lists follow the verdict (a count or kind
+    /// difference fails first, and moved and extra come from the pairing that counts the
+    /// matches not yet decided too), so only this says what was proved.
+    pub proved: usize,
     /// The largest sampled distance between paired edges (a diagnostic).
     pub worst: f64,
     /// The work charged.
@@ -281,6 +286,14 @@ impl Comparison {
     #[must_use]
     pub fn holds(&self) -> bool {
         self.verdict == Verdict::Holds
+    }
+
+    /// Whether proved matches alone pair every edge of each body with one of the other's, one
+    /// to one ([`Self::proved`] is both bodies' edge count), whatever the verdict: the edges
+    /// agree though the counts of faces or vertices, or the faces' kinds, may not.
+    #[must_use]
+    pub fn proved_covers_both(&self) -> bool {
+        self.proved == self.counts[0][1] && self.proved == self.counts[1][1]
     }
 
     /// The comparison as a JSON object.
@@ -331,6 +344,8 @@ impl Comparison {
             .with("moved", diffs(&self.moved))
             .with("extra", diffs(&self.extra))
             .with("unresolved", diffs(&self.unresolved))
+            .with("proved_pairs", self.proved)
+            .with("proved_covers_both", self.proved_covers_both())
             .with("worst_sampled", self.worst)
             .with("work", self.work)
     }
@@ -525,6 +540,7 @@ pub fn compare_within(
         moved,
         extra,
         unresolved,
+        proved: proved.iter().flatten().count(),
         worst,
         work: budget.used() - start,
     })

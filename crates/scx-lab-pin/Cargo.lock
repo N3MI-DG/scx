@@ -541,6 +541,7 @@ dependencies = [
  "scx-brep",
  "scx-import-sc",
  "scx-lab",
+ "scx-num",
  "scx-record",
  "solidcore",
  "solidcore-ops",

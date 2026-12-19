@@ -32,6 +32,10 @@ solidcore = { path = "../../.scx-pin/solidcore/crates/solidcore" }
 solidcore-ops = { path = "../../.scx-pin/solidcore/crates/solidcore-ops" }
 solidcore-record = { path = "../../.scx-pin/solidcore/crates/solidcore-record" }
 
+[dev-dependencies]
+# A comparison's work budget, to show the standing reads what was proved, not the verdict.
+scx-num = { path = "../scx-num" }
+
 # Its own workspace (root Cargo.toml `exclude`): it links the pin, which the repository's
 # workspace and the lab's never compile.
 [workspace]
