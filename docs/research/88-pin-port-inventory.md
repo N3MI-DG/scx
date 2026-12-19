@@ -139772,6 +139772,11 @@ Built in scx's shape (one behaviour per op: the mouth route of PF2786/PF5775, no
 - Tests: `a_frustum_on_a_blocks_bottom_opens_along_its_lowest_generator`,
   `a_ring_leaning_past_half_the_zone_under_a_blocks_bottom_is_cut_whole`,
   `two_stacked_rings_in_a_block_keep_their_four_fin_circle`, `scx-ssi/tests/cone_mouth.rs`.
+- t2 zzFI: `exact_generator_touch` reads the cone's heights along its axis times its sense, so a mirrored
+  cone (sense and half-angle reversed) reads the same; regression
+  `a_frustum_reflected_keeps_the_same_sole_link_on_a_thin_blocks_bottom` (the 3 thick block [6,12]x[0,20]x[0,3],
+  the frustum as made and reflected in y = 10: four fins, no removal, the same volume; before, the reflected one
+  was refused `ThinnerThanResolution`).
 - sampled: none. retries: none. slow-downs: per plane-cone pair near a generator, one interval bound per arm (`//
   perf:` with the other records). pin-shape: the pin's whole cavity touching the bottom along a generator is given
   up for the mouth (docs/12, sixth input). Op cost: not measured (no corpus row for these cases; pin-cost.sh reads

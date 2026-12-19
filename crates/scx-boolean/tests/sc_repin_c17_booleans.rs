@@ -706,3 +706,61 @@ fn two_stacked_rings_in_a_block_keep_their_four_fin_circle() {
     let got = volume(&first) - lost;
     assert!((got - left).abs() <= 1e-9 * left, "{got} want {left}");
 }
+
+/// PF5797 (t2 zzFI): the frustum of the test above at dz 0 cut from the 3 thick block
+/// [6, 12] x [0, 20] x [0, 3], once as made and once reflected in y = 10, the same body (its
+/// axis lies in that plane) with its sense and half-angle reversed. The channel leaves
+/// through the top and both ends, so the two sides meet only along the generator: the
+/// exact touch is the sole link and keeps its edge of four fins, no removal, in both. Before,
+/// the exact-touch test read the cone's heights along its frame's axis without its sense,
+/// so the reflected cutter was not an exact touch and the cut was refused
+/// `ThinnerThanResolution`. (Full's undecided radial order at the edge is PF5818.)
+#[test]
+fn a_frustum_reflected_keeps_the_same_sole_link_on_a_thin_blocks_bottom() {
+    let doc = Document::default();
+    let block = made::block(
+        &frame_at([6.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        [mm(6.0), mm(20.0), mm(3.0)],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (s, c) = 0.1_f64.atan().sin_cos();
+    let o = [4.0 + 3.0 * s, 10.0, 3.0 * c];
+    let frustum = made::cone(
+        &frame_at(o, [c, 0.0, -s]),
+        [mm(3.0), mm(2.0)],
+        mm(10.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let mirror = scx_testkit::relations::Map {
+        name: "y = 10",
+        affine: scx_num::math::Affine::reflection(
+            Point3::new(0.0, 10.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+        scale: 1.0,
+    };
+    let reflected = scx_testkit::relations::moved(&frustum, &mirror).unwrap();
+    let mut got = Vec::new();
+    for (name, cutter) in [("made", &frustum), ("reflected", &reflected)] {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(&block, cutter, BooleanOp::Subtract, &mut cx)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let fins = done.body.edges().map(|e| e.fins().len()).max().unwrap_or(0);
+        assert_eq!(fins, 4, "{name}");
+        assert!(
+            done.body.removed().is_empty(),
+            "{name}: {:?}",
+            done.body.removed()
+        );
+        scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Radial)
+            .unwrap_or_else(|e| panic!("{name} contract: {e:?}"));
+        got.push(volume(&done.body));
+    }
+    assert!((got[0] - got[1]).abs() <= 1e-9 * got[0], "{got:?}");
+}

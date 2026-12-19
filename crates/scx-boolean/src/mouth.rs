@@ -736,7 +736,12 @@ fn exact_generator_touch(
     let Some(bx) = face.bounding_box() else {
         return false;
     };
-    let (o, z) = (k.frame().origin(), k.frame().z().as_vec());
+    // The cone's heights run along its frame's axis times its sense (`r + k v` the radius at
+    // `v`), so a mirrored cone, its sense and half-angle reversed, reads the same.
+    let (o, z) = (
+        k.frame().origin(),
+        k.frame().z().as_vec() * k.sense().sign(),
+    );
     let (lo, hi) = bx
         .corners()
         .iter()
