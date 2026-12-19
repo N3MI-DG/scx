@@ -466,3 +466,22 @@ fn a_piece_reads_rim_records_only_where_they_are() {
     let at_corner = piece_reach(ops, fa, gb, &piece([0.8, 0.8, 1.0], [1.0, 1.0, 1.0005]));
     assert!(at_corner >= 2e-3, "{at_corner}");
 }
+
+#[test]
+fn joins_keep_the_lowest_member_across_gaps() {
+    use scx_brep::FaceId;
+
+    let [a, b, c, d, outside] = [3, 5, 800, u32::MAX, 4].map(FaceId::from_raw);
+    let mut set = super::Joins::new([d, b, a, b, c].into_iter());
+    set.join(d, c);
+    set.join(c, b);
+    set.join(outside, b);
+    set.join(a, outside);
+    assert_eq!(set.root(d), b);
+    assert_eq!(set.root(outside), outside);
+    assert_eq!(set.root(a), a);
+    set.join(d, a);
+    for f in [d, a, c, b] {
+        assert_eq!(set.root(f), a);
+    }
+}
