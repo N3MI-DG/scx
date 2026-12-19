@@ -1141,3 +1141,83 @@ fn an_across_along_the_axis_has_no_step_round_it_and_a_small_part_off_it_has() {
     let got = wall_steps(axis, big, mm(1e-5)).unwrap();
     assert!(is_step(&got, v(-3.0, 50.0, -21.0)), "{got:?}");
 }
+
+#[test]
+fn moving_a_line_point_along_the_line_moves_no_end() {
+    // t2 1218zzBZ: a floor sheet (normal +z) and a wall sheet (normal (1, -1, 0)), both through
+    // the origin, meet in a corner from (0, 0, 0) to (1, 1, 0), read on the line along (1, 1, 0)
+    // (or its unit, rounded) through (a, a, 0). Every such point and vector is the same line,
+    // and the ends are the corners, exactly. Rebuilt as o + d t with d taken as exactly unit,
+    // a point at a = 2^40 moved both ends by 1.9e-4 in x and y (the rounded unit's squared
+    // length is a unit in the last place off one, times 2^40).
+    let floor = (
+        vec![
+            p(0.0, 0.0, 0.0),
+            p(1.0, 1.0, 0.0),
+            p(0.0, 2.0, 0.0),
+            p(-1.0, 1.0, 0.0),
+        ],
+        plane(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0)),
+    );
+    let wall = (
+        vec![
+            p(0.0, 0.0, 0.0),
+            p(0.0, 0.0, 1.0),
+            p(1.0, 1.0, 1.0),
+            p(1.0, 1.0, 0.0),
+        ],
+        plane(p(0.0, 0.0, 0.0), v(1.0, -1.0, 0.0)),
+    );
+    let sheets = [floor, wall];
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    for a in [0.0, B] {
+        for direction in [v(1.0, 1.0, 0.0), v(h, h, 0.0)] {
+            let line = Line3 {
+                point: p(a, a, 0.0),
+                direction,
+            };
+            let got = read_with(&sheets, &[(line, vec![0, 1])], &near(2.0 * B)).unwrap();
+            assert_eq!(got.len(), 1, "a {a} {direction:?}: {got:?}");
+            assert_eq!(
+                got[0].ends,
+                [p(0.0, 0.0, 0.0), p(1.0, 1.0, 0.0)],
+                "a {a} {direction:?}"
+            );
+            assert_eq!(got[0].meet, WallsMeet::Corner);
+            assert_eq!(got[0].sheets, [0, 1]);
+        }
+    }
+}
+
+#[test]
+fn a_floor_crossing_the_line_far_from_its_corners_keeps_a_short_tee_either_way_round() {
+    // t2 1218zzBZ: a rib on y = 0 from x = 0 to d (d = 2^-16, past the coincidence) on a floor
+    // z = 0 with the corners (-B, -B), (2B, 2B), (3B, 2B), (3B, -B) (B = 2^40). The floor's
+    // edges cross the x axis at x = 0 and x = 3B, so the floor runs on past the rib's edge on
+    // both sides from 0 to 3B: a tee from (0, 0, 0) to (d, 0, 0). The crossing at 0 is the mean
+    // of two corners 3B apart, weighted by their sides: with the fraction rounded before it was
+    // multiplied by 3B, it landed at -2^-14 one way round and at +2^-13 (past the whole rib)
+    // the other, and the tee was lost. Kept as a fraction, it is 0 exactly, either way round,
+    // with the line through (0, 0, 0) or (B, 0, 0).
+    assert!(D > coincidence(), "{}", coincidence());
+    let corners = vec![
+        p(-B, -B, 0.0),
+        p(2.0 * B, 2.0 * B, 0.0),
+        p(3.0 * B, 2.0 * B, 0.0),
+        p(3.0 * B, -B, 0.0),
+    ];
+    let floor_plane = plane(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0));
+    let mut reversed = corners.clone();
+    reversed.reverse();
+    for floor in [corners, reversed] {
+        let sheets = [rib_x(0.0, D, 0.0), (floor.clone(), floor_plane)];
+        for anchor in [0.0, B] {
+            let got =
+                read_with(&sheets, &[(x_axis_at(anchor), vec![0, 1])], &near(6.0 * B)).unwrap();
+            assert_eq!(got.len(), 1, "anchor {anchor} {floor:?}: {got:?}");
+            assert_eq!(got[0].ends, [p(0.0, 0.0, 0.0), p(D, 0.0, 0.0)], "{got:?}");
+            assert_eq!(got[0].meet, WallsMeet::Tee);
+            assert_eq!(got[0].sheets, [0, 1]);
+        }
+    }
+}

@@ -19,7 +19,7 @@
 //! | skew lines `Err(InvalidInput)` past the zone | [`OffPlane`](BodyqRefusal::OffPlane) past coincidence |
 //! | `planes_angle`: square within the kernel's half degree, the angle by `angle_between` | square when the normals' cosine, over the reach, is within coincidence; the angle as `atan2` of the normals' sine and cosine |
 //! | `joint_lines`: lines and walls one within the half degree, places one within the zone tolerance | within coincidence over the reach, and within coincidence |
-//! | `joint_lines`: distances along the line (cuts, their differences, the ends) in doubles from the first meeting's point | the same point, but each distance held exactly ([`Expansion`]) and the ends rounded once: far from the point a short joint is not lost |
+//! | `joint_lines`: distances along the line (cuts, their differences, the ends) in doubles from the first meeting's point, along its unit direction, a crossing at a rounded fraction of its edge | the same point and the line's vector as given; each place held exactly ([`Expansion`]), a crossing as a fraction, compared by cross multiplication, the ends divided once: far from the point a short joint is not lost, and moving the point along the line moves no end |
 //! | `joint_lines`: `MAX_SHEETS` 10,000, `MAX_CORNERS` 100,000, `joint_lines_counts` checked before a copy; a meeting naming more sheets than are given refused | no cap and no copy; a meeting naming a sheet past those given refused ([`NoSheet`](BodyqRefusal::NoSheet)); one naming a sheet twice is read as naming it once |
 //! | `joint_lines`: the kernel's cancel token polled | the caller's [`Stop`], polled at the same places |
 //! | `Meeting` (the joint lines' input) | [`SheetsMeeting`]: [`Meeting`] is [`planes_meeting`]'s answer here |
@@ -298,38 +298,52 @@ pub struct JointLine {
     pub meet: WallsMeet,
 }
 
-/// An edge of a sheet lying on a joint line: how far along the line its two ends lie (exactly,
-/// [`exact_along`]), and the direction into the sheet from it (in the sheet's plane, square to
-/// the edge).
+/// An edge of a sheet lying on a joint line: where along the line its two ends lie (exactly,
+/// [`Along`]), and the direction into the sheet from it (in the sheet's plane, square to the
+/// edge).
 #[derive(Debug, Clone)]
 struct OnLine {
-    from: Expansion,
-    to: Expansion,
+    from: Along,
+    to: Along,
     inward: Vec3,
 }
 
 /// A sheet read against one joint line: its unit normal, its edges on the line, and the
-/// stretches of the line inside it (where the line crosses its interior), each as distances
-/// along the line, held exactly.
+/// stretches of the line inside it (where the line crosses its interior), each as places along
+/// the line, held exactly.
 struct Reading {
     normal: Vec3,
     edges: Vec<OnLine>,
-    inside: Vec<(Expansion, Expansion)>,
+    inside: Vec<(Along, Along)>,
 }
 
-/// `(p - o) . d`, exactly: the distance of `p` along (or across) the line through `o` with the
-/// unit direction `d`. Distances along a joint line are held exactly because the line's point
-/// can lie far from some of its sheets: in doubles the distances to two corners there, a short
-/// joint apart, round to one value (the point at 2^40, corners at 0 and 2^-16: both read as
-/// -2^40), and no choice of one point serves sheets at both ends of a long line.
-// perf: an exact sum of three products per distance (a few short `Vec`s) where the pin rounds
-// once; only the corners and crossings of the sheets named on a line are read.
-fn exact_along(p: Point3, o: Point3, d: Vec3) -> Expansion {
-    [(p.x, o.x, d.x), (p.y, o.y, d.y), (p.z, o.z, d.z)]
-        .iter()
-        .fold(Expansion::default(), |acc, (a, b, c)| {
-            acc.add(&Expansion::difference(*a, *b).mul(&Expansion::of(*c)))
-        })
+/// A place along a joint line, held exactly: `num / den` (`den > 0`) is `(p - o) . D` for the
+/// point `p` there, with `o` the line's point and `D` its vector as given (not made unit). An
+/// edge's end has `den` one; where an edge crosses the line, `num / den` is the crossing's
+/// weighted mean of its ends, kept as a fraction ([`ExactLine::crossing`]). Two places are
+/// compared, and a gap between them measured, by cross multiplication, and the point is formed
+/// from the fraction with one division at the end ([`ExactLine::point`]): a quotient rounded
+/// any earlier moves a crossing far along the line by more than a short joint (a crossing at
+/// zero, read from corners `3 * 2^40` apart, lands `2^-13` off).
+#[derive(Debug, Clone)]
+struct Along {
+    num: Expansion,
+    den: Expansion,
+}
+
+impl Along {
+    /// The place `num`, exactly.
+    fn whole(num: Expansion) -> Self {
+        Along {
+            num,
+            den: Expansion::of(1.0),
+        }
+    }
+
+    /// How `self` compares with `other`, exactly (both denominators positive).
+    fn cmp(&self, other: &Along) -> Ordering {
+        exact_cmp(&self.num.mul(&other.den), &other.num.mul(&self.den))
+    }
 }
 
 /// How `a` compares with `b`, exactly.
@@ -337,41 +351,131 @@ fn exact_cmp(a: &Expansion, b: &Expansion) -> Ordering {
     a.sub(b).sign().cmp(&0)
 }
 
-/// Whether `|h| <= zone`, exactly.
-fn exactly_within(h: &Expansion, zone: &Expansion) -> bool {
-    h.sub(zone).sign() <= 0 && h.add(zone).sign() >= 0
+/// A vector of three exact values.
+type Exact3 = [Expansion; 3];
+
+/// The vector `v`, exactly.
+fn exact3(v: Vec3) -> Exact3 {
+    [v.x, v.y, v.z].map(Expansion::of)
 }
 
-/// Whether `p` lies within `zone` of the line through `o` with the unit direction `d`: the
-/// length of `(p - o) x d`, squared and compared with `zone` squared, exactly.
-fn exactly_on_line(p: Point3, o: Point3, d: Vec3, zone: &Expansion) -> bool {
-    let [x, y, z] = [
+/// `p - o`, exactly.
+fn exact_offset(p: Point3, o: Point3) -> Exact3 {
+    [
         Expansion::difference(p.x, o.x),
         Expansion::difference(p.y, o.y),
         Expansion::difference(p.z, o.z),
-    ];
-    let [dx, dy, dz] = [d.x, d.y, d.z].map(Expansion::of);
-    let c = [
-        y.mul(&dz).sub(&z.mul(&dy)),
-        z.mul(&dx).sub(&x.mul(&dz)),
-        x.mul(&dy).sub(&y.mul(&dx)),
-    ];
-    let square = c
-        .iter()
-        .fold(Expansion::default(), |acc, ci| acc.add(&ci.mul(ci)));
-    square.sub(&zone.mul(zone)).sign() <= 0
+    ]
 }
 
-/// The point `t` along the line through `o` with the unit direction `d`: each coordinate
-/// `o + d t` formed exactly and rounded once.
-fn exact_point(o: Point3, d: Vec3, t: &Expansion) -> Point3 {
-    let one = Expansion::of(1.0);
-    let at = |oi: f64, di: f64| {
-        Expansion::of(oi)
-            .add(&t.mul(&Expansion::of(di)))
-            .quotient(&one)
-    };
-    Point3::new(at(o.x, d.x), at(o.y, d.y), at(o.z, d.z))
+/// `a . b`, exactly.
+fn exact_dot(a: &Exact3, b: &Exact3) -> Expansion {
+    a.iter()
+        .zip(b)
+        .fold(Expansion::default(), |acc, (x, y)| acc.add(&x.mul(y)))
+}
+
+/// `a x b`, exactly.
+fn exact_cross(a: &Exact3, b: &Exact3) -> Exact3 {
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    [
+        ay.mul(bz).sub(&az.mul(by)),
+        az.mul(bx).sub(&ax.mul(bz)),
+        ax.mul(by).sub(&ay.mul(bx)),
+    ]
+}
+
+/// A joint line as its places are read, exactly: its point `o`, its vector `D` as given (not
+/// made unit: a unit vector rounded has `D . D` a little off one, and a point rebuilt as
+/// `o + D t` from a far `o` then misses by that error times `t`, `1.9e-4` at `2^40`), `D . D`
+/// and the coincidence squared. Every distance is a place's difference over `|D|`, so it is
+/// compared with the coincidence as squares, both scaled by `D . D`.
+// perf: exact sums of products (a few short `Vec`s) per corner and crossing where the pin
+// rounds once; only the corners and crossings of the sheets named on a line are read.
+struct ExactLine {
+    o: Point3,
+    d: Exact3,
+    dd: Expansion,
+    zone2: Expansion,
+}
+
+impl ExactLine {
+    fn new(o: Point3, d: Vec3, zone: f64) -> Self {
+        let d = exact3(d);
+        let z = Expansion::of(zone);
+        ExactLine {
+            o,
+            dd: exact_dot(&d, &d),
+            d,
+            zone2: z.mul(&z),
+        }
+    }
+
+    /// The place of `p`: `(p - o) . D`.
+    fn along(&self, p: Point3) -> Expansion {
+        exact_dot(&exact_offset(p, self.o), &self.d)
+    }
+
+    /// Whether `p` lies within coincidence of the line: `|(p - o) x D|^2 <= zone^2 D . D`.
+    fn on_line(&self, p: Point3) -> bool {
+        let c = exact_cross(&exact_offset(p, self.o), &self.d);
+        exact_dot(&c, &c).sub(&self.zone2.mul(&self.dd)).sign() <= 0
+    }
+
+    /// The side of the line `p` lies on, in the plane with the normal `normal` (any length):
+    /// `(p - o) . (normal x D)`, or zero within coincidence of the line
+    /// (`h^2 <= zone^2 |normal x D|^2`).
+    fn side(&self, p: Point3, across: &Exact3, across2: &Expansion) -> Expansion {
+        let h = exact_dot(&exact_offset(p, self.o), across);
+        if h.mul(&h).sub(&self.zone2.mul(across2)).sign() <= 0 {
+            Expansion::default()
+        } else {
+            h
+        }
+    }
+
+    /// Where the edge from `a` to `b` crosses the line, from their places `ta`, `tb` and
+    /// sides `ha`, `hb` (not zero both, of differing sign or one zero):
+    /// `(ha tb - hb ta) / (ha - hb)`, kept as a fraction with a positive denominator.
+    fn crossing(ta: &Expansion, tb: &Expansion, ha: &Expansion, hb: &Expansion) -> Along {
+        let num = ha.mul(tb).sub(&hb.mul(ta));
+        let den = ha.sub(hb);
+        if den.sign() < 0 {
+            Along {
+                num: num.neg(),
+                den: den.neg(),
+            }
+        } else {
+            Along { num, den }
+        }
+    }
+
+    /// Whether `later` lies no more than coincidence past `kept` (`later` not before it):
+    /// the gap `g / (den_l den_k)`, over `|D|`, at most the coincidence, compared as
+    /// `g^2 <= zone^2 (D . D) (den_l den_k)^2`.
+    fn within(&self, later: &Along, kept: &Along) -> bool {
+        let gap = later.num.mul(&kept.den).sub(&kept.num.mul(&later.den));
+        let dens = later.den.mul(&kept.den);
+        gap.mul(&gap)
+            .sub(&self.zone2.mul(&self.dd).mul(&dens).mul(&dens))
+            .sign()
+            <= 0
+    }
+
+    /// The point at the place `t`: each coordinate `(o (D . D) den + D num) / ((D . D) den)`,
+    /// formed exactly and divided once.
+    fn point(&self, t: &Along) -> Point3 {
+        let below = self.dd.mul(&t.den);
+        let at = |oi: f64, di: &Expansion| {
+            Expansion::of(oi)
+                .mul(&below)
+                .add(&di.mul(&t.num))
+                .quotient(&below)
+        };
+        let [dx, dy, dz] = &self.d;
+        Point3::new(at(self.o.x, dx), at(self.o.y, dy), at(self.o.z, dz))
+    }
 }
 
 /// The tolerances a joint line is read with: `zone`, the coincidence, for places; `sine`, the
@@ -383,14 +487,13 @@ struct Tol {
     sine: f64,
 }
 
-/// Sheet `index` read against the line through `point` along the unit `along`; `None` when the
-/// line does not lie in the sheet's plane, or the sheet has no area (its corners all on one
-/// line).
+/// Sheet `index` read against the line through `point` along the unit `along`, its places read
+/// exactly on `line` (the same line, with its vector as given); `None` when the line does not
+/// lie in the sheet's plane, or the sheet has no area (its corners all on one line).
 fn read_sheet(
     s: &SheetOnPlane,
     index: usize,
-    point: Point3,
-    along: Vec3,
+    (point, along, line): (Point3, Vec3, &ExactLine),
     tol: Tol,
 ) -> Result<Option<Reading>, BodyqError> {
     let Tol { zone, sine } = tol;
@@ -419,18 +522,18 @@ fn read_sheet(
         return Ok(None);
     }
     let sense = if sense > 0.0 { 1.0 } else { -1.0 };
-    let across = normal.cross(along);
-    let exact_zone = Expansion::of(zone);
-    let on_line = |p: Point3| exactly_on_line(p, point, along, &exact_zone);
+    // Square to the line in the sheet's plane, from the vectors as given, exactly.
+    let across = exact_cross(&exact3(s.plane.outward), &line.d);
+    let across2 = exact_dot(&across, &across);
     let mut edges = Vec::new();
     let mut crossings = Vec::new();
     for i in 0..count {
         let (a, b) = (corner(i)?, corner(i + 1)?);
-        if on_line(a) && on_line(b) {
+        if line.on_line(a) && line.on_line(b) {
             if (b - a).length() > zone {
                 edges.push(OnLine {
-                    from: exact_along(a, point, along),
-                    to: exact_along(b, point, along),
+                    from: Along::whole(line.along(a)),
+                    to: Along::whole(line.along(b)),
                     inward: normal.cross(b - a) * sense,
                 });
             }
@@ -441,23 +544,19 @@ fn read_sheet(
         // touches is crossed twice or not, and the ends of an edge on the line (skipped above)
         // lie on one side. Every corner then has one side, and a closed outline changes side an
         // even number of times.
-        let side = |h: Expansion| {
-            if exactly_within(&h, &exact_zone) {
-                Expansion::default()
-            } else {
-                h
-            }
-        };
         let (ha, hb) = (
-            side(exact_along(a, point, across)),
-            side(exact_along(b, point, across)),
+            line.side(a, &across, &across2),
+            line.side(b, &across, &across2),
         );
         if (ha.sign() > 0) != (hb.sign() > 0) {
-            // The sides differ, so `ha - hb` is not zero and the fraction lies in [0, 1] (to
-            // its rounding: clamped).
-            let t = ha.quotient(&ha.sub(&hb)).clamp(0.0, 1.0);
-            let (ta, tb) = (exact_along(a, point, along), exact_along(b, point, along));
-            crossings.push(ta.add(&tb.sub(&ta).mul(&Expansion::of(t))));
+            // The sides differ, so `ha - hb` is not zero, and the crossing lies between the
+            // ends' places, exactly.
+            crossings.push(ExactLine::crossing(
+                &line.along(a),
+                &line.along(b),
+                &ha,
+                &hb,
+            ));
         }
     }
     if crossings.len() % 2 != 0 {
@@ -465,7 +564,7 @@ fn read_sheet(
             sheet: index,
         }));
     }
-    crossings.sort_by(exact_cmp);
+    crossings.sort_by(Along::cmp);
     let inside = crossings
         .as_chunks::<2>()
         .0
@@ -506,8 +605,8 @@ impl WallOn {
 /// A stretch `[lo, hi]` of a joint line (distances along it) with the same walls on it all
 /// along: the sheets on it and how the walls meet.
 struct Piece {
-    lo: Expansion,
-    hi: Expansion,
+    lo: Along,
+    hi: Along,
     walls: Vec<WallOn>,
     sheets: Vec<usize>,
     meet: WallsMeet,
@@ -581,14 +680,14 @@ fn piece(
     sheets: &[SheetOnPlane],
     read: &[(usize, Reading)],
     along: Vec3,
-    (lo, hi): (&Expansion, &Expansion),
+    (lo, hi): (&Along, &Along),
     tol: Tol,
 ) -> Option<Piece> {
     // The ends of every edge and stretch inside a sheet were snapped onto the kept cuts, so one
     // lies all along `[lo, hi]` exactly when it spans it. Not a test at the midpoint: that is
     // a third value between two cuts, and a short stretch would cover nothing were it rounded.
-    let le = |x: &Expansion, y: &Expansion| exact_cmp(x, y).is_le();
-    let covers = |a: &Expansion, b: &Expansion| {
+    let le = |x: &Along, y: &Along| x.cmp(y).is_le();
+    let covers = |a: &Along, b: &Along| {
         let (s, e) = if le(a, b) { (a, b) } else { (b, a) };
         le(s, lo) && le(hi, e)
     };
@@ -725,10 +824,11 @@ pub fn joint_lines(
     // angle drift apart along it, and each is read on its own.
     //
     // Which line a meeting is on is read in doubles; where along it a sheet's edge lies is not:
-    // the line keeps its first meeting's point, and every distance along it is held exactly
-    // ([`exact_along`]), so no point, near some sheets and far from others, loses a short
-    // joint, whichever meeting comes first.
-    let mut lines: Vec<(Point3, Vec3, Vec<usize>)> = Vec::new();
+    // the line keeps its first meeting's point and vector, and every place along it is held
+    // exactly ([`Along`], [`ExactLine`]), so no point, near some sheets and far from others,
+    // loses a short joint, whichever meeting comes first, and moving the point along the line
+    // moves no end.
+    let mut lines: Vec<(Point3, Vec3, Vec3, Vec<usize>)> = Vec::new();
     for m in meetings {
         stop.check()?;
         let along = unit3(m.line.direction)?;
@@ -748,32 +848,32 @@ pub fn joint_lines(
         // its sheets (the pin's).
         let (lo, hi) = (first.min(0.0), last.max(0.0));
         let reach = [m.line.point + along * lo, m.line.point + along * hi];
-        let same = lines.iter_mut().find(|(p, d, _)| {
+        let same = lines.iter_mut().find(|(p, d, _, _)| {
             along.cross(*d).length() <= tol.sine
                 && reach.iter().all(|q| (*q - *p).cross(*d).length() <= zone)
         });
         match same {
-            Some((_, _, on)) => on.extend_from_slice(&named),
-            None => lines.push((m.line.point, along, named)),
+            Some((_, _, _, on)) => on.extend_from_slice(&named),
+            None => lines.push((m.line.point, along, m.line.direction, named)),
         }
     }
     let mut out = Vec::new();
-    for (point, along, mut candidates) in lines {
+    for (point, along, direction, mut candidates) in lines {
         stop.check()?;
+        let line = ExactLine::new(point, direction, zone);
         candidates.sort_unstable();
         candidates.dedup();
         let mut read: Vec<(usize, Reading)> = Vec::new();
         for i in candidates {
             let Some(s) = sheets.get(i) else { continue };
-            if let Some(r) = read_sheet(s, i, point, along, tol)? {
+            if let Some(r) = read_sheet(s, i, (point, along, &line), tol)? {
                 read.push((i, r));
             }
         }
         // Every place along the line where a sheet's edge on it, or a stretch of the line
         // inside a sheet, starts or ends (within coincidence, one place): between two of them
         // the same sheets lie on the line all along.
-        let exact_zone = Expansion::of(zone);
-        let mut cuts: Vec<Expansion> = read
+        let mut cuts: Vec<Along> = read
             .iter()
             .flat_map(|(_, r)| {
                 r.edges
@@ -782,8 +882,8 @@ pub fn joint_lines(
                     .chain(r.inside.iter().flat_map(|(a, b)| [a.clone(), b.clone()]))
             })
             .collect();
-        cuts.sort_by(exact_cmp);
-        cuts.dedup_by(|later, kept| later.sub(kept).sub(&exact_zone).sign() <= 0);
+        cuts.sort_by(Along::cmp);
+        cuts.dedup_by(|later, kept| line.within(later, kept));
         // Every edge and stretch inside a sheet then starts and ends at the place it was merged
         // into: the last cut kept at or before it, no more than coincidence back. Read with
         // their own ends, a stretch could lie strictly inside no stretch between the cuts kept
@@ -793,9 +893,9 @@ pub fn joint_lines(
         // coincidence never shrinks to nothing: its two ends are more than coincidence apart,
         // so they cannot both be within it of one kept cut at or before them. Every end is a
         // cut, so one kept at or before it always exists.
-        let snap = |t: &mut Expansion| {
+        let snap = |t: &mut Along| {
             if let Some(kept) = cuts
-                .partition_point(|c| exact_cmp(c, t).is_le())
+                .partition_point(|c| c.cmp(t).is_le())
                 .checked_sub(1)
                 .and_then(|i| cuts.get(i))
             {
@@ -826,7 +926,7 @@ pub fn joint_lines(
                 // stretch left out between them (no joint, or one wall) is a real gap, however
                 // short.
                 Some(last)
-                    if exact_cmp(&p.lo, &last.hi).is_eq()
+                    if p.lo.cmp(&last.hi).is_eq()
                         && last.meet == p.meet
                         && same_walls(&last.walls, &p.walls, tol) =>
                 {
@@ -841,10 +941,7 @@ pub fn joint_lines(
             p.sheets.dedup();
             out.push(JointLine {
                 sheets: p.sheets,
-                ends: [
-                    exact_point(point, along, &p.lo),
-                    exact_point(point, along, &p.hi),
-                ],
+                ends: [line.point(&p.lo), line.point(&p.hi)],
                 meet: p.meet,
             });
         }

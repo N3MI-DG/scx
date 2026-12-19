@@ -139016,3 +139016,23 @@ live through `offset_bound`.
   `exact_along`; a few short allocations each); not measured against the pin (no pin case reaches a far line).
   splits: none.
 
+
+### PF4932 third review fix (12-19, area-mid-joints-4, t2 1218zzBZ)
+
+- `joint_lines`, ends: a line's places are `(p - o) . D` with `D` the first meeting's vector as given (not its rounded
+  unit), and an end is rebuilt as `(o (D . D) + D T) / (D . D)`, formed exactly and divided once. Taking the rounded
+  unit's `D . D` as one moved both ends of a corner by 1.9e-4 when the line's point moved to 2^40 along it. The
+  off-line test is `|(p - o) x D|^2 <= zone^2 (D . D)`; a side is `(p - o) . (normal x D)`, zero when its square is
+  within `zone^2 |normal x D|^2`, every factor from the vectors as given.
+- `joint_lines`, crossings: where an edge crosses the line its place is kept as the fraction
+  `(ha tb - hb ta) / (ha - hb)` with a positive denominator (`Along`); places are sorted, snapped and compared for
+  coverage and joins by cross multiplication, cuts merged when `gap^2 <= zone^2 (D . D) dens^2`, and the end point
+  divides once. The fraction rounded before it was multiplied by the edge's span put a crossing at 0, read from corners
+  3 * 2^40 apart, at -2^-14 one way round and +2^-13 the other (past a 2^-16 rib: the tee was lost).
+- Tests: `moving_a_line_point_along_the_line_moves_no_end` (t2's floor and wall through the origin, the line along
+  (1,1,0) and its rounded unit, through (0,0,0) and (2^40,2^40,0): ends exactly (0,0,0), (1,1,0)),
+  `a_floor_crossing_the_line_far_from_its_corners_keeps_a_short_tee_either_way_round` (t2's rib 0..2^-16 on the floor
+  (-B,-B), (2B,2B), (3B,2B), (3B,-B), both corner orders, anchors 0 and B: one tee, ends exactly).
+- sampled: none. retries: none. slow-downs: a crossing is now a fraction, so comparing two places multiplies
+  expansions of degree up to 5 by ones of degree up to 3, and the merge test squares them (`// perf:` at `ExactLine`);
+  not measured against the pin (no pin case reaches a far line). splits: none.
