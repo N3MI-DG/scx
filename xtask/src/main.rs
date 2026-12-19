@@ -45,6 +45,9 @@
 //! - `lint` and `tests [crate ... | --except crate ...]`: the two halves of `fast`, which CI runs
 //!   as separate jobs (`tests` shards by crate; `--except` takes the rest, with xtask's
 //!   tests, so named shards and one `--except` shard together run all of `fast`).
+//! - `lint-static`: `lint` without cargo: the conflicts check, rustfmt over the crates outside the
+//!   workspace, layers, their lints, headers and the source lints. CI's light lanes run it (a change
+//!   only to the case lab or its viewer, `.github/scripts/ci_lane.py`), where `lint` is not run.
 //! - `diff [--changed-since REV]`: the differential suite (`cargo nextest run -p scx-difftest`,
 //!   or `cargo test` with a warning when nextest is missing). With
 //!   `--changed-since`, the three slow tests (`SLOW_DIFF`, minutes each) run only when a file
@@ -127,6 +130,7 @@ fn main() -> ExitCode {
         Some("conflicts") => conflicts(&root),
         Some("fast") => fast(&root, args.get(1..).unwrap_or(&[])),
         Some("lint") => lint(&root),
+        Some("lint-static") => lint_static(&root),
         Some("diff") => diff(&root, args.get(1..).unwrap_or(&[])),
         Some("tests") => tests(&root, args.get(1..).unwrap_or(&[]), false),
         Some("bench") => bench(&root),
@@ -139,7 +143,7 @@ fn main() -> ExitCode {
         Some("parity-table") => parity::run(&root, args.get(1..).unwrap_or(&[])),
         Some("warm-target") => warm_target::run(&root, args.get(1..).unwrap_or(&[])),
         Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | located | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | lint-static | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | located | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
     };
     match result {
         Ok(msg) => {
@@ -1402,7 +1406,6 @@ fn lint(root: &Path) -> Result<String, String> {
         }
     }
     cargo(root, &fmt.iter().map(String::as_str).collect::<Vec<_>>())?;
-    println!("{}", fmt_own_workspaces(root)?);
     cargo(root, &["clippy", "--all-targets", "--", "-D", "warnings"])?;
     // The difftest crate is not a default member: lint it by name. The crates that link the
     // pin are their own workspaces, linted by CI's bench-compile job with the pin checked out.
@@ -1418,6 +1421,20 @@ fn lint(root: &Path) -> Result<String, String> {
             "warnings",
         ],
     )?;
+    static_checks(root)?;
+    Ok("lint: passed".to_string())
+}
+
+/// `lint` without cargo, for CI's light lanes: nothing here builds anything.
+fn lint_static(root: &Path) -> Result<String, String> {
+    println!("{}", conflicts(root)?);
+    static_checks(root)?;
+    Ok("lint-static: passed".to_string())
+}
+
+/// The checks of `lint` that read files only (rustfmt reads the files outside the workspace).
+fn static_checks(root: &Path) -> Result<(), String> {
+    println!("{}", fmt_own_workspaces(root)?);
     println!("{}", layers(root)?);
     println!("{}", own_workspace_lints(root)?);
     println!("{}", headers(root)?);
@@ -1429,7 +1446,7 @@ fn lint(root: &Path) -> Result<String, String> {
     println!("{}", site_lint::check(root)?);
     println!("{}", test_programs::check(root)?);
     println!("{}", sc_calls::check(root)?);
-    Ok("lint: passed".to_string())
+    Ok(())
 }
 
 /// The tier-1 tests of `fast`. `crates` names the crates to test (default every library and test
