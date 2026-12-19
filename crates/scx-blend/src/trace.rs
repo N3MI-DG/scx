@@ -251,6 +251,8 @@ pub struct Run {
     radial: [bool; 2],
     /// The spine parameters its net takes an exact station at ([`Run::stations`]).
     stations: Vec<f64>,
+    /// The stations' identified contacts with a support's knot line ([`Run::contact`]).
+    contacts: Vec<(f64, scx_surface::blend::Contact)>,
     /// The route [`planes_may_fold`] chose for it, where its trace decided one: whether the
     /// planes may fold (the centre curve's route) and whether an edge march so chosen owes
     /// the proof. A trace of the same link again (moved ends, [`trace_links`]) keeps it
@@ -769,10 +771,27 @@ impl Run {
         &self.stations
     }
 
-    /// The run with its net's exact stations at `stations` ([`Run::stations`]).
+    /// The run with its net's exact stations at `stations` ([`Run::stations`]), and the
+    /// contacts identified at some of them ([`Run::contact`]).
     #[must_use]
-    pub(crate) fn at_stations(self, stations: Vec<f64>) -> Self {
-        Self { stations, ..self }
+    pub(crate) fn at_stations(
+        self,
+        stations: Vec<f64>,
+        contacts: Vec<(f64, scx_surface::blend::Contact)>,
+    ) -> Self {
+        Self {
+            stations,
+            contacts,
+            ..self
+        }
+    }
+
+    /// The identified contact of the station at `t` with a support's knot line (row
+    /// PF5616): at a tangent end, the iso line of its face's rim the rail leaves across
+    /// ([`scx_surface::blend::Contact`]). `None` at a station with none.
+    #[must_use]
+    pub(crate) fn contact(&self, t: f64) -> Option<scx_surface::blend::Contact> {
+        self.contacts.iter().find(|(s, _)| *s == t).map(|&(_, c)| c)
     }
 
     /// Whether the run is joined at `v` to its chain's next link.
@@ -2659,10 +2678,10 @@ struct LinkAsk<'a, 'b> {
 /// `SampledTrace`'s `when`), asked of the whole chain at its first link's fork and kept for
 /// the rest, so that no chain joins a sampled run to a certified one. A chain whose links
 /// scx finishes by a certified step the sampled march does not feed is traced certified
-/// throughout: a link whose faces meet tangentially at both its ends (its closing pieces,
-/// research 80 `BL52d`), or a chain run on past a net's open end (the lens of row PF997). A
-/// link with one such end is traced sampled from that end (row PF4468,
-/// [`Tracer::start_at_tangent_end`]), as the pin's trace starts there.
+/// throughout: a chain run on past a net's open end (the lens of row PF997). A link with one
+/// end where its faces meet tangentially is traced sampled from that end (row PF4468,
+/// [`Tracer::start_at_tangent_end`]), as the pin's trace starts there; one with two such ends
+/// from its end's (row PF5800), to its start, where its leg closes ([`Tracer::march`]).
 /// A link into a corner (another asked edge's blend at an end that is no join of its chain)
 /// is traced sampled as the pin traces it (row PF3825): the corner is solved on the runs as
 /// traced, as the pin solves it on its sampled ones, and a plane chamfer's rails are its
@@ -5236,6 +5255,7 @@ fn run<R: Reach>(
                 cones: [None; 2],
                 radial: [false; 2],
                 stations: Vec::new(),
+                contacts: Vec::new(),
                 folds: None,
                 seam_crosses: [None; 2],
                 valleys: Vec::new(),
@@ -5294,16 +5314,16 @@ fn run<R: Reach>(
     // tracer (`Tracer::sampled`) to the run and the faces built from it (`Basis::Decided`).
     // A run already sampled for its own reason keeps that kind (asked before either arm runs),
     // and so does every link of a chain scx finishes by a certified step the sampled march
-    // does not feed ([`ChainSamples`], asked once per chain): between two ends where its faces
-    // meet tangentially, each closed on its vertex by its certified closing piece (research 80
-    // `BL52d`, [`Tracer::close`]), or on past a net's open end ([`Tracer::past`]), whose net past
+    // does not feed ([`ChainSamples`], asked once per chain): on past a net's open end
+    // ([`Tracer::past`]), whose net past
     // the chain's end is cut to decide that end (the lens of row PF997, proved, research 99
     // §3). A chain is decided whole: a sampled link's net joined to a certified one's fails
     // to close the chain's loop. The run's own ends are asked again (its piece of the edge,
     // row PF1703, may end short of the edge's). A link into a corner is traced sampled as
-    // the pin's is (row PF3825): its corner is solved on the runs as traced. A link with one
-    // such end is sampled from it (row PF4468, [`Tracer::start_at_tangent_end`]): the pin starts
-    // its trace at the tangent point and runs away from it. A run on a support ruled past
+    // the pin's is (row PF3825): its corner is solved on the runs as traced. A link with an
+    // end where its faces meet tangentially is sampled from it (row PF4468,
+    // [`Tracer::start_at_tangent_end`]): the pin starts its trace at the tangent point and runs
+    // away from it; with two such ends, from its end's (row PF5800). A run on a support ruled past
     // its face (row PF1955, [`Tracer::ruled`]) is sampled too, as the pin's trace on its
     // extended base is (row PF5130): the certified march meets a knot line of each support
     // at one station where a wall stands on a round's spring line, and crosses neither.
@@ -7322,10 +7342,13 @@ fn march_run<R: Reach>(
                 return Err(TraceError::Folds { edge: e, t: tm });
             }
             // row PF4468: the trace the caller samples starts at its one vanishing end and
-            // runs away from it to the other, as the pin's ([`Tracer::start_at_tangent_end`])
+            // runs away from it to the other, as the pin's ([`Tracer::start_at_tangent_end`]);
+            // row PF5800: a link vanishing at both starts at its end's, as the pin's
+            // (`c3_trace_start` reverses its through points where the last is a tangent point),
+            // and its march closes on its start's ([`Tracer::march`])
             let toward = match tracer.vanish {
                 [Some(_), None] if tracer.knots_by_newton() => Some(-1.0),
-                [None, Some(_)] if tracer.knots_by_newton() => Some(1.0),
+                [None | Some(_), Some(_)] if tracer.knots_by_newton() => Some(1.0),
                 _ => None,
             };
             let start = match toward {
@@ -7460,6 +7483,7 @@ fn march_run<R: Reach>(
         cones: [None; 2],
         radial: [false; 2],
         stations: Vec::new(),
+        contacts: Vec::new(),
         folds: None,
         seam_crosses: [None; 2],
         valleys: bwd
@@ -7538,9 +7562,10 @@ fn vanishing(
 }
 
 /// Row PF4468: whether a link with the vanishing ends `vanish` may be traced sampled from
-/// its one vanishing end ([`Tracer::start_at_tangent_end`]), the pin's `c3_trace_start`: a link
-/// with none may, one with two may not (scx closes each by its certified closing piece). A
-/// chord section's link whose tip shares a far end with another asked edge's tangent end
+/// a vanishing end ([`Tracer::start_at_tangent_end`]), the pin's `c3_trace_start`: a link
+/// with none may, and one with two may (row PF5800: from its end's, the pin's start where
+/// its last through point is a tangent point; the march closes on the other,
+/// [`Tracer::march`]). A chord section's link whose tip shares a far end with another asked edge's tangent end
 /// (the pin's #20026, the tangent bore seam's two chamfered edges: there the offsets admit
 /// more than one branch and the regular end's tangent selects it) starts at its regular end
 /// in the pin and is traced certified here, toward its tip, as before this row.
@@ -7556,9 +7581,9 @@ fn samples_from_end(
     stop: &Stop,
 ) -> Result<bool, TraceError> {
     let tip = match vanish {
-        [None, None] => return Ok(true),
+        // the pin's #20026 start asks one tangent end against a regular one
+        [None, None] | [Some(_), Some(_)] => return Ok(true),
         [Some((_, v)), None] | [None, Some((_, v))] => v,
-        [Some(_), Some(_)] => return Ok(false),
     };
     if section != Section::Chord {
         return Ok(true);
@@ -10555,6 +10580,28 @@ impl<'a> Tracer<'a> {
             // a hop leaves `h_prev` as the near span set it (or as it was, in a valley, where
             // no span is pushed): the far piece's first span is a first span of the leg only
             // while no span of the leg sized a step yet, as `knot_aimed` defines it (PF1613)
+            // row PF5800: the trace the caller samples ends at a vanishing end, as the pin's
+            // ends at its last through point, the tangent point: Newton's knots do not refuse
+            // there as the certified ones do (the system turns singular), so a step reaching
+            // the end is cut to half the way left, each halving trying the closing piece
+            // (row PF22-e, below), and with its spine point within the tolerance of the
+            // end's the leg closes there as at a refused step ([`Tracer::close`]). Step control toward a stated end, no
+            // retry: at most log2 of the way left over the tolerance more knots.
+            let t1 = match here.vanishes(dir) {
+                Some(t_end) if here.knots_by_newton() && (t1 - t_end) * dir >= 0.0 => {
+                    let spine = here.blend.spine();
+                    if (spine.point(t_end) - spine.point(cur.t())).length() <= here.tol {
+                        let err = TraceError::Stalled {
+                            edge: here.edge,
+                            t: cur.t(),
+                            step: (t1 - cur.t()).abs(),
+                        };
+                        return self.close(&cur, dir, leg, back.as_ref(), err, budget, stop);
+                    }
+                    0.5 * (cur.t() + t_end)
+                }
+                _ => t1,
+            };
             let next = here.knot_from(&cur, t1, h_prev.is_none(), budget);
             let (knot, span) = match next {
                 Ok(x) => x,

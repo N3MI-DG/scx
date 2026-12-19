@@ -24,9 +24,13 @@
 //! `b` with `beta`. `S_a(x, c_a)` is the image of the edge's pcurve at some `t` (or within
 //! a piece's slack `d |S_x|` of one, where the pcurve's enclosure overshoots the parameters
 //! it is known to reach), so it lies within the face's accuracy on the edge of the edge's
-//! point `C(t)`: the largest of the use's recorded bound, the edge's and its end vertices'
-//! (row `PF1582`: the terms `Face::accuracy` takes for this one use, not its largest over the
-//! whole face, which a bound recorded on another edge would set);
+//! point `C(t)`: the larger of the use's recorded bound and the edge's (row `PF1582`: the
+//! terms `Face::accuracy` takes for this one use, not its largest over the whole face, which
+//! a bound recorded on another edge would set). An end vertex's record is no term (row
+//! `PF5806`): it bounds how far what ends there stands from the vertex, not the image's
+//! distance from the edge, which the lift measures end to end where not recorded; the
+//! vertex's corner reads it (a mitre's vertex where a sphere's seam was carried, recorded at
+//! `9e-6`, left both sides of the mitre at it and no band, though measured at `5e-6`);
 //! likewise `S_b(y, c_b)` of `C(t')`, and `C(t) - C(t') = (t - t') tau` with `tau` in the
 //! enclosure of `C'` over both pieces' parameters. So `(t - t') tau - s alpha + s' beta` is
 //! within `e`, the two accuracies, slacks and rounding, of zero, and where the determinant
@@ -104,7 +108,7 @@
 //! a face's accuracy on the edge is recorded past the zone, the pcurve's image is measured
 //! against the edge instead ([`image_gap`]: a certified bound by the mean value theorem over
 //! halved pieces of the edge), and the smaller of the two is the side's accuracy. A term with
-//! no record (the edge's, an end vertex's or the use's) is the zone, never 0: such an entity
+//! no record (the edge's or the use's) is the zone, never 0: such an entity
 //! lies within the body's resolution, not exactly. There the use's lift is measured
 //! (`gaps::trim_bound`, row `PF2744`), and the records' own width is kept only where it is at
 //! least the certified bound. Both bound
@@ -1258,23 +1262,18 @@ fn laid_along<'a>(
         }
         let found = found?;
         // The edge lies within the pcurve's recorded bound of its image: the face's accuracy
-        // on this edge (module doc), not over the whole face, with the edge's own and its end
-        // vertices' records, the terms that do not depend on the use. A term not recorded is
-        // the zone, not 0, and then the image's lift is measured (`gaps::trim_bound`, row
-        // `PF2744`).
+        // on this edge (module doc), not over the whole face, with the edge's own record, the
+        // term that does not depend on the use. A term not recorded is the zone, not 0, and
+        // then the image's lift is measured (`gaps::trim_bound`, row `PF2744`). The end
+        // vertices' records are not terms (row PF5806): a vertex's record bounds how far the
+        // entities ending there stand from its point, not how far the image lies from the
+        // edge along it, which the use's bound, the edge's record or the measured lift bound
+        // end to end (the pin's edge check reads the edge's and the face's tolerances for that
+        // gap and a vertex's only for the edge's end gap). The vertex's record is read at the
+        // vertex, by its corner ([`super::corners_in`]).
         // Under the sampled arm of the gate's decision site `GateLiftSampled` (row PF4905) a
         // costly use's lift is read at the pin's trim samples (`gaps::trim_bound_by`).
-        let acc = trim_bound_by(
-            found,
-            [
-                edge.accuracy(),
-                edge.start().accuracy(),
-                edge.end().accuracy(),
-                found.bound(),
-            ],
-            zone,
-            lifts,
-        )?;
+        let acc = trim_bound_by(found, [edge.accuracy(), found.bound()], zone, lifts)?;
         let UseGeom::Pcurve {
             curve: pcurve,
             interval: on,

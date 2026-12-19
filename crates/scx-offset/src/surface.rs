@@ -531,6 +531,24 @@ fn defined(
     if let Some((made, ..)) = revolved(surface, d, (aim, Proofs::Prove), budget, stop)? {
         return Ok(made);
     }
+    fitted(surface, d, (over, regular), (aim, proofs), budget, stop)
+}
+
+/// The fit of [`Definition::Offset`](scx_surface::Definition::Offset) over `over` (clamped to
+/// the surface's domain by the caller), its fold check over `regular` alone where given
+/// ([`defined`]'s last step): the route [`Route::Defined`], decided by the caller.
+///
+/// # Errors
+///
+/// The fit's and the fold check's refusals ([`Surface::offset_regular_on`]).
+pub(crate) fn fitted(
+    surface: &Surface,
+    d: Length,
+    (over, regular): (Extent2d, Option<Regular<'_>>),
+    (aim, proofs): (f64, Proofs),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SurfaceOffset, OffsetSurfaceError> {
     let (regular, region) = regular
         .and_then(|r| Some((clamped(r.over, &surface.domain())?, r.region)))
         .unwrap_or((over, &WholeBox));
@@ -538,6 +556,48 @@ fn defined(
         .offset_regular_on(d, [over, regular], region, (aim, proofs), budget, stop)
         .map_err(|e| from_surface(e, d.mm()))?;
     Ok(SurfaceOffset::new(made, map, Route::Defined))
+}
+
+/// Whether the offset of the net `surface` by `d` is defined over `over` past the face's box
+/// `regular` ([`Offset::defined_over`], row PF3139): checked before the creases are met on the
+/// implicit offset (row PF5792), so an offset that does not exist past the face is refused
+/// `ContinuationUndefined` as the fit would refuse it, not at a crease met on it.
+///
+/// **Cost.** One normal-cone pass over `over` past `regular`; the fit repeats it over its own
+/// box, a part of `over`.
+///
+/// # Errors
+///
+/// As [`Offset::defined_over`], through the offset's own error.
+pub(crate) fn defined_past(
+    surface: &Surface,
+    d: Length,
+    (over, regular): (Extent2d, Extent2d),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetSurfaceError> {
+    Offset::defined_over(surface, over, regular, budget, stop)
+        .map_err(|e| from_surface(OffsetError::Definition(e), d.mm()))
+}
+
+/// The pin's implicit offset of a NURBS `surface` by `d` over `over` (clamped to its domain by
+/// the caller): [`Offset::implicit`], `create_offset_surface`, nothing fitted and no fold
+/// checked. A join decides its crease meets on it before any face's net is fitted ([`fitted`],
+/// row PF5792; the pin's order, `close_loop_gap` deciding the loop's gap on the implicit
+/// offsets).
+///
+/// # Errors
+///
+/// [`Offset::implicit`]'s refusals: a distance not finite, a box not wide, no net.
+pub(crate) fn implicit(
+    surface: &Surface,
+    d: Length,
+    over: Extent2d,
+) -> Result<Surface, OffsetSurfaceError> {
+    Offset::implicit(surface.clone(), d, over)
+        .and_then(Procedural::new)
+        .map(|p| Surface::Procedural(Arc::new(p)))
+        .map_err(|e| from_surface(OffsetError::Definition(e), d.mm()))
 }
 
 /// The procedural revolution `surface` with each pole of its generator (an end on the axis,

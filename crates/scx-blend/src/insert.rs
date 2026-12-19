@@ -698,6 +698,18 @@ pub enum InsertError {
         /// Why.
         why: CornerPickWhy,
     },
+    /// A setback asked at `vertex`, a corner whose rounds are of both convexities, which the
+    /// blend does not set back ([`corner::mixed_setback`], row `PF5803`; the pin's
+    /// `CornerRefused`): it sets back only a corner where every edge is rounded and they are
+    /// all convex or all concave, or curvature-continuous rounds of both between planes.
+    /// Refused before anything is built, the caller's to fix (the rounds build without the
+    /// setback).
+    MixedSetback {
+        /// The vertex.
+        vertex: VertexId,
+        /// Where it stands, named in the message (`None` for a vertex the body does not hold).
+        at: Option<Point3>,
+    },
     /// The chain ends on a face at a vertex of more than three edges: row `BL14g`.
     Crowded {
         /// The vertex.
@@ -1031,6 +1043,9 @@ impl InsertError {
                 why: SetbackWhy::AtEnd,
                 ..
             }
+            // so is a setback at a corner of both convexities, which the pin does not set back
+            // either (`CornerRefused`, row PF5803): the rounds build without it
+            | Self::MixedSetback { .. }
             // the 3x2 corner's crossing past the side face's extension: the pin refuses it
             // (row `PF2366`)
             | Self::CornerSolve {
@@ -1152,6 +1167,7 @@ impl InsertError {
             Self::MixedOfFourEdges { .. } => "blend_mixed_of_four_edges",
             Self::TurnRefused { .. } => "blend_turn_refused",
             Self::CornerPick { why, .. } => why.code(),
+            Self::MixedSetback { .. } => "blend_mixed_setback",
             Self::Crowded { .. } => "blend_crowded",
             Self::ViaSetback { .. } => "blend_via_setback",
             Self::WrapSeam { .. } => "blend_wrap_seam",
@@ -1332,6 +1348,17 @@ impl fmt::Display for InsertError {
             Self::TurnRefused { why, .. } => write!(f, "at the vertex: {why}"),
             Self::CornerPick { why, .. } => {
                 write!(f, "the corner style asked at the vertex: {why}")
+            }
+            Self::MixedSetback { at, .. } => {
+                f.write_str("the corner at the vertex")?;
+                if let Some(Point3 { x, y, z }) = at {
+                    write!(f, " ({x:.3}, {y:.3}, {z:.3})")?;
+                }
+                f.write_str(
+                    " is not set back: its rounds are of both convexities, and a corner is set \
+                     back only where every edge meeting it is rounded and they are all convex or \
+                     all concave",
+                )
             }
             Self::Crowded { .. } => write!(
                 f,
@@ -2259,6 +2286,38 @@ fn rolling_ball_checked(
         }
     }
     Ok(())
+}
+
+/// The setbacks asked at corners of rounds of both convexities ([`corner::mixed_setback`],
+/// row `PF5803`) decided on the corners of `plan` as planned on `body`, before any pass takes
+/// one apart: the pin reads each setback's corner in its session before it blends
+/// (solidcore-ops `blend.rs` `corners`) and refuses one it does not set back
+/// (`CornerRefused`), so the refusal names the corner, not what a pass left of it (a vertex
+/// where a round ends). Nothing is read where no setback is asked.
+///
+/// # Errors
+///
+/// [`InsertError::MixedSetback`] at the first such corner.
+fn mixed_setback_checked(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+) -> Result<(), InsertError> {
+    if opts.setbacks.is_empty() {
+        return Ok(());
+    }
+    match plan
+        .corners()
+        .iter()
+        .find(|c| corner::mixed_setback(body, plan, asks, c, opts))
+    {
+        Some(c) => Err(InsertError::MixedSetback {
+            vertex: c.vertex(),
+            at: corner_point(body, c.vertex()),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Why a corner style asked at a vertex is refused ([`InsertError::CornerPick`], row
@@ -7569,6 +7628,9 @@ fn blend_metered(
     // the rolling ball's corners decided on the corners as planned, before any pass below
     // takes one apart (row PF5508)
     rolling_ball_checked(body, &plan, asks, opts)?;
+    // so is a setback asked at a corner of both convexities, which is not set back (row
+    // PF5803)
+    mixed_setback_checked(body, &plan, asks, opts)?;
     if plan.retried().is_some() {
         // a read of the plan took a refusal as the pin takes it (RD14, RD15)
         cx.scratch.owe(Owed::PinRetry, None);
@@ -24367,6 +24429,15 @@ pub(crate) fn cover_ends(draft: &mut Draft, zone: f64, v: VertexId) {
 /// have. A tail left in place dangles beside a use that does not meet it (that is what makes
 /// it a tail), and the draft's finish refuses that loop (`LoopNotConnected`): no body is made
 /// with such a gap.
+///
+/// An open chain's rail split on its face (a rim crossing the face's seam, row PF5802) ends
+/// at both chain ends short of the vertex it leaves, the gap there closed later by the end's
+/// rib: its first and last pieces are tails too, and the walk cannot close without them (a
+/// block from the seam's vertex back to it ends where it starts). Where the walk stops short
+/// it goes on along a tail that leaves the vertex it stopped at, reading each dangling end
+/// as the vertex beside it in the stored loop: so the order a split open rail takes is the
+/// stored loop's with its pieces in their run's order, the gaps left where the ribs go. A
+/// walk that closes without tails is not changed by this.
 fn loop_order(
     n: usize,
     on: impl Fn(usize) -> bool,
@@ -24403,6 +24474,25 @@ fn loop_order(
     };
     let tails: Vec<usize> = cycle.iter().copied().filter(|&c| dangles(c)).collect();
     cycle.retain(|c| !tails.contains(c));
+    // a tail's span with each dangling end read as the vertex beside it in the stored loop:
+    // its start as the end of the use before it, its end as the start of the use after it
+    // (an open chain's rail end, whose gap to that vertex the end's rib closes later, row
+    // PF5802)
+    let bridged = |c: usize| -> Option<[VertexId; 2]> {
+        let [s, e] = span(c)?;
+        let others = || (0..n).filter(|&j| j != c).filter_map(&span);
+        let s = if others().any(|[_, x]| x == s) {
+            s
+        } else {
+            span((c + n - 1) % n)?[1]
+        };
+        let e = if others().any(|[x, _]| x == e) {
+            e
+        } else {
+            span((c + 1) % n)?[0]
+        };
+        Some([s, e])
+    };
     let mut order = Vec::with_capacity(n);
     let mut used = vec![false; n];
     let mut b = 0;
@@ -24418,15 +24508,33 @@ fn loop_order(
             if let Some(nb) = blocks.iter().position(|x| !x.4 && x.2 == at) {
                 break Some(nb);
             }
-            let Some(&c) = cycle
+            let free = |c: &&usize| used.get(**c) == Some(&false);
+            if let Some(&c) = cycle
                 .iter()
-                .find(|&&c| used.get(c) == Some(&false) && span(c).is_some_and(|[s, _]| s == at))
+                .filter(free)
+                .find(|&&c| span(c).is_some_and(|[s, _]| s == at))
+            {
+                *used.get_mut(c).ok_or(())? = true;
+                order.push(c);
+                at = span(c).ok_or(())?[1];
+                continue;
+            }
+            if blocks.first().is_some_and(|x| x.2 == at) && blocks.iter().all(|x| x.4) {
+                break None;
+            }
+            // the walk stopped short of the loop's close at an open chain's rail end: it goes
+            // on across the gap the end's rib closes, along the tail that ends there (row
+            // PF5802)
+            let Some(&c) = tails
+                .iter()
+                .filter(free)
+                .find(|&&c| bridged(c).is_some_and(|[s, _]| s == at))
             else {
                 break None;
             };
             *used.get_mut(c).ok_or(())? = true;
             order.push(c);
-            at = span(c).ok_or(())?[1];
+            at = bridged(c).ok_or(())?[1];
         };
         match next {
             Some(nb) => b = nb,
@@ -24434,7 +24542,7 @@ fn loop_order(
             None => return Err(()),
         }
     }
-    for &c in &tails {
+    for &c in tails.iter().filter(|&&c| used.get(c) == Some(&false)) {
         let before = (c + n - 1) % n;
         let at = order.iter().position(|&j| j == before).ok_or(())?;
         order.insert(at + 1, c);
@@ -24526,6 +24634,7 @@ impl scx_brep::Located for InsertError {
             Self::CornerSolve { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
             }
+            Self::MixedSetback { vertex, at } => [vertex.loci(), at.loci()].concat(),
             Self::Mitre { vertex, cause } => [vertex.loci(), cause.at().loci()].concat(),
             Self::Geom { cause, .. } => cause.loci(),
             Self::Unbounded { edge, face } | Self::PastFace { edge, face } => {
@@ -24988,6 +25097,71 @@ mod tests {
         }
         let broken = [[d, a], [b, c], [a, b], [x, d]];
         assert!(super::loop_order(4, |k| on[k], |k| broken.get(k).copied()).is_err());
+    }
+
+    /// Row PF5802: one rim of a coil groove cut in a sphere, chamfered alone, ends at the
+    /// groove's two tips and crosses the sphere's seam, so its rail on the sphere is split
+    /// there: the sphere's loop holds the seam's block from the crossing's vertex back to it
+    /// (down the seam, round the pole, up again), the rail's pieces, and the other rim's
+    /// uses from tip to tip, as the probe of the peer's body read it. The rail's two end
+    /// pieces dangle (their ends wait for the tips' ribs). [`super::loop_order`] walks across
+    /// each end's gap, so the rail runs in order between the two tips with the seam's block
+    /// at its crossing, and the loop is open only at the two gaps the ribs close.
+    #[test]
+    fn an_open_rail_split_at_a_seam_runs_between_its_end_gaps() {
+        use scx_brep::VertexId;
+        let v = |k: u32| VertexId::from_raw(k);
+        // pole p1, seam foot s0, tips t2 and t6, the crossing x9, the other pole p5, the
+        // rail's knots k13 and k10, its dangling ends e15 and e8, the other rim's v7
+        let uses = [
+            [v(1), v(1)],
+            [v(1), v(0)],
+            [v(0), v(2)],
+            [v(15), v(13)],
+            [v(13), v(10)],
+            [v(9), v(5)],
+            [v(5), v(5)],
+            [v(5), v(9)],
+            [v(10), v(9)],
+            [v(9), v(8)],
+            [v(6), v(7)],
+            [v(7), v(0)],
+            [v(0), v(1)],
+        ];
+        let piece = [3, 4, 8, 9];
+        let n = uses.len();
+        let order = super::loop_order(n, |k| piece.contains(&k), |k| uses.get(k).copied())
+            .unwrap()
+            .unwrap();
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..n).collect::<Vec<_>>());
+        // the rail in its run's order, the seam's block at its crossing
+        let at = |k: usize| order.iter().position(|&j| j == k).unwrap();
+        let next = |k: usize| order[(at(k) + 1) % n];
+        assert_eq!(
+            [
+                next(2),
+                next(3),
+                next(4),
+                next(8),
+                next(5),
+                next(6),
+                next(7),
+                next(9)
+            ],
+            [3, 4, 8, 5, 6, 7, 9, 10]
+        );
+        // open only at the two tips' gaps
+        let open: Vec<usize> = (0..n)
+            .filter(|&i| uses[order[i]][1] != uses[order[(i + 1) % n]][0])
+            .map(|i| order[i])
+            .collect();
+        assert_eq!(open.len(), 2, "{open:?}");
+        assert!(open.contains(&2) && open.contains(&9), "{open:?}");
+        // a loop whose pieces the walk cannot all take still refuses
+        let closed = [[v(9), v(5)], [v(10), v(9)], [v(5), v(9)], [v(13), v(10)]];
+        assert!(super::loop_order(4, |k| k == 1 || k == 3, |k| closed.get(k).copied()).is_err());
     }
 
     use super::{Budget, Curve, Extent1d, PieceRun, Point3, Stop, Vec3, carried, continued};

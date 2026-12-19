@@ -53,7 +53,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::{
@@ -979,12 +979,16 @@ fn replaced_on_nets(
     let mut definitions: Vec<Arc<Procedural>> = Vec::new();
     // each such net's own gap from its screw sweep, part of its fit's bound (row `PF4481`)
     let mut lifts: BTreeMap<FaceId, f64> = BTreeMap::new();
+    // the faces whose nets are fitted once their creases are met (row PF5792): each one's
+    // place in `with`, which holds its implicit offset till then
+    let mut asked: Vec<(usize, FaceId, crate::meets::Ask)> = Vec::new();
     for (face, _, along, meet) in made {
         // A stand-in's distance from the exact offset: a net's, a revolution's, proved (row
         // PF2849) or a deferred fit's estimate marked so (rows PF2873, PF4296).
         if let Some(fit) = meet.fit() {
             fits.insert(face, fit);
         }
+        alongs.insert(face, along.mm());
         match meet {
             Meet::Exact(s) => {
                 nets |= matches!(s, Surface::Nurbs(_));
@@ -1031,6 +1035,12 @@ fn replaced_on_nets(
                 with.push((face, net));
                 exacts.insert(face, exact);
             }
+            Meet::Ask(ask) => {
+                nets = true;
+                exacts.insert(face, ask.implicit.clone());
+                with.push((face, ask.implicit.clone()));
+                asked.push((with.len() - 1, face, ask));
+            }
             Meet::Round(round) => {
                 nets = true;
                 with.push((face, round.net));
@@ -1044,41 +1054,142 @@ fn replaced_on_nets(
                 }));
             }
         }
-        alongs.insert(face, along.mm());
     }
     // A thread's end round asked with its land and not its cap stays on the cap (row
     // `PF4279`, `crate::round_end`): its offset moved along its axis, its edges with the cap
-    // and the land given. Decided from the source body before any face was offset.
+    // and the land given. Decided from the source body before any face was offset; a net
+    // fitted after its creases are met is moved the same way.
+    let mut shifts = BTreeMap::new();
     if !caps.is_empty() {
         for (face, s) in &mut with {
             let Some(fixed) = caps.get(face) else {
                 continue;
             };
             let along = alongs.get(face).copied().unwrap_or(0.0);
-            let off_cap = || {
-                OffsetError::Unsupported(OffsetUnsupported::Net {
-                    face: *face,
-                    why: NetWhy::OffCap,
-                })
-            };
-            let (shift, edges) =
-                crate::round_end::on_cap(body, *face, fixed, along).ok_or_else(off_cap)?;
-            let moved = s.transformed(&shift).map_err(|_| off_cap())?.0;
+            let (shift, edges) = crate::round_end::on_cap(body, *face, fixed, along)
+                .ok_or_else(|| off_cap(*face))?;
+            let moved = s.transformed(&shift).map_err(|_| off_cap(*face))?.0;
             if let Some(exact) = exacts.get_mut(face) {
-                *exact = exact.transformed(&shift).map_err(|_| off_cap())?.0;
+                *exact = exact.transformed(&shift).map_err(|_| off_cap(*face))?.0;
             }
             *s = moved;
+            shifts.insert(*face, shift);
             cap_rails.extend(edges);
         }
+    }
+    // Each face's section is sought over its box grown by its margin (row `PF4379`).
+    // The thread separators and the nets' creases read the same margins for their
+    // pairs of offset faces. Sample each source face just once for all three.
+    let reaches: BTreeMap<FaceId, f64> = body
+        .faces()
+        .filter_map(|face| {
+            Some((
+                face.id(),
+                crate::margin::extension_margin(face, &distances)?,
+            ))
+        })
+        .collect();
+    // A smooth vertex every face there moves away from alike goes to its image (row `PF6`).
+    let mut images = crate::smooth::vertex_images(body, &alongs);
+    // A crease between two faces on nets that turns tangent at an end is met on their exact
+    // offsets, station by station, decided up front (row `PF1511`): near that end their nets
+    // touch at a vanishing angle, and their section is known only to the nets' gap over it.
+    // A crease between a face on a net and one whose offset is a closed form (a cone chamfer
+    // beside a blend chamfer's net, #24797) is met the same way: the closed form is its own
+    // exact offset. These meets read the exact offsets alone, so they are decided before any
+    // net is fitted, on the faces' implicit offsets (row PF5792, the pin's order:
+    // `close_loop_gap` decides a loop's gap on `create_offset_surface`'s offsets before
+    // anything is approximated), and a crease that does not settle is refused here.
+    let met = if nets {
+        let closed: BTreeMap<FaceId, &Surface> = with
+            .iter()
+            .filter(|(f, s)| !exacts.contains_key(f) && is_closed_form(s))
+            .map(|(f, s)| (*f, s))
+            .collect();
+        let early: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
+        // The edges the steps after the fits may carry, and their ends, are left to them.
+        let later = crate::smooth::carried_candidates(body, &alongs);
+        let later_ends: BTreeSet<VertexId> = later
+            .iter()
+            .filter_map(|&e| body.edge(e))
+            .flat_map(scx_brep::Edge::ends)
+            .collect();
+        crate::stations::creases(
+            body,
+            &alongs,
+            (&exacts, &closed),
+            (&reaches, &images),
+            (
+                &early,
+                crate::stations::Pass::Early {
+                    later: &later,
+                    later_ends: &later_ends,
+                },
+            ),
+            &cap_rails,
+            aim,
+            budget,
+            stop,
+        )?
+    } else {
+        BTreeMap::new()
+    };
+    // Each net fitted once, its creases met, over the box it was asked over: a box grown only
+    // as far as the met creases reach would not hold a later corner on a side not met (row
+    // PF5792, review 1218zzFK; shrinking it is row PF5793's).
+    for (i, face, ask) in asked {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        let source = body
+            .face(face)
+            .ok_or(OffsetError::Faces(OffsetFacesError::NoFace { face }))?;
+        let meet = ask
+            .fit(source, (aim, proofs), budget, stop)
+            .map_err(|cause| OffsetError::Faces(OffsetFacesError::Face { face, cause }))?;
+        if let Some(fit) = meet.fit() {
+            fits.insert(face, fit);
+        }
+        let Meet::Net {
+            net,
+            exact,
+            deferred,
+            owed,
+            ..
+        } = meet
+        else {
+            let why = match meet {
+                Meet::No(why) => why,
+                _ => NetWhy::Uncertified,
+            };
+            return Err(OffsetError::Unsupported(OffsetUnsupported::Net {
+                face,
+                why,
+            }));
+        };
+        // noted as a net met with the rest is (above)
+        for o in owed {
+            cx.scratch.owe(o, Some(scx_brep::Entity::Face(face)));
+        }
+        if deferred {
+            let _ = cx.defer_at(Owed::OffsetFit, Some(scx_brep::Entity::Face(face)));
+        }
+        let (net, exact) = match shifts.get(&face) {
+            Some(shift) => (
+                net.transformed(shift).map_err(|_| off_cap(face))?.0,
+                exact.transformed(shift).map_err(|_| off_cap(face))?.0,
+            ),
+            None => (net, exact),
+        };
+        if let Some(slot) = with.get_mut(i) {
+            slot.1 = net;
+        }
+        exacts.insert(face, exact);
     }
     // An edge between two faces tangent along it and moved alike is moved along their shared
     // normal, not met: their nets touch there and have no transverse section (row `PF81`).
     // So is one whose other face holds it moved (row `PF773`, [`crate::smooth::moved_edges`]).
     // A net's edges are read, and closed-form ones only between two faces whose offsets are
     // one surface (row `PF1431`, coplanar walls of a swept or extruded body).
-    // A smooth vertex every face there moves away from alike goes to its image (row `PF6`).
-    // So does an end of a near-tangent carried edge, to its moved end (row `PF2212`).
-    let mut images = crate::smooth::vertex_images(body, &alongs);
+    // So does an end of a near-tangent carried edge go to its moved end (row `PF2212`).
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let (mut given, mut records) = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
     let moved: BTreeSet<EdgeId> = given.keys().copied().collect();
@@ -1103,18 +1214,6 @@ fn replaced_on_nets(
                     deferred,
                 },
             )
-        })
-        .collect();
-    // Each face's section is sought over its box grown by its margin (row `PF4379`).
-    // The thread separators and the nets' creases read the same margins for their
-    // pairs of offset faces. Sample each source face just once for all three.
-    let reaches: BTreeMap<FaceId, f64> = body
-        .faces()
-        .filter_map(|face| {
-            Some((
-                face.id(),
-                crate::margin::extension_margin(face, &distances)?,
-            ))
         })
         .collect();
     for (e, (c, r)) in
@@ -1151,26 +1250,31 @@ fn replaced_on_nets(
             cx,
         ));
     }
+    // A crease met before the fits is given; a crease left to the steps after them, or one the
+    // steps since gave, is read now (row PF5792).
+    let met: Vec<(EdgeId, crate::stations::Stations)> = met
+        .into_iter()
+        .filter(|(e, m)| !given.contains_key(e) && m.touch.is_none_or(|v| !images.contains_key(&v)))
+        .map(|(e, m)| (e, m.stations))
+        .collect();
+    for (e, s) in &met {
+        given.insert(*e, s.curve.clone());
+    }
     // the rails' records are measured once the body is made (`moved_round::recorded`)
     let rail_edges: BTreeSet<EdgeId> = rails.keys().copied().collect();
     given.extend(rails);
-    // A crease between two faces on nets that turns tangent at an end is met on their exact
-    // offsets, station by station, decided up front (row `PF1511`): near that end their nets
-    // touch at a vanishing angle, and their section is known only to the nets' gap over it.
-    // A crease between a face on a net and one whose offset is a closed form (a cone chamfer
-    // beside a blend chamfer's net, #24797) is met the same way: the closed form is its own
-    // exact offset.
+    // The rest are read off the nets: the carried edges, and the creases left to now.
     let closed: BTreeMap<FaceId, &Surface> = with
         .iter()
         .filter(|(f, s)| !exacts.contains_key(f) && is_closed_form(s))
         .map(|(f, s)| (*f, s))
         .collect();
-    let creases = crate::stations::creases(
+    let carried = crate::stations::creases(
         body,
         &alongs,
         (&exacts, &closed),
         (&reaches, &images),
-        &new,
+        (&new, crate::stations::Pass::After),
         &given,
         aim,
         budget,
@@ -1178,10 +1282,14 @@ fn replaced_on_nets(
     )?;
     // the creases met at stations owe their proof; a near-tangent carry's record is
     // measured at its stations (Sampled, `Owed::CreaseStations`), not proved
-    let owed: Vec<EdgeId> = creases.keys().copied().collect();
+    let creases: Vec<(EdgeId, crate::stations::Stations)> = met
+        .into_iter()
+        .chain(carried.into_iter().map(|(e, m)| (e, m.stations)))
+        .collect();
+    let owed: Vec<EdgeId> = creases.iter().map(|(e, _)| *e).collect();
     for (e, s) in creases {
-        given.insert(e, s.curve);
         records.insert(e, s.record);
+        given.entry(e).or_insert(s.curve);
     }
     let mut made = scx_local::replace_faces_opened(
         body,
@@ -1205,6 +1313,14 @@ fn replaced_on_nets(
         }
     }
     Ok(made)
+}
+
+/// A thread's end round that does not stay on its cap ([`crate::round_end::on_cap`]).
+const fn off_cap(face: FaceId) -> OffsetError {
+    OffsetError::Unsupported(OffsetUnsupported::Net {
+        face,
+        why: NetWhy::OffCap,
+    })
 }
 
 /// The room a carried edge's gap asks past the sides of the faces beside it

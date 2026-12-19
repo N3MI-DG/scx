@@ -916,6 +916,7 @@ fn march_piece(
             cones: [None; 2],
             radial: [false; 2],
             stations: Vec::new(),
+            contacts: Vec::new(),
             folds: None,
             seam_crosses: [None; 2],
             valleys,

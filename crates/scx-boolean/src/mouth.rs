@@ -140,13 +140,14 @@ fn tangent_at(answer: &Closed<Intersection>) -> Option<Point3> {
         })
 }
 
-/// Whether the two surfaces are a plane and a cylinder, sphere or torus (a torus's tube
-/// touches a plane square to its axis along a circle, PF5775).
+/// Whether the two surfaces are a plane and a cylinder, cone, sphere or torus (a torus's tube
+/// touches a plane square to its axis along a circle, PF5775; a cone, a plane along a
+/// generator, PF5797).
 fn plane_and_quadric(a: &Surface, b: &Surface) -> bool {
     let quadric = |s: &Surface| {
         matches!(
             s,
-            Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_)
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
         )
     };
     matches!((a, b), (Surface::Plane(_), q) | (q, Surface::Plane(_)) if quadric(q))
@@ -167,7 +168,8 @@ pub(crate) fn crevice_pair(a: &Surface, b: &Surface) -> bool {
     plane_cylinder || two_cylinders(a, b)
 }
 
-/// Whether the two surfaces have a mouth: a plane and a cylinder or sphere, or two cylinders.
+/// Whether the two surfaces have a mouth: a plane and a cylinder, cone, sphere or torus, or two
+/// cylinders.
 fn mouthed(a: &Surface, b: &Surface) -> bool {
     plane_and_quadric(a, b) || two_cylinders(a, b)
 }
@@ -321,12 +323,19 @@ fn too_narrow(mouth: &Closed<Intersection>, reach: f64, zone: f64) -> bool {
     across.length() <= 2.0 * (reach + zone)
 }
 
-/// The direction away from a cylinder's axis, a sphere's centre or a torus's core circle at
-/// `at`; `None` for any other surface (or at the axis or centre).
+/// The direction away from a cylinder's or cone's axis, a sphere's centre or a torus's core
+/// circle at `at`; `None` for any other surface (or at the axis or centre). A cone's wall
+/// leans from its axis by its half-angle, under a right angle, so the way out across it is
+/// away from the axis as a cylinder's.
 fn outward(s: &Surface, at: Point3) -> Option<scx_num::vector3d::Vec3> {
     let v = match s {
         Surface::Sphere(k) => at - k.frame().origin(),
         Surface::Cylinder(k) => {
+            let z = k.frame().z().as_vec();
+            let d = at - k.frame().origin();
+            d - z * d.dot(z)
+        }
+        Surface::Cone(k) => {
             let z = k.frame().z().as_vec();
             let d = at - k.frame().origin();
             d - z * d.dot(z)
@@ -477,10 +486,12 @@ fn mouth_on_faces(
         return Ok(true);
     };
     let mut sheets: [Option<Vec<Face<'_>>>; 2] = [None, None];
-    for c in curves
-        .iter()
-        .filter(|c| matches!(c.curve, scx_curve::Curve::Line(_)))
-    {
+    for c in curves.iter().filter(|c| {
+        matches!(
+            c.curve,
+            scx_curve::Curve::Line(_) | scx_curve::Curve::Parabola(_)
+        )
+    }) {
         let mid = c.curve.point(c.span.mid());
         for (k, (face, side)) in [(fa, Side::A), (fb, Side::B)].into_iter().enumerate() {
             let on = |f: Face<'_>, budget: &mut Budget| {
@@ -688,6 +699,8 @@ fn exact_line_touch(faces: [Face<'_>; 2]) -> bool {
         (Surface::Plane(p), Surface::Torus(k)) | (Surface::Torus(k), Surface::Plane(p)) => {
             return exact_circle_touch(faces, p, k);
         }
+        (Surface::Plane(p), Surface::Cone(k)) => return exact_generator_touch(faces, p, (k, b)),
+        (Surface::Cone(k), Surface::Plane(p)) => return exact_generator_touch(faces, p, (k, a)),
         _ => return false,
     };
     let Some(bx) = face.bounding_box() else {
@@ -709,12 +722,53 @@ fn exact_line_touch(faces: [Face<'_>; 2]) -> bool {
     })
 }
 
+/// Whether the plane `plane` touches the cone `k` (of `face`) exactly along a generator
+/// (PF5797), as [`exact_line_touch`] a cylinder along its line: at both ends of the cone
+/// face's extent along the axis, the circle there comes within rounding of the plane, its
+/// centre's distance from it its radius times the axis's lean `s` from the plane. Both are
+/// affine in the height (on one side of the plane), so the two ends hold for every height
+/// between: the generator lies in the plane.
+fn exact_generator_touch(
+    faces: [Face<'_>; 2],
+    plane: &scx_surface::Plane,
+    (k, face): (&scx_surface::Cone, Face<'_>),
+) -> bool {
+    let Some(bx) = face.bounding_box() else {
+        return false;
+    };
+    // The cone's heights run along its frame's axis times its sense (`r + k v` the radius at
+    // `v`), so a mirrored cone, its sense and half-angle reversed, reads the same.
+    let (o, z) = (
+        k.frame().origin(),
+        k.frame().z().as_vec() * k.sense().sign(),
+    );
+    let (lo, hi) = bx
+        .corners()
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            let t = (*p - o).dot(z);
+            (lo.min(t), hi.max(t))
+        });
+    let (p0, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let lean = n - z * n.dot(z);
+    let s = lean.length();
+    let (r, kk) = (k.radius().mm(), k.slope());
+    let side = (o + z * (0.5 * (lo + hi)) - p0).dot(n).signum();
+    [lo, hi].into_iter().all(|t| {
+        let at = o + z * t;
+        ((at - p0).dot(n) - side * s * (r + kk * t).abs()).abs()
+            <= crate::guard::feet_rounding(faces, at)
+    })
+}
+
 /// Whether the plane `plane` touches the torus `k` exactly along the circle of the tube's top
 /// or bottom (PF5775), as [`exact_line_touch`] a cylinder along its line: the core circle
-/// stands the tube's radius off the plane within rounding at its four quarter points. Its
-/// height over the plane is `a + b cos t + c sin t`, so the four hold `a`, `b` and `c` each
-/// within that rounding, and the whole circle within `1 + sqrt 2` times it: the axis square
-/// to the plane, the tube touching it along the circle.
+/// stands the tube's radius off the plane within rounding at its four quarter points, all on
+/// the side of the torus's centre. Its signed height over the plane is
+/// `a + b cos t + c sin t`, so the four at `s r` (`s` that side) hold `a - s r`, `b` and `c`
+/// each within that rounding, and the whole circle within `1 + sqrt 2` times it: the axis
+/// square to the plane, the tube touching it along the circle. (Signed heights, so a circle
+/// whose quarter points stood on both sides of the plane is never read as one touch.)
 fn exact_circle_touch(
     faces: [Face<'_>; 2],
     plane: &scx_surface::Plane,
@@ -724,9 +778,10 @@ fn exact_circle_touch(
     let (x, y) = (k.frame().x().as_vec(), k.frame().y().as_vec());
     let (p0, n) = (plane.frame().origin(), plane.frame().z().as_vec());
     let (big, small) = (k.major().mm(), k.minor().mm());
+    let side = (o - p0).dot(n).signum();
     [x, -x, y, -y].into_iter().all(|e| {
         let at = o + e * big;
-        ((at - p0).dot(n).abs() - small).abs() <= crate::guard::feet_rounding(faces, at)
+        ((at - p0).dot(n) - side * small).abs() <= crate::guard::feet_rounding(faces, at)
     })
 }
 

@@ -583,6 +583,7 @@ use crate::{Fold, fold};
 use self::conic_at::ConicAt;
 use self::corner::Local;
 
+mod asks;
 mod band;
 mod conic_at;
 mod corner;
@@ -2037,17 +2038,15 @@ fn pair<'n, 'b: 'n>(
         let rest = bands.iter().fold(vec![ia_box], |boxes, (_, [band_a, _])| {
             boxes.into_iter().flat_map(|bx| band_a.beyond(bx)).collect()
         });
-        let mut asked: Vec<(Extent2d, Extent2d)> = rest
-            .into_iter()
-            .map(|x| (x, ib_box))
-            .chain(bands.iter().flat_map(|(_, [band_a, band_b])| {
-                let others = band_b.beyond(ib_box);
-                band_a
-                    .within(ia_box)
-                    .into_iter()
-                    .flat_map(move |x| others.clone().into_iter().map(move |y| (x, y)))
-            }))
-            .collect();
+        // The box pairs asked: the first face's rest against the second's box, then each
+        // band's pieces against the second face's box less that band (`asks`).
+        let mut asked = asks::Asks::new(
+            core::iter::once((rest, vec![ib_box])).chain(
+                bands
+                    .iter()
+                    .map(|(_, [band_a, band_b])| (band_a.within(ia_box), band_b.beyond(ib_box))),
+            ),
+        );
         // A blend face is asked as its net, whose points it is (module doc, "Blend faces"),
         // except beside a slow parting whose bands are not proved: decided from the pair's
         // shared edges and their bands before anything is asked (PF1501, PF1579).
@@ -2164,7 +2163,7 @@ fn pair<'n, 'b: 'n>(
                     budget,
                     stop,
                 ) {
-                    Ok(Some(taken)) => asked = taken.cut(&asked),
+                    Ok(Some(taken)) => taken.cut(&mut asked),
                     Ok(None) | Err(cusp::Open::Unread | cusp::Open::Cells) => {}
                     Err(cusp::Open::Exhausted) => return halt(Halt::Exhausted, open, out),
                     Err(cusp::Open::Cancelled) => return halt(Halt::Cancelled, open, out),
@@ -2255,15 +2254,8 @@ fn pair<'n, 'b: 'n>(
                 _ => corner::less_all(bx, hs),
             };
             let [holes_a, holes_b] = holes;
-            asked = asked
-                .iter()
-                .flat_map(|&(x, y)| {
-                    let ys = less(y, &holes_b);
-                    less(x, &holes_a)
-                        .into_iter()
-                        .flat_map(move |x| ys.clone().into_iter().map(move |y| (x, y)))
-                })
-                .collect();
+            let (cut_a, cut_b) = (|x| less(x, &holes_a), |y| less(y, &holes_b));
+            asked.cut([&cut_a, &cut_b]);
         }
         // Past a slow joint's end (module doc, "Past a joint's end", row PF3438): each face's
         // side band's strip past its stretch toward each end of the edge, where proved outside
@@ -2285,15 +2277,8 @@ fn pair<'n, 'b: 'n>(
                         .collect()
                 })
             };
-            asked = asked
-                .iter()
-                .flat_map(|&(x, y)| {
-                    let ys = less(y, out_b);
-                    less(x, out_a)
-                        .into_iter()
-                        .flat_map(move |x| ys.clone().into_iter().map(move |y| (x, y)))
-                })
-                .collect();
+            let (cut_a, cut_b) = (|x| less(x, out_a), |y| less(y, out_b));
+            asked.cut([&cut_a, &cut_b]);
         }
         // A face vanishing at a vertex the pair shares, beside one of its supports (module
         // doc of `corner`, "A face vanishing at the vertex", row PF5286): its run from the
@@ -2312,52 +2297,51 @@ fn pair<'n, 'b: 'n>(
                         vertex,
                     };
                     // recorded only where the run takes something out of an ask
-                    let cuts = asked.iter().any(|&(x, y)| {
-                        let cut = if k == 0 { x } else { y };
-                        corner::less(cut, hole) != [cut]
-                    });
-                    if !cuts {
+                    if !asked.any_on(k, |cut| corner::less(cut, hole) != [cut]) {
                         continue;
                     }
                     if !out.touches.contains(&touch) {
                         out.touches.push(touch);
                     }
-                    asked = asked
-                        .iter()
-                        .flat_map(|&(x, y)| {
-                            let (cut, kept) = if k == 0 { (x, y) } else { (y, x) };
-                            corner::less(cut, hole)
-                                .into_iter()
-                                .map(move |c| if k == 0 { (c, kept) } else { (kept, c) })
-                        })
-                        .collect();
+                    let whole = |bx: Extent2d| vec![bx];
+                    let less = |bx: Extent2d| corner::less(bx, hole);
+                    let cut: [&dyn Fn(Extent2d) -> Vec<Extent2d>; 2] = if k == 0 {
+                        [&less, &whole]
+                    } else {
+                        [&whole, &less]
+                    };
+                    asked.cut(cut);
                 }
             }
         }
         // An ask whose two boxes lie apart by more than the coincidence is not asked (module
         // doc, "Asks apart"): decided from the boxes before the intersector is called, and
-        // never for a procedural surface asked as itself, which is refused at its first ask.
+        // never for a procedural surface asked as itself, which is refused at its first ask,
+        // before any work: only that pair is formed.
         let reach = allowed.max(coincident(res, asked_accs[0], asked_accs[1]).mm());
-        let mut all = Vec::with_capacity(asked.len());
         // The asks are every piece of one face's box against every piece of the other's, so a
         // piece comes up in as many asks as the other face has pieces: each piece's image and
-        // whether it is spent (below) are worked out once, at its first ask, and kept for the
-        // rest, the same answers (row PF4980: the parted pin's ball and ring were asked over
-        // 59272 such pairs of pieces, each enclosing both pieces' images again).
+        // whether it is spent (below) are worked out once and kept for the rest, the same
+        // answers (row PF4980: the parted pin's ball and ring were asked over 59272 such
+        // pairs of pieces, each enclosing both pieces' images again). Only the pairs whose
+        // images are not apart are formed, by a sweep (`asks`), in the list's order: the 73
+        // to 99% of the list `boxes_apart` dropped are never made.
         let mut images: [BTreeMap<BoxKey, Option<Extent3d>>; 2] = Default::default();
+        let surfaces = [sa, sb];
+        let formed: Vec<(Extent2d, Extent2d)> = if refused_at_once {
+            asked.first().into_iter().collect()
+        } else {
+            asked.pairs(reach, |k, bx| {
+                let (Some(m), Some(s)) = (images.get_mut(k), surfaces.get(k)) else {
+                    return None;
+                };
+                *m.entry(box_key(bx)).or_insert_with(|| s.box_over(bx))
+            })
+        };
+        let mut all = Vec::with_capacity(formed.len());
         let mut spent_kept: [BTreeMap<BoxKey, bool>; 2] = Default::default();
         let mut sides = [a.cell_sides(), b.cell_sides()];
-        for (ea, eb) in asked {
-            if !refused_at_once {
-                let [image_a, image_b] = [(0, sa, ea), (1, sb, eb)].map(|(k, s, bx)| {
-                    images
-                        .get_mut(k)
-                        .and_then(|m| *m.entry(box_key(bx)).or_insert_with(|| s.box_over(bx)))
-                });
-                if boxes_apart(image_a, image_b, reach) {
-                    continue;
-                }
-            }
+        for (ea, eb) in formed {
             // A box whose image lies in a proved ball (module doc, "Corners decided first"),
             // or that holds no point of its face (module doc, "Outside the face"), leaves no
             // common point to find.
@@ -4113,7 +4097,14 @@ struct Scored {
     /// The upper end of the foot's depth where it is scored ([`Pair::foot_depth`]), whose
     /// Lipschitz bound needs no slack.
     foot: Option<f64>,
+    /// Each face's signed distance at the point, for an intersection point (`Target::Both`).
+    sd: [Option<Ivl>; 2],
 }
+
+/// The most stretches of one edge [`edge_apart`] reads for one piece: a bound on the work,
+/// not a tolerance (a stretch beside the piece halves about a dozen times to the piece's
+/// length, two or three stretches a level). Past it the edge gives no bound.
+const APART_STRETCHES: usize = 64;
 
 /// The most uv cells [`Pair::beyond_flat`] reads for one piece: a bound on the work, not a
 /// tolerance (a corner's cells halve toward it about twenty times at a resolution of `1e-5`
@@ -4632,10 +4623,12 @@ impl Pair<'_> {
         stop: &Stop,
     ) -> Result<Scored, Halt> {
         let mut foot = None;
+        let mut sd = [None; 2];
         let (v, slack, near) = match target {
             Target::Both => {
                 let (sa, ga, na) = self.sd(0, p, budget, stop)?;
                 let (sb, gb, nb) = self.sd(1, p, budget, stop)?;
+                sd = [Some(sa), Some(sb)];
                 (
                     Ivl::new(sa.lo.min(sb.lo), sa.hi.min(sb.hi)),
                     2.0 * ga.max(gb),
@@ -4682,6 +4675,7 @@ impl Pair<'_> {
             slack,
             near,
             foot,
+            sd,
         })
     }
 
@@ -4719,13 +4713,16 @@ impl Pair<'_> {
     /// edge, not the piece's length; `INFINITY` where it cannot be had. The distance is asked
     /// against the allowance less `c`, the curve's own bound (a third of the item's claim),
     /// which the caller adds to it (module doc, row `PF3423`), and once where both faces'
-    /// nearest is one edge.
+    /// nearest is one edge. A distance decided past that allowance is asked against
+    /// `claim - allowed` where that is the larger ([`Self::futile`] reads it there).
+    #[allow(clippy::too_many_arguments)]
     fn beside(
         &self,
         curve: &Curve,
         (s0, s1): (f64, f64),
         near: [Option<usize>; 2],
         c: f64,
+        claim: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(f64, Option<f64>), Halt> {
@@ -4749,6 +4746,14 @@ impl Pair<'_> {
             allowance,
             width: self.width,
         };
+        // A claim past the allowance: the piece is set aside where its distance from the
+        // edges is under `claim - allowed` ([`Self::futile`]), so a distance decided past
+        // `allowance` is asked against that too.
+        let aside = claim - self.allowed;
+        let aim_aside = (aside > allowance).then_some(Aim::Decide {
+            allowance: aside,
+            width: self.width,
+        });
         let mut best = f64::INFINITY;
         let mut asked = None;
         // Each face's distance read, for [`Self::futile`]: one edge both faces' nearest is
@@ -4787,7 +4792,14 @@ impl Pair<'_> {
                 }
                 continue;
             }
-            match curve_curve_gap(curve, &over, b.curve, &b.over, aim, budget, stop) {
+            let first = curve_curve_gap(curve, &over, b.curve, &b.over, aim, budget, stop);
+            let asked = match (first, aim_aside) {
+                (Ok(r), Some(next)) if r.lower() > allowance => {
+                    curve_curve_gap(curve, &over, b.curve, &b.over, next, budget, stop)
+                }
+                (first, _) => first,
+            };
+            match asked {
                 Ok(r)
                 | Err(GapError::Undecided {
                     reached: r,
@@ -5076,7 +5088,7 @@ impl Pair<'_> {
     /// from the line through `o` along `d` (the part of `w` along the line is at most
     /// `|w.d| / |d|`), the edge is part of that line, and the hull holds the piece, so the
     /// least over the hull points, less each point's rounding along `w`, bounds the piece.
-    /// For any other edge, the distance between the piece's box and the edge's.
+    /// For any other edge, [`piece_apart`].
     fn outside_plane(
         &self,
         it: &Item<'_>,
@@ -5090,7 +5102,7 @@ impl Pair<'_> {
             return Ok(None);
         }
         let mut best: Option<f64> = None;
-        let mut hull: Option<Option<(Vec<Point3>, f64)>> = None;
+        let hull = OnceCell::new();
         for k in 0..2 {
             let (Some(face), Some(bounds)) = (self.faces.get(k), self.bounds.get(k)) else {
                 continue;
@@ -5114,29 +5126,7 @@ impl Pair<'_> {
             let need = (Ivl::from(c) + Ivl::from(acc)).hi;
             let mut least = f64::INFINITY;
             for b in bounds.iter() {
-                let l = match b.curve {
-                    Curve::Line(line) => {
-                        let h = hull.get_or_insert_with(|| it.curve.hull_points(s0, s1));
-                        match h {
-                            Some((pts, err)) => line_apart(line, pts, *err),
-                            None => 0.0,
-                        }
-                    }
-                    // A circle's piece against a circular edge: the closed form's least
-                    // distance from the edge's whole circle where it is the farther bound
-                    // (row PF2921: a shank's section 1e-5 inside its hole's rim, whose
-                    // pieces' boxes reach across the rim all along it).
-                    Curve::Circle(cb) => {
-                        let boxed = boxes_lower(bx, &b.bx);
-                        match (it.curve, Extent1d::new(s0, s1)) {
-                            (Curve::Circle(ca), Some(over)) if boxed <= need => {
-                                boxed.max(arc_apart(ca, over, cb))
-                            }
-                            _ => boxed,
-                        }
-                    }
-                    _ => boxes_lower(bx, &b.bx),
-                };
+                let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, budget, stop)?;
                 least = least.min(l);
                 if least <= need {
                     break;
@@ -5149,6 +5139,85 @@ impl Pair<'_> {
             if foot.side == Some(UvSide::Outside) {
                 best = Some(best.map_or(-least, |x: f64| x.min(-least)));
             }
+        }
+        Ok(best)
+    }
+
+    /// An upper bound on `sd_k` over the true crossing points near the piece `[s0, s1]` of a
+    /// traced branch, from a face `k` its pcurve there lies wholly outside of: `-L + 2 r`,
+    /// `L` a certified lower bound on the distance from every point of the piece to every
+    /// boundary edge of the face, `r` the pcurve's residual; the caller adds the claim.
+    /// `None` where no face gives one.
+    ///
+    /// The argument ([`Self::outside_plane`]'s, the branch's own pcurve in place of the
+    /// plane's feet). The pcurve's image lies within `r` of the piece, and each boundary
+    /// pcurve's within `acc` of its edge (the face's uses' largest allowance, which the gaps
+    /// prove, row `PF2744`); a seam is no boundary of the face on its surface. With
+    /// `L > r + acc` the pcurve's image meets no boundary of the face on its surface, so it
+    /// lies on the side its middle does: decided by the middle's certified uv cell, inside
+    /// the face's uv box. Where that side is outside, each image point `P` is outside the
+    /// face, `sd_k(P) = -|P - edges| <= -(L - r)`, and a true crossing point within `c` of
+    /// the piece lies within `r + c` of one, `sd` being 1-Lipschitz carrying the rest
+    /// (module doc, "The short-cut in uv"). Only a piece whose middle's foot is decided
+    /// outside the face and farther than `r + acc` from its edges asks. A face with a
+    /// collapsed edge's use or a point use gives none ([`pcurves_on_curves`]).
+    #[allow(clippy::too_many_arguments)]
+    fn outside_by_pcurve(
+        &self,
+        it: &Item<'_>,
+        (s0, s1): (f64, f64),
+        m: f64,
+        bx: &[Ivl; 3],
+        sd: [Option<Ivl>; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, Halt> {
+        let (Target::Both, Some((pcs, rs))) = (it.target, it.branch) else {
+            return Ok(None);
+        };
+        let zone = self.body.resolution().zone().mm();
+        let mut best: Option<f64> = None;
+        let hull = OnceCell::new();
+        for (k, (pc, &r)) in pcs.iter().zip(rs.iter()).enumerate() {
+            let (Some(face), Some(bounds), Some(Some(at))) =
+                (self.faces.get(k), self.bounds.get(k), sd.get(k))
+            else {
+                continue;
+            };
+            if bounds.is_empty() || !pcurves_on_curves(*face) {
+                continue;
+            }
+            let acc = face
+                .uses()
+                .fold(0.0f64, |m, u| m.max(crate::gaps::allowance(u, zone)));
+            let need = (Ivl::from(r) + Ivl::from(acc)).hi;
+            // The middle's foot outside the face and farther than `need` from its edges:
+            // `-at.lo` bounds that distance above, and `L` is at most it.
+            if !(at.hi < 0.0 && -at.lo > need) {
+                continue;
+            }
+            // The pcurve's uv cell at the piece's middle.
+            let at_mid = pc.enclose_over(m, m);
+            let mid = Extent2d::from_bounds(at_mid.x.lo, at_mid.y.lo, at_mid.x.hi, at_mid.y.hi);
+            let (Some(uv), Some(mid)) = (face.uv_box(), mid) else {
+                continue;
+            };
+            if !mid.is_contained_by(&uv, 0.0) || face.side_of_cell(mid) != Some(UvSide::Outside) {
+                continue;
+            }
+            let mut least = f64::INFINITY;
+            for b in bounds.iter() {
+                let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, budget, stop)?;
+                least = least.min(l);
+                if least <= need {
+                    break;
+                }
+            }
+            if least <= need {
+                continue;
+            }
+            let off = (Ivl::from(2.0 * r) - Ivl::from(least)).hi;
+            best = Some(best.map_or(off, |x: f64| x.min(off)));
         }
         Ok(best)
     }
@@ -5267,6 +5336,7 @@ impl Pair<'_> {
     ///   a wrong one;
     /// - [`Self::outside_plane`]'s `-L + claim`, `L` a lower bound on the cut's distance
     ///   from the plane face's boundary, at most `H`;
+    /// - [`Self::outside_by_pcurve`]'s `-L + 2 r + claim`, the same `L` for any face, `r >= 0`;
     /// - a shared corner's `box_far + gap + c` (`c` a third of the claim), at least `pc`'s
     ///   box's nearest distance from the corner (the cut's points lie in it) plus `gap` plus
     ///   `C / 3`, checked past the allowance here;
@@ -5343,6 +5413,7 @@ impl Pair<'_> {
             slack,
             near,
             foot,
+            sd,
         } = self.score(p, it.target, budget, stop)?;
         let v = it
             .hold
@@ -5460,7 +5531,7 @@ impl Pair<'_> {
         // `PF3423`).
         if self.offset == 0.0 && upper > self.allowed && lower <= self.allowed {
             let c = claim / 3.0;
-            let (beside, each) = self.beside(it.curve, (s0, s1), near, c, budget, stop)?;
+            let (beside, each) = self.beside(it.curve, (s0, s1), near, c, claim, budget, stop)?;
             upper = upper.min(up_sum(beside, c));
             edges = each;
         }
@@ -5471,6 +5542,15 @@ impl Pair<'_> {
             && let Some(off) = self.outside_plane(it, (s0, s1), p, &bx, budget, stop)?
         {
             upper = upper.min(off + claim);
+        }
+        // A branch's piece wholly outside a face by its own pcurve, apart from its boundary,
+        // where its middle's foot is decided outside that face.
+        if self.offset == 0.0
+            && upper > self.allowed
+            && lower <= self.allowed
+            && let Some(off) = self.outside_by_pcurve(it, (s0, s1), m, &bx, sd, budget, stop)?
+        {
+            upper = upper.min((Ivl::from(off) + Ivl::from(claim)).hi);
         }
         Ok((
             lower,
@@ -5970,6 +6050,153 @@ fn boxes_lower(a: &[Ivl; 3], b: &[Ivl; 3]) -> f64 {
     });
     let d = (gx * gx + gy * gy + gz * gz).sqrt();
     d * (1.0 - 4.0 * f64::EPSILON)
+}
+
+/// A certified lower bound on the distance from every point of the piece `[s0, s1]` of `curve`
+/// (its box `bx`; its hull points, found once in `hull`) to the edge `b`, decided against
+/// `need`: for a line edge, the hull's distance from the line ([`line_apart`]); for a circle's
+/// piece against a circular edge, the closed form's least distance from the edge's whole
+/// circle where it is the farther bound (row PF2921: a shank's section 1e-5 inside its hole's
+/// rim, whose pieces' boxes reach across the rim all along it); else [`edge_apart`].
+#[allow(clippy::too_many_arguments)]
+fn piece_apart(
+    curve: &Curve,
+    (s0, s1): (f64, f64),
+    b: &Bound<'_>,
+    bx: &[Ivl; 3],
+    need: f64,
+    hull: &OnceCell<Option<(Vec<Point3>, f64)>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, Halt> {
+    let h = hull.get_or_init(|| curve.hull_points(s0, s1));
+    Ok(match (b.curve, curve) {
+        (Curve::Line(line), _) => h
+            .as_ref()
+            .map_or(0.0, |(pts, err)| line_apart(line, pts, *err)),
+        (Curve::Circle(cb), Curve::Circle(ca)) => {
+            let boxed = boxes_lower(bx, &b.bx);
+            match Extent1d::new(s0, s1) {
+                Some(over) if boxed <= need => boxed.max(arc_apart(ca, over, cb)),
+                _ => boxed,
+            }
+        }
+        _ => edge_apart(b, h.as_ref(), bx, need, budget, stop)?,
+    })
+}
+
+/// A certified lower bound on the distance from every point of a piece (its box `bx` and its
+/// hull points `hull`, each within its error of its exact point per coordinate) to the edge
+/// `b`, decided against `need`: the edge is halved into stretches (at most
+/// [`APART_STRETCHES`]); a stretch is bounded by its box's distance from `bx`, else by the
+/// gap between the two hulls projected across the piece's chord toward it ([`hulls_apart`];
+/// any two points differ by at least that along a unit direction), else halved
+/// while it is the thicker of the two along that direction: once the piece is, only cutting
+/// the piece narrows the gap. Both hulls flatten quadratically in their lengths, so a piece
+/// at `d` from an edge of radius `R` is proved apart in pieces about `sqrt(8 d R)` long. At
+/// or under `need` where no bound past it is found. One unit a stretch.
+fn edge_apart(
+    b: &Bound<'_>,
+    hull: Option<&(Vec<Point3>, f64)>,
+    bx: &[Ivl; 3],
+    need: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, Halt> {
+    let boxed_gap = boxes_lower(bx, &b.bx);
+    if boxed_gap > need {
+        return Ok(boxed_gap);
+    }
+    let Some((pts, err)) = hull.filter(|(p, e)| !p.is_empty() && e.is_finite()) else {
+        return Ok(boxed_gap);
+    };
+    let mut least = f64::INFINITY;
+    let mut stretches = vec![(b.over.min(), b.over.max())];
+    let mut read = 0;
+    while let Some((t0, t1)) = stretches.pop() {
+        spend(budget, stop)?;
+        read += 1;
+        if read > APART_STRETCHES {
+            return Ok(0.0);
+        }
+        let sb = boxed(b.curve.enclose_over(t0, t1));
+        let g = boxes_lower(bx, &sb);
+        if g > need {
+            least = least.min(g);
+            continue;
+        }
+        let Some(Apart { gap, thick }) = b
+            .curve
+            .hull_points(t0, t1)
+            .and_then(|(eh, ee)| hulls_apart(pts, *err, &eh, ee))
+        else {
+            return Ok(0.0);
+        };
+        if gap > need {
+            least = least.min(gap);
+            continue;
+        }
+        let tm = 0.5 * (t0 + t1);
+        if thick[1] <= thick[0] || !(t0 < tm && tm < t1) {
+            return Ok(0.0);
+        }
+        stretches.push((tm, t1));
+        stretches.push((t0, tm));
+    }
+    Ok(least)
+}
+
+/// Two hulls along one unit direction ([`hulls_apart`]).
+struct Apart {
+    /// A certified lower bound on the distance between them; zero where none is proved.
+    gap: f64,
+    /// Each one's width along the direction.
+    thick: [f64; 2],
+}
+
+/// The hulls of `a` and `b` (each point within `ea`, `eb` of its exact point per coordinate;
+/// a curve's hull, its ends first and last) along the unit direction from `b`'s middle to
+/// `a`'s across `a`'s chord: their ranges' gap and widths. Across the piece's own chord, its
+/// width is its bulge alone, and a stretch's tilt against it narrows as the stretch is halved.
+/// `None` where the direction is not had.
+fn hulls_apart(a: &[Point3], ea: f64, b: &[Point3], eb: f64) -> Option<Apart> {
+    let (Some(&a0), Some(&a1)) = (a.first(), a.last()) else {
+        return None;
+    };
+    let middle = |ps: &[Point3]| {
+        ps.iter().fold(Vec3::ZERO, |acc, q| acc + q.to_vec()) * (1.0 / ps.len() as f64)
+    };
+    let (m, t) = (middle(a) - middle(b), a1 - a0);
+    // Across the chord in floating point: any direction is sound, the bound divides by its
+    // length enclosed.
+    let tt = t.dot(t);
+    let w = if tt > 0.0 { m - t * (m.dot(t) / tt) } else { m };
+    let iv = |v: Vec3| [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)];
+    let dot = |x: [Ivl; 3], y: [Ivl; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    let wi = iv(w);
+    let wlen = dot(wi, wi).sqrt();
+    if wlen.lo.partial_cmp(&0.0) != Some(Ordering::Greater) {
+        return None;
+    }
+    let l1 = w.x.abs() + w.y.abs() + w.z.abs();
+    let range = |ps: &[Point3], e: f64| {
+        let spread = e * l1;
+        ps.iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| {
+                let x = dot(wi, iv(q.to_vec()));
+                (lo.min(x.lo - spread), hi.max(x.hi + spread))
+            })
+    };
+    let ((alo, ahi), (blo, bhi)) = (range(a, ea), range(b, eb));
+    let gap = (Ivl::from(alo) - Ivl::from(bhi)) / wlen;
+    Some(Apart {
+        gap: if gap.lo.is_finite() && gap.lo > 0.0 {
+            gap.lo
+        } else {
+            0.0
+        },
+        thick: [ahi - alo, bhi - blo],
+    })
 }
 
 /// A certified lower bound on the distance from every point of the hull of `pts` (each
@@ -7229,6 +7456,61 @@ mod tests {
         assert!(l > 0.0 && l <= 0.5 / 2.0_f64.sqrt(), "{l:e}");
     }
 
+    /// An arc `1.1e-5` outside a cylinder's rim is proved apart from the rim by the hulls of
+    /// its piece and the rim's stretches once the piece is short, by nearly that distance;
+    /// a quarter turn of it is not.
+    #[test]
+    fn an_arc_beside_a_circular_edge_is_proved_apart_by_the_hulls() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder")
+        };
+        let Some(side) = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        else {
+            panic!("its side")
+        };
+        let Some(ba) = bounds(side) else {
+            panic!("the side's edges")
+        };
+        let Some((b, rim)) = ba.iter().find_map(|b| match b.curve {
+            Curve::Circle(c) => Some((b, *c)),
+            _ => None,
+        }) else {
+            panic!("a rim")
+        };
+        let d = 1.1e-5;
+        let big = rim.radius().mm();
+        let Ok(arc) = scx_curve::Circle::new(*rim.frame(), Length::from_mm(big + d), rim.sense())
+        else {
+            panic!("the arc outside the rim")
+        };
+        let arc = Curve::Circle(arc);
+        let need = 0.5 * d;
+        let t0 = b.over.min() + 0.3 * (b.over.max() - b.over.min());
+        let stop = Stop::new();
+        for (len, apart) in [((d * big).sqrt(), true), (0.5 * PI * big, false)] {
+            let t1 = t0 + len / (big + d);
+            let (pts, err) = arc.hull_points(t0, t1).unwrap();
+            let bx = boxed(arc.enclose_over(t0, t1));
+            let mut budget = Budget::unlimited();
+            let got = edge_apart(b, Some(&(pts, err)), &bx, need, &mut budget, &stop);
+            let Ok(l) = got else { panic!("{len}: {got:?}") };
+            if apart {
+                assert!(l > need && l <= d * (1.0 + 1e-9), "{len}: {l:e}");
+            } else {
+                assert!(l <= need, "{len}: {l:e}");
+            }
+            assert!(
+                budget.used() <= APART_STRETCHES as u64,
+                "{len}: {} units",
+                budget.used()
+            );
+        }
+    }
+
     /// Boxes apart along two axes are at least the diagonal of their gaps apart; boxes that
     /// meet are not proved apart.
     #[test]
@@ -8223,6 +8505,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A long branch claiming past the allowance beside an edge is set aside whole, not halved until its edge distance narrows.
+    #[test]
+    fn a_long_loose_branch_beside_an_edge_is_set_aside_whole() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder")
+        };
+        let Some(side) = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        else {
+            panic!("its side")
+        };
+        let Some(ba) = bounds(side) else {
+            panic!("the side's edges")
+        };
+        let rims: Vec<(scx_curve::Circle, Extent1d)> = ba
+            .iter()
+            .filter_map(|b| match b.curve {
+                Curve::Circle(c) => Some((*c, b.over)),
+                _ => None,
+            })
+            .collect();
+        let [(rim, over), (other, _)] = rims[..] else {
+            panic!("two rims")
+        };
+        let f = rim.frame();
+        let Some(inward) = (other.frame().origin() - f.origin()).normalized() else {
+            panic!("the axis")
+        };
+        let a = 1e-5;
+        let claim = 2.5 * a;
+        let pair = Pair {
+            body: &body,
+            faces: [side, side],
+            bounds: [ba.clone(), ba],
+            caps: [side, side].map(span_of),
+            width: NEAR * a * 0.25,
+            allowed: a,
+            settles: settles(a, claim),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            runs: Vec::new(),
+            trims: Vec::new(),
+            claim,
+            locals: OnceCell::new(),
+            flat: [None, None],
+        };
+        let tp = over.min() + 0.25 * (over.max() - over.min());
+        let tp1 = tp + 0.25 * (over.max() - over.min());
+        let frame = Frame::new(
+            f.origin() + inward.as_vec() * (-0.7 * a),
+            f.z().as_vec(),
+            f.x().as_vec(),
+        );
+        let Some(arc) =
+            frame.and_then(|g| scx_curve::Circle::new(g, rim.radius(), rim.sense()).ok())
+        else {
+            panic!("the arc outside the rim")
+        };
+        let p_arc = Curve::Circle(arc);
+        let items = [Item {
+            claim,
+            ..Item::on(&p_arc, tp, tp1)
+        }];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let got = pair.search(&items, a, &mut budget, &stop);
+        assert!(
+            matches!(
+                got,
+                Ok(Outcome::Open {
+                    why: Why::AtAllowance,
+                    ..
+                })
+            ),
+            "{got:?}"
+        );
+        assert!(budget.used() < 1000, "{} units", budget.used());
     }
     /// Two rectangles of the plane `z = 0` side by side, sharing the edge `x = 5` (an open
     /// sheet), each rewritten as the NURBS image of its plane over its box, the same uv.

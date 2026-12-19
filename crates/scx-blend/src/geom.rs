@@ -104,7 +104,8 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{CurveBound, Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
     Blend, BlendNet, ExactRound, Leader, LuneClip, LuneClipError, LuneSide, NetError, NetFit,
-    RailError, Section, Spine, StationError, Support, ValleyLune,
+    RailError, Section, SpanEnd, Spine, StationError, StationSides, Support, ValleyLune,
+    span_lifted,
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
@@ -1798,11 +1799,20 @@ pub(crate) fn chain_faces(
             r.lens(p, runs)?;
         }
         let (net, proofs) = nets.of(run.edge());
-        let stations = turn_stations(body, plan, run, budget)?;
+        let mut stations = turn_stations(body, plan, run, budget)?;
+        let mut contacts = Vec::new();
+        for (t, contact) in tangent_end_stations(body, run, leaves) {
+            if !stations.contains(&t) {
+                stations.push(t);
+            }
+            if let Some(c) = contact {
+                contacts.push((t, c));
+            }
+        }
         let run = if stations.is_empty() {
             std::borrow::Cow::Borrowed(run)
         } else {
-            std::borrow::Cow::Owned(run.clone().at_stations(stations))
+            std::borrow::Cow::Owned(run.clone().at_stations(stations, contacts))
         };
         items.push(groups::Item {
             run,
@@ -1925,6 +1935,79 @@ fn turn_stations(
         }
     }
     Ok(out)
+}
+
+/// Where a run's net takes exact stations at its rails' ends on a smooth seam (row PF5616,
+/// [`Run::stations`]): each of `leaves` across a seam the face across runs on tangent from
+/// (a smooth crossing, [`Leave::smooth`]), at the spine parameter the rail's run ends at
+/// there ([`leaves_at`], as [`ready`] reads it: the edge's own end, a joint of the rail's
+/// own, else the window's middle), so the station is the end of the rail's piece the
+/// pcurve is laid on ([`NetFeet::rail`]). There the round and the face across touch, and
+/// the end rib is solved from that end outward on the net (row PF4272, the pin's
+/// `tangent_end_rib`), as the pin's net holds the station its trace ends on there (the
+/// rail's crossing of the side edge, an event of the pin's trace). Between knots a sampled
+/// net's row stands up to its allowance off the exact station, and at a touch that moves the
+/// rail's end along the seam, where the net no longer touches the face (row PF5616, case
+/// 25836 under `Proofs::Sample`: the rail's end 6.8e-5 along the seam from the station, the
+/// net's normal 1.9e-5 off the face's, past [`TOUCH`], and the rib from it declined). A
+/// station at a joint or a cut already there is that cut ([`Blend::to_nurbs_across`]).
+///
+/// The station is the selected leave, not the final trim endpoint: [`ready`]'s later steps
+/// can still move the rail's `over` end off [`leaves_at`]'s parameter (on the spline prism
+/// under `Proofs::Prove` the station is at `-1.3169e-8` and `over` ends at `-0`), so
+/// [`NetFeet::rail`] matches a station to the trace node at its place before a net knot,
+/// and the pcurve's end node is the trim's, never a second node beside it.
+///
+/// Each station carries its identified contact where the edge the rail leaves across is,
+/// on the rail's face, an iso line of its support ([`crate::leave::iso::edge_iso`]): the
+/// station's foot is on that knot line, the crossing proved inside [`Leave::t`] (row
+/// PF5616, t2 1218zzDE: the prism's rim foot `1 - 2^-53` is the rim's `1`, not a foot a
+/// unit in the last place inside it).
+fn tangent_end_stations(
+    body: &Brep,
+    run: &Run,
+    leaves: &[Leave],
+) -> Vec<(f64, Option<scx_surface::blend::Contact>)> {
+    let tv = match body.edge(run.edge()).map(scx_brep::Edge::shape) {
+        Some(scx_brep::EdgeShape::Curve { interval, .. }) => [interval.min(), interval.max()],
+        _ => return Vec::new(),
+    };
+    // each rail's end's leave as [`ready`] takes it: the first read there
+    let first = |l: &Leave| {
+        leaves
+            .iter()
+            .find(|m| m.rail() == l.rail() && m.end() == l.end())
+            .is_some_and(|m| core::ptr::eq(m, l))
+    };
+    leaves
+        .iter()
+        .filter(|l| l.smooth() && first(l))
+        .map(|l| {
+            let turns: Vec<f64> = run
+                .joints()
+                .iter()
+                .filter(|x| x.line().support == l.rail())
+                .map(scx_surface::blend::NetJoint::t)
+                .collect();
+            let own = tv.get(l.end()).copied().unwrap_or(f64::NAN);
+            // the selected leave; the trim's endpoint is fixed later and may differ slightly
+            let t = leaves_at(run.blend().spine(), own, l.t(), &turns);
+            let rail = l.rail();
+            let contact = run
+                .faces()
+                .get(rail)
+                .zip(run.blend().supports().get(rail))
+                .and_then(|(&face, s)| {
+                    crate::leave::iso::edge_iso(body, face, s.surface(), l.edge())
+                })
+                .map(|(axis, knot)| scx_surface::blend::Contact {
+                    unknown: 2 * rail + axis,
+                    knot,
+                    window: l.t(),
+                });
+            (t, contact)
+        })
+        .collect()
 }
 
 /// The chain's link past its end ([`PastTheEnd`]), where the plan has one; the run before
@@ -2298,6 +2381,11 @@ struct Ready {
     /// Per end, whether a rail ran past the end face onto its surface beyond (row `TB16`):
     /// the face's cut there runs on the extended face ([`OnFace::Extended`]).
     crossed: [bool; 2],
+    /// Per end, whether it is an End of mixed convexity whose rail on the side of the round's
+    /// convexity ends on the end face's surface continued (the pin's `RailXExtendedEdgeuse`,
+    /// rows PF5770, PF5812): the face's cut there is read on its extended surface
+    /// ([`OnFace::Extended`]), as the pin extends the end face.
+    mixed: [bool; 2],
     /// Per end, the rail that ends past its side edge's far end (the pin's #15767).
     turned: [Option<crate::turned_back::TurnedBack>; 2],
     /// Whether the round fills a concave edge ([`Ctx::fills`]).
@@ -2368,6 +2456,7 @@ pub(crate) fn square_ended(
         ends: ends.map(|(v, f, frame)| EndAt::Square(v, f, frame)),
         caps: [None, None],
         crossed: [false, false],
+        mixed: [false, false],
         turned: [None, None],
         fills: false,
         along,
@@ -2756,6 +2845,7 @@ fn ready(
         && run.closed().and_then(|c| c.pole).is_none();
     // an end whose rail crossed the end face's surface beyond the face (row TB16)
     let mut crossed_past = [false; 2];
+    let mut mixed = [false; 2];
     // the ends whose rail ends past its side edge's far end ([`crate::turned_back`])
     let mut turned = [None, None];
     let mut owed: [[Option<Owed>; 2]; 2] = [[None; 2]; 2];
@@ -2825,7 +2915,21 @@ fn ready(
             ) {
                 *slot = Some(o);
             }
-            let crossed = crossed.value.map(|(t, beyond)| {
+            // the rail whose side edge bends as the round does at an End of mixed convexity
+            // ends on the end face's surface continued (the pin's `RailXExtendedEdgeuse`, row
+            // PF5812): a crossing short of the vertex lies on the side edge continued back past
+            // it, off the face, and the face is extended over the round ([`Ready::mixed`]).
+            // perf: read only for a crossing short of the vertex by more than the reach; at or
+            // past the vertex the cut lies on the bounded face, the same rib
+            if let Ok((t, false)) = crossed.value
+                && (if end == 0 { t - t_v } else { t_v - t }) > reach
+                && extends(body, run, (v, f), k, t_v, budget, stop)?
+                && let Some(slot) = mixed.get_mut(end)
+            {
+                *slot = true;
+            }
+            let crossed = crossed.value;
+            let crossed = crossed.map(|(t, beyond)| {
                 if beyond && let Some(slot) = crossed_past.get_mut(end) {
                     *slot = true;
                 }
@@ -3016,7 +3120,7 @@ fn ready(
                 run,
                 (v, f, end),
                 &mut runs,
-                &mut crossed_past,
+                (&mut crossed_past, &mut mixed),
                 &mut owed,
                 |k| leave(k, end).is_some(),
                 (tv, tol),
@@ -3333,6 +3437,7 @@ fn ready(
         ends,
         caps,
         crossed: crossed_past,
+        mixed,
         turned,
         fills: crate::corner::bend_of(plan, e) == Some(crate::Bend::Concave),
         along,
@@ -3611,6 +3716,7 @@ fn build_face(
         ends,
         caps,
         crossed,
+        mixed,
         fills,
         along,
         overs,
@@ -3624,6 +3730,7 @@ fn build_face(
         run,
         busy: &busy,
         crossed,
+        mixed,
         fills,
         blend: run.blend(),
         tol,
@@ -4322,6 +4429,9 @@ struct FootNode {
     x: [f64; 4],
     below: [f64; 4],
     above: [f64; 4],
+    /// A net station's reading, with what it may be off by ([`StationSides`]): every
+    /// station node's span is charged in model space ([`span_lifted`]); `None` off one.
+    station: Option<StationSides>,
 }
 
 impl NetFeet {
@@ -4375,7 +4485,17 @@ impl NetFeet {
         let Curve2::Nurbs(traced) = rail else {
             return Ok(None);
         };
-        if j > 1 || !self.at.iter().any(|&t| over.min() < t && t < over.max()) {
+        // the net's exact stations on the rail's piece (row PF5616, [`Run::stations`])
+        let stations: Vec<f64> = cx
+            .run
+            .stations()
+            .iter()
+            .copied()
+            .filter(|&t| over.min() <= t && t <= over.max())
+            .collect();
+        if j > 1
+            || (stations.is_empty() && !self.at.iter().any(|&t| over.min() < t && t < over.max()))
+        {
             return Ok(None);
         }
         if self.solved.is_none() {
@@ -4427,6 +4547,7 @@ impl NetFeet {
                     x: [0.0; 4],
                     below: [0.0; 4],
                     above: [0.0; 4],
+                    station: None,
                 };
                 let p = rail.point(b.t);
                 put(&mut n.x, Vec2::new(p.x, p.y));
@@ -4435,6 +4556,64 @@ impl NetFeet {
                 n
             })
             .collect();
+        // a station of the net (row PF5616) is an exact place: the node there is the
+        // station's own feet, each side's derivative read on its side ([`Ctx::station_node`]),
+        // in place of the traced rail's node at that place (an end of `over` at a tangent
+        // end's station, or a knot), else a node of its own. A sampled trace runs with no
+        // joint across a support's knot line its rail does not turn at (the pin's
+        // `knot_line_turns`), so there its own node stands off the station by up to the
+        // trace's allowance and its derivative mixes the two sides' (case 25836 under
+        // `Proofs::Sample`: the rail's node at the tangent end on face 17's rim, `V = 3`, read
+        // `dv/dt` -0.336 where the rail runs on at -0.222, a knee of radius 3.9e-5 in the trim
+        // 1.5e-5 along it); a certified trace's joint there is the station's to the rounding
+        //
+        // Each station is matched to the node the pcurve holds it at: a trace node at its
+        // exact parameter, else the trace node at its place nearest it in the parameter (an
+        // earlier pass through the same place, as at a closed rail's start, is not it; a
+        // station a hair inside an end of `over` is that end, as the prism's tangent end
+        // 1.3e-8 inside the rail's end at `0`, where a node of its own made a sliver span and a
+        // knee); else a net knot, at its exact parameter or at its place. A station the net
+        // took into a cut beside it ([`Run::stations`]) is that cut, and one with no node at
+        // its place is no row of this net. A place matched once is not matched again.
+        let mut held: Vec<Point2> = Vec::with_capacity(stations.len());
+        let mut taken: Vec<f64> = Vec::with_capacity(stations.len());
+        for &s in &stations {
+            let local = |ts: &mut dyn Iterator<Item = f64>| {
+                ts.filter(|&t| same(place(t), place(s)))
+                    .min_by(|a, b| (a - s).abs().total_cmp(&(b - s).abs()))
+            };
+            let inside = |t: &f64| over.min() < *t && *t < over.max();
+            let t = breaks
+                .iter()
+                .map(|b| b.t)
+                .find(|&t| t == s)
+                .or_else(|| local(&mut breaks.iter().map(|b| b.t)))
+                .or_else(|| self.at.iter().copied().filter(inside).find(|&t| t == s))
+                .or_else(|| local(&mut self.at.iter().copied().filter(inside)));
+            let Some(t) = t.filter(|t| !taken.contains(t)) else {
+                continue;
+            };
+            taken.push(t);
+            // a node at an end of `over` reads its derivative inside it only
+            let read = [t != over.min(), t != over.max()];
+            let n = cx.station_node(t, read, cx.run.contact(s))?;
+            let p = Point2::new(
+                n.x.get(iu).copied().unwrap_or(0.0),
+                n.x.get(iv).copied().unwrap_or(0.0),
+            );
+            if held.iter().any(|&q| same(p, q)) {
+                continue;
+            }
+            held.push(p);
+            match breaks
+                .iter()
+                .position(|b| b.t == t)
+                .and_then(|i| nodes.get_mut(i))
+            {
+                Some(m) => *m = n,
+                None => nodes.push(n),
+            }
+        }
         // a net knot whose foot is within the zone of a trace node's is that node, the one
         // station solved twice (a seam's or a knot line's crossing, solved by the trace and
         // reached again by the net's bisection, lands a hair apart): the operation holds
@@ -4479,10 +4658,17 @@ impl NetFeet {
                 put(&mut n.above, rail.jet::<1>(n.t, Approach::Above).d[0]);
             }
         };
+        let at_station = |n: &FootNode| {
+            let p = Point2::new(
+                n.x.get(iu).copied().unwrap_or(0.0),
+                n.x.get(iv).copied().unwrap_or(0.0),
+            );
+            held.iter().any(|&q| same(p, q))
+        };
         nodes.extend(
             solved
                 .iter()
-                .filter(|n| over.min() < n.t && n.t < over.max() && !one_place(n))
+                .filter(|n| over.min() < n.t && n.t < over.max() && !one_place(n) && !at_station(n))
                 .copied()
                 .map(|mut n| {
                     traced_rate(&mut n);
@@ -4504,11 +4690,43 @@ impl NetFeet {
                     at(x, iv) + k * h / 3.0 * at(d, iv),
                 ]
             };
-            points.extend([
-                ctl(&a.x, &a.above, 1.0),
-                ctl(&b.x, &b.below, -1.0),
-                [at(&b.x, iu), at(&b.x, iv)],
-            ]);
+            // a span with a net station at either end, lifted to model space over every
+            // piece its controls' uncertainty reaches, against the operation's zone (row
+            // PF5616, t2 1218zzEK (d), 1218zzEV 2, 1218zzFC): the controls as built, both ends'
+            // errors applied together to the span's hull
+            let (ca, cb) = (ctl(&a.x, &a.above, 1.0), ctl(&b.x, &b.below, -1.0));
+            let node = |n: &FootNode| [at(&n.x, iu), at(&n.x, iv)];
+            let ends = [
+                SpanEnd {
+                    node: node(a),
+                    control: ca,
+                    station: a.station.map(|st| (st, Approach::Above)),
+                },
+                SpanEnd {
+                    node: node(b),
+                    control: cb,
+                    station: b.station.map(|st| (st, Approach::Below)),
+                },
+            ];
+            let at_t = if b.station.is_some() { b.t } else { a.t };
+            let total = if a.station.is_none() && b.station.is_none() {
+                0.0
+            } else {
+                match surface {
+                    Some(s) => span_lifted(s, j, h, ends, budget)?.unwrap_or(f64::INFINITY),
+                    None => f64::INFINITY,
+                }
+            };
+            if !(total <= zone) {
+                return Err(GeomError::Station {
+                    edge: cx.edge(),
+                    cause: StationError::SideOffPiece {
+                        t: at_t,
+                        support: Some(j),
+                    },
+                });
+            }
+            points.extend([ca, cb, [at(&b.x, iu), at(&b.x, iv)]]);
             knots.extend([b.t; 3]);
         }
         knots.push(nodes.last().map_or(first.t, |n| n.t));
@@ -4681,6 +4899,8 @@ struct Ctx<'a> {
     busy: &'a [VertexId],
     /// [`Ready`]'s ends whose rails crossed past their end faces (row `TB16`).
     crossed: [bool; 2],
+    /// [`Ready::mixed`].
+    mixed: [bool; 2],
     /// Whether the round fills a concave edge: it adds material, so each end face grows by
     /// the round's section past the face (research 80 "`BL7q` as built"), and a net's marched
     /// rib there may leave the face's uv box: the box is taken to the rail ends' feet
@@ -4832,6 +5052,40 @@ impl Ctx<'_> {
         self.placed(face, reach, got)
     }
 
+    /// The feet at the net's exact station `t` (row PF5616) and their derivative read on
+    /// each side `read` asks for, below and above ([`Blend::feet_sides`], the foot of an
+    /// identified `contact` held on its knot line): at a support's
+    /// knot line the rail's uv derivative differs across it, and each span of the rail's
+    /// pcurve takes its own side's.
+    fn station_node(
+        &self,
+        t: f64,
+        read: [bool; 2],
+        contact: Option<scx_surface::blend::Contact>,
+    ) -> Result<FootNode, GeomError> {
+        let supports = self.blend.supports();
+        let rail_at = |j: usize| {
+            supports
+                .get(j)
+                .map_or(Point2::ORIGIN, |s| s.rail().point(t))
+        };
+        let got = self
+            .blend
+            .feet_sides_bounded(t, [rail_at(0), rail_at(1)], read, contact)
+            .map_err(|cause| GeomError::Station {
+                edge: self.edge(),
+                cause,
+            })?;
+        let [below, above] = got.sides;
+        Ok(FootNode {
+            t,
+            x: got.x,
+            below,
+            above,
+            station: Some(got),
+        })
+    }
+
     /// The feet at the spine parameter `t` and their derivatives from each side
     /// ([`NetFeet::rail`]).
     fn foot_node(&self, t: f64) -> Result<FootNode, GeomError> {
@@ -4859,7 +5113,13 @@ impl Ctx<'_> {
         } else {
             above
         };
-        Ok(FootNode { t, x, below, above })
+        Ok(FootNode {
+            t,
+            x,
+            below,
+            above,
+            station: None,
+        })
     }
 
     /// The rail `rail`, traced on a closed chamfer's support net (unrolled) whose certified
@@ -5821,16 +6081,14 @@ impl Ctx<'_> {
                 budget,
             );
         }
-        self.cut_between(
-            surface,
-            re,
-            f,
-            p,
-            OnFace::Within,
-            vertex,
-            self.march(),
-            budget,
-        )
+        // an End of mixed convexity: its end face is extended over the round
+        // ([`Ready::mixed`]); the cut as at any end, its march on the extended surface
+        let on = if self.mixed.get(end).copied().unwrap_or(false) {
+            OnFace::Extended
+        } else {
+            OnFace::Within
+        };
+        self.cut_between(surface, re, f, p, on, vertex, self.march(), budget)
     }
 
     /// `rib`, marched on end face `f`'s surface read past its bounded domain (a crossed rail
@@ -7586,7 +7844,18 @@ impl Ctx<'_> {
                     cause: SsiError::Untraced { at: p[0] },
                 });
         }
-        if let Some((s, g)) = past.as_ref().filter(|_| !net) {
+        // a procedural end surface (a twisted sweep's wall) continued past its face: no patch
+        // enclosure reads its net (`scx_ssi::general` refuses it before any work), so a net
+        // round's rib there is marched too, the pin's route (`calc_fillet_int_side_face` on
+        // the corner's extended surface, its two-point march), chosen from the surface's kind
+        // before any cut (row PF5807)
+        let procedural = |s: &Option<Surface>| {
+            matches!(
+                s.as_ref().unwrap_or_else(|| face.surface()),
+                Surface::Procedural(_)
+            )
+        };
+        if let Some((s, g)) = past.as_ref().filter(|(s, _)| !net || procedural(s)) {
             let (edge, face) = (self.edge(), f);
             let past = Some((s.as_ref(), *g));
             return self
@@ -7845,15 +8114,18 @@ impl Ctx<'_> {
         // round's section, and the rib through both rails' ends lies past the face's box
         // by up to the radius (a drafted web on a drafted disc rim, SolidCraft's
         // `fillet_drafted_plane_meets_drafted_cylinder`), as the pin's two-point march
-        // (`calc_fillet_int_side_face`) takes it.
-        let in_box = if on == OnFace::Within && matches!(surface, Surface::Nurbs(_)) {
-            let Some(b) = face.uv_box() else {
-                return Ok(None);
+        // (`calc_fillet_int_side_face`) takes it. So is a rib marched on the end face's
+        // continuation (`past`, row PF5807): a rail end lies off the face, so the rib does,
+        // as the certified cut over the same box ([`Self::cut_through`]) may.
+        let in_box =
+            if on == OnFace::Within && past.is_none() && matches!(surface, Surface::Nurbs(_)) {
+                let Some(b) = face.uv_box() else {
+                    return Ok(None);
+                };
+                Some(b)
+            } else {
+                None
             };
-            Some(b)
-        } else {
-            None
-        };
         let (fs, grown) = match past {
             Some((continued, grown)) => (continued.unwrap_or_else(|| face.surface()), grown),
             None => (face.surface(), None),
@@ -8708,6 +8980,7 @@ impl Ctx<'_> {
             run: link,
             blend: link.blend(),
             crossed: [false; 2],
+            mixed: [false; 2],
             proofs: Proofs::Prove,
             ..*self
         };
@@ -9827,7 +10100,7 @@ fn stopped_past(
     run: &Run,
     (v, f, end): (VertexId, FaceId, usize),
     runs: &mut [[f64; 2]; 2],
-    crossed_past: &mut [bool; 2],
+    (crossed_past, mixed): (&mut [bool; 2], &mut [bool; 2]),
     owed: &mut [[Option<Owed>; 2]; 2],
     left: impl Fn(usize) -> bool,
     (tv, tol): ([f64; 2], f64),
@@ -9895,18 +10168,18 @@ fn stopped_past(
         };
         // the rail whose side edge bends as the round does, at an End of mixed convexity,
         // ends where it crosses the end face's surface wherever that is, short of the
-        // vertex too (the pin's `RailXExtendedEdgeuse`, row PF5770): off the face, on the
-        // side edge continued back past the vertex, it is past the face, which the pin
-        // extends
+        // vertex too (the pin's `RailXExtendedEdgeuse`, row PF5770): on the side edge
+        // continued back past the vertex, off the face, which the pin extends over the
+        // round ([`Ready::mixed`])
         let short = if end == 0 { t - t_v } else { t_v - t };
-        let beyond = if short > (b - a).abs() {
+        if short > (b - a).abs() {
             if !extends(body, run, (v, f), k, t_v, budget, stop)? {
                 continue;
             }
-            beyond || off_face(body, run, (k, t), f, budget, stop)?
-        } else {
-            beyond
-        };
+            if let Some(slot) = mixed.get_mut(end) {
+                *slot = true;
+            }
+        }
         if let Some(slot) = runs.get_mut(k).and_then(|r| r.get_mut(end)) {
             *slot = t;
         }
@@ -9921,31 +10194,6 @@ fn stopped_past(
         }
     }
     Ok(())
-}
-
-/// Whether rail `k` of `run` at spine parameter `t` lies off face `f`
-/// ([`scx_bodyq::face_contains`]). A read that fails for a cause other than a stop or the
-/// budget is on the face: the end is read as before.
-fn off_face(
-    body: &Brep,
-    run: &Run,
-    (k, t): (usize, f64),
-    f: FaceId,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, GeomError> {
-    let Some(s) = run.blend().supports().get(k) else {
-        return Ok(false);
-    };
-    let p = s.surface().point(s.rail().point(t));
-    match scx_bodyq::face_contains(body, f, p, budget, stop) {
-        Ok(on) => Ok(!on),
-        Err(scx_bodyq::BodyqError::Cancelled) => Err(GeomError::Stopped),
-        Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
-            Err(GeomError::Exhausted(Exhausted { limit }))
-        }
-        Err(_) => Ok(false),
-    }
 }
 
 /// Whether rail `k` of `run` ends on end face `f`'s surface continued at vertex `v`: the

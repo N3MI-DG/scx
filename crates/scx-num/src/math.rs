@@ -613,6 +613,73 @@ impl Affine {
         ))
     }
 
+    /// [`Self::transformed_box`] for a measurement that needs a finite answer (the pin's
+    /// checked `solidcore_ops::affine::transformed_box`): the box around `b`'s eight corners
+    /// moved by this map.
+    ///
+    /// # Errors
+    /// `InvalidInput` (`NotFinite`) for a map with a number not finite, or an image that is
+    /// not finite: a map that carries the box past the largest double (an entry of
+    /// `f64::MAX` scaling a box that is not flat, or a translation within the box's rounding
+    /// of it) has no box to measure.
+    pub fn finite_box(&self, b: Extent3d) -> crate::error::Result<Extent3d> {
+        let not_finite =
+            || crate::error::NumError::invalid_input(OP_MAPS, crate::error::Invalid::NotFinite);
+        // An `Extent3d` holds only finite numbers, so `b` is finite and an image end that is
+        // not finite makes `transformed_box` `None`.
+        if !self.is_finite() {
+            return Err(not_finite());
+        }
+        self.transformed_box(b).ok_or_else(not_finite)
+    }
+
+    /// Both maps moved by the translation that takes `a`'s translation to the origin, and an
+    /// upper bound on how far the rounding of `b`'s moved translation put it from the exact
+    /// difference of the two translations (cad-geom `affine::recenter_pair`, pin #33107). A
+    /// pair measured far from the origin is measured here, near it, where its coordinates
+    /// keep their small gaps; a caller widens what it measures by the bound.
+    ///
+    /// Each moved map is `local * map` with `local` the translation by `0 - a`'s translation
+    /// (the pin's `translation_between` and `then`), so `a`'s moved translation is exactly 0
+    /// and `b`'s is each coordinate's one rounded subtraction. A coordinate's error is 0 when
+    /// the subtraction is exact (equal coordinates, or one of them 0), else the larger
+    /// distance from the rounded value to the ends of the one-ulp-outward enclosure of the
+    /// exact difference, rounded up; the bound is the length of the three, bounded above.
+    ///
+    /// # Errors
+    /// `InvalidInput` (`NotFinite`) for a map with a number not finite, a moved map that is
+    /// not finite, or a bound that is not finite.
+    pub fn recentred_pair(a: &Self, b: &Self) -> crate::error::Result<([Self; 2], f64)> {
+        use crate::interval::{Ivl, norm3_upper, round_up};
+        let not_finite =
+            || crate::error::NumError::invalid_input(OP_MAPS, crate::error::Invalid::NotFinite);
+        if !a.is_finite() || !b.is_finite() {
+            return Err(not_finite());
+        }
+        let local = Self::translation(Vec3::ZERO - a.shift);
+        let (a_local, b_local) = (local * *a, local * *b);
+        if !a_local.is_finite() || !b_local.is_finite() {
+            return Err(not_finite());
+        }
+        let coordinate_error = |first: f64, second: f64, rounded: f64| {
+            if first == second || first == 0.0 || second == 0.0 {
+                return 0.0;
+            }
+            let exact = Ivl::from(second).sub_ulp(Ivl::from(first));
+            round_up((rounded - exact.lo).max(exact.hi - rounded))
+        };
+        let (from, to, moved) = (a.shift, b.shift, b_local.shift);
+        let error = norm3_upper([
+            coordinate_error(from.x, to.x, moved.x),
+            coordinate_error(from.y, to.y, moved.y),
+            coordinate_error(from.z, to.z, moved.z),
+        ]);
+        if !error.is_finite() {
+            return Err(not_finite());
+        }
+        Ok(([a_local, b_local], error))
+    }
+
     /// The map that undoes this one, when [`Self::is_regular`] proves it regular at ratio 0:
     /// `p = A⁻¹ (p' - t)`. With `a`, `b`, `c` the images of the axes (the columns of `A`),
     /// `A⁻¹`'s rows are `b × c`, `c × a` and `a × b` over `a · (b × c)`, its translation
@@ -2970,6 +3037,109 @@ mod tests {
             .unwrap();
         let (lo, hi) = (image.min(), image.max());
         assert!(lo.x < 1.0 && hi.x > 1.0 && hi.x - lo.x < 1e-14);
+    }
+
+    /// The pin's `transformed_box_holds_the_moved_box_and_refuses_numbers_not_finite`
+    /// (solidcore-ops affine.rs), for the checked box, plus the placement SolidCraft's
+    /// contact depth must refuse (`contact_depth_refuses_an_overflowing_placement`): a
+    /// 1 mm cube scaled by `f64::MAX` along x, and a map holding an infinity or a NaN.
+    #[test]
+    fn a_finite_box_holds_the_moved_box_and_refuses_numbers_not_finite() {
+        use crate::error::{Invalid, NumError};
+        let not_finite = |r: crate::error::Result<Extent3d>| {
+            matches!(
+                r,
+                Err(NumError::InvalidInput {
+                    reason: Invalid::NotFinite,
+                    ..
+                })
+            )
+        };
+        let turn = Affine::from_axes(Vec3::Y, -Vec3::X, Vec3::Z, Point3::new(10.0, 20.0, 30.0));
+        let b = Extent3d::spanning(Point3::ORIGIN, Point3::new(1.0, 2.0, 3.0)).unwrap();
+        let image = turn.finite_box(b).unwrap();
+        assert_eq!(Some(image), turn.transformed_box(b));
+        let cube = Extent3d::spanning(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0)).unwrap();
+        let entries = [f64::MAX, f64::INFINITY, f64::NEG_INFINITY, f64::NAN];
+        for (i, x) in entries.into_iter().enumerate() {
+            let mut m: [[f64; 4]; 4] = Affine::IDENTITY.into();
+            m[0][0] = x;
+            let map = Affine::try_from(m).unwrap();
+            assert!(
+                not_finite(map.finite_box(cube)),
+                "{x}: {:?}",
+                map.finite_box(cube)
+            );
+            // the same entries in the translation: at `f64::MAX` the box's rounding
+            // allowance carries its far side past the largest double
+            let mut m: [[f64; 4]; 4] = Affine::IDENTITY.into();
+            m[3][i % 3] = x;
+            let moved = Affine::try_from(m).unwrap();
+            assert!(not_finite(moved.finite_box(cube)), "{x}");
+        }
+        // a flat box keeps a finite image under the f64::MAX scale: 0 * MAX is 0
+        let mut m: [[f64; 4]; 4] = Affine::IDENTITY.into();
+        m[0][0] = f64::MAX;
+        let wall = Extent3d::spanning(Point3::ORIGIN, Point3::new(0.0, 1.0, 1.0)).unwrap();
+        assert!(Affine::try_from(m).unwrap().finite_box(wall).is_ok());
+    }
+
+    /// The pin's `recentring_encloses_a_displacement_smaller_than_one_ulp` (cad-geom
+    /// affine.rs): `b`'s 2.5e-5 mm translation, measured from 9e11 mm, rounds away (the
+    /// doubles there are 1.2e-4 mm apart), and the bound holds what was lost.
+    #[test]
+    fn recentring_encloses_a_displacement_smaller_than_one_ulp() {
+        let (far, small) = (9e11, 2.5e-5);
+        let a = Affine::translation(Vec3::new(far, 0.0, 0.0));
+        let b = Affine::translation(Vec3::new(-small, 0.0, 0.0));
+        let ([a_local, b_local], error) = Affine::recentred_pair(&a, &b).unwrap();
+        assert_eq!(a_local, Affine::IDENTITY);
+        assert_eq!(b_local, Affine::translation(Vec3::new(-far, 0.0, 0.0)));
+        assert!((small..2e-4).contains(&error), "{error}");
+        // a pair at the origin moves by nothing and loses nothing
+        let turn = Affine::from_axes(Vec3::Y, -Vec3::X, Vec3::Z, Point3::new(3.0, -4.0, 0.5));
+        assert_eq!(
+            Affine::recentred_pair(&Affine::IDENTITY, &turn).unwrap(),
+            ([Affine::IDENTITY, turn], 0.0)
+        );
+    }
+
+    /// Recentring refuses a map holding an infinity or a NaN, in its linear part or its
+    /// translation, on either side, as the pin's `recenter_pair` does (its `then` checks
+    /// both maps). `f64::MAX` in the linear part is finite and recentres; the box it moves
+    /// is what overflows ([`Affine::finite_box`]).
+    #[test]
+    fn recentring_refuses_a_map_not_finite() {
+        use crate::error::{Invalid, NumError};
+        for x in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            for (row, col) in [(0, 0), (1, 2), (3, 0), (3, 2)] {
+                let mut m: [[f64; 4]; 4] = Affine::IDENTITY.into();
+                m[row][col] = x;
+                let bad = Affine::try_from(m).unwrap();
+                for pair in [(bad, Affine::IDENTITY), (Affine::IDENTITY, bad)] {
+                    let got = Affine::recentred_pair(&pair.0, &pair.1);
+                    assert!(
+                        matches!(
+                            got,
+                            Err(NumError::InvalidInput {
+                                reason: Invalid::NotFinite,
+                                ..
+                            })
+                        ),
+                        "{x} at [{row}][{col}]: {got:?}"
+                    );
+                }
+            }
+        }
+        let mut m: [[f64; 4]; 4] = Affine::IDENTITY.into();
+        m[0][0] = f64::MAX;
+        let wide = Affine::try_from(m).unwrap();
+        let ([_, moved], error) = Affine::recentred_pair(&Affine::IDENTITY, &wide).unwrap();
+        assert_eq!((moved, error), (wide, 0.0));
+        // translations whose difference overflows have no finite moved map
+        let a = Affine::translation(Vec3::new(f64::MAX, 0.0, 0.0));
+        let b = Affine::translation(Vec3::new(-f64::MAX, 0.0, 0.0));
+        assert!(Affine::recentred_pair(&a, &b).is_err());
     }
 
     #[test]

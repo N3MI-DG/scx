@@ -437,6 +437,39 @@ impl Offset {
     /// [`Offset::new`] (fitted over `over`, proved regular over `regular`, within it) with
     /// the fold check stopped at `cap` pieces: the tests reach the cap without the time
     /// [`MAX_FOLD_PIECES`] takes in a debug build.
+    /// Whether the offset of a net `base` is defined over the box `over` past the face's box
+    /// `regular`: the check [`Offset::regular_on`] makes before its fit (module docs, "The box
+    /// past the face"; row PF3139), made alone, so a join that meets its creases on the
+    /// implicit offsets before any fit (row PF5792) refuses an offset that does not exist past
+    /// the face first, as the fit would have.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::Unbounded`] with the first piece where the base's normal is not
+    /// proved nonzero; [`ProceduralError::Fit`] with [`ApproximateError::Domain`] for a box not
+    /// finite and wide, and for the budget and the stop.
+    pub fn defined_over(
+        base: &Surface,
+        over: Extent2d,
+        regular: Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), ProceduralError> {
+        for b in [over, regular] {
+            let (lo, hi) = (b.min(), b.max());
+            let finite = [lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite());
+            if !(finite && lo.x < hi.x && lo.y < hi.y) {
+                return Err(ProceduralError::Fit(ApproximateError::Domain));
+            }
+        }
+        let base = opened(base.clone(), &over);
+        if over == regular || net_of(&base).is_none() {
+            return Ok(());
+        }
+        let poles = poles_of(&base);
+        defined_past(&base, &poles, over, regular, budget, stop)
+    }
+
     /// The pin's implicit offset surface (`BSplineSurface::create_offset_surface`): `base`
     /// moved by `distance` along its normal over `over`, read from the definition alone.
     /// Nothing is fitted and no fold is checked: its net is the base's own over `over`, the

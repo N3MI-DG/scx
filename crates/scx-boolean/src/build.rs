@@ -1450,10 +1450,10 @@ fn selected(
     // out of the result. Its pieces no film or lens above named already are named
     // (Removal::Opened: a solid between two voids), and the result records it: the solid
     // lies between the pair's two faces, so its area is at most the smaller face's (each
-    // bounded over its uv box, [`crate::removed::area_over`]) and its volume that times the
-    // zone (the ruling's (d)). A pair all of whose pieces a film or lens above named is
-    // recorded there already; one with a piece not yet named (a face in two pairs, one a
-    // film's) is recorded here, its unnamed pieces named.
+    // bounded over its uv box in cells, [`crate::removed::area_over_cells`]) and its volume
+    // that times the zone (the ruling's (d)). A pair all of whose pieces a film or lens above
+    // named is recorded there already; one with a piece not yet named (a face in two pairs,
+    // one a film's) is recorded here, its unnamed pieces named.
     // PF3319 (Brett 12-12, ruling (b)): each pair whose wall the guard proved under the
     // resolution along a tangent section is built pinched to an edge of four fins (D5); the
     // pair's kept pieces beside the pinch are named and the result records it as the lost
@@ -1478,12 +1478,17 @@ fn selected(
         }
         recorded.push((*faces, Place::Pieces(pieces.clone())));
         let pieces: Vec<FaceId> = pieces.into_iter().filter(|p| !named(p)).collect();
+        // PF5817: each box cut into cells ([`crate::removed::area_over_cells`], PF3409), as the
+        // slivers' records above: one enclosure over a whole torus's box bounded two stacked
+        // rings' pinch by 24585 mm^2, 25 times the tube's 987.
+        // perf: CELLS^2 normal enclosures per curved face of a record made here (PF3409's
+        // cost, about 3.6M instructions a face), only where a wall is lost or pinched.
         let area = [ops.a.face(faces[0]), ops.b.face(faces[1])]
             .into_iter()
             .map(|f| {
                 f.and_then(|f| f.uv_box().map(|b| (f, b)))
                     .map_or(f64::INFINITY, |(f, b)| {
-                        crate::removed::area_over(f.surface(), b)
+                        crate::removed::area_over_cells(f.surface(), b)
                     })
             })
             .fold(f64::INFINITY, f64::min);

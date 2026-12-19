@@ -309,3 +309,210 @@ fn a_seam_passed_over_at_the_mitre_is_read_by_the_turn() {
     same_solid(vol(&out), 4_242.176_211_169_4);
     assert!(!owes_rail_end(&out), "one proved place at the mitre");
 }
+
+/// t2 review 1218zzEY (row PF5806): a 0.5 x 14 box, round 0.1, the seam 9.0e-6 off the
+/// Turn's mitre at its rail end, which the seam ends at, recorded so (the owed rail end). The
+/// mitre's edge between the two rounds ends at that vertex. Its band was read at the vertex's
+/// record on both sides, `2 x 9e-6 + 9e-6` past the allowance (1e-5), so none was laid, and
+/// the rounds were asked whole where the mitre closes onto the sphere: refused, unresolved
+/// (`SsiRefused`), in either pick order. The vertex's record bounds where the seam ends, not
+/// how far the rounds' trims lie from the mitre's edge (measured at 4.6e-6 and 5.4e-6, as at
+/// the box's other corner, which has no record): the band is laid on those, and the pair is
+/// decided. The record is kept.
+#[test]
+fn a_mitre_ending_where_a_seam_was_carried_is_decided() {
+    let (w, d, a) = (0.5, 14.0, 0.724_470_957_035_081_2);
+    for reversed in [false, true] {
+        let (out, counts) = rounded_in(w, d, fmath::atan2(d * a, w), 0.1, Proofs::Prove, reversed);
+        assert_eq!(counts, [11, 29, 19], "reversed {reversed}");
+        // the same box square to x (turn 0, the seam across a 14-long face's middle) builds
+        // this volume in both modes, 11/29/19
+        same_solid(vol(&out), 4_216.095_492_983_03);
+        assert!(
+            owes_rail_end(&out),
+            "reversed {reversed}: the record is kept"
+        );
+    }
+}
+
+/// Adaptive Gauss-Kronrod (7, 15) quadrature of `f` over `[a, b]` to `tol`.
+fn integral(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64) -> f64 {
+    const XK: [f64; 7] = [
+        0.991_455_371_120_812_6,
+        0.949_107_912_342_758_5,
+        0.864_864_423_359_769_1,
+        0.741_531_185_599_394_4,
+        0.586_087_235_467_691_1,
+        0.405_845_151_377_397_2,
+        0.207_784_955_007_898_5,
+    ];
+    const WK: [f64; 8] = [
+        0.022_935_322_010_529_225,
+        0.063_092_092_629_978_55,
+        0.104_790_010_322_250_18,
+        0.140_653_259_715_525_92,
+        0.169_004_726_639_267_9,
+        0.190_350_578_064_785_4,
+        0.204_432_940_075_298_9,
+        0.209_482_141_084_727_83,
+    ];
+    const WG: [f64; 4] = [
+        0.129_484_966_168_869_7,
+        0.279_705_391_489_276_7,
+        0.381_830_050_505_118_9,
+        0.417_959_183_673_469_4,
+    ];
+    let (c, h) = ((a + b) / 2.0, (b - a) / 2.0);
+    let fc = f(c);
+    let (mut k, mut g) = (WK[7] * fc, WG[3] * fc);
+    for (j, x) in XK.iter().enumerate() {
+        let v = f(c - h * x) + f(c + h * x);
+        k += WK[j] * v;
+        if j % 2 == 1 {
+            g += WG[j / 2] * v;
+        }
+    }
+    if ((k - g) * h).abs() <= tol || h < 1e-12 {
+        return k * h;
+    }
+    integral(f, a, c, tol / 2.0) + integral(f, c, b, tol / 2.0)
+}
+
+/// `int sqrt(c2 - t^2) dt` over `[0, y]`.
+fn arc_area(c2: f64, y: f64) -> f64 {
+    let c = c2.sqrt();
+    0.5 * (y * (c2 - y * y).max(0.0).sqrt() + c2 * fmath::asin((y / c).clamp(-1.0, 1.0)))
+}
+
+/// The box's top, 3 above the sphere's.
+const TOP: f64 = R + 3.0;
+
+/// The sphere united with a box of footprint `[-a, a] x [-b, b]` (any turn), by the box's
+/// columns above the sphere.
+fn union_truth(a: f64, b: f64) -> f64 {
+    let above = integral(&|x| TOP * b - arc_area(R * R - x * x, b), 0.0, a, 1e-12);
+    4.0 / 3.0 * std::f64::consts::PI * R * R * R + 4.0 * above
+}
+
+/// The round of `r` along a side `a` from the centre: the torus about the side's normal axis
+/// through the sphere's centre (the ball touching the side's plane and the sphere has its
+/// centre `r` off the plane and `R + r` from the origin). Its section's lower edge, as a radius
+/// from that axis, over the distance `x` along the axis; and the `x` where it meets the sphere.
+fn side(a: f64, r: f64) -> (impl Fn(f64) -> f64, f64) {
+    let rc = ((R + r) * (R + r) - (a + r) * (a + r)).sqrt();
+    let lower = move |x: f64| rc - (r * r - (x - a - r) * (x - a - r)).max(0.0).sqrt();
+    (lower, (a + r) * R / (R + r))
+}
+
+/// The closed form of the sphere and box (footprint `[-a, a] x [-b, b]`) united, its foot
+/// rounded `r`, the rounds mitred at the box's upright edges (as both kernels build every
+/// corner the seam does not touch): each side's round fills the curved triangle between the
+/// side's plane, the sphere and its ball, revolved about the side's normal axis, whose columns
+/// over the plane outside the box have closed-form tops (`sqrt(lower(x)^2 - y^2)`) and bottoms
+/// (the sphere); at a corner the fill lies under both sides' tops. Taken by quadrature to
+/// 1e-11.
+fn mitred_truth(a: f64, b: f64, r: f64) -> f64 {
+    let (lx, xs) = side(a, r);
+    let (ly, ys) = side(b, r);
+    // along a round from its side (0) to the sphere: x = a + r - r cos(t)
+    let (tx, ty) = (fmath::acos((a + r - xs) / r), fmath::acos((b + r - ys) / r));
+    let at = |a: f64, t: f64| a + r - r * fmath::cos(t);
+    let strip = |a: f64, b: f64, lower: &dyn Fn(f64) -> f64, t: f64| {
+        let x = at(a, t);
+        (arc_area(lower(x) * lower(x), b) - arc_area(R * R - x * x, b)) * r * fmath::sin(t)
+    };
+    let sides = 4.0 * integral(&|t| strip(a, b, &lx, t), 0.0, tx, 1e-12)
+        + 4.0 * integral(&|t| strip(b, a, &ly, t), 0.0, ty, 1e-12);
+    let column = |t: f64| {
+        let x = at(a, t);
+        let tops = |p: f64| {
+            let y = at(b, p);
+            (
+                (lx(x) * lx(x) - y * y).sqrt(),
+                (ly(y) * ly(y) - x * x).sqrt(),
+                y,
+            )
+        };
+        let inner = |p: f64| {
+            let (zx, zy, y) = tops(p);
+            (zx.min(zy) - (R * R - x * x - y * y).sqrt()) * r * fmath::sin(p)
+        };
+        // the column split where the two tops cross
+        let above = |p: f64| {
+            let (zx, zy, _) = tops(p);
+            zx > zy
+        };
+        let n = 64_u32;
+        let mut cuts = vec![0.0];
+        for i in 0..n {
+            let (mut lo, mut hi) = (
+                ty * f64::from(i) / f64::from(n),
+                ty * f64::from(i + 1) / f64::from(n),
+            );
+            if above(lo) != above(hi) {
+                for _ in 0..80 {
+                    let m = (lo + hi) / 2.0;
+                    if above(lo) == above(m) {
+                        lo = m;
+                    } else {
+                        hi = m;
+                    }
+                }
+                cuts.push((lo + hi) / 2.0);
+            }
+        }
+        cuts.push(ty);
+        let s: f64 = cuts
+            .windows(2)
+            .map(|w| integral(&inner, w[0], w[1], 1e-13))
+            .sum();
+        s * r * fmath::sin(t)
+    };
+    union_truth(a, b) + sides + 4.0 * integral(&column, 0.0, tx, 1e-12)
+}
+
+/// Row `PF5740` (b): the box through the sphere's top square to x (the seam across the
+/// middle of its +x side) unites with one vertex on the foot where the seam crosses it and no
+/// other: 6 faces; the box's 4 top and 4 upright edges, the foot's 5 (its 4 sides, the +x one
+/// split by the seam), the seam from there down and the south pole's collapsed edge, 15; the
+/// box's 4 top and 4 foot corners, the seam's crossing and the pole, 10. Its volume is the
+/// closed form. The pin also splits the +y and -x sides' foot edges at their middles (6/16/12
+/// without the pole's edge), docs/12 `union-splits-foot-arcs-mid-face`.
+#[test]
+fn a_box_through_a_sphere_s_top_unites_with_its_foot_split_only_by_the_seam() {
+    let b = joined(6.0, 4.0, 0.0, Proofs::Prove);
+    let counts = [b.faces().len(), b.edges().len(), b.vertices().len()];
+    assert_eq!(counts, [6, 15, 10]);
+    let truth = union_truth(3.0, 2.0);
+    assert!((vol(&b) - truth).abs() <= 1e-9, "{} vs {truth}", vol(&b));
+}
+
+/// Row `PF5740` (c, d): the rounds' volumes are the mitred closed form within what the build
+/// may differ by: the rounds are exact tori on the exact sphere and planes, so only the mitres'
+/// fitted curves move the volume, by the resolution's approximation tolerance (5e-6 mm) over
+/// corner sections under 0.2 mm^2 together, 1e-6. The seam through a 4 x 4 box's corner at 0.5
+/// (the pin 6.7e-4 over, docs/12 `sphere-seam-at-box-corner-round-volume`), through a 6 x 4
+/// box's corner, across its +x side 90% of the way to a corner and across its middle at 1 (the
+/// pin refuses the first two, docs/12 `sphere-seam-near-box-corner-round-refused`), and
+/// across a 2 x 8 box's 8-long side 90% of the way to a corner at 0.5.
+#[test]
+fn the_foot_rounds_are_the_mitred_closed_form() {
+    let near = |w: f64, d: f64| -fmath::atan2(0.9 * d, w);
+    for (w, d, turn, fillet) in [
+        (4.0, 4.0, corner_turn(4.0, 4.0), 0.5),
+        (6.0, 4.0, corner_turn(6.0, 4.0), 1.0),
+        (6.0, 4.0, near(6.0, 4.0), 1.0),
+        (6.0, 4.0, 0.0, 1.0),
+        (2.0, 8.0, near(2.0, 8.0), 0.5),
+    ] {
+        let truth = mitred_truth(w / 2.0, d / 2.0, fillet);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (out, _) = rounded(w, d, turn, fillet, proofs);
+            let v = vol(&out);
+            assert!(
+                (v - truth).abs() <= 1e-6,
+                "{w} x {d} turned {turn}, {fillet}, {proofs:?}: {v} vs {truth}"
+            );
+        }
+    }
+}

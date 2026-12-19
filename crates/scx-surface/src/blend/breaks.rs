@@ -97,6 +97,88 @@ pub(super) fn leaves_piece_on(s: &Surface, from: Point2, to: Point2, on_line: [b
     })
 }
 
+/// Per unknown (`u1, v1, u2, v2`), with its support, the interior knots of a NURBS support
+/// where its second partials may differ on the line's two sides: where it is at most `C1`,
+/// its multiplicity plus two above its degree. The round's centre is `S + r n`, and the
+/// normal's derivative reads `S`'s second partials, so across such a line the feet's uv
+/// derivative along `t` may take two values though the rail runs on smoothly on the surface:
+/// a face's rim, past which its support runs on as its ruled extension, or a simple knot of a
+/// quadratic support (t2 1218zzBQ, row PF5616). Each knot's multiplicity is counted in one
+/// pass over the knot vector.
+fn creases(blend: &Blend) -> [(usize, Vec<f64>); 4] {
+    let lines = |s: usize, axis: ParamAxis| -> (usize, Vec<f64>) {
+        let Some(Surface::Nurbs(n)) = blend.supports().get(s).map(super::Support::surface) else {
+            return (s, Vec::new());
+        };
+        let kv = n.knot_vector(axis);
+        let (d, p) = (kv.domain(), kv.degree());
+        let out = kv
+            .knots()
+            .chunk_by(|a, b| a == b)
+            .filter(|run| run.len() + 2 > p)
+            .filter_map(|run| run.first().copied())
+            .filter(|&k| k > d.min() && k < d.max())
+            .collect();
+        (s, out)
+    };
+    [
+        lines(0, ParamAxis::U),
+        lines(0, ParamAxis::V),
+        lines(1, ParamAxis::U),
+        lines(1, ParamAxis::V),
+    ]
+}
+
+/// Per unknown (`u1, v1, u2, v2`), the interior knot of its NURBS support nearest the
+/// foot's coordinate in `x` within the pin's margin ([`super::station::on_knot`], the pin's
+/// `sm_FeetOnKnots`), and whether its line is a crease ([`creases`]: the feet's derivative
+/// along `t` may take two values there, one per piece). A coordinate equal to a knot is
+/// within the margin. `None` where no knot is that near (row PF5616, t2 1218zzDV).
+///
+/// Scope (t2 1218zzEV): ONE line per coordinate, the nearest; [`super::Blend::feet_sides`]
+/// classifies the foot against it alone, and an identified contact may name another line
+/// for its unknown in its place. Other knots within the margin are not classified: the
+/// enclosures still refuse a box that meets one of them ([`super::station::offsets_on`]
+/// reads each foot in its home span, past the classified line only), so they guard the
+/// home span rather than choose a piece.
+pub(super) fn knots_near(blend: &Blend, x: [f64; 4]) -> [Option<(f64, bool)>; 4] {
+    let creased = creases(blend);
+    let mut out = [None; 4];
+    for (s, support) in blend.supports().iter().enumerate() {
+        let Surface::Nurbs(n) = support.surface() else {
+            continue;
+        };
+        for (c, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
+            let i = 2 * s + c;
+            let a = at(x, i);
+            let kv = n.knot_vector(axis);
+            let dom = kv.domain();
+            let nearest = kv
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&k| dom.min() < k && k < dom.max())
+                .filter(|&k| (a - k).abs() <= super::station::on_knot(k))
+                .min_by(|p, q| (a - p).abs().total_cmp(&(a - q).abs()));
+            if let (Some(k), Some(slot)) = (nearest, out.get_mut(i)) {
+                let crease = creased.get(i).is_some_and(|(_, ks)| ks.contains(&k));
+                *slot = Some((k, crease));
+            }
+        }
+    }
+    out
+}
+
+/// Whether the knot `k` of unknown `i`'s support is one of its creases ([`creases`]).
+pub(super) fn is_crease(blend: &Blend, i: usize, k: f64) -> bool {
+    creases(blend).get(i).is_some_and(|(_, ks)| ks.contains(&k))
+}
+
+/// `x`'s `i`th value (`NaN` past its end).
+fn at(x: [f64; 4], i: usize) -> f64 {
+    x.get(i).copied().unwrap_or(f64::NAN)
+}
+
 /// The net's first span ends strictly between `lo` and `hi`, increasing, each once: the
 /// spine's breaks ([`spine_knots`]: a NURBS spine's interior knots, and a joined spine's
 /// joints whatever its pieces' kinds, row `PF2489`) and its own domain's ends where it has

@@ -456,7 +456,7 @@ pub(crate) fn end_cut(body: &Brep, g: FaceId, at: Point3, line: &Line, tol: f64)
 /// kinds' did (the floor round's cylinder written as its NURBS image over the whole turn,
 /// 18 degrees about z, read too far and the notch round refused `Unrolled`/`Concave`). `None`
 /// for a face with no bounded uv box or a surface that cannot be ranged or moved.
-fn span_along(face: scx_brep::Face<'_>, du: Vec3, at: Point3) -> Option<[f64; 2]> {
+pub(crate) fn span_along(face: scx_brep::Face<'_>, du: Vec3, at: Point3) -> Option<[f64; 2]> {
     let s = face.surface();
     let uv = face.uv_box()?;
     let frame = match s {

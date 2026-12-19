@@ -1540,6 +1540,68 @@ fn uv_scale(face: Face<'_>) -> [f64; 2] {
     s.map(|x| if x.is_finite() && x > 0.0 { x } else { 1.0 })
 }
 
+/// A cylinder cut at its seam, often the wall between two tilted caps.
+/// Try one box per use before subdividing. With the loop closed in this
+/// chart and the seam present there are no shifted copies to meet. Each
+/// neighbouring pair must advance along a common direction, and the two
+/// pairs of opposite sides must have disjoint padded boxes.
+fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
+    struct Side {
+        edge: EdgeId,
+        at_min: f64,
+        start: Point2,
+        end: Point2,
+        bx: Bx,
+        mask: u16,
+    }
+    let mut loops = face.loops();
+    let (Some(lp), None) = (loops.next(), loops.next()) else {
+        return false;
+    };
+    let mut uses = lp.uses();
+    if uses.len() != 4 {
+        return false;
+    }
+    let sides = core::array::from_fn(|_| {
+        let u = uses.next()?;
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            return None;
+        };
+        let ab = [interval.min(), interval.max()];
+        let rev = u.sense() == Sense::Reversed;
+        let edge = u.record().edge;
+        let p = piece(edge, curve, ab, rev, Vec2::new(0.0, 0.0), sc, 0.5 * zone);
+        let b = p.bx;
+        if ![b.x0, b.x1, b.y0, b.y1].into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let [lo, hi] = ab.map(|t| curve.point(t));
+        let (start, end) = if rev { (hi, lo) } else { (lo, hi) };
+        Some(Side {
+            edge,
+            at_min: lo.x,
+            start,
+            end,
+            bx: b,
+            mask: p.mask,
+        })
+    });
+    let [Some(a), Some(b), Some(c), Some(d)] = &sides else {
+        return false;
+    };
+    let seam = |p: &Side, q: &Side| {
+        p.edge == q.edge && ((p.at_min - q.at_min).abs() - period).abs() * sc[0] <= zone
+    };
+    let apart = |p: Bx, q: Bx| p.x1 < q.x0 || q.x1 < p.x0 || p.y1 < q.y0 || q.y1 < p.y0;
+    (seam(a, c) || seam(b, d))
+        && apart(a.bx, c.bx)
+        && apart(b.bx, d.bx)
+        && [(a, b), (b, c), (c, d), (d, a)].into_iter().all(|(p, q)| {
+            let gap = p.end - q.start;
+            p.mask & q.mask != 0 && gap.x.abs() * sc[0] <= zone && gap.y.abs() * sc[1] <= zone
+        })
+}
+
 /// Whether face `face`'s loops stand apart in its uv, and each clear of itself, read
 /// through enclosures of their own pcurves rather than segments ([`Curve2::enclose_over`]),
 /// for a face [`uv_loops`] does not read (tasks `CO29d`, `CO29e`): a pcurve read exactly
@@ -1564,6 +1626,15 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
     let domain = face.surface().domain();
     let periods = [domain.u.period(), domain.v.period()];
     let sc = uv_scale(face);
+    // perf: disjoint rim boxes on a closed cylinder band avoid subdividing the wall.
+    if matches!(face.surface(), Surface::Cylinder(_))
+        && let Some(period) = periods[0]
+        // A joint within the zone cannot require a period shift.
+        && zone < 0.5 * period * sc[0]
+        && band_apart(face, sc, period, zone)
+    {
+        return BoxVerdict::Apart;
+    }
     let boxed = |edge, curve, a, b, rev, off| piece(edge, curve, [a, b], rev, off, sc, pad);
     // The whole periods that bring `gap` within the zone of nought, if any.
     let whole = |gap: Vec2| -> Option<[i64; 2]> {
@@ -1891,6 +1962,43 @@ mod tests {
         let body = polygon(corners);
         let face = body.faces().next().unwrap();
         uv_boxes_apart(face, body.resolution().zone().mm())
+    }
+
+    #[test]
+    fn tilted_rims_clear_as_a_band_only_with_room_between_their_boxes() {
+        use scx_brep::op::PlainCx;
+        use scx_num::units::Length;
+
+        let doc = Document::default();
+        let zone = doc.resolution().zone().mm();
+        let mut plain = PlainCx::new();
+        // Both caps turn in one move. On the short cylinder the rims
+        // still stand apart but their height ranges overlap.
+        for (height, clear) in [(10.0, true), (1.0, false)] {
+            let bar = scx_make::cylinder(
+                &Frame::WORLD,
+                Length::from_mm(5.0),
+                Length::from_mm(height),
+                &mut plain.cx(&doc),
+            )
+            .unwrap();
+            let turn = crate::Motion::Rotate {
+                point: Point3::new(0.0, 0.0, 0.5 * height),
+                axis: Vec3::X.normalized().unwrap(),
+                angle: PI / 12.0,
+            };
+            let done = crate::move_faces(
+                &bar.body,
+                &[bar.faces.top, bar.faces.bottom],
+                turn,
+                &mut plain.cx(&doc),
+            )
+            .unwrap();
+            let wall = done.body.face(bar.faces.wall).unwrap();
+            let period = wall.surface().domain().u.period().unwrap();
+            assert_eq!(band_apart(wall, uv_scale(wall), period, zone), clear);
+            assert_eq!(uv_boxes_apart(wall, zone), BoxVerdict::Apart);
+        }
     }
 
     #[test]
