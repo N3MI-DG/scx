@@ -65,9 +65,9 @@ pub use net::{
 };
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
-    CapCircle, ExtensionClip, ExtensionLimit, GreatArc, JointContact, JointEnd, KnotCrossing,
-    KnotLine, LuneClip, LuneClipError, LuneSide, NetJoint, RailError, RailJoint, RailKnot,
-    RailSpan, RailSweep, ValleyLune, rail_curve, rail_curve_closed,
+    CapCircle, Contact, ExtensionClip, ExtensionLimit, GreatArc, JointContact, JointEnd,
+    KnotCrossing, KnotLine, LuneClip, LuneClipError, LuneSide, NetJoint, RailError, RailJoint,
+    RailKnot, RailSpan, RailSweep, ValleyLune, rail_curve, rail_curve_closed,
 };
 pub(crate) use section::order_of;
 
@@ -1011,7 +1011,9 @@ pub enum StationError {
     /// where its second partials may differ on the two sides, which the round's centre
     /// `S + r n` reads) even at a step bounded to that side's piece, or that step rounds back
     /// to `t`, so that side's derivative is not read; nor is the other side's taken for it
-    /// where the two may differ (row PF5616).
+    /// where the two may differ (row PF5616). Also where a foot within the pin's margin of a
+    /// crease is not told from it by the exact feet's enclosure, or the rounding of a side's
+    /// samples does not resolve its derivative (t2 1218zzDE).
     SideOffPiece {
         /// The spine parameter.
         t: f64,

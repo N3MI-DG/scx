@@ -14,7 +14,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::super::{Blend, Section, Side, Size, Support};
+use super::super::{Blend, Section, Side, Size, StationError, Support};
 use super::{KnotLine, RailError, RailJoint, RailKnot, RailSpan, secant, station};
 use crate::{Cylinder, Plane, Surface};
 
@@ -1098,7 +1098,7 @@ fn a_stations_sides_read_on_their_own_pieces_at_a_shifted_origin() {
         let b = blend([two_creased_floor(d, 0.0), wall], spine, 1.0);
         let seed = [Point2::new(0.0, 1.0), Point2::new(0.0, -1.0)];
         for (t, rates) in [(origin, [0.5, 1.0]), (origin + d, [1.0, 0.5])] {
-            let (x, sides) = b.feet_sides(t, seed, [true, true]).unwrap();
+            let (x, sides) = b.feet_sides(t, seed, [true, true], None).unwrap();
             assert!(
                 (x[0] - (t - origin)).abs() < 1e-12,
                 "T {origin} t {t}: u {}",
@@ -1111,7 +1111,7 @@ fn a_stations_sides_read_on_their_own_pieces_at_a_shifted_origin() {
                 }
             }
             // at the end of a rail's piece only its inward side is read
-            let (_, [below, above]) = b.feet_sides(t, seed, [false, true]).unwrap();
+            let (_, [below, above]) = b.feet_sides(t, seed, [false, true], None).unwrap();
             assert!(
                 (below[0] - rates[1]).abs() < 1e-6 && below == above,
                 "T {origin}"
@@ -1139,14 +1139,14 @@ fn a_stations_inward_side_stops_at_the_next_knot_inside_the_on_knot_margin() {
     let b = blend([two_creased_floor(d, shift), wall], spine, 1.0);
     let seed = [Point2::new(shift, 1.0), Point2::new(0.0, -1.0)];
     for (t, read, inward) in [(origin, [false, true], 1), (origin + d, [true, false], 0)] {
-        let (x, sides) = b.feet_sides(t, seed, read).unwrap();
+        let (x, sides) = b.feet_sides(t, seed, read, None).unwrap();
         assert_eq!(x[0], t - origin + shift, "t {t}");
         let got = sides[inward];
         for (g, want) in got.iter().zip([1.0, 0.0, 1.0, 0.0]) {
             assert!((g - want).abs() < 1e-6, "t {t}: {got:?}");
         }
         // both sides read: the inward one as alone, the outward at `1/2`
-        let (_, both) = b.feet_sides(t, seed, [true, true]).unwrap();
+        let (_, both) = b.feet_sides(t, seed, [true, true], None).unwrap();
         assert_eq!(both[inward], got, "t {t}");
         assert!((both[1 - inward][0] - 0.5).abs() < 1e-6, "t {t}: {both:?}");
     }
@@ -1159,13 +1159,28 @@ fn a_stations_inward_side_stops_at_the_next_knot_inside_the_on_knot_margin() {
 /// away) but not the farther; that knot is a distinct line in model space, so it bounds the
 /// steps toward it (passed over as the one the foot stood on, the side toward it read
 /// `0.6918`). Each side is read alone and with the other.
+///
+/// t2's 1218zzDE row, `K = 2^19`, `T = 1023`, `d = 2^-10`, `q = 2^-20` or `1 - 2^-20`, puts
+/// the foot eight units in the last place of `u` (`2^-30`) inside the nearer knot. The exact
+/// feet's enclosure tells it from the knot (to `2.3e-13`), so the side away from it reads `1`;
+/// the side toward it may step only `2^-31`, two units in the last place, and its samples'
+/// rounding bounds its derivative to `1 +- 0.5` only (it reads `1` because the arithmetic
+/// there is exact): not read, [`StationError::SideOffPiece`].
 #[test]
 fn a_stations_sides_inside_a_span_stop_at_a_knot_within_the_on_knot_margin() {
+    // `(T, d, K, [(q, the side toward the nearer knot where it is not resolved)])`
     let cases = [
-        (1000.0, 1.0 / 1024.0, 5.0e5, [0.25, 0.75]),
-        (2000.0, 1.0 / 256.0, 1.0e6, [0.125, 0.875]),
-        // t2 1218zzDE: eight units in the last place of `u` from the nearer knot (`2^-30`)
-        (1023.0, 1.0 / 1024.0, 524_288.0, [1.0 / 1_048_576.0, 1.0 - 1.0 / 1_048_576.0]),
+        (1000.0, 1.0 / 1024.0, 5.0e5, [(0.25, None), (0.75, None)]),
+        (2000.0, 1.0 / 256.0, 1.0e6, [(0.125, None), (0.875, None)]),
+        (
+            1023.0,
+            1.0 / 1024.0,
+            524_288.0,
+            [
+                (1.0 / 1_048_576.0, Some(0)),
+                (1.0 - 1.0 / 1_048_576.0, Some(1)),
+            ],
+        ),
     ];
     for (origin, d, shift, qs) in cases {
         let spine = Curve::Line(
@@ -1177,18 +1192,82 @@ fn a_stations_sides_inside_a_span_stop_at_a_knot_within_the_on_knot_margin() {
             Vec3::new(1.0, 0.0, 0.0),
         );
         let b = blend([two_creased_floor(d, shift), wall], spine, 1.0);
-        for q in qs {
+        for (q, unresolved) in qs {
             let t = origin + q * d;
             let seed = [Point2::new(shift + q * d, 1.0), Point2::new(q * d, -1.0)];
-            let (x, both) = b.feet_sides(t, seed, [true, true]).unwrap();
-            assert_eq!(x[0], shift + q * d, "T {origin} q {q}");
+            let both = b.feet_sides(t, seed, [true, true], None);
             for (i, read) in [[true, false], [false, true]].into_iter().enumerate() {
-                let (_, alone) = b.feet_sides(t, seed, read).unwrap();
-                assert_eq!(alone, [both[i]; 2], "T {origin} q {q} side {i}");
-                for (g, want) in both[i].iter().zip([1.0, 0.0, 1.0, 0.0]) {
-                    assert!((g - want).abs() < 1e-6, "T {origin} q {q}: {both:?}");
+                let alone = b.feet_sides(t, seed, read, None);
+                if unresolved == Some(i) {
+                    assert!(
+                        matches!(
+                            alone,
+                            Err(StationError::SideOffPiece {
+                                support: Some(0),
+                                ..
+                            })
+                        ),
+                        "T {origin} q {q} side {i}: {alone:?}"
+                    );
+                    continue;
+                }
+                let (x, [side, _]) = alone.unwrap();
+                assert_eq!(x[0], shift + q * d, "T {origin} q {q}");
+                for (g, want) in side.iter().zip([1.0, 0.0, 1.0, 0.0]) {
+                    assert!(
+                        (g - want).abs() < 1e-6,
+                        "T {origin} q {q} side {i}: {side:?}"
+                    );
+                }
+                if unresolved.is_none() {
+                    let (_, both) = both.unwrap();
+                    assert_eq!(both[i], side, "T {origin} q {q} side {i}");
                 }
             }
+            if unresolved.is_some() {
+                assert!(
+                    matches!(both, Err(StationError::SideOffPiece { .. })),
+                    "T {origin} q {q}: {both:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Far from the uv origin a side's derivative is not read wrong (t2 1218zzDE, row PF5616):
+/// [`two_creased_floor`] (`d = 2^-10`) shifted by `K = 2^36`, the spine `(t - 1023, 0, 0)`,
+/// stations at `q = 1/8` and `7/8` of the flat span, where `du/dt` is `1`. A unit in the last
+/// place of `u` there is `2^-16`: the side toward the nearer knot (`2^-13` away) steps
+/// `5.4e-5`, and its samples read `1.2656` with a rounding bound of `1.125`; the other side
+/// reads `1.0045` with a bound of `0.268`. Neither is resolved: each side is
+/// [`StationError::SideOffPiece`], never a value (t2 read `0.59` and `1.27` before).
+#[test]
+fn a_stations_sides_far_from_the_uv_origin_are_not_read_where_rounding_hides_them() {
+    let (origin, d, shift) = (1023.0, 1.0 / 1024.0, 68_719_476_736.0);
+    let spine = Curve::Line(
+        scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    );
+    let wall = plane(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let b = blend([two_creased_floor(d, shift), wall], spine, 1.0);
+    for q in [0.125, 0.875] {
+        let t = origin + q * d;
+        let seed = [Point2::new(shift + q * d, 1.0), Point2::new(q * d, -1.0)];
+        for read in [[true, true], [true, false], [false, true]] {
+            let got = b.feet_sides(t, seed, read, None);
+            assert!(
+                matches!(
+                    got,
+                    Err(StationError::SideOffPiece {
+                        support: Some(0),
+                        ..
+                    })
+                ),
+                "q {q} read {read:?}: {got:?}"
+            );
         }
     }
 }
@@ -1244,7 +1323,7 @@ fn a_stations_sides_stop_at_a_quadratic_supports_simple_knots() {
         let seed = [Point2::new(0.0, 1.0), Point2::new(0.0, -1.0)];
         let h = (1.0 + origin) / 1_048_576.0;
         for (t, inward) in [(origin, 1), (origin + d, 0)] {
-            let (x, sides) = b.feet_sides(t, seed, [true, true]).unwrap();
+            let (x, sides) = b.feet_sides(t, seed, [true, true], None).unwrap();
             assert!(
                 (x[0] - (t - origin)).abs() < 1e-12,
                 "T {origin} t {t}: {x:?}"
@@ -1264,9 +1343,8 @@ fn a_stations_sides_stop_at_a_quadratic_supports_simple_knots() {
             // the inward side alone, as at the end of a rail's piece
             let mut read = [false; 2];
             read[inward] = true;
-            let (_, alone) = b.feet_sides(t, seed, read).unwrap();
+            let (_, alone) = b.feet_sides(t, seed, read, None).unwrap();
             assert_eq!(alone, [sides[inward]; 2], "T {origin} t {t}");
         }
     }
 }
-

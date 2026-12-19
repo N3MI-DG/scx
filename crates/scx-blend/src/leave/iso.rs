@@ -21,7 +21,7 @@
 //! held to the edge's span within that bound and the edge's accuracy
 //! ([`super::Leaver::offer`]).
 
-use scx_brep::{Brep, FaceId, UseGeom};
+use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
 use scx_curve::{AngleAxis, Curve2};
 use scx_surface::Surface;
 
@@ -61,6 +61,29 @@ fn iso_read(
     c: &Candidate<'_>,
     read: fn(&Curve2) -> Option<(usize, f64)>,
 ) -> Option<(usize, f64)> {
+    edge_iso_read(body, face, support, c.edge, read)
+}
+
+/// The iso line `(axis, value)` that `edge`'s pcurve on `face` is, where the support
+/// `support` is the face's surface in the face's own parameters ([`iso`] for an edge, not a
+/// candidate): a rail's leave across `edge` then crosses that line of its support (row
+/// PF5616, a tangent end's station). `None` otherwise.
+pub(crate) fn edge_iso(
+    body: &Brep,
+    face: FaceId,
+    support: &Surface,
+    edge: EdgeId,
+) -> Option<(usize, f64)> {
+    edge_iso_read(body, face, support, edge, iso_of)
+}
+
+fn edge_iso_read(
+    body: &Brep,
+    face: FaceId,
+    support: &Surface,
+    edge: EdgeId,
+    read: fn(&Curve2) -> Option<(usize, f64)>,
+) -> Option<(usize, f64)> {
     let f = body.face(face)?;
     let same = match (support, f.surface()) {
         (Surface::Nurbs(net), Surface::Nurbs(own)) => own == net,
@@ -73,7 +96,7 @@ fn iso_read(
     if !same {
         return None;
     }
-    pcurve_iso(body, face, c, read)
+    edge_pcurve_iso(body, face, edge, read)
 }
 
 /// The iso line `(axis, value)` that candidate `c`'s edge's pcurve on `face` is, in the
@@ -85,11 +108,20 @@ pub(super) fn pcurve_iso(
     c: &Candidate<'_>,
     read: fn(&Curve2) -> Option<(usize, f64)>,
 ) -> Option<(usize, f64)> {
+    edge_pcurve_iso(body, face, c.edge, read)
+}
+
+fn edge_pcurve_iso(
+    body: &Brep,
+    face: FaceId,
+    edge: EdgeId,
+    read: fn(&Curve2) -> Option<(usize, f64)>,
+) -> Option<(usize, f64)> {
     let f = body.face(face)?;
     let mut found = None;
     for lp in f.loops() {
         for u in lp.uses() {
-            if u.edge().id() != c.edge {
+            if u.edge().id() != edge {
                 continue;
             }
             // a seam's two uses on one face are not a crossing: listed as such already

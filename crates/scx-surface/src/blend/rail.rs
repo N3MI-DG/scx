@@ -74,10 +74,11 @@ const PROBE: f64 = 1.0 / 1024.0;
 /// by ([`Blend::rail_knot_sampled`]).
 const SAMPLED_STEP: f64 = 1.0 / 1_048_576.0;
 
-/// The share of a foot's derivative along `t` the rounding of its samples may move it by
-/// before a side of a station is not read ([`Blend::feet_sides`], row PF5616, a decision
-/// for review).
-const UNRESOLVED: f64 = 0.5;
+/// The share of the feet's largest rate along `t` the rounding of a side's samples may move
+/// a derivative by before that side of a station is not read ([`Blend::feet_sides`], row
+/// PF5616, t2 1218zzDE; a decision for review): on t2's floors a resolved side's bound is
+/// `2.4e-6` or less, and an unresolved one's `0.268` or more.
+const UNRESOLVED: f64 = 0.125;
 
 /// A unit in the last place of `x`.
 fn ulp(x: f64) -> f64 {
@@ -481,6 +482,21 @@ impl Blend {
             station::Miss::NoBox => RailError::NoBox { t: [t, t] },
         })
     }
+}
+
+/// A station's identified contact with a knot line of a support (row PF5616, t2 1218zzDE):
+/// the rail of support `unknown / 2` crosses there the edge whose pcurve on its face is the
+/// iso line `x[unknown] = knot` (`u1, v1, u2, v2`), a crossing proved inside the spine
+/// window `window`. The station's foot is on that line by the topology, whatever its
+/// Newton coordinate rounds to ([`Blend::feet_sides`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    /// Which unknown of the feet (`u1, v1, u2, v2`) is held on the line.
+    pub unknown: usize,
+    /// The line's knot.
+    pub knot: f64,
+    /// The spine window the crossing is proved inside ([`Leave::t`]-like, low to high).
+    pub window: [f64; 2],
 }
 
 /// A [`RailJoint`] as the blend's net reads it ([`Blend::to_nurbs_across`]): the joint's
@@ -1509,10 +1525,14 @@ impl Blend {
     /// then lands halfway to it: on a degree-1 floor whose span after the knot at `0` is
     /// `2^-10` long, the default step at `t = 1000` read its second sample past the next
     /// knot, the derivative `1.244` where it is `1`). A crease a foot's coordinate equals is
-    /// read on past (the side asked for is that piece), and so is the one crease within the
-    /// pin's margin the solve does not tell the foot from in model space (its residual, or the
-    /// feet's rounding: [`breaks::standing`]); every other crease ahead bounds the steps,
-    /// however near in parameters. A step that rounds back to `t` reads nothing.
+    /// read on past (the side asked for is that piece), and so is the knot of an identified
+    /// `contact` ([`Contact`]: the foot is held on its line where `t` lies in its window and
+    /// Newton's coordinate is within the pin's margin of it). Every other crease ahead bounds
+    /// the steps, however near in parameters; one within the pin's margin of a foot that the
+    /// exact feet's enclosure does not tell from it ([`breaks::untold`]) leaves the side
+    /// unresolved. A step that rounds back to `t` reads nothing, and a derivative the rounding
+    /// of its samples' coordinates moves by more than [`UNRESOLVED`] of the feet's largest
+    /// rate is not read.
     ///
     /// A side `read` does not ask for is not read: it holds the other's (a node at the end
     /// of a rail's piece, whose outer span is not drawn). A side asked for whose feet are not
@@ -1524,12 +1544,14 @@ impl Blend {
     ///
     /// [`Blend::feet_from`]'s where the feet at `t`, or those beside it on a side read, are not
     /// found and the other side's is not known to agree; [`StationError::SideOffPiece`] where
-    /// even the bounded nearer step lands past a crease, or rounds back to `t`.
+    /// even the bounded nearer step lands past a crease or rounds back to `t`, a foot is not
+    /// told from a crease within the pin's margin, or the side's derivative is not resolved.
     pub fn feet_sides(
         &self,
         t: f64,
         seed: [Point2; 2],
         read: [bool; 2],
+        contact: Option<Contact>,
     ) -> Result<([f64; 4], [[f64; 4]; 2]), StationError> {
         let near = |u: f64, seed: [Point2; 2]| -> Result<[f64; 4], StationError> {
             let f = self.feet_from(u, seed)?;
@@ -1538,8 +1560,22 @@ impl Blend {
         };
         let f = self.feet_from(t, seed)?;
         let [p, q] = f.uv;
-        let x = [p.x, p.y, q.x, q.y];
-        let at = f.uv;
+        let mut x = [p.x, p.y, q.x, q.y];
+        // an identified contact holds its foot on the knot line: the crossing is proved inside
+        // the window `t` stands in, and Newton's coordinate is the knot's within the pin's
+        // margin (`sm_FeetOnKnots`), so only its rounding parts them (the prism's rim foot
+        // `1 - 2^-53` against the knot `1`); the steps then read past the knot on each side
+        if let Some(c) = contact.filter(|c| {
+            let [lo, hi] = c.window;
+            lo <= t && t <= hi && (at4(x, c.unknown) - c.knot).abs() <= station::on_knot(c.knot)
+        }) && let Some(xi) = x.get_mut(c.unknown)
+        {
+            *xi = c.knot;
+        }
+        let at = [
+            Point2::new(at4(x, 0), at4(x, 1)),
+            Point2::new(at4(x, 2), at4(x, 3)),
+        ];
         // a crease within the pin's margin of a foot is a distinct line, bounding the steps,
         // only where the exact feet's enclosure leaves it out; else that side is unresolved
         let untold = if breaks::near_a_crease(self, x) {

@@ -5,8 +5,8 @@ use core::convert::Infallible;
 use std::sync::OnceLock;
 
 use scx_algo::krawczyk::{
-    Invert, KRAWCZYK_STEPS, Settle, contraction, krawczyk_region, newton,
-    newton_until, plus_c_times, scaled_contraction, start_minus_y,
+    Invert, KRAWCZYK_STEPS, Settle, contraction, krawczyk_region, newton, newton_until,
+    plus_c_times, scaled_contraction, start_minus_y,
 };
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::CurveJet;

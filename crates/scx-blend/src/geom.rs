@@ -1799,15 +1799,19 @@ pub(crate) fn chain_faces(
         }
         let (net, proofs) = nets.of(run.edge());
         let mut stations = turn_stations(body, plan, run, budget)?;
-        for t in tangent_end_stations(body, run, leaves) {
+        let mut contacts = Vec::new();
+        for (t, contact) in tangent_end_stations(body, run, leaves) {
             if !stations.contains(&t) {
                 stations.push(t);
+            }
+            if let Some(c) = contact {
+                contacts.push((t, c));
             }
         }
         let run = if stations.is_empty() {
             std::borrow::Cow::Borrowed(run)
         } else {
-            std::borrow::Cow::Owned(run.clone().at_stations(stations))
+            std::borrow::Cow::Owned(run.clone().at_stations(stations, contacts))
         };
         items.push(groups::Item {
             run,
@@ -1952,7 +1956,17 @@ fn turn_stations(
 /// under `Proofs::Prove` the station is at `-1.3169e-8` and `over` ends at `-0`), so
 /// [`NetFeet::rail`] matches a station to the trace node at its place before a net knot,
 /// and the pcurve's end node is the trim's, never a second node beside it.
-fn tangent_end_stations(body: &Brep, run: &Run, leaves: &[Leave]) -> Vec<f64> {
+///
+/// Each station carries its identified contact where the edge the rail leaves across is,
+/// on the rail's face, an iso line of its support ([`crate::leave::iso::edge_iso`]): the
+/// station's foot is on that knot line, the crossing proved inside [`Leave::t`] (row
+/// PF5616, t2 1218zzDE: the prism's rim foot `1 - 2^-53` is the rim's `1`, not a foot a
+/// unit in the last place inside it).
+fn tangent_end_stations(
+    body: &Brep,
+    run: &Run,
+    leaves: &[Leave],
+) -> Vec<(f64, Option<scx_surface::blend::Contact>)> {
     let tv = match body.edge(run.edge()).map(scx_brep::Edge::shape) {
         Some(scx_brep::EdgeShape::Curve { interval, .. }) => [interval.min(), interval.max()],
         _ => return Vec::new(),
@@ -1976,7 +1990,21 @@ fn tangent_end_stations(body: &Brep, run: &Run, leaves: &[Leave]) -> Vec<f64> {
                 .collect();
             let own = tv.get(l.end()).copied().unwrap_or(f64::NAN);
             // the selected leave; the trim's endpoint is fixed later and may differ slightly
-            leaves_at(run.blend().spine(), own, l.t(), &turns)
+            let t = leaves_at(run.blend().spine(), own, l.t(), &turns);
+            let rail = l.rail();
+            let contact = run
+                .faces()
+                .get(rail)
+                .zip(run.blend().supports().get(rail))
+                .and_then(|(&face, s)| {
+                    crate::leave::iso::edge_iso(body, face, s.surface(), l.edge())
+                })
+                .map(|(axis, knot)| scx_surface::blend::Contact {
+                    unknown: 2 * rail + axis,
+                    knot,
+                    window: l.t(),
+                });
+            (t, contact)
         })
         .collect()
 }
@@ -4539,7 +4567,7 @@ impl NetFeet {
             taken.push(t);
             // a node at an end of `over` reads its derivative inside it only
             let read = [t != over.min(), t != over.max()];
-            let n = cx.station_node(t, read)?;
+            let n = cx.station_node(t, read, cx.run.contact(s))?;
             let p = Point2::new(
                 n.x.get(iu).copied().unwrap_or(0.0),
                 n.x.get(iv).copied().unwrap_or(0.0),
@@ -4964,10 +4992,16 @@ impl Ctx<'_> {
     }
 
     /// The feet at the net's exact station `t` (row PF5616) and their derivative read on
-    /// each side `read` asks for, below and above ([`Blend::feet_sides`]): at a support's
+    /// each side `read` asks for, below and above ([`Blend::feet_sides`], the foot of an
+    /// identified `contact` held on its knot line): at a support's
     /// knot line the rail's uv derivative differs across it, and each span of the rail's
     /// pcurve takes its own side's.
-    fn station_node(&self, t: f64, read: [bool; 2]) -> Result<FootNode, GeomError> {
+    fn station_node(
+        &self,
+        t: f64,
+        read: [bool; 2],
+        contact: Option<scx_surface::blend::Contact>,
+    ) -> Result<FootNode, GeomError> {
         let supports = self.blend.supports();
         let rail_at = |j: usize| {
             supports
@@ -4976,7 +5010,7 @@ impl Ctx<'_> {
         };
         let (x, [below, above]) = self
             .blend
-            .feet_sides(t, [rail_at(0), rail_at(1)], read)
+            .feet_sides(t, [rail_at(0), rail_at(1)], read, contact)
             .map_err(|cause| GeomError::Station {
                 edge: self.edge(),
                 cause,
