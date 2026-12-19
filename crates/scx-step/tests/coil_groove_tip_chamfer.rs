@@ -59,7 +59,12 @@ fn assert_clean(b: &Brep, what: &str) {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let found = scx_check::check(b, &mut cx, Scope::Full).unwrap();
-    assert!(found.is_clean(), "{what}: {:?}", found.list);
+    assert!(
+        found.is_clean(),
+        "{what}: {:?} undecided {:?}",
+        found.list,
+        found.undecided
+    );
     assert_eq!(found.class, Class::Solid, "{what}");
 }
 
