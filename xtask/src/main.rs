@@ -182,6 +182,9 @@ enum Role {
     /// any library and on the `[lab-external]` crates as normal dependencies, and on a test
     /// kit for its tests; nothing depends on it; never published.
     Lab,
+    /// The case lab's solidcore comparison (PF5730): what a lab crate may depend on and the
+    /// pinned solidcore; nothing depends on it; never published.
+    LabPin,
     Tool,
 }
 
@@ -297,13 +300,14 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
             "testkit" => Role::Testkit,
             "bench" => Role::Bench,
             "lab" => Role::Lab,
+            "lab-pin" => Role::LabPin,
             "tool" => Role::Tool,
             "external" | "bench-external" | "difftest-external" | "tool-external"
             | "lab-external" => {
                 if PINNED.contains(&line) {
                     return Err(format!(
                         "layers.txt: [{section}] may not name {line} \
-                         (only the difftest and bench crates use it)"
+                         (only the difftest, bench and lab-pin crates use it)"
                     ));
                 }
                 match section.as_str() {
@@ -597,12 +601,12 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
             let _ = writeln!(errors, "{name} is not listed in layers.txt");
             continue;
         };
-        if matches!(role, Role::Testkit | Role::Bench | Role::Lab)
+        if matches!(role, Role::Testkit | Role::Bench | Role::Lab | Role::LabPin)
             && manifest.publish.as_deref() != Some("false")
         {
             let what = match role {
                 Role::Testkit => "a test kit",
-                Role::Lab => "a lab crate",
+                Role::Lab | Role::LabPin => "a lab crate",
                 _ => "a bench crate",
             };
             let _ = writeln!(
@@ -638,25 +642,26 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                     (Role::Library(me), Some(Role::Library(it))) => it < me,
                     // The lab's viewer is built on the lab's library (PF5698).
                     (
-                        Role::Difftest | Role::Testkit | Role::Bench | Role::Lab,
+                        Role::Difftest | Role::Testkit | Role::Bench | Role::Lab | Role::LabPin,
                         Some(Role::Library(_)),
                     )
-                    | (Role::Lab, Some(Role::Lab)) => true,
+                    | (Role::Lab | Role::LabPin, Some(Role::Lab)) => true,
                     (
-                        Role::Library(_) | Role::Difftest | Role::Bench | Role::Lab,
+                        Role::Library(_) | Role::Difftest | Role::Bench | Role::Lab | Role::LabPin,
                         Some(Role::Testkit),
                     ) => *kind == Kind::Dev,
                     _ => false,
                 }
             } else if PINNED.contains(&dep.as_str()) {
-                matches!(role, Role::Difftest | Role::Bench) && !PIN_FREE.contains(&name)
+                matches!(role, Role::Difftest | Role::Bench | Role::LabPin)
+                    && !PIN_FREE.contains(&name)
             } else if layers.external.iter().any(|e| e == dep) {
                 true
             } else if role == Role::Tool {
                 *kind == Kind::Normal && layers.tool_external.iter().any(|e| e == dep)
             } else if role == Role::Difftest {
                 *kind == Kind::Dev && layers.difftest_external.iter().any(|e| e == dep)
-            } else if role == Role::Lab {
+            } else if matches!(role, Role::Lab | Role::LabPin) {
                 *kind == Kind::Normal && layers.lab_external.iter().any(|e| e == dep)
             } else {
                 role == Role::Bench
@@ -671,7 +676,7 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                 } else if PINNED.contains(&dep.as_str()) && PIN_FREE.contains(&name) {
                     " (it builds without the pin: only scx-pin-record links the pinned solidcore)"
                 } else if PINNED.contains(&dep.as_str()) {
-                    " (only the difftest and bench crates may use the pinned solidcore)"
+                    " (only the difftest, bench and lab-pin crates may use the pinned solidcore)"
                 } else if layers.bench_external.iter().any(|e| e == dep) {
                     " (a [bench-external] crate is a dev-dependency of a bench crate only)"
                 } else if layers.difftest_external.iter().any(|e| e == dep) {
@@ -2003,6 +2008,42 @@ mod tests {
             e.contains("y may not depend on rhai (a [lab-external] crate is a normal"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn the_lab_pin_crate_alone_of_the_lab_links_the_pin() {
+        let l = parse_layers(&format!(
+            "{LAYERS}[lab]\nx\n[lab-pin]\nz\n[lab-external]\nrhai\n"
+        ))
+        .unwrap();
+        // Allowed: the lab-pin crate on a library, a lab crate and the pin.
+        let good = crates(&[
+            ("a", &[]),
+            ("b", &["a"]),
+            ("d", &[]),
+            ("k", &[]),
+            ("m", &[]),
+            ("t", &[]),
+            ("x", &["b"]),
+            ("z", &["x", "b", "solidcore", "solidcore-ops"]),
+        ]);
+        assert_eq!(check_layers(&l, &good), "");
+        // The breaking cases: a lab crate or a library on the lab-pin crate, the lab on the pin,
+        // and a lab-pin crate its manifest would let be published.
+        let mut bad = crates(&[
+            ("a", &["dev:z"]),
+            ("k", &[]),
+            ("x", &["z", "solidcore"]),
+            ("z", &["x"]),
+        ]);
+        if let Some(m) = bad.iter_mut().find(|m| m.name.as_deref() == Some("z")) {
+            m.publish = None;
+        }
+        let e = check_layers(&l, &bad);
+        assert!(e.contains("a may not depend on z\n"), "{e}");
+        assert!(e.contains("x may not depend on z\n"), "{e}");
+        assert!(e.contains("x may not depend on solidcore"), "{e}");
+        assert!(e.contains("z is a lab crate: its manifest must say"), "{e}");
     }
 
     #[test]
