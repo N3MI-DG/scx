@@ -81,9 +81,9 @@ fn steiner(t: f64) -> f64 {
     a * t - m * t * t + 4.0 / 3.0 * std::f64::consts::PI * t * t * t
 }
 
-/// The shell `body` of `by` mm checks Full a solid with no finding. What the check leaves
-/// undecided is at most the twelve seams of the inner skin, each once: the intersector's
-/// refusal across a pair of inner faces sharing one of the twelve near-tangent edges (0.1
+/// The shell `body` of `by` mm checks Full a solid with no finding (so not `is_clean()`, which
+/// requires no undecided either). What the check leaves undecided is at most the twelve seams
+/// of the inner skin, each once: the intersector's refusal across a pair of inner faces sharing one of the twelve near-tangent edges (0.1
 /// degrees), a checker limit (row PF5785), `Untraced` (2 and 3 mm) or, at the star corners,
 /// a degenerate form (`Singular`, 5 and 6.825 mm). Main's 2 mm shell (before row PF5741)
 /// leaves the same twelve; the input none. The set may shrink.
@@ -129,8 +129,11 @@ fn checks_clean_but_the_inner_seams(body: &Brep, by: f64) {
     assert!(pairs.len() == n && n <= 12, "{by}: {:?}", r.undecided);
 }
 
-/// The shell of `by` mm is a solid, Full clean (no finding; undecided only across its own
-/// near-tangent edges), of the volume `steiner` gives; returns the volume.
+/// The shell of `by` mm is a solid with no finding at Full, of the volume `steiner` gives;
+/// returns the volume. It is not "Full clean": `Findings::is_clean()` needs no undecided pair
+/// and the check leaves some, only across the shell's own near-tangent inner seams (the named
+/// expectation of [`checks_clean_but_the_inner_seams`], row PF5785); the independent volume
+/// check below carries the rest.
 fn builds_on_the_cubic(by: f64) -> f64 {
     let body = shelled(-by).unwrap();
     checks_clean_but_the_inner_seams(&body, by);
