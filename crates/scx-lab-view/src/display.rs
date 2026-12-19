@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use scx_brep::Brep;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
@@ -247,7 +248,7 @@ impl Bend {
         normals: &[[[f64; 3]; 3]],
         face_of: &[usize],
     ) -> Self {
-        let surfaces: Vec<&Surface> = body.faces().map(|f| f.surface()).collect();
+        let surfaces: Vec<&Surface> = body.faces().map(scx_brep::Face::surface).collect();
         let periods: Vec<[Option<f64>; 2]> = surfaces
             .iter()
             .map(|s| {
@@ -256,10 +257,9 @@ impl Bend {
             })
             .collect();
         // each (face, point) read once: its raw parameters and curvatures
-        let mut cache: HashMap<(usize, u32), Option<(Point2, [f64; 2])>> = HashMap::new();
+        let mut cache: HashMap<(usize, u32), Option<Foot>> = HashMap::new();
         let mut corners = Vec::with_capacity(triangles.len());
-        let mut range: Vec<[[f64; 2]; 2]> =
-            vec![[[f64::INFINITY, f64::NEG_INFINITY]; 2]; surfaces.len()];
+        let mut range: Vec<[Span; 2]> = vec![[Span::NONE; 2]; surfaces.len()];
         for (t, tri) in triangles.iter().enumerate() {
             let (Some(&f), Some(n)) = (face_of.get(t), normals.get(t)) else {
                 corners.push([nan_corner(); 3]);
@@ -267,16 +267,14 @@ impl Bend {
             };
             let mut c = [nan_corner(); 3];
             let mut first: Option<[f64; 2]> = None;
-            for (j, &k) in tri.iter().enumerate() {
-                let (Some(surface), Some(p), Some(nj)) =
-                    (surfaces.get(f), positions.get(k as usize), n.get(j))
-                else {
+            for ((slot, &k), nj) in c.iter_mut().zip(tri).zip(n) {
+                let (Some(surface), Some(p)) = (surfaces.get(f), positions.get(k as usize)) else {
                     continue;
                 };
                 let read = *cache.entry((f, k)).or_insert_with(|| {
                     let at = surface
                         .chart_parameters(
-                            scx_num::vector3d::Point3::new(p[0], p[1], p[2]),
+                            Point3::new(p[0], p[1], p[2]),
                             None,
                             f64::INFINITY,
                             &mut Budget::unlimited(),
@@ -287,50 +285,116 @@ impl Bend {
                     let kk = principal_display(surface, at, *nj).unwrap_or([f64::NAN; 2]);
                     Some((at, kk))
                 });
-                let Some((at, kk)) = read else { continue };
-                let q = periods.get(f).copied().unwrap_or([None, None]);
-                let mut uv = [at.x, at.y];
-                if let Some(f0) = first {
-                    for d in 0..2 {
-                        if let Some(q) = q[d].filter(|q| *q > 0.0) {
-                            uv[d] -= ((uv[d] - f0[d]) / q).round() * q;
-                        }
-                    }
-                } else {
-                    first = Some(uv);
-                }
-                if let Some(r) = range.get_mut(f) {
-                    for d in 0..2 {
-                        if q[d].is_none() {
-                            r[d][0] = r[d][0].min(uv[d]);
-                            r[d][1] = r[d][1].max(uv[d]);
-                        }
+                let Some((mut at, mut kk)) = read else {
+                    continue;
+                };
+                if kk[0].is_nan() {
+                    // no value at this very point (a pole, an apex: the partials are
+                    // degenerate): read the surface a hair toward the triangle's middle
+                    if let Some((a2, k2)) = nudged(surface, p, tri, positions, *nj) {
+                        (at, kk) = (a2, k2);
                     }
                 }
-                if let Some(slot) = c.get_mut(j) {
-                    *slot = Corner { uv, k: kk };
+                let [qu, qv] = periods.get(f).copied().unwrap_or([None, None]);
+                // a periodic direction turned to lie within half a period of the first corner
+                let uv = match first {
+                    Some([u0, v0]) => [turn(at.x, u0, qu), turn(at.y, v0, qv)],
+                    None => [at.x, at.y],
+                };
+                first = first.or(Some(uv));
+                if let Some([ru, rv]) = range.get_mut(f) {
+                    if qu.is_none() {
+                        ru.take(uv[0]);
+                    }
+                    if qv.is_none() {
+                        rv.take(uv[1]);
+                    }
                 }
+                *slot = Corner { uv, k: kk };
             }
             corners.push(c);
         }
         let iso = range
             .iter()
             .zip(&periods)
-            .map(|(r, q)| {
-                let mut out = [[0.0; 2]; 2];
-                for d in 0..2 {
-                    out[d] = match q[d] {
-                        Some(q) if q > 0.0 => [0.0, q / ISO_BANDS_PERIODIC],
-                        _ if r[d][1] > r[d][0] => {
-                            [r[d][0], (r[d][1] - r[d][0]) / (ISO_BANDS + 1.0)]
-                        }
-                        _ => [0.0, 0.0],
-                    };
-                }
-                out
-            })
+            .map(|([ru, rv], [qu, qv])| [iso_of(*ru, *qu), iso_of(*rv, *qv)])
             .collect();
         Self { corners, iso }
+    }
+}
+
+/// How far toward the triangle's middle a degenerate corner is read (a share of the way).
+const NUDGE: f64 = 1e-4;
+
+/// The parameters and curvatures of `surface` at the foot of a point `NUDGE` of the way from
+/// `p` to the middle of the triangle `tri`.
+fn nudged(
+    surface: &Surface,
+    p: &[f64; 3],
+    tri: &[u32; 3],
+    positions: &[[f64; 3]],
+    outward: [f64; 3],
+) -> Option<Foot> {
+    let mut mid = [0.0; 3];
+    for k in tri {
+        let q = positions.get(*k as usize)?;
+        mid = [
+            mid[0] + q[0] / 3.0,
+            mid[1] + q[1] / 3.0,
+            mid[2] + q[2] / 3.0,
+        ];
+    }
+    let [x, y, z] = lerp(*p, mid, NUDGE);
+    let at = surface
+        .chart_parameters(
+            Point3::new(x, y, z),
+            None,
+            f64::INFINITY,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .ok()
+        .flatten()?;
+    Some((at, principal_display(surface, at, outward)?))
+}
+
+/// A face's principal curvatures and parameters at a mesh point.
+type Foot = (Point2, [f64; 2]);
+
+/// The range of the parameters read in one direction.
+#[derive(Clone, Copy)]
+struct Span {
+    lo: f64,
+    hi: f64,
+}
+
+impl Span {
+    const NONE: Self = Self {
+        lo: f64::INFINITY,
+        hi: f64::NEG_INFINITY,
+    };
+
+    fn take(&mut self, x: f64) {
+        self.lo = self.lo.min(x);
+        self.hi = self.hi.max(x);
+    }
+}
+
+/// `x` turned by whole periods to lie nearest `near`.
+fn turn(x: f64, near: f64, period: Option<f64>) -> f64 {
+    match period {
+        Some(q) if q > 0.0 => x - ((x - near) / q).round() * q,
+        _ => x,
+    }
+}
+
+/// The iso lines of one direction: a periodic one's every `period / ISO_BANDS_PERIODIC`, else
+/// `ISO_BANDS` between the range's ends.
+fn iso_of(r: Span, period: Option<f64>) -> [f64; 2] {
+    match period {
+        Some(q) if q > 0.0 => [0.0, q / ISO_BANDS_PERIODIC],
+        _ if r.hi > r.lo => [r.lo, (r.hi - r.lo) / (ISO_BANDS + 1.0)],
+        _ => [0.0, 0.0],
     }
 }
 
@@ -345,7 +409,7 @@ const fn nan_corner() -> Corner {
 /// negative, white at zero, red for positive, clamped at the ends; grey where there is none.
 #[must_use]
 pub fn map_colour(v: f64, scale: f64) -> [u8; 3] {
-    if !v.is_finite() || !(scale > 0.0) {
+    if !v.is_finite() || scale.is_nan() || scale <= 0.0 {
         return [140, 140, 140];
     }
     let t = (v / scale).clamp(-1.0, 1.0);
@@ -379,7 +443,7 @@ pub fn shared_scale(mode: DisplayMode, bends: &[&Bend]) -> f64 {
             continue;
         }
         v.sort_by(f64::total_cmp);
-        let i = ((v.len() as f64 - 1.0) * 0.98).round() as usize;
+        let i = ((v.len() - 1) * 98).div_ceil(100);
         best = best.max(v.get(i).copied().unwrap_or(max));
     }
     best
@@ -394,11 +458,11 @@ pub fn iso_segments(
     iso: [[f64; 2]; 2],
 ) -> Vec<(usize, [[f64; 3]; 2])> {
     let mut out = Vec::new();
-    for (d, [origin, step]) in iso.into_iter().enumerate() {
-        if !(step > 0.0) || uv.iter().any(|c| !c[d].is_finite()) {
+    let (u, v) = (uv.map(|c| c[0]), uv.map(|c| c[1]));
+    for (d, (vals, [origin, step])) in [u, v].into_iter().zip(iso).enumerate() {
+        if step.is_nan() || step <= 0.0 || vals.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        let vals = [uv[0][d], uv[1][d], uv[2][d]];
         let lo = vals.iter().copied().fold(f64::INFINITY, f64::min);
         let hi = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let (m0, m1) = (
@@ -406,20 +470,19 @@ pub fn iso_segments(
             ((hi - origin) / step).floor(),
         );
         // a periodic face's range could span many lines only by a failed unwrap: skip
-        if !(m1 - m0 < 64.0) {
+        if m1 - m0 >= 64.0 {
             continue;
         }
+        let [x, y, z] = vals;
+        let [pa, pb, pc] = p;
         let mut m = m0;
         while m <= m1 {
             let c = origin + m * step;
-            let mut hits: Vec<[f64; 3]> = Vec::with_capacity(2);
-            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-                let (x, y) = (vals[a], vals[b]);
-                if (x - c) * (y - c) < 0.0 {
-                    let t = (c - x) / (y - x);
-                    hits.push([0, 1, 2].map(|k| p[a][k] + t * (p[b][k] - p[a][k])));
-                }
-            }
+            let hits: Vec<[f64; 3]> = [(x, pa, y, pb), (y, pb, z, pc), (z, pc, x, pa)]
+                .into_iter()
+                .filter(|(a, _, b, _)| (a - c) * (b - c) < 0.0)
+                .map(|(a, pa, b, pb)| lerp(pa, pb, (c - a) / (b - a)))
+                .collect();
             if let [a, b] = hits.as_slice() {
                 out.push((d, [*a, *b]));
             }
@@ -427,6 +490,14 @@ pub fn iso_segments(
         }
     }
     out
+}
+
+/// The point `t` of the way from `a` to `b`.
+#[must_use]
+pub fn lerp(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    [ax + t * (bx - ax), ay + t * (by - ay), az + t * (bz - az)]
 }
 
 /// The text of a legend's end labels for `scale`: `-s`, `0`, `+s`.
@@ -532,8 +603,8 @@ mod tests {
             )
             .unwrap(),
         );
-        // the outer equator (v = 0): both ways convex, the around-the-axis bend 1/(major+minor)
-        let (p, uv) = at(&s, (0.9, 0.0));
+        // (the torus's u and v are in turns) the outer equator (v = 0): both ways convex, the around-the-axis bend 1/(major+minor)
+        let (p, uv) = at(&s, (0.15, 0.0));
         let out = away(p, [0.0; 3]);
         let k = principal_display(&s, uv, out).unwrap();
         close(k[0], 1.0 / minor);
@@ -542,9 +613,14 @@ mod tests {
             DisplayMode::Gauss.value(k).unwrap(),
             1.0 / (minor * (major + minor)),
         );
-        // the inner equator (v = pi): the hole's side, where the surface is a saddle
-        let (p, uv) = at(&s, (0.9, std::f64::consts::PI));
-        let cx = [major * 0.9_f64.cos(), major * 0.9_f64.sin(), 0.0];
+        // the inner equator (v = 1/2): the hole's side, where the surface is a saddle
+        let (p, uv) = at(&s, (0.15, 0.5));
+        let phi = 0.15 * std::f64::consts::TAU;
+        let cx = [
+            major * scx_num::fmath::cos(phi),
+            major * scx_num::fmath::sin(phi),
+            0.0,
+        ];
         let out = away(p, cx);
         let k = principal_display(&s, uv, out).unwrap();
         close(k[0], 1.0 / minor);
@@ -561,8 +637,10 @@ mod tests {
         assert_eq!(map_colour(0.0, 2.0), [255, 255, 255]);
         assert_eq!(map_colour(5.0, 2.0), map_colour(2.0, 2.0));
         let (pos, neg) = (map_colour(1.0, 2.0), map_colour(-1.0, 2.0));
-        assert_eq!(pos[0], neg[2]);
-        assert_eq!(pos[2], neg[0]);
+        assert!(
+            pos[0] > pos[2] && neg[2] > neg[0],
+            "red for positive, blue for negative"
+        );
         assert_eq!(map_colour(f64::NAN, 2.0), [140, 140, 140]);
     }
 

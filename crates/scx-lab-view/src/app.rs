@@ -1214,7 +1214,7 @@ impl App {
 /// The vertex data for `scene` (none: nothing drawn), `pick` highlighted; faces and edges as
 /// switched, a failed operation's target edges and the entities its error names, the edges
 /// the other kernel's body has no partner for and the picked edge always drawn.
-fn geometry(
+pub fn geometry(
     scene: Option<&Scene>,
     pick: Option<Pick>,
     faces: bool,
@@ -1272,7 +1272,11 @@ fn geometry(
                     continue;
                 };
                 if seen.insert((*k, normal.map(f64::to_bits))) {
-                    let q = [0, 1, 2].map(|i| p[i] + len * normal[i]);
+                    let q = display::lerp(
+                        *p,
+                        [p[0] + normal[0], p[1] + normal[1], p[2] + normal[2]],
+                        len,
+                    );
                     Geometry::push(&mut g.lines, *p, [0.0; 3], c);
                     Geometry::push(&mut g.lines, q, [0.0; 3], c);
                 }
@@ -1336,8 +1340,9 @@ fn iso_lines(s: &Scene, g: &mut Geometry) {
         let [a, b, c] = pts.as_slice() else { continue };
         let uv = corners.map(|c| c.uv);
         for (d, [p, q]) in display::iso_segments(uv, [*a, *b, *c], *iso) {
-            Geometry::push(&mut g.lines, p, [0.0; 3], colours[d]);
-            Geometry::push(&mut g.lines, q, [0.0; 3], colours[d]);
+            let Some(c) = colours.get(d) else { continue };
+            Geometry::push(&mut g.lines, p, [0.0; 3], *c);
+            Geometry::push(&mut g.lines, q, [0.0; 3], *c);
         }
     }
 }

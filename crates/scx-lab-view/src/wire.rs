@@ -454,12 +454,13 @@ pub fn shown_of(text: &str) -> Option<ShownWire> {
                     .as_chunks::<12>()
                     .0
                     .iter()
-                    .map(|t| {
-                        let c = |i: usize| crate::display::Corner {
-                            uv: [t[4 * i], t[4 * i + 1]],
-                            k: [t[4 * i + 2], t[4 * i + 3]],
-                        };
-                        [c(0), c(1), c(2)]
+                    .map(|&[u0, v0, a0, b0, u1, v1, a1, b1, u2, v2, a2, b2]| {
+                        let c = |uv, k| crate::display::Corner { uv, k };
+                        [
+                            c([u0, v0], [a0, b0]),
+                            c([u1, v1], [a1, b1]),
+                            c([u2, v2], [a2, b2]),
+                        ]
                     })
                     .collect();
             }
