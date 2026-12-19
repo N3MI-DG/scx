@@ -1557,7 +1557,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `step_import` and `measure`, release): 54.4542726622 (`52 pi / 3`, the cap), area 113.0968, with the warnings "1 slits of no area left out of the faces they lie in", "1 faces turned over" and "solid turned outward". It drops the seam loop as a slit (one this face alone uses, not the outer bound), which leaves the face bounded by the circle alone, and the side is then chosen from the loop's sense, the cap's.
 - scx: builds the truth, Full clean: the loop is a slit touching no other loop, so the seam pass completes the face along it. A seam loop whose two ends lie on two other loops (a cylinder's seam beside its rims) is spliced into them as the face's seam (PF3779); there scx and the pin agree (785.398).
 - Evidence: research 88, "step-import-3 slice 1 as built".
-- Seen: pin ba1011fe0d.
+- Seen: pin ba1011fe0d. Fixed in the pin by #34295 (`mark_seam_outer`, seen at bbb1e5b47b): a slit from pole to pole along a meridian clear of the other loops is made the outer bound and kept. scx ports that test (row PF5714, `seam_slit_outer`).
 
 ### `part21-grammar-accepted-or-garbled`
 
