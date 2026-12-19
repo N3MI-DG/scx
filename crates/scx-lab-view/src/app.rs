@@ -11,7 +11,6 @@ use scx_lab::run::{ModeReport, Scope};
 use scx_lab::{Mode, Point, Value, load};
 
 use crate::camera::Camera;
-use crate::cases;
 use crate::job::{Done, Request, Runner, Shown};
 use crate::pin::{Pairing, PinDone, PinRunner, Side};
 use crate::render::{self, Geometry};
@@ -63,14 +62,14 @@ struct Remote {
 
 /// A connection's end: the server, and its cases or why there are none.
 #[cfg(not(target_arch = "wasm32"))]
-type Connected = (String, Result<Vec<(&'static str, &'static str)>, String>);
+type Connected = (String, Result<Vec<crate::Offered>, String>);
 
 /// The viewer.
 #[allow(clippy::struct_excessive_bools)] // independent switches of the view
 pub struct App {
     /// The cases offered, by name: the bundled ones (natively with a cases folder's), or
     /// the ones of the server connected to.
-    list: Vec<(&'static str, &'static str)>,
+    list: Vec<crate::Offered>,
     #[cfg(not(target_arch = "wasm32"))]
     remote: Remote,
     case: usize,
@@ -130,7 +129,7 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let pin_ctx = cc.egui_ctx.clone();
         let mut app = Self {
-            list: cases().to_vec(),
+            list: crate::offered(),
             #[cfg(not(target_arch = "wasm32"))]
             remote: Remote {
                 text: crate::server::default_server().unwrap_or_default(),
@@ -170,7 +169,7 @@ impl App {
         let (case, point, mode) = crate::link::read();
         app.choose(
             case.as_deref()
-                .and_then(|n| app.list.iter().position(|(c, _)| *c == n))
+                .and_then(|n| app.list.iter().position(|(c, _)| **c == *n))
                 .unwrap_or(0),
         );
         for (k, v) in point {
@@ -201,8 +200,8 @@ impl App {
     fn choose(&mut self, i: usize) {
         self.case = i;
         self.fit = true;
-        let source = self.list.get(i).map_or("", |c| c.1);
-        match load(source, &Point::new()) {
+        let source = self.list.get(i).map(|c| c.1.clone());
+        match load(source.as_deref().unwrap_or(""), &Point::new()) {
             Ok(c) => {
                 self.point = defaults(&c.params);
                 self.params = c.params;
@@ -221,7 +220,10 @@ impl App {
         Request {
             seq: self.seq,
             case: self.case,
-            source: self.list.get(self.case).map_or("", |c| c.1),
+            source: self
+                .list
+                .get(self.case)
+                .map_or_else(|| "".into(), |c| c.1.clone()),
             point: self.point.clone(),
             mode: self.mode,
         }
@@ -276,7 +278,7 @@ impl App {
         self.mark_scx();
         self.upload();
         crate::link::write(
-            self.list.get(self.case).map_or("", |c| c.0),
+            self.list.get(self.case).map_or("", |c| &*c.0),
             &self.point,
             self.mode,
         );
@@ -287,9 +289,13 @@ impl App {
         if !self.beside {
             return;
         }
-        let (name, source) = self.list.get(self.case).copied().unwrap_or(("", ""));
+        let (name, source) = self
+            .list
+            .get(self.case)
+            .cloned()
+            .unwrap_or_else(|| ("".into(), "".into()));
         let ask = self.pairing.ask(self.seq);
-        self.pins.ask(ask, name, source, &self.point, self.mode);
+        self.pins.ask(ask, &name, &source, &self.point, self.mode);
     }
 
     /// The comparison to show: the newest request's, once its body is on screen too.
@@ -405,8 +411,8 @@ impl App {
     /// Offers `list` as the cases (a server's, or the local ones), keeping the case shown
     /// where the new list has one of its name.
     #[cfg(not(target_arch = "wasm32"))]
-    fn offer(&mut self, list: Vec<(&'static str, &'static str)>) {
-        let name = self.list.get(self.case).map(|c| c.0);
+    fn offer(&mut self, list: Vec<crate::Offered>) {
+        let name = self.list.get(self.case).map(|c| c.0.clone());
         self.list = list;
         let i = name
             .and_then(|n| self.list.iter().position(|(c, _)| *c == n))
@@ -461,7 +467,7 @@ impl App {
                 if self.remote.connected.is_some() && ui.button("Built-in cases").clicked() {
                     crate::server::set_connected(None);
                     self.remote.connected = None;
-                    self.offer(cases().to_vec());
+                    self.offer(crate::offered());
                 }
             }
         });
@@ -482,10 +488,10 @@ impl App {
         self.server_box(ui);
         let mut choose = None;
         egui::ComboBox::from_label("case")
-            .selected_text(self.list.get(self.case).map_or("", |c| c.0))
+            .selected_text(self.list.get(self.case).map_or("", |c| &*c.0))
             .show_ui(ui, |ui| {
                 for (i, (name, _)) in self.list.iter().enumerate() {
-                    if ui.selectable_label(i == self.case, *name).clicked() {
+                    if ui.selectable_label(i == self.case, &**name).clicked() {
                         choose = Some(i);
                     }
                 }
@@ -713,12 +719,14 @@ impl App {
         }
         let Some(s) = self.side() else { return };
         let differ = Color32::from_rgb(200, 60, 0);
+        // the scope with the standing, so it stays in sight above a long table (zzHG)
         ui.label(format!(
-            "standing: {}{}",
+            "standing: {}{} ({})",
             s.standing,
             s.verdict
                 .as_ref()
-                .map_or_else(String::new, |v| format!(", bodies {v}"))
+                .map_or_else(String::new, |v| format!(", bodies {v}")),
+            s.scope()
         ));
         if let Some(e) = &s.edges {
             ui.label(format!("edges paired: {e}"));

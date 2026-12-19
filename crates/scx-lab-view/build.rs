@@ -1,6 +1,9 @@
 // Written for solidcorex. Apache-2.0.
-//! Bundles the lab's case scripts (`crates/scx-lab/cases/*.rhai`) into the viewer, sorted by
-//! name, so a new case appears in the picker without a change here.
+//! Bundles the lab's published case scripts into the viewer: the cases named in
+//! `crates/scx-lab/cases/published.txt` (the list the lab server publishes and compares), in
+//! its order. A case file not named there is never built in. Each named file must be a
+//! regular file (never a link) of at most 1 MiB, its name plain and at most 64 long, at most
+//! 64 cases.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -9,22 +12,32 @@ use std::{env, fs};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let here = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let dir = here.join("../scx-lab/cases");
-    println!("cargo::rerun-if-changed={}", dir.display());
-    let mut cases = Vec::new();
-    for entry in fs::read_dir(&dir)? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "rhai") {
-            let name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .ok_or("a case file's name is not text")?
-                .to_string();
-            println!("cargo::rerun-if-changed={}", path.display());
-            cases.push((name, fs::canonicalize(&path)?));
+    let list = dir.join("published.txt");
+    println!("cargo::rerun-if-changed={}", list.display());
+    let mut cases: Vec<(String, PathBuf)> = Vec::new();
+    for line in fs::read_to_string(&list)?.lines() {
+        let name = line.trim();
+        if name.is_empty() || name.starts_with('#') {
+            continue;
         }
+        let plain =
+            name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !plain || cases.iter().any(|(n, _)| n == name) {
+            return Err(format!("published.txt: {name:?} is not a plain name, once").into());
+        }
+        let path = dir.join(format!("{name}.rhai"));
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.file_type().is_file() || meta.len() > 1 << 20 {
+            return Err(format!("{name}.rhai: not a regular file of at most 1 MiB").into());
+        }
+        println!("cargo::rerun-if-changed={}", path.display());
+        cases.push((name.to_string(), fs::canonicalize(&path)?));
     }
-    cases.sort();
-    let mut out = String::from("/// The bundled cases: file name and script, by name.\n");
+    if cases.is_empty() || cases.len() > 64 {
+        return Err("published.txt: from 1 to 64 cases".into());
+    }
+    let mut out =
+        String::from("/// The bundled cases: name and script, as published.txt lists them.\n");
     out.push_str("pub const CASES: &[(&str, &str)] = &[\n");
     for (name, path) in &cases {
         writeln!(

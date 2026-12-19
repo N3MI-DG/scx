@@ -16,12 +16,25 @@ pub const ROOT: &str = "api/v1";
 /// The largest case script taken from a server.
 const MOST: usize = 1 << 20;
 
-/// Whether `name` may name a case: letters, digits and underscores (it is also a file name on
-/// the server and a part of an address).
+/// The most cases taken from a server, and the most bytes of script in all (the server
+/// holds its list to the same: lab-view-server.py's `CASES_MOST` and `CASES_BYTES`).
+const CASES_MOST: usize = 64;
+const CASES_BYTES: usize = 4 << 20;
+
+/// The largest answer read from a server's `version` or `cases` (the scripts' text escaped
+/// in JSON, at most six bytes for one); a larger one is cut off and refused.
+#[cfg(not(target_arch = "wasm32"))]
+const TRANSFER_MOST: u64 = 32 << 20;
+
+/// The longest case name (the server's too).
+const NAME_MOST: usize = 64;
+
+/// Whether `name` may name a case: letters, digits and underscores, at most 64 (it is also a
+/// file name on the server and a part of an address).
 #[must_use]
 pub fn case_name_ok(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 100
+        && name.len() <= NAME_MOST
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
@@ -42,25 +55,56 @@ pub fn version_of(body: &str) -> Result<(), String> {
     }
 }
 
-/// The cases of the server's `cases` answer, by name, in its order.
+/// The cases of the server's `cases` answer, by name, in its order. The answer is taken
+/// whole or not at all (a viewer keeps the cases it has): this API's version, a list of at
+/// most 64 cases and 4 MiB of script, each with a plain name (once), its script and that
+/// script's mark ([`crate::pin::script_mark`], which the server checks each comparison's
+/// script by).
 ///
 /// # Errors
 ///
-/// Where the answer is not a list of named scripts.
+/// Where the answer is not such a list, naming what is wrong with it.
 pub fn cases_of(body: &str) -> Result<Vec<(String, String)>, String> {
     let j =
         Json::parse(body.trim()).map_err(|_| "the server's case list is not JSON".to_string())?;
-    let list = j
-        .get("cases")
-        .ok_or("the server's answer has no case list")?;
-    let mut out = Vec::new();
-    for c in list.items() {
-        let name = c.get("name").and_then(Json::text).unwrap_or_default();
-        let script = c.get("script").and_then(Json::text).unwrap_or_default();
-        if !case_name_ok(name) || script.len() > MOST {
+    match j.get("api").and_then(Json::num) {
+        Some(v) if v == API as f64 => {}
+        _ => {
             return Err(format!(
-                "the server sent a case this viewer refuses: {name:?}"
+                "the server's case list is not case lab API {API}'s"
             ));
+        }
+    }
+    let Some(list @ Json::Arr(_)) = j.get("cases") else {
+        return Err("the server's answer has no case list".to_string());
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut bytes = 0;
+    for c in list.items() {
+        if out.len() == CASES_MOST {
+            return Err(format!("the server holds more than {CASES_MOST} cases"));
+        }
+        let name = c.get("name").and_then(Json::text).unwrap_or_default();
+        let refused =
+            |why: &str| format!("the server sent a case this viewer refuses: {name:?} ({why})");
+        if !case_name_ok(name) {
+            return Err(refused("not a plain name of at most 64"));
+        }
+        if out.iter().any(|(n, _)| n == name) {
+            return Err(refused("named twice"));
+        }
+        let Some(script) = c.get("script").and_then(Json::text) else {
+            return Err(refused("no script"));
+        };
+        if script.len() > MOST {
+            return Err(refused("its script is over 1 MiB"));
+        }
+        if c.get("mark").and_then(Json::text) != Some(crate::pin::script_mark(script).as_str()) {
+            return Err(refused("its mark is not its script's"));
+        }
+        bytes += script.len();
+        if bytes > CASES_BYTES {
+            return Err("the server's cases are over 4 MiB in all".to_string());
         }
         out.push((name.to_string(), script.to_string()));
     }
@@ -140,13 +184,17 @@ mod native {
         }
     }
 
-    /// curl for `url`: no local curl config (`-q`, first), the address as it is, the status
-    /// on a last line; on Windows without a console window of its own.
+    /// curl for `url`: no local curl config (`-q`, first), the address as it is, at most
+    /// `seconds` and an answer of at most `most` bytes (where the server says its size
+    /// first; the reader bounds it too), the status on a last line; on Windows without a
+    /// console window of its own.
     #[must_use]
-    pub fn curl(url: &str, seconds: u32) -> std::process::Command {
+    pub fn curl(url: &str, seconds: u32, most: u64) -> std::process::Command {
         let mut curl = std::process::Command::new("curl");
         curl.args(["-q", "--globoff", "-sS", "--max-time"])
             .arg(seconds.to_string())
+            .arg("--max-filesize")
+            .arg(most.to_string())
             .args(["-w", "\n%{http_code}", "--"])
             .arg(url);
         #[cfg(windows)]
@@ -158,39 +206,66 @@ mod native {
         curl
     }
 
-    /// `GET root/api/v1/path`: the body of a 200 answer.
+    /// `GET root/api/v1/path`: the body of a 200 answer, of at most [`super::TRANSFER_MOST`]
+    /// bytes (read up to one more and refused there, curl stopped).
     fn get(root: &str, path: &str) -> Result<String, String> {
-        let out = curl(&format!("{root}/{}/{path}", super::ROOT), 60)
-            .output()
+        use std::io::Read as _;
+        use std::process::Stdio;
+        let most = super::TRANSFER_MOST;
+        let mut child = curl(&format!("{root}/{}/{path}", super::ROOT), 60, most)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| format!("curl did not start: {e}"))?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        if !out.status.success() {
+        // curl's errors: the first 64 KiB kept, the rest read and dropped (never a full pipe)
+        let err = child.stderr.take().map(|mut e| {
+            std::thread::spawn(move || {
+                let mut kept = Vec::new();
+                let _ = (&mut e).take(1 << 16).read_to_end(&mut kept);
+                let _ = std::io::copy(&mut e, &mut std::io::sink());
+                kept
+            })
+        });
+        let mut out = Vec::new();
+        // the answer, its status line (`\n` and three digits) and one byte more
+        if let Some(o) = child.stdout.take() {
+            let _ = o.take(most + 5).read_to_end(&mut out);
+        }
+        let over = out.len() as u64 > most + 4;
+        if over {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(|e| format!("curl: {e}"))?;
+        let err = err.and_then(|t| t.join().ok()).unwrap_or_default();
+        if over {
             return Err(format!(
-                "curl exit {:?}: {}",
-                out.status.code(),
-                String::from_utf8_lossy(&out.stderr).trim()
+                "the server's {path} answer is over {} MiB: refused",
+                most >> 20
             ));
         }
-        super::http_body(&text).map(str::to_string)
+        if !status.success() {
+            return Err(format!(
+                "curl exit {:?}: {}",
+                status.code(),
+                String::from_utf8_lossy(&err).trim()
+            ));
+        }
+        super::http_body(&String::from_utf8_lossy(&out)).map(str::to_string)
     }
 
     /// Connects to the server at `root`: checks the API version it speaks and takes the cases
-    /// it holds (kept for the life of the program, as the bundled ones are).
+    /// it holds ([`super::cases_of`]: all of them or none).
     ///
     /// # Errors
     ///
-    /// Where the server does not answer, speaks another API version or sends no cases.
-    pub fn connect(root: &str) -> Result<Vec<(&'static str, &'static str)>, String> {
+    /// Where the server does not answer, speaks another API version or sends no case list
+    /// this viewer takes.
+    pub fn connect(root: &str) -> Result<Vec<crate::Offered>, String> {
         super::version_of(&get(root, "version")?)?;
         let cases = super::cases_of(&get(root, "cases")?)?;
         Ok(cases
             .into_iter()
-            .map(|(n, s)| {
-                (
-                    &*Box::leak(n.into_boxed_str()),
-                    &*Box::leak(s.into_boxed_str()),
-                )
-            })
+            .map(|(n, s)| (n.into(), s.into()))
             .collect())
     }
 }
@@ -210,21 +285,73 @@ mod tests {
         assert!(version_of("<html>").is_err());
     }
 
+    /// A case list of `(name, script, mark)`, at `api`.
+    fn listed(api: i64, cases: &[(&str, &str, &str)]) -> String {
+        let cases: Vec<Json> = cases
+            .iter()
+            .map(|&(n, s, m)| {
+                Json::obj()
+                    .with("name", n)
+                    .with("script", s)
+                    .with("mark", m)
+            })
+            .collect();
+        Json::obj()
+            .with("api", api)
+            .with("cases", Json::Arr(cases))
+            .line()
+    }
+
     #[test]
-    fn a_servers_cases_are_taken_by_name_and_odd_names_refused() {
-        let got = cases_of(
-            r#"{"api":1,"cases":[{"name":"box_case","script":"x\n"},{"name":"b2","script":""}]}"#,
-        );
+    fn a_servers_cases_are_taken_whole_or_not_at_all() {
+        use crate::pin::script_mark;
+        let (x, e) = (script_mark("x\n"), script_mark(""));
         assert_eq!(
-            got,
+            cases_of(&listed(1, &[("box_case", "x\n", &x), ("b2", "", &e)])),
             Ok(vec![
                 ("box_case".to_string(), "x\n".to_string()),
                 ("b2".to_string(), String::new())
             ])
         );
-        assert!(cases_of(r#"{"cases":[{"name":"../x","script":""}]}"#).is_err());
-        assert!(cases_of(r#"{"cases":[]}"#).is_err());
-        assert!(cases_of("{}").is_err());
+        // each refusal names its case; the list is refused whole
+        let refused = |l: &str, why: &str| {
+            let got = cases_of(l);
+            assert!(got.as_ref().is_err_and(|e| e.contains(why)), "{l}: {got:?}");
+        };
+        refused(&listed(1, &[("../x", "", &e)]), "plain name");
+        refused(&listed(1, &[(&"a".repeat(65), "", &e)]), "plain name");
+        assert!(cases_of(&listed(1, &[(&"a".repeat(64), "", &e)])).is_ok());
+        refused(&listed(1, &[("a", "", &e), ("a", "", &e)]), "named twice");
+        refused(&listed(1, &[("a", "x\n", &e)]), "mark");
+        refused(&listed(1, &[("a", "x\n", "")]), "mark");
+        refused(&listed(2, &[("a", "", &e)]), "API 1");
+        refused(
+            r#"{"api":1,"cases":[{"name":"a","mark":"0"}]}"#,
+            "no script",
+        );
+        refused(r#"{"api":1,"cases":{}}"#, "no case list");
+        refused(&listed(1, &[]), "no cases");
+        refused("{}", "API 1");
+        // at most 64 cases and 4 MiB of script in all
+        let many: Vec<String> = (0..65).map(|i| format!("c{i}")).collect();
+        let list: Vec<(&str, &str, &str)> =
+            many.iter().map(|n| (n.as_str(), "", e.as_str())).collect();
+        refused(&listed(1, &list), "more than 64");
+        assert!(cases_of(&listed(1, &list[..64])).is_ok());
+        let big = "x".repeat(1 << 20);
+        let m = script_mark(&big);
+        let five: Vec<String> = (0..5).map(|i| format!("b{i}")).collect();
+        let list: Vec<(&str, &str, &str)> = five
+            .iter()
+            .map(|n| (n.as_str(), big.as_str(), m.as_str()))
+            .collect();
+        refused(&listed(1, &list), "over 4 MiB");
+        assert!(cases_of(&listed(1, &list[..4])).is_ok());
+        let over = "x".repeat((1 << 20) + 1);
+        refused(
+            &listed(1, &[("a", &over, &script_mark(&over))]),
+            "over 1 MiB",
+        );
     }
 
     #[test]

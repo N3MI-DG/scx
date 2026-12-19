@@ -2,7 +2,7 @@
 //! The solidcore side (PF5719, Brett: the pin's result beside scx's): the case at the same
 //! point and mode built on the pinned solidcore by `scx-lab-pin` (PF5730), read from its JSON
 //! line, never by linking it. In the browser the page asks the site's server
-//! (`./pin?case=..`), which runs it on the host. Natively ([`Source`]) the viewer asks such a
+//! (`./api/v1/pin?case=..`), which runs it on the host. Natively ([`Source`]) the viewer asks such a
 //! server too (its versioned API, [`crate::server`]: the one connected to, else the
 //! default), through the system's `curl`, so no solidcore code ships with it; or, in a
 //! private build only, runs the program itself (`SCX_LAB_PIN`). Either way the answer is the
@@ -489,14 +489,17 @@ pub fn script_mark(source: &str) -> String {
 }
 
 /// The server's address, relative to its root, for the case `name` (script `source`) at
-/// `point` under `mode`. The server answers only for its own copy of the script (412
+/// `point` under `mode`: its versioned comparison route (`api/v1/pin`), the one whose answers
+/// are checked at Feature, as [`arguments`] asks (row PF5778; the server's unversioned `pin`,
+/// which pages and programs of earlier publishes ask, stays at Full, its answers never shared
+/// with this route's). The server answers only for its own copy of the script (412
 /// otherwise): a page left open across a publish never gets another script's comparison.
-/// The server asks scx's side at Feature, as [`arguments`] does (row PF5778); the reply
-/// names the scope ([`Side::check`]).
+/// The reply names the scope ([`Side::check`]).
 #[must_use]
 pub fn query(name: &str, source: &str, point: &Point, mode: Mode) -> String {
     let mut q = format!(
-        "pin?case={}&mode={}&src={}",
+        "{}/pin?case={}&mode={}&src={}",
+        crate::server::ROOT,
         enc(name),
         mode.name(),
         script_mark(source)
@@ -545,13 +548,13 @@ pub struct PinRunner {
 /// A comparison asked natively: the ask's number, the case's name and script, the point and
 /// the mode.
 #[cfg(not(target_arch = "wasm32"))]
-type Ask = (u64, String, &'static str, Point, Mode);
+type Ask = (u64, String, std::sync::Arc<str>, Point, Mode);
 
 /// Where the native viewer gets the solidcore side.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// A lab server's root (`https://host:port`), asked `GET pin?..` ([`query`]) through the
+    /// A lab server's root (`https://host:port`), asked `GET api/v1/pin?..` ([`query`]) through the
     /// system's `curl` (on Windows 10 and 11, `curl.exe` comes with the system).
     Server(String),
     /// `scx-lab-pin`, run here on a temporary copy of the case: for a private build beside a
@@ -578,12 +581,8 @@ fn run_native(
     use std::process::Command;
     match source().ok_or("no solidcore side: connect to a lab server")? {
         Source::Server(root) => {
-            let url = format!(
-                "{root}/{}/{}",
-                crate::server::ROOT,
-                query(&req.1, req.2, &req.3, req.4)
-            );
-            let curl = crate::server::curl(&url, 900);
+            let url = format!("{root}/{}", query(&req.1, &req.2, &req.3, req.4));
+            let curl = crate::server::curl(&url, 900, ANSWER_MOST);
             run_child(asks, req.0, curl, Answer::Http)
         }
         Source::Program(bin) => {
@@ -592,7 +591,7 @@ fn run_native(
                 std::process::id(),
                 req.0
             ));
-            std::fs::write(&file, req.2).map_err(|e| format!("case file: {e}"))?;
+            std::fs::write(&file, &*req.2).map_err(|e| format!("case file: {e}"))?;
             let mut run = Command::new(bin);
             run.arg("run").arg(&file).args(arguments(&req.3, req.4));
             // the script is removed however the run ends: done, superseded or not started
@@ -602,6 +601,10 @@ fn run_native(
         }
     }
 }
+
+/// The most of a comparison's answer read (both bodies' records with it).
+#[cfg(not(target_arch = "wasm32"))]
+const ANSWER_MOST: u64 = 256 << 20;
 
 /// How a child's output answers.
 #[cfg(not(target_arch = "wasm32"))]
@@ -649,13 +652,16 @@ fn run_child(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{what} did not start: {e}"))?;
+    // at most ANSWER_MOST of each kept (a longer answer is cut, and refused as no
+    // comparison); the rest is read and dropped, so the child never stalls on a full pipe
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
-            let mut s = String::new();
+            let mut kept = Vec::new();
             if let Some(mut p) = pipe {
-                let _ = p.read_to_string(&mut s);
+                let _ = (&mut p).take(ANSWER_MOST).read_to_end(&mut kept);
+                let _ = std::io::copy(&mut p, &mut std::io::sink());
             }
-            s
+            String::from_utf8_lossy(&kept).into_owned()
         })
     };
     let out = drain(
@@ -745,12 +751,19 @@ impl PinRunner {
 
     /// Asks for the comparison of the case `name` (script `source`) at `point` under `mode`,
     /// numbered `seq` (the ask's number from [`Pairing::ask`]).
-    pub fn ask(&self, seq: u64, name: &str, source: &'static str, point: &Point, mode: Mode) {
+    pub fn ask(
+        &self,
+        seq: u64,
+        name: &str,
+        source: &std::sync::Arc<str>,
+        point: &Point,
+        mode: Mode,
+    ) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = self
                 .asks
-                .send((seq, name.to_string(), source, point.clone(), mode));
+                .send((seq, name.to_string(), source.clone(), point.clone(), mode));
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -896,7 +909,7 @@ mod tests {
         assert_eq!(
             query("box_case", "x\r\n", &p, Mode::Prove),
             format!(
-                "pin?case=box_case&mode=prove&src={}&cross=a%20b&r=0.25",
+                "api/v1/pin?case=box_case&mode=prove&src={}&cross=a%20b&r=0.25",
                 script_mark("x\n")
             )
         );

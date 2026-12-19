@@ -20,6 +20,16 @@ pub mod wire;
 
 include!(concat!(env!("OUT_DIR"), "/cases.rs"));
 
+/// A case offered: its name and script, shared (a server's list is replaced on each connect,
+/// never kept for the life of the program).
+pub type Offered = (std::sync::Arc<str>, std::sync::Arc<str>);
+
+/// [`cases`] as cases offered.
+#[must_use]
+pub fn offered() -> Vec<Offered> {
+    cases().iter().map(|&(n, s)| (n.into(), s.into())).collect()
+}
+
 /// The largest case script read from a cases folder.
 #[cfg(not(target_arch = "wasm32"))]
 const MOST: u64 = 1 << 20;

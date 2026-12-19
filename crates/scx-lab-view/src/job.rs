@@ -26,7 +26,7 @@ pub struct Request {
     /// The case's index in [`crate::CASES`].
     pub case: usize,
     /// The case's script.
-    pub source: &'static str,
+    pub source: std::sync::Arc<str>,
     /// The parameters' values.
     pub point: Point,
     /// The proof mode.
@@ -79,7 +79,7 @@ pub enum Done {
 /// where a shape only an expectation needs was not made. Where the shown shape itself was
 /// not made, the inputs of the node that failed are shown ([`failed_inputs`]).
 pub fn show(req: &Request) -> Shown {
-    let case = load(req.source, &req.point).map_err(|e| match (e.line, e.column) {
+    let case = load(&req.source, &req.point).map_err(|e| match (e.line, e.column) {
         (Some(l), Some(c)) => format!("{} (line {l}, column {c})", e.message),
         _ => e.message,
     });
@@ -128,7 +128,7 @@ pub fn serve(message: &str) -> String {
         let shown = show(&Request {
             seq: b.seq,
             case: b.case,
-            source,
+            source: (*source).into(),
             point: b.point,
             mode: b.mode,
         });
@@ -278,7 +278,7 @@ impl Runner {
             .spawn(move || {
                 while let Some((req, scope, stop)) = next_live(&check_rx) {
                     let seq = req.seq;
-                    let done = match load(req.source, &req.point) {
+                    let done = match load(&req.source, &req.point) {
                         Ok(case) => {
                             let report = Box::new(check(&case, req.mode, scope, &stop));
                             // a stale check's report is dropped: a newer edit set its flag
@@ -558,7 +558,7 @@ mod web {
 
         pub(super) fn ask(&mut self, req: Request) {
             self.cancel();
-            match load(req.source, &req.point) {
+            match load(&req.source, &req.point) {
                 Err(e) => {
                     self.building = None;
                     let why = match (e.line, e.column) {
