@@ -978,11 +978,11 @@ pub(crate) fn cusps_healed(body: &Brep, cx: &mut Cx<'_>) -> Result<Heal, InsertE
     let work = found.spent.work;
     let mark = cx.scratch.owed_mark();
     match heal_cusps_kept(body, &found, cx) {
-        Ok(kept) => {
-            let done = kept.map(|k| k.done);
-            let work = work.saturating_add(done.as_ref().map_or(0, |d| d.report.work));
-            Ok(Heal { done, work })
-        }
+        // the heal's work counts whether it is kept or not (row PF5686)
+        Ok(healed) => Ok(Heal {
+            done: healed.kept.map(|k| k.done),
+            work: work.saturating_add(healed.work),
+        }),
         Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
         // the heal's work up to its failure is not counted: its error does not carry it
         Err(_) => {
@@ -1358,6 +1358,29 @@ mod tests {
             "a kept heal is no carry-on: {notes:?}"
         );
         assert!(heal.work > 0);
+    }
+
+    /// Row PF5686: the work a heal spends counts whether its body is kept or not. Under
+    /// Sample the heal skips the sharp edge (previous test) and keeps nothing, yet the work
+    /// reported is the shape tests' plus all the skipped heal spent, as a direct call of the
+    /// same heal measures it (44 against 4023 work units before the fix).
+    #[test]
+    fn a_skipped_heal_still_counts_its_work() {
+        let b = sharp_end_sheet();
+        let (heal, _) = healed(&b, b.resolution(), Proofs::Sample);
+        assert!(heal.done.is_none());
+        let doc = Document::with_resolution(b.resolution());
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::shapes(&b, &[], &mut cx).unwrap();
+        let skipped =
+            scx_repair::heal_cusps_found(&b, &found, scx_repair::OnItemFailure::Skip, &mut cx)
+                .unwrap();
+        assert!(skipped.changes.is_empty(), "the edge is skipped");
+        assert!(skipped.report.work > 0);
+        assert_eq!(heal.work, found.spent.work + skipped.report.work);
     }
 
     /// Pin #34868: the heal only ever helps. A heal that fails (here: the body is of another

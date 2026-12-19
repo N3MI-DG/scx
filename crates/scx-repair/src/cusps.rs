@@ -882,6 +882,17 @@ pub struct CuspsKept {
     pub after: usize,
 }
 
+/// What [`heal_cusps_kept`] did: the heal kept, if it was, and the work spent either way.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct CuspsHealed {
+    /// The heal, where it is kept.
+    pub kept: Option<CuspsKept>,
+    /// The work of the heal and of the shape tests of the edges it touched, whether kept or
+    /// not.
+    pub work: u64,
+}
+
 /// [`heal_cusps_found`] (failing items skipped) on the shape findings `found` of `body`,
 /// kept only where it mends: the pin's `heal_curve_cusps` keep rule as ported for the
 /// import (row PF2127, `scx_step`'s heal) and the round past an opening (row PF5686). The
@@ -894,8 +905,10 @@ pub struct CuspsKept {
 /// edges are read again (pin-shape, PF2127). No accuracy grows (the pin's
 /// `count_grown_tolerances`: the heal's edits keep them).
 ///
-/// `Ok(None)`, the notes the heal made set aside, where nothing is healed or kept. A kept
-/// heal's notes are settled on its body.
+/// [`CuspsHealed::kept`] is `None`, the notes the heal made set aside, where nothing is
+/// healed or kept. A kept heal's notes are settled on its body. [`CuspsHealed::work`] is the
+/// work the heal and the reading of the touched edges spent, kept or not (row PF5686: a
+/// skipped item or a rejected recheck spends work too); not the work of reading `found`.
 ///
 /// # Errors
 ///
@@ -904,18 +917,21 @@ pub fn heal_cusps_kept(
     body: &Brep,
     found: &Findings,
     cx: &mut Cx<'_>,
-) -> Result<Option<CuspsKept>, RepairError> {
+) -> Result<CuspsHealed, RepairError> {
     if !found.list.iter().any(mends) {
-        return Ok(None);
+        return Ok(CuspsHealed {
+            kept: None,
+            work: 0,
+        });
     }
     let mark = cx.scratch.owed_mark();
     let mut done = heal_cusps_found(body, found, OnItemFailure::Skip, cx)?;
-    let none = |cx: &mut Cx<'_>| {
+    let none = |work: u64, cx: &mut Cx<'_>| {
         drop(cx.scratch.take_owed(mark));
-        Ok(None)
+        Ok(CuspsHealed { kept: None, work })
     };
     if done.changes.is_empty() {
-        return none(cx);
+        return none(done.report.work, cx);
     }
     // the heal's notes are its body's (row PF3476)
     done.settle(cx.scratch, mark);
@@ -930,19 +946,23 @@ pub fn heal_cusps_kept(
     now.sort_unstable();
     now.dedup();
     if now.is_empty() {
-        return none(cx);
+        return none(done.report.work, cx);
     }
     let after = scx_check::shapes(&done.body, &now, cx).map_err(checked)?;
     done.report.work = done.report.work.saturating_add(after.spent.work);
+    let work = done.report.work;
     let (before, left) = (shape_count(found, &was), shape_count(&after, &now));
     if left >= before || !after.undecided.is_empty() {
-        return none(cx);
+        return none(work, cx);
     }
-    Ok(Some(CuspsKept {
-        done,
-        before,
-        after: left,
-    }))
+    Ok(CuspsHealed {
+        kept: Some(CuspsKept {
+            done,
+            before,
+            after: left,
+        }),
+        work,
+    })
 }
 
 /// The heal of [`heal_cusps`] on `found`, `work` already spent reading it.

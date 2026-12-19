@@ -16,7 +16,7 @@
 use scx_brep::op::{Cx, OwedMark};
 use scx_brep::{EntityChanges, Tracked};
 use scx_check::Scope;
-use scx_repair::{CuspsKept, OnItemFailure, heal, heal_cusps_kept};
+use scx_repair::{CuspsHealed, CuspsKept, OnItemFailure, heal, heal_cusps_kept};
 
 use crate::import::{Built, Note};
 
@@ -69,7 +69,10 @@ fn cusps_healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
         return b;
     };
     let mark = cx.scratch.owed_mark();
-    let Ok(Some(kept)) = heal_cusps_kept(&b.body, &found, cx) else {
+    let Ok(CuspsHealed {
+        kept: Some(kept), ..
+    }) = heal_cusps_kept(&b.body, &found, cx)
+    else {
         return dropped(b, cx, mark);
     };
     let CuspsKept {
