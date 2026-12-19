@@ -171,3 +171,81 @@ fn a_rounds_tube_cut_in_half_keeps_its_own_region() {
         "the round's own tube: {made:?}"
     );
 }
+
+/// The chamfer's cone (the top valley chamfered 1, its chord setback) and its offset 2 into
+/// the material, read in the meridian half-plane: the line through the setback points
+/// `(5.117530, 8.591326)` on the ball and `(6.866649, 8.436949)` on the tube, moved 2 along its
+/// normal, meets the ball of radius 8 and the tube of minor 7 at these points (row PF5784,
+/// Brett's `case_27` note "should be cone?").
+const INNER_LINE: [[f64; 2]; 2] = [
+    [4.459_708_888_671_589, 6.641_610_996_460_393],
+    [7.169_946_599_502_376, 6.402_405_622_133_904],
+];
+
+/// The cone faces of `s` whose line in the half-plane `y = 0`, `x >= 0` passes through both
+/// `line` points (to 1e-9).
+fn cones_through(s: &Brep, line: [[f64; 2]; 2]) -> Vec<scx_surface::Cone> {
+    s.faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Cone(c)
+                if line.iter().all(|&[rho, z]| {
+                    c.closest(scx_num::vector3d::Point3::new(rho, 0.0, z))
+                        .distance()
+                        < 1e-9
+                }) =>
+            {
+                Some(*c)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// PF5784 (X, beyond the pin): the user's part (`case_27`) as plain values: the bottom valley
+/// rounded 2, the top valley chamfered 1, the half `x <= 0` shelled 2 open at its section.
+/// The chamfer is a cone about the part's axis, and a cone's offset about its own axis is a
+/// cone, so the cavity's wall under the chamfer is the exact Cone of the same half-angle
+/// through `INNER_LINE`. The pin builds the same solid (3037.338491023, Full valid) but writes
+/// every cavity face of the open half as a rational spline, that wall included
+/// (docs/12 `open-shell-cavity-faces-as-splines`). The volume is the revolved 2D erosion of
+/// the meridian, `(16625.170493 - 10550.493511) / 2` with the chord setback (the drop's
+/// closed form); the closed shell, where the pin keeps its cone too, is `6074.676982`.
+#[test]
+fn a_chamfered_valley_shelled_keeps_its_wall_a_cone() {
+    let whole = crate::sc_b11::chamfer(&fillet(&part(), &[LOW], 2.0), &[HIGH], 1.0);
+    close(vol(&whole), 16_625.170_493, "the chamfered part");
+    let outer: Vec<_> = whole
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Cone(c) => Some(*c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outer.len(), 1, "the chamfer is one cone");
+    for (name, b, open, want, faces) in [
+        ("closed", whole.clone(), vec![], 6_074.676_982, 10),
+        ("open half", half(&whole), vec![SECTION], 3_037.338_491, 11),
+    ] {
+        let s = shelled(&b, &open, 2.0).unwrap();
+        sound(name, &s);
+        close(vol(&s), want, name);
+        assert_eq!(s.faces().count(), faces, "{name}");
+        let inner = cones_through(&s, INNER_LINE);
+        assert_eq!(
+            inner.len(),
+            1,
+            "{name}: the cavity's chamfer wall is a cone"
+        );
+        assert!(
+            (inner[0].half_angle() - outer[0].half_angle()).abs() < 1e-12,
+            "{name}: the offset keeps the half-angle: {:?} {:?}",
+            inner[0],
+            outer[0]
+        );
+        // nothing of the cavity is free-form
+        assert!(
+            s.faces().all(|f| !matches!(f.surface(), Surface::Nurbs(_))),
+            "{name}"
+        );
+    }
+}
