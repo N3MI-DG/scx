@@ -20,6 +20,15 @@
 //! takes the speed bound (below) until it is split. `phi` falls with the piece's length, so `c / cos phi - c` falls with its
 //! cube.
 //!
+//! **Simpson's rule** (the pin's, #33821). For a piece of degree up to 16 (rational or not)
+//! with speed proved positive, Simpson's rule with an interval remainder also bounds its length
+//! (`length/simpson.rs`); [`NurbsCurve::length_bracket`] keeps the intersection of the two
+//! brackets. Its remainder falls with the fifth power of the piece length, the total with the
+//! fourth, so a halving narrows it about 16 times where the cone's narrows 4 times: a long,
+//! winding curve (a helix of many turns) reaches a narrow bracket within [`MAX_PIECES`], and
+//! many fewer pieces need to carry the rounding of their control points.
+//! [`NurbsCurve::length_at_most`] takes the cone alone, as the pin's `spline_at_most` does.
+//!
 //! **Rounding** (the pin's module docs, unchanged). The points are taken in difference form,
 //! `w_s (P_s - P_0)` on a span, so their rounding scales with the span's size, not with its
 //! distance from the origin; here `P_s - P_0` is one rounded difference of the Euclidean
@@ -68,6 +77,8 @@ use scx_num::fmath;
 use scx_num::vector3d::Vec3;
 
 use crate::NurbsCurve;
+
+mod simpson;
 
 /// The most pieces a bracket is halved into before it is returned as it stands (the pin's
 /// `length_bound::MAX_PIECES`, `1 << 16`).
@@ -214,6 +225,8 @@ pub(crate) struct Span {
     /// Whether its pieces may take the derivative's points: the range asked on it is short
     /// enough that their rounding is well below the points' ([`Span::for_part`]).
     fine: bool,
+    /// Whether its pieces are also enclosed by Simpson's rule ([`Span::narrowed`]).
+    narrow: bool,
     /// Per coefficient of the hodograph's numerator, its terms `(i, j, factor)`: of
     /// `A' W`, `dh_i w_j` (`lam`), and of `A W'`, `h_i dw_j` (`mu`), the binomials normalised.
     cone: Vec<(Terms, Terms)>,
@@ -410,6 +423,7 @@ impl Span {
             deriv,
             rounding_d,
             fine: false,
+            narrow: false,
         })
     }
 
@@ -420,6 +434,16 @@ impl Span {
     /// cost (the cubic over its domain asked no width, 0.54G to 2.5G).
     fn for_part(mut self, lo: f64, hi: f64) -> Self {
         self.fine = 64.0 * self.rounding_d.0 * (hi - lo) < 2.0 * self.p as f64 * self.rounding;
+        self
+    }
+
+    /// The span for a caller that needs a narrow bracket ([`NurbsCurve::length_bracket`]): its
+    /// pieces are also enclosed by Simpson's rule, whose remainder falls with the fifth power
+    /// of the piece's length (the total's with the fourth), so a halving narrows it about 16
+    /// times where the cone's narrows 4 times (the pin's `spline_bound` takes `narrow_piece`,
+    /// its `spline_at_most` the cone alone, #33821).
+    fn narrowed(mut self) -> Self {
+        self.narrow = true;
         self
     }
 
@@ -462,13 +486,49 @@ impl Span {
     /// part halving narrows and the derivative's points would round less, they are taken again
     /// from those (PF2990) and the narrower bracket kept: a piece far above its floor pays for
     /// one, a short piece's for both.
-    #[allow(clippy::cast_precision_loss)] // a degree
+    ///
+    /// A span asked for a narrow bracket ([`Span::narrowed`]) also encloses the piece's length
+    /// by Simpson's rule ([`simpson::length`]) and keeps the intersection of the two (the
+    /// pin's `Span::narrow_piece`, #33821). `None` too where the two enclosures are disjoint
+    /// (the pin's `LengthNotEnclosed`), which sound enclosures never are.
     fn piece(&self, a: f64, b: f64) -> Option<Piece> {
         if !(self.start <= a && a < b && b <= self.end) {
             return None;
         }
         let pts = self.bezier(a, b);
-        let first = self.piece_on(a, b, &pts, None)?;
+        let cone = self.cone_piece(a, b, &pts)?;
+        if !self.narrow {
+            return Some(cone);
+        }
+        let Some((length, remainder_width)) = simpson::length(&pts, self.rounding, self.rounding_w)
+        else {
+            return Some(cone);
+        };
+        let lower = cone.lower.max(length.lo);
+        let upper = cone.upper.min(length.hi);
+        if lower > upper {
+            return None;
+        }
+        // the part halving narrows: the remainder's where Simpson's bracket is the narrower
+        let geometric = if length.hi - length.lo < cone.upper - cone.lower {
+            remainder_width
+        } else {
+            cone.geometric
+        };
+        Some(Piece {
+            a,
+            b,
+            lower,
+            upper,
+            geometric: geometric.min(upper - lower),
+        })
+    }
+
+    /// The tangent cone's bracket of the piece `[a, b]` on its Bezier points `pts` (the pin's
+    /// `Span::cone_piece`, with PF2990's second pass on the derivative's points).
+    #[allow(clippy::cast_precision_loss)] // a degree
+    fn cone_piece(&self, a: f64, b: f64, pts: &[H]) -> Option<Piece> {
+        let first = self.piece_on(a, b, pts, None)?;
         let rounding = (first.upper - first.lower) - first.geometric;
         let from_points = 2.0 * self.p as f64 * self.rounding;
         if !(self.fine
@@ -485,7 +545,7 @@ impl Span {
         if reach * w_least.min(1.0) < TINY || reach.is_nan() {
             return Some(first);
         }
-        let again = self.piece_on(a, b, &pts, Some((dh, dw)))?;
+        let again = self.piece_on(a, b, pts, Some((dh, dw)))?;
         Some(if again.upper - again.lower < first.upper - first.lower {
             again
         } else {
@@ -776,7 +836,11 @@ impl Piece {
 
 /// The first pieces of `c` over `range`: the range cut at the knots inside it, each on its
 /// knot span.
-fn spans_of(c: &NurbsCurve<3>, range: Extent1d) -> Result<Vec<(Span, f64, f64)>, LengthError> {
+fn spans_of(
+    c: &NurbsCurve<3>,
+    range: Extent1d,
+    narrow: bool,
+) -> Result<Vec<(Span, f64, f64)>, LengthError> {
     let domain = c.domain();
     let (a, b) = (range.min(), range.max());
     if !(a.is_finite() && b.is_finite() && domain.min() <= a && b <= domain.max()) {
@@ -797,7 +861,8 @@ fn spans_of(c: &NurbsCurve<3>, range: Extent1d) -> Result<Vec<(Span, f64, f64)>,
         }
         let mid = 0.5 * (lo + hi);
         let span = Span::of(c, mid).ok_or(LengthError::Span { at: mid })?;
-        parts.push((span.for_part(lo, hi), lo, hi));
+        let span = span.for_part(lo, hi);
+        parts.push((if narrow { span.narrowed() } else { span }, lo, hi));
     }
     Ok(parts)
 }
@@ -957,7 +1022,7 @@ impl NurbsCurve<3> {
             }
             return Ok(empty(0));
         }
-        bracket_by_halving(spans_of(self, range)?, width)
+        bracket_by_halving(spans_of(self, range, true)?, width)
     }
 
     /// Whether the curve's length over `range` is at most `limit`, certified, stopping as soon
@@ -980,6 +1045,6 @@ impl NurbsCurve<3> {
         if range.max() <= range.min() {
             return Ok(Some(true));
         }
-        at_most_by_halving(spans_of(self, range)?, limit, most)
+        at_most_by_halving(spans_of(self, range, false)?, limit, most)
     }
 }

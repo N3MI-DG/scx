@@ -67,6 +67,7 @@ mod edit;
 mod ellipse_length;
 mod error;
 mod extent;
+pub mod helix;
 mod hull;
 mod invert;
 mod line;
