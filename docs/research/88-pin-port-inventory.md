@@ -139900,6 +139900,25 @@ Built in scx's shape (one behaviour per op: the mouth route of PF2786/PF5775, no
   up for the mouth (docs/12, sixth input). Op cost: not measured (no corpus row for these cases; pin-cost.sh reads
   corpus rows).
 
+## PF5801 as built (12-19, area-depth-overflow-1): a placement with no finite box refuses contact depth
+
+- SolidCraft's `contact_depth_refuses_an_overflowing_placement` (c17) places a body by a frame with `f64::MAX` in its
+  linear part and expects "the operation failed: measure: invalid argument". On the port the adapter's own
+  `transform_matrix` coordinate ceiling answers first ("invalid input: non-finite or excessive coordinate", or
+  "invalid input: non-finite transform" for an infinity or a NaN); scx is never reached.
+- The pin checks it in two kernel helpers that SolidCraft's `penetration_at` calls before moving either solid:
+  cad-geom `affine::recenter_pair` (a frame not affine or not finite, or a moved frame not finite: `Refused`) and
+  solidcore-ops `affine::transformed_box` (a map not finite or an image not finite: `Error::Argument`, which the
+  adapter words "measure: invalid argument"). The `f64::MAX` scale recentres and is refused by the box.
+- Ported to scx-num: `Affine::recentred_pair` (whole, with the rounding bound), `Affine::finite_box` (the checked
+  wrapper over `Affine::transformed_box`), `Ivl::sqrt_ulp` and `interval::norm3_upper` (for the bound). Refusals are
+  `InvalidInput` / `NotFinite`. The adapter line (coord swap-time doc) maps them to main's words.
+- Tests: the pin's `recentring_encloses_a_displacement_smaller_than_one_ulp`,
+  `transformed_box_holds_the_moved_box_and_refuses_numbers_not_finite` (as
+  `a_finite_box_holds_the_moved_box_and_refuses_numbers_not_finite`, with `f64::MAX`, infinities and NaN in the
+  linear part and the translation) and `tight_root_and_norm_keep_extreme_magnitudes`; plus
+  `recentring_refuses_a_map_not_finite`.
+- sampled: none. retries: none. slow-downs: none in scx (new functions, no caller in scx). pin-shape: none.
 ## PF5812 as built (12-19, area-notch-wall-2): the mixed End at a run-out end (user case_33)
 
 The grooved part of PF5770 with the notch's bottom edge left sharp, the notch wall's edge with the groove's upper cone
@@ -139955,3 +139974,35 @@ one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
   pin 1221M; +1e-6 scx 42.0M (main 22.5M), pin 3042M; -1e-6 scx 21.1M (main 21.1M), pin 1920M.
 - sampled: none. retries: none. slow-downs: CELLS^2 normal enclosures per curved face of a lost/pinched record
   (`// perf:` at the site): the stacked rings at +1e-6 22.5M -> 42.0M (1.86x main, 0.014x the pin).
+## PF5807 as built (12-19, area-twist-ssi-1): a net round's rib on a procedural end surface's continuation, marched
+
+- Case (PF5771's neighbour without the notch-bottom round, the SolidCraft peer's `H_f5_nof4`): the twisted six-notch
+  sweep cut to the sphere r 14, r 1 on one notch wall|cap edge. Main refused `geom_rib_trace` (`RibTrace { Procedural
+  { operand 1 } }`). The round's end at the notch bottom is cut by the other notch wall, a procedural twisted sweep:
+  the cap rail's end there (pin vertex (-7.025396, -4.943886, 20), rho 8.59) lies on that wall's surface past the
+  notch bottom line, 0.89 off its domain, so `Ctx::end_box` continues the surface and `cut_between` cut the net round
+  by it with the general intersector, which refuses a procedural surface before any work (no patch enclosure reads
+  its net, research 75 §13.27). The march on a continuation was taken only for a round that is not a net.
+- Not an SSI gap: the pin's route for this rib is `calc_fillet_int_side_face` on the corner's extended surface,
+  `srf_srf_intersection` with neither surface a plane, so its two-point march (`two_pnts_intersection`), which scx
+  already has (`rib_march::between`). The cap plane and the sphere against the twisted wall were already cut
+  (screw closed forms and the boolean); nothing in scx-ssi changed.
+- `geom::Ctx::cut_between`: a rail end past the end face's box whose continued surface is procedural is marched
+  there for a net round too, chosen from the surface's kind before any cut (the general intersector's refusal is
+  certain, so no retry). `marched_rib` no longer holds such a rib to the face's uv box (row `BL7s`): the rail end is
+  off the face, so the rib is, as the certified cut over the same box may be. Both changes reach only net rounds whose
+  end surface is a procedural continued past its face, which refused on main.
+- Results (Prove, the defaults): the case builds, 33 faces (capped body + 1, as the pin's 34 -> 35), Full clean,
+  V 7477.382620 (pin 7477.382619). The one-notch minimal builds within the test's bound of the pin's V 8888.471930.
+- Op cost, instructions:u on one P-core, best of 3, the op alone (the run with the round less the run that stops
+  before it), release: scx Sample 0.791G, Prove 1.910G against the pin's 10.20G (six notches); one notch scx Sample
+  0.407G, Prove 1.300G, pin 7.49G. scx and the pin probe (`sweep_controlled` + `make_sphere` + `blend`, every
+  upstream fix on) measured on two hosts.
+- Tests: `twist_wall_cap.rs` `twisted_wall_cap_round_ends_on_the_other_wall` (one notch) and
+  `six_notch_twisted_wall_cap_round` (the peer's case): one face more, Full clean, the volume the round takes against
+  the pin's within twice the approximation tolerance over its band (edge length by a quarter circle).
+- sampled: the marched rib's existing site (`geom::Ctx::marched_rib`, `Owed::RibTrace`, pending), now also reached by a
+  net round on a procedural continuation. retries: none (a route chosen from the surface kind before the cut).
+  slow-downs: none (the case refused on main; op cost below). pin-shape: none new (the pin's two-point march, as
+  ported in `BL7r`). forgone: none (a certified cut, the general intersector reading a procedural's net with its bound,
+  would be a tier-L row; the pin marches). splits: none. solidcore bugs: none.

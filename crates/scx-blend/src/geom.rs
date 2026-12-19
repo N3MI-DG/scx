@@ -7844,7 +7844,18 @@ impl Ctx<'_> {
                     cause: SsiError::Untraced { at: p[0] },
                 });
         }
-        if let Some((s, g)) = past.as_ref().filter(|_| !net) {
+        // a procedural end surface (a twisted sweep's wall) continued past its face: no patch
+        // enclosure reads its net (`scx_ssi::general` refuses it before any work), so a net
+        // round's rib there is marched too, the pin's route (`calc_fillet_int_side_face` on
+        // the corner's extended surface, its two-point march), chosen from the surface's kind
+        // before any cut (row PF5807)
+        let procedural = |s: &Option<Surface>| {
+            matches!(
+                s.as_ref().unwrap_or_else(|| face.surface()),
+                Surface::Procedural(_)
+            )
+        };
+        if let Some((s, g)) = past.as_ref().filter(|(s, _)| !net || procedural(s)) {
             let (edge, face) = (self.edge(), f);
             let past = Some((s.as_ref(), *g));
             return self
@@ -8103,15 +8114,18 @@ impl Ctx<'_> {
         // round's section, and the rib through both rails' ends lies past the face's box
         // by up to the radius (a drafted web on a drafted disc rim, SolidCraft's
         // `fillet_drafted_plane_meets_drafted_cylinder`), as the pin's two-point march
-        // (`calc_fillet_int_side_face`) takes it.
-        let in_box = if on == OnFace::Within && matches!(surface, Surface::Nurbs(_)) {
-            let Some(b) = face.uv_box() else {
-                return Ok(None);
+        // (`calc_fillet_int_side_face`) takes it. So is a rib marched on the end face's
+        // continuation (`past`, row PF5807): a rail end lies off the face, so the rib does,
+        // as the certified cut over the same box ([`Self::cut_through`]) may.
+        let in_box =
+            if on == OnFace::Within && past.is_none() && matches!(surface, Surface::Nurbs(_)) {
+                let Some(b) = face.uv_box() else {
+                    return Ok(None);
+                };
+                Some(b)
+            } else {
+                None
             };
-            Some(b)
-        } else {
-            None
-        };
         let (fs, grown) = match past {
             Some((continued, grown)) => (continued.unwrap_or_else(|| face.surface()), grown),
             None => (face.surface(), None),
