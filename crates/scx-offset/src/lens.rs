@@ -494,11 +494,14 @@ pub(crate) fn empty(
         // A face beside moved planes that closes as they pass it is the pin's offset of
         // faces' event: squeezed out on the way with every face that closes beside it
         // (`crate::passes`), never deleted alone here.
-        if crate::passes::closes(body, asks, f.id(), cx.stop) {
-            continue;
-        }
+        // A plane with no empty lens or strip cannot be picked here. Check
+        // that first, so a long side beside many moved faces needs no search
+        // for closing events. Curved tests can spend budget or fail, so keep
+        // the exclusion ahead of those.
+        let closes = || crate::passes::closes(body, asks, f.id(), cx.stop);
         let side = match (outward_plane(f), f.surface()) {
-            (Some((o, n)), _) => plane_lens(body, f, asks, (o, n), tol),
+            (Some((o, n)), _) => plane_lens(body, f, asks, (o, n), tol).filter(|_| !closes()),
+            (None, _) if closes() => continue,
             (None, Surface::Nurbs(net)) => spline_lens(body, f, net, asks, tol, cx)?,
             (None, _) => round_lens(body, f, asks, tol, cx)?,
         };

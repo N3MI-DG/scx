@@ -524,3 +524,29 @@ fn a_short_arc_whose_ends_cross_is_never_built_the_long_way_round() {
         }
     }
 }
+
+/// Both long faces border all three ribs. The two lower ribs land on
+/// the base together while the middle one stays a millimetre proud.
+#[test]
+fn the_shorter_ribs_land_together() {
+    let mut pts = vec![[0.0, 0.0], [12.0, 0.0], [12.0, 5.0]];
+    for (x, y) in [(9.0, 6.0), (5.0, 7.0), (1.0, 6.0)] {
+        pts.extend([[x + 2.0, 5.0], [x + 2.0, y], [x, y], [x, 5.0]]);
+    }
+    pts.push([0.0, 5.0]);
+    let b = extrude_xy(polygon(&pts), 0.0, 2.0);
+    let asks =
+        [[2.0, 6.0, 1.0], [6.0, 7.0, 1.0], [10.0, 6.0, 1.0]].map(|q| (face_at(&b, q), mm(-1.0)));
+    let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+    sound("landed ribs", &made.body);
+    assert_eq!(made.body.faces().len(), 10);
+    assert!((vol(&made.body) - 124.0).abs() < 1e-9);
+    assert_eq!(
+        face_at(&made.body, [2.0, 5.0, 1.0]),
+        face_at(&made.body, [4.0, 5.0, 1.0])
+    );
+    assert_eq!(
+        face_at(&made.body, [8.0, 5.0, 1.0]),
+        face_at(&made.body, [10.0, 5.0, 1.0])
+    );
+}
