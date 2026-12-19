@@ -70,35 +70,66 @@ fn twelve_millimetres_in_refuses_at_the_fold_before_the_continuations_are_read()
     );
 }
 
-/// SolidCraft's second ask, 0.95 of that room: the face's own offset is clear of folds, but
-/// the pin's Ruled continuation of the wall, which the meets need far past two of its sides,
-/// turns back on itself there (its normal flips across a curve near `v = 0.04`), so the
-/// offset is not defined over the fit's box. It is refused by that cause before any fit
-/// (row PF3139: `ProceduralError::Unbounded`, the cause the fit would at last have ended
-/// with), where the certified fit ran past 300 s. The pin refuses too, after 14 s:
-/// its certified normal query reads no offset surface.
-#[test]
-fn ninety_five_hundredths_of_the_room_is_refused_where_the_continuation_turns_back() {
-    let e = shelled(-6.825_178).unwrap_err();
-    let OffsetError::ContinuationUndefined { face, wall, cell } = &e else {
-        panic!("{e:?}");
-    };
-    assert_eq!(*face, FaceId::from_raw(0), "{e:?}");
-    assert!((wall.mm() - 6.825_178).abs() < 1e-9, "{e:?}");
-    // Not within the face's own box, [0, 1] x [0, 1].
-    let (lo, hi) = (cell.min(), cell.max());
+/// The volume of the wall `t` mm thick shelled inward from this body, where `t` is under its
+/// least radius of curvature on the inward side: Steiner's formula for the inner parallel body
+/// of a closed smooth surface, `V(t) = A t - M t^2 + (4 pi / 3) t^3`, `A` the area and `M` the
+/// integral of the mean curvature. `A` and `M` are solved from the pin's builds at 3 and 6 mm
+/// (9214.494433 and 15236.108897, SolidCraft main bbb1e5b47b); the cubic then gives the pin's
+/// builds at 0.25, 0.5, 2, 4 and 5 mm within 7e-4, and `A` is the body's area, 3679.04.
+fn steiner(t: f64) -> f64 {
+    let (a, m) = (3_679.043_029_519_489, 215.081_332_343_077_6);
+    a * t - m * t * t + 4.0 / 3.0 * std::f64::consts::PI * t * t * t
+}
+
+/// The shell of `by` mm is a solid, Full clean, of the volume `steiner` gives.
+fn builds_on_the_cubic(by: f64) {
+    let body = shelled(-by).unwrap();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let class = scx_check::check(&body, &mut cx, scx_check::Scope::Full).map(|r| r.class);
     assert!(
-        !(lo.x >= 0.0 && lo.y >= 0.0 && hi.x <= 1.0 && hi.y <= 1.0),
-        "{cell:?}"
+        matches!(class, Ok(scx_check::Class::Solid)),
+        "{by}: {class:?}"
+    );
+    let v = scx_mass::volume(
+        &body,
+        scx_mass::RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut scx_num::budget::Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!(
+        (v - steiner(by)).abs() < 1e-3,
+        "{by}: {v} against {}",
+        steiner(by)
     );
 }
 
-/// Walls between the fold's room and 2.7: the same cause at 5.0 (the wall is under the room,
-/// so not `WallTooThin`, which names a wall at or past it), the room's own upper bound at
-/// 7.3 (face 0's fold, 7.184398, unshifted: PF3342), and a wall that builds at
-/// 2.0, a solid of volume 6531.271.
+/// SolidCraft's second ask, 0.95 of that room, builds (row PF5741). Its edges are tangent
+/// sectors between two nets (normals within 0.11 degrees): their offsets cross at the edges'
+/// images, within each face's box, so no face is grown past its sides. Grown by the wall, the
+/// continuation past a star-point corner turned back on itself within half a millimetre of
+/// the corner, and every wall from about 2.8 mm was refused there (`ContinuationUndefined`).
+/// The pin refuses this wall on its own spline cusp ("not a closed solid"); the volume is the
+/// cubic's, so the hint SolidCraft offers under a fold now builds.
 #[test]
-fn the_room_bounds_the_walls_that_build_and_the_cause_past_it_is_named() {
+fn ninety_five_hundredths_of_the_room_builds() {
+    builds_on_the_cubic(6.825_178);
+}
+
+/// The first wall refused before row PF5741, which the pin builds (9214.494433).
+#[test]
+fn three_millimetres_in_builds() {
+    builds_on_the_cubic(3.0);
+}
+
+/// The room's own upper bound at 7.3 (face 0's fold, 7.184398, unshifted: PF3342; the pin's
+/// largest wall, 7.184398, too), and a wall that builds at 2.0, a solid of volume 6531.271.
+#[test]
+fn the_room_bounds_the_walls_that_build() {
     let e = shelled(-7.3).unwrap_err();
     assert!(
         matches!(e, OffsetError::WallTooThin { face: Some(f), room, asked, limit: WallLimit::Fold }
@@ -107,14 +138,6 @@ fn the_room_bounds_the_walls_that_build_and_the_cause_past_it_is_named() {
                 && (asked.mm() - 7.3).abs() < 1e-12),
         "{e:?}"
     );
-    let e = shelled(-5.0).unwrap_err();
-    assert!(
-        matches!(e, OffsetError::ContinuationUndefined { face, wall, .. }
-            if face == FaceId::from_raw(0) && (wall.mm() - 5.0).abs() < 1e-12),
-        "{e:?}"
-    );
-    assert_eq!(e.name(), "offset_continuation_undefined");
-    assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
     let body = shelled(-2.0).unwrap();
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());

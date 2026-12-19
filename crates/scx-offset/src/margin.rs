@@ -31,7 +31,14 @@
 //! spline edges the join carries near-tangent (row `PF2212`, `crate::smooth::near_tangent`:
 //! a net beside a plane, cylinder or sphere, same distance, normals within the pin's
 //! tangent-sector angle): the carried edge lies over the edge in `uv` too, its gap from the
-//! net recorded. The pin has one margin for every side.
+//! net recorded. So does a side whose spline edges lie between two nets at a tangent sector
+//! (row `PF5741`, [`crate::smooth::tangent_sector_nets`], the same station test): the pin
+//! extends and trims such an edge rather than meeting it (`EdgeuseOffset`), and the two
+//! offsets cross within about `|d|` times the angle of the edge's image, over the edge in
+//! `uv`, where each face's own box holds them. Grown by the offset past such a side, a
+//! form's star-point corner took a continuation that turns back on itself within half a
+//! millimetre of the corner, Natural or Ruled alike, and the shell was refused there
+//! (SolidCraft's refit form box, walls 3 to 7). The pin has one margin for every side.
 //!
 //! **An inset corner.** A corner's reach above is the distance of its offset corner's foot
 //! from the vertex, whichever way it lies. Past a side, [`extension_margins`] counts it only
@@ -320,10 +327,12 @@ pub(crate) fn extension_margins(
             // A seam's other use is on the face itself (its offset runs on across), a lamina
             // edge has none: neither has a neighbour to meet.
             let other = edge.uses().find(|o| o.face().id() != face.id());
-            // Whether the join may carry it near-tangent (row `PF2212`): a spline between a
-            // net and a plane, cylinder or sphere.
+            // Whether the join may carry it near-tangent (row `PF2212`: a spline between a
+            // net and a plane, cylinder or sphere), or its offsets cross at its image (row
+            // `PF5741`: a spline between two nets): either needs no room at a tangent sector.
             let near = other.is_some_and(|o| {
                 crate::smooth::near_tangent_kinds(curve, face.surface(), o.face().surface())
+                    || crate::smooth::tangent_sector_nets(curve, face.surface(), o.face().surface())
             });
             let forward = u.sense() == Sense::Forward;
             let (lo, hi) = (interval.min(), interval.max());
