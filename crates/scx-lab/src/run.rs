@@ -173,8 +173,12 @@ pub struct PointReport {
     pub agreement: Agreement,
 }
 
+/// A mode's standing as modes are compared: its rank, its warnings and the failed node by
+/// node, kind and name.
+type Standing<'a> = (u8, &'a [String], Option<(usize, &'a str, &'a str)>);
+
 /// A mode's outcome as modes are compared: sampling debt alone counts as clean.
-fn standing(m: &ModeReport) -> (u8, &[String], Option<(usize, &str, &str)>) {
+fn standing(m: &ModeReport) -> Standing<'_> {
     let rank = if m.outcome.rank == 3 && m.warnings.is_empty() {
         4
     } else {
