@@ -28,7 +28,7 @@ fn the_two_cylinders_declare_their_parameters_and_recipe() {
     ));
     assert_eq!(c.shown(), Some(3));
     assert_eq!(
-        c.sweeps.first().map(|s| s.points().len()),
+        c.sweeps.first().and_then(scx_lab::case::Sweep::size),
         Some(4 * 3 * 3 * 2)
     );
     assert_eq!(c.gates.len(), 3);
@@ -151,4 +151,40 @@ fn the_sphere_case_crosses_the_seam_where_it_says() {
     {
         assert!(load(src, &p).is_ok(), "{p:?}");
     }
+}
+
+#[test]
+fn a_sweep_past_the_host_limit_is_refused_before_it_is_made() {
+    // 10 000 x 10 000 points: refused from the axes' lengths alone, at once.
+    let source = "describe(\"big\", \"a big sweep\");\n\
+        let a = param(\"a\", 1.0, #{ min: 0.0, max: 2.0, unit: \"mm\" });\n\
+        let b = param(\"b\", 1.0, #{ min: 0.0, max: 2.0, unit: \"mm\" });\n\
+        show(sphere(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), a + b));\n\
+        sweep(\"grid\", #{ a: steps(0.1, 2.0, 10000), b: steps(0.1, 2.0, 10000) });";
+    let e = load(source, &Point::new());
+    assert!(
+        e.as_ref()
+            .is_err_and(|e| e.message.contains("more than 65536 points")),
+        "{e:?}"
+    );
+    // a value outside its range on one axis is found without expanding the grid
+    let source = source.replace("steps(0.1, 2.0, 10000) })", "[0.5, 3.0] })");
+    let e = load(&source, &Point::new());
+    assert!(
+        e.as_ref()
+            .is_err_and(|e| e.message.contains("outside its range")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_shared_operand_is_walked_once() {
+    // x = union(x, x) forty times: 2^40 paths to the box, one primitive.
+    let source = "describe(\"shared\", \"a doubled recipe\");\n\
+        let x = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let i = 0; while i < 40 { x = union(x, x); i += 1; }\n\
+        show(x);";
+    let c = load(source, &Point::new()).unwrap_or_default();
+    assert_eq!(c.nodes.len(), 41);
+    assert_eq!(c.primitives(40), std::collections::BTreeSet::from([0]));
 }

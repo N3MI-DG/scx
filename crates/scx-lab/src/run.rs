@@ -7,14 +7,26 @@
 //! that body. The volume, counts and findings here are information for that look.
 //!
 //! **Ranks**: 4 clean; 3 built with a warning (a sampled, deferred or decided bound the
-//! kernel names with an `Owed` kind); 2 differs (built and clean, a count the script expects
-//! not met); 1 invalid (the full check finds a defect or leaves something undecided); 0 not
-//! made (a refusal, a failure or a stop, by the kernel's own error name).
+//! kernel names with an `Owed` kind, its sampling debt, or any other warning, such as a
+//! feature removed, a pick not honoured or an accuracy raised, kept apart by name); 2 differs
+//! (built and clean, a count the script expects not met); 1 invalid (the full check finds a
+//! defect or leaves something undecided); 0 not made (a refusal, a failure or a stop, by the
+//! kernel's own error name; a case with no shape is `lab_no_shape`).
+//!
+//! **Modes agree** when their outcomes do and their bodies do. Outcomes: the same rank, where
+//! a mode warned only of sampling debt (`Owed` kinds, no other warning) counts as clean; the
+//! same other warnings; and a shape not made by both at the same node with the same error
+//! kind and name. Bodies: the two shown bodies compared as a pin is ([`crate::pin::compare`],
+//! no allowance). The volumes' difference is reported beside it, a diagnostic only: equal
+//! counts and volumes can hide a moved feature.
 //!
 //! **Edges by origin.** Each primitive's faces carry its node number; every operation carries
 //! the numbers to the faces it makes from them ([`scx_brep::carry`]: a piece keeps its
 //! parent's, a merge takes all of them). A blend's `between(a, b)` takes the edges with a face
-//! descended from `a` on one side and a face descended from `b` on the other.
+//! descended from `a` on one side and a face descended from `b` on the other. The two must
+//! descend from disjoint sets of primitives: where they share one, which side a face of it
+//! stands for is not defined, and the blend is not made (`lab_between_overlaps`). A selection
+//! with no edge is not made either (`lab_no_edges`): a blend of nothing is a script's mistake.
 //!
 //! No clock: a run reports the work its context charged, the same on every machine; the
 //! command line times a run around it.
@@ -37,6 +49,7 @@ use scx_surface::blend::Section;
 
 use crate::case::{BlendKind, Case, Node, Op, Place, Value};
 use crate::json::Json;
+use crate::pin::{Allowance, Verdict, compare};
 
 /// The relative accuracy volumes are integrated to.
 const VOLUME_ACCURACY: f64 = 1e-10;
@@ -117,12 +130,26 @@ pub struct ModeReport {
     pub counts: Option<[usize; 3]>,
     /// The shown shape's faces by surface kind.
     pub surfaces: BTreeMap<String, usize>,
-    /// The `Owed` kinds the operations' warnings named, sorted, each once.
+    /// The `Owed` kinds the operations' warnings named (sampling debt), sorted, each once.
     pub owed: Vec<String>,
+    /// The operations' other warnings, by kind name, sorted, each once.
+    pub warnings: Vec<String>,
     /// The expectations not met, each as `node: what`.
     pub unmet: Vec<String>,
     /// The work the operations and checks charged.
     pub work: u64,
+}
+
+/// How the later modes run at a point compare with the first (module docs).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Agreement {
+    /// Whether every mode's outcome agrees with the first's.
+    pub outcomes: bool,
+    /// The least verdict of the shown bodies compared with the first mode's (`None` where
+    /// a mode made none, or one mode ran).
+    pub bodies: Option<Verdict>,
+    /// The largest difference of a mode's volume from the first's, in mm³ (a diagnostic).
+    pub volume_gap: Option<f64>,
 }
 
 /// A point's result: every mode run.
@@ -132,28 +159,26 @@ pub struct PointReport {
     pub case: Case,
     /// One report per mode run.
     pub modes: Vec<ModeReport>,
+    /// How the modes compare.
+    pub agreement: Agreement,
+}
+
+/// A mode's outcome as modes are compared: sampling debt alone counts as clean.
+fn standing(m: &ModeReport) -> (u8, &[String], Option<&NotMade>) {
+    let rank = if m.outcome.rank == 3 && m.warnings.is_empty() {
+        4
+    } else {
+        m.outcome.rank
+    };
+    (rank, &m.warnings, m.not_made.as_ref())
 }
 
 impl PointReport {
-    /// Whether every mode has the same outcome rank, counts and volume (within the sum of
-    /// the estimated errors and the accuracy asked). Clean and warned count as one: a
-    /// sampled bound is what Sample does.
+    /// Whether the modes agree (module docs): their outcomes, and their bodies compared as
+    /// a pin is.
     #[must_use]
     pub fn modes_agree(&self) -> bool {
-        let Some(first) = self.modes.first() else {
-            return true;
-        };
-        self.modes.iter().all(|m| {
-            m.outcome.rank.min(3) == first.outcome.rank.min(3)
-                && m.counts == first.counts
-                && match (m.volume, first.volume) {
-                    (Some((a, ea)), Some((b, eb))) => {
-                        (a - b).abs() <= ea + eb + VOLUME_ACCURACY * a.abs().max(b.abs())
-                    }
-                    (None, None) => true,
-                    _ => false,
-                }
-        })
+        self.agreement.outcomes && self.agreement.bodies.is_none_or(|v| v == Verdict::Holds)
     }
 
     /// The least rank of the modes run (0 with none).
@@ -171,6 +196,9 @@ impl PointReport {
             .with("params", point_json(&self.case.point))
             .with("modes", modes)
             .with("modes_agree", self.modes_agree())
+            .with("outcomes_agree", self.agreement.outcomes)
+            .with("bodies_agree", self.agreement.bodies.map(Verdict::name))
+            .with("volume_gap", self.agreement.volume_gap)
             .with("rank", u64::from(self.rank()))
     }
 }
@@ -205,6 +233,7 @@ fn mode_json(m: &ModeReport) -> Json {
         .with("findings", m.findings.clone())
         .with("undecided", m.undecided)
         .with("owed", m.owed.clone())
+        .with("warnings", m.warnings.clone())
         .with("unmet", m.unmet.clone())
         .with("surfaces", surfaces)
         .with("work", m.work)
@@ -254,13 +283,14 @@ impl Carry<Tags> for Origins {
     }
 }
 
-/// A shape made: its body, the primitives each face descends from, and the `Owed` kinds its
-/// operation's warnings named.
+/// A shape made: its body, the primitives each face descends from, and its operation's
+/// warnings: the `Owed` kinds they named, and the others by kind name.
 #[derive(Debug, Clone)]
 struct Made {
     body: Brep,
     tags: BTreeMap<FaceId, Tags>,
     owed: BTreeSet<String>,
+    warnings: BTreeSet<String>,
 }
 
 impl Made {
@@ -270,6 +300,7 @@ impl Made {
             body,
             tags,
             owed: BTreeSet::new(),
+            warnings: BTreeSet::new(),
         }
     }
 
@@ -291,16 +322,33 @@ macro_rules! not_made {
     }};
 }
 
-fn owed_of(warnings: &[Warning]) -> BTreeSet<String> {
-    warnings
-        .iter()
-        .filter_map(|w| match w.kind {
-            WarningKind::Sampled { owed }
-            | WarningKind::Deferred { owed }
-            | WarningKind::Decided { owed } => Some(format!("{owed:?}")),
-            _ => None,
-        })
-        .collect()
+/// The `Owed` kinds `warnings` name (sampling debt), and every other warning by its kind's
+/// name.
+fn debt_of(warnings: &[Warning]) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut owed = BTreeSet::new();
+    let mut other = BTreeSet::new();
+    for w in warnings {
+        match w.kind {
+            WarningKind::Sampled { owed: o }
+            | WarningKind::Deferred { owed: o }
+            | WarningKind::Decided { owed: o } => {
+                owed.insert(format!("{o:?}"));
+            }
+            k => {
+                other.insert(variant_name(&format!("{k:?}")));
+            }
+        }
+    }
+    (owed, other)
+}
+
+/// A variant's name from its debug text.
+fn variant_name(debug: &str) -> String {
+    debug
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
 fn lab_refusal(node: usize, name: &str) -> NotMade {
@@ -377,8 +425,10 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             };
             let done = boolean(&a.body, &b.body, op, cx).map_err(|e| not_made!(i, e))?;
             let tags = carry(&done.changes.faces, &a.tags, &[&a.tags, &b.tags], &Origins);
+            let (owed, warnings) = debt_of(&done.report.warnings);
             Ok(Made {
-                owed: owed_of(&done.report.warnings),
+                owed,
+                warnings,
                 body: done.body,
                 tags,
             }
@@ -391,7 +441,14 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             size,
         }) => {
             let m = get(*body)?;
-            let edges = joint(m, &case.primitives(from.0), &case.primitives(from.1));
+            let (a, b) = (case.primitives(from.0), case.primitives(from.1));
+            if !a.is_disjoint(&b) {
+                return Err(lab_refusal(i, "lab_between_overlaps"));
+            }
+            let edges = joint(m, &a, &b);
+            if edges.is_empty() {
+                return Err(lab_refusal(i, "lab_no_edges"));
+            }
             let (size, section) = match kind {
                 BlendKind::Round => (Size::Radius(mm(*size)), Section::Circle),
                 BlendKind::Chamfer => (Size::Chamfer(Chamfer::Equal(mm(*size))), Section::Chord),
@@ -405,8 +462,10 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 .map_err(|e| not_made!(i, e))?
                 .done;
             let tags = carry(&done.changes.faces, &m.tags, &[], &Origins);
+            let (owed, warnings) = debt_of(&done.report.warnings);
             Ok(Made {
-                owed: owed_of(&done.report.warnings),
+                owed,
+                warnings,
                 body: done.body,
                 tags,
             }
@@ -512,6 +571,11 @@ pub fn shown_body(case: &Case, mode: Mode) -> Result<Brep, NotMade> {
 /// Builds `case` under `mode` and reports on it.
 #[must_use]
 pub fn run_mode(case: &Case, mode: Mode) -> ModeReport {
+    run_mode_body(case, mode).0
+}
+
+/// [`run_mode`], with the shown body where it was made.
+fn run_mode_body(case: &Case, mode: Mode) -> (ModeReport, Option<Brep>) {
     let mut scratch = Scratch::new();
     let built = build_all(case, mode, &mut scratch);
     let doc = scx_brep::Document::default();
@@ -528,10 +592,17 @@ pub fn run_mode(case: &Case, mode: Mode) -> ModeReport {
             name: "clean".to_string(),
         },
         // The first failure among the nodes needed, by node order.
-        not_made: built.iter().find_map(|b| match b {
-            Some(Err(e)) => Some(e.clone()),
-            _ => None,
-        }),
+        not_made: built
+            .iter()
+            .find_map(|b| match b {
+                Some(Err(e)) => Some(e.clone()),
+                _ => None,
+            })
+            .or_else(|| {
+                case.shown()
+                    .is_none()
+                    .then(|| lab_refusal(0, "lab_no_shape"))
+            }),
         findings: Vec::new(),
         undecided: 0,
         volume: None,
@@ -542,6 +613,14 @@ pub fn run_mode(case: &Case, mode: Mode) -> ModeReport {
             .flatten()
             .flatten()
             .flat_map(|m| m.owed.iter().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        warnings: built
+            .iter()
+            .flatten()
+            .flatten()
+            .flat_map(|m| m.warnings.iter().cloned())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
@@ -618,7 +697,7 @@ pub fn run_mode(case: &Case, mode: Mode) -> ModeReport {
             rank: 2,
             name: "differs".to_string(),
         }
-    } else if !report.owed.is_empty() {
+    } else if !report.owed.is_empty() || !report.warnings.is_empty() {
         Outcome {
             rank: 3,
             name: "warned".to_string(),
@@ -629,23 +708,143 @@ pub fn run_mode(case: &Case, mode: Mode) -> ModeReport {
             name: "clean".to_string(),
         }
     };
-    report
+    let body = case
+        .shown()
+        .and_then(made)
+        .map(|m| m.body.clone())
+        .filter(|_| report.not_made.is_none());
+    (report, body)
 }
 
 /// A finding's kind: its variant's name.
 fn finding_name(f: &scx_check::Finding) -> String {
-    let d = format!("{f:?}");
-    d.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .next()
-        .unwrap_or("")
-        .to_string()
+    variant_name(&format!("{f:?}"))
+}
+
+/// How every mode compares with the first (module docs).
+fn agreement(runs: &[(ModeReport, Option<Brep>)]) -> Agreement {
+    let Some((first, first_body)) = runs.first() else {
+        return Agreement {
+            outcomes: true,
+            ..Agreement::default()
+        };
+    };
+    let rest = runs.get(1..).unwrap_or(&[]);
+    let outcomes = rest.iter().all(|(m, _)| standing(m) == standing(first));
+    let mut bodies = None;
+    for (_, b) in rest {
+        let v = match (first_body, b) {
+            (Some(x), Some(y)) => {
+                compare(x, y, Allowance::NONE).map_or(Verdict::Inconclusive, |c| c.verdict)
+            }
+            _ => continue,
+        };
+        // the least: fails below inconclusive below holds
+        bodies = Some(match (bodies, v) {
+            (Some(Verdict::Fails), _) | (_, Verdict::Fails) => Verdict::Fails,
+            (Some(Verdict::Inconclusive), _) | (_, Verdict::Inconclusive) => Verdict::Inconclusive,
+            _ => Verdict::Holds,
+        });
+    }
+    let volume_gap = rest
+        .iter()
+        .filter_map(|(m, _)| Some((m.volume?.0 - first.volume?.0).abs()))
+        .reduce(f64::max);
+    Agreement {
+        outcomes,
+        bodies,
+        volume_gap,
+    }
 }
 
 /// Builds `case` under each of `modes`.
 #[must_use]
 pub fn run(case: &Case, modes: &[Mode]) -> PointReport {
+    let runs: Vec<(ModeReport, Option<Brep>)> =
+        modes.iter().map(|&m| run_mode_body(case, m)).collect();
+    let agreement = agreement(&runs);
     PointReport {
         case: case.clone(),
-        modes: modes.iter().map(|&m| run_mode(case, m)).collect(),
+        modes: runs.into_iter().map(|(m, _)| m).collect(),
+        agreement,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Agreement, ModeReport, NotMade, Outcome, agreement};
+    use crate::pin::Verdict;
+    use crate::run::Mode;
+    use std::collections::BTreeMap;
+
+    fn report(mode: Mode, rank: u8, owed: &[&str], warnings: &[&str]) -> ModeReport {
+        ModeReport {
+            mode,
+            outcome: Outcome {
+                rank,
+                name: String::new(),
+            },
+            not_made: None,
+            findings: Vec::new(),
+            undecided: 0,
+            volume: None,
+            counts: None,
+            surfaces: BTreeMap::new(),
+            owed: owed.iter().map(|s| (*s).to_string()).collect(),
+            warnings: warnings.iter().map(|s| (*s).to_string()).collect(),
+            unmet: Vec::new(),
+            work: 0,
+        }
+    }
+
+    fn outcomes(a: ModeReport, b: ModeReport) -> bool {
+        let Agreement {
+            outcomes, bodies, ..
+        } = agreement(&[(a, None), (b, None)]);
+        assert_eq!(bodies, None::<Verdict>);
+        outcomes
+    }
+
+    #[test]
+    fn sampling_debt_alone_counts_as_clean() {
+        let clean = || report(Mode::Prove, 4, &[], &[]);
+        assert!(outcomes(
+            clean(),
+            report(Mode::Sample, 3, &["MarchCert"], &[])
+        ));
+        // any other warning is a different outcome
+        assert!(!outcomes(
+            clean(),
+            report(Mode::Sample, 3, &[], &["FeatureRemoved"])
+        ));
+        assert!(!outcomes(
+            clean(),
+            report(Mode::Sample, 3, &["MarchCert"], &["PickNotHonoured"])
+        ));
+    }
+
+    #[test]
+    fn refusals_agree_only_by_kind_and_name() {
+        let refused = |mode, kind: &str, name: &str| {
+            let mut r = report(mode, 0, &[], &[]);
+            r.not_made = Some(NotMade {
+                node: 3,
+                kind: kind.to_string(),
+                name: name.to_string(),
+            });
+            r
+        };
+        assert!(outcomes(
+            refused(Mode::Prove, "refused", "blend_trim"),
+            refused(Mode::Sample, "refused", "blend_trim")
+        ));
+        assert!(!outcomes(
+            refused(Mode::Prove, "refused", "blend_trim"),
+            refused(Mode::Sample, "refused", "NotMirror")
+        ));
+        assert!(!outcomes(
+            refused(Mode::Prove, "refused", "blend_trim"),
+            refused(Mode::Sample, "failed", "blend_trim")
+        ));
     }
 }

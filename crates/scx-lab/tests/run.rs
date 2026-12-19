@@ -40,7 +40,8 @@ fn the_union_square_to_a_is_clean_in_both_modes() {
     assert!(r.modes_agree());
     let line = r.json().line();
     assert!(
-        line.starts_with("{\"case\":\"two_cylinders\",\"modes\":["),
+        // keys sorted: the bodies' verdict first
+        line.starts_with("{\"bodies_agree\":\"holds\",\"case\":\"two_cylinders\",\"modes\":["),
         "{line}"
     );
 }
@@ -70,4 +71,67 @@ fn a_point_runs_the_same_twice() {
     .unwrap_or_default();
     let (one, two) = (run(&case, &[Mode::Prove]), run(&case, &[Mode::Prove]));
     assert_eq!(one.json().line(), two.json().line());
+}
+
+fn only(source: &str) -> scx_lab::PointReport {
+    let case = load(source, &Point::new());
+    let Ok(case) = case else {
+        panic!("{case:?}");
+    };
+    run(&case, &Mode::BOTH)
+}
+
+#[test]
+fn a_case_with_no_shape_is_not_made() {
+    let r = only("describe(\"empty\", \"test\");");
+    for m in &r.modes {
+        assert_eq!(
+            (m.outcome.rank, m.outcome.name.as_str()),
+            (0, "lab_no_shape"),
+            "{m:?}"
+        );
+    }
+    assert_eq!(r.rank(), 0);
+}
+
+#[test]
+fn an_empty_or_overlapping_selection_is_not_made() {
+    // Two boxes apart: their union has no edge between them.
+    let apart = "describe(\"apart\", \"two boxes apart\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let b = box(frame([5.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let u = union(a, b);\n\
+        show(round(u, between(a, b), 0.1));";
+    // A side named from the union itself shares its primitives with the other side.
+    let overlap = "describe(\"overlap\", \"a box on a box\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0, 2.0, 1.0);\n\
+        let b = box(frame([0.5, 0.5, 1.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let u = union(a, b);\n\
+        show(round(u, between(u, b), 0.1));";
+    for (source, name) in [(apart, "lab_no_edges"), (overlap, "lab_between_overlaps")] {
+        let r = only(source);
+        for m in &r.modes {
+            assert_eq!(m.outcome.name, name, "{m:?}");
+            assert_eq!(m.not_made.as_ref().map(|n| n.node), Some(3), "{m:?}");
+        }
+        // the same refusal in both modes: they agree
+        assert!(r.modes_agree(), "{}", r.json().line());
+    }
+}
+
+#[test]
+fn the_modes_are_compared_by_their_bodies() {
+    // The rounded joint: the modes' volumes differ by far more than their estimated errors
+    // (the old volume test called them different), but their bodies agree within twice the
+    // resolution, which is what agreement means now; the volume gap stays as a diagnostic.
+    let case = load(CASE, &Point::new()).unwrap_or_default();
+    let r = run(&case, &Mode::BOTH);
+    assert_eq!(
+        r.agreement.bodies,
+        Some(scx_lab::pin::Verdict::Holds),
+        "{}",
+        r.json().line()
+    );
+    assert!(r.agreement.volume_gap.is_some(), "{r:?}");
+    assert!(r.modes_agree(), "{}", r.json().line());
 }

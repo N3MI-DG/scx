@@ -657,7 +657,7 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
             } else if role == Role::Difftest {
                 *kind == Kind::Dev && layers.difftest_external.iter().any(|e| e == dep)
             } else if role == Role::Lab {
-                layers.lab_external.iter().any(|e| e == dep)
+                *kind == Kind::Normal && layers.lab_external.iter().any(|e| e == dep)
             } else {
                 role == Role::Bench
                     && *kind == Kind::Dev
@@ -679,7 +679,7 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                 } else if layers.tool_external.iter().any(|e| e == dep) {
                     " (a [tool-external] crate is a normal dependency of a tool crate only)"
                 } else if layers.lab_external.iter().any(|e| e == dep) {
-                    " (a [lab-external] crate is a dependency of a lab crate only)"
+                    " (a [lab-external] crate is a normal dependency of a lab crate only)"
                 } else {
                     " (an external crate not in layers.txt [external])"
                 };
@@ -1984,7 +1984,7 @@ mod tests {
             ("b", &["dev:x"]),
             ("k", &[]),
             ("x", &["solidcore"]),
-            ("y", &[]),
+            ("y", &["dev:rhai"]),
         ]);
         if let Some(m) = bad.iter_mut().find(|m| m.name.as_deref() == Some("y")) {
             m.publish = None;
@@ -1997,6 +1997,12 @@ mod tests {
         assert!(e.contains("b may not depend on x\n"), "{e}");
         assert!(e.contains("x may not depend on solidcore"), "{e}");
         assert!(e.contains("y is a lab crate: its manifest must say"), "{e}");
+        // A [lab-external] crate is a normal dependency only: a dev-dependency on it is
+        // refused too (layers.txt).
+        assert!(
+            e.contains("y may not depend on rhai (a [lab-external] crate is a normal"),
+            "{e}"
+        );
     }
 
     #[test]

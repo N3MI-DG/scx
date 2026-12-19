@@ -7,7 +7,13 @@
 //! **The file.** Header lines `key: value` (the case, its script's path from the crate, each
 //! parameter, the mode, the kernel's sha, the resolution the body was built at, any extra
 //! allowance and who approved it), then `body:` and the body as scx-record's text record
-//! ([`scx_record::write_text`]), which keeps every bit and reads back to the same body.
+//! ([`scx_record::write_text`]), which keeps every bit and reads back to the same body. Each
+//! field is given once (a parameter once by name); an unknown or repeated one is refused.
+//!
+//! **The header is authoritative.** The body is read at the header's resolution: the record
+//! stores no second value to check it against, so an edited `resolution:` line gives a body
+//! at the edited resolution. The approved file is trusted as written; it is reviewed as a
+//! whole when it is committed.
 //!
 //! **An edge's tolerance** (Brett, 12-19) is the resolution its body was built at: scx builds
 //! every edge to agree within it. Whether a rebuilt edge does stay within it is the kernel's
@@ -15,34 +21,71 @@
 //! geometry has really changed.
 //!
 //! **The comparison** ([`compare`]). The face, edge and vertex counts and the faces' surface
-//! kinds must be the same. A recorded edge matches a rebuilt edge when the two-sided distance
-//! between their curves (the Hausdorff distance over their intervals, each curve sampled at
-//! [`SAMPLES`] points, each sample's distance to the other curve found from the nearest of its
-//! dense points then refined along its parameter) is at most the recorded body's resolution
-//! plus the rebuilt body's (twice the resolution when both were built at the same), plus any
-//! extra allowance (0 unless given). A recorded edge with no rebuilt edge in reach fails
-//! ("moved"), and so does a rebuilt edge with no recorded one ("extra"); the report names each
-//! by id with its distance to the nearest edge of the other body. Ids are not compared: the
-//! kernel may number a rebuilt body otherwise.
+//! kinds must be the same. The reach is the recorded body's resolution plus the rebuilt
+//! body's (twice the resolution when both were built at the same) plus the approved
+//! [`Allowance`] (finite, 0 or more; 0 unless given), and must be finite. Two edges match
+//! when they are proved within the reach of each other ([`crate::gap`]: every span covered by
+//! a bound, never sampled). The edges are then paired one to one (a maximum matching), so
+//! one rebuilt edge never stands for two recorded ones. The rebuild **holds** when every
+//! edge is paired by proved matches; it **fails** when no pairing covers every edge even
+//! counting the pairs not yet decided (the counts or kinds differ, or an edge is proved
+//! apart from every candidate); else it is **inconclusive** (the work budget ran out first),
+//! which the gate counts as not holding. The report names each unpaired edge by id with its
+//! nearest edge of the other body and their sampled distance (a diagnostic), and the proof
+//! of distance where there is one. Ids are not compared: the kernel may number a rebuilt
+//! body otherwise.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use scx_brep::{Brep, Document, EdgeShape};
-use scx_curve::Curve;
+use scx_brep::{Brep, Document};
+use scx_num::budget::{Budget, Stop};
 use scx_num::units::{Length, Resolution};
-use scx_num::vector3d::Point3;
 use scx_record::Limits;
 
 use crate::case::{Point, Value};
+use crate::gap::{Gap, Track, WORK, Witness, gap};
 use crate::json::Json;
 use crate::run::{Mode, counts, surfaces};
 
-/// The points each edge is sampled at for the two-sided distance.
-pub const SAMPLES: usize = 33;
+/// The header's fields other than `param`, each given exactly once.
+const FIELDS: [&str; 7] = [
+    "case",
+    "script",
+    "mode",
+    "sha",
+    "resolution",
+    "allowance",
+    "approved",
+];
 
-/// The dense points the nearest sample of a curve is first found among.
-const DENSE: usize = 256;
+/// An extra allowance over the two bodies' resolutions, in mm: finite and 0 or more.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
+pub struct Allowance(f64);
+
+impl Allowance {
+    /// None.
+    pub const NONE: Self = Self(0.0);
+
+    /// `mm`, when it is finite and 0 or more.
+    #[must_use]
+    pub fn new(mm: f64) -> Option<Self> {
+        // + 0.0 writes -0 as 0
+        (mm.is_finite() && mm >= 0.0).then_some(Self(mm + 0.0))
+    }
+
+    /// The allowance read from text (a number of mm), when it is one [`Allowance::new`] takes.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        text.trim().parse().ok().and_then(Self::new)
+    }
+
+    /// In mm.
+    #[must_use]
+    pub const fn mm(self) -> f64 {
+        self.0
+    }
+}
 
 /// A pinned case.
 #[derive(Debug, Clone)]
@@ -57,8 +100,8 @@ pub struct Pin {
     pub mode: Mode,
     /// The kernel's commit it was built by.
     pub sha: String,
-    /// An allowance added to every edge's reach, in mm (0 unless given).
-    pub allowance: f64,
+    /// An allowance added to every edge's reach (0 unless given).
+    pub allowance: Allowance,
     /// Who approved it, and when.
     pub approved: String,
     /// The body approved.
@@ -106,7 +149,7 @@ impl Pin {
             self.mode.name(),
             self.sha,
             resolution(&self.body),
-            self.allowance,
+            self.allowance.mm(),
             self.approved
         );
         Ok(out)
@@ -116,8 +159,9 @@ impl Pin {
     ///
     /// # Errors
     ///
-    /// A missing or malformed header line, a body record that does not read, or a body whose
-    /// resolution is not the one the header names.
+    /// A missing, repeated, unknown or malformed header line (a parameter named twice
+    /// included), an allowance that is not finite and 0 or more, or a body record that does
+    /// not read at the header's resolution.
     pub fn parse(text: &str) -> Result<Self, PinError> {
         let bad = |what: &str| PinError(format!("pin: {what}"));
         let (head, body) = text.split_once("\nbody:\n").ok_or_else(|| bad("no body"))?;
@@ -133,9 +177,14 @@ impl Pin {
                     (Some("text"), Some(s)) => Value::Text(s.to_string()),
                     _ => return Err(bad(line)),
                 };
-                point.insert(name.ok_or_else(|| bad(line))?.to_string(), value);
-            } else {
-                fields.insert(k, v);
+                let name = name.filter(|n| !n.is_empty()).ok_or_else(|| bad(line))?;
+                if point.insert(name.to_string(), value).is_some() {
+                    return Err(bad(&format!("param {name} given twice")));
+                }
+            } else if !FIELDS.contains(&k) {
+                return Err(bad(&format!("no field {k}")));
+            } else if fields.insert(k, v).is_some() {
+                return Err(bad(&format!("{k} given twice")));
             }
         }
         let get = |k: &str| {
@@ -149,68 +198,89 @@ impl Pin {
         let doc = Document::with_resolution(res);
         let body = scx_record::read_text(body, &doc, Limits::DEFAULT)
             .map_err(|e| PinError(format!("pin body: {e:?}")))?;
-        if body.resolution() != res {
-            return Err(bad("the body's resolution is not the header's"));
-        }
         Ok(Self {
             case: get("case")?.to_string(),
             script: get("script")?.to_string(),
             point,
             mode: Mode::named(get("mode")?).ok_or_else(|| bad("mode"))?,
             sha: get("sha")?.to_string(),
-            allowance: get("allowance")?
-                .parse()
-                .ok()
-                .filter(|a: &f64| *a >= 0.0)
-                .ok_or_else(|| bad("allowance"))?,
+            allowance: Allowance::parse(get("allowance")?)
+                .ok_or_else(|| bad("allowance: not a finite length, 0 or more"))?,
             approved: get("approved")?.to_string(),
             body,
         })
     }
 }
 
-/// One edge's distance from the nearest edge of the other body.
+/// What a comparison found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Every edge paired with one proved within reach, counts and kinds the same.
+    Holds,
+    /// No pairing covers every edge, or the counts or kinds differ.
+    Fails,
+    /// Not decided before the work budget ran out.
+    Inconclusive,
+}
+
+impl Verdict {
+    /// Its name in reports.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Holds => "holds",
+            Self::Fails => "fails",
+            Self::Inconclusive => "inconclusive",
+        }
+    }
+}
+
+/// An edge left unpaired, or paired only by a match not yet proved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EdgeDiff {
     /// The edge's id in its own body (the recorded one, or the rebuilt one for an extra
     /// edge).
     pub edge: u32,
-    /// The nearest edge of the other body, if it has any.
+    /// The nearest edge of the other body by sampled distance, if it has any.
     pub nearest: Option<u32>,
-    /// The two-sided distance between them, in mm (infinite with no match).
+    /// Their sampled two-sided distance, in mm (a diagnostic; infinite with none).
     pub distance: f64,
+    /// A point proved past the reach from that nearest edge, where one was found.
+    pub apart: Option<Witness>,
 }
 
 /// A rebuild compared with its pin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Comparison {
+    /// What it found.
+    pub verdict: Verdict,
     /// The recorded body's resolution, then the rebuilt one's, in mm.
     pub resolutions: [f64; 2],
-    /// The allowance added, in mm.
-    pub allowance: f64,
+    /// The allowance added.
+    pub allowance: Allowance,
     /// The reach: an edge matches one within it (the two resolutions and the allowance).
     pub reach: f64,
     /// The recorded body's face, edge and vertex counts, then the rebuilt one's.
     pub counts: [[usize; 3]; 2],
     /// The recorded body's faces by surface kind, then the rebuilt one's.
     pub surfaces: [BTreeMap<String, usize>; 2],
-    /// The recorded edges out of reach of every rebuilt edge, by id.
+    /// The recorded edges no pairing covers, by id.
     pub moved: Vec<EdgeDiff>,
-    /// The rebuilt edges out of reach of every recorded edge, by id.
+    /// The rebuilt edges no pairing covers, by id.
     pub extra: Vec<EdgeDiff>,
-    /// The largest distance of a recorded edge from its nearest rebuilt edge.
+    /// The recorded edges paired only through matches not yet proved (inconclusive).
+    pub unresolved: Vec<EdgeDiff>,
+    /// The largest sampled distance between paired edges (a diagnostic).
     pub worst: f64,
+    /// The work charged.
+    pub work: u64,
 }
 
 impl Comparison {
-    /// Whether the rebuild holds: the same counts and surface kinds, and every edge within
-    /// reach both ways.
+    /// Whether the rebuild holds.
     #[must_use]
     pub fn holds(&self) -> bool {
-        self.counts[0] == self.counts[1]
-            && self.surfaces[0] == self.surfaces[1]
-            && self.moved.is_empty()
-            && self.extra.is_empty()
+        self.verdict == Verdict::Holds
     }
 
     /// The comparison as a JSON object.
@@ -219,10 +289,21 @@ impl Comparison {
         let diffs = |list: &[EdgeDiff]| {
             list.iter()
                 .map(|d| {
-                    Json::obj()
+                    let mut j = Json::obj()
                         .with("edge", u64::from(d.edge))
                         .with("nearest", d.nearest.map(u64::from))
-                        .with("distance", d.distance)
+                        .with("sampled_distance", d.distance);
+                    if let Some(w) = d.apart {
+                        j = j.with(
+                            "apart",
+                            Json::obj()
+                                .with("on", if w.side == 0 { "edge" } else { "nearest" })
+                                .with("t", w.t)
+                                .with("point", w.point.to_vec())
+                                .with("at_least", w.at_least),
+                        );
+                    }
+                    j
                 })
                 .collect::<Vec<_>>()
         };
@@ -230,9 +311,10 @@ impl Comparison {
             Json::Obj(m.iter().map(|(k, v)| (k.clone(), Json::from(*v))).collect())
         };
         Json::obj()
+            .with("verdict", self.verdict.name())
             .with("holds", self.holds())
             .with("resolutions", self.resolutions.to_vec())
-            .with("allowance", self.allowance)
+            .with("allowance", self.allowance.mm())
             .with("reach", self.reach)
             .with(
                 "counts",
@@ -247,147 +329,201 @@ impl Comparison {
             )
             .with("moved", diffs(&self.moved))
             .with("extra", diffs(&self.extra))
-            .with("worst", self.worst)
+            .with("unresolved", diffs(&self.unresolved))
+            .with("worst_sampled", self.worst)
+            .with("work", self.work)
     }
 }
 
-/// An edge's curve over its interval, with dense points along it.
-struct Track<'a> {
-    id: u32,
-    curve: Option<(&'a Curve, f64, f64)>,
-    dense: Vec<(f64, Point3)>,
-}
-
-impl<'a> Track<'a> {
-    fn new(id: u32, shape: &'a EdgeShape) -> Self {
-        let curve = match shape {
-            EdgeShape::Curve { curve, interval } => Some((curve, interval.min(), interval.max())),
-            EdgeShape::Collapsed => None,
-        };
-        let dense = curve.map_or_else(Vec::new, |(c, lo, hi)| {
-            (0..=DENSE)
-                .map(|i| {
-                    let t = lo + (hi - lo) * (i as f64) / (DENSE as f64);
-                    (t, c.point(t))
-                })
-                .collect()
-        });
-        Self { id, curve, dense }
-    }
-
-    fn samples(&self) -> impl Iterator<Item = Point3> + '_ {
-        let step = DENSE / (SAMPLES - 1);
-        self.dense.iter().step_by(step.max(1)).map(|(_, p)| *p)
-    }
-
-    /// The distance from `p` to the curve over its interval: the nearest dense point, then
-    /// a golden-section search over the dense intervals either side of it.
-    fn distance(&self, p: Point3) -> f64 {
-        let Some((curve, lo, hi)) = self.curve else {
-            return f64::INFINITY;
-        };
-        let d = |t: f64| (curve.point(t) - p).length();
-        let Some((k, _)) = self
-            .dense
-            .iter()
-            .enumerate()
-            .map(|(k, (_, q))| (k, (*q - p).length()))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-        else {
-            return f64::INFINITY;
-        };
-        let at = |k: usize| self.dense.get(k).map_or(lo, |x| x.0);
-        let (mut a, mut b) = (
-            at(k.saturating_sub(1)),
-            self.dense.get(k + 1).map_or(hi, |x| x.0),
-        );
-        let g = 0.5 * (5f64.sqrt() - 1.0);
-        let (mut c, mut e) = (b - g * (b - a), a + g * (b - a));
-        let (mut fc, mut fe) = (d(c), d(e));
-        for _ in 0..80 {
-            if fc < fe {
-                b = e;
-                e = c;
-                fe = fc;
-                c = b - g * (b - a);
-                fc = d(c);
-            } else {
-                a = c;
-                c = e;
-                fc = fe;
-                e = a + g * (b - a);
-                fe = d(e);
+/// A maximum matching of `n` left items to right items over `adj` (each left item's
+/// candidates), by augmenting paths: the right item each left one is paired with.
+fn matching(adj: &[Vec<usize>], right: usize) -> Vec<Option<usize>> {
+    fn augment(
+        u: usize,
+        adj: &[Vec<usize>],
+        seen: &mut [bool],
+        owner: &mut [Option<usize>],
+    ) -> bool {
+        for &v in adj.get(u).map_or(&[][..], Vec::as_slice) {
+            if seen.get(v).copied().unwrap_or(true) {
+                continue;
+            }
+            if let Some(s) = seen.get_mut(v) {
+                *s = true;
+            }
+            let free = match owner.get(v).copied().flatten() {
+                None => true,
+                Some(w) => augment(w, adj, seen, owner),
+            };
+            if free {
+                if let Some(o) = owner.get_mut(v) {
+                    *o = Some(u);
+                }
+                return true;
             }
         }
-        fc.min(fe).min(d(at(k)))
+        false
     }
-
-    /// The two-sided distance between this edge and `other`.
-    fn hausdorff(&self, other: &Track<'_>) -> f64 {
-        match (self.curve, other.curve) {
-            (None, None) => 0.0,
-            (None, _) | (_, None) => f64::INFINITY,
-            _ => {
-                let one = self
-                    .samples()
-                    .map(|p| other.distance(p))
-                    .fold(0.0, f64::max);
-                let two = other
-                    .samples()
-                    .map(|p| self.distance(p))
-                    .fold(0.0, f64::max);
-                one.max(two)
-            }
+    let mut owner: Vec<Option<usize>> = vec![None; right];
+    for u in 0..adj.len() {
+        let mut seen = vec![false; right];
+        augment(u, adj, &mut seen, &mut owner);
+    }
+    let mut of = vec![None; adj.len()];
+    for (v, u) in owner.iter().enumerate() {
+        if let Some(slot) = u.and_then(|u| of.get_mut(u)) {
+            *slot = Some(v);
         }
     }
+    of
 }
 
-fn tracks(body: &Brep) -> Vec<Track<'_>> {
-    body.edges()
-        .map(|e| Track::new(e.id().raw(), e.shape()))
-        .collect()
+/// `current` compared with `recorded`, with the default work budget ([`WORK`]).
+///
+/// # Errors
+///
+/// A reach that is not finite (a body's resolution so).
+pub fn compare(
+    recorded: &Brep,
+    current: &Brep,
+    allowance: Allowance,
+) -> Result<Comparison, PinError> {
+    compare_within(recorded, current, allowance, &mut Budget::new(WORK))
 }
 
-/// Each edge of `from` against its nearest edge of `to`, those past `reach` kept, and the
-/// largest distance.
-fn nearest(from: &[Track<'_>], to: &[Track<'_>], reach: f64) -> (Vec<EdgeDiff>, f64) {
-    let mut out = Vec::new();
-    let mut worst: f64 = 0.0;
-    for f in from {
+/// `current` compared with `recorded`: each edge paired with one within the two bodies'
+/// resolutions summed plus `allowance`, charging `budget` (module docs).
+///
+/// # Errors
+///
+/// A reach that is not finite (a body's resolution so).
+pub fn compare_within(
+    recorded: &Brep,
+    current: &Brep,
+    allowance: Allowance,
+    budget: &mut Budget,
+) -> Result<Comparison, PinError> {
+    let resolutions = [resolution(recorded), resolution(current)];
+    let reach = resolutions[0] + resolutions[1] + allowance.mm();
+    if !reach.is_finite() {
+        return Err(PinError(format!("pin: the reach {reach} is not finite")));
+    }
+    let start = budget.used();
+    let stop = Stop::new();
+    let r: Vec<Track<'_>> = recorded.edges().map(Track::of).collect();
+    let c: Vec<Track<'_>> = current.edges().map(Track::of).collect();
+    let gaps: Vec<Vec<Gap>> = r
+        .iter()
+        .map(|a| c.iter().map(|b| gap(a, b, reach, budget, &stop)).collect())
+        .collect();
+    let adj = |keep: fn(Gap) -> bool| -> Vec<Vec<usize>> {
+        gaps.iter()
+            .map(|row| {
+                row.iter()
+                    .enumerate()
+                    .filter(|(_, g)| keep(**g))
+                    .map(|(j, _)| j)
+                    .collect()
+            })
+            .collect()
+    };
+    let proved = matching(&adj(|g| g == Gap::Within), c.len());
+    let possible = matching(&adj(Gap::possible), c.len());
+    let counts = [counts(recorded), counts(current)];
+    let surfaces = [surfaces(recorded), surfaces(current)];
+    let all = |m: &[Option<usize>]| m.iter().all(Option::is_some) && r.len() == c.len();
+    let verdict = if counts[0] != counts[1] || surfaces[0] != surfaces[1] || !all(&possible) {
+        Verdict::Fails
+    } else if all(&proved) {
+        Verdict::Holds
+    } else {
+        Verdict::Inconclusive
+    };
+    // the report: each unpaired edge's nearest by sampled distance (diagnostic)
+    let diff = |i: usize, from: &[Track<'_>], to: &[Track<'_>], recorded_side: bool| {
+        let edge = from.get(i);
         let best = to
             .iter()
-            .map(|t| (t.id, f.hausdorff(t)))
+            .enumerate()
+            .map(|(j, t)| (j, edge.map_or(f64::INFINITY, |e| e.sampled_gap(t))))
             .min_by(|a, b| a.1.total_cmp(&b.1));
-        let distance = best.map_or(f64::INFINITY, |b| b.1);
-        worst = worst.max(distance);
-        if distance > reach {
-            out.push(EdgeDiff {
-                edge: f.id,
-                nearest: best.map(|b| b.0),
-                distance,
-            });
+        let apart = best.and_then(|(j, _)| {
+            let g = if recorded_side {
+                gaps.get(i).and_then(|row| row.get(j))
+            } else {
+                gaps.get(j).and_then(|row| row.get(i))
+            };
+            match g {
+                Some(Gap::Apart(w)) => {
+                    let mut w = *w;
+                    // `side` 0 is the edge reported, 1 its nearest
+                    if !recorded_side {
+                        w.side = 1 - w.side;
+                    }
+                    Some(w)
+                }
+                _ => None,
+            }
+        });
+        EdgeDiff {
+            edge: edge.map_or(0, |e| e.id),
+            nearest: best.and_then(|(j, _)| to.get(j)).map(|t| t.id),
+            distance: best.map_or(f64::INFINITY, |b| b.1),
+            apart,
+        }
+    };
+    let moved = (0..r.len())
+        .filter(|&i| possible.get(i).copied().flatten().is_none())
+        .map(|i| diff(i, &r, &c, true))
+        .collect();
+    let mut taken = vec![false; c.len()];
+    for j in possible.iter().flatten() {
+        if let Some(t) = taken.get_mut(*j) {
+            *t = true;
         }
     }
-    (out, worst)
-}
-
-/// `current` compared with `recorded`: each edge within the two bodies' resolutions summed,
-/// plus `allowance` (mm), of an edge of the other.
-#[must_use]
-pub fn compare(recorded: &Brep, current: &Brep, allowance: f64) -> Comparison {
-    let resolutions = [resolution(recorded), resolution(current)];
-    let reach = resolutions[0] + resolutions[1] + allowance;
-    let (r, c) = (tracks(recorded), tracks(current));
-    let (moved, worst) = nearest(&r, &c, reach);
-    let (extra, _) = nearest(&c, &r, reach);
-    Comparison {
+    let extra = (0..c.len())
+        .filter(|&j| !taken.get(j).copied().unwrap_or(false))
+        .map(|j| diff(j, &c, &r, false))
+        .collect();
+    let unresolved = if verdict == Verdict::Inconclusive {
+        (0..r.len())
+            .filter(|&i| proved.get(i).copied().flatten().is_none())
+            .map(|i| diff(i, &r, &c, true))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let worst = possible
+        .iter()
+        .enumerate()
+        .filter_map(|(i, j)| Some(r.get(i)?.sampled_gap(c.get((*j)?)?)))
+        .fold(0.0, f64::max);
+    Ok(Comparison {
+        verdict,
         resolutions,
         allowance,
         reach,
-        counts: [counts(recorded), counts(current)],
-        surfaces: [surfaces(recorded), surfaces(current)],
+        counts,
+        surfaces,
         moved,
         extra,
+        unresolved,
         worst,
+        work: budget.used() - start,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matching;
+
+    #[test]
+    fn one_edge_never_stands_for_two() {
+        // Two recorded edges both near rebuilt edge 0 only: one is left unpaired, where two
+        // independent nearest lists would have paired both with it.
+        assert_eq!(matching(&[vec![0], vec![0]], 2), vec![Some(0), None]);
+        // An augmenting path: 0 may take 0 or 1, 1 only 0.
+        assert_eq!(matching(&[vec![0, 1], vec![0]], 2), vec![Some(1), Some(0)]);
     }
 }

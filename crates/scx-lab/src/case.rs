@@ -174,23 +174,45 @@ pub struct Sweep {
 }
 
 impl Sweep {
-    /// The points of the grid, the last axis (by name) varying fastest.
+    /// The number of points, when it fits a `usize`.
     #[must_use]
-    pub fn points(&self) -> Vec<Point> {
-        let mut out = vec![Point::new()];
-        for (name, values) in &self.axes {
-            out = out
-                .into_iter()
-                .flat_map(|p| {
-                    values.iter().map(move |v| {
-                        let mut q = p.clone();
-                        q.insert(name.clone(), v.clone());
-                        q
-                    })
-                })
+    pub fn size(&self) -> Option<usize> {
+        self.axes
+            .values()
+            .try_fold(1_usize, |n, v| n.checked_mul(v.len()))
+    }
+
+    /// The points of the grid, one at a time, the last axis (by name) varying fastest.
+    /// Nothing is collected: a caller takes as many as it has work for.
+    pub fn points(&self) -> impl Iterator<Item = Point> + '_ {
+        let axes: Vec<(&String, &Vec<Value>)> = self.axes.iter().collect();
+        // the index into each axis; `None` once every point is given (or an axis is empty)
+        let mut at: Option<Vec<usize>> = axes
+            .iter()
+            .all(|(_, v)| !v.is_empty())
+            .then(|| vec![0; axes.len()]);
+        std::iter::from_fn(move || {
+            let idx = at.as_mut()?;
+            let point: Point = axes
+                .iter()
+                .zip(idx.iter())
+                .filter_map(|((k, v), &i)| Some(((*k).clone(), v.get(i)?.clone())))
                 .collect();
-        }
-        out
+            // the next index: the last axis fastest
+            let mut carried = true;
+            for (i, (_, v)) in idx.iter_mut().zip(axes.iter()).rev() {
+                *i += 1;
+                if *i < v.len() {
+                    carried = false;
+                    break;
+                }
+                *i = 0;
+            }
+            if carried {
+                at = None;
+            }
+            Some(point)
+        })
     }
 }
 
@@ -222,8 +244,13 @@ impl Case {
     #[must_use]
     pub fn primitives(&self, node: usize) -> BTreeSet<usize> {
         let mut out = BTreeSet::new();
+        // a node shared by several operands is walked once
+        let mut seen = BTreeSet::new();
         let mut todo = vec![node];
         while let Some(n) = todo.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
             match self.nodes.get(n) {
                 Some(Node::Cylinder { .. } | Node::Sphere { .. } | Node::Block { .. }) => {
                     out.insert(n);
@@ -264,11 +291,38 @@ mod tests {
             name: "g".into(),
             axes,
         };
-        let p = s.points();
+        let p: Vec<_> = s.points().collect();
+        assert_eq!(s.size(), Some(6));
         assert_eq!(p.len(), 6);
         assert_eq!(
             p.get(1).and_then(|q| q.get("b")),
             Some(&Value::Text("y".into()))
         );
+        assert_eq!(p.get(5).and_then(|q| q.get("a")), Some(&Value::Num(2.0)));
+    }
+
+    #[test]
+    fn a_grid_too_big_to_count_is_not_expanded() {
+        // 2^16 values on each of four axes: 2^64 points, past usize; the first is
+        // given at once, nothing is collected.
+        let values: Vec<Value> = (0..1 << 16).map(|i| Value::Num(f64::from(i))).collect();
+        let axes: BTreeMap<String, Vec<Value>> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|k| ((*k).to_string(), values.clone()))
+            .collect();
+        let s = Sweep {
+            name: "g".into(),
+            axes,
+        };
+        assert_eq!(s.size(), None);
+        assert_eq!(s.points().take(3).count(), 3);
+        // an empty axis: no points
+        let mut axes = BTreeMap::new();
+        axes.insert("a".to_string(), Vec::new());
+        let s = Sweep {
+            name: "e".into(),
+            axes,
+        };
+        assert_eq!((s.size(), s.points().count()), (Some(0), 0));
     }
 }

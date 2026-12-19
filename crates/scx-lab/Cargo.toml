@@ -30,6 +30,9 @@ scx-curve = { path = "../scx-curve" }
 # (`no_module`: a script reaches nothing but what the lab registers).
 rhai = { version = "1.27", default-features = false, features = ["std", "no_time", "no_module", "no_custom_syntax"] }
 
+[dev-dependencies]
+scx-nurbs = { path = "../scx-nurbs" }
+
 # Its own workspace (root Cargo.toml `exclude`): the interpreter stays out of the kernel's lock file.
 [workspace]
 

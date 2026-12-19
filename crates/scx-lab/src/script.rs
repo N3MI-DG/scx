@@ -39,6 +39,10 @@ use crate::case::{BlendKind, Case, Expect, Node, Op, Param, Place, Point, Range,
 /// The most operations one script run may take.
 const MAX_OPERATIONS: u64 = 5_000_000;
 
+/// The most points a sweep may hold: a host limit on the work a script can ask of the
+/// runner, checked from the axes' lengths before any point is made.
+pub const MAX_SWEEP_POINTS: usize = 1 << 16;
+
 /// A shape of the recipe, as a script holds it.
 #[derive(Debug, Clone, Copy)]
 struct Shape(usize);
@@ -510,27 +514,37 @@ pub fn load(source: &str, point: &Point) -> Result<Case, ScriptError> {
     if let Some(k) = unknown(point) {
         return Err(ScriptError::plain(format!("no parameter {k}")));
     }
-    for g in case.gates.iter().chain(
-        case.sweeps
-            .iter()
-            .flat_map(Sweep::points)
-            .collect::<Vec<_>>()
-            .iter(),
-    ) {
-        if let Some(k) = unknown(g) {
-            return Err(ScriptError::plain(format!(
+    // Gate points one by one; a sweep axis by axis, its values checked where they are
+    // declared, and its size (the product of its axes' lengths) checked before any point
+    // is made: a sweep is streamed later, never expanded here.
+    let check = |k: &str, v: &Value| -> Result<(), ScriptError> {
+        match case.params.iter().find(|q| q.name == k) {
+            None => Err(ScriptError::plain(format!(
                 "a sweep or gate names no parameter {k}"
-            )));
+            ))),
+            Some(p) if !p.admits(v) => Err(ScriptError::plain(format!(
+                "a sweep or gate point {k} = {}: outside its range",
+                v.text()
+            ))),
+            Some(_) => Ok(()),
         }
+    };
+    for g in &case.gates {
         for (k, v) in g {
-            if let Some(p) = case.params.iter().find(|q| &q.name == k)
-                && !p.admits(v)
-            {
-                return Err(ScriptError::plain(format!(
-                    "a sweep or gate point {k} = {}: outside its range",
-                    v.text()
-                )));
+            check(k, v)?;
+        }
+    }
+    for s in &case.sweeps {
+        for (k, values) in &s.axes {
+            for v in values {
+                check(k, v)?;
             }
+        }
+        if s.size().is_none_or(|n| n > MAX_SWEEP_POINTS) {
+            return Err(ScriptError::plain(format!(
+                "sweep {}: more than {MAX_SWEEP_POINTS} points",
+                s.name
+            )));
         }
     }
     if case.name.is_empty() {

@@ -25,7 +25,7 @@ use std::process::ExitCode;
 
 use scx_lab::case::{Range, Value};
 use scx_lab::json::Json;
-use scx_lab::pin::Pin;
+use scx_lab::pin::{Allowance, Pin};
 use scx_lab::{Mode, Point, sweep};
 
 #[derive(Default)]
@@ -35,7 +35,7 @@ struct Options {
     sha: Option<String>,
     approved: Option<String>,
     out: Option<PathBuf>,
-    tol: Option<f64>,
+    tol: Option<Allowance>,
     point: Point,
 }
 
@@ -63,12 +63,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--out" => o.out = Some(PathBuf::from(next(&mut it, "--out")?)),
             "--tol" => {
                 let t = next(&mut it, "--tol")?;
-                o.tol = Some(
-                    t.parse()
-                        .ok()
-                        .filter(|t: &f64| *t >= 0.0)
-                        .ok_or("--tol: a length, 0 or more")?,
-                );
+                o.tol = Some(Allowance::parse(&t).ok_or("--tol: a finite length, 0 or more")?);
             }
             kv => {
                 let (k, v) = kv.split_once('=').ok_or_else(|| format!("not k=v: {kv}"))?;
@@ -106,7 +101,7 @@ fn params(source: &str) -> Result<String, String> {
         .map(|s| {
             Json::obj()
                 .with("name", s.name.as_str())
-                .with("points", s.points().len())
+                .with("points", s.size())
         })
         .collect::<Vec<_>>();
     let gates = case.gates.iter().map(sweep::key).collect::<Vec<_>>();
@@ -173,7 +168,7 @@ fn main_() -> Result<bool, String> {
                 .first()
                 .map_or_else(|| lab_root().join("baselines"), PathBuf::from);
             let mut all = true;
-            for p in sweep::pin_files(&dir) {
+            for p in sweep::pin_files(&dir)? {
                 let (line, holds) = compare_one(&p);
                 println!("{line}");
                 all &= holds;
@@ -185,7 +180,8 @@ fn main_() -> Result<bool, String> {
     let (file, rest) = rest.split_first().ok_or(usage)?;
     let source = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let o = options(rest)?;
-    let points = match cmd.as_str() {
+    let grid;
+    let points: Box<dyn Iterator<Item = Point>> = match cmd.as_str() {
         "params" => {
             println!("{}", params(&source)?);
             return Ok(true);
@@ -203,7 +199,7 @@ fn main_() -> Result<bool, String> {
                 *mode,
                 sha,
                 approved,
-                o.tol.unwrap_or(0.0),
+                o.tol.unwrap_or(Allowance::NONE),
             )?;
             let text = pin.to_text().map_err(|e| e.to_string())?;
             std::fs::write(out, text).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -215,14 +211,22 @@ fn main_() -> Result<bool, String> {
             );
             return Ok(true);
         }
-        "run" => vec![o.point.clone()],
-        "sweep" => sweep::grid_points(&source, o.sweep.as_deref()).map_err(|e| e.to_string())?,
-        "gate" => sweep::gate_points(&source).map_err(|e| e.to_string())?,
+        "run" => Box::new(std::iter::once(o.point.clone())),
+        "sweep" => {
+            grid = sweep::grid(&source, o.sweep.as_deref()).map_err(|e| e.to_string())?;
+            Box::new(grid.points())
+        }
+        "gate" => Box::new(
+            sweep::gate_points(&source)
+                .map_err(|e| e.to_string())?
+                .into_iter(),
+        ),
         other => return Err(format!("no command {other}")),
     };
     let mut all_clean = true;
-    for p in &points {
-        let r = sweep::point(&source, p, &o.modes).map_err(|e| e.to_string())?;
+    // streamed: each point is run and printed before the next is made
+    for p in points {
+        let r = sweep::point(&source, &p, &o.modes).map_err(|e| e.to_string())?;
         println!("{}", r.json().line());
         all_clean &= r.rank() == 4;
     }
