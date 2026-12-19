@@ -183,6 +183,7 @@ fn named_in(failed: &NotMade, input: usize) -> Vec<scx_brep::Entity> {
 fn named_said(named: usize, found: usize) -> String {
     match (named, found) {
         (0, _) => String::new(),
+        (1, 1) => "; the entity the error names marked".to_string(),
         (n, f) if f == n => format!("; the {n} entities the error names marked"),
         (n, f) => format!("; {f} of the {n} entities the error names marked (the rest not drawn)"),
     }

@@ -912,9 +912,9 @@ fn geometry(scene: Option<&Scene>, pick: Option<Pick>, faces: bool, edges: bool)
             }
         }
     }
-    // the vertices the error names: a cross of three short strokes, 3% of the scene's size
+    // the vertices the error names: a cross of three short strokes, 6% of the scene's size
     let c = linear(crate::scene::NAMED);
-    let r = s.radius * 0.03;
+    let r = s.radius * 0.06;
     for v in &s.vertices {
         for axis in 0..3 {
             let (mut a, mut b) = (v.at, v.at);
