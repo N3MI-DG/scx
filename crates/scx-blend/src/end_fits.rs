@@ -16,11 +16,13 @@
 //!
 //! **Contact.** The rib is the end face's crossing with the blend's surface, so an edge of the
 //! face meets the rib where it meets that surface: [`scx_surface::intersect_curve`] answers
-//! it, certified, with no sampling. An edge that crosses the rib, touches it, has a vertex on
-//! it or runs along it is each a contact, where the trimmed face would lie on an edge it does
-//! not share. A contact within the reach of the rib's own ends is the end's, not one; so is
-//! one within the reach of a turned-back end's `W` ([`crate::turned_back`]), which stays a
-//! vertex of the end on its cap edge (row `PF1117`).
+//! it, certified, with no sampling. An edge that crosses the rib, touches it or has a vertex
+//! on it is each a contact, where the trimmed face would lie on an edge it does not share. An
+//! edge that runs along the rib is not: the section lies on the face's boundary there, which
+//! the pin's classification of the section reads as on the face, not off it (row `PF5748`).
+//! A contact within the reach of the rib's own ends is the end's, not one; so is one within
+//! the reach of a turned-back end's `W` ([`crate::turned_back`]), which stays a vertex of the
+//! end on its cap edge (row `PF1117`).
 //!
 //! **Not asked.** An edge of the end face that is a support's too: the blend meets a support
 //! only along its rail, so such an edge meets the rib at its ends, and a rail that leaves its
@@ -443,14 +445,13 @@ impl<'a> At<'a> {
                     self.inside(point, share, stop)?
                         && self.crosses_inside(curve, interval, t, share, stop)?
                 }
-                // the curve runs along the rib: an end of the stretch is inside the rib, or
-                // the stretch holds all of it
-                CurveSurfaceHit::Overlap { t } => {
-                    let mid = self.rib.curve().point(self.rib.over().mid());
-                    self.inside(curve.point(t.min()), share, stop)?
-                        || self.inside(curve.point(t.max()), share, stop)?
-                        || near(curve, &t, mid, self.reach, share, stop)?
-                }
+                // the curve runs along the rib: the section lies on the face's boundary
+                // there, not off the face, as the pin's classification of the section on
+                // the end face reads it (`classify_free_curve`: on an edge, not `Unknown`).
+                // An earlier pass's round ending tangent to this one at the vertex leaves
+                // its end rib where this end's section lies (row PF5748, the Roll-over's
+                // second pass on the stepped block): the two rounds meet along it
+                CurveSurfaceHit::Overlap { .. } => false,
             };
             if met {
                 return Ok(true);
