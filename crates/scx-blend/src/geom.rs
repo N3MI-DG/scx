@@ -4676,7 +4676,7 @@ impl NetFeet {
                 Point2::new(at(&n.x, iu), at(&n.x, iv)),
                 [Approach::Above; 2],
             );
-            let len = |d: Option<Vec3>| d.map_or(f64::INFINITY, |d| d.length());
+            let len = |d: Option<Vec3>| d.map_or(f64::INFINITY, Vec3::length);
             len(jet.get(1, 0)) * err(iu) + len(jet.get(0, 1)) * err(iv)
         };
         for (a, b) in nodes.iter().zip(nodes.iter().skip(1)) {
@@ -4687,7 +4687,7 @@ impl NetFeet {
                 if bounded && !(charge(n, side, h) <= zone) {
                     return Err(GeomError::Station {
                         edge: cx.edge(),
-                        cause: scx_surface::blend::StationError::SideOffPiece {
+                        cause: StationError::SideOffPiece {
                             t: n.t,
                             support: Some(j),
                         },
