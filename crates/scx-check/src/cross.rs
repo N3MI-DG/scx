@@ -265,6 +265,12 @@
 //! owes them, nothing. Decided from the boxes before any ask, never after a refusal; a pair
 //! asked as a procedural surface is still refused at its first ask.
 //!
+//! Along a shared rim a cylinder and a net can still overlap in all three
+//! coordinates after the joint is taken out. Try the cylinder axis as well
+//! ([`apart_along_axis`]). A gap greater than the reach times the length
+//! of the axis vector proves the same separation. The projected hulls
+//! of a piece of the net are read only once for this pair.
+//!
 //! **Outside the face** (row `PF2378`). A face's uv box is the hull of its pcurves'
 //! enclosures, which may reach past its region: dprism's torus, whose box runs to the quarter
 //! turn its circles' arcs are enclosed by, 0.0064 of a turn past its trim. An ask's box that
@@ -2346,6 +2352,7 @@ fn pair<'n, 'b: 'n>(
         // 59272 such pairs of pieces, each enclosing both pieces' images again).
         let mut images: [BTreeMap<BoxKey, Option<Extent3d>>; 2] = Default::default();
         let mut spent_kept: [BTreeMap<BoxKey, bool>; 2] = Default::default();
+        let mut ranges = BTreeMap::new();
         let mut sides = [a.cell_sides(), b.cell_sides()];
         for (ea, eb) in asked {
             if !refused_at_once {
@@ -2375,6 +2382,9 @@ fn pair<'n, 'b: 'n>(
                 })
             };
             if !refused_at_once && (spent(0, ea) || spent(1, eb)) {
+                continue;
+            }
+            if !bands.is_empty() && apart_along_axis(sa, sb, ea, eb, reach, &mut ranges) {
                 continue;
             }
             // The crease proof where it was not tried before the strips (above).
@@ -2868,6 +2878,58 @@ fn dropped_at(body: &Brep, bands: &[(EdgeId, [band::Strip; 2])], vertex: VertexI
         .filter(|&(v, _)| v == vertex)
         .map(|(_, d)| d)
         .fold(0.0, f64::max)
+}
+
+/// A cylinder and a net meeting along a rim may have overlapping boxes
+/// even after their common band has been cut out. Try the cylinder's axis
+/// as a separating direction. The net's hulls are clipped to this ask:
+/// the whole patch may still reach the rim. Only the original domain is
+/// covered by these hulls, not extensions or periodic copies.
+fn apart_along_axis(
+    a: &Surface,
+    b: &Surface,
+    ea: Extent2d,
+    eb: Extent2d,
+    reach: f64,
+    ranges: &mut BTreeMap<BoxKey, Option<Ivl>>,
+) -> bool {
+    let (n, c, s, t) = match (a, b) {
+        (Surface::Nurbs(n), Surface::Cylinder(c)) => (n, c, ea, eb),
+        (Surface::Cylinder(c), Surface::Nurbs(n)) => (n, c, eb, ea),
+        _ => return false,
+    };
+    let domain = n.domain();
+    if !domain.contains_point(s.min(), 0.) || !domain.contains_point(s.max(), 0.) {
+        return false;
+    }
+    let f = c.frame();
+    let d = f.z().as_vec();
+    let dot = |v: Vec3| {
+        Ivl::from(v.x) * Ivl::from(d.x)
+            + Ivl::from(v.y) * Ivl::from(d.y)
+            + Ivl::from(v.z) * Ivl::from(d.z)
+    };
+    // Keep the radial terms: the stored axes need not be exactly
+    // perpendicular. Each quarter arc coordinate is a sum of two
+    // terms bounded by one (scx_curve::Arcs), so 2r encloses each.
+    let v = Ivl::new(t.y_min(), t.y_max()) * Ivl::from(c.sense().sign());
+    let r = Ivl::new(-2., 2.) * Ivl::from(c.radius().mm());
+    let zz = dot(d);
+    let wall =
+        dot(f.origin().to_vec()) + v * zz + r * dot(f.x().as_vec()) + r * dot(f.y().as_vec());
+    let margin = (Ivl::from(reach) * zz.sqrt()).hi;
+    if !margin.is_finite() || !wall.is_finite() {
+        return false;
+    }
+    // perf: the pair and therefore the projection direction stay fixed as
+    // the same piece of the net meets different pieces of the wall.
+    let range = ranges.entry(box_key(s)).or_insert_with(|| {
+        corner::hulls_over(n, s)?
+            .iter()
+            .map(|h| h.range_along(d))
+            .reduce(Ivl::hull)
+    });
+    range.is_some_and(|p| p.is_finite() && (p - wall).lo.max((wall - p).lo) > margin)
 }
 
 /// Whether `a` and `b`, the certified boxes of two surfaces over uv boxes
@@ -6367,6 +6429,71 @@ mod tests {
         };
         assert!(apart([&a, &a], [&uv, &side], 1.4));
         assert!(!apart([&a, &a], [&uv, &side], 1.6));
+    }
+
+    /// Two pieces of a tilted cylinder, one read as a net. Their
+    /// axis-aligned boxes overlap. A slice of the net clears the
+    /// cylinder along its axis, but the whole net touches it.
+    #[test]
+    fn only_a_separated_slice_clears_the_cylinder_along_its_axis() {
+        use scx_num::frame::Sense;
+        let f = Frame::new(
+            Point3::new(73., -27., 44.),
+            Vec3::new(1., -2., 3.),
+            Vec3::new(2., 1., 0.),
+        )
+        .unwrap_or_else(|| panic!("frame"));
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let wall = Surface::Cylinder(
+                scx_surface::Cylinder::new(f, Length::from_mm(5.), sense)
+                    .unwrap_or_else(|_| panic!("cylinder")),
+            );
+            let turn = wall.domain().u.period().unwrap_or_else(|| panic!("period"));
+            let bx =
+                |lo, hi| Extent2d::from_bounds(0., lo, turn, hi).unwrap_or_else(|| panic!("box"));
+            let whole = bx(0., 2.);
+            let end = bx(-2., 0.);
+            let slice = bx(0.01, 2.);
+            let net = Surface::Nurbs(Arc::new(
+                wall.to_nurbs(&whole).unwrap_or_else(|_| panic!("net")),
+            ));
+            assert!(!boxes_apart(wall.box_over(end), net.box_over(slice), 0.));
+            let mut ranges = BTreeMap::new();
+            assert!(apart_along_axis(
+                &net,
+                &wall,
+                slice,
+                end,
+                0.009,
+                &mut ranges
+            ));
+            assert!(apart_along_axis(
+                &wall,
+                &net,
+                end,
+                slice,
+                0.009,
+                &mut ranges
+            ));
+            assert_eq!(ranges.len(), 1);
+            assert!(!apart_along_axis(
+                &wall,
+                &net,
+                end,
+                slice,
+                0.011,
+                &mut ranges
+            ));
+            assert!(!apart_along_axis(&wall, &net, end, whole, 0., &mut ranges));
+            assert!(!apart_along_axis(
+                &wall,
+                &net,
+                end,
+                bx(0.01, 3.),
+                0.,
+                &mut ranges
+            ));
+        }
     }
 
     /// Row PF4980: the asks keep each piece's image and spent reading by its box's bits, so
