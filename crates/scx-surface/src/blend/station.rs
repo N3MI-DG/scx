@@ -1051,7 +1051,7 @@ pub(super) fn feet_enclosed(blend: &Blend, t: f64, x: [f64; 4]) -> Option<[Ivl; 
             let xq = at(x, 2 * s + c);
             let kv = n.knot_vector(axis);
             let dom = kv.domain();
-            if kv.knots().iter().any(|&k| k == xq) && dom.min() < xq && xq < dom.max() {
+            if kv.knots().contains(&xq) && dom.min() < xq && xq < dom.max() {
                 on.push((s, c, xq));
             }
         }
