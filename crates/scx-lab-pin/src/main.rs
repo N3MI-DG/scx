@@ -2,8 +2,9 @@
 //! `scx-lab-pin`: the case lab's points built on scx and on the pinned solidcore, side by side.
 //!
 //! ```text
-//! scx-lab-pin run CASE.rhai [k=v ...] [--mode M] [--check C] [--bodies]
+//! scx-lab-pin run CASE.rhai [k=v ...] [--mode M] [--check C] [--bodies] [--timing]
 //!                                                             one point, one JSON line
+//!                                                             (and its timing line)
 //! scx-lab-pin sweep CASE.rhai [--sweep NAME] [--mode M]       every grid point, JSON Lines,
 //!                                                             then a summary line
 //! scx-lab-pin gate CASE.rhai [--mode M]                       the points proposed for pinning
@@ -13,7 +14,12 @@
 //! checked at: full (the default) or feature, every test but the face pairs, for a viewer's
 //! per-edit ask (D77; the face pairs are nearly all of Full's cost, row PF5778, and the pin
 //! asks none at any level). `--bodies` adds both bodies' text
-//! records, for a viewer. A point's `pin_vs_scx` says where the two kernels stand; the summary
+//! records, for a viewer; `--timing` (run only) prints a second line, `{"timing":{...}}`, the
+//! wall seconds of each part (scx's build, measures and check, the pin's build, check,
+//! measures and record, the bodies' comparison) and of the whole run from the program's
+//! start (`total_s`, the point's line written): the point's line is the same with or without
+//! it, so it stays the same from run to run and a cache of it holds no time (row PF5877). A
+//! point's `pin_vs_scx` says where the two kernels stand; the summary
 //! counts the points by it and names the scope checked. Each command takes only its own
 //! arguments: `k=v` values and `--check` belong to `run` alone (a sweep's grid and a gate's
 //! points carry their own; a sweep or gate always checks Full, a pass never resting on
@@ -35,6 +41,7 @@ struct Options {
     check: Scope,
     sweep: Option<String>,
     bodies: bool,
+    timing: bool,
     point: Point,
 }
 
@@ -45,6 +52,7 @@ fn options(cmd: &str, args: &[String]) -> Result<Options, String> {
         check: Scope::Full,
         sweep: None,
         bodies: false,
+        timing: false,
         point: Point::new(),
     };
     let (mut mode_set, mut check_set) = (false, false);
@@ -69,6 +77,9 @@ fn options(cmd: &str, args: &[String]) -> Result<Options, String> {
             }
             "--sweep" => return Err(format!("{cmd}: --sweep is sweep's alone")),
             "--bodies" => o.bodies = true,
+            "--timing" if o.timing => return Err("--timing given twice".to_string()),
+            "--timing" if cmd == "run" => o.timing = true,
+            "--timing" => return Err(format!("{cmd}: --timing is run's alone")),
             kv if kv.starts_with("--") => return Err(format!("{cmd}: no option {kv}")),
             kv if cmd == "run" => {
                 let (k, v) = kv.split_once('=').ok_or_else(|| format!("not k=v: {kv}"))?;
@@ -128,23 +139,41 @@ fn each_point(
     Ok(n)
 }
 
-/// Prints one point and counts it.
-fn emit(s: &SideBySide, bodies: bool, counts: &mut BTreeMap<&'static str, usize>) {
-    println!("{}", s.json(bodies).line());
+/// Prints one point and counts it; with `--timing`, its timing line after it.
+fn emit(s: &SideBySide, o: &Options, counts: &mut BTreeMap<&'static str, usize>) {
+    println!("{}", s.json(o.bodies).line());
+    if o.timing {
+        let t = s.timing_json().with("total_s", wall());
+        println!("{}", Json::obj().with("timing", t).line());
+    }
     *counts.entry(s.standing.name()).or_default() += 1;
 }
 
+/// Wall seconds since the program started (first read at its start): the comparison's clock
+/// under `--timing`. Time never reaches a point's line (the library takes it as a closure and
+/// returns it apart, `SideBySide::timing`), so the determinism ban on `Instant` (a result must
+/// not depend on time) is kept; this is the program's one reading of it.
+#[allow(clippy::disallowed_types)]
+fn wall() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+}
+
 fn main_() -> Result<bool, String> {
+    wall();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: scx-lab-pin run|sweep|gate CASE.rhai [k=v ...] [--mode prove|sample] [--check full|feature] [--sweep NAME] [--bodies]";
+    let usage = "usage: scx-lab-pin run|sweep|gate CASE.rhai [k=v ...] [--mode prove|sample] [--check full|feature] [--sweep NAME] [--bodies] [--timing]";
     let (cmd, rest) = args.split_first().ok_or(usage)?;
     let (file, rest) = rest.split_first().ok_or(usage)?;
     let source = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let o = options(cmd, rest)?;
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     each_point(cmd, &source, &o, |p| {
-        let s = compare_point(&source, p, o.mode, o.check).map_err(|e| e.to_string())?;
-        emit(&s, o.bodies, &mut counts);
+        let s = compare_point(&source, p, o.mode, o.check, &wall).map_err(|e| e.to_string())?;
+        emit(&s, &o, &mut counts);
         Ok(())
     })?;
     if cmd != "run" {
@@ -251,6 +280,10 @@ mod tests {
         assert!(check(&["--check", "import"]).is_err());
         assert!(check(&["--check"]).is_err());
         assert!(check(&["--check", "full", "--check", "feature"]).is_err());
+        // --timing: run's alone, once
+        assert!(options("run", &args(&["--timing"])).is_ok_and(|o| o.timing));
+        assert!(options("run", &args(&["--timing", "--timing"])).is_err());
+        assert!(options("sweep", &args(&["--timing"])).is_err());
         // run alone takes it: a sweep or gate checks Full, its pass never resting on Feature
         for c in ["full", "feature"] {
             assert!(options("sweep", &args(&["--check", c])).is_err(), "{c}");

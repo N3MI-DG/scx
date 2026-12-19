@@ -91,6 +91,23 @@ pub struct PinRun {
     pub tolerance: Option<f64>,
     /// The shown body read into scx.
     pub read: Option<Read>,
+    /// How long each part of the pin's run took.
+    pub timing: PinTiming,
+}
+
+/// How long each part of the pin's run took, in the seconds of [`run`]'s clock (`--timing`,
+/// row PF5877): building the case's nodes, checking the shown body, measuring it (volume, area, counts, tolerance) and taking
+/// its record and reading that into scx.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PinTiming {
+    /// The case's nodes built on the pin.
+    pub build: f64,
+    /// The pin's check of the shown body (`CheckLevel::All`).
+    pub check: f64,
+    /// Volume, area, counts and tolerance.
+    pub measure: f64,
+    /// The body's record taken and read into scx.
+    pub record: f64,
 }
 
 /// Which primitives (node numbers) a face descends from: the provenance the pin carries.
@@ -376,9 +393,11 @@ fn read(record: Record) -> Read {
     }
 }
 
-/// Builds `case` on the pin and reports on its shown shape.
+/// Builds `case` on the pin and reports on its shown shape, its parts timed by `clock`
+/// (seconds from any origin; time never reaches the report).
 #[must_use]
-pub fn run(case: &Case) -> PinRun {
+pub fn run(case: &Case, clock: &dyn Fn() -> f64) -> PinRun {
+    let start = clock();
     fixes();
     let need = needed(case);
     let mut built: Built = Vec::new();
@@ -410,6 +429,10 @@ pub fn run(case: &Case) -> PinRun {
         surfaces: BTreeMap::new(),
         tolerance: None,
         read: None,
+        timing: PinTiming {
+            build: clock() - start,
+            ..PinTiming::default()
+        },
     };
     if let Some(n) = &out.not_made {
         out.outcome = Outcome {
@@ -421,6 +444,7 @@ pub fn run(case: &Case) -> PinRun {
     let Some(Some(Ok(body))) = case.shown().and_then(|s| built.get(s)) else {
         return out;
     };
+    let at = clock();
     match body.check(CheckLevel::All) {
         Ok(r) => {
             out.validity = Some(Validity {
@@ -430,6 +454,8 @@ pub fn run(case: &Case) -> PinRun {
         }
         Err(e) => out.check_error = Some(variant_name(&format!("{e:?}"))),
     }
+    out.timing.check = clock() - at;
+    let at = clock();
     out.volume = Some(
         body.volume(VOLUME_ACCURACY)
             .map_err(|e| variant_name(&format!("{e:?}"))),
@@ -440,6 +466,8 @@ pub fn run(case: &Case) -> PinRun {
     );
     out.counts = body.counts().ok();
     out.tolerance = body.tolerance().ok();
+    out.timing.measure = clock() - at;
+    let at = clock();
     match body.to_record() {
         Ok((record, _)) => {
             for f in &record.faces {
@@ -456,6 +484,7 @@ pub fn run(case: &Case) -> PinRun {
             )));
         }
     }
+    out.timing.record = clock() - at;
     if out.validity.as_ref().is_none_or(|v| v.failures > 0) {
         out.outcome = Outcome {
             rank: 1,
