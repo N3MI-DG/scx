@@ -1342,7 +1342,10 @@ mod tests {
         let done = heal.done.expect("the healed body is kept");
         assert!(!done.changes.is_empty());
         assert_eq!(radius_fails(&done.body), 0);
-        assert!(done.body.edges().count() > b.edges().count(), "the edge is split");
+        assert!(
+            done.body.edges().count() > b.edges().count(),
+            "the edge is split"
+        );
         assert!(
             notes.iter().all(|n| n.owed != Owed::PinRetry),
             "a kept heal is no carry-on: {notes:?}"
@@ -1373,7 +1376,11 @@ mod tests {
         let mut scratch = Scratch::new();
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let size = [Length::from_mm(10.0), Length::from_mm(20.0), Length::from_mm(5.0)];
+        let size = [
+            Length::from_mm(10.0),
+            Length::from_mm(20.0),
+            Length::from_mm(5.0),
+        ];
         let b = scx_make::block(&Frame::WORLD, size, &mut cx).unwrap().body;
         let (heal, notes) = healed(&b, b.resolution());
         assert!(heal.done.is_none());
