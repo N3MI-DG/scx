@@ -5061,7 +5061,7 @@ impl Field for TriangleAndNarrow {
 }
 
 /// A piece too narrow to cut holds the bracket's upper end at its bound, but a piece under
-/// that bound can still hold a lower end that meets the aim: the search cuts it rather than
+/// that bound can still hold a lower end past the allowance: the search cuts it rather than
 /// ending undecided (row PF5628, t2 1218zz97: before, the narrow piece's infinite bound
 /// ended the search at `[0, +inf]` before reading the triangle's middle, though the first
 /// run alone decides the gap past 0.5).
@@ -5100,10 +5100,10 @@ fn a_piece_too_narrow_to_cut_leaves_the_pieces_under_it_to_meet_the_aim() {
         // the four ends and the middle
         assert_eq!(budget.used(), 5, "{aim:?}");
     }
-    // a finite narrow bound of 1: the triangle's peak, 0.995, closes the bracket to
-    // [0.995, 1], within a width of 0.01
+    // a finite narrow bound of 1 over a triangle peaking at 0.75: Against(0.5) is decided
+    // past it at the middle, as above
     let field = TriangleAndNarrow {
-        peak: 0.995,
+        peak: 0.75,
         narrow: 1.0,
     };
     let mut budget = Budget::new(10_000_000);
@@ -5111,28 +5111,31 @@ fn a_piece_too_narrow_to_cut_leaves_the_pieces_under_it_to_meet_the_aim() {
         &field,
         &[&[0.0, 1.0][..], &narrow[..]],
         None,
-        Aim::Width(0.01),
+        Aim::Against(0.5),
         &mut budget,
         &stop,
     )
-    .expect("the triangle's middle closes the width");
-    assert_eq!((b.lower, b.upper, t), (0.995, 1.0, 0.5));
-    // a width no lower end under the narrow bound can close still ends at once
-    let mut budget = Budget::new(10_000_000);
-    let got = search_from(
-        &field,
-        &[&[0.0, 1.0][..], &narrow[..]],
-        None,
-        Aim::Width(1e-3),
-        &mut budget,
-        &stop,
-    );
-    let Err(GapError::Undecided { reached, why }) = got else {
-        panic!("{got:?}");
-    };
-    assert_eq!(why, Short::Precision);
-    assert_eq!((reached.lower, reached.upper), (0.0, 1.0));
-    assert_eq!(budget.used(), 4, "the four ends alone");
+    .expect("the triangle's middle passes 0.5");
+    assert_eq!((b.lower, b.upper, t), (0.75, 1.0, 0.5));
+    // a width is not met by a lower end past an allowance: under the held upper end the
+    // search ends at once, as before (the points' own brackets may never close it)
+    for aim in [Aim::Width(0.5), Aim::Against(0.75)] {
+        let mut budget = Budget::new(10_000_000);
+        let got = search_from(
+            &field,
+            &[&[0.0, 1.0][..], &narrow[..]],
+            None,
+            aim,
+            &mut budget,
+            &stop,
+        );
+        let Err(GapError::Undecided { reached, why }) = got else {
+            panic!("{aim:?}: {got:?}");
+        };
+        assert_eq!(why, Short::Precision, "{aim:?}");
+        assert_eq!((reached.lower, reached.upper), (0.0, 1.0), "{aim:?}");
+        assert_eq!(budget.used(), 4, "{aim:?}: the four ends alone");
+    }
 }
 
 /// `d = 0` on `[0, 1]`, every piece there bounded by `0.75` however it is cut (a bound
@@ -5157,9 +5160,9 @@ impl Field for Stalled {
 }
 
 /// Held under a narrow piece's bound, a search whose pieces keep their bound over the
-/// allowance however they are cut, and whose lower end never rises, ends undecided once
-/// its work has doubled without getting on ([`Held`]), not on the budget (row PF5628: a
-/// join's column on a curved wall ran ten million units so).
+/// allowance however they are cut ends undecided once its work has doubled without closing
+/// on the allowance ([`Held`]), not on the budget (row PF5628: a join's column on a curved
+/// wall ran ten million units so).
 #[test]
 fn a_held_search_that_stops_getting_on_ends_undecided() {
     let stop = Stop::new();
