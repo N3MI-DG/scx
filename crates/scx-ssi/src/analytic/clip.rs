@@ -234,7 +234,14 @@ impl Shape {
                 }
             }
             Self::Parabola { v, x, y } => {
-                let frame = Frame::new(v, x.cross(y), x)?;
+                // The axes taken as directions: a mouth's parabola (PF5797) has a focal
+                // length about the zone, and the product of its axes' lengths about its
+                // square, too small to give a normal by.
+                let frame = Frame::new(
+                    v,
+                    x.normalized()?.as_vec().cross(y.normalized()?.as_vec()),
+                    x,
+                )?;
                 Parabola::new(frame, Length::from_mm(x.length()), Sense::Forward)
                     .ok()
                     .map(Curve::Parabola)

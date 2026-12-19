@@ -400,6 +400,7 @@ mod spline_three_face_corner;
 mod split_disc_edge;
 mod split_invariance;
 mod spring_on_face;
+mod stepped_arc_roll_over;
 mod stepped_chamfers;
 mod still_ball;
 mod strip_below_resolution;
