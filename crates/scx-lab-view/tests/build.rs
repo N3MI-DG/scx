@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use scx_lab::{Mode, Point, Value};
 use scx_lab_view::CASES;
-use scx_lab_view::job::{Request, build};
+use scx_lab_view::job::{Request, check, show};
 use scx_lab_view::scene::{Scene, norm};
 
 fn source(name: &str) -> &'static str {
@@ -18,16 +18,18 @@ fn source(name: &str) -> &'static str {
 }
 
 fn built(name: &str, point: Point, mode: Mode) -> (scx_lab::run::ModeReport, Scene) {
-    let b = build(&Request {
+    let b = show(&Request {
         seq: 1,
         source: source(name),
         point,
         mode,
     });
     assert_eq!(b.seq, 1);
-    let report = b
-        .report
-        .unwrap_or_else(|| unreachable!("{name}: no report: {:?}", b.case));
+    assert!(b.failed.is_none(), "{:?}", b.failed);
+    let case = b
+        .case
+        .unwrap_or_else(|e| unreachable!("{name}: case refused: {e}"));
+    let report = check(&case, mode);
     let scene = b
         .scene
         .unwrap_or_else(|e| unreachable!("{name}: no scene: {e}"));
@@ -101,15 +103,15 @@ fn every_bundled_case_builds_at_its_defaults_and_is_drawn_as_built() {
 fn a_point_the_script_refuses_is_reported_and_nothing_is_drawn() {
     let mut p = Point::new();
     p.insert("no_such_parameter".into(), Value::Num(1.0));
-    let b = build(&Request {
+    let b = show(&Request {
         seq: 2,
         source: source("sphere_box_fillet"),
         point: p,
         mode: Mode::Sample,
     });
     assert!(b.case.is_err());
-    assert!(b.report.is_none());
     assert!(b.scene.is_err());
+    assert!(b.failed.is_none());
 }
 
 #[test]
@@ -136,6 +138,15 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
             .all(|f| f.tint.is_none() && f.id.starts_with("input "))
     );
     assert!(s.faces.iter().any(|f| f.kind == "sphere"));
+    // the edges the round took (scx_lab::run::blend_targets): the junction loop, marked
+    let marked = s.edges.iter().filter(|e| e.target).count();
+    assert!(marked >= 4, "{marked} marked");
+    assert!(
+        s.edges
+            .iter()
+            .filter(|e| e.target)
+            .all(|e| e.points.len() >= 2)
+    );
     // The union's inputs: the sphere as the body, the box as the tool, tinted.
     let union = node(|n| matches!(n, Node::Boolean { .. }));
     let (s, _) =

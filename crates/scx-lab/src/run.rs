@@ -388,6 +388,49 @@ fn joint(made: &Made, a: &Tags, b: &Tags) -> Vec<EdgeId> {
 
 type Built = Vec<Option<Result<Made, NotMade>>>;
 
+/// The edges the blend node `i` takes from its input `m`: those between faces descended from
+/// the two shapes `from` names ([`joint`]), refused where the two overlap or none is found.
+fn blend_edges(
+    case: &Case,
+    i: usize,
+    m: &Made,
+    from: (usize, usize),
+) -> Result<Vec<EdgeId>, NotMade> {
+    let (a, b) = (case.primitives(from.0), case.primitives(from.1));
+    if !a.is_disjoint(&b) {
+        return Err(lab_refusal(i, "lab_between_overlaps"));
+    }
+    let edges = joint(m, &a, &b);
+    if edges.is_empty() {
+        return Err(lab_refusal(i, "lab_no_edges"));
+    }
+    Ok(edges)
+}
+
+/// The blend node `node`'s input body under `mode` and the edges of it the blend takes, by
+/// the build's own selection: what the viewer highlights when the blend is not made.
+///
+/// # Errors
+///
+/// The input not made, the selection refused (`lab_between_overlaps`, `lab_no_edges`), or
+/// `lab_not_a_blend` for a node that is not a blend.
+pub fn blend_targets(case: &Case, node: usize, mode: Mode) -> Result<(Brep, Vec<EdgeId>), NotMade> {
+    let Some(Node::Blend { body, from, .. }) = case.nodes.get(node) else {
+        return Err(lab_refusal(node, "lab_not_a_blend"));
+    };
+    let mut input = case.clone();
+    input.show = Some(*body);
+    input.expects.clear();
+    let mut built = build_all(&input, mode, &mut Scratch::new());
+    let m = match built.get_mut(*body).and_then(Option::take) {
+        Some(Ok(m)) => m,
+        Some(Err(e)) => return Err(e),
+        None => return Err(lab_refusal(*body, "lab_operand_unbuilt")),
+    };
+    let edges = blend_edges(case, node, &m, *from)?;
+    Ok((m.body, edges))
+}
+
 fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, NotMade> {
     let get = |j: usize| -> Result<&Made, NotMade> {
         match built.get(j) {
@@ -441,14 +484,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             size,
         }) => {
             let m = get(*body)?;
-            let (a, b) = (case.primitives(from.0), case.primitives(from.1));
-            if !a.is_disjoint(&b) {
-                return Err(lab_refusal(i, "lab_between_overlaps"));
-            }
-            let edges = joint(m, &a, &b);
-            if edges.is_empty() {
-                return Err(lab_refusal(i, "lab_no_edges"));
-            }
+            let edges = blend_edges(case, i, m, *from)?;
             let (size, section) = match kind {
                 BlendKind::Round => (Size::Radius(mm(*size)), Section::Circle),
                 BlendKind::Chamfer => (Size::Chamfer(Chamfer::Equal(mm(*size))), Section::Chord),
@@ -576,6 +612,11 @@ pub fn run_mode(case: &Case, mode: Mode) -> ModeReport {
 
 /// [`run_mode`], with the shown body where it was made: one build for both, so a caller
 /// that shows the body (the viewer) need not build it again with [`shown_body`].
+///
+/// The body is `None` whenever the report is not made (`report.not_made`), even where the
+/// shown shape itself was built and only another needed shape (an expectation's) failed; an
+/// unmet expectation still returns the body. To draw what did build, build the shown shape
+/// alone ([`shown_body`] of the case with its expectations cleared).
 #[must_use]
 pub fn run_mode_body(case: &Case, mode: Mode) -> (ModeReport, Option<Brep>) {
     let mut scratch = Scratch::new();

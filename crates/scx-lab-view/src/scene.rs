@@ -28,7 +28,13 @@ pub struct EdgeInfo {
     pub kind: &'static str,
     /// Its display polyline, start to end.
     pub points: Vec<[f64; 3]>,
+    /// Whether the failed operation was applied to it (a failed blend's edges): drawn in
+    /// [`TARGET`]'s colour.
+    pub target: bool,
 }
+
+/// The colour of a failed operation's target edges (sRGB).
+pub const TARGET: [u8; 3] = [230, 0, 200];
 
 /// A body made ready to draw and pick.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -103,6 +109,7 @@ impl Scene {
                     EdgeShape::Collapsed => "collapsed",
                 },
                 points: Vec::new(),
+                target: false,
             })
             .collect();
         for line in mesh.edges() {

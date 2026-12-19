@@ -12,7 +12,7 @@ use scx_lab::{Mode, Point, Value, load};
 
 use crate::CASES;
 use crate::camera::Camera;
-use crate::job::{Built, Request, Runner};
+use crate::job::{Done, Request, Runner, Shown};
 use crate::render::{self, Geometry};
 use crate::scene::Scene;
 
@@ -61,7 +61,10 @@ pub struct App {
     seq: u64,
     building: bool,
     painted: bool,
-    built: Option<Built>,
+    built: Option<Shown>,
+    report: Option<Box<ModeReport>>,
+    checking: bool,
+    full_check: bool,
     geometry: Arc<Geometry>,
     camera: Camera,
     fit: bool,
@@ -98,6 +101,9 @@ impl App {
             building: false,
             painted: false,
             built: None,
+            report: None,
+            checking: false,
+            full_check: true,
             geometry: Arc::new(Geometry::default()),
             camera: Camera::framing([0.0; 3], 10.0),
             fit: true,
@@ -153,14 +159,18 @@ impl App {
     fn ask(&mut self) {
         self.seq += 1;
         self.building = true;
+        self.checking = self.full_check;
         self.painted = false;
         let source = CASES.get(self.case).map_or("", |c| c.1);
-        self.runner.ask(Request {
-            seq: self.seq,
-            source,
-            point: self.point.clone(),
-            mode: self.mode,
-        });
+        self.runner.ask(
+            Request {
+                seq: self.seq,
+                source,
+                point: self.point.clone(),
+                mode: self.mode,
+            },
+            self.full_check,
+        );
         crate::link::write(
             CASES.get(self.case).map_or("", |c| c.0),
             &self.point,
@@ -173,7 +183,7 @@ impl App {
     }
 
     fn report(&self) -> Option<&ModeReport> {
-        self.built.as_ref().and_then(|b| b.report.as_ref())
+        self.report.as_deref()
     }
 
     /// Makes the vertex data for the scene, the picked face or edge highlighted.
@@ -201,10 +211,16 @@ impl App {
             }
             for (i, e) in s.edges.iter().enumerate() {
                 let picked = self.pick == Some(Pick::Edge(i));
-                if !self.edges && !picked {
+                if !self.edges && !picked && !e.target {
                     continue;
                 }
-                let c = linear(if picked { [255, 30, 30] } else { [20, 20, 26] });
+                let c = linear(if picked {
+                    [255, 30, 30]
+                } else if e.target {
+                    crate::scene::TARGET
+                } else {
+                    [20, 20, 26]
+                });
                 for w in e.points.windows(2) {
                     if let [a, b] = w {
                         Geometry::push(&mut g.lines, *a, [0.0; 3], c);
@@ -216,18 +232,29 @@ impl App {
         self.geometry = Arc::new(g);
     }
 
-    fn take_built(&mut self, b: Built) {
-        if b.seq != self.seq {
-            return;
+    fn take(&mut self, done: Done) {
+        self.painted = false;
+        match done {
+            Done::Shown(b) if b.seq == self.seq => {
+                self.building = false;
+                self.report = None;
+                if b.case.is_err() {
+                    self.checking = false;
+                }
+                if let (true, Ok(s)) = (self.fit, &b.scene) {
+                    self.camera = Camera::framing(s.centre, s.radius);
+                    self.fit = false;
+                }
+                self.pick = None;
+                self.built = Some(*b);
+                self.upload();
+            }
+            Done::Checked { seq, report } if seq == self.seq => {
+                self.checking = false;
+                self.report = Some(report);
+            }
+            _ => {}
         }
-        self.building = false;
-        if let (true, Ok(s)) = (self.fit, &b.scene) {
-            self.camera = Camera::framing(s.centre, s.radius);
-            self.fit = false;
-        }
-        self.pick = None;
-        self.built = Some(b);
-        self.upload();
     }
 
     fn left(&mut self, ui: &mut egui::Ui) {
@@ -298,6 +325,12 @@ impl App {
         let (f, e) = (self.faces, self.edges);
         ui.checkbox(&mut self.faces, "faces");
         ui.checkbox(&mut self.edges, "edges");
+        if ui
+            .checkbox(&mut self.full_check, "Full check (the report)")
+            .changed()
+        {
+            self.ask();
+        }
         if (f, e) != (self.faces, self.edges) {
             self.upload();
         }
@@ -324,6 +357,17 @@ impl App {
                 });
             });
         }
+        for (c, what) in [
+            (crate::job::TOOL_TINT, "tool of a failed Boolean"),
+            (crate::scene::TARGET, "edges a failed blend took"),
+        ] {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, 2.0, Color32::from_rgb(c[0], c[1], c[2]));
+                ui.label(what);
+            });
+        }
         ui.separator();
         ui.label(
             RichText::new("drag: orbit; right or shift drag: pan; wheel: zoom; click: pick")
@@ -340,8 +384,19 @@ impl App {
             if let Err(e) = &b.case {
                 ui.colored_label(Color32::LIGHT_RED, format!("case refused: {e}"));
             }
-            if let Some(r) = &b.report {
+            if self.checking {
+                ui.label(RichText::new("Full check running...").italics());
+            }
+            if let Some(r) = &self.report {
                 report(ui, r);
+            } else if !self.full_check
+                && let Ok(s) = &b.scene
+            {
+                ui.label(format!(
+                    "faces {}, edges {} (Full check off: no report)",
+                    s.faces.len(),
+                    s.edges.len()
+                ));
             }
             if let Some((why, what)) = &b.failed {
                 ui.colored_label(Color32::LIGHT_RED, why);
@@ -472,21 +527,46 @@ impl App {
                 Color32::DARK_RED,
             );
         }
-        let status = if self.building {
-            Some("building...".to_string())
-        } else {
-            self.built
-                .as_ref()
-                .and_then(|b| b.scene.as_ref().err().cloned())
-        };
-        if let Some(s) = status {
-            ui.painter().text(
-                rect.left_top() + egui::vec2(10.0, 10.0),
-                egui::Align2::LEFT_TOP,
-                s,
-                egui::FontId::proportional(15.0),
+        // the outcome beside the body: what is drawn, and how it stands
+        let mut lines = Vec::new();
+        if self.building {
+            lines.push(("building...".to_string(), Color32::from_rgb(60, 60, 70)));
+        }
+        if let Some(b) = &self.built {
+            if let Err(e) = &b.scene {
+                lines.push((e.clone(), Color32::from_rgb(200, 40, 40)));
+            }
+            if let Some((why, what)) = &b.failed {
+                lines.push((why.clone(), Color32::from_rgb(200, 40, 40)));
+                lines.push((what.clone(), Color32::from_rgb(60, 60, 70)));
+            }
+        }
+        if let Some(r) = &self.report {
+            lines.push((
+                format!(
+                    "{}: {} (rank {})",
+                    r.mode.name(),
+                    r.outcome.name,
+                    r.outcome.rank
+                ),
+                rank_colour(r.outcome.rank),
+            ));
+        } else if self.checking {
+            lines.push((
+                "Full check running...".to_string(),
                 Color32::from_rgb(60, 60, 70),
+            ));
+        }
+        let mut at = rect.left_top() + egui::vec2(10.0, 10.0);
+        for (text, colour) in lines {
+            let r = ui.painter().text(
+                at,
+                egui::Align2::LEFT_TOP,
+                text,
+                egui::FontId::proportional(15.0),
+                colour,
             );
+            at.y = r.bottom() + 4.0;
         }
     }
 }
@@ -546,10 +626,10 @@ fn report(ui: &mut egui::Ui, r: &ModeReport) {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if let Some(b) = self.runner.poll(self.painted) {
-            self.take_built(b);
+        for done in self.runner.poll(self.painted) {
+            self.take(done);
         }
-        if self.building && cfg!(target_arch = "wasm32") {
+        if self.runner.waiting() {
             // in the browser the build runs at the next frame, once this one shows it started
             self.painted = true;
             ui.ctx().request_repaint();

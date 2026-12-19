@@ -153,3 +153,43 @@ fn one_build_gives_the_report_and_the_shown_body() {
         assert_eq!(body.faces().count(), again.faces().count());
     }
 }
+
+#[test]
+fn a_blends_targets_are_its_input_and_the_edges_it_takes() {
+    use scx_brep::EdgeShape;
+    use scx_lab::case::Node;
+    use scx_lab::run::{blend_targets, surface_kind};
+    let case = load(
+        include_str!("../cases/sphere_box_fillet.rhai"),
+        &Point::new(),
+    )
+    .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let blend = case
+        .nodes
+        .iter()
+        .position(|n| matches!(n, Node::Blend { .. }))
+        .unwrap_or_else(|| unreachable!("no blend"));
+    let (body, edges) =
+        blend_targets(&case, blend, Mode::Sample).unwrap_or_else(|e| unreachable!("{e:?}"));
+    // the union before the round: the sphere and the five box faces above it
+    assert_eq!(body.faces().len(), 6);
+    // the junction loop: each edge between the sphere and a vertical box face, a curve
+    assert!(edges.len() >= 4, "{edges:?}");
+    for id in &edges {
+        let e = body
+            .edge(*id)
+            .unwrap_or_else(|| unreachable!("{id} not on the input"));
+        assert!(matches!(e.geometry().shape, EdgeShape::Curve { .. }));
+        let mut kinds: Vec<&str> = e
+            .fins()
+            .filter_map(|f| body.face(f.face))
+            .map(|f| surface_kind(f.surface()))
+            .collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(kinds, ["plane", "sphere"], "{id}");
+    }
+    // a node that is not a blend is refused by name
+    let refused = blend_targets(&case, 0, Mode::Sample).err().map(|e| e.name);
+    assert_eq!(refused.as_deref(), Some("lab_not_a_blend"));
+}
