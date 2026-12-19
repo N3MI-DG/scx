@@ -28,7 +28,6 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
 
 use scx_lab::edges::{
     self, Axis, Cache, Ctx, Design, Evaluator, Sample, Spec, check_spec, contexts, parse_ctx,
@@ -39,17 +38,23 @@ use scx_lab::run::Scope;
 use scx_lab::{Mode, Point, load};
 use scx_lab_pin::compare_point;
 
+/// Wall seconds since the program's first read: the sweep's clock (a point's note holds its
+/// time; the signature never depends on it).
+#[allow(clippy::disallowed_types)]
+fn seconds() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
 struct Real<'a> {
     source: &'a str,
     mode: Mode,
-    start: Instant,
 }
 
 impl Evaluator for Real<'_> {
     fn eval(&mut self, point: &Point) -> Result<Sample, String> {
-        let t = Instant::now();
-        let clock = || self.start.elapsed().as_secs_f64();
-        let side = match compare_point(self.source, point, self.mode, Scope::Full, &clock) {
+        let t = seconds();
+        let side = match compare_point(self.source, point, self.mode, Scope::Full, &seconds) {
             Ok(s) => s,
             Err(e) => {
                 return Ok(Sample::new(
@@ -68,7 +73,7 @@ impl Evaluator for Real<'_> {
             .with("pin_volume", pick("pin", "volume"))
             .with("scx_work", pick("scx", "work"))
             .with("standing", line.get("pin_vs_scx").cloned().unwrap_or(Json::Null))
-            .with("seconds", t.elapsed().as_secs_f64());
+            .with("seconds", seconds() - t);
         Ok(Sample::new(sig, note))
     }
 }
@@ -241,10 +246,9 @@ fn run(a: &Args) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let lines_path = a.out.join(format!("lines.{i}.jsonl"));
     let mut lines_file = fs::File::create(&lines_path).map_err(|e| e.to_string())?;
-    let start = Instant::now();
-    let deadline = a.max_seconds.map(Duration::from_secs_f64);
-    let stop = || deadline.is_some_and(|d| start.elapsed() >= d);
-    let mut ev = Real { source: &source, mode: a.mode, start };
+    seconds();
+    let stop = || a.max_seconds.is_some_and(|d| seconds() >= d);
+    let mut ev = Real { source: &source, mode: a.mode };
     let mut err: Option<String> = None;
     let mut made = 0_usize;
     let finished = {
@@ -267,7 +271,7 @@ fn run(a: &Args) -> Result<(), String> {
     let mine = (0..total).filter(|k| k % n == i).count();
     eprintln!(
         "shard {i}/{n}: {finished}/{mine} scans finished, {made} points built now, {before} found cached, {:.0}s{}",
-        start.elapsed().as_secs_f64(),
+        seconds(),
         if finished < mine { " (stopped: run it again to resume)" } else { "" }
     );
     if finished < mine { Err("stopped before every scan finished".to_string()) } else { Ok(()) }
@@ -292,7 +296,11 @@ fn report_cmd(a: &Args) -> Result<(), String> {
     fs::write(dir.join("map.svg"), summary.svg()).map_err(|e| e.to_string())?;
     let run_id = format!("{}-{}", text("tag"), text("script"));
     let props = summary.proposals(&case, &run_id, &text("mode"), &text("pin"));
-    let all: String = props.iter().map(|p| format!("{}\n", p.line())).collect();
+    let mut all = String::new();
+    for p in &props {
+        all.push_str(&p.line());
+        all.push('\n');
+    }
     fs::write(dir.join("proposals.jsonl"), all).map_err(|e| e.to_string())?;
     let mut filed = 0;
     if let Some(inbox) = &a.inbox {
@@ -322,12 +330,12 @@ fn known_signatures(inbox: &Path) -> Vec<(String, String)> {
     for d in dirs {
         let Ok(rd) = fs::read_dir(&d) else { continue };
         for f in rd.filter_map(Result::ok).map(|e| e.path()) {
-            if f.extension().is_some_and(|x| x == "json") {
-                if let Some(j) = fs::read_to_string(&f).ok().and_then(|t| Json::parse(t.trim()).ok()) {
-                    let get = |k: &str| j.get(k).and_then(Json::text).map(str::to_string);
-                    if let (Some(c), Some(s)) = (get("case"), get("signature")) {
-                        out.push((c, s));
-                    }
+            if f.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))
+                && let Some(j) = fs::read_to_string(&f).ok().and_then(|t| Json::parse(t.trim()).ok())
+            {
+                let get = |k: &str| j.get(k).and_then(Json::text).map(str::to_string);
+                if let (Some(c), Some(s)) = (get("case"), get("signature")) {
+                    out.push((c, s));
                 }
             }
         }
