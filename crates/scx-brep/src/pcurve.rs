@@ -1533,9 +1533,13 @@ fn place_items(
             u.bound.clone_from(bound);
         }
         // One moved across a seam inferred from the net's closure (no period of the surface's
-        // own) is proved against its edge over its whole interval ([`seam_moved_bound`]).
+        // own) is proved against its edge over its whole interval ([`seam_moved_bound`]). The
+        // use is kept, so its new record is written over the old one keeping any mark the old
+        // one carries (PF3475, [`crate::op::rewrite`]): a fresh proof of the moved gap does not
+        // settle a sampled decision or a debt the given pcurve was made under.
         if moved && seams.any() {
-            u.bound = seam_moved_bound(draft, surface, &u, zone)?;
+            let placed = seam_moved_bound(draft, surface, &u, zone)?;
+            crate::op::rewrite(&mut u.bound, placed);
         }
         out.push(u);
         projected.push(matches!(
@@ -1700,7 +1704,9 @@ impl Seams {
 ///   the zone [`Between::Exact`] is); else a fresh certificate of the proved upper end. The
 ///   zone justifies placing a use; it does not certify a smaller number recorded for the
 ///   pcurve before it moved (t2 1218zzB1: a moved use 3.8e-6 mm off kept `None`, or a
-///   certified 1e-9).
+///   certified 1e-9). The caller writes this over the use's record with
+///   [`crate::op::rewrite`], so a mark the old record carries (a sampled decision, a debt, a
+///   deferred proof) stays on the new accuracy (t2 1218zzB8).
 ///
 /// A collapsed edge given a pcurve has no curve to prove the moved one against; its move is
 /// withheld ([`PcurveWriteError::MovedUnproved`]).

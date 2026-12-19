@@ -2922,3 +2922,74 @@ fn a_collapsed_use_moved_across_an_inferred_seam_is_withheld() {
     assert_eq!(err.kind(), ErrorKind::Unsupported);
     assert_ne!(err.name(), PcurveWriteError::Pending { edge: point }.name());
 }
+
+/// t2 1218zzB8's reproducer (PF5531, PF3475): a moved seam use whose record does not cover its
+/// proved gap gets the new accuracy, but a mark the old record carries stays on it: a fresh
+/// proof of the moved pcurve's distance does not settle a sampled decision, a debt or a
+/// deferred proof the given pcurve was made under ([`scx_brep::op::rewrite`]). On the net of
+/// `h = 2^-63` (the moved forward use `2^-18` mm off its edge), only the forward use is given
+/// a record, so the reversed one cannot carry the mark for it: at 1e-9 mm, below the gap, it
+/// records the gap (within a millionth above it) under its own basis; at 5e-6 mm, above the
+/// gap, it keeps its record unchanged. The reversed use and the edge record nothing.
+#[test]
+fn a_moved_seam_use_keeps_its_records_mark() {
+    let truth = 3.814_697_265_625e-6; // 2^-18
+    let rec =
+        |r: f64, basis: Basis| Accuracy::new(mm(r)).map(|acc| Arc::new(Recorded { acc, basis }));
+    for (name, basis) in [
+        (
+            "Decided MarchCert",
+            Basis::Decided {
+                owed: Owed::MarchCert,
+            },
+        ),
+        (
+            "Sampled RibTrace",
+            Basis::Sampled {
+                owed: Owed::RibTrace,
+            },
+        ),
+        (
+            "Deferred FitWithin",
+            Basis::Deferred {
+                owed: Owed::FitWithin,
+            },
+        ),
+    ] {
+        for given in [1e-9, 5e-6] {
+            let mut n = StretchedNet::new(1.0 / 9_223_372_036_854_775_808.0, None, None);
+            let at = n
+                .gifts
+                .iter()
+                .position(|g| g.edge == n.third && g.sense == FWD)
+                .unwrap();
+            n.gifts[at].bound = rec(given, basis);
+            let recs = n
+                .written()
+                .unwrap_or_else(|e| panic!("{name} {given}: {e:?}"));
+            n.assert_on_edges(name, &recs);
+            let fwd = StretchedNet::third_bound(&recs, n.third, FWD)
+                .unwrap_or_else(|| panic!("{name} {given}: the moved use records nothing"));
+            assert_eq!(fwd.basis, basis, "{name} {given}: the mark");
+            let got = fwd.acc.length().mm();
+            if given < truth {
+                assert!(
+                    got >= truth && got <= truth * (1.0 + 1e-6),
+                    "{name} {given}: recorded {got}, the gap {truth}"
+                );
+            } else {
+                assert_eq!(Some(fwd), rec(given, basis), "{name} {given}: kept");
+            }
+            assert_eq!(
+                StretchedNet::third_bound(&recs, n.third, REV),
+                None,
+                "{name} {given}: the reversed use"
+            );
+            assert_eq!(
+                n.d.edge(n.third).unwrap().accuracy(),
+                None,
+                "{name} {given}"
+            );
+        }
+    }
+}
