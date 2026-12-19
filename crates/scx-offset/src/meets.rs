@@ -706,6 +706,7 @@ pub(crate) fn meet_surface(
         if let Some((made, ..)) = revolved(&base, along, (aim, Proofs::Prove), budget, stop)? {
             return Ok(Meet::Exact(made.surface));
         }
+        crate::surface::defined_past(&base, along, (over, regular), budget, stop)?;
         let implicit = crate::surface::implicit(&base, along, over)?;
         let closes = match (ruled_torus, s) {
             (true, Surface::Nurbs(n)) => {

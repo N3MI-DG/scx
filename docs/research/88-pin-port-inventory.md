@@ -139792,7 +139792,12 @@ implicit offsets (`offset_executive/step_gaps.rs` `close_loop_gaps`/`close_loop_
 
 1. `meets::meet_surface`: a net base on the Defined route (the revolved test first, which
    stays exact) returns `Meet::Ask` with the implicit offset (`surface::implicit`, slice 1's
-   `Offset::implicit`) in place of a fitted net.
+   `Offset::implicit`) in place of a fitted net. PF3139's check that the offset exists past
+   the face (`Offset::defined_over`, the fit's `defined_past` made alone) runs first, over the
+   whole margin box as before, so an offset whose continuation turns back is still refused
+   `ContinuationUndefined`, not at a crease met on it (SolidCraft's form-offset fold cases,
+   sc-calls `offsets/shell-3ca5df7a03ae`, `-a922625cc3a8`, `-b24b12a324a9`, and the moved form,
+   row PF3365).
 2. `join::replaced_on_nets`: the creases met at stations (moves agreeing at one end or
    neither) are met on the implicit offsets (`stations::Pass::Early`) before any fit; a crease
    that does not settle refuses there. Left to the pass after the fits: the edges
@@ -139810,30 +139815,30 @@ Release, one machine, the op's own time, one call per process (pin a04dce878a pr
 
 | wall (in) | scx before | scx after | pin |
 |---|---|---|---|
-| 0.125 Sample | builds V 457.444980, 3.8 s | builds V 457.44498009682, Solid, 3.67 s | `LoopGapUncertified` 0.35 s |
-| 0.125 Prove | builds, 16.3 s | builds V 457.44497082542, 14.09 s | as above |
+| 0.125 Sample | builds V 457.444980, 3.8 s | builds V 457.44498009682, Solid, 3.1-3.7 s | `LoopGapUncertified` 0.35 s |
+| 0.125 Prove | builds, 16.3 s | builds V 457.44497082542, 12.1-14.1 s | as above |
 | 0.25 | `Crease` 25-27 s (Prove 897 s) | `Join { edge 0, Crease }` 0.28 s (Prove 0.33 s) | `LoopGapUncertified` 4.49 s |
 | 0.5 | `Crease` 379-447 s | `Crease` 0.25 s (Prove 0.41 s) | `LoopGapUncertified` 6.88 s |
-| 1 | `ContinuationUndefined` 0.2 s | `Crease` 0.32 s | `LoopGapUncertified` 9.43 s |
+| 1 | `ContinuationUndefined` 0.2 s | `ContinuationUndefined` 0.2 s (as before) | `LoopGapUncertified` 9.43 s |
 | 2 | `WallTooThin` 0.3-0.7 s | `WallTooThin` room 1.598375 (Fold) 0.57 s | `WallFolds` largest 1.598375, 0.16 s |
 | 12 | `WallTooThin` | `WallTooThin` 0.41 s | `WallFolds` 0.13 s |
 
-PF5793 (the 0.125 Prove time) is only partly met: 16.3 -> 14.1 s. The met creases run on past
+PF5793 (the 0.125 Prove time) is only partly met: 16.3 -> 12-14 s. The met creases run on past
 the corners (`Far::Past` by the margin), so the grown fit box stays close to the margin box.
 
-Behaviour changes: wall 1 is refused at the crease (the pin's order) where it was refused
-`ContinuationUndefined`. SolidCraft's moved form (row `PF3365`) shelled -0.8 is now refused
-`Join { edge 13, Crease }` in both modes where it was `ContinuationUndefined` on face 0; the pin
-refuses it too (normals fold). `moved_form_shell`'s test now asserts the crease, equal in both
-modes.
+Behaviour changes: none outside the form box's 0.25-0.5 in walls (refused at the same crease,
+sooner). A first cut without the continuation check up front refused wall 1, the moved form and
+three SolidCraft fold cases at a crease where they were `ContinuationUndefined`; a second cut
+met every crease before the fits and refused the G2 corner shells, whose creases touch at the
+ends of near-tangent carries (row `PF2212`).
 
 Tests: scx-offset `form_box_shell` (data `form_box.scx.txt`): `an_eighth_in_builds`,
 `a_quarter_and_a_half_in_are_refused_at_the_crease_before_any_fit`,
-`two_in_is_refused_at_the_pins_fold_room`; `moved_form_shell::the_moved_form_is_refused_at_a_crease_before_any_fit_in_either_mode`
-(renamed, expectation changed as above). Removed: none.
+`two_in_is_refused_at_the_pins_fold_room`. Removed: none.
 
 retries: none. sampled: no new site (the meets owe `CreaseStations` as before; the implicit
 offset is exact). slow-downs: one more `creases` pass over the edges (each edge read in one of
 the two); `carried_candidates` reads two normals per station per spline edge;
-`fit_box` inverts 9 points per met crease per face on the implicit offset. pin-shape: none.
+`fit_box` inverts 9 points per met crease per face on the implicit offset; the PF3139 check
+runs over the margin box before the meets and again over the fit box in the fit. pin-shape: none.
 forgone: none. splits: PF5793's remaining Prove time (the run-on keeps the box wide).
