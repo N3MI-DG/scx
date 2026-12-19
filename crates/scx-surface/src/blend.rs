@@ -1006,19 +1006,18 @@ pub enum StationError {
         /// iterate, where Newton gave one.
         residual: Option<f64>,
     },
-    /// The feet a step beside `t` on one side, where their derivative along `t` is read on
-    /// that side ([`Blend::feet_sides`]), lie past a crease of support `support` (a knot line
-    /// where its second partials may differ on the two sides, which the round's centre
-    /// `S + r n` reads) even at a step bounded to that side's piece, or that step rounds back
-    /// to `t`, so that side's derivative is not read; nor is the other side's taken for it
-    /// where the two may differ (row PF5616). Also where a foot within the pin's margin of a
-    /// crease is not told from it by the exact feet's enclosure, or the rounding of a side's
-    /// samples does not resolve its derivative (t2 1218zzDE).
+    /// A side of the station at `t` whose derivative along `t` is not read
+    /// ([`Blend::feet_sides`], row PF5616, t2 1218zzDV): the box about the exact feet is not
+    /// proved there (a foot not told from a knot line of support `support` near it), or a
+    /// foot stands on a crease of support `support` (a knot line where its second partials
+    /// may differ on the two sides, which the round's centre `S + r n` reads) and the piece
+    /// that side moves into is not resolved: no piece's rate points into it, or two pieces
+    /// that may both hold it disagree. Nor is the other side's taken for it.
     SideOffPiece {
         /// The spine parameter.
         t: f64,
-        /// Which support, 0 or 1, whose crease bounds the step; `None` where the step to a
-        /// turning spine knot rounds back to `t`.
+        /// Which support, 0 or 1, whose knot line leaves the side unresolved; `None` where
+        /// no foot is on or near a crease.
         support: Option<usize>,
     },
 }

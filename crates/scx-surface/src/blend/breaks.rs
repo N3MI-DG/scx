@@ -139,72 +139,45 @@ pub(super) fn on_a_crease(blend: &Blend, x: [f64; 4]) -> bool {
     })
 }
 
-/// The first crease of its support ([`creases`]) a foot of `x` stands within the pin's
-/// margin of ([`super::station::on_knot`]) without its coordinate being that knot, and the
-/// enclosure `enclosed` of the exact feet's offsets from `x` ([`super::station::feet_enclosed`]) does not tell
-/// the foot from: `(unknown, knot, support)`. `None` where every such crease is told apart
-/// (the box proved to hold the exact foot leaves it out) or there is none. The margin alone,
-/// in parameters, does not tell a knot from the foot: it grows with the coordinate's
-/// magnitude (at `1e6` it is `0.001`, more than a span of `2^-10`), so a knot within it can
-/// be a distinct line a quarter span away (t2 1218zzCH), or `2^-30` away at `5e5`, eight
-/// units in the last place, which a residual or a count of units in the last place carried
-/// to model space does not tell apart either (t2 1218zzDE, row PF5616). An enclosure that
-/// holds the knot, or none, leaves the side unresolved.
-pub(super) fn untold(
-    blend: &Blend,
-    x: [f64; 4],
-    enclosed: Option<[Ivl; 4]>,
-) -> Option<(usize, f64, usize)> {
-    creases(blend).iter().enumerate().find_map(|(i, (s, ks))| {
-        let a = at(x, i);
-        // the knot's offset from the foot's coordinate against the exact foot's
-        let told = |k: f64| {
-            enclosed.and_then(|e| e.get(i).copied()).is_some_and(|e| {
-                let off = Ivl::from(k) - Ivl::from(a);
-                off.hi < e.lo || off.lo > e.hi
-            })
-        };
+/// The support of the first foot of `x` standing within the pin's margin
+/// ([`super::station::on_knot`]) of a crease of its support ([`creases`]) its coordinate is
+/// not: where the exact feet's enclosure fails there, the foot is not told from that line
+/// (t2 1218zzDE, row PF5616).
+pub(super) fn crease_near(blend: &Blend, x: [f64; 4]) -> Option<usize> {
+    creases(blend).iter().zip(x).find_map(|((s, ks), a)| {
         ks.iter()
-            .copied()
-            .find(|&k| k != a && (a - k).abs() <= super::station::on_knot(k) && !told(k))
-            .map(|k| (i, k, *s))
+            .any(|&k| k != a && (a - k).abs() <= super::station::on_knot(k))
+            .then_some(*s)
     })
 }
 
-/// Whether a foot of `x` stands within the pin's margin ([`super::station::on_knot`]) of a
-/// crease of its support ([`creases`]) its coordinate is not: only there is the exact feet's
-/// enclosure needed to tell the two apart ([`untold`]).
-pub(super) fn near_a_crease(blend: &Blend, x: [f64; 4]) -> bool {
-    creases(blend).iter().zip(x).any(|((_, ks), a)| {
-        ks.iter()
-            .any(|&k| k != a && (a - k).abs() <= super::station::on_knot(k))
-    })
+/// The feet of `x` whose coordinate is an interior knot of its NURBS support exactly:
+/// `(unknown, knot, crease)`, `crease` where the line is one of [`creases`] (the feet's
+/// derivative along `t` may take two values there, one per piece).
+pub(super) fn on_knots(blend: &Blend, x: [f64; 4]) -> Vec<(usize, f64, bool)> {
+    let creased = creases(blend);
+    let mut out = Vec::new();
+    for (s, support) in blend.supports().iter().enumerate() {
+        let Surface::Nurbs(n) = support.surface() else {
+            continue;
+        };
+        for (c, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
+            let i = 2 * s + c;
+            let a = at(x, i);
+            let kv = n.knot_vector(axis);
+            let dom = kv.domain();
+            if dom.min() < a && a < dom.max() && kv.knots().contains(&a) {
+                let crease = creased.get(i).is_some_and(|(_, ks)| ks.contains(&a));
+                out.push((i, a, crease));
+            }
+        }
+    }
+    out
 }
 
 /// `x`'s `i`th value (`NaN` past its end).
 fn at(x: [f64; 4], i: usize) -> f64 {
     x.get(i).copied().unwrap_or(f64::NAN)
-}
-
-/// The share of the straight way from the feet `from` to `to` (`u1, v1, u2, v2`) at which a
-/// foot first meets a crease of its support ([`creases`]), in `(0, 1]`, and that support.
-/// Every distinct crease ahead bounds the way, however near; a foot's coordinate equal to a
-/// knot meets it at share `0` and passes it over (the side read is the piece it moves into).
-/// `None` where no foot meets one by `to`.
-pub(super) fn crease_between(blend: &Blend, from: [f64; 4], to: [f64; 4]) -> Option<(f64, usize)> {
-    let mut best: Option<(f64, usize)> = None;
-    for (((s, ks), a), b) in creases(blend).into_iter().zip(from).zip(to) {
-        if a == b || !a.is_finite() || !b.is_finite() {
-            continue;
-        }
-        for k in ks {
-            let share = (k - a) / (b - a);
-            if share > 0.0 && share <= 1.0 && best.is_none_or(|(x, _)| share < x) {
-                best = Some((share, s));
-            }
-        }
-    }
-    best
 }
 
 /// The net's first span ends strictly between `lo` and `hi`, increasing, each once: the

@@ -14,7 +14,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::super::{Blend, Section, Side, Size, StationError, Support};
+use super::super::{Blend, Section, Side, Size, Support};
 use super::{KnotLine, RailError, RailJoint, RailKnot, RailSpan, secant, station};
 use crate::{Cylinder, Plane, Surface};
 
@@ -1153,33 +1153,26 @@ fn a_stations_inward_side_stops_at_the_next_knot_inside_the_on_knot_margin() {
 }
 
 /// A station inside the flat span of [`two_creased_floor`] shifted by `K` reads both sides on
-/// that span (t2 1218zzCH, row PF5616): the spine `(t - T, 0, 0)`, the station at
-/// `t = T + q d`, the floor's foot exactly `u = K + q d`, so `du/dt` is `1` on both sides. The
-/// pin's on-knot margin at `K`, `1e-9 (1 + K)`, holds the nearer knot (`d / 4` or `d / 8`
-/// away) but not the farther; that knot is a distinct line in model space, so it bounds the
-/// steps toward it (passed over as the one the foot stood on, the side toward it read
-/// `0.6918`). Each side is read alone and with the other.
-///
-/// t2's 1218zzDE row, `K = 2^19`, `T = 1023`, `d = 2^-10`, `q = 2^-20` or `1 - 2^-20`, puts
-/// the foot eight units in the last place of `u` (`2^-30`) inside the nearer knot. The exact
-/// feet's enclosure tells it from the knot (to `2.3e-13`), so the side away from it reads `1`;
-/// the side toward it may step only `2^-31`, two units in the last place, and its samples'
-/// rounding bounds its derivative to `1 +- 0.5` only (it reads `1` because the arithmetic
-/// there is exact): not read, [`StationError::SideOffPiece`].
+/// that span (t2 1218zzCH, 1218zzDE, 1218zzDV, row PF5616): the spine `(t - T, 0, 0)`, the
+/// station at `t = T + q d`, the floor's foot exactly `u = K + q d`, so `du/dt` is `1` on both
+/// sides. The pin's on-knot margin at `K`, `1e-9 (1 + K)`, holds the nearer knot (`d / 4` or
+/// `d / 8` away) but not the farther; that knot is a distinct line in model space (passed
+/// over as the one the foot stood on, the side toward it read `0.6918`). t2's 1218zzDE row,
+/// `K = 2^19`, `T = 1023`, `d = 2^-10`, `q = 2^-20` or `1 - 2^-20`, puts the foot eight units
+/// in the last place of `u` (`2^-30`) inside the nearer knot: two samples a step apart there
+/// read `1 +- 0.5` at best, and the side toward the knot was refused. The derivative of the
+/// station's equations on the foot's piece reads `1` on both sides. Each side is read alone
+/// and with the other.
 #[test]
-fn a_stations_sides_inside_a_span_stop_at_a_knot_within_the_on_knot_margin() {
-    // `(T, d, K, [(q, the side toward the nearer knot where it is not resolved)])`
+fn a_stations_sides_inside_a_span_read_its_rate_by_a_knot_within_the_on_knot_margin() {
     let cases = [
-        (1000.0, 1.0 / 1024.0, 5.0e5, [(0.25, None), (0.75, None)]),
-        (2000.0, 1.0 / 256.0, 1.0e6, [(0.125, None), (0.875, None)]),
+        (1000.0, 1.0 / 1024.0, 5.0e5, [0.25, 0.75]),
+        (2000.0, 1.0 / 256.0, 1.0e6, [0.125, 0.875]),
         (
             1023.0,
             1.0 / 1024.0,
             524_288.0,
-            [
-                (1.0 / 1_048_576.0, Some(0)),
-                (1.0 - 1.0 / 1_048_576.0, Some(1)),
-            ],
+            [1.0 / 1_048_576.0, 1.0 - 1.0 / 1_048_576.0],
         ),
     ];
     for (origin, d, shift, qs) in cases {
@@ -1192,82 +1185,80 @@ fn a_stations_sides_inside_a_span_stop_at_a_knot_within_the_on_knot_margin() {
             Vec3::new(1.0, 0.0, 0.0),
         );
         let b = blend([two_creased_floor(d, shift), wall], spine, 1.0);
-        for (q, unresolved) in qs {
+        for q in qs {
             let t = origin + q * d;
             let seed = [Point2::new(shift + q * d, 1.0), Point2::new(q * d, -1.0)];
-            let both = b.feet_sides(t, seed, [true, true], None);
+            let (_, both) = b.feet_sides(t, seed, [true, true], None).unwrap();
             for (i, read) in [[true, false], [false, true]].into_iter().enumerate() {
-                let alone = b.feet_sides(t, seed, read, None);
-                if unresolved == Some(i) {
-                    assert!(
-                        matches!(
-                            alone,
-                            Err(StationError::SideOffPiece {
-                                support: Some(0),
-                                ..
-                            })
-                        ),
-                        "T {origin} q {q} side {i}: {alone:?}"
-                    );
-                    continue;
-                }
-                let (x, [side, _]) = alone.unwrap();
+                let (x, [side, _]) = b.feet_sides(t, seed, read, None).unwrap();
                 assert_eq!(x[0], shift + q * d, "T {origin} q {q}");
                 for (g, want) in side.iter().zip([1.0, 0.0, 1.0, 0.0]) {
                     assert!(
-                        (g - want).abs() < 1e-6,
+                        (g - want).abs() < 1e-12,
                         "T {origin} q {q} side {i}: {side:?}"
                     );
                 }
-                if unresolved.is_none() {
-                    let (_, both) = both.unwrap();
-                    assert_eq!(both[i], side, "T {origin} q {q} side {i}");
-                }
-            }
-            if unresolved.is_some() {
-                assert!(
-                    matches!(both, Err(StationError::SideOffPiece { .. })),
-                    "T {origin} q {q}: {both:?}"
-                );
+                assert_eq!(both[i], side, "T {origin} q {q} side {i}");
             }
         }
     }
 }
 
-/// Far from the uv origin a side's derivative is not read wrong (t2 1218zzDE, row PF5616):
-/// [`two_creased_floor`] (`d = 2^-10`) shifted by `K = 2^36`, the spine `(t - 1023, 0, 0)`,
-/// stations at `q = 1/8` and `7/8` of the flat span, where `du/dt` is `1`. A unit in the last
-/// place of `u` there is `2^-16`: the side toward the nearer knot (`2^-13` away) steps
-/// `5.4e-5`, and its samples read `1.2656` with a rounding bound of `1.125`; the other side
-/// reads `1.0045` with a bound of `0.268`. Neither is resolved: each side is
-/// [`StationError::SideOffPiece`], never a value (t2 read `0.59` and `1.27` before).
+/// The plane `y = 0` as a bilinear NURBS patch whose `u` runs at `L` per unit of `x`:
+/// `W(u, v) = (u / L, 0, -v)`, `u` knots `-L, -L, L, L`, `v` knots `-2, -2, 1, 1` (t2
+/// 1218zzDV, row PF5616). Its normal is `+y`, as [`plane`]'s wall's.
+fn scaled_wall(l: f64) -> Surface {
+    let pts = vec![
+        [-1.0, 0.0, 2.0],
+        [-1.0, 0.0, -1.0],
+        [1.0, 0.0, 2.0],
+        [1.0, 0.0, -1.0],
+    ];
+    let u = KnotVector::new(1, vec![-l, -l, l, l]).unwrap();
+    let v = KnotVector::new(1, vec![-2.0, -2.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(2, 2, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// A station's sides read the floor's rate whatever the other support's parameter units and
+/// however far the floor's are from their origin (t2 1218zzDV, row PF5616): the spine
+/// `(t - 1023, 0, 0)`, radius 1, [`two_creased_floor`] (`d = 2^-10`) shifted by
+/// `K = 0` (`q = 1/8`), `2^19` (`q = 2^-20`) and `2^36` (`q = 1/8`, `7/8`), the wall
+/// [`scaled_wall`] at `L = 1, 16, 256`. The floor's `du/dt` is `1` exactly and the wall's
+/// `L`. A unit in the last place of `u` at `2^36` is `2^-16`, an eighth of the way to the
+/// nearer knot at `q = 1/8`: samples a bounded step apart read `1.2656` and `1.0045` there,
+/// and a guard on the share of the feet's largest rate let the `1.2656` through once the
+/// wall's rate was 16.
 #[test]
-fn a_stations_sides_far_from_the_uv_origin_are_not_read_where_rounding_hides_them() {
-    let (origin, d, shift) = (1023.0, 1.0 / 1024.0, 68_719_476_736.0);
-    let spine = Curve::Line(
-        scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
-    );
-    let wall = plane(
-        Point3::ORIGIN,
-        Vec3::new(0.0, 1.0, 0.0),
-        Vec3::new(1.0, 0.0, 0.0),
-    );
-    let b = blend([two_creased_floor(d, shift), wall], spine, 1.0);
-    for q in [0.125, 0.875] {
-        let t = origin + q * d;
-        let seed = [Point2::new(shift + q * d, 1.0), Point2::new(q * d, -1.0)];
-        for read in [[true, true], [true, false], [false, true]] {
-            let got = b.feet_sides(t, seed, read, None);
-            assert!(
-                matches!(
-                    got,
-                    Err(StationError::SideOffPiece {
-                        support: Some(0),
-                        ..
-                    })
-                ),
-                "q {q} read {read:?}: {got:?}"
+fn a_stations_sides_read_the_floors_rate_whatever_the_walls_units_and_the_floors_origin() {
+    let (origin, d) = (1023.0, 1.0 / 1024.0);
+    let cases = [
+        (0.0, 0.125),
+        (524_288.0, 1.0 / 1_048_576.0),
+        (68_719_476_736.0, 0.125),
+        (68_719_476_736.0, 0.875),
+    ];
+    for l in [1.0, 16.0, 256.0] {
+        for (shift, q) in cases {
+            let spine = Curve::Line(
+                scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
+                    .unwrap(),
             );
+            let b = blend([two_creased_floor(d, shift), scaled_wall(l)], spine, 1.0);
+            let t = origin + q * d;
+            let seed = [Point2::new(shift + q * d, 1.0), Point2::new(l * q * d, -1.0)];
+            for read in [[true, true], [true, false], [false, true]] {
+                let (_, sides) = b.feet_sides(t, seed, read, None).unwrap();
+                for side in sides {
+                    let want = [1.0, 0.0, l, 0.0];
+                    for (g, w) in side.iter().zip(want) {
+                        assert!(
+                            (g - w).abs() <= 1e-14 * w.abs().max(1.0),
+                            "L {l} K {shift} q {q} read {read:?}: {side:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

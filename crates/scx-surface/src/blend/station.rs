@@ -1081,13 +1081,49 @@ pub(super) fn feet_enclosed(blend: &Blend, t: f64, x: [f64; 4]) -> Option<[Ivl; 
 /// [`feet_enclosed`] with each foot's piece read as `lines` holds it.
 fn offsets_on(blend: &Blend, t: f64, x: [f64; 4], lines: Lines) -> Option<[Ivl; 4]> {
     let value = system_over_on(blend, Ivl::from(t), Approach::Above, x, lines)?;
+    offsets_in(&value, x).map(|(k, _)| k)
+}
+
+/// The exact feet at the point `t`, the spine read from `side`, each foot on `lines` read
+/// on its side: [`feet_enclosed`]'s offsets from Newton's `x` (one piece, no hull), added
+/// back to `x` rounded outward, as an [`Over`] of the one parameter `t` (row PF5616, t2
+/// 1218zzDV): `root` the box proved to hold the station's only root in `region` (the box the
+/// test ran on), `columns` the system's Jacobian over `root`. What the one-sided derivative
+/// of the station's equations ([`super::net::feet_coefficients_on`], `J x' = -F_t`) is read
+/// from on the requested spine side and support pieces. `None` where the test fails, or a
+/// box meets a knot line `lines` does not read the foot past.
+pub(super) fn over_point(
+    blend: &Blend,
+    t: f64,
+    side: Approach,
+    x: [f64; 4],
+    lines: Lines,
+) -> Option<Over> {
+    let value = system_over_on(blend, Ivl::from(t), side, x, lines)?;
+    let (k, radius) = offsets_in(&value, x)?;
+    let root: [Ivl; 4] = core::array::from_fn(|i| Ivl::from(at(x, i)) + at_ivl(k, i));
+    let region: [Ivl; 4] = core::array::from_fn(|i| {
+        let r = radius.get(i).copied().unwrap_or(f64::INFINITY);
+        Ivl::from(at(x, i)) + Ivl::new(-r, r)
+    });
+    let columns = value(root).ok()??.columns;
+    Some(Over {
+        root,
+        region,
+        columns,
+    })
+}
+
+/// Krawczyk's test in the feet's offsets from `x` ([`feet_enclosed`]) on the system `value`:
+/// the offsets' enclosure and the radius of the box the test proved it in.
+fn offsets_in(value: &impl Fn([Ivl; 4]) -> Tried, x: [f64; 4]) -> Option<([Ivl; 4], [f64; 4])> {
     let here = value(x.map(Ivl::from)).ok()??;
     let c = point_columns(Some(&here))?.inverse_of_columns()?;
     // `-C f(x)`: Newton's step, enclosed
     let step = start_minus_y([Ivl::from(0.0); 4], &c, &here.f);
     if step.iter().all(|s| s.lo == 0.0 && s.hi == 0.0) {
         // the system is exactly zero at `x`: the feet are `x`
-        return Some([Ivl::from(0.0); 4]);
+        return Some(([Ivl::from(0.0); 4], [0.0; 4]));
     }
     let mut radius: [f64; 4] = core::array::from_fn(|i| round_up(2.0 * at_ivl(step, i).mag()));
     for _ in 0..KRAWCZYK_STEPS {
@@ -1100,7 +1136,7 @@ fn offsets_on(blend: &Blend, t: f64, x: [f64; 4], lines: Lines) -> Option<[Ivl; 
         let (cm, _) = contraction(&c, &rows);
         let k = plus_c_times(step, &cm, &delta);
         if k.iter().zip(&radius).all(|(k, &r)| -r < k.lo && k.hi < r) {
-            return Some(k);
+            return Some((k, radius));
         }
         for (r, ki) in radius.iter_mut().zip(&k) {
             *r = round_up(2.0 * ki.mag().max(*r));

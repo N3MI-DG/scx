@@ -1628,7 +1628,23 @@ pub(super) fn feet_coefficients(
     side: Approach,
     order: usize,
 ) -> Result<[[Ivl; K]; 4], Unenclosed> {
-    let homes = station::homes_on(home, OFF_LINES);
+    feet_coefficients_on(blend, ts, home, OFF_LINES, ov, side, order)
+}
+
+/// [`feet_coefficients`] with the feet on `lines` read on their sides
+/// ([`station::homes_on`]), from the box `ov` proved on them: at a station whose foot stands
+/// on a support's knot line, the series of the piece the side read moves into (row PF5616,
+/// t2 1218zzDV).
+pub(super) fn feet_coefficients_on(
+    blend: &Blend,
+    ts: Ivl,
+    home: [f64; 4],
+    lines: Lines,
+    ov: &Over,
+    side: Approach,
+    order: usize,
+) -> Result<[[Ivl; K]; 4], Unenclosed> {
+    let homes = station::homes_on(home, lines);
     let spine = spine_series(blend, ts, side);
     feet_series(blend, homes, &spine, ov, order)
         .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
