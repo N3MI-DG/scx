@@ -530,6 +530,47 @@ fn draft_of_a_pocket_on_a_body_with_a_far_rounded_edge() {
     );
 }
 
+/// Drafting the three main walls remakes both upright rounds as blends.
+/// Each meets the top and the pocket floor only on its shared edge.
+/// Check all four pairs on a budget that the height proofs fit. Tracing
+/// the edges as surface intersections used to exhaust it.
+#[test]
+fn the_remade_rounds_meet_the_lids_only_along_their_edges() {
+    use scx_surface::Surface;
+
+    let a = -(900.0_f64 - 144.0).sqrt();
+    let outline = vec![
+        Segment::line(p2(12., -60.), p2(12., a)),
+        Segment::arc(p2(0., 0.), p2(12., a), p2(-12., a), Sense::Reversed),
+        Segment::line(p2(-12., a), p2(-12., -60.)),
+        Segment::line(p2(-12., -60.), p2(12., -60.)),
+    ];
+    let sharp = cut(
+        &block([-35., -80., 0.], [70., 80., 20.]),
+        &extrude_xy(outline, 10., 25.),
+    );
+    let pocket = fillet(&sharp, &[[12., a, 15.], [-12., a, 15.]], 2.);
+    let walls = [[12., -50., 15.], [-12., -50., 15.], [0., -30., 15.]];
+    let out = drafted(
+        "pocket with two rounds",
+        &pocket,
+        &walls,
+        &level(10.),
+        2. * DEG,
+    );
+    let lids = faces_at(&out, &[[0., -50., 10.], [20., -50., 20.]]);
+    let mut pairs = Vec::new();
+    for face in out.faces() {
+        if matches!(face.surface(), Surface::Procedural(p) if p.exact_net().is_some()) {
+            pairs.extend(lids.iter().map(|&lid| (face.id(), lid)));
+        }
+    }
+    assert_eq!(pairs.len(), 4);
+    let (hits, open) =
+        scx_check::faces_cross_pairs(&out, &pairs, &mut Budget::new(8192), &Stop::new()).unwrap();
+    assert!(hits.is_empty() && open.is_empty(), "{hits:?} {open:?}");
+}
+
 /// `draft_of_a_round_ended_pocket` (`kernel-solidcore/src/tests.rs`): the pocket is a slot, two
 /// lines 30 long and half circles r 10, 10 deep; its walls drafted 5 degrees about the top
 /// narrow it by `e = s t` at depth `s`: `30 (20 - 2 e) + pi (10 - e)^2`, integrated.
