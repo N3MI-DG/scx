@@ -299,15 +299,30 @@ pub(crate) fn ends_on_vertices(
     let EdgeShape::Curve { curve, interval } = &edge.shape else {
         return Ok(());
     };
+    check_ends(
+        t,
+        res,
+        id,
+        edge,
+        [interval.min(), interval.max()].map(|s| curve.point(s)),
+    )
+}
+
+/// The end tests, in edge order. The full check already needs the two
+/// curve points for the polygon measuring the edge.
+fn check_ends(
+    t: &Tables,
+    res: Resolution,
+    id: EdgeId,
+    edge: &EdgeGeom,
+    points: [Point3; 2],
+) -> Result<(), GeometryCause> {
     let re = reach(edge.accuracy.as_ref(), res);
-    for (end, t_end) in [(0, interval.min()), (1, interval.max())] {
-        let Some(&vertex) = edge.ends.get(end) else {
-            continue;
-        };
+    for (&vertex, point) in edge.ends.iter().zip(points) {
         let Some(v) = t.vertices.get(vertex) else {
             continue;
         };
-        let gap = dist(curve.point(t_end), v.point);
+        let gap = dist(point, v.point);
         let allowed = re + reach(v.accuracy.as_ref(), res);
         if gap.is_nan() || gap > allowed {
             return Err(GeometryCause::EdgeEndOffVertex {
@@ -321,11 +336,10 @@ pub(crate) fn ends_on_vertices(
     Ok(())
 }
 
-/// The length of the polygon through the check's samples of `curve` over `interval`: its
+/// The length of the polygon through the check's samples of a curve: its
 /// measure of an edge's length (the pin's Edge 7).
-fn polygon_length(curve: &scx_curve::Curve, interval: Extent1d) -> f64 {
-    params(interval)
-        .map(|s| curve.point(s))
+fn polygon_length(points: &[Point3; SEGMENTS + 1]) -> f64 {
+    points
         .windows(2)
         .map(|w| match w {
             [a, b] => dist(*a, *b),
@@ -344,7 +358,7 @@ pub fn edge_too_short(
     interval: Extent1d,
     res: Resolution,
 ) -> Option<Length> {
-    let length = polygon_length(curve, interval);
+    let length = polygon_length(&params(interval).map(|s| curve.point(s)));
     (length.is_nan() || length <= reach(None, res)).then(|| Length::from_mm(length))
 }
 
@@ -358,8 +372,10 @@ fn edge_check(
         return Ok(());
     };
     let re = reach(edge.accuracy.as_ref(), res);
-    ends_on_vertices(t, res, id, edge)?;
-    let length = polygon_length(curve, *interval);
+    let mut points = [Point3::ORIGIN; SEGMENTS + 1];
+    curve.eval_many(&params(*interval), &mut points);
+    check_ends(t, res, id, edge, [points[0], points[SEGMENTS]])?;
+    let length = polygon_length(&points);
     if length.is_nan() || length <= re {
         return Err(GeometryCause::EdgeTooShort {
             edge: id,
@@ -993,11 +1009,11 @@ fn use_check(
         }
         Ok(())
     };
-    let end_off = |uv: Point2, v, at: f64| -> Result<f64, GeometryCause> {
+    let end_off = |lift: Point3, v, at: f64| -> Result<f64, GeometryCause> {
         let Some((p, rv)) = vertex(v) else {
             return Ok(rb + re);
         };
-        let gap = dist(surface.point(uv), p);
+        let gap = dist(lift, p);
         let allowed = rb + re + rv;
         if gap.is_nan() || gap > allowed {
             let (face, edge, sense, _) = cause(at);
@@ -1015,8 +1031,9 @@ fn use_check(
     let (curve, interval) = match &u.geom {
         UseGeom::Point(p) => {
             off_domain(*p, 0.0)?;
-            let start_budget = end_off(*p, first, 0.0)?;
-            let end_budget = end_off(*p, last, 0.0)?;
+            let lift = surface.point(*p);
+            let start_budget = end_off(lift, first, 0.0)?;
+            let end_budget = end_off(lift, last, 0.0)?;
             ring.push(*p);
             return Ok(Joint {
                 start: *p,
@@ -1028,16 +1045,22 @@ fn use_check(
         UseGeom::Pcurve { curve, interval } => (curve, *interval),
     };
     let ts = params(interval);
-    let uvs = ts.map(|s| curve.point(s));
-    let (t_first, uv_first, t_last, uv_last) = match u.sense {
-        Sense::Forward => (ts[0], uvs[0], ts[SEGMENTS], uvs[SEGMENTS]),
-        Sense::Reversed => (ts[SEGMENTS], uvs[SEGMENTS], ts[0], uvs[0]),
+    // Lift the whole row once. The endpoint checks read the very same
+    // samples as the checks against the edge, in the use's direction.
+    let mut uvs = [Point2::ORIGIN; SEGMENTS + 1];
+    curve.eval_many(&ts, &mut uvs);
+    let mut lifts = [Point3::ORIGIN; SEGMENTS + 1];
+    surface.eval_many(&uvs, &mut lifts);
+    let lo = (ts[0], uvs[0], lifts[0]);
+    let hi = (ts[SEGMENTS], uvs[SEGMENTS], lifts[SEGMENTS]);
+    let ((a, uv_first, start), (b, uv_last, end)) = match u.sense {
+        Sense::Forward => (lo, hi),
+        Sense::Reversed => (hi, lo),
     };
-    let start_budget = end_off(uv_first, first, t_first)?;
-    let end_budget = end_off(uv_last, last, t_last)?;
-    let mut on_edge = |s: f64, uv: Point2| -> Result<(), GeometryCause> {
+    let start_budget = end_off(start, first, a)?;
+    let end_budget = end_off(end, last, b)?;
+    let check = |s: f64, uv: Point2, lift: Point3| -> Result<(), GeometryCause> {
         off_domain(uv, s)?;
-        let lift = surface.point(uv);
         let (target, allowed) = match &edge.shape {
             EdgeShape::Curve { curve: c, .. } => (Some(c.point(s)), rb),
             EdgeShape::Collapsed => match vertex(first) {
@@ -1061,9 +1084,10 @@ fn use_check(
         }
         Ok(())
     };
-    for (&s, &uv) in ts.iter().zip(&uvs) {
-        on_edge(s, uv)?;
+    for ((&s, &uv), &p) in ts.iter().zip(&uvs).zip(&lifts) {
+        check(s, uv, p)?;
     }
+    let mut on_edge = |s, uv| check(s, uv, surface.point(uv));
     let mut broken = None;
     for (k, (t, uv)) in ts.windows(2).zip(uvs.windows(2)).enumerate() {
         if let ([a, b], [pa, pb]) = (t, uv)
