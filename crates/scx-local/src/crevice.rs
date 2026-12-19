@@ -175,20 +175,25 @@ fn crevice_on(
     // three pins), each edge between a face of each.
     let surface = |g: FaceId| body.face(g).and_then(|x| cylinder(x.surface()).copied());
     let mut lines: Vec<(Cylinder, Vec<(EdgeId, FaceId)>)> = Vec::new();
-    let mut across: Vec<FaceId> = vec![f];
+    // Both fins of a mouth line must belong to cylinders. In particular
+    // a plane capping many cylinders contributes no line, so do not
+    // walk all its loops once for each cylinder.
+    let mut across = Vec::new();
     for u in face.uses() {
         let e = u.edge();
         for g in e.fins().map(|x| x.face) {
-            if !across.contains(&g) {
+            if g != f && cylinder(body.face(g)?.surface()).is_some() && !across.contains(&g) {
                 across.push(g);
             }
         }
     }
-    for &h in &across {
+    for h in core::iter::once(f).chain(across) {
         for u in body.face(h)?.uses() {
             let e = u.edge();
-            let fins: Vec<FaceId> = e.fins().map(|x| x.face).collect();
-            let [p, q] = fins[..] else { continue };
+            let [a, b] = &e.adjacency().fins[..] else {
+                continue;
+            };
+            let (p, q) = (a.face, b.face);
             if p == q || line_of(body, e.id()).is_none() {
                 continue;
             }

@@ -1376,6 +1376,44 @@ fn a_bottom_moved_past_three_pins_touching_in_a_row_builds_to_its_closed_form() 
     }
 }
 
+/// A pin split between two contacts, with a planar neighbour common
+/// to all three pins. Part both contacts by moving its walls together.
+#[test]
+fn the_middle_pin_parts_from_both_neighbours() {
+    let r = 0.07;
+    let body = block_on_pins(
+        &[([0.0, -2.0 * r], r), ([0.0, 0.0], r), ([0.0, 2.0 * r], r)],
+        &[],
+    );
+    let walls: Vec<_> = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Cylinder(k) if k.frame().origin().y == 0.0 => Some(f.id()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(walls.len(), 2);
+    let shift = scx_local::Motion::Translate(Vec3::new(0.3, 0.0, 0.0));
+    let moved = with_cx(|cx| scx_local::move_faces(&body, &walls, shift, cx)).unwrap();
+    assert_eq!(class(&moved.body), Class::Solid);
+    close(vol(&moved.body), 16.0 + 0.14 * 3.0 * PI * r * r);
+    // The middle wall can remain split into two faces.
+    let mut centres: Vec<_> = moved
+        .body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Cylinder(k) => {
+                let o = k.frame().origin();
+                Some((o.x, o.y))
+            }
+            _ => None,
+        })
+        .collect();
+    centres.sort_by(|a, b| a.1.total_cmp(&b.1));
+    centres.dedup();
+    assert_eq!(centres, [(0.0, -2.0 * r), (0.3, 0.0), (0.0, 2.0 * r)]);
+}
+
 /// PF111's touching loops (as the pin's #25285 had them): two ribs `[0, 0.5]^2` and
 /// `[0.5, 1]^2` under the block, touching along the vertical edge over `(0.5, 0.5)` only.
 /// The bottom's loops pass that corner twice and still bound a region; moved out 0.07 or in
