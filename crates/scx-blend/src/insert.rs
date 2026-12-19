@@ -10045,7 +10045,6 @@ fn into_material(
 ) -> Result<Option<Owed>, InsertError> {
     // a rail off its face from the start whose band runs over a wall's foot (row PF5527)
     let owed = off_into_material(body, plan, asks, wall_foot, budget, cx)?;
-    let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     // the pin's zero angular tolerance: the least angle the reading takes (its band is open
     // at zero); a smooth crossing is passed over before it is read
     let smooth = f64::MIN_POSITIVE;
@@ -10107,7 +10106,7 @@ fn into_material(
             .get(planned.ask())
             .is_some_and(|a| a.section == scx_surface::blend::Section::Chord);
         if joint == scx_bodyq::Convexity::Concave
-            && (!chord || crate::round_into_wall::stands_on(body, face, leave.edge(), &picked))
+            && (!chord || crate::round_into_wall::stands_on(body, face, leave.edge()))
         {
             return Err(InsertError::IntoMaterial {
                 edge: r.edge(),
@@ -10147,7 +10146,6 @@ fn off_into_material(
 ) -> Result<Option<Owed>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let mut owed = None;
-    let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     for o in plan.overflows() {
         let Overflow::Off { chain, edge, face } = *o else {
             continue;
@@ -10198,7 +10196,7 @@ fn off_into_material(
             // builds on (row PF5612's interim split)
             let chord = ask.section == scx_surface::blend::Section::Chord;
             if character == crate::plan::Character::Sharp(Bend::Concave)
-                && (!chord || crate::round_into_wall::stands_on(body, face, g.id(), &picked))
+                && (!chord || crate::round_into_wall::stands_on(body, face, g.id()))
             {
                 return Err(InsertError::IntoMaterial {
                     edge,

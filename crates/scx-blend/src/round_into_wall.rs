@@ -143,15 +143,15 @@ pub(crate) struct WallColumn {
 
 /// Whether the face across `foot` from the flat face `face` is a wall [`blend_into_walls`]
 /// plans on `face` ([`wall_of`]): the walls an equal chamfer's band is judged against under
-/// [`WallFoot::Stop`] (row PF5612), so a judged chamfer always has its route. A foot on a face
-/// that is not a plane, or a wall not ruled along the face's normal (a cone's), is not; nor a
-/// wall a picked edge runs on (blended itself, [`plan`]).
+/// [`WallFoot::Stop`] (row PF5612). A foot on a face that is not a plane, or a wall not ruled
+/// along the face's normal (a cone's), is not. Whether the wall carries a pick of its own does
+/// not enter (t2's 1218zzCB): a judged contact whose column is not planned refuses.
 ///
 /// Interim split (row PF5612, the one remaining): t2's 1218zzAE (2) asks the contact to be
 /// judged by the geometry alone and a contact with no construction to refuse; until the
 /// cone's Stop construction exists this gate keeps a chamfer reaching a cone's foot cut under
 /// in both settings, the pin's answer, so nothing that built before refuses.
-pub(crate) fn stands_on(body: &Brep, face: FaceId, foot: EdgeId, picked: &[EdgeId]) -> bool {
+pub(crate) fn stands_on(body: &Brep, face: FaceId, foot: EdgeId) -> bool {
     let Ok(plane) = scx_bodyq::outward_plane(body, face) else {
         return false;
     };
@@ -162,7 +162,7 @@ pub(crate) fn stands_on(body: &Brep, face: FaceId, foot: EdgeId, picked: &[EdgeI
     let [w] = others.as_slice() else {
         return false;
     };
-    !blended(body, *w, picked) && wall_of(body, *w, plane.outward).is_some()
+    wall_of(body, *w, plane.outward).is_some()
 }
 
 /// A wall's foot the band of a pick was judged to reach under [`WallFoot::Stop`] (row PF5612,
@@ -468,9 +468,39 @@ fn turning(body: &Brep, chain: &[(EdgeId, bool)], frame: &Frame) -> Option<f64> 
     Some(area / 2.0)
 }
 
-/// Whether a picked edge runs on face `w` (a wall blended itself).
-fn blended(body: &Brep, w: FaceId, picked: &[EdgeId]) -> bool {
-    picked.iter().any(|&p| faces_of(body, p).contains(&w))
+/// Whether a picked edge runs on face `w` within reach of its foot `foot` (a wall blended
+/// itself there, a pocket's next side whose rim is picked too): a reading of the foot within
+/// two sizes (a pick's band and a size to spare) of such a pick. A pick on the wall far from
+/// the foot (a riser's top edge over a step, t2's 1218zzCB) leaves it a wall.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn blended(
+    body: &Brep,
+    w: FaceId,
+    foot: EdgeId,
+    picked: &[EdgeId],
+    size: f64,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let on: Vec<EdgeId> = picked
+        .iter()
+        .copied()
+        .filter(|&p| faces_of(body, p).contains(&w))
+        .collect();
+    if on.is_empty() {
+        return Ok(false);
+    }
+    for i in 0..=SAMPLES {
+        let Some(p) = edge_point(body, foot, f64::from(i) / f64::from(SAMPLES)) else {
+            continue;
+        };
+        if nearest(body, &on, p, cx)?.is_some_and(|d| d <= 2.0 * size) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The use after (or before, `ahead` false) the use of edge `e` in the face's loop that holds
@@ -709,7 +739,7 @@ fn plan(
                 // a wall a picked edge runs on is blended itself, never given back whole (a
                 // pocket's next side, its rim chamfered with this one, row PF5612): the run of
                 // this face's feet ends at it (an open run's end, below)
-                if blended(body, *w, picked) {
+                if blended(body, *w, g, picked, size, cx)? {
                     continue;
                 }
                 if let Some(wall) = wall_of(body, *w, up) {
@@ -790,15 +820,18 @@ fn plan(
                         let mut budget = cx.budget();
                         let concave = concave_edge(body, g, size, &mut budget, cx);
                         cx.scratch.note_charged(budget.used());
+                        let mut next_blended = false;
+                        for w in faces_of(body, g) {
+                            if w != f && blended(body, w, g, picked, size, cx)? {
+                                next_blended = true;
+                            }
+                        }
                         match concave? {
                             Some(false) => {}
                             // the run's end on a blended wall (a pocket's next side, its rim
                             // picked too): the wall's foot turns onto that side, whose own
                             // column takes it on (row PF5612)
-                            Some(true)
-                                if faces_of(body, g)
-                                    .into_iter()
-                                    .any(|w| w != f && blended(body, w, picked)) => {}
+                            Some(true) if next_blended => {}
                             _ => {
                                 falls = false;
                                 break;
@@ -862,28 +895,58 @@ fn plan(
                     (ring, Vec::new())
                 };
                 // the box below holds walls only: a picked edge running through it above the
-                // face (a rim over a slot whose floor is this face) would be given back
-                // unblended with it. An open run's box is then bounded by the run, the region
-                // past it (a pocket's rim chamfered all round, its floor the wall: the other
-                // sides' rims stand over the face's side of the run, row PF5612); a closed
-                // run's is not planned
-                let holds_pick = |region: &[Segment]| {
-                    picked.iter().any(|&q| {
-                        (0..=SAMPLES).any(|i| {
-                            edge_point(body, q, f64::from(i) / f64::from(SAMPLES)).is_some_and(
-                                |p| {
-                                    (p - origin).dot(up) > tolerance
-                                        && scx_planar::loop_winding(region, seen(&frame, p))
-                                            .is_some_and(|w| w != 0)
-                                },
-                            )
-                        })
-                    })
+                // face (a rim over a slot whose floor is this face, a pick on the wall itself
+                // far up it) would be given back unblended with it. The heights along the
+                // outward normal of the picked edges' readings within a region (a reading on
+                // the region's outline, or one the winding does not settle, is within it: t2's
+                // 1218zzCB); the face's own picks, at height 0, are not
+                let heights = |region: &[Segment]| -> Vec<f64> {
+                    let mut out = Vec::new();
+                    for &q in picked {
+                        for i in 0..=SAMPLES {
+                            let Some(p) = edge_point(body, q, f64::from(i) / f64::from(SAMPLES))
+                            else {
+                                continue;
+                            };
+                            let h = (p - origin).dot(up);
+                            if h.abs() > tolerance
+                                && scx_planar::loop_winding(region, seen(&frame, p)) != Some(0)
+                            {
+                                out.push(h);
+                            }
+                        }
+                    }
+                    out
                 };
-                let below_outline = if !holds_pick(&rect) {
-                    rect
-                } else if !closed && !holds_pick(&outer) {
-                    outer.clone()
+                let over = heights(&rect);
+                let lowest = over
+                    .iter()
+                    .copied()
+                    .filter(|&h| h > 0.0)
+                    .fold(f64::INFINITY, f64::min);
+                // a pick in the column under the face (within its reach of the column's depth)
+                // would have its cut there given back: the column is not planned (t2's
+                // 1218zzCB: remote cuts kept)
+                if heights(&outer)
+                    .iter()
+                    .any(|&h| h < 0.0 && h > -(ABOVE + 1.0) * size)
+                {
+                    continue;
+                }
+                // the box below: the run's whole box where no pick stands over it; else, where
+                // the lowest pick over it stands more than its band (a size) and a size to
+                // spare above the face, that box up to there (a wall carrying a pick of its
+                // own far up it, row PF5612, t2's 1218zzCB: the wall's material above stays
+                // in the part, its pick blended there); else an open run's region past it, where
+                // no pick stands over that (a pocket's rim chamfered all round, its floor the
+                // wall: the other sides' rims stand over the face's side of the run, row
+                // PF5612); a closed run's is not planned
+                let (below_outline, below) = if lowest.is_infinite() {
+                    (rect, below)
+                } else if lowest - 2.0 * size > tolerance {
+                    (rect, below.min(lowest - 2.0 * size))
+                } else if !closed && heights(&outer).iter().all(|&h| h < 0.0) {
+                    (outer.clone(), below)
                 } else {
                     continue;
                 };

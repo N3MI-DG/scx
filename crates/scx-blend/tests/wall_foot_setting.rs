@@ -36,8 +36,8 @@ use scx_brep::{Brep, EdgeId, FaceId};
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    blended, blended_cut_under, block, chamfer, chamfer_cut_under, cut, edge_at, extrude_xy, mm,
-    polygon, rel, round, round_cut_under, sound, union, vol,
+    Where, blended, blended_cut_under, block, chamfer, chamfer_cut_under, classify, cut, edge_at,
+    extrude_xy, mm, polygon, rel, round, round_cut_under, sound, union, vol,
 };
 
 /// WR-631's stepped bar, swept 20 along z.
@@ -398,5 +398,56 @@ fn a_bore_s_chamfer_under_a_square_pocket_follows_the_setting() {
         sound(&format!("bore under a pocket {what}"), &got);
         let v = vol(&got);
         assert!(rel(v, want) < 1e-9, "{what}: volume {v} against {want}");
+    }
+}
+
+/// t2's 1218zzCB reproducer: the stepped bar with its riser `h` high, one equal chamfer of 4
+/// on the step's edge A (10, 5) and another edge in the same ask, B (7, h) on the riser
+/// (the wall A's band reaches carries a pick of its own, far up) or C (3.5, h) at the end cap
+/// z = 0 (a pick over the wall's region past the foot). Stopped, A takes 150 (`20 * 4^2 / 2`
+/// less the triangle under the riser, `20 * 1^2 / 2`), B 160 (`20 * 4^2 / 2`), C 56
+/// (`7 * 4^2 / 2`, its own prism along the 7 of the riser's top); neither meets A's. The
+/// triangle under the riser is kept: (6.75, 4.875, 10) lies in it. Cut under, A takes 160.
+#[test]
+fn a_grouped_chamfer_stops_on_a_wall_another_pick_stands_on() {
+    for h in [20.0, 40.0] {
+        let bar = extrude_xy(
+            polygon(&[
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [7.0, 5.0],
+                [7.0, h],
+                [0.0, h],
+            ]),
+            vec![],
+            0.0,
+            20.0,
+        );
+        let whole = 20.0 * (50.0 + 7.0 * (h - 5.0));
+        let a = edge_at(&bar, [10.0, 5.0, 10.0]);
+        let b = edge_at(&bar, [7.0, h, 10.0]);
+        let c = edge_at(&bar, [3.5, h, 0.0]);
+        for (name, other, taken) in [("A+B", b, 160.0), ("A+C", c, 56.0)] {
+            for edges in [[a, other], [other, a]] {
+                let at = format!("h {h} {name} {edges:?}");
+                let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                sound(&at, &got);
+                let stopped = whole - 150.0 - taken;
+                let v = vol(&got);
+                assert!(rel(v, stopped) < 1e-9, "{at}: volume {v} against {stopped}");
+                assert_eq!(
+                    classify(&got, [6.75, 4.875, 10.0]),
+                    Where::Inside,
+                    "{at}: the triangle under the riser is kept"
+                );
+                let got = chamfer_cut_under(&bar, &edges, 4.0)
+                    .unwrap_or_else(|e| panic!("{at} cut under: {e:?}"));
+                sound(&format!("{at} cut under"), &got);
+                let under = whole - 160.0 - taken;
+                let v = vol(&got);
+                assert!(rel(v, under) < 1e-9, "{at} cut under: volume {v} against {under}");
+            }
+        }
     }
 }
