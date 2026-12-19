@@ -143,8 +143,8 @@ fn it_stops_when_asked_and_what_was_built_is_kept() {
     let mut ev = Map { evals: 0 };
     let mut cache = Cache::new();
     let mut made = 0;
-    let n = std::cell::Cell::new(0);
-    let finished = edges::run(&mut ev, &mut cache, &mut |_, _| made += 1, &|| { n.set(n.get() + 1); n.get() > 15 }, &sp, (0, 1), &mut |_| {});
+    let n = std::sync::atomic::AtomicUsize::new(0);
+    let finished = edges::run(&mut ev, &mut cache, &mut |_, _| made += 1, &|| n.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 15, &sp, (0, 1), &mut |_| {});
     assert_eq!(finished, 1, "the first scan ended, the second was stopped");
     assert_eq!(made, cache.len());
     let (lines, evals) = run_all(&sp, &mut cache, (0, 1));
