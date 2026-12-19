@@ -2,7 +2,8 @@
 //! What a failed node's kernel error names (row `PF5779`): the entities of its inputs the
 //! viewer marks, each in the input whose body holds it. One small case per kind of failure:
 //! a round and a chamfer too large for the step they run along, and a subtraction leaving a
-//! slab, and a bore leaving a wall, thinner than the resolution.
+//! slab, and a bore leaving a wall, thinner than the resolution; and a blend refused at a
+//! corner.
 
 use scx_brep::{Brep, EdgeId, Entity, FaceId};
 use scx_lab::run::{Mode, NotMade, blend_targets, shown_body};
@@ -154,5 +155,40 @@ fn a_bore_leaving_a_wall_under_the_resolution_names_the_side_and_the_bore() {
             .face(*bore)
             .map(|f| scx_lab::run::surface_kind(f.surface()));
         assert_eq!(kind, Some("cylinder"), "{tag}");
+    }
+}
+
+/// Two cylinders crossing at 15 degrees, the joint rounded or chamfered 0.4 (the bundled
+/// `two_cylinders` at rb 0.25): not built at a corner of the joint, naming that corner, a
+/// vertex of the input (the union, node 2) that ends one of the edges the blend took.
+#[test]
+fn a_blend_refused_at_a_corner_names_a_vertex_of_an_edge_it_took() {
+    let source = include_str!("../cases/two_cylinders.rhai");
+    for (blend, name) in [("round", "blend_via_setback"), ("chamfer", "blend_corner")] {
+        let point: Point = [
+            ("rb", scx_lab::case::Value::Num(0.25)),
+            ("lean", scx_lab::case::Value::Num(15.0)),
+            ("size", scx_lab::case::Value::Num(0.4)),
+            ("blend", scx_lab::case::Value::Text(blend.into())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let case = load(source, &point).unwrap_or_else(|e| panic!("{}", e.message));
+        let e = shown_body(&case, Mode::Sample).map(|_| ()).unwrap_err();
+        let tag = format!("{blend}: {e:?}");
+        assert_eq!((e.node, e.name.as_str()), (3, name), "{tag}");
+        let [(2, Entity::Vertex(v))] = e.entities.as_slice() else {
+            panic!("{tag}: not one vertex of the input");
+        };
+        let (input, took) =
+            blend_targets(&case, 3, Mode::Sample).unwrap_or_else(|x| panic!("{x:?}"));
+        assert!(
+            input
+                .edges()
+                .filter(|x| took.contains(&x.id()))
+                .any(|x| x.start().id() == *v || x.end().id() == *v),
+            "{tag}: {v} ends no edge taken"
+        );
     }
 }
