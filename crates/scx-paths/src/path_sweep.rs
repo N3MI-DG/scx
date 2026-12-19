@@ -1378,8 +1378,8 @@ impl<'a> Walk<'a> {
     /// How fast `shape`'s frame spins about the tangent past the rotation-minimising one
     /// ([`scx_make::frame_spin`], charged in [`scx_make::law_lean`]): none but for a
     /// direction `a` kept upright, bounded by the largest `|a . T|` (a line's own, an arc's
-    /// the part of `a` in its plane, which its tangent may reach) and the largest curvature
-    /// (an arc's `1 / rho`). A free-form span's spin is not bounded here: a tilted profile
+    /// the part of `a` in its plane, which its tangent may reach, a helix's its rising tangent's
+    /// reach) and the largest curvature (an arc's `1 / rho`, a helix's `r / (r^2 + c^2)`). A free-form span's spin is not bounded here: a tilted profile
     /// kept upright along one is refused `LawFault::Crossing` at the start (PF5849, t2 zzHE).
     fn spin(&self, shape: &Shape) -> Result<f64, PathSweepCause> {
         let scx_make::Orientation::Direction { along, .. } = shape.orientation else {
@@ -1404,6 +1404,23 @@ impl<'a> Walk<'a> {
                     let rho = (d - k * k.dot(d)).length();
                     most = most.max((a - k * k.dot(a)).length());
                     kappa = kappa.max(1.0 / rho);
+                }
+                // a helix's tangent (r u + c k) / hypot(r, c), u any unit square to k: its
+                // largest `|a . T|` and its curvature r / (r^2 + c^2)
+                PathSeg::Helix {
+                    a: start,
+                    centre,
+                    axis,
+                    rise,
+                    ..
+                } => {
+                    let k = axis.normalized().ok_or(PathSweepCause::Station)?.as_vec();
+                    let d = start - centre;
+                    let rho = (d - k * k.dot(d)).length();
+                    let h = fmath::hypot(rho, rise);
+                    let across = (a - k * k.dot(a)).length();
+                    most = most.max(((rho * across + (rise * k.dot(a)).abs()) / h).min(1.0));
+                    kappa = kappa.max(rho / (h * h));
                 }
                 PathSeg::Bezier(_) => {
                     return Err(

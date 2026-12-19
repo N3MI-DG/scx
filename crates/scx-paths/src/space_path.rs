@@ -391,9 +391,18 @@ impl SpaceBezier {
 
     /// Points along the span, without its start, every chord within `tol` of it (by the bound on
     /// the homogeneous second differences, as for a polynomial span of weight one; a rational
-    /// span's homogeneous bound over its smallest weight).
+    /// span's homogeneous bound over its smallest weight), at most [`MAX_SPAN_CHORDS`] chords.
     #[must_use]
     pub fn polyline(&self, tol: f64) -> Vec<Point3> {
+        let k = self.chords(tol).0;
+        (1..=k)
+            .filter_map(|i| self.point(i as f64 / k as f64))
+            .collect()
+    }
+
+    /// The chords [`SpaceBezier::polyline`] takes at `tol` and the bound on their distance from
+    /// the span: `bend / (8 k^2)`, `bend` the homogeneous second differences' bound.
+    fn chords(&self, tol: f64) -> (usize, f64) {
         let c = self.ctrl();
         let n = self.degree() as f64;
         let wmin = c
@@ -413,12 +422,13 @@ impl SpaceBezier {
             * n
             * (n - 1.0).max(1.0)
             / wmin;
-        let k = ((bend / (8.0 * tol.max(1e-9))).sqrt().ceil() as usize).clamp(1, 512);
-        (1..=k)
-            .filter_map(|i| self.point(i as f64 / k as f64))
-            .collect()
+        let k = ((bend / (8.0 * tol.max(1e-9))).sqrt().ceil() as usize).clamp(1, MAX_SPAN_CHORDS);
+        (k, bend / (8.0 * (k * k) as f64))
     }
 }
+
+/// The most chords [`SpaceBezier::polyline`] gives a span.
+pub const MAX_SPAN_CHORDS: usize = 512;
 
 /// The homogeneous control points `c` split at `x`: the part before and the part after
 /// (de Casteljau).
@@ -518,7 +528,9 @@ fn turn_chords(r: f64, angle: f64, tol: f64) -> usize {
 /// A helix's point turned `phi` from its start `a` about the unit `k` through `centre` and
 /// risen `rise * phi` along it, and its radial vector there (from the axis, square to it).
 /// The start's radial vector is turned and added to the start's own foot on the axis (as
-/// `scx_make::Piece`'s frames place it), so a `centre` far along the axis costs no digits.
+/// `scx_make::Piece`'s frames place it), so a `centre` far along an axis that is a coordinate
+/// axis costs no digits. On a tilted axis the start's radial projection still subtracts the
+/// centre's size (as `Piece`'s does): a centre 1e12 out moves a point by about 2e-4.
 fn helix_point(a: Point3, centre: Point3, k: Vec3, rise: f64, phi: f64) -> (Point3, Vec3) {
     let d = a - centre;
     let r0 = d - k * k.dot(d);
@@ -819,7 +831,8 @@ impl PathSeg {
     ///
     /// The limit is explicit: an arc or a helix takes at most [`MAX_TURN_CHORDS`] chords, each
     /// turning at least [`MIN_CHORD_TURN`]; one asking for more (a long coil at a fine `tol`:
-    /// 100 turns of radius 5 at 0.01 asks 4967) gets that many evenly, which sag past `tol`.
+    /// 100 turns of radius 5 at 0.01 asks 4967) gets that many evenly, which sag past `tol`, as
+    /// do chords of a radius so large that the least turn sags past it.
     /// [`PathSeg::chords_within`] says whether `tol` holds.
     #[must_use]
     pub fn points_after_start(&self, tol: f64) -> Vec<Point3> {
@@ -863,34 +876,46 @@ impl PathSeg {
         }
     }
 
-    /// Whether [`PathSeg::points_after_start`] at `tol` keeps every chord within `tol`: always
-    /// for a line and a span, for an arc or a helix unless it asks more than
-    /// [`MAX_TURN_CHORDS`] chords.
+    /// Whether [`PathSeg::points_after_start`] at `tol` keeps every chord within `tol`, by the
+    /// chords it gives: always for a line; for a span, whether the bound on its chords' distance
+    /// is within `tol` ([`MAX_SPAN_CHORDS`] chords may not reach it); for an arc or a helix,
+    /// whether the sag of each chord's turn on its radius, `r (1 - cos(turn / 2))`, is within
+    /// `tol` (at most [`MAX_TURN_CHORDS`] chords, each turning at least [`MIN_CHORD_TURN`], may
+    /// not reach it). A helix's chord leaves it by that sag at its middle, where its rise meets
+    /// the chord's.
     #[must_use]
     pub fn chords_within(&self, tol: f64) -> bool {
-        let (a, centre, axis, angle) = match *self {
-            Self::Line { .. } | Self::Bezier(_) => return true,
+        let (a, centre, axis, angle, helix) = match *self {
+            Self::Line { .. } => return true,
+            Self::Bezier(ref b) => return b.chords(tol).1 <= tol * (1.0 + 1e-9),
             Self::Arc {
                 a,
                 centre,
                 axis,
                 angle,
-            }
-            | Self::Helix {
+            } => (a, centre, axis, angle, false),
+            Self::Helix {
                 a,
                 centre,
                 axis,
                 angle,
                 ..
-            } => (a, centre, axis, angle),
+            } => (a, centre, axis, angle, true),
         };
         let Some(k) = axis.normalized().map(UnitVec3::as_vec) else {
             return true;
         };
         let d = a - centre;
         let r = (d - k * k.dot(d)).length();
-        let wanted = (angle.abs() / chord_turn(r, tol)).ceil();
-        wanted <= MAX_TURN_CHORDS as f64
+        // the radius the chords are counted on, as `points_after_start` counts them
+        let counted = if helix {
+            r.max(1e-12)
+        } else {
+            a.distance(centre).max(1e-12)
+        };
+        let n = turn_chords(counted, angle, tol);
+        let half = 0.5 * angle.abs() / n as f64;
+        r * (1.0 - fmath::cos(half)) <= tol * (1.0 + 1e-9)
     }
 
     /// A sketch segment of `frame`'s plane as the path segment that is the same curve: a line, an

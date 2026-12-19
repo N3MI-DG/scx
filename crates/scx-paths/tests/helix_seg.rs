@@ -503,6 +503,57 @@ fn reaches_every_quarter(body: &Brep, r: f64, b: f64, tol: f64, what: &str) {
     }
 }
 
+/// The swept wall (the body's face that is no plane) over the first `part` of its run along
+/// the path, and the last where `last`, stays in the tube of radius `b` round the helix of
+/// radius `r` about z: each of 33 x 65 points between `r - b` and `r + b` from the axis,
+/// within `tol`. A turn lost between stations cuts across inside the tube, and a box over the
+/// whole body cannot show each turn is there (t2 zzHJ).
+fn wall_keeps_its_ends(
+    body: &Brep,
+    (r, b): (f64, f64),
+    part: f64,
+    last: bool,
+    tol: f64,
+    what: &str,
+) {
+    use scx_num::domain::Clamp;
+    let wall = body
+        .faces()
+        .find(|f| !matches!(f.surface(), scx_surface::Surface::Plane(_)))
+        .unwrap();
+    let s = wall.surface();
+    let d = s.domain();
+    let (u, v) = (d.u.working(Clamp::Sample), d.v.working(Clamp::Sample));
+    let at = |fu: f64, fv: f64| {
+        s.point(Point2::new(
+            u.min() + (u.max() - u.min()) * fu,
+            v.min() + (v.max() - v.min()) * fv,
+        ))
+    };
+    // the direction along the path is the one the wall rises along
+    let along_v = (at(0.5, 1.0).z - at(0.5, 0.0).z).abs() > (at(1.0, 0.5).z - at(0.0, 0.5).z).abs();
+    let mut runs = vec![(0.0, part)];
+    if last {
+        runs.push((1.0 - part, 1.0));
+    }
+    for (lo, hi) in runs {
+        for j in 0..=64 {
+            let f = lo + (hi - lo) * f64::from(j) / 64.0;
+            for i in 0..=32 {
+                let g = f64::from(i) / 32.0;
+                let p = if along_v { at(g, f) } else { at(f, g) };
+                let rho = scx_num::fmath::hypot(p.x, p.y);
+                assert!(
+                    rho <= r + b + tol && rho >= r - b - tol,
+                    "{what}: wall at {f} of its run is {rho} from the axis, want [{}, {}]",
+                    r - b,
+                    r + b
+                );
+            }
+        }
+    }
+}
+
 /// Repro 1 (t2 zzGU): one turn of radius 0.1 rising 1.6 per radian, then a tangent cubic 240
 /// long, a disk of radius 0.02: the segments' skin. The turn rule's stations (23 over the
 /// whole length) left none on the helix: Full clean, but the body's x ran only over
@@ -527,6 +578,10 @@ fn a_tight_turn_before_a_long_span_keeps_its_turn() {
     for (g, w) in [got[0], got[2]].iter().zip([-(r + b), -(r + b)]) {
         assert!((g - w).abs() <= 1e-4, "box {got:?}: a turn lost");
     }
+    // the turn is the first tenth of a per cent of the path (its length 2 pi hypot(r, c)
+    // of 250): the wall there stays in the turn's tube
+    let part = TAU * scx_num::fmath::hypot(r, c) / (TAU * scx_num::fmath::hypot(r, c) + 240.0);
+    wall_keeps_its_ends(&body, (r, b), 0.9 * part, false, 1e-4, "the turn");
 }
 
 /// Repro 2 (t2 zzGU): sixteen turns of radius 0.01 rising 4 per radian, a disk of radius
@@ -544,6 +599,8 @@ fn a_thin_steep_coil_keeps_its_coils_on_both_routes() {
     let body = disk_along(&alone, r, t0, b);
     full(&body);
     reaches_every_quarter(&body, r, b, 1e-4, "alone");
+    // the first and last quarter turns are on the wall
+    wall_keeps_its_ends(&body, (r, b), 1.0 / 64.0, true, 1e-4, "alone");
     let span =
         SpaceBezier::cubic([e, e + t1 * (0.1 / 3.0), e + t1 * (0.2 / 3.0), e + t1 * 0.1]).unwrap();
     let mixed = PointPath {
@@ -555,39 +612,117 @@ fn a_thin_steep_coil_keeps_its_coils_on_both_routes() {
     let body = disk_along(&mixed, r, t0, b);
     full(&body);
     reaches_every_quarter(&body, r, b, 1e-4, "with a span");
+    wall_keeps_its_ends(&body, (r, b), 1.0 / 128.0, false, 1e-4, "with a span");
 }
 
-/// A helix whose eighths of a turn are more than the most stations a skin takes is refused
-/// by name: 300 turns are 2400 eighths, past 2048 (each quarter turn's extreme would not lie
-/// between two stations). Below that the cubic's finer step is met as far as the budget goes:
-/// forty turns of radius 10 (brep-bench) keep their 2048 stations.
+/// A skin whose helices need more stations than `MAX_HELIX_SKIN_STATIONS`, one each
+/// `helix_step` of their turn, is refused by name, the whole skin counted (t2 zzHJ): 300
+/// turns of radius 5 alone, and two tangent pieces of forty turns each, which alone take
+/// their steps (`needed` is the two's sum, the joint one more station). Forty turns of
+/// radius 10 (brep-bench) take their 2685 steps; seventy are refused.
 #[test]
-fn a_helix_past_the_station_budget_is_refused_by_name() {
+fn a_skin_past_its_station_budget_is_refused_by_name() {
     let res = doc().resolution();
+    let zone = res.zone().mm();
     let plain = PathFrame::Shaped(Shape::PLAIN);
+    let stations = |pieces: &[Piece]| {
+        let path = scx_make::Path::new(pieces, res).unwrap();
+        scx_make::fractions(&path, &plain, &doc())
+    };
+    let refused = |piece: usize, needed: usize| {
+        scx_make::MakeError::Refused(scx_make::Refusal::HelixStations { piece, needed })
+    };
     let (h, _, _) = coil(5.0, 0.5, 300.0);
-    let path = scx_make::Path::new(&[h], res).unwrap();
-    let e = scx_make::fractions(&path, &plain, &doc()).unwrap_err();
+    let e = stations(&[h]).unwrap_err();
+    assert_eq!(e, refused(0, scx_make::helix_steps(5.0, 300.0 * TAU, zone)));
+    assert_eq!(e.name(), "helix_stations");
+    // forty turns of radius 5 take their steps; the same again after them, tangent, do not
+    let (a, _, _) = coil(5.0, 0.5, 40.0);
+    let half = scx_make::helix_steps(5.0, 40.0 * TAU, zone);
+    assert_eq!(stations(&[a]).unwrap().len(), half + 1);
+    let (s, c) = scx_num::fmath::sin_cos(40.0 * TAU);
+    let b = Piece::Helix {
+        centre: Point3::ORIGIN,
+        axis: UnitVec3::Z,
+        start: Point3::new(5.0 * c, 5.0 * s, 0.5 * 40.0 * TAU),
+        angle: 40.0 * TAU,
+        rise: 0.5,
+    };
+    assert!(2 * half > scx_make::MAX_HELIX_SKIN_STATIONS);
+    assert_eq!(stations(&[a, b]).unwrap_err(), refused(0, 2 * half));
+    let forty = scx_make::helix_steps(10.0, 40.0 * TAU, zone);
+    assert_eq!(forty, 2685);
+    let (h, _, _) = coil(10.0, 5.0 / TAU, 40.0);
+    let f = stations(&[h]).unwrap();
+    assert_eq!(f.len(), forty + 1);
+    let step = scx_make::helix_step(10.0, zone);
+    for w in f.windows(2) {
+        assert!(w[1] > w[0] && (w[1] - w[0]) * 40.0 * TAU <= step * (1.0 + 1e-9));
+    }
+    let (h, _, _) = coil(10.0, 5.0 / TAU, 70.0);
+    let seventy = scx_make::helix_steps(10.0, 70.0 * TAU, zone);
+    assert!(seventy > scx_make::MAX_HELIX_SKIN_STATIONS);
+    assert_eq!(stations(&[h]).unwrap_err(), refused(0, seventy));
+}
+
+/// A helix too small a part of its path for its stations to be told apart in the path's
+/// fractions is refused by name, on both routes (t2 zzHJ: 256 turns left 2028 duplicate
+/// intervals of 2048): a tangent line 1e16 long, then 64 turns of radius 0.01 rising 0.01
+/// per radian, whose 764 steps (with the line's 2048, within the budget) fall in some ten
+/// representable fractions below 1.
+#[test]
+fn a_helix_its_fractions_cannot_tell_apart_is_refused_by_name() {
+    let res = doc().resolution();
+    let (h, _, t0) = coil(0.01, 0.01, 64.0);
+    let start = Point3::new(0.01, 0.0, 0.0);
+    let from = start - t0 * 1e16;
+    let line = Piece::Line { from, to: start };
+    let path = scx_make::Path::new(&[line, h], res).unwrap();
+    let e = scx_make::fractions(&path, &PathFrame::Shaped(Shape::PLAIN), &doc()).unwrap_err();
     assert_eq!(
         e,
-        scx_make::MakeError::Refused(scx_make::Refusal::HelixStations {
-            piece: 0,
-            needed: 2400
-        })
+        scx_make::MakeError::Refused(scx_make::Refusal::HelixPrecision { piece: 1 })
     );
-    assert_eq!(e.name(), "helix_stations");
-    let (h, _, _) = coil(10.0, 5.0 / TAU, 40.0);
-    let path = scx_make::Path::new(&[h], res).unwrap();
-    let f = scx_make::fractions(&path, &plain, &doc()).unwrap();
-    assert!(scx_make::helix_steps(10.0, 40.0 * TAU, res.zone().mm()) > 2048);
-    assert_eq!(f.len(), scx_make::MAX_SKIN_STATIONS + 1);
+    assert_eq!(e.name(), "helix_precision");
+    // the segments' skin: the same line as a span
+    let span = SpaceBezier::cubic([
+        from,
+        from + t0 * (1e16 / 3.0),
+        from + t0 * (2e16 / 3.0),
+        start,
+    ])
+    .unwrap();
+    let mixed = PointPath {
+        pieces: vec![
+            PathPiece::Segs(vec![PathSeg::Bezier(span)]),
+            PathPiece::Exact(vec![h]),
+        ],
+    };
+    let e = run(|cx| {
+        sweep_point_path(
+            &circle(0.002),
+            &plane(from, t0),
+            &mixed,
+            &PathFrame::Shaped(Shape::PLAIN),
+            cx,
+            &mut Budget::unlimited(),
+        )
+        .map(|m| m.faces)
+    })
+    .unwrap_err();
+    assert_eq!(
+        e,
+        PathSweepCause::Make(scx_make::MakeError::Refused(
+            scx_make::Refusal::HelixPrecision { piece: 1 }
+        ))
+    );
 }
 
-/// A helix whose axis point lies far along the axis is the same helix: its points come from
+/// A helix whose axis point lies far along its axis, a coordinate axis, is the same helix: its points come from
 /// the start's own foot on the axis (t2 zzGU: centre (0, 0, 1e12) put the start at
 /// z = 0.0999755859375).
 #[test]
-fn a_far_axis_point_costs_no_digits() {
+fn a_far_point_on_a_coordinate_axis_costs_no_digits() {
     let seg = PathSeg::Helix {
         a: Point3::new(5.0, 0.0, 0.1),
         centre: Point3::new(0.0, 0.0, 1e12),
@@ -655,4 +790,57 @@ fn a_leaning_profile_on_an_exact_helix_names_its_segment() {
             scx_make::Unsupported::HelixPiece { piece: 1 }
         ))
     );
+}
+
+/// `chords_within` measures the chords `points_after_start` gives (t2 zzHJ): a helix or an
+/// arc of radius 1000 turning 1 radian at 1e-5 has its chords at the least turn, 1e-3, which
+/// sag 1000 (1 - cos 5e-4) = 1.25e-4; the cubic (0,0), (10,10), (20,10), (30,0) at 1e-5 has
+/// its 512 chords, which its bound (second differences 10, times 3 x 2, over 8 x 512^2) puts at
+/// 2.861e-5. At 1e-3 both keep it; two turns of radius 5 at 0.01 keep it, each chord's
+/// middle within 0.01 of the helix's.
+#[test]
+fn chords_within_measures_the_chords_given() {
+    let wide = PathSeg::Helix {
+        a: Point3::new(1000.0, 0.0, 0.0),
+        centre: Point3::ORIGIN,
+        axis: Vec3::Z,
+        angle: 1.0,
+        rise: 2.0,
+    };
+    let arc = PathSeg::Arc {
+        a: Point3::new(1000.0, 0.0, 0.0),
+        centre: Point3::ORIGIN,
+        axis: Vec3::Z,
+        angle: 1.0,
+    };
+    for seg in [&wide, &arc] {
+        assert_eq!(seg.points_after_start(1e-5).len(), 1000);
+        assert!(!seg.chords_within(1e-5), "{seg:?}");
+        assert!(seg.chords_within(1e-3), "{seg:?}");
+    }
+    let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let cubic = PathSeg::Bezier(
+        SpaceBezier::cubic([p(0.0, 0.0), p(10.0, 10.0), p(20.0, 10.0), p(30.0, 0.0)]).unwrap(),
+    );
+    assert_eq!(
+        cubic.points_after_start(1e-5).len(),
+        scx_paths::MAX_SPAN_CHORDS
+    );
+    assert!(!cubic.chords_within(1e-5));
+    assert!(cubic.chords_within(1e-3));
+    let two = PointPath {
+        pieces: vec![PathPiece::Exact(vec![helix()])],
+    }
+    .segs()
+    .unwrap()[0];
+    assert!(two.chords_within(0.01));
+    let pts = two.points_after_start(0.01);
+    let n = pts.len();
+    let mut last = on_helix(0.0).0;
+    for (i, q) in pts.iter().enumerate() {
+        let mid = on_helix(TURNS * TAU * (i as f64 + 0.5) / n as f64).0;
+        let gap = (mid - last.midpoint(*q)).length();
+        assert!(gap <= 0.01, "chord {i}: {gap}");
+        last = *q;
+    }
 }
