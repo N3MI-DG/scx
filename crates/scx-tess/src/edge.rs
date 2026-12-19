@@ -373,7 +373,10 @@ pub(crate) fn sample_edge_for(
     let mut pin_len = f64::INFINITY;
     let mut param_steps = Vec::new();
     let mut breaks = Vec::new();
-    for u in edge.uses().filter(|u| meshed(u.face().id())) {
+    // A plane sets no length limit (face_need), has no curved display
+    // rule and needs no grid. Skip its loop search even on a rim shared
+    // with a curved face, which can still set a limit.
+    for u in edge.uses_on(|f| meshed(f.id()) && !matches!(f.surface(), Surface::Plane(_))) {
         match face_need(u.face().surface(), spec) {
             Ok(len) => {
                 // A ring torus's parallel or meridian: the turn along it, not the face's

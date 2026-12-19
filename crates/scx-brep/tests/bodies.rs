@@ -406,6 +406,28 @@ fn block_walks() {
     assert_eq!(faces, 6);
 }
 
+/// A rim has one use on the wall and one on a cap. The seam
+/// has two on the wall, each with its own sense and position.
+#[test]
+fn selected_uses_keep_the_rims_and_seam_in_radial_order() {
+    let (body, _) = check_body(cylinder());
+    for e in body.edges() {
+        for face in body.faces() {
+            let wanted = face.id();
+            let at = |u: scx_brep::Use<'_>| (u.fin(), u.position());
+            let expected: Vec<_> = e
+                .uses()
+                .filter(|u| u.face().id() == wanted)
+                .map(at)
+                .collect();
+            let selected: Vec<_> = e.uses_on(|f| f.id() == wanted).map(at).collect();
+            assert_eq!(selected, expected);
+        }
+        let reversed: Vec<_> = e.uses_on(|_| true).rev().map(scx_brep::Use::fin).collect();
+        assert_eq!(reversed, e.fins().rev().collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn cylinder_walks_its_seam() {
     let (body, w) = check_body(cylinder());
