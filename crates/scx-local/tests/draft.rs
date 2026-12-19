@@ -222,6 +222,8 @@ fn an_already_tilted_side_takes_the_new_angle() {
             t,
             1000.0 - 500.0 * fmath::tan(t),
         );
+        // Only a zero draft straightens.
+        assert!(straightened(&done).is_empty(), "{t}");
         let p = plane_of(&done.body, side);
         let (s, c) = fmath::sin_cos(t);
         for y in [0.0, 10.0] {
@@ -245,6 +247,84 @@ fn an_already_tilted_side_takes_the_new_angle() {
     let p = plane_of(&done.body, side);
     plane_is(&p, Point3::new(10.0, 0.0, 0.0), Vec3::X);
     assert_eq!(reset, [(side, Surface::Plane(p))]);
+    // PF5888: the zero read as upright is named, with the side's -3 degrees before.
+    let named = straightened(&done);
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0].0, side);
+    assert!((named[0].1 + 3.0 * DEG).abs() < 1e-12, "{named:?}");
+}
+
+/// The faces `done` names straightened by a zero draft, with their tilt before (row `PF5888`).
+fn straightened(done: &Done<Drafted>) -> Vec<(FaceId, f64)> {
+    done.report
+        .warnings
+        .iter()
+        .filter_map(|w| match (w.entity, w.kind) {
+            (Entity::Face(f), WarningKind::DraftStraightened { tilt }) => Some((f, tilt.rad())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// PF5888: a zero draft on two sides tilted opposite ways (+7 and -5 degrees about their feet)
+/// and an upright third sets both tilted sides back parallel to the pull, the cube's 1000 mm3,
+/// and names each once with its tilt before; the upright side is not named. A zero draft of
+/// the upright side alone names nothing and gives the cube back.
+#[test]
+fn a_zero_draft_names_each_side_it_straightens() {
+    let b = cube();
+    let [front, right, _, left] = b.faces.sides;
+    let tilted = drafted(
+        &b.body,
+        &[right],
+        &floor(),
+        up(),
+        7.0 * DEG,
+        1000.0 - 500.0 * fmath::tan(7.0 * DEG),
+    );
+    let tilted = drafted(
+        &tilted.body,
+        &[left],
+        &floor(),
+        up(),
+        -5.0 * DEG,
+        1000.0 - 500.0 * fmath::tan(7.0 * DEG) + 500.0 * fmath::tan(5.0 * DEG),
+    );
+    let done = drafted(
+        &tilted.body,
+        &[right, front, left],
+        &floor(),
+        up(),
+        0.0,
+        1000.0,
+    );
+    plane_is(
+        &plane_of(&done.body, right),
+        Point3::new(10.0, 0.0, 0.0),
+        Vec3::X,
+    );
+    plane_is(
+        &plane_of(&done.body, left),
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::X,
+    );
+    let mut named = straightened(&done);
+    named.sort_by_key(|n| n.0);
+    let mut want = [(right, 7.0 * DEG), (left, -5.0 * DEG)];
+    want.sort_by_key(|n| n.0);
+    assert_eq!(named.len(), 2, "{named:?}");
+    for ((f, t), (g, u)) in named.iter().zip(want) {
+        assert_eq!(*f, g);
+        assert!((t - u).abs() < 1e-12, "{named:?}");
+    }
+    assert_eq!(done.report.warnings.len(), 2, "{:?}", done.report.warnings);
+
+    let upright = drafted(&b.body, &[front], &floor(), up(), 0.0, 1000.0);
+    assert!(
+        upright.report.warnings.is_empty(),
+        "{:?}",
+        upright.report.warnings
+    );
 }
 
 /// An oblique neutral plane `0.6 y + 0.8 z = 0`: the hinge is the side's trace on it, the

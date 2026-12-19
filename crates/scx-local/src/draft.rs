@@ -92,7 +92,7 @@ use core::f64::consts::FRAC_PI_2;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
-use scx_brep::op::{Cx, Done, NotHonoured, Report, Undrafted, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, NotHonoured, Rad, Report, Undrafted, Warning, WarningKind};
 use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
@@ -423,8 +423,10 @@ pub enum DraftUnsupported {
 
 /// `body` with each of `faces` drafted by `angle` (radians, positive turning the outward
 /// normal toward `pull`) about its trace on `neutral`, and closed around them by
-/// [`replace_faces`] (module docs). Angle 0 brings a tilted plane back parallel to the pull.
-/// With no such plane it gives the body back as it was, after every face is checked.
+/// [`replace_faces`] (module docs). Angle 0 brings a tilted plane back parallel to the pull,
+/// naming it with its tilt before in a [`WarningKind::DraftStraightened`] warning (row
+/// `PF5888`). With no such plane it gives the body back as it was, after every face is
+/// checked.
 ///
 /// When the replacement refuses because the faces' new surfaces do not close a gap, and the
 /// body is a right prism whose drafted sides meet over the floor before its top, the sides run
@@ -501,7 +503,8 @@ pub struct DraftPicks {
     /// The faces drafted, in the order asked.
     pub kept: Vec<FaceId>,
     /// A [`WarningKind::PickNotHonoured`] warning, [`NotHonoured::NotDrafted`], on each face
-    /// asked that is not drafted.
+    /// asked that is not drafted, and a [`WarningKind::DraftStraightened`] warning on each
+    /// tilted plane a zero angle sets parallel to the pull.
     pub warnings: Vec<Warning>,
 }
 
@@ -560,7 +563,11 @@ fn draft_made(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
     let (with, moves, leans, fits) = made;
-    if angle == 0.0 && !moves.iter().any(|(_, mv)| matches!(mv, Move::Tilted)) {
+    if angle == 0.0
+        && !moves
+            .iter()
+            .any(|(_, mv)| matches!(mv, Move::Tilted { .. }))
+    {
         let (same, changes) = body
             .edit()
             .finish(cx.doc)
@@ -820,15 +827,16 @@ fn picked(
 ) -> Result<(Each, Vec<Warning>), LocalError> {
     let mut each = made_each(body, faces, draft, depth)?;
     let not = core::mem::take(&mut each.not);
+    let mut warnings = straightened(&each.made.1, draft.angle);
     let Some(&(_, first, _)) = not.first() else {
-        return Ok((each, Vec::new()));
+        return Ok((each, warnings));
     };
     if each.kept.is_empty() {
         return Err(first.into());
     }
     let drafts: BTreeSet<FaceId> = each.kept.iter().copied().collect();
     let mut budget = cx.budget();
-    let mut warnings = Vec::with_capacity(not.len());
+    warnings.reserve(not.len());
     for (f, refusal, why) in not {
         let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
         let edges: BTreeSet<scx_brep::EdgeId> = face.uses().map(|u| u.edge().id()).collect();
@@ -865,6 +873,28 @@ fn picked(
         });
     }
     Ok((each, warnings))
+}
+
+/// A [`WarningKind::DraftStraightened`] warning on each already tilted plane among `moves`
+/// that a zero `angle` sets parallel to the pull (row `PF5888`): the zero read as upright is
+/// an assumption made for the user, so the face is named with its tilt before. None at any
+/// other angle, nor on a face that already holds the pull.
+fn straightened(moves: &[(FaceId, Move)], angle: f64) -> Vec<Warning> {
+    if angle != 0.0 {
+        return Vec::new();
+    }
+    moves
+        .iter()
+        .filter_map(|(f, mv)| match mv {
+            Move::Tilted { tilt } => Some(Warning {
+                entity: Entity::Face(*f),
+                kind: WarningKind::DraftStraightened {
+                    tilt: Rad::new(*tilt),
+                },
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The new surface of each of `faces` under the draft [`draft_faces`] makes with the same
@@ -963,9 +993,10 @@ enum Move {
         psi0: f64,
         s: f64,
     },
-    /// An already tilted plane: the sweep does not begin at zero draft, so
-    /// the bound for a plane initially holding the pull does not apply.
-    Tilted,
+    /// An already tilted plane, `tilt` its draft before (from the pull, positive leaning its
+    /// outward normal toward it): the sweep does not begin at zero draft, so the bound for a
+    /// plane initially holding the pull does not apply.
+    Tilted { tilt: f64 },
     /// A swept face's drafted wall (`wall`): no closed-form bound on where it first
     /// reaches a box.
     Wall,
@@ -1041,6 +1072,7 @@ fn plane_draft(
     // Keep the actual hinge, but measure from the plane through it holding
     // the pull. The sign proved above gives (p x axis) . n > 0, so its
     // outward normal faces the same way, even with an oblique neutral plane.
+    let was = n;
     let n = if tilted {
         p.cross(axis).normalized().ok_or(across)?.as_vec()
     } else {
@@ -1058,7 +1090,10 @@ fn plane_draft(
     let normal = n * cp + lean_dir * sp;
     let frame = Frame::new(hinge, normal * out, axis).ok_or(parallel)?;
     let mv = if tilted {
-        Move::Tilted
+        // The old normal's turn from the upright one about the hinge, toward the pull.
+        Move::Tilted {
+            tilt: fmath::atan2(was.dot(lean_dir), was.dot(n)),
+        }
     } else {
         Move::Plane {
             hinge,
@@ -1989,7 +2024,7 @@ fn clear_angle(mv: &Move, b: &Extent3d, angle: f64) -> Option<f64> {
             let turn = (Ivl::from(psi0) - Ivl::new(lo, hi)) * Ivl::from(pin);
             (proved_sign(turn)? == s).then(|| turn.mig())
         }
-        Move::Tilted | Move::Wall => None,
+        Move::Tilted { .. } | Move::Wall => None,
     }
 }
 

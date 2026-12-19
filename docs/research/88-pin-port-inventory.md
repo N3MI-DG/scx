@@ -140543,3 +140543,21 @@ t2 1218zzHP held round 2's bounded placement. `onto_knots` admits `1e-9` of the 
 - sampled: none. retries: none. slow-downs: see the hand-back (the Full check of the body; the definition reading
   runs only where the pads are predicted to leave no band at the crease). Follow-up (t2): skip the parting walk
   when both pads are zero.
+
+## PF5888 as built (12-19, area-zero-draft-warn-1): a zero draft names each side it straightens
+- Ask (PRV136b, 12-19): a zero draft on an already tilted planar side sets it parallel to the pull about its
+  hinge (beyond the pin, which refuses a zero draft or a redraft of a tilted face). The zero read as upright is an
+  assumption made for the user, so the result names each face it straightened.
+- Built: `WarningKind::DraftStraightened { tilt: Rad }` on `Entity::Face(f)` (the pick), one per tilted plane a
+  zero angle moves, `tilt` its draft before (from the pull, positive leaning the outward normal toward it; the
+  angle from the upright plane through the hinge, the same angle a draft of that size would set). `plane_draft`'s
+  `Move::Tilted` carries the tilt; `picked` (shared by `scx_local::draft_faces` and `draft_picks`) adds the
+  warnings beside the `PickNotHonoured` ones, so `scx_offset::draft_faces` (blends following) reports them too,
+  sorted and deduplicated. A face already holding the pull (`|n . p| <= PLANE_ACROSS_PULL`) is not named; a
+  nonzero redraft of a tilted face is not named (it sets the angle asked).
+- Tests: `scx-local` `draft::an_already_tilted_side_takes_the_new_angle` (no warning at 7, 5, -3 degrees; at 0 the
+  10 mm cube is 1000 mm3 and names the side once at -3 degrees), `draft::a_zero_draft_names_each_side_it_straightens`
+  (sides at +7 and -5 degrees and an upright side drafted 0: 1000 mm3, two warnings, the upright side not named;
+  an upright side alone at 0: no warning); `scx-offset` `sc_b24_draft::straightening_a_side_remakes_its_round`
+  (the rounded side named once at 7 degrees through the round's removal and remaking).
+- sampled: none. retries: none. slow-downs: none (one atan2 per tilted plane; a pass over the moves).
