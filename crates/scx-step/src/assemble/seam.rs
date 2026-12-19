@@ -1428,6 +1428,14 @@ impl Assembler<'_> {
                 }
             }
         }
+        // A seam already in a loop (an edge used twice outside the slits) settles the face
+        // with no slit's help: its inner slits are left out all the same (the pin's
+        // `drop_inner_slits` treats each loop alone), and the face is seamed again, its seam
+        // kept.
+        if twice && !inner.is_empty() {
+            self.drop_inner_slits(fi, &inner, work)?;
+            return self.seam_face(fi, work);
+        }
         // A point already on the face's edges is in its loops.
         let mut points: Vec<VertexId> = f
             .points
@@ -1471,6 +1479,13 @@ impl Assembler<'_> {
         for l in &nat {
             match self.lift(l, &surface, &ps, work) {
                 Some(x) => lifted.push(x),
+                // A loop that does not lift leaves the face as read, but not its inner slits
+                // (which may be the loop that did not lift): they go, and the face is seamed
+                // from the rest.
+                None if !inner.is_empty() => {
+                    self.drop_inner_slits(fi, &inner, work)?;
+                    return self.seam_face(fi, work);
+                }
                 None if points.is_empty() => return Ok(()),
                 None => return wait(Waits::VertexLoop),
             }

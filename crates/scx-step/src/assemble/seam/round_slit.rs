@@ -81,7 +81,7 @@ impl Assembler<'_> {
         let mut rims: Vec<Vec<(EdgeId, Sense)>> = Vec::new();
         let mut others: Vec<usize> = Vec::new();
         for (li, l) in nat.iter().enumerate() {
-            if inner.contains(&li) {
+            if inner.binary_search(&li).is_ok() {
                 if let Some(path) = slit_path(l) {
                     slit.extend(path.iter().map(|&(e, _)| e));
                 }
@@ -242,25 +242,21 @@ impl Assembler<'_> {
         if f.loops.len() < 2 {
             return;
         }
-        let slits: Vec<(usize, Vec<(EdgeId, Sense)>)> = f
-            .loops
-            .iter()
-            .enumerate()
-            .filter_map(|(li, l)| slit_path(l).map(|p| (li, p)))
-            .collect();
+        // The slits (by loop index, with their paths) and the other loops, in one pass.
+        let mut slits: Vec<(usize, Vec<(EdgeId, Sense)>)> = Vec::new();
+        let mut rest: Vec<Vec<(EdgeId, Sense)>> = Vec::new();
+        for (li, l) in f.loops.iter().enumerate() {
+            match slit_path(l) {
+                Some(p) => slits.push((li, p)),
+                None => rest.push(l.clone()),
+            }
+        }
         if slits.is_empty() {
             return;
         }
-        let is_slit = |li: usize| slits.iter().any(|(s, _)| *s == li);
-        let rest: Vec<Vec<(EdgeId, Sense)>> = f
-            .loops
-            .iter()
-            .enumerate()
-            .filter(|&(li, _)| !is_slit(li))
-            .map(|(_, l)| l.clone())
-            .collect();
+        let first_slit = slits.first().is_some_and(|(li, _)| *li == 0);
         let (sphere, surface, points) = (*sphere, f.surface.clone(), f.points.clone());
-        let (marked, beside) = (f.marked && is_slit(0), !rest.is_empty());
+        let (marked, beside) = (f.marked && first_slit, !rest.is_empty());
         let [south, north] = sphere.poles().map(|p| p.point);
         let none = rest.len();
         let Some((frame, blocked)) = self.hull(&surface, &rest, &points, [none, none]) else {
@@ -310,7 +306,7 @@ impl Assembler<'_> {
         }
     }
 
-    /// The inner slits of face `fi` (by loop index) the pin's `drop_inner_slits` leaves out,
+    /// The inner slits of face `fi` (by loop index, ascending) the pin's `drop_inner_slits` leaves out,
     /// classed before anything is built and apart from choosing a seat: on a sphere face with
     /// a rim (a loop that is no slit), each loop that is a slit of at least two uses
     /// ([`slit_path`]), is not the verified seam ([`Self::seam_slit_outer`]: a slit marked

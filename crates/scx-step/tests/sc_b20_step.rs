@@ -3654,6 +3654,57 @@ fn a_cut_ball_whose_rim_winds_round_the_sphere_axis_leaves_its_slit_out() {
     }
 }
 
+/// Row PF5714, t2's review 1218zzEN: the cap of the ball with the sphere's axis along x whose
+/// rim loop already holds the seam, the rim and then a meridian edge to the pole at (5, 0, 0)
+/// and back, with the short slit in the cap beside it. The repeated edge settles the face
+/// without the slit, which is left out all the same, the seam kept: the cap of
+/// [`a_cut_ball_cap_with_a_slit_beside_its_rim_is_the_cap`] with its rim, its seam and the
+/// pole's edge, one drop of the slit's one edge. Without the slit (the control) nothing is
+/// dropped.
+#[test]
+fn a_cut_ball_cap_whose_rim_loop_holds_its_seam_leaves_a_slit_beside_it_out() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let seamed = "#200=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#201=CIRCLE('',#200,5.);
+#202=CARTESIAN_POINT('',(5.,0.,0.));
+#203=VERTEX_POINT('',#202);
+#204=EDGE_CURVE('',#203,#13,#201,.T.);
+#205=ORIENTED_EDGE('',*,*,#204,.F.);
+#206=ORIENTED_EDGE('',*,*,#204,.T.);
+#16=EDGE_LOOP('',(#15,#205,#206));";
+    for (what, slit) in [("the slit beside the seam", true), ("no slit", false)] {
+        let mut text = cut_ball_with_slit(&[0.2, 0.4], "cs", true)
+            .replace(
+                "#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);",
+                "#4=AXIS2_PLACEMENT_3D('',#1,#3,#6);",
+            )
+            .replace("#16=EDGE_LOOP('',(#15));", seamed);
+        if !slit {
+            text = text.replace(
+                "#33=ADVANCED_FACE('',(#31,#32),#5,.T.);",
+                "#33=ADVANCED_FACE('',(#31),#5,.T.);",
+            );
+        }
+        let imp = import_with(&text, &opts);
+        let b = the_solid(&imp, what);
+        sound(what, &b.body);
+        let (v, a, _) = measure(&b.body);
+        assert!(rel(v, 52.0 * PI / 3.0) < 1e-9, "{what}: volume {v}");
+        assert!(rel(a, 36.0 * PI) < 1e-9, "{what}: area {a}");
+        assert_eq!(topology(what, &b.body), [2, 3, 2, 1, 1, 1], "{what}");
+        let dropped: Vec<(u64, usize)> = b
+            .notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::SlitDropped { face, edges } => Some((*face, *edges)),
+                _ => None,
+            })
+            .collect();
+        let want: &[(u64, usize)] = if slit { &[(33, 1)] } else { &[] };
+        assert_eq!(dropped, want, "{what}: {:?}", b.notes);
+    }
+}
+
 /// Row PF5714, t2's review 1218zzEE: the cut ball whose slit is the whole seam, with a second
 /// slit beside it, out and back on one edge along the equator from (0, 5, 0) to (-3, 4, 0),
 /// clear of the seam and of the rim. The seam is verified and kept; only the other slit is an
