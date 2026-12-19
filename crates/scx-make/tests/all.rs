@@ -72,6 +72,7 @@ mod loft_periodic_cap_mesh;
 mod loft_piecewise;
 mod loft_rails;
 mod loft_rails_space;
+mod loft_ring_stations;
 mod loft_runs;
 mod loft_sheet;
 mod loft_slab_tp;
