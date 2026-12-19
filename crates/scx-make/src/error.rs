@@ -213,6 +213,16 @@ pub enum Refusal {
         /// How far the profile reaches towards the axis (mm).
         reach: f64,
     },
+    /// A skin's helix piece turns more eighths of a turn than [`crate::MAX_SKIN_STATIONS`]
+    /// (`needed`): its stations cannot put every quarter turn's extreme between two
+    /// ([`crate::cover_helices`], PF5848). For a point
+    /// path (`scx_paths::sweep_point_path`), `piece` is its segment.
+    HelixStations {
+        /// The path piece.
+        piece: usize,
+        /// The intervals its turns need.
+        needed: usize,
+    },
     /// A sweep's line piece is too short for the mitres at its ends: some profile point's
     /// two mitres are not more than the resolution apart along it, so the walls would fold.
     MitresMeet {
@@ -583,6 +593,7 @@ impl MakeError {
             Self::Refused(Refusal::MitreCrossing { .. }) => "mitre_crossing",
             Self::Refused(Refusal::TightArc { .. }) => "tight_arc",
             Self::Refused(Refusal::MitresMeet { .. }) => "mitres_meet",
+            Self::Refused(Refusal::HelixStations { .. }) => "helix_stations",
             Self::Refused(Refusal::ShortPiece { .. }) => "short_piece",
             Self::Refused(Refusal::ArcTurn { .. }) => "arc_turn",
             Self::Refused(Refusal::ClosedTurned { .. }) => "closed_turned",
@@ -774,6 +785,10 @@ impl fmt::Display for MakeError {
             }) => write!(
                 f,
                 "path piece {piece}'s arc of radius {radius} mm is too tight: the profile reaches {reach} mm towards its axis"
+            ),
+            Self::Refused(Refusal::HelixStations { piece, needed }) => write!(
+                f,
+                "path piece {piece}'s helix needs {needed} skin stations, one each eighth of a turn, past the most a skin takes"
             ),
             Self::Refused(Refusal::MitresMeet { piece }) => write!(
                 f,

@@ -496,12 +496,37 @@ fn rotate_about(v: Point3, centre: Point3, k: Vec3, angle: f64) -> Point3 {
     centre + (x * c + k.cross(x) * s + k * (k.dot(x) * (1.0 - c)))
 }
 
+/// The most chords [`PathSeg::points_after_start`] gives an arc or a helix.
+pub const MAX_TURN_CHORDS: usize = 4096;
+/// The least turn (radians) of a chord of [`PathSeg::points_after_start`] along an arc or a
+/// helix.
+pub const MIN_CHORD_TURN: f64 = 1e-3;
+
+/// The chord turn whose sag on the radius `r` is `tol`, `2 acos(1 - tol / r)` (a helix's chord
+/// leaves it by the sag of its turn on the radius, its rise linear in the turn), at least
+/// [`MIN_CHORD_TURN`].
+fn chord_turn(r: f64, tol: f64) -> f64 {
+    (2.0 * fmath::acos((1.0 - tol / r.max(1e-12)).clamp(-1.0, 1.0))).max(MIN_CHORD_TURN)
+}
+
+/// The chords of an arc or a helix of radius `r` turning `angle` within `tol`, 1 to
+/// [`MAX_TURN_CHORDS`].
+fn turn_chords(r: f64, angle: f64, tol: f64) -> usize {
+    ((angle.abs() / chord_turn(r, tol)).ceil() as usize).clamp(1, MAX_TURN_CHORDS)
+}
+
 /// A helix's point turned `phi` from its start `a` about the unit `k` through `centre` and
 /// risen `rise * phi` along it, and its radial vector there (from the axis, square to it).
+/// The start's radial vector is turned and added to the start's own foot on the axis (as
+/// `scx_make::Piece`'s frames place it), so a `centre` far along the axis costs no digits.
 fn helix_point(a: Point3, centre: Point3, k: Vec3, rise: f64, phi: f64) -> (Point3, Vec3) {
-    let p = rotate_about(a, centre, k, phi) + k * (rise * phi);
-    let d = p - centre;
-    (p, d - k * k.dot(d))
+    let d = a - centre;
+    let r0 = d - k * k.dot(d);
+    let foot = a - r0;
+    let (s, c) = fmath::sin_cos(phi);
+    // r0 is square to k: Rodrigues' turn without its axial term
+    let r = r0 * c + k.cross(r0) * s;
+    (foot + r + k * (rise * phi), r)
 }
 
 /// A helix's unit direction of travel where its radial vector is `radial`: the turn's
@@ -790,7 +815,12 @@ impl PathSeg {
     }
 
     /// Points along the segment after its start, every chord within `tol` of it: a line's end, an
-    /// arc's points by its turn, a span's [`SpaceBezier::polyline`].
+    /// arc's or a helix's points by its turn, a span's [`SpaceBezier::polyline`].
+    ///
+    /// The limit is explicit: an arc or a helix takes at most [`MAX_TURN_CHORDS`] chords, each
+    /// turning at least [`MIN_CHORD_TURN`]; one asking for more (a long coil at a fine `tol`:
+    /// 100 turns of radius 5 at 0.01 asks 4967) gets that many evenly, which sag past `tol`.
+    /// [`PathSeg::chords_within`] says whether `tol` holds.
     #[must_use]
     pub fn points_after_start(&self, tol: f64) -> Vec<Point3> {
         match *self {
@@ -806,8 +836,7 @@ impl PathSeg {
                 };
                 let r = a.distance(centre).max(1e-12);
                 // The turn per chord whose sag is `tol`: 2 acos(1 - tol / r).
-                let step = 2.0 * fmath::acos((1.0 - tol / r).clamp(-1.0, 1.0)).max(1e-3);
-                let n = ((angle.abs() / step).ceil() as usize).clamp(1, 4096);
+                let n = turn_chords(r, angle, tol);
                 (1..=n)
                     .map(|i| rotate_about(a, centre, k, angle * i as f64 / n as f64))
                     .collect()
@@ -825,14 +854,43 @@ impl PathSeg {
                     return vec![self.end()];
                 };
                 let r = helix_point(a, centre, k, rise, 0.0).1.length().max(1e-12);
-                let step = 2.0 * fmath::acos((1.0 - tol / r).clamp(-1.0, 1.0)).max(1e-3);
-                let n = ((angle.abs() / step).ceil() as usize).clamp(1, 4096);
+                let n = turn_chords(r, angle, tol);
                 (1..=n)
                     .map(|i| helix_point(a, centre, k, rise, angle * i as f64 / n as f64).0)
                     .collect()
             }
             Self::Bezier(b) => b.polyline(tol),
         }
+    }
+
+    /// Whether [`PathSeg::points_after_start`] at `tol` keeps every chord within `tol`: always
+    /// for a line and a span, for an arc or a helix unless it asks more than
+    /// [`MAX_TURN_CHORDS`] chords.
+    #[must_use]
+    pub fn chords_within(&self, tol: f64) -> bool {
+        let (a, centre, axis, angle) = match *self {
+            Self::Line { .. } | Self::Bezier(_) => return true,
+            Self::Arc {
+                a,
+                centre,
+                axis,
+                angle,
+            }
+            | Self::Helix {
+                a,
+                centre,
+                axis,
+                angle,
+                ..
+            } => (a, centre, axis, angle),
+        };
+        let Some(k) = axis.normalized().map(UnitVec3::as_vec) else {
+            return true;
+        };
+        let d = a - centre;
+        let r = (d - k * k.dot(d)).length();
+        let wanted = (angle.abs() / chord_turn(r, tol)).ceil();
+        wanted <= MAX_TURN_CHORDS as f64
     }
 
     /// A sketch segment of `frame`'s plane as the path segment that is the same curve: a line, an

@@ -1631,6 +1631,40 @@ impl<'a> Walk<'a> {
             .collect()
     }
 
+    /// The path's helices, each with the fractions where it starts and ends (the joints'),
+    /// its radius and its turn.
+    fn helices(&self) -> Vec<scx_make::HelixSpan> {
+        let ends: Vec<f64> = core::iter::once(0.0)
+            .chain(self.joints())
+            .chain(core::iter::once(1.0))
+            .collect();
+        self.segs
+            .iter()
+            .zip(ends.windows(2))
+            .enumerate()
+            .filter_map(|(piece, (s, w))| {
+                let PathSeg::Helix {
+                    a,
+                    centre,
+                    axis,
+                    angle,
+                    ..
+                } = *s
+                else {
+                    return None;
+                };
+                let k = axis.normalized()?.as_vec();
+                let d = a - centre;
+                Some(scx_make::HelixSpan {
+                    piece,
+                    at: [*w.first()?, *w.get(1)?],
+                    radius: (d - k * k.dot(d)).length(),
+                    angle,
+                })
+            })
+            .collect()
+    }
+
     /// The tangent's turn (radians): arcs in closed form, spans by sampled tangents.
     fn turn(&self) -> f64 {
         self.segs
@@ -1843,6 +1877,12 @@ impl<'a> Walk<'a> {
         };
         at.extend(joints.iter().copied());
         at.sort_by(f64::total_cmp);
+        at.dedup();
+        // each helix covered by its own turns (PF5848, `scx_make::cover_helices`, as
+        // `scx_make`'s skin covers its own): neither rule above reads a coil whose tangent
+        // barely turns, nor its place in a long path
+        at = scx_make::cover_helices(at, &self.helices(), zone)
+            .map_err(|r| PathSweepCause::Make(MakeError::Refused(r)))?;
         at.dedup();
         // An oblique profile's walls crease at a joint where the path's curvature jumps
         // (PF2847, [`creases`]), where its skin is cut: each piece between the cuts then needs
