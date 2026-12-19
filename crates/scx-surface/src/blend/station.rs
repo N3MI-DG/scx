@@ -381,8 +381,10 @@ fn led_arc(
     // ends short of the plane (a neighbour run's station near the vertex the seam ends at,
     // chain_beside_a_window's slot face, seam_neighbour's rounds, creased_island's side
     // edge at t 3.09: no sample in the span changed sign, the station refused `NoSection`).
-    // A seam parallel to the plane meets it nowhere. Other seams are read over their span.
-    let straight = lead.seam.as_line().is_some();
+    // A seam parallel to the plane meets it nowhere. Other seams are read over their span,
+    // a straight NURBS seam too: its parameter need not run evenly along its line, so one
+    // Newton step is not its crossing (hell_rim_chamfer's e136 stalled on such a reading).
+    let straight = matches!(lead.seam, scx_curve::Curve::Line(_));
     let n = if straight { 0 } else { 16 };
     let at = |k: usize| a + (b - a) * (k as f64) / (n as f64);
     let mut best: Option<(f64, f64, f64)> = None;
@@ -461,17 +463,29 @@ fn led_arc(
         .ok()??;
     let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, x - Point3::ORIGIN - c))?;
     let x = x - Point3::ORIGIN;
+    let on = lead_on(lead, x_uv, t, d)?;
     // row PF1992: a lead rolled off an earlier lead's face measures over that one first
     let before = match lead.before.as_deref().filter(|b| b.holds(t)) {
-        None => section_arc(&lead.surface, c, d, c, x_uv)?,
+        // row PF5695: the spine's point past the seam (on the support's side of it, as near
+        // the seam's end, two_distance_rim's arc 9e-5 past it) is short of nothing on the face
+        // rolled off: its part is read back, negative, as a foot short of the seam is. Signed by
+        // the chord `X - c`, whose direction is rounding only where its length is.
+        None => {
+            let arc = section_arc(&lead.surface, c, d, c, x_uv)?;
+            if (x - c).dot(on) >= 0.0 { arc } else { -arc }
+        }
         Some(earlier) => led_arc(earlier, &lead.surface, t, c, d, x_uv)?,
     };
     let after = section_arc(s, c, d, x, uv)?;
     // `before` reads only the spine's point and the seam's: the foot moves `after` alone
     // signed: a foot short of the seam (the surface rolled onto read on back past it, as a
     // support is) shortens the length, so the length runs on through the seam with no fold
-    // where the seam and the faces' boundary differ within the tolerance
-    let ahead = (f - x).dot(x - c) >= 0.0;
+    // where the seam and the faces' boundary differ within the tolerance. Row PF5695: on is
+    // the section's own way across the seam, its side from the topology ([`lead_on`]), never
+    // the chord `X - c`: where the plane meets the seam at the spine's point (a station
+    // through the seam's end, `X = c` within rounding) the chord's direction was rounding and
+    // the length came out negated (-0.8 for 0.8)
+    let ahead = (f - x).dot(on) >= 0.0;
     Some(if ahead {
         (before + after, slope)
     } else {
@@ -533,6 +547,35 @@ fn led_slope(
     let mt = m.dot(at_f);
     let g = m * (1.0 / mt);
     (mt > 0.0 && vec_finite(g)).then_some(g)
+}
+
+/// The section's way on across the seam at its parameter `t` (`uv` on the surface rolled off), in
+/// the station's plane square to `d` (row PF5695): the surface rolled off's own section's
+/// tangent there, `d x n` (`n` its natural normal), turned to leave the face rolled off. Which
+/// side of the seam that face lies on is the topology's: `n x (T sense)`, `T` the seam's tangent
+/// and `sense` the face's fin on the seam ([`super::RolledOff::fin`]), as the trace reads an
+/// edge's faces. `None` where neither reads (a seam point of no tangent) or the plane holds the
+/// surface's normal's whole turn (no section there).
+fn lead_on(lead: &super::RolledOff, uv: Point2, t: f64, d: Vec3) -> Option<Vec3> {
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let j = lead.surface.jet::<1>(uv, ABOVE);
+    let natural = match (j.get(1, 0), j.get(0, 1)) {
+        (Some(su), Some(sv)) if su.cross(sv) != zero => su.cross(sv),
+        // where the partials' cross product vanishes (a pole) the surface's own normal
+        _ => lead.surface.normal(uv, ABOVE)?.as_vec(),
+    };
+    let tangent = lead.seam.jet::<1>(t, Approach::Above).d[0];
+    let run = match lead.fin {
+        scx_num::frame::Sense::Forward => tangent,
+        scx_num::frame::Sense::Reversed => -tangent,
+    };
+    let into = natural.cross(run);
+    let on = d.cross(natural);
+    match on.dot(into) {
+        k if k < 0.0 => Some(on),
+        k if k > 0.0 => Some(-on),
+        _ => None,
+    }
 }
 
 /// [`held_at`] at the spine's parameter `t` (the middle of a series' span).

@@ -4290,6 +4290,7 @@ fn held_past_end(
                     surface: Arc::new(face.surface().clone()),
                     seam: curve.clone(),
                     span,
+                    fin: crate::chain::fin_sense(body, seam, beside)?,
                     seed: inv.foot().at,
                     past: Some(if end == 0 { (ta, false) } else { (tb, true) }),
                     vertex: None,

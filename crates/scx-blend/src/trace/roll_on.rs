@@ -787,6 +787,7 @@ fn march_piece(
                         surface: pick(own.supports(), swap).shared().clone(),
                         seam: curve.clone(),
                         span,
+                        fin: crate::chain::fin_sense(body, seam, off)?,
                         seed: *pick(&before.uv(), swap),
                         past: None,
                         vertex: None,

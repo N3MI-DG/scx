@@ -136,6 +136,12 @@ pub struct RolledOff {
     pub seam: scx_curve::Curve,
     /// The seam's parameter interval.
     pub span: [f64; 2],
+    /// The side of the seam the face rolled off lies on (row `PF5695`), from the body's
+    /// topology: the sense of that face's fin on the seam's edge, as the trace reads an
+    /// edge's faces (`into = n x (T sense)`, `n` the surface's natural normal `S_u x S_v`,
+    /// `T` the seam's tangent). A foot is past the seam where it lies away from that side,
+    /// never read from where the spine's point lies (at the seam's vertex it is on the seam).
+    pub fin: scx_num::frame::Sense,
     /// A `uv` on `surface` near the seam where the piece starts (a Newton seed).
     pub seed: Point2,
     /// Where set, `(joint, after)`: the face is rolled off only at spine parameters past

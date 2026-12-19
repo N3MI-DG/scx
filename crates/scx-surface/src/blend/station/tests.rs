@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::fmath::{sin, tan};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -835,12 +835,14 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
 /// the station through the vertex meets the seam at the spine's point itself, its end, one ulp
 /// off (the numbers are the ones read there). Told by the trace that this station passes
 /// through the seam's vertex ([`SeamVertex`]), the section is the wall's own from the spine's
-/// point, so the length to a foot 0.8 down the wall is 0.8. Without it the plane's residual
-/// at the span's end is rounding (8.9e-15), no sample changes sign, and the length is refused:
-/// nearness to the plane is never read as the vertex (t2 1218zzAA).
+/// point, so the length to a foot 0.8 down the wall is 0.8. Without it nearness to the plane
+/// is never read as the vertex (t2 1218zzAA): the seam's line is crossed (row PF5695), within
+/// rounding of the spine's point, and the foot's side of the seam is the topology's (the round
+/// lies on the far side of the seam from the wall, [`super::super::RolledOff::fin`]), so the
+/// length is 0.8 there too. Read from the chord `X - c` (1e-15 long, its direction rounding) it
+/// came out -0.8.
 #[test]
 fn a_led_section_through_the_seam_s_vertex_is_the_support_s_own() {
-    use scx_num::frame::Sense;
     let axis = Frame::new(
         Point3::new(15.0, 15.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
@@ -856,6 +858,7 @@ fn a_led_section_through_the_seam_s_vertex_is_the_support_s_own() {
         surface: Arc::new(Surface::Cylinder(round)),
         seam,
         span: [0.0, top],
+        fin: Sense::Reversed,
         seed: Point2::new(0.0, top),
         past: None,
         vertex: None,
@@ -881,9 +884,22 @@ fn a_led_section_through_the_seam_s_vertex_is_the_support_s_own() {
     assert!((chord - 0.8).abs() < 1e-8, "{chord}");
     let l = super::led_arc(&known, &wall, t, c, d, uv).unwrap().0;
     assert!((l - chord).abs() < 1e-12, "{l} vs {chord}");
-    // another station of the same lead reads the seam as before
-    assert_eq!(super::led_arc(&unknown, &wall, t, c, d, uv), None);
-    assert_eq!(super::led_arc(&known, &wall, t - 1e-3, c, d, uv), None);
+    // a station not told of the vertex crosses the seam's line at the spine's point, and the
+    // foot lies past it by the topology's side, not the rounding's
+    for l in [
+        super::led_arc(&unknown, &wall, t, c, d, uv),
+        super::led_arc(&known, &wall, t - 1e-3, c, d, uv),
+    ] {
+        let l = l.unwrap();
+        assert!((l - chord).abs() < 1e-12, "{l} vs {chord}");
+    }
+    // the round on the wall's side of the seam (the other fin): the foot is short of the seam
+    let other = super::super::RolledOff {
+        fin: Sense::Forward,
+        ..unknown.clone()
+    };
+    let l = super::led_arc(&other, &wall, t, c, d, uv).unwrap();
+    assert!((l + chord).abs() < 1e-12, "{l} vs -{chord}");
 }
 
 /// Two coplanar faces at height `z` (the plane `z`, `uv = (x, y)`), a led support on the one
@@ -907,6 +923,7 @@ fn coplanar_lead(
         surface: Arc::new(flat.clone()),
         seam: Curve::Line(seam),
         span,
+        fin: Sense::Forward,
         seed,
         past: None,
         vertex: None,
@@ -965,6 +982,21 @@ fn a_seam_point_a_hair_from_the_spine_keeps_its_direction() {
     }
 }
 
+/// Row PF5695: the spine's point already past the seam, on the support's side of it (near the
+/// seam's end, two_distance_rim's arc 9e-5 past it): the seam `x = -1/16` with the face rolled
+/// off on `x < -1/16`, the spine's point `c = 0` and the foot at `x = 3/16`. The section lies
+/// on the support alone, `3/16` long: the part from `c` back to the seam counts negative (read
+/// unsigned it was `1/16 + 1/4`, and the foot's side read from the chord `X - c` negated it).
+#[test]
+fn a_spine_point_past_the_seam_reads_its_part_back() {
+    let seam = Line::new(Point3::new(-0.0625, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let (lead, flat) = coplanar_lead(0.0, seam, [-1.0, 1.0], Point2::new(-0.0625, 0.0));
+    let c = Vec3::new(0.0, 0.0, 0.0);
+    let d = Vec3::new(0.0, 1.0, 0.0);
+    let l = super::led_arc(&lead, &flat, 0.0, c, d, Point2::new(0.1875, 0.0)).unwrap();
+    assert!((l - 0.1875).abs() < 1e-12, "{l}");
+}
+
 /// t2's reproducer (1218zzB5) for PF5629's vertex shortcut: a curved seam through the vertex
 /// that meets the section's plane twice. The face rolled off is `z = (y + x - x^2)^2 / 4` on
 /// `y >= x^2 - x` (one Bezier patch of degree (4, 2), `u = x`, `v = y`), the face beyond it the
@@ -1016,6 +1048,7 @@ fn a_curved_seam_through_the_vertex_is_crossed_where_the_section_reaches_the_fac
         surface: Arc::new(bump),
         seam: Curve::Nurbs(Arc::new(seam)),
         span: [0.0, 1.5],
+        fin: Sense::Forward,
         seed: Point2::new(1.25, 0.3125),
         past: None,
         vertex: None,
@@ -1081,6 +1114,7 @@ fn a_chain_of_leads_measures_over_each_face_rolled_off() {
         surface: Arc::new(floor),
         seam: seam(1.0, 0.0),
         span: [0.0, 16.0],
+        fin: Sense::Forward,
         seed: Point2::new(1.0, 0.0),
         past: None,
         vertex: None,
@@ -1133,6 +1167,7 @@ fn a_straight_seam_is_crossed_past_its_edge_s_span() {
             Line::new(Point3::new(1.0, -8.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap(),
         ),
         span: [0.0, 6.0],
+        fin: Sense::Forward,
         seed: Point2::new(1.0, -2.0),
         past: None,
         vertex: None,

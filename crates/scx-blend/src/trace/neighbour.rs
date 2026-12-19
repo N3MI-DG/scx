@@ -175,6 +175,7 @@ pub(super) fn on_neighbour(
                     surface: was.shared().clone(),
                     seam: curve.clone(),
                     span,
+                    fin: crate::chain::fin_sense(body, seam, face)?,
                     seed: start.seeds.get(k).copied().unwrap_or(seed),
                     past: None,
                     vertex: None,
