@@ -14,8 +14,10 @@
 //! per-edit ask (D77; the face pairs are nearly all of Full's cost, row PF5778, and the pin
 //! asks none at any level). `--bodies` adds both bodies' text
 //! records, for a viewer. A point's `pin_vs_scx` says where the two kernels stand; the summary
-//! counts the points by it. Each command takes only its own arguments: `k=v` values belong to
-//! `run` alone (a sweep's grid and a gate's points carry their own), `--sweep` to `sweep`; any
+//! counts the points by it and names the scope checked. Each command takes only its own
+//! arguments: `k=v` values and `--check` belong to `run` alone (a sweep's grid and a gate's
+//! points carry their own; a sweep or gate always checks Full, a pass never resting on
+//! Feature), `--sweep` to `sweep`; any
 //! other is a usage error, as is a sweep or gate with no point (a run of nothing is never a
 //! pass). Exit 1 when some point does not agree, 2 for a usage or script error.
 
@@ -26,7 +28,7 @@ use scx_lab::case::Value;
 use scx_lab::json::Json;
 use scx_lab::run::Scope;
 use scx_lab::{Mode, Point, sweep};
-use scx_lab_pin::{SideBySide, Standing, check_named, compare_point};
+use scx_lab_pin::{SideBySide, Standing, check_name, check_named, compare_point};
 
 struct Options {
     mode: Mode,
@@ -56,7 +58,7 @@ fn options(cmd: &str, args: &[String]) -> Result<Options, String> {
                 o.mode = Mode::named(m).ok_or_else(|| format!("--mode: {m}"))?;
             }
             "--check" if check_set => return Err("--check given twice".to_string()),
-            "--check" => {
+            "--check" if cmd == "run" => {
                 check_set = true;
                 let c = it.next().ok_or("--check: a value")?;
                 o.check = check_named(c).ok_or_else(|| format!("--check: {c} (full | feature)"))?;
@@ -161,6 +163,7 @@ fn main_() -> Result<bool, String> {
             Json::obj()
                 .with("summary", summary)
                 .with("points", total)
+                .with("check", check_name(o.check))
                 .line()
         );
     }
@@ -248,6 +251,13 @@ mod tests {
         assert!(check(&["--check", "import"]).is_err());
         assert!(check(&["--check"]).is_err());
         assert!(check(&["--check", "full", "--check", "feature"]).is_err());
+        // run alone takes it: a sweep or gate checks Full, its pass never resting on Feature
+        for c in ["full", "feature"] {
+            assert!(options("sweep", &args(&["--check", c])).is_err(), "{c}");
+            assert!(options("gate", &args(&["--check", c])).is_err(), "{c}");
+        }
+        assert_eq!(options("sweep", &[]).map(|o| o.check), Ok(Scope::Full));
+        assert_eq!(options("gate", &[]).map(|o| o.check), Ok(Scope::Full));
         assert!(options("run", &args(&["s=1", "s=2"])).is_err());
     }
 }

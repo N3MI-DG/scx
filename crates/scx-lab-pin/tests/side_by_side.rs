@@ -132,6 +132,16 @@ fn a_feature_check_compares_as_the_full_one_on_a_clean_round() {
     };
     assert!(volume(&full).is_some());
     assert_eq!(volume(&full), volume(&feature));
+    // both comparisons made (not two failures standing alike), with the same verdict
+    let verdict = |s: &SideBySide| {
+        assert!(matches!(s.diff, Some(Ok(_))), "{}", s.json(false).line());
+        s.json(false)
+            .get("diff")
+            .and_then(|d| d.get("verdict"))
+            .cloned()
+    };
+    assert!(verdict(&full).is_some());
+    assert_eq!(verdict(&full), verdict(&feature));
 }
 
 /// The JSON a viewer reads: both sides, the diff and the standing, and the two bodies' text

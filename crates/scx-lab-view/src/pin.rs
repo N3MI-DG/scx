@@ -45,8 +45,12 @@ pub struct Numbers {
 /// and the pin's body ready to draw.
 #[derive(Debug, Clone)]
 pub struct Side {
-    /// scx's numbers (scx-lab's report at the Feature check, as the comparison ran it).
+    /// scx's numbers (scx-lab's report at the scope the comparison checked it at, [`Side::check`]).
     pub scx: Numbers,
+    /// The scope the comparison checked scx's side at (its `valid.check`: `full` or
+    /// `feature`), `None` for a reply that names none (a program from before scopes were
+    /// named: unknown, never taken for either).
+    pub check: Option<String>,
     /// The pin's numbers (its native body's).
     pub pin: Numbers,
     /// The pin's body as read into scx, where its counts differ from the native ones (a
@@ -210,6 +214,7 @@ pub fn side_of(line: &str) -> Result<Side, String> {
     };
     Ok(Side {
         scx: scx_numbers(scx, valid_of("scx")),
+        check: text(valid.and_then(|v| v.get("check"))),
         pin: pin_n,
         pin_opened,
         standing: text(j.get("pin_vs_scx")).unwrap_or_default(),
@@ -221,6 +226,18 @@ pub fn side_of(line: &str) -> Result<Side, String> {
         pin_edges,
         scene,
     })
+}
+
+impl Side {
+    /// The scope scx's side was checked at, as the labels name it (row PF5778).
+    #[must_use]
+    pub fn scope(&self) -> &'static str {
+        match self.check.as_deref() {
+            Some("full") => "Full check",
+            Some("feature") => "Feature check",
+            _ => "check scope unknown",
+        }
+    }
 }
 
 /// The pin's body from its record, the edges named in `differ` marked.
@@ -473,6 +490,8 @@ pub fn script_mark(source: &str) -> String {
 /// The server's address, relative to its root, for the case `name` (script `source`) at
 /// `point` under `mode`. The server answers only for its own copy of the script (412
 /// otherwise): a page left open across a publish never gets another script's comparison.
+/// The server asks scx's side at Feature, as [`arguments`] does (row PF5778); the reply
+/// names the scope ([`Side::check`]).
 #[must_use]
 pub fn query(name: &str, source: &str, point: &Point, mode: Mode) -> String {
     let mut q = format!(
@@ -832,6 +851,37 @@ mod tests {
         assert_eq!(edges.pin, "12 (opened 13)");
         let faces = r.iter().find(|r| r.what == "faces").expect("a faces row");
         assert_eq!(faces.pin, "6");
+    }
+
+    /// Row PF5778: the scope the comparison checked scx's side at is read from the reply and
+    /// named on its labels; a reply naming none (an older program's) is unknown, not either.
+    #[test]
+    fn a_reply_names_the_scope_scx_was_checked_at_and_an_older_one_is_unknown() {
+        let line = |valid: &str| {
+            format!(
+                r#"{{"pin":{{"outcome":"valid","rank":4}},"scx":{{"outcome":"clean","rank":4}},"valid":{valid},"pin_vs_scx":"agree","diff":null}}"#
+            )
+        };
+        let scope = |valid: &str| {
+            let s = side_of(&line(valid)).expect("reads");
+            (s.check.clone(), s.scope())
+        };
+        assert_eq!(
+            scope(r#"{"check":"feature","pin":true,"scx":true}"#),
+            (Some("feature".to_string()), "Feature check")
+        );
+        assert_eq!(
+            scope(r#"{"check":"full","pin":true,"scx":true}"#),
+            (Some("full".to_string()), "Full check")
+        );
+        assert_eq!(
+            scope(r#"{"pin":true,"scx":true}"#),
+            (None, "check scope unknown")
+        );
+        assert_eq!(
+            scope(r#"{"check":null,"pin":true,"scx":true}"#),
+            (None, "check scope unknown")
+        );
     }
 
     #[test]
