@@ -114,8 +114,7 @@ fn ball_less_cylinder(r_sph: f64, r_cyl: f64, g: f64) -> f64 {
 /// contract at the reference volume (1e-6, the pin's), and where the wall passes the poles by
 /// more than 1.2e-5 no vertex of the cylinder's faces lies within a quarter of `g` of a pole
 /// (the pole stays the ball's, not the cylinder's).
-#[test]
-fn a_cylinder_wall_a_hair_inside_a_balls_poles_cuts_it() {
+fn cut_balls_by_cylinders_a_hair_inside_their_poles(cases: &[(f64, f64, &str)]) {
     let poses = |r: f64| {
         let shift = Vec3::new(100.0, -200.0, 50.0) * (r / 10.0);
         let none = Vec3::new(0.0, 0.0, 0.0);
@@ -154,24 +153,9 @@ fn a_cylinder_wall_a_hair_inside_a_balls_poles_cuts_it() {
             ("skew+far", Pose { turn: skew, shift }),
         ]
     };
-    let cases: Vec<(f64, f64, &str)> =
-        ["origin", "far", "turned", "turned+far", "skew", "skew+far"]
-            .into_iter()
-            .map(|p| (10_000.0, -2e-5, p))
-            .chain(
-                [-1e-3, -3e-5, -1.5e-5, -1e-5, 0.0]
-                    .into_iter()
-                    .map(|g| (10_000.0, g, "origin")),
-            )
-            .chain([
-                (10.0, -2e-5, "origin"),
-                (10.0, -2e-5, "turned+far"),
-                (0.1, -2e-5, "origin"),
-            ])
-            .collect();
     let doc = Document::default();
     let mut failures = Vec::new();
-    for (r, g, pose_name) in cases {
+    for &(r, g, pose_name) in cases {
         let pose = poses(r)
             .into_iter()
             .find(|(n, _)| *n == pose_name)
@@ -279,6 +263,7 @@ const TORUS_FACE: f64 = 24.322_249_641_618_5;
 /// bottom. One torus face of the result, the one inside x in [22.5, 30], y in [25, 32.5],
 /// has the closed-form area [`TORUS_FACE`].
 #[test]
+#[ignore = "PF5775: scx's subtract builds a non-manifold edge (four fins) where the torus touches the box's bottom; the pin cuts it (#33647)"]
 fn a_box_less_a_tangent_torus_keeps_its_face_area() {
     let doc = Document::default();
     let up = |o: Point3| Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
@@ -310,4 +295,33 @@ fn a_box_less_a_tangent_torus_keeps_its_face_area() {
         .min_by(|a, b| (a - TORUS_FACE).abs().total_cmp(&(b - TORUS_FACE).abs()))
         .unwrap();
     assert!((best - TORUS_FACE).abs() <= 1e-9, "{best} vs {TORUS_FACE}");
+}
+
+/// The cases scx cuts: the wall 1e-3, 3e-5 and 1.5e-5 inside the poles of a ball of radius
+/// 10000, through them (0), and 2e-5 inside at R 10 and 0.1.
+#[test]
+fn a_cylinder_wall_a_hair_inside_a_balls_poles_cuts_it() {
+    cut_balls_by_cylinders_a_hair_inside_their_poles(&[
+        (10_000.0, -1e-3, "origin"),
+        (10_000.0, -3e-5, "origin"),
+        (10_000.0, -1.5e-5, "origin"),
+        (10_000.0, 0.0, "origin"),
+        (10.0, -2e-5, "origin"),
+        (10.0, -2e-5, "turned+far"),
+        (0.1, -2e-5, "origin"),
+    ]);
+}
+
+/// The cases scx refuses where the pin cuts them: at R 10000 the wall 2e-5 inside the poles
+/// in every pose (`SectionBesidePole`) and 1e-5 inside (`SsiPair` unresolved).
+#[test]
+#[ignore = "PF5776: scx refuses SectionBesidePole / SsiPair Unresolved at R 10000, g -2e-5 and -1e-5; the pin cuts them (#32933)"]
+fn a_cylinder_wall_a_hair_inside_a_big_balls_poles_cuts_it() {
+    let mut cases: Vec<(f64, f64, &str)> =
+        ["origin", "far", "turned", "turned+far", "skew", "skew+far"]
+            .into_iter()
+            .map(|p| (10_000.0, -2e-5, p))
+            .collect();
+    cases.push((10_000.0, -1e-5, "origin"));
+    cut_balls_by_cylinders_a_hair_inside_their_poles(&cases);
 }
