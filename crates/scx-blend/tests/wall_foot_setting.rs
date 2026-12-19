@@ -37,7 +37,7 @@ use scx_surface::blend::Section;
 
 use crate::sc::{
     Where, blended, blended_cut_under, block, chamfer, chamfer_cut_under, classify, cut, edge_at,
-    extrude_xy, mm, polygon, rel, round, round_cut_under, sound, union, vol,
+    extrude_in, extrude_xy, frame, mm, polygon, rel, round, round_cut_under, sound, union, vol,
 };
 
 /// WR-631's stepped bar, swept 20 along z.
@@ -508,6 +508,130 @@ fn a_column_under_a_wall_gives_back_no_other_pick_s_cut() {
                 rel(v, under) < 1e-9,
                 "{at} cut under: volume {v} against {under}"
             );
+        }
+    }
+}
+
+/// t2's 1218zzDN (1): the bar of [`a_column_under_a_wall_gives_back_no_other_pick_s_cut`] in
+/// a frame turned off the world's axes (z along (1, 1, 1), x along (1, -1, 0)), the picks and
+/// points taken through it. The cuts are disjoint, so the figures are the axis-aligned bar's:
+/// A 150, D 160, 310 in both orders at X = -10 and -8. The world boxes of the 20-long edges
+/// span 11.55 on each axis, so a band read as a world box met the riser's wall and foot boxes,
+/// and D's cut was given back as A's (A+D removed 150, (-8, 1, 10) Inside); the band in its
+/// edge's own frame holds only its cut.
+#[test]
+fn a_turned_bar_s_column_gives_back_no_other_pick_s_cut() {
+    let f = frame([0.0; 3], [1.0, 1.0, 1.0], [1.0, -1.0, 0.0]);
+    let at = |p: [f64; 3]| {
+        let w = f.to_world(scx_num::vector3d::Point3::new(p[0], p[1], p[2]));
+        [w.x, w.y, w.z]
+    };
+    for x in [-10.0, -8.0] {
+        let bar = extrude_in(
+            &f,
+            polygon(&[
+                [x, 0.0],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [7.0, 5.0],
+                [7.0, 20.0],
+                [x, 20.0],
+            ]),
+            vec![],
+            0.0,
+            20.0,
+        );
+        let whole = 20.0 * (5.0 * (10.0 - x) + 15.0 * (7.0 - x));
+        let a = edge_at(&bar, at([10.0, 5.0, 10.0]));
+        let d = edge_at(&bar, at([x, 0.0, 10.0]));
+        for edges in [[a, d], [d, a]] {
+            let case = format!("turned X {x} {edges:?}");
+            let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &got);
+            let stopped = whole - 310.0;
+            let v = vol(&got);
+            assert!(
+                rel(v, stopped) < 1e-9,
+                "{case}: volume {v} against {stopped}"
+            );
+            assert_eq!(
+                classify(&got, at([x + 2.0, 1.0, 10.0])),
+                Where::Outside,
+                "{case}: D's cut is not given back"
+            );
+            assert_eq!(
+                classify(&got, at([6.75, 4.875, 10.0])),
+                Where::Inside,
+                "{case}: the triangle under the riser is kept"
+            );
+        }
+    }
+}
+
+/// t2's 1218zzDN (2): two distinct walls. The profile (X,0) (10,0) (10,5) (7,5) (7,20)
+/// (X-10,20) (X-10,3) (X,3) over z 0..20: A at (10, 5) runs into the riser x = 7 three past
+/// it, D at (X, 0) into the overhang's underside y = 3 three above it. Each, chamfered 4 and
+/// stopped, removes `20 (4^2 - 1^2) / 2` = 150, 300 together in both orders at X = -10, -8 and
+/// -14 (the area is `325 - 20 X`). Each column's return must give back only its own pick's cut:
+/// at X = -10 A's column (reaching four sizes back to x = -9) gave back D's triangle of legs 3
+/// (90: 210 removed), at -8 all of D's cut (150), because D, stopped on a wall of its own, was
+/// read as stopped on A's. (X+2, 1, 10) lies in D's cut; (6.75, 4.875, 10) under the riser and
+/// (X+0.125, 3.25, 10) under the overhang are kept.
+#[test]
+fn two_picks_stopped_on_two_walls_each_keep_their_own_cut() {
+    for x in [-10.0, -8.0, -14.0] {
+        let bar = extrude_xy(
+            polygon(&[
+                [x, 0.0],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [7.0, 5.0],
+                [7.0, 20.0],
+                [x - 10.0, 20.0],
+                [x - 10.0, 3.0],
+                [x, 3.0],
+            ]),
+            vec![],
+            0.0,
+            20.0,
+        );
+        let whole = 20.0 * (325.0 - 20.0 * x);
+        let v0 = vol(&bar);
+        assert!(
+            rel(v0, whole) < 1e-12,
+            "X {x}: the part {v0} against {whole}"
+        );
+        let a = edge_at(&bar, [10.0, 5.0, 10.0]);
+        let d = edge_at(&bar, [x, 0.0, 10.0]);
+        for edges in [[a, d], [d, a]] {
+            let case = format!("two walls X {x} {edges:?}");
+            let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &got);
+            let stopped = whole - 300.0;
+            let v = vol(&got);
+            assert!(
+                rel(v, stopped) < 1e-9,
+                "{case}: volume {v} against {stopped}"
+            );
+            for (p, want, what) in [
+                (
+                    [x + 2.0, 1.0, 10.0],
+                    Where::Outside,
+                    "D's cut is not given back",
+                ),
+                (
+                    [6.75, 4.875, 10.0],
+                    Where::Inside,
+                    "the triangle under the riser is kept",
+                ),
+                (
+                    [x + 0.125, 3.25, 10.0],
+                    Where::Inside,
+                    "the triangle under the overhang is kept",
+                ),
+            ] {
+                assert_eq!(classify(&got, p), want, "{case}: {what}");
+            }
         }
     }
 }

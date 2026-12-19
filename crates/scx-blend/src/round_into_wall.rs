@@ -1540,26 +1540,6 @@ fn reaches_past(column: &WallColumn, c: &Carried, section: &(Wedge, [f64; 2])) -
     false
 }
 
-/// The boxes of the edges of the walls `column` carries on: each face across one of its feet
-/// from its face. `None` where an edge has no box.
-fn wall_edges(body: &Brep, column: &WallColumn) -> Option<Vec<Extent3d>> {
-    let mut walls: Vec<FaceId> = Vec::new();
-    for &g in &column.feet {
-        for w in faces_of(body, g) {
-            if w != column.face && !walls.contains(&w) {
-                walls.push(w);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for &w in &walls {
-        for u in body.face(w)?.loops().flat_map(scx_brep::Loop::uses) {
-            out.push(u.edge().bounding_box()?);
-        }
-    }
-    Some(out)
-}
-
 /// Whether the boxes `boxes` share a part more than `tol` thick on every axis.
 fn overlap(boxes: &[Extent3d], tol: f64) -> bool {
     let [x, y, z] = [Axis::X, Axis::Y, Axis::Z].map(|a| {
@@ -1576,34 +1556,233 @@ fn overlap(boxes: &[Extent3d], tol: f64) -> bool {
     !boxes.is_empty() && x && y && z
 }
 
-/// The box `b` as a solid: its outline in the world's xy plane extruded over its z span.
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-fn solid_box(b: &Extent3d, cx: &mut Cx<'_>) -> Result<Option<Brep>, InsertError> {
-    let Some(frame) = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X) else {
-        return Ok(None);
-    };
-    let (lo, hi) = (b.min(), b.max());
-    let (c0, c1, c2, c3) = (
-        Point2::new(lo.x, lo.y),
-        Point2::new(hi.x, lo.y),
-        Point2::new(hi.x, hi.y),
-        Point2::new(lo.x, hi.y),
-    );
-    let outer = vec![
-        Segment::line(c0, c1),
-        Segment::line(c1, c2),
-        Segment::line(c2, c3),
-        Segment::line(c3, c0),
-    ];
-    prism(&frame, outer, Vec::new(), [lo.z, hi.z], cx)
+/// A box in a frame of its own: `lo` to `hi` in the frame's (x, y, z). A pick's band, a foot
+/// and a column's regions are read as these, so a turned edge's box follows the edge (t2's
+/// 1218zzDN: the world box of a 20-long edge turned off the axes spans 11.55 on each axis, and
+/// two such boxes met where the cuts lie far apart).
+#[derive(Debug, Clone, Copy)]
+struct Boxed {
+    frame: Frame,
+    lo: Point3,
+    hi: Point3,
 }
 
-/// `solid` less the bands `others` that meet it: what a column gives back without another
-/// pick's cut (t2's 1218zzCP). `None`, the route not taken, where a band `protected` shares
-/// the part of `solid` an other band meets (the two cuts not told apart there), or a Boolean
+impl Boxed {
+    /// The world box `b`.
+    fn world(b: &Extent3d) -> Option<Self> {
+        Some(Self {
+            frame: Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X)?,
+            lo: b.min(),
+            hi: b.max(),
+        })
+    }
+
+    /// The box in `frame` of the outline `outline` over `span` along its z axis.
+    fn of_outline(frame: &Frame, outline: &[Segment], span: [f64; 2]) -> Option<Self> {
+        let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
+        let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for g in outline {
+            let b = g.bounds()?;
+            lo = Point2::new(lo.x.min(b.min().x), lo.y.min(b.min().y));
+            hi = Point2::new(hi.x.max(b.max().x), hi.y.max(b.max().y));
+        }
+        (hi.x >= lo.x && hi.y >= lo.y).then_some(Self {
+            frame: *frame,
+            lo: Point3::new(lo.x, lo.y, span[0]),
+            hi: Point3::new(hi.x, hi.y, span[1]),
+        })
+    }
+
+    /// Its eight corners in the world.
+    fn corners(&self) -> [Point3; 8] {
+        let (lo, hi) = (self.lo, self.hi);
+        [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+            self.frame.to_world(Point3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            ))
+        })
+    }
+
+    /// Its frame's axes.
+    fn axes(&self) -> [Vec3; 3] {
+        [
+            self.frame.x().into(),
+            self.frame.y().into(),
+            self.frame.z().into(),
+        ]
+    }
+
+    /// The world box holding it.
+    fn extent(&self) -> Option<Extent3d> {
+        Extent3d::hull(self.corners())
+    }
+
+    /// The box as a solid: its outline in its frame's plane over its z span.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn solid(&self, cx: &mut Cx<'_>) -> Result<Option<Brep>, InsertError> {
+        let (lo, hi) = (self.lo, self.hi);
+        let (c0, c1, c2, c3) = (
+            Point2::new(lo.x, lo.y),
+            Point2::new(hi.x, lo.y),
+            Point2::new(hi.x, hi.y),
+            Point2::new(lo.x, hi.y),
+        );
+        let outer = vec![
+            Segment::line(c0, c1),
+            Segment::line(c1, c2),
+            Segment::line(c2, c3),
+            Segment::line(c3, c0),
+        ];
+        prism(&self.frame, outer, Vec::new(), [lo.z, hi.z], cx)
+    }
+}
+
+/// A convex solid as the separating-axis test reads it: its corners, its faces' normals and
+/// its edges' directions (a segment: its two ends and its direction, no faces).
+#[derive(Debug, Clone)]
+struct Hull {
+    points: Vec<Point3>,
+    normals: Vec<Vec3>,
+    edges: Vec<Vec3>,
+}
+
+impl From<&Boxed> for Hull {
+    fn from(b: &Boxed) -> Self {
+        let axes = b.axes();
+        Self {
+            points: b.corners().to_vec(),
+            normals: axes.to_vec(),
+            edges: axes.to_vec(),
+        }
+    }
+}
+
+impl Hull {
+    /// The segment from `a` to `b`.
+    fn segment(a: Point3, b: Point3) -> Self {
+        Self {
+            points: vec![a, b],
+            normals: Vec::new(),
+            edges: vec![b - a],
+        }
+    }
+
+    /// Whether no axis parts `self` from `other` by more than `gap` (a negative `gap`: the
+    /// two share a part more than `-gap` thick across every axis): the separating-axis test,
+    /// exact for convex solids, over each face normal and each pair of edge directions.
+    fn meets(&self, other: &Self, gap: f64) -> bool {
+        let crossed = self
+            .edges
+            .iter()
+            .flat_map(|a| other.edges.iter().map(move |b| a.cross(*b)));
+        let span = |pts: &[Point3], d: Vec3| {
+            pts.iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                    let s = (*p - Point3::ORIGIN).dot(d);
+                    (lo.min(s), hi.max(s))
+                })
+        };
+        !self
+            .normals
+            .iter()
+            .chain(&other.normals)
+            .copied()
+            .chain(crossed)
+            .filter_map(|d| d.normalized().map(Vec3::from))
+            .any(|d| {
+                let (a, b) = (span(&self.points, d), span(&other.points, d));
+                b.0 - a.1 > gap || a.0 - b.1 > gap
+            })
+    }
+}
+
+/// A pick's band: the box holding its cut (`cut_reach` and the tolerance past its edge), in
+/// the frame of its edge where the edge is straight between planes (along it, across it in
+/// its first face and square to both), else the world's.
+fn band_of(body: &Brep, p: &Pick, section: Option<&(Wedge, [f64; 2])>, grow: f64) -> Option<Boxed> {
+    if let Some((w, _)) = section {
+        let (len, t) = (w.end - w.start).length_and_unit()?;
+        let t: Vec3 = t.into();
+        let frame = Frame::new(w.start, t, w.into[0] - t * w.into[0].dot(t))?;
+        return Some(Boxed {
+            frame,
+            lo: Point3::new(-grow, -grow, -grow),
+            hi: Point3::new(grow, grow, len + grow),
+        });
+    }
+    Boxed::world(&body.edge(p.edge)?.bounding_box()?.expanded(grow)?)
+}
+
+/// A foot's hull: its segment where it is a line, else its world box.
+fn foot_hull(body: &Brep, g: EdgeId) -> Option<Hull> {
+    let edge = body.edge(g)?;
+    if let EdgeShape::Curve {
+        curve: Curve::Line(_),
+        ..
+    } = edge.shape()
+    {
+        return Some(Hull::segment(
+            edge_point(body, g, 0.0)?,
+            edge_point(body, g, 1.0)?,
+        ));
+    }
+    Some(Hull::from(&Boxed::world(&edge.bounding_box()?)?))
+}
+
+/// The walls `column` carries on: each face across one of its feet from its face.
+fn walls_of(body: &Brep, column: &WallColumn) -> Vec<FaceId> {
+    let mut walls: Vec<FaceId> = Vec::new();
+    for &g in &column.feet {
+        for w in faces_of(body, g) {
+            if w != column.face && !walls.contains(&w) {
+                walls.push(w);
+            }
+        }
+    }
+    walls
+}
+
+/// Whether two carried walls are one cone: the same axis line, sense of material and radius
+/// at the ends of `a`'s span, within `tol` (t2's 1218zzDN: a cone split into two faces, one
+/// under each pick, is one wall carried on).
+fn one_cone(a: &Carried, b: &Carried, tol: f64) -> bool {
+    let ((oa, da), (ob, db)) = (a.axis(), b.axis());
+    // the axes' angle moving a point of `a`'s span by no more than `tol`
+    let far = a.span[0].abs().max(a.span[1].abs()).max(1.0);
+    if a.inside != b.inside || da.cross(db).length() > tol / far {
+        return false;
+    }
+    let off = ob - oa;
+    if (off - da * off.dot(da)).length() > tol {
+        return false;
+    }
+    a.span.iter().all(|&h| {
+        let at = oa + da * h;
+        (a.radius_at(h) - b.radius_at((at - ob).dot(db))).abs() <= tol
+    })
+}
+
+/// Whether columns `a` and `b` carry on one wall: a wall face of both, or one cone.
+fn one_wall(body: &Brep, a: &WallColumn, b: &WallColumn) -> bool {
+    let wb = walls_of(body, b);
+    if walls_of(body, a).iter().any(|w| wb.contains(w)) {
+        return true;
+    }
+    match (&a.carried, &b.carried) {
+        (Some(x), Some(y)) => one_cone(x, y, a.tolerance.max(b.tolerance)),
+        _ => false,
+    }
+}
+
+/// `solid` (within `at`) less the bands `others` that meet it: what a column gives back
+/// without another pick's cut (t2's 1218zzCP). `None`, the route not taken, where a band
+/// `protected` shares the part of `solid` an other band meets (the two cuts not told apart
+/// there: the two bands meet, and their world boxes and `at`'s share a part), or a Boolean
 /// refuses.
 ///
 /// # Errors
@@ -1611,20 +1790,33 @@ fn solid_box(b: &Extent3d, cx: &mut Cx<'_>) -> Result<Option<Brep>, InsertError>
 /// A spent budget or a stop.
 fn less_others(
     solid: Brep,
-    others: &[Extent3d],
-    protected: &[Extent3d],
+    at: &Boxed,
+    others: &[Boxed],
+    protected: &[Boxed],
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
-    let Some(at) = solid.bounding_box() else {
+    let (Some(at_box), at_hull) = (at.extent(), Hull::from(at)) else {
         return Ok(None);
     };
     let mut out = solid;
-    for q in others.iter().filter(|q| overlap(&[**q, at], tol)) {
-        if protected.iter().any(|p| overlap(&[*p, *q, at], tol)) {
-            return Ok(None);
+    for q in others {
+        let qh = Hull::from(q);
+        if !qh.meets(&at_hull, -tol) {
+            continue;
         }
-        let Some(other) = solid_box(q, cx)? else {
+        let Some(qb) = q.extent() else {
+            return Ok(None);
+        };
+        for p in protected {
+            let Some(pb) = p.extent() else {
+                return Ok(None);
+            };
+            if Hull::from(p).meets(&qh, -tol) && overlap(&[pb, qb, at_box], tol) {
+                return Ok(None);
+            }
+        }
+        let Some(other) = q.solid(cx)? else {
             return Ok(None);
         };
         let Some(cut) = op(&out, &other, BooleanOp::Subtract, cx)? else {
@@ -1786,8 +1978,9 @@ pub(crate) fn blend_into_walls(
             return Ok(None);
         }
     }
-    // each pick's band: its edge's box grown by how far its cut reaches, which holds its cut
-    // (t2's 1218zzCP: a column must not give back what another pick's cut takes)
+    // each pick's band: its edge's box (in the edge's own frame where it is straight between
+    // planes, t2's 1218zzDN) grown by how far its cut reaches, which holds its cut (t2's
+    // 1218zzCP: a column must not give back what another pick's cut takes)
     let tolerance = columns.iter().map(|c| c.tolerance).fold(0.0_f64, f64::max);
     let mut bands = Vec::with_capacity(each.len());
     let mut sections = Vec::with_capacity(each.len());
@@ -1797,14 +1990,10 @@ pub(crate) fn blend_into_walls(
         };
         let section = section_of(body, p, ask, cx)?;
         let reach = cut_reach(p, section.as_ref());
-        sections.push(section);
-        let Some(band) = body
-            .edge(p.edge)
-            .and_then(scx_brep::Edge::bounding_box)
-            .and_then(|b| b.expanded(reach + tolerance))
-        else {
+        let Some(band) = band_of(body, p, section.as_ref(), reach + tolerance) else {
             return Ok(None);
         };
+        sections.push(section);
         bands.push(band);
     }
     let mut mids = Vec::with_capacity(picked.len());
@@ -1814,42 +2003,57 @@ pub(crate) fn blend_into_walls(
         };
         mids.push(m);
     }
+    // each pick's own columns: those on a face of its edge whose feet its band meets, its
+    // contact line on that face running into the wall standing there (t2's 1218zzDN: the
+    // pick, the foot and the wall, never any box that meets a wall's or a foot's)
+    let mut foot_hulls = Vec::with_capacity(columns.len());
+    for column in &columns {
+        let mut feet = Vec::with_capacity(column.feet.len());
+        for &g in &column.feet {
+            let Some(h) = foot_hull(body, g) else {
+                return Ok(None);
+            };
+            feet.push(h);
+        }
+        foot_hulls.push(feet);
+    }
+    let stops_on: Vec<Vec<usize>> = each
+        .iter()
+        .zip(&bands)
+        .map(|(p, band)| {
+            let faces = faces_of(body, p.edge);
+            let hull = Hull::from(band);
+            columns
+                .iter()
+                .zip(&foot_hulls)
+                .enumerate()
+                .filter(|(_, (c, feet))| {
+                    faces.contains(&c.face) && feet.iter().any(|f| hull.meets(f, tolerance))
+                })
+                .map(|(i, _)| i)
+                .collect()
+        })
+        .collect();
     // the part without the walls' solids: each column's box below the face cut away; and
     // what the part has within each box below and each column above the face, given back
     let mut without = body.clone();
     let mut cuts: Option<Changes> = None;
     let mut back = Vec::with_capacity(2 * columns.len());
     let mut aboves = Vec::with_capacity(columns.len());
-    // every planned foot: a pick whose band holds one is stopped on a wall itself
-    let mut all_feet = Vec::new();
-    for column in &columns {
-        for &g in &column.feet {
-            let Some(b) = body.edge(g).and_then(scx_brep::Edge::bounding_box) else {
-                return Ok(None);
-            };
-            all_feet.push(b);
-        }
-    }
-    for column in &columns {
-        // the picks this column's walls protect, whose bands hold an edge of a wall it
-        // carries on (a foot of it, on this face or another: a pocket's floor under every
-        // side's rim) or a foot of any column (a pick stopped on a wall itself: the key's
-        // other edge on the cone's other face), and the others (t2's 1218zzCP): another
-        // pick's cut in the box below would be given back uncut, so that is refused; in the
-        // column above, and in a wall carried on as its own solid, it is carried through,
-        // the return cut by the other band, unless a protected band shares that part of it
-        let Some(feet) = wall_edges(body, column) else {
-            return Ok(None);
-        };
-        let holds: Vec<bool> = bands
+    for ((ci, column), column_feet) in columns.iter().enumerate().zip(&foot_hulls) {
+        // columns carrying on this one's wall (a pocket's floor under each side's rim, a cone
+        // split into a face under each pick): a pick stopped on one is stopped on this wall
+        let one: Vec<bool> = columns.iter().map(|b| one_wall(body, b, column)).collect();
+        // the picks this column's wall protects, stopped on it or on a column carrying on the
+        // same wall, and the others (t2's 1218zzCP, 1218zzDN): another pick's cut in the box
+        // below would be given back uncut, so that is refused; in the column above, and in a
+        // wall carried on as its own solid, it is carried through, the return cut by the
+        // other band, unless a protected band shares that part of it
+        let holds: Vec<bool> = stops_on
             .iter()
-            .map(|b| {
-                feet.iter()
-                    .chain(&all_feet)
-                    .any(|f| !b.are_disjoint(f, tolerance))
-            })
+            .map(|on| on.iter().any(|&j| j == ci || one.get(j) == Some(&true)))
             .collect();
-        let pick = |want: bool| -> Vec<Extent3d> {
+        let pick = |want: bool| -> Vec<Boxed> {
             bands
                 .iter()
                 .zip(&holds)
@@ -1866,16 +2070,12 @@ pub(crate) fn blend_into_walls(
         if let Some(c) = column.carried {
             // each cut whose band holds the column's foot, on a straight edge, read against
             // the column; a cut on any other edge is held by the band box alone
-            let mut own = Vec::with_capacity(column.feet.len());
-            for &g in &column.feet {
-                let Some(b) = body.edge(g).and_then(scx_brep::Edge::bounding_box) else {
-                    return Ok(None);
-                };
-                own.push(b);
-            }
             let at_foot: Vec<bool> = bands
                 .iter()
-                .map(|b| own.iter().any(|f| !b.are_disjoint(f, tolerance)))
+                .map(|b| {
+                    let hull = Hull::from(b);
+                    column_feet.iter().any(|f| hull.meets(f, tolerance))
+                })
                 .collect();
             if sections.iter().zip(&at_foot).any(|(sec, h)| {
                 *h && sec
@@ -1890,7 +2090,12 @@ pub(crate) fn blend_into_walls(
             let Gave::Kept(solid) = solid else {
                 return Ok(None);
             };
-            let Some(solid) = less_others(solid, &others, &protected, tolerance, cx)? else {
+            let Some(at) =
+                Boxed::of_outline(&column.frame, &column.outer, [-column.above, column.below])
+            else {
+                return Ok(None);
+            };
+            let Some(solid) = less_others(solid, &at, &others, &protected, tolerance, cx)? else {
                 return Ok(None);
             };
             if solid.faces().len() == 0 {
@@ -1918,10 +2123,16 @@ pub(crate) fn blend_into_walls(
         else {
             return Ok(None);
         };
-        let Some(boxed_box) = boxed.bounding_box() else {
+        let Some(under) =
+            Boxed::of_outline(&column.frame, &column.below_outline, [0.0, column.below])
+        else {
             return Ok(None);
         };
-        if others.iter().any(|q| overlap(&[*q, boxed_box], tolerance)) {
+        let under = Hull::from(&under);
+        if others
+            .iter()
+            .any(|q| Hull::from(q).meets(&under, -tolerance))
+        {
             return Ok(None);
         }
         // what the part has in the box below, given back after the blend: a refused
@@ -1950,7 +2161,12 @@ pub(crate) fn blend_into_walls(
         // is not given back: the blend cuts under the wall's foot, the wall standing whole
         // over it (row PF5612, Brett D69; PF5590's prototype)
         if opts.wall_foot == WallFoot::Stop {
-            let Some(returned) = less_others(above.clone(), &others, &protected, tolerance, cx)?
+            let Some(at) = Boxed::of_outline(&column.frame, &column.outer, [-column.above, 0.0])
+            else {
+                return Ok(None);
+            };
+            let Some(returned) =
+                less_others(above.clone(), &at, &others, &protected, tolerance, cx)?
             else {
                 return Ok(None);
             };
