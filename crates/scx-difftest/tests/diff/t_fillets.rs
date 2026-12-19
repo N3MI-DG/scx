@@ -4279,6 +4279,25 @@ fn blend_on(
         .map_err(|e| landed(&e).why())
 }
 
+/// Two pin-test chamfer pairs asked to mitre beside a far wall land as on their bodies on the NURBS twins (the mitre's clear gate read the far wall's surface kind and built the pair flush).
+#[test]
+fn saddle_mitres_beside_a_far_wall_hold_on_the_nurbs_twin() {
+    let keys = ["pt-0056cfff6f7efc83", "pt-3e02f0036037c067"];
+    let watch = crate::form_twin::Watch::new(crate::form_twin::CALL_LIMIT);
+    let cs: Vec<Call> = pt_calls()
+        .into_iter()
+        .filter(|c| keys.contains(&c.case.as_str()))
+        .collect();
+    assert_eq!(cs.len(), keys.len());
+    for c in &cs {
+        let o = open(&c.record).unwrap();
+        let run = |b: &[Brep], stop: &Stop| blend_on(c, &b[0], &o.index, stop);
+        let l =
+            crate::form_twin::judge(&c.case, std::slice::from_ref(&o.body), run, &watch).unwrap();
+        assert!(l.text.starts_with("held"), "{}: {}", c.case, l.text);
+    }
+}
+
 /// Every blend call of the rig's corpus, the pin's blend tests (`pt/`) and blend-track's
 /// stand-ins (`bt/`) rerun on the NURBS twin of its body (module `form_twin`). Open-corner
 /// calls (`blend_setback_open`, a sheet) are left out.
