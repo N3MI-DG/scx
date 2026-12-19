@@ -243,7 +243,13 @@ pub(super) fn build(
     } else {
         (*plane.z() - first.tangent.as_vec()).length()
     };
-    if !(oblique || (offset <= zone && tilt <= G1_TANGENTS)) {
+    // A profile tilted from the start under a twist or an end scale is carried from where
+    // it lies, keeping its lean, the laws turning and sizing it about the start's tangent
+    // (PF5849; the pin's `controlled_stations`, as `scx_paths`' skin carries it, PF3565).
+    let tilted = !oblique
+        && tilt > G1_TANGENTS
+        && super::tilted_by_laws(plane.z().as_vec(), first.tangent.as_vec(), shape);
+    if !(oblique || (offset <= zone && (tilt <= G1_TANGENTS || tilted))) {
         return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
     }
     // The laws hold at the stations (`placements`); the walls carry them between, so they
@@ -277,13 +283,25 @@ pub(super) fn build(
 
     // A parallel profile's sections lie in parallel planes the path crosses one way, so no
     // two meet; one square to the path turns about an arc's axis, which it must not reach.
+    // A tilted one's walls cross each section one way while its reach, leaned by the laws
+    // (`law_lean`, which also refuses a twist or a scale that folds them on a line), keeps
+    // off every arc's axis, as the skin's bend rule reads it (PF3565).
     let outer = profile.outer();
-    clear_of_axes(
-        path,
-        &Reach::of(shape, outer, &lift, (at, placed), zone),
-        !(parallel || oblique),
-        zone,
-    )?;
+    let reach = if tilted {
+        let r = farthest(outer) + offset;
+        let lean = super::law_lean(
+            plane.z().as_vec(),
+            first.tangent.as_vec(),
+            shape,
+            r,
+            path.length(),
+            spin(path, shape, res)?,
+        )?;
+        Reach::Every(r * lean)
+    } else {
+        Reach::of(shape, outer, &lift, (at, placed), zone)
+    };
+    clear_of_axes(path, &reach, !(parallel || oblique), zone)?;
 
     // A path of lines along one line (every joint on the start's line, within the zone):
     // a whole circle centred on it keeps its wall exactly (`Round`, KC-4).
@@ -305,7 +323,7 @@ pub(super) fn build(
         x,
         y,
         with,
-        on_line: straight && pinched.is_none() && !(parallel || oblique || back),
+        on_line: straight && pinched.is_none() && !(parallel || oblique || back || tilted),
         zone,
         shape,
         joins: &joins,
@@ -400,18 +418,32 @@ pub(super) fn build(
     // it, for a parallel profile drawn facing back, whose loops are counter-clockwise seen
     // from there).
     let way = match carry {
-        _ if oblique && with => -plane.z().as_vec(),
-        _ if oblique => plane.z().as_vec(),
+        _ if (oblique || tilted) && with => -plane.z().as_vec(),
+        _ if oblique || tilted => plane.z().as_vec(),
         Carry::Parallel { .. } if with => -plane.z().as_vec(),
         Carry::Parallel { .. } => plane.z().as_vec(),
         _ => first.tangent.as_vec(),
     };
-    // an oblique profile's caps lie in its own plane, carried
-    let cap_at = if oblique { plane.origin() } else { first.at };
+    // an oblique or tilted profile's caps lie in its own plane, carried
+    let cap_at = if oblique || tilted {
+        plane.origin()
+    } else {
+        first.at
+    };
     let start_frame =
         Frame::new(cap_at, way * -1.0, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let end_frame = Frame::new(end.place(cap_at), end.apply(way), end.apply(x))
-        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    // The end cap's normal is that of the placed plane, `m x . m y` turned the placed way's
+    // way: the placement is not rigid under an end scale, so it does not carry the normal of a
+    // tilted plane to the placed plane's (PF5849).
+    let (ex, ey) = (end.apply(x), end.apply(y));
+    let normal = ex.cross(ey);
+    let normal = if normal.dot(end.apply(way)) < 0.0 {
+        -normal
+    } else {
+        normal
+    };
+    let end_frame =
+        Frame::new(end.place(cap_at), normal, ex).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
     let [start, end_cap] = caps(
         &mut asm,
         [start_frame, end_frame],
@@ -2026,6 +2058,47 @@ pub(super) fn carry(
             Carry::Upright { along }
         }
     })
+}
+
+/// How fast `shape`'s frame spins about `path`'s tangent past the rotation-minimising one
+/// ([`super::frame_spin`]): none but for a direction kept upright, whose bound reads the
+/// largest `|a . T|` over every piece in closed form ([`PathMotion::tangent_along`]) and the
+/// largest curvature of a piece (an arc's `1 / rho`, a helix's `rho / (rho^2 + h^2)`, `h` its
+/// rise a radian).
+///
+/// # Errors
+///
+/// A [`Defect`] when the probe motion is not made.
+fn spin(path: &Path, shape: &Shape, res: Resolution) -> Result<f64, MakeError> {
+    let Orientation::Direction { along, .. } = shape.orientation else {
+        return Ok(0.0);
+    };
+    let probe =
+        PathMotion::new(path.clone(), shape.twist, shape.end_scale, res).map_err(procedural)?;
+    let [(lo, _), (hi, _)] = probe.tangent_along(along.as_vec());
+    let most = (-lo).max(hi);
+    let kappa = path.joints().fold(0.0_f64, |most, (piece, _, _)| {
+        let (centre, axis, start, h) = match *piece {
+            Piece::Line { .. } => return most,
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                ..
+            } => (centre, axis, start, 0.0),
+            Piece::Helix {
+                centre,
+                axis,
+                start,
+                angle,
+                rise,
+            } => (centre, axis, start, rise / angle),
+        };
+        let d = start - centre;
+        let rho = (d - axis.as_vec() * axis.as_vec().dot(d)).length();
+        most.max(rho / (rho * rho + h * h))
+    });
+    Ok(super::frame_spin(most, kappa))
 }
 
 /// How far a profile standing square to the path reaches towards an arc piece's axis
