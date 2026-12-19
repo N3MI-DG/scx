@@ -1164,6 +1164,8 @@ fn a_stations_sides_inside_a_span_stop_at_a_knot_within_the_on_knot_margin() {
     let cases = [
         (1000.0, 1.0 / 1024.0, 5.0e5, [0.25, 0.75]),
         (2000.0, 1.0 / 256.0, 1.0e6, [0.125, 0.875]),
+        // t2 1218zzDE: eight units in the last place of `u` from the nearer knot (`2^-30`)
+        (1023.0, 1.0 / 1024.0, 524_288.0, [1.0 / 1_048_576.0, 1.0 - 1.0 / 1_048_576.0]),
     ];
     for (origin, d, shift, qs) in cases {
         let spine = Curve::Line(
@@ -1267,3 +1269,4 @@ fn a_stations_sides_stop_at_a_quadratic_supports_simple_knots() {
         }
     }
 }
+

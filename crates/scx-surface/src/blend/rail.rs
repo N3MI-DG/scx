@@ -1529,16 +1529,21 @@ impl Blend {
         let [p, q] = f.uv;
         let x = [p.x, p.y, q.x, q.y];
         let at = f.uv;
-        // the creases the feet stand on though off their knots: those the solve, accurate to
-        // its residual or the feet's rounding in model space, does not tell the feet from
-        let scale = f
-            .feet
-            .iter()
-            .flat_map(|p| [p.x, p.y, p.z])
-            .fold(1.0_f64, |m, c| m.max(c.abs()));
-        let on = breaks::standing(self, x, f.residual.max(4.0 * f64::EPSILON * scale));
+        // a crease within the pin's margin of a foot is a distinct line, bounding the steps,
+        // only where the exact feet's enclosure leaves it out; else that side is unresolved
+        let untold = if breaks::near_a_crease(self, x) {
+            breaks::untold(self, x, station::feet_enclosed(self, t, x))
+        } else {
+            None
+        };
         let d = SAMPLED_STEP * (1.0 + t.abs());
         let side = |s: f64| -> Result<[f64; 4], StationError> {
+            if let Some((_, _, support)) = untold {
+                return Err(StationError::SideOffPiece {
+                    t,
+                    support: Some(support),
+                });
+            }
             // within the spine's piece beside `t`: a quarter of the way to a turning knot
             let mut h = self
                 .turning_knot_between(t, t + 2.0 * s * d)
@@ -1552,7 +1557,7 @@ impl Blend {
             // within the supports' pieces: where the feet run on at the nearer step's rate
             // meet a crease within two steps, the farther step lands halfway to it
             let ahead: [f64; 4] = core::array::from_fn(|i| 2.0 * at4(n, i) - at4(x, i));
-            if let Some((share, support)) = breaks::crease_between(self, x, ahead, on) {
+            if let Some((share, support)) = breaks::crease_between(self, x, ahead) {
                 h *= 0.5 * share;
                 tn = t + s * h;
                 if tn == t {
@@ -1563,7 +1568,7 @@ impl Blend {
                 }
                 n = near(tn, at)?;
             }
-            if let Some((_, support)) = breaks::crease_between(self, x, n, on) {
+            if let Some((_, support)) = breaks::crease_between(self, x, n) {
                 return Err(StationError::SideOffPiece {
                     t,
                     support: Some(support),
@@ -1577,7 +1582,7 @@ impl Blend {
             // [`breaks::one_sided`])
             let far = near(tf, at)
                 .ok()
-                .filter(|f| h2 != h1 && breaks::crease_between(self, x, *f, on).is_none());
+                .filter(|f| h2 != h1 && breaks::crease_between(self, x, *f).is_none());
             Ok(core::array::from_fn(|i| {
                 let x0 = at4(x, i);
                 let d1 = at4(n, i) - x0;
