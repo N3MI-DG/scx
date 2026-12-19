@@ -564,7 +564,7 @@ fn wedge_read(
         let second =
             (q1.tangent.cross(q2.normal) * q2.bend + q1.normal.cross(q2.tangent) * q1.bend).dot(d);
         let u2 = (q1.largest + q2.largest) * (2.0 * (q1.err + q2.err) + 16.0 * f64::EPSILON);
-        if !(second.abs() > u2) {
+        if second.abs().partial_cmp(&u2) != Some(std::cmp::Ordering::Greater) {
             return None;
         }
         let from = approaching(blend, t, uv, ask[0] + ask[1])?;
@@ -613,13 +613,13 @@ fn unit(v: Vec3) -> Option<Vec3> {
 /// The surface a section of support `s` leaves the spine's point on ([`first_leg`]: a lead's
 /// face, the earliest of a chain, or `s` itself), the far end of that leg (the seam's point or
 /// the foot at `uv`) and a seed on the surface near the spine's point.
-fn first_leg_of<'a>(
-    s: &'a super::Support,
+fn first_leg_of(
+    s: &super::Support,
     t: f64,
     c: Vec3,
     d: Vec3,
     uv: Point2,
-) -> Option<(&'a Surface, Vec3, Point2)> {
+) -> Option<(&Surface, Vec3, Point2)> {
     match s.lead().filter(|lead| lead.holds(t)) {
         None => Some((s.surface(), s.surface().jet::<0>(uv, ABOVE).get(0, 0)?, uv)),
         Some(lead) => first_leg(lead, s.surface(), t, c, d, uv),
