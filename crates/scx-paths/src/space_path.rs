@@ -448,7 +448,7 @@ fn split_at(c: &[H], x: f64) -> (Vec<H>, Vec<H>) {
     (before, after)
 }
 
-/// A 3D path segment: a line, an arc about an axis, or a free-form span.
+/// A 3D path segment: a line, an arc about an axis, a helix, or a free-form span.
 #[allow(clippy::large_enum_variant)] // a plain `Copy` value, as the pin's; boxing would cost a copy a span
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PathSeg {
@@ -470,6 +470,21 @@ pub enum PathSeg {
         /// The turn, signed.
         angle: f64,
     },
+    /// A helix: as an arc, turning `angle` about `axis` (right hand) from `a`, rising `rise`
+    /// along the unit axis per radian turned (the sign of `angle` with it: the rise is
+    /// `rise * angle` in all). Its frames are closed forms (`scx_make::Piece::Helix`).
+    Helix {
+        /// Start.
+        a: Point3,
+        /// A point of the axis.
+        centre: Point3,
+        /// The axis (not necessarily unit).
+        axis: Vec3,
+        /// The turn, signed.
+        angle: f64,
+        /// The rise along the unit axis per radian turned.
+        rise: f64,
+    },
     /// A rational Bezier span of a drawn spline or of an edge's curve.
     Bezier(SpaceBezier),
 }
@@ -481,12 +496,30 @@ fn rotate_about(v: Point3, centre: Point3, k: Vec3, angle: f64) -> Point3 {
     centre + (x * c + k.cross(x) * s + k * (k.dot(x) * (1.0 - c)))
 }
 
+/// A helix's point turned `phi` from its start `a` about the unit `k` through `centre` and
+/// risen `rise * phi` along it, and its radial vector there (from the axis, square to it).
+fn helix_point(a: Point3, centre: Point3, k: Vec3, rise: f64, phi: f64) -> (Point3, Vec3) {
+    let p = rotate_about(a, centre, k, phi) + k * (rise * phi);
+    let d = p - centre;
+    (p, d - k * k.dot(d))
+}
+
+/// A helix's unit direction of travel where its radial vector is `radial`: the turn's
+/// derivative `k x radial + k rise`, against it where the turn is negative.
+fn helix_tangent(k: Vec3, radial: Vec3, rise: f64, angle: f64) -> Option<Vec3> {
+    Some(
+        ((k.cross(radial) + k * rise) * angle.signum())
+            .normalized()?
+            .as_vec(),
+    )
+}
+
 impl PathSeg {
     /// Where the segment starts.
     #[must_use]
     pub fn start(&self) -> Point3 {
         match *self {
-            Self::Line { a, .. } | Self::Arc { a, .. } => a,
+            Self::Line { a, .. } | Self::Arc { a, .. } | Self::Helix { a, .. } => a,
             Self::Bezier(b) => b.start(),
         }
     }
@@ -504,6 +537,15 @@ impl PathSeg {
             } => axis
                 .normalized()
                 .map_or(a, |k| rotate_about(a, centre, k.as_vec(), angle)),
+            Self::Helix {
+                a,
+                centre,
+                axis,
+                angle,
+                rise,
+            } => axis
+                .normalized()
+                .map_or(a, |k| helix_point(a, centre, k.as_vec(), rise, angle).0),
             Self::Bezier(b) => b.end(),
         }
     }
@@ -529,6 +571,21 @@ impl PathSeg {
                     k.cross(end - centre).normalized()?.as_vec(),
                 ))
             }
+            Self::Helix {
+                a,
+                centre,
+                axis,
+                angle,
+                rise,
+            } => {
+                let k = axis.normalized()?.as_vec();
+                let (_, r0) = helix_point(a, centre, k, rise, 0.0);
+                let (_, r1) = helix_point(a, centre, k, rise, angle);
+                Some((
+                    helix_tangent(k, r0, rise, angle)?,
+                    helix_tangent(k, r1, rise, angle)?,
+                ))
+            }
             Self::Bezier(b) => Some((
                 b.derivative(0.0)?.normalized()?.as_vec(),
                 b.derivative(1.0)?.normalized()?.as_vec(),
@@ -551,6 +608,23 @@ impl PathSeg {
                 let k = (to(a), to(self.end()));
                 (k.0.is_finite() && k.1.is_finite()).then_some(k)
             }
+            // A helix of radius r rising c per radian bends by r / (r^2 + c^2), toward its
+            // axis, square to it.
+            Self::Helix {
+                a,
+                centre,
+                axis,
+                angle,
+                rise,
+            } => {
+                let k = axis.normalized()?.as_vec();
+                let to = |phi: f64| {
+                    let (_, r) = helix_point(a, centre, k, rise, phi);
+                    r * (-1.0 / (r.dot(r) + rise * rise))
+                };
+                let k = (to(0.0), to(angle));
+                (k.0.is_finite() && k.1.is_finite()).then_some(k)
+            }
             Self::Bezier(b) => Some((b.curvature(0.0)?, b.curvature(1.0)?)),
         }
     }
@@ -564,6 +638,17 @@ impl PathSeg {
             Self::Arc {
                 a, centre, angle, ..
             } => a.distance(centre) * angle.abs(),
+            Self::Helix {
+                a,
+                centre,
+                axis,
+                angle,
+                rise,
+            } => {
+                let k = axis.normalized()?.as_vec();
+                let (_, r) = helix_point(a, centre, k, rise, 0.0);
+                angle.abs() * fmath::hypot(r.length(), rise)
+            }
             Self::Bezier(b) => b.length()?,
         };
         l.is_finite().then_some(l)
@@ -591,6 +676,18 @@ impl PathSeg {
                         .as_vec(),
                 ))
             }
+            // a helix runs at one speed: the fraction of its length is that of its turn
+            Self::Helix {
+                a,
+                centre,
+                axis,
+                angle,
+                rise,
+            } => {
+                let k = axis.normalized()?.as_vec();
+                let (p, r) = helix_point(a, centre, k, rise, angle * f);
+                Some((p, helix_tangent(k, r, rise, angle)?))
+            }
             Self::Bezier(b) => b.along(f),
         }
     }
@@ -602,7 +699,7 @@ impl PathSeg {
     pub fn arc_table(&self) -> Option<ArcTable> {
         match self {
             Self::Bezier(b) => b.arc_table(),
-            Self::Line { .. } | Self::Arc { .. } => None,
+            Self::Line { .. } | Self::Arc { .. } | Self::Helix { .. } => None,
         }
     }
 
@@ -632,6 +729,21 @@ impl PathSeg {
                 axis: axis * -1.0,
                 angle,
             },
+            // the same screw run back: about the reversed axis, its rise along it the same
+            // (a helix keeps its hand either way round)
+            Self::Helix {
+                centre,
+                axis,
+                angle,
+                rise,
+                ..
+            } => Self::Helix {
+                a: self.end(),
+                centre,
+                axis: axis * -1.0,
+                angle,
+                rise,
+            },
             Self::Bezier(b) => Self::Bezier(b.reversed()),
         }
     }
@@ -660,6 +772,19 @@ impl PathSeg {
                 axis: vector(axis),
                 angle,
             },
+            Self::Helix {
+                a,
+                centre,
+                axis,
+                angle,
+                rise,
+            } => Self::Helix {
+                a: point(a),
+                centre: point(centre),
+                axis: vector(axis),
+                angle,
+                rise,
+            },
             Self::Bezier(b) => Self::Bezier(b.mapped(point)?),
         })
     }
@@ -685,6 +810,25 @@ impl PathSeg {
                 let n = ((angle.abs() / step).ceil() as usize).clamp(1, 4096);
                 (1..=n)
                     .map(|i| rotate_about(a, centre, k, angle * i as f64 / n as f64))
+                    .collect()
+            }
+            // A chord of a helix leaves it by the sag of its turn on the radius (the rise is
+            // linear in the turn): the arc's step.
+            Self::Helix {
+                a,
+                centre,
+                axis,
+                angle,
+                rise,
+            } => {
+                let Some(k) = axis.normalized().map(UnitVec3::as_vec) else {
+                    return vec![self.end()];
+                };
+                let r = helix_point(a, centre, k, rise, 0.0).1.length().max(1e-12);
+                let step = 2.0 * fmath::acos((1.0 - tol / r).clamp(-1.0, 1.0)).max(1e-3);
+                let n = ((angle.abs() / step).ceil() as usize).clamp(1, 4096);
+                (1..=n)
+                    .map(|i| helix_point(a, centre, k, rise, angle * i as f64 / n as f64).0)
                     .collect()
             }
             Self::Bezier(b) => b.polyline(tol),
