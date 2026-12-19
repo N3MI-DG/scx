@@ -55,6 +55,7 @@ mod loft_cut_rejoined;
 mod loft_dome;
 mod loft_ends;
 mod loft_facing;
+mod loft_far_section;
 mod loft_flat;
 mod loft_flat_walls;
 mod loft_g1;

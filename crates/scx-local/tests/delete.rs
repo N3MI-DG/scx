@@ -1512,6 +1512,197 @@ fn a_hole_beside_a_round_deleted_closes_whatever_its_seam() {
     }
 }
 
+/// Row PF5621 (t2's ball exit, 1218zz92): a plate (x 0 to 200, y 34 to 46, z -60 to 85) with a
+/// window over z 25 and a lower window (x 40 to 60, z -24.1 to 0) whose ceiling is the ball of
+/// radius 20 about (45.54, 40, 12), and a bore of radius 3.4 (its seam 0.6131 rad off x) from
+/// the window's floor down into the ball's air, all moved by `turn` when given. Deleting the
+/// bore's wall heals the floor and the ball over it: it adds, over the bore's disc, the plate
+/// from the ball `12 - sqrt(400 - rho^2)` up to the floor at 25,
+/// `13 pi 3.4^2 + (2 pi / 3) (400^(3/2) - (400 - 3.4^2)^(3/2))` (1193.181431524131), however
+/// the body is turned.
+fn ball_exit_bore_deleted(turn: Option<&scx_num::math::Affine>) {
+    let (body, walls) = ball_exit_bore(turn, &[]);
+    healed_by_plug(&body, &walls);
+}
+
+/// The plug [`ball_exit_bore_deleted`] adds, in closed form.
+const BALL_EXIT_PLUG: f64 = 1193.181431524131;
+
+/// Deletes `walls` (the bore's) from `body` and holds what it adds to [`BALL_EXIT_PLUG`], in
+/// closed form, as well as the check, the classification and a second run's bytes.
+fn healed_by_plug(body: &Brep, walls: &[FaceId]) {
+    let (pi, r2) = (std::f64::consts::PI, 3.4_f64 * 3.4);
+    let plug = 13.0 * pi * r2 + 2.0 * pi / 3.0 * (8000.0 - (400.0 - r2) * (400.0 - r2).sqrt());
+    close(plug, BALL_EXIT_PLUG);
+    let done = healed(body, walls, vol(body) + plug);
+    close(vol(&done.body) - vol(body), plug);
+}
+
+/// A block `size` cut from `at`, turned about z by the bore's seam turn, 0.6131 rad (t2's
+/// pockets, 1218zzB0).
+fn seam_turned_block(at: [f64; 3], size: [f64; 3]) -> Brep {
+    let t = 0.6131_f64;
+    let f = Frame::new(
+        Point3::new(at[0], at[1], at[2]),
+        Vec3::Z,
+        Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.0),
+    )
+    .unwrap();
+    scx_make::block(&f, size.map(mm), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// t2's pocket `i` (1218zzB0): a [`seam_turned_block`] 2 by 2 by 4 at (120 + 10 i, 39, 82),
+/// cutting 3 into the plate's top at z 85 at its far end, some 70 from the bore.
+fn far_pocket(i: u8) -> Brep {
+    seam_turned_block([120.0 + 10.0 * f64::from(i), 39.0, 82.0], [2.0, 2.0, 4.0])
+}
+
+/// The body of [`ball_exit_bore_deleted`] with `cuts` taken from it after the bore, moved by
+/// `turn` when given, and the bore's walls.
+fn ball_exit_bore(turn: Option<&scx_num::math::Affine>, cuts: &[Brep]) -> (Brep, Vec<FaceId>) {
+    let h = 24.1;
+    let plate = block_at([0.0, 34.0, -60.0], [200.0, 12.0, 145.0]);
+    let upper = combine(
+        &plate,
+        &block_at([40.0, -1.0, 25.0], [130.0, 82.0, 40.0]),
+        BooleanOp::Subtract,
+    );
+    let ball = with_cx(|cx| {
+        // its poles along x, off the bore
+        let f = Frame::new(Point3::new(45.54, 40.0, 12.0), Vec3::X, Vec3::Z).unwrap();
+        scx_make::sphere(&f, mm(20.0), cx).unwrap().body
+    });
+    let window = combine(
+        &block_at([40.0, 33.0, -h], [20.0, 14.0, h]),
+        &ball,
+        BooleanOp::Subtract,
+    );
+    let lower = combine(&upper, &window, BooleanOp::Subtract);
+    let seam = 0.6131_f64;
+    let f = Frame::new(
+        Point3::new(45.54, 40.0, 1.0 - h),
+        Vec3::Z,
+        Vec3::new(scx_num::fmath::cos(seam), scx_num::fmath::sin(seam), 0.0),
+    )
+    .unwrap();
+    let bore = scx_make::cylinder(&f, mm(3.4), mm(25.0 + h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let built = cuts
+        .iter()
+        .fold(combine(&lower, &bore, BooleanOp::Subtract), |b, c| {
+            combine(&b, c, BooleanOp::Subtract)
+        });
+    let body = turn.map_or_else(
+        || built.clone(),
+        |a| {
+            with_cx(|cx| {
+                let mut draft = built.edit();
+                draft.transform(a, cx.doc).unwrap();
+                draft.finish(cx.doc).unwrap().0
+            })
+        },
+    );
+    let walls: Vec<FaceId> = body
+        .faces()
+        .filter(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 3.4).abs() < 1e-9),
+        )
+        .map(scx_brep::Face::id)
+        .collect();
+    assert!(!walls.is_empty());
+    (body, walls)
+}
+
+/// Row PF5621: [`ball_exit_bore_deleted`] as built, turned `pi/4` about world x (t2's turn,
+/// which refused `PatchIntersectsFace` on the plate's face when the reach was held in the
+/// bore's own seam frame) and 0.7 about the generic axis (1, 2, 3) through (10, -20, 30).
+#[test]
+fn a_bore_into_a_ball_deleted_closes_however_the_plate_is_turned() {
+    ball_exit_bore_deleted(None);
+    for a in [
+        scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::X, std::f64::consts::FRAC_PI_4),
+        scx_num::math::Affine::rotation(
+            Point3::new(10.0, -20.0, 30.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            0.7,
+        ),
+    ] {
+        ball_exit_bore_deleted(Some(&a.unwrap()));
+    }
+}
+
+/// The two rigid motions of the PF5621 tests: `pi/4` about world x, and 0.7 about the generic
+/// axis (1, 2, 3) through (10, -20, 30).
+fn pf5621_turns() -> [scx_num::math::Affine; 2] {
+    [
+        scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::X, std::f64::consts::FRAC_PI_4)
+            .unwrap(),
+        scx_num::math::Affine::rotation(
+            Point3::new(10.0, -20.0, 30.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            0.7,
+        )
+        .unwrap(),
+    ]
+}
+
+/// Row PF5621 (t2, 1218zzB0): [`ball_exit_bore_deleted`] with one to five [`far_pocket`]s
+/// turned as the bore's seam, cut into the plate's top some 70 from the bore, as built and
+/// turned. Counted over the whole body, three or more pockets' faces (12 against the plate's
+/// 8) outvoted the plate and held the reach in the seam's frame, which refused
+/// `PatchIntersectsFace` on the plate's face; two (8 against 8) is a tie. The frame is read
+/// from the faces nearest the bore (the window's walls and the plate's sides, two edges away),
+/// so the pockets never turn it: every count adds the plug, 1193.181431524131.
+#[test]
+fn a_bore_into_a_ball_deleted_closes_beside_far_turned_pockets() {
+    let turns = pf5621_turns();
+    for k in 1..=5_u8 {
+        let pockets: Vec<Brep> = (0..k).map(far_pocket).collect();
+        for turn in [None, Some(&turns[0]), Some(&turns[1])] {
+            let (body, walls) = ball_exit_bore(turn, &pockets);
+            healed_by_plug(&body, &walls);
+        }
+    }
+}
+
+/// Row PF5621: the block of [`a_hole_beside_a_round_deleted_closes_whatever_its_seam`], its hole's
+/// seam turned 35 degrees, moved rigidly (`pi/4` about world x, and 0.7 about the generic axis
+/// (1, 2, 3) through (10, -20, 30)). A rigid motion changes nothing the deletion reads: the
+/// hole closes to the block with the round, `8000 - (9 - 9 pi / 4) 20`, as it does unturned.
+/// The heal's reach is held along the block's own faces; held in the hole's own frame (its seam
+/// 35 degrees off the block's) the round's box reached the patch.
+#[test]
+fn a_hole_beside_a_round_deleted_closes_however_the_block_is_turned() {
+    let round = (9.0 - std::f64::consts::PI * 9.0 / 4.0) * 20.0;
+    let (body, _) = holed_beside_a_round(f64::to_radians(35.0));
+    let turns = [
+        scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::X, std::f64::consts::FRAC_PI_4),
+        scx_num::math::Affine::rotation(
+            Point3::new(10.0, -20.0, 30.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            0.7,
+        ),
+    ];
+    for (i, a) in turns.iter().enumerate() {
+        let a = a.as_ref().unwrap();
+        let turned = with_cx(|cx| {
+            let mut draft = body.edit();
+            draft.transform(a, cx.doc).unwrap();
+            draft.finish(cx.doc).unwrap().0
+        });
+        let wall = turned
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 1.65).abs() < 1e-9))
+            .unwrap()
+            .id();
+        let done = healed(&turned, &[wall], 8000.0 - round);
+        assert_eq!(counts(&done.body), [7, 15, 10], "turn {i}");
+    }
+}
+
 #[test]
 fn a_window_under_its_plate_s_top_deleted_closes() {
     // PF1485 (rig ladder 011-part-shell #3): a window through a plate, its arch a cubic
@@ -1680,5 +1871,153 @@ fn a_tapered_slot_end_closes_at_its_walls_meeting_or_is_refused() {
             }
             Err(e) => assert!(matches!(e, LocalError::Refused(_)), "taper {taper}: {e:?}"),
         }
+    }
+}
+
+/// Row PF5621 (t2, 1218zzB0, the mixed-direction control): [`ball_exit_bore_deleted`] with one
+/// to four [`seam_turned_block`] pockets, 2 by 2 by 4, cut 3 into the window's floor at z 25,
+/// the carrier the bore opens in: from x 52 (some 6 from the bore's wall) and from x 120, as
+/// built and turned. The pockets' walls are as near the bore as the plate's (two edges
+/// away), so they meet the plate's walls in one layer; from two pockets on they outnumber
+/// them, and a count of faces held the reach in the seam's frame and refused
+/// `PatchIntersectsFace` on the plate's face. Weighed by their extent across the bore's axis
+/// the plate's walls keep the frame: every count adds the plug, 1193.181431524131.
+#[test]
+fn a_bore_into_a_ball_deleted_closes_beside_turned_pockets_in_its_floor() {
+    let turns = pf5621_turns();
+    for x0 in [52.0, 120.0] {
+        for k in 1..=4_u8 {
+            let pockets: Vec<Brep> = (0..k)
+                .map(|i| seam_turned_block([x0 + 10.0 * f64::from(i), 39.0, 22.0], [2.0, 2.0, 4.0]))
+                .collect();
+            for turn in [None, Some(&turns[0]), Some(&turns[1])] {
+                let (body, walls) = ball_exit_bore(turn, &pockets);
+                healed_by_plug(&body, &walls);
+            }
+        }
+    }
+}
+
+/// Row PF5621 (t2, 1218zzBB, the depth regression): [`ball_exit_bore_deleted`] with two
+/// [`seam_turned_block`] pockets 2 by 2 from x 120 and 130, from the floor at z 25 down `d` (the
+/// tool `d + 1` from `25 - d`), then two pockets 2 by 2 by 4 along the plate from x 80 and 90,
+/// cut 3 into the floor; as built and turned, at `d` 3 and 84 (1 above the plate's bottom at
+/// -60). The aligned pockets keep the plate's directions the most faces of the nearest layer
+/// (14 to 8), but at `d` 84 the turned pockets' walls are 85 deep: weighed by their 3D size
+/// they outweighed the plate (672.19 to 654.46), held the reach in the seam's frame and refused
+/// `PatchIntersectsFace` on the plate's face even as built. A turn about the bore's axis
+/// loosens a face's box only by its extent across the axis, which depth does not change:
+/// weighed so, the plate keeps the frame (464 to 16) and every case adds the plug,
+/// 1193.181431524131.
+#[test]
+fn a_bore_into_a_ball_deleted_closes_beside_deep_turned_pockets() {
+    let turns = pf5621_turns();
+    for d in [3.0, 84.0] {
+        let mut pockets: Vec<Brep> = [120.0, 130.0]
+            .iter()
+            .map(|&x| seam_turned_block([x, 39.0, 25.0 - d], [2.0, 2.0, d + 1.0]))
+            .collect();
+        pockets.extend(
+            [80.0, 90.0]
+                .iter()
+                .map(|&x| block_at([x, 39.0, 22.0], [2.0, 2.0, 4.0])),
+        );
+        for turn in [None, Some(&turns[0]), Some(&turns[1])] {
+            let (body, walls) = ball_exit_bore(turn, &pockets);
+            healed_by_plug(&body, &walls);
+        }
+    }
+}
+
+/// Row PF5621 (t2, 1218zzBB): [`ball_exit_bore_deleted`] with three [`seam_turned_block`]
+/// pockets 2 by 2 from x 120, 130 and 140, 84 deep from the floor at z 25 (the tool 85 from
+/// z -59), and no pocket along the plate; as built and turned. Their 12 walls in the nearest
+/// layer outnumber the plate's 8, so a count of faces held the reach in the seam's frame and
+/// refused; weighed by their extent across the bore's axis (2 each) the plate keeps the frame
+/// and every case adds the plug, 1193.181431524131.
+#[test]
+fn a_bore_into_a_ball_deleted_closes_beside_three_deep_turned_pockets() {
+    let turns = pf5621_turns();
+    let pockets: Vec<Brep> = [120.0, 130.0, 140.0]
+        .iter()
+        .map(|&x| seam_turned_block([x, 39.0, -59.0], [2.0, 2.0, 85.0]))
+        .collect();
+    for turn in [None, Some(&turns[0]), Some(&turns[1])] {
+        let (body, walls) = ball_exit_bore(turn, &pockets);
+        healed_by_plug(&body, &walls);
+    }
+}
+
+/// Row PF5621 (t2, 1218zzB0, the real interference control): a 10 cube with a cylinder boss
+/// of radius 2 and height 3 on its top, its seam turned 0.6131 rad from the cube's faces, as
+/// built and turned. Its wall and top deleted, the cube's top closes over the boss's foot:
+/// the cube back, 1000 (the boss's `12 pi` taken off). A cavity ball of radius 0.5 about
+/// (5.5, 5, 10), inside the boss and crossing the top's plane, is crossed by that closure:
+/// refused by name, `PatchIntersectsFace` on the cavity, in every frame. The frame the reach
+/// is held in (the cube's, from its walls) never lets a real crossing through.
+#[test]
+fn a_turned_boss_deleted_over_a_cavity_refuses_it_by_name() {
+    let turns = pf5621_turns();
+    let t = 0.6131_f64;
+    let f = Frame::new(
+        Point3::new(5.0, 5.0, 10.0),
+        Vec3::Z,
+        Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.0),
+    )
+    .unwrap();
+    let boss = scx_make::cylinder(&f, mm(2.0), mm(3.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let bossed = combine(&block_at([0.0; 3], [10.0; 3]), &boss, BooleanOp::Union);
+    let poles = Frame::new(Point3::new(5.5, 5.0, 10.0), Vec3::X, Vec3::Z).unwrap();
+    let ball = scx_make::sphere(&poles, mm(0.5), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let hollow = combine(&bossed, &ball, BooleanOp::Subtract);
+    for (i, turn) in [None, Some(&turns[0]), Some(&turns[1])]
+        .into_iter()
+        .enumerate()
+    {
+        let moved = |b: &Brep| {
+            turn.map_or_else(
+                || b.clone(),
+                |a| {
+                    with_cx(|cx| {
+                        let mut d = b.edit();
+                        d.transform(a, cx.doc).unwrap();
+                        d.finish(cx.doc).unwrap().0
+                    })
+                },
+            )
+        };
+        // the boss's wall and its top (the one plane bounded by one edge)
+        let gone = |b: &Brep| -> Vec<FaceId> {
+            b.faces()
+                .filter(|f| match f.surface() {
+                    Surface::Cylinder(c) => (c.radius().mm() - 2.0).abs() < 1e-9,
+                    Surface::Plane(_) => f.uses().count() == 1,
+                    _ => false,
+                })
+                .map(scx_brep::Face::id)
+                .collect()
+        };
+        let body = moved(&bossed);
+        let faces = gone(&body);
+        assert_eq!(faces.len(), 2, "turn {i}");
+        let done = healed(&body, &faces, 1000.0);
+        assert_eq!(counts(&done.body), [6, 12, 8], "turn {i}");
+        let body = moved(&hollow);
+        let faces = gone(&body);
+        assert_eq!(faces.len(), 2, "turn {i}");
+        let cavity = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        assert_eq!(
+            refusal(&body, &faces),
+            DeleteRefusal::PatchIntersectsFace { face: cavity },
+            "turn {i}"
+        );
     }
 }

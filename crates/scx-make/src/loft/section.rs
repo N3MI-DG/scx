@@ -70,7 +70,7 @@ use super::connect::{
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::folds;
 use super::free::Free;
-use super::pair::{Event, Mark, Marked, align_marked};
+use super::pair::{Event, Mark, Marked, about_start, align_marked};
 use super::rails::{Crossing, crossings};
 use super::runs::runs_on;
 use crate::sweep::rail::Rail;
@@ -468,23 +468,38 @@ fn on_circle(c: Point2, r: f64, angle: f64) -> Point2 {
     Point2::new(c.x + r * co, c.y + r * s)
 }
 
-/// The signed area of a loop and its centroid (by area; the mean of its starts with none).
+/// The signed area of a loop and its centroid (by area; the mean of its starts with none),
+/// summed about its first point when it lies far from the origin for its size ([`about_start`],
+/// the pin's `signed_area` and `centroid`, #30288).
 pub(super) fn area_centroid(pieces: &[Piece]) -> (f64, Point2) {
+    let length: f64 = pieces.iter().map(Piece::length).sum();
+    let o = about_start(
+        pieces.first().map_or(Vec2::ZERO, |p| p.start().to_vec()),
+        length,
+    );
+    let green = |p: &Piece| {
+        if o == Vec2::ZERO {
+            p.green()
+        } else {
+            p.shifted(-o).green()
+        }
+    };
     let (a2, mx, my) = pieces
         .iter()
-        .map(Piece::green)
+        .map(green)
         .fold((0.0, 0.0, 0.0), |s, g| (s.0 + g.0, s.1 + g.1, s.2 + g.2));
     let area = a2 / 2.0;
     // `mx` and `my` are twice the moments, as `a2` is twice the area.
     let c = Point2::new(mx / a2, my / a2);
     if area != 0.0 && c.x.is_finite() && c.y.is_finite() {
-        return (area, c);
+        return (area, c + o);
     }
     let n = pieces.len().max(1) as f64;
-    let (sx, sy) = pieces
-        .iter()
-        .fold((0.0, 0.0), |s, p| (s.0 + p.start().x, s.1 + p.start().y));
-    (area, Point2::new(sx / n, sy / n))
+    let (sx, sy) = pieces.iter().fold((0.0, 0.0), |s, p| {
+        let q = p.start() - o;
+        (s.0 + q.x, s.1 + q.y)
+    });
+    (area, Point2::new(sx / n, sy / n) + o)
 }
 
 /// A section placed: its plane's origin, the carried axes `a`, `s = n × a` and the shared
@@ -2236,4 +2251,55 @@ fn one_turn(along: &[f64]) -> Option<Vec<f64>> {
     }
     let (first, last) = (*out.first()?, *out.last()?);
     (last - first < TAU - MIN_SWEEP).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::vector2d::{Point2, Vec2};
+
+    use super::{Free, Piece, area_centroid};
+
+    /// The 20 x 10 rectangle capped by a conic of weight `w` from `(0, 0)` over `(10, 20)` to
+    /// `(20, 0)`, shifted by `by` (the pin's `conic_capped_rectangle`).
+    fn conic_capped_rectangle(w: f64, by: Vec2) -> Vec<Piece> {
+        let q = |x: f64, y: f64| Point2::new(x, y) + by;
+        let line = |a: Point2, b: Point2| Piece::Line { a, b };
+        let conic = Free::Rational {
+            a: q(0.0, 0.0),
+            apex: q(10.0, 20.0),
+            b: q(20.0, 0.0),
+            w,
+        };
+        vec![
+            Piece::free(conic, q(0.0, 0.0), q(20.0, 0.0)),
+            line(q(20.0, 0.0), q(20.0, -10.0)),
+            line(q(20.0, -10.0), q(0.0, -10.0)),
+            line(q(0.0, -10.0), q(0.0, 0.0)),
+        ]
+    }
+
+    /// A conic loop far from the origin keeps its area and centre (the pin's
+    /// `a_conic_loop_far_from_the_origin_keeps_its_area_centre`): the centre is the unshifted
+    /// one plus the shift to within 1e-6 (the shift's own rounding, about 1e6 * 2e-16 per
+    /// operation, with margin), and the area the unshifted one to within the same share.
+    #[test]
+    fn a_conic_loop_far_from_the_origin_keeps_its_area_and_centre() {
+        let (area, near) = area_centroid(&conic_capped_rectangle(999.0, Vec2::ZERO));
+        // The pin's centre of this loop, checked against its closed form in the pin.
+        assert!(
+            (near.x - 10.0).abs() < 1e-9 && (near.y - 0.833_273_297_235).abs() < 1e-9,
+            "centre {near:?}"
+        );
+        let shift = Vec2::new(1e6, 1e6);
+        let (far_area, far) = area_centroid(&conic_capped_rectangle(999.0, shift));
+        assert!(
+            (far - shift).distance(near) < 1e-6,
+            "centre {far:?}, expected {:?}",
+            near + shift
+        );
+        assert!(
+            (far_area - area).abs() < 1e-6 * area.abs(),
+            "{far_area} vs {area}"
+        );
+    }
 }
