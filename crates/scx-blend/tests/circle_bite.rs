@@ -27,7 +27,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -69,9 +69,14 @@ fn cylinder(x: f64, y: f64, r: f64) -> Brep {
 
 /// The disc less one bite `r 10` about each of `bites`.
 fn part(bites: &[[f64; 2]]) -> Brep {
+    part_of(bites, 10.0)
+}
+
+/// The disc less one bite of radius `b` about each of `bites`.
+fn part_of(bites: &[[f64; 2]], b: f64) -> Brep {
     let mut body = cylinder(0.0, 0.0, 50.0);
-    for b in bites {
-        let bite = cylinder(b[0], b[1], 10.0);
+    for c in bites {
+        let bite = cylinder(c[0], c[1], b);
         body = with_cx(|cx| boolean(&body, &bite, BooleanOp::Subtract, cx))
             .unwrap()
             .body;
@@ -116,6 +121,20 @@ fn rounded(body: &Brep, e: EdgeId, r: f64) -> Result<Brep, InsertError> {
         section: Section::Circle,
     }];
     with_cx(|cx| blend(body, &asks, cx)).map(|d| d.done.body)
+}
+
+/// [`rounded`] rolling past the wall's bottom rim ([`EdgeOverflow::RollPast`]).
+fn rolled_past(body: &Brep, e: EdgeId, r: f64) -> Result<Brep, InsertError> {
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(body, &asks, &opts, cx)).map(|d| d.done.body)
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -164,7 +183,21 @@ fn tanh_sinh(g: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
 
 /// The bite's half-angle seen from the axis at radius `rho`.
 fn theta(rho: f64, d: f64) -> f64 {
-    fmath::acos(((rho * rho + d * d - 100.0) / (2.0 * d * rho)).clamp(-1.0, 1.0))
+    theta_of(rho, d, 10.0)
+}
+
+/// The half-angle of a bite of radius `b` about a centre `d` from the axis, seen from the axis
+/// at radius `rho`.
+fn theta_of(rho: f64, d: f64, b: f64) -> f64 {
+    fmath::acos(((rho * rho + d * d - b * b) / (2.0 * d * rho)).clamp(-1.0, 1.0))
+}
+
+/// `2 pi ∫ rho h` over the disc where `h` is `20` inside `rc` and the ball's arc
+/// `zc + sqrt(r² - (rho - rc)²)` for `u` past it: `20 rc²/2 + ∫_0^u (w + rc)(zc + sqrt(r² - w²)) dw`.
+fn disc_part(rc: f64, zc: f64, r: f64, u: f64) -> f64 {
+    let q = (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r)) / 2.0;
+    let s = (r * r - u * u).sqrt();
+    2.0 * PI * (10.0 * rc * rc + zc * (u * u / 2.0 + rc * u) + (r * r * r - s * s * s) / 3.0 + rc * q)
 }
 
 /// The part's volume after the round `r` keeping the bottom rim (module docs), derived
@@ -181,17 +214,7 @@ fn truth(r: f64) -> f64 {
             zc + (r * r - (rho - rc) * (rho - rc)).max(0.0).sqrt()
         }
     };
-    // 2 pi ∫ rho h over the disc: 20 rc²/2 + ∫_0^u (w + rc)(zc + sqrt(r² - w²)) dw
-    let q = (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r)) / 2.0;
-    let disc = 2.0
-        * PI
-        * (10.0 * rc * rc
-            + zc * (u * u / 2.0 + rc * u)
-            + (r * r * r - {
-                let s = (r * r - u * u).sqrt();
-                s * s * s
-            }) / 3.0
-            + rc * q);
+    let disc = disc_part(rc, zc, r, u);
     let bite = tanh_sinh(
         |x| 2.0 * theta(x, d) * x * h(x),
         d - 10.0,
@@ -312,23 +335,134 @@ fn a_rim_rounded_past_the_wall_and_the_axis_runs_onto_the_bottom() {
     assert_eq!(out.faces().count(), 3);
 }
 
+/// Row `PF5931`: the part's volume after the round `r` rolled past the wall's bottom rim, with
+/// one bite of radius `b` about a centre `d` from the axis, derived independently of scx. In
+/// `(rho, z)` the ball is tangent to the top and to the wall continued, its centre
+/// `(50 - r, 20 - r)`; the height is `20` inside `rc = 50 - r`, the ball's arc out to where it
+/// meets the bottom at `rc + sqrt(r² - zc²)`, and nothing past it. The bite is upright, so the
+/// round and the bite commute: the rounded disc less the bite (the peer's `expect/disc.py`).
+fn rolled_truth(r: f64, b: f64, d: f64) -> f64 {
+    let (rc, zc) = (50.0 - r, 20.0 - r);
+    let u = (r * r - zc * zc).sqrt();
+    let h = |rho: f64| {
+        if rho <= rc {
+            20.0
+        } else {
+            (zc + (r * r - (rho - rc) * (rho - rc)).max(0.0).sqrt()).max(0.0)
+        }
+    };
+    let (lo, hi) = (d - b, 50.0_f64.min(d + b));
+    // the bite's part, split where `h` bends (at `rc` and where the arc meets the bottom)
+    let mut cuts = vec![lo, hi];
+    cuts.extend([rc, rc + u].into_iter().filter(|x| *x > lo && *x < hi));
+    cuts.sort_by(f64::total_cmp);
+    let bite: f64 = cuts
+        .windows(2)
+        .map(|w| tanh_sinh(|x| 2.0 * theta_of(x, d, b) * x * h(x), w[0], w[1]))
+        .sum();
+    disc_part(rc, zc, r, u) - bite
+}
+
+/// The round `r` on the big arc of a disc bitten by `b` about `at`, rolled past: Full clean, at
+/// the derived volume, its faces the top, the torus `(50 - r, r)`, the bite's wall and the
+/// bottom (the outer wall gone).
+fn rolls_past(at: [f64; 2], b: f64, r: f64) {
+    let body = part_of(&[at], b);
+    let e = top_arc(&body, PI);
+    let out = rolled_past(&body, e, r).unwrap_or_else(|x| panic!("{at:?} b {b} r {r}: {x}"));
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{at:?} b {b} r {r}: {report:?}");
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{at:?} b {b} r {r}: {report:?}"
+    );
+    let (v, want) = (vol(&out), rolled_truth(r, b, fmath::hypot(at[0], at[1])));
+    assert!(
+        (v - want).abs() <= 1e-9 * want,
+        "{at:?} b {b} r {r}: {v} != {want}"
+    );
+    assert_eq!(out.faces().count(), 4, "{at:?} b {b} r {r}");
+    let torus = out
+        .faces()
+        .find_map(|f| match f.surface() {
+            Surface::Torus(t) => Some(*t),
+            _ => None,
+        })
+        .unwrap();
+    assert!((torus.major().mm() - (50.0 - r)).abs() <= 1e-9, "{at:?} b {b} r {r}");
+    assert!((torus.minor().mm() - r).abs() <= 1e-9, "{at:?} b {b} r {r}");
+}
+
+/// Row `PF5931` (a regression report of `PF4981`, the peer's `A_disc_bite_r22_roll_past`): the
+/// user's bite, its arc rounded `r 22` rolled past the wall's bottom rim. The pin builds the
+/// bite at `(50, 0)` at 126185.50208300515 (the peer's quadrature 126185.502088) and refuses
+/// the user's (status 1001).
 #[test]
-fn zz_probe_roll_past() {
-    use scx_blend::{BlendOptions, EdgeOverflow, blend_with};
-    for (name, at) in [("user", BITE), ("repro", [49.471_238_414_780_3, -7.252_349_254_411_682]), ("at0", [50.0, 0.0])] {
-        let body = part(&[at]);
-        let e = top_arc(&body, PI);
-        for r in [22.0, 25.0, 30.0] {
-            let asks = [BlendAsk { edges: vec![e], size: Size::Radius(mm(r)), section: Section::Circle }];
-            let opts = BlendOptions { edge_overflow: EdgeOverflow::RollPast, ..BlendOptions::default() };
-            let out = with_cx(|cx| blend_with(&body, &asks, &opts, cx)).map(|d| d.done.body);
-            match out {
-                Ok(b) => {
-                    let class = with_cx(|cx| scx_check::check(&b, cx, Scope::Full).map(|r| (r.class, r.list.len(), r.undecided.len())));
-                    eprintln!("PROBE {name} r{r}: OK V {:.9} faces {} check {:?}", vol(&b), b.faces().count(), class);
-                }
-                Err(e) => eprintln!("PROBE {name} r{r}: ERR {e}"),
-            }
+fn the_user_s_bite_rounded_past_its_wall_rolls_past_the_bottom_rim() {
+    let want = rolled_truth(22.0, 10.0, fmath::hypot(BITE[0], BITE[1]));
+    assert!((want - 126_185.502_083).abs() <= 1e-5, "{want}");
+    rolls_past(BITE, 10.0, 22.0);
+}
+
+/// Rolled past from just past the wall's height to the horn torus (`r 25`, the ball's centre
+/// circle through the axis), the bite where the user's sketch puts it, where the peer's repro
+/// rounds it, and square to the axes.
+#[test]
+fn rounds_rolled_past_the_wall_build_at_the_derived_volume() {
+    for at in [
+        BITE,
+        [49.471_238_414_780_3, -7.252_349_254_411_682],
+        [50.0, 0.0],
+        [0.0, 50.0],
+    ] {
+        for r in [20.5, 22.0, 24.0, 25.0] {
+            rolls_past(at, 10.0, r);
         }
     }
+}
+
+/// Bites of other sizes (the peer's `b2`, `b5`, `b20`): the round reaches in front of a small bite and
+/// past a big one's inner wall alike.
+#[test]
+fn rolled_past_rounds_with_other_bites_build() {
+    for b in [2.0, 5.0, 20.0] {
+        rolls_past(BITE, b, 22.0);
+    }
+    // the pin's quadrature (`expect/disc.py`, R50 H20 b20 r22)
+    let want = rolled_truth(22.0, 20.0, 50.0);
+    assert!((want - 119_931.886_581).abs() <= 1e-5, "{want}");
+}
+
+/// The plain disc rolled past (its closed rim, the analytic roll): the pin's 127674.8385056998
+/// and the peer's quadrature 127674.838511.
+#[test]
+fn the_plain_disc_rolled_past_matches_the_closed_form() {
+    let body = cylinder(0.0, 0.0, 50.0);
+    let e = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => (c.frame().origin().z - 20.0).abs() < 1e-9,
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let out = rolled_past(&body, e, 22.0).unwrap();
+    let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap().class);
+    assert_eq!(class, Class::Solid);
+    let (rc, zc) = (28.0, -2.0);
+    let want = disc_part(rc, zc, 22.0, (484.0_f64 - 4.0).sqrt());
+    assert!((want - 127_674.838_505_7).abs() <= 1e-5, "{want}");
+    let v = vol(&out);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} != {want}");
+}
+
+/// Rolled past, an arc between two bites still has its ends on two faces: not turned whole.
+#[test]
+fn an_arc_between_two_bites_is_not_rolled_past_whole() {
+    let body = part(&[BITE, [-50.0, 0.0]]);
+    let e = top_arc(&body, PI / 2.0);
+    assert!(rolled_past(&body, e, 22.0).is_err());
 }

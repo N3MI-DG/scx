@@ -50,6 +50,18 @@
 //! on two faces (a disc with two bites) are not taken: the whole turn would reach the other
 //! arc's material.
 //!
+//! **Rolled past** (row `PF5931`, beyond the pin for the user's bite, whose roll refuses it
+//! with status 1001 while it builds a bite square to the axes). An open arc rolled past its
+//! wall ([`EdgeOverflow::RollPast`], or kept where the outline decides no ball, [`decide`]) is
+//! the closed rim's analytic roll ([`crate::overflow`]) continued until the arc's end face
+//! cuts it: the ball tangent to the kept face and to the face rolled off (a coaxial cylinder)
+//! continued, its arc from its foot `F` on the kept face crossing the face across (a plane
+//! square to the axis) at `X`. The region `P F (arc) X Q`, `Q` the rim rolled past, is turned
+//! whole and taken from the body under the same conditions as a kept open arc's, the box
+//! read over `X` too; a round whose ball's circle crosses the axis (a spindle torus's apple
+//! band, which a turn does not make) is left to the routed path. The round is the ball's
+//! torus, recorded as the rolled blend between the two faces continued.
+//!
 //! **Not taken here** (rolled past, as on main): a round of several edges, a chamfer or a law,
 //! a NURBS face or rim, an open circular edge other than above, an end vertex of more than
 //! three edges. A
