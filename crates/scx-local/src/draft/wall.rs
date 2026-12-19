@@ -323,7 +323,11 @@ fn wall_error(e: ProceduralError, face: FaceId) -> LocalError {
 fn smooth(body: &Brep, [a, b]: [FaceId; 2], d: &Pull, w: Vec3, foot: Point3) -> bool {
     const ROUND_OFF: f64 = 64.0 * f64::EPSILON;
     let p = d.dir;
-    if a == b || d.normal.cross(p).length() > ROUND_OFF || w.cross(p).length() > ROUND_OFF {
+    // A line's direction is its velocity, so compare angles independently of its speed.
+    if a == b
+        || d.normal.cross(p).length() > ROUND_OFF
+        || w.cross(p).length() > ROUND_OFF * w.length()
+    {
         return false;
     }
     let normal = |id| {
