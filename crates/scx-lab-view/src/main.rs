@@ -12,12 +12,12 @@ fn main() -> eframe::Result {
         depth_buffer: DEPTH_BITS,
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
-            .with_title("scx case lab")
+            .with_title(scx_lab_view::app::title())
             .with_inner_size([1400.0, 900.0]),
         ..eframe::NativeOptions::default()
     };
     eframe::run_native(
-        "scx case lab",
+        &scx_lab_view::app::title(),
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )
@@ -31,6 +31,9 @@ fn main() {
         ..eframe::WebOptions::default()
     };
     wasm_bindgen_futures::spawn_local(async move {
+        if let Some(d) = web_sys::window().and_then(|w| w.document()) {
+            d.set_title(&scx_lab_view::app::title());
+        }
         let Some(canvas) = web_sys::window()
             .and_then(|w| w.document())
             .and_then(|d| d.get_element_by_id("lab"))
