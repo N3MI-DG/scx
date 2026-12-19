@@ -13,8 +13,13 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::acos;
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
-use scx_offset::{Join, offset_sheet};
+use scx_make::Span;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, offset_sheet, shell};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -72,4 +77,69 @@ fn a_regular_tetrahedron_grown_round_is_steiners_body() {
         let got = vol(&grown);
         assert!((got - want).abs() <= 1e-9 * want, "{d}: {got} vs {want}");
     }
+}
+
+/// The pin's #34287 (`a_box_with_rounded_vertical_edges_is_shelled_by_the_route`,
+/// `a_shelled_rounded_block_s_inner_walls_are_its_faces_offsets`): a 95 x 66 x 24 block
+/// whose vertical edges are rounded 6, shelled 2 in, open at the top, is 19 faces: the 10
+/// outer, the 9 inner walls the outer ones' offsets (planes, and cylinders of radius 4). Its
+/// volume is the rounded rectangle's area `w d - (4 - π) r^2` times the height, less the
+/// inner one's (`w - 2t`, `d - 2t`, `r - t`) times `h - t`.
+#[test]
+fn a_block_with_rounded_vertical_edges_shells_open_at_the_top() {
+    let (w, d, h, r, t) = (95.0, 66.0, 24.0, 6.0, 2.0);
+    let p = Point2::new;
+    let doc = Document::default();
+    let region = Region::new(
+        vec![
+            Segment::line(p(r, 0.0), p(w - r, 0.0)),
+            Segment::arc(p(w - r, r), p(w - r, 0.0), p(w, r), Sense::Forward),
+            Segment::line(p(w, r), p(w, d - r)),
+            Segment::arc(p(w - r, d - r), p(w, d - r), p(w - r, d), Sense::Forward),
+            Segment::line(p(w - r, d), p(r, d)),
+            Segment::arc(p(r, d - r), p(r, d), p(0.0, d - r), Sense::Forward),
+            Segment::line(p(0.0, d - r), p(0.0, r)),
+            Segment::arc(p(r, r), p(0.0, r), p(r, 0.0), Sense::Forward),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let made = with_cx(|cx| {
+        scx_make::extrude(
+            &region,
+            &frame,
+            Span::new(Length::from_mm(0.0), Length::from_mm(h)),
+            cx,
+        )
+    })
+    .unwrap();
+    assert_eq!(made.body.faces().len(), 10);
+    let top = made.faces.end;
+    let shelled = with_cx(|cx| shell(&made.body, &[top], Length::from_mm(-t), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .body;
+    let class = with_cx(|cx| scx_check::check(&shelled, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid);
+    assert_eq!(shelled.faces().len(), 19);
+    let mut radii: Vec<f64> = shelled
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Cylinder(c) => Some(c.radius().mm()),
+            Surface::Plane(_) => None,
+            other => panic!("a face of another kind: {other:?}"),
+        })
+        .collect();
+    radii.sort_by(f64::total_cmp);
+    assert_eq!(radii, [4.0, 4.0, 4.0, 4.0, 6.0, 6.0, 6.0, 6.0]);
+    let area = |w: f64, d: f64, r: f64| w * d - (4.0 - PI) * r * r;
+    let want = area(w, d, r) * h - area(w - 2.0 * t, d - 2.0 * t, r - t) * (h - t);
+    let got = vol(&shelled);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
 }
