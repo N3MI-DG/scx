@@ -910,7 +910,7 @@ fn a_short_corner_on_a_line_anchored_far_away_is_kept() {
     // is the x axis anchored at x = -2^36. A floor sheet and a rib, both from x = 0 to d (one
     // spacing at 2^36), meet on it in a corner of length d. Read from the anchor, the cuts are
     // 2^36 and 2^36 + d, whose midpoint rounds onto the first, and the corner was lost; read
-    // from a point near the sheets, it is (0, 0, 0) to (d, 0, 0).
+    // exactly, it is (0, 0, 0) to (d, 0, 0).
     let sheets = [floor_x(0.0, D), rib_x(0.0, D, -FAR)];
     let got = read_with(&sheets, &[(x_axis_at(-FAR), vec![0, 1])], &near(1.0)).unwrap();
     assert_eq!(got.len(), 1, "{got:?}");
@@ -1060,4 +1060,84 @@ fn a_step_round_the_axis_is_read_from_across_off_the_axis_alone() {
         steps(v(0.0, 0.0, 5.0), 0.0),
         Err(BodyqError::Refused(BodyqRefusal::AlongAxis))
     ));
+}
+
+/// 2^40.
+const B: f64 = 1_099_511_627_776.0;
+
+#[test]
+fn a_short_corner_and_one_far_along_the_same_line_are_both_kept_in_any_order() {
+    // t2 1218zzBL: on the x axis, a floor sheet and a rib from 0 to d (d = 2^-16, past the
+    // coincidence) and another pair from 2^40 - 1 to 2^40, read over a reach of 2^40. Both
+    // corners are exactly representable and longer than the coincidence. Read from one origin
+    // in doubles, the distances to 0 and d from a point near 2^40 are one value (a spacing
+    // there is 2^-12): whichever meeting fixed the line's point first decided whether the short
+    // corner was kept. Distances held exactly keep both, whatever the order, as one meeting,
+    // and with the line anchored at 0 or at 2^40.
+    assert!(D > coincidence(), "{}", coincidence());
+    let sheets = [
+        floor_x(0.0, D),
+        rib_x(0.0, D, 0.0),
+        floor_x(B - 1.0, B),
+        rib_x(B - 1.0, B, 0.0),
+    ];
+    for anchor in [0.0, B] {
+        let line = x_axis_at(anchor);
+        for meetings in [
+            vec![(line, vec![0, 1]), (line, vec![2, 3])],
+            vec![(line, vec![2, 3]), (line, vec![0, 1])],
+            vec![(line, vec![0, 1, 2, 3])],
+        ] {
+            let got = read_with(&sheets, &meetings, &near(B)).unwrap();
+            assert_eq!(got.len(), 2, "anchor {anchor}: {got:?}");
+            let short = got.iter().find(|j| j.sheets == [0, 1]).unwrap();
+            assert_eq!(short.ends, [p(0.0, 0.0, 0.0), p(D, 0.0, 0.0)], "{got:?}");
+            assert_eq!(short.meet, WallsMeet::Corner);
+            let far = got.iter().find(|j| j.sheets == [2, 3]).unwrap();
+            assert_eq!(far.ends, [p(B - 1.0, 0.0, 0.0), p(B, 0.0, 0.0)], "{got:?}");
+            assert_eq!(far.meet, WallsMeet::Corner);
+        }
+    }
+}
+
+#[test]
+fn an_across_along_the_axis_has_no_step_round_it_and_a_small_part_off_it_has() {
+    // t2 1218zzBL: axis (1, 3, 7) and across the same vector, at a coincidence of zero, and
+    // 2^40 times it at 1e-5: no part off the axis, so no step round it (a unit axis crossed
+    // with across left a rounding residual, made unit a spurious step (0, 0, 1)).
+    let axis = v(1.0, 3.0, 7.0);
+    let along_axis = |a: Vec3, coin: f64| {
+        matches!(
+            wall_steps(axis, a, mm(coin)),
+            Err(BodyqError::Refused(BodyqRefusal::AlongAxis))
+        )
+    };
+    assert!(along_axis(axis, 0.0));
+    assert!(along_axis(axis * B, 1e-5));
+    assert!(along_axis(axis * B, 0.0));
+    assert!(along_axis(-axis, coincidence()));
+    let unit_axis = axis / axis.length();
+    let is_step = |got: &[Vec3; 4], want: Vec3| {
+        let want = want / want.length();
+        (got[2] - want).length() < 1e-15 && got[2].dot(unit_axis).abs() < 1e-15
+    };
+    // A part e (3, -1, 0) off the axis (square to it): axis x across = e (7, 21, -10), of
+    // length e sqrt 590; with the axis's length sqrt 59 the part off it is e sqrt 10 long. At
+    // e = 2^-40 it steps round along (7, 21, -10) below a coincidence of e sqrt 10 (3e) and not
+    // above it (3.2e).
+    let e = 1.0 / B;
+    let small = axis + v(3.0, -1.0, 0.0) * e;
+    assert_eq!(small, v(1.0 + 3.0 * e, 3.0 - e, 7.0));
+    let got = wall_steps(axis, small, mm(0.0)).unwrap();
+    assert!(is_step(&got, v(7.0, 21.0, -10.0)), "{got:?}");
+    assert!(wall_steps(axis, small, mm(3.0 * e)).is_ok());
+    assert!(along_axis(small, 3.2 * e));
+    // 2^40 (1, 3, 7) plus 2^-10 (7, 0, -1) (square to the axis, exactly representable): the
+    // part off the axis is 2^-10 sqrt 50, past 1e-5; the step round is along
+    // (1, 3, 7) x (7, 0, -1) = (-3, 50, -21).
+    let k = 1.0 / 1024.0;
+    let big = axis * B + v(7.0, 0.0, -1.0) * k;
+    assert_eq!(big, v(B + 7.0 * k, 3.0 * B, 7.0 * B - k));
+    let got = wall_steps(axis, big, mm(1e-5)).unwrap();
+    assert!(is_step(&got, v(-3.0, 50.0, -21.0)), "{got:?}");
 }

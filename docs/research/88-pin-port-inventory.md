@@ -138995,3 +138995,24 @@ live through `offset_bound`.
   cases with the origin fix in place, the square limit, the h 0/10/20/100 table at pred/eq/succ of c, the
   (MAX, MAX, c/2) oblique case and a 4c control, negative and zero coincidence. sampled: none. retries: none.
   slow-downs: none (one sort and dedup of each meeting's ids). splits: none.
+
+### PF4932 second review fix (12-19, area-mid-joints-3, t2 1218zzBL)
+
+- `joint_lines`: the line keeps its first meeting's point (line identity and the drift test stay in doubles), but every
+  distance along it is an exact `scx_num::expansion::Expansion`: corners and crossings projected exactly, a corner's
+  distance off the line and its side compared exactly with the coincidence, cuts sorted, merged and snapped exactly,
+  stretches covered and joined by exact comparison, and the ends formed exactly and rounded once. The halfway origin
+  of the first review fix is gone: one origin cannot serve a short joint at 0 and another at 2^40 (t2: the first
+  meeting decided whether the short corner was kept). Nothing is left unresolved: the comparisons are exact for the
+  rounded unit direction and the corners as given, so no uncertainty is reported.
+- `wall_steps`: `axis x across` from the vectors as given, exactly, and `|axis x across| > coincidence |axis|` compared
+  squared and exactly; the direction is each component over the largest (exact comparison, quotients read once), made
+  unit. An `across` along the axis (a multiple of it) has no step at any coincidence; no absolute epsilon.
+- Tests: `a_short_corner_and_one_far_along_the_same_line_are_both_kept_in_any_order` (t2's four sheets, both orders and
+  one meeting, line anchored at 0 and at 2^40), `an_across_along_the_axis_has_no_step_round_it_and_a_small_part_off_it_has`
+  (axis (1,3,7): across equal at coincidence 0, 2^40 times at 1e-5, a 2^-40 perpendicular part each side of its
+  threshold, 2^40 (1,3,7) + 2^-10 (7,0,-1) at 1e-5); the MAX controls kept.
+- sampled: none. retries: none. slow-downs: exact sums per corner distance and per wall step (`// perf:` at
+  `exact_along`; a few short allocations each); not measured against the pin (no pin case reaches a far line).
+  splits: none.
+

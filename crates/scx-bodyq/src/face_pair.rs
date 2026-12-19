@@ -511,6 +511,7 @@ pub fn wall_steps(axis: Vec3, across: Vec3, coincidence: Length) -> Result<[Vec3
     // vectors as given (a unit axis is rounded, and crossed with an `across` along it leaves a
     // residual that, made unit, is a spurious step). Formed and compared exactly: no product
     // overflows or underflows, and no difference cancels.
+    // perf: a few short exact sums (allocating) where the pin crosses once in doubles.
     let [ax, ay, az] = [axis.x, axis.y, axis.z].map(Expansion::of);
     let [bx, by, bz] = [across.x, across.y, across.z].map(Expansion::of);
     let off = [
