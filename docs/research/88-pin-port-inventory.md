@@ -139240,3 +139240,55 @@ or new external dependency; determinism by plain f64 and `fmath` only.
 - Tests: scx-offset `thicken_open_bend` (by 2 and 3: volume and area to closed form 1e-8, Full check `Solid`, 9 faces, equal record bytes on a second run; by 1: volume, as before).
 - Cost (instructions:u, op only, one P-core, release, `Thicken::In`): t 2: main refused 0.66M (Prove) / 0.11M (Sample) -> 3.86M / 3.37M built; t 3: 0.66M / 0.11M refused -> 3.76M / 3.28M built; t 1 unchanged 4.87M. Pin (bbb1e5b47b, SolidCraft `thicken`, op only): t 1 476.8M, t 2 272.8M, t 3 779.5M.
 - sampled: none (closed-form planes; no new site). retries: none (the pin's turn-over retry is not needed). slow-downs: the refused cases now build (0.66M -> 3.86M Prove), no built case changed. pin-shape: none. splits: none. solidcore bugs: none (pin matches truth).
+
+## PF5721 as built (12-19, area-bore-side-1): a bore's wall moved through a side leaves a slot (#32203)
+
+Pin route (`crossing_loops::cut_passing_walls`, `cut_wall`; p1's crossing polish), at logic level in
+`scx_local::crossing::through`:
+- `meet_through` is tried on meet's decided `NoRun` (one side, the pin's own dispatch), before the PF1283 chain. It
+  sections the two walls and walks the section from each lens end to the first point where it meets an edge of each
+  wall past the start. Each end must give exactly one walk, leaving on the lens's side. The two far ends must be apart
+  and away from the lens ends, and one face (`other`, the side) must lie across all the far edges. This is the pin's
+  walk from `from`, then from `to` when the first does not reach it.
+- Review 1218zzDW (t2): the walk's first exit is established, or the lens is undecided (`Walked::Undecided`: left
+  as it is, no other route such as the PF1283 chain chosen in its place). Every meeting of a walked stretch with a
+  wall's edge must be proved to be all (`Meetings::proved`, as `crossing`'s general crossings ask). Where a piece
+  ends there must be one piece to go on along (a fork is undecided whatever the pieces' order). No stretch is taken
+  twice by the two walks or within one, as the pin keeps one used set; a closed piece's wrap, two parts sharing an
+  end, is allowed. Two walks from one end are undecided too. `carrier_meets` covers the lens's ends only; the far
+  ends are the walk's own 3D meetings.
+- `cut_through` cuts the far edges at the far ends, lays the two walks as edges, and retraces each wall's loops
+  through them. Cycles over the lens go, with their other edges. A wall that comes apart in one loop becomes several
+  faces (derive `Origin::Face(wall)`). The far face is retraced across the far vertices, the part between the walks
+  goes, and the edges and vertices left loose are removed. This is the pin's `cut_wall` on both walks and its
+  `walls_cut_through` region, which is only rebuilt.
+- `polished_contact`, `nearer_contact`, `polished_or_found`: not needed. scx finds the crossings in closed form
+  (`carrier_meets`), so it has nothing to polish.
+- `replace::replace_carrying` (the move route) now resolves the crossing loops of the faces it touched, as
+  `replace_faces` already did and as the pin's local operation does. Before this, a move never reached
+  `resolve_crossing_loops` and refused `LoopsCross`.
+- `replace`, step 4: a closed circle or ellipse keeps its old way round by its turn about its centre
+  (`circulation`), each read at its own start. Before this, the old start's foot was compared. A wall moved
+  past its radius puts that foot on the far side of the new rim, so the rim was reversed and its loop failed
+  `Winds` (the +x cases' `Defect(Pcurves(Winds))`). Other closed curves keep the old test.
+- Tests: scx-offset `repin_c6_offset::a_bores_wall_moved_through_a_side_leaves_a_slot` is no longer ignored. All 8
+  cases (g 2 and 0.01, -x and +x, two poses) give [9,21,14] / [8,18,12] and the closed-form volume to 1e-9. Its
+  input now turns the drill with the block (`cylinder_on`), as the pin's test transforms the bored block, so the seam
+  stays on the block's +x side in the turned pose. Before this, the drill's seam was on world +x.
+- Tests changed, because moves now meet crossing loops (truth over the old refusals):
+  - scx-local `move_faces::holes_widened_until_they_overlap_merge_into_one_hole` (was `..._are_refused_not_double_cut`)
+    is the CO29 truth: one hole, the union of the two r 6 discs, to the closed form.
+  - scx-offset `pin_move_pm1_8c::a_bottom_moved_where_a_third_feature_meets_a_touching_pin_meets_it` (was
+    `..._is_refused`): the move gives the offset's closed form, and the offset still does.
+  - scx-offset `offset_reshaped::a_hole_offset_through_the_plates_front_opens_a_notch`: the through route now builds
+    the notch, with the front and the wall each in two, as the pin leaves them. Its faces are the plate's (kept) or
+    made from them; before, every face was made new.
+  - scx-local `crossing::through::tests` (review 1218zzDW): a walk leaves at the far pair; an edge unresolved
+    ahead of a good far pair is undecided; a fork is undecided in both orders; a stretch the other walk took is
+    undecided; a walk wraps round a closed piece. `cut_through` now checks each walk edge once per kept wall, the
+    other way round across the walls as each faces the same shell (a loop runs round its surface's normal, so walls
+    whose `sides` are swapped, a bore's wall beside a side, use it the same way). The #32203 test asserts Full clean (no findings, none undecided).
+  - scx-offset `offset_breakthrough::through_holes_open_together_at_the_edge` (new on main): same cause; each wall's
+    cylinder may be the wall kept in place. Its volume and soundness checks hold unchanged.
+- sampled: none. retries: none (one decided dispatch). slow-downs: a move whose touched faces have no crossing
+  loops pays one loop check per face. Not measured against the pin.

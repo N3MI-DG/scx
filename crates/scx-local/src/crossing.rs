@@ -105,6 +105,7 @@ mod chain;
 mod itself;
 mod past_opening;
 mod plane_itself;
+mod through;
 
 pub(crate) use itself::{Itself, resolve_loops_crossing_themselves};
 pub use past_opening::cut_past_opening;
@@ -736,10 +737,38 @@ fn resolve_face(
                             return Ok(None);
                         };
                         let walls = [wa, wb];
+                        let [side, other] = sides;
+                        // One side, the walls passing through each other from this face
+                        // through to another (#32203, the pin's `cut_passing_walls` walking
+                        // the meeting on past the walls): each wall cut along both walks, the
+                        // far face's lens going with them (`through`). Read from where the
+                        // walls' meet leaves them, on meet's decided answer, not as a retry of
+                        // it.
+                        let through = if side == other {
+                            through::meet_through(
+                                &mut work, &draft, f, walls, named, ends, side, outward, &lens,
+                            )?
+                        } else {
+                            through::Walked::Not
+                        };
+                        if matches!(through, through::Walked::Undecided) {
+                            return Ok(None);
+                        }
+                        if let through::Walked::Found(th) = through {
+                            calls += work.calls;
+                            let Some((faces, g)) = through::cut_through(
+                                &mut work, &mut draft, &lens, &inner, ends, walls, &th,
+                            )?
+                            else {
+                                return Ok(None);
+                            };
+                            fitted.extend(faces);
+                            written.insert(g);
+                            continue;
+                        }
                         // One side, the walls passing through each other along more than one
                         // face of one of them (PF1283): the meet carried along that chain. Tried
                         // only on meet's decided answer, not as a retry of it.
-                        let [side, other] = sides;
                         let chained = if side == other {
                             chain::meet_chain(
                                 &mut work, &draft, f, walls, named, ends, side, outward,

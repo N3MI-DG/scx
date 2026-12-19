@@ -84,8 +84,12 @@ fn block(at: [f64; 3], size: [f64; 3]) -> Brep {
 }
 
 fn cylinder(at: [f64; 3], r: f64, h: f64) -> Brep {
+    cylinder_on(&up(at), r, h)
+}
+
+fn cylinder_on(f: &Frame, r: f64, h: f64) -> Brep {
     let d = Document::default();
-    scx_make::cylinder(&up(at), mm(r), mm(h), &mut PlainCx::new().cx(&d))
+    scx_make::cylinder(f, mm(r), mm(h), &mut PlainCx::new().cx(&d))
         .unwrap()
         .body
 }
@@ -187,14 +191,19 @@ fn poses(far: [f64; 3]) -> [(f64, [f64; 3]); 2] {
 }
 
 /// A block `60k x 40k x 25k` less a through bore of radius `5k` about `(30k, 20k)`, in the pose
-/// `(turn, far)`.
+/// `(turn, far)`: the whole bored block turned and moved, as the pin's test transforms it, so
+/// that the bore's seam stays on the block's `+x` side.
 fn bored_block(k: f64, turn: f64, far: [f64; 3]) -> Brep {
     let (c, s) = (fmath::cos(turn), fmath::sin(turn));
     let placed = |[x, y, z]: [f64; 3]| [c * x - s * y + far[0], s * x + c * y + far[1], z + far[2]];
     let b = block_on(&turned_at(far, turn), [60.0 * k, 40.0 * k, 25.0 * k]);
     let got = op(
         &b,
-        &cylinder(placed([30.0 * k, 20.0 * k, 0.0]), 5.0 * k, 25.0 * k),
+        &cylinder_on(
+            &turned_at(placed([30.0 * k, 20.0 * k, 0.0]), turn),
+            5.0 * k,
+            25.0 * k,
+        ),
         BooleanOp::Subtract,
     );
     assert_eq!(counts(&got), [7, 15, 10]);
@@ -234,7 +243,6 @@ fn a_large_bores_wall_moved_sideways_keeps_its_seam() {
 /// the bore's axis `d = 5 - g` inside the side, the body the block less the part of the bore's
 /// disc inside the block, `25 (25 pi - (25 acos(d / 5) - d h))`, `h = sqrt(25 - d^2)`.
 #[test]
-#[ignore = "PF4590 follow-up (row to come): move refuses LoopsCross (-x) or fails Defect(Pcurves(Winds)) (+x); pin #32203 cut_passing_walls"]
 fn a_bores_wall_moved_through_a_side_leaves_a_slot() {
     let mut wrong = Vec::new();
     for (turn, far) in poses([1000.0, -700.0, 300.0]) {
@@ -254,11 +262,16 @@ fn a_bores_wall_moved_through_a_side_leaves_a_slot() {
             };
             let disc = 25.0 * PI - (25.0 * fmath::acos(d / 5.0) - d * h);
             let want = 60.0 * 40.0 * 25.0 - 25.0 * disc;
-            let (v, k, n) = (vol(&got), class(&got), counts(&got));
+            // Full clean: a solid, nothing found and nothing left undecided.
+            let full = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+            let clean = full.is_clean() && full.class == Class::Solid && full.undecided.is_empty();
+            let (v, n) = (vol(&got), counts(&got));
             let n_want = if dir < 0.0 { [9, 21, 14] } else { [8, 18, 12] };
-            if k != Class::Solid || rel(v, want) > 1e-9 || n != n_want {
+            if !clean || rel(v, want) > 1e-9 || n != n_want {
                 wrong.push(format!(
-                    "turn {turn} g {g} dir {dir}: {k:?} {v} vs {want}, {n:?} vs {n_want:?}"
+                    "turn {turn} g {g} dir {dir}: {:?} clean {clean} {v} vs {want}, {n:?} vs \
+                     {n_want:?}",
+                    full.class
                 ));
             }
         }
