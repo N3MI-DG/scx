@@ -101,9 +101,9 @@ impl OpenedIds {
     /// The ids of `index` (the reader's, by record position) that `body` still has.
     #[must_use]
     pub fn of(index: &scx_import_sc::RecordIndex, body: &Brep) -> Self {
-        let faces: BTreeSet<_> = body.faces().map(|f| f.id()).collect();
-        let edges: BTreeSet<_> = body.edges().map(|e| e.id()).collect();
-        let vertices: BTreeSet<_> = body.vertices().map(|v| v.id()).collect();
+        let faces: BTreeSet<_> = body.faces().map(scx_brep::Face::id).collect();
+        let edges: BTreeSet<_> = body.edges().map(scx_brep::Edge::id).collect();
+        let vertices: BTreeSet<_> = body.vertices().map(scx_brep::Vertex::id).collect();
         Self {
             faces: index
                 .faces

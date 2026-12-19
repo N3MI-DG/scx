@@ -110,7 +110,9 @@ pub struct Side {
     pub scx_unresolved: Vec<String>,
     /// The pin's edges with no scx partner (extra).
     pub pin_edges: Vec<String>,
-    /// The pin's body ready to draw (its differing edges marked), or why there is none.
+    /// The pin's body read into scx, drawn by scx's mesher (the solidcore view's
+    /// [`PinSource::ScxMesher`](crate::source::PinSource::ScxMesher); its differing edges
+    /// marked), or why there is none.
     pub scene: Result<Scene, String>,
     /// The comparison's own timings, for one computed here: scx-lab-pin's `timing` object
     /// (row PF5877, the program's `--timing` line), timed by this viewer's clock: seconds per
@@ -119,6 +121,9 @@ pub struct Side {
     /// The seconds the whole comparison took where it ran, measured here ([`crate::clock`]):
     /// set by the runner for one computed in-process, `None` for a server's or a program's.
     pub took: Option<f64>,
+    /// The rest of the solidcore view (PF5920, PF5921): the pin's own mesh, each source's
+    /// provenance, the pin's faces and scx's check of its body beside the pin's.
+    pub view: crate::source::PinView,
 }
 
 fn text(j: Option<&Json>) -> Option<String> {
@@ -271,6 +276,7 @@ pub fn side_of(line: &str) -> Result<Side, String> {
         volume_gap: num(j.get("volume_gap")),
         scx_edges,
         scx_unresolved,
+        view: crate::source::PinView::of(&j, &pin_edges),
         pin_edges,
         scene,
         timing: Vec::new(),
@@ -616,8 +622,11 @@ pub fn timing_rows(scx: &ScxTimes, side: Option<&Side>) -> Vec<(String, String)>
 /// case. The ask comes with each edit, so scx's side is checked at Feature, as the viewer's own
 /// per-edit check is (D77): the face pairs, nearly all of Full's cost, stay on the Full button
 /// (row PF5778).
+///
+/// With `scx_check`, `--scx-check` too: scx's Full check of the pin's body beside the pin's
+/// (the solidcore view's toggle, PF5920).
 #[must_use]
-pub fn arguments(point: &Point, mode: Mode) -> Vec<String> {
+pub fn arguments(point: &Point, mode: Mode, scx_check: bool) -> Vec<String> {
     let mut a: Vec<String> = point
         .iter()
         .map(|(k, v)| match v {
@@ -632,6 +641,9 @@ pub fn arguments(point: &Point, mode: Mode) -> Vec<String> {
         "feature".to_string(),
         "--bodies".to_string(),
     ]);
+    if scx_check {
+        a.push("--scx-check".to_string());
+    }
     a
 }
 
@@ -709,10 +721,10 @@ pub struct PinRunner {
     worker: std::sync::Mutex<(crate::job::web::Worker, Option<u64>)>,
 }
 
-/// A comparison asked natively: the ask's number, the case's name and script, the point and
-/// the mode.
+/// A comparison asked natively: the ask's number, the case's name and script, the point, the
+/// mode and whether scx's check of the pin's body is asked (PF5920).
 #[cfg(not(target_arch = "wasm32"))]
-type Ask = (u64, String, std::sync::Arc<str>, Point, Mode);
+type Ask = (u64, String, std::sync::Arc<str>, Point, Mode, bool);
 
 /// Where the native viewer gets the solidcore side.
 #[cfg(not(target_arch = "wasm32"))]
@@ -810,7 +822,7 @@ fn run_native(
             ));
             std::fs::write(&file, &*req.2).map_err(|e| format!("case file: {e}"))?;
             let mut run = Command::new(bin);
-            run.arg("run").arg(&file).args(arguments(&req.3, req.4));
+            run.arg("run").arg(&file).args(arguments(&req.3, req.4, req.5));
             // the script is removed however the run ends: done, superseded or not started
             let got = run_child(asks, req.0, run, Answer::Program);
             let _ = std::fs::remove_file(&file);
@@ -973,7 +985,9 @@ impl PinRunner {
     }
 
     /// Asks for the comparison of the case `name` (script `source`) at `point` under `mode`,
-    /// numbered `seq` (the ask's number from [`Pairing::ask`]).
+    /// numbered `seq` (the ask's number from [`Pairing::ask`]); with `scx_check`, scx's check
+    /// of the pin's body beside the pin's too (a program asked runs it; a server's route has no
+    /// such ask, and its answer says scx's check was not asked).
     pub fn ask(
         &self,
         seq: u64,
@@ -981,12 +995,18 @@ impl PinRunner {
         source: &std::sync::Arc<str>,
         point: &Point,
         mode: Mode,
+        scx_check: bool,
     ) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = self
-                .asks
-                .send((seq, name.to_string(), source.clone(), point.clone(), mode));
+            let _ = self.asks.send((
+                seq,
+                name.to_string(),
+                source.clone(),
+                point.clone(),
+                mode,
+                scx_check,
+            ));
         }
         #[cfg(all(target_arch = "wasm32", feature = "pin"))]
         {
@@ -994,6 +1014,7 @@ impl PinRunner {
         }
         #[cfg(all(target_arch = "wasm32", not(feature = "pin")))]
         {
+            let _ = scx_check;
             let url = query(name, source, point, mode);
             let inbox = self.receive.clone();
             let wake = self.wake.clone();
@@ -1216,7 +1237,7 @@ mod tests {
         p.insert("r".into(), Value::Num(0.25));
         p.insert("cross".into(), Value::Text("a b".into()));
         assert_eq!(
-            arguments(&p, Mode::Sample),
+            arguments(&p, Mode::Sample, false),
             [
                 "cross=a b",
                 "r=0.25",
@@ -1226,6 +1247,10 @@ mod tests {
                 "feature",
                 "--bodies"
             ]
+        );
+        assert_eq!(
+            arguments(&p, Mode::Sample, true).last().map(String::as_str),
+            Some("--scx-check")
         );
         assert_eq!(
             query("box_case", "x\r\n", &p, Mode::Prove),

@@ -501,6 +501,69 @@ impl PinView {
     }
 }
 
+/// What the panel shows of the face a scene names `id` on the solidcore view (PF5921): its
+/// scx id and record position, the pin's surface kind and area, and the findings on it.
+#[must_use]
+pub fn face_lines(v: &PinView, id: &str) -> Vec<String> {
+    let Some(i) = v.face_at(id) else {
+        return vec![format!("face {id} (no record position)")];
+    };
+    let mut out = vec![format!("face {id} - solidcore record face {i}")];
+    if let Some(f) = v.faces.get(i) {
+        out.push(format!("surface: {}", f.kind));
+        out.push(match &f.area {
+            Ok(a) => format!("area {a:.9} (solidcore)"),
+            Err(e) => format!("area: {e}"),
+        });
+    }
+    let found = v.findings_on(i);
+    if found.is_empty() {
+        out.push("findings: none".to_string());
+    }
+    out.extend(found);
+    out
+}
+
+/// scx's check of the pin's body beside the pin's, line by line for the panel, each with
+/// whether it is one-sided (drawn in [`ONE_SIDE`]'s colour).
+#[must_use]
+pub fn check_lines(c: &CheckView) -> Vec<(String, bool)> {
+    let mut out = vec![(
+        match c.verdicts_agree {
+            Some(true) => "verdicts agree".to_string(),
+            Some(false) => "verdicts DISAGREE".to_string(),
+            None => format!(
+                "verdicts not compared: {}",
+                c.error.as_deref().unwrap_or("a check did not run")
+            ),
+        },
+        c.verdicts_agree == Some(false),
+    )];
+    if c.undecided > 0 {
+        out.push((format!("scx left {} undecided", c.undecided), true));
+    }
+    let site = |s: &Site| match s {
+        Site::Face(f) => format!("face {f}"),
+        Site::Edge(e) => format!("edge {e}"),
+        Site::Vertex(x) => format!("vertex {x}"),
+        Site::Scx(id) => format!("scx {id}"),
+    };
+    for (who, list) in [("scx", &c.scx), ("solidcore", &c.pin)] {
+        for f in list {
+            let at: Vec<String> = f.sites.iter().map(site).collect();
+            let one = f.agree == "scx_only" || f.agree == "pin_only";
+            out.push((
+                format!("{who}: {} at [{}] - {}", f.what, at.join(", "), f.agree),
+                one,
+            ));
+        }
+    }
+    if c.scx.is_empty() && c.pin.is_empty() {
+        out.push(("no finding on either side".to_string(), false));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -579,6 +642,46 @@ mod tests {
         v.mark(&mut s, false);
         assert_eq!(s.faces[1].tint, None);
         assert!(!s.edges[0].named);
+    }
+
+    #[test]
+    fn a_pick_names_the_pins_face_kind_area_and_findings() {
+        let v = PinView::of(&line(), &[]);
+        let l = super::face_lines(&v, "F7");
+        assert_eq!(l[0], "face F7 - solidcore record face 1");
+        assert_eq!(l[1], "surface: cylinder");
+        assert_eq!(l[2], "area 0.500000000 (solidcore)");
+        assert!(l.iter().any(|x| x == "scx: SurfaceFlaw [scx_only]"));
+        let c = super::check_lines(v.check.as_ref().unwrap());
+        assert_eq!(c[0], ("verdicts agree".to_string(), false));
+        assert!(c.iter().any(|(t, one)| *one && t.starts_with("scx: SurfaceFlaw at [face 1]")));
+    }
+
+    #[test]
+    fn a_pick_maps_to_the_pins_record_face_on_either_source() {
+        let v = PinView::of(&line(), &[]);
+        // the pin's mesh: straight down onto the square (face 0), and along +y onto the
+        // triangle in y = 0 (face 1), each named as its record face
+        let full = v.full.as_ref().unwrap();
+        let (f, _) = full.pick_face([0.6, 0.3, 5.0], [0.0, 0.0, -1.0]).unwrap();
+        assert_eq!(v.face_at(&full.faces[f].id), Some(0));
+        let (f, _) = full.pick_face([0.2, -5.0, 0.2], [0.0, 1.0, 0.0]).unwrap();
+        assert_eq!(v.face_at(&full.faces[f].id), Some(1));
+        // scx's mesher of the opened body names its faces by the opened ids, in its own order
+        // (here the reverse): the pick on its face F7 is the pin's record face 1 still, with
+        // the same kind, area and findings
+        let mut scx = full.clone();
+        scx.faces.reverse();
+        for f in &mut scx.face_of {
+            *f = 1 - *f;
+        }
+        assert_eq!(scx.faces[0].id, "F7");
+        let (f, _) = scx.pick_face([0.2, -5.0, 0.2], [0.0, 1.0, 0.0]).unwrap();
+        assert_eq!(
+            super::face_lines(&v, &scx.faces[f].id),
+            super::face_lines(&v, "F7")
+        );
+        assert_eq!(v.face_at(&scx.faces[f].id), Some(1));
     }
 
     #[test]
