@@ -55,6 +55,7 @@ pub type PointsText = std::collections::BTreeMap<String, std::sync::Arc<str>>;
 /// The bundled test points, with a cases folder's natively (as [`cases`]).
 #[must_use]
 pub fn bundled_points() -> PointsText {
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut out: PointsText = POINTS
         .iter()
         .map(|&(n, t)| (n.to_string(), t.into()))

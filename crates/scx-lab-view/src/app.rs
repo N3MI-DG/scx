@@ -1082,7 +1082,7 @@ impl App {
             });
         if let Some(i) = pick {
             match self
-                .points
+                .test_points
                 .pick(i, &self.params, &mut self.point, &mut self.mode)
             {
                 Ok(()) => return true,
