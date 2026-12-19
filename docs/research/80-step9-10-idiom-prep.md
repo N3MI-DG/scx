@@ -18337,6 +18337,7 @@ The pin moves from SolidCraft bbb1e5b47b to a04dce878a, whose `solidcore/` is th
 **Re-record and cases.** `sync-pin-cases --pin` changes no case. Re-recording changes the pin answers of `fillets_pin_tests` and one refusal message in `fillets`; elsewhere only the header's pin line and last-bit moves (`booleans_pin_tests`, 250 rows, all within an ulp or two).
 - #34846 holds a single open edge's chamfer setback at every station, so the sloped-boss chamfers move by about 1%: `pt-93c8cb20ea20bcd1` 209.258 to 211.564, `pt-580e872f8f129860` 211.291 to 213.350; `pt-3f7ae0dd18cfc3ea`, refused before, now builds 211.797. scx builds the fixed offsets read at the edge's middle (row PF1377's truth), so these are the parity gap on row PF5758.
 - #34810 lets rounds converging on a rounded cap build past the cap's swallow: `pt-a71d110a1e3936b0` (37354.474) and `pt-db6d35cf6a029e7f` (37338.913) build where the pin refused; scx built them already (row PF5757).
+- `13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0` (the open rim arc's chamfer, #34846) moves 1e-4 relative in `fillets_bt`.
 - `pt-416c88890bc0b66b` (a chamfer between a wall and a cone an earlier chamfer made) moves 1.5e-6 relative.
 - #33863 states the chamfer angle's refusal in degrees (`2893-chamfer-distance-and-angle-past-the-wall-refused#3`): wording only.
 
