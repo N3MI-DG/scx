@@ -1058,18 +1058,7 @@ fn a_closed_hollow_with_a_short_sphere_or_torus_patch_builds() {
         })
     };
     for wall in [0.02, 0.03, 0.04, 0.05] {
-        let ring = {
-            let d = Document::default();
-            let f = Frame::new(
-                Point3::new(0.0, 0.0, 0.0),
-                Vec3::new(0.0, 1.0, 0.0),
-                Vec3::new(1.0, 0.0, 0.0),
-            )
-            .unwrap();
-            scx_make::torus(&f, mm(50.0), mm(0.5), &mut PlainCx::new().cx(&d))
-                .unwrap()
-                .body
-        };
+        let ring = torus([0.0; 3], 50.0, 0.5);
         let b = op(&ring, &sphere([50.0, 0.0, 0.0], 0.6), BooleanOp::Intersect);
         let want = lens(0.5, 0.6) - lens(0.5 - wall, 0.6 - wall);
         wrong.extend(shell_misses(&b, &[], wall, want, "ring", 1e-9));
