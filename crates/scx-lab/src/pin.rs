@@ -300,6 +300,7 @@ impl Comparison {
                                 .with("on", if w.side == 0 { "edge" } else { "nearest" })
                                 .with("t", w.t)
                                 .with("point", w.point.to_vec())
+                                .with("radius", w.radius)
                                 .with("at_least", w.at_least),
                         );
                     }
@@ -378,11 +379,15 @@ fn matching(adj: &[Vec<usize>], right: usize) -> Vec<Option<usize>> {
     of
 }
 
+/// The most edges a body compared may have: the pair matrix, the matching and the
+/// diagnostic searches are not charged to the work budget, so their size is capped here.
+pub const MAX_EDGES: usize = 1 << 11;
+
 /// `current` compared with `recorded`, with the default work budget ([`WORK`]).
 ///
 /// # Errors
 ///
-/// A reach that is not finite (a body's resolution so).
+/// Those of [`compare_within`].
 pub fn compare(
     recorded: &Brep,
     current: &Brep,
@@ -396,7 +401,8 @@ pub fn compare(
 ///
 /// # Errors
 ///
-/// A reach that is not finite (a body's resolution so).
+/// A reach that is not finite (a body's resolution so), or a body with more than
+/// [`MAX_EDGES`] edges.
 pub fn compare_within(
     recorded: &Brep,
     current: &Brep,
@@ -407,6 +413,16 @@ pub fn compare_within(
     let reach = resolutions[0] + resolutions[1] + allowance.mm();
     if !reach.is_finite() {
         return Err(PinError(format!("pin: the reach {reach} is not finite")));
+    }
+    // a host limit apart from the work budget, which charges the proofs only: the pair
+    // matrix, the matching and the diagnostic searches grow with the edges' product
+    for (which, body) in [("recorded", recorded), ("current", current)] {
+        let n = body.edges().count();
+        if n > MAX_EDGES {
+            return Err(PinError(format!(
+                "pin: the {which} body has {n} edges, more than {MAX_EDGES} compared"
+            )));
+        }
     }
     let start = budget.used();
     let stop = Stop::new();

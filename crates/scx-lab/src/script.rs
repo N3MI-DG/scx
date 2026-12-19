@@ -534,8 +534,25 @@ pub fn load(source: &str, point: &Point) -> Result<Case, ScriptError> {
             check(k, v)?;
         }
     }
+    // Each key is checked before its values (an undeclared name with no values would
+    // otherwise pass unseen), and a sweep with no axes or an empty axis is refused: it
+    // would run no point, or only the base point, and read as a pass (t2 1218zzDJ).
     for s in &case.sweeps {
+        if s.axes.is_empty() {
+            return Err(ScriptError::plain(format!("sweep {}: no axes", s.name)));
+        }
         for (k, values) in &s.axes {
+            if !case.params.iter().any(|q| &q.name == k) {
+                return Err(ScriptError::plain(format!(
+                    "a sweep or gate names no parameter {k}"
+                )));
+            }
+            if values.is_empty() {
+                return Err(ScriptError::plain(format!(
+                    "sweep {}: axis {k} has no values",
+                    s.name
+                )));
+            }
             for v in values {
                 check(k, v)?;
             }

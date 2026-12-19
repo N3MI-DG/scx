@@ -10,7 +10,7 @@ use scx_lab::gap::{Gap, Track, gap};
 use scx_lab::run::{Mode, shown_body};
 use scx_lab::{Point, load};
 use scx_num::budget::{Budget, Stop};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 /// Twice the default resolution (1e-5 mm): the reach of two bodies built at it.
@@ -130,4 +130,102 @@ fn collapsed_edges_are_compared_where_they_are() {
         "{g:?}"
     );
     assert_eq!(gap(north, seam, REACH, &mut budget, &stop), Gap::Unlike);
+}
+
+/// The x-axis line `x(u) = origin + speed * u`.
+fn x_line(origin: f64, speed: f64) -> Curve {
+    let l = Line::new(Point3::new(origin, 0.0, 0.0), Vec3::new(speed, 0.0, 0.0));
+    let Ok(l) = l else {
+        panic!("a line: {l:?}");
+    };
+    Curve::Line(l)
+}
+
+fn two_pow(e: i32) -> f64 {
+    scx_num::fmath::powi(2.0, e)
+}
+
+#[test]
+fn coincident_lines_evaluated_with_cancellation_are_never_apart() {
+    // t2 1218zzDJ: two parameterisations of one stretch of the x axis. The first evaluates
+    // with cancellation (to 1 and 2 at its ends in doubles); its rounded points were taken
+    // as exact and the pair proved apart. The source is now enclosed: never apart.
+    let big = two_pow(40);
+    let s = 1.0 - two_pow(-15);
+    let t = s + two_pow(-40);
+    let steep = x_line(-big + two_pow(25), big + 1.0);
+    let unit = x_line(0.0, 1.0);
+    let (a, b) = (
+        Track::curve(1, &steep, s, t),
+        Track::curve(2, &unit, s, s + 1.0 + two_pow(-40)),
+    );
+    // the second example: true gap 1.9999999989916972e-5, inside the reach
+    let steep2 = x_line(-1023.0, 1025.0);
+    let (c, d) = (
+        Track::curve(3, &steep2, 1.0 - two_pow(-10), 1.0 - two_pow(-45)),
+        Track::curve(4, &unit, 1.0 - two_pow(-10), 1.999_979_999_970_877_8),
+    );
+    // t2's 2000 work units, and a budget 32 times that: never apart (the default WORK,
+    // run by hand, too; it spends its whole budget, too slow for a test)
+    for (x, y) in [(&a, &b), (&b, &a), (&c, &d), (&d, &c)] {
+        for work in [2000, 64_000] {
+            let g = gap(x, y, REACH, &mut Budget::new(work), &Stop::new());
+            assert!(g.possible(), "{} against {} ({work}): {g:?}", x.id, y.id);
+        }
+    }
+}
+
+#[test]
+fn lines_far_apart_at_a_tiny_scale_are_never_within() {
+    // t2 1218zzDJ: (u, 0, 0) and (u, q, 0) over [0, 128q], reach q/4: four reaches apart
+    // everywhere. Squares of 2^-600 underflow, and the pair read as within.
+    for e in [-600, -540] {
+        let q = two_pow(e);
+        let (low, high) = (x_line(0.0, 1.0), {
+            let l = Line::new(Point3::new(0.0, q, 0.0), Vec3::new(1.0, 0.0, 0.0));
+            let Ok(l) = l else {
+                panic!("a line: {l:?}");
+            };
+            Curve::Line(l)
+        });
+        let (a, b) = (
+            Track::curve(1, &low, 0.0, 128.0 * q),
+            Track::curve(2, &high, 0.0, 128.0 * q),
+        );
+        let g = gap(
+            &a,
+            &b,
+            q / 4.0,
+            &mut Budget::new(scx_lab::gap::WORK),
+            &Stop::new(),
+        );
+        assert_ne!(g, Gap::Within, "q = 2^{e}");
+        // below the least reach compared: outside the supported range
+        assert_eq!(g, Gap::Unresolved, "q = 2^{e}");
+    }
+    // inside the range, the same picture at q = 2^-380 is proved apart by about 3q/4
+    let q = two_pow(-380);
+    let high = {
+        let l = Line::new(Point3::new(0.0, q, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let Ok(l) = l else {
+            panic!("a line: {l:?}");
+        };
+        Curve::Line(l)
+    };
+    let low = x_line(0.0, 1.0);
+    let (a, b) = (
+        Track::curve(1, &low, 0.0, 128.0 * q),
+        Track::curve(2, &high, 0.0, 128.0 * q),
+    );
+    let g = gap(
+        &a,
+        &b,
+        q / 4.0,
+        &mut Budget::new(scx_lab::gap::WORK),
+        &Stop::new(),
+    );
+    assert!(
+        matches!(g, Gap::Apart(w) if w.at_least > q / 4.0 && w.at_least <= q),
+        "{g:?}"
+    );
 }

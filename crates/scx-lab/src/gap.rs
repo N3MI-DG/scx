@@ -21,7 +21,17 @@
 //! are halved until each is proved past the reach, or the curve's point in a piece's middle
 //! is within the reach (then `x` proves nothing). The point tried in an unresolved span is
 //! the span's farthest from the other curve among [`PROBES`] samples: sampling only chooses
-//! where to look, a verdict always comes from a bound.
+//! where to look, a verdict always comes from a bound. The point tried is never the rounded
+//! `curve.point(t)` taken as exact: it is enclosed, a ball from [`Curve::piece_ball`] at
+//! `[t, t]`, and the ball's radius is taken off the lower bound (t2 1218zzDJ: a line
+//! evaluated with cancellation lands far from its true point). No enclosure, no witness.
+//!
+//! **Scale.** Lengths are square roots of summed squares, and squares below the normal
+//! range lose their relative precision (t2 1218zzDJ: two lines `2^-600` apart read as
+//! touching). The error this leaves is absolute, below [`FLOOR`]: every lower bound here
+//! is lowered by it, and a reach below [`MIN_REACH`] is outside the supported range
+//! (unresolved). The kernel's proof is asked for a reach shrunk by [`SHRINK`], which takes
+//! off far more than [`FLOOR`] for a reach in range.
 //!
 //! **A collapsed edge** (a single point, a pole's) has its vertex as its location: two
 //! collapsed edges are within the reach when their points are, and a collapsed edge is never
@@ -57,6 +67,19 @@ pub const HALVINGS: usize = 40;
 /// enough to take a piece of an edge a few metres long down to below a micrometre.
 const DEPTH: usize = 52;
 
+/// An absolute bound, with room to spare, on what squares below the normal range take off
+/// a length: a sum of squares off by a few `2^-1075` units has a square root off by
+/// under `2^-530`.
+pub const FLOOR: f64 = f64::from_bits((1023 - 500) << 52); // 2^-500
+
+/// The least reach compared (`2^-400` mm): below it, a bound's own rounding no longer
+/// covers [`FLOOR`], so a smaller reach is unresolved.
+pub const MIN_REACH: f64 = f64::from_bits((1023 - 400) << 52); // 2^-400
+
+/// The reach handed to the kernel's proof is the reach times this: for a reach of at least
+/// [`MIN_REACH`] it is smaller by at least `2^-451`, past [`FLOOR`] (module docs, "Scale").
+const SHRINK: f64 = 1.0 - f64::from_bits((1023 - 50) << 52); // 1 - 2^-50
+
 /// The work a comparison may charge by default: the kernel's units (its point drops) plus
 /// one for each piece tried here.
 pub const WORK: u64 = 1 << 26;
@@ -83,8 +106,11 @@ pub struct Witness {
     pub side: usize,
     /// Its parameter on that edge's curve (0 for a collapsed edge).
     pub t: f64,
-    /// The point.
+    /// The point: the centre of a ball of [`Witness::radius`] that holds the true point of
+    /// the curve at `t` (its evaluation enclosed, never the rounded point taken as exact).
     pub point: [f64; 3],
+    /// The radius of that ball (mm); `at_least` has it taken off.
+    pub radius: f64,
     /// Its distance from the other edge is at least this (mm), proved.
     pub at_least: f64,
 }
@@ -217,7 +243,8 @@ impl<'a> Track<'a> {
     }
 }
 
-/// A lower bound on the distance from `p` to the segment `[a, b]`, rounding taken off.
+/// A lower bound on the distance from `p` to the segment `[a, b]`, rounding and [`FLOOR`]
+/// taken off.
 fn below_segment(p: Point3, a: Point3, b: Point3) -> f64 {
     let along = b - a;
     let w = p - a;
@@ -227,7 +254,35 @@ fn below_segment(p: Point3, a: Point3, b: Point3) -> f64 {
     } else {
         0.0
     };
-    ((w - along * t).length() - gamma(4) * (w.length() + along.length())) * (1.0 - gamma(2))
+    ((w - along * t).length() - gamma(4) * (w.length() + along.length())) * (1.0 - gamma(2)) - FLOOR
+}
+
+/// The point of `curve` at `t`, enclosed: a ball's centre and radius holding the true
+/// point, or `None` where it has no enclosure (then it witnesses nothing).
+fn source(curve: &Curve, t: f64) -> Option<(Point3, f64)> {
+    curve.piece_ball(t, t)
+}
+
+/// A witness at `t` on side `side`: the source enclosed ([`source`]), and a lower bound past
+/// `reach` on its distance from `other`, the ball's radius taken off.
+fn witness(
+    side: usize,
+    (curve, t): (&Curve, f64),
+    other: (&Curve, f64, f64),
+    reach: f64,
+    budget: &mut Budget,
+) -> Option<Witness> {
+    let (p, radius) = source(curve, t)?;
+    // the centre must clear the reach by the radius: ask for that much, then take it off
+    let far = beyond(p, other, reach + radius * (1.0 + gamma(1)), budget)?;
+    let at_least = (far - radius) * (1.0 - gamma(1)) - FLOOR;
+    (at_least > reach).then_some(Witness {
+        side,
+        t,
+        point: [p.x, p.y, p.z],
+        radius,
+        at_least,
+    })
 }
 
 /// A proved lower bound past `reach` on the distance from `p` to `curve` over `[lo, hi]`,
@@ -254,7 +309,8 @@ fn beyond(
         budget.charge(1).ok()?;
         let ([s, e], rho) = curve.piece_tube(a, b)?;
         let size = p.to_vec().length() + s.to_vec().length() + e.to_vec().length();
-        let lower = below_segment(p, s, e) - rho * (1.0 + gamma(1)) - gamma(4) * size;
+        let lower =
+            (below_segment(p, s, e) - rho * (1.0 + gamma(1)) - gamma(4) * size) * (1.0 - gamma(1));
         if lower > reach {
             least = least.min(lower);
             continue;
@@ -307,26 +363,22 @@ fn way(
             unresolved = true;
             continue;
         };
-        match curve.proved_near(&ext, other, &o_ext, reach, &[], budget, stop) {
+        // the reach shrunk past FLOOR (module docs, "Scale")
+        match curve.proved_near(&ext, other, &o_ext, reach * SHRINK, &[], budget, stop) {
             Ok(true) => continue,
             Ok(false) => {}
             // out of work, or stopped
             Err(_) => return Way::Unresolved,
         }
         // where to try a proof of distance: the span's farthest sample from the other edge
+        // (sampling only chooses; the parameter is kept in the span)
         let t = (0..=PROBES)
-            .map(|i| a + (b - a) * (i as f64) / (PROBES as f64))
+            .map(|i| (a + (b - a) * (i as f64) / (PROBES as f64)).clamp(a, b))
             .map(|t| (t, to.sampled_distance(curve.point(t))))
             .max_by(|x, y| x.1.total_cmp(&y.1))
             .map_or(a, |x| x.0);
-        let p = curve.point(t);
-        if let Some(at_least) = beyond(p, (other, olo, ohi), reach, budget) {
-            return Way::Apart(Witness {
-                side,
-                t,
-                point: [p.x, p.y, p.z],
-                at_least,
-            });
+        if let Some(w) = witness(side, (curve, t), (other, olo, ohi), reach, budget) {
+            return Way::Apart(w);
         }
         let m = 0.5 * (a + b);
         if depth >= HALVINGS || !(a < m && m < b) {
@@ -346,7 +398,8 @@ fn way(
 /// The gap between edges `a` and `b` against `reach` (mm), charging `budget`.
 #[must_use]
 pub fn gap(a: &Track<'_>, b: &Track<'_>, reach: f64, budget: &mut Budget, stop: &Stop) -> Gap {
-    if !(reach.is_finite() && reach >= 0.0) {
+    // outside the supported range (module docs, "Scale"), or not a reach
+    if !(reach.is_finite() && reach >= MIN_REACH) {
         return Gap::Unresolved;
     }
     let (ca, cb) = match (a.shape, b.shape) {
@@ -354,8 +407,8 @@ pub fn gap(a: &Track<'_>, b: &Track<'_>, reach: f64, budget: &mut Budget, stop: 
             let d = (p - q).length();
             let size = p.to_vec().length() + q.to_vec().length();
             let (lo, hi) = (
-                d * (1.0 - gamma(3)) - gamma(3) * size,
-                d * (1.0 + gamma(3)) + gamma(3) * size,
+                d * (1.0 - gamma(3)) - gamma(3) * size - FLOOR,
+                d * (1.0 + gamma(3)) + gamma(3) * size + FLOOR,
             );
             return if hi <= reach {
                 Gap::Within
@@ -364,6 +417,7 @@ pub fn gap(a: &Track<'_>, b: &Track<'_>, reach: f64, budget: &mut Budget, stop: 
                     side: 0,
                     t: 0.0,
                     point: [p.x, p.y, p.z],
+                    radius: 0.0,
                     at_least: lo,
                 })
             } else {
@@ -382,15 +436,9 @@ pub fn gap(a: &Track<'_>, b: &Track<'_>, reach: f64, budget: &mut Budget, stop: 
     };
     // A quick refusal first: the ends and middle of each, against the other.
     for (side, (curve, lo, hi), other) in [(0, ca, cb), (1, cb, ca)] {
-        for t in [lo, 0.5 * (lo + hi), hi] {
-            let p = curve.point(t);
-            if let Some(at_least) = beyond(p, other, reach, budget) {
-                return Gap::Apart(Witness {
-                    side,
-                    t,
-                    point: [p.x, p.y, p.z],
-                    at_least,
-                });
+        for t in [lo, (0.5 * (lo + hi)).clamp(lo, hi), hi] {
+            if let Some(w) = witness(side, (curve, t), other, reach, budget) {
+                return Gap::Apart(w);
             }
         }
     }
@@ -402,5 +450,53 @@ pub fn gap(a: &Track<'_>, b: &Track<'_>, reach: f64, budget: &mut Budget, stop: 
         (_, Way::Apart(w)) => Gap::Apart(w),
         (Way::Within, Way::Within) => Gap::Within,
         _ => Gap::Unresolved,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_num::fmath::powi;
+
+    fn points(p: Point3, q: Point3, reach: f64) -> Gap {
+        let (a, b) = (
+            Track::new(1, Shape::Point(p)),
+            Track::new(2, Shape::Point(q)),
+        );
+        gap(&a, &b, reach, &mut Budget::new(WORK), &Stop::new())
+    }
+
+    #[test]
+    fn collapsed_points_at_a_tiny_scale_are_never_within() {
+        // t2 1218zzDJ: the collapsed-point check squared unscaled components; 2^-600 apart
+        // read as 0. A reach under MIN_REACH is outside the supported range.
+        let o = Point3::new(0.0, 0.0, 0.0);
+        for e in [-600, -540] {
+            let q = powi(2.0, e);
+            let g = points(o, Point3::new(0.0, q, 0.0), q / 4.0);
+            assert_eq!(g, Gap::Unresolved, "q = 2^{e}");
+        }
+        // in range: proved apart, and a reach past the gap is within
+        let q = powi(2.0, -380);
+        assert!(matches!(
+            points(o, Point3::new(0.0, q, 0.0), q / 4.0),
+            Gap::Apart(w) if w.at_least > q / 4.0 && w.at_least <= q
+        ));
+        assert_eq!(points(o, Point3::new(0.0, q, 0.0), 2.0 * q), Gap::Within);
+        // a point 2^-600 off, against a reach in range, is within (truly so)
+        assert_eq!(
+            points(o, Point3::new(0.0, powi(2.0, -600), 0.0), MIN_REACH),
+            Gap::Within
+        );
+    }
+
+    #[test]
+    fn the_floor_and_the_least_reach_are_the_powers_documented() {
+        assert_eq!(FLOOR, powi(2.0, -500));
+        assert_eq!(MIN_REACH, powi(2.0, -400));
+        assert_eq!(SHRINK, 1.0 - powi(2.0, -50));
+        // a reach in range shrinks by more than the floor
+        let least = std::hint::black_box(MIN_REACH);
+        assert!(least - least * SHRINK > FLOOR);
     }
 }

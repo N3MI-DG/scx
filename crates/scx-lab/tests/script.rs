@@ -188,3 +188,32 @@ fn a_shared_operand_is_walked_once() {
     assert_eq!(c.nodes.len(), 41);
     assert_eq!(c.primitives(40), std::collections::BTreeSet::from([0]));
 }
+
+#[test]
+fn a_sweep_naming_no_parameter_or_with_no_values_is_refused() {
+    // t2 1218zzDJ: `typo: []` names no parameter and has no values; it ran zero points.
+    let base = "describe(\"typo\", \"a sweep with a bad axis\");\n\
+        let r = param(\"r\", 1.0, #{ min: 0.5, max: 2.0, unit: \"mm\" });\n\
+        show(sphere(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), r));\n";
+    for (sweep, says) in [
+        ("sweep(\"grid\", #{ typo: [] });", "names no parameter typo"),
+        (
+            "sweep(\"grid\", #{ typo: [1.0] });",
+            "names no parameter typo",
+        ),
+        ("sweep(\"grid\", #{ r: [] });", "axis r has no values"),
+        ("sweep(\"grid\", #{});", "no axes"),
+    ] {
+        let e = load(&format!("{base}{sweep}"), &Point::new());
+        assert!(
+            e.as_ref().is_err_and(|e| e.message.contains(says)),
+            "{sweep}: {e:?}"
+        );
+    }
+    // the same script with a declared, non-empty axis loads
+    let ok = load(
+        &format!("{base}sweep(\"grid\", #{{ r: [1.0, 1.5] }});"),
+        &Point::new(),
+    );
+    assert!(ok.is_ok_and(|c| c.sweeps[0].size() == Some(2)));
+}
