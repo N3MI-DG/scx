@@ -1636,10 +1636,22 @@ pub(crate) fn net_side_turn(
         (tx, x)
     };
     let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
+    // the two nets met whole, continued past their shared rails' crossing (the pin's
+    // `calc_nx2_vert_fillet_x_fillet`, `fillet_geom/p4.rs`: the intersection of the two
+    // blend surfaces, its end nearer the large side rail's end on the sharp edge, `x`)
+    let ([sa, sb], [da, db], [a0, b0]) = nets_past_crossing(
+        [(&sa, da, a), (&sb, db, b)],
+        [a0, b0],
+        [fa, fb],
+        x,
+        gap,
+        budget,
+        stop,
+    )?;
     let nets = Nets {
         s: [&sa, &sb],
         d: [da, db],
-        rails: [[a0, a1], [b0, b1]],
+        rails: [[&a0, a1], [&b0, b1]],
         row_a,
         x,
         proofs,
@@ -1780,6 +1792,14 @@ pub(crate) fn net_side_turn(
         let exact = f.exact.is_some().then(|| f.surface.clone());
         let [r0, r1] = &mut f.rails;
         let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
+        // a net's shared rail whose crossing lies past its run is refused: a net's rail is
+        // never run on past its trace ([`nets_past_crossing`]; the trace reaches past the
+        // crossing up front, `trace::search_reach`)
+        if f.exact.is_none() && !shared.over.contains_value(ts[0], 0.0) {
+            return Err(CornerError::Trace(SsiError::Untraced {
+                at: shared.curve.point(ts[0]),
+            }));
+        }
         // the large round's side rail ends at the cut's far end, on the sharp edge or where it
         // crosses the side face's surface
         let trims = if is_large {
@@ -1844,6 +1864,88 @@ pub(crate) fn net_side_turn(
         }
     }
     Ok(retried)
+}
+
+/// The nets of [`net_side_turn`] and their shared rails, checked against their shared
+/// rails' crossing: the pin meets the two blends' whole surfaces
+/// (`calc_nx2_vert_fillet_x_fillet`, `fillet_geom/p4.rs`, its `srf_srf_intersection`) and
+/// takes the intersection's end nearer the large side rail's end on the sharp edge; between
+/// two chamfers on a concave support corner (row `PF5799`) the shared rails cross near the
+/// small net's end. Each net's shared rail is run on toward the turn by ten times the gap
+/// between the side rails' ends, as the pin continues the side face
+/// (`adjust_concave_corner_topology`'s `extended_sides(.., 10.0 * gap_dist)`), only to find
+/// their crossing from the side point `x` ([`crossing`]). A net keeps its box (already taken
+/// past its end by [`toward_end`]'s search margin, which only locates the mitre) and its
+/// rail; an analytic face keeps its box and takes the run-on rail.
+///
+/// That crossing is an estimate: the mitre's crossing, feet and gaps are read from the nets
+/// after, and decide. No net or rail is continued past its trace: the trace reaches past the
+/// crossing up front (`trace::search_reach`), and a crossing past a net's box is refused.
+///
+/// # Errors
+///
+/// [`CornerError::Trace`] ([`SsiError::Untraced`]) where the crossing lies past a net's box;
+/// those of [`run_on_side`], [`crossing`] and [`rail_foot`].
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn nets_past_crossing(
+    nets: [(&Surface, Extent2d, At); 2],
+    shared: [&FaceRail; 2],
+    faces: [&BlendFace; 2],
+    x: Point3,
+    gap: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<([Surface; 2], [Extent2d; 2], [FaceRail; 2]), CornerError> {
+    let mut runs = Vec::with_capacity(2);
+    for ((_, _, at), (r, f)) in nets.iter().zip(shared.into_iter().zip(faces)) {
+        let mut on = r.clone();
+        if f.exact.is_none() {
+            let (curve, over) = run_on_side(r, at.2, 10.0 * gap)?;
+            on.curve = curve;
+            on.over = over;
+        }
+        runs.push(on);
+    }
+    let [ra, rb]: [FaceRail; 2] = runs.try_into().map_err(|_| CornerError::Faces)?;
+    // the crossing only checks the nets' boxes below; the mitre's own crossing, feet and gaps
+    // are read from these nets after (`Nets`), and decide
+    let (c, _gap) = crossing(&ra, &rb, x, budget, stop)?;
+    let untraced = || CornerError::Trace(SsiError::Untraced { at: c });
+    let mut out_s = Vec::with_capacity(2);
+    let mut out_d = Vec::with_capacity(2);
+    let mut out_r = Vec::with_capacity(2);
+    for ((s, d, at), (run, (r, f))) in nets
+        .into_iter()
+        .zip([ra, rb].into_iter().zip(shared.into_iter().zip(faces)))
+    {
+        if f.exact.is_some() {
+            out_s.push(s.clone());
+            out_d.push(d);
+            out_r.push(run);
+            continue;
+        }
+        let (t, _) = rail_foot(&run, c, budget, stop)?;
+        let u = run.on_blend.point(t).x;
+        let span = d.x_interval();
+        let past = if at.2 == 0 {
+            u < span.min()
+        } else {
+            u > span.max()
+        };
+        // `d` is the net's box as [`net_side_turn`] widened it toward the turn ([`toward_end`],
+        // [`widen`]), past its trace by that search margin already: a crossing past it is not
+        // traced, and is refused rather than met on a net or rail run on past its trace
+        if past {
+            return Err(untraced());
+        }
+        out_s.push(s.clone());
+        out_d.push(d);
+        out_r.push(r.clone());
+    }
+    let [sa, sb]: [Surface; 2] = out_s.try_into().map_err(|_| CornerError::Faces)?;
+    let [da, db]: [Extent2d; 2] = out_d.try_into().map_err(|_| CornerError::Faces)?;
+    let [ra, rb]: [FaceRail; 2] = out_r.try_into().map_err(|_| CornerError::Faces)?;
+    Ok(([sa, sb], [da, db], [ra, rb]))
 }
 
 /// Whether a turn mitre takes the pin's route, chosen up front at the decision site

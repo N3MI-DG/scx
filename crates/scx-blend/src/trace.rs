@@ -4476,6 +4476,249 @@ impl TightZone<'_, '_> {
     }
 }
 
+/// Only a stop or an exhausted budget passes through a reach estimate (row `PF5799`):
+/// every other failure leaves the estimate unread.
+fn fatal(cause: TraceError) -> Result<(), TraceError> {
+    match cause {
+        TraceError::Exhausted(_) | TraceError::Stopped => Err(cause),
+        _ => Ok(()),
+    }
+}
+
+/// How far past an open end the trace runs (3D, before the spine's speed and the caps), given
+/// WR-609's reach `reach` (`2 d_hi + r_hi`) and the first-order estimate `crossing` of where
+/// the rail meets the other blend's at the pin's concave corner there
+/// ([`concave_crossing`], `0` where it does not apply).
+///
+/// One choice made before the trace, never after one fails: where the estimate lies within
+/// the reach the reach stands; past it, the trace runs to the estimate and the reach again
+/// beyond it. That second reach is search room, not geometry: the estimate is first order
+/// (a curved rail can cross farther than its tangent does), and past the crossing the run
+/// needs the room any open end has. The step at `crossing == reach`, from `reach` to about
+/// twice it, is that room; below it WR-609 is unchanged, so a crossing the reach covers takes
+/// no more trace than before.
+fn search_reach(reach: f64, crossing: f64) -> f64 {
+    if crossing > reach {
+        reach + crossing
+    } else {
+        reach
+    }
+}
+
+/// The first-order estimate of how far (3D) past its end `v` (`[0, 1]`: its start or end)
+/// the rail of edge `e` on a support runs before it crosses the rail of the other blended edge
+/// there (row `PF5799`), where `v` is the pin's concave corner of that support between the
+/// two ([`crate::corner::concave_turn`]: three edges, the other asked). The pin meets the two
+/// blends' whole surfaces there (`calc_nx2_vert_fillet_x_fillet`, `blend/fillet_geom/p4.rs`),
+/// its trace run on past the vertex over its supports' domains continued
+/// (`setup_offset_extension`); the estimate sizes scx's trace for that ([`search_reach`])
+/// and decides nothing else: the corner's own crossing, feet and gaps do
+/// (`crate::turn::net_side_turn`).
+///
+/// In the support's tangent plane at `v` each rail runs along its edge's tangent, set back by
+/// its ball's foot in the wedge between the faces' directions into them at `v`, at its own
+/// chain's offsets: `e`'s `offsets` (on `faces`), the other's its own chain's as the plan
+/// built it and asked it ([`closed::Rims::asked_chain`]), measured as that chain's trace
+/// measures it ([`crate::wedge::measured`], [`crate::chamfer_section::on_chain`]). Offsets
+/// are matched to faces by id, so the links' fin orders do not matter.
+///
+/// `Ok(0.0)` where it does not apply or does not read: `v` is no such corner, the other's
+/// chain or ask is not given (rims made outside a plan), its offsets vary along it (held
+/// setbacks), a reading or a size fails, or the crossing is not past
+/// `e`'s end. The other chain's measurement's retries are not carried: the estimate only
+/// sizes a search.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from any reading; no other.
+#[allow(clippy::too_many_arguments)]
+fn concave_crossing(
+    body: &Brep,
+    rims: &closed::Rims<'_>,
+    e: EdgeId,
+    (v, end): (VertexId, usize),
+    (faces, offsets): ([FaceId; 2], [f64; 2]),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, TraceError> {
+    let Some(vx) = body.vertex(v) else {
+        return Ok(0.0);
+    };
+    let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+    let others: Vec<EdgeId> = edges
+        .iter()
+        .copied()
+        .filter(|&x| x != e && rims.is_asked(x))
+        .collect();
+    let ([_, _, _], [other]) = (edges.as_slice(), others.as_slice()) else {
+        return Ok(0.0);
+    };
+    let other = *other;
+    let Some((neighbour, k)) = rims.asked_chain(other) else {
+        return Ok(0.0);
+    };
+    // the neighbour's offsets, as its own trace measures them (a stop asked before then ends
+    // the run here, as the measurement may not look)
+    stop.check()?;
+    let measured = match crate::wedge::measured(
+        body,
+        &neighbour.chain,
+        &neighbour.size,
+        neighbour.section,
+        budget,
+        stop,
+    ) {
+        Ok(m) => m.value,
+        Err(cause) => return fatal(cause).map(|()| 0.0),
+    };
+    let mut measured = measured;
+    let sizes = neighbour.chain.link_sizes(body, &neighbour.size);
+    let links: Vec<EdgeId> = neighbour
+        .chain
+        .links()
+        .iter()
+        .map(super::chain::Link::edge)
+        .collect();
+    if let Err(cause) = crate::chamfer_section::on_chain(
+        body,
+        &links,
+        &sizes,
+        neighbour.section,
+        rims,
+        &mut measured,
+        tol,
+        budget,
+        stop,
+    ) {
+        return fatal(cause).map(|()| 0.0);
+    }
+    // a stop or a spent budget on any link's or run's read ends the run, whichever link the
+    // estimate reads (row PF5799, t2 1218zzGA); the budget's spend is rechecked as well, as a
+    // read the measurement drops may have spent it
+    for m in &measured {
+        if let Err(cause) = m.reading {
+            fatal(cause)?;
+        }
+    }
+    if budget.used() > budget.limit() {
+        return Err(TraceError::Exhausted(Exhausted {
+            limit: budget.limit(),
+        }));
+    }
+    stop.check()?;
+    let (Some(m), Some(size)) = (measured.get(k), sizes.get(k)) else {
+        return Ok(0.0);
+    };
+    let mid = match &m.reading {
+        Ok(r) => *r,
+        Err(cause) => return fatal(*cause).map(|()| 0.0),
+    };
+    // a chain that holds its setbacks at every station ([`run`]'s held chain, rows PF5512,
+    // PF5145) has no fixed offsets to read
+    let held_chain = match m.chain_bend {
+        crate::chain::ChainBend::BendsConflicting => true,
+        crate::chain::ChainBend::Bends => m.varies,
+        crate::chain::ChainBend::Straight => false,
+    };
+    if m.curved.is_none()
+        && m.holds
+        && (m.conflicting || m.varies || held_chain)
+        && !matches!(size.held(other, mid.faces), Ok(None))
+    {
+        return Ok(0.0);
+    }
+    let [m0, m1] = mid.into;
+    let theta = fmath::acos(m0.dot(m1).clamp(-1.0, 1.0));
+    // as the neighbour's run takes them: measured on its faces' curves where its chain
+    // takes that, else turned into offsets once at its chain's wedge (row BL54a)
+    let at = match m.curved {
+        Some(c) => c.offsets,
+        None => match size.at_wedge(
+            other,
+            mid.faces,
+            m.wedge.unwrap_or(theta),
+            neighbour.section,
+        ) {
+            Ok(at) => at.offsets,
+            Err(_) => return Ok(0.0),
+        },
+    };
+    let [p0, p1] = mid.faces;
+    let [q0, q1] = at;
+    let theirs = [(p0, q0), (p1, q1)];
+    let [f0, f1] = faces;
+    let [g0, g1] = offsets;
+    let ours = [(f0, g0), (f1, g1)];
+    let (Ok((oc, [o0, o1])), Ok((_, [ta, tb]))) = (curve_of(body, other), curve_of(body, e)) else {
+        return Ok(0.0);
+    };
+    let tv = if end == 0 { ta } else { tb };
+    let ov = if (oc.point(o0) - vx.point()).length() <= (oc.point(o1) - vx.point()).length() {
+        o0
+    } else {
+        o1
+    };
+    // an edge's setback on support `face` at its point `t`: its ball's foot there, at the
+    // offsets `offs` by face, in the wedge between the faces' directions into them
+    let back = |edge: EdgeId,
+                t: f64,
+                offs: [(FaceId, f64); 2],
+                face: FaceId,
+                budget: &mut Budget|
+     -> Result<Option<f64>, TraceError> {
+        let r = match read(body, edge, t, budget, stop) {
+            Ok(r) => r,
+            Err(cause) => return fatal(cause).map(|()| None),
+        };
+        let off = |f: FaceId| offs.iter().find(|(g, _)| *g == f).map(|(_, o)| *o);
+        let [r0, r1] = r.faces;
+        let (far, own) = if r0 == face { (r1, r0) } else { (r0, r1) };
+        let (Some(own), Some(far)) = (off(own), off(far)) else {
+            return Ok(None);
+        };
+        let theta = fmath::acos(r.into[0].dot(r.into[1]).clamp(-1.0, 1.0));
+        let (s, c) = (fmath::sin(theta), fmath::cos(theta));
+        Ok((s > 0.0 && r.faces.contains(&face)).then(|| (far + own * c) / s))
+    };
+    for face in faces {
+        if !mid.faces.contains(&face) {
+            continue;
+        }
+        let Some(turn) = crate::corner::concave_turn(body, face, v, [e, other], budget, stop)?
+        else {
+            continue;
+        };
+        let Some(n) = turn
+            .normal
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec)
+        else {
+            continue;
+        };
+        let (Some(se), Some(so)) = (
+            back(e, tv, ours, face, budget)?,
+            back(other, ov, theirs, face, budget)?,
+        ) else {
+            continue;
+        };
+        let ((x, a), (_, b)) = (turn.arrive, turn.leave);
+        let (na, nb) = (n.cross(a), n.cross(b));
+        // the arriving rail `s a + d_a na` meets the leaving one (`nb . p = d_b`) at `s`, past
+        // `v` where positive; the leaving rail `s b + d_b nb` meets the arriving one
+        // (`na . p = d_a`) at `s`, past `v` (behind its edge's start) where negative
+        let past = if x == e {
+            (so - se * nb.dot(na)) / nb.dot(a)
+        } else {
+            -(so - se * na.dot(nb)) / na.dot(b)
+        };
+        if past.is_finite() && past > 0.0 {
+            return Ok(past);
+        }
+    }
+    Ok(0.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run<R: Reach>(
     body: &Brep,
@@ -5027,15 +5270,37 @@ fn run<R: Reach>(
     // section may stand past its end, and the pin solves that end's ball on the section's
     // plane on its supports, extended by the same reach (WR-609); the run is cut back where
     // its rails cross the plane (`Run::cut_at`)
-    let limit = |join: Option<VertexId>, across: bool, t: f64, dir: f64| match join {
+    // an open end at the pin's concave corner of a support it shares with another blended
+    // edge (row `PF5799`): the first-order estimate of where the two blends' rails on it
+    // cross sizes the trace past it ([`search_reach`])
+    let vertices = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?.ends();
+    let mut to_crossing = [0.0; 2];
+    for (((c, v), join), end) in to_crossing.iter_mut().zip(vertices).zip(joins).zip([0, 1]) {
+        if join.is_none() {
+            *c = concave_crossing(
+                body,
+                rims,
+                e,
+                (v, end),
+                (reading.faces, at.offsets),
+                tol,
+                budget,
+                stop,
+            )?;
+        }
+    }
+    let limit = |join: Option<VertexId>, across: bool, t: f64, dir: f64, crossing: f64| match join {
         Some(_) if !across => t,
         _ if still(t) => t,
-        _ => t + dir * closing.map_or_else(|| reach / speed(t), |c| c.min(reach / speed(t))),
+        _ => {
+            let by = search_reach(reach, crossing) / speed(t);
+            t + dir * closing.map_or(by, |c| c.min(by))
+        }
     };
     let [start_join, end_join] = joins;
     let mut lims = [
-        limit(start_join, across[0], ta, -1.0),
-        limit(end_join, across[1], tb, 1.0),
+        limit(start_join, across[0], ta, -1.0, to_crossing[0]),
+        limit(end_join, across[1], tb, 1.0, to_crossing[1]),
     ];
     // run on past an open end (row `PT10b`), no further than an arc's closing extension,
     // or than the turn an open arc leaves where the runs at its two ends share it (row
@@ -15201,5 +15466,234 @@ mod tests {
         assert_eq!(e.at, Point2::new(0.0, 0.5));
         assert!(e.beyond[0].is_some_and(|w| w.x < 0.0) && e.beyond[1].is_none());
         assert!(edge_contact(&s, Point2::new(1e-12, 0.5), sign, |_| true).is_none());
+    }
+
+    /// Row `PF5799`: the search past a concave corner's open end is WR-609's reach where the
+    /// crossing estimate lies within it, and that estimate and the reach again (search room)
+    /// past it: one choice up front, with its step at the reach. The values are the rb 0.75
+    /// lean joint's (disc chamfer 0.05, its reach 0.186603), with the wall chamfered 0.02,
+    /// 0.05 and 0.1 (estimates 0.141679, 0.387856, 0.798152).
+    #[test]
+    fn a_concave_corner_s_search_is_the_reach_until_the_crossing_passes_it() {
+        let reach = 0.186_603;
+        assert_eq!(search_reach(reach, 0.0), reach);
+        assert_eq!(search_reach(reach, 0.141_679), reach);
+        assert_eq!(search_reach(reach, reach), reach);
+        let over = f64::from_bits(reach.to_bits() + 1);
+        assert_eq!(search_reach(reach, over), reach + over);
+        assert_eq!(search_reach(reach, 0.387_856), reach + 0.387_856);
+        assert_eq!(search_reach(reach, 0.798_152), reach + 0.798_152);
+    }
+
+    /// The rb 0.75 lean joint (`tests/lean_cylinders_joint.rs`): cylinder `a` of radius 1
+    /// along `x` from -3 to 3, united with `b` of radius 0.75 from the origin along
+    /// (cos 30, 0, sin 30); its joint edges on `a`'s end disc and on `a`'s wall.
+    fn lean_joint() -> (Brep, Vec<EdgeId>, Vec<EdgeId>) {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_num::frame::Frame;
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let fa = Frame::new(
+            Point3::new(-3.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let a = scx_testkit::bodies::made::cylinder(&fa, mm(1.0), mm(6.0), &doc)
+            .unwrap()
+            .body;
+        let lean = 30f64.to_radians();
+        let axis = Vec3::new(fmath::cos(lean), 0.0, fmath::sin(lean));
+        let fb = Frame::new(Point3::ORIGIN, axis, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let b = scx_testkit::bodies::made::cylinder(&fb, mm(0.75), mm(4.0), &doc)
+            .unwrap()
+            .body;
+        let (stop, settings) = (Stop::new(), Settings::default());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = boolean(&a, &b, BooleanOp::Union, &mut cx).unwrap().body;
+        let (mut disc, mut wall) = (Vec::new(), Vec::new());
+        for e in body.edges() {
+            let Ok((c, [lo, hi])) = curve_of(&body, e.id()) else {
+                continue;
+            };
+            let q = c.point(0.5 * (lo + hi));
+            let v = Vec3::new(q.x, q.y, q.z);
+            let on_b = ((v - axis * v.dot(axis)).length() - 0.75).abs() <= 1e-7;
+            let r = fmath::hypot(q.y, q.z);
+            if on_b && (q.x - 3.0).abs() <= 1e-7 {
+                disc.push(e.id());
+            } else if on_b && (r - 1.0).abs() <= 1e-7 {
+                wall.push(e.id());
+            }
+        }
+        (body, disc, wall)
+    }
+
+    /// Row `PF5799` (t2 1218zzGA): a budget that runs out partway through measuring a split
+    /// run (the disc's two links, read at the run's middle) ends the estimate as `Exhausted`,
+    /// though the corner needs no extra reach, at either end of the run and in either order.
+    #[test]
+    fn a_concave_crossing_keeps_a_budget_spent_partway_through_a_split_run() {
+        let (body, disc, wall) = lean_joint();
+        let stop = Stop::new();
+        let size = Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(0.05)));
+        let mut checked = 0;
+        for edges in [disc.clone(), disc.iter().rev().copied().collect()] {
+            let Ok(chain) = Chain::new(&body, &edges) else {
+                continue;
+            };
+            // each open end of the run, and the rim's edge there (not the wall's joint)
+            let ends: Vec<_> = disc
+                .iter()
+                .flat_map(|d| body.edge(*d).unwrap().ends())
+                .collect();
+            for v in &ends {
+                if ends.iter().filter(|w| *w == v).count() != 1 {
+                    continue;
+                }
+                let x = body.vertex(*v).unwrap();
+                let Some(e) = x
+                    .edges()
+                    .map(scx_brep::Edge::id)
+                    .find(|d| !disc.contains(d) && !wall.contains(d))
+                else {
+                    continue;
+                };
+                let end = usize::from(body.edge(e).unwrap().ends()[0] != *v);
+                let r = read(
+                    &body,
+                    e,
+                    curve_of(&body, e).unwrap().1[end],
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+                .unwrap();
+                let asked: Vec<EdgeId> = disc.iter().copied().chain([e]).collect();
+                let rims =
+                    closed::Rims::new(&body)
+                        .asked(&asked)
+                        .asked_chains(vec![closed::AskedChain {
+                            chain: chain.clone(),
+                            size: size.clone(),
+                            section: Section::Chord,
+                        }]);
+                let mine = (r.faces, [0.05, 0.05]);
+                let mut whole = Budget::unlimited();
+                let got =
+                    concave_crossing(&body, &rims, e, (*v, end), mine, 5e-6, &mut whole, &stop);
+                assert!(got.is_ok(), "{got:?}");
+                for limit in 2..whole.used().min(6) {
+                    let got = concave_crossing(
+                        &body,
+                        &rims,
+                        e,
+                        (*v, end),
+                        mine,
+                        5e-6,
+                        &mut Budget::new(limit),
+                        &stop,
+                    );
+                    assert!(
+                        matches!(got, Err(TraceError::Exhausted(_))),
+                        "limit {limit} of {}: {got:?}",
+                        whole.used()
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 2, "{checked}");
+    }
+
+    /// Row `PF5799`: a stop or an exhausted budget while the estimate reads the neighbouring
+    /// chain passes through it; an estimate the rims cannot give (no asked chains: rims made
+    /// outside a plan) is 0, WR-609 unchanged.
+    #[test]
+    fn a_concave_crossing_keeps_an_exhausted_budget_and_reads_no_neighbour_it_is_not_given() {
+        let (body, disc, wall) = lean_joint();
+        assert_eq!((disc.len(), wall.len()), (2, 1));
+        let stop = Stop::new();
+        let chain = [disc.clone(), disc.iter().rev().copied().collect()]
+            .into_iter()
+            .find_map(|edges| Chain::new(&body, &edges).ok())
+            .unwrap();
+        let size = Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(0.05)));
+        let asked: Vec<EdgeId> = disc.iter().chain(&wall).copied().collect();
+        let e = wall[0];
+        // the wall edge's corner on the rim, where a disc edge (its neighbour) ends
+        let ends = body.edge(e).unwrap().ends();
+        let (v, end) = ends
+            .into_iter()
+            .zip([0, 1])
+            .find(|(v, _)| {
+                body.vertex(*v)
+                    .is_some_and(|x| x.edges().any(|d| disc.contains(&d.id())))
+            })
+            .unwrap();
+        let r = read(
+            &body,
+            e,
+            curve_of(&body, e).unwrap().1[end],
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap();
+        let mine = (r.faces, [0.05, 0.05]);
+        let bare = closed::Rims::new(&body).asked(&asked);
+        let got = concave_crossing(
+            &body,
+            &bare,
+            e,
+            (v, end),
+            mine,
+            5e-6,
+            &mut Budget::unlimited(),
+            &stop,
+        );
+        assert_eq!(got, Ok(0.0));
+        let rims = closed::Rims::new(&body)
+            .asked(&asked)
+            .asked_chains(vec![closed::AskedChain {
+                chain,
+                size,
+                section: Section::Chord,
+            }]);
+        let got = concave_crossing(
+            &body,
+            &rims,
+            e,
+            (v, end),
+            mine,
+            5e-6,
+            &mut Budget::new(0),
+            &stop,
+        );
+        assert!(matches!(got, Err(TraceError::Exhausted(_))), "{got:?}");
+        let halted = Stop::new();
+        halted.set();
+        let got = concave_crossing(
+            &body,
+            &rims,
+            e,
+            (v, end),
+            mine,
+            5e-6,
+            &mut Budget::unlimited(),
+            &halted,
+        );
+        assert!(matches!(got, Err(TraceError::Stopped)), "{got:?}");
+        let got = concave_crossing(
+            &body,
+            &rims,
+            e,
+            (v, end),
+            mine,
+            5e-6,
+            &mut Budget::unlimited(),
+            &stop,
+        );
+        assert!(got.is_ok(), "{got:?}");
     }
 }

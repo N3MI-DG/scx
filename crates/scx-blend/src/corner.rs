@@ -2534,21 +2534,45 @@ fn concave_support_corner(
     else {
         return Ok(false);
     };
-    let (Some(f), Some(at)) = (
-        body.face(shared),
-        body.vertex(v).map(scx_brep::Vertex::point),
-    ) else {
-        return Ok(false);
+    match concave_turn(body, shared, v, edges, budget, stop) {
+        Ok(turn) => Ok(turn.is_some()),
+        Err(TraceError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+        Err(_) => Err(CornerError::Stopped),
+    }
+}
+
+/// The pin's concave corner of support `face` at `v` between edges `edges`
+/// (`check_face_complimentary_corner_concavity`, `blend/fillet_corner/p1.rs`): the face's
+/// normal there and the loop's unit directions arriving along one of the edges and leaving
+/// along the other, where the loop turns right between them by more than
+/// [`CONCAVITY_LIMIT_DEG`] (its angle's sine read in radians, as the pin compares it).
+/// `None` where it does not, or the loop or the normal cannot be read.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from the vertex's inversion onto
+/// the face; no other.
+pub(crate) fn concave_turn(
+    body: &Brep,
+    face: FaceId,
+    v: VertexId,
+    edges: [EdgeId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<ConcaveTurn>, TraceError> {
+    let (Some(f), Some(at)) = (body.face(face), body.vertex(v).map(scx_brep::Vertex::point)) else {
+        return Ok(None);
     };
-    let Ok(uv) = f.surface().invert(at, None, None, budget, stop) else {
-        return Ok(false);
+    let uv = match f.surface().invert(at, None, None, budget, stop) {
+        Ok(uv) => uv,
+        Err(e) => return crate::closed::surface_err(e).map_or(Ok(None), Err),
     };
     let Some(n) = f
         .surface()
         .normal(uv.into_foot().at, [Approach::Above; 2])
         .map(Vec3::from)
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut found = None;
     for u in f.uses().filter(|u| u.end().id() == v) {
@@ -2560,11 +2584,26 @@ fn concave_support_corner(
             crate::runout::leaving(body, x, v).map(|d| -d),
             crate::runout::leaving(body, y, v),
         ) else {
-            return Ok(false);
+            return Ok(None);
         };
-        found = Some(arrive.cross(leave).dot(n) < -CONCAVITY_LIMIT_DEG.to_radians());
+        found = Some(ConcaveTurn {
+            normal: n,
+            arrive: (x, arrive),
+            leave: (y, leave),
+        });
     }
-    Ok(found == Some(true))
+    Ok(found.filter(|t| t.arrive.1.cross(t.leave.1).dot(n) < -CONCAVITY_LIMIT_DEG.to_radians()))
+}
+
+/// A support's concave corner between two blended edges ([`concave_turn`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ConcaveTurn {
+    /// The support's normal at the vertex.
+    pub(crate) normal: Vec3,
+    /// The edge the face's loop arrives along, and its unit direction into the vertex.
+    pub(crate) arrive: (EdgeId, Vec3),
+    /// The edge it leaves along, and its unit direction away from the vertex.
+    pub(crate) leave: (EdgeId, Vec3),
 }
 
 /// The unit direction into `face` from line edge `e`, square to it at its end `v`: towards

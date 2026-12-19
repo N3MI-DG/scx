@@ -1337,13 +1337,22 @@ pub(crate) fn measure_chain(
         if run.len() < 2 {
             continue;
         }
-        let wedge = run_middle(body, links, &run).and_then(|(e, t)| {
-            let r = read(body, e, t, budget, stop).ok()?;
-            wedge_of(e, &r)
-        });
+        let (wedge, fatal) =
+            match run_middle(body, links, &run).map(|(e, t)| (e, read(body, e, t, budget, stop))) {
+                Some((e, Ok(r))) => (wedge_of(e, &r), None),
+                // a stop or a spent budget is the run's links' reading: their measurement passes
+                // it on, not a run read as if it had no wedge (row PF5799, t2 1218zzGA)
+                Some((_, Err(cause @ (TraceError::Exhausted(_) | TraceError::Stopped)))) => {
+                    (None, Some(cause))
+                }
+                _ => (None, None),
+            };
         for k in run {
             if let Some(slot) = own.get_mut(k) {
                 slot.1 = wedge;
+                if let Some(cause) = fatal {
+                    slot.0 = Err(cause);
+                }
             }
         }
     }
