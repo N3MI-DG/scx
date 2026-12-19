@@ -140324,3 +140324,24 @@ split every span to the resolution (137,437 spans tested to depth 11 at r 0.5, 9
   arc's `|a . T|` by the part of `a` in its plane and refuses a free-form span up front. That case is refused
   `LawFault::Crossing` on both entry points; upright to the arc's axis (no spin) it builds, Full clean.
 - Cost: sampled none new (the chain's skin was already `Owed::PathSkin`), retries none.
+## PF5869 as built (12-19, area-kink-sheet-offset-1): offset sheets stitch at the caller's tolerance
+
+- Case (SolidCraft c18 `a_sheet_kinked_a_hair_offsets_face_by_face`): a sheet of two planes 40 high meeting at 5e-4
+  rad, offset face by face by 2 at tolerance 0.01. The pin gives 2 faces, 7 edges (the two offsets share the kink's
+  edge again); main gave 8 edges. The offsets' kink edges are 2 (2 sin(psi / 2)) = 1e-3 apart: beyond coincidence,
+  within the caller's tolerance.
+- Pin route: SolidCraft's `kernel-solidcore surfaces::offset_faces` offsets each face on its own, joins them, and
+  stitches at `tolerance.max(brep.tolerance)` (`stitched_offsets` -> `solidcore-ops::stitch::stitch`, `StitchFaces`
+  at that tolerance, once). scx's `offset_sheets` took the tolerance (`aim`) only as a fit tolerance and stitched at
+  the document's coincidence.
+- Port: `scx_stitch::stitch_within(sheets, gap, want, cx)`, the existing within-a-gap stitch (`sew_within`'s, RP5)
+  for sheets given apart; `offset_sheets` stitches within `aim` (uncapped; the fit tolerance stays held to the
+  resolution's approximation). Open edges and their vertices reach at least `aim`, so the two kink edges are one;
+  the kept edge's accuracy is raised, `Measured`, to the gap, as the sew records it. An `aim` at or below the
+  coincidence changes nothing (reaches are at least the zone already). Pin mapping: SolidCraft
+  `surfaces::offset_faces` stitch tolerance -> `scx_offset::offset_sheets` (whole); `solidcore-ops::stitch::stitch`
+  at a tolerance -> `scx_stitch::stitch_within` (duplicate of `sew_within`'s gap, for sheets).
+- Test: `sc_b12::surface_offset::a_sheet_kinked_a_hair_offsets_face_by_face`: 2 faces, 7 edges, one shared edge,
+  the one join's gap 4 sin(psi / 2) = 1e-3 (within 0.01), every face point 2 from the sheet within
+  sqrt(4 + gap^2) - 2 = 2.5e-7 (a face carried to the kept edge), Full check clean.
+- sampled: none. retries: none. slow-downs: none added (the same stitch, its open reaches widened to `aim`).

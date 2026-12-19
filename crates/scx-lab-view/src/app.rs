@@ -641,9 +641,20 @@ impl App {
                 .color(Color32::from_rgb(r, g, b)),
             );
         }
+        // the scope the comparison ran at, as it says; beside a Full report of the viewer's
+        // own, that the comparison is not it (row PF5778)
+        let own_full = matches!(self.report, Some((Scope::Full, _)));
+        let note = if own_full && s.check.as_deref() != Some("full") {
+            "; the Full report beside it is the viewer's own check, not this comparison's"
+        } else {
+            ""
+        };
         ui.label(
-            RichText::new("scx's numbers here are the comparison's (Full check); the report below is this edit's")
-                .small(),
+            RichText::new(format!(
+                "scx's numbers here are the comparison's ({}){note}",
+                s.scope()
+            ))
+            .small(),
         );
     }
 
@@ -840,7 +851,7 @@ impl App {
             if let Err(e) = &s.scene {
                 lines.push((e.clone(), grey));
             }
-            lines.push((format!("standing: {}", s.standing), grey));
+            lines.push((format!("standing: {} ({})", s.standing, s.scope()), grey));
         }
         lines
     }

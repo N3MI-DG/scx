@@ -6,10 +6,10 @@
 //! as the lab does ([`scx_lab::run`]) and the pin builds it through its application operations
 //! ([`side`], which maps each host call onto the pin's API). For the shown shape the report gives,
 //! per side: the outcome (made or not, and why by the kernel's own error name), the kernel's
-//! validity check of the **shown** body on both sides (scx's Full check of it, the findings and
-//! the undecided; the pin's `Body::check`, every test: a failed `expect(clean)` of an
-//! intermediate shape, which lowers scx's rank, is not compared, as the pin checks only the
-//! shown one), the volume, the face, edge and vertex counts and the faces by surface kind. Then
+//! validity check of the **shown** body on both sides (scx's Full check of it, or its Feature
+//! check where asked, `--check feature`: the findings and the undecided; the pin's
+//! `Body::check`, every test: a failed `expect(clean)` of an intermediate shape, which lowers
+//! scx's rank, is not compared, as the pin checks only the shown one), the volume, the face, edge and vertex counts and the faces by surface kind. Then
 //! the two bodies are compared as the lab compares a rebuild with a pinned body
 //! ([`scx_lab::pin::compare`], no allowance: edge by edge within the two bodies' resolutions
 //! summed): scx's shown body as built, beside the pin's **opened** body, its `SCBREP05` record
@@ -38,8 +38,10 @@
 //!               faces, edges, vertices, surfaces: {kind: n}   the pin's native body,
 //!               read: "opened" | <why the body did not read into scx> | null,
 //!               opened: {faces, edges, vertices, surfaces} | null   the body read into scx }
-//! valid       {scope: "shown", scx: bool | null, pin: bool | null}: each side's check of the
-//!             shown body, the scopes the standing compares (null where not made)
+//! valid       {scope: "shown", check: "full" | "feature", scx: bool | null, pin: bool | null}:
+//!             each side's check of the shown body, the scopes the standing compares (null
+//!             where not made); `check` is scx's scope (`--check`: Full by default, Feature
+//!             for a viewer's per-edit ask, which leaves the face pairs to its Full button)
 //! diff        null unless both bodies are there: scx-lab's comparison object with scx's body
 //!             recorded and the pin's **opened** body current (verdict "holds" | "fails" |
 //!             "inconclusive", counts [[scx f, e, v], [pin opened f, e, v]], surfaces [scx, pin
@@ -62,7 +64,8 @@ use scx_brep::Brep;
 use scx_lab::case::Case;
 use scx_lab::json::Json;
 use scx_lab::pin::{Allowance, Comparison, Verdict, compare};
-use scx_lab::run::{self, Agreement, Mode, ModeReport, PointReport, point_json};
+use scx_lab::run::{self, Agreement, Mode, ModeReport, PointReport, Scope, point_json};
+use scx_num::budget::Stop;
 
 use crate::side::{PinRun, Read};
 
@@ -198,6 +201,8 @@ pub struct SideBySide {
     pub scx: PointReport,
     /// scx's shown body, where made.
     pub scx_body: Option<Brep>,
+    /// The scope scx's shown body was checked at.
+    pub check: Scope,
     /// The pin's side.
     pub pin: PinRun,
     /// scx's shown body compared with the pin's opened one (scx's recorded, the pin's
@@ -214,10 +219,12 @@ fn scx_shown_valid(m: &ModeReport) -> bool {
 }
 
 /// Builds `case` on scx under `mode` (once: the report and the shown body together) and on the
-/// pin, and compares them.
+/// pin, and compares them. scx's shown body is checked at `check`: [`Scope::Full`] for a sweep,
+/// a gate or a lone run, [`Scope::Feature`] for a viewer's per-edit ask (D77: the face pairs,
+/// nearly all of [`Scope::Full`]'s cost on a result, are left to its Full button; row PF5778).
 #[must_use]
-pub fn compare_case(case: &Case, mode: Mode) -> SideBySide {
-    let (report, scx_body) = run::run_mode_body(case, mode);
+pub fn compare_case(case: &Case, mode: Mode, check: Scope) -> SideBySide {
+    let (report, scx_body) = run::run_mode_check(case, mode, check, &Stop::new());
     let scx_side = Made {
         made: report.outcome.rank > 0,
         valid: scx_shown_valid(&report),
@@ -253,6 +260,7 @@ pub fn compare_case(case: &Case, mode: Mode) -> SideBySide {
     SideBySide {
         scx,
         scx_body,
+        check,
         pin,
         diff,
         standing,
@@ -268,8 +276,28 @@ pub fn compare_point(
     source: &str,
     point: &scx_lab::Point,
     mode: Mode,
+    check: Scope,
 ) -> Result<SideBySide, scx_lab::ScriptError> {
-    Ok(compare_case(&scx_lab::load(source, point)?, mode))
+    Ok(compare_case(&scx_lab::load(source, point)?, mode, check))
+}
+
+/// The name of a check scope in the JSON and on the command line (`--check`): `full` or
+/// `feature`; `None` for a scope the comparison does not ask.
+#[must_use]
+pub const fn check_name(check: Scope) -> Option<&'static str> {
+    match check {
+        Scope::Full => Some("full"),
+        Scope::Feature => Some("feature"),
+        _ => None,
+    }
+}
+
+/// The check scope named `name` ([`check_name`]).
+#[must_use]
+pub fn check_named(name: &str) -> Option<Scope> {
+    [Scope::Full, Scope::Feature]
+        .into_iter()
+        .find(|&s| check_name(s) == Some(name))
 }
 
 fn kinds_json(m: &std::collections::BTreeMap<String, usize>) -> Json {
@@ -375,6 +403,7 @@ impl SideBySide {
         let mode = first.map_or("", |m| m.mode.name());
         let valid = Json::obj()
             .with("scope", "shown")
+            .with("check", check_name(self.check))
             .with(
                 "scx",
                 first.filter(|m| m.not_made.is_none()).map(scx_shown_valid),
