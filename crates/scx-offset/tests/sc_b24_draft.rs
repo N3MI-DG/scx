@@ -139,6 +139,24 @@ fn straightening_a_side_remakes_its_round() {
     let back = drafted("upright", &tilted, &pick, &floor, 0.);
     assert_eq!(counts(&back), counts(&rounded));
     assert!(rel(vol(&back), vol(&rounded)) < 1e-10);
+    // PF5888: the side is named once, with its 7 degrees before, through the round's
+    // removal and remaking.
+    let done = draft_at(&tilted, &pick, &floor, UnitVec3::Z, 0.).unwrap();
+    let face = faces_at(&tilted, &pick)[0];
+    let named: Vec<_> = done
+        .report
+        .warnings
+        .iter()
+        .map(|w| match (w.entity, w.kind) {
+            (Entity::Face(f), scx_brep::op::WarningKind::DraftStraightened { tilt }) => {
+                (f, tilt.rad())
+            }
+            other => panic!("not a straightened face: {other:?}"),
+        })
+        .collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0].0, face);
+    assert!((named[0].1 - 7. * DEG).abs() < 1e-12, "{named:?}");
 }
 
 /// A side already upright at zero need not carry its variable round.
