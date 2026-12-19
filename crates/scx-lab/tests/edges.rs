@@ -144,7 +144,7 @@ fn it_stops_when_asked_and_what_was_built_is_kept() {
     let mut cache = Cache::new();
     let mut made = 0;
     let n = std::sync::atomic::AtomicUsize::new(0);
-    let finished = edges::run(&mut ev, &mut cache, &mut |_, _| made += 1, &|| n.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 15, &sp, (0, 1), &mut |_| {});
+    let finished = edges::run(&mut ev, &mut cache, &mut |_, _| made += 1, &|| n.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 25, &sp, (0, 1), &mut |_| {});
     assert_eq!(finished, 1, "the first scan ended, the second was stopped");
     assert_eq!(made, cache.len());
     let (lines, evals) = run_all(&sp, &mut cache, (0, 1));
@@ -169,7 +169,8 @@ fn the_dependence_of_an_edge_on_each_parameter_is_read_from_pairs_of_scans() {
     assert_eq!(r.depends["fillet"].word(), "presence", "R -> Q is the edge that comes and goes");
     let q = &sum.sigs["Q"];
     assert_eq!(q.depends["fillet"].word(), "presence");
-    assert_eq!(q.depends["d"].word(), "fixed");
+    // Q shows only in the fillet = 2 scan, which no scan differing in d alone pairs with
+    assert!(!q.depends.contains_key("d"));
     let text = sum.text("map");
     assert!(text.contains("w: moves") && text.contains("d: fixed") && text.contains("fillet: presence"), "{text}");
     assert!(sum.svg().starts_with("<svg") && sum.svg().contains("</svg>"));
