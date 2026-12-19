@@ -17,7 +17,7 @@ scx-curve = { path = "../scx-curve" }
 scx-surface = { path = "../scx-surface" }
 scx-ssi = { path = "../scx-ssi" }
 scx-algo = { path = "../scx-algo", features = ["trace"] }
-# The pinned solidcore (commit ca90a33b4567b24a9c5dea8242fe9ebd8146a310), a read-only
+# The pinned solidcore (commit bbb1e5b47b32590da6314fed0638de20104cebe2), a read-only
 # worktree reached through the gitignored link `.scx-pin` at the repository root (`cargo xtask link-pin`).
 solidcore = { path = "../../.scx-pin/solidcore/crates/solidcore" }
 # The pin's Part 21 reader, units, Part 42 reader and product structure, for scx-p21's

@@ -1,4 +1,4 @@
-# pin ca90a33b4567b24a9c5dea8242fe9ebd8146a310 driver d7323f3f575e5a1f
+# pin bbb1e5b47b32590da6314fed0638de20104cebe2 driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -21,7 +21,7 @@
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-6%233 ce5e0b1e9717bf4a built ok 40bf195f25b9ff7d ok
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-6%236 3689cf6434337ad6 built ok 40bf17ff2d35148a ok
 13706-chamfer-cylinder-rim-to-the-apex-d5%233 7f6c2583de1d56b6 built ok 40805cca4adc62af ok
-13706-chamfer-octahedron-all-edges-in-one-call-d2-449%235 038e458916dc2db2 refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%280.000%2c%20-0.000%2c%20-10.000%29:%20a%20mitre%20of%20four%20or%20more%20chamfers%20at%20a%20vertex%20is%20not%20built%20yet%3b%20their%20rails%27%20crossings%20lie%20in%20one%20plane%2c%20which%20the%20facet%20closes
+13706-chamfer-octahedron-all-edges-in-one-call-d2-449%235 038e458916dc2db2 built ok 408caaaaaaaaaaa8 ok
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449%2311 121acdd82d3e63e6 built ok 40932aaaaaaaaaab ok
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449%2314 4edff3a926788f54 built ok 4092aaaaaaaaaaaa ok
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449%2317 4fcb7127cddfa5f2 built ok 40922fffffffffff ok

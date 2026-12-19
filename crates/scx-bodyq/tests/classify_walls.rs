@@ -221,3 +221,50 @@ fn a_cylinders_inside_reads_inside_at_any_seam() {
         assert!(off.is_empty(), "seam {seam} deg: not inside at {off:?}");
     }
 }
+
+/// The pin's #33510 `points_whose_axis_rays_graze_a_cylinder_classify_by_where_they_are`:
+/// points whose rays along the axes run tangent to the cylinder (on the lines y = +-R and
+/// x = +-R through its tangent points), in its top or bottom face's plane, or along its axis.
+/// Each reads by its distance to the axis and its height, as any point does.
+#[test]
+fn points_whose_axis_rays_graze_a_cylinder_read_by_where_they_are() {
+    let (r, h, ax, ay) = (30.475, 45.0, -8.0, 0.0);
+    let frame = Frame::new(Point3::new(ax, ay, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let (body, _) = wall(&frame, r, h);
+    let (inside, out) = (
+        PointClass::In(solid(&body)),
+        PointClass::In(RegionId::OUTSIDE),
+    );
+    let mut wrong = Vec::new();
+    for (p, want) in [
+        // on the tangent lines y = +-R, outside the wall
+        ([ax - r - 5.0, ay + r, 10.0], out),
+        ([ax - r - 5.0, ay - r, 10.0], out),
+        ([ax + 2.0 * r, ay - r, 44.0], out),
+        // the same lines, just inside the wall
+        ([ax, ay + r - 0.075, 10.0], inside),
+        ([ax, ay - r + 0.075, 44.0], inside),
+        // tangent lines x = +-R (the y rays graze)
+        ([ax + r, ay - r - 5.0, 20.0], out),
+        ([ax - r + 0.075, ay, 20.0], inside),
+        // a hair inside the top and bottom faces' planes, the x and y rays in them
+        ([ax + 3.0, ay + 4.0, h - 0.075], inside),
+        ([ax + 3.0, ay + 4.0, 0.075], inside),
+        // above the top face over the axis, the z ray along the axis
+        ([ax, ay, 50.0], out),
+    ] {
+        // the closed form first: inside within the radius and the height, by more than C
+        let radial = ((p[0] - ax) * (p[0] - ax) + (p[1] - ay) * (p[1] - ay)).sqrt();
+        let truth = if radial < r - C && p[2] > C && p[2] < h - C {
+            inside
+        } else {
+            out
+        };
+        assert_eq!(truth, want, "{p:?}: the case's own expectation");
+        let got = class(&body, Point3::new(p[0], p[1], p[2]));
+        if got != want {
+            wrong.push(format!("{p:?}: {got:?}, want {want:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

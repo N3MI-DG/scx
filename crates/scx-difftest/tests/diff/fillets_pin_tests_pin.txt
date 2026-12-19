@@ -1,4 +1,4 @@
-# pin ca90a33b4567b24a9c5dea8242fe9ebd8146a310 driver d7323f3f575e5a1f
+# pin bbb1e5b47b32590da6314fed0638de20104cebe2 driver d7323f3f575e5a1f
 pt-002fe2a6810988e2%230 7d615fa1c0cfe981 built ok 40d39c2422b94a40 ok
 pt-0056cfff6f7efc83%230 ebd33f0e3b140ceb built ok 40c96b3333333335 ok
 pt-00898e766f7c904d%230 6aab0d29e0cd794a built ok 4092aad70123ab19 ok
@@ -1034,7 +1034,7 @@ pt-9ba6cacf4ba3013b%230 9159e32eb390fb82 built ok 40a18c570dbcf91e ok
 pt-9bca4d88dda51473%230 e75fc74e3a72486d built ok 411b198000000000 ok
 pt-9bcb72880d3a2e28%230 5c01988f8bd598ea built ok 4035302c2c42b9d2 ok
 pt-9c0a755104bfe4b3%230 3925520062582d73 built ok 40c86e71502ae4b5 ok
-pt-9c1142f78790bdde%230 4e13512c44e82eda refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%280.000%2c%200.000%2c%2010.000%29:%20a%20mitre%20of%20four%20or%20more%20chamfers%20at%20a%20vertex%20is%20not%20built%20yet%3b%20their%20rails%27%20crossings%20lie%20in%20one%20plane%2c%20which%20the%20facet%20closes
+pt-9c1142f78790bdde%230 4e13512c44e82eda built ok 4093aaaaaaaaaaab ok
 pt-9c177653667a7d37%230 6c2fa38dc95bf072 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.6251576204063222
 pt-9c4050fffb0588f5%230 9e129063f1b246e0 built ok 40d101e348e0d24f ok
 pt-9c45e97bc4e5c1ac%230 69bbd7b941e29684 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.3077971253171563

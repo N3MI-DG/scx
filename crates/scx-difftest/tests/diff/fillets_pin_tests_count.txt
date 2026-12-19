@@ -1033,7 +1033,7 @@ pt-9ba6cacf4ba3013b#0 built - pin=built -
 pt-9bca4d88dda51473#0 built - pin=built -
 pt-9bcb72880d3a2e28#0 built - pin=built -
 pt-9c0a755104bfe4b3#0 built - pin=built -
-pt-9c1142f78790bdde#0 built - pin=refused -
+pt-9c1142f78790bdde#0 built - pin=built - differs=1e-2
 pt-9c177653667a7d37#0 refused - pin=refused trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-9c4050fffb0588f5#0 built - pin=built -
 pt-9c45e97bc4e5c1ac#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.5 folds over itself along the edge (its touch circles move back): a radius below 0.3177971253171563 fits)

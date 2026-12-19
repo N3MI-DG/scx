@@ -221,7 +221,10 @@ const fn sampled(flaws: Vec<Flaw>) -> Health {
 /// points `net`: a point or a curve stops them (`false`, the flaw pushed); else tests 1, 4,
 /// 5 and 6 push what they find and the caller's own tests follow (`true`).
 fn base_health(s: &NurbsSurface<3>, net: &[Vec<Point3>], flaws: &mut Vec<Flaw>) -> bool {
-    if is_point(net, EFF_ZERO_DEG) {
+    // Point size measures the net in model units, `NET_TOL` as in the curve test below (the
+    // pin's #32401: an angle tolerance here read a tapered extrusion's 0.00005 mm square cap
+    // as a point).
+    if is_point(net, NET_TOL) {
         flaws.push(Flaw::Point);
         return false;
     }

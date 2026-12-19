@@ -20,7 +20,7 @@
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-6#3 built - pin=built -
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-6#6 built truth pin=built -
 13706-chamfer-cylinder-rim-to-the-apex-d5#3 built truth pin=built -
-13706-chamfer-octahedron-all-edges-in-one-call-d2-449#5 unsupported - pin=refused BL9: blend_corner Meet { bend: Some(Convex) }
+13706-chamfer-octahedron-all-edges-in-one-call-d2-449#5 unsupported - pin=built BL9: blend_corner Meet { bend: Some(Convex) }
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#5 built - pin=built -
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#8 built - pin=built -
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#11 built - pin=built -
