@@ -125,7 +125,7 @@ pub fn squeezed<K>(
     else {
         return Ok(None);
     };
-    let moved: Vec<FaceId> = levels.iter().map(|&(f, _)| f).collect();
+    let moved = Moving::new(levels.iter().map(|&(f, _)| f).collect());
     let other_faces: Vec<FaceId> = others.iter().map(|&(f, _)| f).collect();
     let tol = body.resolution().zone().mm();
     let mut done: Option<Done<K>> = None;
@@ -143,7 +143,7 @@ pub fn squeezed<K>(
         if beside_others(cur, &closing, &other_faces) {
             return Ok(None);
         }
-        let cut = deleted(cur, &closing, &moved, cx)?;
+        let cut = deleted(cur, &closing, &moved.asked, cx)?;
         // A face that closes past the distance, under the tolerance, is gone with a warning
         // and a record (row PF3486): the moved plane, at its own height here, gains its place.
         let Some(records) = step_records(cur, &cut.body, &steps, tol) else {
@@ -163,7 +163,7 @@ pub fn squeezed<K>(
         if beside_others(cur, &gone, &other_faces) {
             return Ok(None);
         }
-        let mut cut = deleted(cur, &gone, &moved, cx)?;
+        let mut cut = deleted(cur, &gone, &moved.asked, cx)?;
         joined(&mut cut.changes.faces, &joins);
         // A join across a step under the resolution leaves the landed faces up to a zone off
         // the asked move (module docs): an asked face that is no level, moved after on that
@@ -189,6 +189,32 @@ pub fn squeezed<K>(
         }));
     }
     Ok(done.map(Squeezed::Closed))
+}
+
+/// The moved levels in request order for visiting and naming faces.
+/// Look up membership in id order for every fin beside a level.
+struct Moving {
+    asked: Vec<FaceId>,
+    sorted: Option<Vec<FaceId>>,
+}
+
+impl Moving {
+    fn new(asked: Vec<FaceId>) -> Self {
+        let sorted = (!asked.is_sorted()).then(|| {
+            let mut ids = asked.clone();
+            ids.sort_unstable();
+            ids
+        });
+        Self { asked, sorted }
+    }
+
+    fn contains(&self, face: FaceId) -> bool {
+        self.sorted
+            .as_deref()
+            .unwrap_or(&self.asked)
+            .binary_search(&face)
+            .is_ok()
+    }
 }
 
 /// The asks as [`squeezed`] reads them: the asked faces that are levels, moved by their one
@@ -334,7 +360,7 @@ pub fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId, stop: &Stop) ->
     if beside_others(body, &[c], &others) {
         return false;
     }
-    let moved: Vec<FaceId> = levels.iter().map(|&(f, _)| f).collect();
+    let moved = Moving::new(levels.iter().map(|&(f, _)| f).collect());
     let tol = body.resolution().zone().mm();
     let Some(face) = body.face(c) else {
         return false;
@@ -469,12 +495,12 @@ fn then<K>(prev: Option<Done<K>>, cut: Done<K>) -> Done<K> {
 /// with the landing planes and the faces that close beside them at the distance deleted
 /// ([`crate::delete_faces`]). The planes that do not land move on, on that body, and meet
 /// the face that stays as the pin's do. `None` where no moved plane lands.
-fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Landing> {
+fn landing(body: &Brep, moved: &Moving, distance: f64, tol: f64) -> Option<Landing> {
     let mut landed = Vec::new();
     let mut gone = Vec::new();
     let mut steps = Vec::new();
     let mut joins = Vec::new();
-    for &f in moved {
+    for &f in &moved.asked {
         let p = outward_plane(body, f)?;
         let mut meets = false;
         let mut closing_here = Vec::new();
@@ -483,7 +509,7 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
         let mut into: Vec<FaceId> = Vec::new();
         for u in body.face(f)?.uses() {
             for c in u.edge().fins().map(|x| x.face) {
-                if moved.contains(&c) {
+                if moved.contains(c) {
                     continue;
                 }
                 let Some(closing) = closes_at(body, c, p, moved, tol) else {
@@ -546,7 +572,7 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
         return None;
     }
     Some(Landing {
-        all: landed.len() == moved.len(),
+        all: landed.len() == moved.asked.len(),
         gone,
         steps,
         joins,
@@ -721,13 +747,13 @@ fn plane_face_area(g: scx_brep::Face<'_>) -> Option<(f64, f64)> {
 /// plane gains its place in the deletion, [`step_records`]). A cylinder's closing tells
 /// nothing finer than its tolerance (`closes_at_level`): within it, it closes at the
 /// distance.
-fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64, stop: &Stop) -> Closings {
+fn first_closing(body: &Brep, moved: &Moving, distance: f64, tol: f64, stop: &Stop) -> Closings {
     let none = || Closings {
         faces: Vec::new(),
         steps: Vec::new(),
     };
-    let mut planes = Vec::with_capacity(moved.len());
-    for &f in moved {
+    let mut planes = Vec::with_capacity(moved.asked.len());
+    for &f in &moved.asked {
         let Some(l) = outward_level(body, f) else {
             return none();
         };
@@ -744,7 +770,7 @@ fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64, stop: &
         };
         for u in face.uses() {
             for c in u.edge().fins().map(|x| x.face) {
-                if moved.contains(&c) {
+                if moved.contains(c) {
                     continue;
                 }
                 let Some(k) = closes_at_any(body, c, p, moved, tol, stop) else {
@@ -947,7 +973,7 @@ fn height(p: Plane, x: Point3, acc: f64) -> (f64, f64) {
 /// a plane lying in the moved plane at that height (a pocket's top beside its wall, the floor
 /// raised to the top), the move meets a face that stays there and the faces would merge:
 /// the closing is marked `meets_staying`, no event, and a bound for the events beyond it.
-fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Option<Closing> {
+fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Option<Closing> {
     let face = body.face(c)?;
     let arc = match face.surface() {
         Surface::Plane(_) => false,
@@ -998,7 +1024,7 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
                 on_p = true;
             }
         }
-        let beside_moved = e.fins().any(|x| moved.contains(&x.face));
+        let beside_moved = e.fins().any(|x| moved.contains(x.face));
         if beside_moved != (ends_far == 0) {
             return None;
         }
@@ -1127,7 +1153,7 @@ fn arc_between(
     face: scx_brep::Face<'_>,
     cy: &scx_surface::Cylinder,
     p: Plane,
-    moved: &[FaceId],
+    moved: &Moving,
     tol: f64,
 ) -> Option<Closing> {
     let recorded = |v: scx_brep::Vertex<'_>| v.accuracy().map_or(0.0, |r| r.acc.length().mm());
@@ -1147,7 +1173,7 @@ fn arc_between(
         let beside: Vec<FaceId> = e
             .fins()
             .map(|x| x.face)
-            .filter(|&g| g != face.id() && moved.contains(&g))
+            .filter(|&g| g != face.id() && moved.contains(g))
             .collect();
         match e.shape() {
             EdgeShape::Curve {
@@ -1349,7 +1375,7 @@ fn closes_at_any(
     body: &Brep,
     c: FaceId,
     l: Level,
-    moved: &[FaceId],
+    moved: &Moving,
     tol: f64,
     stop: &Stop,
 ) -> Option<Closing> {
@@ -1515,7 +1541,7 @@ fn closes_at_level(
     body: &Brep,
     c: FaceId,
     l: Level,
-    moved: &[FaceId],
+    moved: &Moving,
     tol: f64,
     stop: &Stop,
 ) -> Option<Closing> {
@@ -1540,7 +1566,7 @@ fn closes_at_level(
                 on = true;
             }
         }
-        let beside_moved = e.fins().any(|x| moved.contains(&x.face));
+        let beside_moved = e.fins().any(|x| moved.contains(x.face));
         if beside_moved && ends_far != 0 {
             return None;
         }
@@ -1554,7 +1580,7 @@ fn closes_at_level(
     let (band_lo, band_hi) = if top > 0.0 { (0.0, top) } else { (top, 0.0) };
     let mut top_edges = Vec::new();
     for (e, ends_far, e_acc) in edges {
-        if e.fins().any(|x| moved.contains(&x.face)) {
+        if e.fins().any(|x| moved.contains(x.face)) {
             continue;
         }
         let [lo, hi] = edge_level_range(e, l, e_acc, stop)?;
@@ -1609,6 +1635,22 @@ mod tests {
     use scx_curve::Circle;
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
+
+    /// Membership is independent of request order. Keep duplicates and
+    /// sparse ids in that order for visiting and naming faces.
+    #[test]
+    fn moved_levels_keep_their_order() {
+        let f = FaceId::from_raw;
+        let mut asked = vec![f(9), f(0), f(u32::MAX), f(9), f(2)];
+        for _ in 0..2 {
+            let moved = Moving::new(asked.clone());
+            assert_eq!(moved.asked, asked);
+            for id in [0, 1, 2, 8, 9, 10, u32::MAX - 1, u32::MAX] {
+                assert_eq!(moved.contains(f(id)), asked.contains(&f(id)));
+            }
+            asked.sort_unstable();
+        }
+    }
 
     /// A circle leaning off a cylinder's axis (no closed form here): its lowest and highest
     /// levels are found by the search (the pin's `ProjectedMinimize` and `ProjectedMaximize`),
