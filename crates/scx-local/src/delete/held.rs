@@ -263,7 +263,11 @@ impl Held {
                         walked.push((z, x));
                         x
                     };
-                    if let Some(x) = x {
+                    // A cached x was made square to the axis that walked, which `parallel` lets
+                    // differ from this one by ~1.4e-6 rad: made square again to this z, so the
+                    // three stay a rotation and the transpose its inverse (t2 1218zzBJ); none
+                    // where it cannot be (one frame, chosen before the closure, as ever).
+                    if let Some(x) = x.and_then(|x| (x - z * x.dot(z)).normalized().map(|u| *u)) {
                         frames.push([x, z.cross(x), z]);
                     }
                 }
