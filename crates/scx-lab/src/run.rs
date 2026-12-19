@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Carry, EdgeId, FaceId, carry};
+use scx_brep::{Brep, Carry, EdgeId, Entity, FaceId, Located, Locus, carry};
 pub use scx_check::Scope;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -100,6 +100,12 @@ pub struct NotMade {
     pub kind: String,
     /// The error's name.
     pub name: String,
+    /// The entities of the failed node's inputs the kernel's error names (where the operation
+    /// was asked to work or where it failed), each with the input node whose body holds it:
+    /// a blend's input body; a Boolean's `a` (operand 0) or `b` (operand 1), by
+    /// [`scx_boolean::BooleanError::operand_entities`]. Empty for the lab's own refusals and
+    /// a primitive's (row `PF5779`).
+    pub entities: Vec<(usize, Entity)>,
 }
 
 /// An outcome's rank and name.
@@ -316,14 +322,34 @@ impl Made {
 }
 
 macro_rules! not_made {
-    ($node:expr, $e:expr) => {{
+    ($node:expr, $e:expr, $entities:expr) => {{
         let e = &$e;
         NotMade {
             node: $node,
             kind: e.kind().name().to_string(),
             name: e.name().to_string(),
+            entities: $entities(e),
         }
     }};
+}
+
+/// None: what a primitive's error names is in no input body.
+fn no_entities<E>(_: &E) -> Vec<(usize, Entity)> {
+    Vec::new()
+}
+
+/// The entities `e` names, each in the body of the input node `input`, in its order, once
+/// each.
+fn entities_in(input: usize, e: &impl Located) -> Vec<(usize, Entity)> {
+    let mut out = Vec::new();
+    for l in e.loci() {
+        if let Locus::Entity(x) = l
+            && !out.contains(&(input, x))
+        {
+            out.push((input, x));
+        }
+    }
+    out
 }
 
 /// The `Owed` kinds `warnings` name (sampling debt), and every other warning by its kind's
@@ -360,6 +386,7 @@ fn lab_refusal(node: usize, name: &str) -> NotMade {
         node,
         kind: "refused".to_string(),
         name: name.to_string(),
+        entities: Vec::new(),
     }
 }
 
@@ -449,28 +476,41 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             let f = frame(at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
             scx_make::cylinder(&f, mm(*radius), mm(*height), cx)
                 .map(|m| Made::new(m.body, i))
-                .map_err(|e| not_made!(i, e))
+                .map_err(|e| not_made!(i, e, no_entities))
         }
         Some(Node::Sphere { at, radius }) => {
             let f = frame(at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
             scx_make::sphere(&f, mm(*radius), cx)
                 .map(|m| Made::new(m.body, i))
-                .map_err(|e| not_made!(i, e))
+                .map_err(|e| not_made!(i, e, no_entities))
         }
         Some(Node::Block { at, size }) => {
             let f = frame(at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
             scx_make::block(&f, size.map(mm), cx)
                 .map(|m| Made::new(m.body, i))
-                .map_err(|e| not_made!(i, e))
+                .map_err(|e| not_made!(i, e, no_entities))
         }
         Some(Node::Boolean { op, a, b }) => {
+            let nodes = [*a, *b];
             let (a, b) = (get(*a)?, get(*b)?);
             let op = match op {
                 Op::Union => BooleanOp::Union,
                 Op::Subtract => BooleanOp::Subtract,
                 Op::Intersect => BooleanOp::Intersect,
             };
-            let done = boolean(&a.body, &b.body, op, cx).map_err(|e| not_made!(i, e))?;
+            // the operands' entities, each in the node of its operand (0: `a`, 1: `b`)
+            let named = |e: &scx_boolean::BooleanError| -> Vec<(usize, Entity)> {
+                let mut out = Vec::new();
+                for (o, x) in e.operand_entities() {
+                    if let Some(&n) = nodes.get(o.index())
+                        && !out.contains(&(n, x))
+                    {
+                        out.push((n, x));
+                    }
+                }
+                out
+            };
+            let done = boolean(&a.body, &b.body, op, cx).map_err(|e| not_made!(i, e, named))?;
             let tags = carry(&done.changes.faces, &a.tags, &[&a.tags, &b.tags], &Origins);
             let (owed, warnings) = debt_of(&done.report.warnings);
             Ok(Made {
@@ -499,7 +539,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 section,
             };
             let done = blend_with(&m.body, &[ask], &BlendOptions::default(), cx)
-                .map_err(|e| not_made!(i, e))?
+                .map_err(|e| not_made!(i, e, |e| entities_in(*body, e)))?
                 .done;
             let tags = carry(&done.changes.faces, &m.tags, &[], &Origins);
             let (owed, warnings) = debt_of(&done.report.warnings);
@@ -899,6 +939,7 @@ mod tests {
                 node: 3,
                 kind: kind.to_string(),
                 name: name.to_string(),
+                entities: Vec::new(),
             });
             r
         };

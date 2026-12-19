@@ -140,8 +140,14 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     // The round's input: the sphere and box united, before the round (6 faces: the sphere's
     // and five of the box's, its bottom inside the sphere).
     let blend = node(|n| matches!(n, Node::Blend { .. }));
+    let at = |node: usize| scx_lab::run::NotMade {
+        node,
+        kind: "refused".into(),
+        name: "test".into(),
+        entities: Vec::new(),
+    };
     let (s, what) =
-        failed_inputs(&case, blend, Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
+        failed_inputs(&case, &at(blend), Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
     assert_eq!(s.faces.len(), 6, "{what}");
     assert!(
         s.faces
@@ -161,7 +167,7 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     // The union's inputs: the sphere as the body, the box as the tool, tinted.
     let union = node(|n| matches!(n, Node::Boolean { .. }));
     let (s, _) =
-        failed_inputs(&case, union, Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
+        failed_inputs(&case, &at(union), Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
     let tools: Vec<_> = s
         .faces
         .iter()
@@ -303,6 +309,7 @@ fn the_build_workers_answer_is_the_scene_as_built() {
         id: "tool f1".into(),
         kind: "torus",
         tint: Some(scx_lab_view::job::TOOL_TINT),
+        named: true,
     });
     s.edges.push(scx_lab_view::scene::EdgeInfo {
         id: "input e2".into(),
@@ -311,6 +318,11 @@ fn the_build_workers_answer_is_the_scene_as_built() {
         target: true,
         differs: true,
         unresolved: false,
+        named: true,
+    });
+    s.vertices.push(scx_lab_view::scene::VertexMark {
+        id: "tool v4".into(),
+        at: [-1.5, 0.0, 2.0],
     });
     s.unmeshed.push("f9 not meshed:\ttab".into());
     s.centre = [1.0, 2.0, 3.0];

@@ -628,6 +628,119 @@ impl BooleanError {
         self
     }
 
+    /// The operands' entities this error names, each with the operand whose body holds it, in
+    /// [`loci`](scx_brep::Located::loci)'s order (row `PF5779`: a viewer marks them on the
+    /// operand drawn). Ids are per operand, so [`loci`](scx_brep::Located::loci) alone does
+    /// not say which body an entity is in; this does, wherever the variant does: an
+    /// `operand` field, `a`'s then `b`'s for a pair of faces (operands 0 and 1), the other
+    /// operand for the face or edge a variant names as the other's.
+    ///
+    /// Left out: entities no operand holds (a result's edge, shell or region), those whose
+    /// variant does not say which operand holds them ([`BooleanUnsupported::NonManifold`],
+    /// [`BooleanDefect::EmptyRefuted`]), and those of the errors of other operations this
+    /// one carries (imprint, section, split, interference, trim, dropped curves, mass,
+    /// queries).
+    #[must_use]
+    pub fn operand_entities(&self) -> Vec<(Operand, Entity)> {
+        let (a, b) = (Operand::from_raw(0), Operand::from_raw(1));
+        let other = |o: Operand| if o == a { b } else { a };
+        let pair = |f: [FaceId; 2]| vec![(a, f[0].into()), (b, f[1].into())];
+        match self {
+            Self::Refused(r) => match r {
+                BooleanRefusal::VerticesWithinCoincidence { operand, vertices } => {
+                    vertices.iter().map(|v| (*operand, (*v).into())).collect()
+                }
+                BooleanRefusal::ChainCutTwice { operand, at }
+                | BooleanRefusal::ChainContactUnplaced { operand, at } => vec![(*operand, *at)],
+                BooleanRefusal::SpreadPastCoincidence { at } => at.to_vec(),
+                BooleanRefusal::CollapsedPastResolution { faces }
+                | BooleanRefusal::ThinnerThanResolution { faces } => pair(*faces),
+                BooleanRefusal::NotCoplanarSheet { operand, face }
+                | BooleanRefusal::BadProfile { operand, face } => vec![(*operand, (*face).into())],
+                BooleanRefusal::ThinWall {
+                    operand,
+                    face,
+                    against,
+                } => vec![
+                    (*operand, (*face).into()),
+                    (other(*operand), (*against).into()),
+                ],
+                BooleanRefusal::TouchUndecided {
+                    operand,
+                    vertex,
+                    edge,
+                } => vec![
+                    (*operand, (*vertex).into()),
+                    (other(*operand), (*edge).into()),
+                ],
+                BooleanRefusal::FalseFact { fact } => fact_entities(fact),
+                BooleanRefusal::OtherDocument { .. }
+                | BooleanRefusal::ShorterThanResolution
+                | BooleanRefusal::NoOperands
+                | BooleanRefusal::TooManyOperands { .. }
+                | BooleanRefusal::Cut(_)
+                | BooleanRefusal::Section(_)
+                | BooleanRefusal::Split(_)
+                | BooleanRefusal::Interference(_)
+                | BooleanRefusal::Trim(_)
+                | BooleanRefusal::Dropped(_) => Vec::new(),
+            },
+            Self::Unsupported(u) => match u {
+                BooleanUnsupported::TangentFact { fact } => fact_entities(fact),
+                BooleanUnsupported::Nurbs { operand, at, .. } => vec![(*operand, *at)],
+                BooleanUnsupported::SsiPair { a: fa, b: fb, .. } => pair([*fa, *fb]),
+                BooleanUnsupported::Pcurve { operand, face, .. }
+                | BooleanUnsupported::HornPole { operand, face, .. }
+                | BooleanUnsupported::LoopSense { operand, face, .. } => {
+                    vec![(*operand, (*face).into())]
+                }
+                BooleanUnsupported::PlanarEdge { operand, edge, .. }
+                | BooleanUnsupported::PoleEdgeAlong { operand, edge, .. } => {
+                    vec![(*operand, (*edge).into())]
+                }
+                BooleanUnsupported::TouchSpread { faces }
+                | BooleanUnsupported::SectionBesidePole { faces }
+                | BooleanUnsupported::LoopNotClosed { faces } => pair(*faces),
+                BooleanUnsupported::NonManifold { .. }
+                | BooleanUnsupported::WireInFaceShell { .. }
+                | BooleanUnsupported::PlanarUndecided
+                | BooleanUnsupported::Unbounded
+                | BooleanUnsupported::Cut(_)
+                | BooleanUnsupported::Section(_)
+                | BooleanUnsupported::Split(_)
+                | BooleanUnsupported::Interference(_)
+                | BooleanUnsupported::Nesting
+                | BooleanUnsupported::Mass(_)
+                | BooleanUnsupported::Dropped(_) => Vec::new(),
+            },
+            Self::Defect(d) => match d {
+                BooleanDefect::NoFaceBox { operand, face }
+                | BooleanDefect::NoUvBox { operand, face }
+                | BooleanDefect::Surface { operand, face, .. }
+                | BooleanDefect::UvUndecided { operand, face }
+                | BooleanDefect::NearWithoutBoundary { operand, face }
+                | BooleanDefect::UndecidedSpan { operand, face }
+                | BooleanDefect::Trace { operand, face, .. }
+                | BooleanDefect::Loops { operand, face, .. }
+                | BooleanDefect::Seeds { operand, face, .. }
+                | BooleanDefect::Classify { operand, face, .. } => {
+                    vec![(*operand, (*face).into())]
+                }
+                BooleanDefect::LooseSpan { operand, edge }
+                | BooleanDefect::NoEdge { operand, edge }
+                | BooleanDefect::Piece { operand, edge, .. } => vec![(*operand, (*edge).into())],
+                BooleanDefect::LooseSection { faces } => pair(*faces),
+                BooleanDefect::Draft
+                | BooleanDefect::NoVolume { .. }
+                | BooleanDefect::EmptyRefuted { .. }
+                | BooleanDefect::Build
+                | BooleanDefect::Query(_)
+                | BooleanDefect::Interference => Vec::new(),
+            },
+            Self::Exhausted { .. } | Self::Cancelled => Vec::new(),
+        }
+    }
+
     /// The kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
@@ -762,6 +875,38 @@ impl BooleanError {
     /// The budget's exhaustion.
     pub(crate) const fn of_budget(e: Exhausted) -> Self {
         Self::Exhausted { limit: e.limit }
+    }
+}
+
+/// The entities `fact` names, each with its operand: `a` operand 0's and `b` operand 1's; an
+/// edge and its own face the stated operand's, the face it lies on the other's.
+fn fact_entities(fact: &Fact) -> Vec<(Operand, Entity)> {
+    let (a, b) = (Operand::from_raw(0), Operand::from_raw(1));
+    let other = |o: Operand| if o == a { b } else { a };
+    match *fact {
+        Fact::FaceOnFace { a: fa, b: fb } => vec![(a, fa.into()), (b, fb.into())],
+        Fact::EdgeOnFace {
+            operand,
+            edge,
+            face,
+        } => vec![(operand, edge.into()), (other(operand), face.into())],
+        Fact::TangentAlong {
+            operand,
+            edge,
+            own,
+            face,
+            ..
+        }
+        | Fact::CrossesAlong {
+            operand,
+            edge,
+            own,
+            face,
+        } => vec![
+            (operand, edge.into()),
+            (operand, own.into()),
+            (other(operand), face.into()),
+        ],
     }
 }
 

@@ -463,6 +463,7 @@ impl App {
         for (c, what) in [
             (crate::job::TOOL_TINT, "tool of a failed Boolean"),
             (crate::scene::TARGET, "edges a failed blend took"),
+            (crate::scene::NAMED, "what the failed operation's error names"),
             (
                 crate::scene::DIFFERS,
                 "edges with no partner on the other side",
@@ -858,15 +859,19 @@ impl App {
 }
 
 /// The vertex data for `scene` (none: nothing drawn), `pick` highlighted; faces and edges as
-/// switched, a failed operation's target edges, the edges the other kernel's body has no
-/// partner for and the picked edge always drawn.
+/// switched, a failed operation's target edges and the entities its error names, the edges
+/// the other kernel's body has no partner for and the picked edge always drawn.
 fn geometry(scene: Option<&Scene>, pick: Option<Pick>, faces: bool, edges: bool) -> Geometry {
     let mut g = Geometry::default();
     let Some(s) = scene else { return g };
     if faces {
         for ((t, n), f) in s.triangles.iter().zip(&s.normals).zip(&s.face_of) {
             let mut c = s.faces.get(*f).map_or([128, 128, 128], |f| {
-                f.tint.unwrap_or_else(|| kind_colour(f.kind))
+                if f.named {
+                    crate::scene::NAMED
+                } else {
+                    f.tint.unwrap_or_else(|| kind_colour(f.kind))
+                }
             });
             if pick == Some(Pick::Face(*f)) {
                 c = c.map(|x| x / 3 + 170);
@@ -881,11 +886,13 @@ fn geometry(scene: Option<&Scene>, pick: Option<Pick>, faces: bool, edges: bool)
     }
     for (i, e) in s.edges.iter().enumerate() {
         let picked = pick == Some(Pick::Edge(i));
-        if !edges && !picked && !e.target && !e.differs && !e.unresolved {
+        if !edges && !picked && !e.target && !e.differs && !e.unresolved && !e.named {
             continue;
         }
         let c = linear(if picked {
             [255, 30, 30]
+        } else if e.named {
+            crate::scene::NAMED
         } else if e.target {
             crate::scene::TARGET
         } else if e.differs {
@@ -900,6 +907,20 @@ fn geometry(scene: Option<&Scene>, pick: Option<Pick>, faces: bool, edges: bool)
                 Geometry::push(&mut g.lines, *a, [0.0; 3], c);
                 Geometry::push(&mut g.lines, *b, [0.0; 3], c);
             }
+        }
+    }
+    // the vertices the error names: a cross of three short strokes, 3% of the scene's size
+    let c = linear(crate::scene::NAMED);
+    let r = s.radius * 0.03;
+    for v in &s.vertices {
+        for axis in 0..3 {
+            let (mut a, mut b) = (v.at, v.at);
+            if let (Some(x), Some(y)) = (a.get_mut(axis), b.get_mut(axis)) {
+                *x -= r;
+                *y += r;
+            }
+            Geometry::push(&mut g.lines, a, [0.0; 3], c);
+            Geometry::push(&mut g.lines, b, [0.0; 3], c);
         }
     }
     g
@@ -971,6 +992,14 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
             Color32::LIGHT_RED,
             format!("not made: node {} - {} ({})", n.node, n.name, n.kind),
         );
+        if !n.entities.is_empty() {
+            let named: Vec<String> = n
+                .entities
+                .iter()
+                .map(|(node, x)| format!("node {node} {x}"))
+                .collect();
+            ui.label(format!("the error names: {}", named.join(", ")));
+        }
     }
     if let Some([f, e, v]) = r.counts {
         ui.label(format!("faces {f}, edges {e}, vertices {v}"));
