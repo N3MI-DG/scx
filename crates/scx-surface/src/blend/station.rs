@@ -219,9 +219,14 @@ fn chords<T: Trig>(a: &Foot<T>, b: &Foot<T>, ds: [T; 2], c: Vec3<T>, d: Vec3<T>)
 /// The station's system of a held chamfer limited by the wedge ([`SizeAt::Tapered`], row
 /// `PF5703`): each foot `F_k` in the station's plane, `(F_k - c) . D = 0`; the feet's section
 /// lengths `L_k = |F_k - c| + short_k` one fraction of the asked distances,
-/// `L_1 d_2 - L_2 d_1 = 0`; and the chord touching foot `bind`'s face, `(F_2 - F_1) . m_1 = 0`
-/// (`bind` 0) or `(F_1 - F_2) . m_2 = 0` (`bind` 1), with `m_k` the unit normal towards the
-/// wedge. Both offset points are the spine's point and the offsets the straight distances.
+/// `L_1 d_2 - L_2 d_1 = 0`; and the chord touching foot `bind`'s face, read as the chord's
+/// angle with it, `(F_2 - F_1) . m_1 / |F_2 - F_1| = 0` (`bind` 0) or `(F_1 - F_2) . m_2 /
+/// |F_2 - F_1| = 0` (`bind` 1), with `m_k` the unit normal towards the wedge. Read as the
+/// clearance itself the row holds at zero width too, a root of the taper at every station
+/// (t2 1218zzFG: Newton from a closing piece's narrow start on a square-to-circle loft's
+/// clear crease slid to both feet on the spine's point); its angle tends to the wedge's at
+/// the edge, zero only where the faces turn tangent. Both offset points are the spine's
+/// point and the offsets the straight distances.
 fn tapered<T: Trig>(
     a: &Foot<T>,
     b: &Foot<T>,
@@ -258,7 +263,17 @@ fn tapered<T: Trig>(
             ],
         )
     };
-    let f = [e1.dot(d), (l1 + h1) * d2 - (l2 + h2) * d1, e2.dot(d), touch];
+    // the angle `q = touch / w` and its change, `(dtouch - q dw) / w`, `dw = chord . dchord / w`
+    let w = chord.dot(chord).sqrt();
+    let q = touch / w;
+    let dw = [
+        -(chord.dot(a.su)) / w,
+        -(chord.dot(a.sv)) / w,
+        chord.dot(b.su) / w,
+        chord.dot(b.sv) / w,
+    ];
+    let dt: [T; 4] = core::array::from_fn(|j| (pick(&dt, j, zero) - q * pick(&dw, j, zero)) / w);
+    let f = [e1.dot(d), (l1 + h1) * d2 - (l2 + h2) * d1, e2.dot(d), q];
     let (k1, k2) = (d2 / l1, d1 / l2);
     let columns = [
         [a.su.dot(d), e1.dot(a.su) * k1, zero, pick(&dt, 0, zero)],
@@ -436,18 +451,19 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// ruling D75: a held chamfer's width is its distances limited by the wedge, `min(d, widest
 /// chord clear of the faces)`, tapering to nothing where its faces turn tangent), read at the
 /// feet `uv` (the station's Newton iterate, or the middle of a box or a series) from the held
-/// lengths there (`held`, [`held_lengths`]): `None` where the distances hold. The law is the
-/// complementarity `min(rho_k, g_k) = 0` per foot ([`wedge_read`]: `g_k` the foot's clearance,
-/// `rho_k = d_k - L_k` its own shortfall), scored in the asked distance's units, `(g_k -
-/// rho_k) / d_k`: the distances' equations where neither score is negative, else the touching
-/// foot's ([`tapered`]) where it is least. At a tapered root `rho_k = (1 - s) d_k` for the
-/// common fraction `s`, so the scaled scores differ by the clearances alone and the touching
-/// face scores least; scored in millimetres the longer ask's shortfall could outweigh the
-/// clear face's positive clearance and pick it (t2 1218zzEJ: a unit cylinder and a plane asked
-/// twice the tangency's lengths, `(0.4, 0.8037)`, picked the plane and settled with both feet
-/// across the edge). Both systems have the same root where they meet (`L = d`, `g = 0`), so the
-/// choice at an iterate near the root does not change the root; [`wedge_accepts`] checks the
-/// root. Sampled: the choice is read in `f64` at `uv` with no enclosure, as the held lengths
+/// lengths there (`held`, [`held_lengths`]): `None` where the distances hold. The law: the
+/// distances where their chord is clear of both faces, else the chord along them clear and
+/// touching one ([`wedge_read`]: `g_k` each foot's clearance). The iterate's chord picks:
+/// clear (`g_k >= 0` both), the distances' equations, which widen it to the asks (a clear
+/// chord short of them is no root of the taper: t2 1218zzFG, a narrow start on a clear crease
+/// scored by `(g_k - rho_k) / d_k`, `rho_k = d_k - L_k` the shortfall, picked the taper and
+/// its Newton slid to zero width); else the taper's touching the face it crosses most, least
+/// `g_k` (the clearances share the chord, so a face clear of it is not picked: t2 1218zzEJ, a
+/// unit cylinder and a plane asked twice the tangency's lengths picked the plane by its
+/// shortfall in millimetres and settled with both feet across the edge). From inside a taper's
+/// root the distances step out past it and the taper's step comes back; both systems have
+/// the same root where they meet (`L = d`, `g = 0`), and [`wedge_accepts`] checks the root
+/// against the law, not the pick. Sampled: the choice is read in `f64` at `uv` with no enclosure, as the held lengths
 /// are (`Owed::ChamferAlong`), and so is a run's switch between the two systems (a span's ends
 /// on either side of it carry no system to its boxes, [`Held::Read`], which pick one at their
 /// middle: the switch is not located, the span is sampled). `None` too where [`wedge_read`]
@@ -461,12 +477,8 @@ fn taper_bind(
     held: [(f64, Vec3); 2],
 ) -> Option<usize> {
     let w = wedge_read(blend, t, c, d, uv, held)?;
-    let score = |g: f64, d: f64, l: f64| (g - (d - l)) / d;
     let [g1, g2] = w.gap;
-    let [d1, d2] = w.ask;
-    let [l1, l2] = w.len;
-    let (o1, o2) = (score(g1, d1, l1), score(g2, d2, l2));
-    let (bind, least) = if o2 < o1 { (1, o2) } else { (0, o1) };
+    let (bind, least) = if g2 < g1 { (1, g2) } else { (0, g1) };
     (least < 0.0).then_some(bind)
 }
 
@@ -767,12 +779,14 @@ struct Wedge {
     ask: [f64; 2],
 }
 
-/// Whether the held chamfer's root `uv` is the wedge's law's (t2 1218zzEJ / 1218zzEU, at the
-/// station's acceptance), each in length units: both clearances not below `-tol`, each
-/// section's length within `[-tol, d_k + tol]` (no overrun of its ask), and where
-/// [`taper_bind`] reads the taper each length within `tol` of the common fraction `s = (L_1 +
-/// L_2) / (d_1 + d_2)` of its ask, `|L_k - s d_k| <= tol` (the fraction's mismatch as the
-/// length it moves each rail's foot). A root of the chosen system alone does not tell the
+/// Whether the held chamfer's root `uv` is the wedge's law's (t2 1218zzEJ / 1218zzEU /
+/// 1218zzFG, at the station's acceptance), each in length units: both clearances not below
+/// `-tol`, each section's length within `[-tol, d_k + tol]` (no overrun of its ask), and
+/// either both lengths their asks within `tol` (the distances) or the chord touching a face
+/// (a clearance within `tol` of zero) with each length within `tol` of the common fraction `s
+/// = (L_1 + L_2) / (d_1 + d_2)` of its ask, `|L_k - s d_k| <= tol` (the taper; the fraction's
+/// mismatch as the length it moves each rail's foot). Read from the root, not from which
+/// system [`taper_bind`] picks there. A root of the chosen system alone does not tell the
 /// wrong branches apart: the distances' mirror root across the edge (a clearance `-d`), or a
 /// taper's root on the clear face with both feet across the edge. `false` where the wedge has
 /// no reading ([`wedge_read`]'s `None`: the turn or a traversal not resolved, the root's law
@@ -818,16 +832,18 @@ fn wedge_accepts(
         return gone(s1, k1, h1) && gone(s2, k2, h2) && runs_out(blend, t, c, d, uv, d1 + d2);
     };
     let [l1, l2] = w.len;
-    let clear = w.gap.iter().all(|g| *g >= -tol);
+    let [g1, g2] = w.gap;
+    let clear = g1 >= -tol && g2 >= -tol;
     let within = [(l1, d1), (l2, d2)]
         .iter()
         .all(|(l, d)| *l >= -tol && *l <= d + tol);
+    let full = (l1 - d1).abs() <= tol && (l2 - d2).abs() <= tol;
     let s = (l1 + l2) / (d1 + d2);
-    let common = taper_bind(blend, t, c, d, uv, held).is_none()
-        || [(l1, d1), (l2, d2)]
+    let touching = g1.min(g2) <= tol
+        && [(l1, d1), (l2, d2)]
             .iter()
             .all(|(l, d)| (l - s * d).abs() <= tol);
-    clear && within && common
+    clear && within && (full || touching)
 }
 
 /// The length along the section from the spine's point `c` over the face rolled off (`lead`) to its
