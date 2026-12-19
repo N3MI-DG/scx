@@ -437,6 +437,58 @@ impl Offset {
     /// [`Offset::new`] (fitted over `over`, proved regular over `regular`, within it) with
     /// the fold check stopped at `cap` pieces: the tests reach the cap without the time
     /// [`MAX_FOLD_PIECES`] takes in a debug build.
+    /// The pin's implicit offset surface (`BSplineSurface::create_offset_surface`): `base`
+    /// moved by `distance` along its normal over `over`, read from the definition alone.
+    /// Nothing is fitted and no fold is checked: its net is the base's own over `over`, the
+    /// seed a point's foot is found from (the foot of a point on the offset lies over its
+    /// foot on the base), never a statement of where the offset lies, so its bound is
+    /// unbounded and it is [`OffsetProof::Unproven`]. A join decides its meets on it before
+    /// any net is fitted (row PF5792, the pin's order).
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::NotFinite`] for a distance not finite;
+    /// [`ProceduralError::Fit`] with [`ApproximateError::Domain`] for a box not finite and
+    /// wide or a base with no net; [`ProceduralError::Nested`] as [`Offset::new`].
+    pub fn implicit(
+        base: Surface,
+        distance: Length,
+        over: Extent2d,
+    ) -> Result<Self, ProceduralError> {
+        let d = distance.mm();
+        if !d.is_finite() {
+            return Err(ProceduralError::NotFinite);
+        }
+        check_nesting(&base, 1)?;
+        let (lo, hi) = (over.min(), over.max());
+        let finite = [lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite());
+        if !(finite && lo.x < hi.x && lo.y < hi.y) {
+            return Err(ProceduralError::Fit(ApproximateError::Domain));
+        }
+        let base = opened(base, &over);
+        let net = net_of(&base)
+            .cloned()
+            .ok_or(ProceduralError::Fit(ApproximateError::Domain))?;
+        let poles = poles_of(&base);
+        Ok(Self {
+            base,
+            distance: d,
+            place: Affine::IDENTITY,
+            flip: [false, false],
+            over,
+            regular: over,
+            on_region: false,
+            aim: f64::INFINITY,
+            net: Arc::new(net),
+            bound: f64::INFINITY,
+            proof: OffsetProof::Unproven {
+                ended: Ended::Cap,
+                fold: Fold::Undecided { at: over.mid() },
+            },
+            poles,
+        })
+    }
+
     fn capped(
         base: Surface,
         distance: Length,
