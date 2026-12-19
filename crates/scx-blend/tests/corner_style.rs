@@ -851,6 +851,59 @@ fn unresolved_picks_are_refused_by_name() {
     assert_eq!(refused(rolling), (v, CornerPickWhy::RollingBallSetback));
 }
 
+/// A style picked at a vertex whose corner has nothing to style (row `PF5890`, Brett D90): the
+/// cube's corner of three chords (r 3) and the end of one round (r 3) at `C`. A pick of the
+/// setback's or the rolling ball's corner there is refused by name at the vertex
+/// (`blend_corner_pick_inapplicable`, saying there is nothing to set back or roll); Auto and
+/// either style asked for the whole blend build the same body, the blend's own style leaving
+/// such a vertex alone.
+#[test]
+fn a_pick_with_nothing_to_style_is_refused_by_name() {
+    let body = cube();
+    let v = vertex(&body, C);
+    let chords: Vec<BlendAsk> = three([3.0; 3])
+        .iter()
+        .map(|&(a, b, r)| BlendAsk {
+            edges: vec![edge(&body, a, b)],
+            size: Size::Radius(mm(r)),
+            section: Section::Chord,
+        })
+        .collect();
+    let end = asks(&body, &three([3.0; 3])[..1]);
+    for (what, asks) in [("chords", chords), ("end", end)] {
+        let run = |opts: &BlendOptions| with_cx(|cx| blend_with(&body, &asks, opts, cx));
+        let auto = run(&BlendOptions::default()).unwrap().done.body;
+        for corner in [CornerChoice::Setback, CornerChoice::RollingBall] {
+            let whole = run(&style(corner)).unwrap_or_else(|e| panic!("{what} {corner:?}: {e}"));
+            assert_eq!(
+                vol(&whole.done.body).to_bits(),
+                vol(&auto).to_bits(),
+                "{what} {corner:?}"
+            );
+            let picked = BlendOptions {
+                corner_at: vec![CornerAt { vertex: v, corner }],
+                ..BlendOptions::default()
+            };
+            match run(&picked) {
+                Err(e @ InsertError::CornerPick { vertex, why }) => {
+                    assert_eq!(
+                        (vertex, why),
+                        (v, CornerPickWhy::Inapplicable(corner)),
+                        "{what}"
+                    );
+                    assert_eq!(why.code(), "blend_corner_pick_inapplicable");
+                    let nothing = match corner {
+                        CornerChoice::RollingBall => "nothing to roll",
+                        _ => "nothing to set back",
+                    };
+                    assert!(e.to_string().contains(nothing), "{what}: {e}");
+                }
+                other => panic!("{what} {corner:?}: {other:?}"),
+            }
+        }
+    }
+}
+
 // ---- RollingBall: the ball's corners, refused by name where there is none (D65, D66) ----
 
 /// The rolling ball asked where Auto's corner is the ball's builds Auto's corner to the bit:

@@ -555,7 +555,11 @@ pub struct BlendOptions {
     /// there, else [`BlendOptions::corner`]. Each vertex is listed at most once: blend input
     /// with a vertex listed twice is refused before anything is built
     /// ([`crate::InsertError::CornerPick`], [`crate::CornerPickWhy::Twice`]), as is a vertex
-    /// not in the body or where no blended edge ends.
+    /// not in the body or where no blended edge ends. Every entry is a pick, taken as the
+    /// user's: one of the setback's or the rolling ball's corner at a vertex with nothing to
+    /// style (one blended edge ending there, or chords and chamfers alone) is refused
+    /// ([`crate::CornerPickWhy::Inapplicable`], row `PF5890`, Brett D90), where
+    /// [`BlendOptions::corner`] leaves it alone. An `Auto` entry is never refused so.
     pub corner_at: Vec<CornerAt>,
     /// What a convex blend does where its band reaches the foot of a wall standing on a face
     /// it rolls on (row `PF5612`, Brett D69 12-18): one setting for rounds and chamfers of

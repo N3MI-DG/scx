@@ -2332,6 +2332,11 @@ pub enum CornerPickWhy {
     NotACorner,
     /// The rolling ball's corner is asked there along with a setback, which it does not read.
     RollingBallSetback,
+    /// The style (the setback's or the rolling ball's) is picked at a vertex whose corner has
+    /// nothing to style: one blended edge ends there, or chords and chamfers alone meet there
+    /// (row `PF5890`, Brett D90 12-20). A pick is a [`BlendOptions::corner_at`] entry; the
+    /// blend's own style ([`BlendOptions::corner`]) leaves such vertices alone.
+    Inapplicable(crate::CornerChoice),
 }
 
 impl CornerPickWhy {
@@ -2342,6 +2347,7 @@ impl CornerPickWhy {
             Self::Twice => "blend_corner_pick_twice",
             Self::NotACorner => "blend_corner_pick_not_a_corner",
             Self::RollingBallSetback => "blend_corner_pick_rolling_ball_setback",
+            Self::Inapplicable(_) => "blend_corner_pick_inapplicable",
         }
     }
 }
@@ -2352,14 +2358,21 @@ impl fmt::Display for CornerPickWhy {
             Self::Twice => "the vertex is picked twice",
             Self::NotACorner => "no blended edge ends there",
             Self::RollingBallSetback => "the rolling ball's corner reads no setback asked there",
+            Self::Inapplicable(crate::CornerChoice::RollingBall) => {
+                "this corner has nothing to roll; choose Auto"
+            }
+            Self::Inapplicable(_) => "this corner has nothing to set back; choose Auto",
         })
     }
 }
 
 /// The corner styles asked per vertex, resolved on the body as given, before it is split or
 /// any edge consumed (row `PF5508`): each vertex in the body, listed once and an end of a
-/// blended edge; and no vertex whose style is the rolling ball's (its own or the blend's)
-/// with a setback asked there.
+/// blended edge; a pick of the setback's or the rolling ball's corner only where two or more
+/// blended edges, not chords and chamfers alone, end (row `PF5890`, Brett D90:
+/// [`CornerPickWhy::Inapplicable`]; the blend's own style leaves the others alone); and no
+/// vertex whose style is the rolling ball's (its own or the blend's) with a setback asked
+/// there.
 ///
 /// # Errors
 ///
@@ -2379,12 +2392,27 @@ fn corner_picks_checked(
         if opts.corner_at.iter().take(k).any(|p| p.vertex == vertex) {
             return refuse(CornerPickWhy::Twice);
         }
-        if !asks
+        // the asks ending at the vertex, each edge once
+        let mut here: Vec<(EdgeId, scx_surface::blend::Section)> = asks
             .iter()
-            .flat_map(|a| &a.edges)
-            .any(|&e| ends_at(e, vertex))
-        {
+            .flat_map(|a| a.edges.iter().map(move |&e| (e, a.section)))
+            .filter(|&(e, _)| ends_at(e, vertex))
+            .collect();
+        here.sort_unstable_by_key(|&(e, _)| e);
+        here.dedup_by_key(|&mut (e, _)| e);
+        if here.is_empty() {
             return refuse(CornerPickWhy::NotACorner);
+        }
+        // a style picked where its corner has nothing to style (row PF5890, Brett D90): one
+        // blended edge ends there, or chords and chamfers alone meet there; the blend's own
+        // style leaves such a vertex alone
+        if pick.corner != crate::CornerChoice::Auto
+            && (here.len() < 2
+                || here
+                    .iter()
+                    .all(|&(_, s)| s == scx_surface::blend::Section::Chord))
+        {
+            return refuse(CornerPickWhy::Inapplicable(pick.corner));
         }
     }
     for s in &opts.setbacks {
