@@ -915,6 +915,7 @@ version = "1.0.1"
 dependencies = [
  "solidcore-kernel",
  "solidcore-sweep",
+ "solidcore-weld-values",
 ]
 
 [[package]]
