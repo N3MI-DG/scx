@@ -3262,7 +3262,37 @@ fn a_foot_round_rolled_over_slight_creases_cuts_the_top_face_in_two() {
     );
 }
 
-/// Row PF1671: the window rims `pt-5a695c98decf372e` and `pt-a07a0ddc624c7b7e`, whose rounds
+/// Row PF5642, the pin's `round_on_noisy_cylinders::rounds_as_the_exact_wedge_does`
+/// (`pt-f3e98520707d64ab`, the raked wedge whose rounds are noisy NURBS cylinders): the r
+/// 0.854 end rounds roll on off the r 1.2 round onto the faces beside, and the rolled-on rail
+/// leaves its new face again and meets that support's extended domain (the pin's
+/// `SetupOffsetExtension` box) part way to the join. The pin's trace ends there and its
+/// rollover retraces past the exit; here the leg is handed over to the roll-on past the
+/// exit, as the pin's, not run out (it refused `trace_roll_on` when it ran out). The pin's
+/// own bound: its volume within 1e-7 of the exact wedge's, here of the pin's recorded volume.
+#[test]
+fn a_noisy_wedge_s_end_round_hands_its_rolled_on_legs_over_at_their_supports_boxes() {
+    // the pin's volume (`fillets_pin_tests_pin.txt`, f64 bits 412215452da7a485)
+    const PIN: f64 = 592_546.589_169_637;
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-f3e98520707d64ab"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let land = scx_run(c);
+    let Land::Built {
+        volume, contract, ..
+    } = &land
+    else {
+        panic!("{} {}", land.category(), land.why());
+    };
+    assert_eq!(contract, &Ok(()));
+    let v = *volume.as_ref().unwrap();
+    assert!((v - PIN).abs() <= 1e-7 * PIN, "{v} against the pin's {PIN}");
+}
+
+/// Row PF1671:the window rims `pt-5a695c98decf372e` and `pt-a07a0ddc624c7b7e`, whose rounds
 /// join on a plane cut that grazes the net's domain side as 63b3's does. Over a box widened
 /// past the net's domain with the net read there as it is, their cut was unresolved
 /// (`geom_rib_trace`); on the net continued over the box they build, as on main.

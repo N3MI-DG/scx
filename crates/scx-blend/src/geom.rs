@@ -1138,6 +1138,16 @@ pub enum GeomError {
         /// The face across.
         face: FaceId,
     },
+    /// The march toward the join at `vertex` ended at the boundary hit (row PF5642,
+    /// [`crate::trace::Run::handed`]): a rail that left its face met its support's extended
+    /// domain short of the join, and no roll-on past that rail's exit across a smooth seam
+    /// carries the run on to the join.
+    HandedShort {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The join's vertex.
+        vertex: VertexId,
+    },
     /// The tolerance is not finite and above zero, or a march's gap from its surfaces is
     /// not an accuracy (not finite and at least zero).
     Tolerance,
@@ -1263,6 +1273,7 @@ impl GeomError {
             | Self::RunOut { .. }
             | Self::PoleEnd { .. }
             | Self::HandOff { .. }
+            | Self::HandedShort { .. }
             | Self::RollingBallLaw { .. }
             | Self::Net { .. }
             | Self::Surface { .. }
@@ -1304,6 +1315,7 @@ impl GeomError {
             Self::PassesOverEndFace { .. } => "geom_passes_over_end_face",
             Self::PoleEnd { .. } => "geom_pole_end",
             Self::HandOff { .. } => "geom_hand_off",
+            Self::HandedShort { .. } => "geom_handed_short",
             Self::RollingBallLaw { .. } => "geom_rolling_ball_law",
             Self::Tolerance => "geom_tolerance",
             Self::Empty { .. } => "geom_empty",
@@ -1434,6 +1446,11 @@ impl fmt::Display for GeomError {
             Self::HandOff { .. } => write!(
                 f,
                 "the round along the edge is not proved to run on in the face to its join"
+            ),
+            Self::HandedShort { .. } => write!(
+                f,
+                "the round along the edge leaves its face and meets the end of the surface \
+                 beyond before its join, with nothing to carry it on to the join"
             ),
             Self::PoleEnd { .. } => write!(
                 f,
@@ -2468,6 +2485,17 @@ fn open_on_free_edges(
     Ok(())
 }
 
+/// Row PF5642 (t2 zzDC): whether an end the march handed over at the boundary hit
+/// ([`crate::trace::Run::handed`]), its rails ending `ends`, is carried on to its join: a rail
+/// that left its face there ([`TraceEnd::Boundary`]) rolls on past its exit across a smooth
+/// seam (`rolls`, per rail). A Join rail's own leave carries nothing: it ended at the march's
+/// last knot with the other.
+fn handed_join_carried(ends: [TraceEnd; 2], rolls: [bool; 2]) -> bool {
+    ends.iter()
+        .zip(rolls)
+        .any(|(e, r)| r && matches!(e, TraceEnd::Boundary { .. }))
+}
+
 /// A run's face made ready: its ends, rails and exact round, if any.
 #[allow(clippy::too_many_arguments)]
 fn ready(
@@ -3094,6 +3122,20 @@ fn ready(
         }
         if plain && let Some(frame) = run.join_cut(end) {
             return Ok(EndAt::JoinCut(v, frame));
+        }
+        // row PF5642 (t2 zzDC): an end the march handed over at the boundary hit ends its
+        // Join rail at the march's last knot, short of the join; that parameter is the join's
+        // only where the rail that left its face rolls on past its exit across a smooth seam,
+        // the roll-on carrying the run on to the join (the pin's rollover retraces the part
+        // past the exit, `ProcessRollOver`); without one nothing covers the part between, and
+        // the end is refused
+        let both = matches!((a, b), (TraceEnd::Join { .. }, TraceEnd::Join { .. }));
+        let joins = matches!(a, TraceEnd::Join { .. }) || matches!(b, TraceEnd::Join { .. });
+        if run.handed(end) && (both || (plain && joins)) {
+            let rolls = [0, 1].map(|j| leave(j, end).is_some_and(Leave::smooth));
+            if !handed_join_carried([a, b], rolls) {
+                return Err(GeomError::HandedShort { edge: e, vertex: v });
+            }
         }
         match (a, b) {
             (TraceEnd::Join { vertex }, TraceEnd::Join { .. }) => {
@@ -10929,9 +10971,9 @@ impl scx_brep::Located for GeomError {
             Self::RibTrace { edge, face, cause } => {
                 [edge.loci(), face.loci(), cause.at().loci()].concat()
             }
-            Self::OpenOffSection { edge, vertex } | Self::PoleEnd { edge, vertex } => {
-                [edge.loci(), vertex.loci()].concat()
-            }
+            Self::OpenOffSection { edge, vertex }
+            | Self::PoleEnd { edge, vertex }
+            | Self::HandedShort { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
             Self::RollOn { cause } => cause.loci(),
             Self::RollingBallLaw { edge }
             | Self::Empty { edge }
@@ -10973,6 +11015,35 @@ mod tests {
     /// A point just past an edge's end, within reach of it, is on the edge (the BL33 rule,
     /// row PF3169: its foot is the nearer end's); one beyond reach, or past the other end, is
     /// not. The inside-the-interval test this replaced read the first as off the edge.
+    /// Row PF5642 (t2 zzDC): an end the march handed over at the boundary hit has its Join
+    /// rail end at the march's last knot, short of the join. It is the join only where the
+    /// rail that left its face rolls on past its exit across a smooth seam. With no roll-on
+    /// (no leave of that rail, or one across a sharp edge) nothing carries the run on: refused.
+    /// A smooth leave of the Join rail itself carries nothing; nor does one of a rail that ran
+    /// out (`RunsOut`) rather than left its face.
+    #[test]
+    fn a_handed_end_is_a_join_only_where_its_rail_rolls_on_past_its_exit() {
+        use super::handed_join_carried;
+        use crate::TraceEnd;
+        let join = TraceEnd::Join {
+            vertex: scx_brep::VertexId::from_raw(3),
+        };
+        let left = TraceEnd::Boundary {
+            bracket: [4.0, 4.5],
+        };
+        let out = TraceEnd::RunsOut { t: 5.0 };
+        // the rail that left its face rolls on past its exit: carried
+        assert!(handed_join_carried([join, left], [false, true]));
+        assert!(handed_join_carried([left, join], [true, false]));
+        // no roll-on available: refused
+        assert!(!handed_join_carried([join, left], [false, false]));
+        assert!(!handed_join_carried([left, join], [false, false]));
+        // the Join rail's own smooth leave is no continuation of the one that left its face
+        assert!(!handed_join_carried([join, left], [true, false]));
+        assert!(!handed_join_carried([join, join], [true, true]));
+        assert!(!handed_join_carried([join, out], [false, true]));
+    }
+
     #[test]
     fn a_point_past_an_edges_end_within_reach_is_on_the_edge() {
         let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
