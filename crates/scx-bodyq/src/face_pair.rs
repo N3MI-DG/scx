@@ -20,6 +20,7 @@
 //! | `inset`, `unit_normal` | [`OutwardPlane::inset`]; `unit3` scales any finite normal |
 
 use scx_brep::{Brep, FaceId, FaceSide};
+use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -484,10 +485,12 @@ pub fn round_directions(axis: Vec3, along: Vec3, near: &Near) -> Result<Directio
 /// two coaxial cylindrical faces) to keep, to first order, its distance from the axis: both
 /// ways along the axis, then both ways round it (#21904). `across` points from the point
 /// across the wall, at right angles to the axis (toward a face's nearest point); the direction
-/// round the axis is the unit axis crossed with it, made unit, so only its part off the axis
+/// round the axis is the axis crossed with it, made unit, so only its part off the axis
 /// counts. That part (`|unit axis x across|`, in mm) must be longer than `coincidence`: within
 /// it the point is on the axis's line as far as `across` can tell, and no direction round the
-/// axis follows. A coincidence of zero accepts any part off the axis.
+/// axis follows. A coincidence of zero accepts any part off the axis; an `across` exactly
+/// along the axis (a multiple of it) has none. The cross product and the comparison are exact,
+/// so neither a residual of rounding nor the size of the vectors decides it.
 ///
 /// # Errors
 ///
@@ -504,31 +507,42 @@ pub fn wall_steps(axis: Vec3, across: Vec3, coincidence: Length) -> Result<[Vec3
     if coin < 0.0 {
         return Err(BodyqError::Refused(BodyqRefusal::NotPositive));
     }
-    // The part of `across` off the axis is `u x across` itself, in mm, read from `across`
-    // directly: normalising `across` first and multiplying its length back makes the decision
-    // depend on the part along the axis (a rounded unit vector times a large length). Past half
-    // the largest float, `across` and the coincidence are halved together, the same comparison,
-    // so no component of the cross product (at most the sum of two of `across`'s) overflows.
-    let (across, coin) = if across.max_dimension() > f64::MAX / 2.0 {
-        (across * 0.5, coin * 0.5)
-    } else {
-        (across, coin)
+    // The part of `across` off the axis, times the axis's length: `axis x across`, from the
+    // vectors as given (a unit axis is rounded, and crossed with an `across` along it leaves a
+    // residual that, made unit, is a spurious step). Formed and compared exactly: no product
+    // overflows or underflows, and no difference cancels.
+    let [ax, ay, az] = [axis.x, axis.y, axis.z].map(Expansion::of);
+    let [bx, by, bz] = [across.x, across.y, across.z].map(Expansion::of);
+    let off = [
+        ay.mul(&bz).sub(&az.mul(&by)),
+        az.mul(&bx).sub(&ax.mul(&bz)),
+        ax.mul(&by).sub(&ay.mul(&bx)),
+    ];
+    let square = |v: &[Expansion; 3]| {
+        v.iter()
+            .fold(Expansion::default(), |acc, c| acc.add(&c.mul(c)))
     };
-    let off = u.cross(across);
-    // `|off| > coin`, compared with `off` scaled to a largest component of one, so its length
-    // cannot overflow (an `off` of MAX in two components is longer than MAX).
-    let big = off.max_dimension();
-    if big <= 0.0 {
+    // `|axis x across| > coin |axis|`, squared.
+    let c2 = Expansion::of(coin).mul(&Expansion::of(coin));
+    if square(&off).sub(&c2.mul(&square(&[ax, ay, az]))).sign() <= 0 {
         return Err(BodyqError::Refused(BodyqRefusal::AlongAxis));
     }
-    let scaled = off / big;
-    match scaled.length_and_unit() {
-        Some((length, round)) if length > coin / big => {
-            let r = round.as_vec();
-            Ok([u, -u, r, -r])
-        }
-        _ => Err(BodyqError::Refused(BodyqRefusal::AlongAxis)),
-    }
+    // Its direction: each component over the largest in size (exactly compared), each quotient
+    // read once and at most one, so the unit vector neither overflows nor underflows.
+    let Some(top) = off
+        .iter()
+        .max_by(|a, b| a.mul(a).sub(&b.mul(b)).sign().cmp(&0))
+    else {
+        return Err(BodyqError::Refused(BodyqRefusal::AlongAxis));
+    };
+    let den = if top.sign() < 0 {
+        top.neg()
+    } else {
+        top.clone()
+    };
+    let [x, y, z] = off.map(|c| c.quotient(&den));
+    let r = unit3(Vec3::new(x, y, z))?;
+    Ok([u, -u, r, -r])
 }
 
 /// The axial range `range` of cylinder `b` (distances from its axis point along its unit axis)

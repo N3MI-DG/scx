@@ -19,11 +19,15 @@
 //! | skew lines `Err(InvalidInput)` past the zone | [`OffPlane`](BodyqRefusal::OffPlane) past coincidence |
 //! | `planes_angle`: square within the kernel's half degree, the angle by `angle_between` | square when the normals' cosine, over the reach, is within coincidence; the angle as `atan2` of the normals' sine and cosine |
 //! | `joint_lines`: lines and walls one within the half degree, places one within the zone tolerance | within coincidence over the reach, and within coincidence |
+//! | `joint_lines`: distances along the line (cuts, their differences, the ends) in doubles from the first meeting's point | the same point, but each distance held exactly ([`Expansion`]) and the ends rounded once: far from the point a short joint is not lost |
 //! | `joint_lines`: `MAX_SHEETS` 10,000, `MAX_CORNERS` 100,000, `joint_lines_counts` checked before a copy; a meeting naming more sheets than are given refused | no cap and no copy; a meeting naming a sheet past those given refused ([`NoSheet`](BodyqRefusal::NoSheet)); one naming a sheet twice is read as naming it once |
 //! | `joint_lines`: the kernel's cancel token polled | the caller's [`Stop`], polled at the same places |
 //! | `Meeting` (the joint lines' input) | [`SheetsMeeting`]: [`Meeting`] is [`planes_meeting`]'s answer here |
 
+use std::cmp::Ordering;
+
 use scx_num::budget::Stop;
+use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -294,22 +298,80 @@ pub struct JointLine {
     pub meet: WallsMeet,
 }
 
-/// An edge of a sheet lying on a joint line: how far along the line its two ends lie, and the
-/// direction into the sheet from it (in the sheet's plane, square to the edge).
-#[derive(Debug, Clone, Copy)]
+/// An edge of a sheet lying on a joint line: how far along the line its two ends lie (exactly,
+/// [`exact_along`]), and the direction into the sheet from it (in the sheet's plane, square to
+/// the edge).
+#[derive(Debug, Clone)]
 struct OnLine {
-    from: f64,
-    to: f64,
+    from: Expansion,
+    to: Expansion,
     inward: Vec3,
 }
 
 /// A sheet read against one joint line: its unit normal, its edges on the line, and the
 /// stretches of the line inside it (where the line crosses its interior), each as distances
-/// along the line.
+/// along the line, held exactly.
 struct Reading {
     normal: Vec3,
     edges: Vec<OnLine>,
-    inside: Vec<(f64, f64)>,
+    inside: Vec<(Expansion, Expansion)>,
+}
+
+/// `(p - o) . d`, exactly: the distance of `p` along (or across) the line through `o` with the
+/// unit direction `d`. Distances along a joint line are held exactly because the line's point
+/// can lie far from some of its sheets: in doubles the distances to two corners there, a short
+/// joint apart, round to one value (the point at 2^40, corners at 0 and 2^-16: both read as
+/// -2^40), and no choice of one point serves sheets at both ends of a long line.
+// perf: an exact sum of three products per distance (a few short `Vec`s) where the pin rounds
+// once; only the corners and crossings of the sheets named on a line are read.
+fn exact_along(p: Point3, o: Point3, d: Vec3) -> Expansion {
+    [(p.x, o.x, d.x), (p.y, o.y, d.y), (p.z, o.z, d.z)]
+        .iter()
+        .fold(Expansion::default(), |acc, (a, b, c)| {
+            acc.add(&Expansion::difference(*a, *b).mul(&Expansion::of(*c)))
+        })
+}
+
+/// How `a` compares with `b`, exactly.
+fn exact_cmp(a: &Expansion, b: &Expansion) -> Ordering {
+    a.sub(b).sign().cmp(&0)
+}
+
+/// Whether `|h| <= zone`, exactly.
+fn exactly_within(h: &Expansion, zone: &Expansion) -> bool {
+    h.sub(zone).sign() <= 0 && h.add(zone).sign() >= 0
+}
+
+/// Whether `p` lies within `zone` of the line through `o` with the unit direction `d`: the
+/// length of `(p - o) x d`, squared and compared with `zone` squared, exactly.
+fn exactly_on_line(p: Point3, o: Point3, d: Vec3, zone: &Expansion) -> bool {
+    let [x, y, z] = [
+        Expansion::difference(p.x, o.x),
+        Expansion::difference(p.y, o.y),
+        Expansion::difference(p.z, o.z),
+    ];
+    let [dx, dy, dz] = [d.x, d.y, d.z].map(Expansion::of);
+    let c = [
+        y.mul(&dz).sub(&z.mul(&dy)),
+        z.mul(&dx).sub(&x.mul(&dz)),
+        x.mul(&dy).sub(&y.mul(&dx)),
+    ];
+    let square = c
+        .iter()
+        .fold(Expansion::default(), |acc, ci| acc.add(&ci.mul(ci)));
+    square.sub(&zone.mul(zone)).sign() <= 0
+}
+
+/// The point `t` along the line through `o` with the unit direction `d`: each coordinate
+/// `o + d t` formed exactly and rounded once.
+fn exact_point(o: Point3, d: Vec3, t: &Expansion) -> Point3 {
+    let one = Expansion::of(1.0);
+    let at = |oi: f64, di: f64| {
+        Expansion::of(oi)
+            .add(&t.mul(&Expansion::of(di)))
+            .quotient(&one)
+    };
+    Point3::new(at(o.x, d.x), at(o.y, d.y), at(o.z, d.z))
 }
 
 /// The tolerances a joint line is read with: `zone`, the coincidence, for places; `sine`, the
@@ -358,16 +420,17 @@ fn read_sheet(
     }
     let sense = if sense > 0.0 { 1.0 } else { -1.0 };
     let across = normal.cross(along);
-    let off_line = |p: Point3| (p - point).cross(along).length();
+    let exact_zone = Expansion::of(zone);
+    let on_line = |p: Point3| exactly_on_line(p, point, along, &exact_zone);
     let mut edges = Vec::new();
     let mut crossings = Vec::new();
     for i in 0..count {
         let (a, b) = (corner(i)?, corner(i + 1)?);
-        if off_line(a) <= zone && off_line(b) <= zone {
+        if on_line(a) && on_line(b) {
             if (b - a).length() > zone {
                 edges.push(OnLine {
-                    from: a.distance_along(point, along),
-                    to: b.distance_along(point, along),
+                    from: exact_along(a, point, along),
+                    to: exact_along(b, point, along),
                     inward: normal.cross(b - a) * sense,
                 });
             }
@@ -378,15 +441,23 @@ fn read_sheet(
         // touches is crossed twice or not, and the ends of an edge on the line (skipped above)
         // lie on one side. Every corner then has one side, and a closed outline changes side an
         // even number of times.
-        let on_line = |h: f64| if h.abs() <= zone { 0.0 } else { h };
+        let side = |h: Expansion| {
+            if exactly_within(&h, &exact_zone) {
+                Expansion::default()
+            } else {
+                h
+            }
+        };
         let (ha, hb) = (
-            on_line(a.distance_along(point, across)),
-            on_line(b.distance_along(point, across)),
+            side(exact_along(a, point, across)),
+            side(exact_along(b, point, across)),
         );
-        if (ha > 0.0) != (hb > 0.0) {
-            let t = ha / (ha - hb);
-            let at = a + (b - a) * t;
-            crossings.push(at.distance_along(point, along));
+        if (ha.sign() > 0) != (hb.sign() > 0) {
+            // The sides differ, so `ha - hb` is not zero and the fraction lies in [0, 1] (to
+            // its rounding: clamped).
+            let t = ha.quotient(&ha.sub(&hb)).clamp(0.0, 1.0);
+            let (ta, tb) = (exact_along(a, point, along), exact_along(b, point, along));
+            crossings.push(ta.add(&tb.sub(&ta).mul(&Expansion::of(t))));
         }
     }
     if crossings.len() % 2 != 0 {
@@ -394,12 +465,12 @@ fn read_sheet(
             sheet: index,
         }));
     }
-    crossings.sort_by(f64::total_cmp);
+    crossings.sort_by(exact_cmp);
     let inside = crossings
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|[x, y]| (*x, *y))
+        .map(|[x, y]| (x.clone(), y.clone()))
         .collect();
     Ok(Some(Reading {
         normal,
@@ -435,8 +506,8 @@ impl WallOn {
 /// A stretch `[lo, hi]` of a joint line (distances along it) with the same walls on it all
 /// along: the sheets on it and how the walls meet.
 struct Piece {
-    lo: f64,
-    hi: f64,
+    lo: Expansion,
+    hi: Expansion,
     walls: Vec<WallOn>,
     sheets: Vec<usize>,
     meet: WallsMeet,
@@ -510,20 +581,23 @@ fn piece(
     sheets: &[SheetOnPlane],
     read: &[(usize, Reading)],
     along: Vec3,
-    (lo, hi): (f64, f64),
+    (lo, hi): (&Expansion, &Expansion),
     tol: Tol,
 ) -> Option<Piece> {
     // The ends of every edge and stretch inside a sheet were snapped onto the kept cuts, so one
-    // lies all along `[lo, hi]` exactly when it spans it. Not a test at the midpoint: far along
-    // the line `(lo + hi) / 2` rounds onto `lo` when the two are one spacing apart, and a short
-    // stretch between two representable cuts would cover nothing.
-    let covers = |a: f64, b: f64| a.min(b) <= lo && hi <= a.max(b);
+    // lies all along `[lo, hi]` exactly when it spans it. Not a test at the midpoint: that is
+    // a third value between two cuts, and a short stretch would cover nothing were it rounded.
+    let le = |x: &Expansion, y: &Expansion| exact_cmp(x, y).is_le();
+    let covers = |a: &Expansion, b: &Expansion| {
+        let (s, e) = if le(a, b) { (a, b) } else { (b, a) };
+        le(s, lo) && le(hi, e)
+    };
     let mut walls: Vec<WallOn> = Vec::new();
     let mut on: Vec<usize> = Vec::new();
     let mut edged = false;
     for (i, r) in read {
-        let edges: Vec<&OnLine> = r.edges.iter().filter(|e| covers(e.from, e.to)).collect();
-        let through = edges.is_empty() && r.inside.iter().any(|(a, b)| covers(*a, *b));
+        let edges: Vec<&OnLine> = r.edges.iter().filter(|e| covers(&e.from, &e.to)).collect();
+        let through = edges.is_empty() && r.inside.iter().any(|(a, b)| covers(a, b));
         if edges.is_empty() && !through {
             continue;
         }
@@ -574,8 +648,8 @@ fn piece(
         _ => WallsMeet::Star,
     };
     Some(Piece {
-        lo,
-        hi,
+        lo: lo.clone(),
+        hi: hi.clone(),
         walls,
         sheets: on,
         meet,
@@ -650,10 +724,10 @@ pub fn joint_lines(
     // another is largest at the ends of the stretch): two lines through one point at a small
     // angle drift apart along it, and each is read on its own.
     //
-    // A new line is read from an origin near its sheets, the point of the meeting's line
-    // halfway along the stretch they reach: distances along a line from a point far from the
-    // sheets (a line anchored at x = -2^36, sheets near the origin) are spaced too coarsely to
-    // tell their cuts apart.
+    // Which line a meeting is on is read in doubles; where along it a sheet's edge lies is not:
+    // the line keeps its first meeting's point, and every distance along it is held exactly
+    // ([`exact_along`]), so no point, near some sheets and far from others, loses a short
+    // joint, whichever meeting comes first.
     let mut lines: Vec<(Point3, Vec3, Vec<usize>)> = Vec::new();
     for m in meetings {
         stop.check()?;
@@ -670,11 +744,6 @@ pub fn joint_lines(
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| {
                 (lo.min(t), hi.max(t))
             });
-        let middle = if first <= last {
-            first * 0.5 + last * 0.5
-        } else {
-            0.0
-        };
         // The stretch checked for drift runs from the meeting's own point to the far ends of
         // its sheets (the pin's).
         let (lo, hi) = (first.min(0.0), last.max(0.0));
@@ -685,7 +754,7 @@ pub fn joint_lines(
         });
         match same {
             Some((_, _, on)) => on.extend_from_slice(&named),
-            None => lines.push((m.line.point + along * middle, along, named)),
+            None => lines.push((m.line.point, along, named)),
         }
     }
     let mut out = Vec::new();
@@ -703,17 +772,18 @@ pub fn joint_lines(
         // Every place along the line where a sheet's edge on it, or a stretch of the line
         // inside a sheet, starts or ends (within coincidence, one place): between two of them
         // the same sheets lie on the line all along.
-        let mut cuts: Vec<f64> = read
+        let exact_zone = Expansion::of(zone);
+        let mut cuts: Vec<Expansion> = read
             .iter()
             .flat_map(|(_, r)| {
                 r.edges
                     .iter()
-                    .flat_map(|e| [e.from, e.to])
-                    .chain(r.inside.iter().flat_map(|(a, b)| [*a, *b]))
+                    .flat_map(|e| [e.from.clone(), e.to.clone()])
+                    .chain(r.inside.iter().flat_map(|(a, b)| [a.clone(), b.clone()]))
             })
             .collect();
-        cuts.sort_by(f64::total_cmp);
-        cuts.dedup_by(|later, kept| *later - *kept <= zone);
+        cuts.sort_by(exact_cmp);
+        cuts.dedup_by(|later, kept| later.sub(kept).sub(&exact_zone).sign() <= 0);
         // Every edge and stretch inside a sheet then starts and ends at the place it was merged
         // into: the last cut kept at or before it, no more than coincidence back. Read with
         // their own ends, a stretch could lie strictly inside no stretch between the cuts kept
@@ -723,19 +793,23 @@ pub fn joint_lines(
         // coincidence never shrinks to nothing: its two ends are more than coincidence apart,
         // so they cannot both be within it of one kept cut at or before them. Every end is a
         // cut, so one kept at or before it always exists.
-        let snap = |t: f64| {
-            cuts.partition_point(|c| *c <= t)
+        let snap = |t: &mut Expansion| {
+            if let Some(kept) = cuts
+                .partition_point(|c| exact_cmp(c, t).is_le())
                 .checked_sub(1)
                 .and_then(|i| cuts.get(i))
-                .copied()
-                .unwrap_or(t)
+            {
+                t.clone_from(kept);
+            }
         };
         for (_, r) in &mut read {
             for e in &mut r.edges {
-                (e.from, e.to) = (snap(e.from), snap(e.to));
+                snap(&mut e.from);
+                snap(&mut e.to);
             }
             for (a, b) in &mut r.inside {
-                (*a, *b) = (snap(*a), snap(*b));
+                snap(a);
+                snap(b);
             }
         }
         // Each stretch read on its own; neighbours with the same walls, meeting the same way,
@@ -744,16 +818,15 @@ pub fn joint_lines(
         for w in cuts.windows(2) {
             stop.check()?;
             let [lo, hi] = w else { continue };
-            let Some(p) = piece(sheets, &read, along, (*lo, *hi), tol) else {
+            let Some(p) = piece(sheets, &read, along, (lo, hi), tol) else {
                 continue;
             };
             match pieces.last_mut() {
                 // Only a stretch starting at the cut the last one ended on continues it: a
                 // stretch left out between them (no joint, or one wall) is a real gap, however
-                // short. Adding the zone to the last end could round onto the next cut far
-                // along the line.
+                // short.
                 Some(last)
-                    if p.lo.total_cmp(&last.hi).is_eq()
+                    if exact_cmp(&p.lo, &last.hi).is_eq()
                         && last.meet == p.meet
                         && same_walls(&last.walls, &p.walls, tol) =>
                 {
@@ -768,7 +841,10 @@ pub fn joint_lines(
             p.sheets.dedup();
             out.push(JointLine {
                 sheets: p.sheets,
-                ends: [point + along * p.lo, point + along * p.hi],
+                ends: [
+                    exact_point(point, along, &p.lo),
+                    exact_point(point, along, &p.hi),
+                ],
                 meet: p.meet,
             });
         }
