@@ -86,6 +86,9 @@ pub struct Scene {
     pub unmeshed: Vec<String>,
     /// The vertices a failed operation's error names ([`Scene::name`]).
     pub vertices: Vec<VertexMark>,
+    /// Each corner's parameters and curvatures from its face's exact surface, and each face's
+    /// iso lines (PF5922; [`crate::display`]).
+    pub bend: crate::display::Bend,
     /// The bounding box's centre.
     pub centre: [f64; 3],
     /// The bounding sphere's radius about the centre (at least a small positive size).
@@ -179,6 +182,7 @@ impl Scene {
             .map(|r| format!("{} not meshed: {:?}", face_id(r.face), r.reason))
             .collect();
         let (centre, radius) = bounds(&positions);
+        let bend = crate::display::Bend::of(body, &positions, &triangles, &normals, &face_of);
         Ok(Self {
             positions,
             triangles,
@@ -188,6 +192,7 @@ impl Scene {
             edges,
             unmeshed,
             vertices: Vec::new(),
+            bend,
             centre,
             radius,
         })

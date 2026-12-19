@@ -21,6 +21,7 @@ struct View {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,
     // x: 1 when the target encodes sRGB itself, else 0
+    // y: how faces are drawn: 0 head-lit, 1 zebra stripes, 2 the colour nearly as given (PF5922)
     flags: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> view: View;
@@ -69,6 +70,18 @@ fn encode(c: vec3<f32>) -> vec4<f32> {
 fn fs_face(i: Out) -> @location(0) vec4<f32> {
     let n = normalize(i.normal);
     let l = normalize(view.eye.xyz - i.world);
+    if view.flags.y > 1.5 {
+        return encode(i.colour * (0.8 + 0.2 * abs(dot(n, l))));
+    }
+    if view.flags.y > 0.5 {
+        // a striped environment seen in the face: the eye's ray turned about the normal
+        // (either side, as the face is lit from both), stripes by the reflected direction's
+        // height
+        let r = reflect(-l, select(-n, n, dot(n, l) > 0.0));
+        let band = fract(r.z * 6.0);
+        let on = select(0.04, 0.9, band < 0.5);
+        return encode(vec3<f32>(on, on, on));
+    }
     let lit = 0.3 + 0.7 * abs(dot(n, l));
     return encode(i.colour * lit);
 }
@@ -85,6 +98,8 @@ pub struct Frame {
     /// Which view this is ([`VIEWS`] of them, each with its own buffers): scx's body, or the
     /// pin's beside it.
     pub slot: usize,
+    /// How the faces are drawn ([`crate::display::DisplayMode::shade`]).
+    pub shade: f32,
     /// The view-projection matrix, column by column.
     pub view_proj: [f32; 16],
     /// The eye's position.
@@ -278,7 +293,7 @@ impl CallbackTrait for Frame {
             .iter()
             .copied()
             .chain(self.eye)
-            .chain([0.0, srgb, 0.0, 0.0, 0.0])
+            .chain([0.0, srgb, self.shade, 0.0, 0.0])
         {
             u.extend_from_slice(&x.to_ne_bytes());
         }

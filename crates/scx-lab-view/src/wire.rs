@@ -364,6 +364,23 @@ pub fn shown_text(
                 nums(sc.normals.iter().flatten().flatten().copied())
             );
             _ = writeln!(s, "fof\t{}", ints(&sc.face_of));
+            // PF5922: per corner u v kmax kmin, per face the iso lines' origin and step
+            _ = writeln!(
+                s,
+                "bend\t{}",
+                nums(
+                    sc.bend
+                        .corners
+                        .iter()
+                        .flatten()
+                        .flat_map(|c| [c.uv[0], c.uv[1], c.k[0], c.k[1]])
+                )
+            );
+            _ = writeln!(
+                s,
+                "iso\t{}",
+                nums(sc.bend.iso.iter().flatten().flatten().copied())
+            );
             for f in &sc.faces {
                 _ = writeln!(
                     s,
@@ -428,6 +445,36 @@ pub fn shown_of(text: &str) -> Option<ShownWire> {
                 sc.normals = triples(&n)?;
             }
             ["fof", v] => sc.face_of = ints_of(v)?,
+            ["bend", v] => {
+                let n = nums_of(v)?;
+                if !n.len().is_multiple_of(12) {
+                    return None;
+                }
+                sc.bend.corners = n
+                    .as_chunks::<12>()
+                    .0
+                    .iter()
+                    .map(|t| {
+                        let c = |i: usize| crate::display::Corner {
+                            uv: [t[4 * i], t[4 * i + 1]],
+                            k: [t[4 * i + 2], t[4 * i + 3]],
+                        };
+                        [c(0), c(1), c(2)]
+                    })
+                    .collect();
+            }
+            ["iso", v] => {
+                let n = nums_of(v)?;
+                if !n.len().is_multiple_of(4) {
+                    return None;
+                }
+                sc.bend.iso = n
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|t| [[t[0], t[1]], [t[2], t[3]]])
+                    .collect();
+            }
             ["face", id, kind, tint, named] => sc.faces.push(FaceInfo {
                 id: unesc(id),
                 kind: kind_of(kind),

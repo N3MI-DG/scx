@@ -10,6 +10,7 @@
 
 pub mod app;
 pub mod camera;
+pub mod display;
 pub mod job;
 pub mod link;
 pub mod pin;
