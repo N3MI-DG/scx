@@ -14,6 +14,8 @@
 //! |---|---|---|
 //! | plane | line in the plane | the plane through the line holding the plane's normal |
 //! | plane | circle in the plane | the cylinder through the circle, about the plane's normal |
+//! | cylinder | circle about its axis (row PF5769) | the plane square to the axis through it |
+//! | cone | circle about its axis (row PF1290) | the plane square to the axis through it |
 //! | torus | circle about its axis | the cylinder through the circle about the axis, or the plane square to the axis through it: whichever the torus's normal there is nearer square to |
 //! | NURBS extrusion | a ruling (line along the sweep, or a straight spline: row PF2410) | the plane through the line holding the support's normal along it ([`ruling_normal`]) |
 //! | plane | spline in the plane | the spline swept along the plane's normal, a NURBS surface ([`swept`], row PF2631) |
@@ -247,7 +249,9 @@ fn parallel_fence(t: &Torus, c: &Candidate<'_>) -> Option<Implicit> {
 /// the cone in that ruling and the one opposite, which step 4 passes over.
 fn cone_fence(k: &Cone, c: &Candidate<'_>) -> Option<Implicit> {
     let f = k.frame();
-    let (a, o) = (f.z().as_vec(), f.origin());
+    // the axis `v` runs along: the frame's, turned by the cone's sense (row `PF5769`: a
+    // reversed cone's radius shrinks up its frame's axis)
+    let (a, o) = (f.z().as_vec() * k.sense().sign(), f.origin());
     let slope = k.slope();
     // the cone's radius at height v along the axis
     let radius_at = |v: f64| k.radius().mm() + slope * v;
@@ -298,10 +302,27 @@ fn cone_fence(k: &Cone, c: &Candidate<'_>) -> Option<Implicit> {
     Implicit::of(&fence)
 }
 
-/// The fence of a ruling of a cylinder support (row `BL16u`): the plane through the axis
-/// and the line. It meets the cylinder in the line and the ruling opposite, a diameter
-/// away, which the analytic path's step 4 passes over as off the edge's span.
+/// The fence of a cylinder support's ruling or parallel: a ruling (row `BL16u`) has the
+/// plane through the axis and the line, which meets the cylinder in the line and the ruling
+/// opposite, a diameter away, which the analytic path's step 4 passes over as off the edge's
+/// span. A parallel (row `PF5769`: a circle about the axis, square to it, of the cylinder's
+/// radius, the seam of a groove's rim round with the outer wall) has the plane square to the
+/// axis through it, as a cone's parallel has (row PF1290): the cylinder meets that plane in
+/// the circle alone, crossing it square.
 fn ruling_fence(k: &Cylinder, c: &Candidate<'_>) -> Option<Implicit> {
+    if let Curve::Circle(circle) = c.curve {
+        let f = k.frame();
+        let (a, o) = (f.z().as_vec(), f.origin());
+        let cf = circle.frame();
+        let w = cf.origin() - o;
+        if cf.z().as_vec().cross(a).length() > ALONG
+            || (w - a * w.dot(a)).length() > c.accuracy
+            || !((circle.radius().mm() - k.radius().mm()).abs() <= c.accuracy)
+        {
+            return None;
+        }
+        return Implicit::of(&Surface::Plane(Plane::new(*cf)));
+    }
     let l = c.curve.as_line()?;
     let f = k.frame();
     let (a, o) = (f.z().as_vec(), f.origin());

@@ -23,6 +23,7 @@ use scx_make::{Path, PathFrame, Piece, Shape, Turn, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -232,6 +233,60 @@ fn the_notch_wall_rim_chain_rounds_at_the_pin_volume() {
     let (v, faces) = sound(&out);
     assert!((v - 8_752.993_835).abs() < 1e-6, "{v}");
     assert_eq!(faces, 14);
+}
+
+/// The user's case (row PF5769): the part twisted 60 degrees, the groove's bottom rounded r 2
+/// and its rims r 3, then the notch wall's whole rim chain r 1, both sides of the groove. The
+/// chain's links on the r 3 rounds run on centre spines, and their rails cross smooth seams
+/// before each join: the cylinder's and the cones' parallels onto the r 3 rounds, the rounds'
+/// onto the cone and the cylinder. Each crossing's piece is refolded on its own pair and ends
+/// on the next link's section at the join. The pin builds 21 faces at 8760.903405; scx builds
+/// 20 at 8760.901882 (parity debt in the hand-back's pin-shape line, row PF5769).
+#[test]
+fn the_twisted_notch_wall_rim_chain_rounds() {
+    let tw = 60.0_f64;
+    let b = part(tw);
+    let b = round(&b, &[Point3::new(0.0, 10.0, 10.0)], 2.0)
+        .unwrap()
+        .done
+        .body;
+    let rims = [
+        Point3::new(
+            -9.143_352_333_972_102,
+            8.523_444_614_523_338,
+            5.669_872_981_077_808,
+        ),
+        Point3::new(
+            -11.953_195_730_912_926,
+            3.656_653_089_709_908,
+            14.330_127_018_922_191,
+        ),
+    ];
+    let b = round(&b, &rims, 3.0).unwrap().done.body;
+    let at = [
+        (18.0, 12.5),
+        (14.3, 12.45),
+        (12.0, 11.155),
+        (10.0, 10.3),
+        (8.0, 11.155),
+        (5.7, 12.45),
+        (2.0, 12.5),
+    ];
+    let picks: Vec<Point3> = chain(&at)
+        .into_iter()
+        .map(|q| {
+            let a = (tw * q.z / 20.0).to_radians();
+            Point3::new(
+                q.x * fmath::cos(a) - q.y * fmath::sin(a),
+                q.x * fmath::sin(a) + q.y * fmath::cos(a),
+                q.z,
+            )
+        })
+        .collect();
+    let out = round(&b, &picks, 1.0).unwrap().done.body;
+    let (v, faces) = sound(&out);
+    assert!((v - 8_760.901_882).abs() < 1e-5, "{v}");
+    assert_eq!(faces, 20);
 }
 
 /// Heights and distances from the axis of points on the notch wall's rim chain above the
