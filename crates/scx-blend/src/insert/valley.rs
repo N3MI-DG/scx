@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use scx_brep::{EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin};
 use scx_brep::{UseGeom, VertexId, VertexRecord};
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Curve2, Line, ParamShift};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -278,6 +278,34 @@ fn common_section(lune: &ValleyLune, at: Point3) -> Option<(Curve, Extent1d)> {
     let y = (at - lune.centre).dot(frame.y().as_vec());
     let over = Extent1d::new(0.0, scx_num::fmath::atan2(y, x))?;
     Some((Curve::Circle(circle), over))
+}
+
+/// A piece's own section `rib` as its use of a lune's common section `common` over `over`
+/// ([`common_section`]: from the apex `w` at `over`'s start to the shared foot): the rib's
+/// iso on the piece's surface, carried onto the common section's parameter by the affine
+/// map that takes the common section's ends to the rib's at the same places (its end at the
+/// apex to the start, its own foot to the end), as a plain Join's second face ends on its own
+/// rib's iso (row `PF115`). Both are arcs of one radius at unit rate within the lune's few
+/// microns, so the same parameter reads the same place on each; the gap left is searched and
+/// recorded ([`Insert::owe_between`]). `None` where the rib's pcurve takes no such map.
+pub(super) fn own_iso_on(rib: &Rib, common: &Curve, over: Extent1d) -> Option<Curve2> {
+    let ro = rib.over();
+    let w = common.point(over.min());
+    let [lo, hi] = [ro.min(), ro.max()];
+    let apex_lo = (rib.curve().point(lo) - w).length() <= (rib.curve().point(hi) - w).length();
+    let (sw, sf) = if apex_lo { (lo, hi) } else { (hi, lo) };
+    let k = (sf - sw) / over.length();
+    let t0 = over.min();
+    let iso = rib.on_blend();
+    // `iso(sw + k (t - t0))`: `ParamShift` reads `p(stretch t - by)`, and a falling map
+    // runs the reversed iso, `iso(-x)`, forward
+    if k > 0.0 {
+        iso.reparametrized(ParamShift::try_affine(k * t0 - sw, k)?)
+    } else {
+        let k = -k;
+        iso.reversed()
+            .reparametrized(ParamShift::try_affine(k * t0 + sw, k)?)
+    }
 }
 
 /// D64 (item 3): a bound on the area of sphere a shared foot leaves out ([`crate::SharedFoot`]),

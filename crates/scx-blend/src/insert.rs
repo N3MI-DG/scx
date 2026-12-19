@@ -21360,7 +21360,10 @@ impl Insert<'_> {
                     // (row PF115); its gap to the common section searched and recorded on the
                     // use ([`Insert::owe_between`], t2 1218zzCV)
                     if self.shared_section(id, tol).is_some() {
-                        return Ok(vec![EdgeUse::new(id, sense, pc(rib.on_blend(), over))]);
+                        let (curve, _) = edge_curve(id).ok_or(InsertError::Rib { vertex: from })?;
+                        let iso = valley::own_iso_on(rib, curve, over)
+                            .ok_or(InsertError::Rib { vertex: from })?;
+                        return Ok(vec![EdgeUse::new(id, sense, pc(&iso, over))]);
                     }
                     if let Some(got) =
                         against_rib(f, rib, edge_curve(id), res, (tol, reach), budget, stop)
