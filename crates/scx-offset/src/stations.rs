@@ -17,7 +17,7 @@
 //! "PF1511 16806 SHELL: TANGENT-ENDED CREASE ROUTE"), since the exact offsets are the truth the
 //! nets approximate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
@@ -53,16 +53,22 @@ pub(crate) struct Stations {
 }
 
 /// Which of [`creases`]' edges a pass reads (row PF5792): the join meets the creases on the
-/// faces' implicit offsets before any net is fitted, the pin's order, and carries the smooth
-/// edges, which read the nets, after the fits.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Pass {
-    /// The creases whose faces' moves agree at one end or neither: met at stations on the
-    /// exact offsets alone.
-    Met,
-    /// The edges whose faces' moves agree at both ends: carried ([`smooth_image`]), their
-    /// stations read off the nets.
-    Carried,
+/// faces' implicit offsets before any net is fitted, the pin's order, and the rest after the
+/// fits, as before.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Pass<'a> {
+    /// Before the fits, on the exact offsets alone: the creases whose faces' moves agree at
+    /// one end or neither, but for an edge `later` holds (one the steps after the fits may
+    /// give, `crate::smooth::carried_candidates`) and a crease touching at an end of one
+    /// (`later_ends`: that end may go to its image, `crate::smooth::carried_end_images`).
+    Early {
+        /// The edges left to the steps after the fits.
+        later: &'a BTreeSet<EdgeId>,
+        /// Their ends.
+        later_ends: &'a BTreeSet<VertexId>,
+    },
+    /// After the fits, on the nets: every edge not given (the creases met before are given).
+    After,
 }
 
 /// A crease met at stations ([`creases`]), with the vertex at its touch end where it has one:
@@ -880,17 +886,15 @@ fn cubic_through(points: &[(f64, Point3)]) -> Option<(scx_nurbs::NurbsCurve<3>, 
 /// [`crate::JoinWhy::Crease`]) where the meet of such a crease does not settle;
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
 ///
-/// `pass` names which of these edges are read (row PF5792): [`Pass::Met`] the creases met at
-/// stations (moves agreeing at one end or neither), on the exact offsets alone, before any
-/// net is fitted (`nets` then holds each face's offset as far as it is known, read for no
-/// point); [`Pass::Carried`] the carried edges, after the fits, on the nets.
+/// `pass` names which of these edges are read (row PF5792, [`Pass`]): before the fits `nets`
+/// holds each face's offset as far as it is known (read for no point by the creases met then).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn creases(
     body: &Brep,
     alongs: &BTreeMap<FaceId, f64>,
     (exact, closed): (&BTreeMap<FaceId, Surface>, &BTreeMap<FaceId, &Surface>),
     (margins, images): (&BTreeMap<FaceId, f64>, &BTreeMap<VertexId, Point3>),
-    (nets, pass): (&BTreeMap<FaceId, &Surface>, Pass),
+    (nets, pass): (&BTreeMap<FaceId, &Surface>, Pass<'_>),
     given: &BTreeMap<EdgeId, Curve>,
     bound: f64,
     budget: &mut Budget,
@@ -960,7 +964,9 @@ pub(crate) fn creases(
         // there and their offsets touch along the edge moved, which is not met but carried
         // ([`smooth_image`]), as `crate::smooth::moved_edges` carries a line or circle
         let carried = agree_lo.is_some() && agree_hi.is_some();
-        if carried != (pass == Pass::Carried) {
+        if let Pass::Early { later, .. } = pass
+            && (carried || later.contains(&edge.id()))
+        {
             continue;
         }
         if carried {
@@ -1149,6 +1155,11 @@ pub(crate) fn creases(
         // does not (#21215 edge 10, the tube's round beside the flare's, touches at an image).
         let touch = if agree_lo.is_some() { va } else { vb };
         if images.contains_key(&touch) {
+            continue;
+        }
+        if let Pass::Early { later_ends, .. } = pass
+            && later_ends.contains(&touch)
+        {
             continue;
         }
         let point = |v| body.vertex(v).map(scx_brep::Vertex::point);
@@ -1763,7 +1774,7 @@ fn carried_station(at: Point3, (a, b): (Vec3, Vec3), tol: f64) -> Option<(Point3
 pub(crate) fn gaps(
     body: &Brep,
     alongs: &BTreeMap<FaceId, f64>,
-    nets: &std::collections::BTreeSet<FaceId>,
+    nets: &BTreeSet<FaceId>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BTreeMap<EdgeId, f64>, OffsetError> {

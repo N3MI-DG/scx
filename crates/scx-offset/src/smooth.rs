@@ -468,6 +468,74 @@ pub(crate) fn moved_edges(
     (given, records)
 }
 
+/// The edges of `body` that [`moved_edges`] may give, read from the source faces and their
+/// moves alone, before any face's offset is made (row PF5792): a line or circle between two
+/// faces (moved along a face's normal where the new surfaces hold it), and a spline edge whose
+/// faces' moves agree at every station or that is near-tangent between a quadric and a net (row
+/// `PF2212`). A superset: [`moved_edges`] gives only those its new surfaces hold. The join
+/// decides the creases on these edges, and those touching them, after the fits, as before
+/// (their ends may go to their images, [`carried_end_images`]).
+pub(crate) fn carried_candidates(body: &Brep, alongs: &BTreeMap<FaceId, f64>) -> BTreeSet<EdgeId> {
+    let tol = body.resolution().zone().mm();
+    let mut out = BTreeSet::new();
+    for edge in body.edges() {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        let line = curve.as_line().map(Curve::Line);
+        let curve = line.as_ref().unwrap_or(curve);
+        if matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+            out.insert(edge.id());
+            continue;
+        }
+        if !matches!(curve, Curve::Nurbs(_)) {
+            continue;
+        }
+        let uses: Vec<_> = edge.uses().collect();
+        let [ua, ub] = uses[..] else {
+            continue;
+        };
+        let (fa, fb) = (ua.face().id(), ub.face().id());
+        let (UseGeom::Pcurve { curve: pa, .. }, UseGeom::Pcurve { curve: pb, .. }) =
+            (ua.geom(), ub.geom())
+        else {
+            continue;
+        };
+        let (Some(&da), Some(&db)) = (alongs.get(&fa), alongs.get(&fb)) else {
+            continue;
+        };
+        if fa == fb {
+            continue;
+        }
+        let (oa, ob) = (ua.face().surface(), ub.face().surface());
+        let ts = samples(*interval);
+        let mut inner = ts.as_slice();
+        let [va, vb] = edge.ends();
+        if at_pole(body, va) {
+            inner = inner.get(1..).unwrap_or_default();
+        }
+        if at_pole(body, vb) {
+            inner = inner.split_last().map_or(inner, |(_, rest)| rest);
+        }
+        let moves = |t: f64| -> Option<(Vec3, Vec3)> {
+            let a = oa.normal(pa.point(t), [Approach::Above; 2])?.as_vec() * da;
+            let b = ob.normal(pb.point(t), [Approach::Above; 2])?.as_vec() * db;
+            Some((a, b))
+        };
+        let all = |k: &dyn Fn(Vec3, Vec3) -> bool| {
+            inner
+                .iter()
+                .all(|&t| moves(t).is_some_and(|(a, b)| k(a, b)))
+        };
+        let alike = all(&|a, b| (a - b).length() <= tol);
+        let near = near_tangent_kinds(curve, oa, ob) && all(&|a, b| near_tangent(a, b, tol));
+        if alike || near {
+            out.insert(edge.id());
+        }
+    }
+    out
+}
+
 /// The carried edges [`carried_end_images`] reads: the curves given, the records of the
 /// near-tangent ones, and the lines and circles [`moved_edges`] carries.
 pub(crate) type CarriedEdges<'a> = (

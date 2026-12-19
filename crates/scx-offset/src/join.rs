@@ -53,7 +53,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::{
@@ -1107,12 +1107,25 @@ fn replaced_on_nets(
             .map(|(f, s)| (*f, s))
             .collect();
         let early: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
+        // The edges the steps after the fits may carry, and their ends, are left to them.
+        let later = crate::smooth::carried_candidates(body, &alongs);
+        let later_ends: BTreeSet<VertexId> = later
+            .iter()
+            .filter_map(|&e| body.edge(e))
+            .flat_map(scx_brep::Edge::ends)
+            .collect();
         crate::stations::creases(
             body,
             &alongs,
             (&exacts, &closed),
             (&reaches, &images),
-            (&early, crate::stations::Pass::Met),
+            (
+                &early,
+                crate::stations::Pass::Early {
+                    later: &later,
+                    later_ends: &later_ends,
+                },
+            ),
             &cap_rails,
             aim,
             budget,
@@ -1236,18 +1249,20 @@ fn replaced_on_nets(
             cx,
         ));
     }
-    // A crease met before the fits that the steps after them give, or whose touch end's vertex
-    // they send to its image, is theirs, as [`crate::stations::creases`] passes over such an
-    // edge (row PF5792).
+    // A crease met before the fits is given; a crease left to the steps after them, or one the
+    // steps since gave, is read now (row PF5792).
     let met: Vec<(EdgeId, crate::stations::Stations)> = met
         .into_iter()
         .filter(|(e, m)| !given.contains_key(e) && m.touch.is_none_or(|v| !images.contains_key(&v)))
         .map(|(e, m)| (e, m.stations))
         .collect();
+    for (e, s) in &met {
+        given.insert(*e, s.curve.clone());
+    }
     // the rails' records are measured once the body is made (`moved_round::recorded`)
     let rail_edges: BTreeSet<EdgeId> = rails.keys().copied().collect();
     given.extend(rails);
-    // The edges whose faces' moves agree at both ends are carried, read off the nets.
+    // The rest are read off the nets: the carried edges, and the creases left to now.
     let closed: BTreeMap<FaceId, &Surface> = with
         .iter()
         .filter(|(f, s)| !exacts.contains_key(f) && is_closed_form(s))
@@ -1258,7 +1273,7 @@ fn replaced_on_nets(
         &alongs,
         (&exacts, &closed),
         (&reaches, &images),
-        (&new, crate::stations::Pass::Carried),
+        (&new, crate::stations::Pass::After),
         &given,
         aim,
         budget,
@@ -1272,8 +1287,8 @@ fn replaced_on_nets(
         .collect();
     let owed: Vec<EdgeId> = creases.iter().map(|(e, _)| *e).collect();
     for (e, s) in creases {
-        given.insert(e, s.curve);
         records.insert(e, s.record);
+        given.entry(e).or_insert(s.curve);
     }
     let mut made = scx_local::replace_faces_opened(
         body,
