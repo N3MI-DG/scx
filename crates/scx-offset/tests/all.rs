@@ -116,6 +116,7 @@ mod reblend_beside_boss;
 mod reblend_lineage;
 mod relations;
 mod removed_carried;
+mod repin_c6_offset;
 mod repin_shells;
 mod round_corner_pinch;
 mod round_hole_pinch;
