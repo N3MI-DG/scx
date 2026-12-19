@@ -309,3 +309,28 @@ fn a_seam_passed_over_at_the_mitre_is_read_by_the_turn() {
     same_solid(vol(&out), 4_242.176_211_169_4);
     assert!(!owes_rail_end(&out), "one proved place at the mitre");
 }
+
+/// t2 review 1218zzEY (row PF5806): a 0.5 x 14 box, round 0.1, the seam 9.0e-6 off the
+/// Turn's mitre at its rail end, which the seam ends at, recorded so (the owed rail end). The
+/// mitre's edge between the two rounds ends at that vertex. Its band was read at the vertex's
+/// record on both sides, `2 x 9e-6 + 9e-6` past the allowance (1e-5), so none was laid, and
+/// the rounds were asked whole where the mitre closes onto the sphere: refused, unresolved
+/// (`SsiRefused`), in either pick order. The vertex's record bounds where the seam ends, not
+/// how far the rounds' trims lie from the mitre's edge (measured at 4.6e-6 and 5.4e-6, as at
+/// the box's other corner, which has no record): the band is laid on those, and the pair is
+/// decided. The record is kept.
+#[test]
+fn a_mitre_ending_where_a_seam_was_carried_is_decided() {
+    let (w, d, a) = (0.5, 14.0, 0.724_470_957_035_081_2);
+    for reversed in [false, true] {
+        let (out, counts) = rounded_in(w, d, fmath::atan2(d * a, w), 0.1, Proofs::Prove, reversed);
+        assert_eq!(counts, [11, 29, 19], "reversed {reversed}");
+        // the same box square to x (turn 0, the seam across a 14-long face's middle) builds
+        // this volume in both modes, 11/29/19
+        same_solid(vol(&out), 4_216.095_492_983_03);
+        assert!(
+            owes_rail_end(&out),
+            "reversed {reversed}: the record is kept"
+        );
+    }
+}
