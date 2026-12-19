@@ -140016,6 +140016,39 @@ The lean two-cylinders joint at `rb` 1 (`tests/lean_cylinders_joint.rs`): its mi
 - Volumes stay within the module's 5e-6 bound of the pin's: rounds 26.184869516 / 26.187880162, chamfers 26.194349000 / 26.219906209.
 - retries: none (the halving is step control toward a stated end). slow-downs: none. sampled: no new site; `SampledTrace` (prove+sample) now takes these links.
 
+## curve port slice PF5832 as built (12-19, area-helix-maker-1): the helix maker and Simpson's length bound
+
+Pin #33821 (merge fb44228194, pin 6b3886e7c2): a helix on a cylinder or cone face, and Simpson's rule narrowing each
+length piece.
+
+- `scx_curve::helix::place` is the pin's `cad_geom::helix` whole: `RoundSurface`, `HelixInput`, `HelixEnd`,
+  `HelixAsk`, `HelixPlacement` (its map a `Frame`, the pin's rows x, y, z, origin), `HelixRefusal` (9 causes, stable
+  names), `angle_reference`, `axial_extent`, `turns_ending_at`, `place_helix`; `HelixPlacement::helix` is
+  kernel-solidcore's `helix_curve`.
+- `scx_curve::helix::helix` is `solidcore_ops::curve::helix` over `primitive::api_curves::create_helix`: the domain
+  checks (1e-7 least, 1e9 coordinates, `MAX_TURNS` 124), `create_helix_segment` (the spans^-4 rescale past the
+  fitter's 994-span cap, to `SPAN_LIMIT` 1 << 16), `nurbs::spiral::approx_spiral` (equal-angle points, exact end
+  tangents, `scx_nurbs::fit::interpolate_on` on the uniform parameters with those as knots, span growth by the
+  midpoint radial deviation), the sampled deviation check (`max(1024, min(20000, 200 T + 16)) + 1` points), then the
+  frame's map (`Curve::transformed`). The result is `Basis::Sampled { owed: Owed::HelixFit }` (code 70, pending):
+  scx's certified fit (`scx_nurbs::fit::fit_within`) stops at 4096 control points, and 124 turns need about 7000
+  spans. The Prove arm owed: a certified bound of the fit's distance from the exact helix over every span past 4096
+  control points.
+- `scx_nurbs::length::simpson` is the pin's `length_bound/simpson.rs` whole (`Ivl` for its interval, `jet::square`);
+  `Span::piece` on the bracketing route (`spans_of(.., narrow: true)`, `length_bracket`) intersects the cone's bracket
+  with Simpson's and takes the narrower remainder (the pin's `narrow_piece`); `length_at_most` keeps the cone alone
+  (the pin's `spline_at_most`). Disjoint brackets give `LengthError::Span` (the pin: `LengthNotEnclosed`). The pin's
+  `quadratic.rs` (#30676) is gone at this pin; its ledger rows say so.
+- Results: a 10-turn and a 124-turn helix (r 10, 40 high) bracket to 1e-5 (0.1 s both, test profile), within 1e-3 of
+  `T sqrt((2 pi r)^2 + pitch^2)` and no shorter than a 20000-segment polyline; Plane Along Path's point on them is
+  within 1e-3 of the exact helix's and square to its tangent within 1e-6 (124 turns at t 0.13: 2.7 s, test profile).
+- Tests changed: `length.rs` `a_parabola_and_its_degree_elevated_cubic_have_the_closed_form_length` (the cubic now
+  reaches 1e-9, the pin's new form) and `the_cone_frustum_arc_floor_follows_the_floor_law`, now
+  `the_cone_frustum_arc_certifies_its_closed_form_length` (the pin's #30676/#33821 form: 1e-9 certified, floor at most
+  1e-9; measured 7.49e-11 where the cone's floor law said 1.4e-8). Pictures: coord/pictures/PF5832/.
+- pin-shape: the spiral fit and its two refinement loops as the pin's (refinement by the fit's own measured error, not
+  a retry after a refusal); the alternative is a certified fit within the tolerance (`fit_within` extended past 4096
+  control points, or a closed-form helix curve kind), gain: a proved deviation and no sampling.
 ## PF5831 as built (12-19, area-local-events-1): the pin's `local_events` query (#33272)
 
 `scx_local::local_events(body, faces, motion, stop)`: the topology events a rigid move of planar faces causes, and at what fraction of the move, before anything is built. A port of the pin's `solidcore::topology::brep::local_events` (`classify_planar` and its helpers, 1890 lines with its tests) with the ops-level `solidcore_ops::offset::local_events` folded in (its argument checks; record indices are not needed, scx's ids are the caller's).

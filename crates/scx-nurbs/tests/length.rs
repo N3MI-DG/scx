@@ -271,12 +271,54 @@ fn a_parabola_and_its_degree_elevated_cubic_have_the_closed_form_length() {
     let half = 0.5 * quadratic_root_integral(a * 0.25, b * 0.5, c);
     let first = cubic.length_bracket(ext(0.0, 0.5), 1e-8).unwrap();
     assert!(first.lower <= half && half <= first.upper && first.short.is_none());
-    // asked 1e-9 wide: below the floor its rounding allows, so returned as it stands at its
-    // floor, a few 1e-9
-    let below = cubic.length_bracket(ext(0.0, 0.5), 1e-9).unwrap();
-    assert_eq!(below.short, Some(Short::Floor), "{below:?}");
-    assert!(below.width() > 1e-9 && below.width() < 1e-8, "{below:?}");
-    assert!(below.lower <= half && half <= below.upper);
+    // asked 1e-9 wide (the pin's #33821 form): the cubic's pieces are enclosed by Simpson's
+    // rule as the parabola's are, so it needs as few, each carrying its rounding, and the
+    // bracket reaches 1e-9 (the tangent cone alone needed so many pieces that their rounding,
+    // a few 1e-9, floored it)
+    let narrow = cubic.length_bracket(ext(0.0, 0.5), 1e-9).unwrap();
+    assert!(
+        narrow.width() <= 1e-9 && narrow.short.is_none(),
+        "{narrow:?}"
+    );
+    for bracket in [first, narrow] {
+        assert!(
+            bracket.lower <= half && half <= bracket.upper,
+            "{half} {bracket:?}"
+        );
+    }
+}
+
+/// The pin's `a_quarter_circle_raised_to_a_rational_cubic_is_its_radius_times_its_angle`
+/// (#33821): a quarter circle of radius `r` as the rational quadratic `H0 = (r, 0, 0; 1)`,
+/// `H1 = (r s, r s, 0; s)`, `H2 = (0, r, 0; 1)` (`s = cos 45°`, homogeneous), raised to a
+/// rational cubic by elevating its homogeneous points (`Q1 = (H0 + 2 H1) / 3`,
+/// `Q2 = (2 H1 + H2) / 3`): the same curve, so its length is still `π r / 2`, now enclosed
+/// through the cubic's speed.
+#[test]
+fn a_quarter_circle_raised_to_a_rational_cubic_is_its_radius_times_its_angle() {
+    let r = 7.5;
+    let s = FRAC_1_SQRT_2;
+    for centre in [[0.0, 0.0, 0.0], [100.0, -50.0, 20.0]] {
+        let at =
+            |x: f64, y: f64, w: f64| [w * (centre[0] + x), w * (centre[1] + y), w * centre[2], w];
+        let (h0, h1, h2) = (at(r, 0.0, 1.0), at(r, r, s), at(0.0, r, 1.0));
+        let third = |a: [f64; 4], b: [f64; 4]| [0, 1, 2, 3].map(|i| (a[i] + 2.0 * b[i]) / 3.0);
+        let homogeneous = [h0, third(h0, h1), third(h2, h1), h2];
+        let points: Vec<[f64; 3]> = homogeneous
+            .iter()
+            .map(|q| [q[0] / q[3], q[1] / q[3], q[2] / q[3]])
+            .collect();
+        let weights: Vec<f64> = homogeneous.iter().map(|q| q[3]).collect();
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let exact = 0.5 * PI * r;
+        holds(
+            &format!("rational cubic arc at {centre:?}"),
+            &c,
+            exact,
+            1e-8,
+        );
+    }
 }
 
 /// The floor: asked for a bracket 0 wide, a curve is halved until its widest piece is mostly
@@ -336,11 +378,13 @@ fn a_bracket_past_the_piece_cap_says_so() {
 }
 
 /// The cone frustum's top arc (the pin's #14434 case): a rational quadratic quarter circle
-/// of radius `10 - 6 tan 30` at z = 6 over `[1, 1.25]`, its homogeneous points as dumped.
-/// A bracket a thousandth of its corner's tolerance wide is certified, and its floor is at
-/// most the pin's floor law's prediction, within the law's own spread above.
+/// of radius `10 - 6 tan 30` at z = 6 over `[1, 1.25]`, its homogeneous points as dumped. Its
+/// length is `pi r / 2`, certified within 1e-9 (the pin's
+/// `the_cone_frustum_arc_certifies_its_closed_form_length`, #30676 and #33821): Simpson's rule
+/// narrows each piece as its fourth power, so the floor asked at width 0 is at most 1e-9, far
+/// under the tangent cone's floor law (about 1.4e-8 here), which no longer sets it.
 #[test]
-fn the_cone_frustum_arc_floor_follows_the_floor_law() {
+fn the_cone_frustum_arc_certifies_its_closed_form_length() {
     let s = FRAC_1_SQRT_2;
     let h = [
         [-1.2006250554860857e-15, -6.535898384862246, 6.0, 1.0],
@@ -360,19 +404,19 @@ fn the_cone_frustum_arc_floor_follows_the_floor_law() {
     let ivl = ext(1.0, 1.25);
     let rt = 10.0 - 6.0 * (PI / 6.0).tan();
     let exact = 0.5 * PI * rt;
-    let b = arc.length_bracket(ivl, 4e-8).unwrap();
+    let b = arc.length_bracket(ivl, 1e-9).unwrap();
     assert!(b.lower <= exact && exact <= b.upper, "{exact} not in {b:?}");
-    assert!(b.width() <= 4e-8 && b.short.is_none(), "{b:?}");
+    assert!(b.width() <= 1e-9 && b.short.is_none(), "{b:?}");
     let at = arc.length_bracket(ivl, 0.0).unwrap();
     assert_eq!(at.short, Some(Short::Floor));
-    let predicted = 9.672_260_325_999_105e-8 * (21.0_f64 / 375.0).powf(2.0 / 3.0);
-    // PF2990: the piece's own least weight and each input rounding counted once put the floor
-    // a fifth under the law's (0.79 of it); the law's spread is kept above
-    let ratio = at.width() / predicted;
     assert!(
-        (0.7..=1.19).contains(&ratio),
-        "floor {:e}, predicted {predicted:e}",
+        at.width() > 0.0 && at.width() <= 1e-9,
+        "floor {:e}",
         at.width()
+    );
+    assert!(
+        at.lower <= exact && exact <= at.upper,
+        "{exact} not in {at:?}"
     );
     assert!(at.pieces <= MAX_PIECES);
 }
