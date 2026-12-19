@@ -14,7 +14,7 @@
 //! | a face's plane or cylinder handed over by the application | also read from the body: [`outward_plane`], [`cylinder_face`] |
 //! | `material_toward_axis`: a point on the axis refused by an absolute `EFF_ZERO_SQ` | refused within coincidence of the axis |
 //! | `round_directions`: "along the axis" within a billionth of the direction | within coincidence over the curve's length |
-//! | `wall_steps`: `[Vec3; 4]`, `across` off the axis by more than a billionth (`UNIT_MIN`), an axis longer than it | the same four; `across`'s part off the axis longer than the caller's coincidence ([`AlongAxis`](BodyqRefusal::AlongAxis)); an axis of any finite length other than zero |
+//! | `wall_steps`: `[Vec3; 4]`, `across` off the axis by more than a billionth (`UNIT_MIN`), an axis longer than it | the same four; `across`'s part off the axis (`unit axis x across`, read without normalising `across`, overflow-safe) longer than the caller's coincidence ([`AlongAxis`](BodyqRefusal::AlongAxis)); a negative coincidence refused as [`Near::new`] does; an axis of any finite length other than zero |
 //! | `drafted_planes`: `Ok(None)` past the half degree or for normals not pointing apart | [`Facing::Apart`] ([`Apart::Parallel`], [`Apart::SameWay`]); tilted past coincidence over the reach |
 //! | `drafted_thickness`, `drafted_thickness_gradient`, `drafted_contact_offset`: free functions re-reading the planes, `MAX_POINTS` 1,000,000, the draft in degrees | [`DraftedPlanes::thickness`], [`gradient`](DraftedPlanes::gradient), [`contact_offset`](DraftedPlanes::contact_offset) on the pair; one point per call, no cap; radians |
 //! | `inset`, `unit_normal` | [`OutwardPlane::inset`]; `unit3` scales any finite normal |
@@ -485,12 +485,14 @@ pub fn round_directions(axis: Vec3, along: Vec3, near: &Near) -> Result<Directio
 /// ways along the axis, then both ways round it (#21904). `across` points from the point
 /// across the wall, at right angles to the axis (toward a face's nearest point); the direction
 /// round the axis is the unit axis crossed with it, made unit, so only its part off the axis
-/// counts. That part must be longer than `coincidence`: within it the point is on the axis's
-/// line as far as `across` can tell, and no direction round the axis follows.
+/// counts. That part (`|unit axis x across|`, in mm) must be longer than `coincidence`: within
+/// it the point is on the axis's line as far as `across` can tell, and no direction round the
+/// axis follows. A coincidence of zero accepts any part off the axis.
 ///
 /// # Errors
 ///
-/// Refused for a vector or coincidence that is not finite, an axis of no length, or an
+/// Refused for a vector or coincidence that is not finite, a negative coincidence
+/// ([`NotPositive`](BodyqRefusal::NotPositive), as [`Near::new`]), an axis of no length, or an
 /// `across` whose part off the axis is within coincidence
 /// ([`AlongAxis`](BodyqRefusal::AlongAxis)).
 pub fn wall_steps(axis: Vec3, across: Vec3, coincidence: Length) -> Result<[Vec3; 4], BodyqError> {
@@ -499,14 +501,29 @@ pub fn wall_steps(axis: Vec3, across: Vec3, coincidence: Length) -> Result<[Vec3
         return Err(BodyqError::Refused(BodyqRefusal::NotFinite));
     }
     let coin = finite(coincidence.mm())?;
-    // Crossed as a direction, then scaled by its length: `across` of any finite length keeps
-    // its direction, and the part off the axis is `|u x a|` times the length, in mm.
-    let Some((length, a)) = across.length_and_unit() else {
-        return Err(BodyqError::Refused(BodyqRefusal::AlongAxis));
+    if coin < 0.0 {
+        return Err(BodyqError::Refused(BodyqRefusal::NotPositive));
+    }
+    // The part of `across` off the axis is `u x across` itself, in mm, read from `across`
+    // directly: normalising `across` first and multiplying its length back makes the decision
+    // depend on the part along the axis (a rounded unit vector times a large length). Past half
+    // the largest float, `across` and the coincidence are halved together, the same comparison,
+    // so no component of the cross product (at most the sum of two of `across`'s) overflows.
+    let (across, coin) = if across.max_dimension() > f64::MAX / 2.0 {
+        (across * 0.5, coin * 0.5)
+    } else {
+        (across, coin)
     };
-    let off = u.cross(a.as_vec());
-    match off.length_and_unit() {
-        Some((sine, round)) if sine * length > coin => {
+    let off = u.cross(across);
+    // `|off| > coin`, compared with `off` scaled to a largest component of one, so its length
+    // cannot overflow (an `off` of MAX in two components is longer than MAX).
+    let big = off.max_dimension();
+    if big <= 0.0 {
+        return Err(BodyqError::Refused(BodyqRefusal::AlongAxis));
+    }
+    let scaled = off / big;
+    match scaled.length_and_unit() {
+        Some((length, round)) if length > coin / big => {
             let r = round.as_vec();
             Ok([u, -u, r, -r])
         }

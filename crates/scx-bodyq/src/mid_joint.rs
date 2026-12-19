@@ -217,13 +217,17 @@ pub struct PlanesAngle {
     /// The angle between the planes, radians, from 0 to a right angle.
     pub angle: f64,
     /// Whether they are square to each other: the cosine of the angle between their normals,
-    /// held over the reach, within coincidence.
+    /// held over the reach, within coincidence (the transverse miss in mm over the reach, as
+    /// [`Near`] reads directions). Over a reach no longer than the coincidence every pair of
+    /// planes is square, parallel ones too: give the reach of the sheets compared (their size)
+    /// before reading this as a unique orientation.
     pub square: bool,
 }
 
 /// The angle between planes `a` and `b`, from 0 (parallel) to a right angle, and whether they
-/// are square to each other over the [`Near`]'s reach (#24556). A normal of any finite length
-/// other than zero gives its direction.
+/// are square to each other over the [`Near`]'s reach (#24556): `|cos| x reach` within the
+/// coincidence, so square only means something over a reach longer than the coincidence
+/// ([`PlanesAngle::square`]). A normal of any finite length other than zero gives its direction.
 ///
 /// # Errors
 ///
@@ -509,8 +513,11 @@ fn piece(
     (lo, hi): (f64, f64),
     tol: Tol,
 ) -> Option<Piece> {
-    let mid = (lo + hi) * 0.5;
-    let covers = |a: f64, b: f64| a.min(b) < mid && mid < a.max(b);
+    // The ends of every edge and stretch inside a sheet were snapped onto the kept cuts, so one
+    // lies all along `[lo, hi]` exactly when it spans it. Not a test at the midpoint: far along
+    // the line `(lo + hi) / 2` rounds onto `lo` when the two are one spacing apart, and a short
+    // stretch between two representable cuts would cover nothing.
+    let covers = |a: f64, b: f64| a.min(b) <= lo && hi <= a.max(b);
     let mut walls: Vec<WallOn> = Vec::new();
     let mut on: Vec<usize> = Vec::new();
     let mut edged = false;
@@ -642,25 +649,43 @@ pub fn joint_lines(
     // the stretch the meeting's sheets reach (the distance from a line of a point moving along
     // another is largest at the ends of the stretch): two lines through one point at a small
     // angle drift apart along it, and each is read on its own.
+    //
+    // A new line is read from an origin near its sheets, the point of the meeting's line
+    // halfway along the stretch they reach: distances along a line from a point far from the
+    // sheets (a line anchored at x = -2^36, sheets near the origin) are spaced too coarsely to
+    // tell their cuts apart.
     let mut lines: Vec<(Point3, Vec3, Vec<usize>)> = Vec::new();
     for m in meetings {
         stop.check()?;
         let along = unit3(m.line.direction)?;
-        let (lo, hi) = m
-            .sheets
+        // A sheet named twice is read once, here and below.
+        let mut named = m.sheets.clone();
+        named.sort_unstable();
+        named.dedup();
+        let (first, last) = named
             .iter()
             .filter_map(|i| sheets.get(*i))
             .flat_map(|s| s.corners.iter())
             .map(|c| c.distance_along(m.line.point, along))
-            .fold((0.0_f64, 0.0_f64), |(lo, hi), t| (lo.min(t), hi.max(t)));
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| {
+                (lo.min(t), hi.max(t))
+            });
+        let middle = if first <= last {
+            first * 0.5 + last * 0.5
+        } else {
+            0.0
+        };
+        // The stretch checked for drift runs from the meeting's own point to the far ends of
+        // its sheets (the pin's).
+        let (lo, hi) = (first.min(0.0), last.max(0.0));
         let reach = [m.line.point + along * lo, m.line.point + along * hi];
         let same = lines.iter_mut().find(|(p, d, _)| {
             along.cross(*d).length() <= tol.sine
                 && reach.iter().all(|q| (*q - *p).cross(*d).length() <= zone)
         });
         match same {
-            Some((_, _, on)) => on.extend_from_slice(&m.sheets),
-            None => lines.push((m.line.point, along, m.sheets.clone())),
+            Some((_, _, on)) => on.extend_from_slice(&named),
+            None => lines.push((m.line.point + along * middle, along, named)),
         }
     }
     let mut out = Vec::new();
@@ -723,8 +748,12 @@ pub fn joint_lines(
                 continue;
             };
             match pieces.last_mut() {
+                // Only a stretch starting at the cut the last one ended on continues it: a
+                // stretch left out between them (no joint, or one wall) is a real gap, however
+                // short. Adding the zone to the last end could round onto the next cut far
+                // along the line.
                 Some(last)
-                    if p.lo <= last.hi + zone
+                    if p.lo.total_cmp(&last.hi).is_eq()
                         && last.meet == p.meet
                         && same_walls(&last.walls, &p.walls, tol) =>
                 {

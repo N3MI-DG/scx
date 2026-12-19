@@ -862,3 +862,202 @@ fn steps_inside_a_round_wall_go_along_and_round_its_axis() {
     assert!(wall_steps(v(0.0, 0.0, 1.0), v(f64::INFINITY, 0.0, 0.0), c).is_err());
     assert!(wall_steps(v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0), mm(f64::NAN)).is_err());
 }
+
+/// The x axis, anchored at `(x, 0, 0)`.
+fn x_axis_at(x: f64) -> Line3 {
+    Line3 {
+        point: p(x, 0.0, 0.0),
+        direction: v(1.0, 0.0, 0.0),
+    }
+}
+
+/// A sheet on the floor z = 0 from `x0` to `x1` along x and 0 to 1 along y.
+fn floor_x(x0: f64, x1: f64) -> Sheet {
+    (
+        quad(
+            p(x0, 0.0, 0.0),
+            p(x1, 0.0, 0.0),
+            p(x1, 1.0, 0.0),
+            p(x0, 1.0, 0.0),
+        ),
+        plane(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0)),
+    )
+}
+
+/// A rib on y = 0 from `x0` to `x1` along x and 0 to 1 up z, its plane given at `anchor`.
+fn rib_x(x0: f64, x1: f64, anchor: f64) -> Sheet {
+    (
+        quad(
+            p(x0, 0.0, 0.0),
+            p(x0, 0.0, 1.0),
+            p(x1, 0.0, 1.0),
+            p(x1, 0.0, 0.0),
+        ),
+        plane(p(anchor, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+    )
+}
+
+/// One spacing of f64 at 2^36 (2^-16 mm, 0.0000152587890625): past the coincidence (1e-5).
+const D: f64 = 1.0 / 65_536.0;
+
+/// 2^36.
+const FAR: f64 = 68_719_476_736.0;
+
+#[test]
+fn a_short_corner_on_a_line_anchored_far_away_is_kept() {
+    assert!(D > coincidence(), "{}", coincidence());
+    // t2 1218zzBD: the line where the plane y = 0 (given at x = -2^36) meets the floor z = 0
+    // is the x axis anchored at x = -2^36. A floor sheet and a rib, both from x = 0 to d (one
+    // spacing at 2^36), meet on it in a corner of length d. Read from the anchor, the cuts are
+    // 2^36 and 2^36 + d, whose midpoint rounds onto the first, and the corner was lost; read
+    // from a point near the sheets, it is (0, 0, 0) to (d, 0, 0).
+    let sheets = [floor_x(0.0, D), rib_x(0.0, D, -FAR)];
+    let got = read_with(&sheets, &[(x_axis_at(-FAR), vec![0, 1])], &near(1.0)).unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(
+        find(&got, p(0.0, 0.0, 0.0), p(D, 0.0, 0.0)),
+        (WallsMeet::Corner, vec![0, 1])
+    );
+    // The same anchored at the origin.
+    let at_origin = read_with(&sheets, &[(x_axis_at(0.0), vec![0, 1])], &near(1.0)).unwrap();
+    assert_eq!(at_origin, got);
+    // Unit squares, the line anchored at -2^52 (a spacing of 1 there: the cuts 2^52 and
+    // 2^52 + 1 have the midpoint 2^52 + 0.5, which rounds to 2^52): the corner from (0, 0, 0)
+    // to (1, 0, 0).
+    let unit = [floor_x(0.0, 1.0), rib_x(0.0, 1.0, -(FAR * 65_536.0))];
+    let got = read_with(
+        &unit,
+        &[(x_axis_at(-(FAR * 65_536.0)), vec![0, 1])],
+        &near(1.0),
+    )
+    .unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(
+        find(&got, p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0)),
+        (WallsMeet::Corner, vec![0, 1])
+    );
+}
+
+#[test]
+fn two_ribs_a_spacing_apart_on_a_line_anchored_far_away_are_two_corners() {
+    // t2 1218zzBD: a floor from x = 0 to 3 and two ribs on y = 0, from 0 to 1 and from 1 + d
+    // to 3 (d one spacing at 2^36, past the coincidence), named in one meeting on the x axis
+    // anchored at -2^36. Between 1 and 1 + d only the floor is on the line: no joint. Two
+    // corners, floor and first rib from 0 to 1, floor and second rib from 1 + d to 3; read from
+    // the anchor, adding the coincidence to the first's end rounded onto the second's start
+    // and made them one corner from 0 to 3.
+    let sheets = [
+        floor_x(0.0, 3.0),
+        rib_x(0.0, 1.0, -FAR),
+        rib_x(1.0 + D, 3.0, -FAR),
+    ];
+    let got = read_with(&sheets, &[(x_axis_at(-FAR), vec![0, 1, 2])], &near(4.0)).unwrap();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(
+        find(&got, p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0)),
+        (WallsMeet::Corner, vec![0, 1])
+    );
+    assert_eq!(
+        find(&got, p(1.0 + D, 0.0, 0.0), p(3.0, 0.0, 0.0)),
+        (WallsMeet::Corner, vec![0, 2])
+    );
+}
+
+#[test]
+fn far_along_a_line_from_its_sheets_middle_a_short_corner_and_a_gap_are_kept() {
+    // The sheets' middle is the origin (a floor sheet mirrored at x = -2^36), so the line is
+    // read from there and the joints at x = 2^36 lie 2^36 along it, a spacing of d.
+    let far_floor = |len: f64| floor_x(-FAR - len, -FAR);
+    // A corner from 2^36 to 2^36 + d: its cuts' midpoint, (2^37 + d) / 2, rounds onto 2^36;
+    // it covers the stretch between them, its ends being those cuts.
+    let short = [
+        floor_x(FAR, FAR + D),
+        rib_x(FAR, FAR + D, 0.0),
+        far_floor(D),
+    ];
+    let got = read_with(&short, &[(x_axis_at(0.0), vec![0, 1, 2])], &near(1.0)).unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(
+        find(&got, p(FAR, 0.0, 0.0), p(FAR + D, 0.0, 0.0)),
+        (WallsMeet::Corner, vec![0, 1])
+    );
+    // Ribs from 2^36 to 2^36 + 1 and from 2^36 + 1 + d to 2^36 + 3 on a floor from 2^36 to
+    // 2^36 + 3: 2^36 + 1 plus the coincidence rounds to 2^36 + 1 + d, yet the gap between is
+    // no joint, and the two corners stay two.
+    let gap = [
+        floor_x(FAR, FAR + 3.0),
+        rib_x(FAR, FAR + 1.0, 0.0),
+        rib_x(FAR + 1.0 + D, FAR + 3.0, 0.0),
+        far_floor(3.0),
+    ];
+    let got = read_with(&gap, &[(x_axis_at(0.0), vec![0, 1, 2, 3])], &near(4.0)).unwrap();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(
+        find(&got, p(FAR, 0.0, 0.0), p(FAR + 1.0, 0.0, 0.0)),
+        (WallsMeet::Corner, vec![0, 1])
+    );
+    assert_eq!(
+        find(&got, p(FAR + 1.0 + D, 0.0, 0.0), p(FAR + 3.0, 0.0, 0.0)),
+        (WallsMeet::Corner, vec![0, 2])
+    );
+}
+
+#[test]
+fn square_is_read_over_the_reach_and_any_planes_are_square_within_coincidence_of_it() {
+    // The documented limit: over a reach no longer than the coincidence, |cos| x reach is
+    // within it for any planes, parallel ones too.
+    let c = coincidence();
+    let floor = plane(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0));
+    let parallel = plane(p(0.0, 0.0, 5.0), v(0.0, 0.0, 1.0));
+    assert!(planes_angle(&floor, &parallel, &near(c)).unwrap().square);
+    assert!(
+        !planes_angle(&floor, &parallel, &near(c * 2.0))
+            .unwrap()
+            .square
+    );
+}
+
+#[test]
+fn a_step_round_the_axis_is_read_from_across_off_the_axis_alone() {
+    // t2 1218zzBD: axis +z, across (x, 0, h) with x just below, at and just above the
+    // coincidence c: the part off the axis is x whatever h is, so only x above c steps round.
+    let c = coincidence();
+    let steps = |a: Vec3, coin: f64| wall_steps(v(0.0, 0.0, 1.0), a, mm(coin));
+    for h in [0.0, 10.0, 20.0, 100.0] {
+        for (x, ok) in [(c.next_down(), false), (c, false), (c.next_up(), true)] {
+            let got = steps(v(x, 0.0, h), c);
+            if ok {
+                assert_eq!(got.unwrap()[2], v(0.0, 1.0, 0.0), "h {h}");
+            } else {
+                assert!(
+                    matches!(got, Err(BodyqError::Refused(BodyqRefusal::AlongAxis))),
+                    "h {h} x {x}: {got:?}"
+                );
+            }
+        }
+    }
+    // An oblique axis (1, 1, 0) and across (MAX, MAX, c / 2): the part off the axis is
+    // c / 2 / sqrt 2 in each of two components, c / 2 long, within c: no step round, though
+    // across's length overflows. With 4c in z it is 4c long: the step round is (1, -1, 0) / sqrt 2.
+    let oblique = |z: f64| wall_steps(v(1.0, 1.0, 0.0), v(f64::MAX, f64::MAX, z), mm(c));
+    assert!(matches!(
+        oblique(c * 0.5),
+        Err(BodyqError::Refused(BodyqRefusal::AlongAxis))
+    ));
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let got = oblique(c * 4.0).unwrap();
+    assert!((got[2] - v(h, -h, 0.0)).length() < 1e-15, "{got:?}");
+    // A negative coincidence is refused, as by Near::new; zero is valid and any part off the
+    // axis steps round.
+    for axis in [v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)] {
+        assert!(matches!(
+            wall_steps(axis, v(0.0, 1.0, 0.0), mm(-c)),
+            Err(BodyqError::Refused(BodyqRefusal::NotPositive))
+        ));
+    }
+    assert!(steps(v(1e-300, 0.0, 5.0), 0.0).is_ok());
+    assert!(matches!(
+        steps(v(0.0, 0.0, 5.0), 0.0),
+        Err(BodyqError::Refused(BodyqRefusal::AlongAxis))
+    ));
+}
