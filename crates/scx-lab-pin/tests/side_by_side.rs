@@ -8,6 +8,7 @@
 use scx_lab::case::Value;
 use scx_lab::json::Json;
 use scx_lab::pin::{Allowance, compare_within};
+use scx_lab::run::Scope;
 use scx_lab::{Mode, Point};
 use scx_lab_pin::side::Read;
 use scx_lab_pin::{Bodies, Made, SideBySide, Standing, compare_point, edges};
@@ -23,7 +24,7 @@ fn case(name: &str, at: &[(&str, Value)]) -> SideBySide {
         .iter()
         .map(|(k, v)| ((*k).to_string(), v.clone()))
         .collect();
-    compare_point(&source, &point, Mode::Prove).unwrap()
+    compare_point(&source, &point, Mode::Prove, Scope::Full).unwrap()
 }
 
 fn text(s: &str) -> Value {
@@ -96,6 +97,43 @@ fn seam_near_the_corner_is_built_by_scx_alone() {
     assert_eq!(s.pin.outcome.rank, 0);
 }
 
+/// A viewer's per-edit ask (`--check feature`, row PF5778): scx's shown body checked at
+/// Feature, every test but the face pairs, beside the pin's own check. On the case lab's
+/// default sphere round (clean under both scopes) the standing, the bodies' comparison and
+/// both verdicts are the Full comparison's; the JSON names the scope asked.
+#[test]
+fn a_feature_check_compares_as_the_full_one_on_a_clean_round() {
+    let path = format!(
+        "{}/../scx-lab/cases/sphere_box_fillet.rhai",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let source = std::fs::read_to_string(path).unwrap();
+    let full = compare_point(&source, &Point::new(), Mode::Sample, Scope::Full).unwrap();
+    let feature = compare_point(&source, &Point::new(), Mode::Sample, Scope::Feature).unwrap();
+    assert_eq!(
+        full.standing,
+        feature.standing,
+        "{}",
+        feature.json(false).line()
+    );
+    let valid = |s: &SideBySide| s.json(false).get("valid").cloned().unwrap();
+    let (vf, vg) = (valid(&full), valid(&feature));
+    assert_eq!(vf.get("check"), Some(&Json::Str("full".to_string())));
+    assert_eq!(vg.get("check"), Some(&Json::Str("feature".to_string())));
+    for side in ["scx", "pin"] {
+        assert_eq!(vf.get(side), Some(&Json::Bool(true)), "{side}");
+        assert_eq!(vf.get(side), vg.get(side), "{side}");
+    }
+    let volume = |s: &SideBySide| {
+        s.json(false)
+            .get("scx")
+            .and_then(|m| m.get("volume"))
+            .cloned()
+    };
+    assert!(volume(&full).is_some());
+    assert_eq!(volume(&full), volume(&feature));
+}
+
 /// The JSON a viewer reads: both sides, the diff and the standing, and the two bodies' text
 /// records when asked.
 #[test]
@@ -163,7 +201,7 @@ fn kinds_differ_needs_the_edges_proved() {
 fn the_pin_keeps_its_native_counts_beside_the_opened_ones() {
     let source = "describe(\"ball\", \"a lone sphere\");\n\
         show(sphere(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0));";
-    let s = compare_point(source, &Point::new(), Mode::Prove).unwrap();
+    let s = compare_point(source, &Point::new(), Mode::Prove, Scope::Full).unwrap();
     assert_eq!(s.pin.counts, Some([1, 1, 2]), "{}", s.json(false).line());
     let j = s.json(false);
     let opened = j.get("pin").and_then(|p| p.get("opened")).unwrap();

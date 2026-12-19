@@ -45,7 +45,7 @@ pub struct Numbers {
 /// and the pin's body ready to draw.
 #[derive(Debug, Clone)]
 pub struct Side {
-    /// scx's numbers (scx-lab's report at the Full check, as the comparison ran it).
+    /// scx's numbers (scx-lab's report at the Feature check, as the comparison ran it).
     pub scx: Numbers,
     /// The pin's numbers (its native body's).
     pub pin: Numbers,
@@ -436,7 +436,10 @@ pub fn rows(s: &Side) -> Vec<Row> {
     out
 }
 
-/// The arguments `scx-lab-pin run CASE k=v.. --mode M --bodies` takes after the case.
+/// The arguments `scx-lab-pin run CASE k=v.. --mode M --check feature --bodies` takes after the
+/// case. The ask comes with each edit, so scx's side is checked at Feature, as the viewer's own
+/// per-edit check is (D77): the face pairs, nearly all of Full's cost, stay on the Full button
+/// (row PF5778).
 #[must_use]
 pub fn arguments(point: &Point, mode: Mode) -> Vec<String> {
     let mut a: Vec<String> = point
@@ -449,6 +452,8 @@ pub fn arguments(point: &Point, mode: Mode) -> Vec<String> {
     a.extend([
         "--mode".to_string(),
         mode.name().to_string(),
+        "--check".to_string(),
+        "feature".to_string(),
         "--bodies".to_string(),
     ]);
     a
@@ -859,7 +864,15 @@ mod tests {
         p.insert("cross".into(), Value::Text("a b".into()));
         assert_eq!(
             arguments(&p, Mode::Sample),
-            ["cross=a b", "r=0.25", "--mode", "sample", "--bodies"]
+            [
+                "cross=a b",
+                "r=0.25",
+                "--mode",
+                "sample",
+                "--check",
+                "feature",
+                "--bodies"
+            ]
         );
         assert_eq!(
             query("box_case", "x\r\n", &p, Mode::Prove),

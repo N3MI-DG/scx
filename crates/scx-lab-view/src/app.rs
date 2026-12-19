@@ -642,7 +642,7 @@ impl App {
             );
         }
         ui.label(
-            RichText::new("scx's numbers here are the comparison's (Full check); the report below is this edit's")
+            RichText::new("scx's numbers here are the comparison's (Feature check, as each edit's); the Full button checks the face pairs too")
                 .small(),
         );
     }
