@@ -1880,8 +1880,8 @@ fn a_tapered_slot_end_closes_at_its_walls_meeting_or_is_refused() {
 /// built and turned. The pockets' walls are as near the bore as the plate's (two edges
 /// away), so they meet the plate's walls in one layer; from two pockets on they outnumber
 /// them, and a count of faces held the reach in the seam's frame and refused
-/// `PatchIntersectsFace` on the plate's face. Weighed by size the plate's walls keep the frame:
-/// every count adds the plug, 1193.181431524131.
+/// `PatchIntersectsFace` on the plate's face. Weighed by their extent across the bore's axis
+/// the plate's walls keep the frame: every count adds the plug, 1193.181431524131.
 #[test]
 fn a_bore_into_a_ball_deleted_closes_beside_turned_pockets_in_its_floor() {
     let turns = pf5621_turns();
@@ -1895,6 +1895,56 @@ fn a_bore_into_a_ball_deleted_closes_beside_turned_pockets_in_its_floor() {
                 healed_by_plug(&body, &walls);
             }
         }
+    }
+}
+
+/// Row PF5621 (t2, 1218zzBB, the depth regression): [`ball_exit_bore_deleted`] with two
+/// [`seam_turned_block`] pockets 2 by 2 from x 120 and 130, from the floor at z 25 down `d` (the
+/// tool `d + 1` from `25 - d`), then two pockets 2 by 2 by 4 along the plate from x 80 and 90,
+/// cut 3 into the floor; as built and turned, at `d` 3 and 84 (1 above the plate's bottom at
+/// -60). The aligned pockets keep the plate's directions the most faces of the nearest layer
+/// (14 to 8), but at `d` 84 the turned pockets' walls are 85 deep: weighed by their 3D size
+/// they outweighed the plate (672.19 to 654.46), held the reach in the seam's frame and refused
+/// `PatchIntersectsFace` on the plate's face even as built. A turn about the bore's axis
+/// loosens a face's box only by its extent across the axis, which depth does not change:
+/// weighed so, the plate keeps the frame (464 to 16) and every case adds the plug,
+/// 1193.181431524131.
+#[test]
+fn a_bore_into_a_ball_deleted_closes_beside_deep_turned_pockets() {
+    let turns = pf5621_turns();
+    for d in [3.0, 84.0] {
+        let mut pockets: Vec<Brep> = [120.0, 130.0]
+            .iter()
+            .map(|&x| seam_turned_block([x, 39.0, 25.0 - d], [2.0, 2.0, d + 1.0]))
+            .collect();
+        pockets.extend(
+            [80.0, 90.0]
+                .iter()
+                .map(|&x| block_at([x, 39.0, 22.0], [2.0, 2.0, 4.0])),
+        );
+        for turn in [None, Some(&turns[0]), Some(&turns[1])] {
+            let (body, walls) = ball_exit_bore(turn, &pockets);
+            healed_by_plug(&body, &walls);
+        }
+    }
+}
+
+/// Row PF5621 (t2, 1218zzBB): [`ball_exit_bore_deleted`] with three [`seam_turned_block`]
+/// pockets 2 by 2 from x 120, 130 and 140, 84 deep from the floor at z 25 (the tool 85 from
+/// z -59), and no pocket along the plate; as built and turned. Their 12 walls in the nearest
+/// layer outnumber the plate's 8, so a count of faces held the reach in the seam's frame and
+/// refused; weighed by their extent across the bore's axis (2 each) the plate keeps the frame
+/// and every case adds the plug, 1193.181431524131.
+#[test]
+fn a_bore_into_a_ball_deleted_closes_beside_three_deep_turned_pockets() {
+    let turns = pf5621_turns();
+    let pockets: Vec<Brep> = [120.0, 130.0, 140.0]
+        .iter()
+        .map(|&x| seam_turned_block([x, 39.0, -59.0], [2.0, 2.0, 85.0]))
+        .collect();
+    for turn in [None, Some(&turns[0]), Some(&turns[1])] {
+        let (body, walls) = ball_exit_bore(turn, &pockets);
+        healed_by_plug(&body, &walls);
     }
 }
 

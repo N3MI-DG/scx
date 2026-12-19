@@ -73,16 +73,18 @@ fn direction(s: &Surface) -> Option<Vec3> {
 /// nearest the deleted faces `faces`: its x axis. The faces are walked outwards from the
 /// deleted piece by shared edges, each face once, a layer at a time (a layer: the faces one
 /// more edge away); the first layer holding a face whose direction ([`direction`]) is square
-/// to `z` decides. Of its faces the frame about `z` whose faces are the largest together
-/// ([`own_size`], each counted along the frame's x or y) is taken; on a tie the frame of the
-/// first met in the walk. A face's box in a frame turned from its own is loose by about its
-/// size times the turn, so the frame keeping the largest near faces tight keeps the gate's
-/// boxes tightest: pockets turned beside a hole, on the plate's floor or at its far end, do
-/// not turn the frame from the plate's walls. Read from the body alone, so a body moved
-/// rigidly takes the same frame moved with it, and a hole in a block turned in space is held
-/// along the block's faces as it is unturned (along the world axes, there the world). `None`
-/// where no face reached has a direction square to `z` (a body of revolution about the axis,
-/// or one whose faces there are oblique or free-form).
+/// to `z` decides. Each such face is weighed by its extent across `z` ([`across`]: the
+/// diagonal of its box's x and y in the frame its own direction gives about `z`); the frame
+/// about `z` holding the most weight is taken, on a tie the frame of the first met in the
+/// walk. A turn about `z` loosens a face's box by about its extent across `z` times the turn,
+/// so a face's extent along `z` does not count: deep pockets turned beside a hole do not
+/// outweigh the plate's walls. This is a heuristic for a tight frame, not a bound: the
+/// layer can reach far faces on a large carrier, and it does not promise the loosest box is
+/// the smallest. Read from the body alone, so a body moved rigidly takes about the same frame
+/// moved with it, and a hole in a block turned in space is held along the block's faces as it
+/// is unturned (along the world axes, there the world). `None` where no face reached has a
+/// direction square to `z` (a body of revolution about the axis, or one whose faces there are
+/// oblique or free-form).
 fn body_square(body: &Brep, faces: &[FaceId], z: Vec3) -> Option<Vec3> {
     let square = |a: &Vec3, b: &Vec3| a.dot(*b).abs() <= ALONG_AXES;
     let mut seen: BTreeSet<FaceId> = faces.iter().copied().collect();
@@ -96,14 +98,15 @@ fn body_square(body: &Brep, faces: &[FaceId], z: Vec3) -> Option<Vec3> {
                 }
             }
         }
-        // this layer's directions square to `z`, each a unit vector, with its face's size
+        // this layer's directions square to `z`, each a unit vector, with its face's extent
+        // across `z`
         let dirs: Vec<(Vec3, f64)> = next
             .iter()
             .filter_map(|&f| body.face(f))
             .filter_map(|f| {
                 let d = direction(f.surface()).filter(|d| square(d, &z))?;
                 let u = (d - z * d.dot(z)).normalized().map(|u| *u)?;
-                Some((u, own_size(f)))
+                Some((u, across(f, u, z)))
             })
             .collect();
         if let Some(x) = most_along(&dirs, z) {
@@ -114,27 +117,22 @@ fn body_square(body: &Brep, faces: &[FaceId], z: Vec3) -> Option<Vec3> {
     None
 }
 
-/// The size of face `f` read in its surface's own frame (the diagonal of its box there), the
-/// same however the body is moved; none for a surface without a frame of its own.
-fn own_size(f: Face<'_, Finished>) -> f64 {
-    let axes = match f.surface() {
-        Surface::Plane(s) => s.frame(),
-        Surface::Cylinder(s) => s.frame(),
-        Surface::Cone(s) => s.frame(),
-        Surface::Torus(s) => s.frame(),
-        _ => return 0.0,
-    };
-    Held::along([*axes.x(), *axes.y(), *axes.z()])
+/// The extent of face `f` across the axis `z`, in the frame about `z` with x along `u`
+/// (the face's own direction projected square to `z`): the diagonal of its box's x and y
+/// there. [`Held::face`] bounds the face's curves and may fall back to its stored box moved
+/// into the frame, so the weight is not exactly the same however the body is moved.
+fn across(f: Face<'_, Finished>, u: Vec3, z: Vec3) -> f64 {
+    Held::along([u, z.cross(u), z])
         .face(f, 0.0)
-        .map_or(0.0, |b| b.size().length())
+        .map_or(0.0, |b| scx_num::fmath::hypot(b.size().x, b.size().y))
 }
 
-/// Of the unit vectors `dirs`, each square to `z` and weighed by its face's size, the one
-/// whose frame about `z` holds the most weight (a direction counts along the frame's x or
-/// y: their turns about `z` equal modulo a quarter turn, within [`ALONG_AXES`]); on a tie
-/// (equal to [`ALONG_AXES`] of the weight, so rounding never decides) the first in `dirs`.
-/// One sort, so many distinct turns cost `n log n`, not a scan of every frame met for each
-/// direction.
+/// Of the unit vectors `dirs`, each square to `z` and weighed by its face's extent across
+/// `z`, the one whose frame about `z` holds the most weight (a direction counts along the
+/// frame's x or y: their turns about `z` equal modulo a quarter turn, within
+/// [`ALONG_AXES`]); on a tie (equal to [`ALONG_AXES`] of the weight, so rounding never
+/// decides) the first in `dirs`. One sort, so many distinct turns cost `n log n`, not a scan
+/// of every frame met for each direction.
 fn most_along(dirs: &[(Vec3, f64)], z: Vec3) -> Option<Vec3> {
     let first = dirs.first()?.0;
     let (u, v) = (first, z.cross(first));
