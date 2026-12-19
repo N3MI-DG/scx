@@ -543,6 +543,16 @@ impl Derivs {
     }
 }
 
+/// Whether `side`, a side of a geodesic's parameter box in a direction of period `period`,
+/// is that whole period to the geodesic: its length within 8 epsilons of the period, so a
+/// geodesic runs across the seam there. A box closed round a turn must pass this to be
+/// crossed at its seam; one that falls short only by rounding (`lo + period` stored far from
+/// zero) does not.
+#[must_use]
+pub fn spans_period(side: Extent1d, period: f64) -> bool {
+    (side.length() - period).abs() <= 8.0 * f64::EPSILON * period
+}
+
 /// A geodesic integrated over a length ([`Shoot::integrate_over`]): its end, its parameter
 /// direction there, and the length it ran where it stopped at a side of the box.
 type Ran = (Point2, (f64, f64), Option<f64>);
@@ -564,11 +574,7 @@ impl<'a> Shoot<'a> {
     ) -> Self {
         let kinds = surface.domain();
         let period = |d: ParamDomain, side: Extent1d| match d {
-            ParamDomain::Periodic { period, .. }
-                if (side.length() - period).abs() <= 8.0 * f64::EPSILON * period =>
-            {
-                side.length()
-            }
+            ParamDomain::Periodic { period, .. } if spans_period(side, period) => side.length(),
             _ => 0.0,
         };
         Self {

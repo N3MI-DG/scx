@@ -1115,6 +1115,33 @@ fn a_sheet_over_its_bases_part_past_the_other_face_is_not_its_offset() {
     }
 }
 
+/// A sheet's box ending at the overlap's end rounded outward is past the proved overlap
+/// (review 1218zzCQ, its permanent regression through the public relation). `A` is the plane
+/// `x = u`, `B` the long plane `x = 10 u`, both over the unit square in `u` and `y = v`: they
+/// are one surface where `B`'s `u` lies in [0, 1/10], whose upper end is no double; rounded
+/// inward it is `0.1.next_down()` (the double 0.1 lies above 1/10). The sheet 2 above `B`
+/// over `[0, next_down(0.1)] x [0, 1]` lies 2 above `A` (Exact 2, both orders); over
+/// `[0, 0.1] x [0, 1]` it reaches past the proved overlap by a part of an ulp, and nothing
+/// is proved (Unproved, both orders).
+#[test]
+fn a_sheet_ending_at_the_double_past_an_overlaps_exact_end_is_unproved() {
+    let prove = scx_num::Proofs::Prove;
+    let a = extruded(1, vec![0.0, 0.0, 1.0, 1.0], &[[0.0, 0.0], [1.0, 0.0]]);
+    let long = extruded(1, vec![0.0, 0.0, 1.0, 1.0], &[[0.0, 0.0], [10.0, 0.0]]);
+    let inward = 0.1_f64.next_down();
+    let inside = uv_box(0.0, inward, 0.0, 1.0);
+    let upper = sheet_over(&long, inside, 2.0, AIM, prove);
+    for r in relation_over([(&upper, inside), (&a, unit())], 2.0, 0.04) {
+        let t = exact(r).unwrap();
+        assert!((t - 2.0).abs() <= 1e-12, "{t}");
+    }
+    let past = uv_box(0.0, 0.1, 0.0, 1.0);
+    let upper = sheet_over(&long, past, 2.0, AIM, prove);
+    for r in relation_over([(&upper, past), (&a, unit())], 2.0, 0.04) {
+        assert_eq!(r, Relation::Unproved);
+    }
+}
+
 /// A sheet proved free of folds over part of its box only is no offset wall over the rest
 /// (review 1218zzCJ, its second hold). The parabolic cylinder `(x, v, x^2)`, `x = 2u - 1`,
 /// moved 1 along its normal (into its hollow, where the radius of curvature at the bottom is

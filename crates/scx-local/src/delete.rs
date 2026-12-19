@@ -124,7 +124,7 @@ use crate::replace::{
 };
 pub(crate) use held::Held;
 
-mod extended;
+pub(crate) mod extended;
 mod flat;
 mod held;
 mod lens;
