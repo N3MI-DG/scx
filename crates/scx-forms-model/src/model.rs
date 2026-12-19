@@ -13,8 +13,11 @@ use scx_num::fmath;
 use scx_num::vector3d::{Axis, Point3};
 
 use crate::cage::CageGeometry;
-use crate::error::{Result, invalid};
-use crate::subdivision::{StepEdge, decay_sharpness, is_sharpness, step_faces, step_points};
+use crate::error::{CageError, Result, invalid};
+use crate::subdivision::{
+    MAX_STEP_FACES, MAX_STEP_POINTS, StepEdge, decay_sharpness, is_sharpness, step_faces,
+    step_points,
+};
 
 pub(crate) const OP: &str = "cage::refine";
 
@@ -127,14 +130,18 @@ impl From<CageGeometry> for Cage {
 }
 
 /// The step's view of a cage's faces: canonical edges in first-met order, their faces in
-/// face order, and each control's edges.
-pub(crate) struct Incidence {
+/// face order, each control's edges, and the faces at each control (the pin's `form_limit`
+/// `Links`). A cage whose faces or creases change needs a new incidence; its controls can move.
+#[derive(Clone, Debug)]
+pub struct Incidence {
     pub(crate) edges: Vec<StepEdge>,
     pub(crate) incident: Vec<Vec<usize>>,
     pub(crate) lookup: BTreeMap<[usize; 2], usize>,
+    /// The faces at each control, a face once for each of its corners there, in face order.
+    pub(crate) around: Vec<Vec<usize>>,
 }
 
-const fn key(a: usize, b: usize) -> [usize; 2] {
+pub(crate) const fn key(a: usize, b: usize) -> [usize; 2] {
     if a < b { [a, b] } else { [b, a] }
 }
 
@@ -162,18 +169,45 @@ impl Cage {
         self.faces.iter().all(|face| face.len() == 4)
     }
 
-    /// The step incidence, refusing a face edge met by more than two faces, a crease or seam
-    /// that is not an edge, a repeated crease or corner, and a tag naming a missing control.
-    pub(crate) fn incidence(&self) -> Result<Incidence> {
+    /// The step incidence.
+    ///
+    /// # Errors
+    ///
+    /// [`CageError::TooLarge`] past the step's point or face cap; [`CageError::Invalid`] for a
+    /// control not finite, a crease or corner sharpness outside `0..=10` (the pin's
+    /// `form_limit` `ControlCage::links`), a face edge met by more than two faces, a crease or
+    /// seam that is not an edge, a repeated crease or corner, and a tag naming a missing
+    /// control.
+    pub fn incidence(&self) -> Result<Incidence> {
         let bad = |why| invalid(OP, why);
         let n = self.points.len();
+        if n > MAX_STEP_POINTS || self.faces.len() > MAX_STEP_FACES {
+            return Err(CageError::TooLarge { op: OP });
+        }
+        if self.points.iter().any(|p| !p.is_finite()) {
+            return Err(bad("a control is not finite"));
+        }
+        if self
+            .creases
+            .iter()
+            .map(|c| c.sharpness)
+            .chain(self.corners.iter().map(|c| c.sharpness))
+            .any(|s| !is_sharpness(s))
+        {
+            return Err(bad("sharpness must be within 0..=10"));
+        }
         let mut lookup = BTreeMap::new();
         let mut edges: Vec<StepEdge> = Vec::new();
+        let mut around = vec![Vec::new(); n];
         for (face_id, face) in self.faces.iter().enumerate() {
             for (a, b) in cycle(face) {
                 if a >= n || b >= n || a == b {
                     return Err(bad("face names a missing or repeated control"));
                 }
+                around
+                    .get_mut(a)
+                    .ok_or_else(|| bad("edge slot"))?
+                    .push(face_id);
                 let id = *lookup.entry(key(a, b)).or_insert_with(|| {
                     edges.push(StepEdge {
                         vertices: key(a, b),
@@ -231,7 +265,20 @@ impl Cage {
             edges,
             incident,
             lookup,
+            around,
         })
+    }
+
+    /// Where [`Cage::refine_with`] puts its controls if the cage's own are at `points` (the pin's
+    /// `form_limit` `ControlCage::stepped`).
+    pub(crate) fn stepped(&self, inc: &Incidence, points: &[Point3]) -> Result<Vec<Point3>> {
+        step_points(
+            points,
+            &self.faces,
+            &inc.edges,
+            &inc.incident,
+            &self.corner_sharpness(),
+        )
     }
 
     /// Each control's corner sharpness (`0` where none is listed).
@@ -258,14 +305,14 @@ impl Cage {
     /// edge, consistent winding, connected fans, sharpness `0..=10`, finite coordinates) or a
     /// tag that names no edge or control; [`CageError::TooLarge`] past the step's caps.
     pub fn refine(&self) -> Result<Self> {
-        let inc = self.incidence()?;
-        let points = step_points(
-            &self.points,
-            &self.faces,
-            &inc.edges,
-            &inc.incident,
-            &self.corner_sharpness(),
-        )?;
+        self.refine_with(&self.incidence()?)
+    }
+
+    /// [`Cage::refine`] over an incidence made earlier ([`Cage::incidence`]): the step reads
+    /// its edges and their sharpness, the cage its controls, corners and tags (the pin's
+    /// `form_limit` `ControlCage::step`).
+    pub(crate) fn refine_with(&self, inc: &Incidence) -> Result<Self> {
+        let points = self.stepped(inc, &self.points)?;
         let n = self.points.len();
         let e = inc.edges.len();
         let edge_point = |a: usize, b: usize| -> Result<usize> {
