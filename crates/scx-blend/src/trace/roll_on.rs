@@ -811,11 +811,9 @@ fn march_piece(
         }
         _ => round_s,
     };
-    let kept_s = Support::new(
-        kept_s.shared().clone(),
-        kept_s.side(),
-        placeholder(kept_uv)?,
-    );
+    // the kept support as the run held it, its lead too (t2 1218zzBX: across both seams the
+    // kept support is the one an earlier crossing led, rebuilt bare it lost that lead)
+    let kept_s = kept_s.with_rail(placeholder(kept_uv)?);
     let pair = if keep == 0 {
         [kept_s, round_s]
     } else {
