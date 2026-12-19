@@ -740,6 +740,11 @@ struct Search<F: Field> {
     watch: Option<(Aim, Option<(Bracket, f64)>)>,
     /// Where set, a carried run's check that its bracket narrows ([`Narrowing`]).
     narrowing: Option<Narrowing>,
+    /// The budget's units used when the search began.
+    began: u64,
+    /// Once the bracket's upper end is held ([`Search::run`]), the check that the search
+    /// still closes on its allowance ([`Held`]).
+    held: Option<Held>,
 }
 
 /// A carried run's guard ([`staged`], row PF3550): each time the work since the search
@@ -763,6 +768,33 @@ struct Narrowing {
     width: f64,
 }
 
+/// A held search's guard (row PF5628), on the work past the point where the search used to
+/// end. Once no piece left is bounded above `stuck` (the largest bound of a piece too narrow
+/// to cut), no cut lowers the bracket's upper end, and the search ended there undecided.
+/// Only a lower end past the allowance can still meet the aim, and it lies in a piece
+/// bounded past the allowance; such pieces are now cut on, the search up to that point
+/// unchanged. Each time the work since the search began has doubled, the largest bound left
+/// must be past the allowance by at most half what it was the last time, else the search
+/// ends [`Short::Precision`], as [`Narrowing`] ends a bracket that stopped narrowing: a
+/// resource policy on the extra work, not a proof that no witness is left (a finite plateau
+/// cut on may yet expose a peak). An excess still infinite at a check (`stuck` infinite and
+/// a piece bounded by infinity) has not halved: one uncuttable piece bounded by infinity
+/// does not show that the others cannot be cut to a witness, but the search had already
+/// ended there, and the extra work it is given is bounded so. A lower end past the
+/// allowance under a peak is read as its top pieces are cut, at a cost no more than the
+/// work that made them (t2 1218zz97: one cut); a gap that runs at the allowance to rounding
+/// is not. There every piece's bound sits a few roundings over the allowance, and its
+/// points' lower ends a few under: a join's column on a curved wall held every bound
+/// 2.8e-17 over an allowance of 1.0000000107e-5 through ten million units, and a wall
+/// block's crevice closed in on its allowance by 3% each time the work doubled.
+#[derive(Clone, Copy)]
+struct Held {
+    /// The budget's units used at which the search is next compared.
+    next: u64,
+    /// How far the largest bound left was past the allowance when last compared.
+    over: f64,
+}
+
 impl<F: Field> Search<F> {
     /// The points of `runs` (and `given`, see [`search_from`]) evaluated, and the pieces
     /// between them bounded.
@@ -780,6 +812,7 @@ impl<F: Field> Search<F> {
             lower = (b.lower, t);
             upper_pts = b.upper;
         }
+        let began = budget.used();
         let stuck = f64::NEG_INFINITY;
         let mut heap = BinaryHeap::new();
         for cuts in runs {
@@ -832,6 +865,8 @@ impl<F: Field> Search<F> {
             heap,
             watch: None,
             narrowing: None,
+            began,
+            held: None,
         })
     }
 
@@ -851,7 +886,11 @@ impl<F: Field> Search<F> {
             heap,
             watch,
             narrowing,
+            began,
+            held: held_since,
         } = self;
+        // a further aim's allowance is its own
+        *held_since = None;
         loop {
             let top = heap
                 .peek()
@@ -884,10 +923,11 @@ impl<F: Field> Search<F> {
             // may differ; SD157's rule, 12-07 (2)).
             // perf: row PF5558 (a screw blade's round rail on its flank spent the check's
             // whole budget, 9.7M units, ~235 s, on one use before this).
+            let largest = heap.peek().map_or(f64::NEG_INFINITY, |p| p.upper);
             if upper_pts.max(*stuck) == f64::INFINITY {
                 let futile = match aim.unbounded_meets_past() {
                     None => true,
-                    Some(a) => heap.peek().is_none_or(|p| p.upper <= a),
+                    Some(a) => largest <= a,
                 };
                 if futile {
                     return Err(undecided(Short::Precision));
@@ -903,12 +943,44 @@ impl<F: Field> Search<F> {
                 n.width = now.width();
                 n.next = used.saturating_add((used - n.began).max(1));
             }
+            // Where no piece left is bounded above `stuck`, the largest bound of a piece too
+            // narrow to cut, no cut lowers the bracket's upper end: the search used to end
+            // here, undecided, and everything before this point is as it was. What it could
+            // still find is a strict witness, a lower end past the aim's allowance
+            // ([`Aim::unbounded_meets_past`]), at most the largest bound left; where a piece
+            // left is bounded past the allowance it is cut on (row PF5628, t2 1218zz97: a
+            // piece under a narrow piece's bound held the witness) while it closes on the
+            // allowance ([`Held`]), and the search ends where it did otherwise. So it decides
+            // whatever it decided before, and more only past that point; the extra work
+            // takes budget from the questions after (SD157's rule, 12-07 (2)). A width aim
+            // still ends here. With `stuck` infinite it cannot be met; with `stuck` finite,
+            // a lower end rising to it could meet it (an uncuttable piece bounded by 1 at
+            // `d = 0`, beside a piece bounded by 1 whose middle reads 1, closes the width in
+            // one read), so ending here keeps the old cutoff, nothing more; [`Aim::Decide`]'s
+            // width has the same caveat.
+            if held_since.is_some() || largest <= *stuck {
+                let Some(past) = aim.unbounded_meets_past().filter(|&a| largest > a) else {
+                    return Err(undecided(Short::Precision));
+                };
+                // perf: row PF5628, the extra work is about the work before (doubled again
+                // each time the excess halves); it ended at once before.
+                let over = largest - past;
+                let used = budget.used();
+                let next = used.saturating_add(used.saturating_sub(*began).max(1));
+                match held_since {
+                    None => *held_since = Some(Held { next, over }),
+                    Some(h) if used >= h.next => {
+                        if !(over.is_finite() && over <= 0.5 * h.over) {
+                            return Err(undecided(Short::Precision));
+                        }
+                        *h = Held { next, over };
+                    }
+                    Some(_) => {}
+                }
+            }
             let Some(p) = heap.pop() else {
                 return Err(undecided(Short::Precision));
             };
-            if p.upper <= *stuck {
-                return Err(undecided(Short::Precision));
-            }
             let (a, b) = (p.a.0, p.b.0);
             let m = a + (b - a) / 2.0;
             if !(m > a && m < b) {

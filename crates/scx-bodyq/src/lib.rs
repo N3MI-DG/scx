@@ -233,7 +233,7 @@ pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
 pub use face_pair::{
     Apart, CylinderFace, Directions, DraftedPlanes, Facing, FacingCylinders, FacingPlanes,
     OutwardPlane, axial_range_in, cylinder_face, drafted_planes, facing_cylinders, facing_planes,
-    material_toward_axis, outward_plane, round_directions,
+    material_toward_axis, outward_plane, round_directions, wall_steps,
 };
 pub use face_surface::{Closest, FaceSurface, face_surface};
 pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact};
@@ -249,7 +249,10 @@ pub use measure::{
     face_normal_at, face_plane_normal, face_sketch_plane, face_square_level, levels_along,
     material_sides_at,
 };
-pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
+pub use mid_joint::{
+    JointLine, Line3, Meeting, Moved, PlanesAngle, SheetOnPlane, SheetsMeeting, WallsMeet,
+    joint_lines, move_edge_onto_line, planes_angle, planes_meeting,
+};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
 pub use offset_wall::{Revolution, mid_revolution, wall_mid_revolution};
 pub use one_surface::{

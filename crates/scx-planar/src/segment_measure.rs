@@ -17,6 +17,7 @@ use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 
 use crate::Segment;
+use crate::cert::{IP, Iv};
 use crate::ellipse_arc::EllipseArc2;
 use crate::region::{Loop, Place, Region};
 
@@ -392,7 +393,7 @@ impl Segment {
                 let par = crate::general::Param::of(self);
                 let mut d2 = 0.0_f64;
                 for i in 0..16_u32 {
-                    let s = crate::cert::Iv(scx_num::interval::Ivl::new(
+                    let s = Iv(scx_num::interval::Ivl::new(
                         f64::from(i) / 16.0,
                         f64::from(i + 1) / 16.0,
                     ));
@@ -416,8 +417,21 @@ impl Segment {
     /// or a count not finite.
     #[must_use]
     pub fn polyline(&self, tol: f64) -> Option<Vec<Point2>> {
-        if let Self::Line { start, end } = *self {
-            return (tol > 0.0).then(|| vec![start, end]);
+        let n = self.polyline_steps(tol)?;
+        let mut out = Vec::with_capacity(n + 1);
+        out.push(self.start());
+        #[allow(clippy::cast_precision_loss, reason = "n and i are at most 4096")]
+        out.extend((1..n).map(|i| self.point_at(i as f64 / n as f64)));
+        out.push(self.end());
+        Some(out)
+    }
+
+    /// How many equal steps [`Segment::polyline`] takes at `tol`: a line's 1, otherwise
+    /// [`Segment::chord_count`] at `tol` raised to its floors, rounded up, 2 to
+    /// [`MAX_POLYLINE_PIECES`].
+    fn polyline_steps(&self, tol: f64) -> Option<usize> {
+        if let Self::Line { .. } = *self {
+            return (tol > 0.0).then_some(1);
         }
         if tol.is_nan() || tol <= 0.0 {
             return None;
@@ -430,15 +444,122 @@ impl Segment {
         };
         let n = self.chord_count(tol.max(floor).max(1e-9))?;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let n = (n.ceil() as usize).clamp(2, MAX_POLYLINE_PIECES);
+        Some((n.ceil() as usize).clamp(2, MAX_POLYLINE_PIECES))
+    }
+
+    /// Its [`Segment::polyline`] at `tol` without its last point, and an upper bound on how
+    /// far that polyline, closed onto `next` in place of its end (the next segment's start
+    /// in a loop), and the segment stray from each other: each chord against the arc it
+    /// spans, every point paired with the point at the same parameter. The sum of
+    /// - the chords' bulge, `D2 h^2 / 8` for a step `h` (at most `1 / n` plus the rounding of
+    ///   the parameters) where `D2` bounds the second derivative's length (a line's 0; an
+    ///   arc's, a circle's and an ellipse arc's the longer semi-axis times the sweep squared;
+    ///   a cubic's and a Bezier's from their controls' second differences; a held conic's
+    ///   from enclosures over 16 pieces), each rounded outward, whatever the step count (the
+    ///   4096-step cap and the floors included);
+    /// - the farthest any point of the polyline lies from the enclosure of the segment's
+    ///   point at its parameter: the rounding of the points between, and the ends, which are
+    ///   the stored ones and may lie off the carrier (an ellipse arc's end within the
+    ///   resolution of its ellipse, an arc whose ends are at unequal radii) or, for the end,
+    ///   the next segment's start in its place.
+    ///
+    /// `None` where [`Segment::polyline`] is, or for a bound not finite.
+    pub(crate) fn traced(&self, tol: f64, next: Point2) -> Option<(Vec<Point2>, f64)> {
+        let n = self.polyline_steps(tol)?;
+        let par = crate::general::Param::of(self);
         #[allow(clippy::cast_precision_loss, reason = "n is at most 4096")]
         let nf = n as f64;
-        let mut out = Vec::with_capacity(n + 1);
+        // the farthest `v` lies from the enclosure `e`, upwards
+        let off = |v: Point2, e: IP| IP::exact(v).sub(e).norm2().sqrt().hi();
+        let mut dev =
+            off(self.start(), par.point(Iv::exact(0.0))).max(off(next, par.point(Iv::exact(1.0))));
+        let mut out = Vec::with_capacity(n);
         out.push(self.start());
-        #[allow(clippy::cast_precision_loss, reason = "i is at most 4096")]
-        out.extend((1..n).map(|i| self.point_at(i as f64 / nf)));
-        out.push(self.end());
-        Some(out)
+        for i in 1..n {
+            #[allow(clippy::cast_precision_loss, reason = "i is at most 4096")]
+            let e = par.point(Iv::exact(i as f64 / nf));
+            let v = Point2::new(e.x.0.mid(), e.y.0.mid());
+            let d = off(v, e);
+            if !d.is_finite() {
+                return None;
+            }
+            dev = dev.max(d);
+            out.push(v);
+        }
+        // a step is 1 / n to within the rounding of the two parameters, each in [0, 1]
+        let h = Iv::exact(1.0).div(Iv::exact(nf)) + Iv::exact(f64::EPSILON);
+        let bulge = (Iv::exact(self.second_bound()?) * h.sq()).div(Iv::exact(8.0));
+        let stray = (Iv::exact(dev) + bulge).hi();
+        (dev.is_finite() && stray.is_finite()).then_some((out, stray))
+    }
+
+    /// An upper bound on the length of its second derivative by the parameter of
+    /// [`Segment::point_at`], rounded outward (see [`Segment::traced`]).
+    fn second_bound(&self) -> Option<f64> {
+        let len = |v: IP| v.norm2().sqrt().hi();
+        let most = |q: &[Point2]| {
+            q.windows(3)
+                .map(|w| match *w {
+                    [a, b, c] => len(IP::exact(a)
+                        .sub(IP::exact(b))
+                        .sub(IP::exact(b).sub(IP::exact(c)))),
+                    _ => 0.0,
+                })
+                .fold(0.0, f64::max)
+        };
+        // the sweep as the parameter reads it, widened as there for an arc and a circle
+        let turned = |sweep: f64| {
+            let s = sweep.abs();
+            (Iv::exact(s) + Iv::exact(4.0 * f64::EPSILON * (1.0 + s))).hi()
+        };
+        let d2 = match *self {
+            Self::Line { .. } => Iv::exact(0.0),
+            Self::Arc {
+                centre, start, end, ..
+            } => {
+                let (.., sweep) = self.conic_turn()?;
+                let c = IP::exact(centre);
+                let r = len(IP::exact(start).sub(c)).max(len(IP::exact(end).sub(c)));
+                Iv::exact(r) * Iv::exact(turned(sweep)).sq()
+            }
+            Self::Circle { centre, radius, .. } => {
+                let r = radius.max(len(IP::exact(self.start()).sub(IP::exact(centre))));
+                Iv::exact(r) * Iv::exact(turned(TAU)).sq()
+            }
+            Self::Ellipse { major, ratio, .. } => {
+                let (_, sweep) = self.ellipse_angles()?;
+                let a = Iv::exact(len(IP::exact(Point2::new(major.x, major.y))));
+                let axis = a.hi().max((a * Iv::exact(ratio.abs())).hi());
+                Iv::exact(axis) * Iv::exact(sweep.abs()).sq()
+            }
+            Self::Cubic { start, c1, c2, end } => {
+                Iv::exact(6.0) * Iv::exact(most(&[start, c1, c2, end]))
+            }
+            Self::Bezier(b) => {
+                #[allow(clippy::cast_precision_loss, reason = "the degree is at most 9")]
+                let nn = (b.degree() * (b.degree() - 1)) as f64;
+                Iv::exact(nn) * Iv::exact(most(b.controls()))
+            }
+            Self::Conic { .. } => {
+                let par = crate::general::Param::of(self);
+                let mut d2 = 0.0_f64;
+                for i in 0..16_u32 {
+                    let s = Iv(scx_num::interval::Ivl::new(
+                        f64::from(i) / 16.0,
+                        f64::from(i + 1) / 16.0,
+                    ));
+                    let [_, q, ..] = par.derivs(s);
+                    let l = len(q);
+                    if !l.is_finite() {
+                        return None;
+                    }
+                    d2 = d2.max(l);
+                }
+                Iv::exact(d2)
+            }
+        };
+        let d2 = d2.hi();
+        d2.is_finite().then_some(d2)
     }
 
     /// The signed area and first moment, about `o`, of the region bounded by the rays from `o`

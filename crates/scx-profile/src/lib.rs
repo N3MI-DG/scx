@@ -22,11 +22,15 @@
 //! | `Plane { origin, x, y }`, `Plane::{XY, XZ, YZ}` | [`SketchPlane`], [`SketchPlane::XY`], [`SketchPlane::XZ`], [`SketchPlane::YZ`] |
 //! | `Plane::named` | none: naming planes is the app's |
 //! | serde derives | none (docs/07 §11) |
+//! | `cad_geom::profile::{bezier, coordinates, Seg2Geom::check, cubic_cleanup_chord}` (SolidCraft 22d4cd3e4c) | [`Seg2::bezier`], [`check_coordinates`], [`Seg2::check`], [`cubic_cleanup_chord`] (PF5068) |
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod check;
 mod loose;
 mod seg;
+
+pub use check::{MAX_WEIGHT, MIN_POSITIVE, check_coordinates, cubic_cleanup_chord};
 
 pub use loose::{Region2, SketchPlane};
 pub use seg::{
