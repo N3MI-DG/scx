@@ -1419,7 +1419,7 @@ fn a_long_thin_sheet_turns_the_same_way_from_whichever_corner_it_is_read() {
     // value and the orders O, R, A and R, A, O read no turn and no joint. A apart from O-R by
     // nothing (on the line) has no turn in any order: no joint.
     let h = 1.5 * B;
-    let u = 2f64.powi(-13);
+    let u = 1.0 / 8192.0; // 2^-13
     let o = p(0.0, 0.0, 0.0);
     let r = p(h, h, 0.0);
     let z = p(0.0, 0.0, 1.0);
@@ -1459,7 +1459,11 @@ fn an_edge_on_the_line_strictly_longer_than_the_zone_is_a_joint() {
     // to 1 and the joint was lost.
     let o = p(0.0, 0.0, 0.0);
     let n = Near::new(mm(1.0), mm(20.0)).unwrap();
-    for (d, joint) in [(0.0, false), (2f64.powi(-20), true), (2f64.powi(-28), true)] {
+    for (d, joint) in [
+        (0.0, false),
+        (1.0 / 1_048_576.0, true),
+        (1.0 / 268_435_456.0, true),
+    ] {
         let r = p(1.0, d, 0.0);
         let y = v(-4.0 * d, 4.0, 0.0);
         let z = v(0.0, 0.0, 4.0);
