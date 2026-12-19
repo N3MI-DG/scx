@@ -537,6 +537,7 @@ fn cancel_latency() {
             );
         }
     }
+}
 
 /// PF5922: the curvature read at each mesh vertex from its face's exact surface is the closed
 /// form's: a plane is flat; a sphere (radius 10 by the case's defaults, convex) is `+1/10`
