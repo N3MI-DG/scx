@@ -139979,3 +139979,12 @@ one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
   slow-downs: none (the case refused on main; op cost below). pin-shape: none new (the pin's two-point march, as
   ported in `BL7r`). forgone: none (a certified cut, the general intersector reading a procedural's net with its bound,
   would be a tier-L row; the pin marches). splits: none. solidcore bugs: none.
+
+## PF5800 as built (12-19)
+
+The lean two-cylinders joint at `rb` 1 (`tests/lean_cylinders_joint.rs`): its middle link runs between the two points where `a`'s and `b`'s walls touch, so its round vanishes at both ends. Under `Proofs::Sample` `samples_from_end` refused such a link, so its chain was marched certified (`Tracer::knot_at_once` proving every station, `Tracer::first_exit` reading rail cells): 517 of the round's 597 ms. The pin (`fillet_solver::p4::c3_trace_start`) reverses its through points where the last is a tangent point and traces from there to the first.
+- `samples_from_end`: a link vanishing at both ends may be sampled; the run starts at its end's tangent point (`Tracer::start_at_tangent_end`, as row PF4468's one-end start), the pin's start.
+- `Tracer::march` (Newton knots only): a step that would reach or pass a vanishing end is cut to half the way left, each halving trying the closing piece (row PF22-e), and within the tolerance of the end's spine point the leg closes there (`Tracer::close`). Newton's knots do not refuse at the singular end as the certified ones do, so before this the sampled march ran past it.
+- Op only, instructions:u, release, Sample (pin a04dce878a, all fixes on): round 0.05 13.57G to 1.58G (pin 2.24G); round 0.1 14.02G to 1.62G (pin 2.12G); chamfer 0.05 2.73G to 0.68G (pin 1.24G); chamfer 0.1 3.36G to 0.72G (pin 1.26G). Prove unchanged (32.2G / 27.3G / 10.3G / 10.7G). `rb` .75 unchanged (no such link).
+- Volumes stay within the module's 5e-6 bound of the pin's: rounds 26.184869516 / 26.187880162, chamfers 26.194349000 / 26.219906209.
+- retries: none (the halving is step control toward a stated end). slow-downs: none. sampled: no new site; `SampledTrace` (prove+sample) now takes these links.

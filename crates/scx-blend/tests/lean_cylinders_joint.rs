@@ -32,6 +32,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -224,6 +225,64 @@ fn a_leaning_joint_chamfered_past_the_end_disc_s_rim_is_the_seam_free_body() {
                     Err(e) => failed.push(format!("d {d} seam {hint:?} {proofs:?}: {e}")),
                 }
             }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Row `PF5800`: under `Proofs::Sample` the joint at `rb` 1 is traced as the pin's sampled
+/// trace on every link, the link between the two points where `a`'s and `b`'s walls touch
+/// too (its round vanishes at both ends): its trace starts at its end's tangent point and
+/// closes on its start's, as the pin's does (`c3_trace_start`), where scx marched it
+/// certified (the round 0.05's op 13.6G instructions, the pin's 2.2G; 1.6G sampled). The
+/// edges and vertices the trace makes carry `Owed::SampledTrace`, and the bodies are the
+/// pin's within the bound (above).
+#[test]
+fn a_leaning_joint_s_link_between_its_tangent_points_is_traced_sampled() {
+    let mut failed = Vec::new();
+    for (r, size, section, pin_v) in [
+        (
+            0.05,
+            Size::Radius(mm(0.05)),
+            Section::Circle,
+            26.184_869_726_535,
+        ),
+        (
+            0.1,
+            Size::Radius(mm(0.1)),
+            Section::Circle,
+            26.187_880_619_610,
+        ),
+        (
+            0.05,
+            Size::Chamfer(Chamfer::Equal(mm(0.05))),
+            Section::Chord,
+            26.194_349_676_773,
+        ),
+        (
+            0.1,
+            Size::Chamfer(Chamfer::Equal(mm(0.1))),
+            Section::Chord,
+            26.219_907_078_111,
+        ),
+    ] {
+        let b = joined(1.0);
+        match built(&b, 1.0, size, section, Proofs::Sample) {
+            Ok(got) => {
+                let (v, _) = measures(&got);
+                let traced = scx_brep::op::decided(&got)
+                    .iter()
+                    .filter(|(_, o)| *o == Owed::SampledTrace)
+                    .count();
+                // ten entities marked, eight while the link between the tangent points was
+                // marched certified
+                if !((v - pin_v).abs() <= BOUND && traced == 10) {
+                    failed.push(format!(
+                        "{section:?} {r}: v {v} vs {pin_v}, {traced} traced"
+                    ));
+                }
+            }
+            Err(e) => failed.push(format!("{section:?} {r}: {e}")),
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
