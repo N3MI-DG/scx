@@ -139036,3 +139036,27 @@ live through `offset_bound`.
 - sampled: none. retries: none. slow-downs: a crossing is now a fraction, so comparing two places multiplies
   expansions of degree up to 5 by ones of degree up to 3, and the merge test squares them (`// perf:` at `ExactLine`);
   not measured against the pin (no pin case reaches a far line). splits: none.
+
+### PF4932 fourth review fix (12-19, area-mid-joints-5, t2 1218zzCI)
+
+- `joint_lines`, sheet admission (`read_sheet`): the line lies in a sheet's plane when
+  `((o - P) . N)^2 <= zone^2 (N . N)` and `(N . D)^2 reach^2 <= zone^2 (N . N) (D . D)`, with `N` the plane's normal and
+  `D` the line's vector as given, `o - P` formed exactly (`ExactLine::in_plane`). Read from the rounded unit normal, a
+  line through (2^40, 2^40, 0) along (h, h, 0) was 2.1e-5 off a diagonal wall it lies in exactly, and a line along
+  (c, c, c) through the origin tilted out of a plane with the normal (1, 4, -5) over a reach of 2^41: both corners lost.
+- `joint_lines`, meetings on one line (`ExactLine::holds_line`): a meeting `(o, d)` joins a line `(p, D)` when
+  `|d x D|^2 reach^2 <= zone^2 (d . d) (D . D)` and, at the least and greatest place `T` of `(c - o) . d` over its
+  sheets' corners and zero (the pin's anchor and both extrema), `|U x D|^2 <= zone^2 s^2 (D . D)` with `s = d . d` and
+  `U = (o - p) s + d T`, all exact. Rebuilding the reach's ends from the rounded unit put the identical line far out
+  (through (3 * 2^40, 4 * 2^40, 0)) off itself, so one meeting [0, 1, 2] was a tee and [0, 1] + [0, 2] two corners on
+  the same stretch, and [0, 1] twice two corners. The diverging-ribs control
+  (`two_ribs_a_fraction_of_a_degree_apart_through_one_point_are_two_joints`) is unchanged.
+- Tests: `a_line_far_from_the_origin_lies_in_a_diagonal_wall_exactly` (anchors 0 and 2^40),
+  `a_line_square_to_both_normals_exactly_lies_in_both_planes_over_a_long_reach`,
+  `one_meeting_split_in_two_or_repeated_reads_the_same_joint` (five meeting lists, anchors (3B, 4B, 0) and the origin).
+- Pin (bbb1e5b47b probe): the diagonal wall: corner at a = 0 (far end 0.9999999999999998), none at 2^40; the
+  (c, c, c) walls: refused, odd crossings; the split meeting: no joint line for any list or anchor (the wall's plane
+  point is far out, and the rounded unit normal puts the line off it). docs/12 `joint-lines-far-anchor-rounding` (f)-(h).
+- sampled: none. retries: none. slow-downs: each sheet named on a line is admitted by exact products of degree up to
+  6, and each meeting is checked against each line before it with exact places of its corners (`// perf:` at
+  `ExactLine`); not measured (no pin case reaches it). splits: none.

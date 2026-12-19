@@ -1221,3 +1221,145 @@ fn a_floor_crossing_the_line_far_from_its_corners_keeps_a_short_tee_either_way_r
         }
     }
 }
+
+#[test]
+fn a_line_far_from_the_origin_lies_in_a_diagonal_wall_exactly() {
+    // t2 1218zzCI: the floor of `moving_a_line_point_along_the_line_moves_no_end` and a wall
+    // with the corners (0, 0, 0), (0, 1/2, 1/2), (1, 3/2, 1/2), (1, 1, 0) in the plane through
+    // (0, 1/2, 1/2) with the normal (1, -1, 1), read on the line through (a, a, 0) along
+    // (h, h, 0), h = 1/sqrt 2 rounded. The line lies in both planes exactly ((a, a - 1/2, -1/2)
+    // . (1, -1, 1) = 0, (h, h, 0) . (1, -1, 1) = 0), so they meet in a corner from the origin to
+    // (1, 1, 0) wherever the point is. With the plane read from its unit normal (rounded), the
+    // point at a = 2^40 was 2.1e-5 off the wall's plane, past the coincidence, and the corner
+    // was lost.
+    let floor = (
+        vec![
+            p(0.0, 0.0, 0.0),
+            p(1.0, 1.0, 0.0),
+            p(0.0, 2.0, 0.0),
+            p(-1.0, 1.0, 0.0),
+        ],
+        plane(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0)),
+    );
+    let wall = (
+        vec![
+            p(0.0, 0.0, 0.0),
+            p(0.0, 0.5, 0.5),
+            p(1.0, 1.5, 0.5),
+            p(1.0, 1.0, 0.0),
+        ],
+        plane(p(0.0, 0.5, 0.5), v(1.0, -1.0, 1.0)),
+    );
+    let sheets = [floor, wall];
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    for a in [0.0, B] {
+        let line = Line3 {
+            point: p(a, a, 0.0),
+            direction: v(h, h, 0.0),
+        };
+        let got = read_with(&sheets, &[(line, vec![0, 1])], &near(2.0 * B)).unwrap();
+        assert_eq!(got.len(), 1, "a {a}: {got:?}");
+        assert_eq!(got[0].ends, [p(0.0, 0.0, 0.0), p(1.0, 1.0, 0.0)], "a {a}");
+        assert_eq!(got[0].meet, WallsMeet::Corner);
+        assert_eq!(got[0].sheets, [0, 1]);
+    }
+}
+
+#[test]
+fn a_line_square_to_both_normals_exactly_lies_in_both_planes_over_a_long_reach() {
+    // t2 1218zzCI: two walls through the origin meeting along (c, c, c), c = 1/sqrt 3 rounded,
+    // from the origin to R = (B, B, B) (B = 2^40): one with the corners O, R, (B, B, B + 1),
+    // (0, 0, 1) and the normal (1, -1, 0), the other with O, (-4, 1, 0), (B - 4, B + 1, B), R
+    // and the normal (1, 4, -5). Both normals are square to the direction exactly, so the line
+    // lies in both planes and they meet in a corner from O to R. Read from the unit normals
+    // (rounded), the direction's cosine with one of them, over the reach of 2B, was past the
+    // coincidence, and the corner was lost.
+    let r = p(B, B, B);
+    let o = p(0.0, 0.0, 0.0);
+    let sheets = [
+        (
+            quad(o, r, p(B, B, B + 1.0), p(0.0, 0.0, 1.0)),
+            plane(o, v(1.0, -1.0, 0.0)),
+        ),
+        (
+            quad(o, p(-4.0, 1.0, 0.0), p(B - 4.0, B + 1.0, B), r),
+            plane(o, v(1.0, 4.0, -5.0)),
+        ),
+    ];
+    let c = 1.0 / 3.0_f64.sqrt();
+    let line = Line3 {
+        point: o,
+        direction: v(c, c, c),
+    };
+    let got = read_with(&sheets, &[(line, vec![0, 1])], &near(2.0 * B)).unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].ends, [o, r]);
+    assert_eq!(got[0].meet, WallsMeet::Corner);
+    assert_eq!(got[0].sheets, [0, 1]);
+}
+
+#[test]
+fn one_meeting_split_in_two_or_repeated_reads_the_same_joint() {
+    // t2 1218zzCI: a floor ending on the line from O to R = (3, 4, 0) (corners O, R, (-1, 7, 0),
+    // (-4, 3, 0), normal +z) and a wall in the plane through A = (3B, 4B, 0) with the normal
+    // (4, -3, 0) made of two sheets, one above the line and one below (O, (0, 0, s), (3, 4, s),
+    // R, s = 1 and -1): the wall runs on past the line on both sides, so the floor stands on it
+    // in a tee from O to R. Every meeting is on the same line, through A along (3, 4, 0), at a
+    // reach of 20. Whether a later meeting was on the line was read from points rebuilt along
+    // the unit direction, far out at A, and the identical line missed itself: the meetings
+    // [0, 1] and [0, 2] were two lines, two corners on O-R, and [0, 1] twice was two corners.
+    // Read exactly, the identical line holds the meeting: one tee either way, and one corner
+    // for [0, 1] alone or twice; the same with the line through O.
+    let o = p(0.0, 0.0, 0.0);
+    let r = p(3.0, 4.0, 0.0);
+    let wall = |s: f64| {
+        (
+            quad(o, p(0.0, 0.0, s), p(3.0, 4.0, s), r),
+            plane(p(3.0 * B, 4.0 * B, 0.0), v(4.0, -3.0, 0.0)),
+        )
+    };
+    let sheets = [
+        (
+            quad(o, r, p(-1.0, 7.0, 0.0), p(-4.0, 3.0, 0.0)),
+            plane(o, v(0.0, 0.0, 1.0)),
+        ),
+        wall(1.0),
+        wall(-1.0),
+    ];
+    let n = near(20.0);
+    for anchor in [p(3.0 * B, 4.0 * B, 0.0), o] {
+        let line = Line3 {
+            point: anchor,
+            direction: v(3.0, 4.0, 0.0),
+        };
+        let read = |meetings: &[&[usize]]| {
+            let m: Vec<(Line3, Vec<usize>)> = meetings.iter().map(|s| (line, s.to_vec())).collect();
+            read_with(&sheets, &m, &n).unwrap()
+        };
+        for (meetings, meet, on) in [
+            (&[&[0, 1, 2][..]][..], WallsMeet::Tee, &[0, 1, 2][..]),
+            (
+                &[&[0, 1][..], &[0, 2][..]][..],
+                WallsMeet::Tee,
+                &[0, 1, 2][..],
+            ),
+            (
+                &[&[0, 2][..], &[0, 1][..]][..],
+                WallsMeet::Tee,
+                &[0, 1, 2][..],
+            ),
+            (&[&[0, 1][..]][..], WallsMeet::Corner, &[0, 1][..]),
+            (
+                &[&[0, 1][..], &[0, 1][..]][..],
+                WallsMeet::Corner,
+                &[0, 1][..],
+            ),
+        ] {
+            let got = read(meetings);
+            assert_eq!(got.len(), 1, "{anchor:?} {meetings:?}: {got:?}");
+            assert_eq!(got[0].ends, [o, r], "{anchor:?} {meetings:?}");
+            assert_eq!(got[0].meet, meet, "{anchor:?} {meetings:?}");
+            assert_eq!(got[0].sheets, on, "{anchor:?} {meetings:?}");
+        }
+    }
+}

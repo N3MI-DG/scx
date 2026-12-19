@@ -392,7 +392,9 @@ fn exact_cross(a: &Exact3, b: &Exact3) -> Exact3 {
 /// and the coincidence squared. Every distance is a place's difference over `|D|`, so it is
 /// compared with the coincidence as squares, both scaled by `D . D`.
 // perf: exact sums of products (a few short `Vec`s) per corner and crossing where the pin
-// rounds once; only the corners and crossings of the sheets named on a line are read.
+// rounds once; only the corners and crossings of the sheets named on a line are read. Each
+// sheet admitted to a line, and each meeting checked against each line before it (its sheets'
+// corners' places), is read exactly too.
 struct ExactLine {
     o: Point3,
     d: Exact3,
@@ -410,6 +412,77 @@ impl ExactLine {
             d,
             zone2: z.mul(&z),
         }
+    }
+
+    /// Whether the line lies in `plane` (its normal `N` as given, any length) within
+    /// coincidence over `reach`: its point within coincidence of the plane,
+    /// `((o - P) . N)^2 <= zone^2 (N . N)`, and its direction within the angle coincidence
+    /// over reach, `(N . D)^2 reach^2 <= zone^2 (N . N) (D . D)`. Exact, from the vectors as
+    /// given: a unit normal rounded misses a plane through a far point by its error times the
+    /// distance (a line at `2^40` along a diagonal floor read `2.1e-5` off it).
+    fn in_plane(&self, plane: OutwardPlane, reach: f64) -> bool {
+        let n = exact3(plane.outward);
+        let nn = exact_dot(&n, &n);
+        let off = exact_dot(&exact_offset(self.o, plane.point), &n);
+        let tilt = exact_dot(&n, &self.d);
+        let r = Expansion::of(reach);
+        off.mul(&off).sub(&self.zone2.mul(&nn)).sign() <= 0
+            && tilt
+                .mul(&tilt)
+                .mul(&r)
+                .mul(&r)
+                .sub(&self.zone2.mul(&nn).mul(&self.dd))
+                .sign()
+                <= 0
+    }
+
+    /// Whether the line through `o` along `d` (any length) is this line, over `reach`: its
+    /// direction within the angle coincidence over reach, `|d x D|^2 reach^2 <= zone^2 (d . d)
+    /// (D . D)`, and within coincidence of this line at both ends of the stretch from `o` to
+    /// the far ends of `corners` along it. With `s = d . d` and `T` a place `(c - o) . d` (the
+    /// least and greatest of the corners' and zero), the point there is `o + d T / s`, off this
+    /// line by `U / s` with `U = (o - p) s + d T`, so the test is
+    /// `|U x D|^2 <= zone^2 s^2 (D . D)`: exact, no point rebuilt and rounded (a far line
+    /// rebuilt from its unit read the identical line `1e-4` away from itself).
+    fn holds_line(
+        &self,
+        o: Point3,
+        d: Vec3,
+        corners: impl Iterator<Item = Point3>,
+        reach: f64,
+    ) -> bool {
+        let d = exact3(d);
+        let s = exact_dot(&d, &d);
+        let r = Expansion::of(reach);
+        let turn = exact_cross(&d, &self.d);
+        if exact_dot(&turn, &turn)
+            .mul(&r)
+            .mul(&r)
+            .sub(&self.zone2.mul(&s).mul(&self.dd))
+            .sign()
+            > 0
+        {
+            return false;
+        }
+        // The least and greatest place, zero among them.
+        let (mut lo, mut hi) = (Expansion::default(), Expansion::default());
+        for c in corners {
+            let t = exact_dot(&exact_offset(c, o), &d);
+            if exact_cmp(&t, &lo).is_lt() {
+                lo = t;
+            } else if exact_cmp(&t, &hi).is_gt() {
+                hi = t;
+            }
+        }
+        let from = exact_offset(o, self.o).map(|x| x.mul(&s));
+        let bound = self.zone2.mul(&s).mul(&s).mul(&self.dd);
+        [lo, hi].iter().all(|t| {
+            let [fx, fy, fz] = &from;
+            let [dx, dy, dz] = &d;
+            let u = [fx.add(&dx.mul(t)), fy.add(&dy.mul(t)), fz.add(&dz.mul(t))];
+            let c = exact_cross(&u, &self.d);
+            exact_dot(&c, &c).sub(&bound).sign() <= 0
+        })
     }
 
     /// The place of `p`: `(p - o) . D`.
@@ -480,25 +553,26 @@ impl ExactLine {
 
 /// The tolerances a joint line is read with: `zone`, the coincidence, for places; `sine`, the
 /// coincidence over the reach, for directions (the pin's zone tolerance and the sine of its
-/// angular tolerance).
+/// angular tolerance); `reach` itself, for the exact tests that compare `sine` as
+/// `zone / reach` squared.
 #[derive(Debug, Clone, Copy)]
 struct Tol {
     zone: f64,
     sine: f64,
+    reach: f64,
 }
 
-/// Sheet `index` read against the line through `point` along the unit `along`, its places read
-/// exactly on `line` (the same line, with its vector as given); `None` when the line does not
+/// Sheet `index` read against `line`, its places read exactly; `None` when the line does not
 /// lie in the sheet's plane, or the sheet has no area (its corners all on one line).
 fn read_sheet(
     s: &SheetOnPlane,
     index: usize,
-    (point, along, line): (Point3, Vec3, &ExactLine),
+    line: &ExactLine,
     tol: Tol,
 ) -> Result<Option<Reading>, BodyqError> {
-    let Tol { zone, sine } = tol;
+    let zone = tol.zone;
     let normal = unit3(s.plane.outward)?;
-    if normal.dot(along).abs() > sine || point.distance_along(s.plane.point, normal).abs() > zone {
+    if !line.in_plane(s.plane, tol.reach) {
         return Ok(None);
     }
     let count = s.corners.len();
@@ -815,6 +889,7 @@ pub fn joint_lines(
     let tol = Tol {
         zone,
         sine: zone / near.reach().mm(),
+        reach: near.reach().mm(),
     };
     // The meetings on one line, read together: the line (a point and its unit direction) and
     // the sheets of every meeting on it. A meeting joins a line found before when the two are
@@ -823,12 +898,13 @@ pub fn joint_lines(
     // another is largest at the ends of the stretch): two lines through one point at a small
     // angle drift apart along it, and each is read on its own.
     //
-    // Which line a meeting is on is read in doubles; where along it a sheet's edge lies is not:
-    // the line keeps its first meeting's point and vector, and every place along it is held
-    // exactly ([`Along`], [`ExactLine`]), so no point, near some sheets and far from others,
-    // loses a short joint, whichever meeting comes first, and moving the point along the line
-    // moves no end.
-    let mut lines: Vec<(Point3, Vec3, Vec3, Vec<usize>)> = Vec::new();
+    // Nothing here is read in doubles: whether a meeting is on a line is read exactly from the
+    // two points and vectors as given ([`ExactLine::holds_line`]), so the identical line always
+    // holds it and splitting one meeting into two changes no joint. The line keeps its first
+    // meeting's point and vector, and every place along it is held exactly ([`Along`],
+    // [`ExactLine`]), so no point, near some sheets and far from others, loses a short joint,
+    // whichever meeting comes first, and moving the point along the line moves no end.
+    let mut lines: Vec<(ExactLine, Vec3, Vec<usize>)> = Vec::new();
     for m in meetings {
         stop.check()?;
         let along = unit3(m.line.direction)?;
@@ -836,37 +912,33 @@ pub fn joint_lines(
         let mut named = m.sheets.clone();
         named.sort_unstable();
         named.dedup();
-        let (first, last) = named
-            .iter()
-            .filter_map(|i| sheets.get(*i))
-            .flat_map(|s| s.corners.iter())
-            .map(|c| c.distance_along(m.line.point, along))
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| {
-                (lo.min(t), hi.max(t))
-            });
         // The stretch checked for drift runs from the meeting's own point to the far ends of
         // its sheets (the pin's).
-        let (lo, hi) = (first.min(0.0), last.max(0.0));
-        let reach = [m.line.point + along * lo, m.line.point + along * hi];
-        let same = lines.iter_mut().find(|(p, d, _, _)| {
-            along.cross(*d).length() <= tol.sine
-                && reach.iter().all(|q| (*q - *p).cross(*d).length() <= zone)
+        let corners = named
+            .iter()
+            .filter_map(|i| sheets.get(*i))
+            .flat_map(|s| s.corners.iter().copied());
+        let same = lines.iter_mut().find(|(l, _, _)| {
+            l.holds_line(m.line.point, m.line.direction, corners.clone(), tol.reach)
         });
         match same {
-            Some((_, _, _, on)) => on.extend_from_slice(&named),
-            None => lines.push((m.line.point, along, m.line.direction, named)),
+            Some((_, _, on)) => on.extend_from_slice(&named),
+            None => lines.push((
+                ExactLine::new(m.line.point, m.line.direction, zone),
+                along,
+                named,
+            )),
         }
     }
     let mut out = Vec::new();
-    for (point, along, direction, mut candidates) in lines {
+    for (line, along, mut candidates) in lines {
         stop.check()?;
-        let line = ExactLine::new(point, direction, zone);
         candidates.sort_unstable();
         candidates.dedup();
         let mut read: Vec<(usize, Reading)> = Vec::new();
         for i in candidates {
             let Some(s) = sheets.get(i) else { continue };
-            if let Some(r) = read_sheet(s, i, (point, along, &line), tol)? {
+            if let Some(r) = read_sheet(s, i, &line, tol)? {
                 read.push((i, r));
             }
         }
