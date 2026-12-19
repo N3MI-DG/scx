@@ -547,3 +547,63 @@ fn a_noted_warning_is_taken_once_and_a_refused_route_drops_it() {
     assert_eq!(scratch.take_warnings(op), vec![gone(1), gone(3)]);
     assert!(scratch.take_warnings(op).is_empty(), "taken once");
 }
+
+/// Reading records face by face must keep the same least marks as following
+/// each edge's fins, including a face with inner loops and four fins on an edge.
+#[test]
+fn the_body_lists_agree_with_the_individual_edges() {
+    use scx_brep::op::{Marks, Warning, decided, deferred};
+
+    for kind in [Kind::Holed, Kind::Checker, Kind::Cylinder] {
+        let b = generate(kind, 3, 3)
+            .unwrap()
+            .draft
+            .finish(&doc())
+            .unwrap()
+            .0;
+        let mut d = b.edit();
+        let other = Basis::Sampled {
+            owed: Owed::PinRetry,
+        };
+        let mut marks = [DEFERRED, RIB, DECIDED, other, Basis::Measured]
+            .into_iter()
+            .cycle();
+        for f in b.faces() {
+            for u in d
+                .face_mut(f.id())
+                .unwrap()
+                .loops
+                .iter_mut()
+                .flat_map(|l| &mut l.uses)
+            {
+                u.bound = marks.next().map(rec);
+            }
+        }
+        for e in b.edges().step_by(2) {
+            d.edge_mut(e.id()).unwrap().accuracy = Some(rec(RIB));
+        }
+        let body = d.finish(&doc()).unwrap().0;
+        let mut samples = Vec::new();
+        let mut decisions = Vec::new();
+        let mut deferrals = Vec::new();
+        for edge in body.edges() {
+            let m = Marks::of_edge(edge);
+            let entity = Entity::Edge(edge.id());
+            if let Some(owed) = m.sampled {
+                samples.push(Warning {
+                    entity,
+                    kind: WarningKind::Sampled { owed },
+                });
+            }
+            if let Some(owed) = m.deferred {
+                deferrals.push((entity, owed));
+            }
+            if let Some(owed) = m.decided {
+                decisions.push((entity, owed));
+            }
+        }
+        assert_eq!(sampled_warnings(&body), samples);
+        assert_eq!(deferred(&body), deferrals);
+        assert_eq!(decided(&body), decisions);
+    }
+}
