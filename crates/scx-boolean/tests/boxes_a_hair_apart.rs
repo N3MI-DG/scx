@@ -386,3 +386,67 @@ fn a_tool_whose_top_lies_a_hair_under_the_blocks_cuts_an_open_pocket() {
         }
     }
 }
+
+/// The case lab's slab blocks (row `PF5872`): a unit block `a` and a block `b` 2 x 3 x 3 from
+/// (1e-5, -1, -1), so `b`'s face x = 1e-5 lies exactly the resolution from `a`'s face x = 0,
+/// the other faces of `a` inside `b`. The pair is one face to the coincidence, and with `b`
+/// first the intersection keeps `b`'s plane bounded by `a`'s edges, which lie the resolution
+/// off it to the last bit: the Prove arm's closed form now reads that gap exactly
+/// (`Expansion::exact_double`), so it is within the allowance in both modes, as the Sample
+/// arm's samples read it. Each union, intersection and `b` less `a`, in either order where
+/// the operation allows it, is Full-clean under Prove and Sample alike, the same body in
+/// both, within the resolution over the area of its truth: common 0.99999, union 18.00001,
+/// `b` less `a` 17.00001. (`a` less `b` is the slab itself, refused
+/// `ThinnerThanResolution`, the 1857 ruling's "at the zone" measure, as [`difference`].)
+/// solidcore (6b3886e7c2) builds each valid: common 1.0 (a first) and 0.99999, union
+/// 18.00001 and 18.0, `b` less `a` 17.00001, `a` less `b` empty.
+#[test]
+fn blocks_the_resolution_apart_check_alike_in_both_modes() {
+    use scx_brep::op::Proofs;
+    let doc = Document::default();
+    let zone = doc.resolution().zone().mm();
+    let blk = |o: [f64; 3], s: [f64; 3]| {
+        let f = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+        block(&f, s.map(Length::from_mm), &doc).unwrap().body
+    };
+    let (sa, ob, sb) = ([1.0; 3], [1e-5, -1.0, -1.0], [2.0, 3.0, 3.0]);
+    let (a, b) = (blk([0.0; 3], sa), blk(ob, sb));
+    let common = (1.0 - 1e-5) * 1.0 * 1.0;
+    let union = 18.0 + 1e-5;
+    let b_less_a = 18.0 - common;
+    let asks = [
+        ("a", "b", BooleanOp::Intersect, common, 6.0),
+        ("b", "a", BooleanOp::Intersect, common, 6.0),
+        ("a", "b", BooleanOp::Union, union, 42.0),
+        ("b", "a", BooleanOp::Union, union, 42.0),
+        ("b", "a", BooleanOp::Subtract, b_less_a, 46.0),
+    ];
+    for (x, y, op, want, area) in asks {
+        let tag = format!("{x} {op:?} {y}");
+        let (x, y) = if x == "a" { (&a, &b) } else { (&b, &a) };
+        let mut volumes = Vec::new();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done =
+                boolean(x, y, op, &mut cx).unwrap_or_else(|e| panic!("{tag} {proofs:?}: {e:?}"));
+            let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.list.is_empty(), "{tag} {proofs:?}: {:?}", found.list);
+            assert!(
+                found.undecided.is_empty(),
+                "{tag} {proofs:?}: {:?}",
+                found.undecided
+            );
+            let v = volume(&done.body);
+            assert!(
+                (v - want).abs() <= zone * area,
+                "{tag} {proofs:?}: {v} against {want}"
+            );
+            volumes.push(v);
+        }
+        assert_eq!(volumes[0], volumes[1], "{tag}: the modes build one body");
+    }
+    let (v, t) = box_less([0.0; 3], sa, ob, sb);
+    difference(&a, &b, v, t, "slab a less b");
+}
