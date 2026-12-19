@@ -345,8 +345,12 @@ const DIFFERS: [(&str, &str); 12] = [
 /// those tips: each `int_0.3^1.5 dx int_(13.3 - x)^13 max(12 - rho, 0) dy` = 0.000223980534 (the
 /// inner integral in closed form, midpoints in x, 2e5 steps). So #10 is 25490.949376675 - 2 x
 /// 0.000223980534 = 25490.948928714 and #13 21.6 more, 25512.548928714 (the case's body before
-/// the chamfers, 25534.148928714 by its own method, less one prism). The pin refuses both
-/// (status 1001); scx-blend `key_on_shoulder_chamfer`.
+/// the chamfers, 25534.148928714 by its own method, less one prism): the chamfer cut under
+/// ([`scx_blend::WallFoot::CutUnder`]). By default (row `PF5612`, Brett D69; t2's 1218zzAE
+/// (2)) the band is judged to reach the foot on the cone and the round into the walls has no
+/// construction there yet, so both refuse, as the pin does (status 1001); t2's Stop truths,
+/// keeping the tips, are the case's 25490.949376675 and 25512.549152695, listed here for the
+/// construction owed. scx-blend `key_on_shoulder_chamfer`.
 ///
 /// `4055-chamfer-bar-edge-over-joined-pin` #3 (row `PF5612`, Brett D69 12-18: by default a
 /// chamfer stops on the walls beside its edge carried on through the face). The pin r 8 stands
@@ -504,13 +508,13 @@ const TRUTHS: [(&str, usize, f64, f64); 39] = [
     (
         "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2",
         10,
-        25490.948928714,
+        25490.949376675,
         ACCURACY,
     ),
     (
         "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2",
         13,
-        25512.548928714,
+        25512.549152695,
         ACCURACY,
     ),
     (

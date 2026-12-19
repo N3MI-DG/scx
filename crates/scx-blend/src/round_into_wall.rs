@@ -132,48 +132,23 @@ pub(crate) struct WallColumn {
     /// How near an edge of the part without the walls is to a picked edge's middle to be that
     /// edge found again: the larger of the body's tolerance and a millionth of the size.
     tolerance: f64,
+    /// The face the walls stand on, and the feet of the run the column is built from: what a
+    /// judged contact ([`Reached`]) is matched against.
+    face: FaceId,
+    feet: Vec<EdgeId>,
 }
 
-/// Whether the face across `foot` from the flat face `face` is a wall [`blend_into_walls`]
-/// plans on `face` ([`wall_of`]): the walls an equal chamfer's band is judged against under
-/// [`WallFoot::Stop`] (row PF5612), so a judged chamfer always has its route. A foot on a face
-/// that is not a plane, or a wall not ruled along the face's normal (a cone's), is not.
-///
-/// Nor a foot whose run on `face` ends at a corner with another face a picked edge runs on (a
-/// pocket's rim chamfered all round, its floor the wall: the plan takes no run ending on a
-/// picked edge, and the walls' boxes of four sides would take the other sides' edges; row
-/// PF5612 leaves that case cut under, the pin's, until its construction is built).
-pub(crate) fn stands_on(body: &Brep, face: FaceId, foot: EdgeId, picked: &[EdgeId]) -> bool {
-    let Ok(plane) = scx_bodyq::outward_plane(body, face) else {
-        return false;
-    };
-    let Some(f) = body.face(face) else {
-        return false;
-    };
-    let uses: Vec<Vec<(EdgeId, bool)>> = f
-        .loops()
-        .map(|l| l.uses().map(|u| (u.edge().id(), false)).collect())
-        .collect();
-    for ahead in [false, true] {
-        let Some(g) = beside(&uses, foot, ahead) else {
-            continue;
-        };
-        let blended = faces_of(body, g)
-            .into_iter()
-            .filter(|&w| w != face)
-            .any(|w| picked.iter().any(|&p| faces_of(body, p).contains(&w)));
-        if !picked.contains(&g) && blended {
-            return false;
-        }
-    }
-    let others: Vec<FaceId> = faces_of(body, foot)
-        .into_iter()
-        .filter(|w| *w != face)
-        .collect();
-    let [w] = others.as_slice() else {
-        return false;
-    };
-    wall_of(body, *w, plane.outward).is_some()
+/// A wall's foot the band of a pick was judged to reach under [`WallFoot::Stop`] (row PF5612,
+/// t2's 1218zzAE (2)), carried from the judgement to the construction choice: the original
+/// pick, the face it rolls on (the reached side) and the foot (the edge of that face the band
+/// holds; its whole run is the contact's span, the column's box holds it). The construction
+/// is chosen for this contact; where no column is built on it, the contact has no
+/// construction and the judgement's refusal stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reached {
+    pub(crate) pick: EdgeId,
+    pub(crate) side: FaceId,
+    pub(crate) foot: EdgeId,
 }
 
 /// How face `w` stands on a face of outward normal `up`, where it is ruled along `up`: a plane
@@ -868,6 +843,8 @@ fn plan(
                     above: ABOVE * size,
                     box_corners,
                     tolerance,
+                    face: f,
+                    feet: chain.iter().map(|&(g, _)| g).collect(),
                 });
             }
         }
@@ -1171,11 +1148,11 @@ pub(crate) enum Route {
     /// The pin's own retry after the blend's refusal (the pin's `blend_into_walls`, #3466):
     /// each face made owes [`Owed::PinRetry`] (RD row of PF5313).
     PinRetry,
-    /// The route chosen from the judgement before any overflow is built: an equal chamfer
-    /// whose band holds a wall's foot under [`WallFoot::Stop`] (row PF5612, Brett D69). The
-    /// pin does not judge chords so; it builds them by its cliff overflow, which is
-    /// [`WallFoot::CutUnder`]'s.
-    Chosen,
+    /// The route chosen from the judgement before any overflow is built: a chamfer whose
+    /// band holds a wall's foot under [`WallFoot::Stop`] (row PF5612, Brett D69), for the
+    /// contact the judgement found ([`Reached`]). The pin does not judge chords so; it builds
+    /// them by its cliff overflow, which is [`WallFoot::CutUnder`]'s.
+    Chosen(Reached),
 }
 
 /// The convex blend `asks` (no turn rules; every section and size, each ask its own, row
@@ -1222,6 +1199,19 @@ pub(crate) fn blend_into_walls(
     let columns = plan(body, &picked, size, cx)?;
     if columns.is_empty() {
         return Ok(None);
+    }
+    // the construction for the judged contact: a column built on the reached side from a run
+    // holding the reached foot, for a pick on that side; else the contact has no construction
+    // (t2's 1218zzAE (2): never another route's cut under the foot)
+    if let Route::Chosen(r) = route {
+        let on_side = faces_of(body, r.pick).contains(&r.side);
+        if !on_side
+            || !columns
+                .iter()
+                .any(|c| c.face == r.side && c.feet.contains(&r.foot))
+        {
+            return Ok(None);
+        }
     }
     let mut mids = Vec::with_capacity(picked.len());
     for &e in &picked {

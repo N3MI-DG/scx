@@ -3417,12 +3417,12 @@ fn blend_uncut(
             // after): the round into the walls is its route, chosen by the judgement; where
             // that route builds nothing the judgement's refusal is the answer, never a later
             // route's cut under the foot
-            if wall_stopped(asks, &refused, opts) {
+            if let Some(reached) = wall_stopped(asks, &refused, opts) {
                 let made = crate::round_into_wall::blend_into_walls(
                     body,
                     asks,
                     opts,
-                    crate::round_into_wall::Route::Chosen,
+                    crate::round_into_wall::Route::Chosen(reached),
                     cx,
                 )?;
                 return made.ok_or(refused);
@@ -3499,19 +3499,30 @@ const fn into_wall_refusal(e: &InsertError) -> bool {
     )
 }
 
-/// Whether a blend's refusal `e` is the judgement of a chamfer's band holding a wall's foot
-/// under [`WallFoot::Stop`] ([`wall_judged`], row PF5612): an [`InsertError::IntoMaterial`] on
-/// an edge only chords (chamfers of any kind) are asked on, which the pin never judges so.
-fn wall_stopped(asks: &[BlendAsk], e: &InsertError, opts: &BlendOptions) -> bool {
-    let InsertError::IntoMaterial { edge, .. } = *e else {
-        return false;
+/// The contact a blend's refusal `e` judges, where it is the judgement of a chamfer's band
+/// holding a wall's foot under [`WallFoot::Stop`] ([`wall_judged`], row PF5612): an
+/// [`InsertError::IntoMaterial`] on an edge only chords (chamfers of any kind) are asked on,
+/// which the pin never judges so. The judgement's own pick, side and foot, read on the body
+/// asked (never rebuilt after a remapping; t2's 1218zzAE (2)).
+fn wall_stopped(
+    asks: &[BlendAsk],
+    e: &InsertError,
+    opts: &BlendOptions,
+) -> Option<crate::round_into_wall::Reached> {
+    let InsertError::IntoMaterial { edge, across, face } = *e else {
+        return None;
     };
-    opts.wall_foot == WallFoot::Stop
+    (opts.wall_foot == WallFoot::Stop
         && asks
             .iter()
             .filter(|a| a.edges.contains(&edge))
             .all(|a| a.section == scx_surface::blend::Section::Chord)
-        && asks.iter().any(|a| a.edges.contains(&edge))
+        && asks.iter().any(|a| a.edges.contains(&edge)))
+    .then_some(crate::round_into_wall::Reached {
+        pick: edge,
+        side: face,
+        foot: across,
+    })
 }
 
 /// Whether a blend's refusal `e` is one at a corner no kind builds, after which the pin tries
@@ -4844,7 +4855,9 @@ fn blend_turned(
         // pin's `note_fit_on_its_faces` names it, else as it is
         // (a chamfer's under [`WallFoot::Stop`] is no refusal of its size but the
         // judgement that routes it into the wall, row PF5612: kept as it is)
-        Err(e @ InsertError::IntoMaterial { .. }) if wall_stopped(asks, &e, opts) => Err(e),
+        Err(e @ InsertError::IntoMaterial { .. }) if wall_stopped(asks, &e, opts).is_some() => {
+            Err(e)
+        }
         Err(e @ InsertError::IntoMaterial { .. }) => {
             Err(match faces_fit(body, asks, cx, FitScope::All) {
                 Ok(Some(refused)) => refused,
@@ -10032,7 +10045,6 @@ fn into_material(
 ) -> Result<Option<Owed>, InsertError> {
     // a rail off its face from the start whose band runs over a wall's foot (row PF5527)
     let owed = off_into_material(body, plan, asks, wall_foot, budget, cx)?;
-    let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     // the pin's zero angular tolerance: the least angle the reading takes (its band is open
     // at zero); a smooth crossing is passed over before it is read
     let smooth = f64::MIN_POSITIVE;
@@ -10087,14 +10099,10 @@ fn into_material(
                 },
             },
         )?;
-        // a chamfer is judged only against a wall the round into the walls builds on (row
-        // PF5612): elsewhere (a cone's foot) the pin's cliff overflow stands
-        let chord = asks
-            .get(planned.ask())
-            .is_some_and(|a| a.section == scx_surface::blend::Section::Chord);
-        if joint == scx_bodyq::Convexity::Concave
-            && (!chord || crate::round_into_wall::stands_on(body, face, leave.edge(), &picked))
-        {
+        // the contact is judged by the geometry alone, whatever can be built on it (t2's
+        // 1218zzAE (2)): the construction is chosen for it after, and a contact with none
+        // refuses
+        if joint == scx_bodyq::Convexity::Concave {
             return Err(InsertError::IntoMaterial {
                 edge: r.edge(),
                 across: leave.edge(),
@@ -10133,7 +10141,6 @@ fn off_into_material(
 ) -> Result<Option<Owed>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let mut owed = None;
-    let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     for o in plan.overflows() {
         let Overflow::Off { chain, edge, face } = *o else {
             continue;
@@ -10180,10 +10187,8 @@ fn off_into_material(
             }
             let character = crate::plan::character(body, g.id(), size, budget, cx.stop)
                 .map_err(InsertError::Plan)?;
-            let chord = ask.section == scx_surface::blend::Section::Chord;
-            if character == crate::plan::Character::Sharp(Bend::Concave)
-                && (!chord || crate::round_into_wall::stands_on(body, face, g.id(), &picked))
-            {
+            // judged by the geometry alone, as [`into_material`]
+            if character == crate::plan::Character::Sharp(Bend::Concave) {
                 return Err(InsertError::IntoMaterial {
                     edge,
                     across: g.id(),
@@ -10202,13 +10207,16 @@ fn off_into_material(
 /// station), the ring between the edge's circle and the contact's.
 enum WallBand {
     /// Along a straight edge: its start, direction, the in direction on the face, its length
-    /// and the band's depth.
+    /// and the band's depth: a constant one, or a law's (`law`: its width along the edge from
+    /// the curve's first point `from` in direction `dir`), read as its greatest over the span
+    /// a wall's edge lies along (`keep_features::widest`, row PF5612).
     Strip {
         start: Point3,
         along: Vec3,
         into: Vec3,
         length: f64,
         back: f64,
+        law: Option<(crate::keep_features::LawWidth, Point3, Vec3)>,
         ends: [VertexId; 2],
     },
     /// About a rim: the axis's point and direction, the contact's and the edge's radii (either
@@ -10251,13 +10259,48 @@ impl WallBand {
             let [a, b] = w.into;
             // the section's setback on this face (row PF5612): a round's `r / tan(half the
             // wedge)`, an equal chamfer's distance, a two-distance or angle chamfer's own
-            // side; a size not constant along the edge (a law) is not read in closed form
+            // side; a law's its value's setback along the edge (the same on both faces: a
+            // radius over `tan(half the wedge)`, a chord width over `2 sin(half the wedge)`)
             let wedge = scx_num::fmath::acos(a.dot(b).clamp(-1.0, 1.0));
-            let Ok(at) = ask.size.at_wedge(edge, w.faces, wedge, ask.section) else {
-                return none();
-            };
-            let Some(&back) = at.setbacks.get(i) else {
-                return none();
+            let (back, law) = match &ask.size {
+                crate::Size::Law(l) => {
+                    let Some(e) = body.edge(edge) else {
+                        return none();
+                    };
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return none();
+                    };
+                    let (from, to) = (curve.point(interval.min()), curve.point(interval.max()));
+                    let d = to - from;
+                    let n = d.length();
+                    if !(n > 0.0) {
+                        return none();
+                    }
+                    let Some(width) = crate::keep_features::LawWidth::at_wedge(
+                        l,
+                        edge,
+                        e.ends(),
+                        curve,
+                        *interval,
+                        from,
+                        wedge,
+                    ) else {
+                        return none();
+                    };
+                    let Some(most) = width.greatest([0.0, n]) else {
+                        return none();
+                    };
+                    (most, Some((width, from, d / n)))
+                }
+                size => {
+                    let Ok(at) = size.at_wedge(edge, w.faces, wedge, ask.section) else {
+                        return none();
+                    };
+                    let Some(&back) = at.setbacks.get(i) else {
+                        return none();
+                    };
+                    (back, None)
+                }
             };
             if !(back > 0.0 && back.is_finite()) {
                 return none();
@@ -10268,6 +10311,7 @@ impl WallBand {
                 into,
                 length: (w.end - w.start).dot(w.along),
                 back,
+                law,
                 ends: w.vertices,
             })));
         }
@@ -10372,11 +10416,22 @@ impl WallBand {
                 into,
                 length,
                 back,
+                law,
                 ..
             } => {
                 if !straight {
                     return false;
                 }
+                // a law's depth: its greatest over the span along the asked edge the edge
+                // lies along (the band of that value holds the law's over the span)
+                let back = match law {
+                    Some((width, from, dir)) => {
+                        let s = |x: Point3| (x - from).dot(dir).clamp(0.0, length);
+                        let (a, b) = (s(p), s(q));
+                        width.greatest([a.min(b), a.max(b)]).unwrap_or(back)
+                    }
+                    None => back,
+                };
                 // the edge's ends in the band's frame: along the asked edge from its start,
                 // and in along the face from the edge
                 let seen = |x: Point3| ((x - start).dot(along), (x - start).dot(into));
@@ -10500,7 +10555,11 @@ fn wall_judged(ask: &BlendAsk, wall_foot: WallFoot) -> Option<f64> {
     use scx_surface::blend::Section;
     match (&ask.size, ask.section, wall_foot) {
         (crate::Size::Radius(r), Section::Circle, _) => Some(r.mm()),
-        (size, _, WallFoot::Stop) => Some(size.scale().mm()),
+        // a radius law's round, its band read by the law's own width along the edge (the
+        // pin's variable fillet refuses it too large: `fillet_variable`'s TooLarge)
+        (size @ crate::Size::Law(_), Section::Circle, _) | (size, _, WallFoot::Stop) => {
+            Some(size.scale().mm())
+        }
         _ => None,
     }
 }

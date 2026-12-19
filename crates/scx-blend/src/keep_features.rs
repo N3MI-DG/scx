@@ -805,7 +805,7 @@ enum Across {
 /// law's value times `per` ([`crate::size::law_at_wedge`]: a radius over `tan(a / 2)`, a chord
 /// width over `2 sin(a / 2)`), and the edge parameter is `t0 + s dt` at `s` along the band.
 #[derive(Clone, Copy)]
-struct LawWidth {
+pub(crate) struct LawWidth {
     law: scx_surface::blend::Law,
     t0: f64,
     dt: f64,
@@ -828,11 +828,6 @@ impl LawWidth {
         contact: &crate::trace::Contact,
         a: Point3,
     ) -> Option<Self> {
-        let Curve::Line(_) = curve else {
-            return None;
-        };
-        let (ta, tb) = (interval.min(), interval.max());
-        let law = l.on(edge, [ta, tb], ends).ok()?;
         let into = |foot: Point3| {
             let w = foot - a;
             let across = w - dir * w.dot(dir);
@@ -842,7 +837,31 @@ impl LawWidth {
         let feet = contact.station.feet();
         let (b0, b1) = (into(*feet.first()?)?, into(*feet.get(1)?)?);
         let wedge = scx_num::fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
-        let length = (curve.point(tb) - a).dot(dir);
+        // the band runs from `a` along `dir`
+        let length = (curve.point(interval.max()) - a).dot(dir);
+        if length.is_nan() || length <= 0.0 {
+            return None;
+        }
+        Self::at_wedge(l, edge, ends, curve, interval, a, wedge)
+    }
+
+    /// [`Self::of`] across a wedge of angle `wedge` (radians) the caller has read (the wall's
+    /// foot judgement, [`crate::insert`]'s `WallBand`, row PF5612).
+    pub(crate) fn at_wedge(
+        l: &crate::EdgeLaw,
+        edge: scx_brep::EdgeId,
+        ends: [scx_brep::VertexId; 2],
+        curve: &Curve,
+        interval: scx_num::extent1d::Extent1d,
+        a: Point3,
+        wedge: f64,
+    ) -> Option<Self> {
+        let Curve::Line(_) = curve else {
+            return None;
+        };
+        let (ta, tb) = (interval.min(), interval.max());
+        let law = l.on(edge, [ta, tb], ends).ok()?;
+        let length = (curve.point(tb) - a).length();
         if length.is_nan() || length <= 0.0 {
             return None;
         }
@@ -860,7 +879,7 @@ impl LawWidth {
 
     /// The greatest width over `along` (band measures), a bound from the law's certified
     /// range there; `None` where the range is not read.
-    fn greatest(&self, along: [f64; 2]) -> Option<f64> {
+    pub(crate) fn greatest(&self, along: [f64; 2]) -> Option<f64> {
         let [t0, t1] = along.map(|s| self.t0 + s * self.dt);
         let range = self.law.range(t0.min(t1), t0.max(t1))?;
         Some((range.lo * self.per).max(range.hi * self.per))

@@ -134,8 +134,8 @@
 20515-fillet-wall-back-round-r4-5-then-front-round-r6#6 refused - pin=refused blend_too_large
 20516-chamfer-bar-edge-where-it-joins-a-ball-d1#5 built truth pin=refused -
 20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#5 built - pin=built -
-20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#10 built sampled pin=refused owed=NurbsEdgeFoot
-20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#13 built sampled pin=refused owed=NurbsEdgeFoot
+20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#10 refused truth pin=refused blend_into_material
+20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#13 refused truth pin=refused blend_into_material
 20516-fillet-boss-foot-tangent-to-a-block-end-r1#5 built truth pin=built -
 20516-fillet-corner-of-a-plate-with-r-equal-to-its-thickness-r1-5#3 built truth pin=built -
 20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5#3 refused - pin=refused blend_corner_solve

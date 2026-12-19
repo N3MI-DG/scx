@@ -31,13 +31,13 @@
 )]
 use core::f64::consts::PI;
 
-use scx_blend::{Chamfer, Size};
+use scx_blend::{Chamfer, InsertError, Size};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_surface::blend::Section;
 
 use crate::sc::{
     blended, blended_cut_under, block, chamfer, chamfer_cut_under, cut, edge_at, extrude_xy, mm,
-    polygon, rel, round, round_cut_under, sound, union, vol,
+    polygon, refused, rel, round, round_cut_under, sound, union, vol,
 };
 
 /// WR-631's stepped bar, swept 20 along z.
@@ -100,13 +100,15 @@ fn the_stepped_bar_s_round_cut_under_takes_its_whole_corner() {
     assert!(rel(v, want) < 1e-9, "volume {v} against {want}");
 }
 
-/// The pocket's rim chamfered all round: cut under (the rig's d7 truth). Stopped on the floor
-/// carried on (19278.333, t2's 1218zz91 figure) is not built yet: the round into the walls
-/// takes no run ending on a picked edge, and its four sides' boxes would take each other's
-/// edges, so the chamfer is not judged into the floor there and is cut under in both settings
-/// (row PF5612's split, handed back for its own construction).
+/// The pocket's rim chamfered all round: cut under (the rig's d7 truth) as asked. Stopped on
+/// the floor carried on (19278.333, t2's 1218zz91 figure) is not built yet: the band is judged
+/// to reach the floor's foot on each side (t2's 1218zzAE (2): contact by the geometry alone),
+/// and the round into the walls plans no column there (no run ending on a picked edge; the
+/// four sides' boxes would take each other's edges), so the contact has no construction and
+/// the judgement's refusal is the answer, never the cut under (row PF5612's construction,
+/// handed back).
 #[test]
-fn a_pocket_s_rim_chamfer_past_its_floor_cuts_under_it() {
+fn a_pocket_s_rim_chamfer_cuts_under_as_asked_and_stopped_has_no_construction_yet() {
     let plate = cut(
         &block([0.0; 3], [60.0, 40.0, 10.0]),
         &block([15.0, 10.0, 5.0], [30.0, 20.0, 5.0]),
@@ -124,15 +126,15 @@ fn a_pocket_s_rim_chamfer_past_its_floor_cuts_under_it() {
         [45.0, 20.0, 10.0],
     ]
     .map(|p| edge_at(&plate, p));
-    for (what, got) in [
-        ("stop", chamfer(&plate, &rims, d)),
-        ("cut under", chamfer_cut_under(&plate, &rims, d)),
-    ] {
-        let got = got.unwrap_or_else(|err| panic!("{what}: {err:?}"));
-        sound(&format!("pocket rim {what}"), &got);
-        let v = vol(&got);
-        assert!(rel(v, under) < 1e-9, "{what}: volume {v} against {under}");
-    }
+    let e = refused(chamfer(&plate, &rims, d));
+    assert!(matches!(e, InsertError::IntoMaterial { .. }), "stop: {e:?}");
+    let got = chamfer_cut_under(&plate, &rims, d).unwrap_or_else(|err| panic!("{err:?}"));
+    sound("pocket rim cut under", &got);
+    let v = vol(&got);
+    assert!(
+        rel(v, under) < 1e-9,
+        "cut under: volume {v} against {under}"
+    );
 }
 
 /// The bar's face through `e` whose outward normal is `n`.
@@ -306,5 +308,95 @@ fn a_touching_wall_a_small_gap_and_a_boss_across_the_middle_reach_one_footprint(
                 "boss at z {z} {what}: volume {v} against {want}"
             );
         }
+    }
+}
+
+/// A radius law on the bar's edge, 3.5 at z 0 to 4.5 at z 20 (cross-section circles of the
+/// law's radius square to the edge): its band passes the step's 3 everywhere, so the riser's
+/// foot is in it all along. Stopped it keeps the lens under the riser at each section, cut
+/// under it takes each section's whole corner: `1700 - (1 - pi / 4) int r^2 dz` (1630.9697)
+/// and that plus `int lens(r) dz` (1631.9751), by Simpson's rule over the edge. Never less
+/// than the cut under figure: below it the round cuts into the riser.
+#[test]
+fn the_stepped_bar_s_radius_law_follows_the_setting() {
+    use scx_blend::EdgeLaw;
+    use scx_surface::blend::{LawRound, Measure};
+    let bar = stepped_bar();
+    let e = edge_at(&bar, [10.0, 5.0, 10.0]);
+    let from = crate::sc::vertex_at(&bar, [10.0, 5.0, 0.0]);
+    let r = |z: f64| 3.5 + z / 20.0;
+    let simpson = |f: &dyn Fn(f64) -> f64| {
+        let n = 2000;
+        let h = 20.0 / f64::from(n);
+        let mut s = f(0.0) + f(20.0);
+        for i in 1..n {
+            let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+            s += w * f(h * f64::from(i));
+        }
+        s * h / 3.0
+    };
+    let under = 1700.0 - (1.0 - PI / 4.0) * simpson(&|z| r(z) * r(z));
+    let stopped = under + simpson(&|z| kept_lens(r(z)));
+    assert!((under - 1630.9697).abs() < 1e-4, "{under}");
+    assert!((stopped - 1631.9751).abs() < 1e-4, "{stopped}");
+    let law = || {
+        Size::law(
+            EdgeLaw::new(
+                Measure::Radius,
+                LawRound::CrossSection,
+                &[mm(3.5), mm(4.5)],
+                from,
+            )
+            .unwrap(),
+        )
+    };
+    for (what, got, want) in [
+        ("stop", blended(&bar, &[e], law(), Section::Circle), stopped),
+        (
+            "cut under",
+            blended_cut_under(&bar, &[e], law(), Section::Circle),
+            under,
+        ),
+    ] {
+        let got = got.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        sound(&format!("bar radius law {what}"), &got);
+        let v = vol(&got);
+        assert!(rel(v, want) < 1e-6, "{what}: volume {v} against {want}");
+    }
+}
+
+/// The case `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7 (t2's 1218zzAE acceptance:
+/// both controls): the 40 x 40 x 6 plate less the 8 x 8 x 2 pocket about (20, 20) and the bore
+/// r 2.5 through its floor (z = 4), `9472 - 25 pi`; the bore's floor edge chamfered 2 takes
+/// the ring of the cone out to `R = 4.5`, `2 pi (R^3 / 6 - 3.125 R + 2.5^3 / 3)`. Cut under the
+/// pocket's sides it takes the whole ring (9353.666676715, the case's own); stopped on the
+/// sides carried down it keeps the ring past the half width 4 under them, `8 int_4^R (R - rho)
+/// rho acos(4 / rho) drho` = 1.099434423 (9354.766111138, the pin's figure).
+#[test]
+fn a_bore_s_chamfer_under_a_square_pocket_follows_the_setting() {
+    let plate = cut(
+        &cut(
+            &block([0.0; 3], [40.0, 40.0, 6.0]),
+            &block([16.0, 16.0, 4.0], [8.0, 8.0, 2.0]),
+        ),
+        &crate::sc::cylinder([20.0, 20.0, -1.0], [0.0, 0.0, 1.0], 2.5, 8.0),
+    );
+    let base = 9472.0 - 25.0 * PI;
+    assert!(rel(vol(&plate), base) < 1e-9, "plate {}", vol(&plate));
+    let big_r: f64 = 4.5;
+    let ring = 2.0 * PI * (big_r * big_r * big_r / 6.0 - 3.125 * big_r + 2.5 * 2.5 * 2.5 / 3.0);
+    let under = base - ring;
+    let stopped = under + 1.099_434_423;
+    assert!(rel(under, 9_353.666_676_715) < 1e-12, "{under}");
+    assert!(rel(stopped, 9_354.766_111_138) < 1e-11, "{stopped}");
+    let e = edge_at(&plate, [22.5, 20.0, 4.0]);
+    for (what, got, want) in [
+        ("stop", chamfer(&plate, &[e], 2.0), stopped),
+        ("cut under", chamfer_cut_under(&plate, &[e], 2.0), under),
+    ] {
+        let got = got.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        sound(&format!("bore under a pocket {what}"), &got);
+        let v = vol(&got);
+        assert!(rel(v, want) < 1e-9, "{what}: volume {v} against {want}");
     }
 }
