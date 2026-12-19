@@ -798,7 +798,7 @@ fn a_round_grown_short_of_its_supports_collapse_keeps_its_identity() {
 /// own offset (base + n d at every point). scx refuses it as a fold at the wall's rim, where
 /// the rim's parallel circle (radius 10 - d) reaches zero.
 #[test]
-#[ignore = "PF-ROW: scx refuses the round's offset past its support's collapse as a fold (pin #33861 keeps it)"]
+#[ignore = "PF5839: scx refuses the round's offset past its support's collapse as a fold (pin #33861 keeps it)"]
 fn a_rounds_offset_past_its_supports_collapse_is_its_parallel_surface() {
     let (s, whole, grow) = growing_round();
     for wall in [10.0, 10.5] {
