@@ -384,3 +384,31 @@ fn two_equal_balls_overlap_touch_or_stand_apart_by_their_centres_distance() {
     };
     assert!(gap.lower() <= 0.5 + 1e-9 && 0.5 - 1e-9 <= gap.upper());
 }
+
+/// Both caps of every tool are flush with the plate. Each pair of cuts takes
+/// complementary circular segments, one full disc between them.
+#[test]
+fn a_row_of_flush_cutters_straddles_the_plate_edge() {
+    let plate = cuboid([0.0; 3], [8.0, 32.0, 2.0]);
+    let cutters: Vec<_> = (0..8)
+        .map(|i| {
+            let x = if i % 2 == 0 { 0.5 } else { -0.5 };
+            rod(
+                [x, 2.0 + 4.0 * f64::from(i), 0.0],
+                [0.0, 0.0, 1.0],
+                1.0,
+                2.0,
+            )
+        })
+        .collect();
+    let refs: Vec<_> = cutters.iter().collect();
+    let (tools, _) = scx_brep::compound(&refs, &Document::default()).unwrap();
+    let cut = op(&plate, &tools, BooleanOp::Subtract);
+    near(volume(&cut), 512.0 - 8.0 * PI, 1e-9, "open bores");
+    assert_eq!(solid_regions(&cut), 1);
+    for (a, b) in [(&plate, &tools), (&tools, &plate)] {
+        let chips = op(a, b, BooleanOp::Intersect);
+        near(volume(&chips), 8.0 * PI, 1e-9, "segments");
+        assert_eq!(solid_regions(&chips), 8);
+    }
+}
