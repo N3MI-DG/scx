@@ -228,10 +228,21 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
                 },
             };
             if sha.as_deref().is_some_and(|s| s != parsed.pin_commit) {
-                return Err("--pin differs from the file's pin commit: refresh the file first".to_string());
+                return Err(
+                    "--pin differs from the file's pin commit: refresh the file first".to_string(),
+                );
             }
             let note = note.ok_or("add: --note TEXT")?;
-            let p = points::add(&source, &mut parsed, &name, &note, row.as_deref(), signature.as_deref(), mode, &values)?;
+            let p = points::add(
+                &source,
+                &mut parsed,
+                &name,
+                &note,
+                row.as_deref(),
+                signature.as_deref(),
+                mode,
+                &values,
+            )?;
             std::fs::write(file, parsed.to_text()).map_err(|e| format!("{file}: {e}"))?;
             println!("added {} (expect {})", p.name, p.expect.word());
             Ok(true)

@@ -48,7 +48,11 @@ pub fn pin_answer(source: &str, values: &Point) -> Result<Answer, String> {
 /// # Errors
 ///
 /// A point's values not fitting the case.
-pub fn refresh(source: &str, file: &PointFile, sha: &str) -> Result<(PointFile, Vec<String>), String> {
+pub fn refresh(
+    source: &str,
+    file: &PointFile,
+    sha: &str,
+) -> Result<(PointFile, Vec<String>), String> {
     let mut out = file.clone();
     out.pin_commit = sha.to_string();
     let mut lines = Vec::new();
@@ -57,7 +61,11 @@ pub fn refresh(source: &str, file: &PointFile, sha: &str) -> Result<(PointFile, 
         lines.push(format!(
             "{} {}",
             p.name,
-            if answer == p.pin { "unchanged" } else { "changed" }
+            if answer == p.pin {
+                "unchanged"
+            } else {
+                "changed"
+            }
         ));
         p.pin = answer;
     }
