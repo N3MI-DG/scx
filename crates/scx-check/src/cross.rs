@@ -5082,7 +5082,8 @@ impl Pair<'_> {
     /// point-in-face test at the middle; undecided gives no bound), every point of the piece
     /// is outside the face, its `sd_k` is minus its distance from the boundary, at most `-L`.
     ///
-    /// `L` per edge: for a line edge, the piece's hull points ([`Curve::hull_points`])
+    /// `L` per edge: for a line edge, the gap to the finite edge's box where it
+    /// suffices. Otherwise the piece's hull points ([`Curve::hull_points`])
     /// projected on a direction `w` across the line, toward the piece's middle, in outward
     /// interval arithmetic. Any `x` lies at least `(w.(x - o) - |w.d| |x - o| / |d|) / |w|`
     /// from the line through `o` along `d` (the part of `w` along the line is at most
@@ -6054,7 +6055,8 @@ fn boxes_lower(a: &[Ivl; 3], b: &[Ivl; 3]) -> f64 {
 
 /// A certified lower bound on the distance from every point of the piece `[s0, s1]` of `curve`
 /// (its box `bx`; its hull points, found once in `hull`) to the edge `b`, decided against
-/// `need`: for a line edge, the hull's distance from the line ([`line_apart`]); for a circle's
+/// `need`: for a line edge, the box gap or the hull's distance from the line
+/// ([`line_apart`]); for a circle's
 /// piece against a circular edge, the closed form's least distance from the edge's whole
 /// circle where it is the farther bound (row PF2921: a shank's section 1e-5 inside its hole's
 /// rim, whose pieces' boxes reach across the rim all along it); else [`edge_apart`].
@@ -6069,11 +6071,18 @@ fn piece_apart(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Halt> {
-    let h = hull.get_or_init(|| curve.hull_points(s0, s1));
+    let h = || hull.get_or_init(|| curve.hull_points(s0, s1)).as_ref();
     Ok(match (b.curve, curve) {
-        (Curve::Line(line), _) => h
-            .as_ref()
-            .map_or(0.0, |(pts, err)| line_apart(line, pts, *err)),
+        (Curve::Line(line), _) => {
+            // perf: the supporting line can run along the intersection
+            // past the end of the edge. Test the finite edge's box first.
+            let boxed = boxes_lower(bx, &b.bx);
+            if boxed > need {
+                boxed
+            } else {
+                h().map_or(0.0, |(pts, err)| line_apart(line, pts, *err))
+            }
+        }
         (Curve::Circle(cb), Curve::Circle(ca)) => {
             let boxed = boxes_lower(bx, &b.bx);
             match Extent1d::new(s0, s1) {
@@ -6081,7 +6090,7 @@ fn piece_apart(
                 _ => boxed,
             }
         }
-        _ => edge_apart(b, h.as_ref(), bx, need, budget, stop)?,
+        _ => edge_apart(b, h(), bx, need, budget, stop)?,
     })
 }
 
@@ -7524,6 +7533,56 @@ mod tests {
             boxes_lower(&x, &[b(1.0, 2.0), b(0.0, 1.0), b(0.0, 1.0)]),
             0.0
         );
+    }
+
+    /// Two adjacent planes of a block meet along the whole supporting line.
+    /// Past the shared edge, the line is clear of both faces.
+    #[test]
+    fn a_piece_past_a_shared_straight_edge_is_outside_its_faces() {
+        let draft = generate(Kind::Block, 0, 1).unwrap().draft;
+        let (body, _) = draft.finish(&Document::default()).unwrap();
+        let edge = body.edges().next().unwrap();
+        let mut fins = edge.fins();
+        let faces =
+            [fins.next().unwrap(), fins.next().unwrap()].map(|fin| body.face(fin.face).unwrap());
+        let allowed = 1e-5;
+        let pair = Pair {
+            body: &body,
+            faces,
+            bounds: faces.map(|face| bounds(face).unwrap()),
+            caps: faces.map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            runs: Vec::new(),
+            trims: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+            flat: [None, None],
+        };
+        let line = scx_curve::Line::through(edge.start().point(), edge.end().point()).unwrap();
+        let curve = Curve::Line(line);
+        let bound = |a, b| {
+            let item = Item::on(&curve, a, b);
+            let q = curve.enclose_over(a, b);
+            let m = curve.point(0.5 * (a + b));
+            pair.outside_plane(
+                &item,
+                (a, b),
+                m,
+                &[q.x, q.y, q.z],
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(bound(1.5, 2.).is_some_and(|v| v < -allowed));
+        assert!(bound(-1., -0.5).is_some_and(|v| v < -allowed));
+        assert_eq!(bound(1., 2.), None);
+        assert_eq!(bound(0.5, 2.), None);
     }
 
     /// Row PF1931: [`Pair::outside_plane`] on a cylinder's cap. A segment in the cap's plane
