@@ -4876,6 +4876,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Pin (ca90a33b45, its test `a_ring_that_touches_a_flat_face_stays_refused_when_it_moves`): refused, `OffsetRefusal::ReachUncertified`, the body as it was.
 - scx (PF4581): builds it at that volume, a solid, the band a second face on the hole's cylinder (the ring step's wall, `scx_local::replace::step`). Grown by 0.5 instead, the tube crosses the top on both sides of the circle and scx refuses (`TopologyChanges`), as the pin.
 - Evidence: scx-offset `offset_ring_reach::a_ring_that_touches_a_flat_face_shrunk_off_it_opens_the_hole_wall_between`.
+
+### `joint-lines-far-anchor-rounding`
+
+**The pin's midsurface `joint_lines` (`surface/mid_joint.rs` `piece` and the stretch coalescing in `joint_lines`) reads every cut as a distance from the meeting's line point and decides by rounding-sensitive arithmetic on those distances: a stretch is covered when the midpoint `(lo + hi) / 2` lies strictly inside an edge, and a stretch continues the last one when `p.lo <= last.hi + zone`. Far from the line point, where one float spacing exceeds the zone, a short corner between two representable cuts is lost (the midpoint rounds onto a cut) and two corners across a real gap become one (adding the zone rounds onto the next cut).**
+- Input (t2's review 1218zzBD): the x axis anchored at x = -2^36 (as `planes_meeting` returns it for the plane y = 0 given at (-2^36, 0, 0) and the floor z = 0), d = 2^-16 mm (one spacing at 2^36, past the 1e-5 zone). (a) A floor sheet x in [0, d], y in [0, 1] on z = 0 and a rib x in [0, d], z in [0, 1] on y = 0, one meeting. (b) Unit squares the same way, the line anchored at -2^52. (c) A floor x in [0, 3], y in [0, 1] and ribs on y = 0, z in [0, 1], x in [0, 1] and [1 + d, 3], all three in one meeting.
+- Truth: (a) one Corner [0, 1] from (0, 0, 0) to (d, 0, 0); (b) one Corner from (0, 0, 0) to (1, 0, 0); (c) two Corners, [0, 1] from 0 to 1 and [0, 2] from 1 + d to 3 (between 1 and 1 + d only the floor is on the line). The same sheets on the line anchored at the origin give exactly these in the pin.
+- Pin (ca90a33b45, `solidcore_ops::mid_joint::joint_lines` in a pin probe; the same expressions at `surface/mid_joint.rs:1165,1421` in 6ead6f50ca): (a) no joint line; (b) no joint line; (c) one Corner [0, 1, 2] from 0 to 3.
+- scx (PF4932, review fix): a new line is read from its point halfway along the stretch its sheets reach; after snapping, an edge or stretch inside a sheet covers `[lo, hi]` when `min <= lo && hi <= max`; a stretch continues the last only when it starts on the cut the last ended on. (a), (b), (c) as the truth, and the same with the sheets far along a line from their middle (2^36 along).
+- Row: none (scx right). Evidence: scx-bodyq `tests/mid_joint.rs` `a_short_corner_on_a_line_anchored_far_away_is_kept`, `two_ribs_a_spacing_apart_on_a_line_anchored_far_away_are_two_corners`, `far_along_a_line_from_its_sheets_middle_a_short_corner_and_a_gap_are_kept`.
 - Seen: pin ca90a33b45.
 
 ### `step-si-prefix-unknown-enum-is-one`

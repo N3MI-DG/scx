@@ -138981,3 +138981,17 @@ live through `offset_bound`.
   no poll counter; the stop-before-the-call cases are ported) and the cap cases (no caps).
 - sampled: none (no sampled site; both are closed-form readings). retries: none. slow-downs: none (new API; the
   matching of meetings to lines is the pin's quadratic). pin-shape: none. splits: none.
+- **Review fix (12-19, area-mid-joints-2, t2 1218zzBD).** `square` keeps the reach reading (the transverse miss
+  over the reach within coincidence); its limit is documented: over a reach no longer than the coincidence every pair
+  of planes is square. `joint_lines`: a new line is read from its point halfway along the stretch its sheets reach
+  (not the meeting's anchor); after snapping, an edge or stretch inside a sheet covers `[lo, hi]` when
+  `min <= lo && hi <= max` (not the midpoint strictly inside); a stretch continues the last only when it starts on the
+  cut the last ended on (not within the zone of it); sheet ids are deduplicated before the corner scan. The pin's
+  midpoint and zone-add are a pin bug (docs/12 `joint-lines-far-anchor-rounding`, pin-probed). `wall_steps`: the part
+  off the axis is `unit axis x across` read directly (normalising `across` first made the decision depend on its
+  axial part), `across` and the coincidence halved together past `f64::MAX / 2` and the length compared scaled, so
+  nothing overflows; a negative coincidence is refused (`NotPositive`, as `Near::new`), zero stays valid. Tests: t2's
+  three reproducers (anchor -2^36 reach 1, floor and two ribs reach 4, unit squares anchor -2^52), the two far-along
+  cases with the origin fix in place, the square limit, the h 0/10/20/100 table at pred/eq/succ of c, the
+  (MAX, MAX, c/2) oblique case and a 4c control, negative and zero coincidence. sampled: none. retries: none.
+  slow-downs: none (one sort and dedup of each meeting's ids). splits: none.
