@@ -138630,3 +138630,13 @@ On slice 1 (t2 1218zzA0: slice 1 held for its sense past a quarter turn; option 
   unchanged.
 - sampled: none. retries: none. splits: none. pin-shape: none. solidcore bugs: none. slow-downs: one projection
   and normalisation per cached reuse (not measured; negligible beside the walk).
+## PF4943 as built (12-19, area-loft-far-1)
+
+Pin #30288: a loop's area and centre are summed about its first point when it lies more than `FAR_LOOP` (100) times its length from its plane's origin (`about_start`), so a small section drawn far from its sketch origin pairs as it does near it. scx summed about the plane origin in both places the pin's `signed_area`/`centroid` feed: `loft::section::area_centroid` (winding, starts, circle breaks, middles) and `loft::pair::Loop::new` (the pairing frame, the pin's `Frame::new`). Both now take the point from `loft::pair::about_start` and sum the loop moved by it, then move the centre back; a nearer loop keeps its sums about the origin (the pin's ties).
+
+- `loft_sections::about_start -> scx_make::loft::pair::about_start` (whole; returns the point, callers move the loop).
+- `loft_sections::signed_area -> scx_make::loft::section::area_centroid` and `pair::Loop::new` (whole).
+- `loft_sections::centroid -> scx_make::loft::section::area_centroid` and `pair::Loop::new` (whole for the far rule).
+- `loft_sections::reach -> replaced by Piece::length / pair Seg::length` (pin-shape: the pin bounds a free piece by its control polygon; scx holds its true length. The threshold moves only for a loop between 100x its length and 100x its control polygon from the origin, where both sums are accurate).
+- Tests: `loft_far_section::a_small_section_far_from_its_origin_lofts_as_at_the_origin` (the pin's triangle-to-circle case through the whole loft at 1 m to 10 km: same six vertices within 1e-6, Full clean; on main 0.265 mm drift at 100 m), `section::tests::a_conic_loop_far_from_the_origin_keeps_its_area_and_centre` (the pin's conic far test).
+- retries: none. slow-downs: a far loop is copied once per area/centroid sum (pieces moved); near loops unchanged.

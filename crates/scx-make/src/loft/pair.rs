@@ -811,6 +811,26 @@ impl Seg {
     }
 }
 
+/// How many times its own length a loop must lie from its plane's origin before its area and
+/// centre are summed about its first point rather than the origin (the pin's `FAR_LOOP`,
+/// `sweep/loft_sections.rs`, #30288).
+const FAR_LOOP: f64 = 100.0;
+
+/// The point a loop's area and centre are summed about, the loop moved so that it is the
+/// origin (the pin's `about_start`): its first point `first` when that lies more than
+/// [`FAR_LOOP`] times the loop's `length` from the origin, else the origin itself. About the
+/// origin a loop far from it for its size sums terms of the distance squared (and cubed), whose
+/// rounding swamps its area and moves its centre, the point a circle's breaks are read from and
+/// the frame the sections are paired in. A nearer loop keeps its sums about the origin, and so
+/// the ties they decide between equally good pairings.
+pub(super) fn about_start(first: Vec2, length: f64) -> Vec2 {
+    if first.length() <= FAR_LOOP * length {
+        Vec2::ZERO
+    } else {
+        first
+    }
+}
+
 /// A checked section: its segments at its centroid and unit area, with each one's given
 /// start, and its signed area as given.
 struct Loop {
@@ -877,15 +897,24 @@ impl Loop {
                 }
             }
         }
-        let area: f64 = segs.iter().map(Seg::area).sum();
+        // Summed about the first point when the loop lies far from the origin for its size.
+        let length: f64 = segs.iter().map(Seg::length).sum();
+        let o = about_start(given.first().map_or(Vec2::ZERO, |s| vec(s.start())), length);
+        let moved: Option<Vec<Seg>> =
+            (o != Vec2::ZERO).then(|| segs.iter().map(|s| s.normalized(o, 1.0)).collect());
+        let about: &[Seg] = match &moved {
+            Some(m) => m,
+            None => &segs,
+        };
+        let area: f64 = about.iter().map(Seg::area).sum();
         if !(area.is_finite() && area != 0.0) {
             return Err(PairError::Refused(PairRefusal::NoArea { section }));
         }
-        let (mx, my) = segs
+        let (mx, my) = about
             .iter()
             .map(Seg::moments)
             .fold((0.0, 0.0), |(x, y), (dx, dy)| (x + dx, y + dy));
-        let centre = Vec2::new(mx / area, my / area);
+        let centre = o + Vec2::new(mx / area, my / area);
         let scale = area.abs().sqrt();
         let starts = given
             .iter()
