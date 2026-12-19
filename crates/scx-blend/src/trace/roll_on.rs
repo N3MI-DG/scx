@@ -627,6 +627,20 @@ fn march_piece(
     };
     let (edge_curve, edge_t) = curve_of(body, e)?;
     let kept_end = pick(&run.ends(), keep).get(at.end).copied();
+    // row PF5695: a run whose march ended where its led rail left its face (row PF5212: a
+    // chamfer held from the edge, run on a smooth neighbour and measured over the edge's face,
+    // has no section past that exit) cut its kept rail there too: that rail's own end was never
+    // read. The piece carries it on, as a chained piece cut at its led exit carries its kept
+    // rail on to the next ([`chained`]); read as the rail's end it was a cap at the cut.
+    let cut = matches!(size, Size::Chords(_))
+        && pick(run.blend().supports(), swap)
+            .lead()
+            .is_some_and(|l| l.past.is_none())
+        && matches!(
+            (kept_end, pick(&run.ends(), swap).get(at.end)),
+            (Some(TraceEnd::RunsOut { t }), Some(TraceEnd::Boundary { bracket }))
+                if t == bracket[1]
+        );
     let limit = match at.to {
         // the run's rail on the shared face runs on to the join: the ball crosses there whole,
         // and the piece runs to the run's end, the join's section (row PF1001: at a turned joint
@@ -663,7 +677,7 @@ fn march_piece(
         // the plane all the way to its reach stops short: the piece runs to the edge's end.
         // A plane or rail not read builds no piece (row PF5347): the edge's end is not a
         // fallback for a cap that was never read.
-        Toward::End if matches!(kept_end, Some(TraceEnd::RunsOut { .. })) => {
+        Toward::End if !cut && matches!(kept_end, Some(TraceEnd::RunsOut { .. })) => {
             let edge_end = edge_t.get(at.end).copied();
             match (kept_end, edge_end) {
                 (Some(TraceEnd::RunsOut { t: reach }), Some(t_v)) => {
@@ -678,8 +692,11 @@ fn march_piece(
         }
         // a free end (row PF953): the run's rail on the kept face left it; the piece runs on
         // to the run's own limit there, until both rails leave their faces as the run's did,
-        // for the end faces round the vertex to cut
-        Toward::End if matches!(kept_end, Some(TraceEnd::Boundary { .. })) => {
+        // for the end faces round the vertex to cut. Row PF5695: from a run cut at its led
+        // exit too, whose kept rail is the piece's to read: the piece is whole only where both
+        // rails leave their faces, as from a run whose kept rail left (a kept rail that stays
+        // on is not yet read to the End's plane: no piece, as before)
+        Toward::End if cut || matches!(kept_end, Some(TraceEnd::Boundary { .. })) => {
             let dir = if at.end == 1 { 1.0 } else { -1.0 };
             match at.beyond {
                 Some((length, _)) => Some(at.t + dir * length),
@@ -688,7 +705,8 @@ fn march_piece(
         }
         _ => None,
     };
-    let free = at.to == Toward::End && matches!(kept_end, Some(TraceEnd::Boundary { .. }));
+    let free =
+        at.to == Toward::End && (cut || matches!(kept_end, Some(TraceEnd::Boundary { .. })));
     let Some(limit) = limit else {
         return Ok(None);
     };
