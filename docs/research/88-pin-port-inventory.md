@@ -139781,6 +139781,72 @@ vertex where its round ends.
   only guide). retries: none. slow-downs: none (new code no op calls yet).
 - pin-shape: the GJK search and the Newton foot are the pin's.
 
+## PF5792 slice 2 as built (12-19, area-form-shell-slow-2): the creases met on the implicit offsets before any fit
+
+SolidCraft's form box (six bicubic patches, 12 creased edges; row `PF5794`, docs/12
+`form-box-shell-loop-gap`) shelled in took 25 s at 0.25 in and 380-450 s at 0.5 in before
+refusing `Join { Crease }`: every face's net was fitted over its whole margin box first, then
+the crease was met and refused. The pin decides a loop's gap on `create_offset_surface`'s
+implicit offsets (`offset_executive/step_gaps.rs` `close_loop_gaps`/`close_loop_gap`) before
+`replace_implicit_offsets` (p2.rs) fits anything. scx now takes the same order:
+
+1. `meets::meet_surface`: a net base on the Defined route (the revolved test first, which
+   stays exact) returns `Meet::Ask` with the implicit offset (`surface::implicit`, slice 1's
+   `Offset::implicit`) in place of a fitted net. PF3139's check that the offset exists past
+   the face (`Offset::defined_over`, the fit's `defined_past` made alone) runs first, over the
+   whole margin box as before, so an offset whose continuation turns back is still refused
+   `ContinuationUndefined`, not at a crease met on it (SolidCraft's form-offset fold cases,
+   sc-calls `offsets/shell-3ca5df7a03ae`, `-a922625cc3a8`, `-b24b12a324a9`, and the moved form,
+   row PF3365).
+2. `join::replaced_on_nets`: the creases met at stations (moves agreeing at one end or
+   neither) are met on the implicit offsets (`stations::Pass::Early`) before any fit; a crease
+   that does not settle refuses there. Left to the pass after the fits: the edges
+   `smooth::carried_candidates` names (the superset of what `moved_edges` may carry: lines,
+   circles, splines whose moves agree, and `PF2212`'s near-tangent splines) and the creases
+   touching at their ends (`carried_end_images` may move those ends).
+3. Each net is fitted once (`meets::Ask::fit`, `surface::fitted`) over the box it was asked
+   over, the face's box grown by its margins, as before. A first cut fitted it only as far as
+   the met creases reach (nine points of each read on the implicit offset); review 1218zzFK
+   held that: nine readings do not bound a crease between them, nor a later corner on a side
+   not met (a cubic crease `v = 1 + 0.1 t (0.1 - t) (1 - t)` left a station 2.4e-4 mm off the
+   shrunk net, 47.5 times the aim). Shrinking the box goes to PF5793, which needs an enclosure
+   of the curves kept and the later corners.
+4. `moved_edges`, the separators, the carried ends and the coincident chords then run as
+   before, and `stations::Pass::After` reads every crease not given, on the nets.
+
+Release, one machine, the op's own time, one call per process (pin a04dce878a probe of
+`solidcore_ops::offset::shell` on scx's STEP of the same body):
+
+| wall (in) | scx before | scx after | pin |
+|---|---|---|---|
+| 0.125 Sample | builds V 457.444980, 3.8 s | builds V 457.44498009682, Solid, 3.1-3.7 s (whole box, after review: 2.7 s on a faster machine) | `LoopGapUncertified` 0.35 s |
+| 0.125 Prove | builds, 16.3 s | builds V 457.44497082542, 12.1-14.1 s (whole box, after review: 10.4 s on a faster machine) | as above |
+| 0.25 | `Crease` 25-27 s (Prove 897 s) | `Join { edge 0, Crease }` 0.28 s (Prove 0.33 s) | `LoopGapUncertified` 4.49 s |
+| 0.5 | `Crease` 379-447 s | `Crease` 0.25 s (Prove 0.41 s) | `LoopGapUncertified` 6.88 s |
+| 1 | `ContinuationUndefined` 0.2 s | `ContinuationUndefined` 0.2 s (as before) | `LoopGapUncertified` 9.43 s |
+| 2 | `WallTooThin` 0.3-0.7 s | `WallTooThin` room 1.598375 (Fold) 0.57 s | `WallFolds` largest 1.598375, 0.16 s |
+| 12 | `WallTooThin` | `WallTooThin` 0.41 s | `WallFolds` 0.13 s |
+
+PF5793 (the 0.125 Prove time) is not met here: with each net fitted over its whole margin box
+(review 1218zzFK) the 0.125 shell fits what it fitted before; the time left is PF5793's.
+
+Behaviour changes: none outside the form box's 0.25-0.5 in walls (refused at the same crease,
+sooner). A first cut without the continuation check up front refused wall 1, the moved form and
+three SolidCraft fold cases at a crease where they were `ContinuationUndefined`; a second cut
+met every crease before the fits and refused the G2 corner shells, whose creases touch at the
+ends of near-tangent carries (row `PF2212`).
+
+Tests: scx-offset `form_box_shell` (data `form_box.scx.txt`): `an_eighth_in_builds`,
+`a_quarter_and_a_half_in_are_refused_at_the_crease_before_any_fit`,
+`two_in_is_refused_at_the_pins_fold_room`; unit `meets::tests::a_form_box_refused_at_a_crease_fits_no_net_and_one_that_builds_fits_each_face_once`
+(a test-only count of the asked fits: 0 at 0.25 and 0.5, 6 at 0.125). Removed: none.
+
+retries: none. sampled: no new site (the meets owe `CreaseStations` as before; the implicit
+offset is exact). slow-downs: one more `creases` pass over the edges (each edge read in one of
+the two); `carried_candidates` reads two normals per station per spline edge;
+the PF3139 check
+runs over the margin box before the meets and again over the fit box in the fit. pin-shape: none.
+forgone: the fit box grown only to the met creases (review 1218zzFK). splits: PF5793 (shrinking the fit box, with an enclosure of the curves kept and the later corners).
 ## PF5748 as built (12-19, area-mixed-lift-1): the stepped block's tangent chain rolls over
 
 SolidCraft's `small_fillet_arc_midpoint_on_a_large_stepped_block_is_accepted_for_fillet_and_chamfer`: a round of 0.3 over the tangent chain on the step's side face (the top line, the concave arc of the round 2 and the chamfer line). The top line and the arc meet tangent where the top face narrows to nothing: a Mixed corner of rounds, which the pin's session never builds (`MIXED_ROUNDS_NOT_BUILT`); it notes the vertex a Roll-over cusp and builds the chain in two passes (solidcore-ops `roll_over`, #22151), the app's fixes on (`fillet_trace_reaches_rails` lets the top line's round run out at the narrowing; without them the pin refuses, `NoRoom`). scx has the same route (row PF22, `rollover/cusp.rs`); no second route through `mixed::corner` (the RailsCross refusal stays).
