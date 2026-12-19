@@ -1517,6 +1517,44 @@ impl Blend {
         })
     }
 
+    /// The step `h` from the knot `k` (of either sign along the spine) cut where either
+    /// rail's first-order prediction ([`RailKnot::ahead`]) leaves its support's extended
+    /// domain, as the pin clips a fillet trace's step to the domains it traces over
+    /// (`SmFilletSolver::StepSolve`, `Extent2d::ClipLine`). `0` where a rail stands on or
+    /// past that domain's boundary and the step leaves it: the pin's boundary hit, which ends
+    /// the trace there (row PF5642). Only the supports `which` says are clipped.
+    ///
+    /// The extended domain is the whole support's, grown by [`SURFACE_EXTENSION`] of its
+    /// size at each corner: the pin grows its base surface's natural domain
+    /// (`SetupOffsetExtension` on `natural_uv_domain_if_built`), the face's whole surface.
+    /// A piece the march cut at a knot line ([`Blend::piece`]) is part of that surface,
+    /// often a sliver of it between two close knots, and its own domain grown by half its
+    /// size is no domain the pin traces over: hell.sc F21's round of edge 134 has its rail
+    /// on the F20 chamfer's net (u over 13.93..15.716) leave its face at 15.5297 on the
+    /// piece over 15.700..15.716, whose own box ends 0.008 past the face, where the pin's
+    /// ends 0.89 past it (row PF5642).
+    ///
+    /// The clip also names the bound that cut the step last ([`ExtensionLimit`]), as the pin
+    /// keeps the surface index and the iso side its clipped step lands on: support 0's axes
+    /// first, then support 1's, each `u` then `v`, each cutting what the one before left.
+    #[must_use]
+    pub fn clip_to_extension(&self, k: &RailKnot, h: f64, which: [bool; 2]) -> ExtensionClip {
+        let at = k.near().uv.map(|p| [p.x, p.y]);
+        let ahead = k.ahead(h).map(|q| [q.x, q.y]);
+        clip_to_domains(self.trace_domains(), at, ahead, h, which)
+    }
+
+    /// Each support's extended domain, `[u, v]` each `[lo, hi]` ([`Blend::clip_to_extension`]):
+    /// the whole support's (before any cut at a knot line), grown as the pin grows its base
+    /// surface's natural domain ([`extended`]).
+    fn trace_domains(&self) -> [[[f64; 2]; 2]; 2] {
+        self.uncut
+            .as_deref()
+            .map_or(&self.supports, |u| &u.supports)
+            .each_ref()
+            .map(|s| extended(s.surface()))
+    }
+
     /// The proved station of the knot `k`: its own, or for a knot solved by Newton alone
     /// ([`Blend::rail_knot_sampled_from`]) [`Blend::station_from`] from the same seed, so the
     /// same values, bit for bit, the proof added.
@@ -2073,3 +2111,130 @@ pub use lune::{CapCircle, GreatArc, LuneClip, LuneClipError, LuneSide, ValleyLun
 
 #[cfg(test)]
 mod tests;
+
+/// The pin's `surface_extension_factor` (upstream's default, `SmFilletSolver`): the share of
+/// a support's domain size by which the fillet trace's domain is grown at each corner.
+pub const SURFACE_EXTENSION: f64 = 0.5;
+
+/// `s`'s extended domain along each axis, `[lo, hi]` ([`Blend::clip_to_extension`]): its own
+/// domain grown at each corner by [`SURFACE_EXTENSION`] of its size, infinite where a
+/// direction holds every value. At a corner where a side of constant `u` collapses only `v`
+/// grows; where only a side of constant `v` collapses only `u` grows (the pin's corner
+/// `IsSingularity` test).
+fn extended(s: &Surface) -> [[f64; 2]; 2] {
+    use scx_num::domain::ParamDomain;
+    use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
+    let d = s.domain();
+    let corner = |u_side, v_side| {
+        let (cu, cv) = (s.collapsed_side(u_side), s.collapsed_side(v_side));
+        (!cu, !cv || cu)
+    };
+    let (lo, hi) = (corner(UMin, VMin), corner(UMax, VMax));
+    let axis = |p: ParamDomain, grow_lo: bool, grow_hi: bool| match p {
+        ParamDomain::Bounded(e) => {
+            let by = SURFACE_EXTENSION * e.length();
+            [
+                if grow_lo { e.min() - by } else { e.min() },
+                if grow_hi { e.max() + by } else { e.max() },
+            ]
+        }
+        ParamDomain::AtLeast { from, .. } => [
+            if grow_lo { f64::NEG_INFINITY } else { from },
+            f64::INFINITY,
+        ],
+        ParamDomain::AtMost { to, .. } => {
+            [f64::NEG_INFINITY, if grow_hi { f64::INFINITY } else { to }]
+        }
+        ParamDomain::Periodic { .. } | ParamDomain::Unbounded => [f64::NEG_INFINITY, f64::INFINITY],
+    };
+    [axis(d.u, lo.0, hi.0), axis(d.v, lo.1, hi.1)]
+}
+
+/// A step cut at a support's extended domain ([`Blend::clip_to_extension`]): the step left,
+/// of the asked one's sign or `0`, and the bound that cut it last, `None` when whole.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExtensionClip {
+    /// The step left.
+    pub h: f64,
+    /// The bound that cut it last.
+    pub limit: Option<ExtensionLimit>,
+}
+
+/// The bound of a support's extended domain that cut a step ([`ExtensionClip`]): the
+/// support's index, its axis (`0` for `u`, `1` for `v`) and whether its upper bound, as the
+/// pin's clipped step keeps the surface index and the iso side it lands on (`StepSolve`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtensionLimit {
+    /// The support, `0` or `1`.
+    pub support: usize,
+    /// The axis, `0` for `u`, `1` for `v`.
+    pub axis: usize,
+    /// Whether the upper bound.
+    pub upper: bool,
+}
+
+/// [`Blend::clip_to_extension`] on the extended domains `domains`: the step `h` from the
+/// feet `at`, whose first-order predictions over the whole step are `ahead`, cut on each
+/// support `which` names, `u` then `v`, each axis cutting what the one before left (the pin's
+/// `StepSolve` clips by its first domain, then the shortened step by its second).
+fn clip_to_domains(
+    domains: [[[f64; 2]; 2]; 2],
+    at: [[f64; 2]; 2],
+    ahead: [[f64; 2]; 2],
+    h: f64,
+    which: [bool; 2],
+) -> ExtensionClip {
+    let mut clip = ExtensionClip { h, limit: None };
+    for (support, (((axes, p), q), w)) in domains
+        .into_iter()
+        .zip(at)
+        .zip(ahead)
+        .zip(which)
+        .enumerate()
+    {
+        if !w {
+            continue;
+        }
+        for (axis, ((bounds, a), b)) in axes.into_iter().zip(p).zip(q).enumerate() {
+            // the rate along the spine: the prediction over the whole step, scaled to the
+            // step left
+            let rate = if h == 0.0 { 0.0 } else { (b - a) / h };
+            if let Some((r, upper)) = clip_axis(bounds, a, rate, clip.h) {
+                let limit = ExtensionLimit {
+                    support,
+                    axis,
+                    upper,
+                };
+                clip = ExtensionClip {
+                    h: r,
+                    limit: Some(limit),
+                };
+            }
+        }
+    }
+    clip
+}
+
+/// The pin's `Extent2d::clip_line` on one axis of an extended domain: the step `r` (of
+/// either sign) from `p` along the rate `dp`, cut where `p + r dp` leaves `[lo, hi]`, with
+/// whether at `hi`; `None` when the step is whole.
+///
+/// In the order the pin's `clip_line` checks: a step moving strictly outward from on or past
+/// a bound is nothing (`0`, the boundary hit); a stationary axis is left alone; a step
+/// leading in (from inside, or from past one bound back inward) is cut where it meets the
+/// opposite bound, so one that crosses the whole domain stops at its far side; a step back
+/// inward that stays past its bound keeps its length (row PF5642, t2 zzDC).
+fn clip_axis([lo, hi]: [f64; 2], p: f64, dp: f64, r: f64) -> Option<(f64, bool)> {
+    let end = p + r * dp;
+    if p >= hi && end > p {
+        Some((0.0, true))
+    } else if p <= lo && end < p {
+        Some((0.0, false))
+    } else if p < hi && end > hi {
+        Some((r * (hi - p) / (end - p), true))
+    } else if p > lo && end < lo {
+        Some((r * (lo - p) / (end - p), false))
+    } else {
+        None
+    }
+}

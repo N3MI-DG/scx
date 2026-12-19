@@ -287,11 +287,15 @@ fn a_bent_flange_thickens_round_its_bend() {
     // Each flat end's three rim walls lie in one plane: one end face each (ruled 12-14,
     // "thicken rim walls, final"; the pin builds one wall per edge use, 14/28/16).
     assert_eq!(counts(&made), [10, 24, 16]);
-    // Inside the bend by more than its radius: the bend collapses.
-    assert!(matches!(
-        thick(&bent, toward([-5.0, 4.0, 1.5], 3.0)),
-        Err(OffsetError::Faces(_))
-    ));
+    // Inside the bend by more than its radius: the bend collapses, the floor's and the wall's
+    // offsets meet behind it (row `PF5727`): the two 3 wide strips less the unit square they
+    // share, and the quarter disc of radius 2.
+    let past = held(
+        &bent,
+        toward([-5.0, 4.0, 1.5], 3.0),
+        8.0 * (60.0 - 1.0 + PI),
+    );
+    assert_eq!(counts(&past), [9, 21, 14]);
 }
 
 /// The open box: a 10 x 10 floor and four 10 x 10 walls.

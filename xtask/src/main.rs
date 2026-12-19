@@ -178,6 +178,10 @@ enum Role {
     Testkit,
     /// Benchmarks against the pin: criterion and gungraun as dev-dependencies, never published.
     Bench,
+    /// The case lab (PF5698): scripted cases, the runner, sweeps and viewers. May depend on
+    /// any library and on the `[lab-external]` crates as normal dependencies, and on a test
+    /// kit for its tests; nothing depends on it; never published.
+    Lab,
     Tool,
 }
 
@@ -214,6 +218,9 @@ struct Layers {
     /// `[tool-external]`: crates outside the workspace a tool crate alone may use, as a normal
     /// dependency (the source parser of `cargo xtask api`).
     tool_external: Vec<String>,
+    /// `[lab-external]`: crates outside the workspace a lab crate alone may use, as a normal
+    /// dependency (the case scripts' interpreter).
+    lab_external: Vec<String>,
     /// `[family]`: the feature-family libraries (07 "Feature crates", research 89). Each is
     /// also listed in the library order; none may depend on another in this list.
     family: Vec<String>,
@@ -268,6 +275,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
     let mut bench_external = Vec::new();
     let mut difftest_external = Vec::new();
     let mut tool_external = Vec::new();
+    let mut lab_external = Vec::new();
     let mut family: Vec<String> = Vec::new();
     let mut base: Vec<String> = Vec::new();
     let mut libs = 0;
@@ -288,8 +296,10 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
             "difftest" => Role::Difftest,
             "testkit" => Role::Testkit,
             "bench" => Role::Bench,
+            "lab" => Role::Lab,
             "tool" => Role::Tool,
-            "external" | "bench-external" | "difftest-external" | "tool-external" => {
+            "external" | "bench-external" | "difftest-external" | "tool-external"
+            | "lab-external" => {
                 if PINNED.contains(&line) {
                     return Err(format!(
                         "layers.txt: [{section}] may not name {line} \
@@ -300,6 +310,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
                     "external" => external.push(line.to_string()),
                     "bench-external" => bench_external.push(line.to_string()),
                     "tool-external" => tool_external.push(line.to_string()),
+                    "lab-external" => lab_external.push(line.to_string()),
                     _ => difftest_external.push(line.to_string()),
                 }
                 continue;
@@ -331,6 +342,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
         bench_external,
         difftest_external,
         tool_external,
+        lab_external,
         family,
         base,
     })
@@ -585,13 +597,13 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
             let _ = writeln!(errors, "{name} is not listed in layers.txt");
             continue;
         };
-        if matches!(role, Role::Testkit | Role::Bench)
+        if matches!(role, Role::Testkit | Role::Bench | Role::Lab)
             && manifest.publish.as_deref() != Some("false")
         {
-            let what = if role == Role::Testkit {
-                "a test kit"
-            } else {
-                "a bench crate"
+            let what = match role {
+                Role::Testkit => "a test kit",
+                Role::Lab => "a lab crate",
+                _ => "a bench crate",
             };
             let _ = writeln!(
                 errors,
@@ -624,10 +636,16 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
             let ok = if names.contains(&dep.as_str()) {
                 match (role, role_of(dep)) {
                     (Role::Library(me), Some(Role::Library(it))) => it < me,
-                    (Role::Difftest | Role::Testkit | Role::Bench, Some(Role::Library(_))) => true,
-                    (Role::Library(_) | Role::Difftest | Role::Bench, Some(Role::Testkit)) => {
-                        *kind == Kind::Dev
-                    }
+                    // The lab's viewer is built on the lab's library (PF5698).
+                    (
+                        Role::Difftest | Role::Testkit | Role::Bench | Role::Lab,
+                        Some(Role::Library(_)),
+                    )
+                    | (Role::Lab, Some(Role::Lab)) => true,
+                    (
+                        Role::Library(_) | Role::Difftest | Role::Bench | Role::Lab,
+                        Some(Role::Testkit),
+                    ) => *kind == Kind::Dev,
                     _ => false,
                 }
             } else if PINNED.contains(&dep.as_str()) {
@@ -638,6 +656,8 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                 *kind == Kind::Normal && layers.tool_external.iter().any(|e| e == dep)
             } else if role == Role::Difftest {
                 *kind == Kind::Dev && layers.difftest_external.iter().any(|e| e == dep)
+            } else if role == Role::Lab {
+                *kind == Kind::Normal && layers.lab_external.iter().any(|e| e == dep)
             } else {
                 role == Role::Bench
                     && *kind == Kind::Dev
@@ -658,6 +678,8 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                     " (a [difftest-external] crate is a dev-dependency of a difftest crate only)"
                 } else if layers.tool_external.iter().any(|e| e == dep) {
                     " (a [tool-external] crate is a normal dependency of a tool crate only)"
+                } else if layers.lab_external.iter().any(|e| e == dep) {
+                    " (a [lab-external] crate is a normal dependency of a lab crate only)"
                 } else {
                     " (an external crate not in layers.txt [external])"
                 };
@@ -1937,6 +1959,50 @@ mod tests {
             "{e}"
         );
         assert!(parse_layers(&format!("{LAYERS}[bench-external]\nsolidcore\n")).is_err());
+    }
+
+    #[test]
+    fn a_lab_crate_alone_uses_rhai_and_nothing_uses_it() {
+        let l = parse_layers(&format!("{LAYERS}[lab]\nx\ny\n[lab-external]\nrhai\n")).unwrap();
+        // Allowed: the lab on a library and on rhai as normal dependencies, on the test kit
+        // for its tests, and one lab crate on another.
+        let good = crates(&[
+            ("a", &[]),
+            ("b", &["a"]),
+            ("d", &[]),
+            ("k", &[]),
+            ("m", &[]),
+            ("t", &[]),
+            ("x", &["b", "dev:k", "rhai"]),
+            ("y", &["x"]),
+        ]);
+        assert_eq!(check_layers(&l, &good), "");
+        // The breaking cases: a library on rhai or on the lab, the lab on the pin, and a lab
+        // crate its manifest would let be published.
+        let mut bad = crates(&[
+            ("a", &["rhai"]),
+            ("b", &["dev:x"]),
+            ("k", &[]),
+            ("x", &["solidcore"]),
+            ("y", &["dev:rhai"]),
+        ]);
+        if let Some(m) = bad.iter_mut().find(|m| m.name.as_deref() == Some("y")) {
+            m.publish = None;
+        }
+        let e = check_layers(&l, &bad);
+        assert!(
+            e.contains("a may not depend on rhai (a [lab-external]"),
+            "{e}"
+        );
+        assert!(e.contains("b may not depend on x\n"), "{e}");
+        assert!(e.contains("x may not depend on solidcore"), "{e}");
+        assert!(e.contains("y is a lab crate: its manifest must say"), "{e}");
+        // A [lab-external] crate is a normal dependency only: a dev-dependency on it is
+        // refused too (layers.txt).
+        assert!(
+            e.contains("y may not depend on rhai (a [lab-external] crate is a normal"),
+            "{e}"
+        );
     }
 
     #[test]

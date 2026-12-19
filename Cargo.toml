@@ -66,7 +66,9 @@ members = [
 # their lints are copies of this workspace's (`cargo xtask lint` checks the copies).
 # `.scx-pin` is the gitignored link to the pin checkout they reach it by (`cargo xtask link-pin`):
 # excluded so cargo does not take the pin's crates, which sit under this directory, for members.
-exclude = ["crates/scx-pin-record", "crates/scx-bench", ".scx-pin"]
+# The case lab (`crates/scx-lab`, PF5698) is its own workspace too, so its interpreter and viewer
+# crates stay out of this lock file and build; nothing here depends on it.
+exclude = ["crates/scx-pin-record", "crates/scx-bench", "crates/scx-lab", ".scx-pin"]
 # scx-difftest is built only when asked for (`-p scx-difftest`).
 default-members = [
     "crates/scx-num",

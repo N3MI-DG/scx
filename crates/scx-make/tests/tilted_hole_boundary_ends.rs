@@ -13,6 +13,7 @@
 //! x² + y² = 400, so `t cos 30 - 1.5 cos p = ±√(400 - 9 sin² p)`. The far trim reaches
 //! farthest at p = 0, t = 21.5 / cos 30 = 43 / √3, at the point (20, 0, 30 + 43/(2√3) +
 //! 1.5 √3); the near trim least at p = π, t = -43 / √3, at (-20, 0, 30 - 43/(2√3) - 1.5 √3).
+//! Both extremes lie in the xz plane (normal y), the plane of the hole's axis and the shaft's.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -94,8 +95,8 @@ fn a_tilted_holes_trims_reach_their_closed_form_ends_along_its_axis() {
     );
 }
 
-/// The hole's generators in the plane of its axis and y (the front view's) lie on its wall,
-/// read through the trims' exact cuts.
+/// The hole's two generators in the xz plane (normal y, the front view's plane), which holds its
+/// axis, lie on its wall, read through the trims' exact cuts.
 #[test]
 fn a_tilted_holes_generators_in_the_front_plane_lie_on_its_wall() {
     let (body, wall) = drilled();

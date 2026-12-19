@@ -138962,6 +138962,84 @@ live through `offset_bound`.
 - Tests: scx-curve `shape_check::tests::a_run_end_a_turn_reaches_is_listed`; scx-repair `cusps::the_heal_cuts_the_same_places_in_both_modes` (t2's three cases, pieces and success per mode), `a_sharp_end_is_split_off`, `a_3d_cusp_within_tolerance_heals`, `a_foldback_hook_past_import_accuracy_splits` (both modes, same intervals), `a_vertical_control_pair_is_decided` (the certified places in both modes).
 - sampled: no new site (the selection reads the certified arm; the final check is the caller's mode). retries: none. slow-downs: under Sample, one certified test 14 reading of each edge the sampled minimiser failed (the certified check's cost on that edge), and one enclosed radius reading per inner run end of each item; not measured (no corpus case reaches the heal; the item's split plan and certify run the full check on its pieces). pin-shape: none. splits: none.
 
+## PF5642 as built (12-19, area-e136-frontier-3, continuing area-e136-frontier-1/-2)
+
+- Pin route: `FilletSolver::step_solve` (fillet_solver/p3.rs) clips each step to the domains the trace runs over
+  (`Extent2d::ClipLine`), and a rail on that boundary with the step leading out is the boundary hit that ends the
+  trace; the domains are `setup_offset_extension` (fillet_solver/p1.rs) of each base surface's natural domain
+  (`natural_uv_domain_if_built`), grown by the extension factor 0.5 of its size at each corner.
+- Ported (frontier-2's commits, kept): `scx_surface::blend::Blend::clip_to_extension` (`extended`, `clip_axis`), used
+  by `Tracer::march` for rails that have left their faces (not for supports traced past from the start, which the pin
+  does not trace over); a step cut again right after a cut knot is the same hit. The leg ends there (frontier-4: handed
+  over, below).
+- This slice: the domain is the whole support's (`Blend::trace_domains`, the uncut supports), not the piece of it the
+  march cut at a knot line (`Blend::piece`). Frontier-2 grew the piece's own domain: on hell.sc F21 (D59 F20) the round
+  of edge 134 has its rail on the chamfer's net (face 55, `u` over 13.9305..15.7161) leave its face at t 15.5297 on the
+  piece over 15.700..15.716, whose box ends at 15.724, 0.008 past the face; the leg ended there (t 15.5361) short of
+  the End's plane at the edge's end, and the roll-on to the End read its kept rail short (`EndPlane{134, 47}` in four
+  tests). The pin's box for that face ends at 16.609. With it the four tests are back to main's PF5338 refusals.
+- E136 (edge 136, face 56, `u` over 15.716..29.8225, box from 8.67): frontier-2's ends at 15.516 and 29.566 came
+  from the pieces' boxes (15.70019 is the 15.716..15.748 piece's), not from the pin's. On current main E136 takes
+  the centre curve's route (PF5581) and stalls past 29.4596; with the pin's box that is unchanged (main's test). The
+  stall is the continuation's; the pin runs on the ruled G1R extension past the domain (`extend_surface`; scx
+  `ruled_past` past open ends only, PF1955): frontier-2's suggested row.
+- Hand-over: no boundary hit reaches E134's leg before the End's plane now, so no hand-over is needed for those
+  cases (frontier-4: the hit does need one elsewhere, below). scx's port of the pin's rollover retrace (`Recovery::segments`; `process_roll_over` itself has no caller in
+  the pin) is the roll-on piece (`trace::roll_on`, rows BL47b, PF1002, PF1157): split at the crossing, the support
+  swapped for the face beyond, retraced from there.
+- Tests: scx-surface `a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain` (new), frontier-2's
+  `a_supports_trace_domain_is_its_own_grown_by_half_its_size` and `a_step_is_clipped_where_its_prediction_leaves_the_trace_domain`;
+  scx-blend hell_rim_chamfer's tests unchanged from main (all pass).
+- Left: `reaching_extension` (the WR-609 reach across the edge, a box at least that far) and the periodic 0.2 factor.
+- sampled: none. retries: none. slow-downs: one prediction and two axis clips per step of a rail off its face; not
+  measured. pin-shape: scx's knot lands near the boundary, not on it, so a second cut is the hit. splits: none.
+
+### PF5642 slice 4 (12-19, area-e136-frontier-4): the boundary hit hands the leg over
+- Frontier-3's CI was red in difftest: pt-59fe43873425ae85 and pt-4b8b030be66d393d (`blend_too_large`, the boss-foot
+  round on the lofted hull, PF2075) and pt-f3e98520707d64ab (`trace_roll_on`, the noisy raked wedge, PF1602). In each
+  the hit is in a roll-on piece (`trace::roll_on`), not the run: on pt-59fe the run's rail 0 leaves the top face at
+  t 11.530 and 26.181 over slight creases; the piece rolled onto face 8 from 11.530 back toward the seam vertex
+  (t 0) has its rail leave face 8 again at 7.365 and meet face 8's box (`v` 6.5) at t 0.811. On main the piece ran on
+  to t 0 on the continuation and the chained roll-on (BL16u) carried on from 7.365; with the leg run out at 0.811 the
+  piece was not `reached` and the plan lost it. pt-f3e9: edges 37 and 38, exits at 1.598, hits at 1.127.
+- The pin: `step_solve`'s boundary hit ends that face pair's trace, and the rollover (`Recovery::segments`, the
+  multi-interval `ProcessRollOver`) retraces the part past the rail's exit on the face beyond. Ported: the hit ends
+  the leg handed over (`Leg::handed`), not run out: the main trace's other rail ends as one the march carried to its
+  end (its join or vanishing end), and a roll-on piece whose rolled-on rail left its face and hit is a whole piece to
+  the hit, as a piece measured over the face it rolled off ends at its exit (PF5212's `led_off`): the roll-on past
+  the exit carries the kept rail on to the join. One implementation: the retrace past the exit stays the plan's
+  roll-on; the march does not re-seat a support.
+- Tests: difftest `a_noisy_wedge_s_end_round_hands_its_rolled_on_legs_over_at_their_supports_boxes` (pt-f3e9 builds,
+  contract kept, volume within the pin test's 1e-7 of the pin's); `a_foot_round_rolled_over_slight_creases_cuts_the_top_face_in_two`
+  passes again; the three cases are back to their count lines; hell_rim_chamfer's seven unchanged.
+- sampled: none. retries: none (a hit ends the leg; nothing is tried again). slow-downs: the clip's per-step work
+  (frontier-1..3) on rails off their faces; a handed piece ends at the hit, so it traces less than main's
+  (0.811 short of the limit on pt-59fe). pin-shape: none new. splits: none. forgone: none. solidcore bugs: none.
+
+## PF5642 as built (12-19, area-e136-frontier-5: t2 zzDC hold fixes)
+
+- `clip_axis` (scx-surface blend/rail.rs) checks in the pin's `Extent2d::clip_line` order: a step moving strictly
+  outward from on or past a bound is nothing (the hit); a stationary axis is left alone (the first port read a foot
+  below the lower bound as moving out); a step leading in, from inside or from past one bound, is cut where it meets
+  the opposite bound (a step across the whole domain stops at its far side); a step back in that stays past its
+  bound keeps its length. It returns the cut step with the side that cut it.
+- `Blend::clip_to_extension` returns `ExtensionClip { h, limit }`: the bound (support, axis, side) that cut the step
+  last, the pin's surface index and iso side (`StepSolve`, `step_was_clipped`). Each axis cuts what the one before
+  left (`clip_to_domains`).
+- The march (`Tracer::march`) keeps that bound for the knot of a cut step. A step from that knot cut again by the
+  same bound is the hit; one cut by another bound (a corrected foot that turned or crossed a corner) goes on to that
+  bound. A cut step too short to move `t` off the knot (it rounds back to `cur.t()`) is the hit, the pin's zero
+  clipped step.
+- `Run::handed` (per end) keeps the march's hand-over on the run. `join_tie` leaves a handed end's labels alone, and
+  geom takes a handed end's Join rail parameter as the join's only where the rail that left its face rolls on past
+  its exit across a smooth seam (`handed_join_carried`); otherwise `GeomError::HandedShort` (`geom_handed_short`).
+- pin-shape: `clip_axis` is a per-axis form of `scx_num::Extent2d::clip_line` (the pin's `ClipLine2d`, ported for its
+  other callers): scx's feet may stand past a bound (the pin's never do), the domains may be unbounded, and the march
+  needs the cutting side. Exact comparisons stand for the pin's `are_same`/`EFF_ZERO` tolerances.
+- Tests: rail/tests.rs `a_stationary_axis_is_left_alone_and_a_step_across_the_domain_stops_at_its_far_side` (t2's five
+  rows, reverse marches), `a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_the_other`,
+  the existing clip test re-expected to the side; geom.rs `a_handed_end_is_a_join_only_where_its_rail_rolls_on_past_its_exit`
+  (the negative case with no roll-on, at the decision; no body reduces to it yet).
 
 ## PF5068 as built (12-19): cad-geom slice S1, `profile` leftovers (research 107)
 
@@ -139152,3 +139230,13 @@ or new external dependency; determinism by plain f64 and `fmath` only.
 - Cases: fillets `851-chamfer-knife-edge-tip-2-box-less-cylinder#3`, `-tip-2-sketched#3` 9590.759395, `-tip-5#3` 9581.494716 (closed form `10(TIP R - pi R^2/4) - 10[d^3/4R - R^2/2(phi - sin phi)]`, `phi = 2 asin(d/2R)`); off t_fillets KNOWN/DIFFERS.
 - Tests: scx-blend `knife_chamfer` rewritten from the pin's `chamfer_knife_edge_equal_distances.rs` (equal distances 0.5/2/5/20 at the closed form, the rig's values to 1e-8; unequal distances near enough; other sizes refused incl. 2/3 both ways; below resolution; past the wall's reach `R sqrt 2` (29.71, 42.5, 100) refused naming the wall, 200 refused, 29.69 built); `chamfer_section::tests` the pin's `a_knife_edge_s_feet_are_the_asked_distances_along_its_faces` and `a_knife_edge_s_sizes_with_no_chamfer`. Not ported: the pin's `chamfer_knife_edge_by_the_ball.rs` (the saved-before mode scx does not have), and the old keeps-nothing tests (their sizes are refused past the wall's reach now).
 - sampled: none (the offsets are exact on an exact section; elsewhere they are the pin's circles at the edge's middle, the pin's own definition). retries: none. slow-downs: see the hand-back's cost table. pin-shape: the offsets are read once at the edge's middle, as the pin's; a station-wise reading on a varying section would be scx's own. splits: none.
+## PF5727 as built (12-19, area-thicken-bend-1): thicken past an open bend's radius
+
+- Case: SolidCraft `a_surface_thickened_past_its_bends_radius_fills_behind_the_bend` (solidcraft#13704): a floor 10, a quarter-cylinder bend R 2 and a wall 10, all 8 wide, thickened toward the bend's axis by 2 and 3. Truth `8 (20 t - (t - 2)^2 + pi)`. Main refused (`Faces(Collapses { part: Radius })` at the bend); the pin builds both to truth.
+- Pin route ported (logic level, scx shape): solidcore-offset `offset_executive/p2.rs` puts a face whose inset offset is `None` in `collapsed_faces` (WR-346) and, with a lamina edge, in `open_collapsed_faces`; its neighbours are mated across it; `side_walls_to_apexes` closes each lamina edge's side wall on `apex_of_open_collapsed_edge`, the corner where the neighbours' open-edge offsets end (within `10 * max(approx tol, body tol)`), else `collapses(...)`.
+- scx: `scx_offset::thicken` `Read::layer` reads a whole collapse (`Part::Radius | Tube | Round | Everywhere`) as no offset face; `Read::mated` accepts a strip of one loop of four edges (two to non-spline neighbours that stay, two open edges joining their ends, each open edge's wall `Wall::On` in an open chain), else the collapse stays the refusal. The layer's `Collapse` gives the mated edge the crease of the two neighbours' offsets (`plane_meet`, else `crease_meet`), its twin the same image, the open edges none, and both ends of each open edge one vertex. `Read::apexes` is the pin's apex rule: the crease met with each neighbour's open-edge wall plane at both ends, each neighbour's open-edge image within the pin's tolerance of it, both ends agreeing, the point on both offsets and on the open edge's wall. `build` writes no face for the strip, one edge for the pair, and the open edge's wall is its chain's wall (here one plane with the floor's and wall's rims) whose new-layer run skips the open edge and closes on the apex.
+- Route choice: the pin turns the sheet over and retries an outward thicken (`solidcore_ops::offset::thicken`, `extended_face_collapses`) because its executive mates only inward; scx's layer mates at either sign, so Out and In take one route and the retry is not ported (not needed). `thick_section::revolved` (whole-turn sheets of revolution, no open edges) and the mating (open strips) take disjoint geometry; a sheet reaching the mating never reaches `revolved` unless the mating refuses, as before.
+- Left (refused as before): an open edge whose wall is `Wall::Ruled` or `Wall::Extruded` (the pin rules a cone to the apex, `build_side_wall_to_apex`); a spline strip or neighbour; a collapsed face that is not a four-edge strip with open ends (the pin's solid-offset mates of closed collapses are scx's `drop.rs`); a collapse on the kept (moved) layer of `Thicken::Both`.
+- Tests: scx-offset `thicken_open_bend` (by 2 and 3: volume and area to closed form 1e-8, Full check `Solid`, 9 faces, equal record bytes on a second run; by 1: volume, as before).
+- Cost (instructions:u, op only, one P-core, release, `Thicken::In`): t 2: main refused 0.66M (Prove) / 0.11M (Sample) -> 3.86M / 3.37M built; t 3: 0.66M / 0.11M refused -> 3.76M / 3.28M built; t 1 unchanged 4.87M. Pin (bbb1e5b47b, SolidCraft `thicken`, op only): t 1 476.8M, t 2 272.8M, t 3 779.5M.
+- sampled: none (closed-form planes; no new site). retries: none (the pin's turn-over retry is not needed). slow-downs: the refused cases now build (0.66M -> 3.86M Prove), no built case changed. pin-shape: none. splits: none. solidcore bugs: none (pin matches truth).
