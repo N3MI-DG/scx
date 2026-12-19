@@ -903,6 +903,32 @@ fn two_holes() -> scx_make::Made<scx_make::ExtrudeFaces> {
     .unwrap()
 }
 
+/// Tilt both caps of the perforated plate about the same line. At 60
+/// degrees some rim points end up closer to the far side of the new
+/// ellipse. Both rims must still wind the same way as before.
+#[test]
+fn two_caps_turn_together_across_the_same_bore_walls() {
+    let m = two_holes();
+    let caps = [m.faces.start, m.faces.end];
+    for angle in [60.0 * DEG, -60.0 * DEG] {
+        let by = Motion::Rotate {
+            point: Point3::new(20.0, 15.0, 4.0),
+            axis: unit(0.0, 1.0, 0.0),
+            angle,
+        };
+        // At every point of the footprint the two parallel planes
+        // are now 8 / cos(60 degrees) apart along a vertical line.
+        let done = moved(&m.body, &caps, by, 16.0 * (40.0 * 30.0 - 18.0 * PI));
+        let full = with_cx(|cx| scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap());
+        assert!(full.is_clean() && full.class == Class::Solid);
+        let reverse = mv(&m.body, &[caps[1], caps[0]], by).unwrap();
+        assert_eq!(
+            scx_record::encode(&done.body).unwrap(),
+            scx_record::encode(&reverse.body).unwrap()
+        );
+    }
+}
+
 #[test]
 fn holes_widened_until_they_overlap_are_refused_not_double_cut() {
     // Each hole's wall offset 3 into the plate is an r 6 bore; 10 apart, they overlap in a

@@ -2660,6 +2660,40 @@ impl Work<'_, '_> {
         Ok((f.at, f.distance))
     }
 
+    /// Two full planar sections of a fixed cylinder run the same way
+    /// round it if their oriented normals point the same way along its
+    /// axis. A tilt can move the rim so far along that axis that the
+    /// nearest point to the old start is across the cylinder. Comparing
+    /// tangents there can reverse just one end of the wall.
+    fn runs_round_cylinder(&self, faces: &[FaceId], old: &Curve, new: &Curve) -> Option<bool> {
+        let &[a, b] = faces else { return None };
+        let (cap, wall) = if self.new.contains_key(&a) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        if self.new.contains_key(&wall)
+            || !matches!(self.new.get(&cap)?, Surface::Plane(_))
+            || !matches!(self.body.face(cap)?.surface(), Surface::Plane(_))
+        {
+            return None;
+        }
+        let Surface::Cylinder(cylinder) = self.body.face(wall)?.surface() else {
+            return None;
+        };
+        let axis = cylinder.frame().z().as_vec();
+        let winding = |c: &Curve| {
+            let (frame, sense) = match c {
+                Curve::Circle(c) => (c.frame(), c.sense()),
+                Curve::Ellipse(e) => (e.frame(), e.sense()),
+                _ => return None,
+            };
+            let slope = frame.z().as_vec().dot(axis) * sense.sign();
+            (slope.abs() > SQUARE).then_some(slope > 0.0)
+        };
+        Some(winding(old)? == winding(new)?)
+    }
+
     /// Whether a new edge's run `new` at its start agrees with the old edge's run `old` at its
     /// start, read against the edge's two faces: each run's sign against the cross of the faces'
     /// normals there (the old surfaces at the old point, the new at the new; the new surfaces are
@@ -5325,7 +5359,7 @@ impl Work<'_, '_> {
         let mut cut = None;
         let faces = self.around(e)?;
         let closed = v0 == v1;
-        let (mut curve, may_turn) = match new {
+        let (mut curve, mut may_turn) = match new {
             // A NURBS line runs on as its line, by the same parameter (a face moved past its
             // end, as in [`Self::vertex`]).
             None => (
@@ -5453,13 +5487,23 @@ impl Work<'_, '_> {
             Some((_, end)) => p1 = end,
             None => {}
         }
-        let old_dir = old.jet::<1>(old_ivl.min(), Approach::Above).d[0];
+        // Decide before inversion so a reversed section is inverted only once.
+        if closed
+            && may_turn
+            && let Some(same) = self.runs_round_cylinder(&faces, old, &curve)
+        {
+            if !same {
+                curve = curve.reversed();
+            }
+            may_turn = false;
+        }
         let mut t0 = self
             .feet
             .invert(&curve, p0, None, self.budget, self.stop)?
             .foot()
             .at;
         if may_turn {
+            let old_dir = old.jet::<1>(old_ivl.min(), Approach::Above).d[0];
             let mut dir = curve.jet::<1>(t0, Approach::Above).d[0];
             let mut cos = dir.dot(old_dir) / (dir.length() * old_dir.length());
             // A closed edge may start at another place round its curve than it did (its
