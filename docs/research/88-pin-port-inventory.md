@@ -139900,6 +139900,25 @@ Built in scx's shape (one behaviour per op: the mouth route of PF2786/PF5775, no
   up for the mouth (docs/12, sixth input). Op cost: not measured (no corpus row for these cases; pin-cost.sh reads
   corpus rows).
 
+## PF5801 as built (12-19, area-depth-overflow-1): a placement with no finite box refuses contact depth
+
+- SolidCraft's `contact_depth_refuses_an_overflowing_placement` (c17) places a body by a frame with `f64::MAX` in its
+  linear part and expects "the operation failed: measure: invalid argument". On the port the adapter's own
+  `transform_matrix` coordinate ceiling answers first ("invalid input: non-finite or excessive coordinate", or
+  "invalid input: non-finite transform" for an infinity or a NaN); scx is never reached.
+- The pin checks it in two kernel helpers that SolidCraft's `penetration_at` calls before moving either solid:
+  cad-geom `affine::recenter_pair` (a frame not affine or not finite, or a moved frame not finite: `Refused`) and
+  solidcore-ops `affine::transformed_box` (a map not finite or an image not finite: `Error::Argument`, which the
+  adapter words "measure: invalid argument"). The `f64::MAX` scale recentres and is refused by the box.
+- Ported to scx-num: `Affine::recentred_pair` (whole, with the rounding bound), `Affine::finite_box` (the checked
+  wrapper over `Affine::transformed_box`), `Ivl::sqrt_ulp` and `interval::norm3_upper` (for the bound). Refusals are
+  `InvalidInput` / `NotFinite`. The adapter line (coord swap-time doc) maps them to main's words.
+- Tests: the pin's `recentring_encloses_a_displacement_smaller_than_one_ulp`,
+  `transformed_box_holds_the_moved_box_and_refuses_numbers_not_finite` (as
+  `a_finite_box_holds_the_moved_box_and_refuses_numbers_not_finite`, with `f64::MAX`, infinities and NaN in the
+  linear part and the translation) and `tight_root_and_norm_keep_extreme_magnitudes`; plus
+  `recentring_refuses_a_map_not_finite`.
+- sampled: none. retries: none. slow-downs: none in scx (new functions, no caller in scx). pin-shape: none.
 ## PF5812 as built (12-19, area-notch-wall-2): the mixed End at a run-out end (user case_33)
 
 The grooved part of PF5770 with the notch's bottom edge left sharp, the notch wall's edge with the groove's upper cone
@@ -139928,6 +139947,33 @@ one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
   scx Sample 1.632G, Prove 8.797G; r 0.5 pin 3.772G, scx Sample 1.517G, Prove 27.516G (Prove over the pin: L row
   asked, as PF5813).
 
+## PF5817 as built (12-19, area-stacked-tori-1): two stacked tori a hair apart
+
+- Case: the block [-15, 15]^2 x [-8, 8] less the ring of radii 10 and 2.5 at z -2.5, then the same ring at
+  2.5 + dz. Pin (`a04dce878a`, every UpstreamFixes flag on): dz 0 the four-fin circle, 11932.598899728; +1e-6
+  (and 3e-6, 9e-6, 2e-5) two whole tori, the wall kept, the same volume; -1e-6 two crossing circles 3.2e-3
+  apart with one tube's lens band (0.1987 mm^2) left inside the cavity, two edges of three fins, 11932.598899860.
+  The pin reaches the pair by its general intersector (`torus_special_cases_into` sends torus-torus there).
+- Why scx gave the four-fin edge and an `Opened` record at +1e-6: they are one reading, PF3319's pinch (guard
+  `thin.pinch`, build's lost/pinched records): the coaxial section reads the tube circles 1e-6 apart as one
+  touch (`coaxial::circles`, a gap within the tolerance), the guard proves the wall under the zone all round, and
+  the pinch is built as D5's four-fin edge and recorded. Two parallel bores 1e-6 apart give the same pair of
+  outputs on main (record area 482.8), as does a bore a micron from a tube's wall (`bore_wall.rs`, Brett 12-12
+  ruling (b)). The pin keeps the wall for the bores too (two whole cylinders at +-1e-6).
+- Kept: one rule for both pairs (pinched under the zone, a touch at an overlap within the tolerance, the wall past
+  the zone). Keeping the wall for tori alone, as the pin's general route does, would split the boolean between
+  tori and cylinders; keeping it for both reverses ruling (b) and PF3319: Brett's call, in the hand-back.
+- Changed: the lost/pinched record bounds each face's area over its uv box in cells (`area_over_cells`,
+  PF3409), not one enclosure over the whole box: the stacked rings' record 24585 -> 1977 mm^2 (the tube's
+  987), bound 0.246 -> 0.0198 mm^3. Planes are unchanged (the cells add nothing there).
+- Test: `two_stacked_rings_in_a_block_keep_their_four_fin_circle` now runs dz 0, +1e-6 (four fins, one `Opened`
+  record of area between the tube's and 2.5 times it), -1e-6 (four fins, nothing removed) and 2e-5 (two fins,
+  nothing removed), each Radial/Refused contract and Full clean, volume the block less both rings (the pin's).
+- Op cost (instructions:u, one P-core, best of 3, op alone: the second cut's run less the first cut's; scx release
+  without debug assertions, the pin release with every fix on, one call per process): dz 0 scx 19.6M (main 19.6M),
+  pin 1221M; +1e-6 scx 42.0M (main 22.5M), pin 3042M; -1e-6 scx 21.1M (main 21.1M), pin 1920M.
+- sampled: none. retries: none. slow-downs: CELLS^2 normal enclosures per curved face of a lost/pinched record
+  (`// perf:` at the site): the stacked rings at +1e-6 22.5M -> 42.0M (1.86x main, 0.014x the pin).
 ## PF5807 as built (12-19, area-twist-ssi-1): a net round's rib on a procedural end surface's continuation, marched
 
 - Case (PF5771's neighbour without the notch-bottom round, the SolidCraft peer's `H_f5_nof4`): the twisted six-notch
@@ -140096,3 +140142,52 @@ one of PF5770. scx refused `RibTrace` Unresolved at the groove's bottom vertex.
   `the_least_of_several_members_is_exact_only_where_no_bound_can_be_nearer` (scx-bodyq).
 - sampled: none. retries: none. slow-downs: one box distance per inexact face per point (no existing caller of the
   clearance).
+## PF5800 as built (12-19)
+
+The lean two-cylinders joint at `rb` 1 (`tests/lean_cylinders_joint.rs`): its middle link runs between the two points where `a`'s and `b`'s walls touch, so its round vanishes at both ends. Under `Proofs::Sample` `samples_from_end` refused such a link, so its chain was marched certified (`Tracer::knot_at_once` proving every station, `Tracer::first_exit` reading rail cells): 517 of the round's 597 ms. The pin (`fillet_solver::p4::c3_trace_start`) reverses its through points where the last is a tangent point and traces from there to the first.
+- `samples_from_end`: a link vanishing at both ends may be sampled; the run starts at its end's tangent point (`Tracer::start_at_tangent_end`, as row PF4468's one-end start), the pin's start.
+- `Tracer::march` (Newton knots only): a step that would reach or pass a vanishing end is cut to half the way left, each halving trying the closing piece (row PF22-e), and within the tolerance of the end's spine point the leg closes there (`Tracer::close`). Newton's knots do not refuse at the singular end as the certified ones do, so before this the sampled march ran past it.
+- Op only, instructions:u, release, Sample (pin a04dce878a, all fixes on): round 0.05 13.57G to 1.58G (pin 2.24G); round 0.1 14.02G to 1.62G (pin 2.12G); chamfer 0.05 2.73G to 0.68G (pin 1.24G); chamfer 0.1 3.36G to 0.72G (pin 1.26G). Prove unchanged (32.2G / 27.3G / 10.3G / 10.7G). `rb` .75 unchanged (no such link).
+- Volumes stay within the module's 5e-6 bound of the pin's: rounds 26.184869516 / 26.187880162, chamfers 26.194349000 / 26.219906209.
+- retries: none (the halving is step control toward a stated end). slow-downs: none. sampled: no new site; `SampledTrace` (prove+sample) now takes these links.
+
+## curve port slice PF5832 as built (12-19, area-helix-maker-1): the helix maker and Simpson's length bound
+
+Pin #33821 (merge fb44228194, pin 6b3886e7c2): a helix on a cylinder or cone face, and Simpson's rule narrowing each
+length piece.
+
+- `scx_curve::helix::place` is the pin's `cad_geom::helix` whole: `RoundSurface`, `HelixInput`, `HelixEnd`,
+  `HelixAsk`, `HelixPlacement` (its map a `Frame`, the pin's rows x, y, z, origin), `HelixRefusal` (9 causes, stable
+  names), `angle_reference`, `axial_extent`, `turns_ending_at`, `place_helix`; `HelixPlacement::helix` is
+  kernel-solidcore's `helix_curve`.
+- `scx_curve::helix::helix` is `solidcore_ops::curve::helix` over `primitive::api_curves::create_helix`: the domain
+  checks (1e-7 least, 1e9 coordinates, `MAX_TURNS` 124), `create_helix_segment` (the spans^-4 rescale past the
+  fitter's 994-span cap, to `SPAN_LIMIT` 1 << 16), `nurbs::spiral::approx_spiral` (equal-angle points, exact end
+  tangents, `scx_nurbs::fit::interpolate_on` on the uniform parameters with those as knots, span growth by the
+  midpoint radial deviation), the sampled deviation check (`max(1024, min(20000, 200 T + 16)) + 1` points), then the
+  frame's map (`Curve::transformed`). The result is `Basis::Sampled { owed: Owed::HelixFit }` (code 70, pending):
+  scx's certified fit (`scx_nurbs::fit::fit_within`) stops at 4096 control points, and 124 turns need about 7000
+  spans. The Prove arm owed: a certified bound of the fit's distance from the exact helix over every span past 4096
+  control points.
+- `scx_nurbs::length::simpson` is the pin's `length_bound/simpson.rs` whole (`Ivl` for its interval, `jet::square`);
+  `Span::piece` on the bracketing route (`spans_of(.., narrow: true)`, `length_bracket`) intersects the cone's bracket
+  with Simpson's and takes the narrower remainder (the pin's `narrow_piece`); `length_at_most` keeps the cone alone
+  (the pin's `spline_at_most`). Disjoint brackets give `LengthError::Span` (the pin: `LengthNotEnclosed`). The pin's
+  `quadratic.rs` (#30676) is gone at this pin; its ledger rows say so.
+- Results: a 10-turn and a 124-turn helix (r 10, 40 high) bracket to 1e-5 (0.1 s both, test profile), within 1e-3 of
+  `T sqrt((2 pi r)^2 + pitch^2)` and no shorter than a 20000-segment polyline; Plane Along Path's point on them is
+  within 1e-3 of the exact helix's and square to its tangent within 1e-6 (124 turns at t 0.13: 2.7 s, test profile).
+- Tests changed: `length.rs` `a_parabola_and_its_degree_elevated_cubic_have_the_closed_form_length` (the cubic now
+  reaches 1e-9, the pin's new form) and `the_cone_frustum_arc_floor_follows_the_floor_law`, now
+  `the_cone_frustum_arc_certifies_its_closed_form_length` (the pin's #30676/#33821 form: 1e-9 certified, floor at most
+  1e-9; measured 7.49e-11 where the cone's floor law said 1.4e-8). Pictures: coord/pictures/PF5832/.
+- pin-shape: the spiral fit and its two refinement loops as the pin's (refinement by the fit's own measured error, not
+  a retry after a refusal); the alternative is a certified fit within the tolerance (`fit_within` extended past 4096
+  control points, or a closed-form helix curve kind), gain: a proved deviation and no sampling.
+## PF5831 as built (12-19, area-local-events-1): the pin's `local_events` query (#33272)
+
+`scx_local::local_events(body, faces, motion, stop)`: the topology events a rigid move of planar faces causes, and at what fraction of the move, before anything is built. A port of the pin's `solidcore::topology::brep::local_events` (`classify_planar` and its helpers, 1890 lines with its tests) with the ops-level `solidcore_ops::offset::local_events` folded in (its argument checks; record indices are not needed, scx's ids are the caller's).
+- Route: the pin's, whole. A moved vertex of three planes as Cramer's ratio of waves `c0 + c1 g1 + c2 g2` with exact coefficients (`scx_num::expansion`), edge lengths as one wave whose sign changes are E1 (exact under a translation; under a turn a closed-form candidate certified by interval enclosures at a bracket's ends, the pin's widening bracket), faces closing to a point or an edge (E3, E4) when their edges' scaled lengths are exactly proportional, coplanar neighbours (E7) exact under a translation and ambiguous under a turn, and the pin's §3.4 within-tolerance events (vertex accuracy or the resolution's zone) as `Ambiguous`.
+- Placement: scx-local (`events.rs`), beside `move_faces`: it reads a body and a `Motion` and builds nothing.
+- Deviations: scx's expansions never leave their range, so the pin's `OutOfRange`/`OutOfRangeFaces` items cannot arise and a closure near 1e308 is proven (docs/12 `local-events-closure-past-the-doubles`); a vertex of two turning planes is `Unclassified::TurningPlanes` (the pin files it under `OutOfRange`, sharing the construction's `None`); a face's outward side is read from its sides' material (front solid: `-n`; a sheet's face: `n`; solid on both sides: `Orientation`), the pin reads its face use; `Motion::Offset` and a turn with a shift are `Unclassified::Motion` (the pin's `FaceMotion` has no offset); an axis is a `UnitVec3`, so the pin's "turn with no axis" refusal is the type's.
+- Route evaluation: scx had no query of its own. `passes.rs` (PF3485) reads the faces that close while it builds a translation of planes; it is a build step, not a report, and is untouched (no layering). A later row could let it read these events (tier L).

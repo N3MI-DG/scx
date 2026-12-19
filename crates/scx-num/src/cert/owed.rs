@@ -192,4 +192,5 @@ owed_kinds! {
     WallReading = 207, "wall_reading", "solidcore::query::offset_wall::read_wall", pending;
     TangentSampled = 68, "tangent_sampled", "crates/kernel-solidcore/src/smooth_edges.rs::join", pending;
     InradiusGrid = 20, "inradius_grid", "cad_geom::profile::max_clearance", pending;
+    HelixFit = 70, "helix_fit", "solidcore::primitive::api_curves::create_helix", pending;
 }

@@ -18346,3 +18346,17 @@ The pin moves from SolidCraft bbb1e5b47b to a04dce878a, whose `solidcore/` is th
 **Ledger.** `pin_fn_ledger.tsv` moves by repin-c6's walker: 81 bodies changed (25 ported rows turn partial), 295 new rows `unmapped`, 3 newly stale. `pin-ledger --check` reports 593 issues before and after.
 
 **solidcore's tests.** 147 `#[test]` functions added or changed under `solidcore/`, and 260 in SolidCraft outside it, 64 of them kernel or mixed (coord sc-test-inventory, repin-c17 row, `delta-repin-c17.tsv`).
+
+## repin-c18 as built (pin 6b3886e7c2, 12-19)
+
+The pin moves from SolidCraft a04dce878a to 6b3886e7c2, whose `solidcore/` is the public mirror at 8e109ac89d (tree e7cdf37bec). Thirteen kernel PRs land in the range, all first-parent merges.
+
+**Rows.** PF5831 #33272 (the topology events of a planar face move, a new query), PF5832 #33821 (a helix on a cylinder or cone face; the curve length bound by Simpson's rule), PF5833 #34847 (a variable radius runs evenly by arc length), PF5834 #34216 (Offset Face recognises extended moved faces on revolved and spline surfaces), PF5835 #33805 and #35100 (a runaway offset fit built to its distance's tolerance by a sampled net; the sampled sheets judged on each patch's grid), PF5836 #33979 (a STEP cone a rounding error from a cylinder reads as the cylinder), PF5837 #35129 (a Form resting on a box joins: trims run straight into a collapsed corner's pole). #33071 is app-only (joint origins, a mesh facet's pick point); #35041 moves geom's spline types into solidcore-nurbs (no behaviour).
+
+**Re-record and cases.** `sync-pin-cases --pin` changes no case. Re-recording changes no pin answer: every suite's file moves only its header's pin line, and the pin-record lock gains `thiserror` (solidcore-nurbs's new dependency, #35041).
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 42 bodies changed (15 ported rows turn partial, 25 more take a note), 188 new rows `unmapped`, 3 newly stale.
+
+**solidcore's tests.** 85 `#[test]` functions added or changed under `solidcore/` (73 added, 9 changed, 3 changed-moved), and 63 in SolidCraft outside it, 19 of them kernel or mixed (coord sc-test-inventory, repin-c18 row, `delta-repin-c18.tsv`).
+
+**Ports.** Geometry tests from #33861 (scx-offset `offset_faces`: a boss's foot round grown short of its wall's collapse keeps its identity; grown to and past the collapse, where the pin keeps the round's own offset, scx refuses a fold at the wall's rim, ignored on PF5839), #34342 (a cone and a rod touching along a ruling, cut, keep both solids) and #32373 (a hole dipping a hair into a crossing hole; a cylinder along a pocket wall leaning a hair into a fillet), all three of which scx already builds (scx-boolean `sc_repin_c18_booleans`).

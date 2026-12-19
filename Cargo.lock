@@ -609,6 +609,7 @@ dependencies = [
  "scx-ssi",
  "scx-stitch",
  "scx-surface",
+ "scx-testkit",
 ]
 
 [[package]]

@@ -37,6 +37,8 @@ scx-surface = { path = "../scx-surface" }
 scx-check = { path = "../scx-check" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
+# A face between two solids (a stacked pair of blocks) has no known outward side (PF5831).
+scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]
 workspace = true

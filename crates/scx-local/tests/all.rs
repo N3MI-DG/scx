@@ -20,6 +20,7 @@ mod extend_each_other;
 mod face_rebuild;
 mod fans;
 mod junction;
+mod local_events;
 mod mate;
 mod move_faces;
 mod net_check;

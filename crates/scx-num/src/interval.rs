@@ -425,6 +425,50 @@ impl Ivl {
             quotients.into_iter().fold(f64::NEG_INFINITY, f64::max),
         )
     }
+
+    /// The square roots of its non-negative part, rounded one ulp outward and kept at or
+    /// above 0 (cad-geom `Ivl::sqrt_ulp`). An exact 0 upper end is the exact root 0. Not
+    /// finite, or wholly negative: the whole line.
+    #[must_use]
+    pub fn sqrt_ulp(self) -> Self {
+        if !self.is_finite() || self.hi < 0.0 {
+            return Self::whole();
+        }
+        if self.hi == 0.0 {
+            return Self::from(0.0);
+        }
+        let root = Self::outward_ulp(
+            crate::vector3d::sqrt(self.lo),
+            crate::vector3d::sqrt(self.hi),
+        );
+        Self::new(root.lo.max(0.0), root.hi)
+    }
+}
+
+/// An upper bound on the Euclidean length of `v`, or infinity where no finite bound is
+/// found (cad-geom `interval::rounded::norm3_upper`). The components are scaled by the
+/// largest magnitude before squaring, so extreme lengths stay in range, and every step
+/// rounds one ulp outward, so positive results that round to 0 are still enclosed.
+#[must_use]
+pub fn norm3_upper(v: [f64; 3]) -> f64 {
+    if !v.iter().all(|x| x.is_finite()) {
+        return f64::INFINITY;
+    }
+    let m = v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if m == 0.0 {
+        return 0.0;
+    }
+    let scale = Ivl::from(m);
+    let squared = |x: f64| {
+        let t = Ivl::from(x.abs()).div_ulp(scale);
+        t.mul_ulp(t)
+    };
+    squared(v[0])
+        .add_ulp(squared(v[1]))
+        .add_ulp(squared(v[2]))
+        .sqrt_ulp()
+        .mul_ulp(scale)
+        .hi
 }
 
 impl Add for Ivl {
@@ -581,6 +625,25 @@ impl Div for Ivl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pin's `tight_root_and_norm_keep_extreme_magnitudes` (cad-geom interval/rounded.rs).
+    #[test]
+    fn tight_root_and_norm_keep_extreme_magnitudes() {
+        assert_eq!(Ivl::from(0.0).sqrt_ulp(), Ivl::from(0.0));
+        assert_eq!(Ivl::new(-2.0, -1.0).sqrt_ulp(), Ivl::whole());
+        let min = f64::from_bits(1);
+        let root = Ivl::from(min).sqrt_ulp();
+        let exact = f64::from_bits(486_u64 << 52); // 2^-537
+        assert!(root.lo <= exact && exact <= root.hi);
+        for e in [423_u64, 1023, 1623] {
+            let x = f64::from_bits(e << 52);
+            let len = norm3_upper([3.0 * x, 4.0 * x, 0.0]);
+            assert!(5.0 * x <= len && len < (5.0 + 1.0e-13) * x);
+        }
+        assert!(norm3_upper([min, 0.0, 0.0]) >= min);
+        assert_eq!(norm3_upper([0.0; 3]), 0.0);
+        assert_eq!(norm3_upper([f64::NAN, 1.0, 1.0]), f64::INFINITY);
+    }
 
     /// The product by the factors' signs is the four-product one bit for bit, on random and
     /// special ends (signed zeros, infinities, NaN, subnormals, overflow), ordered or not.

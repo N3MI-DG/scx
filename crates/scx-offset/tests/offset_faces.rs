@@ -778,3 +778,45 @@ fn a_round_past_its_feet_offsets_as_its_definition() {
         );
     }
 }
+
+/// Pin #33861 (`wr669` `an_analytic_round_offsets_when_its_support_collapses`): a boss's foot
+/// round grown short of its wall support's collapse keeps the round's identity. The boss of
+/// radius 10 rounded by 2 at its foot: grown by 9.5 (away from the ball) the round's radius is
+/// 11.5 and the wall's offset 0.5 from the axis; the offset is the source moved along its
+/// normal (the pin asserts 1e-11 on its body; here the exact net's points, 1e-9 over a 24
+/// wide face).
+#[test]
+fn a_round_grown_short_of_its_supports_collapse_keeps_its_identity() {
+    let (s, whole, grow) = growing_round();
+    let off = surface_offset_over(&s, grow * 9.5, whole);
+    assert_eq!(off.route, Route::Identity);
+    moved_along_normal(&s, &off, grow * 9.5, &grid(whole, 7), 1e-9);
+}
+
+/// Pin #33861, past the collapse: grown by 10 and 10.5 the wall's offset reaches and passes
+/// the axis, so the offset is no round of the supports' offsets; the pin keeps the round's
+/// own offset (base + n d at every point). scx refuses it as a fold at the wall's rim, where
+/// the rim's parallel circle (radius 10 - d) reaches zero.
+#[test]
+#[ignore = "PF5839: scx refuses the round's offset past its support's collapse as a fold (pin #33861 keeps it)"]
+fn a_rounds_offset_past_its_supports_collapse_is_its_parallel_surface() {
+    let (s, whole, grow) = growing_round();
+    for wall in [10.0, 10.5] {
+        let off = surface_offset_over(&s, grow * wall, whole);
+        assert_eq!(off.route, Route::Defined, "wall {wall}");
+        moved_along_normal(&s, &off, grow * wall, &grid(whole, 7), 1e-9);
+    }
+}
+
+/// The boss round of [`round_face`], its uv box, and the sign of `d` that grows the round
+/// (the other way collapses it at 2).
+fn growing_round() -> (Surface, Extent2d, f64) {
+    let s = round_face(&Affine::IDENTITY, [false, false]);
+    let whole = round_box(&s);
+    let grow = if surface_offset(&s, 2.0).is_ok() {
+        1.0
+    } else {
+        -1.0
+    };
+    (s, whole, grow)
+}
