@@ -768,7 +768,12 @@ fn march_piece(
     // (one of the edge's own faces); a piece rolled back onto the edge's own face (the second
     // of a roll-on off and back, row PF4306) has its section on that face alone, from the
     // spine's point to the foot, as the run before the first crossing
-    let rolled_back = !crate::on_edge::faces_of(body, e).contains(pick(&run.faces(), swap));
+    // Row PF1992: a piece rolled off a face that is not the edge's onto another that is not
+    // either (a roll-on piece that rolls on again, row BL16u) is led over the face it rolled
+    // off and that face's own lead in turn: read on the face rolled onto alone, its station at
+    // the crossing was not the run's (seam_neighbour's groove, 0.0023 apart)
+    let own_faces = crate::on_edge::faces_of(body, e);
+    let rolled_back = !own_faces.contains(pick(&run.faces(), swap)) && own_faces.contains(&at.onto);
     // the lead's seam edge, kept for the End's vertex (row PF5629, t2 1218zzB5)
     let mut seam_edge = None;
     let round_s = match (size, pick(&run.faces(), swap)) {
@@ -785,6 +790,9 @@ fn march_piece(
                         seed: *pick(&before.uv(), swap),
                         past: None,
                         vertex: None,
+                        before: pick(own.supports(), swap)
+                            .lead()
+                            .map(|earlier| Arc::new(earlier.clone())),
                     })
                 }
                 None => round_s,
@@ -1027,7 +1035,13 @@ fn march_piece(
         (before.centre(), before.feet())
     };
     let near = tol + before.bound() + first.bound();
-    let same = (first.centre() - expected.0).length() <= near
+    // row PF1992: a held piece's station is its feet; its centre is the spine's point, while a
+    // run between straight sections keeps constant offsets (`sections_straight`, the same
+    // chamfer) whose centre is the offsets' meeting point, not a point the piece shares
+    // (creased_island's run off two planes onto the island's round: feet equal to 1e-15,
+    // centres 0.42 apart). Where both are held the centres are the same spine point.
+    let held_piece = matches!(size, Size::Chords(_));
+    let same = (held_piece || (first.centre() - expected.0).length() <= near)
         && first
             .feet()
             .iter()

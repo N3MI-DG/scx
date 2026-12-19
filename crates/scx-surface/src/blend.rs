@@ -149,6 +149,11 @@ pub struct RolledOff {
     /// section has nothing on the face rolled off. Recorded by the trace from the body's
     /// topology, its positions checked there; `None` elsewhere.
     pub vertex: Option<SeamVertex>,
+    /// Where set, the face rolled off before `surface` (row `PF1992`, a roll-on piece that
+    /// rolls on again across the next seam, row `BL16u`): the section reaches `surface` over
+    /// that lead's faces in turn, from the spine's point, and crosses `seam` after them.
+    /// `None` where the spine's point lies on `surface` (the edge's own face).
+    pub before: Option<Arc<RolledOff>>,
 }
 
 /// The vertex a [`RolledOff`]'s seam ends at, met by the station at spine parameter `t`

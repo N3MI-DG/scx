@@ -859,6 +859,7 @@ fn a_led_section_through_the_seam_s_vertex_is_the_support_s_own() {
         seed: Point2::new(0.0, top),
         past: None,
         vertex: None,
+        before: None,
     };
     let known = super::super::RolledOff {
         vertex: Some(SeamVertex { t, at_end: true }),
@@ -909,6 +910,7 @@ fn coplanar_lead(
         seed,
         past: None,
         vertex: None,
+        before: None,
     };
     (lead, flat)
 }
@@ -1017,6 +1019,7 @@ fn a_curved_seam_through_the_vertex_is_crossed_where_the_section_reaches_the_fac
         seed: Point2::new(1.25, 0.3125),
         past: None,
         vertex: None,
+        before: None,
     };
     let known = super::super::RolledOff {
         vertex: Some(SeamVertex {
@@ -1043,4 +1046,62 @@ fn a_curved_seam_through_the_vertex_is_crossed_where_the_section_reaches_the_fac
             lead.vertex
         );
     }
+}
+
+/// Row PF1992: a lead rolled off a face that was itself rolled off another
+/// ([`super::super::RolledOff::before`], a roll-on piece that rolls on again) measures over
+/// each face in turn. In the plane `y = 0` of the station through `c = 0` the section runs 1
+/// along the plane `z = 0` to the seam `x = 1`, `sqrt(2)` up the 45 degree plane to the seam
+/// `x = 2, z = 1`, and 0.5 along the plane `z = 1` to the foot at `x = 2.5`. Read from the
+/// middle face alone, as before the chain was kept, it is not that length.
+#[test]
+fn a_chain_of_leads_measures_over_each_face_rolled_off() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let plane =
+        |o: Point3, n: Vec3, u: Vec3| Surface::Plane(Plane::new(Frame::new(o, n, u).unwrap()));
+    let floor = plane(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let ramp = plane(
+        Point3::new(1.0, 0.0, 0.0),
+        Vec3::new(-h, 0.0, h),
+        Vec3::new(h, 0.0, h),
+    );
+    let top = plane(
+        Point3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let seam = |x: f64, z: f64| {
+        Curve::Line(Line::new(Point3::new(x, -8.0, z), Vec3::new(0.0, 1.0, 0.0)).unwrap())
+    };
+    let first = super::super::RolledOff {
+        surface: Arc::new(floor),
+        seam: seam(1.0, 0.0),
+        span: [0.0, 16.0],
+        seed: Point2::new(1.0, 0.0),
+        past: None,
+        vertex: None,
+        before: None,
+    };
+    let alone = super::super::RolledOff {
+        surface: Arc::new(ramp),
+        seam: seam(2.0, 1.0),
+        seed: Point2::new(core::f64::consts::SQRT_2, 0.0),
+        ..first.clone()
+    };
+    let chained = super::super::RolledOff {
+        before: Some(Arc::new(first)),
+        ..alone.clone()
+    };
+    let c = Vec3::new(0.0, 0.0, 0.0);
+    let d = Vec3::new(0.0, 1.0, 0.0);
+    let foot = Point2::new(2.5, 0.0);
+    let l = super::led_arc(&chained, &top, 0.0, c, d, foot).unwrap();
+    let want = 1.0 + core::f64::consts::SQRT_2 + 0.5;
+    assert!((l - want).abs() < 1e-12, "{l} vs {want}");
+    let one = super::led_arc(&alone, &top, 0.0, c, d, foot);
+    assert!(one.is_none_or(|one| (one - want).abs() > 0.1), "{one:?}");
 }

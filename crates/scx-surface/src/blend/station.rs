@@ -445,7 +445,11 @@ fn led_arc(
         .ok()??;
     let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, x - Point3::ORIGIN - c))?;
     let x = x - Point3::ORIGIN;
-    let before = section_arc(&lead.surface, c, d, c, x_uv)?;
+    // row PF1992: a lead rolled off an earlier lead's face measures over that one first
+    let before = match lead.before.as_deref().filter(|b| b.holds(t)) {
+        None => section_arc(&lead.surface, c, d, c, x_uv)?,
+        Some(earlier) => led_arc(earlier, &lead.surface, t, c, d, x_uv)?,
+    };
     let after = section_arc(s, c, d, x, uv)?;
     // `before` reads only the spine's point and the seam's: the foot moves `after` alone
     // signed: a foot short of the seam (the surface rolled onto read on back past it, as a
