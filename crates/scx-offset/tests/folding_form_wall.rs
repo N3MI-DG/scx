@@ -81,34 +81,59 @@ fn steiner(t: f64) -> f64 {
     a * t - m * t * t + 4.0 / 3.0 * std::f64::consts::PI * t * t * t
 }
 
-/// The shell of `by` mm is a solid, Full clean (no finding; undecided only across its own
-/// near-tangent edges), of the volume `steiner` gives; returns the volume.
-fn builds_on_the_cubic(by: f64) -> f64 {
-    let body = shelled(-by).unwrap();
+/// The shell `body` of `by` mm checks Full a solid with no finding. What the check leaves
+/// undecided is at most the twelve seams of the inner skin, each once: the intersector's
+/// refusal across a pair of inner faces sharing one of the twelve near-tangent edges (0.1
+/// degrees), a checker limit (row PF5785), `Untraced` (2 and 3 mm) or, at the star corners,
+/// a degenerate form (`Singular`, 5 and 6.825 mm). Main's 2 mm shell (before row PF5741)
+/// leaves the same twelve; the input none. The set may shrink.
+fn checks_clean_but_the_inner_seams(body: &Brep, by: f64) {
     let doc = Document::default();
+    let input: Vec<FaceId> = wall(doc).faces().map(scx_brep::Face::id).collect();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let r = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+    let r = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
     assert!(
         r.class == scx_check::Class::Solid && r.list.is_empty(),
         "{by}: {r:?}"
     );
-    // What the check leaves undecided is only where two faces meet at one of the twelve
-    // near-tangent edges (0.1 degrees): the section of a pair across its own edge, one at most
-    // per edge. Main's 2 mm shell (before row PF5741) leaves the same twelve; the input none.
-    let shares_an_edge = |a: FaceId, b: FaceId| {
-        body.edges().any(|e| {
-            let f: Vec<FaceId> = e.uses().map(|u| u.face().id()).collect();
-            f.contains(&a) && f.contains(&b)
-        })
+    let inner_seam = |a: FaceId, b: FaceId| {
+        !input.contains(&a)
+            && !input.contains(&b)
+            && body.edges().any(|e| {
+                let f: Vec<FaceId> = e.uses().map(|u| u.face().id()).collect();
+                f.len() == 2 && f.contains(&a) && f.contains(&b) && a != b
+            })
     };
-    assert!(
-        r.undecided.len() <= body.edges().len()
-            && r.undecided.iter().all(|u| matches!(u,
-                scx_check::Undecided::SsiRefused { a, b, .. } if shares_an_edge(*a, *b))),
-        "{by}: {:?}",
-        r.undecided
-    );
+    let mut pairs = Vec::new();
+    for u in &r.undecided {
+        let scx_check::Undecided::SsiRefused {
+            a,
+            b,
+            cause:
+                scx_ssi::SsiError::Untraced { .. }
+                | scx_ssi::SsiError::Singular {
+                    kind: scx_ssi::SingularKind::DegenerateForm,
+                    ..
+                },
+        } = u
+        else {
+            panic!("{by}: {u:?}");
+        };
+        assert!(inner_seam(*a, *b), "{by}: {u:?}");
+        pairs.push((*a.min(b), *a.max(b)));
+    }
+    let n = pairs.len();
+    pairs.sort();
+    pairs.dedup();
+    assert!(pairs.len() == n && n <= 12, "{by}: {:?}", r.undecided);
+}
+
+/// The shell of `by` mm is a solid, Full clean (no finding; undecided only across its own
+/// near-tangent edges), of the volume `steiner` gives; returns the volume.
+fn builds_on_the_cubic(by: f64) -> f64 {
+    let body = shelled(-by).unwrap();
+    checks_clean_but_the_inner_seams(&body, by);
     let v = scx_mass::volume(
         &body,
         scx_mass::RelAccuracy::new(1e-9).unwrap(),
@@ -165,11 +190,7 @@ fn the_room_bounds_the_walls_that_build() {
         "{e:?}"
     );
     let body = shelled(-2.0).unwrap();
-    let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let class = scx_check::check(&body, &mut cx, scx_check::Scope::Full).map(|r| r.class);
-    assert!(matches!(class, Ok(scx_check::Class::Solid)), "{class:?}");
+    checks_clean_but_the_inner_seams(&body, 2.0);
     let v = scx_mass::volume(
         &body,
         scx_mass::RelAccuracy::new(1e-9).unwrap(),

@@ -304,6 +304,24 @@ struct UseReach {
     on: OnSides,
 }
 
+/// The signed reach of a tangent sector between two nets (row `PF5741`): the foot, on the
+/// face's tangent plane along its outward binormal `w`, of the line where the planes
+/// `x . n = d` and `x . m = e` cross (`n`, `m` the outward unit normals, `d` = `own`, `e` =
+/// `other`). On the first plane `x = d n + r w + s b`, `b` along the edge, square to both
+/// normals (the edge lies on both faces), so `r (m . w) = e - d (m . n)`, and `1 - m . n = |n - m|^2 / 2`
+/// keeps the small angle's cancellation out: `r = ((e - d) + d |n - m|^2 / 2) / (m . w)`.
+/// For equal distances it is [`signed_reach`]'s `d (m . w) / (1 + c)`. `None` where the
+/// division cannot resolve `r` to `zone` (`m . w` about nothing against the distances'
+/// rounding).
+fn sector_reach(n: Vec3, m: Vec3, w: Vec3, own: f64, other: f64, zone: f64) -> Option<f64> {
+    let mw = m.dot(w);
+    if mw.abs() * zone <= EFF_ZERO * (own.abs() + other.abs()) {
+        return None;
+    }
+    let r = ((other - own) + 0.5 * own * (n - m).length_squared()) / mw;
+    r.is_finite().then_some(r)
+}
+
 /// The room past a side for a reach `r` read at a tangent sector between two nets (row
 /// `PF5741`): the crossing's foot lies `r` past the edge on the face's tangent plane; twice
 /// that and the zone allow for the face's turn under it. A short room costs a refusal (module
@@ -404,14 +422,22 @@ pub(crate) fn extension_margins(
                         let sector = e != 0.0
                             && zone > 0.0
                             && crate::smooth::near_tangent(n_own * own, n_other * e, zone);
-                        let reach = signed_reach(n_own, n_other, outward, own, e, tangent_sine);
-                        // Between two nets at a tangent sector, moved by one signed distance,
-                        // the offsets cross where the signed reach says: on the face (at most
-                        // the zone past the edge) the section is found inside both boxes and
-                        // the station needs no room; past it they part, and the station keeps
-                        // its room and its parting (row `PF5741`). The angle alone cannot
-                        // tell: the same pair parts one way and insets the other.
-                        let pair = nets && sector && (own - e).abs() <= zone;
+                        // Between two nets at a tangent sector, moved by one signed distance
+                        // to the zone, the offsets cross where the tangent planes' reach says
+                        // ([`sector_reach`], which `signed_reach` leaves 0 inside the margin
+                        // angle unless the distances are identical): on the face (at most the
+                        // zone past the edge) the section is found inside both boxes and the
+                        // station needs no room; past it they part, and the station keeps its
+                        // room and its parting (row `PF5741`). The angle alone cannot tell:
+                        // the same pair parts one way and insets the other. A reach the
+                        // division cannot resolve to the zone is no pair: ordinary room.
+                        let sector_r = (nets && sector && (own - e).abs() <= zone)
+                            .then(|| sector_reach(n_own, n_other, outward, own, e, zone))
+                            .flatten();
+                        let pair = sector_r.is_some();
+                        let reach = sector_r.unwrap_or_else(|| {
+                            signed_reach(n_own, n_other, outward, own, e, tangent_sine)
+                        });
                         let inset = pair && reach <= zone;
                         let carried = alike || (near && sector) || inset;
                         use_met |= !carried;
@@ -601,6 +627,39 @@ mod tests {
                         s.iter().all(|&x| x == 0.0) && parted.is_empty(),
                         "{d}: {s:?}"
                     );
+                }
+            }
+        }
+    }
+
+    /// The pair moved down by distances unequal within the zone parts as at equal ones (the
+    /// reviewer's rows, row `PF5741`): one ulp apart, each face's edge side takes 0.01201; 5e-6
+    /// apart, the face moved further takes less, the other more (0.00951 and 0.01451), each
+    /// whichever face is moved by which. Before the tangent planes' reach both read 0.
+    #[test]
+    fn a_creased_pair_moved_unequally_within_the_zone_still_parts() {
+        let body = creased_pair();
+        let ids: Vec<FaceId> = body.faces().map(Face::id).collect();
+        for (second, want) in [
+            (-2.999_999_999_999_999_6, [0.01201, 0.01201]),
+            (-2.999_995, [0.009_51, 0.014_51]),
+        ] {
+            for order in [[0, 1], [1, 0]] {
+                let distances: BTreeMap<FaceId, f64> =
+                    [(ids[order[0]], -3.0), (ids[order[1]], second)].into();
+                let mut rooms = Vec::new();
+                for face in body.faces() {
+                    let m = extension_margins(face, &distances, 1e-5).unwrap();
+                    let s = [m.sides.u_min, m.sides.u_max, m.sides.v_min, m.sides.v_max];
+                    let parted: Vec<usize> = (0..4).filter(|&i| m.parted[i]).collect();
+                    assert!(m.parted_read && parted.len() == 1, "{second}: {parted:?}");
+                    let r = s[parted[0]];
+                    assert!(s.iter().all(|&x| x <= r), "{second}: {s:?}");
+                    rooms.push(r);
+                }
+                rooms.sort_by(f64::total_cmp);
+                for (r, w) in rooms.iter().zip(want) {
+                    assert!((r - w).abs() < 2e-7, "{second} {order:?}: {rooms:?}");
                 }
             }
         }
