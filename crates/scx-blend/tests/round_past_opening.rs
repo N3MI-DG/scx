@@ -358,9 +358,12 @@ fn foot_round_added(r: f64) -> f64 {
         } else {
             2.0
         };
-        let h = r - (r * r - (r - s).powi(2)).max(0.0).sqrt();
+        let h = r - (r * r - (r - s) * (r - s)).max(0.0).sqrt();
         let y = 95.0 - s;
-        let chord = 2.0 * (rim * rim - (y - centre_y).powi(2)).max(0.0).sqrt();
+        let chord = 2.0
+            * (rim * rim - (y - centre_y) * (y - centre_y))
+                .max(0.0)
+                .sqrt();
         sum += weight * h * (run - chord) * 2.0 * r * t;
     }
     sum * dt / 3.0
