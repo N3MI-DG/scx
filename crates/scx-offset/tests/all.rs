@@ -187,6 +187,7 @@ mod step_fillet;
 mod step_frames;
 mod step_landing;
 mod swept_bar_shell;
+mod tetrahedron_grown;
 mod thicken_closed;
 mod thicken_closed_crease;
 mod thicken_creases;
