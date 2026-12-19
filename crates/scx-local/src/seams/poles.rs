@@ -134,31 +134,30 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
 
 /// The sphere faces outside `replaced` that share an edge with one in it and carry a pole.
 fn caps(body: &Brep, replaced: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
-    let mut out = BTreeSet::new();
+    // A broad face can border many of the moved faces. Only spheres can
+    // need a new axis. Search each such neighbour for a pole just once.
+    let mut spheres = BTreeSet::new();
     for &f in replaced {
         let Some(face) = body.face(f) else { continue };
         for u in face.uses() {
-            let Some(edge) = body.edge(u.record().edge) else {
-                continue;
-            };
-            for fin in edge.fins() {
-                if replaced.contains(&fin.face) {
-                    continue;
-                }
-                let Some(g) = body.face(fin.face) else {
-                    continue;
-                };
-                let pole = g.uses().any(|w| {
-                    body.edge(w.record().edge)
-                        .is_some_and(|e| matches!(e.geometry().shape, EdgeShape::Collapsed))
-                });
-                if matches!(g.surface(), Surface::Sphere(_)) && pole {
-                    out.insert(fin.face);
+            for fin in u.edge().fins() {
+                if !replaced.contains(&fin.face)
+                    && body
+                        .face(fin.face)
+                        .is_some_and(|g| matches!(g.surface(), Surface::Sphere(_)))
+                {
+                    spheres.insert(fin.face);
                 }
             }
         }
     }
-    out
+    spheres.retain(|&f| {
+        body.face(f).is_some_and(|g| {
+            g.uses()
+                .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+        })
+    });
+    spheres
 }
 
 /// The moved faces beside `face` (sharing an edge with it), each with the vertices it holds

@@ -97,3 +97,14 @@ fn a_cap_whose_pole_a_moved_plane_leaves_is_placed_about_its_rims_axis() {
 fn a_plane_that_keeps_the_poles_leaves_the_cap_as_it_is() {
     assert!(placed(Document::default(), 0.0).is_none());
 }
+
+/// Both arcs of the disc reach the same spherical cap. A cap included
+/// in the move is left to the replacement itself.
+#[test]
+fn the_cap_beside_the_moved_disc_is_considered_only_when_it_stays() {
+    let (b, flat) = half_ball(Document::default());
+    let cap = b.faces().find(|f| f.id() != flat).unwrap().id();
+    assert_eq!(caps(&b, &BTreeSet::from([flat])), BTreeSet::from([cap]));
+    assert!(caps(&b, &BTreeSet::from([flat, cap])).is_empty());
+    assert!(caps(&b, &BTreeSet::from([cap])).is_empty());
+}
