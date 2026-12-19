@@ -70,7 +70,7 @@ use super::connect::{
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::folds;
 use super::free::Free;
-use super::pair::{Event, Mark, Marked, align_marked};
+use super::pair::{Event, Mark, Marked, about_start, align_marked};
 use super::rails::{Crossing, crossings};
 use super::runs::runs_on;
 use crate::sweep::rail::Rail;
@@ -468,23 +468,35 @@ fn on_circle(c: Point2, r: f64, angle: f64) -> Point2 {
     Point2::new(c.x + r * co, c.y + r * s)
 }
 
-/// The signed area of a loop and its centroid (by area; the mean of its starts with none).
+/// The signed area of a loop and its centroid (by area; the mean of its starts with none),
+/// summed about its first point when it lies far from the origin for its size ([`about_start`],
+/// the pin's `signed_area` and `centroid`, #30288).
 pub(super) fn area_centroid(pieces: &[Piece]) -> (f64, Point2) {
+    let length: f64 = pieces.iter().map(Piece::length).sum();
+    let o = about_start(pieces.first().map_or(Vec2::ZERO, |p| p.start().to_vec()), length);
+    let green = |p: &Piece| {
+        if o == Vec2::ZERO {
+            p.green()
+        } else {
+            p.shifted(-o).green()
+        }
+    };
     let (a2, mx, my) = pieces
         .iter()
-        .map(Piece::green)
+        .map(green)
         .fold((0.0, 0.0, 0.0), |s, g| (s.0 + g.0, s.1 + g.1, s.2 + g.2));
     let area = a2 / 2.0;
     // `mx` and `my` are twice the moments, as `a2` is twice the area.
     let c = Point2::new(mx / a2, my / a2);
     if area != 0.0 && c.x.is_finite() && c.y.is_finite() {
-        return (area, c);
+        return (area, c + o);
     }
     let n = pieces.len().max(1) as f64;
-    let (sx, sy) = pieces
-        .iter()
-        .fold((0.0, 0.0), |s, p| (s.0 + p.start().x, s.1 + p.start().y));
-    (area, Point2::new(sx / n, sy / n))
+    let (sx, sy) = pieces.iter().fold((0.0, 0.0), |s, p| {
+        let q = p.start() - o;
+        (s.0 + q.x, s.1 + q.y)
+    });
+    (area, Point2::new(sx / n, sy / n) + o)
 }
 
 /// A section placed: its plane's origin, the carried axes `a`, `s = n × a` and the shared
