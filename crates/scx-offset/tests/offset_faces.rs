@@ -778,3 +778,35 @@ fn a_round_past_its_feet_offsets_as_its_definition() {
         );
     }
 }
+
+/// Pin #33861 (`wr669` `an_analytic_round_offsets_when_its_support_collapses`): a boss's foot
+/// round whose wall support collapses at the offset distance still has its exact offset. The
+/// boss of radius 10 rounded by 2 at its foot: grown by `d` (away from the ball) the round's
+/// radius is `2 + d`, but the wall's offset reaches the axis at `d = 10` and passes it beyond,
+/// so the offset is no round of the supports' offsets there; the parallel surface of the
+/// round still exists (its radius 12 and 12.5 stay above zero). Short of the collapse, at 9.5,
+/// the offset keeps the round's identity; at 10 and 10.5 it takes the round's own offset
+/// definition. Each is the source moved along its normal (the pin asserts 1e-11 on its body;
+/// here the exact net's points, 1e-9 over a 24 wide face).
+#[test]
+fn a_rounds_offset_past_its_supports_collapse_is_its_parallel_surface() {
+    let s = round_face(&Affine::IDENTITY, [false, false]);
+    let whole = round_box(&s);
+    let uvs = grid(whole, 7);
+    // The way that grows the round: the other way collapses it at 2.
+    let grow = if surface_offset(&s, 2.0).is_ok() {
+        1.0
+    } else {
+        -1.0
+    };
+    for (wall, route) in [
+        (9.5, Route::Identity),
+        (10.0, Route::Defined),
+        (10.5, Route::Defined),
+    ] {
+        let d = grow * wall;
+        let off = surface_offset_over(&s, d, whole);
+        assert_eq!(off.route, route, "wall {wall}");
+        moved_along_normal(&s, &off, d, &uvs, 1e-9);
+    }
+}
