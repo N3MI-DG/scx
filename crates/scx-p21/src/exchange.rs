@@ -17,6 +17,8 @@
 //! keywords, enumerations and binaries are upper case; the AP203 short entity names read as
 //! their long names (§12.2.11); a repeated instance id keeps its first definition.
 
+use std::collections::BTreeMap;
+
 /// A parameter value (ISO 10303-21:2016 §5.5 `PARAMETER`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Param {
@@ -387,6 +389,29 @@ pub struct Exchange {
     pub signatures: Vec<String>,
 }
 
+/// The instances of every DATA section in id order: [`Exchange::in_id_order`].
+#[derive(Clone, Debug)]
+pub enum InIdOrder<'a> {
+    /// The one section's instances, in place.
+    One(&'a [(u64, Instance)]),
+    /// Several sections' instances, merged (the first of a repeated id).
+    Merged(Vec<(u64, &'a Instance)>),
+}
+
+impl<'a> InIdOrder<'a> {
+    /// The instances, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = (u64, &'a Instance)> + '_ {
+        let (one, merged) = match self {
+            Self::One(s) => (Some(*s), None),
+            Self::Merged(v) => (None, Some(v)),
+        };
+        one.into_iter()
+            .flatten()
+            .map(|(id, e)| (*id, e))
+            .chain(merged.into_iter().flatten().copied())
+    }
+}
+
 /// The most `ORIENTED_FACE` wrappers a face label is read through: the pin's bound, the one its
 /// topology reader keeps.
 pub const ORIENTED_FACE_DEPTH: usize = 4;
@@ -433,6 +458,21 @@ impl Exchange {
             }
         }
         None
+    }
+
+    /// Every instance in id order across the DATA sections, as one id space (the pin's
+    /// exchange is one map): of an id two sections define, the first, as [`Self::get`] finds
+    /// it. One section is walked in place; several are merged into one list, once.
+    #[must_use]
+    pub fn in_id_order(&self) -> InIdOrder<'_> {
+        if self.sections.len() <= 1 {
+            return InIdOrder::One(self.sections.first().map_or(&[], DataSection::instances));
+        }
+        let mut all: BTreeMap<u64, &Instance> = BTreeMap::new();
+        for (id, e) in self.instances() {
+            all.entry(id).or_insert(e);
+        }
+        InIdOrder::Merged(all.into_iter().collect())
     }
 
     /// Every instance, section by section, each in id order.

@@ -52,6 +52,9 @@ pub enum BodyCause {
         /// The face named.
         at: Entity,
     },
+    /// The body's material has a density that is not a finite number above 0 (the pin's
+    /// `ExportError::Material`).
+    Density,
 }
 
 /// Why a part's semantic PMI does not write ([`crate::pmi`]).
@@ -272,9 +275,10 @@ impl BodyCause {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Unwritable { .. } | Self::WireOrVertex { .. } => ErrorKind::Unsupported,
-            Self::NoOuterShell { .. } | Self::NotFinite | Self::NotItsFace { .. } => {
-                ErrorKind::Refused
-            }
+            Self::NoOuterShell { .. }
+            | Self::NotFinite
+            | Self::NotItsFace { .. }
+            | Self::Density => ErrorKind::Refused,
             Self::Sign(e) => e.kind(),
         }
     }
@@ -289,6 +293,7 @@ impl BodyCause {
             Self::NotFinite => "step_write_not_finite",
             Self::Sign(_) => "step_write_sign",
             Self::NotItsFace { .. } => "step_write_not_its_face",
+            Self::Density => "step_write_density",
         }
     }
 }
@@ -365,6 +370,7 @@ impl fmt::Display for BodyCause {
             Self::NotItsFace { .. } => {
                 f.write_str("a face colour names a face the body does not have")
             }
+            Self::Density => f.write_str("its material's density is not a number above 0"),
         }
     }
 }
@@ -426,7 +432,7 @@ impl scx_brep::Located for BodyCause {
             | Self::NoOuterShell { at }
             | Self::NotItsFace { at } => at.loci(),
             Self::Sign(c0) => c0.loci(),
-            Self::NotFinite => Vec::new(),
+            Self::NotFinite | Self::Density => Vec::new(),
         }
     }
 }

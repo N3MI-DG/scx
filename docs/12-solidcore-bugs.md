@@ -4866,3 +4866,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF4581): builds it at that volume, a solid, the band a second face on the hole's cylinder (the ring step's wall, `scx_local::replace::step`). Grown by 0.5 instead, the tube crosses the top on both sides of the circle and scx refuses (`TopologyChanges`), as the pin.
 - Evidence: scx-offset `offset_ring_reach::a_ring_that_touches_a_flat_face_shrunk_off_it_opens_the_hole_wall_between`.
 - Seen: pin ca90a33b45.
+
+### `step-si-prefix-unknown-enum-is-one`
+
+**Carried by the port (PF4945, t2 review 1218zzBT): an `SI_UNIT` whose prefix is an enumeration that names no SI prefix is read as unprefixed, factor 1, in both readers; the unit's size is then wrong by whatever the writer meant, for geometry lengths and for physical quantities (a material's density) alike.**
+- Input: `#1=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLY.,.METRE.) );` as a context's length unit (or as the mass or length unit of a density's `DERIVED_UNIT`).
+- Truth: `.MILLY.` is not a value of ISO 10303-41 `si_prefix`; the file is invalid there and the unit's size is unknown. Only `$` (no prefix) is factor 1.
+- solidcore (bbb1e5b47b, `solidcore-record` `step/units.rs::si_prefix` and `solidcore-step` `units.rs::si_prefix`): factor 1 ("`$` or an unknown prefix: 1"): the unit is read as a metre (and a density in it as if unprefixed).
+- scx: the same, `scx-p21` `units.rs::si_prefix`, ported as written. Suggested follow-up (tier X unless a case needs it): an unrecognised prefix is a unit of unknown size: refused for geometry as an unknown length unit is, and a density in it not read (as `a_density_per_a_length_of_unknown_size_is_not_read`).
+- Evidence: the two pin functions and scx's, side by side; no file in the corpora is known to carry such a prefix.
+- Seen: pin bbb1e5b47b.

@@ -168,10 +168,35 @@ pub struct Body<'a> {
     /// The presentation layer the body is on, blank for none: the bodies on one layer name, in
     /// any part, are assigned to one `PRESENTATION_LAYER_ASSIGNMENT` of that name.
     pub layer: &'a str,
+    /// The body's physical material, if the file is to state one ([`Material`]).
+    pub material: Option<&'a Material>,
+}
+
+/// A physical material as a STEP file states it: its name and its density (the pin's
+/// `solidcore_step::write::product::Material`, #25702).
+///
+/// It is written as the CAx-IF's recommended practices for material identification and density
+/// give it ("material as property", their section 4): a `PROPERTY_DEFINITION` named
+/// `material property` for its name, whose representation holds a
+/// `DESCRIPTIVE_REPRESENTATION_ITEM` (the material's id and name), and one for its density, whose
+/// representation holds a `MEASURE_REPRESENTATION_ITEM` named `density measure`, a
+/// `POSITIVE_RATIO_MEASURE` in grams per cubic centimetre (a `DERIVED_UNIT` of the gram and the
+/// centimetre). Both are properties of the part's `PRODUCT_DEFINITION` when every body of the
+/// part that is written has the same material; otherwise each body with a material has them on a
+/// `SHAPE_ASPECT` of the part's shape that its solids and surface model represent. A body with no
+/// material writes none of this. [`crate::material::read`] reads them back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Material {
+    /// The material's name, written as both the id and the name of its
+    /// `DESCRIPTIVE_REPRESENTATION_ITEM`.
+    pub name: String,
+    /// Its density in grams per cubic centimetre: a finite number above 0, anything else is
+    /// refused ([`BodyCause::Density`]).
+    pub density: f64,
 }
 
 impl<'a> Body<'a> {
-    /// `body` named `name`, with no colour and on no layer.
+    /// `body` named `name`, with no colour, on no layer and with no material.
     #[must_use]
     pub const fn new(name: &'a str, body: &'a Brep) -> Self {
         Self {
@@ -180,6 +205,7 @@ impl<'a> Body<'a> {
             colour: None,
             faces: &[],
             layer: "",
+            material: None,
         }
     }
 }
@@ -410,6 +436,83 @@ fn units(w: &mut Writer) -> Result<[u64; 3], P21Error> {
     Ok([mm, rad, sr])
 }
 
+/// The material `m` as the properties of `of` (a part's `PRODUCT_DEFINITION` or a
+/// `SHAPE_ASPECT`): its name and its density in grams per cubic centimetre, the unit written once
+/// into `unit` (the pin's `material_property`). Their representations are in the context `ctx`.
+fn material_property(
+    w: &mut Writer,
+    unit: &mut Option<u64>,
+    of: u64,
+    m: &Material,
+    ctx: u64,
+) -> Result<(), P21Error> {
+    let unit = if let Some(u) = *unit {
+        u
+    } else {
+        let gram = w.add(Instance::complex(vec![
+            Record::new("MASS_UNIT", vec![]),
+            Record::new("NAMED_UNIT", vec![Param::Derived]),
+            Record::new("SI_UNIT", vec![Param::Unset, Param::Enum("GRAM".into())]),
+        ]))?;
+        let cm = w.add(Instance::complex(vec![
+            Record::new("LENGTH_UNIT", vec![]),
+            Record::new("NAMED_UNIT", vec![Param::Derived]),
+            Record::new(
+                "SI_UNIT",
+                vec![Param::Enum("CENTI".into()), Param::Enum("METRE".into())],
+            ),
+        ]))?;
+        let per_gram = w.add_distinct(Instance::simple(
+            "DERIVED_UNIT_ELEMENT",
+            vec![r(gram), Param::Real(1.0)],
+        ))?;
+        let per_cm = w.add_distinct(Instance::simple(
+            "DERIVED_UNIT_ELEMENT",
+            vec![r(cm), Param::Real(-3.0)],
+        ))?;
+        let u = w.add_distinct(Instance::simple(
+            "DERIVED_UNIT",
+            vec![refs(&[per_gram, per_cm])],
+        ))?;
+        *unit = Some(u);
+        u
+    };
+    let named = w.add_distinct(Instance::simple(
+        "PROPERTY_DEFINITION",
+        vec![s("material property"), s("material name"), r(of)],
+    ))?;
+    let item = w.add_distinct(Instance::simple(
+        "DESCRIPTIVE_REPRESENTATION_ITEM",
+        vec![s(&m.name), s(&m.name)],
+    ))?;
+    let rep = w.add_distinct(Instance::simple(
+        "REPRESENTATION",
+        vec![s("material name"), refs(&[item]), r(ctx)],
+    ))?;
+    w.add_distinct(Instance::simple(
+        "PROPERTY_DEFINITION_REPRESENTATION",
+        vec![r(named), r(rep)],
+    ))?;
+    let density = w.add_distinct(Instance::simple(
+        "PROPERTY_DEFINITION",
+        vec![s("material property"), s("density"), r(of)],
+    ))?;
+    let measure = Param::typed("POSITIVE_RATIO_MEASURE", Param::Real(m.density));
+    let item = w.add_distinct(Instance::simple(
+        "MEASURE_REPRESENTATION_ITEM",
+        vec![s("density measure"), measure, r(unit)],
+    ))?;
+    let rep = w.add_distinct(Instance::simple(
+        "REPRESENTATION",
+        vec![s("density"), refs(&[item]), r(ctx)],
+    ))?;
+    w.add_distinct(Instance::simple(
+        "PROPERTY_DEFINITION_REPRESENTATION",
+        vec![r(density), r(rep)],
+    ))?;
+    Ok(())
+}
+
 /// A placement as its own `AXIS2_PLACEMENT_3D` named `name` (an item of its representation, so never
 /// shared with an equal one).
 fn axis_item(w: &mut Writer, name: &str, f: &Frame) -> Result<u64, P21Error> {
@@ -461,6 +564,26 @@ pub fn write(
         .any(|b| b.body.faces().len() > 0)
     {
         return Err(WriteError::Nothing);
+    }
+    // A material's density is refused before anything is written (the pin's
+    // `ExportError::Material`).
+    for &pi in &order {
+        for (bi, b) in parts
+            .get(pi)
+            .map_or(&[][..], |p| p.bodies.as_slice())
+            .iter()
+            .enumerate()
+        {
+            if b.material
+                .is_some_and(|m| !(m.density.is_finite() && m.density > 0.0))
+            {
+                return Err(WriteError::Body {
+                    part: pi,
+                    body: bi,
+                    cause: BodyCause::Density,
+                });
+            }
+        }
     }
     let zone = cx.doc.resolution().zone().mm();
     let uncertainty = match opts.uncertainty {
@@ -537,6 +660,8 @@ pub fn write(
     let mut products = Vec::new();
     let mut styled: Vec<u64> = Vec::new();
     let mut layers: Vec<(&str, Vec<u64>)> = Vec::new();
+    // The density unit, written with the first material.
+    let mut density_unit: Option<u64> = None;
     for &pi in &order {
         let Some(p) = parts.get(pi) else { continue };
         let name = product_name(p);
@@ -574,6 +699,8 @@ pub fn write(
         }
         let (mut solids, mut sheets) = (Vec::new(), Vec::new());
         let mut sheets_from: Vec<Option<u64>> = Vec::with_capacity(p.bodies.len());
+        // Each written body's material and items, for its material property.
+        let mut materials: Vec<(Option<&Material>, &str, Vec<u64>)> = Vec::new();
         for (bi, b) in p.bodies.iter().enumerate() {
             let mut budget = cx.budget();
             let face_name = |f: FaceId| {
@@ -614,6 +741,9 @@ pub fn write(
                 if let Some(&(_, id)) = written.faces.iter().find(|x| x.0 == *f) {
                     styled.push(style(&mut w, id, c)?);
                 }
+            }
+            if !items.is_empty() {
+                materials.push((b.material, b.name, items.clone()));
             }
             let layer = b.layer.trim();
             if !layer.is_empty() && !items.is_empty() {
@@ -688,6 +818,33 @@ pub fn write(
                 vec![s(""), s(""), r(srep), r(rep)],
             ))?;
             *slot = Some(rep);
+        }
+        // The part's material when all its written bodies share one, else each body's own on
+        // a shape aspect of the part's shape that represents its items.
+        let first = materials.first().and_then(|m| m.0);
+        if let Some(m) = first.filter(|m| materials.iter().all(|b| b.0 == Some(*m))) {
+            material_property(&mut w, &mut density_unit, d, m, ctx)?;
+        } else {
+            for (m, body_name, items) in &materials {
+                let Some(m) = m else { continue };
+                let aspect = w.add_distinct(Instance::simple(
+                    "SHAPE_ASPECT",
+                    vec![s(body_name), s(""), r(pds), Param::Enum("F".into())],
+                ))?;
+                let shape = w.add_distinct(Instance::simple(
+                    "PROPERTY_DEFINITION",
+                    vec![s(""), s(""), r(aspect)],
+                ))?;
+                let rep = w.add_distinct(Instance::simple(
+                    "SHAPE_REPRESENTATION",
+                    vec![s(body_name), refs(items), r(ctx)],
+                ))?;
+                w.add_distinct(Instance::simple(
+                    "SHAPE_DEFINITION_REPRESENTATION",
+                    vec![r(shape), r(rep)],
+                ))?;
+                material_property(&mut w, &mut density_unit, aspect, m, ctx)?;
+            }
         }
         if !p.pmi.is_empty() {
             let part_pmi = &p.pmi;
