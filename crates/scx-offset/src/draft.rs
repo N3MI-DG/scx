@@ -141,18 +141,26 @@ fn pocketed(
     angle: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
-    // Among the kept picks only an already tilted plane moves at zero
-    // (the test in scx_local's plane_draft). Its blends and pockets must
-    // follow it just as they do at any other angle.
-    if angle == 0.0
-        && !faces.iter().any(|&id| {
-            matches!(body.face(id).map(scx_brep::Face::surface), Some(Surface::Plane(p))
-            if p.frame().z().as_vec().dot(pull.as_vec()).abs() > scx_local::PLANE_ACROSS_PULL)
-        })
-    {
-        return scx_local::draft_faces(body, faces, neutral, pull, angle, cx)
-            .map_err(OffsetError::Local);
-    }
+    // A reset moves only the tilted planes among the validated picks.
+    // Leave the other supports and their blends and pockets alone.
+    let tilted;
+    let faces = if angle == 0.0 {
+        tilted = faces
+            .iter()
+            .copied()
+            .filter(|&id| {
+                matches!(body.face(id).map(scx_brep::Face::surface), Some(Surface::Plane(p))
+                    if p.frame().z().as_vec().dot(pull.as_vec()).abs() > scx_local::PLANE_ACROSS_PULL)
+            })
+            .collect::<Vec<_>>();
+        if tilted.is_empty() {
+            return scx_local::draft_faces(body, faces, neutral, pull, angle, cx)
+                .map_err(OffsetError::Local);
+        }
+        tilted.as_slice()
+    } else {
+        faces
+    };
     let looked = !faces.is_empty() && faces.iter().all(|&f| body.face(f).is_some());
     let pockets: Vec<Pocket> = if looked {
         closed_pockets(body, faces)

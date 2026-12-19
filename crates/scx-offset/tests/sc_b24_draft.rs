@@ -140,6 +140,41 @@ fn straightening_a_side_remakes_its_round() {
     assert!(rel(vol(&back), vol(&rounded)) < 1e-10);
 }
 
+/// A side already upright at zero need not carry its variable round.
+/// Picking it as well must give the same edit as straightening the
+/// opposite side alone.
+#[test]
+fn straightening_a_side_leaves_an_upright_picks_round_alone() {
+    use scx_blend::{BlendAsk, EdgeLaw, Size, blend};
+    use scx_surface::blend::{LawRound, Measure, Section};
+
+    let b = block([0.; 3], [20.; 3]);
+    let floor = level(0.);
+    let tilted = drafted("tilted", &b, &[[0., 10., 10.]], &floor, 7. * DEG);
+    let edge = crate::sc_b12::edge_at(&tilted, [20., 10., 20.]);
+    let from = tilted.edge(edge).unwrap().ends()[0];
+    let law = EdgeLaw::bspline(
+        Measure::Radius,
+        LawRound::RollingBall,
+        2,
+        &[0., 0., 0., 1., 1., 1.],
+        &[mm(1.), mm(2.), mm(1.)],
+        from,
+    )
+    .unwrap();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::law(law),
+        section: Section::Circle,
+    };
+    let rounded = with_cx(|cx| blend(&tilted, &[ask], cx)).unwrap().done.body;
+    let left = [10. * fmath::tan(7. * DEG), 10., 10.];
+    let right = [20., 10., 10.];
+    let one = drafted("one", &rounded, &[left], &floor, 0.);
+    let both = drafted("both", &rounded, &[right, left], &floor, 0.);
+    assert!(scx_record::encode(&both).unwrap() == scx_record::encode(&one).unwrap());
+}
+
 /// A pocket enclosed in the wider top of the tilted block opens through
 /// the side as that side comes upright.
 #[test]
