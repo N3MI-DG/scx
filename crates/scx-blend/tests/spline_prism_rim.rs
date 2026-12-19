@@ -35,12 +35,13 @@ use std::f64::consts::PI;
 use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Findings, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -460,4 +461,141 @@ fn a_tilted_spline_top_edge_rounded_4_ends_its_wall_rail_at_the_wall_s_end() {
     let v = vol(&got);
     let pin = 2_546.325_983_987;
     assert!((v - pin).abs() <= 1e-9 * pin, "{v} vs the pin's {pin}");
+}
+
+/// A prism 20 high on a profile whose cubic wall meets an arc wall tangent at each end: the
+/// line `(0, 0)` to `(x0, 0)` (`x0 = 20 sqrt 0.84`), the arc about `(0, 8)` of radius 20 up to
+/// `(20, 8)`, the cubic over `(20, 11)` and `D + 4.5 (sqrt 3 / 2, -1 / 2)` to
+/// `D = (10, 10 sqrt 3)`, the arc about the origin of radius 20 on to `(0, 20)`, and the line
+/// home. Each arc runs on from the cubic along its end tangent, so the cubic wall (a NURBS
+/// face) is G1 with both arc walls. The top is cut by the plane `z = 8 + x / 5`, as
+/// [`tilted_spline_prism`]'s.
+fn tangent_arcs_prism() -> Brep {
+    let p = Point2::new;
+    let doc = Document::default();
+    let x0 = 20.0 * 0.84_f64.sqrt();
+    let s3 = 3.0_f64.sqrt();
+    let d = p(10.0, 10.0 * s3);
+    let prism = {
+        let segs = vec![
+            Segment::line(p(0.0, 0.0), p(x0, 0.0)),
+            Segment::Arc {
+                centre: p(0.0, 8.0),
+                start: p(x0, 0.0),
+                end: p(20.0, 8.0),
+                sense: Sense::Forward,
+            },
+            Segment::Cubic {
+                start: p(20.0, 8.0),
+                c1: p(20.0, 11.0),
+                c2: p(d.x + 4.5 * 0.5 * s3, d.y - 4.5 * 0.5),
+                end: d,
+            },
+            Segment::Arc {
+                centre: p(0.0, 0.0),
+                start: d,
+                end: p(0.0, 20.0),
+                sense: Sense::Forward,
+            },
+            Segment::line(p(0.0, 20.0), p(0.0, 0.0)),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let at = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        with_cx(|cx| scx_make::extrude(&region, &at, Span::new(mm(0.0), mm(20.0)), cx))
+            .unwrap()
+            .body
+    };
+    let side = {
+        let segs = vec![
+            Segment::line(p(-1.0, -1.0), p(21.0, -1.0)),
+            Segment::line(p(21.0, -1.0), p(21.0, 12.2)),
+            Segment::line(p(21.0, 12.2), p(-1.0, 7.8)),
+            Segment::line(p(-1.0, 7.8), p(-1.0, -1.0)),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let at = Frame::new(
+            Point3::new(0.0, 21.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        with_cx(|cx| scx_make::extrude(&region, &at, Span::new(mm(0.0), mm(22.0)), cx))
+            .unwrap()
+            .body
+    };
+    with_cx(|cx| scx_boolean::boolean(&prism, &side, scx_boolean::BooleanOp::Intersect, cx))
+        .unwrap()
+        .body
+}
+
+/// [`tangent_arcs_prism`]'s cubic top edge, from `(20, 8, 12)` to `D` at `z = 10`, rounded by
+/// 2 under `proofs`, its Full check's findings with it.
+fn tangent_arcs_rounded(proofs: Proofs) -> (Brep, Findings) {
+    let prism = tangent_arcs_prism();
+    let ends = [
+        Point3::new(20.0, 8.0, 12.0),
+        Point3::new(10.0, 10.0 * 3.0_f64.sqrt(), 10.0),
+    ];
+    let at = |v| prism.vertex(v).unwrap().point();
+    let cubic = |e: &scx_brep::Edge| {
+        e.ends()
+            .iter()
+            .all(|&v| ends.iter().any(|&q| (at(v) - q).length() < 1e-9))
+    };
+    let ask = BlendAsk {
+        edges: prism
+            .edges()
+            .filter(cubic)
+            .map(scx_brep::Edge::id)
+            .collect(),
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    };
+    assert_eq!(ask.edges.len(), 1);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = blend(&prism, &[ask], &mut cx).unwrap().done.body;
+    let found = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+    (got, found)
+}
+
+/// Row PF5616 (#33671's case 25836, reduced): a NURBS wall's top edge rounded to a tangent end
+/// at each end. Past the cubic wall's rim the round runs on the wall's ruled extension, and
+/// its rail crosses the seam onto the arc wall the cubic runs into tangent: there the round
+/// touches the arc wall and ends, its end rib solved from the touch outward. The run's net
+/// takes an exact station at each crossing, and the rail's trim on the cubic wall is the
+/// station's feet there, each side's derivative read on its side. Under `Proofs::Sample` the
+/// sampled net's row stood its allowance off the touch, so the rib was declined
+/// (`RibNeedsGeneral`, as 25836 was refused); and with the station but the sampled trace's own
+/// node at the trim's end, its derivative mixing the two sides of the wall's rim knot line,
+/// the trim turned in a knee (25836's `TrimShape` `Sharp` on its face 17).
+///
+/// Both modes build a valid solid with no Full finding. No closed form: the pin (ca90a33b45)
+/// builds 3149.923010310 (valid at its level-2 check), Prove to 1e-9 of it; the sampled net
+/// stands within the operation's accuracy (1e-5) of the exact round, over the round's area
+/// (under `pi r / 2` by the edge's length, below 14: 44 mm^2), so Sample's volume is within
+/// 4.4e-4 of Prove's.
+#[test]
+fn a_cubic_wall_s_top_edge_rounded_to_tangent_ends_on_its_ruled_rim_builds_in_both_modes() {
+    let pin = 3_149.923_010_310;
+    let (prove, found) = tangent_arcs_rounded(Proofs::Prove);
+    assert_eq!(found.class, Class::Solid);
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    let vp = vol(&prove);
+    assert!((vp - pin).abs() <= 1e-9 * pin, "{vp} vs the pin's {pin}");
+    let (sample, found) = tangent_arcs_rounded(Proofs::Sample);
+    assert_eq!(found.class, Class::Solid);
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    let vs = vol(&sample);
+    assert!((vs - vp).abs() <= 4.4e-4, "{vs} vs Prove's {vp}");
 }

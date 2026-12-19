@@ -139639,6 +139639,51 @@ One wall-foot setting for rounds and chamfers (Brett D69; design coord notes/wal
   - An unresolved end reaches through the part's whole extent. That can make the return refuse where it meets a protected band (a refusal, never a wrong return).
   - The 17-point extremum and the 17 x 15 cone coverage are unchanged and sampled.
 - retries: none. slow-downs: per pick end, one face loop scan. Not measured.
+
+### PF5616 station sides by the one-sided derivative of the station's equations (12-19, area-kink-25836-9, t2 1218zzDV)
+
+- `Blend::feet_sides` (scx-surface blend/rail.rs): a side's rate along `t` at a net's exact station is `J x' = -F_t`,
+  `net::feet_coefficients_on` at order 2 on the box `station::over_point` proves about the exact feet at `t`
+  (Krawczyk in the feet's offsets from Newton's, added back outward), the spine read from the requested side
+  throughout. The finite-difference sides (one/two steps bounded at creases), their rounding bound and the
+  `UNRESOLVED = 1/8` share are gone: rescaling the wall's `u` by 16 let the share accept `du/dt` 1.2656 where it is 1.
+- A foot within the pin's margin (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`) of a knot: at a non-crease knot the piece above,
+  continued across; near a crease the hull of each piece's root (`station::offsets_on`, each piece continued) tells
+  the foot from the line (read on the piece the hull lies in) or not (held on the line; the hull must lie within the
+  margin); on a crease each side reads the piece it moves into, validated by its rate's sign; two surviving pieces
+  must agree, else `SideOffPiece`. The identified contact (tangent-end stations) also needs the exact foot's
+  enclosure within the margin.
+- Tests (scx-surface rail): `a_stations_sides_read_the_floors_rate_whatever_the_walls_units_and_the_floors_origin`
+  (new: wall scales 1/16/256 x K 0, 2^19, 2^36 q 1/8 and 7/8; both sides 1 within 1e-14);
+  `a_stations_sides_inside_a_span_read_its_rate_by_a_knot_within_the_on_knot_margin` (the 2^19 near sides now read 1,
+  were SideOffPiece); the 2^36 refusal test is replaced by the new one. #25836: difftest
+  `case_25836_rounds_to_its_tangent_end_under_sample_and_checks_full_clean` (unchanged).
+- Pin: `sm_FeetOnKnots` takes a foot within its margin as on the knot and reads the piece it moves into; scx tells
+  the foot from the line where the enclosure does. sampled: no new site (the feet are Newton's; the rate is an
+  enclosure, its midpoint used). retries: none. slow-downs: one Krawczyk enclosure plus one order-2 series per side
+  (one per station where the spine turns smoothly and no foot is on a crease, `// perf:`), against four Newton solves
+  before; not measured. splits: none.
+- t2 1218zzEK fixes: a foot within the pin's margin of any knot (crease or smooth) is classified by each piece's root
+  compared with the knot as `(x_i - k) + offset` (subtraction first): a root strictly inside its own piece is read
+  there; held on the line only where no piece holds the foot and an enclosure holds the knot (within the margin);
+  a root strictly on the far side rules its piece out. A crease's surviving pieces keep a running intersection
+  (empty: SideOffPiece), the hull kept for the spread. A contact only names its unknown's line. `feet_sides_bounded`
+  returns the node's displacement and the rates' widths; `NetFeet::rail` charges `|S_u| e_u + |S_v| e_v` (node
+  displacement + `|h|/3` x width + control rounding, partials at the node) against the operation's zone.
+  Tests: `a_foot_a_step_inside_a_span_by_a_far_knot_is_read_on_that_span`, `a_foot_by_a_smooth_knot_is_read_on_its_own_span`,
+  `a_contact_whose_window_holds_the_node_does_not_move_a_foot_told_from_its_line`.
+- t2 1218zzEV / 1218zzFC fixes (rounds 3-4, area-kink-25836-9/-10): a station's foot is read from whole picks of
+  pieces (`choose_picks`): a pick reading across any line from Newton's coordinate counts only where Newton's own
+  pick (every such line turned back) held; every line's strict-side tellers are collected before any pick is
+  dropped (two sides told: SideOffPiece); the kept picks' enclosures meet in all four unknowns. A span with a net
+  station at either end is charged once (`span_lifted`): each end's node and control errors from the stored signed
+  control against the exact control's enclosure (rounding included, outward), the hull of the four stored controls
+  widened by the coordinatewise largest error, the first partials over every piece that box reaches,
+  `|S_u| e_u + |S_v| e_v` against the zone; a missing bound refuses. Tests:
+  `a_spans_two_station_ends_are_charged_over_one_box` (t2's mixed corner, 9.68e-3 >= 8.105e-5),
+  `a_pick_across_two_lines_counts_only_where_newtons_own_pick_held`,
+  `a_stations_lines_are_all_checked_for_two_feet_before_a_pick_is_dropped`. retries: none. slow-downs: one partials
+  enclosure per span instead of two; not measured.
 ## PF5803 as built (12-19, area-convexity-word-1): a setback at a corner of both convexities
 
 The case: SolidCraft `the_default_corner_is_the_rolling_ball_and_g2_sets_it_back_for_its_patch`, the notched block's

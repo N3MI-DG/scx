@@ -296,6 +296,7 @@ fn march_joined(
         sampled: tracer.sampled,
         // row PF2811: a run's stations are on its own spine, not the joined one
         stations: Vec::new(),
+        contacts: Vec::new(),
         valleys: valleys_on(run, &leg, end),
         ..run.clone()
     };
