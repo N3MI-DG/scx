@@ -215,7 +215,6 @@ fn a_ball_over_a_plate_is_judged_by_its_one_face() {
 }
 
 #[test]
-#[ignore = "PF5753 split asked: the slant cut leaves the rod's wall an angle-wave trim, which the target cannot clip (trim_segments None), so the wall's pieces stay whole and reach past the edge: unproven (WorkLimit), never a wrong answer"]
 fn a_form_leaning_over_a_round_edge_is_kept_at_its_offset() {
     // A rod of radius 10 cut off square and at a slant: round the edge the trim curves of both
     // faces bend, and the rod's face has weights other than 1. The rod is convex, so a flat panel

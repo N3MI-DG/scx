@@ -654,7 +654,14 @@ fn a_faces_trims_are_bezier_spans_on_their_edges() {
             let UseGeom::Pcurve { curve, interval } = u.geom() else {
                 continue;
             };
-            let spans = trim_segments(u.geom()).unwrap();
+            let spans: Vec<_> = trim_segments(u.geom())
+                .unwrap()
+                .into_iter()
+                .map(|(s, off)| {
+                    assert_eq!(off, 0.0);
+                    s
+                })
+                .collect();
             assert!(!spans.is_empty());
             if matches!(curve, scx_curve::Curve2::Circle(_)) {
                 circles += 1;
@@ -680,5 +687,5 @@ fn a_faces_trims_are_bezier_spans_on_their_edges() {
     assert_eq!(circles, 2, "one rim circle on each cap");
     // A collapsed edge's use is its point: one span of no length.
     let spans = trim_segments(&UseGeom::Point(Point2::new(0.25, 0.5))).unwrap();
-    assert_eq!(spans, vec![vec![([0.25, 0.5], 1.0); 2]]);
+    assert_eq!(spans, vec![(vec![([0.25, 0.5], 1.0); 2], 0.0)]);
 }

@@ -140241,3 +140241,23 @@ split every span to the resolution (137,437 spans tested to depth 11 at r 0.5, 9
   patch's enclosure widened 0.95 periods) needs a hook into `Target::new` and is not carried; PF5840's acceptance
   checks the shifted clipping on a body instead.
 - sampled: none. retries: none. slow-downs: not measured (a hole wall over a turn gets two more copies of its trims).
+
+## PF5825 as built (12-19, area-trim-rational-1-p25, on PF5826): angle-wave trims clip by their rational form
+
+- The pin's `trim_segments` route (`nurb_segments` of the trim's rational form, WR-680): an angle-wave pcurve (a
+  plane's oblique section of a cylinder, in the cylinder's uv) is exactly a rational cubic per arc of the cylinder's
+  arcs, since `v = mean + P cos(theta) + Q sin(theta)` over the arc's quadratic `(cos, sin, w)`.
+  `AngleWave2::rational_spans(lo, hi)` gives those spans (`RationalSpan`, controls `([u w, v w], w)`) and one error
+  bound for the rounding of the arc data and of the arcs' break parameters. `scx_bodyq::trim_segments` yields
+  `(span, error)`: angle waves by `rational_spans`, other pcurves by their NURBS form with error 0. The forms target
+  adds `1.25 error` to each part's error. `a_form_leaning_over_a_round_edge_is_kept_at_its_offset` runs.
+- t2 zzGC hold fixed: the spans are cut at every break of the arcs strictly inside (`Arcs::breaks`), each piece one
+  arc by `Arcs::bezier` over it (one span, from the side inside it at both ends). `bezier(a, b)` over the whole
+  range let an arc run on past a break within its slack (64 ulps of the parameter), which far out is a good part of
+  a quarter: weight 2.34 and the first span 0.48 off the wave's height with an error of 0.19 (t2's repro). Every
+  weight is now also checked at most 1.18 (the bound's assumption), else `None` (the target keeps the face's pieces
+  whole: the conservative route). More than a turn, no length or values not finite: `None` as before.
+- Tests: `a_wave_s_rational_spans_hold_it` (ordinary and reversed waves), `a_far_wave_s_spans_are_cut_at_every_break`
+  (t2's repro at a turn of 1e-3 and at a turn of 1 with amplitude 100: a span per break plus one, both ends within the
+  error, weights at most 1.18), the bodyq trim test reads the error (0 for NURBS forms), the un-ignored leaning test.
+- sampled: none. retries: none. slow-downs: not measured (one `Arcs::bezier` call per arc in place of one call).
