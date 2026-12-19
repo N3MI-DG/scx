@@ -139602,3 +139602,27 @@ One wall-foot setting for rounds and chamfers (Brett D69; design coord notes/wal
   - An unresolved end reaches through the part's whole extent. That can make the return refuse where it meets a protected band (a refusal, never a wrong return).
   - The 17-point extremum and the 17 x 15 cone coverage are unchanged and sampled.
 - retries: none. slow-downs: per pick end, one face loop scan. Not measured.
+
+### PF5616 station sides by the one-sided derivative of the station's equations (12-19, area-kink-25836-9, t2 1218zzDV)
+
+- `Blend::feet_sides` (scx-surface blend/rail.rs): a side's rate along `t` at a net's exact station is `J x' = -F_t`,
+  `net::feet_coefficients_on` at order 2 on the box `station::over_point` proves about the exact feet at `t`
+  (Krawczyk in the feet's offsets from Newton's, added back outward), the spine read from the requested side
+  throughout. The finite-difference sides (one/two steps bounded at creases), their rounding bound and the
+  `UNRESOLVED = 1/8` share are gone: rescaling the wall's `u` by 16 let the share accept `du/dt` 1.2656 where it is 1.
+- A foot within the pin's margin (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`) of a knot: at a non-crease knot the piece above,
+  continued across; near a crease the hull of each piece's root (`station::offsets_on`, each piece continued) tells
+  the foot from the line (read on the piece the hull lies in) or not (held on the line; the hull must lie within the
+  margin); on a crease each side reads the piece it moves into, validated by its rate's sign; two surviving pieces
+  must agree, else `SideOffPiece`. The identified contact (tangent-end stations) also needs the exact foot's
+  enclosure within the margin.
+- Tests (scx-surface rail): `a_stations_sides_read_the_floors_rate_whatever_the_walls_units_and_the_floors_origin`
+  (new: wall scales 1/16/256 x K 0, 2^19, 2^36 q 1/8 and 7/8; both sides 1 within 1e-14);
+  `a_stations_sides_inside_a_span_read_its_rate_by_a_knot_within_the_on_knot_margin` (the 2^19 near sides now read 1,
+  were SideOffPiece); the 2^36 refusal test is replaced by the new one. #25836: difftest
+  `case_25836_rounds_to_its_tangent_end_under_sample_and_checks_full_clean` (unchanged).
+- Pin: `sm_FeetOnKnots` takes a foot within its margin as on the knot and reads the piece it moves into; scx tells
+  the foot from the line where the enclosure does. sampled: no new site (the feet are Newton's; the rate is an
+  enclosure, its midpoint used). retries: none. slow-downs: one Krawczyk enclosure plus one order-2 series per side
+  (one per station where the spine turns smoothly and no foot is on a crease, `// perf:`), against four Newton solves
+  before; not measured. splits: none.
