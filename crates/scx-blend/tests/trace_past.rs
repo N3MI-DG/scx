@@ -305,7 +305,7 @@ fn a_chamfer_past_a_low_riser_whose_top_rail_lies_on_a_tangent_arc_runs_on_the_a
     // about the arc's axis (4.8, 0.2) from the top's end (4.8, 1.2). Read with the edge's
     // constant offsets (the straight-section shortcut's law carried onto the arc), the
     // feet were the ones of a centre 0.4 inside both faces: the riser's at
-    // y = 0.2 + sqrt(0.32), 0.034 short of the setback asked
+    // y = 0.2 + sqrt(0.32) = 0.766, 0.034 low: a setback of 0.434, past the 0.4 asked
     let cy = 0.8;
     let (ax, ay) = (4.8 - fmath::sin(0.2), 0.2 + fmath::cos(0.2));
     check_rails(run, |past, p| {

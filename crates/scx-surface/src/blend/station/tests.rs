@@ -1190,6 +1190,8 @@ fn a_straight_seam_is_crossed_past_its_edge_s_span() {
 /// stored (the same edge as the reversed poles trimmed to `[1, 2]`, its fin reversed), and
 /// whichever way `d` points. Read past the trim (the piece beyond the knot, turning back down
 /// for `q = -1`) the section's way across the seam reversed and the length was `-3/16`.
+/// Also with the first knot at `a = -1.2` and `-1.3` (knots `[a, a, 1, 2, 2]`, trim `[a, 1]`;
+/// t2 1218zzEZ), whose last sample `a + (1 - a) * 16 / 16` rounded past 1 or short of it.
 #[test]
 fn an_edge_ending_at_a_knot_of_its_curve_reads_its_own_tangent() {
     let flat = Surface::Plane(Plane::new(
@@ -1200,20 +1202,24 @@ fn an_edge_ending_at_a_knot_of_its_curve_reads_its_own_tangent() {
         )
         .unwrap(),
     ));
-    let seam = |poles: [[f64; 3]; 3]| {
-        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let seam = |a: f64, poles: [[f64; 3]; 3]| {
+        let kv = KnotVector::new(1, vec![a, a, 1.0, 2.0, 2.0]).unwrap();
         Curve::Nurbs(Arc::new(
             scx_nurbs::NurbsCurve::new(kv, poles.to_vec(), None).unwrap(),
         ))
     };
     let (c, foot) = (Vec3::ZERO, Point2::new(0.1875, 0.0));
-    for q in [1.0, -1.0] {
+    // t2 1218zzEZ: a first knot whose span's last sample `a + (1 - a) * 16 / 16` rounds off 1
+    for (a, q) in [0.0, -1.2, -1.3]
+        .into_iter()
+        .flat_map(|a| [(a, 1.0), (a, -1.0)])
+    {
         let poles = [[0.125, -1.0, 0.0], [0.125, 0.0, 0.0], [0.25, q, 0.0]];
         let [p0, p1, p2] = poles;
         let forward = super::super::RolledOff {
             surface: Arc::new(flat.clone()),
-            seam: seam(poles),
-            span: [0.0, 1.0],
+            seam: seam(a, poles),
+            span: [a, 1.0],
             fin: Sense::Forward,
             seed: Point2::new(0.125, 0.0),
             past: None,
@@ -1221,7 +1227,7 @@ fn an_edge_ending_at_a_knot_of_its_curve_reads_its_own_tangent() {
             before: None,
         };
         let reversed = super::super::RolledOff {
-            seam: seam([p2, p1, p0]),
+            seam: seam(a, [p2, p1, p0]),
             span: [1.0, 2.0],
             fin: Sense::Reversed,
             ..forward.clone()
@@ -1229,7 +1235,10 @@ fn an_edge_ending_at_a_knot_of_its_curve_reads_its_own_tangent() {
         for (name, lead) in [("forward", &forward), ("reversed", &reversed)] {
             for d in [Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, -1.0, 0.0)] {
                 let l = super::led_arc(lead, &flat, 0.0, c, d, foot).unwrap();
-                assert!((l - 0.1875).abs() < 1e-12, "q {q}, {name}, d {d:?}: {l}");
+                assert!(
+                    (l - 0.1875).abs() < 1e-12,
+                    "a {a}, q {q}, {name}, d {d:?}: {l}"
+                );
             }
         }
     }

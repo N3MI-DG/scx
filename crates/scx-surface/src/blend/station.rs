@@ -385,7 +385,13 @@ fn led_arc(
     // Newton step is not its crossing (hell_rim_chamfer's e136 stalled on such a reading).
     let straight = matches!(lead.seam, scx_curve::Curve::Line(_));
     let n = if straight { 0 } else { 16 };
-    let at = |k: usize| a + (b - a) * (k as f64) / (n as f64);
+    // the span's ends are its trims exactly: `a + (b - a) * n / n` can round past `b`, where
+    // the seam is read from below at a point past a knot, on the next piece (t2 1218zzEZ)
+    let at = |k: usize| match k {
+        0 => a,
+        k if k == n => b,
+        k => a + (b - a) * (k as f64) / (n as f64),
+    };
     let mut best: Option<(f64, f64, f64)> = None;
     if straight {
         let m = 0.5 * (a + b);
