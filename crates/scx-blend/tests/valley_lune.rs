@@ -564,3 +564,60 @@ fn the_folded_top_s_round_builds_its_lune_between_the_pieces() {
         .count();
     assert_eq!(slivers, 1);
 }
+
+/// Row PF5338, D64 for a whole lune (the drafted ellipse's wall knots, `t_ellipse_rim`): the
+/// one-edge block folded so little that the lune's feet, `2 r sin(theta / 2)` apart, stand
+/// past the trace's tolerance (`5e-6`) but within the resolution (`1e-5`): `7.5e-6` here,
+/// `theta = 2 asin(7.5e-6 / 2r)`. Under `Proofs::Sample` the round builds with no lune: the
+/// sliver of sphere between the pieces is below the resolution and goes (a sub-resolution
+/// removal, named on the rounded edge), the two pieces sharing one section and one foot
+/// halfway between the two. New faces: the two pieces only, no sphere. Full clean. The
+/// removal is the closed form of the lune test above
+/// ([`the_folded_top_s_round_builds_its_lune_between_the_pieces`]) within the same
+/// `2 r L 5e-6` (the lune's wedge, `r^3 (tan(theta / 2) - theta / 3)`, is 1.4e-10 here).
+#[test]
+fn a_folded_top_s_lune_within_the_resolution_is_one_shared_foot() {
+    let theta = 2.0 * fmath::asin(7.5e-6 / (2.0 * R));
+    let b = folded(theta.to_degrees(), true);
+    let edge = edge_near(&b, Point3::new(10.0, 0.0, H));
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(Length::from_mm(R)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = Proofs::Sample;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = blend(&b, &[ask], &mut cx)
+        .unwrap_or_else(|e| panic!("{e} {e:?}"))
+        .done;
+    let body = done.body;
+    let a = R * fmath::tan(0.5 * theta);
+    let area = R * R * (1.0 - core::f64::consts::FRAC_PI_4);
+    let cx_ = XK - a;
+    let r3 = R * R * R;
+    let want = area * cx_
+        + r3 * (fmath::tan(0.5 * theta) - theta / 3.0)
+        + area * (L - cx_) / fmath::cos(theta)
+        - fmath::tan(theta) * r3 / 6.0;
+    let removed = vol(&b) - vol(&body);
+    let within = 2.0 * R * L * 5e-6;
+    assert!((removed - want).abs() <= within, "{removed} for {want}");
+    let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert!(found.undecided.is_empty(), "{found:?}");
+    assert_eq!(body.faces().count(), b.faces().count() + 2);
+    assert!(
+        !body
+            .faces()
+            .any(|f| matches!(f.surface(), Surface::Sphere(_))),
+        "a lune face was made"
+    );
+    let removal = done.report.warnings.iter().any(|w| {
+        w.entity == scx_brep::Entity::Edge(edge)
+            && matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. })
+    });
+    assert!(removal, "{:?}", done.report.warnings);
+}
