@@ -311,3 +311,36 @@ fn a_comb_of_coplanar_tops_is_kept_beside_a_far_cube() {
     );
     near(&volumes(&body), &[1.0, 49.0 + 9.0 * 0.5]);
 }
+
+/// A square tube cuts an island out of the plate. One post pierces the
+/// island and one the surrounding plate. On both faces the first hole
+/// belongs to the inner of two enclosing cycles.
+#[test]
+fn the_two_posts_pierce_different_lumps_of_the_plate() {
+    let doc = Document::default();
+    let plate = cube([0.0; 3], [22.0, 16.0, 2.0]);
+    let tube = op(
+        &cube([2.0, 2.0, -1.0], [14.0, 14.0, 3.0]),
+        &cube([4.0, 4.0, -2.0], [12.0, 12.0, 4.0]),
+        BooleanOp::Subtract,
+    );
+    let inner = cube([7.0, 7.0, -1.0], [9.0, 9.0, 3.0]);
+    let outer = cube([17.0, 7.0, -1.0], [19.0, 9.0, 3.0]);
+    for tools in [[&tube, &inner, &outer], [&outer, &inner, &tube]] {
+        let (tool, _) = compound(&tools, &doc).unwrap();
+        let cut = op(&plate, &tool, BooleanOp::Subtract);
+        near(
+            &volumes(&cut),
+            &[2.0 * (64.0 - 4.0), 2.0 * (352.0 - 144.0 - 4.0)],
+        );
+        for r in cut.lumps() {
+            part(&cut, &[r]);
+        }
+        for x in [3.0, 8.0, 18.0] {
+            assert!(!is_material(&cut, [x, 8.0, 1.0]));
+        }
+        for x in [1.0, 5.0, 16.0] {
+            assert!(is_material(&cut, [x, 8.0, 1.0]));
+        }
+    }
+}
