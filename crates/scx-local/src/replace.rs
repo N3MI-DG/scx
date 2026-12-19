@@ -879,6 +879,14 @@ pub(crate) fn replace_carrying(
         definitions: Vec::new(),
     };
     let (done, touched) = replace_open(body, with, known, cx)?;
+    // The pin's local operation resolves the crossing loops of the faces it met again
+    // (`resolve_crossing_loops`, #32203: a bore's wall moved through a side), as
+    // [`replace_faces`] does; the asked faces are the ones it moves.
+    let moved: BTreeSet<FaceId> = with.iter().map(|(f, _)| *f).collect();
+    let done = match crate::crossing::resolve_crossing_loops(&done.body, &touched, &moved, cx)? {
+        Some(r) => done.then(r.kind()),
+        None => done,
+    };
     loops_hold(&done.body, &touched)?;
     Ok(done)
 }
@@ -5462,10 +5470,20 @@ impl Work<'_, '_> {
         if may_turn {
             let mut dir = curve.jet::<1>(t0, Approach::Above).d[0];
             let mut cos = dir.dot(old_dir) / (dir.length() * old_dir.length());
-            // A closed edge may start at another place round its curve than it did (its
-            // face's seam put back at the period's start): its runs are compared where the
-            // old one started.
-            if closed && cos < STARTS_ALIKE {
+            // A closed circle or ellipse runs the same way round as the old one where it turns
+            // the same way about its centre, read at each one's own start: wherever its start
+            // now lies round it, and however far it moved (#32203: a bore's wall moved past
+            // its radius puts the old start's foot on the far side of the new rim, where its
+            // run is the other way).
+            let round = if closed {
+                circulation(old, old_ivl.min(), &curve, t0)
+            } else {
+                None
+            };
+            // A closed edge of another curve may start at another place round its curve than
+            // it did (its face's seam put back at the period's start): its runs are compared
+            // where the old one started.
+            if round.is_none() && closed && cos < STARTS_ALIKE {
                 let t = self
                     .feet
                     .invert(
@@ -5490,7 +5508,7 @@ impl Work<'_, '_> {
             } else {
                 self.run_against_faces(&faces, (old.point(old_ivl.min()), old_dir), (p0, dir))?
             };
-            let turn = if let Some(same) = by_faces {
+            let turn = if let Some(same) = by_faces.or(round) {
                 !same
             } else if closed || cos.abs() > SQUARE || !cos.is_finite() {
                 dir.dot(old_dir) < 0.0
@@ -5905,6 +5923,27 @@ fn on_end(s: &Surface, uv: Point2) -> bool {
 
 /// Above this cosine a closed edge's old and new runs at their starts are the same way round.
 const STARTS_ALIKE: f64 = 0.9;
+
+/// Whether the closed circle or ellipse `new` turns about its centre the way `old` does,
+/// each read at its parameter `at_old` / `at_new`: the cross of the radius and the run,
+/// which every point of a circle or an ellipse gives alike. `None` for another curve, or
+/// where either cross vanishes or the two are near square.
+fn circulation(old: &Curve, at_old: f64, new: &Curve, at_new: f64) -> Option<bool> {
+    let centre = |c: &Curve| match c {
+        Curve::Circle(x) => Some(x.frame().origin()),
+        Curve::Ellipse(x) => Some(x.frame().origin()),
+        _ => None,
+    };
+    let turn =
+        |c: &Curve, t: f64, o: Point3| (c.point(t) - o).cross(c.jet::<1>(t, Approach::Above).d[0]);
+    let (a, b) = (
+        turn(old, at_old, centre(old)?),
+        turn(new, at_new, centre(new)?),
+    );
+    // Planes near square to each other say nothing of the way round.
+    let cos = a.dot(b) / (a.length() * b.length());
+    (cos.is_finite() && cos.abs() > SQUARE).then_some(cos > 0.0)
+}
 
 /// How a curve meets a surface at a hit.
 type HitContact = scx_surface::Contact;

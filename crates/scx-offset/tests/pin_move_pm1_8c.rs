@@ -904,9 +904,9 @@ fn a_bottom_moves_past_two_pins_overlapping_by_the_zone() {
 /// Touching pins do not hide the rest of the moved bottom from the loop check: a spike beside
 /// them, 0.05 wide at the bottom and 0.0607 wide 0.05 further in, stands 0.005 clear of the
 /// first pin where the bottom is, and 0.0057 inside it where the bottom would move to: the
-/// face move refuses the crossing loops, the offset meets them (PF2995).
+/// face move and the offset both meet the crossing loops (PF2995, PF5721).
 #[test]
-fn a_bottom_moved_where_a_third_feature_meets_a_touching_pin_is_refused() {
+fn a_bottom_moved_where_a_third_feature_meets_a_touching_pin_meets_it() {
     for y in [0.07, 0.069_997] {
         let spike = scx_make::cone(
             &up([1.5, -y - 0.125, -0.14]),
@@ -931,34 +931,37 @@ fn a_bottom_moved_where_a_third_feature_meets_a_touching_pin_is_refused() {
             assert_eq!(class(&done.body), Class::Solid);
             assert!(rel(vol(&done.body), want) < 1e-9, "y {y}, d {d}");
         }
-        let refused = moved(-0.05).map(|m| vol(&m.body));
-        assert!(
-            matches!(
-                refused,
-                Err(LocalError::Refused(LocalRefusal::Replace(
-                    ReplaceRefusal::LoopsCross { face }
-                ))) if face == bottom
-            ),
-            "y {y}: {refused:?}"
-        );
-        // The offset meets the crossing loops (the pin's `resolve_crossing_loops`): the
-        // spike's frustum cuts into the first pin below the moved bottom. Refused before
-        // PF2995 (the bottom's outline touched itself between the pins); with the union's
-        // crevice closed (Brett's Q4-A) the outline is one loop and the crossing is met, to
-        // the closed form plus at most the closed crevice's recorded bound.
-        let done = with_cx(|cx| offset_faces(&b, &[(bottom, mm(-0.05))], Join::Extend, cx))
-            .unwrap_or_else(|e| panic!("y {y}: {e:?}"));
-        assert_eq!(class(&done.body), Class::Solid, "y {y}");
+        // In by 0.05 the spike's frustum cuts into the first pin below the moved bottom: the
+        // move and the offset each meet the crossing loops (the pin's
+        // `resolve_crossing_loops`, which its local operation runs after a move too, #32203),
+        // to the closed form plus at most the closed crevice's recorded bound. The move
+        // refused them before PF5721; refused before PF2995 the offset too (the bottom's
+        // outline touched itself between the pins); with the union's crevice closed (Brett's
+        // Q4-A) the outline is one loop and the crossing is met.
         let r1 = 0.02 + 0.03 * 0.19 / 0.14;
         let want = 16.0 * 0.95
             + 0.19 * (2.0 * PI * 0.07 * 0.07 - lens(0.07, y))
             + PI * 0.19 * (0.02 * 0.02 + 0.02 * r1 + r1 * r1) / 3.0
             - spike_in_pin();
-        let bound: f64 = done.body.removed().iter().map(|r| r.bound).sum();
-        let got = vol(&done.body);
-        assert!(
-            got >= want * (1.0 - 1e-12) && got <= want * (1.0 + 1e-12) + bound,
-            "y {y}: {got} want {want}, bound {bound}"
+        let met = |body: Result<Brep, String>, by: &str| {
+            let body = body.unwrap_or_else(|e| panic!("y {y} {by}: {e}"));
+            assert_eq!(class(&body), Class::Solid, "y {y} {by}");
+            let bound: f64 = body.removed().iter().map(|r| r.bound).sum();
+            let got = vol(&body);
+            assert!(
+                got >= want * (1.0 - 1e-12) && got <= want * (1.0 + 1e-12) + bound,
+                "y {y} {by}: {got} want {want}, bound {bound}"
+            );
+        };
+        met(
+            moved(-0.05).map(|d| d.body).map_err(|e| format!("{e:?}")),
+            "move",
+        );
+        met(
+            with_cx(|cx| offset_faces(&b, &[(bottom, mm(-0.05))], Join::Extend, cx))
+                .map(|d| d.body)
+                .map_err(|e| format!("{e:?}")),
+            "offset",
         );
     }
 }

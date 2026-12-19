@@ -162,14 +162,18 @@ fn a_hole_offset_through_the_plates_front_opens_a_notch() {
             .body
     };
     held(run, notched());
-    // Every face of the result is the offset of a face of the plate.
+    // Every face of the result is the offset of a face of the plate: one kept from it (moved
+    // in place), or one made from it (the front and the wall each cut in two by the notch,
+    // as the pin's `cut_passing_walls` leaves them, PF5721).
     let done = with_cx(|cx| offset_sheet(&p, mm(-1.5), Join::Extend, cx)).unwrap();
     for f in done.body.faces() {
         assert!(
-            done.changes
-                .faces
-                .origins(f.id())
-                .is_some_and(|o| !o.as_slice().is_empty()),
+            p.face(f.id()).is_some()
+                || done
+                    .changes
+                    .faces
+                    .origins(f.id())
+                    .is_some_and(|o| !o.as_slice().is_empty()),
             "{:?}",
             f.id()
         );
