@@ -1086,15 +1086,22 @@ fn a_stations_sides_read_on_their_own_pieces_at_a_shifted_origin() {
     let d = 1.0 / 1024.0;
     for origin in [0.0, 1000.0, 10_000.0] {
         let spine = Curve::Line(
-            scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
-                .unwrap(),
+            scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
         );
-        let wall = plane(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let wall = plane(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
         let b = blend([two_creased_floor(d), wall], spine, 1.0);
         let seed = [Point2::new(0.0, 1.0), Point2::new(0.0, -1.0)];
         for (t, rates) in [(origin, [0.5, 1.0]), (origin + d, [1.0, 0.5])] {
             let (x, sides) = b.feet_sides(t, seed, [true, true]).unwrap();
-            assert!((x[0] - (t - origin)).abs() < 1e-12, "T {origin} t {t}: u {}", x[0]);
+            assert!(
+                (x[0] - (t - origin)).abs() < 1e-12,
+                "T {origin} t {t}: u {}",
+                x[0]
+            );
             for (side, want) in sides.iter().zip(rates) {
                 // the floor's `u`, `v`; the wall's `u` (along `x`) and `v`
                 for (got, want) in side.iter().zip([want, 0.0, 1.0, 0.0]) {
@@ -1103,7 +1110,10 @@ fn a_stations_sides_read_on_their_own_pieces_at_a_shifted_origin() {
             }
             // at the end of a rail's piece only its inward side is read
             let (_, [below, above]) = b.feet_sides(t, seed, [false, true]).unwrap();
-            assert!((below[0] - rates[1]).abs() < 1e-6 && below == above, "T {origin}");
+            assert!(
+                (below[0] - rates[1]).abs() < 1e-6 && below == above,
+                "T {origin}"
+            );
         }
     }
 }

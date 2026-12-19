@@ -105,7 +105,7 @@ pub(super) fn leaves_piece_on(s: &Surface, from: Point2, to: Point2, on_line: [b
 /// ruled extension.
 fn creases(blend: &Blend) -> [(usize, Vec<f64>); 4] {
     let lines = |s: usize, axis: ParamAxis| -> (usize, Vec<f64>) {
-        let Some(Surface::Nurbs(n)) = blend.supports().get(s).map(|x| x.surface()) else {
+        let Some(Surface::Nurbs(n)) = blend.supports().get(s).map(super::Support::surface) else {
             return (s, Vec::new());
         };
         let kv = n.knot_vector(axis);

@@ -4539,7 +4539,11 @@ impl NetFeet {
                 continue;
             }
             held.push(p);
-            match breaks.iter().position(|b| b.t == t).and_then(|i| nodes.get_mut(i)) {
+            match breaks
+                .iter()
+                .position(|b| b.t == t)
+                .and_then(|i| nodes.get_mut(i))
+            {
                 Some(m) => *m = n,
                 None => nodes.push(n),
             }
@@ -4961,13 +4965,13 @@ impl Ctx<'_> {
                 .get(j)
                 .map_or(Point2::ORIGIN, |s| s.rail().point(t))
         };
-        let (x, [below, above]) =
-            self.blend
-                .feet_sides(t, [rail_at(0), rail_at(1)], read)
-                .map_err(|cause| GeomError::Station {
-                    edge: self.edge(),
-                    cause,
-                })?;
+        let (x, [below, above]) = self
+            .blend
+            .feet_sides(t, [rail_at(0), rail_at(1)], read)
+            .map_err(|cause| GeomError::Station {
+                edge: self.edge(),
+                cause,
+            })?;
         Ok(FootNode { t, x, below, above })
     }
 
