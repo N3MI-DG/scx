@@ -140415,6 +140415,35 @@ refused every semi-angle at or under 1e-12 (`ConeShape`), so the whole solid was
   sqrt(4 + gap^2) - 2 = 2.5e-7 (a face carried to the kept edge), Full check clean.
 - sampled: none. retries: none. slow-downs: none added (the same stitch, its open reaches widened to `aim`).
 
+## PF5880 as built (12-19, area-tilt-rim-wall-1): a bend's tilted rim closes on the apex
+
+A bent sheet (floor, quarter bend of radius 2, wall) whose end is cut by the tilted plane
+y = -4 + k (x - z) puts an ellipse on the bend. Its normals sweep no plane, and the thicken
+refused it (`SheetWhy::Wall`, `spline_rim::rules` took lines and NURBS only) at every thickness.
+
+- `spline_rim::rules` and `side` take an ellipse: its NURBS form (`Curve::nurbs_form`) is exact
+  on its angle's quarter-arc parameter with end weights one. The rim's pcurve on the ruled wall
+  is an `AngleLine2` at the rim's own parameter.
+- Past the radius the bend collapses (PF5727) and its open edge's wall is `Wall::Ruled`:
+  `Read::mated` accepts it, `Read::apexes` skips the on-wall check (the wall is built through
+  the apex), and `build` makes the pin's cone to the apex (`build_side_wall_to_apex`, p1.rs:1952):
+  `spline_rim::ruled` with a `Ruled::Apex` side, the rail collapsed onto the apex with its knots
+  and weights, closed by a collapsed edge there (the pin's face has three edges: scx's 24 edges
+  to the pin's 23 is that collapsed edge).
+- Under the radius the same wall is ruled between the rim and its image (a cylinder's offset
+  keeps each point's height, so each ruling keeps the rim's y).
+
+| case (k, t) | scx | closed form | pin 6b3886e7c2 |
+| --- | ---: | ---: | ---: |
+| 1/8, 2 | 197.42330272329 | 197.42330272329 | 197.423302723291 |
+| 1/8, 3 | 285.91740302939 | 285.91740302939 | 285.917403029390 |
+| -1/8, 2 | 147.70943850543 | 147.70943850543 | 147.709438505428 |
+| -1/8, 3 | 211.21533819933 | 211.21533819933 | 211.215338199327 |
+| 1/8, 1 | 101.76382658332 | 101.76382658332 | 101.763826691591 (1.1e-9 rel) |
+| -1/8, 1 | not run | 77.08572933822 | 77.085729229948 (1.4e-9 rel) |
+
+Test: `scx-offset` `thicken_tilted_rim` (3 tests, both signs of k, closed-form volume, Full
+Solid, face counts). sampled: none. retries: none. pin-shape: none (the pin's own ruled cone).
 ## PF5772 as built (12-19, area-near-kink-span-1): near_kink encloses the way to the knot line
 
 t2 1218zzED (follow-up on PF5338 cause 2): `near_kink` (scx-blend geom.rs) read a foot as near a support's `C0`-capable knot line when the line's point was within the zone in space and the first-order reach, the parameter step times the surface's speed at the foot, was within it too. That reach changes under a regular reparameterization: t2's cubic-in-`u` extrusion (`u` knots `0⁴ 1³ 2³ 3⁴`, `x` controls `0, 10-d, d, 10, 8, 7, 5, 4, 3, 0`, the last six `1e-6` up) at `p = (0.5, 0.5)` read the line `u = 2` near under `d = 2e-6` (reach `4.5e-6`) and not near under the uniform `d = 20/3` (reach 15), though the way there runs out through `x = 10`.

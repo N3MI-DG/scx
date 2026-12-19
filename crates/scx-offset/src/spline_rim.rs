@@ -19,7 +19,8 @@
 use std::sync::Arc;
 
 use scx_brep::{Edge, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, UseGeom};
-use scx_curve::{Curve, Curve2, Line2};
+use scx_curve::nurbs_form::FormMap;
+use scx_curve::{AngleAxis, AngleLine2, Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
@@ -332,44 +333,73 @@ pub(crate) fn plane(
     (off_plane(curve, interval, &plane) <= same * size).then_some(plane)
 }
 
-/// Whether a ruled wall can stand on a rim `curve`: a line, or a NURBS curve whose weights at
-/// the ends of `interval` are one, so that the wall's ends are run at even speed.
+/// Whether a ruled wall can stand on a rim `curve`: a line, a NURBS curve whose weights at
+/// the ends of `interval` are one, so that the wall's ends are run at even speed, or an
+/// ellipse, whose form is exact on its own angle with end weights one ([`Curve::nurbs_form`]:
+/// a plane's tilted section of a cylinder, row `PF5880`).
 pub(crate) fn rules(curve: &Curve, interval: Extent1d) -> bool {
     match curve {
         Curve::Line(_) => true,
         Curve::Nurbs(c) => !c.is_rational() || side(curve, interval).is_some(),
+        Curve::Ellipse(_) => side(curve, interval).is_some(),
         _ => false,
     }
 }
 
-/// `curve` over `interval` as a NURBS curve on its own parameter, its end weights 1.
-fn side(curve: &Curve, interval: Extent1d) -> Option<NurbsCurve<3>> {
+/// A side of a ruled wall: `curve` over an interval as a NURBS curve, its end weights 1, and
+/// the map from the curve's parameter to the form's (the same parameter but for an ellipse,
+/// whose form runs on its angle's quarter-arc parameter).
+struct Side {
+    nurbs: NurbsCurve<3>,
+    map: FormMap,
+}
+
+/// `curve` over `interval` as a ruled wall's side ([`Side`]).
+fn side(curve: &Curve, interval: Extent1d) -> Option<Side> {
     let (a, b) = (interval.min(), interval.max());
+    let same = |nurbs| {
+        Some(Side {
+            nurbs,
+            map: FormMap::Same,
+        })
+    };
     match curve {
-        Curve::Line(_) => NurbsCurve::new(
-            KnotVector::new(1, vec![a, a, b, b]).ok()?,
-            vec![curve.point(a).to_array(), curve.point(b).to_array()],
-            None,
-        )
-        .ok(),
-        Curve::Nurbs(c) => {
-            let c = c.trimmed(interval).ok()?.clamped().ok()?;
-            let Some(w) = c.weights() else {
-                return Some(c);
-            };
-            let (first, last) = (*w.first()?, *w.last()?);
-            if (first - last).abs() > 8.0 * f64::EPSILON * first {
-                return None;
-            }
-            let w = w.iter().map(|x| x / first).collect();
-            NurbsCurve::new(c.knot_vector().clone(), c.points().to_vec(), Some(w)).ok()
+        Curve::Line(_) => same(
+            NurbsCurve::new(
+                KnotVector::new(1, vec![a, a, b, b]).ok()?,
+                vec![curve.point(a).to_array(), curve.point(b).to_array()],
+                None,
+            )
+            .ok()?,
+        ),
+        Curve::Nurbs(c) => same(even_ends(c.trimmed(interval).ok()?.clamped().ok()?)?),
+        Curve::Ellipse(_) => {
+            let form = curve.nurbs_form(interval).ok()?;
+            Some(Side {
+                nurbs: even_ends(Arc::unwrap_or_clone(form.curve))?,
+                map: form.map,
+            })
         }
         _ => None,
     }
 }
 
+/// `c` with its weights scaled to make its end weights 1; `None` where they differ.
+fn even_ends(c: NurbsCurve<3>) -> Option<NurbsCurve<3>> {
+    let Some(w) = c.weights() else {
+        return Some(c);
+    };
+    let (first, last) = (*w.first()?, *w.last()?);
+    if (first - last).abs() > 8.0 * f64::EPSILON * first {
+        return None;
+    }
+    let w = w.iter().map(|x| x / first).collect();
+    NurbsCurve::new(c.knot_vector().clone(), c.points().to_vec(), Some(w)).ok()
+}
+
 /// A ruled wall's edges: the rim's on the low and high layers, and the up edges at the run's
-/// start and end (one edge where the rim is closed), each on `[0, 1]` from low to high.
+/// start and end (one edge where the rim is closed), each on `[0, 1]` from low to high. Where
+/// one layer's side is an apex ([`Ruled::Apex`]), its edge is the collapsed edge there.
 pub(crate) struct WallEdges {
     pub(crate) low: EdgeId,
     pub(crate) high: EdgeId,
@@ -377,24 +407,61 @@ pub(crate) struct WallEdges {
     pub(crate) end: EdgeId,
 }
 
-/// The wall ruled between a rim's images `low` and `high`, both at the rim's parameter over
-/// `interval`, and its loop: the rim along `travel`, up, back along the high image and down.
-/// Its front is away from the material.
+/// What a ruled wall runs between on one layer.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Ruled<'a> {
+    /// The rim's image there, at the rim's parameter.
+    Rim(&'a Curve),
+    /// The point the rim's wall closes on there: a collapsed face's open edge, whose wall is
+    /// the cone over the rim to the apex (row `PF5880`, the pin's `build_side_wall_to_apex`,
+    /// p1.rs: the rail collapsed onto the apex keeps the rim's degree, knots and weights).
+    Apex(Point3),
+}
+
+/// The wall ruled between `low` and `high`, a rim's images at the rim's parameter over
+/// `interval` (one of them may be the apex its wall closes on), and its loop: the rim along
+/// `travel`, up, back along the high image and down; an apex's side is the collapsed edge
+/// there, along the pole from where the loop arrives to where it leaves. Its front is away
+/// from the material.
 ///
-/// The surface's `u` is the rim's parameter and its `v` runs over `[0, 1]`: up where `travel`
-/// is forward and down where it is reversed, which keeps the front out.
+/// The surface's `u` is the rim's form's parameter (the rim's own but for an ellipse's, the
+/// quarter-arc parameter of its angle, where the rim's pcurve is an [`AngleLine2`]) and its
+/// `v` runs over `[0, 1]`: up where `travel` is forward and down where it is reversed, which
+/// keeps the front out. Each row's ends weigh one, so the wall is linear in `v` along its up
+/// edges, and all along where one side is an apex: `(1 - v) rim(u) + v apex`.
 pub(crate) fn ruled(
-    [low, high]: [&Curve; 2],
+    [low, high]: [Ruled<'_>; 2],
     interval: Extent1d,
     travel: Sense,
     edges: &WallEdges,
 ) -> Option<(Surface, LoopRecord)> {
-    let (l, h) = (side(low, interval)?, side(high, interval)?);
+    let rail = |r: Ruled<'_>| match r {
+        Ruled::Rim(c) => side(c, interval),
+        Ruled::Apex(_) => None,
+    };
+    let (l, h) = match (rail(low), rail(high)) {
+        (Some(l), Some(h)) if l.map == h.map => (l, h),
+        (Some(l), None) => {
+            let Ruled::Apex(p) = high else {
+                return None;
+            };
+            let h = collapsed(&l, p)?;
+            (l, h)
+        }
+        (None, Some(h)) => {
+            let Ruled::Apex(p) = low else {
+                return None;
+            };
+            (collapsed(&h, p)?, h)
+        }
+        _ => return None,
+    };
+    let map = l.map;
     let forward = travel == Sense::Forward;
     let (rows, v_low, v_high) = if forward {
-        ([l, h], 0.0, 1.0)
+        ([l.nurbs, h.nurbs], 0.0, 1.0)
     } else {
-        ([h, l], 1.0, 0.0)
+        ([h.nurbs, l.nurbs], 1.0, 0.0)
     };
     let both = CompatibleCurves::from_curves(&rows).ok()?;
     let (a, b) = (both.curve(0)?, both.curve(1)?);
@@ -420,37 +487,76 @@ pub(crate) fn ruled(
     )
     .ok()?;
     let unit = Extent1d::new(0.0, 1.0)?;
-    let (u_start, u_end) = if forward {
+    let (t_start, t_end) = if forward {
         (interval.min(), interval.max())
     } else {
         (interval.max(), interval.min())
     };
-    let used = |edge, sense, origin, along, interval| {
-        let curve = Curve2::Line(Line2::new(origin, along).ok()?);
-        Some(EdgeUse::new(
-            edge,
-            sense,
-            UseGeom::Pcurve { curve, interval },
-        ))
-    };
-    let rim = |edge, sense, v| {
-        used(
-            edge,
-            sense,
-            Point2::new(0.0, v),
-            Vec2::new(1.0, 0.0),
+    let (u_start, u_end) = (map.to_form(t_start), map.to_form(t_end));
+    let line = |origin, along, interval| {
+        Some(UseGeom::Pcurve {
+            curve: Curve2::Line(Line2::new(origin, along).ok()?),
             interval,
-        )
+        })
+    };
+    let rim = |edge, sense, side: Ruled<'_>, v, [arrive, leave]: [f64; 2]| {
+        let geom = match (side, map) {
+            // the pole's segment from where the loop arrives to where it leaves
+            (Ruled::Apex(_), _) => {
+                let way = Vec2::new((leave - arrive).signum(), 0.0);
+                return Some(EdgeUse::new(
+                    edge,
+                    Sense::Forward,
+                    line(
+                        Point2::new(arrive, v),
+                        way,
+                        Extent1d::new(0.0, (leave - arrive).abs())?,
+                    )?,
+                ));
+            }
+            (Ruled::Rim(_), FormMap::Arcs(arcs)) => UseGeom::Pcurve {
+                curve: Curve2::AngleLine(
+                    AngleLine2::new(arcs, AngleAxis::U, 0.0, Sense::Forward, v, 0.0).ok()?,
+                ),
+                interval,
+            },
+            (Ruled::Rim(_), FormMap::Same) => {
+                line(Point2::new(0.0, v), Vec2::new(1.0, 0.0), interval)?
+            }
+            (Ruled::Rim(_), _) => return None,
+        };
+        Some(EdgeUse::new(edge, sense, geom))
     };
     let up = |edge, sense, u| {
         let along = Vec2::new(0.0, v_high - v_low);
-        used(edge, sense, Point2::new(u, v_low), along, unit)
+        Some(EdgeUse::new(
+            edge,
+            sense,
+            line(Point2::new(u, v_low), along, unit)?,
+        ))
     };
     let uses = vec![
-        rim(edges.low, travel, v_low)?,
+        rim(edges.low, travel, low, v_low, [u_start, u_end])?,
         up(edges.end, Sense::Forward, u_end)?,
-        rim(edges.high, travel.reversed(), v_high)?,
+        rim(
+            edges.high,
+            travel.reversed(),
+            high,
+            v_high,
+            [u_end, u_start],
+        )?,
         up(edges.start, Sense::Reversed, u_start)?,
     ];
     Some((Surface::Nurbs(Arc::new(surface)), LoopRecord::new(uses)))
+}
+
+/// `rail` collapsed onto `apex`: every control point there, its knots and weights kept.
+fn collapsed(rail: &Side, apex: Point3) -> Option<Side> {
+    let c = &rail.nurbs;
+    let points = vec![apex.to_array(); c.points().len()];
+    let weights = c.weights().map(<[f64]>::to_vec);
+    Some(Side {
+        nurbs: NurbsCurve::new(c.knot_vector().clone(), points, weights).ok()?,
+        map: rail.map,
+    })
 }
