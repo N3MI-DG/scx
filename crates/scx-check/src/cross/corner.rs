@@ -3893,6 +3893,24 @@ fn regular_chart(s: &Surface, v: Point3) -> Option<(Surface, Point2)> {
     Some((Surface::Sphere(turned), Point2::new(0.5, 0.5)))
 }
 
+/// Whether faces `a` and `b`, sharing an edge at `vertex` used once by each, have their
+/// surfaces' normals the same way through the body (the loops run that edge opposite ways,
+/// each about its surface's own normal): `Some(true)` so, `Some(false)` where one surface is
+/// reversed against the other; `None` where they share no such edge at `vertex`.
+fn consistent_at(a: Face<'_>, b: Face<'_>, vertex: VertexId) -> Option<bool> {
+    let uses = |f: Face<'_>| {
+        f.loops()
+            .flat_map(scx_brep::Loop::uses)
+            .filter(|u| u.edge().ends().contains(&vertex) && u.edge().fins().len() == 2)
+            .map(|u| (u.edge().id(), u.sense()))
+            .collect::<Vec<_>>()
+    };
+    let on_b = uses(b);
+    uses(a)
+        .into_iter()
+        .find_map(|(e, s)| on_b.iter().find(|(x, _)| *x == e).map(|(_, t)| s != *t))
+}
+
 /// [`At`] for faces `a` and `b` (read as `sa` and `sb`) at `vertex`; `None` where a face has
 /// no foot there or the first has no normal at its foot.
 fn at_vertex(
@@ -3959,7 +3977,19 @@ fn at_vertex(
         let nb = second
             .normal(feet[1], [Approach::Above; 2])
             .map(scx_num::vector3d::UnitVec3::as_vec)?;
-        let nb = if na.dot(nb) < 0.0 { -nb } else { nb };
+        // Where the faces share an edge at the vertex, each used once, the second's normal is
+        // taken the same way through the body as the first's (the loops run that edge opposite
+        // ways), not the way nearer it: at a crease whose normals are more than a right
+        // angle apart (a V groove's flanks, 120 degrees: row PF5823) the nearer way's
+        // bisector lies between the faces' own directions from the edge, both faces fall on
+        // one side of the edge over it, and the shared edge's band ("A shared edge decides
+        // its own band") never holds. Over the body's bisector the two lie either side.
+        let nb = match consistent_at(a, b, vertex) {
+            Some(true) => nb,
+            Some(false) => -nb,
+            None if na.dot(nb) < 0.0 => -nb,
+            None => nb,
+        };
         Vec3::from((na + nb).normalized()?)
     } else {
         na
