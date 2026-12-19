@@ -103,8 +103,8 @@ fn drafted(
     let draft = |b: &Brep, cx: &mut Cx<'_>| {
         scx_local::draft_faces(b, faces, neutral, pull, angle, cx).map_err(OffsetError::Local)
     };
-    // A zero angle moves nothing, and input the draft refuses is refused before any blend
-    // comes off.
+    // The local draft handles angle zero, including straightening a tilted plane.
+    // Refuse bad input before any blend comes off.
     if angle == 0.0 || faces.is_empty() || faces.iter().any(|&f| body.face(f).is_none()) {
         return draft(body, cx);
     }
@@ -142,8 +142,7 @@ fn pocketed(
     angle: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
-    // Input the draft refuses up front is refused by the draft itself, and a zero angle moves
-    // nothing: no pocket is looked for.
+    // Leave invalid input and zero-angle resets to the local draft.
     let looked = angle != 0.0 && !faces.is_empty() && faces.iter().all(|&f| body.face(f).is_some());
     let pockets: Vec<Pocket> = if looked {
         closed_pockets(body, faces)
