@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The deep link: the page's address carries the case, its parameters and the mode
-//! (`#case=sphere_box_fillet&cross=corner&fillet=0.5&mode=sample`), so a view can be shared.
+//! (`#case=sphere_box_fillet&angle=315.0&fillet=0.5&mode=sample`), so a view can be shared.
 //! Natively there is no address: nothing is read or written.
 
 use crate::display::View;
@@ -98,12 +98,12 @@ mod tests {
     #[test]
     fn a_fragment_reads_back_as_written() {
         let mut p = Point::new();
-        p.insert("cross".into(), Value::Text("corner".into()));
+        p.insert("angle".into(), Value::Num(315.0));
         p.insert("fillet".into(), Value::Num(0.5));
         let f = fragment("sphere_box_fillet", &p, Mode::Sample, View::default());
         assert_eq!(
             f,
-            "#case=sphere_box_fillet&cross=corner&fillet=0.5&mode=sample"
+            "#case=sphere_box_fillet&angle=315.0&fillet=0.5&mode=sample"
         );
         let (case, point, mode) = parse(&f);
         assert_eq!(case.as_deref(), Some("sphere_box_fillet"));
@@ -111,7 +111,7 @@ mod tests {
         assert_eq!(
             point,
             [
-                ("cross".into(), "corner".into()),
+                ("angle".into(), "315.0".into()),
                 ("fillet".into(), "0.5".into())
             ]
         );
