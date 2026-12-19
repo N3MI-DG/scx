@@ -1626,6 +1626,7 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
     let domain = face.surface().domain();
     let periods = [domain.u.period(), domain.v.period()];
     let sc = uv_scale(face);
+    // perf: disjoint rim boxes on a closed cylinder band avoid subdividing the wall.
     if matches!(face.surface(), Surface::Cylinder(_))
         && let Some(period) = periods[0]
         // A joint within the zone cannot require a period shift.

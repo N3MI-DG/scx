@@ -237,6 +237,23 @@ pub(super) fn meet_through(
     Ok(Walked::Found(Through { paths, far, other }))
 }
 
+/// The distance from p + t v to the line (q, d) is
+/// |(p - q) x d + t (v x d)| / |d|. One component alone can
+/// prove the gap. Cross before enclosing the parameter range
+/// so a long edge parallel to the walk stays narrow.
+fn clear_of_line(edge: &scx_curve::Line, over: Extent1d, path: &scx_curve::Line, tol: f64) -> bool {
+    use scx_num::interval::Ivl;
+    let d = path.direction().map(Ivl::from);
+    let at = edge.origin().map(Ivl::from) - path.origin().map(Ivl::from);
+    let v = edge.direction().map(Ivl::from);
+    let x = at.cross(d) + v.cross(d) * Ivl::new(over.min(), over.max());
+    let bound = (Ivl::from(tol) * d.dot(d).sqrt()).hi;
+    bound.is_finite()
+        && [x.x, x.y, x.z]
+            .into_iter()
+            .any(|a| a.is_finite() && (a.lo > bound || a.hi < -bound))
+}
+
 /// Whether the stretch `iv` of piece `j` shares more than an end with one of `used` (the
 /// other walk's) or of `mine` (this walk's so far).
 fn taken_again(
@@ -285,6 +302,15 @@ fn walk(
         // Every meet of the walls' edges with this stretch, past `s`: all of them, proved.
         let mut hits: Vec<(f64, Point3, EdgeId, usize)> = Vec::new();
         for (e, k, ce, ie) in edges {
+            // perf: a side opened by many bores has many straight edges.
+            // A whole edge clear of the line of the walk has no hit in
+            // either direction. Only ask for meetings of the rest.
+            if let (Curve::Line(edge), Curve::Line(path)) = (ce, c)
+                && clear_of_line(edge, *ie, path, tol)
+            {
+                stop.check()?;
+                continue;
+            }
             let found = ce.meetings(*ie, c, iv, tol, budget, stop)?;
             if !found.proved {
                 return Ok(Walked::Undecided);
@@ -777,6 +803,21 @@ mod tests {
             (TOL, &mut Budget::new(200_000), &Stop::new()),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_a_strict_gap_clears_a_wall_edge_of_the_line_of_the_walk() {
+        let path = Line::new(p(1., 2., 3.), Vec3::new(0., 0., -2.)).unwrap();
+        let edge = |gap| Line::new(p(1. + gap, 1., 4.), Vec3::Y).unwrap();
+        let span = e(0., 2.);
+        let tol = 0.125;
+        assert!(super::clear_of_line(&edge(0.25), span, &path, tol));
+        for gap in [0., tol, -tol] {
+            assert!(!super::clear_of_line(&edge(gap), span, &path, tol));
+        }
+        let skew = Line::new(p(1., 1., 0.), Vec3::new(0., 1., 2.)).unwrap();
+        assert!(super::clear_of_line(&skew, e(0., 0.5), &path, tol));
+        assert!(!super::clear_of_line(&skew, span, &path, tol));
     }
 
     /// A circle's top (0, 5, 0) crossed by wall 0's edge up z and wall 1's along x + z.
