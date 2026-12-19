@@ -5185,9 +5185,10 @@ fn a_held_search_that_stops_getting_on_ends_undecided() {
 }
 
 /// `d(t) = max(0, 0.25 - |t - 0.3|)` on `[0, 1]`, exact but at 0, whose bracket has no
-/// upper end; a piece a quarter wide or more is bounded by infinity, a narrower one by its
-/// larger end plus its length (`d` is 1-Lipschitz) (row PF5628).
-struct OpenTillCut;
+/// upper end; a piece a quarter wide or more is bounded by `.0` (infinity, or t2 1218zzDD's
+/// finite 1.0), a narrower one by its larger end plus its length (`d` is 1-Lipschitz) (row
+/// PF5628).
+struct OpenTillCut(f64);
 
 fn open_till_cut_d(t: f64) -> f64 {
     (0.25 - (t - 0.3).abs()).max(0.0)
@@ -5204,7 +5205,7 @@ impl Field for OpenTillCut {
     fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
         let w = b.0 - a.0;
         Ok(if w >= 0.25 {
-            f64::INFINITY
+            self.0
         } else {
             open_till_cut_d(a.0).max(open_till_cut_d(b.0)) + w
         })
@@ -5219,7 +5220,7 @@ fn a_held_search_cuts_pieces_bounded_by_infinity_until_their_bound_is_finite() {
     let stop = Stop::new();
     let mut budget = Budget::new(10_000_000);
     let (b, t) = search(
-        &OpenTillCut,
+        &OpenTillCut(f64::INFINITY),
         &[0.0, 1.0],
         Aim::Against(0.22),
         &mut budget,
@@ -5228,6 +5229,28 @@ fn a_held_search_cuts_pieces_bounded_by_infinity_until_their_bound_is_finite() {
     .expect("a lower end past 0.22 lies near 0.3");
     assert_eq!(b.exceeds(0.22), Some(true), "{b:?}");
     assert_eq!(t, 0.3125);
+    assert_eq!(budget.used(), 11);
+}
+
+/// As above with the wide pieces bounded by 1.0, a valid finite plateau over the field's
+/// peak of 0.25: the search is as before, the held guard ([`Held`]) only on work past where
+/// the search used to end, and it finds the same lower end past 0.22 in the same 11 units
+/// (t2 1218zzDD: a halving rule on all the work ended it undecided, [0.2, inf], at 4).
+#[test]
+fn a_held_search_cuts_pieces_bounded_by_a_finite_plateau_as_before() {
+    let stop = Stop::new();
+    let mut budget = Budget::new(10_000_000);
+    let (b, t) = search(
+        &OpenTillCut(1.0),
+        &[0.0, 1.0],
+        Aim::Against(0.22),
+        &mut budget,
+        &stop,
+    )
+    .expect("a lower end past 0.22 lies near 0.3");
+    assert_eq!(b.exceeds(0.22), Some(true), "{b:?}");
+    assert_eq!(t, 0.3125);
+    assert!((b.lower - 0.2375).abs() < 1e-15, "{b:?}");
     assert_eq!(budget.used(), 11);
 }
 
