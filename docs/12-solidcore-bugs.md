@@ -4946,3 +4946,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5726): the proof reads each surface over its box as it is (`coincide::within_tolerance_over`, cells cut by `patch_on` at exact ends, rounding bounded; breaks in place of inserted knots), the target's form error added rounding up and the sum checked against the budget: Unproved at `1e-5` and `1e-7`; at `1e-4` Unproved or a bound at least `2^-16`.
 - Evidence: scx-bodyq `wall_read::a_target_read_over_part_of_its_net_spends_nothing_unbounded`, scx-nurbs-surface `coincide::proximity::tests::a_box_read_is_the_surfaces_own_patch_its_rounding_counted`; the pin's answers from a probe of `offset_relation` on the pair.
 - Seen: pin bbb1e5b47b.
+
+### `coil-groove-rim-chamfer-tapered-setback`
+
+**A constant chamfer on both rims of a narrowing groove (a coil groove cut into a sphere) is built with its setback running linearly along each whole rim, from 0.05 at one groove tip to 0.32 at the other, so it removes about half the asked material; larger sizes are refused.**
+- Input (row PF5768, SolidCraft user case 32): the sphere of radius 10 at the origin less a triangle-section coil (axis z, base `(0, 0, -16)`, diameter 20, pitch 8, 4 turns, triangle side 3 on the radius 10, its apex at radius `10 - 1.5 sqrt 3 = 7.401924` toward the axis); volume 3985.3595, both kernels. Both groove rims (each a flank's crossing with the sphere, 98.27 long, from one groove tip to the other) chamfered by an equal distance `d` in one blend.
+- Truth: the asked chamfer takes `d` along each face from the edge everywhere (D50 b, D59), so it removes the integral of `d^2 sin(alpha) / 2` over both rims, `alpha` the material angle (78 to 160 degrees along the rims): 7.5126 at `d = 0.3` and 0.2087 at `d = 0.05` (the tips' closures are of order `d^3`, inside 0.1). Volume 3977.85 +- 0.1 at `d = 0.3`.
+- solidcore (SolidCraft bbb1e5b47b): 3981.519587 at `d = 0.3`, a removal of 3.840; the sphere-side setback read from its mesh runs 0.050, 0.058, ..., 0.321 along one rim and back along the other, not 0.3. 3985.254185 at `d = 0.05` (removal 0.105, again about half). `d = 0.5` and `d = 1` are refused. One rim alone gives 3983.4399 (removal 1.92), the same taper.
+- scx (PF5768): refuses `blend_corner_solve` at the groove's tip `(3.98553, -6.23731, 6.72395)`, "two rail ends are 7.0321 mm apart", after 24 to 37 s.
+- Evidence: the drop's derivation (`geom32.py`, `alpha_check.py`, the mesh setback read), row PF5768.
+- Seen: SolidCraft bbb1e5b47b (pin bbb1e5b47b).
