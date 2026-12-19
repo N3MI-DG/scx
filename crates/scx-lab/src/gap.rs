@@ -254,7 +254,15 @@ fn below_segment(p: Point3, a: Point3, b: Point3) -> f64 {
     } else {
         0.0
     };
-    ((w - along * t).length() - gamma(4) * (w.length() + along.length())) * (1.0 - gamma(2)) - FLOOR
+    let lower = ((w - along * t).length() - gamma(4) * (w.length() + along.length()))
+        * (1.0 - gamma(2))
+        - FLOOR;
+    // an overflowed square proves nothing (t2 1218zzDU)
+    if lower.is_finite() {
+        lower
+    } else {
+        f64::NEG_INFINITY
+    }
 }
 
 /// The point of `curve` at `t`, enclosed: a ball's centre and radius holding the true
@@ -276,7 +284,7 @@ fn witness(
     // the centre must clear the reach by the radius: ask for that much, then take it off
     let far = beyond(p, other, reach + radius * (1.0 + gamma(1)), budget)?;
     let at_least = (far - radius) * (1.0 - gamma(1)) - FLOOR;
-    (at_least > reach).then_some(Witness {
+    (at_least.is_finite() && at_least > reach).then_some(Witness {
         side,
         t,
         point: [p.x, p.y, p.z],
@@ -311,7 +319,7 @@ fn beyond(
         let size = p.to_vec().length() + s.to_vec().length() + e.to_vec().length();
         let lower =
             (below_segment(p, s, e) - rho * (1.0 + gamma(1)) - gamma(4) * size) * (1.0 - gamma(1));
-        if lower > reach {
+        if lower.is_finite() && lower > reach {
             least = least.min(lower);
             continue;
         }
@@ -406,6 +414,11 @@ pub fn gap(a: &Track<'_>, b: &Track<'_>, reach: f64, budget: &mut Budget, stop: 
         (Shape::Point(p), Shape::Point(q)) => {
             let d = (p - q).length();
             let size = p.to_vec().length() + q.to_vec().length();
+            // a square past the largest double (t2 1218zzDU: poles 2^512 apart read as
+            // infinitely far): no bound is derived from it
+            if !(d.is_finite() && size.is_finite()) {
+                return Gap::Unresolved;
+            }
             let (lo, hi) = (
                 d * (1.0 - gamma(3)) - gamma(3) * size - FLOOR,
                 d * (1.0 + gamma(3)) + gamma(3) * size + FLOOR,
@@ -434,6 +447,10 @@ pub fn gap(a: &Track<'_>, b: &Track<'_>, reach: f64, budget: &mut Budget, stop: 
         ) => ((curve, lo, hi), (c, l, h)),
         _ => return Gap::Unlike,
     };
+    // spans that are not finite and ordered (a public `Track::curve`) prove nothing
+    if Extent1d::new(ca.1, ca.2).is_none() || Extent1d::new(cb.1, cb.2).is_none() {
+        return Gap::Unresolved;
+    }
     // A quick refusal first: the ends and middle of each, against the other.
     for (side, (curve, lo, hi), other) in [(0, ca, cb), (1, cb, ca)] {
         for t in [lo, (0.5 * (lo + hi)).clamp(lo, hi), hi] {

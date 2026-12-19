@@ -229,3 +229,17 @@ fn lines_far_apart_at_a_tiny_scale_are_never_within() {
         "{g:?}"
     );
 }
+
+#[test]
+fn a_span_reversed_or_not_finite_is_unresolved() {
+    // t2 1218zzDU: the quick witness clamped into [lo, hi] and panicked on these.
+    let l = line(0.0);
+    let good = Track::curve(1, &l, 0.0, 1.0);
+    for (lo, hi) in [(1.0, 0.0), (f64::NAN, 1.0), (0.0, f64::INFINITY)] {
+        let bad = Track::curve(2, &l, lo, hi);
+        for (x, y) in [(&good, &bad), (&bad, &good)] {
+            let g = gap(x, y, REACH, &mut Budget::new(2000), &Stop::new());
+            assert_eq!(g, Gap::Unresolved, "[{lo}, {hi}]");
+        }
+    }
+}

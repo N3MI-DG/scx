@@ -271,3 +271,48 @@ fn an_unreadable_pin_folder_is_an_error_not_an_empty_set() {
     // the committed folder reads, empty until a pin is approved
     assert!(sweep::pin_files(&root.join("baselines")).is_ok());
 }
+
+/// A unit sphere about `(x, 0, 0)`: axis z, y as the x hint (t2's frame).
+fn ball_at(x: f64) -> Brep {
+    use scx_num::vector3d::{Point3, Vec3};
+    let doc = scx_brep::Document::default();
+    let made =
+        scx_num::frame::Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::Y).and_then(|f| {
+            scx_make::sphere(
+                &f,
+                scx_num::units::Length::from_mm(1.0),
+                &mut scx_brep::op::PlainCx::new().cx(&doc),
+            )
+            .ok()
+        });
+    let Some(made) = made else {
+        panic!("no sphere at {x:e}");
+    };
+    made.body
+}
+
+#[test]
+fn poles_whose_squared_distance_overflows_are_not_proved_apart() {
+    // t2 1218zzDU: unit spheres at (-d, 0, 0) and (d, 0, 0), allowance 3d. The poles are 2d
+    // apart, inside the reach; at d = 2^511 the square of 2d passes the largest double and
+    // read as infinitely far (Apart, at_least = inf, Fails). Now unresolved: inconclusive.
+    let d = scx_num::fmath::powi(2.0, 511);
+    let (Some(allow), left, right) = (Allowance::new(3.0 * d), ball_at(-d), ball_at(d)) else {
+        panic!("an allowance of 3d");
+    };
+    let c = compare_within(&left, &right, allow, &mut Budget::new(500));
+    let Ok(c) = c else {
+        panic!("{c:?}");
+    };
+    assert_eq!(c.verdict, Verdict::Inconclusive, "{}", c.json().line());
+    // the control at 2^510: proved within, holds
+    let d = scx_num::fmath::powi(2.0, 510);
+    let (Some(allow), left, right) = (Allowance::new(3.0 * d), ball_at(-d), ball_at(d)) else {
+        panic!("an allowance of 3d");
+    };
+    let c = compare_within(&left, &right, allow, &mut Budget::new(500));
+    let Ok(c) = c else {
+        panic!("{c:?}");
+    };
+    assert_eq!(c.verdict, Verdict::Holds, "{}", c.json().line());
+}
