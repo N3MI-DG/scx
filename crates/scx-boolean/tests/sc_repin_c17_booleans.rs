@@ -672,12 +672,23 @@ fn a_ring_leaning_past_half_the_zone_under_a_blocks_bottom_is_cut_whole() {
     }
 }
 
-/// PF5797: two rings of radii 10 and 2.5 stacked in a block, their tubes touching along the
-/// circle of radius 10 at z = 0. The material inside and outside the rings meets above and
-/// below them, so the circle is no sole link; as PF3319 keeps the wall between two parallel
-/// bores at an edge of four fins, the two tubes keep theirs (no mouth between two tori),
-/// as the pin does: the four-fin edge and 11932.598899728 (`a04dce878a`, fixes on), the
-/// block less both rings.
+/// PF5797, PF5817: two rings of radii 10 and 2.5 stacked in a block, the upper's centre
+/// `dz` higher than touching. At 0 their tubes touch along the circle of radius 10 at
+/// z = 0. The material inside and outside the rings meets above and below them, so the
+/// circle is no sole link; as PF3319 keeps the wall between two parallel bores at an edge of
+/// four fins, the two tubes keep theirs (no mouth between two tori), as the pin does: the
+/// four-fin edge and 11932.598899728 (`a04dce878a`, fixes on), the block less both rings.
+/// At 1e-6 apart the wall between the tubes is thinner than the resolution all round the
+/// circle: pinched to the same edge of four fins, as a bore a micron from its tube's wall or
+/// from another bore is (PF3319, Brett 12-12 ruling (b)), the four fins and one `Opened`
+/// record being that one reading. The record bounds the wall's area by the smaller face's,
+/// the tube's `4 pi^2 R r` (987), enclosed over its box in cells (1977; 24585 over the whole
+/// box before PF5817). The pin keeps the wall (two
+/// whole tori, 11932.598899728). At 1e-6 overlapping the tubes cross in two circles 3.2e-3
+/// apart, a lens no thicker than the tolerance: one touch, the same edge with nothing
+/// removed, as two bores overlapping by as much; the pin crosses them (11932.598899860, the
+/// lens's 1.3e-7 under the volume's accuracy here). Past the zone (2e-5) the wall stands:
+/// two whole tori, as the pin.
 #[test]
 fn two_stacked_rings_in_a_block_keep_their_four_fin_circle() {
     let doc = Document::default();
@@ -699,12 +710,37 @@ fn two_stacked_rings_in_a_block_keep_their_four_fin_circle() {
         .body
     };
     let first = op(&block, &ring(-2.5), BooleanOp::Subtract).unwrap();
-    let (fins, removed, lost) = cut_checked(&first, &ring(2.5), doc);
-    assert_eq!(fins, 4);
-    assert!(removed.is_empty(), "{removed:?}");
     let left = 30.0 * 30.0 * 16.0 - 2.0 * (2.0 * PI * PI * 10.0 * 2.5 * 2.5);
-    let got = volume(&first) - lost;
-    assert!((got - left).abs() <= 1e-9 * left, "{got} want {left}");
+    let tube = 4.0 * PI * PI * 10.0 * 2.5;
+    for (dz, fins_want, pinched) in [
+        (0.0, 4, false),
+        (1e-6, 4, true),
+        (-1e-6, 4, false),
+        (2e-5, 2, false),
+    ] {
+        let (fins, removed, lost) = cut_checked(&first, &ring(2.5 + dz), doc);
+        assert_eq!(fins, fins_want, "dz {dz}");
+        let bound = if pinched {
+            let [r] = removed[..] else {
+                panic!("dz {dz}: {removed:?}");
+            };
+            assert_eq!(r.how, scx_brep::op::Removal::Opened, "dz {dz}");
+            assert!(
+                r.area >= tube && r.area <= 2.5 * tube,
+                "dz {dz}: area {} against the tube's {tube}",
+                r.area
+            );
+            r.bound
+        } else {
+            assert!(removed.is_empty(), "dz {dz}: {removed:?}");
+            0.0
+        };
+        let got = volume(&first) - lost;
+        assert!(
+            (got - left).abs() <= bound + 1e-9 * left,
+            "dz {dz}: {got} want {left}"
+        );
+    }
 }
 
 /// PF5797 (t2 zzFI): the frustum of the test above at dz 0 cut from the 3 thick block
