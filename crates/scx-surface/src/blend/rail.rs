@@ -1507,22 +1507,25 @@ impl Blend {
     /// on how the other support's parameters are scaled (t2 read `du/dt` `1.2656` where it is
     /// `1` once a wall's `u` ran at 16 per unit).
     ///
-    /// Each foot is read on its own piece: off a NURBS support's knot lines the box about it
-    /// holds the exact foot and meets no line. A foot whose coordinate is a knot exactly is on
-    /// a line, and where that line is a crease (a knot line where the support's second
-    /// partials may differ on its two sides, which the round's centre `S + r n` reads through
-    /// the normal: a face's rim, past which its support runs on as its ruled extension, the
-    /// pin's G1R, or a simple knot of a quadratic support) the side's derivative is read on
-    /// each piece beside it, each continued across, and taken from the piece the foot moves
-    /// into on that side (above: the one its rate along `t` points into; below: the one it
-    /// comes from). A reading whose rate points out of its piece is not that side's; where
-    /// no piece, or two that disagree, remain, the side is unresolved. At a knot that is no
-    /// crease the pieces agree and the one above is read. The knot of an identified
-    /// `contact` ([`Contact`]) holds its foot on that line where `t` lies in its window,
-    /// Newton's coordinate is within the pin's margin of it (`sm_FeetOnKnots`) and so is the
-    /// exact foot's enclosure ([`station::feet_enclosed`]): the node then stands off the exact
-    /// foot by no more than the pin's margin, and the side reads the piece the foot crosses
-    /// into there.
+    /// Each foot is read on its own piece. Off a NURBS support's knot lines the box about it
+    /// holds the exact foot and meets no line. A foot within the pin's margin of a knot
+    /// (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`) is read on the pieces beside that line, each
+    /// continued across: at a knot that is no crease the one above (the two agree). At a
+    /// crease (a knot line where the support's second partials may differ on its two sides,
+    /// which the round's centre `S + r n` reads through the normal: a face's rim, past which
+    /// its support runs on as its ruled extension, the pin's G1R, or a simple knot of a
+    /// quadratic support) the hull of each piece's root tells the foot from the line where
+    /// it leaves the knot out (the foot is then read on the piece the hull lies in, as t2's
+    /// foot eight units in the last place inside a knot at `2^19`), and otherwise holds the
+    /// foot on the line, moving the node by no more than the hull, which must lie within the
+    /// pin's margin of the knot. A foot on a crease reads each side's derivative on each
+    /// piece beside it and takes the piece the foot moves into on that side (above: the one
+    /// its rate along `t` points into; below: the one it comes from). A reading whose rate
+    /// points out of its piece is not that side's; where no piece, or two that disagree,
+    /// remain, the side is unresolved. The knot of an identified `contact` ([`Contact`])
+    /// holds its foot on that line where `t` lies in its window, Newton's coordinate is
+    /// within the pin's margin of it and so is the exact foot's enclosure
+    /// ([`station::feet_enclosed`]).
     ///
     /// A side `read` does not ask for is not read: it holds the other's (a node at the end
     /// of a rail's piece, whose outer span is not drawn). Where the spine turns smoothly at
@@ -1533,9 +1536,10 @@ impl Blend {
     /// # Errors
     ///
     /// [`Blend::feet_from`]'s where the feet at `t` are not found;
-    /// [`StationError::SideOffPiece`] where the box about the exact feet is not proved (a
-    /// foot not told from a knot line near it, or the system's test failing there), or a
-    /// side's piece at a crease is not resolved.
+    /// [`StationError::SideOffPiece`] where the box about the exact feet is not proved (on a
+    /// piece, or on each piece beside a crease near a foot), a foot not told from a crease
+    /// lies farther than the pin's margin from it, or a side's piece at a crease is not
+    /// resolved.
     pub fn feet_sides(
         &self,
         t: f64,
@@ -1566,32 +1570,102 @@ impl Blend {
         {
             *xi = c.knot;
         }
-        let on = breaks::on_knots(self, x);
-        let creased: Vec<(usize, f64)> = on
+        let near = breaks::knots_near(self, x);
+        let support_of = |i: usize| Some(i / 2);
+        let first_crease = near
             .iter()
-            .filter(|&&(_, _, crease)| crease)
-            .map(|&(i, k, _)| (i, k))
-            .collect();
+            .position(|n| n.is_some_and(|(_, crease)| crease))
+            .and_then(support_of);
         let off_piece = |support: Option<usize>| StationError::SideOffPiece { t, support };
+        // every foot within the pin's margin of a knot line is read on a piece beside it,
+        // continued across: at a line that is no crease the one above (the two agree)
+        let mut base = station::OFF_LINES;
+        let put = |lines: &mut station::Lines, i: usize, side: Approach, k: f64| {
+            if let Some(slot) = lines.get_mut(i / 2).and_then(|l| l.get_mut(i % 2)) {
+                *slot = Some((side, k));
+            }
+        };
+        for (i, n) in near.iter().enumerate() {
+            if let Some((k, false)) = *n {
+                put(&mut base, i, Approach::Above, k);
+            }
+        }
+        // a foot near a crease but not on it: the exact foot is a root of the piece it lies
+        // in, so the hull of each piece's root (each piece continued across) holds it. Where
+        // the hull leaves the knot out the foot is told from the line and read on the piece
+        // the hull lies in (t2's foot eight units in the last place inside a knot at
+        // `2^19`); where it holds the knot, the foot is not told from the line and is held
+        // on it (a rail crossing a rim at a turn station, a few units in the last place off
+        // its knot), the node moving by no more than the hull, which must lie within the
+        // pin's margin of the knot
+        let off: Vec<(usize, f64)> = near
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| match *n {
+                Some((k, true)) if at4(x, i) != k => Some((i, k)),
+                _ => None,
+            })
+            .collect();
+        if !off.is_empty() {
+            let mut hull: Option<[Ivl; 4]> = None;
+            for pick in 0..1_usize << off.len() {
+                let mut lines = base;
+                for (bit, &(i, k)) in off.iter().enumerate() {
+                    let side = if pick >> bit & 1 == 1 {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    };
+                    put(&mut lines, i, side, k);
+                }
+                let k = station::offsets_on(self, t, x, lines)
+                    .ok_or_else(|| off_piece(off.first().and_then(|&(i, _)| support_of(i))))?;
+                hull = Some(match hull {
+                    Some(h) => core::array::from_fn(|i| at4i(h, i).hull(at4i(k, i))),
+                    None => k,
+                });
+            }
+            let hull = hull.unwrap_or([Ivl::whole(); 4]);
+            for &(i, k) in &off {
+                let foot = Ivl::from(at4(x, i)) + at4i(hull, i);
+                if k < foot.lo {
+                    put(&mut base, i, Approach::Above, k);
+                } else if foot.hi < k {
+                    put(&mut base, i, Approach::Below, k);
+                } else if (foot - Ivl::from(k)).mag() <= station::on_knot(k) {
+                    if let Some(xi) = x.get_mut(i) {
+                        *xi = k;
+                    }
+                } else {
+                    return Err(off_piece(support_of(i)));
+                }
+            }
+        }
+        // the feet on a crease: each side reads the piece it moves into
+        let creased: Vec<(usize, f64)> = near
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| match *n {
+                Some((k, true)) if at4(x, i) == k => Some((i, k)),
+                _ => None,
+            })
+            .collect();
         let side = |s: Approach| -> Result<[f64; 4], StationError> {
             let sign = match s {
                 Approach::Above => 1.0,
                 Approach::Below => -1.0,
             };
-            // every foot on a knot line read on a piece beside it: at a crease each piece in
-            // turn, else the one above (the two agree)
             let mut found: Option<[Ivl; 4]> = None;
             for pick in 0..1_usize << creased.len() {
-                let mut lines = station::OFF_LINES;
+                let mut lines = base;
                 let mut sides = Vec::with_capacity(creased.len());
-                for &(i, k, crease) in &on {
-                    let piece = match creased.iter().position(|&(j, _)| j == i) {
-                        Some(bit) if crease && pick >> bit & 1 == 1 => Approach::Below,
-                        _ => Approach::Above,
+                for (bit, &(i, k)) in creased.iter().enumerate() {
+                    let piece = if pick >> bit & 1 == 1 {
+                        Approach::Below
+                    } else {
+                        Approach::Above
                     };
-                    if crease {
-                        sides.push((i, piece));
-                    }
+                    sides.push((i, piece));
                     if let Some(slot) = lines.get_mut(i / 2).and_then(|l| l.get_mut(i % 2)) {
                         *slot = Some((piece, k));
                     }
@@ -1602,14 +1676,7 @@ impl Blend {
                     })
                     .map(|c| c.map(|ci| ci.get(1).copied().unwrap_or_else(Ivl::whole)))
                     .filter(|r| r.iter().all(|v| v.is_finite()))
-                    .ok_or_else(|| {
-                        off_piece(
-                            creased
-                                .first()
-                                .map(|&(i, _)| i / 2)
-                                .or_else(|| breaks::crease_near(self, x)),
-                        )
-                    })?;
+                    .ok_or_else(|| off_piece(first_crease))?;
                 // the rate must not point out of the piece it was read on: above, into it;
                 // below, from it
                 let out_of = sides.iter().any(|&(i, piece)| {
@@ -1632,7 +1699,7 @@ impl Blend {
                             .zip(&rate)
                             .all(|(a, b)| a.lo <= b.hi && b.lo <= a.hi);
                         if !agree {
-                            return Err(off_piece(creased.first().map(|&(i, _)| i / 2)));
+                            return Err(off_piece(first_crease));
                         }
                         Some(core::array::from_fn(|i| at4i(prev, i).hull(at4i(rate, i))))
                     }
@@ -1640,7 +1707,7 @@ impl Blend {
             }
             found
                 .map(|r| r.map(Ivl::mid))
-                .ok_or_else(|| off_piece(creased.first().map(|&(i, _)| i / 2)))
+                .ok_or_else(|| off_piece(first_crease))
         };
         // perf: where the spine turns smoothly at `t` and no foot is on a crease, the two
         // sides are the same equations on the same pieces, so one reading serves both

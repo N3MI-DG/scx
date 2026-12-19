@@ -129,24 +129,14 @@ fn creases(blend: &Blend) -> [(usize, Vec<f64>); 4] {
     ]
 }
 
-/// The support of the first foot of `x` standing within the pin's margin
-/// ([`super::station::on_knot`]) of a crease of its support ([`creases`]) its coordinate is
-/// not: where the exact feet's enclosure fails there, the foot is not told from that line
-/// (t2 1218zzDE, row PF5616).
-pub(super) fn crease_near(blend: &Blend, x: [f64; 4]) -> Option<usize> {
-    creases(blend).iter().zip(x).find_map(|((s, ks), a)| {
-        ks.iter()
-            .any(|&k| k != a && (a - k).abs() <= super::station::on_knot(k))
-            .then_some(*s)
-    })
-}
-
-/// The feet of `x` whose coordinate is an interior knot of its NURBS support exactly:
-/// `(unknown, knot, crease)`, `crease` where the line is one of [`creases`] (the feet's
-/// derivative along `t` may take two values there, one per piece).
-pub(super) fn on_knots(blend: &Blend, x: [f64; 4]) -> Vec<(usize, f64, bool)> {
+/// Per unknown (`u1, v1, u2, v2`), the interior knot of its NURBS support nearest the
+/// foot's coordinate in `x` within the pin's margin ([`super::station::on_knot`], the pin's
+/// `sm_FeetOnKnots`), and whether its line is a crease ([`creases`]: the feet's derivative
+/// along `t` may take two values there, one per piece). A coordinate equal to a knot is
+/// within the margin. `None` where no knot is that near (row PF5616, t2 1218zzDV).
+pub(super) fn knots_near(blend: &Blend, x: [f64; 4]) -> [Option<(f64, bool)>; 4] {
     let creased = creases(blend);
-    let mut out = Vec::new();
+    let mut out = [None; 4];
     for (s, support) in blend.supports().iter().enumerate() {
         let Surface::Nurbs(n) = support.surface() else {
             continue;
@@ -156,9 +146,16 @@ pub(super) fn on_knots(blend: &Blend, x: [f64; 4]) -> Vec<(usize, f64, bool)> {
             let a = at(x, i);
             let kv = n.knot_vector(axis);
             let dom = kv.domain();
-            if dom.min() < a && a < dom.max() && kv.knots().contains(&a) {
-                let crease = creased.get(i).is_some_and(|(_, ks)| ks.contains(&a));
-                out.push((i, a, crease));
+            let nearest = kv
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&k| dom.min() < k && k < dom.max())
+                .filter(|&k| (a - k).abs() <= super::station::on_knot(k))
+                .min_by(|p, q| (a - p).abs().total_cmp(&(a - q).abs()));
+            if let (Some(k), Some(slot)) = (nearest, out.get_mut(i)) {
+                let crease = creased.get(i).is_some_and(|(_, ks)| ks.contains(&k));
+                *slot = Some((k, crease));
             }
         }
     }

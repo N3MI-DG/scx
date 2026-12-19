@@ -1078,8 +1078,8 @@ pub(super) fn feet_enclosed(blend: &Blend, t: f64, x: [f64; 4]) -> Option<[Ivl; 
     hull
 }
 
-/// [`feet_enclosed`] with each foot's piece read as `lines` holds it.
-fn offsets_on(blend: &Blend, t: f64, x: [f64; 4], lines: Lines) -> Option<[Ivl; 4]> {
+/// [`feet_enclosed`] with each foot's piece read as `lines` holds it (one piece, no hull).
+pub(super) fn offsets_on(blend: &Blend, t: f64, x: [f64; 4], lines: Lines) -> Option<[Ivl; 4]> {
     let value = system_over_on(blend, Ivl::from(t), Approach::Above, x, lines)?;
     offsets_in(&value, x).map(|(k, _)| k)
 }
