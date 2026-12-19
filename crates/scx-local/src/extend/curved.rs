@@ -66,7 +66,7 @@ use scx_num::invert::Inversion;
 use scx_nurbs::Approach;
 use scx_surface::{
     Aim, GapError, GeodesicOffsetError, Short, Side, curve_surface_gap, geodesic_end,
-    geodesic_from, geodesic_offset, geodesic_offset_between,
+    geodesic_from, geodesic_offset, geodesic_offset_between, spans_period,
 };
 
 /// How long, as a multiple of the distance, the geodesics are that a neighbour and the moved
@@ -1030,9 +1030,13 @@ fn analytic_probe(
 /// leaves open, so it never laps itself, never past an apex or a pole, round the tube no more
 /// than half the tube's turn it leaves open. A direction the region closes within `gap` (a
 /// length, [`crate::delete::extended::arc_left`], [`crate::delete::extended::tube_left`]) is
-/// that whole turn: its own ends where they are a period apart (bit for bit), else one period
-/// from its low end, so a geodesic runs across the seam there (the geodesic's period test is
-/// tighter than `gap`). `None` as `grown`'s.
+/// that whole turn: its own ends where the geodesic takes them for a period apart
+/// ([`spans_period`], bit for bit), else one period from its low end, else, where `lo + period`
+/// rounds too far from `lo` for that test, the surface's canonical turn (`base` to
+/// `base + period`, `[0, period]` for an analytic surface), so a geodesic runs across the seam
+/// there (the geodesic's period test, 8 epsilons of the period, is tighter than `gap`). The
+/// face and its pcurves keep their parameters; only the box the geodesics run in changes.
+/// `None` as `grown`'s.
 fn probe_box(s: &Surface, from: Extent2d, ext: f64, gap: f64) -> Option<Extent2d> {
     use crate::delete::extended::{arc_left, grown, tube_left};
     let round = arc_left(s, from) <= gap;
@@ -1040,12 +1044,18 @@ fn probe_box(s: &Surface, from: Extent2d, ext: f64, gap: f64) -> Option<Extent2d
     let g = grown(s, from, ext, round)?;
     let dom = s.domain();
     let turn = |closed: bool, kind: ParamDomain, side: Extent1d, open: (f64, f64)| match kind {
-        ParamDomain::Periodic { period, .. } if closed => {
+        ParamDomain::Periodic { period, base, .. } if closed => {
+            let whole =
+                |lo: f64, hi: f64| Extent1d::new(lo, hi).is_some_and(|w| spans_period(w, period));
             let lo = side.min();
-            if side.max() - lo == period {
+            if whole(lo, side.max()) {
                 (lo, side.max())
-            } else {
+            } else if whole(lo, lo + period) {
                 (lo, lo + period)
+            } else {
+                // `lo + period` rounds too far from `lo` (`lo` far from zero) to be a period
+                // to the geodesic: the surface's own turn, exact from an analytic `base` of 0
+                (base, base + period)
             }
         }
         _ => open,
@@ -1151,33 +1161,44 @@ mod tests {
         assert_eq!(crossed, vec![Boundary::VMin]);
     }
 
-    /// The torus of major radius 10 and minor radius 2 about +Z (reference +X), its trim's
-    /// probe over `from` (grown by 3 x a distance of 1), and its `u = 0` meridian over `from`
-    /// as the exact NURBS iso of the face's surface (the curve kind a trim is grown along).
-    fn torus_probe(from: Extent2d) -> (Surface, Extent2d, Curve) {
-        let frame = scx_num::frame::Frame::new(
+    /// The frame at the origin about +Z, reference +X.
+    fn z_frame() -> scx_num::frame::Frame {
+        scx_num::frame::Frame::new(
             Point3::new(0.0, 0.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0),
             Vec3::new(1.0, 0.0, 0.0),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    /// The trim's probe of a face over `from` of analytic surface `s` (grown by 3 x a distance
+    /// of 1), and the face's low `u` iso over `from` as the exact NURBS iso of its surface (the
+    /// curve kind a trim is grown along).
+    fn probe_on(s: &Surface, from: Extent2d) -> (Extent2d, Curve) {
+        let gap = scx_num::units::Resolution::DEFAULT.xsect().mm();
+        let probe = probe_box(s, from, 3.0, gap).unwrap();
+        let iso = s
+            .to_nurbs(&from)
+            .unwrap()
+            .iso(scx_nurbs_surface::ParamAxis::U, from.x_min())
+            .unwrap();
+        (probe, Curve::Nurbs(iso.into()))
+    }
+
+    /// The torus of major radius 10 and minor radius 2 about +Z (reference +X), its trim's
+    /// probe over `from` and its low `u` meridian ([`probe_on`]).
+    fn torus_probe(from: Extent2d) -> (Surface, Extent2d, Curve) {
         let s = Surface::Torus(
             scx_surface::Torus::new(
-                frame,
+                z_frame(),
                 Length::from_mm(10.0),
                 Length::from_mm(2.0),
                 Sense::Forward,
             )
             .unwrap(),
         );
-        let gap = scx_num::units::Resolution::DEFAULT.xsect().mm();
-        let probe = probe_box(&s, from, 3.0, gap).unwrap();
-        let iso = s
-            .to_nurbs(&from)
-            .unwrap()
-            .iso(scx_nurbs_surface::ParamAxis::U, 0.0)
-            .unwrap();
-        (s, probe, Curve::Nurbs(iso.into()))
+        let (probe, c) = probe_on(&s, from);
+        (s, probe, c)
     }
 
     /// The end of the geodesic of length 1 leaving `c` at `t` to its left, over `dom`.
@@ -1266,5 +1287,62 @@ mod tests {
         assert!(p.distance(q) <= 1e-6, "{p:?} {q:?}");
         let r = left_end(&s, &from, &c, 0.5);
         assert!(r.is_err(), "{r:?}");
+    }
+
+    /// Review 1218zzCG: a torus face whose turn round the axis starts far from zero, at
+    /// `lo` = 63.12500000000001 turns, short of the whole turn by a billionth (under the
+    /// resolution) and the whole way round its tube. `lo + 1` rounds to 64.125, a width short of
+    /// the period by 7.1e-15, over the geodesic's 8-epsilon period test (1.8e-15), so the probe
+    /// takes the surface's own turn `[0, 1]` there; its tube's `[0, 1]` it keeps bit for bit.
+    /// The geodesic of length 1 leaving the `u = lo` meridian at the inner equator to the left
+    /// runs round that equator (radius 8) by 1 / 8 radians, from the angle pi / 4 (an eighth of
+    /// a turn past 63 turns) to pi / 4 - 1 / 8: (6.317984386, 4.907450795, 0). One period from
+    /// `lo` leaves the surface.
+    #[test]
+    fn a_torus_turn_far_from_zero_short_by_rounding_is_the_surface_turn() {
+        let lo = 63.125_000_000_000_01_f64;
+        assert!(lo > 63.125);
+        let from = Extent2d::from_bounds(lo, 0.0, lo + 1.0 - 1e-9, 1.0).unwrap();
+        let (s, probe, c) = torus_probe(from);
+        assert!(!spans_period(Extent1d::new(lo, lo + 1.0).unwrap(), 1.0));
+        assert_eq!((probe.x_min(), probe.x_max()), (0.0, 1.0));
+        assert_eq!((probe.y_min(), probe.y_max()), (0.0, 1.0));
+        let a = core::f64::consts::FRAC_PI_4 - 1.0 / 8.0;
+        let truth = Point3::new(
+            8.0 * scx_num::fmath::cos(a),
+            8.0 * scx_num::fmath::sin(a),
+            0.0,
+        );
+        assert!(truth.distance(Point3::new(6.317_984_386, 4.907_450_795, 0.0)) <= 1e-9);
+        let p = left_end(&s, &probe, &c, 0.5).unwrap();
+        assert!(p.distance(truth) <= 1e-6, "{p:?}");
+        let shifted = Extent2d::from_bounds(lo, 0.0, lo + 1.0, 1.0).unwrap();
+        assert!(matches!(
+            left_end(&s, &shifted, &c, 0.5),
+            Err(GeodesicOffsetError::LeavesSurface)
+        ));
+    }
+
+    /// Review 1218zzCG's second control: a unit cylinder about +Z, a face from `lo` = 100 tau
+    /// (its `u` the arc, period tau) short of the whole turn by a billionth, `v` over `[0, 1]`.
+    /// `lo + tau` is short of the period by 2.1e-14, over the 8-epsilon test (1.1e-14), so the
+    /// probe takes the surface's own turn `[0, tau]`. The geodesic of length 1 leaving the
+    /// ruling `u = lo` (the angle 100 tau, 0 up to rounding) at half height to the left runs
+    /// round the circle at that height by 1 radian, to (cos 1, -sin 1, 0.5).
+    #[test]
+    fn a_cylinder_turn_far_from_zero_short_by_rounding_is_the_surface_turn() {
+        let tau = core::f64::consts::TAU;
+        let s = Surface::Cylinder(
+            scx_surface::Cylinder::new(z_frame(), Length::from_mm(1.0), Sense::Forward).unwrap(),
+        );
+        let lo = 100.0 * tau;
+        let from = Extent2d::from_bounds(lo, 0.0, lo + tau - 1e-9, 1.0).unwrap();
+        let (probe, c) = probe_on(&s, from);
+        assert!(!spans_period(Extent1d::new(lo, lo + tau).unwrap(), tau));
+        assert_eq!((probe.x_min(), probe.x_max()), (0.0, tau));
+        assert!(probe.y_min() < 0.0 && probe.y_max() > 1.0, "{probe:?}");
+        let truth = Point3::new(scx_num::fmath::cos(1.0), -scx_num::fmath::sin(1.0), 0.5);
+        let p = left_end(&s, &probe, &c, 0.5).unwrap();
+        assert!(p.distance(truth) <= 1e-6, "{p:?}");
     }
 }
