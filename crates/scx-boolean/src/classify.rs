@@ -205,6 +205,10 @@ fn classify_pieces(
         coincident.insert((c.faces[0], c.faces[1]));
     }
     let mut on: BTreeMap<FaceId, Class> = BTreeMap::new();
+    // A broad face can meet many coplanar caps. Its draft pieces stay fixed
+    // through the walk. Scan each piece once, keeping the plane coordinates
+    // of the very point used to ask the other operand.
+    let mut samples = BTreeMap::new();
     for c in &ff.coincident {
         for side in Side::BOTH {
             let (mine, theirs) = match side {
@@ -219,8 +223,11 @@ fn classify_pieces(
                     continue;
                 }
                 stop.check()?;
-                let q = inside(ops, m, side, p)?;
-                if !in_band(ops, m, side, p, c) {
+                let (q, uv) = match samples.entry(p) {
+                    std::collections::btree_map::Entry::Occupied(e) => *e.get(),
+                    std::collections::btree_map::Entry::Vacant(e) => *e.insert(sample(m, side, p)?),
+                };
+                if !in_band(ops, side, uv, c) {
                     continue;
                 }
                 let other = ops.of(side.other());
@@ -2121,14 +2128,8 @@ fn on_theirs(
 /// no part of the band, so it is classed by where it lies, not read as one place with the
 /// other face. Any other pair (a surface not a plane, a region given by points) is read as
 /// before: `true`.
-fn in_band(ops: Operands<'_>, m: &Imprint, side: Side, p: FaceId, c: &Coincidence) -> bool {
-    let Some(view) = m.draft.face(p) else {
-        return true;
-    };
-    if !matches!(view.surface(), Surface::Plane(_)) {
-        return true;
-    }
-    let Some(uv) = view.inner_uv() else {
+fn in_band(ops: Operands<'_>, side: Side, uv: Option<Point2>, c: &Coincidence) -> bool {
+    let Some(uv) = uv else {
         return true;
     };
     let reach = ops.a.resolution().zone().mm();
@@ -2173,13 +2174,23 @@ pub(crate) fn inside(
     f: FaceId,
 ) -> Result<Point3, BooleanError> {
     let _ = ops;
+    sample(m, side, f).map(|(q, _)| q)
+}
+
+/// The interior point of a draft piece and, on a plane, its coordinates for
+/// the shared band.
+fn sample(m: &Imprint, side: Side, f: FaceId) -> Result<(Point3, Option<Point2>), BooleanError> {
     let fail = BooleanError::Defect(BooleanDefect::Classify {
         operand: side.operand(),
         face: f,
     });
     let view = m.draft.face(f).ok_or(fail)?;
     let uv = view.inner_uv().ok_or(fail)?;
-    Ok(view.surface().point(uv))
+    let surface = view.surface();
+    Ok((
+        surface.point(uv),
+        matches!(surface, Surface::Plane(_)).then_some(uv),
+    ))
 }
 
 /// A union-find over faces.
