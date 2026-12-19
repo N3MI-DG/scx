@@ -223,6 +223,8 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
     let mut parts = Vec::new();
     let mut said = Vec::new();
     let mut found = 0;
+    // an input node in both slots (`subtract(a, a)`) is marked on both and counted once
+    let mut counted = Vec::new();
     for (n, label, tint) in inputs {
         let mut c = case.clone();
         c.show = Some(n);
@@ -231,7 +233,11 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
             continue;
         };
         if let Ok(mut s) = Scene::of(&body) {
-            found += s.name(&body, &named_in(failed, n));
+            let drawn = s.name(&body, &named_in(failed, n));
+            if !counted.contains(&n) {
+                counted.push(n);
+                found += drawn;
+            }
             said.push(format!("{label} = node {n}"));
             parts.push((label.to_string(), tint, s));
         }
