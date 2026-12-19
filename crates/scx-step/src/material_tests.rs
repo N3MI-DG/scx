@@ -254,3 +254,26 @@ fn a_density_per_a_length_of_unknown_size_is_not_read() {
         );
     }
 }
+
+/// Two statements for one part, Brass (#200..) before Steel (#100..) in the file: the first is
+/// the lowest id, over all DATA sections as one (the pin's exchange is one map), so Steel's
+/// links #103 and #107 win over Brass's #203 and #207 whether a second DATA section starts
+/// between them or not; Steel's 7850 kg/m³ is 7.85 g/cm³.
+#[test]
+fn a_material_stated_twice_is_the_lowest_ids_in_one_section_or_two() {
+    let brass = material(200, "#12", "CuZn", "Brass", "8500.", "#60");
+    let steel = material(100, "#12", "S235", "Steel", "7850.", "#60");
+    for between in ["", "ENDSEC;\nDATA('extra',('AUTOMOTIVE_DESIGN'));\n"] {
+        let ex = part(&format!("{brass}{between}{steel}{KG_PER_M3}"));
+        assert_eq!(ex.sections.len(), if between.is_empty() { 1 } else { 2 });
+        assert_eq!(
+            read(&ex),
+            vec![Stated {
+                target: Target::Definition(12),
+                name: Some("Steel".into()),
+                density: Some(7.85)
+            }],
+            "{between}"
+        );
+    }
+}

@@ -138640,6 +138640,7 @@ Pin #30288: a loop's area and centre are summed about its first point when it li
 - `loft_sections::reach -> replaced by Piece::length / pair Seg::length` (pin-shape: the pin bounds a free piece by its control polygon; scx holds its true length. The threshold moves only for a loop between 100x its length and 100x its control polygon from the origin, where both sums are accurate).
 - Tests: `loft_far_section::a_small_section_far_from_its_origin_lofts_as_at_the_origin` (the pin's triangle-to-circle case through the whole loft at 1 m to 10 km: same six vertices within 1e-6, Full clean; on main 0.265 mm drift at 100 m), `section::tests::a_conic_loop_far_from_the_origin_keeps_its_area_and_centre` (the pin's conic far test).
 - retries: none. slow-downs: a far loop is copied once per area/centroid sum (pieces moved); near loops unchanged.
+
 ## PF4945 as built (12-19, area-step-meta-1): STEP physical materials in and out, a numbered product named from its shape
 
 - Pin route (#25702, #31491): `solidcore_step::material::read` (material property targets, names, densities in g/cm³ by
@@ -138662,3 +138663,11 @@ Pin #30288: a loop's area and centre are summed about its first point when it li
 - sampled: none. retries: none. slow-downs: one pass over the exchange's instances per `material::read` call (two
   scans; only when the caller reads materials); the writer adds nothing for a body with no material. pin-shape: none.
   splits: none.
+
+## PF4945 slice 2 as built (12-19, area-step-meta-2): material precedence across DATA sections
+
+- t2 review 1218zzBT held the material reader: scx walked the DATA sections in file order (ids sorted only within each), the pin's exchange (`solidcore-record` `step/p21.rs::Exchange`) is one map in id order, so where a part's material is stated twice and a second DATA section starts between the statements, scx took the later section's lower-id statement second and kept the other (Brass 8.5 against the pin's Steel 7.85).
+- Fix: `scx_p21::Exchange::in_id_order` (moved from `product.rs::in_id_order`, now shared): every instance in id order over all sections as one id space, the first definition of a repeated id as `Exchange::get`; one section is walked in place (no list built), several are merged into one list once. `scx_step::material::read` builds it once and walks it in both passes (`aspect_items` takes it), so the name, the density and an aspect's item order follow the pin's id order. `scx_p21::product::read_assuming` uses the same traversal (its single-section path no longer copies the instance list).
+- Tests: `material_tests::a_material_stated_twice_is_the_lowest_ids_in_one_section_or_two` (t2's reproducer, one and two sections: Steel 7.85), `grammar::several_data_sections` (id order over sections, one section in place, none) and `grammar::a_repeated_id_in_id_order_is_its_first_definition`.
+- docs/12 `step-si-prefix-unknown-enum-is-one` (carried, pin too).
+- retries: none. slow-downs: a file of several DATA sections builds one merged id list per `material::read` (none for one section).

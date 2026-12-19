@@ -16,7 +16,8 @@ use scx_num::error::ErrorKind;
 use scx_p21::error::{Counted, Limit, Unwritable};
 use scx_p21::parse::{MAX_BYTES, PEAK_PER_BYTE};
 use scx_p21::{
-    Instance, Limits, P21Error, Param, Progress, Refusal, Syntax, Warning, parse, parse_with,
+    InIdOrder, Instance, Limits, P21Error, Param, Progress, Refusal, Syntax, Warning, parse,
+    parse_with,
 };
 
 /// A file of the minimal header and one DATA section holding `data`.
@@ -402,11 +403,50 @@ fn several_data_sections() {
         ex.instances().map(|(id, _)| id).collect::<Vec<_>>(),
         [1, 3, 2]
     );
+    // As one id space: in id order over the sections; one section is walked in place.
+    assert_eq!(
+        ex.in_id_order()
+            .iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert!(matches!(
+        parse("ISO-10303-21;HEADER;ENDSEC;DATA;#2=B();#1=A();ENDSEC;END-ISO-10303-21;")
+            .unwrap()
+            .exchange
+            .in_id_order(),
+        InIdOrder::One(s) if s.len() == 2
+    ));
     // No DATA section at all is a valid exchange (§5.5 `{ DATA_SECTION }`).
     let empty = parse("ISO-10303-21;HEADER;ENDSEC;END-ISO-10303-21;")
         .unwrap()
         .exchange;
     assert!(empty.is_empty() && empty.sections.is_empty());
+    assert_eq!(empty.in_id_order().iter().count(), 0);
+}
+
+/// §11.1: an instance name defined again in a later section is the first one's, in id order
+/// as for `Exchange::get`.
+#[test]
+fn a_repeated_id_in_id_order_is_its_first_definition() {
+    let t = "ISO-10303-21;HEADER;ENDSEC;\nDATA('one',('S1'));#3=C();#1=A();ENDSEC;\n\
+             DATA('two',('S2'));#2=B();#1=D();ENDSEC;\nEND-ISO-10303-21;";
+    let ex = parse(t).unwrap().exchange;
+    let order: Vec<_> = ex
+        .in_id_order()
+        .iter()
+        .map(|(id, e)| (id, e.name().to_owned()))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (1, "A".to_owned()),
+            (2, "B".to_owned()),
+            (3, "C".to_owned())
+        ]
+    );
+    assert_eq!(ex.get(1).unwrap().name(), "A");
 }
 
 /// §11.1: an instance name is defined once in the exchange. A repeat in one section is

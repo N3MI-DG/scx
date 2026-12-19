@@ -22,7 +22,7 @@
 // record positions and `operator_attributes` slices by it; `representation_params` reads
 // `Instance` (the pin's `Entity`); `add_styles` lost its `nested` flag to the new
 // `add_style`; the relationship transformation of `read` became `transformation`; the
-// let-chains in `read` and `add_styles` are nested `if let`s (edition 2021); `in_id_order`
+// let-chains in `read` and `add_styles` are nested `if let`s (edition 2021); `Exchange::in_id_order`
 // is new: instances are read in id order across DATA sections, the first definition of an
 // id winning, as `Exchange::get` finds it. The expansion node is `Node` (the pin's
 // `Instance`, a name this crate gives the exchange's instances). Module doc without issue
@@ -866,19 +866,6 @@ fn mapped_representation(ex: &Exchange, item: u64, ie: &Instance) -> Result<(u64
     Ok((map, rep))
 }
 
-/// Every instance of `ex` in id order (of an id two DATA sections define, the first, as
-/// [`Exchange::get`] finds it).
-fn in_id_order(ex: &Exchange) -> Vec<(u64, &Instance)> {
-    if ex.sections.len() <= 1 {
-        return ex.instances().collect();
-    }
-    let mut all: BTreeMap<u64, &Instance> = BTreeMap::new();
-    for (id, e) in ex.instances() {
-        all.entry(id).or_insert(e);
-    }
-    all.into_iter().collect()
-}
-
 /// The transformation of relationship `#id` between `rep_1` and `rep_2` (indices into
 /// `out.representations`), whose operator is parameter `index` of record `p`.
 fn transformation(
@@ -955,7 +942,7 @@ pub fn read(ex: &Exchange) -> Result<ProductStructure> {
 /// As [`read`].
 #[allow(clippy::too_many_lines)]
 pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStructure> {
-    let all = in_id_order(ex);
+    let all = ex.in_id_order();
     let mut out = ProductStructure::default();
     // Shape aspects of definitions: PRODUCT_DEFINITION_SHAPE / PROPERTY_DEFINITION → what it
     // defines.
@@ -968,7 +955,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     // Representations to read: those listing a body here, more as they are reached.
     let mut pending: Vec<u64> = Vec::new();
     let mut products: BTreeMap<u64, usize> = BTreeMap::new();
-    for &(id, e) in &all {
+    for (id, e) in all.iter() {
         let p = e.params();
         match e.name() {
             "PRODUCT" => {
@@ -1226,7 +1213,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         .map(|(i, _)| i)
         .collect();
     // Styles.
-    for &(id, e) in &all {
+    for (id, e) in all.iter() {
         if let Some(s) = styled_item(ex, id, e).map_err(|e| e.within(id))? {
             out.styles.push(s);
         }

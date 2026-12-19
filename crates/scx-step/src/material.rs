@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 
 use scx_num::fmath;
-use scx_p21::exchange::{Exchange, Param};
+use scx_p21::exchange::{Exchange, InIdOrder, Param};
 use scx_p21::product::representation_params;
 use scx_p21::units;
 
@@ -60,12 +60,15 @@ pub struct Stated {
 
 /// Every material the file states, one per target, in the order of the first
 /// `PROPERTY_DEFINITION_REPRESENTATION` of each; a target's name and density come from its first
-/// property that gives each.
+/// property that gives each. First means lowest id, over all DATA sections as one
+/// ([`Exchange::in_id_order`], the pin's one map): where the file is split, a section's place
+/// does not change which statement wins.
 #[must_use]
 pub fn read(ex: &Exchange) -> Vec<Stated> {
-    let aspects = aspect_items(ex);
+    let all = ex.in_id_order();
+    let aspects = aspect_items(ex, &all);
     let mut stated: Vec<Stated> = Vec::new();
-    for (_, e) in ex.instances() {
+    for (_, e) in all.iter() {
         let Some(link) = e.record("PROPERTY_DEFINITION_REPRESENTATION") else {
             continue;
         };
@@ -166,11 +169,11 @@ fn part(ex: &Exchange, id: u64) -> Option<u64> {
 }
 
 /// Each `SHAPE_ASPECT` with the items its shape's representations list: the representations a
-/// `SHAPE_DEFINITION_REPRESENTATION` gives for a `PROPERTY_DEFINITION` of the aspect, in file
-/// order, each item once.
-fn aspect_items(ex: &Exchange) -> BTreeMap<u64, Vec<u64>> {
+/// `SHAPE_DEFINITION_REPRESENTATION` gives for a `PROPERTY_DEFINITION` of the aspect, in id
+/// order (`all`, as [`read`] walks it), each item once.
+fn aspect_items(ex: &Exchange, all: &InIdOrder<'_>) -> BTreeMap<u64, Vec<u64>> {
     let mut out: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-    for (_, e) in ex.instances() {
+    for (_, e) in all.iter() {
         let Some(link) = e.record("SHAPE_DEFINITION_REPRESENTATION") else {
             continue;
         };
