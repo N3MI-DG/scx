@@ -4007,12 +4007,15 @@ fn decide(
 ) -> Result<Vec<Laid>, NetError> {
     let mut stack: Vec<Piece> = pieces.into_iter().rev().collect();
     let mut done: Vec<Laid> = Vec::new();
+    // each laid span's end knots, where this decision laid it (`None`: kept as stored)
+    let mut ends: Vec<Option<(Knot, Knot)>> = Vec::new();
     let mut out_of_budget = false;
     while let Some(p) = stack.pop() {
         stop.check()?;
         let p = match p {
             Piece::Kept(span) => {
                 done.push(span);
+                ends.push(None);
                 continue;
             }
             Piece::Open(p) => p,
@@ -4068,6 +4071,7 @@ fn decide(
                     why: how.unproven(),
                 },
             ));
+            ends.push(Some((p.lo, p.hi)));
             continue;
         }
         let cert = if out_of_budget {
@@ -4142,8 +4146,180 @@ fn decide(
             continue;
         }
         done.push(Laid::of(&p.lo, &p.hi, proof));
+        ends.push(Some((p.lo, p.hi)));
     }
-    Ok(done)
+    let tight = Tight {
+        blend,
+        layout,
+        tolerance,
+        fit,
+        along,
+        how,
+    };
+    Ok(collapse_pole_spans(&tight, done, &ends, memo))
+}
+
+/// What a span merged by [`collapse_pole_spans`] is decided against: the net's own.
+struct Tight<'a> {
+    blend: &'a Blend,
+    layout: Layout,
+    tolerance: f64,
+    fit: NetFit,
+    along: Extent1d,
+    how: How,
+}
+
+/// Whether a rail of the span `rows` (its first or last homogeneous control point down `v`,
+/// each of the span's four Bézier rows) is an inner pole: all four of its control points
+/// within the curve check's inner pole zone of its first ([`INNER_POLE_ZONE`], the pin's
+/// `span_is_internal_pole`, `SmBSplineCurve` test 15's `ZONE_TOL_3D / 10`).
+fn rail_pole(rows: &[Vec<Hom<f64>>]) -> bool {
+    let point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
+    let rail = |first: bool| -> Option<bool> {
+        let at = |r: &Vec<Hom<f64>>| point(if first { r.first() } else { r.last() });
+        let p0 = at(rows.first()?)?;
+        let mut all = true;
+        for r in rows {
+            all &= at(r)?.closer_than(INNER_POLE_ZONE, p0);
+        }
+        Some(all)
+    };
+    rows.len() == 4 && (rail(true) == Some(true) || rail(false) == Some(true))
+}
+
+/// The laid spans `done` (their end knots `ends`, `None` for a span kept as stored) with
+/// every span whose rail is an inner pole ([`rail_pole`]) merged into a neighbour where the
+/// merged span keeps the net's accuracy: the pin's flush of a trace's points before it
+/// writes its curves (`SurfaceIntersector::collapse_pole_spans`,
+/// `intersect/surface_intersector/p2.rs`, #30534), in the pin's order
+/// ([`scx_curve::collapse_pole_spans`], the one rule a field trace's vertices and a crease
+/// meet's stations keep too). A rail the ball barely moves along over a run (a short link
+/// whose feet run a thousandth as fast as its spine: 20176's narrow corner) is a sliver its
+/// spans cut finer than the zone, each of which the body check fails.
+///
+/// The pin asks whether the merged span keeps the trace's accuracy
+/// (`run_span_keeps_accuracy`). Here the merged span is decided as the net decides any:
+/// certified within its allowance where the net certifies ([`certify`]), else, where the
+/// spans it replaces were unproven, by its sampled distance within the allowance
+/// ([`sampled`], unproven for the same reason). A merge is refused otherwise. A span end at
+/// a knot of the spine (each side reads its own series there) or next to a span kept as
+/// stored is never dropped, nor are the run's ends. A run with no pole span is returned
+/// unchanged after one test per span.
+fn collapse_pole_spans(
+    tight: &Tight<'_>,
+    done: Vec<Laid>,
+    ends: &[Option<(Knot, Knot)>],
+    memo: &mut SectionMemo,
+) -> Vec<Laid> {
+    use std::collections::BTreeMap;
+    let n = done.len();
+    if n < 2 || !done.iter().any(|l| rail_pole(&l.rows)) {
+        return done;
+    }
+    // span end `b` (0..=n): the knot the span `b` starts at, the last span's end for `n`
+    let knot = |b: usize| -> Option<&Knot> {
+        match b.checked_sub(1) {
+            Some(i) if b == n => ends.get(i)?.as_ref().map(|e| &e.1),
+            _ => ends.get(b)?.as_ref().map(|e| &e.0),
+        }
+    };
+    let droppable = |b: usize| {
+        b > 0
+            && b < n
+            && matches!(
+                (ends.get(b - 1), ends.get(b)),
+                (Some(Some((_, x))), Some(Some((y, _))))
+                    if x.t == y.t && x.before.is_none() && y.before.is_none()
+            )
+    };
+    // the spans merged so far, by their ends, and each kept end's neighbours
+    let mut merged: BTreeMap<(usize, usize), Laid> = BTreeMap::new();
+    let mut prev: Vec<usize> = (0..=n).map(|b| b.saturating_sub(1)).collect();
+    let mut next: Vec<usize> = (1..=n + 1).collect();
+    let mut kept: Vec<usize> = (0..=n).collect();
+    scx_curve::collapse_pole_spans(
+        &mut kept,
+        // a span's rows are its end knots' Hermite data, merged or laid
+        |a, b| match (b == a + 1, knot(a), knot(b)) {
+            (true, ..) => done.get(a).is_some_and(|l| rail_pole(&l.rows)),
+            (false, Some(x), Some(y)) => rail_pole(&coefs(x, y)),
+            _ => false,
+        },
+        |m, k| {
+            if !droppable(m) {
+                return false;
+            }
+            let other = if k > m { prev.get(m) } else { next.get(m) };
+            let Some(&o) = other else {
+                return false;
+            };
+            let (lo, hi) = (o.min(k), o.max(k));
+            let (Some(a), Some(b)) = (knot(lo), knot(hi)) else {
+                return false;
+            };
+            let proof_of = |x: usize, y: usize| match merged.get(&(x, y)) {
+                Some(l) => Some(l.proof),
+                None if y == x + 1 => done.get(x).map(|l| l.proof),
+                None => None,
+            };
+            let parts = [proof_of(lo, m), proof_of(m, hi)];
+            let unproven = parts
+                .iter()
+                .all(|p| matches!(p, Some(SpanProof::Unproven { .. })));
+            let why = parts.iter().find_map(|p| match p {
+                Some(SpanProof::Unproven { why, .. }) => Some(*why),
+                _ => None,
+            });
+            let allow = tight.fit.allowance(tight.tolerance, tight.along, a.t, b.t);
+            let proof = if tight.how.samples() {
+                let s = sampled(tight.blend, tight.layout, a, b, memo, tight.how);
+                (s <= allow).then_some(SpanProof::Unproven {
+                    sampled: s,
+                    why: tight.how.unproven(),
+                })
+            } else {
+                let rows = coefs(a, b);
+                match certify(tight.blend, tight.layout, a, b, &rows, allow, memo) {
+                    Cert::Within(bound) => Some(SpanProof::Certified { bound }),
+                    _ if unproven => {
+                        let s = sampled(tight.blend, tight.layout, a, b, memo, tight.how);
+                        (s <= allow).then_some(SpanProof::Unproven {
+                            sampled: s,
+                            why: why.unwrap_or(Undecided::Floor),
+                        })
+                    }
+                    _ => None,
+                }
+            };
+            let Some(proof) = proof else {
+                return false;
+            };
+            let (Some(&p), Some(&nx)) = (prev.get(m), next.get(m)) else {
+                return false;
+            };
+            if let Some(x) = next.get_mut(p) {
+                *x = nx;
+            }
+            if let Some(x) = prev.get_mut(nx) {
+                *x = p;
+            }
+            merged.insert((lo, hi), Laid::of(a, b, proof));
+            true
+        },
+    );
+    let mut out = Vec::with_capacity(kept.len().saturating_sub(1));
+    let mut done: Vec<Option<Laid>> = done.into_iter().map(Some).collect();
+    for w in kept.windows(2) {
+        if let [a, b] = *w {
+            let span = if b == a + 1 {
+                done.get_mut(a).and_then(Option::take)
+            } else {
+                merged.remove(&(a, b))
+            };
+            out.extend(span);
+        }
+    }
+    out
 }
 
 /// The exponent the certified bound is taken to fall by with the span's length, in

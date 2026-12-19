@@ -2789,3 +2789,38 @@ fn a_placed_rounds_curvatures_keep_the_nets_signs() {
         }
     }
 }
+
+/// Row PF5581 (the pin's `span_is_internal_pole`, #30534): a span is an inner pole where all
+/// four Bézier control points of one of its rails (the first or last homogeneous point of each
+/// row) lie within the zone of that rail's first; the net's flush merges such a span
+/// ([`super::collapse_pole_spans`]). A rail moving 4e-8 over the span (20176's narrow corner,
+/// whose short links' feet run a thousandth as fast as the spine) is one even where the other
+/// rail and the section's middle move far; a rail moving by the zone's own length is not; the
+/// homogeneous points are read as points (their weight divided out).
+#[test]
+fn a_span_is_an_inner_pole_where_one_rail_stays_within_the_zone() {
+    use scx_curve::INNER_POLE_ZONE;
+    let row = |x0: f64, x1: f64, w: f64| {
+        vec![
+            [x0 * w, 0.0, 0.0, w],
+            [0.5, 1.0, 0.0, 1.0],
+            [x1 * w, 0.0, 2.0 * w, w],
+        ]
+    };
+    let span = |d0: f64, d1: f64| -> Vec<Vec<[f64; 4]>> {
+        (0..4)
+            .map(|i| {
+                let s = f64::from(i) / 3.0;
+                row(s * d0, 1.0 + s * d1, 1.0 + 0.25 * s)
+            })
+            .collect()
+    };
+    // the first rail creeps 4e-8, the last moves 1
+    assert!(super::rail_pole(&span(4e-8, 1.0)));
+    // the last rail creeps, the first moves
+    assert!(super::rail_pole(&span(1.0, 4e-8)));
+    // neither creeps: one moves by twice the zone
+    assert!(!super::rail_pole(&span(2.0 * INNER_POLE_ZONE, 1.0)));
+    // not a cubic span's four rows
+    assert!(!super::rail_pole(&span(0.0, 0.0)[..3]));
+}
