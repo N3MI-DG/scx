@@ -504,8 +504,9 @@ fn a_suitcase_corner_set_back_is_one_tangent_patch() {
 }
 
 /// Two top rounds turning about the upright left sharp, set back: no mitre crease, the sharp
-/// edge ending at the patch in a cusp (one intersection there left undecided by Full, not
-/// Full clean). Its default setback is 1.5 r on all three edges, the upright
+/// edge ending at the patch in a cusp, Full clean (row `PF5876`: the patch, tangent to the
+/// top along its rim, meets it only there, its rim and tangent rows on the top's plane and
+/// the rest clear of it). Its default setback is 1.5 r on all three edges, the upright
 /// included: the same body, to the bit, as those setbacks asked under Auto.
 #[test]
 fn a_turn_set_back_has_no_mitre_crease() {
@@ -515,7 +516,7 @@ fn a_turn_set_back_has_no_mitre_crease() {
     let got = blended(&body, &edges, &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
     assert!(!got.fills.is_empty(), "no fill");
-    full_no_findings(b, 1, "turn");
+    full_clean(b, "turn");
     g1_across(&got, 4, 1, "turn");
     let v = vertex(&body, C);
     let asked = BlendOptions {
@@ -1097,15 +1098,16 @@ fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
     assert_eq!(vol(m).to_bits(), vol(&again.done.body).to_bits());
     assert_eq!(again.done.body.faces().count(), m.faces().count());
     // one face more, the round; Full finds nothing, and of the input's undecided surface
-    // crossings only those the round leaves (the setback's, at the top rounds) stay: the
-    // cusp face's flat corner, cut off, is off its surface (`cut_off_flat_corners`)
+    // crossings none the round adds stays (row `PF5876` decides the setback's at the top
+    // rounds): the cusp face's flat corner, cut off, is off its surface
+    // (`cut_off_flat_corners`)
     assert_eq!(m.faces().count(), 14);
     let check = |x: &Brep| with_cx(|cx| scx_check::check(x, cx, Scope::Full)).unwrap();
     let (before, after) = (check(b), check(m));
     assert_eq!(after.class, scx_check::Class::Solid, "{after:?}");
     assert!(after.list.is_empty(), "{after:?}");
     let was: Vec<String> = before.undecided.iter().map(|u| format!("{u:?}")).collect();
-    assert!(!after.undecided.is_empty() && after.undecided.len() < was.len());
+    assert!(after.undecided.len() <= was.len(), "{was:?} {after:?}");
     for u in &after.undecided {
         assert!(was.contains(&format!("{u:?}")), "{u:?}");
     }

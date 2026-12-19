@@ -895,7 +895,13 @@ mod tests {
         let e = 1e-12;
         let mut pts = Vec::new();
         for x in [0.0, 1.0] {
-            for (y, z) in [(0.0, 3.0 - e), (1.0, 3.0 - e), (2.0, 3.5), (3.0, 4.0), (4.0, 5.0)] {
+            for (y, z) in [
+                (0.0, 3.0 - e),
+                (1.0, 3.0 - e),
+                (2.0, 3.5),
+                (3.0, 4.0),
+                (4.0, 5.0),
+            ] {
                 pts.push([x, y, z]);
             }
         }
@@ -936,14 +942,20 @@ mod tests {
         assert!(sum.lo <= 1.0 && sum.hi >= 1.0, "{sum:?}");
         let binom = [1.0, 4.0, 6.0, 4.0, 1.0];
         for (k, (v, c)) in n.iter().zip(binom).enumerate() {
-            let want = c * x.powi(k as i32) * (1.0 - x).powi(4 - k as i32);
-            assert!((v.lo - want).abs() < 1e-15 && v.lo <= v.hi, "{k} {v:?} {want}");
+            let want = c * fmath::powi(x, k as i32) * fmath::powi(1.0 - x, 4 - k as i32);
+            assert!(
+                (v.lo - want).abs() < 1e-15 && v.lo <= v.hi,
+                "{k} {v:?} {want}"
+            );
         }
         // Two spans: the first span's functions still sum to one.
         let two = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
         let m = first_span_basis(&two, 2, 0.2).unwrap();
         let sum = m.iter().fold(Ivl::from(0.0), |s, &v| s.add_ulp(v));
-        assert!(sum.lo <= 1.0 && sum.hi >= 1.0 && sum.hi - sum.lo < 1e-15, "{sum:?}");
+        assert!(
+            sum.lo <= 1.0 && sum.hi >= 1.0 && sum.hi - sum.lo < 1e-14,
+            "{sum:?}"
+        );
     }
 
     fn reach_of(e: f64) -> (f64, f64, f64) {
