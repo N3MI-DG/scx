@@ -476,7 +476,7 @@ impl Blend {
 /// the rail of support `unknown / 2` crosses there the edge whose pcurve on its face is the
 /// iso line `x[unknown] = knot` (`u1, v1, u2, v2`), a crossing proved inside the spine
 /// window `window`. The station's foot is on that line by the topology, whatever its
-/// Newton coordinate rounds to ([`Blend::feet_sides`]).
+/// Newton coordinate rounds to: the line its unknown is read against ([`Blend::feet_sides`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Contact {
     /// Which unknown of the feet (`u1, v1, u2, v2`) is held on the line.
@@ -486,6 +486,10 @@ pub struct Contact {
     /// The spine window the crossing is proved inside ([`Leave::t`]-like, low to high).
     pub window: [f64; 2],
 }
+
+/// One side's reading at a station: the rate, its enclosure's width and how far the solved
+/// root stands from the node, per unknown ([`Blend::feet_sides_bounded`]).
+type SideRead = ([f64; 4], [f64; 4], [f64; 4]);
 
 /// A station's feet and their derivative along `t` on each side ([`Blend::feet_sides_bounded`]),
 /// with what the node and rates may be off by in the supports' parameters (`u1, v1, u2, v2`).
@@ -1523,23 +1527,20 @@ impl Blend {
     ///
     /// Each foot is read on its own piece. Off a NURBS support's knot lines the box about it
     /// holds the exact foot and meets no line. A foot within the pin's margin of a knot
-    /// (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`) is read on the pieces beside that line, each
-    /// continued across: at a knot that is no crease the one above (the two agree). At a
-    /// crease (a knot line where the support's second partials may differ on its two sides,
-    /// which the round's centre `S + r n` reads through the normal: a face's rim, past which
-    /// its support runs on as its ruled extension, the pin's G1R, or a simple knot of a
-    /// quadratic support) the hull of each piece's root tells the foot from the line where
-    /// it leaves the knot out (the foot is then read on the piece the hull lies in, as t2's
-    /// foot eight units in the last place inside a knot at `2^19`), and otherwise holds the
-    /// foot on the line, moving the node by no more than the hull, which must lie within the
-    /// pin's margin of the knot. A foot on a crease reads each side's derivative on each
-    /// piece beside it and takes the piece the foot moves into on that side (above: the one
-    /// its rate along `t` points into; below: the one it comes from). A reading whose rate
-    /// points out of its piece is not that side's; where no piece, or two that disagree,
-    /// remain, the side is unresolved. The knot of an identified `contact` ([`Contact`])
-    /// holds its foot on that line where `t` lies in its window, Newton's coordinate is
-    /// within the pin's margin of it and so is the exact foot's enclosure
-    /// ([`station::feet_enclosed`]).
+    /// (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`), a crease or a smooth knot, is solved on each
+    /// piece beside that line, continued across, and each root compared with the knot as an
+    /// offset from it (`(x_i - k) + offset`, the subtraction first, t2 1218zzEK). A root
+    /// strictly inside its own piece holds the exact foot, which is read there (also by a
+    /// smooth knot: the pieces share their jet on the line only). Only where no piece holds
+    /// it and some root's enclosure holds the knot is the foot held on the line, within the
+    /// pin's margin. A foot on a crease (a knot line where the support's second partials may
+    /// differ on its two sides, which the round's centre `S + r n` reads: a face's rim, past
+    /// which its support runs on as its ruled extension, the pin's G1R, or a simple knot of a
+    /// quadratic support) reads each side on each piece beside it and keeps the pieces whose
+    /// rate does not point out of them (above: into the piece; below: from it); those kept
+    /// must share a value (their running intersection), else the side is unresolved. An
+    /// identified `contact` ([`Contact`]) names the line its unknown is read against where
+    /// `t` lies in its window; where the foot stands is decided as above.
     ///
     /// A side `read` does not ask for is not read: it holds the other's (a node at the end
     /// of a rail's piece, whose outer span is not drawn). Where the spine turns smoothly at
@@ -1703,7 +1704,7 @@ impl Blend {
                 at4(x, i) == k && near.get(i).copied().flatten().is_some_and(|(_, c)| c)
             })
             .collect();
-        let side = |s: Approach| -> Result<([f64; 4], [f64; 4], [f64; 4]), StationError> {
+        let side = |s: Approach| -> Result<SideRead, StationError> {
             let sign = match s {
                 Approach::Above => 1.0,
                 Approach::Below => -1.0,
