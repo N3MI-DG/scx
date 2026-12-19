@@ -1100,7 +1100,9 @@ pub fn cover_helices(
             return Err(Refusal::HelixPrecision { piece: h.piece });
         }
         if !helix_covered(&at, h, zone) {
-            plan.push((h, helix_steps(h.radius, h.angle, zone)));
+            // its steps, never fewer intervals than it had: the count charged and made
+            let had = at.iter().filter(|&&u| inside(u, h)).count() + 1;
+            plan.push((h, helix_steps(h.radius, h.angle, zone).max(had)));
         }
     }
     // the first of those asking most
@@ -1120,7 +1122,6 @@ pub fn cover_helices(
         }
         for &(h, n) in &plan {
             let [a, b] = h.at;
-            let n = n.max(at.iter().filter(|&&u| inside(u, h)).count() + 1);
             at.retain(|&u| !inside(u, h));
             at.extend((1..n).map(|k| a + (b - a) * (k as f64 / n as f64)));
         }

@@ -400,8 +400,20 @@ impl SpaceBezier {
             .collect()
     }
 
+    /// Whether every weight is the first's: a polynomial span, whose chords
+    /// [`SpaceBezier::chords`] bounds (a rational span's bound leaves out its weights'
+    /// variation).
+    fn is_polynomial(&self) -> bool {
+        let c = self.ctrl();
+        c.first().is_some_and(|f| {
+            c.iter()
+                .all(|q| q[3].to_bits() == f[3].to_bits() && f[3] > 0.0)
+        })
+    }
+
     /// The chords [`SpaceBezier::polyline`] takes at `tol` and the bound on their distance from
-    /// the span: `bend / (8 k^2)`, `bend` the homogeneous second differences' bound.
+    /// the span: `bend / (8 k^2)`, `bend` the homogeneous second differences' bound (a bound
+    /// for a polynomial span only).
     fn chords(&self, tol: f64) -> (usize, f64) {
         let c = self.ctrl();
         let n = self.degree() as f64;
@@ -877,17 +889,20 @@ impl PathSeg {
     }
 
     /// Whether [`PathSeg::points_after_start`] at `tol` keeps every chord within `tol`, by the
-    /// chords it gives: always for a line; for a span, whether the bound on its chords' distance
-    /// is within `tol` ([`MAX_SPAN_CHORDS`] chords may not reach it); for an arc or a helix,
-    /// whether the sag of each chord's turn on its radius, `r (1 - cos(turn / 2))`, is within
-    /// `tol` (at most [`MAX_TURN_CHORDS`] chords, each turning at least [`MIN_CHORD_TURN`], may
-    /// not reach it). A helix's chord leaves it by that sag at its middle, where its rise meets
-    /// the chord's.
+    /// chords it gives: always for a line; for a polynomial span, whether the bound on its
+    /// chords' distance is within `tol` ([`MAX_SPAN_CHORDS`] chords may not reach it), and never
+    /// for a rational one (unresolved: its weights' variation is not bounded here); for an arc
+    /// or a helix, whether the sag of each chord's turn on its radius, `2 r sin^2(turn / 4)`, or
+    /// `2 r` for a chord over a whole turn or more, is within `tol` (at most
+    /// [`MAX_TURN_CHORDS`] chords, each turning at least [`MIN_CHORD_TURN`], may not reach it).
+    /// A helix's chord leaves it by that sag at its middle, where its rise meets the chord's.
     #[must_use]
     pub fn chords_within(&self, tol: f64) -> bool {
         let (a, centre, axis, angle, helix) = match *self {
             Self::Line { .. } => return true,
-            Self::Bezier(ref b) => return b.chords(tol).1 <= tol * (1.0 + 1e-9),
+            Self::Bezier(ref b) => {
+                return b.is_polynomial() && b.chords(tol).1 <= tol * (1.0 + 1e-9);
+            }
             Self::Arc {
                 a,
                 centre,
@@ -914,8 +929,15 @@ impl PathSeg {
             a.distance(centre).max(1e-12)
         };
         let n = turn_chords(counted, angle, tol);
-        let half = 0.5 * angle.abs() / n as f64;
-        r * (1.0 - fmath::cos(half)) <= tol * (1.0 + 1e-9)
+        let turn = angle.abs() / n as f64;
+        // a chord over a whole turn or more: the curve reaches across, 2r from it
+        let sag = if turn < TAU {
+            let q = fmath::sin(0.25 * turn);
+            2.0 * r * q * q
+        } else {
+            2.0 * r
+        };
+        sag <= tol * (1.0 + 1e-9)
     }
 
     /// A sketch segment of `frame`'s plane as the path segment that is the same curve: a line, an

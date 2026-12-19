@@ -844,3 +844,84 @@ fn chords_within_measures_the_chords_given() {
         last = *q;
     }
 }
+
+/// The count charged is the count made (t2 zzHZ): a helix refilled takes its steps but never
+/// fewer intervals than it had, and that count is the one the budget sees. A uniform grid
+/// `i / 2048` with joints at 0.6 / 2048 and 1024.35 / 2048, both helices of radius 10 turning
+/// 1023.9 and 3070.5 steps: the first keeps its 1025 intervals (1024 inside), the second
+/// takes 3071, with the 3 outside 4097, one past `MAX_HELIX_SKIN_STATIONS` (once charged
+/// 4096 and made 4097). Then `i / 20000` for i to 2000 with 0.5 and 1, a fifth of a radian
+/// over the first half (2001 intervals kept) and forty turns over the second (2685): 4686.
+#[test]
+fn the_count_charged_is_the_count_made() {
+    let zone = doc().resolution().zone().mm();
+    let step = scx_make::helix_step(10.0, zone);
+    let span = |piece: usize, at: [f64; 2], angle: f64| scx_make::HelixSpan {
+        piece,
+        at,
+        radius: 10.0,
+        angle,
+    };
+    let refused =
+        |piece: usize, needed: usize| Err(scx_make::Refusal::HelixStations { piece, needed });
+    let (a, b) = (0.6 / 2048.0, 1024.35 / 2048.0);
+    let mut at: Vec<f64> = (0..=2048).map(|i| f64::from(i) / 2048.0).collect();
+    at.extend([a, b]);
+    at.sort_by(f64::total_cmp);
+    let helices = [
+        span(0, [a, b], 1023.9 * step),
+        span(1, [b, 1.0], 3070.5 * step),
+    ];
+    assert_eq!(
+        scx_make::cover_helices(at, &helices, zone),
+        refused(1, 4097)
+    );
+    let mut at: Vec<f64> = (0..=2000).map(|i| f64::from(i) / 20000.0).collect();
+    at.extend([0.5, 1.0]);
+    let helices = [span(0, [0.0, 0.5], 0.2), span(1, [0.5, 1.0], 40.0 * TAU)];
+    assert_eq!(
+        scx_make::cover_helices(at, &helices, zone),
+        refused(1, 4686)
+    );
+}
+
+/// A chord over a whole turn or more is bounded by the diameter (t2 zzHZ): 8192 turns of
+/// radius 1 rising 1 per radian take 4096 chords of two turns each, whose middles meet the
+/// helix but which pass 2 from it at half a turn; at 0.01 `chords_within` says no. A rational
+/// span is unresolved: homogeneous controls (1,0,0,1), (1,1,0,0.5), (1,2,0,1) reach x = 4/3
+/// halfway, off the one chord at x = 1, and `chords_within` says no at any tolerance.
+#[test]
+fn chords_over_a_turn_or_of_a_rational_span_are_not_taken_within() {
+    let long = PathSeg::Helix {
+        a: Point3::new(1.0, 0.0, 0.0),
+        centre: Point3::ORIGIN,
+        axis: Vec3::Z,
+        angle: 8192.0 * TAU,
+        rise: 1.0,
+    };
+    assert_eq!(
+        long.points_after_start(0.01).len(),
+        scx_paths::MAX_TURN_CHORDS
+    );
+    assert!(!long.chords_within(0.01));
+    let arc = PathSeg::Arc {
+        a: Point3::new(1.0, 0.0, 0.0),
+        centre: Point3::ORIGIN,
+        axis: Vec3::Z,
+        angle: TAU,
+    };
+    // at 2.5 a whole circle is one chord, start to start, the circle within its diameter
+    assert_eq!(arc.points_after_start(2.5).len(), 1);
+    assert!(arc.chords_within(2.5));
+    let rational = SpaceBezier::new(&[
+        [1.0, 0.0, 0.0, 1.0],
+        [1.0, 1.0, 0.0, 0.5],
+        [1.0, 2.0, 0.0, 1.0],
+    ])
+    .unwrap();
+    let mid = rational.point(0.5).unwrap();
+    assert!((mid.x - 4.0 / 3.0).abs() < 1e-12, "{mid:?}");
+    let seg = PathSeg::Bezier(rational);
+    assert!(!seg.chords_within(0.01));
+    assert!(!seg.chords_within(1.0));
+}
