@@ -5276,9 +5276,11 @@ impl Field for NeverBounded {
     }
 }
 
-/// Once a piece too narrow to cut is still bounded by infinity, a held search whose
-/// largest bound stays infinite is not closing in: it ends undecided at the next doubling
-/// of its work, where it cut on to the budget before.
+/// Once a piece too narrow to cut is still bounded by infinity, the search used to end; it
+/// now cuts on toward a witness, but an excess still infinite at the next doubling of its
+/// work has not halved, and it ends undecided there ([`Held`]: a bound on the extra work,
+/// not a proof that no piece could be cut to a witness), where gap-over-1's rule cut on to
+/// the budget.
 #[test]
 fn a_held_search_whose_pieces_stay_unbounded_when_too_narrow_to_cut_ends_undecided() {
     let stop = Stop::new();
@@ -5294,7 +5296,7 @@ fn a_held_search_whose_pieces_stay_unbounded_when_too_narrow_to_cut_ends_undecid
     };
     assert_eq!(why, Short::Precision);
     assert_eq!((reached.lower, reached.upper), (0.0, f64::INFINITY));
-    // the two ends, about 52 halvings of [1, 2] to a piece too narrow to cut, then cuts
-    // until the next doubling of the work (before: the whole budget, Exhausted)
-    assert_eq!(budget.used(), 64, "{} units", budget.used());
+    // the two ends and 52 halvings of [1, 2] to a piece too narrow to cut (54 units, where
+    // the search used to end), then cuts until the work has doubled
+    assert_eq!(budget.used(), 108, "{} units", budget.used());
 }
