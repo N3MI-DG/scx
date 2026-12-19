@@ -389,32 +389,21 @@ impl SpaceBezier {
         Self::new(&tail)
     }
 
-    /// Points along the span, without its start, every chord within `tol` of it (by the bound on
-    /// the homogeneous second differences, as for a polynomial span of weight one; a rational
-    /// span's homogeneous bound over its smallest weight), at most [`MAX_SPAN_CHORDS`] chords.
+    /// Points along the span, without its start, evenly in its parameter: a count aimed at
+    /// chords within `tol` of it (the homogeneous second differences over the smallest weight,
+    /// floored at 1e-12), at most [`MAX_SPAN_CHORDS`] chords. A heuristic, not a bound: a chord
+    /// may miss `tol` (a span with unequal weights, a common weight far from one, coordinates
+    /// whose second differences round away, or one past the chord cap).
     #[must_use]
     pub fn polyline(&self, tol: f64) -> Vec<Point3> {
-        let k = self.chords(tol).0;
+        let k = self.chords(tol);
         (1..=k)
             .filter_map(|i| self.point(i as f64 / k as f64))
             .collect()
     }
 
-    /// Whether every weight is the first's: a polynomial span, whose chords
-    /// [`SpaceBezier::chords`] bounds (a rational span's bound leaves out its weights'
-    /// variation).
-    fn is_polynomial(&self) -> bool {
-        let c = self.ctrl();
-        c.first().is_some_and(|f| {
-            c.iter()
-                .all(|q| q[3].to_bits() == f[3].to_bits() && f[3] > 0.0)
-        })
-    }
-
-    /// The chords [`SpaceBezier::polyline`] takes at `tol` and the bound on their distance from
-    /// the span: `bend / (8 k^2)`, `bend` the homogeneous second differences' bound (a bound
-    /// for a polynomial span only).
-    fn chords(&self, tol: f64) -> (usize, f64) {
+    /// The chords [`SpaceBezier::polyline`] takes at `tol` (its heuristic count).
+    fn chords(&self, tol: f64) -> usize {
         let c = self.ctrl();
         let n = self.degree() as f64;
         let wmin = c
@@ -434,8 +423,7 @@ impl SpaceBezier {
             * n
             * (n - 1.0).max(1.0)
             / wmin;
-        let k = ((bend / (8.0 * tol.max(1e-9))).sqrt().ceil() as usize).clamp(1, MAX_SPAN_CHORDS);
-        (k, bend / (8.0 * (k * k) as f64))
+        ((bend / (8.0 * tol.max(1e-9))).sqrt().ceil() as usize).clamp(1, MAX_SPAN_CHORDS)
     }
 }
 
@@ -838,14 +826,15 @@ impl PathSeg {
         })
     }
 
-    /// Points along the segment after its start, every chord within `tol` of it: a line's end, an
-    /// arc's or a helix's points by its turn, a span's [`SpaceBezier::polyline`].
+    /// Points along the segment after its start, its chords aimed at `tol`: a line's end, an
+    /// arc's or a helix's points by its turn, a span's [`SpaceBezier::polyline`] (a heuristic
+    /// count, which may miss `tol`).
     ///
     /// The limit is explicit: an arc or a helix takes at most [`MAX_TURN_CHORDS`] chords, each
     /// turning at least [`MIN_CHORD_TURN`]; one asking for more (a long coil at a fine `tol`:
     /// 100 turns of radius 5 at 0.01 asks 4967) gets that many evenly, which sag past `tol`, as
     /// do chords of a radius so large that the least turn sags past it.
-    /// [`PathSeg::chords_within`] says whether `tol` holds.
+    /// [`PathSeg::chords_within`] says whether `tol` is known to hold.
     #[must_use]
     pub fn points_after_start(&self, tol: f64) -> Vec<Point3> {
         match *self {
@@ -889,20 +878,18 @@ impl PathSeg {
     }
 
     /// Whether [`PathSeg::points_after_start`] at `tol` keeps every chord within `tol`, by the
-    /// chords it gives: always for a line; for a polynomial span, whether the bound on its
-    /// chords' distance is within `tol` ([`MAX_SPAN_CHORDS`] chords may not reach it), and never
-    /// for a rational one (unresolved: its weights' variation is not bounded here); for an arc
-    /// or a helix, whether the sag of each chord's turn on its radius, `2 r sin^2(turn / 4)`, or
-    /// `2 r` for a chord over a whole turn or more, is within `tol` (at most
-    /// [`MAX_TURN_CHORDS`] chords, each turning at least [`MIN_CHORD_TURN`], may not reach it).
-    /// A helix's chord leaves it by that sag at its middle, where its rise meets the chord's.
+    /// chords it gives: always for a line; never for a span (unresolved: its chord count is a
+    /// heuristic, with no proved bound yet); for an arc or a helix, whether the sag of each
+    /// chord's turn on its radius, `2 r sin^2(turn / 4)`, or `2 r` for a chord over a whole
+    /// turn or more, is within `tol` (at most [`MAX_TURN_CHORDS`] chords, each turning at least
+    /// [`MIN_CHORD_TURN`], may not reach it). Below a whole turn a helix's chord leaves it
+    /// furthest at its middle, by that sag, where its rise meets the chord's; from a whole turn
+    /// on the diameter is an upper bound.
     #[must_use]
     pub fn chords_within(&self, tol: f64) -> bool {
         let (a, centre, axis, angle, helix) = match *self {
             Self::Line { .. } => return true,
-            Self::Bezier(ref b) => {
-                return b.is_polynomial() && b.chords(tol).1 <= tol * (1.0 + 1e-9);
-            }
+            Self::Bezier(_) => return false,
             Self::Arc {
                 a,
                 centre,

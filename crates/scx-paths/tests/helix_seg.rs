@@ -794,9 +794,9 @@ fn a_leaning_profile_on_an_exact_helix_names_its_segment() {
 
 /// `chords_within` measures the chords `points_after_start` gives (t2 zzHJ): a helix or an
 /// arc of radius 1000 turning 1 radian at 1e-5 has its chords at the least turn, 1e-3, which
-/// sag 1000 (1 - cos 5e-4) = 1.25e-4; the cubic (0,0), (10,10), (20,10), (30,0) at 1e-5 has
-/// its 512 chords, which its bound (second differences 10, times 3 x 2, over 8 x 512^2) puts at
-/// 2.861e-5. At 1e-3 both keep it; two turns of radius 5 at 0.01 keep it, each chord's
+/// sag 1000 (1 - cos 5e-4) = 1.25e-4; at 1e-3 they keep it. A span is unresolved, its count
+/// a heuristic (t2 zzIN): the cubic (0,0), (10,10), (20,10), (30,0) at 1e-5 has its 512
+/// chords, a middle one 2.861e-5 off. Two turns of radius 5 at 0.01 keep it, each chord's
 /// middle within 0.01 of the helix's.
 #[test]
 fn chords_within_measures_the_chords_given() {
@@ -827,7 +827,7 @@ fn chords_within_measures_the_chords_given() {
         scx_paths::MAX_SPAN_CHORDS
     );
     assert!(!cubic.chords_within(1e-5));
-    assert!(cubic.chords_within(1e-3));
+    assert!(!cubic.chords_within(1e-3));
     let two = PointPath {
         pieces: vec![PathPiece::Exact(vec![helix()])],
     }
@@ -848,9 +848,10 @@ fn chords_within_measures_the_chords_given() {
 /// The count charged is the count made (t2 zzHZ): a helix refilled takes its steps but never
 /// fewer intervals than it had, and that count is the one the budget sees. A uniform grid
 /// `i / 2048` with joints at 0.6 / 2048 and 1024.35 / 2048, both helices of radius 10 turning
-/// 1023.9 and 3070.5 steps: the first keeps its 1025 intervals (1024 inside), the second
-/// takes 3071, with the 3 outside 4097, one past `MAX_HELIX_SKIN_STATIONS` (once charged
-/// 4096 and made 4097). Then `i / 20000` for i to 2000 with 0.5 and 1, a fifth of a radian
+/// 1023.9 and 3070.5 steps: the first keeps its 1025 intervals (1024 points inside), the
+/// second takes 3071 (3070 inside); with the 4 points kept outside them (0, both joints and 1)
+/// that is 4 + 1024 + 3070 points, 4097 intervals, one past `MAX_HELIX_SKIN_STATIONS` (once
+/// charged 4096 and made 4097). Then `i / 20000` for i to 2000 with 0.5 and 1, a fifth of a radian
 /// over the first half (2001 intervals kept) and forty turns over the second (2685): 4686.
 #[test]
 fn the_count_charged_is_the_count_made() {
@@ -924,4 +925,35 @@ fn chords_over_a_turn_or_of_a_rational_span_are_not_taken_within() {
     let seg = PathSeg::Bezier(rational);
     assert!(!seg.chords_within(0.01));
     assert!(!seg.chords_within(1.0));
+}
+
+/// A polynomial span's chord count is a heuristic, so `chords_within` does not take it as
+/// within `tol` (t2 zzIN). A quadratic with homogeneous controls (0,0,0,w), (w,2w,0,w),
+/// (2w,0,0,w) at w = 2^-50 is the same curve as at w = 1, through (1,1,0) halfway, but its
+/// weight floor gave one chord, (0,0,0) to (2,0,0), 1 off. Controls (A,0), (A,1), (A+d,2) with
+/// A = 2^40 and d = 2^-12 at 1e-5: the second difference rounds 2A + d to 2A, one chord,
+/// whose middle the exact curve misses by d / (2 sqrt(4 + d^2)) = 6.1e-5.
+#[test]
+fn a_span_whose_count_misses_tol_is_not_taken_within() {
+    let w = 1.0 / 1_125_899_906_842_624.0; // 2^-50
+    let tiny = SpaceBezier::new(&[
+        [0.0, 0.0, 0.0, w],
+        [w, 2.0 * w, 0.0, w],
+        [2.0 * w, 0.0, 0.0, w],
+    ])
+    .unwrap();
+    let mid = tiny.point(0.5).unwrap();
+    assert!(
+        (mid - Point3::new(1.0, 1.0, 0.0)).length() < 1e-12,
+        "{mid:?}"
+    );
+    assert!(!PathSeg::Bezier(tiny).chords_within(0.01));
+    let (a, d) = (1_099_511_627_776.0, 1.0 / 4096.0); // 2^40, 2^-12
+    let far = SpaceBezier::new(&[
+        [a, 0.0, 0.0, 1.0],
+        [a, 1.0, 0.0, 1.0],
+        [a + d, 2.0, 0.0, 1.0],
+    ])
+    .unwrap();
+    assert!(!PathSeg::Bezier(far).chords_within(1e-5));
 }
