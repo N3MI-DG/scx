@@ -451,8 +451,9 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// across the edge). The taper's equations hold at zero width too, a root at every station,
 /// and a narrow clear chord scores the taper (its shortfall above its clearance): where
 /// both sections bend towards the wedge or run straight, where they leave the edge and at
-/// the feet (`convex`: the wedge a convex region near them, every chord across it clear),
-/// the distances hold whatever the score (t2 1218zzFG: a closing piece's narrow start on a
+/// the feet (`convex`, a picker heuristic read at those four points only: a section with a lead
+/// or a change of curvature between them may still close; never acceptance evidence, t2
+/// 1218zzGF), the distances hold whatever the score (t2 1218zzFG: a closing piece's narrow start on a
 /// square-to-circle loft's clear crease, clearances `+0.30` at widths `1.16` of `1.57`, slid to
 /// both feet on the spine's point). A taper's root needs a face bending away from the wedge (a
 /// round hole's wall, the wedge outside it), so the gate is never shut there and the score keeps
@@ -601,6 +602,9 @@ fn wedge_read(
         convex: bends.iter().all(|b| *b >= 0.0),
         len,
         ask,
+        feet: [p1, p2],
+        towards: [m1, m2],
+        sides: [o1.signum(), o2.signum()],
     })
 }
 
@@ -697,8 +701,11 @@ struct Leaving {
 /// early) and the rounding of reading it, `16 eps (1 + largest (|c| + |c - p|))`, over `|n x
 /// D|`. The distance `c` stands off the surface is not uncertain (a station whose spine is
 /// off a support, a foot rolled onto it or a spine run on past a joint, reads the section at
-/// its point nearest the spine's). `None` where the point, normal or curvature is
-/// not read or the heading is along the normal.
+/// its point nearest the spine's). The non-plane `err` is a sampled screen, not a certified
+/// bound (t2 1218zzGF): the slip times the largest curvature is the normal's first-order move,
+/// and near a focal point of the surface the nearest point's error is not bounded by it; it is
+/// read in `f64` under the held chamfer's `Owed::ChamferAlong` as the rest of the wedge is.
+/// `None` where the point, normal or curvature is not read or the heading is along the normal.
 fn leaving(surface: &Surface, c: Vec3, d: Vec3, seed: Point2) -> Option<Leaving> {
     let eps = f64::EPSILON;
     if matches!(surface, Surface::Plane(_)) {
@@ -799,10 +806,106 @@ fn runs_out(blend: &Blend, t: f64, c: Vec3, d: Vec3, uv: [Point2; 2], scale: f64
 struct Wedge {
     gap: [f64; 2],
     /// Whether both sections bend towards the wedge or run straight, where they leave the
-    /// edge and at the feet ([`taper_bind`]): the wedge convex, every chord across it clear.
+    /// edge and at the feet ([`taper_bind`]'s picker heuristic, read at those four points
+    /// only: it says nothing of a section with a lead or a change of curvature between them,
+    /// and is never evidence for [`wedge_accepts`], t2 1218zzGF).
     convex: bool,
     len: [f64; 2],
     ask: [f64; 2],
+    /// The feet's points `F_k`.
+    feet: [Vec3; 2],
+    /// Each foot's unit normal towards the wedge, `m_k`.
+    towards: [Vec3; 2],
+    /// `m_k`'s sign against the support's own normal `unit(S_u x S_v)` at the foot.
+    sides: [f64; 2],
+}
+
+/// The change of each foot's clearance `g_k` (`Wedge::gap`) as the taper's common fraction `s`
+/// grows along its branch, both lengths `L_k = s d_k` (row PF5703, t2 1218zzGF): `Some(true)`
+/// where it closes (`dg_k/ds` below minus its bound: a larger fraction crosses face `k`, the
+/// touch there is the wedge's limit), `Some(false)` where it opens, `None` where its sign is
+/// not resolved or a read is missing. Each foot moves along its section (unit tangent `t_k`,
+/// `n_k x D` sensed along the held length's gradient `G_k`) at `r_k = d_k / (G_k . t_k)` per
+/// unit of `s`, and its wedge normal turns by `r_k dm_k(t_k)` (Weingarten, from the jet's second
+/// order): `dg_1/ds = (r_2 t_2 - r_1 t_1) . m_1 + r_1 (F_2 - F_1) . dm_1(t_1)`, and `g_2` alike.
+/// At the zero root of an opening wedge the first term is the wedge's opening, `r_2 t_2 . m_1`,
+/// positive (t2 1218zzGF: a unit round and a plane at `a = 0.02` from its tangent plane, a root
+/// `1.3e-14` of the plane's ask touching both faces, where the limit is at 0.00713). Its bound
+/// is the products' rounding and the tangents' reads (`n_k x D` near zero). Sampled: a point
+/// read in `f64` at the root, as the held lengths are (`Owed::ChamferAlong`).
+fn closes(
+    blend: &Blend,
+    d: Vec3,
+    uv: [Point2; 2],
+    w: &Wedge,
+    held: [(f64, Vec3); 2],
+) -> [Option<bool>; 2] {
+    let eps = f64::EPSILON;
+    let [s1, s2] = blend.supports();
+    let Some(d) = unit(d) else {
+        return [None, None];
+    };
+    // each foot's sensed unit tangent along its section, its rate per unit fraction and the
+    // turn of its wedge normal along it
+    let moving = |s: &super::Support,
+                  uv: Point2,
+                  (_, grad): (f64, Vec3),
+                  ask: f64,
+                  side: f64|
+     -> Option<(Vec3, f64, Vec3, f64)> {
+        let j = s.surface().jet::<2>(uv, ABOVE);
+        let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+        let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);
+        let n = su.cross(sv);
+        let len = n.length();
+        if len.is_nan() || len <= 0.0 {
+            return None;
+        }
+        let normal = n * (1.0 / len);
+        let across = normal.cross(d);
+        let across_len = across.length();
+        let tangent = unit(across)?;
+        let gt = tangent.dot(grad);
+        if !(gt != 0.0 && gt.is_finite()) {
+            return None;
+        }
+        let tangent = tangent * gt.signum();
+        let rate = ask / gt.abs();
+        // the unit normal's derivatives in u and v, and `tangent` in uv (least squares)
+        let lift = |dn: Vec3| (dn - normal * normal.dot(dn)) * (1.0 / len);
+        let nu = lift(suu.cross(sv) + su.cross(suv));
+        let nv = lift(suv.cross(sv) + su.cross(svv));
+        let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = e * g - f * f;
+        let (a, b) = (su.dot(tangent), sv.dot(tangent));
+        let (w1, w2) = ((g * a - f * b) / det, (e * b - f * a) / det);
+        let turn = (nu * w1 + nv * w2) * side;
+        (rate.is_finite() && vec_finite(turn)).then_some((tangent, rate, turn, across_len))
+    };
+    let [h1, h2] = held;
+    let [a1, a2] = w.ask;
+    let [o1, o2] = w.sides;
+    let [k1, k2] = uv;
+    let (Some(q1), Some(q2)) = (moving(s1, k1, h1, a1, o1), moving(s2, k2, h2, a2, o2)) else {
+        return [None, None];
+    };
+    let [f1, f2] = w.feet;
+    let [m1, m2] = w.towards;
+    let c = f1.length().max(f2.length());
+    let rate = |own: (Vec3, f64, Vec3, f64), other: (Vec3, f64, Vec3, f64), m: Vec3, e: Vec3| {
+        let terms = [
+            other.1 * other.0.dot(m),
+            -own.1 * own.0.dot(m),
+            own.1 * e.dot(own.2),
+        ];
+        let change: f64 = terms.iter().sum();
+        let size: f64 = terms.iter().map(|x| x.abs()).sum();
+        let reads = 16.0 * eps * (own.1 + other.1) * (1.0 + own.2.length() * (c + e.length()))
+            / own.3.min(other.3);
+        let bound = 64.0 * eps * size + reads;
+        (change.is_finite() && change.abs() > bound).then_some(change < 0.0)
+    };
+    [rate(q1, q2, m1, f2 - f1), rate(q2, q1, m2, f1 - f2)]
 }
 
 /// Whether the held chamfer's root `uv` is the wedge's law's (t2 1218zzEJ / 1218zzEU /
@@ -811,7 +914,13 @@ struct Wedge {
 /// either both lengths their asks within `tol` (the distances) or the chord touching a face
 /// (a clearance within `tol` of zero) with each length within `tol` of the common fraction `s
 /// = (L_1 + L_2) / (d_1 + d_2)` of its ask, `|L_k - s d_k| <= tol` (the taper; the fraction's
-/// mismatch as the length it moves each rail's foot). Read from the root, not from which
+/// mismatch as the length it moves each rail's foot) and the touch the wedge's limit on its
+/// positive branch: a touching face whose clearance closes as the fraction grows ([`closes`]),
+/// resolved; or, both lengths within `tol` of zero, a known tangent run-out ([`runs_out`]).
+/// Every station's taper has a zero root, both feet on the spine's point touching both faces,
+/// which is no limit where the wedge opens (t2 1218zzGF): there both clearances open and the
+/// root is refused, as is a tiny root whose clearances' change is not resolved (no other seed
+/// is tried). Read from the root, not from which
 /// system [`taper_bind`] picks there. A root of the chosen system alone does not tell the
 /// wrong branches apart: the distances' mirror root across the edge (a clearance `-d`), or a
 /// taper's root on the clear face with both feet across the edge. `false` where the wedge has
@@ -865,11 +974,23 @@ fn wedge_accepts(
         .all(|(l, d)| *l >= -tol && *l <= d + tol);
     let full = (l1 - d1).abs() <= tol && (l2 - d2).abs() <= tol;
     let s = (l1 + l2) / (d1 + d2);
-    let touching = g1.min(g2).abs() <= tol
-        && [(l1, d1), (l2, d2)]
+    let fraction = [(l1, d1), (l2, d2)]
+        .iter()
+        .all(|(l, d)| (l - s * d).abs() <= tol);
+    // the taper's root: at nothing only at a verified tangent run-out; else a touch whose
+    // clearance closes as the fraction grows (t2 1218zzGF: the zero root of an opening wedge
+    // touches both faces and is no limit)
+    let limited = || {
+        if l1 <= tol && l2 <= tol {
+            return runs_out(blend, t, c, d, uv, d1 + d2);
+        }
+        let shut = closes(blend, d, uv, &w, held);
+        [g1, g2]
             .iter()
-            .all(|(l, d)| (l - s * d).abs() <= tol);
-    clear && within && (full || touching)
+            .zip(shut)
+            .any(|(g, shut)| g.abs() <= tol && shut == Some(true))
+    };
+    clear && within && (full || (fraction && limited()))
 }
 
 /// The length along the section from the spine's point `c` over the face rolled off (`lead`) to its

@@ -1038,6 +1038,47 @@ fn a_held_chamfer_tapers_to_nothing_as_its_faces_turn_tangent() {
     }
 }
 
+/// Row PF5703 (t2 1218zzGF): a taper's root is accepted only as the wedge's limit, a touch
+/// whose clearance closes as the fraction grows. The 45 deg fixture's plane turned to `a` off
+/// the round's tangent plane, asked the quadrature's quarter and the plane's reach: the plane's
+/// foot at fraction `s` is `(1 + a s, -s)` and the round's `(cos q s, sin q s)`, and the chord
+/// is clear of the round while `(1 + a s) cos q s - s sin q s >= 1` (its far foot on the round's
+/// tangent line or outside it). That clearance is zero at `s = 0` with slope `a`, so the wedge
+/// opens there, and closes again at its positive root `s*` (by bisection here: 0.0071311 at `a
+/// = 0.02`, `0.35657 a` to first order). From a seed at the edge (`1e-10`, `1e-8`, `1e-12` of
+/// the asks) both arms settled on the zero root, both faces touched at `1e-14` to `1e-12`, and
+/// accepted it; now each refuses (`Undecided`) or finds `s*`, and from seed 1 finds `s*`. The
+/// bound `1e-9` covers the clearance's rounding over its slope `a` at the root.
+#[test]
+fn a_held_chamfer_s_zero_root_on_an_opening_wedge_is_no_limit() {
+    use scx_num::fmath::cos;
+
+    let quarter = 1.570_796_013_753_845_7;
+    for (a, tiny) in [(0.02, 1e-10), (1e-3, 1e-8), (1e-4, 1e-12)] {
+        let clear = |s: f64| (1.0 + a * s) * cos(quarter * s) - s * sin(quarter * s) - 1.0;
+        let (mut lo, mut hi) = (a / 10.0, a);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if clear(mid) > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let truth = 0.5 * (lo + hi);
+        for arm in round_and_plane_arms(a, quarter, 1.0, 1.0) {
+            let f = arm.unwrap();
+            assert!((f - truth).abs() <= 1e-9, "{a}: {f} vs {truth}");
+        }
+        for arm in round_and_plane_arms(a, quarter, 1.0, tiny) {
+            assert!(
+                arm.as_ref().map_or(true, |f| (f - truth).abs() <= 1e-9),
+                "{a} seed {tiny}: {arm:?} vs {truth}"
+            );
+        }
+    }
+}
+
 /// Row PF5703 (t2 1218zzEJ): the wedge's side of a face is read along its section's traversal,
 /// not its chord from the spine. The quarter-turn case with the spine 4 from the seam: `c =
 /// (1, -4)`, the lead plane `x = 1` up to the seam `(1, 0)`, then the unit cylinder round to
