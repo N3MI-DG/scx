@@ -185,8 +185,9 @@ impl App {
         if let Some(s) = self.scene() {
             if self.faces {
                 for ((t, n), f) in s.triangles.iter().zip(&s.normals).zip(&s.face_of) {
-                    let kind = s.faces.get(*f).map_or("other", |f| f.kind);
-                    let mut c = kind_colour(kind);
+                    let mut c = s.faces.get(*f).map_or([128, 128, 128], |f| {
+                        f.tint.unwrap_or_else(|| kind_colour(f.kind))
+                    });
                     if self.pick == Some(Pick::Face(*f)) {
                         c = c.map(|x| x / 3 + 170);
                     }
@@ -341,6 +342,10 @@ impl App {
             }
             if let Some(r) = &b.report {
                 report(ui, r);
+            }
+            if let Some((why, what)) = &b.failed {
+                ui.colored_label(Color32::LIGHT_RED, why);
+                ui.label(what);
             }
             if let Err(e) = &b.scene {
                 ui.colored_label(Color32::LIGHT_RED, format!("no body to show: {e}"));
@@ -551,9 +556,11 @@ impl eframe::App for App {
         }
         egui::Panel::left("case")
             .default_size(280.0)
+            .min_size(260.0)
             .show(ui, |ui| self.left(ui));
         egui::Panel::right("report")
-            .default_size(320.0)
+            .default_size(340.0)
+            .min_size(320.0)
             .show(ui, |ui| self.right(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui));
     }

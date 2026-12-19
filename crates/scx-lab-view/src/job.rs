@@ -3,6 +3,7 @@
 //! ready to draw. Natively it runs on a worker thread, the newest request first; in the
 //! browser it runs between frames (a Web Worker is a later slice).
 
+use scx_lab::case::Node;
 use scx_lab::run::{ModeReport, run_mode, shown_body};
 use scx_lab::{Case, Mode, Point, load};
 
@@ -30,8 +31,48 @@ pub struct Built {
     pub case: Result<Case, String>,
     /// The mode's report.
     pub report: Option<ModeReport>,
-    /// The shown body ready to draw, or why there is none.
+    /// The shown body ready to draw, or why there is none. Where the shown shape was not
+    /// made, the inputs of the operation that failed, as they stood ([`failed_inputs`]).
     pub scene: Result<Scene, String>,
+    /// Where the shown shape was not made: why, and what the scene shows instead.
+    pub failed: Option<(String, String)>,
+}
+
+/// The colour a failed Boolean's tool is drawn in (sRGB).
+pub const TOOL_TINT: [u8; 3] = [235, 90, 40];
+
+/// The inputs of the node `node` of `case` that was not made, built under `mode` and merged
+/// into one scene: a blend's body (its whole input), a Boolean's body and its tool (tinted
+/// [`TOOL_TINT`]); with a line saying what is shown. `None` for a primitive, or where no input
+/// could be built.
+pub fn failed_inputs(case: &Case, node: usize, mode: Mode) -> Option<(Scene, String)> {
+    let inputs: Vec<(usize, &str, Option<[u8; 3]>)> = match case.nodes.get(node)? {
+        Node::Blend { body, .. } => vec![(*body, "input", None)],
+        Node::Boolean { a, b, .. } => vec![(*a, "body", None), (*b, "tool", Some(TOOL_TINT))],
+        _ => return None,
+    };
+    let mut parts = Vec::new();
+    let mut said = Vec::new();
+    for (n, label, tint) in inputs {
+        let mut c = case.clone();
+        c.show = Some(n);
+        if let Ok(s) = shown_body(&c, mode)
+            .map_err(|_| ())
+            .and_then(|b| Scene::of(&b).map_err(|_| ()))
+        {
+            said.push(format!("{label} = node {n}"));
+            parts.push((label.to_string(), tint, s));
+        }
+    }
+    (!parts.is_empty()).then(|| {
+        (
+            Scene::merge(parts),
+            format!(
+                "showing the failed node {node}'s inputs: {}",
+                said.join(", ")
+            ),
+        )
+    })
 }
 
 /// Builds `req` (the kernel's work, then the display mesh).
@@ -40,23 +81,30 @@ pub fn build(req: &Request) -> Built {
         (Some(l), Some(c)) => format!("{} (line {l}, column {c})", e.message),
         _ => e.message,
     });
-    let (report, scene) = match &case {
+    let (report, scene, failed) = match &case {
         Ok(c) => {
             let report = run_mode(c, req.mode);
             // perf: the shown body is built a second time (run_mode keeps it private); one
             // build returning both is asked of scx-lab.
-            let scene = shown_body(c, req.mode)
-                .map_err(|n| format!("not made: node {} {} ({})", n.node, n.name, n.kind))
-                .and_then(|b| Scene::of(&b));
-            (Some(report), scene)
+            match shown_body(c, req.mode) {
+                Ok(b) => (Some(report), Scene::of(&b), None),
+                Err(n) => {
+                    let why = format!("not made: node {} {} ({})", n.node, n.name, n.kind);
+                    match failed_inputs(c, n.node, req.mode) {
+                        Some((s, what)) => (Some(report), Ok(s), Some((why, what))),
+                        None => (Some(report), Err(why), None),
+                    }
+                }
+            }
         }
-        Err(e) => (None, Err(e.clone())),
+        Err(e) => (None, Err(e.clone()), None),
     };
     Built {
         seq: req.seq,
         case,
         report,
         scene,
+        failed,
     }
 }
 

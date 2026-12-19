@@ -111,3 +111,51 @@ fn a_point_the_script_refuses_is_reported_and_nothing_is_drawn() {
     assert!(b.report.is_none());
     assert!(b.scene.is_err());
 }
+
+#[test]
+fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
+    use scx_lab::case::Node;
+    use scx_lab_view::job::{TOOL_TINT, failed_inputs};
+    let case = scx_lab::load(source("sphere_box_fillet"), &Point::new())
+        .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let node = |want: fn(&Node) -> bool| {
+        case.nodes
+            .iter()
+            .position(want)
+            .unwrap_or_else(|| unreachable!("no such node"))
+    };
+    // The round's input: the sphere and box united, before the round (6 faces: the sphere's
+    // and five of the box's, its bottom inside the sphere).
+    let blend = node(|n| matches!(n, Node::Blend { .. }));
+    let (s, what) =
+        failed_inputs(&case, blend, Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
+    assert_eq!(s.faces.len(), 6, "{what}");
+    assert!(
+        s.faces
+            .iter()
+            .all(|f| f.tint.is_none() && f.id.starts_with("input "))
+    );
+    assert!(s.faces.iter().any(|f| f.kind == "sphere"));
+    // The union's inputs: the sphere as the body, the box as the tool, tinted.
+    let union = node(|n| matches!(n, Node::Boolean { .. }));
+    let (s, _) =
+        failed_inputs(&case, union, Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
+    let tools: Vec<_> = s
+        .faces
+        .iter()
+        .filter(|f| f.tint == Some(TOOL_TINT))
+        .collect();
+    assert_eq!(tools.len(), 6);
+    assert!(
+        tools
+            .iter()
+            .all(|f| f.kind == "plane" && f.id.starts_with("tool "))
+    );
+    assert_eq!(s.faces.len(), 7);
+    // Picked where its parts are: the box's top (z = 13) straight down the axis.
+    let (f, t) = s
+        .pick_face([0.0, 0.0, 100.0], [0.0, 0.0, -1.0])
+        .unwrap_or_else(|| unreachable!("the axis misses"));
+    assert_eq!(s.faces.get(f).and_then(|f| f.tint), Some(TOOL_TINT));
+    assert!((t - 87.0).abs() < 1e-9, "{t}");
+}

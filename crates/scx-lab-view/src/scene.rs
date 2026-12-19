@@ -14,6 +14,9 @@ pub struct FaceInfo {
     pub id: String,
     /// Its surface's kind ([`scx_lab::run::surface_kind`]).
     pub kind: &'static str,
+    /// A colour it is drawn in instead of its kind's (sRGB), when the scene shows the inputs
+    /// of an operation that failed: the tool of a failed Boolean.
+    pub tint: Option<[u8; 3]>,
 }
 
 /// An edge as the viewer lists and draws it.
@@ -83,6 +86,7 @@ impl Scene {
             .map(|f| FaceInfo {
                 id: f.id().to_string(),
                 kind: scx_lab::run::surface_kind(f.surface()),
+                tint: None,
             })
             .collect();
         let face_slot = |i: scx_tess::FaceIndex| {
@@ -142,6 +146,40 @@ impl Scene {
             centre,
             radius,
         })
+    }
+
+    /// One scene of several, each part's ids prefixed with its label (`input f3`) and its
+    /// faces tinted where a tint is given.
+    pub fn merge(parts: Vec<(String, Option<[u8; 3]>, Self)>) -> Self {
+        let mut out = Self::default();
+        for (label, tint, part) in parts {
+            let base = u32::try_from(out.positions.len()).unwrap_or(u32::MAX);
+            let face_base = out.faces.len();
+            out.positions.extend(part.positions);
+            out.triangles.extend(
+                part.triangles
+                    .iter()
+                    .map(|t| t.map(|k| k.saturating_add(base))),
+            );
+            out.normals.extend(part.normals);
+            out.face_of
+                .extend(part.face_of.iter().map(|f| f + face_base));
+            out.faces.extend(part.faces.into_iter().map(|f| FaceInfo {
+                id: format!("{label} {}", f.id),
+                kind: f.kind,
+                tint: tint.or(f.tint),
+            }));
+            out.edges.extend(part.edges.into_iter().map(|e| EdgeInfo {
+                id: format!("{label} {}", e.id),
+                ..e
+            }));
+            out.unmeshed
+                .extend(part.unmeshed.into_iter().map(|u| format!("{label}: {u}")));
+        }
+        let (centre, radius) = bounds(&out.positions);
+        out.centre = centre;
+        out.radius = radius;
+        out
     }
 
     /// The triangle's corners.
