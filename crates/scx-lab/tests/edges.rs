@@ -115,7 +115,8 @@ fn two_edges_between_neighbours_are_both_found() {
     let wide = Spec { axes: vec![Axis::parse("angle=0:359:3:0.25").unwrap()], ..sp };
     let (lines, _) = run_all(&wide, &mut Cache::new(), (0, 1));
     let l = lines.first().unwrap();
-    let sigs: Vec<&str> = report::regions(l).iter().map(|r| r.sig.as_str()).collect::<Vec<_>>().into_iter().collect();
+    let rs = report::regions(l);
+    let sigs: Vec<&str> = rs.iter().map(|r| r.sig.as_str()).collect();
     assert_eq!(sigs, [AGREE, "R", "Q"], "{:?}", l.edges);
 }
 
