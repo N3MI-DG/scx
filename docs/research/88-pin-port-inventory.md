@@ -138514,6 +138514,76 @@ On slice 1 (t2 1218zzA0: slice 1 held for its sense past a quarter turn; option 
 - Review fix 2 (12-19, area-mixed-saddle-3, t2 1218zzAD): the first pass named its faces by the lead ask's first plan chain, so with the three edges of the `10 x 10 x 3` corner in one ask (pick order upright last) the surviving upright sliver at `2.999955` named the top edge's chain. Both passes now name a face through one lookup: the plan chain of the face's asked edge within its own ask (else that ask's first chain), never the pass's own chain number. Tests: `blended` checks each record against `scx_blend::plan` of the operand (the chain's ask is the record's, its links hold the record's edge) instead of one chain per ask; `a_corner_asked_as_one_names_each_face_by_its_own_chain` (one ask, all six orders, r 2, 2.9, 2.999955, 3: Full clean, closed-form volume, the upright named just below the thickness and not at it). The same first-chain lookup in the other passes of insert.rs (lines near 6352, 7650, 7816) is not touched.
 - Review fix 3 (12-19, area-mixed-saddle-4, t2 1218zzB3): fix 2 looked the chain up by ask and edge, but the plan joins tangent edges of different asks into one chain led by the first pick's ask (a split top edge's halves in two asks), so the face on the second half named an unrelated chain. Both passes now find the chain by link membership alone (as `corner::planned_of`, the pin's `origin_pick`), the ask from the pick, a bridge arc through its pair edge first; a miss is `Full`, never a guess. `mixed_saddle::blended` asserts the chain's ask only where every link is of one ask; `a_split_corner_edge_names_each_half_by_the_chain_holding_it` covers the review's three groupings plus one-ask and one-each controls at r 2.999955. The split block at r 3 refusing Unrolled/Section is PF5667, not touched.
 
+## PF4915 as built (12-19, area-grown-delete-1)
+
+Delete Face's grown pick (SolidCraft `kernel-solidcore/src/delete_face.rs` `delete_faces_grown`, pin
+ca90a33b45): the queries its rules read, public in scx-local (`grown.rs`); the retry loop is app policy and
+stays in SolidCraft (adapter half in coord's swap-time doc, "sc-911 G1 PF4915").
+- `solidcore::open_direction::open_direction` and `solidcore_ops::lump::stands` -> `scx_local::open_direction`,
+  `scx_local::stands` over `LumpBound` (whole; the `Base` bound's negation folded in).
+- App `stranded_faces` -> `scx_local::stranded_faces` (whole). App `fallen_lump` -> `scx_local::fallen_lump`
+  (whole; a footprint is a loop proved a hole by `LoopRecord::is_outer`, where the pin reads "loop index > 0";
+  span by `Edge::curve_box`, body size by `Brep::span`; the pin's sine 1e-6 kept as `LUMP_SINE`).
+- App `emptied_rounds` over `Gap::emptied` -> `scx_local::emptied_rounds` (whole, on scx's closure): the
+  three-run and four-run collapse candidates (`meet_point`, `meet_edge`) record their junction moves in
+  `Work::proposed` before the spokes are checked; `delete::proposed_moves` runs the plain plan and reads them
+  whatever the plan's outcome. A planar face outside the pick whose every loop had three or more distinct
+  corners and has fewer after the moves (corners on the gap alone gone) is emptied. pin-shape: the pin's
+  separate planar corner solve (`Gap::new`) is not ported; scx's own closure proposes the moves.
+- Tests: `tests/delete_grown.rs` restates `one_face_of_a_tetra_or_a_ramp_takes_the_faces_the_heal_empties`,
+  `one_wall_of_a_notch_takes_the_other_wall_along`, `a_round_loop_face_is_never_taken_as_emptied`,
+  `a_boss_or_pocket_that_cannot_stand_goes_whole`, `a_lump_past_the_bounds_keeps_the_plain_refusal` and
+  `the_grown_entry_takes_the_wall_side_left_standing` at query level, each grown pick deleted and held to the
+  plate's closed form (24000 / 8000 / 3,200,000, six faces, Full clean); `grown.rs` ports the four
+  `open_direction` tests and the `lump::stands` test.
+- Found: a truncated pyramid's top (four sides closing to one apex) heals plain in the pin, refused
+  `GapDoesNotClose NoMeet` by scx (row asked for).
+- sampled: none. retries: none (`proposed_moves` reads a plan's proposals and drops its refusal: a query, not a
+  retry; declared). slow-downs: none on the delete path (`proposed` is `None` there); each query round costs
+  one plan. splits: none.
+
+## PF4915 slice 2 as built (12-19, area-grown-delete-2)
+
+t2's review 1218zzB6 held Emptied (Stranded, Lump, stands, open_direction OK). `emptied_rounds` reworked:
+- `delete::proposed_moves` -> `delete::closure_moves`: the gap is split into independent parts (`pieces`, with
+  pieces sharing a vertex joined) and each part's plain plan is read on its own under one budget, so one part's
+  `NoMeet` no longer ends the traversal (four notches heal in one round). A part whose plan closes gives the plan's
+  own choice (`placed`: survivors' points and vertices merged into them), never a losing candidate (t2's hull: the
+  discarded collapse to (+-10, 0, 0) no longer names the triangle). A refused part gives the junction moves its
+  candidates (`meet_point`, `meet_edge`, recorded before the spoke check) found, keeping only the unambiguous ones:
+  a candidate that puts a vertex more than the xsect tolerance from where another puts it is dropped with that
+  other (mutually exclusive alternatives are never unioned).
+- Errors: a stop, a defect (an exhausted budget among them) or a Boolean/sew failure in a part's plan is returned
+  (was `Ok([])` on exhaustion); a refusal or unsupported case of the plan is read as above.
+- `Gap::emptied`'s scope: only the gap's planar neighbours are tested (the pin's `planes`), was every plane face.
+  Corners still group by distance within `span * 1e-6` (`distinct`, greedy) where the pin rounds them to a grid
+  key of the same size. The greedy pass keeps a point when it is farther than the threshold from every point kept
+  before it, so the kept representatives are pairwise farther apart than the threshold; which and how many are
+  kept can depend on the order (points at 0, 0.75q and 1.5q: one kept starting from the middle, two starting from
+  0). Neither reproducer depends on it.
+- Tests (`tests/delete_grown.rs`): `a_collapse_the_closure_discards_empties_nothing` (t2's hull, top heals plain to
+  664 / five faces, the triangle never named), `an_independent_refusal_adds_only_its_own_emptied_face` (hull with
+  the notched block: round one is the notch's other wall alone; heals to 8264 / 11 faces),
+  `independent_gaps_are_emptied_in_one_round` (four-notch plate: all four mates in round one, 24000 / six faces),
+  `a_stop_or_an_exhausted_budget_is_not_an_empty_answer`. Adapter example in the swap-time doc passes errors on.
+- sampled: none. retries: none (each part's plan is read once; no plan re-run on another input). slow-downs: the
+  query plans each independent part separately (as many plans as parts, each over its own part only; the delete
+  path is unchanged). splits: none.
+
+## PF4915 slice 3 as built (12-19, area-grown-delete-3)
+
+t2's review 1218zzBM released the zzB6 geometry hold and held Emptied for one budget fix: `closure_moves` made its
+budget from `Cx::budget` on every call, so each round of `emptied_rounds` got the whole limit again (four-notch
+pick: round one spends 24 units and round two 16; limits 24 to 39 answered where one running total exhausts).
+- `emptied_rounds` makes one `Budget` before its loop and passes it `&mut` through `emptied` and `closure_moves` into
+  every part's `planning`, so all rounds, the last one that finds nothing more included, draw on one total
+  (architecture 6.3, `scx_num::budget`). Running out in any round is the error; no partial rounds are returned.
+- Test `a_budget_spent_in_a_later_round_is_exhausted_not_partial` (`tests/delete_grown.rs`, four-notch plate): the
+  least limit of the query on walls and mates (round two alone) and of the query on the walls (both rounds) are
+  found by search, not hard-coded; the walls' answer at its least limit is round one's mates, and a limit equal to
+  round one's cost, or one short of the total, is `Exhausted` with no partial answer.
+- docs above: the greedy grouping wording (kept representatives pairwise farther apart than the threshold).
+- sampled: none. retries: none. slow-downs: none (the same plans, one budget). splits: none.
 ## PF5621 as built (12-18, area-rotate-delete-1): a deleted hole in a turned body is held along the body's faces
 
 - **Case (t2, 1218zz92).** The centred h 24.1 bore-through-ball input of sc_delta_rounds
