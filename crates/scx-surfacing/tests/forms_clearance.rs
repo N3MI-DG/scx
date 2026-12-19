@@ -413,7 +413,7 @@ fn crossed_distance(q: Point3) -> f64 {
 
 /// Trims on curved faces: the rod's side is cut by the hole's rim, the hole's wall by the rod.
 #[test]
-#[ignore = "PF5753 split asked: the cylinders meet in on-chart trims the target cannot clip, and the hole wall's uv box is wider than a turn, which pieces_about refuses: unproven (TargetSurface), never a wrong answer"]
+#[ignore = "PF5753 split asked: the cylinders meet in on-chart trims, which have no certified rational form, so the target cannot clip them and the pieces stay whole: unproven (WorkLimit), never a wrong answer (the hole wall's 1.5-turn box is gone, PF5826)"]
 fn round_a_drilled_rod_whatever_is_kept_holds() {
     let b = crossed();
     assert_eq!(b.faces().len(), 4);
@@ -436,6 +436,17 @@ fn round_a_drilled_rod_whatever_is_kept_holds() {
         }
     }
     // a Form in the wall of the hole, level with nothing: through material and air
+    let through = ball(6.0, 2).map(|q| p(q.x, q.y, q.z + 5.0));
+    let found = ask(&b, &through, 0.1);
+    assert_eq!(found.answer, Answer::Broken, "{found:?}");
+}
+
+/// PF5826: the hole wall's uv box is 1.5 turns (its on-chart trims' enclosure); the target
+/// takes one turn of it with the trims moved a period either side, so a Form through the wall
+/// is proved to break it.
+#[test]
+fn a_form_through_a_drilled_hole_s_wall_is_broken() {
+    let b = crossed();
     let through = ball(6.0, 2).map(|q| p(q.x, q.y, q.z + 5.0));
     let found = ask(&b, &through, 0.1);
     assert_eq!(found.answer, Answer::Broken, "{found:?}");

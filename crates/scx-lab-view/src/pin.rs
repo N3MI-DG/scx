@@ -541,22 +541,24 @@ pub fn source() -> Option<Source> {
     if let Some(p) = std::env::var_os("SCX_LAB_PIN") {
         return Some(Source::Program(p.into()));
     }
-    let named = std::env::var("SCX_LAB_SERVER").ok().or_else(|| {
-        let exe = std::env::current_exe().ok()?;
-        std::fs::read_to_string(exe.parent()?.join("server.txt")).ok()
-    })?;
-    server_of(&named).map(Source::Server)
+    if let Ok(named) = std::env::var("SCX_LAB_SERVER") {
+        return server_of(&named, true).map(Source::Server);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let named = std::fs::read_to_string(exe.parent()?.join("server.txt")).ok()?;
+    server_of(&named, false).map(Source::Server)
 }
 
-/// A server's root from the text naming it: its first line, trimmed, `http://` or `https://`
-/// and plain URL characters only (it goes to curl as one argument; never a shell).
+/// A server's root from the text naming it: its first line, trimmed, `https://` (or
+/// `http://` too where `plain_http`: an override for a local server, never server.txt) and
+/// plain URL characters only (it goes to curl as one argument; never a shell).
 #[must_use]
-pub fn server_of(text: &str) -> Option<String> {
+pub fn server_of(text: &str, plain_http: bool) -> Option<String> {
     let line = text.lines().next()?.trim().trim_end_matches('/');
     let plain = line
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b".-:/_[]".contains(&b));
-    (plain && (line.starts_with("https://") || line.starts_with("http://")))
+    (plain && (line.starts_with("https://") || (plain_http && line.starts_with("http://"))))
         .then(|| line.to_string())
 }
 
@@ -572,8 +574,18 @@ fn run_native(
         Source::Server(root) => {
             let url = format!("{root}/{}", query(&req.1, req.2, &req.3, req.4));
             let mut curl = Command::new("curl");
-            curl.args(["-sS", "--max-time", "900", "-w", "\n%{http_code}", "--"])
-                .arg(url);
+            // -q first: no local curl config; --globoff: the address is taken as it is
+            curl.args([
+                "-q",
+                "--globoff",
+                "-sS",
+                "--max-time",
+                "900",
+                "-w",
+                "\n%{http_code}",
+                "--",
+            ])
+            .arg(url);
             run_child(asks, req.0, curl, Answer::Http)
         }
         Source::Program(bin) => {
@@ -872,11 +884,17 @@ mod tests {
         );
         assert!(http_answer("\n000").is_err_and(|e| e.contains("did not answer")));
         assert_eq!(
-            server_of("https://lab.example:8444/\r\nmore").as_deref(),
+            server_of("https://lab.example:8444/\r\nmore", false).as_deref(),
             Some("https://lab.example:8444")
         );
-        assert_eq!(server_of("lab.example:8444"), None);
-        assert_eq!(server_of("https://x/ ; rm"), None);
+        assert_eq!(server_of("lab.example:8444", true), None);
+        assert_eq!(server_of("https://x/ ; rm", true), None);
+        // server.txt names an HTTPS server; only an override may be plain HTTP
+        assert_eq!(server_of("http://127.0.0.1:8080", false), None);
+        assert_eq!(
+            server_of("http://127.0.0.1:8080", true).as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
     }
 
     fn a_side() -> Box<Side> {

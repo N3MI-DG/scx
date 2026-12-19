@@ -470,6 +470,34 @@ impl March<'_, '_> {
     ) -> Result<(Vec<Vert>, Certificate), SsiError> {
         let nodes: Vec<(Point3, f64)> =
             vs.iter().filter_map(|v| v.node.map(|e| (v.p, e))).collect();
+        // perf: a side with no NURBS form over its extent (`nurbs`: the extent leaves its
+        // surface's domain, as a march box padded past a cone's apex or a blend's spine does)
+        // has no residual enclosure, so under the proved rule no span proves on it: the
+        // Krawczyk test, the walls and the bracket read the residuals, and with no node the
+        // gap and node bounds are none. Every span would split to the resolution and refuse
+        // there, so it is refused here, from the sides, before any split (row PF5822:
+        // 137,437 spans tested to depth 11, 24.5G of a run-out round's 24.6G under Prove).
+        // What it keeps is certifiability: such a branch never proves, with the splits or
+        // without them. What it changes: the refusal's point (a diagnostic only) is the
+        // branch's first span's middle rather than the span the splits reached the resolution
+        // at first, and the work is bounded up front, so a caller whose budget the splits
+        // ran out (a `Budget` refusal) now has this geometric refusal instead and goes on to
+        // its own route (`proved_through` reads it as no branch). A stop asked for still
+        // stops: it is checked first, as the first pass of the splits checked it. Spans the
+        // sampled rule or a tacnode's zone take ([`Self::sampled_span`]) read no residual
+        // enclosure, so those runs split as before.
+        if !self.rule.samples()
+            && self.tacnode.is_none()
+            && nodes.is_empty()
+            && (0..2).any(|k| self.side(k).n.is_none())
+        {
+            self.stop.check()?;
+            let at = match vs.as_slice() {
+                [a, b, ..] => Hermite::new(a.p, a.t, b.p, b.arriving().t).point(0.5),
+                _ => vs.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p),
+            };
+            return Err(SsiError::Uncertified { at });
+        }
         let mut spans = vec![
             Span {
                 depth: 0,
@@ -3989,5 +4017,75 @@ mod tests {
             let on_roof = (p.z - (1.0 - 0.5 * p.x.abs())).abs();
             assert!(on_ball <= 4.0 * tol && on_roof <= 4.0 * tol, "{p:?}");
         }
+    }
+
+    /// Row PF5822: a side whose extent leaves its surface's domain (here a cone's `u` over
+    /// more than a turn) has no NURBS form, so no residual encloses a span on it and under
+    /// the proved rule no span proves. The branch is refused `Uncertified` from the sides,
+    /// before any split: refining the circle's spans to the resolution first spent the
+    /// caller's budget (a run-out round's cut on its end cone, 137,437 spans to depth 11).
+    #[test]
+    fn a_side_with_no_nurbs_form_refuses_before_any_split() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_surface::{Cone, Plane};
+        let a = Surface::Plane(Plane::new(Frame::WORLD));
+        let b = Surface::Cone(
+            Cone::new(Frame::WORLD, Length::from_mm(1.0), 0.3, Sense::Forward).unwrap(),
+        );
+        let ea = Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap();
+        let eb = Extent2d::from_bounds(-0.1, -0.5, 1.2, 0.5).unwrap();
+        assert!(nurbs(&b, &eb).is_none());
+        assert!(nurbs(&a, &ea).is_some());
+        let stop = scx_num::budget::Stop::new();
+        let mut find = scx_num::budget::Budget::unlimited();
+        let pts: Vec<([Point2; 2], Point3)> = (0..5)
+            .map(|i| {
+                let th = 0.1 * core::f64::consts::TAU * f64::from(i);
+                let p = Point3::new(scx_num::fmath::cos(th), scx_num::fmath::sin(th), 0.0);
+                let ub = b
+                    .invert(p, None, None, &mut find, &stop)
+                    .unwrap()
+                    .into_foot()
+                    .at;
+                ([Point2::new(p.x, p.y), ub], p)
+            })
+            .collect();
+        let mut budget = scx_num::budget::Budget::new(1_000);
+        let mut m = March::new(
+            [&a, &b],
+            [&ea, &eb],
+            &[],
+            1e-7,
+            1e-6,
+            None,
+            &mut budget,
+            &stop,
+        );
+        let vs = verts(&m, &pts);
+        assert!(
+            matches!(
+                m.certify(vs.clone(), false),
+                Err(SsiError::Uncertified { .. })
+            ),
+            "refused from the sides"
+        );
+        drop(m);
+        assert!(budget.used() <= 1, "{}", budget.used());
+        // a stop asked for still stops the branch, not refused as uncertifiable
+        let stopped = scx_num::budget::Stop::new();
+        stopped.set();
+        let mut budget = scx_num::budget::Budget::new(1_000);
+        let mut m = March::new(
+            [&a, &b],
+            [&ea, &eb],
+            &[],
+            1e-7,
+            1e-6,
+            None,
+            &mut budget,
+            &stopped,
+        );
+        assert!(matches!(m.certify(vs, false), Err(SsiError::Stopped)));
     }
 }

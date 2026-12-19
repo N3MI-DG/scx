@@ -140198,3 +140198,46 @@ The pin's #34216 adds `lies_on_extension` to `on_target`: a moved face whose sur
 - Tests: the pin's `issue_34110_inward_offset_of_revolved_bezier_profile_extends_to_caps` ported as scx-offset `moved_face_extend::a_revolved_arcs_wall_moved_either_way_meets_the_planes_at_its_ends` (and `the_revolved_arc_has_its_closed_form_volume`, the base's `24.8 pi`); its two unit tests of `lies_on_extension` (`..._recognises_extended_revolved_surface_and_rejects_shifted`, `..._preserves_nearby_knots_and_bounds_rational_rounding`) are not portable: scx has no such function.
 - The move in differs from the pin by choice: scx continues the face's own surface past its ends where the neighbour stays (59.769960866, closed form 59.769971152), the pin continues it Ruled (59.780173447): `bug:offset-face-continued-ruled-past-unmoved-neighbour`. Moved out both trim inside the arc (scx to 6e-7 of 97.737589613, pin 97.737589012).
 - No code change. retries: none. slow-downs: none (no code change). sampled: none.
+
+## PF5822 / PF5813 as built (12-19, area-notch-prove-cost-1): Prove's march refused from its sides
+
+Prove cost of case_33's notch rounds. Under Prove the run-out round's cut (geom.rs `round_cut` -> `cut_between` ->
+`cut_through`) asks the general intersector over the end cone's box continued; the box runs more than a turn round
+the cone and past the round's spine, so neither side has a NURBS form there (`march::certify::nurbs`:
+`OutsideDomain`). With no NURBS form no residual encloses a span, so under the proved rule no span can prove (the
+Krawczyk test, walls and bracket read the residuals; with no node there is no gap or node bound): `March::certify`
+split every span to the resolution (137,437 spans tested to depth 11 at r 0.5, 98% of the op) and refused
+`Uncertified`, and the cut took the march (Owed::RibTrace) as before.
+
+- Change: `March::certify` refuses `Uncertified` at once where, under the proved rule, with no tacnode and no node, a
+  side has no NURBS form (a stop asked for is checked first and still gives `Stopped`). Equivalence holds for
+  certifiability: such a branch never proved. Two things change and are disclosed: the refusal's point (a diagnostic
+  only) is the first span's middle, not the span that first reached the resolution; and the work is bounded up
+  front, so a caller whose budget the splits used to exhaust (a `Budget` refusal) now gets this geometric refusal
+  and goes on to its own route (`proved_through` reads it as no branch, `Ok(None)`). Sample, tacnode spans and
+  branches with nodes split as before. Decided from the sides; not a retry. Review t2 zzGJ.
+- Pin: the pin does no such work (it marches the rib, `calc_end_edge_geom`); nothing ported.
+- Test: scx-ssi `march::certify` `a_side_with_no_nurbs_form_refuses_before_any_split` (a plane and a cone over more
+  than a turn: refused within one budget unit; with the stop set, `Stopped`).
+- sampled: none new. retries: none. slow-downs: none (one check per certified branch). pin-shape: none. forgone: none.
+  splits: none.
+- Op cost (instructions:u, P-core, best of 3, release, part-only subtracted; pin release from PF5812 / PF5770):
+  run-out r 1 Prove 6.743G -> 1.518G (pin 7.033G), r 0.5 Prove 24.588G -> 1.304G (pin 3.772G); untwisted r1 chain
+  Prove 4.579G -> 2.420G (pin 4.948G). Sample unchanged (0.0996G, 0.0994G, 0.431G). What Prove spends now: the
+  round's net proof (`closing_net` -> `net::certify`, ~40%) and the general intersector's survey before the refusal
+  (~31% at run-out r 1).
+## PF5826 as built (12-19, area-trim-rational-1-p26, split from area-forms-clear-trim-1-2): a hole wall is one turn
+
+- An explicit bounded policy on the pin's `trimmed` pieces route: the forms target reads a face's `uv_enclosure` (its
+  extent grown by its tolerance, within its uv box) in place of the uv box, which for the drilled hole wall is the
+  on-chart pcurves' loose enclosure (1.5 turns, the extent exactly one). Along a periodic direction still wider than a
+  period and at most two periods, `one_turn` cuts the box to the period from its lower end and the face's trim parts
+  are also read moved a period either way (each with `gamma(2)(largest + (|du| + |dv|) heaviest)` more error); wider
+  than two periods stays refused (zzFV's check). t2 zzGC released it apart from PF5825 (held).
+- Angle-wave and on-chart trims have no rational form on this branch, so those faces still keep their pieces whole:
+  the leaning and drilled-rod tests stay ignored (PF5825, PF5840).
+- Tests: `a_box_past_one_turn_is_cut_to_a_turn_with_its_trims_moved_both_ways` (forms-clearance),
+  `a_form_through_a_drilled_hole_s_wall_is_broken` (scx-surfacing). t2's shifted-trim torus probe (a finished torus
+  patch's enclosure widened 0.95 periods) needs a hook into `Target::new` and is not carried; PF5840's acceptance
+  checks the shifted clipping on a body instead.
+- sampled: none. retries: none. slow-downs: not measured (a hole wall over a turn gets two more copies of its trims).
