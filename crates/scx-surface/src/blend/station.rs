@@ -368,7 +368,7 @@ fn held_at<T: Ring>(
     };
     let [(h1, _), (h2, _)] = held_lengths(blend, t, c, d, uv)?;
     let bind = match held {
-        Held::Read => taper_bind(blend, c, uv, [h1, h2]),
+        Held::Read => taper_bind(blend, c, d, uv, [h1, h2]),
         Held::Chords => None,
         Held::Tapered(bind) => Some(bind),
     };
@@ -439,13 +439,14 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// while each foot's face keeps the other foot on its wedge side, `g_1 = (F_2 - F_1) . m_1 >=
 /// 0` and `g_2 = (F_1 - F_2) . m_2 >= 0` (`m_k` the unit normal towards the wedge; between
 /// faces bending away from the wedge the face between the edge and the foot then lies behind
-/// the chord). The law is the complementarity `min(d - L, g_1, g_2) = 0` (`L` the feet's
-/// section lengths, read as their mean shortfall `rho`): the distances' equations where the
-/// least `g` is not below `rho`, else the touching foot's ([`tapered`]). Both have the same
+/// the chord). The law is the complementarity `min(d_k - L_k, g_k) = 0` per foot (`L_k` the
+/// foot's section length, `rho_k = d_k - L_k` its own shortfall): the distances' equations
+/// where each `g_k` is not below its `rho_k`, else the touching foot's ([`tapered`]) where
+/// `g_k - rho_k` is least. `m_k` is read from the station's geometry, not the supports' sides. Both have the same
 /// root where they meet (`L = d`, `g = 0`), so the choice at an iterate near the root does not
 /// change the root. Sampled: the choice is read in `f64` at `uv` with no enclosure, as the held
 /// lengths are (`Owed::ChamferAlong`). `None` too where a foot's jet is missing.
-fn taper_bind(blend: &Blend, c: Vec3, uv: [Point2; 2], shorts: [f64; 2]) -> Option<usize> {
+fn taper_bind(blend: &Blend, c: Vec3, d: Vec3, uv: [Point2; 2], shorts: [f64; 2]) -> Option<usize> {
     let Size::Chords([l1, l2]) = blend.size() else {
         return None;
     };
@@ -455,10 +456,24 @@ fn taper_bind(blend: &Blend, c: Vec3, uv: [Point2; 2], shorts: [f64; 2]) -> Opti
         let j = s.surface().jet::<1>(uv, ABOVE);
         let n = j.get(1, 0)?.cross(j.get(0, 1)?);
         let len = n.length();
-        (len > 0.0).then_some((j.get(0, 0)?, n * (s.side().sign() / len)))
+        (len > 0.0).then_some((j.get(0, 0)?, n * (1.0 / len)))
     };
-    let (p1, m1) = at(s1, k1)?;
-    let (p2, m2) = at(s2, k2)?;
+    let (p1, n1) = at(s1, k1)?;
+    let (p2, n2) = at(s2, k2)?;
+    // the wedge's side of each face from the station's own geometry, not the supports' sides (a
+    // held chamfer's sides are not part of its law: the same chamfer is asked by either side
+    // and either sense of a face): the feet's turn about `c`, `w = sign((e_1 x e_2) . d)`, and
+    // each section's forward tangent `n_k x d` (away from `c`, `. e_k > 0`) put the wedge on
+    // the tangent's left for `w > 0`, so `m_1 = n_1 w sign((n_1 x d) . e_1)` and `m_2 = -n_2 w
+    // sign((n_2 x d) . e_2)`; for two planes `m_k` is square to `e_k` towards the other foot
+    let (e1, e2) = (p1 - c, p2 - c);
+    let w = e1.cross(e2).dot(d);
+    let s1 = w * n1.cross(d).dot(e1);
+    let s2 = -w * n2.cross(d).dot(e2);
+    if s1 == 0.0 || s2 == 0.0 {
+        return None;
+    }
+    let (m1, m2) = (n1 * s1.signum(), n2 * s2.signum());
     let [h1, h2] = shorts;
     // each foot's own shortfall: a mean let one foot's far shortfall (a start well along the
     // run) pick the taper where neither foot's face limits the chord at the root
@@ -926,7 +941,7 @@ fn root_near(
         };
         // row PF5703: where the wedge limits the chord the iterate solves the taper's
         // equations ([`taper_bind`], as [`held_at`] picks them)
-        if let Some(bind) = taper_bind(blend, c, uvs(x), [short1, short2]) {
+        if let Some(bind) = taper_bind(blend, c, d, uvs(x), [short1, short2]) {
             let at = SizeAt::Tapered {
                 d: [d1, d2],
                 short: [short1, short2],
