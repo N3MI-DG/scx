@@ -528,10 +528,11 @@ impl StationSides {
     /// that side's rate, of the support `support` (`0` or `1`, its unknowns `2 support`,
     /// `2 support + 1`) over a span of `h` in `t`. Per parameter the error is the node's
     /// displacement, `|h| / 3` times the rate enclosure's width and the control's rounding;
-    /// it is lifted by the support's first partials bounded over the box from the node to
-    /// the control widened by it, every piece the box reaches ([`Patch::jet1_over_pieces`]):
-    /// a node rounded onto a knot line is charged at the scale of the piece below it too.
-    /// `Ok(None)` where the partials cannot be enclosed.
+    /// it is lifted by the support's first partials bounded over the box holding the node,
+    /// the control and `span` (the span's other two controls, in this support's `u, v`: the
+    /// span lies in its controls' hull) widened by it, every piece the box reaches
+    /// ([`Patch::jet1_over_pieces`]): a node rounded onto a knot line is charged at the
+    /// scale of the piece below it too. `Ok(None)` where the partials cannot be enclosed.
     ///
     /// # Errors
     ///
@@ -542,6 +543,7 @@ impl StationSides {
         support: usize,
         side: Approach,
         h: f64,
+        span: [[f64; 2]; 2],
         budget: &mut Budget,
     ) -> Result<Option<f64>, Exhausted> {
         let (k, s) = match side {
@@ -550,7 +552,7 @@ impl StationSides {
         };
         let rate = self.sides.get(s).copied().unwrap_or([f64::NAN; 4]);
         let spread = self.spread.get(s).copied().unwrap_or([f64::INFINITY; 4]);
-        let axis = |i: usize| -> (Ivl, f64) {
+        let axis = |i: usize, o: usize| -> (Ivl, f64) {
             let x = at4(self.x, i);
             let term = k * h / 3.0 * at4(rate, i);
             let c = x + term;
@@ -560,10 +562,14 @@ impl StationSides {
                 + 4.0 * f64::EPSILON * term.abs()
                 + ulp(c);
             let e = e.next_up();
-            (Ivl::new(x.min(c), x.max(c)) + Ivl::new(-e, e), e)
+            let (lo, hi) = span.iter().fold((x.min(c), x.max(c)), |(lo, hi), p| {
+                let q = p.get(o).copied().unwrap_or(f64::NAN);
+                (lo.min(q), hi.max(q))
+            });
+            (Ivl::new(lo, hi) + Ivl::new(-e, e), e)
         };
-        let (u, eu) = axis(2 * support);
-        let (v, ev) = axis(2 * support + 1);
+        let (u, eu) = axis(2 * support, 0);
+        let (v, ev) = axis(2 * support + 1, 1);
         if !(eu.is_finite() && ev.is_finite()) {
             return Ok(None);
         }

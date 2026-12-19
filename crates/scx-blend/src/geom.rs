@@ -4659,13 +4659,24 @@ impl NetFeet {
         let mut points = vec![[at(&first.x, iu), at(&first.x, iv)]];
         for (a, b) in nodes.iter().zip(nodes.iter().skip(1)) {
             let h = b.t - a.t;
+            let ctl = |x: &[f64; 4], d: &[f64; 4], k: f64| {
+                [
+                    at(x, iu) + k * h / 3.0 * at(d, iu),
+                    at(x, iv) + k * h / 3.0 * at(d, iv),
+                ]
+            };
             // a net station's node and the control beside it, lifted to model space over
             // every piece their uncertainty reaches, against the operation's zone (row
-            // PF5616, t2 1218zzEK (d), 1218zzEV 2): the control as built below
-            for (n, side) in [(a, Approach::Above), (b, Approach::Below)] {
+            // PF5616, t2 1218zzEK (d), 1218zzEV 2): the controls as built, over the span's hull
+            let (ca, cb) = (ctl(&a.x, &a.above, 1.0), ctl(&b.x, &b.below, -1.0));
+            let node = |n: &FootNode| [at(&n.x, iu), at(&n.x, iv)];
+            for (n, side, span) in [
+                (a, Approach::Above, [cb, node(b)]),
+                (b, Approach::Below, [node(a), ca]),
+            ] {
                 let Some(st) = n.station else { continue };
                 let lifted = match surface {
-                    Some(s) => st.lifted(s, j, side, h, budget)?,
+                    Some(s) => st.lifted(s, j, side, h, span, budget)?,
                     None => None,
                 };
                 if !lifted.is_some_and(|e| e <= zone) {
@@ -4678,17 +4689,7 @@ impl NetFeet {
                     });
                 }
             }
-            let ctl = |x: &[f64; 4], d: &[f64; 4], k: f64| {
-                [
-                    at(x, iu) + k * h / 3.0 * at(d, iu),
-                    at(x, iv) + k * h / 3.0 * at(d, iv),
-                ]
-            };
-            points.extend([
-                ctl(&a.x, &a.above, 1.0),
-                ctl(&b.x, &b.below, -1.0),
-                [at(&b.x, iu), at(&b.x, iv)],
-            ]);
+            points.extend([ca, cb, [at(&b.x, iu), at(&b.x, iv)]]);
             knots.extend([b.t; 3]);
         }
         knots.push(nodes.last().map_or(first.t, |n| n.t));

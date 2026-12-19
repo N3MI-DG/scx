@@ -1519,7 +1519,14 @@ fn a_node_rounded_onto_a_knot_is_charged_at_its_own_pieces_scale() {
     for side in [Approach::Below, Approach::Above] {
         let mut budget = scx_num::budget::Budget::unlimited();
         let e = got
-            .lifted(&floor, 0, side, 301.0 / 4096.0, &mut budget)
+            .lifted(
+                &floor,
+                0,
+                side,
+                301.0 / 4096.0,
+                [[shift, 1.0]; 2],
+                &mut budget,
+            )
             .unwrap()
             .unwrap();
         assert!(e >= node_off, "{side:?}: {e}");
