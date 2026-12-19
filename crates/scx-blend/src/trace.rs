@@ -5047,8 +5047,14 @@ fn run<R: Reach>(
     // straight at one wedge over the whole edge and any run-on
     // ([`crate::chamfer_section::sections_straight`]) keeps constant offsets at its own wedge,
     // the same feet, and their closed forms
-    let at_held = match asked.held(e, reading.faces).map_err(size_err)? {
-        Some(held) if cusp.is_none() && asked.held_law(section) => {
+    // row PF5695: the setbacks held, shortcut or not: a run moved onto a smooth neighbour
+    // ([`neighbour::on_neighbour`]) leaves the straight sections the shortcut reads, and is held
+    let held_asked = match asked.held(e, reading.faces).map_err(size_err)? {
+        Some(held) if cusp.is_none() && asked.held_law(section) => Some(held),
+        _ => None,
+    };
+    let at_held = match held_asked {
+        Some(held) => {
             let straight = |n: EdgeId, faces: [FaceId; 2]| {
                 crate::chamfer_section::sections_straight(body, n, faces)
             };
@@ -6434,6 +6440,7 @@ fn run<R: Reach>(
         reach,
         joins,
         size,
+        held: held_asked.map(DefSize::Chords),
         section,
     };
     for &k in slots.iter().filter(|&&k| on_face(k)) {

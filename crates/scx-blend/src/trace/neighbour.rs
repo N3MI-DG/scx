@@ -116,6 +116,11 @@ pub(super) struct Start<'r> {
     pub(super) reach: f64,
     pub(super) joins: [Option<scx_brep::VertexId>; 2],
     pub(super) size: DefSize,
+    /// The setbacks held from the edge where the chamfer is asked so ([`DefSize::Chords`]),
+    /// also where the edge's own march keeps constant offsets between straight sections (its
+    /// `// perf:` shortcut, `sections_straight`): the run on a neighbour leaves those sections
+    /// and is held (row PF5695; the shortcut's constant law carried onto it was a split).
+    pub(super) held: Option<DefSize>,
     pub(super) section: Section,
 }
 
@@ -133,6 +138,7 @@ pub(super) fn on_neighbour(
     stop: &Stop,
 ) -> Result<Option<Run>, TraceError> {
     let body = tracer.body;
+    let size = start.held.unwrap_or(start.size);
     let (Some(&face), Some(&other)) = (tracer.faces.get(k), tracer.faces.get(1 - k)) else {
         return Ok(None);
     };
@@ -168,7 +174,7 @@ pub(super) fn on_neighbour(
         // their seam and on, as a roll-on piece's ([`super::roll_on`]); read on the
         // neighbour alone, the run's foot where it rolls back onto the edge's face was not
         // the piece's (chain_beside_a_window's slot face, 0.009 apart)
-        let swapped = match (&start.size, tracer.blend.supports().get(k)) {
+        let swapped = match (&size, tracer.blend.supports().get(k)) {
             (DefSize::Chords(_), Some(was)) => {
                 let (curve, span) = crate::chain::curve_of(body, seam)?;
                 swapped.led_by(scx_surface::blend::RolledOff {
@@ -196,7 +202,7 @@ pub(super) fn on_neighbour(
         // the seam ending at the link's end: read by signs there the foot was behind the
         // seam, and the station refused `Undecided`)
         let pair = match body.edge(tracer.edge) {
-            Some(edge) if matches!(start.size, DefSize::Chords(_)) => {
+            Some(edge) if matches!(size, DefSize::Chords(_)) => {
                 let mut pair = pair;
                 for vertex in edge.ends() {
                     for t_v in tracer.edge_t {
@@ -219,7 +225,7 @@ pub(super) fn on_neighbour(
         let Ok(blend) = Blend::new(
             pair,
             tracer.blend.spine().clone(),
-            start.size,
+            size,
             start.section,
         ) else {
             continue;
@@ -278,7 +284,7 @@ pub(super) fn on_neighbour(
             start.tm,
             seeds,
             None,
-            &start.size,
+            &size,
             budget,
             stop,
         )
@@ -291,7 +297,7 @@ pub(super) fn on_neighbour(
                 seeds,
                 [start.lims, [start.reach, 0.0]],
                 (start.joins, [false; 2]),
-                start.size,
+                size,
                 start.section,
                 budget,
                 stop,
