@@ -344,7 +344,8 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// support's own section from the spine's point. Known from the vertex the trace recorded, never
 /// from how near the plane comes to the seam: read by its signs there the plane's residual at
 /// the span's end is rounding (8.9e-15 on the tilted top's arc), no sample changes sign, and the
-/// station refused `NoSection`.
+/// station refused `NoSection`. Only a straight seam crossing the plane (t2 1218zzB5): a curved
+/// seam through the vertex may meet the plane again, where the section really crosses onto `s`.
 fn led_arc(
     lead: &super::RolledOff,
     s: &Surface,
@@ -353,7 +354,15 @@ fn led_arc(
     d: Vec3,
     uv: Point2,
 ) -> Option<(f64, Vec3)> {
-    if lead.vertex.is_some_and(|v| v.t == t) {
+    // t2 1218zzB5: only a straight seam crossing the plane meets it at the vertex alone; a
+    // curved one may meet it again nearer the foot (where the section reaches `s`), so it
+    // keeps the search below
+    let transverse = |v: &super::SeamVertex| {
+        let at = if v.at_end { lead.span[1] } else { lead.span[0] };
+        matches!(lead.seam, scx_curve::Curve::Line(_))
+            && lead.seam.jet::<1>(at, Approach::Above).d[0].dot(d) != 0.0
+    };
+    if lead.vertex.is_some_and(|v| v.t == t && transverse(&v)) {
         return section_arc(s, c, d, c, uv).zip(arc_slope(s, d, c, uv));
     }
     let g = |t: f64| {

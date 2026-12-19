@@ -962,3 +962,85 @@ fn a_seam_point_a_hair_from_the_spine_keeps_its_direction() {
         }
     }
 }
+
+/// t2's reproducer (1218zzB5) for PF5629's vertex shortcut: a curved seam through the vertex
+/// that meets the section's plane twice. The face rolled off is `z = (y + x - x^2)^2 / 4` on
+/// `y >= x^2 - x` (one Bezier patch of degree (4, 2), `u = x`, `v = y`), the face beyond it the
+/// plane `z = 0`, tangent to it along the seam `C(s) = (s, s^2 - s, 0)`, `s` in `[0, 1.5]`,
+/// which starts at the spine's point `c = 0`. The plane `y = 0` through `c` meets the seam at
+/// `x = 0` and again at `x = 1`; the section runs on the curved face from 0 to 1 and only
+/// there reaches the plane. The length to the foot at `x = 1.25` is the curved arc from 0 to
+/// 1, `integral of sqrt(1 + (x (1 - x) (1 - 2x) / 2)^2)`, plus 0.25: 1.250594978190 (t2, by
+/// 100,000 midpoint panels). Told the seam ends at the station's vertex, a shortcut that read
+/// the section as the plane's own from `c` gave 1.25: only a straight seam crossing the plane
+/// meets it at the vertex alone.
+#[test]
+fn a_curved_seam_through_the_vertex_is_crossed_where_the_section_reaches_the_face() {
+    let mut pts = Vec::new();
+    let rows = [
+        (0.0, 0.0, 0.0),
+        (0.5, 0.5, 0.0),
+        (1.0, 1.0 / 3.0, 2.0 / 3.0),
+        (1.5, -0.5, -2.0),
+        (2.0, -2.0, 4.0),
+    ];
+    for (x, p, q) in rows {
+        for (y, r) in [(-1.0, 1.0), (0.0, -1.0), (1.0, 1.0)] {
+            pts.push([x, y, (q + 2.0 * p * y + r) / 4.0]);
+        }
+    }
+    let u = KnotVector::new(4, vec![0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0, 2.0]).unwrap();
+    let v = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+    let bump = NurbsSurface::new(u, v, Net::new(5, 3, pts).unwrap(), None).unwrap();
+    let bump = Surface::Nurbs(Arc::new(bump));
+    // the patch is the graph asked for, on the seam and off it
+    for (x, y) in [(0.5, -0.25), (1.25, 0.3125), (1.0, 0.5), (0.3, 0.9)] {
+        let p = bump
+            .jet::<0>(Point2::new(x, y), super::ABOVE)
+            .get(0, 0)
+            .unwrap();
+        let want = (y + x - x * x) * (y + x - x * x) / 4.0;
+        assert!((p.x - x).abs() < 1e-12 && (p.y - y).abs() < 1e-12, "{p:?}");
+        assert!((p.z - want).abs() < 1e-12, "({x}, {y}): {} vs {want}", p.z);
+    }
+    let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 2.0, 2.0, 2.0]).unwrap();
+    let seam = scx_nurbs::NurbsCurve::new(
+        kv,
+        vec![[0.0, 0.0, 0.0], [1.0, -1.0, 0.0], [2.0, 2.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let unknown = super::super::RolledOff {
+        surface: Arc::new(bump),
+        seam: Curve::Nurbs(Arc::new(seam)),
+        span: [0.0, 1.5],
+        seed: Point2::new(1.25, 0.3125),
+        past: None,
+        vertex: None,
+    };
+    let known = super::super::RolledOff {
+        vertex: Some(SeamVertex {
+            t: 0.0,
+            at_end: false,
+        }),
+        ..unknown.clone()
+    };
+    let flat = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let (c, d, uv) = (Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0), Point2::new(1.25, 0.0));
+    let truth = 1.250_594_978_190;
+    for lead in [&unknown, &known] {
+        let l = super::led_arc(lead, &flat, 0.0, c, d, uv).unwrap().0;
+        assert!(
+            (l - truth).abs() < 1e-9,
+            "{:?}: {l} vs {truth}",
+            lead.vertex
+        );
+    }
+}
