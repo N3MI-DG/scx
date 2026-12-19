@@ -139635,3 +139635,15 @@ One wall-foot setting for rounds and chamfers (Brett D69; design coord notes/wal
   displacement + `|h|/3` x width + control rounding, partials at the node) against the operation's zone.
   Tests: `a_foot_a_step_inside_a_span_by_a_far_knot_is_read_on_that_span`, `a_foot_by_a_smooth_knot_is_read_on_its_own_span`,
   `a_contact_whose_window_holds_the_node_does_not_move_a_foot_told_from_its_line`.
+- t2 1218zzEV / 1218zzFC fixes (rounds 3-4, area-kink-25836-9/-10): a station's foot is read from whole picks of
+  pieces (`choose_picks`): a pick reading across any line from Newton's coordinate counts only where Newton's own
+  pick (every such line turned back) held; every line's strict-side tellers are collected before any pick is
+  dropped (two sides told: SideOffPiece); the kept picks' enclosures meet in all four unknowns. A span with a net
+  station at either end is charged once (`span_lifted`): each end's node and control errors from the stored signed
+  control against the exact control's enclosure (rounding included, outward), the hull of the four stored controls
+  widened by the coordinatewise largest error, the first partials over every piece that box reaches,
+  `|S_u| e_u + |S_v| e_v` against the zone; a missing bound refuses. Tests:
+  `a_spans_two_station_ends_are_charged_over_one_box` (t2's mixed corner, 9.68e-3 >= 8.105e-5),
+  `a_pick_across_two_lines_counts_only_where_newtons_own_pick_held`,
+  `a_stations_lines_are_all_checked_for_two_feet_before_a_pick_is_dropped`. retries: none. slow-downs: one partials
+  enclosure per span instead of two; not measured.
