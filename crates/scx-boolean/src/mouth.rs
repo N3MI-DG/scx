@@ -4,7 +4,8 @@
 //!
 //! Where a plane and a cylinder along it, or a plane and a sphere, part by no more than the
 //! coincidence at their nearest, stage 4's closed form answers one tangent line or a touch
-//! point (the depth rule). Where the selection makes the cell between them a wall of one
+//! point (the depth rule); a plane square to a torus's axis at its tube's top or bottom, the
+//! tangent circle there (PF5775, opened by two circles). Where the selection makes the cell between them a wall of one
 //! operand's material between two voids (a hole whose rim comes within the zone of a wall's
 //! end, a ball within the zone of a box's face, in a subtraction), that answer closes the
 //! wall into an edge of four fins (`BO31b`) or a cavity touching the outside at a point, or
@@ -139,9 +140,15 @@ fn tangent_at(answer: &Closed<Intersection>) -> Option<Point3> {
         })
 }
 
-/// Whether the two surfaces are a plane and a cylinder or sphere.
+/// Whether the two surfaces are a plane and a cylinder, sphere or torus (a torus's tube
+/// touches a plane square to its axis along a circle, PF5775).
 fn plane_and_quadric(a: &Surface, b: &Surface) -> bool {
-    let quadric = |s: &Surface| matches!(s, Surface::Cylinder(_) | Surface::Sphere(_));
+    let quadric = |s: &Surface| {
+        matches!(
+            s,
+            Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_)
+        )
+    };
     matches!((a, b), (Surface::Plane(_), q) | (q, Surface::Plane(_)) if quadric(q))
 }
 
@@ -314,8 +321,8 @@ fn too_narrow(mouth: &Closed<Intersection>, reach: f64, zone: f64) -> bool {
     across.length() <= 2.0 * (reach + zone)
 }
 
-/// The direction away from a cylinder's axis or a sphere's centre at `at`; `None` for any
-/// other surface (or at the axis or centre).
+/// The direction away from a cylinder's axis, a sphere's centre or a torus's core circle at
+/// `at`; `None` for any other surface (or at the axis or centre).
 fn outward(s: &Surface, at: Point3) -> Option<scx_num::vector3d::Vec3> {
     let v = match s {
         Surface::Sphere(k) => at - k.frame().origin(),
@@ -323,6 +330,17 @@ fn outward(s: &Surface, at: Point3) -> Option<scx_num::vector3d::Vec3> {
             let z = k.frame().z().as_vec();
             let d = at - k.frame().origin();
             d - z * d.dot(z)
+        }
+        // Away from the tube's core circle: from its point nearest `at`.
+        Surface::Torus(k) => {
+            let z = k.frame().z().as_vec();
+            let d = at - k.frame().origin();
+            let across = d - z * d.dot(z);
+            let l = across.length();
+            if l <= 0.0 {
+                return None;
+            }
+            d - across * (k.major().mm() / l)
         }
         _ => return None,
     };
@@ -657,14 +675,19 @@ pub(crate) fn open(
 /// cylinder face's extent along it (`PF3057`). The axis's distance from the plane is affine
 /// along it, so the two ends hold for every height between. A cylinder that stands off or
 /// dips in by more than rounding anywhere (a hole whose rim comes a hair short of a wall's
-/// end, a rod tilted a hair) is no exact touch; a sphere touches at a point only.
+/// end, a rod tilted a hair) is no exact touch; a sphere touches at a point only. A plane and
+/// a torus touch exactly along the tube's top or bottom circle ([`exact_circle_touch`],
+/// PF5775).
 ///
-/// Its work is the cylinder face's box and two plane distances.
+/// Its work is the cylinder face's box and two plane distances, or four for a torus.
 fn exact_line_touch(faces: [Face<'_>; 2]) -> bool {
     let [a, b] = faces;
     let (plane, (cylinder, face)) = match (a.surface(), b.surface()) {
         (Surface::Plane(p), Surface::Cylinder(c)) => (p, (c, b)),
         (Surface::Cylinder(c), Surface::Plane(p)) => (p, (c, a)),
+        (Surface::Plane(p), Surface::Torus(k)) | (Surface::Torus(k), Surface::Plane(p)) => {
+            return exact_circle_touch(faces, p, k);
+        }
         _ => return false,
     };
     let Some(bx) = face.bounding_box() else {
@@ -683,6 +706,27 @@ fn exact_line_touch(faces: [Face<'_>; 2]) -> bool {
     [lo, hi].into_iter().all(|t| {
         let at = o + z * t;
         ((at - p0).dot(n).abs() - r).abs() <= crate::guard::feet_rounding(faces, at)
+    })
+}
+
+/// Whether the plane `plane` touches the torus `k` exactly along the circle of the tube's top
+/// or bottom (PF5775), as [`exact_line_touch`] a cylinder along its line: the core circle
+/// stands the tube's radius off the plane within rounding at its four quarter points. Its
+/// height over the plane is `a + b cos t + c sin t`, so the four hold `a`, `b` and `c` each
+/// within that rounding, and the whole circle within `1 + sqrt 2` times it: the axis square
+/// to the plane, the tube touching it along the circle.
+fn exact_circle_touch(
+    faces: [Face<'_>; 2],
+    plane: &scx_surface::Plane,
+    k: &scx_surface::Torus,
+) -> bool {
+    let o = k.frame().origin();
+    let (x, y) = (k.frame().x().as_vec(), k.frame().y().as_vec());
+    let (p0, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let (big, small) = (k.major().mm(), k.minor().mm());
+    [x, -x, y, -y].into_iter().all(|e| {
+        let at = o + e * big;
+        ((at - p0).dot(n).abs() - small).abs() <= crate::guard::feet_rounding(faces, at)
     })
 }
 

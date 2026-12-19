@@ -7,7 +7,10 @@
 //!   half its radius whose wall passes a hair inside the ball's poles.
 //! - #33647 (`a_leaning_drill_keeps_its_carried_trims_within_tolerance` and
 //!   `intersection_edges_carry_trims_within_tolerance_on_a_tangent_torus`): a plate drilled at
-//!   a lean, and a box less a torus tangent to its bottom.
+//!   a lean, and a box less a torus tangent to its bottom. scx opens the bottom along the
+//!   tangent arc (PF5775, the mouth of Brett's sub-resolution ruling) where the pin keeps an
+//!   edge of four fins, so that test checks scx's opened face and the volume, not the pin's
+//!   face (docs/12 `sub-resolution-wall-pinched-to-four-fins`).
 
 #![allow(
     clippy::disallowed_methods, // the closed forms and the reference integral; the tested paths use fmath
@@ -254,18 +257,20 @@ fn a_leaning_drill_cuts_its_closed_form() {
     assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
 }
 
-/// The area of the torus face of [`a_box_less_a_tangent_torus_keeps_its_face_area`]'s
-/// result: the pin test's closed form (30-point Gauss-Legendre on 20 pieces between the
-/// breaks of an integrand analytic on each, stable to 1e-15 when the pieces double).
-const TORUS_FACE: f64 = 24.322_249_641_618_5;
-
-/// #33647 (`issue383_seed4_box_difference_tangent_torus`): a 7.5 x 7.5 x 27.5 box at (22.5,
-/// 25, 22.5) less the z torus at (20, 22.5, 25) of radii 10 and 2.5, tangent to the box's
-/// bottom. One torus face of the result, the one inside x in [22.5, 30], y in [25, 32.5],
-/// has the closed-form area [`TORUS_FACE`].
-#[test]
-#[ignore = "PF5775: scx's subtract builds a non-manifold edge (four fins) where the torus touches the box's bottom; the pin cuts it (#33647)"]
-fn a_box_less_a_tangent_torus_keeps_its_face_area() {
+/// #33647 (`issue383_seed4_box_difference_tangent_torus`) and its near-tangent controls: a
+/// 7.5 x 7.5 x 27.5 box at (22.5, 25, 22.5) less the z torus at (20, 22.5, 25 + dz) of radii
+/// 10 and 2.5. At `dz` 0 the tube touches the box's bottom along the arc of radius 10 inside
+/// it; at 1e-6 it stands that far above, at -1e-6 it dips that far through. Along the arc the
+/// box's material between the tube's void and the outside below is a wall thinner than the
+/// resolution, so the cut opens it (PF5775; Brett's sub-resolution ruling (a), (b), as a ball
+/// at a block's face opens, PF2787): a mouth whose two circles lie on the tube where it stands
+/// the zone off the bottom, the bottom's strip between them and the tube's between them gone,
+/// named and recorded. The pin keeps the exact pinch at 0 (an edge of four fins along the
+/// arc), the whole bottom at 1e-6 (with an open edge) and the slit at -1e-6.
+///
+/// Returns the result, the area of its torus face with how far the face's edges' accuracies
+/// let it lie from the exact area, and the volume it lost.
+fn box_less_tangent_torus(dz: f64) -> (scx_brep::op::Done<scx_boolean::NoItems>, (f64, f64), f64) {
     let doc = Document::default();
     let up = |o: Point3| Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
     let block = made::block(
@@ -275,15 +280,33 @@ fn a_box_less_a_tangent_torus_keeps_its_face_area() {
     )
     .unwrap()
     .body;
-    let torus = made::torus(&up(Point3::new(20.0, 22.5, 25.0)), mm(10.0), mm(2.5), &doc)
-        .unwrap()
-        .body;
-    let cut = op(&block, &torus, BooleanOp::Subtract).unwrap();
-    let best = cut
+    let torus = made::torus(
+        &up(Point3::new(20.0, 22.5, 25.0 + dz)),
+        mm(10.0),
+        mm(2.5),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(&block, &torus, BooleanOp::Subtract, &mut cx)
+        .unwrap_or_else(|e| panic!("dz {dz}: {e:?}"));
+    scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Refused)
+        .unwrap_or_else(|e| panic!("dz {dz} contract: {e:?}"));
+    let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found.is_clean(),
+        "dz {dz}: {:?} {:?}",
+        found.list,
+        found.undecided
+    );
+    let tori: Vec<(f64, f64)> = done
+        .body
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Torus(_)))
         .map(|f| {
-            scx_mass::face_area(
+            let area = scx_mass::face_area(
                 f,
                 RelAccuracy::new(1e-12).unwrap(),
                 &mut Scratch::new(),
@@ -291,11 +314,78 @@ fn a_box_less_a_tangent_torus_keeps_its_face_area() {
                 &Stop::new(),
             )
             .unwrap()
-            .value
+            .value;
+            // How far the face's area may lie from its closed form: each edge lies within
+            // its recorded accuracy of the exact curve, so it moves the boundary by at most
+            // the largest `d` and the area by at most `d` times the boundary's length, under
+            // 50 (two arcs of radius about 10 over at most a quarter turn, 15.7 each, and two
+            // tube sections on the box's sides, each under half the tube's turn, 7.9), as
+            // the pin test bounds its face; the area's own integration adds 1e-9.
+            let d = f
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .filter_map(|u| u.edge().accuracy().map(|r| r.acc.length().mm()))
+                .fold(0.0_f64, f64::max);
+            (area, d * 50.0 + 1e-9)
         })
-        .min_by(|a, b| (a - TORUS_FACE).abs().total_cmp(&(b - TORUS_FACE).abs()))
-        .unwrap();
-    assert!((best - TORUS_FACE).abs() <= 1e-9, "{best} vs {TORUS_FACE}");
+        .collect();
+    let lost = volume(&block) - volume(&done.body);
+    let [torus] = tori[..] else {
+        panic!("dz {dz}: torus faces {tori:?}");
+    };
+    (done, torus, lost)
+}
+
+/// The torus's volume inside the box, `int rho L(rho) c(rho) d rho` over the tube (`L` the
+/// angle the box's sides leave at the distance `rho` from the axis, `c` the tube's chord
+/// there above the bottom), by Gauss-Legendre between the breaks of an analytic integrand
+/// (mpmath, 30 digits): the same at 0 and 1e-6, 3.18e-8 less at -1e-6 (the slit's sliver).
+const TORUS_IN_BOX: [(f64, f64); 3] = [
+    (0.0, 165.117_418_934_580_9),
+    (1e-6, 165.117_418_934_580_9),
+    (-1e-6, 165.117_418_902_815_8),
+];
+
+/// The torus face's area, `int r (R + r cos v) L(R + r cos v) dv` over the tube angles from
+/// the mouth's circle round the tube's outside to the other's: `v` from `-pi/2 + d` to
+/// `3 pi/2 - d`, `r (1 - cos d) = zone - dz` (the circles the zone off the bottom), by the
+/// same quadrature between the breaks of the integrand (rho = 10 and rho = sqrt(106.25)).
+/// The whole tube inside the box has `112.490_733_419_391_4`; the pin's face of `v` in
+/// `[-pi/2, 0]`, the arc to the seam, `24.322_249_641_618_5` (its test's closed form).
+const OPENED_FACE: [(f64, f64); 3] = [
+    (0.0, 112.340_057_991_417_23),
+    (1e-6, 112.347_790_162_171_98),
+    (-1e-6, 112.332_703_692_105_15),
+];
+
+/// #33647: the box less the torus tangent to its bottom, and 1e-6 above and below it, each
+/// opened along the arc (see [`box_less_tangent_torus`]): Full clean under the contract that
+/// refuses an edge of four fins, one torus face of its closed-form area, the volume lost the
+/// torus's inside the box within the removal records' bounds. Before PF5775 scx closed the
+/// tangent arc into an edge of four fins (a body the contract calls broken) at 0 and -1e-6,
+/// and refused `ThinnerThanResolution` at 1e-6.
+#[test]
+fn a_box_less_a_tangent_torus_opens_its_bottom_along_the_arc() {
+    for ((dz, inside), (_, face)) in TORUS_IN_BOX.into_iter().zip(OPENED_FACE) {
+        let (done, (area, slack), lost) = box_less_tangent_torus(dz);
+        let removed = done.body.removed();
+        assert!(!removed.is_empty(), "dz {dz}: nothing opened");
+        assert!(
+            removed
+                .iter()
+                .all(|r| r.how == scx_brep::op::Removal::Opened),
+            "dz {dz}: {removed:?}"
+        );
+        let bound: f64 = removed.iter().map(|r| r.bound).sum();
+        assert!(
+            (lost - inside).abs() <= bound + 1e-9 * inside,
+            "dz {dz}: lost {lost} against {inside}, bound {bound}"
+        );
+        assert!(
+            (area - face).abs() <= slack,
+            "dz {dz}: {area} vs {face}, slack {slack}"
+        );
+    }
 }
 
 /// The cases scx cuts: the wall 1e-3, 3e-5 and 1.5e-5 inside the poles of a ball of radius
