@@ -270,6 +270,13 @@ impl Aim {
         }
     }
 
+    /// Whether `b` straddles the aim's allowance ([`Bracket::exceeds`] undecided); never for
+    /// [`Aim::Width`], which has none.
+    fn straddles(self, b: Bracket) -> bool {
+        self.unbounded_meets_past()
+            .is_some_and(|a| b.exceeds(a).is_none())
+    }
+
     /// Whether the bracket `b` meets the aim: the search ends there.
     #[must_use]
     pub fn met(self, b: Bracket) -> bool {
@@ -1880,6 +1887,10 @@ pub fn curve_surface_gap_then(
     // two ends and the foot, [`CLOSED_FORM_POINTS`]. A read the budget cannot pay is not
     // made, and the gap is undecided with the bracket known before it.
     let meets = |b: Bracket| first.met(b) && (!carry_on(b) || then.met(b));
+    // An interval bracket that meets an aim by its width while it straddles the aim's
+    // allowance is read again in exact sums too (row PF5872): a gap exactly at the allowance
+    // (an edge the resolution off a plane) is decided there, as the sampled arm decides it.
+    let straddles = |b: Bracket| first.straddles(b) || (carry_on(b) && then.straddles(b));
     let charge = |known: Bracket, budget: &mut Budget| {
         stop.check().map_err(|_| GapError::Undecided {
             reached: known,
@@ -1901,7 +1912,7 @@ pub fn curve_surface_gap_then(
         charge(unknown, budget)?;
         closed = line_closed_form::<Ivl>(curve, (lo, hi), kind, &axes);
         if let Some(b) = closed
-            && !meets(b)
+            && (!meets(b) || straddles(b))
         {
             charge(b, budget)?;
             closed = line_closed_form::<Expansion>(curve, (lo, hi), kind, &axes).or(closed);
@@ -1978,8 +1989,11 @@ impl Exact for Expansion {
     fn times(&self, b: &Self) -> Self {
         self.mul(b)
     }
+    /// Exactly the value where it is a double (row `PF5872`: an edge exactly the resolution
+    /// off a plane, whose padded enclosure straddled its own allowance).
     fn enclosed(&self) -> Ivl {
-        self.enclosure()
+        self.exact_double()
+            .map_or_else(|| self.enclosure(), Ivl::from)
     }
 }
 

@@ -204,6 +204,15 @@ impl Expansion {
         Ivl::outward_ulp(v, v)
     }
 
+    /// The value as a double, where it is one exactly: the double [`Expansion::enclosure`]
+    /// reads, proved equal by an exact difference (row `PF5872`); `None` where the value lies
+    /// strictly between two doubles or beyond their range. Zero for zero.
+    #[must_use]
+    pub fn exact_double(&self) -> Option<f64> {
+        let v = self.approx().round();
+        (v.is_finite() && self.sub(&Expansion::of(v)).sign() == 0).then_some(v)
+    }
+
     /// The value as a double-double with an exponent, within a few units of `2^-104` of
     /// it (the terms are nonoverlapping, so the sum does not cancel).
     pub(crate) fn approx(&self) -> Approx {
@@ -324,6 +333,22 @@ mod tests {
         assert_eq!((z.lo, z.hi), (0.0, 0.0));
         let big = Expansion::of(f64::MAX).mul(&Expansion::of(4.0)).enclosure();
         assert!(!big.is_finite(), "{big:?}");
+    }
+
+    /// A value that is a double reads as that double exactly; one between two doubles, or past
+    /// their range, does not (row `PF5872`: a face plane 1e-5 from an edge line).
+    #[test]
+    fn a_value_that_is_a_double_is_read_exactly() {
+        let gap = Expansion::difference(0.0, 1e-5);
+        assert_eq!(gap.exact_double(), Some(-1e-5));
+        let x = Expansion::of(1.0 + p2(-52));
+        assert_eq!(x.mul(&x).sub(&Expansion::of(1.0)).exact_double(), None);
+        let one_up = Expansion::of(1.0).add(&Expansion::of(p2(-60)));
+        assert_eq!(one_up.exact_double(), None);
+        let z = Expansion::of(3.0).sub(&Expansion::of(3.0));
+        assert_eq!(z.exact_double(), Some(0.0));
+        let big = Expansion::of(f64::MAX).mul(&Expansion::of(4.0));
+        assert_eq!(big.exact_double(), None);
     }
 
     #[test]
