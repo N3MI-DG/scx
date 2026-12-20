@@ -255,9 +255,9 @@ fn two_rotated_boxes_edges_choice_takes_concave_convex_or_all() {
                 ]),
             )
             .unwrap_or_else(|e| panic!("{e}"));
-            blend_targets(&case, 3, Mode::Sample)
-                .map(|(body, t)| (body.edges().count(), t))
-                .unwrap_or_else(|x| panic!("{off}: {x:?}"))
+            let (body, t) =
+                blend_targets(&case, 3, Mode::Sample).unwrap_or_else(|x| panic!("{off}: {x:?}"));
+            (body.edges().count(), t)
         };
         let (count, between) = edges_of(&source, "concave");
         let (_, concave) = edges_of(&by_bend, "concave");
