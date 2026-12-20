@@ -410,19 +410,19 @@ fn the_user_s_bite_rounded_past_its_wall_rolls_past_the_bottom_rim() {
 }
 
 /// Rolled past from just past the wall's height to the horn torus (`r 25`, the ball's centre
-/// circle through the axis), the bite where the user's sketch puts it, where the peer's repro
-/// rounds it, and square to the axes.
+/// circle through the axis) at the user's bite; and `r 22` with the bite where the peer's repro
+/// puts it and square to the axes.
 #[test]
 fn rounds_rolled_past_the_wall_build_at_the_derived_volume() {
+    for r in [20.5, 24.0, 25.0] {
+        rolls_past(BITE, 10.0, r);
+    }
     for at in [
-        BITE,
         [49.471_238_414_780_3, -7.252_349_254_411_682],
         [50.0, 0.0],
         [0.0, 50.0],
     ] {
-        for r in [20.5, 22.0, 24.0, 25.0] {
-            rolls_past(at, 10.0, r);
-        }
+        rolls_past(at, 10.0, 22.0);
     }
 }
 

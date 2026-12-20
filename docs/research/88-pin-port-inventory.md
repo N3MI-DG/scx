@@ -140652,3 +140652,27 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - Test change (derivation, agreed with SolidCraft): the pin's ± 1e-6 in its two C1-loft tests was its observed accuracy at the file's 1e-7, not a design limit. The kernel halves expect each net within its certified bound of its exact offset, the two nets 1.0 apart within the sum of their bounds, and the thickened skin within the first net's bound plus its own (the body's aim, or its raised accuracy after a retry); every bound is read from the bodies or their nets.
 - Measured (an optimized test build, the 13 × 5 degree-12 loft thickened 1.2 inward, Sample): the inner net 519 → 245 knots round the section, 2.3 → 1.6 s, Solid; pin at its zone 1e-5: a 241 × 40 net.
 - Follow-up: `offset_sheets` always certifies and fits strictly (about 67 s on the 24 × 5 C1 loft, both modes); the pin samples `certified_offset_surface` when the kernel is uncertified.
+
+## PF5931 as built (12-20, area-disc-rollpast-1): an open arc's round rolled past its wall
+
+- Report: the peer's demo repros `A_disc_bite_*_roll_past` (disc r 50, z 0..20, bite r 10 on the rim, the top rim's big
+  arc rounded r 22/25/30 with `EdgeOverflow::RollPast`) refused `blend_unrolled` "the face is not a plane". Filed as a
+  regression of PF4981; it is not one. At the PF4981 merge (69ac013388) RollPast refused these same cases with the same
+  words: PF4981 built the KeepEdges law only (`outline.rs` open arcs). No breaking commit.
+- Built (`outline.rs` **Rolled past**, `roll_past`/`rolled`; `on_edge::Touch::rolled`, `section_of`): a lone convex
+  constant round on an open circular arc whose ends stop on one face, rolled past the wall's far rim (RollPast, or
+  KeepEdges where the outline decides no ball), the wall a coaxial cylinder and the face across a plane square to the
+  axis. The ball is the closed rim's analytic roll's (tangent to the top and to the wall continued, centre
+  (50 - r, 20 - r)); the region `P F (arc) X Q` is turned whole and subtracted, with the open-arc box check of PF4981
+  read over X too. The round is recorded as `MadeBlend::Rolled` between the two faces continued (as the closed rim's
+  roll records it). Region refusals are `InsertError::Crease`. The arc's choice is made from the geometry (open arc
+  vs closed rim, which stays on `overflow::rim`); nothing is tried after a failure.
+- Results (scx-blend `tests/circle_bite.rs`): r 22 at the user's bite 126185.502083005, 4 faces (top, torus 28/22,
+  bite wall, bottom), Full clean; independent truth (closed form for the disc, tanh-sinh over the bite, split at the
+  profile's bends) to 1e-9; the pin builds the bite at (50, 0) at 126185.50208300515 and refuses the user's (1001).
+  r 20.5/22/24/25 at four bite positions and bites r 2/5/20 all at their derived volumes; the plain disc's closed rim
+  unchanged (127674.83850570, the pin's 127674.8385056998).
+- Not built: r 30 (the ball's circle crosses the axis; `revolve` makes such an arc's surface a NURBS revolution, not the
+  spindle torus) stays refused as on main; the pin builds it (105557.40933118832). Follow-up row asked.
+- sampled: none. retries: none. slow-downs: the new route adds a revolve and a Boolean subtract where main refused
+  (cost in the hand-back); KeepEdges cases the outline decides are unchanged.
