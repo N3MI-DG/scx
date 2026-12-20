@@ -2839,6 +2839,61 @@ struct Leg<'a> {
     from: f64,
 }
 
+/// Whether `inner` lies within `outer`.
+fn span_within(inner: Extent1d, outer: Extent1d) -> bool {
+    outer.min() <= inner.min() && inner.max() <= outer.max()
+}
+
+/// A rail's lift onto its support over a new span ([`lift_over`]).
+#[derive(Debug, Clone)]
+enum Lift {
+    /// The lift and its bound stand: the span lies within the one they were proved over, or
+    /// the lift is exact (a closed form with no gap, or a pole).
+    Kept,
+    /// The rail dropped onto its support again over the new span: the pcurve and its
+    /// certified gap, at least the old bound (the drop may reach `max(old, tol) + tol`, so
+    /// the new bound can exceed the old).
+    Dropped(Curve2, f64),
+    /// The drop is not proved within that reach: the rail keeps its span.
+    Unproved,
+}
+
+/// Row PF5970 (t2 review 1220zzJZ): the evidence for `rail`'s lift onto `support` over its
+/// span changed to `over`. A rail's recorded bound is proved over its span as it was, not
+/// over its pcurve's domain (a projected line's runs on without end), so a span within the
+/// old one keeps it, an exact lift keeps its identity over any span, and any other growth
+/// drops the rail again over the new span ([`projected`], as a piece's rail is in row
+/// PF5338 s4d) with the resolution and tolerance `ask`.
+///
+/// # Errors
+///
+/// [`GeomError::Exhausted`] and [`GeomError::Stopped`] from the drop.
+fn lift_over(
+    rail: &FaceRail,
+    over: Extent1d,
+    support: &Surface,
+    (res, tol): (Resolution, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Lift, GeomError> {
+    let exact = rail.pole || (rail.closed_form && rail.bound.is_none_or(|b| b <= 0.0));
+    if exact || span_within(over, rail.over) {
+        return Ok(Lift::Kept);
+    }
+    let old = rail.bound.unwrap_or(0.0);
+    let ask = Projected {
+        res,
+        tol,
+        reach: old.max(tol) + tol,
+    };
+    match projected(&rail.curve, support, over, ask, budget, stop) {
+        Ok((pc, gap)) => Ok(Lift::Dropped(pc, gap.max(old))),
+        Err(Off::Gap(_)) => Ok(Lift::Unproved),
+        Err(Off::Exhausted(e)) => Err(GeomError::Exhausted(e)),
+        Err(Off::Stopped) => Err(GeomError::Stopped),
+    }
+}
+
 /// Pieces a certified length takes for an end's travel ([`ends_meet`]): a reach's run of a
 /// curve settles in a few; where it does not, the end stays.
 const TRAVEL_PIECES: usize = 64;
@@ -8446,22 +8501,26 @@ impl Ctx<'_> {
     /// cut passes the row's end that far off and the foot lies along it (`case_32`'s groove
     /// tip, d 0.2: 3.65e-6, where the end face's boundary then doubles back on itself).
     ///
-    /// Each rail takes the cut's end nearer its own, fixed before either moves, one end to
-    /// each (else nothing moves). The meeting is taken only as [`ends_meet`] proves it: a
-    /// crossing resolved to the chart's zero, on every curve and pcurve as it stands (no
-    /// curve is run on past its domain, so no fit is used past its evidence), each end's run
-    /// to it certified within the rib's reach along its curve, and the two curves' points
-    /// there within the effective zero plus the rail's and the cut's recorded bounds off the
-    /// blend. Ends already one point (to the effective zero) are left as they are, as are
-    /// ends not so proved and a meeting past either's other end: those keep the gap they
-    /// were built with (within the vertex reach insert reads), and nothing claims they meet.
-    /// A rail run past its support pcurve's span is dropped onto its support again over the
-    /// new span, its certified gap recorded ([`projected`]); one that does not drop within
-    /// its bound keeps its end.
+    /// Each rail takes the cut's end strictly nearer its own, fixed before either moves, one
+    /// end to each; a tie, or both rails nearer one end, moves nothing. The meeting is taken
+    /// only as [`ends_meet`] proves it: a crossing resolved to the chart's zero, on every
+    /// curve and pcurve as it stands (no curve is run on past its domain), each end's run to
+    /// it certified within the rib's reach along its curve, and the two curves' points there
+    /// within the effective zero plus the cut's recorded bound (a rail lies on the blend: a
+    /// net's is its row, an exact round's its closed form; its own bound is off its
+    /// support, a different lift). Ends already one point (to the effective zero) are left
+    /// as they are, as are ends not so proved: those keep the gap they were built with
+    /// (within the vertex reach insert reads), and nothing claims they meet.
+    ///
+    /// A rail's and a cut's recorded evidence covers the span it was proved over. A rail
+    /// grown past that span keeps its lift only where the lift is exact; otherwise it is
+    /// dropped onto its support again over the new span ([`lift_over`]) and its ends stay
+    /// where that drop is not proved. A cut whose evidence is a recorded bound is not grown
+    /// at all (its trace's certificate is over its traced span); an exact cut may be.
     ///
     /// # Errors
     ///
-    /// [`GeomError::Exhausted`] and [`GeomError::Stopped`] from that drop.
+    /// [`GeomError::Exhausted`] and [`GeomError::Stopped`] from a rail's drop.
     fn rails_meet_rib(
         &self,
         rails: &mut [FaceRail; 2],
@@ -8471,22 +8530,28 @@ impl Ctx<'_> {
     ) -> Result<Rib, GeomError> {
         let reach = self.rib_reach();
         // each rail's end of the cut, fixed from the cut as traced before either moves: the
-        // nearer to it, one end to each rail
+        // strictly nearer to it, one end to each rail; a tie leaves both as they are, so
+        // reversing the cut's parameter cannot turn one rail's edit into a skip
         let ends = [rib.over.min(), rib.over.max()];
         let picks = rails.each_ref().map(|r| {
             let p = r.end_point(end);
             let near = ends.map(|s| (rib.curve.point(s) - p).length());
-            near[1] < near[0]
+            (near[0] != near[1]).then_some(near[1] < near[0])
         });
-        if picks[0] == picks[1] {
+        let [Some(a), Some(b)] = picks else {
+            return Ok(rib);
+        };
+        if a == b {
             return Ok(rib);
         }
-        // the cut's curve stands off the blend by its recorded bound, as the rail's does
+        // the cut stands off the blend and its face by its recorded bound, proved over its
+        // traced span; a cut with none is exact there and over its whole curve
         let rib_off = rib
             .stands
             .map_or(0.0, Length::mm)
             .max(rib.sampled.as_ref().map_or(0.0, |r| r.acc.length().mm()));
-        for (rail, at_max) in rails.iter_mut().zip(picks) {
+        let rib_exact = rib.stands.is_none() && rib.sampled.is_none() && rib.standoff.is_none();
+        for (rail, at_max) in rails.iter_mut().zip([a, b]) {
             let t0 = if end == 0 {
                 rail.over.min()
             } else {
@@ -8498,7 +8563,7 @@ impl Ctx<'_> {
             if (rib.curve.point(s0) - p).length() <= zero_at(p) {
                 continue;
             }
-            let gap = zero_at(p) + rail.bound.unwrap_or(0.0) + rib_off;
+            let gap = zero_at(p) + rib_off;
             let rib_lifts: Vec<&Curve2> = rib.on_face.iter().collect();
             let Some((t, s)) = ends_meet(
                 &Leg {
@@ -8534,32 +8599,21 @@ impl Ctx<'_> {
             ) else {
                 continue;
             };
-            // a fitted pcurve on the support spans the rail as it was: where the rail now runs
-            // past it, the rail is dropped onto its support again over its new span, its
-            // certified gap recorded (as a piece's rail is, row PF5338 s4d); a rail that does
-            // not drop within its bound keeps its end
-            let lift = if rail.pole || rail.on_support.domain().holds(t) {
-                None
-            } else {
-                let Some(support) = self.body.face(rail.face).map(scx_brep::Face::surface) else {
-                    continue;
-                };
-                let first = rail.bound.unwrap_or(self.tol).max(self.tol);
-                let ask = Projected {
-                    res: self.res,
-                    tol: self.tol,
-                    reach: first + self.tol,
-                };
-                match projected(&rail.curve, support, over, ask, budget, self.stop) {
-                    Ok((pc, gap)) => Some((pc, gap.max(rail.bound.unwrap_or(0.0)))),
-                    Err(Off::Gap(_)) => continue,
-                    Err(Off::Exhausted(e)) => return Err(GeomError::Exhausted(e)),
-                    Err(Off::Stopped) => return Err(GeomError::Stopped),
-                }
+            // a cut grown past its traced span would carry its bound past its certificate
+            if !rib_exact && !span_within(ribs, rib.over) {
+                continue;
+            }
+            let Some(support) = self.body.face(rail.face).map(scx_brep::Face::surface) else {
+                continue;
             };
-            if let Some((pc, bound)) = lift {
-                rail.on_support = pc;
-                rail.bound = Some(bound);
+            let ask = (self.res, self.tol);
+            match lift_over(rail, over, support, ask, budget, self.stop)? {
+                Lift::Kept => {}
+                Lift::Dropped(pc, bound) => {
+                    rail.on_support = pc;
+                    rail.bound = Some(bound);
+                }
+                Lift::Unproved => continue,
             }
             rail.over = over;
             rib.over = ribs;
@@ -12238,8 +12292,8 @@ impl scx_brep::Located for GeomError {
 #[cfg(test)]
 mod tests {
     use super::{
-        Leg, Off, Projected, ends_meet, in_face_box, leaves_at, nearest_run, padded,
-        padded_in_period, pcurves_meet, projected, to_feet, within_reach,
+        FaceRail, Leg, Lift, Off, Projected, ends_meet, in_face_box, leaves_at, lift_over,
+        nearest_run, padded, padded_in_period, pcurves_meet, projected, to_feet, within_reach,
     };
     use scx_curve::{Circle, Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
@@ -12386,6 +12440,98 @@ mod tests {
             None
         );
         assert!(ends_meet(&leg(&rail, 0.0), &leg(&rib, 0.0), 1e-2, 1e-12).is_some());
+    }
+
+    /// t2's case (review 1220zzJZ §1): on the blend chart `S(u, v) = (0.8u, v, 0.6u)` the
+    /// rail `S(t, 0)`, proved over `[-1e-5, 1e-5]` 6e-6 off its support `z = 0` (the
+    /// largest `0.6 t` there), and the cut `S(x + s, s)` from its foot of the rail's end,
+    /// `x = 2.45e-5`, either way along, meet at `t = x`, `s = 0`, each end's run within
+    /// reach. The rail grown to `x` stands `0.6 x = 1.47e-5` off its support, past what the
+    /// old bound covers: its line pcurve holds every `t`, but the bound was proved over the
+    /// old span only. Dropped again over the grown span the gap is past the drop's reach
+    /// (`max(6e-6, tol) + tol`): the drop is unproved and the rail keeps its end, at either
+    /// end of its span. A span within the old keeps its lift, as does an exact lift grown;
+    /// a rail that drops within reach over the grown span records the new gap.
+    #[test]
+    fn a_rail_grown_past_its_proved_span_drops_again_or_keeps_its_end() {
+        let x = 2.45e-5;
+        let chart = |u: f64, v: f64| [0.8 * u, v, 0.6 * u];
+        let rail_curve = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(0.8, 0.0, 0.6)).unwrap());
+        let rail_blend =
+            Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let foot = (1e-5 - x) / 2.0;
+        for sign in [1.0, -1.0] {
+            let (a, b) = if sign > 0.0 {
+                (foot, 0.1)
+            } else {
+                (-0.1, -foot)
+            };
+            let knots = || KnotVector::new(1, vec![a, a, b, b]).unwrap();
+            let at = |q: f64| chart(x + sign * q, sign * q);
+            let uv = |q: f64| [x + sign * q, sign * q];
+            let cut = (
+                Curve::Nurbs(std::sync::Arc::new(
+                    NurbsCurve::new(knots(), vec![at(a), at(b)], None).unwrap(),
+                )),
+                Curve2::Nurbs(std::sync::Arc::new(
+                    NurbsCurve::new(knots(), vec![uv(a), uv(b)], None).unwrap(),
+                )),
+            );
+            let from = if sign > 0.0 { a } else { b };
+            let rail = Leg {
+                curve: &rail_curve,
+                on_blend: &rail_blend,
+                lifts: &[],
+                from: 1e-5,
+            };
+            let (t, s) = ends_meet(&rail, &leg(&cut, from), 2.5e-5, 1e-12).unwrap();
+            assert!(
+                (t - x).abs() <= 1e-15 && s.abs() <= 1e-15,
+                "{sign}: {t} {s}"
+            );
+        }
+        let plane = Surface::Plane(scx_surface::Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        ));
+        let span = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let rail = |curve: Curve, closed_form: bool, bound: Option<f64>| FaceRail {
+            face: scx_brep::FaceId::from_raw(0),
+            curve,
+            over: span(-1e-5, 1e-5),
+            on_blend: rail_blend.clone(),
+            on_support: Curve2::Line(
+                Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.8, 0.0)).unwrap(),
+            ),
+            closed_form,
+            bound,
+            pole: false,
+        };
+        let lift = |r: &FaceRail, over: Extent1d| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            lift_over(
+                r,
+                over,
+                &plane,
+                (Resolution::DEFAULT, 5e-6),
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+        };
+        let leaning = rail(rail_curve.clone(), false, Some(6e-6));
+        assert!(matches!(lift(&leaning, span(-1e-5, x)), Lift::Unproved));
+        assert!(matches!(lift(&leaning, span(-x, 1e-5)), Lift::Unproved));
+        assert!(matches!(lift(&leaning, span(-1e-5, 5e-6)), Lift::Kept));
+        let exact = rail(rail_curve.clone(), true, None);
+        assert!(matches!(lift(&exact, span(-1e-5, x)), Lift::Kept));
+        // 2e-6 above its support all along: dropped again over the grown span, its gap
+        let level = Curve::Line(Line::new(Point3::new(0.0, 0.0, 2e-6), Vec3::X).unwrap());
+        let level = rail(level, false, Some(2e-6));
+        let Lift::Dropped(pc, bound) = lift(&level, span(-1e-5, x)) else {
+            panic!("the level rail drops within reach");
+        };
+        assert!((2e-6..=7e-6).contains(&bound), "{bound}");
+        assert!(pc.domain().holds(x));
     }
 
     /// t2's probe 3 (review 1220zzJO Q3): a clamped quadratic over `[0, 1]` with x controls
