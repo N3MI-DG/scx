@@ -596,6 +596,7 @@ mod corner;
 mod cusp;
 mod fan;
 mod narrow;
+mod ruling;
 mod side;
 mod wedge;
 
@@ -1757,6 +1758,9 @@ fn pair<'n, 'b: 'n>(
     // within the allowance of that face's boundary, so no crossing.
     let accs_mm = accs.map(|acc| acc.length().mm());
     let faces = [a, b];
+    if ruling::near_trim(a, b, &shared, allowed, budget).is_some() {
+        return Ok(());
+    }
     let fits = |k: usize, strip, room| {
         let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
             return false;
