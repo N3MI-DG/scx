@@ -145,3 +145,43 @@ fn a_drafted_rectangle_along_x_is_the_frustum_of_a_pyramid() {
             .is_none()
     );
 }
+
+/// The waist (PF5990), the stadium without its discs: bounded by the lines and by both
+/// circles' arcs from outside, those arcs clockwise. Undrafted it is the `2 R L - pi R^2`
+/// prism; drafted, the arcs' walls lean away from the circles' centres.
+#[test]
+fn the_waist_is_the_stadium_without_its_discs() {
+    let script = r#"
+        describe("block", "the waist undrafted");
+        let f = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let w = tapered(f, waist([0.0, 0.0], [30.0, 0.0], 10.0), 4.0, 0.0);
+        expect(w, #{ check: "clean", faces: 6 });
+        show(w);
+    "#;
+    let m = sample(script, &Point::new());
+    volume_near(&m, (2.0 * 10.0 * 30.0 - PI * 100.0) * 4.0);
+    let w = Profile::Waist {
+        ends: [[0.0, 0.0], [30.0, 0.0]],
+        radius: 10.0,
+        offset: 0.0,
+    };
+    let pieces = w.pieces().unwrap();
+    for p in &pieces {
+        if let &Piece::Arc {
+            from,
+            to,
+            clockwise,
+            ..
+        } = p
+        {
+            assert!(clockwise && to < from && to >= from - 2.0 * PI, "{p:?}");
+        }
+    }
+    // circles that touch leave no waist
+    let touching = Profile::Waist {
+        ends: [[0.0, 0.0], [20.0, 0.0]],
+        radius: 10.0,
+        offset: 0.0,
+    };
+    assert!(touching.pieces().is_none());
+}

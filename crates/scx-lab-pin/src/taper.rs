@@ -35,8 +35,25 @@ fn curves(profile: &Profile) -> Option<Vec<Curve>> {
                     radius,
                     from,
                     to,
+                    clockwise: false,
                     ..
                 } => arc(centre, radius, from, to),
+                // clockwise: the same arc about -z, its angles negated
+                Piece::Arc {
+                    centre,
+                    radius,
+                    from,
+                    to,
+                    clockwise: true,
+                    ..
+                } => Curve::Arc {
+                    center: p3(centre),
+                    axis: [0.0, 0.0, -1.0],
+                    reference: [1.0, 0.0, 0.0],
+                    radius,
+                    start: -from,
+                    end: -to,
+                },
                 Piece::Circle { centre, radius } => {
                     arc(centre, radius, 0.0, 2.0 * core::f64::consts::PI)
                 }

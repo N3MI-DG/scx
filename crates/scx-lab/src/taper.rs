@@ -4,7 +4,8 @@
 //! extrude with a taper builds it.
 //!
 //! A script makes a profile with `disc(centre, r)`, `stadium(a, b, r)` /
-//! `stadium(a, b, r, offset)` (centres `[x, y]` in the frame's plane) or `polygon([[x, y],
+//! `stadium(a, b, r, offset)`, `waist(a, b, r[, offset])` (the stadium without its discs,
+//! PF5990) (centres `[x, y]` in the frame's plane) or `polygon([[x, y],
 //! ...])` (a rectangle or any simple polygon, either sense) and extrudes it with
 //! `tapered(frame, profile, height, draft)`: `draft` degrees, positive narrowing the section
 //! upward (both kernels sign it so; SolidCraft's taper field writes the same narrowing as a
@@ -60,6 +61,18 @@ pub enum Profile {
         /// How far the right-hand line's start lies off the tangent point, along the line.
         offset: f64,
     },
+    /// The region between the circles of a [`Profile::Stadium`] and its two lines, without
+    /// the discs: bounded by the lines and by each circle's arc from outside, the middle
+    /// region of SolidCraft's stadium sketch taken as a profile of its own (PF5990). Its arcs
+    /// are concave, so a positive draft leans their walls away from the circles' centres.
+    Waist {
+        /// The two centres.
+        ends: [[f64; 2]; 2],
+        /// The circles' radius.
+        radius: f64,
+        /// How far the right-hand line's start lies off the tangent point, along the line.
+        offset: f64,
+    },
     /// The polygon through `corners` in order (either sense), closed back to the first: a
     /// rectangle's four corners, any simple polygon's.
     Polygon(Vec<[f64; 2]>),
@@ -75,8 +88,9 @@ pub enum Piece {
         /// Its end.
         end: [f64; 2],
     },
-    /// A counter-clockwise arc of a circle from `start` to `end`, at angles `from` and `to`
-    /// (radians from the x axis, `from < to <= from + 2 pi`).
+    /// An arc of a circle from `start` to `end`, at angles `from` and `to` (radians from the
+    /// x axis): counter-clockwise with `from < to <= from + 2 pi`, or clockwise (an arc
+    /// bounding the region from outside) with `from - 2 pi <= to < from`.
     Arc {
         /// The circle's centre.
         centre: [f64; 2],
@@ -90,6 +104,8 @@ pub enum Piece {
         from: f64,
         /// The end angle.
         to: f64,
+        /// Whether the arc runs clockwise.
+        clockwise: bool,
     },
     /// A whole counter-clockwise circle, its seam at angle 0.
     Circle {
@@ -154,13 +170,23 @@ impl Profile {
             &Self::Disc { centre, radius } => {
                 (radius > 0.0).then(|| vec![Piece::Circle { centre, radius }])
             }
-            &Self::Stadium {
+            &(Self::Stadium {
                 ends: [a, b],
                 radius: r,
                 offset,
-            } => {
+            }
+            | Self::Waist {
+                ends: [a, b],
+                radius: r,
+                offset,
+            }) => {
+                let waist = matches!(self, Self::Waist { .. });
                 let len = fmath::hypot(b[0] - a[0], b[1] - a[1]);
                 if !(r > 0.0 && len > 1e-9 * r && (0.0..r).contains(&offset)) {
+                    return None;
+                }
+                // the waist needs the circles apart, else it has no inside
+                if waist && len <= 2.0 * r {
                     return None;
                 }
                 let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
@@ -179,11 +205,16 @@ impl Profile {
                 };
                 let p0 = at(a, offset, across);
                 let (b_right, b_left, a_left) = (at(b, 0.0, -r), at(b, 0.0, r), at(a, 0.0, r));
+                // the stadium's arcs run counter-clockwise round the far sides; the waist's
+                // clockwise round the near sides, the same end points
                 let arc = |c: [f64; 2], start: [f64; 2], end: [f64; 2]| {
                     let from = angle(c, start);
                     let mut to = angle(c, end);
-                    if to <= from {
-                        to += 2.0 * core::f64::consts::PI;
+                    let turn = 2.0 * core::f64::consts::PI;
+                    if waist && to >= from {
+                        to -= turn;
+                    } else if !waist && to <= from {
+                        to += turn;
                     }
                     Piece::Arc {
                         centre: c,
@@ -192,6 +223,7 @@ impl Profile {
                         end,
                         from,
                         to,
+                        clockwise: waist,
                     }
                 };
                 Some(vec![
@@ -220,8 +252,21 @@ impl Profile {
                 .map(|piece| match piece {
                     Piece::Line { start, end } => Segment::line(p(start), p(end)),
                     Piece::Arc {
-                        centre, start, end, ..
-                    } => Segment::arc(p(centre), p(start), p(end), Sense::Forward),
+                        centre,
+                        start,
+                        end,
+                        clockwise,
+                        ..
+                    } => Segment::arc(
+                        p(centre),
+                        p(start),
+                        p(end),
+                        if clockwise {
+                            Sense::Reversed
+                        } else {
+                            Sense::Forward
+                        },
+                    ),
                     Piece::Circle { centre, radius } => {
                         Segment::circle(p(centre), radius, Sense::Forward)
                     }
@@ -296,7 +341,7 @@ fn checked(p: Profile, what: &str) -> Fallible<Profile> {
     }
 }
 
-/// Registers the profiles' script functions, `disc` and `stadium` (module docs), and the
+/// Registers the profiles' script functions, `disc`, `stadium`, `waist` and `polygon` (module docs), and the
 /// `Profile` type. `tapered` itself is registered with the other shapes (`script`).
 pub(crate) fn register(e: &mut Engine) {
     e.register_type_with_name::<Profile>("Profile");
@@ -318,21 +363,33 @@ pub(crate) fn register(e: &mut Engine) {
             .collect::<Fallible<Vec<_>>>()?;
         checked(Profile::Polygon(corners), "polygon")
     });
-    let stadium = |a: &Array, b: &Array, r: &Dynamic, offset: f64| -> Fallible<Profile> {
-        let p = Profile::Stadium {
-            ends: [point(a, "stadium end")?, point(b, "stadium end")?],
-            radius: number(r, "stadium radius")?,
-            offset,
+    for name in ["stadium", "waist"] {
+        let make = move |a: &Array, b: &Array, r: &Dynamic, offset: f64| -> Fallible<Profile> {
+            let ends = [point(a, "stadium end")?, point(b, "stadium end")?];
+            let radius = number(r, "stadium radius")?;
+            let p = if name == "waist" {
+                Profile::Waist {
+                    ends,
+                    radius,
+                    offset,
+                }
+            } else {
+                Profile::Stadium {
+                    ends,
+                    radius,
+                    offset,
+                }
+            };
+            checked(p, name)
         };
-        checked(p, "stadium")
-    };
-    e.register_fn("stadium", move |a: Array, b: Array, r: Dynamic| {
-        stadium(&a, &b, &r, 0.0)
-    });
-    e.register_fn(
-        "stadium",
-        move |a: Array, b: Array, r: Dynamic, offset: Dynamic| {
-            stadium(&a, &b, &r, number(&offset, "stadium offset")?)
-        },
-    );
+        e.register_fn(name, move |a: Array, b: Array, r: Dynamic| {
+            make(&a, &b, &r, 0.0)
+        });
+        e.register_fn(
+            name,
+            move |a: Array, b: Array, r: Dynamic, offset: Dynamic| {
+                make(&a, &b, &r, number(&offset, "stadium offset")?)
+            },
+        );
+    }
 }

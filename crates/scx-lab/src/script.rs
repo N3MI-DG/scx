@@ -14,13 +14,16 @@
 //! - `frame(origin, z)` and `frame(origin, z, x)`, each an array of three numbers;
 //! - `cylinder(frame, radius, height)`, `sphere(frame, radius)` (poles on the frame's z, seam
 //!   through its x), `box(frame, sx, sy, sz)`;
-//! - `union(a, b)`, `subtract(a, b)`, `intersect(a, b)`;
+//! - `union(a, b)`, `subtract(a, b)`, `intersect(a, b)`, `imprint(a, b)` (`b`'s sections cut into
+//!   `a`'s faces, nothing added or removed);
 //! - `between(a, b)`: the edges between faces descended from `a` and faces descended from
 //!   `b`, chosen by origin when the blend runs, never by index;
 //! - `in_plane(a, point, normal)`: the edges of the plane faces descended from `a` that lie
 //!   in the plane through `point` square to `normal` (PF5895: a box's top edges);
-//! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`
-//!   or `in_plane`;
+//! - `meeting(a, point_a, normal_a, point_b, normal_b)`: the edges between a plane face of
+//!   `a`'s descendants in plane `a` and one in plane `b` (PF5990: one wall's top edge);
+//! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`,
+//!   `in_plane` or `meeting`;
 //! - `expect(shape, #{check: "clean", faces, edges, vertices})`, `show(shape)`;
 //! - `sweep(name, #{param: [values]})`, `steps(lo, hi, n)`, `gate(#{param: value})`;
 //! - `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sqrt`, `hypot`, `sin_deg`,
@@ -55,7 +58,7 @@ pub const MAX_SWEEP_POINTS: usize = 1 << 16;
 #[derive(Debug, Clone, Copy)]
 struct Shape(usize);
 
-/// The edges a blend takes, as a script holds them (`between`, `in_plane`).
+/// The edges a blend takes, as a script holds them (`between`, `in_plane`, `meeting`).
 #[derive(Debug, Clone, Copy)]
 struct Joint(Edges);
 
@@ -432,6 +435,7 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         ("union", Op::Union),
         ("subtract", Op::Subtract),
         ("intersect", Op::Intersect),
+        ("imprint", Op::Imprint),
     ] {
         let s = Rc::clone(state);
         e.register_fn(name, move |a: Shape, b: Shape| -> Fallible<Shape> {
@@ -455,6 +459,22 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
                 of: of.0,
                 point,
                 normal,
+            }))
+        },
+    );
+    e.register_fn(
+        "meeting",
+        |of: Shape, pa: Array, na: Array, pb: Array, nb: Array| -> Fallible<Joint> {
+            let plane = |p: &Array, n: &Array| -> Fallible<([f64; 3], [f64; 3])> {
+                let n = vec3(n, "meeting normal")?;
+                if n.iter().all(|c| *c == 0.0) {
+                    return fail("meeting: a normal is zero".to_string());
+                }
+                Ok((vec3(p, "meeting point")?, n))
+            };
+            Ok(Joint(Edges::Meeting {
+                of: of.0,
+                planes: [plane(&pa, &na)?, plane(&pb, &nb)?],
             }))
         },
     );

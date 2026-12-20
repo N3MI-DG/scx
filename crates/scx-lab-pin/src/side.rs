@@ -453,12 +453,22 @@ fn build(
         Some(Node::Sphere { at, radius }) => primitive(i, at, || make_sphere([0.0; 3], *radius)),
         Some(Node::Block { at, size }) => primitive(i, at, || make_box([0.0; 3], *size)),
         Some(Node::Tapered(t)) => primitive(i, &t.at, || crate::taper::make(t)),
+        Some(Node::Boolean {
+            op: Op::Imprint,
+            a,
+            b,
+        }) => {
+            let (a, b) = (get(*a)?, get(*b)?);
+            ops::boolean::imprint(a, b)
+                .map(|(body, _)| body)
+                .map_err(|e| pin_error(i, &e))
+        }
         Some(Node::Boolean { op, a, b }) => {
             let (a, b) = (get(*a)?, get(*b)?);
             let op = match op {
                 Op::Union => BooleanOp::Union,
                 Op::Subtract => BooleanOp::Subtract,
-                Op::Intersect => BooleanOp::Intersect,
+                Op::Intersect | Op::Imprint => BooleanOp::Intersect,
             };
             ops::boolean::boolean(a, b, op)
                 .map_err(|e| pin_error(i, &e))?
@@ -487,6 +497,16 @@ fn build(
                 ),
                 Edges::InPlane { of, point, normal } => {
                     in_plane(&m, &record, &order, &case.primitives(of), point, normal)
+                }
+                Edges::Meeting {
+                    of,
+                    planes: [(pa, na), (pb, nb)],
+                } => {
+                    let of = case.primitives(of);
+                    in_plane(&m, &record, &order, &of, pb, nb).and_then(|b| {
+                        in_plane(&m, &record, &order, &of, pa, na)
+                            .map(|a| a.into_iter().filter(|e| b.contains(e)).collect())
+                    })
                 }
             }
             .map_err(|e| pin_error(i, &e))?;

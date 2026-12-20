@@ -6,11 +6,14 @@ point design
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
   param size 1.0
+  param split none
   pin {"area":3929.0608690051695,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568704976571}
   expect match
 
@@ -19,11 +22,14 @@ point flush
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 0.0
   param size 1.0
+  param split none
   pin {"area":2928.6793867743763,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":8612.288449276672}
   expect match
 
@@ -32,11 +38,14 @@ point tall
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 20.0
   param size 1.0
+  param split none
   pin {"area":4828.699530182949,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":17197.806683123796}
   expect match
 
@@ -45,11 +54,14 @@ point design_offset
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 7.461253125413648e-5
   param rise 10.0
   param size 1.0
+  param split none
   pin {"area":3929.0608695083693,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":13358.568704934818}
   expect match
 
@@ -58,11 +70,14 @@ point offset_1e_6
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 1e-6
   param rise 10.0
   param size 1.0
+  param split none
   pin {"area":3929.0608630734637,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568704976562}
   expect match
 
@@ -72,11 +87,14 @@ point offset_1e_5
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 1e-5
   param rise 10.0
   param size 1.0
+  param split none
   pin {"area":3929.0608690050854,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568704975822}
   expect known
   scx {"area":null,"kind":"defect","name":"SeamMissing","node":0,"outcome":"SeamMissing","rank":0,"volume":null}
@@ -87,11 +105,14 @@ point offset_1e_3
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.001
   param rise 10.0
   param size 1.0
+  param split none
   pin {"area":3929.060867493699,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568697476649}
   expect known
   scx {"area":null,"kind":"defect","name":"SeamMissing","node":0,"outcome":"SeamMissing","rank":0,"volume":null}
@@ -101,11 +122,14 @@ point above
   mode sample
   param blend none
   param cones above
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
   param size 1.0
+  param split none
   pin {"area":3929.0608690054996,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568704980547}
   expect match
 
@@ -114,11 +138,14 @@ point round
   mode sample
   param blend round
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
   param size 1.0
+  param split none
   pin {"area":3896.8645611036313,"edges":36,"faces":17,"outcome":"valid","rank":4,"vertices":21,"volume":13356.633237920096}
   expect match
 
@@ -127,11 +154,14 @@ point chamfer
   mode sample
   param blend chamfer
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
   param size 1.0
+  param split none
   pin {"area":3885.74804082008,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":13351.368511981109}
   expect match
 
@@ -140,10 +170,79 @@ point round_flush
   mode sample
   param blend round
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 0.0
   param size 1.0
+  param split none
   pin {"area":2887.3161547229142,"edges":25,"faces":12,"outcome":"valid","rank":4,"vertices":15,"volume":8592.008161965026}
+  expect match
+
+point design_fillet1
+  note PF5990: the source design whole, Fillet1 r 3 on the y=-R wall's top edge. Both kernels 9 faces at SolidCraft's pin volume 13320.657255; SolidCraft's own body has 11 faces.
+  mode sample
+  param blend none
+  param cones through
+  param construction merged
+  param draft 5.0
+  param fillet1 on
+  param nurbs off
+  param offset 7.461253125413648e-5
+  param rise 10.0
+  param size 1.0
+  param split none
+  pin {"area":3905.7387633470353,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":13320.657255457549}
+  expect match
+
+point fillet1_exact
+  note Fillet1 with exact tangent lines: both kernels 9 faces, the same volume.
+  mode sample
+  param blend none
+  param cones through
+  param construction merged
+  param draft 5.0
+  param fillet1 on
+  param nurbs off
+  param offset 0.0
+  param rise 10.0
+  param size 1.0
+  param split none
+  pin {"area":3905.7387718380937,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":13320.657255497279}
+  expect match
+
+point pieces
+  note PF5990: Extrude2's three profiles tapered each on its own (the waist's arcs bound it from outside, so their walls lean away from the cones). Closed form 12920.64 (offset 0). scx's taper of the waist's cusp corners makes crossing faces (invalid, 12808.86); the pin refuses (DraftCornerRefused). SolidCraft merges the profiles (13358.568705, 8 faces), so the design is construction merged.
+  row PF5990
+  mode sample
+  param blend none
+  param cones through
+  param construction pieces
+  param draft 5.0
+  param fillet1 none
+  param nurbs off
+  param offset 7.461253125413648e-5
+  param rise 10.0
+  param size 1.0
+  param split none
+  pin {"area":null,"kind":"pin","name":"DraftCornerRefused","node":0,"outcome":"DraftCornerRefused","rank":0,"volume":null}
+  expect known
+  scx {"area":5080.556582799961,"edges":26,"faces":12,"outcome":"invalid","rank":1,"vertices":16,"volume":12808.861219740184}
+
+point split_fillet1
+  note PF5990: each cone cut along its generators from the fillet's end vertex up (as SolidCraft's join leaves it), then Fillet1. Both kernels: the round adds one face, no end patches, 13320.657255; SolidCraft's build has a spline patch at each end (docs/12 fillet-end-patches-over-a-split-cone).
+  mode sample
+  param blend none
+  param cones through
+  param construction merged
+  param draft 5.0
+  param fillet1 on
+  param nurbs off
+  param offset 0.0
+  param rise 10.0
+  param size 1.0
+  param split cones
+  pin {"area":3905.7387718381187,"edges":32,"faces":15,"outcome":"valid","rank":4,"vertices":19,"volume":13320.657255497279}
   expect match

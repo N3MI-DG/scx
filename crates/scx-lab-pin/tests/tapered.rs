@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! `tapered_stadium` (PF5979) built on scx and on the pin side by side: the lab's tapered
 //! extrusion maps onto the pin's drafted `extrude`, and both kernels build the design with
-//! no sliver; flush bosses the pin splits a cone wall. Recorded on the pin 64e7045992 (12-20).
+//! no sliver; flush bosses the pin splits a cone wall; the design's Fillet1 (PF5990) both
+//! kernels build at SolidCraft's volume. Recorded on the pin 64e7045992 (12-20).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -88,4 +89,60 @@ fn a_drafted_rectangle_agrees_on_both_kernels() {
     let want = 24.0 - t * 7.0 * 4.0 + 4.0 * t * t * 8.0 / 3.0;
     let v = s.pin.volume.clone().unwrap().unwrap();
     assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
+}
+
+/// The source design (PF5990): the line 7.46e-5 off the tangent point and Fillet1, r 3 on the
+/// y = -R wall's top edge. Both kernels build 9 faces at the volume SolidCraft's pin gives the
+/// whole design, 13320.657255 (its 6 decimals); SolidCraft's own body has 11 faces.
+#[test]
+fn the_designs_fillet1_has_solidcrafts_volume_on_both_kernels() {
+    let s = case(&[
+        ("rise", Value::Num(10.0)),
+        ("offset", Value::Num(7.461_253_125_413_648e-5)),
+        ("fillet1", Value::Text("on".into())),
+    ]);
+    assert_eq!(s.scx.modes[0].counts.map(|c| c[0]), Some(9));
+    assert_eq!(s.pin.counts.map(|c| c[0]), Some(9));
+    for v in [
+        s.scx.modes[0].volume.unwrap().0,
+        s.pin.volume.clone().unwrap().unwrap(),
+    ] {
+        assert!((v - 13_320.657_255).abs() <= 1e-6, "{v}");
+    }
+}
+
+/// Fillet1 on the input SolidCraft gives it (PF5990): each cone cut in two along its
+/// generators from the fillet's end vertex up (`split = cones`, an imprint). On both kernels
+/// the round adds exactly one face (no end patches on the cones), at the same volume as
+/// on the unsplit body.
+#[test]
+fn fillet1_on_split_cones_adds_one_face_on_both_kernels() {
+    let split = case(&[
+        ("rise", Value::Num(10.0)),
+        ("split", Value::Text("cones".into())),
+    ]);
+    let filleted = case(&[
+        ("rise", Value::Num(10.0)),
+        ("split", Value::Text("cones".into())),
+        ("fillet1", Value::Text("on".into())),
+    ]);
+    let faces = |s: &SideBySide| {
+        (
+            s.scx.modes[0].counts.map(|c| c[0]),
+            s.pin.counts.map(|c| c[0]),
+        )
+    };
+    let (scx, pin) = faces(&split);
+    assert_eq!(
+        faces(&filleted),
+        (scx.map(|n| n + 1), pin.map(|n| n + 1)),
+        "{}",
+        filleted.json(false).line()
+    );
+    for v in [
+        filleted.scx.modes[0].volume.unwrap().0,
+        filleted.pin.volume.clone().unwrap().unwrap(),
+    ] {
+        assert!((v - 13_320.657_255).abs() <= 1e-6, "{v}");
+    }
 }
