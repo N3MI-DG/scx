@@ -181,9 +181,24 @@ pub(crate) fn loops_cross(body: &Brep, f: FaceId) -> bool {
     })
 }
 
-/// [`loops_cross`] for a face of a draft.
-pub(crate) fn draft_loops_cross(face: Face<'_, Drafting<'_>>, res: Resolution) -> bool {
-    face.loops().len() >= 2 && draft_plane_loops(face).is_some_and(|l| segments_cross(l, res))
+/// Whether plane face `face` of a draft has loops that bound no region of its plane between
+/// them: they cross one another (as [`loops_cross`] reads them), or a hole lies outside the outer loop
+/// or inside another hole, as where an offset moves a face's outer loop in past its hole (a
+/// ring's top whose two walls have crossed, row PF6018). Such a face is the offset's
+/// temporary, which its caller's gate reads and refuses or resolves: it encloses nothing to
+/// orient.
+pub(crate) fn draft_loops_bound_nothing(face: Face<'_, Drafting<'_>>, res: Resolution) -> bool {
+    face.loops().len() >= 2
+        && draft_plane_loops(face).is_some_and(|loops| {
+            let mut rest = loops.clone();
+            let outer = rest.remove(0);
+            match Region::new(outer, rest, res) {
+                Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => true,
+                Err(PlanarError::Touching { a, b }) if a.in_loop != b.in_loop => true,
+                Err(_) => segments_cross(loops, res),
+                Ok(_) => false,
+            }
+        })
 }
 
 /// Whether two edges of curved face `face`'s first loop cross, in a draft (the pin's

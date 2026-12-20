@@ -1655,7 +1655,9 @@ fn replace_core(
         .heal(&protected, cx.doc)
         .map_err(LocalDefect::Absent)?;
     // For an offset ([`replace_faces_crossing`]), a plane face whose loops cross (an inner
-    // loop's wall moved past the outer loop's) makes the body the pin's offset temporary: it
+    // loop's wall moved past the outer loop's), or whose hole the outer loop has passed whole
+    // (a ring's top whose two walls crossed, row PF6018), makes the body the pin's offset
+    // temporary: it
     // passes through itself, so the side its shells enclose is not defined, and the caller
     // resolves its crossing loops (`crate::resolve_crossing_loops`, whose edit is finished
     // whole and oriented) or refuses them by its check of the loops. Its orientation is not
@@ -1665,7 +1667,7 @@ fn replace_core(
         && faces.iter().any(|&f| {
             draft
                 .face(f)
-                .is_some_and(|face| crate::crossing::draft_loops_cross(face, res))
+                .is_some_and(|face| crate::crossing::draft_loops_bound_nothing(face, res))
         });
     let finished = if crossing {
         draft.finish_unoriented(cx.doc)

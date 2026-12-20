@@ -5194,3 +5194,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: refuses the NURBS twin at three of the five (rows PF6003, PF6004, PF6006), so it shows no move there; at post_cross_cut_seam it moves as the pin does (row PF6008, the setbacks above). At groove_tip_in_sphere chamfer_both and chamfer_one both kernels move by the same -0.0725 (row PF6008, not this entry), where t2 measured scx's nurbs-on setbacks at 0.3057 and 0.3148 against the 0.3 asked: the on side is wrong there.
 - Row: none for the pin (the twins record it as `twin pin pin-chamfer-volume-changes-over-nurbs DIMS right=SIDE`: analytic at post_cross_cut_seam chamfer_1_seam_180, by the setbacks above; undecided elsewhere). Evidence: `scx-lab-pin points twins` over the five cases; coord pictures `PF5997/<case>.png` (off and on, both kernels, faces coloured by kind).
 - Seen: pin 64e7045992.
+
+### `slanted-tube-shell-edge-vanishes`
+
+**solidcore refuses an inward shell of a tube whose open top is cut at 45 degrees, at every wall (`EdgeVanishes`), where the cavity is the annulus under the top's plane and scx builds it to the closed form.**
+- Input (plain values, scx-offset `tests/shell_walls_cross.rs` `slanted`): the tube of radii 8 and 12 standing on `z = 0`, its top cut by the plane through `(0, 0, 10)` with normal `(sin 45, 0, cos 45)` (the plane dips under `z = 0` beside the axis at `x < -10`), shelled inward with the top open, `Join::Extend`, walls 1 and 1.9.
+- Truth: the cavity is the annulus `8 + t .. 12 - t` from `z = t` up to the top's plane, the integral of `max(0, 10 - t + x)` over it, in closed form from the disc segment's area and moment: 1144.845035 at 1, 104.943052 at 1.9 (body 2527.787219).
+- solidcore (pin 040be9a512, every upstream fix on, `solidcore_ops::shell` probe): refused `OffsetRefused { why: EdgeVanishes }` at 1.9, 2 + 1e-5 and 2.1; at 30 degrees it builds 1.9 to the truth.
+- scx (PF6018): the truth at 1 and 1.9, Full clean, past 2 mm refused (`NoSolid`), as at 30 degrees.
+- Row: none for the pin (scx right where it builds). Evidence: `shell_walls_cross::a_tube_with_a_slanted_open_top_builds_and_its_crossing_is_refused`.
+- Seen: pin 040be9a512.

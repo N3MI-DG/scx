@@ -189,6 +189,7 @@ mod shell_tight_corner;
 mod shell_turned_cup_open_top;
 mod shell_turning_crease;
 mod shell_under_g2_corner;
+mod shell_walls_cross;
 mod slab_under_pole;
 mod slant_cut_round;
 mod split_pocket;
