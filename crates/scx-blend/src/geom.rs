@@ -2850,10 +2850,10 @@ enum Lift {
     /// The lift and its bound stand: the span lies within the one they were proved over, or
     /// the rail is a pole (its curve and pcurves constant).
     Kept,
-    /// The rail lifted again over the new span: the pcurve, its bound, and whether it is
-    /// [`pcurve_of`]'s closed form over that span (bound zero, as the rail's producers
-    /// record it) or else a projection with its certified gap, at least the old bound (the
-    /// drop may reach `max(old, tol) + tol`, so the new bound can exceed the old).
+    /// The rail lifted again over the new span: the pcurve, its certified bound over that
+    /// span, at least the old bound (the lift may reach `max(old, tol) + tol`, so the new
+    /// bound can exceed the old), and whether the pcurve is [`pcurve_of`]'s closed form
+    /// (else a projection).
     Dropped(Curve2, f64, bool),
     /// The drop is not proved within that reach: the rail keeps its span.
     Unproved,
@@ -2867,9 +2867,11 @@ enum Lift {
 /// short span is a closed form there and not past it. So a span within the old one keeps
 /// the lift, a pole keeps it over any span, and any other growth lifts the rail again over
 /// the whole new span with the resolution and tolerance `ask`, in its producers' order: a
-/// closed form's rail by [`pcurve_of`] over the new span, and where that does not hold
-/// (or the rail was not a closed form) by projection ([`projected`], as a piece's rail is
-/// in row PF5338 s4d). Where neither is proved the lift is [`Lift::Unproved`].
+/// closed form's rail by [`pcurve_of`] over the new span, its gap certified over that span
+/// ([`within`], with the live budget: the closed form is read from samples, and a knot span
+/// the samples miss can leave its support between them), and where that does not hold (or
+/// the rail was not a closed form) by projection ([`projected`], as a piece's rail is in
+/// row PF5338 s4d). Where neither is proved the lift is [`Lift::Unproved`].
 ///
 /// # Errors
 ///
@@ -2885,17 +2887,36 @@ fn lift_over(
     if rail.pole || span_within(over, rail.over) {
         return Ok(Lift::Kept);
     }
+    let old = rail.bound.unwrap_or(0.0);
+    let reach = old.max(tol) + tol;
+    // a closed form is read from samples (pcurve_of's own check): a candidate only, its gap
+    // certified over the whole new span before it stands (t2 review 1220zzKP: a knot span
+    // past the old trim rising 10.5e-6 between the samples read exact), asked first at the
+    // search's own resolution at the span's ends (`Aim::finest`'s width, as row PF3159's
+    // corner records): a closed form that lies on its support records about that, not the
+    // tolerance (asked against the tolerance first, a rounded extruded cubic's rails
+    // recorded 5e-6 and its tight box grew by it)
     if rail.closed_form
         && let Ok(pc) = pcurve_of(&rail.curve, support, over, res)
     {
-        return Ok(Lift::Dropped(pc, 0.0, true));
+        let ends = [over.min(), over.max()].map(|t| zero_at(rail.curve.point(t)));
+        let first = (4.0 * ends[0].max(ends[1])).min(tol);
+        match within(
+            support,
+            &pc,
+            &rail.curve,
+            over,
+            &[first, tol, reach],
+            budget,
+            stop,
+        ) {
+            Ok((_, gap)) => return Ok(Lift::Dropped(pc, gap.max(old), true)),
+            Err(Off::Gap(_)) => {}
+            Err(Off::Exhausted(e)) => return Err(GeomError::Exhausted(e)),
+            Err(Off::Stopped) => return Err(GeomError::Stopped),
+        }
     }
-    let old = rail.bound.unwrap_or(0.0);
-    let ask = Projected {
-        res,
-        tol,
-        reach: old.max(tol) + tol,
-    };
+    let ask = Projected { res, tol, reach };
     match projected(&rail.curve, support, over, ask, budget, stop) {
         Ok((pc, gap)) => Ok(Lift::Dropped(pc, gap.max(old), false)),
         Err(Off::Gap(_)) => Ok(Lift::Unproved),
@@ -12559,7 +12580,7 @@ mod tests {
         let Lift::Dropped(pc, bound, true) = lift(&flat, span(-1e-5, x)) else {
             panic!("a line in the plane is a closed form over the grown span");
         };
-        assert!(bound <= 0.0 && pc.domain().holds(x));
+        assert!(bound <= 1e-9 && pc.domain().holds(x));
         // 2e-6 above its support all along: dropped again over the grown span, its gap
         let level = Curve::Line(Line::new(Point3::new(0.0, 0.0, 2e-6), Vec3::X).unwrap());
         let level = rail(level, false, Some(2e-6));
@@ -12568,6 +12589,77 @@ mod tests {
         };
         assert!((2e-6..=7e-6).contains(&bound), "{bound}");
         assert!(pc.domain().holds(x));
+    }
+
+    /// t2's knot-span probe (review 1220zzKP): a degree-4 rail on the plane z = 0 over
+    /// `[-0.1, 0]`, flat there and read a closed form by the producer's [`pcurve_of`], whose
+    /// knot span past it, `[0, L]`, `L = 12e-6`, rises off the plane by its z controls
+    /// (0, 28, 0, 0) e-6, 10.5e-6 at `L / 2`. The cut `(L, s, 0)` meets it at `t = L` within
+    /// reach. Over the grown span `pcurve_of` still reads a closed form (its samples fall on
+    /// the flat span or at `L`), but its gap is not certified within the lift's reach, nor
+    /// is a projection's: the rail keeps its end.
+    #[test]
+    fn a_closed_form_grown_over_a_span_its_samples_miss_is_not_taken() {
+        let l = 12e-6;
+        let knots = [vec![-0.1; 5], vec![0.0; 4], vec![l; 5]].concat();
+        let mut points: Vec<[f64; 3]> = [-0.1, -0.075, -0.05, -0.025, 0.0]
+            .into_iter()
+            .map(|x| [x, 0.0, 0.0])
+            .collect();
+        points.extend([
+            [3e-6, 0.0, 0.0],
+            [6e-6, 0.0, 28e-6],
+            [9e-6, 0.0, 0.0],
+            [l, 0.0, 0.0],
+        ]);
+        let curve = Curve::Nurbs(std::sync::Arc::new(
+            NurbsCurve::new(KnotVector::new(4, knots).unwrap(), points, None).unwrap(),
+        ));
+        // the blend chart is the row extruded along y: the rail reads (t, 0), the cut (L, s)
+        let on_blend =
+            Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let cut = (
+            Curve::Line(Line::new(Point3::new(l, 0.0, 0.0), Vec3::Y).unwrap()),
+            Curve2::Line(Line2::new(Point2::new(l, 0.0), Vec2::new(0.0, 1.0)).unwrap()),
+        );
+        for from in [1e-6, -1e-6] {
+            let rail = Leg {
+                curve: &curve,
+                on_blend: &on_blend,
+                lifts: &[],
+                from: 0.0,
+            };
+            let (t, s) = ends_meet(&rail, &leg(&cut, from), 3e-5, 1e-12).unwrap();
+            assert!((t - l).abs() <= 1e-15 && s.abs() <= 1e-15, "{t} {s}");
+        }
+        let plane = Surface::Plane(scx_surface::Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        ));
+        let span = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let old = span(-0.1, 0.0);
+        let rail = FaceRail {
+            face: scx_brep::FaceId::from_raw(0),
+            curve: curve.clone(),
+            over: old,
+            on_blend,
+            on_support: pcurve_of(&curve, &plane, old, Resolution::DEFAULT).unwrap(),
+            closed_form: true,
+            bound: Some(0.0),
+            pole: false,
+        };
+        let grown = span(-0.1, l);
+        // the candidate the samples read exact over the grown span
+        assert!(pcurve_of(&curve, &plane, grown, Resolution::DEFAULT).is_ok());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let got = lift_over(
+            &rail,
+            grown,
+            &plane,
+            (Resolution::DEFAULT, 5e-6),
+            &mut budget,
+            &stop,
+        );
+        assert!(matches!(got, Ok(Lift::Unproved)), "{got:?}");
     }
 
     /// t2's probe 3 (review 1220zzJO Q3): a clamped quadratic over `[0, 1]` with x controls
