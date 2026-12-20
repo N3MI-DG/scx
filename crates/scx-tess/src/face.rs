@@ -308,7 +308,7 @@ pub(crate) fn plan_run(
     uv: Capture,
     quality: Quality,
     proofs: Proofs,
-    cache: Option<&mut crate::DisplayCache>,
+    mut cache: Option<&mut crate::DisplayCache>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
@@ -348,6 +348,7 @@ pub(crate) fn plan_run(
         stations,
         Some(&mut stats.unsampled_edges),
         proofs,
+        cache.as_deref_mut(),
         budget,
         stop,
     )?;
