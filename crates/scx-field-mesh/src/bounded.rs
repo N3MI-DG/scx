@@ -1,7 +1,8 @@
 // Written for solidcorex.
 //! Coverage evidence tied to a single extraction.
-use super::{Aabb, Error, Field, Mesh, MeshError, Settings, extract, sub};
+use super::{Aabb, Error, Field, Mesh, MeshError, Settings, Work, extract, sub};
 use scx_field::Metric;
+use scx_num::budget::{Budget, Stop};
 
 /// Immutable preview with conditional distance bounds in millimetres.
 /// These describe the field at extraction time, independent of later edits.
@@ -48,17 +49,37 @@ pub fn mesh_with_bounds(
     domain: Aabb,
     settings: Settings,
 ) -> Result<BoundedMesh, MeshError> {
+    coverage(field, domain, settings, &mut Work::Legacy)
+}
+
+/// As [`mesh_with_bounds`], sharing one budget and stop flag across
+/// extraction, the manifold audit and the directed distance bounds.
+pub fn mesh_with_bounds_and_budget(
+    field: &dyn Field,
+    domain: Aabb,
+    settings: Settings,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BoundedMesh, MeshError> {
+    coverage(field, domain, settings, &mut Work::Shared(budget, stop))
+}
+
+fn coverage(
+    field: &dyn Field,
+    domain: Aabb,
+    settings: Settings,
+    work: &mut Work,
+) -> Result<BoundedMesh, MeshError> {
+    work.poll()?;
     if field.metric() != Metric::SignedDistance {
         return Err(MeshError::Field(Error::Unsupported));
     }
-    let (mesh, reverse) = extract(field, domain, settings, true, 0)?;
+    let (mesh, reverse) = extract(field, domain, settings, true, 0, work)?;
     // The link audit requires a nonempty triangle fan at *every* vertex.
     // With no unresolved leaves, every unpruned leaf contributed one such
     // vertex inside its own box. Any zero there is within one leaf diagonal.
-    if !mesh.is_closed_preview() {
-        return Err(MeshError::Field(Error::Unknown));
-    }
-    let forward = mesh.surface_distance_bound(field)?;
+    mesh.check_closed(work)?;
+    let forward = mesh.distance_bound(field, work)?;
     Ok(BoundedMesh {
         mesh,
         domain,

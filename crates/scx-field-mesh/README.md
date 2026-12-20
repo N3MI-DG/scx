@@ -22,6 +22,24 @@ the maximum distance from any triangle point to the surface by querying
 each triangle's enclosing box. This can overestimate the error and cannot
 bound the reverse distance. General fields are unsupported for this query.
 
+## Shared work limits
+
+Use `mesh_with_budget`, `mesh_refined_with_budget` or
+`mesh_with_bounds_and_budget` with one SCX `Budget` and `Stop` for the
+operation. These APIs call only the field's budget-aware query methods.
+They charge one unit for each visited cell, extra refinement query,
+crossing bisection, fit iteration and assembled edge ring. Providers
+charge their own bounds, samples and gradients to the same counter.
+Two-way coverage also charges one unit per link allocation, triangle
+check, link traversal, traversed arc and triangle distance enclosure.
+
+`Settings::max_cells` and the refinement query cap still limit traversal
+and refinement separately. Reaching the refinement cap leaves uncertain
+cells visible. Exhausting the shared counter aborts the operation with
+`MeshError::Field(Error::Limit)`. Cancellation returns
+`MeshError::Field(Error::Cancelled)`. Neither returns a partial mesh.
+Standalone contact and orientation audits retain their own pair limits.
+
 ## Reproducing the checks
 
 From the workspace root run
