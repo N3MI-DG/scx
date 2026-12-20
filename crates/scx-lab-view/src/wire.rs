@@ -714,7 +714,7 @@ pub fn checked_text(
     scope: Scope,
     r: &ModeReport,
     timing: Option<scx_lab::run::Timing>,
-    body: Option<&str>,
+    body: Option<Result<&str, &str>>,
     key: Option<&crate::pin::ScxKey>,
 ) -> String {
     let mut s = report_text(seq, scope, r);
@@ -730,8 +730,11 @@ pub fn checked_text(
             num(t.build)
         );
     }
-    if let Some(b) = body {
-        _ = writeln!(s, "body\t{}", esc(b));
+    match body {
+        Some(Ok(b)) => _ = writeln!(s, "body\t{}", esc(b)),
+        // a body made whose record did not write: said so, never sent as no body
+        Some(Err(why)) => _ = writeln!(s, "bodylost\t{}", esc(why)),
+        None => {}
     }
     s
 }
@@ -753,7 +756,9 @@ pub fn checked_of(text: &str) -> Option<Checked> {
                 check: num_of(c)?,
             });
         } else if let Some(b) = l.strip_prefix("body\t") {
-            body = Some(unesc(b));
+            body = Some(Ok(unesc(b)));
+        } else if let Some(b) = l.strip_prefix("bodylost\t") {
+            body = Some(Err(unesc(b)));
         } else {
             rest.push_str(l);
             rest.push('\n');
@@ -781,8 +786,9 @@ pub struct Checked {
     pub report: ModeReport,
     /// The measures' and check's seconds (`build` unused).
     pub timing: Option<scx_lab::run::Timing>,
-    /// The shown body's record.
-    pub body: Option<String>,
+    /// The shown body's record, or why a body made has none (its record did not write);
+    /// `None` where no body was made or none is carried.
+    pub body: Option<Result<String, String>>,
     /// The identity of the build the report was made on, as the worker that built it gave it.
     pub key: Option<crate::pin::ScxKey>,
 }

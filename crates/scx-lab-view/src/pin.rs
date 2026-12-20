@@ -438,12 +438,13 @@ impl ScxKey {
 
 /// Whether scx's side `scx` is the build of the case `source` at `point` under `mode` as
 /// asked (t2 1220zzLI): its key, captured where it was built and carried unchanged, is the
-/// asked input's under this viewer's revision, and its report is that mode's Feature report.
-/// Checked before any kernel runs.
+/// asked input's under this viewer's revision, its report is that mode's Feature report, and
+/// a made report carries its body (t2 1221zzMJ). Checked before any kernel runs: in the page
+/// before posting, and again where the comparison runs.
 ///
 /// # Errors
 ///
-/// Which part differs.
+/// Which part differs, or the made body missing.
 pub fn side_fits(source: &str, point: &Point, mode: Mode, scx: &ScxSide) -> Result<(), String> {
     let want = ScxKey::new(source, point, mode);
     let k = &scx.key;
@@ -460,7 +461,15 @@ pub fn side_fits(source: &str, point: &Point, mode: Mode, scx: &ScxSide) -> Resu
     } else if scx.check != scx_lab::run::Scope::Feature {
         "report's scope"
     } else {
-        return Ok(());
+        // a report made carries its body: a body lost on the way is never compared as none
+        // (a kernel refusal, reported without one, still is; t2 1221zzMJ)
+        return match (&scx.body, &scx.report.not_made) {
+            (ScxBody::Lost(why), _) => Err(format!("scx's body did not come: {why}")),
+            (ScxBody::Not, None) => {
+                Err("scx's body did not come (its report is made, its body missing)".to_string())
+            }
+            _ => Ok(()),
+        };
     };
     Err(format!(
         "scx's side is of another build ({why} differs from the ask)"
@@ -577,9 +586,23 @@ pub enum ScxBody {
     /// Its scx-record text, as a worker hands a body on (the browser: the body was built in
     /// another worker); the record reads back bit for bit.
     Record(std::sync::Arc<str>),
+    /// Made, but its record did not write, so it did not come (why): never compared as no
+    /// body (t2 1221zzMJ).
+    Lost(std::sync::Arc<str>),
 }
 
 impl ScxBody {
+    /// The body as a check's message carries it ([`crate::wire::Checked::body`]): its record,
+    /// why a body made has none, or none made.
+    #[must_use]
+    pub fn carried(body: Option<Result<String, String>>) -> Self {
+        match body {
+            None => Self::Not,
+            Some(Ok(r)) => Self::Record(r.into()),
+            Some(Err(why)) => Self::Lost(why.into()),
+        }
+    }
+
     /// The body itself.
     ///
     /// # Errors
@@ -588,6 +611,7 @@ impl ScxBody {
     pub fn brep(&self) -> Result<Option<scx_brep::Brep>, String> {
         match self {
             Self::Not => Ok(None),
+            Self::Lost(why) => Err(why.to_string()),
             Self::Here(b) => Ok(Some(scx_brep::Brep::clone(b))),
             Self::Record(r) => {
                 let doc = scx_brep::Document::default();
@@ -606,6 +630,7 @@ impl ScxBody {
     pub fn record(&self) -> Result<Option<std::sync::Arc<str>>, String> {
         match self {
             Self::Not => Ok(None),
+            Self::Lost(why) => Err(why.to_string()),
             Self::Record(r) => Ok(Some(r.clone())),
             Self::Here(b) => scx_record::write_text(b)
                 .map(|t| Some(t.into()))
@@ -1383,11 +1408,19 @@ impl PinRunner {
         scx: ScxSide,
         scx_check: bool,
     ) {
+        // checked here too, before posting: two workers of another release could agree with
+        // each other and not with this page (t2 1221zzMJ)
+        if let Err(why) = side_fits(source, point, mode, &scx) {
+            self.give(seq, Got::Compared(Err(why)));
+            #[cfg(target_arch = "wasm32")]
+            (self.wake)();
+            return;
+        }
         if local_only() {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let _ = name;
-                let _ = self.asks.send((
+                let sent = self.asks.send((
                     seq,
                     source.clone(),
                     point.clone(),
@@ -1395,6 +1428,13 @@ impl PinRunner {
                     scx_check,
                     Box::new(scx),
                 ));
+                // the comparing thread gone: the ask answered, never left waiting
+                if sent.is_err() {
+                    self.give(
+                        seq,
+                        Got::Compared(Err("the comparing thread has ended".to_string())),
+                    );
+                }
             }
             #[cfg(all(target_arch = "wasm32", feature = "pin"))]
             {

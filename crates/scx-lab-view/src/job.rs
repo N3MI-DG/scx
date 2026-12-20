@@ -202,13 +202,15 @@ fn serve_with(message: &str, early: Option<&mut dyn FnMut(String)>) -> String {
                     &Stop::new(),
                     shown.build.as_deref(),
                 );
-                let record = body.and_then(|x| scx_record::write_text(&x).ok());
+                let record = body.map(|x| record_of(&x));
                 crate::wire::checked_text(
                     b.seq,
                     Scope::Feature,
                     &r,
                     Some(timing),
-                    record.as_deref(),
+                    record
+                        .as_ref()
+                        .map(|r| r.as_deref().map_err(String::as_str)),
                     Some(&key),
                 )
             }
@@ -225,14 +227,16 @@ fn serve_with(message: &str, early: Option<&mut dyn FnMut(String)>) -> String {
         Ok(case) => {
             let (r, body, timing) = check(&case, a.mode, a.scope, &Stop::new(), None);
             // the body goes with the report, for the comparison
-            let record = body.and_then(|b| scx_record::write_text(&b).ok());
+            let record = body.map(|b| record_of(&b));
             let key = crate::pin::ScxKey::new(source, &a.point, a.mode);
             crate::wire::checked_text(
                 a.seq,
                 a.scope,
                 &r,
                 Some(timing),
-                record.as_deref(),
+                record
+                    .as_ref()
+                    .map(|r| r.as_deref().map_err(String::as_str)),
                 Some(&key),
             )
         }
@@ -602,7 +606,18 @@ impl Runner {
                 .iter()
                 .find(|(s, _)| *s == req.seq)
                 .map(|(_, b)| b.clone());
-            let _ = n.checks.send(((req, build), scope, n.stop.clone()));
+            let seq = req.seq;
+            // the checking thread gone: the check answered as failed, never left awaited
+            if n.checks
+                .send(((req, build), scope, n.stop.clone()))
+                .is_err()
+            {
+                let _ = n.done.send(Done::Failed {
+                    seq,
+                    scope,
+                    why: "the checking thread has ended".to_string(),
+                });
+            }
         }
         #[cfg(target_arch = "wasm32")]
         self.web.check(req, scope);
@@ -825,6 +840,68 @@ pub fn build_failure(building: Option<u64>, failure: Option<u64>) -> BuildFailur
     }
 }
 
+/// A body's record for another worker, or why it did not write: kept, so a made body that
+/// cannot travel is never taken for no body (t2 1221zzMJ).
+fn record_of(b: &scx_brep::Brep) -> Result<String, String> {
+    scx_record::write_text(b).map_err(|e| format!("scx's body did not write: {e:?}"))
+}
+
+/// Which of the page's workers answers the check awaited (t2 1221zzMJ): the check worker
+/// (asked for it) or the build worker reporting on its own build at Feature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckOwner {
+    /// The check worker, asked for it.
+    Checker,
+    /// The worker that built the request, reporting on its build.
+    Build,
+}
+
+/// The page's one check awaited, with the worker that answers it: only that worker's answer
+/// or failure settles it, so the idle check worker failing never fails a build's report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CheckSlot(Option<(u64, Scope, CheckOwner)>);
+
+impl CheckSlot {
+    /// Awaits check `seq` at `scope` from `owner`, in place of any other.
+    pub const fn ask(&mut self, seq: u64, scope: Scope, owner: CheckOwner) {
+        self.0 = Some((seq, scope, owner));
+    }
+
+    /// The check awaited, no longer awaited (cancelled).
+    pub const fn take(&mut self) -> Option<(u64, Scope, CheckOwner)> {
+        self.0.take()
+    }
+
+    /// The check awaited.
+    #[must_use]
+    pub const fn pending(&self) -> Option<(u64, Scope, CheckOwner)> {
+        self.0
+    }
+
+    /// `from` answered check `seq` at `scope` (a report or its failure): whether it was the
+    /// one awaited, then no longer awaited.
+    pub fn answered(&mut self, seq: u64, scope: Scope, from: CheckOwner) -> bool {
+        let is = self.0 == Some((seq, scope, from));
+        if is {
+            self.0 = None;
+        }
+        is
+    }
+
+    /// The check worker failed, numbered `failure` or its own failure (`None`): the check it
+    /// was asked for that is answered as failed, if it owns the one awaited. An idle check
+    /// worker's failure, or one of an older number, settles nothing.
+    pub fn checker_failed(&mut self, failure: Option<u64>) -> Option<(u64, Scope)> {
+        match self.0 {
+            Some((seq, scope, CheckOwner::Checker)) if failure.is_none_or(|n| n == seq) => {
+                self.0 = None;
+                Some((seq, scope))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod web {
     use std::sync::{Arc, Mutex};
@@ -834,7 +911,7 @@ pub(crate) mod web {
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::prelude::{Closure, JsValue};
 
-    use super::{Done, Request, Shown};
+    use super::{CheckOwner, Done, Request, Shown};
     use crate::wire::{
         Ask, READY, ask_text, build_text, checked_of, failed_of, failed_text, shown_of, unstaged,
         untimed,
@@ -1099,8 +1176,10 @@ pub(crate) mod web {
         /// The check worker, for the Full button (it builds for itself) and a Feature check
         /// whose build worker is gone: a newer edit ends it while it checks.
         checker: Worker,
-        /// The request and scope whose check the checker is running (posted) or will run.
-        busy: Option<(u64, Scope)>,
+        /// The request and scope whose check is awaited, with the worker that answers it
+        /// (the checker, posted or held, or a build worker reporting): only that worker
+        /// settles it (t2 1221zzMJ).
+        busy: super::CheckSlot,
         /// Results to hand over at the next poll.
         out: Vec<Done>,
     }
@@ -1118,7 +1197,7 @@ pub(crate) mod web {
                 reporting: Vec::new(),
                 reported: 0,
                 newest: 0,
-                busy: None,
+                busy: super::CheckSlot::default(),
                 out: Vec::new(),
                 wake,
             }
@@ -1226,22 +1305,32 @@ pub(crate) mod web {
         /// Ends a running check: a worker cannot be interrupted, so it is terminated and the
         /// next check starts a new one. An ask still held for loading is simply dropped.
         pub(super) fn cancel_check(&mut self) {
-            let in_build = self
-                .busy
-                .is_some_and(|(s, _)| self.reporting.iter().any(|(r, _, _)| *r == s));
-            if self.busy.take().is_some() && !in_build && self.checker.outbox.take().is_none() {
-                self.checker.end();
-            }
+            self.drop_asked();
             // a build worker's report is a check too: ended, a fresh worker in its place
             for (_, w, _) in std::mem::take(&mut self.reporting) {
                 self.spares.replace(w);
             }
         }
 
-        /// Ends the pending check as failed: reported at the next poll, nothing more awaited.
-        fn fail(&mut self, why: &str) {
-            self.checker.outbox = None;
-            if let Some((seq, scope)) = self.busy.take() {
+        /// No check awaited any more: the checker's, if it was asked, ended (an ask still
+        /// held for its loading simply dropped).
+        fn drop_asked(&mut self) {
+            if let Some((_, _, CheckOwner::Checker)) = self.busy.take()
+                && self.checker.outbox.take().is_none()
+            {
+                self.checker.end();
+            }
+        }
+
+        /// The checker failed, numbered `failure` or its own failure (`None`, the worker then
+        /// ended): the check it was asked for, if awaited, is answered as failed at the next
+        /// poll. An idle checker's failure leaves a build's report awaited (t2 1221zzMJ).
+        fn checker_fault(&mut self, failure: Option<u64>, why: &str) {
+            if failure.is_none() {
+                self.checker.end();
+            }
+            if let Some((seq, scope)) = self.busy.checker_failed(failure) {
+                self.checker.outbox = None;
                 self.out.push(Done::Failed {
                     seq,
                     scope,
@@ -1256,22 +1345,19 @@ pub(crate) mod web {
                 && (self.reported == req.seq
                     || self.reporting.iter().any(|(s, _, _)| *s == req.seq))
             {
-                if self.busy.take().is_some() && self.checker.outbox.take().is_none() {
-                    self.checker.end();
-                }
+                self.drop_asked();
                 if self.reported != req.seq {
-                    self.busy = Some((req.seq, scope));
+                    self.busy.ask(req.seq, scope, CheckOwner::Build);
                 }
                 return;
             }
             self.cancel_check();
-            self.busy = Some((req.seq, scope));
+            self.busy.ask(req.seq, scope, CheckOwner::Checker);
             if let Err(why) = self
                 .checker
                 .send(ask_text(&Self::ask_of(req, scope)), &self.wake)
             {
-                self.checker.end();
-                self.fail(&format!("check {why}"));
+                self.checker_fault(None, &format!("check {why}"));
             }
         }
 
@@ -1341,17 +1427,13 @@ pub(crate) mod web {
                 for t in std::mem::take(held).into_iter().chain(got) {
                     let (_, t) = untimed(&t);
                     if let Some(c) = checked_of(t) {
-                        if self.busy == Some((c.seq, c.scope)) {
-                            self.busy = None;
-                        }
+                        self.busy.answered(c.seq, c.scope, CheckOwner::Build);
                         self.reported = c.seq;
                         self.out.push(Done::Checked {
                             seq: c.seq,
                             scope: c.scope,
                             report: Box::new(c.report),
-                            body: Some(c.body.map_or(crate::pin::ScxBody::Not, |b| {
-                                crate::pin::ScxBody::Record(b.into())
-                            })),
+                            body: Some(crate::pin::ScxBody::carried(c.body)),
                             timing: c.timing,
                             key: c.key,
                         });
@@ -1369,9 +1451,7 @@ pub(crate) mod web {
                     // check asked later (or already) takes it, never building again
                     self.reported = seq;
                     if let Err(why) = d {
-                        if self.busy == Some((seq, Scope::Feature)) {
-                            self.busy = None;
-                        }
+                        self.busy.answered(seq, Scope::Feature, CheckOwner::Build);
                         self.out.push(Done::Failed {
                             seq,
                             scope: Scope::Feature,
@@ -1400,35 +1480,26 @@ pub(crate) mod web {
             self.poll_reporting();
             let (checked, posted) = self.checker.take();
             if let Err(why) = posted {
-                self.checker.end();
-                self.fail(&format!("check {why}"));
+                self.checker_fault(None, &format!("check {why}"));
             }
             for t in checked {
                 let (_, t) = untimed(&t);
                 if let Some((seq, why)) = failed_of(t) {
-                    // the worker's own failure (no number) ends it: the next check starts anew
-                    if seq.is_none() {
-                        self.checker.end();
-                    }
-                    if seq.is_none() || self.busy.is_some_and(|(s, _)| Some(s) == seq) {
-                        self.fail(&why);
-                    }
+                    // the worker's own failure (no number) ends it: the next check starts
+                    // anew; it fails only the check it was asked for (t2 1221zzMJ)
+                    self.checker_fault(seq, &why);
                     continue;
                 }
                 if let Some(c) = checked_of(t) {
                     let (seq, scope) = (c.seq, c.scope);
                     // the active scope stays with the number: a stale scope's report never
                     // clears the pending one (t2 1218zzFB)
-                    if self.busy == Some((seq, scope)) {
-                        self.busy = None;
-                    }
+                    self.busy.answered(seq, scope, CheckOwner::Checker);
                     self.out.push(Done::Checked {
                         seq,
                         scope,
                         report: Box::new(c.report),
-                        body: Some(c.body.map_or(crate::pin::ScxBody::Not, |b| {
-                            crate::pin::ScxBody::Record(b.into())
-                        })),
+                        body: Some(crate::pin::ScxBody::carried(c.body)),
                         timing: c.timing,
                         key: c.key,
                     });
@@ -1644,5 +1715,82 @@ mod tests {
         spares.replace(a);
         assert_eq!(spares.starts.failed, 1);
         assert!(spares.idle.is_empty());
+    }
+
+    /// The page's checks as its poll meets them (t2 1221zzMJ): the build worker reports on
+    /// its build at Feature while the idle check worker fails before, alongside (the same
+    /// poll, either way round) or after that report; the comparison awaiting Feature always
+    /// gets the build's side. A check the checker was asked for fails with it.
+    #[test]
+    fn only_the_worker_asked_settles_a_check() {
+        use scx_lab::run::Scope;
+
+        use super::{CheckOwner, CheckSlot};
+        use crate::pin::{PinGate, PinStep};
+
+        /// One poll's events, in order: `true` the build's Feature report, `false` the idle
+        /// checker's own failure. The comparison's step from them.
+        fn poll(slot: &mut CheckSlot, gate: &mut PinGate<u32>, events: &[bool]) -> Option<u64> {
+            let mut step = None;
+            for &report in events {
+                if report {
+                    assert!(slot.answered(5, Scope::Feature, CheckOwner::Build));
+                    step = gate.settle(5, Ok(42)).or(step);
+                } else if let Some((seq, _)) = slot.checker_failed(None) {
+                    step = gate.settle(seq, Err("check worker failed".into())).or(step);
+                }
+            }
+            match step {
+                Some(PinStep::Compare(a, side)) if *side == 42 => Some(a),
+                _ => None,
+            }
+        }
+        let orders: [&[&[bool]]; 5] = [
+            &[&[false], &[true]],
+            &[&[false, true]],
+            &[&[true, false]],
+            &[&[true], &[false]],
+            &[&[false], &[false], &[true]],
+        ];
+        for order in orders {
+            let mut slot = CheckSlot::default();
+            let mut gate = PinGate::<u32>::default();
+            gate.input(5);
+            assert!(gate.ask(9).is_none());
+            slot.ask(5, Scope::Feature, CheckOwner::Build);
+            let compared = order
+                .iter()
+                .filter_map(|events| poll(&mut slot, &mut gate, events))
+                .collect::<Vec<_>>();
+            assert_eq!(compared, [9], "{order:?}");
+            assert_eq!(slot.pending(), None, "{order:?}");
+            // reopened: the build's side, never the checker's failure
+            assert!(
+                matches!(gate.ask(10), Some(PinStep::Compare(10, s)) if *s == 42),
+                "{order:?}"
+            );
+        }
+        // a check the checker was asked for: its answer is its own, its failure fails it
+        let mut slot = CheckSlot::default();
+        slot.ask(6, Scope::Full, CheckOwner::Checker);
+        assert!(!slot.answered(6, Scope::Full, CheckOwner::Build));
+        assert_eq!(slot.checker_failed(Some(5)), None);
+        assert_eq!(slot.checker_failed(None), Some((6, Scope::Full)));
+        assert_eq!(slot.pending(), None);
+        slot.ask(7, Scope::Feature, CheckOwner::Checker);
+        assert_eq!(slot.checker_failed(Some(7)), Some((7, Scope::Feature)));
+        // a Feature check of the checker's, failed, reaches the comparison as no side
+        let mut gate = PinGate::<u32>::default();
+        gate.input(7);
+        assert!(gate.ask(11).is_none());
+        assert!(matches!(
+            gate.settle(7, Err("check worker failed".into())),
+            Some(PinStep::Refuse(11, _))
+        ));
+        // the checker's report of a check now the build's does not settle it
+        slot.ask(8, Scope::Feature, CheckOwner::Build);
+        assert!(!slot.answered(8, Scope::Feature, CheckOwner::Checker));
+        assert_eq!(slot.checker_failed(Some(8)), None);
+        assert!(slot.answered(8, Scope::Feature, CheckOwner::Build));
     }
 }

@@ -15,9 +15,12 @@ use scx_lab::run::{Scope, builds_made};
 use scx_lab::{Mode, Point};
 use scx_lab_view::CASES;
 use scx_lab_view::job::{Done, Request, Runner, serve, serve_timed_streamed};
-use scx_lab_view::pin::{Got, Pairing, PinRunner, ScxBody, ScxKey, ScxSide, local, local_only};
+use scx_lab_view::pin::{
+    Got, Pairing, PinGate, PinRunner, PinStep, ScxBody, ScxKey, ScxSide, local, local_only,
+};
 use scx_lab_view::wire::{
-    Ask, build_text, checked_of, compared_of, failed_of, pin_text, shown_of, unstaged, untimed,
+    Ask, build_text, checked_of, checked_text, compared_of, failed_of, pin_text, shown_of,
+    unstaged, untimed,
 };
 
 /// Polls `runner` until `want` takes one of its results, 15 minutes at most.
@@ -128,7 +131,7 @@ fn browser(seq: u64) -> ScxSide {
             .expect("the build worker's identity of its build, its input's"),
         report: c.report,
         check: Scope::Feature,
-        body: c.body.map_or(ScxBody::Not, |b| ScxBody::Record(b.into())),
+        body: ScxBody::carried(c.body),
     };
     let pin = serve(&pin_text(&ask, &side).unwrap());
     assert!(compared_of(untimed(&pin).1).is_some(), "{name}: {pin:.200}");
@@ -200,5 +203,101 @@ fn scx_builds_each_input_once_with_the_comparison_on() {
     assert!(local(script, &Point::new(), Mode::Prove, &side, false).is_err());
     side.key.rev = "another build".into();
     assert!(local(script, &Point::new(), Mode::Sample, &side, false).is_err());
+    assert_eq!(builds_made(), before);
+    bodies_lost_are_refused_and_refusals_compared();
+}
+
+/// The page's comparison of `side` for request `seq` (script `CASES[0]`), the ask made
+/// before the side settles (`later` false) or after: its answer.
+fn asked(side: &ScxSide, seq: u64, later: bool) -> Result<(), String> {
+    let (name, script) = CASES[0];
+    let pins = PinRunner::new(|| {});
+    let mut pairing = Pairing::default();
+    let mut gate = PinGate::default();
+    gate.input(seq);
+    let ask = pairing.ask(seq);
+    let step = if later {
+        assert!(gate.settle(seq, Ok(side.clone())).is_none());
+        gate.ask(ask)
+    } else {
+        assert!(gate.ask(ask).is_none());
+        gate.settle(seq, Ok(side.clone()))
+    };
+    let Some(PinStep::Compare(a, s)) = step else {
+        panic!("{name}: the side settled, the ask is compared");
+    };
+    pins.ask(
+        a,
+        name,
+        &script.into(),
+        &Point::new(),
+        Mode::Sample,
+        *s,
+        false,
+    );
+    compared(&pins, &mut pairing, a)
+}
+
+/// A made body lost on the way (its record did not write, or none came) is refused before
+/// any kernel runs, in the page and in the comparing worker, never compared as no body; a
+/// kernel refusal, reported without a body, still is compared (t2 1221zzMJ).
+fn bodies_lost_are_refused_and_refusals_compared() {
+    let (_, script) = CASES[0];
+    let made = scx_lab_view::pin::scx_side(script, &Point::new(), Mode::Sample).unwrap();
+    assert!(made.report.not_made.is_none() && matches!(made.body, ScxBody::Here(_)));
+    let ask = Ask {
+        seq: 6,
+        scope: Scope::Feature,
+        case: 0,
+        mode: Mode::Sample,
+        point: Point::new(),
+        source: None,
+    };
+    // the record that did not write is said so over the wire: the body is lost, not absent
+    let wire = checked_text(
+        6,
+        Scope::Feature,
+        &made.report,
+        None,
+        Some(Err("scx's body did not write: test")),
+        Some(&made.key),
+    );
+    let lost = ScxSide {
+        body: ScxBody::carried(checked_of(&wire).unwrap().body),
+        ..made.clone()
+    };
+    assert!(matches!(lost.body, ScxBody::Lost(_)));
+    assert!(pin_text(&ask, &lost).is_err());
+    // a made report with no body: the comparing worker refuses it, numbered
+    let gone = ScxSide {
+        body: ScxBody::Not,
+        ..made.clone()
+    };
+    refused_for(&gone, &ask, "did not come");
+    let before = builds_made();
+    for later in [false, true] {
+        for side in [&lost, &gone] {
+            let why = asked(side, 7, later).expect_err("a made body missing is refused");
+            assert!(why.contains("did not come"), "{why}");
+        }
+    }
+    assert_eq!(builds_made(), before);
+    // a kernel refusal, its report made without a body, is compared (the pin runs, scx not)
+    let refused = ScxSide {
+        report: scx_lab::run::ModeReport {
+            not_made: Some(scx_lab::run::NotMade {
+                node: 0,
+                kind: "refused".into(),
+                name: "test_refusal".into(),
+                entities: Vec::new(),
+            }),
+            ..made.report.clone()
+        },
+        body: ScxBody::Not,
+        ..made
+    };
+    for later in [false, true] {
+        asked(&refused, 8, later).unwrap_or_else(|e| panic!("a refusal is compared: {e}"));
+    }
     assert_eq!(builds_made(), before);
 }

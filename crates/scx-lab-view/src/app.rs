@@ -588,9 +588,9 @@ impl App {
     }
 
     /// Whether the Full check may be asked: the newest request is built (its Shown taken, so
-    /// its automatic Feature check is already asked and the Full one cancels it, never the
-    /// reverse) and its script loaded, its operation made or not; and no Full check is shown
-    /// or running for it (t2 1218zzFB).
+    /// its automatic Feature check is already asked; a Full one asked while it runs waits for
+    /// it, [`Self::ask_full`]) and its script loaded, its operation made or not; and no Full
+    /// check is shown, running or queued for it (t2 1218zzFB, 1220zzLI).
     fn full_askable(&self) -> bool {
         !self.building
             && self
@@ -1128,9 +1128,6 @@ impl App {
                 if self.checking == Some(scope) {
                     self.checking = None;
                 }
-                if scope == Scope::Feature && self.full_queued {
-                    self.start_full();
-                }
                 // a Feature result never replaces the Full one of the same request
                 if !matches!(
                     (&self.report, scope),
@@ -1138,10 +1135,14 @@ impl App {
                 ) {
                     self.report = Some((scope, report));
                 }
+                // timed before a queued Full check restarts the clock (t2 1221zzMJ)
                 self.timed(match scope {
                     Scope::Full => "full_check",
                     _ => "feature_check",
                 });
+                if scope == Scope::Feature && self.full_queued {
+                    self.start_full();
+                }
             }
             Done::Failed { seq, scope, why } if seq == self.seq => {
                 if self.checking == Some(scope) {
