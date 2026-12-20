@@ -14912,8 +14912,12 @@ impl Insert<'_> {
         // refused once every pair is judged (the pin's `crossing`)
         let mut crossing: Vec<([EdgeId; 2], FaceId, Point3)> = Vec::new();
         let mut sampled: Vec<[usize; 3]> = Vec::new();
-        for &(ca, fa, a) in &faces {
-            for &(cb, _, b) in &faces {
+        // A face has two rails. Each rail has one kept interval and one
+        // run (its chain and edge fix it), independent of the other face.
+        let bounds: Vec<[crate::touch::BandBounds; 2]> =
+            faces.iter().map(|_| Default::default()).collect();
+        for (&(ca, fa, a), a_bounds) in faces.iter().zip(&bounds) {
+            for (&(cb, _, b), b_bounds) in faces.iter().zip(&bounds) {
                 let (Some((_, ends_a)), Some((_, ends_b))) = (edge_of(a.edge()), edge_of(b.edge()))
                 else {
                     continue;
@@ -14964,15 +14968,19 @@ impl Insert<'_> {
                     let ends = [over.min(), over.max()].map(|t| curve.point(t));
                     ((ends[0] - ends[1]).length() > tol).then_some(ends)
                 });
-                for (ia, ra) in a.rails().iter().enumerate() {
-                    for rb in b.rails() {
+                for (ia, (ra, a_bound)) in a.rails().iter().zip(a_bounds).enumerate() {
+                    for (rb, b_bound) in b.rails().iter().zip(b_bounds) {
                         if ra.face() != rb.face() || ra.is_pole() || rb.is_pole() {
                             continue;
                         }
                         // the pin's prune (`band_reach_bound`)
-                        if let Some(wide) = crate::touch::band_width_bound(rb, &run)
-                            && crate::touch::band_clear(ra, rb, &run, wide, apart, margin)
-                        {
+                        if crate::touch::band_clear(
+                            (a_bound, ra),
+                            (b_bound, rb),
+                            &run,
+                            apart,
+                            margin,
+                        ) {
                             continue;
                         }
                         // (PF2286) a straight band's rail: its strip in closed form; a band
