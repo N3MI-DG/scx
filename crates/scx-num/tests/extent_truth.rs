@@ -878,7 +878,7 @@ fn e1_a_point_interval_has_no_parameter_even_at_its_own_point() {
 /// `inversion` refuses it; a point on a corner, or within `tol` of a side, is.
 #[test]
 fn a_point_on_a_sides_line_past_the_side_is_not_on_the_boundary() {
-    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0);
+    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
     let tol = 1e-9;
     for q in [pt2(100.0, 0.0), pt2(-3.0, 1.0), pt2(0.0, 7.0), pt2(1.0, -0.5)] {
         assert_eq!(e.is_point_on_boundary(q, tol), (false, Vec2::new(0.0, 0.0)), "{q:?}");
