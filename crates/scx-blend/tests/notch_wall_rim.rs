@@ -330,18 +330,17 @@ fn the_twisted_notch_wall_rim_chain_asked_upward_rounds_the_same() {
     assert_eq!(faces, 20);
 }
 
-/// Review 1218zzHS: the chain's top link (the wall's edge with the cylinder, a spline) cut in
-/// two at its middle knot. The chain has eight links, one more face, and the same round.
-#[test]
-fn the_twisted_notch_wall_rim_chain_with_a_link_cut_at_a_knot_rounds_the_same() {
+/// The twisted part with its rim chain's link `i` (in `twisted_rims`' order, from the top)
+/// cut in two at its middle interior knot, and the chain's eight edges, sorted.
+fn cut_at_knot(i: usize) -> (Brep, Vec<EdgeId>) {
     let (b, picks) = twisted_rims();
-    let top = edge_near(&b, picks[0]);
+    let link = edge_near(&b, picks[i]);
     let EdgeShape::Curve {
         curve: scx_curve::Curve::Nurbs(n),
         interval,
-    } = b.edge(top).unwrap().shape()
+    } = b.edge(link).unwrap().shape()
     else {
-        panic!("the top link is a spline");
+        panic!("link {i} is a spline");
     };
     let mut knots: Vec<f64> = n
         .knot_vector()
@@ -355,7 +354,7 @@ fn the_twisted_notch_wall_rim_chain_with_a_link_cut_at_a_knot_rounds_the_same() 
     let t = knots[knots.len() / 2];
     let cut = scx_local::split_edge(
         &b,
-        top,
+        link,
         t,
         &mut PlainCx::new().cx(&Document::with_resolution(b.resolution())),
     )
@@ -363,7 +362,7 @@ fn the_twisted_notch_wall_rim_chain_with_a_link_cut_at_a_knot_rounds_the_same() 
     .done
     .body;
     let mut edges: Vec<EdgeId> = picks.iter().map(|&q| edge_near(&cut, q)).collect();
-    edges.push(top);
+    edges.push(link);
     edges.extend(
         cut.edges()
             .map(scx_brep::Edge::id)
@@ -372,10 +371,115 @@ fn the_twisted_notch_wall_rim_chain_with_a_link_cut_at_a_knot_rounds_the_same() 
     edges.sort_unstable();
     edges.dedup();
     assert_eq!(edges.len(), 8);
+    (cut, edges)
+}
+
+/// Rows `PF5929`, `PF5928`: the chain's top link (the wall's edge with the cylinder) cut in
+/// two at its middle knot rounds the same. Its two halves are one round on the same two
+/// supports, which is one face (row PF5929), but the refolded crossing piece of the link
+/// before (wall|r 3 round) lies on the same pair and joins the halves' group, which does not
+/// hold yet (row PF5928): each half keeps its own face, 21.
+#[test]
+fn the_twisted_notch_wall_rim_chain_with_a_link_cut_at_a_knot_rounds_the_same() {
+    let (cut, edges) = cut_at_knot(0);
     let out = round_edges(&cut, edges, 1.0).unwrap().done.body;
     let (v, faces) = sound(&out);
     assert!((v - CHAIN_VOLUME).abs() < 1e-5, "{v}");
     assert_eq!(faces, 21);
+}
+
+/// Row `PF5929`: a link cut at its middle knot, both halves asked, is one round face on the
+/// same two supports (row PF2489: the halves' faces on one net merge across their Join), so
+/// the chain has the same 20 faces as uncut: the upper cone's link and the bottom
+/// cylinder's.
+#[test]
+fn a_rim_chain_link_cut_at_a_knot_is_one_face() {
+    for i in [2, 6] {
+        let (cut, edges) = cut_at_knot(i);
+        let out = round_edges(&cut, edges, 1.0).unwrap().done.body;
+        let (v, faces) = sound(&out);
+        assert!((v - CHAIN_VOLUME).abs() < 1e-5, "{i}: {v}");
+        assert_eq!(faces, 20, "{i}");
+    }
+}
+
+/// A square of side 10 about the z axis, pushed from z 0 to 10 turning `twist` degrees.
+fn twisted_square(twist: f64) -> Brep {
+    let doc = Document::default();
+    let sq = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)];
+    let region = Region::new(lines(&sq), vec![], doc.resolution()).unwrap();
+    let path = Path::new(
+        &[Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(0.0, 0.0, 10.0),
+        }],
+        doc.resolution(),
+    )
+    .unwrap();
+    let frame = PathFrame::Shaped(Shape {
+        twist: twist.to_radians(),
+        ..Shape::PLAIN
+    });
+    sweep(
+        &region,
+        &Frame::WORLD,
+        &path,
+        &frame,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// The side edge of [`twisted_square`] from the corner (-5, -5): rounded r 1 whole, and cut in
+/// two at z 5 with both halves rounded r 1: `(volume, faces)` each.
+fn side_edge_rounded(twist: f64) -> [(f64, usize); 2] {
+    let at = |z: f64| {
+        let a = (twist * z / 10.0).to_radians();
+        Point3::new(
+            -5.0 * fmath::cos(a) + 5.0 * fmath::sin(a),
+            -5.0 * fmath::sin(a) - 5.0 * fmath::cos(a),
+            z,
+        )
+    };
+    let b = twisted_square(twist);
+    let e = edge_near(&b, at(3.3));
+    let whole = sound(&round_edges(&b, vec![e], 1.0).unwrap().done.body);
+    let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+        panic!("a curve");
+    };
+    // the cut's parameter: the edge's point nearest z 5's, to its sampling
+    let t = (0..=20_000)
+        .map(|i| interval.min() + (interval.max() - interval.min()) * f64::from(i) / 20_000.0)
+        .min_by(|p, q| {
+            (curve.point(*p) - at(5.0))
+                .length()
+                .total_cmp(&(curve.point(*q) - at(5.0)).length())
+        })
+        .unwrap();
+    let cut = scx_local::split_edge(
+        &b,
+        e,
+        t,
+        &mut PlainCx::new().cx(&Document::with_resolution(b.resolution())),
+    )
+    .unwrap()
+    .done
+    .body;
+    let halves = vec![edge_near(&cut, at(2.5)), edge_near(&cut, at(7.5))];
+    let split = sound(&round_edges(&cut, halves, 1.0).unwrap().done.body);
+    [whole, split]
+}
+
+/// Row `PF5929`: a square twisted 60 degrees, its side edge (a spline) cut in two at z 5 and
+/// both halves rounded r 1: one round face for both halves (their faces on one shared net,
+/// row PF2489), at the whole edge's volume. The pin gives the cut edge two faces (8; docs/12
+/// `split-edge-round-two-faces`).
+#[test]
+fn a_twisted_edge_cut_in_two_rounds_as_one_face() {
+    let [(v0, f0), (v1, f1)] = side_edge_rounded(60.0);
+    assert!((v0 - v1).abs() < 1e-9, "{v0} {v1}");
+    assert_eq!((f0, f1), (7, 7));
 }
 
 /// Heights and distances from the axis of points on the notch wall's rim chain above the
