@@ -468,7 +468,12 @@ pub struct FitSite {
 pub enum InsertError {
     /// The body was finished under another resolution than the context's document.
     OtherDocument,
-    /// Removing a smaller round to roll it over a larger corner failed.
+    /// The cap or an asked edge lost its unique image while rebuilding a rim.
+    RimTopology {
+        /// The cap before removing the rim.
+        face: FaceId,
+    },
+    /// Removing a round to roll it over a corner failed.
     RimRemoval {
         /// The cap bounded by the smaller round.
         face: FaceId,
@@ -1036,6 +1041,7 @@ impl InsertError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::OtherDocument
+            | Self::RimTopology { .. }
             | Self::BreaksThrough(_)
             | Self::BandsCross { .. }
             | Self::FaceClosesToPoint { .. }
@@ -1159,6 +1165,7 @@ impl InsertError {
             Self::SplitBack { .. } => "blend_split_back",
             Self::Flatten { .. } => "blend_flatten",
             Self::Fans { .. } => "blend_fans",
+            Self::RimTopology { .. } => "blend_rim_topology",
             Self::RimRemoval { .. } => "blend_rim_removal",
             Self::FlatCorner { .. } => "blend_flat_corner",
             Self::FlatCornerNoEdge { .. } => "blend_flat_corner_no_edge",
@@ -1445,6 +1452,10 @@ impl fmt::Display for InsertError {
                 f,
                 "the vertex where the body touches itself is not split by its fans: {cause} (row PF1564)"
             ),
+            Self::RimTopology { .. } => write!(
+                f,
+                "the cap or a selected edge changed topology while rolling the rim"
+            ),
             Self::RimRemoval { cause, .. } => {
                 write!(f, "the round around the cap could not be removed: {cause}")
             }
@@ -1724,8 +1735,10 @@ pub fn blend_with(
     if let [ask] = asks
         && ask.edges.len() > 1
         && body.resolution() == cx.doc.resolution()
-        && *opts == BlendOptions::default()
-        && let Some(result) = rim::over(body, ask, cx)?
+        && opts.setbacks.is_empty()
+        && opts.edge_turns.is_empty()
+        && opts.corner_at.is_empty()
+        && let Some(result) = rim::over(body, ask, opts, cx)?
     {
         return Ok(result);
     }
@@ -24732,6 +24745,7 @@ impl scx_brep::Located for InsertError {
             Self::BandSample { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::BandCrossings { face, .. }
             | Self::Consumed { face, .. }
+            | Self::RimTopology { face }
             | Self::Ring { face }
             | Self::Strip { face }
             | Self::OneCurve { face }
@@ -24794,6 +24808,7 @@ impl InsertError {
             | Self::FlatCorner { face, .. }
             | Self::BandCrossings { face, .. }
             | Self::Consumed { face, .. }
+            | Self::RimTopology { face }
             | Self::Ring { face }
             | Self::Strip { face }
             | Self::OneCurve { face }

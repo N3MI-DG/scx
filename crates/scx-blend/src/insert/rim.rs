@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! A corner edge and its continuation across a smaller rim. Round
+//! A corner edge and its continuation across a rim. Round
 //! the sharp corner first, then roll the rim around the new support.
 //! At a reentrant corner this gives R + r on the cap, not a shelf.
 use super::{
@@ -79,7 +79,17 @@ fn read(b: &Brep, ask: &BlendAsk) -> Option<Rim> {
                 continue;
             };
             let r = c.radius();
-            if r.mm() >= big.mm() || radius.replace(r).is_some_and(|s| s != r) {
+            // The major radius at an inside corner is R + r. Only
+            // an outside corner needs room for a positive R - r.
+            if r.mm() >= big.mm()
+                && !matches!(
+                    scx_bodyq::convex_mid(b, line, 1e-6),
+                    Ok(scx_bodyq::Convexity::Concave)
+                )
+            {
+                return None;
+            }
+            if radius.replace(r).is_some_and(|s| s != r) {
                 return None;
             }
             let planes = sides(b, g)?;
@@ -159,12 +169,12 @@ fn horn(b: &Brep, id: FaceId, rim: &Rim) -> Option<[FaceId; 2]> {
 pub(super) fn over(
     b: &Brep,
     ask: &BlendAsk,
+    opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let Some(rim) = read(b, ask) else {
         return Ok(None);
     };
-    let opts = BlendOptions::default();
     let mut budget = cx.budget();
     let mut belt = BTreeSet::new();
     let mut corners = Vec::new();
@@ -207,6 +217,9 @@ pub(super) fn over(
     if belt != rim.faces {
         return Ok(None);
     }
+    // From here on this is the chosen construction. Never repeat
+    // the request on the original body after spending its budget.
+    let lost = || InsertError::RimTopology { face: rim.cap };
     let first = budget.used();
     let removed = cx
         .metered(&mut budget, |cx| {
@@ -223,13 +236,13 @@ pub(super) fn over(
     cx.scratch.note_charged(charge);
     budget.charge(charge)?;
     let Some(cap) = one(removed.changes.faces.kept(rim.cap).into_iter()) else {
-        return Ok(None);
+        return Err(lost());
     };
     let mut old = BTreeMap::new();
     let mut picks = Vec::new();
     for &e in &rim.lines {
         let Some(g) = one(removed.changes.edges.kept(e).into_iter()) else {
-            return Ok(None);
+            return Err(lost());
         };
         old.insert(g, e);
         picks.push(g);
@@ -240,7 +253,7 @@ pub(super) fn over(
     };
     let before = budget.used();
     let mut first = cx.metered(&mut budget, |cx| {
-        super::ordinary(&removed.body, &[large], &opts, cx)
+        super::ordinary(&removed.body, &[large], opts, cx)
     })?;
     let charge = first
         .done
@@ -252,12 +265,12 @@ pub(super) fn over(
     let Some(plane) =
         one(first.done.changes.faces.kept(cap).into_iter()).and_then(|f| first.done.body.face(f))
     else {
-        return Ok(None);
+        return Err(lost());
     };
     if b.face(rim.cap)
         .is_none_or(|f| f.loops().count() != plane.loops().count())
     {
-        return Ok(None);
+        return Err(lost());
     }
     let mut arc_for = BTreeMap::new();
     for m in &mut first.made {
@@ -284,7 +297,7 @@ pub(super) fn over(
         section: Section::Circle,
     };
     let mut last = cx.metered(&mut budget, |cx| {
-        super::ordinary(&first.done.body, &[upper], &opts, cx)
+        super::ordinary(&first.done.body, &[upper], opts, cx)
     })?;
     let mut answers = BTreeMap::new();
     for m in &last.made {

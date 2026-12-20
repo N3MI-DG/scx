@@ -2,7 +2,7 @@
 //! Picking a corner with the arc of its old round gives the same
 //! section as rounding the corner before the rim.
 #![allow(clippy::unwrap_used, clippy::panic)]
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, Size, TurnChoice, blend, blend_with};
 use scx_brep::{
     Brep, Document, EdgeId,
     op::{PlainCx, Scratch},
@@ -135,9 +135,7 @@ fn lower_edges_and_the_opposite_corner_survive_a_saved_round() {
     }
 }
 
-#[test]
-fn two_reentrant_corners_have_no_flat_ledge() {
-    let p = Point3::new;
+fn channel() -> Brep {
     let outline = [
         (0., 0.),
         (72., 0.),
@@ -156,14 +154,20 @@ fn two_reentrant_corners_have_no_flat_ledge() {
         .collect();
     let d = Document::default();
     let section = Region::new(edges, vec![], d.resolution()).unwrap();
-    let b = extrude(
+    extrude(
         &section,
         &Frame::WORLD,
         Span::new(mm(0.), mm(20.)),
         &mut PlainCx::new().cx(&d),
     )
     .unwrap()
-    .body;
+    .body
+}
+
+#[test]
+fn two_reentrant_corners_have_no_flat_ledge() {
+    let p = Point3::new;
+    let b = channel();
     let rim = round(&b, top(&b), 2.);
     let mut picks = Vec::new();
     let mut verticals = Vec::new();
@@ -186,4 +190,52 @@ fn two_reentrant_corners_have_no_flat_ledge() {
             .count(),
         2
     );
+}
+
+/// Leave the opposite corner of the channel alone, including its
+/// mitre. The inner rail remains regular on both sides of R = r.
+#[test]
+fn a_single_inside_corner_keeps_the_other_turn() {
+    let b = channel();
+    let p = Point3::new;
+    let foot = p(24., 24., 0.);
+    let end = p(24., 24., 18.);
+    for turn in [TurnChoice::Mitre, TurnChoice::Auto] {
+        let options = BlendOptions {
+            turn,
+            ..Default::default()
+        };
+        let roll = |body: &Brep, edges: Vec<EdgeId>, size| {
+            blend_with(
+                body,
+                &[ask(edges, size)],
+                &options,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap()
+            .done
+            .body
+        };
+        let rim = roll(&b, top(&b), 2.);
+        let mut picks = vec![edge(&rim, foot, end)];
+        picks.extend(
+            rim.edges()
+                .filter(|e| {
+                    let at = e.start().point().distance(end) < 1e-7
+                        || e.end().point().distance(end) < 1e-7;
+                    at && e.start().point().z.max(e.end().point().z) > 19.
+                })
+                .map(scx_brep::Edge::id),
+        );
+        assert!(picks.len() >= 2);
+        for size in [1., 2., 6.] {
+            let raw = roll(&b, vec![edge(&b, foot, p(24., 24., 20.))], size);
+            let expected = roll(&raw, top(&raw), 2.);
+            let made = roll(&rim, picks.clone(), size);
+            check(&made, &expected);
+            assert!(made.faces().any(
+                |f| matches!(f.surface(), Surface::Torus(t) if (t.major().mm()-size-2.).abs()<1e-7)
+            ));
+        }
+    }
 }
