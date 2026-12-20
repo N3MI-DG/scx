@@ -279,6 +279,7 @@ pub fn full_scene(
                 kind: kind_name(&f.kind),
                 tint: None,
                 named: false,
+                about: Vec::new(),
             })
             .collect(),
         ..Scene::default()
@@ -324,6 +325,7 @@ pub fn full_scene(
             differs: false,
             unresolved: false,
             named: false,
+            about: Vec::new(),
         })
         .collect();
     scene.unmeshed = mesh

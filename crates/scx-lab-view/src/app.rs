@@ -51,6 +51,53 @@ pub enum Pick {
     Face(usize),
     /// An edge, by its index in the scene.
     Edge(usize),
+    /// A vertex, by its index in the scene's [`Scene::verts`] (on the solidcore view, those
+    /// of the pin's body as read into scx: `App::pin_verts`).
+    Vertex(usize),
+}
+
+/// The colour of the picked edge or vertex (sRGB).
+pub const PICKED: [u8; 3] = [255, 30, 30];
+
+/// The colour the hovered edge or vertex is outlined in on the view (sRGB).
+pub const HOVERED: [u8; 3] = [255, 140, 0];
+
+/// What the pointer is over on a view (PF5985), with what it was found for: recomputed
+/// only when the pointer, the camera or the drawn scenes change, so a still pointer costs
+/// nothing per frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Hover {
+    /// The pointer, the camera and the scenes' generation it was found for.
+    key: (egui::Pos2, Camera, u64),
+    /// Whether it is on the solidcore view.
+    pin: bool,
+    /// What is under it.
+    pick: Option<Pick>,
+}
+
+/// A titled group of the legend's swatches, two to a row in small type, each meaning in
+/// full on hover.
+fn swatches(ui: &mut egui::Ui, title: &str, id: &str, items: &[([u8; 3], String, &str)]) {
+    ui.label(RichText::new(title).small().strong());
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing(egui::vec2(10.0, 2.0))
+        .show(ui, |ui| {
+            for (k, (c, text, tip)) in items.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, 2.0, Color32::from_rgb(c[0], c[1], c[2]));
+                    ui.label(RichText::new(text.as_str()).small());
+                })
+                .response
+                .on_hover_text(*tip);
+                if k % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
 }
 
 /// The lab server as the window shows it (natively): the address box, the server connected
@@ -148,6 +195,8 @@ pub struct App {
     /// What the faces show (PF5922): both views, and the page's address.
     view: View,
     pick: Option<Pick>,
+    /// What the pointer is over (PF5985): its details shown beside the pointer.
+    hover: Option<Hover>,
     gpu: bool,
     /// The Report action (PF5894): its courier, the open report (the capture as it was when
     /// the window opened, and the draft), what the last send said, the statuses listed.
@@ -248,6 +297,7 @@ impl App {
             edges: true,
             view: crate::link::read_view(),
             pick: None,
+            hover: None,
             gpu,
             courier: {
                 let ctx = cc.egui_ctx.clone();
@@ -772,6 +822,66 @@ impl App {
         }
     }
 
+    /// The vertices a pick on the solidcore view indexes: those of the pin's body as read
+    /// into scx (the pin's own mesh carries none), whichever source is drawn.
+    fn pin_verts(&self) -> &[crate::scene::VertexInfo] {
+        self.side()
+            .and_then(|s| s.scene.as_ref().ok())
+            .map_or(&[], |s| &s.verts)
+    }
+
+    /// What the details say of `pick` on the solidcore view (PF5985): a face's record
+    /// position, kind, area and findings by the pin ([`crate::source::face_lines`]), then what
+    /// the pin's body read into scx says of the entity of the same id (its surface's or
+    /// curve's parameters); where the pin exposes less, what it has.
+    fn pin_details(&self, pick: Pick) -> Vec<String> {
+        let (Some(side), Some(drawn)) = (self.side(), self.pin_scene()) else {
+            return Vec::new();
+        };
+        let read = side.scene.as_ref().ok();
+        let verts = self.pin_verts();
+        let same = |id: &str, face: bool| -> Vec<String> {
+            let Some(r) = read else { return Vec::new() };
+            let found = if face {
+                r.faces.iter().position(|f| f.id == id).map(Pick::Face)
+            } else {
+                r.edges.iter().position(|e| e.id == id).map(Pick::Edge)
+            };
+            found.map_or_else(Vec::new, |p| {
+                details(r, &r.verts, p).into_iter().skip(1).collect()
+            })
+        };
+        match pick {
+            Pick::Face(i) => {
+                let Some(f) = drawn.faces.get(i) else {
+                    return Vec::new();
+                };
+                let mut out = crate::source::face_lines(&side.view, &f.id);
+                let read = same(&f.id, true);
+                if !read.is_empty() {
+                    out.push("read into scx:".to_string());
+                    out.extend(read);
+                }
+                out
+            }
+            Pick::Edge(i) => {
+                let Some(e) = drawn.edges.get(i) else {
+                    return Vec::new();
+                };
+                let mut out = vec![format!("edge {}", e.id)];
+                let read = same(&e.id, false);
+                if read.is_empty() {
+                    out.push("(no edge of this id on the body read into scx)".to_string());
+                } else {
+                    out.push("read into scx:".to_string());
+                    out.extend(read);
+                }
+                out
+            }
+            Pick::Vertex(_) => details(drawn, verts, pick),
+        }
+    }
+
     fn scene(&self) -> Option<&Scene> {
         self.built.as_ref().and_then(|b| b.scene.as_ref().ok())
     }
@@ -813,6 +923,10 @@ impl App {
             let mut scene = scene.clone();
             if let Some(s) = self.side() {
                 s.view.mark(&mut scene, self.pin_check);
+            }
+            // the pin's own mesh has no vertices: a vertex pick is on its body read into scx
+            if scene.verts.is_empty() {
+                scene.verts = self.pin_verts().to_vec();
             }
             scene
         });
@@ -1182,55 +1296,88 @@ impl App {
         }
         ui.separator();
         self.legend(ui);
-        ui.label(RichText::new("surface kinds").strong());
-        let counts = self
-            .report()
-            .map_or_else(Default::default, |r| r.surfaces.clone());
-        for (kind, c) in KINDS {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, 2.0, Color32::from_rgb(c[0], c[1], c[2]));
-                let n = counts.get(kind).copied().unwrap_or(0);
-                ui.label(if n > 0 {
-                    format!("{kind}: {n}")
-                } else {
-                    kind.to_string()
-                });
-            });
-        }
-        for (c, what) in [
-            (crate::job::TOOL_TINT, "tool of a failed Boolean"),
-            (crate::scene::TARGET, "edges a failed blend took"),
-            (
-                crate::scene::NAMED,
-                "the inputs' counterparts of what the failed operation's error names",
-            ),
-            (
-                crate::scene::DIFFERS,
-                "edges with no partner on the other side",
-            ),
-            (
-                crate::scene::UNRESOLVED,
-                "edges neither paired nor proved apart",
-            ),
-        ] {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, 2.0, Color32::from_rgb(c[0], c[1], c[2]));
-                ui.label(what);
-            });
-        }
-        ui.separator();
         ui.label(
-            RichText::new("drag: orbit; right or shift drag: pan; wheel: zoom; click: pick")
-                .small(),
+            RichText::new(
+                "drag: orbit; right or shift drag: pan; wheel: zoom; click: pick; \
+                 hover: details",
+            )
+            .small(),
         );
     }
 
-    /// The curvature colour map's legend, or the zebra's and iso lines' note (PF5922).
+    /// The legend (PF5985, Brett 12-20): one collapsible block, what each colour on the view
+    /// means, grouped: the faces' colours (by surface kind, or the display mode's scale), the
+    /// edges' and the highlights'; small swatches two to a row, each long meaning on hover.
     fn legend(&self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new(RichText::new("Legend").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                let mode = self.view.mode;
+                if matches!(mode, DisplayMode::Kind | DisplayMode::Iso) {
+                    let counts = self
+                        .report()
+                        .map_or_else(Default::default, |r| r.surfaces.clone());
+                    let items: Vec<([u8; 3], String, &str)> = KINDS
+                        .iter()
+                        .map(|&(kind, c)| {
+                            let n = counts.get(kind).copied().unwrap_or(0);
+                            let text = if n > 0 {
+                                format!("{kind} {n}")
+                            } else {
+                                kind.to_string()
+                            };
+                            (c, text, "faces of this surface kind (count on scx's body)")
+                        })
+                        .collect();
+                    swatches(ui, "faces by surface kind", "legend kinds", &items);
+                }
+                self.mode_legend(ui);
+                let edges: Vec<([u8; 3], String, &str)> = vec![
+                    ([20, 20, 26], "edge".into(), "an edge of the body"),
+                    (PICKED, "picked".into(), "the picked edge (or vertex)"),
+                    (
+                        crate::scene::TARGET,
+                        "blend's edges".into(),
+                        "edges a failed blend took",
+                    ),
+                    (
+                        crate::scene::DIFFERS,
+                        "no partner".into(),
+                        "edges with no partner on the other kernel's body",
+                    ),
+                    (
+                        crate::scene::UNRESOLVED,
+                        "unresolved".into(),
+                        "edges neither paired nor proved apart",
+                    ),
+                ];
+                swatches(ui, "edges", "legend edges", &edges);
+                let mut marks: Vec<([u8; 3], String, &str)> = vec![
+                    (
+                        crate::job::TOOL_TINT,
+                        "Boolean tool".into(),
+                        "the tool of a failed Boolean",
+                    ),
+                    (
+                        crate::scene::NAMED,
+                        "error names".into(),
+                        "the faces, edges and vertices (crosses) the failed operation's error \
+                         names, on its inputs",
+                    ),
+                ];
+                if self.beside && self.pin_check {
+                    marks.push((
+                        crate::source::ONE_SIDE,
+                        "one check only".into(),
+                        "what only one of the two checks of the solidcore body found",
+                    ));
+                }
+                swatches(ui, "highlights", "legend marks", &marks);
+            });
+    }
+
+    /// The curvature colour map's legend, or the zebra's and iso lines' note (PF5922).
+    fn mode_legend(&self, ui: &mut egui::Ui) {
         let mode = self.view.mode;
         if let Some(unit) = mode.unit() {
             let scale = self.shared_scale();
@@ -1278,7 +1425,6 @@ impl App {
                 }
             });
         }
-        ui.separator();
     }
 
     /// The case's test points (PF5896): name, status and row of each; picking one sets every
@@ -1396,14 +1542,9 @@ impl App {
                 ui.separator();
                 ui.label(RichText::new("picked").strong());
                 match self.pick {
-                    Some(Pick::Face(i)) => {
-                        if let Some(f) = s.faces.get(i) {
-                            ui.label(format!("face {} - {}", f.id, f.kind));
-                        }
-                    }
-                    Some(Pick::Edge(i)) => {
-                        if let Some(e) = s.edges.get(i) {
-                            ui.label(format!("edge {} - {}", e.id, e.kind));
+                    Some(p) => {
+                        for l in details(s, &s.verts, p) {
+                            ui.label(RichText::new(l).small());
                         }
                     }
                     None => {
@@ -1490,20 +1631,13 @@ impl App {
         let mut pick = None;
         ui.label(RichText::new("picked on solidcore").strong());
         let scene = self.pin_scene();
-        match (self.pin_pick, scene) {
-            (Some(Pick::Face(i)), Some(sc)) => {
-                if let Some(f) = sc.faces.get(i) {
-                    for l in crate::source::face_lines(v, &f.id) {
-                        ui.label(l);
-                    }
+        match self.pin_pick {
+            Some(p) => {
+                for l in self.pin_details(p) {
+                    ui.label(RichText::new(l).small());
                 }
             }
-            (Some(Pick::Edge(i)), Some(sc)) => {
-                if let Some(e) = sc.edges.get(i) {
-                    ui.label(format!("edge {} - {}", e.id, e.kind));
-                }
-            }
-            _ => {
+            None => {
                 ui.label("nothing (click the solidcore view)");
             }
         }
@@ -1720,7 +1854,7 @@ impl App {
             && rect.contains(at)
             && let Some(s) = self.scene()
         {
-            self.pick = pick_at(s, &eye, rect, at, self.edges);
+            self.pick = pick_at(s, &s.verts, &eye, rect, at, self.edges);
             self.upload();
         }
         // a click on the solidcore view picks on the mesh it draws, whichever source (PF5921)
@@ -1731,9 +1865,10 @@ impl App {
             let eye = self.camera.eye(f64::from(r.width() / r.height().max(1.0)));
             self.pin_pick = self
                 .pin_scene()
-                .and_then(|s| pick_at(s, &eye, r, at, self.edges));
+                .and_then(|s| pick_at(s, self.pin_verts(), &eye, r, at, self.edges));
             self.upload();
         }
+        self.hover_at(&response, rect, pin_rect);
         ui.painter()
             .rect_filled(whole, 0.0, Color32::from_rgb(200, 204, 210));
         ui.painter()
@@ -1841,6 +1976,116 @@ impl App {
         if let Some(r) = pin_rect {
             overlay(ui, r, self.pin_lines());
         }
+        self.show_hover(ui, response, rect, pin_rect);
+    }
+
+    /// Finds what the pointer is over on either view (PF5985): a vertex, an edge or a face,
+    /// as a click there would pick; none while dragging. Found again only when the pointer,
+    /// the camera or the scenes changed since the last frame.
+    fn hover_at(&mut self, response: &egui::Response, rect: egui::Rect, pin: Option<egui::Rect>) {
+        let at = response.hover_pos().filter(|_| !response.dragged());
+        let Some(at) = at else {
+            self.hover = None;
+            return;
+        };
+        let key = (at, self.camera, self.generations);
+        if self.hover.is_some_and(|h| h.key == key) {
+            return;
+        }
+        let on_pin = pin.filter(|r| r.contains(at));
+        let pick = if let Some(r) = on_pin {
+            let eye = self.camera.eye(f64::from(r.width() / r.height().max(1.0)));
+            self.pin_scene()
+                .and_then(|s| pick_at(s, self.pin_verts(), &eye, r, at, self.edges))
+        } else if rect.contains(at) {
+            let eye = self
+                .camera
+                .eye(f64::from(rect.width() / rect.height().max(1.0)));
+            self.scene()
+                .and_then(|s| pick_at(s, &s.verts, &eye, rect, at, self.edges))
+        } else {
+            None
+        };
+        self.hover = Some(Hover {
+            key,
+            pin: on_pin.is_some(),
+            pick,
+        });
+    }
+
+    /// Outlines the hovered edge or vertex on its view and shows its details beside the
+    /// pointer (PF5985): the lines written when the scene was made, nothing computed here.
+    fn show_hover(
+        &self,
+        ui: &egui::Ui,
+        response: egui::Response,
+        rect: egui::Rect,
+        pin: Option<egui::Rect>,
+    ) {
+        let Some(Hover {
+            pin: on_pin,
+            pick: Some(pick),
+            ..
+        }) = self.hover
+        else {
+            return;
+        };
+        let (scene, verts, r) = match (on_pin, pin) {
+            (true, Some(r)) => (self.pin_scene(), self.pin_verts(), r),
+            _ => (
+                self.scene(),
+                self.scene().map_or(&[][..], |s| &s.verts),
+                rect,
+            ),
+        };
+        let Some(scene) = scene else { return };
+        let lines = if on_pin {
+            self.pin_details(pick)
+        } else {
+            details(scene, verts, pick)
+        };
+        let eye = self.camera.eye(f64::from(r.width() / r.height().max(1.0)));
+        let to_screen = |p: [f64; 3]| {
+            eye.project(p).map(|q| {
+                egui::pos2(
+                    r.left() + ((q[0] + 1.0) / 2.0) as f32 * r.width(),
+                    r.top() + ((1.0 - q[1]) / 2.0) as f32 * r.height(),
+                )
+            })
+        };
+        let painter = ui.painter().with_clip_rect(r);
+        let [cr, cg, cb] = HOVERED;
+        let stroke = egui::Stroke::new(3.0, Color32::from_rgb(cr, cg, cb));
+        match pick {
+            Pick::Edge(i) => {
+                if let Some(e) = scene.edges.get(i) {
+                    let pts: Vec<Option<egui::Pos2>> =
+                        e.points.iter().map(|p| to_screen(*p)).collect();
+                    for w in pts.windows(2) {
+                        if let [Some(a), Some(b)] = w {
+                            painter.line_segment([*a, *b], stroke);
+                        }
+                    }
+                }
+            }
+            Pick::Vertex(i) => {
+                if let Some(c) = verts.get(i).and_then(|v| to_screen(v.at)) {
+                    painter.circle_stroke(c, 6.0, stroke);
+                }
+            }
+            Pick::Face(_) => {}
+        }
+        if !lines.is_empty() {
+            response.on_hover_ui_at_pointer(|ui| {
+                let mut it = lines.iter();
+                if let Some(head) = it.next() {
+                    ui.label(RichText::new(head).strong());
+                }
+                for l in it {
+                    ui.label(RichText::new(l).small());
+                }
+            });
+        }
     }
 
     /// The lines drawn over the pin's view: what it is, how it stands, or why it is empty.
@@ -1898,6 +2143,7 @@ impl App {
 /// 6 pixels where edges are drawn, else the nearest face under the pointer.
 fn pick_at(
     scene: &Scene,
+    verts: &[crate::scene::VertexInfo],
     eye: &crate::camera::Eye,
     rect: egui::Rect,
     at: egui::Pos2,
@@ -1915,11 +2161,52 @@ fn pick_at(
     };
     let px = to_pixels(v);
     let edge = edges
-        .then(|| scene.pick_edge(px, 6.0, |p| eye.project(p).map(to_pixels)))
+        .then(|| {
+            scene.pick_edge(px, 6.0, eye.ray(v[0], v[1]), |p| {
+                eye.project(p).map(to_pixels)
+            })
+        })
         .flatten();
     let (o, dir) = eye.ray(v[0], v[1]);
-    edge.map(Pick::Edge)
+    // a vertex within 7 pixels before an edge, where edges are drawn (PF5985)
+    let vertex = edges
+        .then(|| scene.pick_vertex(verts, px, 7.0, (o, dir), |p| eye.project(p).map(to_pixels)))
+        .flatten();
+    vertex
+        .map(Pick::Vertex)
+        .or_else(|| edge.map(Pick::Edge))
         .or_else(|| scene.pick_face(o, dir).map(|(f, _)| Pick::Face(f)))
+}
+
+/// What the details say of `pick` on `scene` (PF5985): its kind and id as the lists name it,
+/// then the lines written when the scene was made (`verts`: the vertices a vertex pick
+/// indexes).
+pub fn details(scene: &Scene, verts: &[crate::scene::VertexInfo], pick: Pick) -> Vec<String> {
+    let (head, about) = match pick {
+        Pick::Face(i) => match scene.faces.get(i) {
+            Some(f) => (format!("face {}", f.id), &f.about),
+            None => return Vec::new(),
+        },
+        Pick::Edge(i) => match scene.edges.get(i) {
+            Some(e) => (format!("edge {}", e.id), &e.about),
+            None => return Vec::new(),
+        },
+        Pick::Vertex(i) => match verts.get(i) {
+            Some(v) => (format!("vertex {}", v.id), &v.about),
+            None => return Vec::new(),
+        },
+    };
+    let mut out = vec![head];
+    if about.is_empty() {
+        // a scene from the pin's own mesh: only its id and kind
+        if let Pick::Face(i) = pick
+            && let Some(f) = scene.faces.get(i)
+        {
+            out.push(f.kind.to_string());
+        }
+    }
+    out.extend(about.iter().cloned());
+    out
 }
 
 /// The vertex data for `scene` (none: nothing drawn), `pick` highlighted; faces and edges as
@@ -2000,7 +2287,7 @@ pub fn geometry(
             continue;
         }
         let c = linear(if picked {
-            [255, 30, 30]
+            PICKED
         } else if e.named {
             crate::scene::NAMED
         } else if e.target {
@@ -2019,12 +2306,18 @@ pub fn geometry(
             }
         }
     }
-    // the vertices the error names: a cross of three short strokes, 6% of the scene's size
-    let c = linear(crate::scene::NAMED);
+    // the vertices the error names, and the picked vertex: a cross of three short strokes,
+    // 6% of the scene's size
     let r = s.radius * 0.06;
-    for v in &s.vertices {
+    let picked = match pick {
+        Some(Pick::Vertex(i)) => s.verts.get(i).map(|v| (v.at, PICKED)),
+        _ => None,
+    };
+    let named = s.vertices.iter().map(|v| (v.at, crate::scene::NAMED));
+    for (at, c) in named.chain(picked) {
+        let c = linear(c);
         for axis in 0..3 {
-            let (mut a, mut b) = (v.at, v.at);
+            let (mut a, mut b) = (at, at);
             if let (Some(x), Some(y)) = (a.get_mut(axis), b.get_mut(axis)) {
                 *x -= r;
                 *y += r;

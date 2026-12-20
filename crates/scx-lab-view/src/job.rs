@@ -15,7 +15,7 @@
 
 use scx_lab::case::Node;
 use scx_lab::run::{
-    ModeReport, NotMade, Scope, blend_targets, run_mode_check, shown_body, shown_body_until,
+    ModeReport, NotMade, Scope, blend_targets, run_mode_check, shown_body, shown_made_until,
 };
 use scx_lab::{Case, Mode, Point, load};
 use scx_num::budget::Stop;
@@ -300,8 +300,14 @@ pub fn show_until(req: &Request, stop: &Stop) -> Shown {
         Ok(c) => {
             let mut alone = c.clone();
             alone.expects.clear();
-            match shown_body_until(&alone, req.mode, stop) {
-                Ok(b) => (Scene::of(&b), None),
+            match shown_made_until(&alone, req.mode, stop) {
+                Ok((b, origins)) => {
+                    let mut s = Scene::of(&b);
+                    if let Ok(s) = &mut s {
+                        s.origins(&crate::about::origin_lines(c, &b, &origins));
+                    }
+                    (s, None)
+                }
                 Err(n) => {
                     let why = format!("not made: node {} {} ({})", n.node, n.name, n.kind);
                     // a stopped build's inputs are not built either
