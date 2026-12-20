@@ -188,6 +188,24 @@ fn a_chamfer_deleted_meets_at_the_corner_edge() {
     assert!(corner);
     // The pair of walls: two spoke hits and their section; the caps: one spoke hit misses.
     assert_eq!(done.report.work, 4);
+
+    // The report counts intersections. A caller sharing a budget also
+    // pays for the work of fitting the new boundaries on the faces.
+    let run = |budget: &mut Budget| {
+        with_cx(|cx| cx.metered(budget, |cx| delete_faces(&m.body, &[chamfer], cx)))
+    };
+    let mut full = Budget::unlimited();
+    let measured = run(&mut full).unwrap();
+    assert!(full.used() > 0);
+    assert_eq!(measured.report.work, done.report.work);
+    let mut exact = Budget::new(full.used());
+    let again = run(&mut exact).unwrap();
+    assert_eq!(exact.used(), full.used());
+    assert!(again.body.same_content(&done.body));
+    assert_eq!(again.changes, done.changes);
+    let mut short = Budget::new(full.used() - 1);
+    assert!(run(&mut short).is_err());
+    assert!(short.used() > short.limit());
 }
 
 /// A triangular prism with its walls tilted to meet at `apex`, so its top is a frustum's.
