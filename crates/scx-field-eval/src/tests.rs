@@ -328,3 +328,48 @@ fn repeated_angle_packet_respects_signed_zero() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn provider_gradient_failures_survive_union_selection_and_ties() -> Result<(), Error> {
+    struct Asset(Error);
+    impl Provider for Asset {
+        fn resolve(&self, id: u64, revision: u64) -> Result<&dyn Field, Error> {
+            match (id, revision) {
+                (7, 1) => Ok(self),
+                _ => Err(Error::Missing),
+            }
+        }
+    }
+    impl Field for Asset {
+        fn sample(&self, _: Vec3) -> Result<f64, Error> {
+            Ok(2.)
+        }
+        fn gradient(&self, _: Vec3) -> Result<Vec3, Error> {
+            Err(self.0)
+        }
+    }
+    let g = graph(vec![
+        Node::Sphere {
+            center: [0.; 3],
+            radius: 1.,
+        },
+        Node::External { id: 7, revision: 1 },
+        Node::Union(0, 1),
+    ]);
+    for error in [Error::Limit, Error::Missing, Error::Invalid] {
+        let asset = Asset(error);
+        let e = Evaluator::new(&g, Some(&asset))?;
+        assert_eq!(e.sample([3., 0., 0.]), Ok(2.));
+        for x in [2., 3., 4.] {
+            assert_eq!(e.gradient([x, 0., 0.]), Err(error));
+        }
+    }
+    for error in [Error::Unknown, Error::Unsupported] {
+        let asset = Asset(error);
+        let e = Evaluator::new(&g, Some(&asset))?;
+        assert_eq!(e.gradient([2., 0., 0.]), Ok([1., 0., 0.]));
+        assert_eq!(e.gradient([3., 0., 0.]), Err(Error::Unknown));
+        assert_eq!(e.gradient([4., 0., 0.]), Err(error));
+    }
+    Ok(())
+}
