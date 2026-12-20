@@ -140676,3 +140676,11 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   spindle torus) stays refused as on main; the pin builds it (105557.40933118832). Follow-up row asked.
 - sampled: none. retries: none. slow-downs: the new route adds a revolve and a Boolean subtract where main refused
   (cost in the hand-back); KeepEdges cases the outline decides are unchanged.
+- Review 1220zzIW (t2): the whole-turn admission also took an outward tab (the bite's cylinder joined on, not cut),
+  and RollPast cut the tab clean off (two solids, 130949.898). The admission now asks that `g`, and every face with an
+  edge reaching the region's box, is a cut into the solid of the kept face, the wall and the face across turned about
+  the axis: a plane or cylinder ruled along the axis (so its rulings end on its edges), every edge inside that solid
+  (lines and circles square to the axis bounded exactly, other edges by their box). A tab fails (its arcs reach
+  rho 60) and is left to the routed roll, which refuses it by name (`Unrolled`, `NotPlane` on the tab's wall), under
+  both laws and at both tab positions. Roll-past checks for an open circle before charging or reading the section.
+  The no-ball case (user's bite, r 20.0200100025) rolls past under both laws (test added).

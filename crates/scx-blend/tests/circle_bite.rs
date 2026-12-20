@@ -123,6 +123,20 @@ fn rounded(body: &Brep, e: EdgeId, r: f64) -> Result<Brep, InsertError> {
     with_cx(|cx| blend(body, &asks, cx)).map(|d| d.done.body)
 }
 
+/// [`rounded`] under the overflow law `law`.
+fn blended(body: &Brep, e: EdgeId, r: f64, law: EdgeOverflow) -> Result<Brep, InsertError> {
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    let opts = BlendOptions {
+        edge_overflow: law,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(body, &asks, &opts, cx)).map(|d| d.done.body)
+}
+
 /// [`rounded`] rolling past the wall's bottom rim ([`EdgeOverflow::RollPast`]).
 fn rolled_past(body: &Brep, e: EdgeId, r: f64) -> Result<Brep, InsertError> {
     let asks = [BlendAsk {
@@ -369,9 +383,14 @@ fn rolled_truth(r: f64, b: f64, d: f64) -> f64 {
 /// the derived volume, its faces the top, the torus `(50 - r, r)`, the bite's wall and the
 /// bottom (the outer wall gone).
 fn rolls_past(at: [f64; 2], b: f64, r: f64) {
+    rolls_past_under(at, b, r, EdgeOverflow::RollPast);
+}
+
+/// [`rolls_past`] under the overflow law `law`.
+fn rolls_past_under(at: [f64; 2], b: f64, r: f64, law: EdgeOverflow) {
     let body = part_of(&[at], b);
     let e = top_arc(&body, PI);
-    let out = rolled_past(&body, e, r).unwrap_or_else(|x| panic!("{at:?} b {b} r {r}: {x}"));
+    let out = blended(&body, e, r, law).unwrap_or_else(|x| panic!("{at:?} b {b} r {r}: {x}"));
     let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
     assert_eq!(report.class, Class::Solid, "{at:?} b {b} r {r}: {report:?}");
     assert!(
@@ -470,4 +489,40 @@ fn an_arc_between_two_bites_is_not_rolled_past_whole() {
     let body = part(&[BITE, [-50.0, 0.0]]);
     let e = top_arc(&body, PI / 2.0);
     assert!(rolled_past(&body, e, 22.0).is_err());
+}
+
+/// Review 1220zzIW: the disc with a tab `r 10` joined on (the bite's cylinder added, not taken
+/// away), its big top arc rounded `r 22`. The region turned whole would cut the tab clean off
+/// (a gap `50 - (28 + sqrt 480)` wide, two solids); the tab is material carried on past the
+/// wall, not a cut into it, so the arc is not turned whole under either law, with the tab
+/// square to the axes and at the user's bite: it is left to the routed roll, which refuses it
+/// by name (the round runs onto the tab's wall, not a plane).
+#[test]
+fn an_arc_ending_on_an_outward_tab_is_not_turned_whole() {
+    for at in [[50.0, 0.0], BITE] {
+        let disc = cylinder(0.0, 0.0, 50.0);
+        let tab = cylinder(at[0], at[1], 10.0);
+        let body = with_cx(|cx| boolean(&disc, &tab, BooleanOp::Union, cx))
+            .unwrap()
+            .body;
+        let e = top_arc(&body, PI);
+        for law in [EdgeOverflow::RollPast, EdgeOverflow::KeepEdges] {
+            let out = blended(&body, e, 22.0, law);
+            assert!(
+                matches!(out, Err(InsertError::Unrolled { .. })),
+                "{at:?} {law:?}: {:?}",
+                out.map(|b| vol(&b))
+            );
+        }
+    }
+}
+
+/// The user's bite at `r 20.0200100025`, where the outline's ball misses `Q` by just under the
+/// zone (review 1220zzIW): no outline ball, so both laws roll past, the round's torus major
+/// radius `50 - r`.
+#[test]
+fn a_round_the_outline_does_not_decide_rolls_past_under_both_laws() {
+    for law in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+        rolls_past_under(BITE, 10.0, 20.020_010_002_5, law);
+    }
 }

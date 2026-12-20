@@ -41,9 +41,13 @@
 //! wall). An open circular edge is decided as a closed one, in the same section, where its two
 //! end vertices each have one other face and that is one face `g` (the bite's wall, any
 //! surface); the face rolled off is the strip between the edge and its far rim (a coaxial arc
-//! covering the edge's turn) closed on `g` at both ends; and no edge of the body on none of
-//! the kept face, the face rolled off, the face across and `g` reaches the region's `(rho, z)`
-//! box ([`open_arc_clear`]). The region is then turned whole, as a closed rim's: past the arc's
+//! covering the edge's turn) closed on `g` at both ends; and `g`, and every other face with an
+//! edge reaching the region's `(rho, z)` box, is a cut into the solid the kept face, the face
+//! rolled off and the face across bound turned about the axis: a plane or cylinder ruled along
+//! the axis, its edges inside that solid ([`open_arc_clear`]). Material carried on past the
+//! wall (an outward tab joined on where the bite is cut, review 1220zzIW) is not taken: the
+//! region turned whole would cut it clean off. The region is then turned whole, as a closed
+//! rim's: past the arc's
 //! ends it is the round continued until `g` cuts it, or until it meets itself where `g` does
 //! not reach across the section (the bite reaches in to `rho = 40`, the round to `rc = 28.09`,
 //! so the round passes in front of the bite and the bite cuts a hole through its band). Ends
@@ -658,6 +662,20 @@ pub(crate) fn roll_past(
     let Some((e, r)) = lone(plan, asks) else {
         return Ok(None);
     };
+    // an open circular arc only, before any charge (a closed rim keeps its own route)
+    let open_arc = body.edge(e).is_some_and(|x| {
+        x.start().id() != x.end().id()
+            && matches!(
+                x.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+    });
+    if !open_arc {
+        return Ok(None);
+    }
     budget.charge(1)?;
     let Some(t) = rolled(body, e, r, opts.edge_overflow, budget, cx.stop)? else {
         cx.stop.check()?;
@@ -1292,9 +1310,12 @@ fn rolled(
 /// Whether an open arc's region may be turned whole (row `PF4981`, module docs: **Open
 /// arcs**): its two ends on one face `g` (`ends`), not the kept face, the face rolled off or
 /// the face across; the face rolled off a strip between the edge and the far rim `far` closed
-/// on `g` at both ends; and no edge of the body on none of those four faces reaching the
-/// `(rho, z)` box of the section region `P F (arc) Q` turned about the axis (each edge's box
-/// proved clear of it, else not taken). Rolled past (row `PF5931`, [`rolled`]) the region is
+/// on `g` at both ends; and every face reaching the `(rho, z)` box of the section region
+/// `P F (arc) Q` turned about the axis (an edge of it not proved clear of the box), and `g`,
+/// a cut into the solid the kept face, the face rolled off and the face across bound turned
+/// about the axis: a plane or cylinder ruled along the axis with every edge inside that solid
+/// (review 1220zzIW: an outward tab, material carried on past the wall, is not taken, since
+/// the region turned whole would cut it off). Rolled past (row `PF5931`, [`rolled`]) the region is
 /// `P F (arc) X Q` instead, the arc ending at `X` on the face across: `x` is `Some(X)`.
 #[allow(clippy::too_many_arguments)]
 fn open_arc_clear(
@@ -1347,11 +1368,61 @@ fn open_arc_clear(
             ));
         }
     }
-    let near = [kept, off, onto, *g];
-    body.edges().all(|x| {
-        if faces_of(body, x.id()).iter().any(|h| near.contains(h)) {
-            return true;
+    // the section's lines and their material sides: the kept face's (P F, Q inside), the face
+    // rolled off's (P Q, F inside) and the face across's (through Q, P inside)
+    let through = |u: Point2, d: Vec2, inside: Point2| {
+        let n = (*d.normalized()?).perp();
+        let l = Line2 {
+            n,
+            c: n.dot(u.to_vec()),
+        };
+        let s = l.signed(inside);
+        if s.is_nan() || s.abs() <= tol {
+            return None;
         }
+        Some(if s > 0.0 {
+            Line2 {
+                n: n * -1.0,
+                c: -l.c,
+            }
+        } else {
+            l
+        })
+    };
+    let across = match body.face(onto).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(pl)) if Vec3::from(pl.frame().z()).cross(a).length() <= DIR_TOL => {
+            Vec2::new(1.0, 0.0)
+        }
+        Some(Surface::Cylinder(cy)) if Vec3::from(cy.frame().z()).cross(a).length() <= DIR_TOL => {
+            Vec2::new(0.0, 1.0)
+        }
+        _ => return false,
+    };
+    let (Some(lk), Some(lw), Some(la)) = (
+        through(p, f - p, q),
+        through(p, q - p, f),
+        through(q, across, p),
+    ) else {
+        return false;
+    };
+    let solid = [lk, lw, la];
+    // an edge within the solid those lines bound turned about the axis (each of its reach's
+    // corners on the material side of every line)
+    let within = |x: EdgeId| {
+        reach(body, x, (o, a)).is_some_and(|[r0, r1, z0, z1]| {
+            [(r0, z0), (r0, z1), (r1, z0), (r1, z1)]
+                .into_iter()
+                .all(|(rho, z)| solid.iter().all(|l| l.signed(Point2::new(rho, z)) <= tol))
+        })
+    };
+    // a face ruled by lines along the axis: a plane through its direction or a cylinder about
+    // it (inside the solid where its edges are, each of its rulings ending on them)
+    let ruled = |h: FaceId| match body.face(h).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(pl)) => Vec3::from(pl.frame().z()).dot(a).abs() <= DIR_TOL,
+        Some(Surface::Cylinder(cy)) => Vec3::from(cy.frame().z()).cross(a).length() <= DIR_TOL,
+        _ => false,
+    };
+    let clear = |x: &scx_brep::Edge| {
         let Some(bx) = x.bounding_box() else {
             return false;
         };
@@ -1364,7 +1435,102 @@ fn open_arc_clear(
             || z - half > hi.y + tol
             || rho + half < lo.x - tol
             || rho - half > hi.x + tol
-    })
+    };
+    // the faces the turned region may reach past the arc: `g` and every face but the three
+    // with an edge not proved clear of the region's box; each must be a cut into the solid,
+    // never material carried on past it (an outward tab), so that turning the region whole
+    // takes no more than the plain wall's round would (review 1220zzIW)
+    let near = [kept, off, onto];
+    let mut reached = vec![*g];
+    for x in body.edges() {
+        if clear(&x) {
+            continue;
+        }
+        for h in faces_of(body, x.id()) {
+            if !near.contains(&h) && !reached.contains(&h) {
+                reached.push(h);
+            }
+        }
+    }
+    reached
+        .iter()
+        .all(|h| ruled(*h) && face_edges(body, *h).into_iter().all(within))
+}
+
+/// Where edge `x` reaches in the section about the axis `(o, a)`: its least and greatest
+/// distance from the axis and along it, `[rho_lo, rho_hi, z_lo, z_hi]`, each a sure bound (a
+/// line's, and a circle's square to the axis, exact; any other edge's from its box).
+fn reach(body: &Brep, x: EdgeId, (o, a): (Point3, Vec3)) -> Option<[f64; 4]> {
+    let radial = |p: Point3| {
+        let d = p - o;
+        let z = d.dot(a);
+        (d - a * z, z)
+    };
+    let ed = body.edge(x)?;
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return None;
+    };
+    let [(v0, z0), (v1, z1)] = [ed.start().point(), ed.end().point()].map(radial);
+    let (l0, l1) = (v0.length(), v1.length());
+    match curve {
+        Curve::Line(_) => {
+            // the nearest point to the axis on the segment's radial shadow
+            let w = v1 - v0;
+            let ww = w.dot(w);
+            let t = if ww > 0.0 {
+                (-v0.dot(w) / ww).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let near = (v0 + w * t).length();
+            Some([near.min(l0).min(l1), l0.max(l1), z0.min(z1), z0.max(z1)])
+        }
+        Curve::Circle(c) if Vec3::from(c.frame().z()).cross(a).length() <= DIR_TOL => {
+            let (m, z) = radial(c.frame().origin());
+            let s = c.radius().mm();
+            let (mut lo, mut hi) = (l0.min(l1), l0.max(l1));
+            let ml = m.length();
+            if ml > 0.0 {
+                // the circle's points farthest from and nearest to the axis, where the arc
+                // covers them (an angle's slack taken toward covering)
+                let x0: Vec3 = c.frame().x().into();
+                let zc: Vec3 = c.frame().z().into();
+                let side = zc.cross(x0);
+                let arc = arc_about(c.frame().origin(), zc, x0, c, *interval);
+                for (dir, far) in [(m * (1.0 / ml), true), (m * (-1.0 / ml), false)] {
+                    let ang = scx_num::fmath::atan2(dir.dot(side), dir.dot(x0));
+                    if arc_covers(arc, (ang, 0.0), 1.0e-9) {
+                        if far {
+                            hi = hi.max(ml + s);
+                        } else {
+                            lo = lo.min((ml - s).abs());
+                        }
+                    }
+                }
+            }
+            Some([lo, hi, z.min(z0).min(z1), z.max(z0).max(z1)])
+        }
+        _ => {
+            let bx = ed.bounding_box()?;
+            let (b0, b1) = (bx.min(), bx.max());
+            let (mut hi, mut zl, mut zh) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
+            for k in 0..8 {
+                let pick = |bit: u32, l: f64, h: f64| if k & bit == 0 { l } else { h };
+                let pt = Point3::new(
+                    pick(1, b0.x, b1.x),
+                    pick(2, b0.y, b1.y),
+                    pick(4, b0.z, b1.z),
+                );
+                let (v, z) = radial(pt);
+                hi = hi.max(v.length());
+                zl = zl.min(z);
+                zh = zh.max(z);
+            }
+            let (v, _) = radial(bx.mid());
+            let half = (b1 - b0).length() / 2.0;
+            Some([(v.length() - half).max(0.0), hi, zl, zh])
+        }
+    }
 }
 
 /// Arc `c` over `over` about the axis `(o, a)` (row `PF4981`): the angle of its start from the
