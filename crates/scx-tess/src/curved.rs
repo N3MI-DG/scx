@@ -2471,12 +2471,8 @@ struct Live {
     boundary: Option<Vec<[u32; 2]>>,
 }
 
-/// Join the two runs of a cylindrical wall in increasing u. Delaunay
-/// can put all three corners on one sloping rim and span many chord
-/// steps. Between the two runs a triangle need only span one step.
-/// Each end joins the two extreme u values by one segment. No chord
-/// reading enters the choice of triangulation.
-fn ruled_strip(s: &Points, surface: &Surface) -> Option<Vec<[u32; 3]>> {
+/// A single unconstrained cylinder ring, still in boundary order.
+fn cylinder_ring(s: &Points, surface: &Surface) -> Option<usize> {
     let n = s.uv.len();
     if !matches!(surface, Surface::Cylinder(_))
         || n < 4
@@ -2499,6 +2495,85 @@ fn ruled_strip(s: &Points, surface: &Surface) -> Option<Vec<[u32; 3]>> {
     {
         return None;
     }
+    Some(n)
+}
+
+/// A closed band has one point on each rim per station. The seam
+/// closes the last panel onto the first. Only these two stations
+/// coincide in space, one full period apart on the chart.
+fn paired_rims(s: &Points, surface: &Surface) -> Option<Vec<[u32; 3]>> {
+    let n = cylinder_ring(s, surface)?;
+    if n < 10 || !n.is_multiple_of(2) {
+        return None;
+    }
+    let count = n / 2 - 1;
+    let at = |i: usize| s.uv.get(i % n).copied();
+    let id = |i: usize| s.mesh.get(i % n).copied().flatten();
+    let period = surface.domain().u.period()?;
+    // The two rim pcurves can differ in the last bits of u.
+    // The panel tests below use the original points throughout.
+    let noise = 32. * f64::EPSILON * period;
+    let mut start = None;
+    for i in 0..n {
+        let p = at(i)?;
+        let q = at(i + 1)?;
+        if (p.x - q.x).abs() <= noise && p.y > q.y {
+            start = Some(i);
+            break;
+        }
+    }
+    let top = start?;
+    let pair = |k: usize| ((top + 1 + k) % n, (top + n - k) % n);
+    let (a, b) = pair(0);
+    let (z, y) = pair(count);
+    if id(a)? != id(z)?
+        || id(b)? != id(y)?
+        || (at(z)?.x - at(a)?.x - period).abs() > noise
+        || (at(y)?.x - at(b)?.x - period).abs() > noise
+    {
+        return None;
+    }
+    let mut keys = Vec::with_capacity(n - 2);
+    let mut tris = Vec::with_capacity(n - 2);
+    for k in 0..count {
+        let (i, j) = pair(k);
+        let (p, q) = pair(k + 1);
+        let (u, v, r, t) = (at(i)?, at(j)?, at(p)?, at(q)?);
+        if (u.x - v.x).abs() > noise
+            || (r.x - t.x).abs() > noise
+            || u.y >= v.y
+            || r.y >= t.y
+            || u.x.max(v.x) >= r.x.min(t.x)
+            || r.x.max(t.x) - u.x.min(v.x) >= period / 2.
+        {
+            return None;
+        }
+        keys.extend([id(i)?, id(j)?]);
+        let xy = |x: usize| s.xy.get(x).copied();
+        if !scx_num::predicates::orient2d(xy(i)?, xy(p)?, xy(j)?).is_gt()
+            || !scx_num::predicates::orient2d(xy(j)?, xy(p)?, xy(q)?).is_gt()
+        {
+            return None;
+        }
+        tris.extend([
+            [i as u32, p as u32, j as u32],
+            [j as u32, p as u32, q as u32],
+        ]);
+    }
+    keys.sort_unstable();
+    if keys.windows(2).any(|p| matches!(p,[a,b] if a==b)) {
+        return None;
+    }
+    Some(tris)
+}
+
+/// Join the two runs of a cylindrical wall in increasing u. Delaunay
+/// can put all three corners on one sloping rim and span many chord
+/// steps. Between the two runs a triangle need only span one step.
+/// Each end joins the two extreme u values by one segment. No chord
+/// reading enters the choice of triangulation.
+fn ruled_strip(s: &Points, surface: &Surface) -> Option<Vec<[u32; 3]>> {
+    let n = cylinder_ring(s, surface)?;
     let at = |i: usize| s.xy.get(i % n).copied();
     // Two copies of a seam may differ in u but share a mesh point.
     let mut ids = s.mesh.iter().copied().collect::<Option<Vec<_>>>()?;
@@ -2721,7 +2796,8 @@ pub(crate) fn refine(
                 cdt.insert(s.xy.get(held..).unwrap_or_default(), budget)
                     .map_err(failed)?;
                 cdt.triangles().map_err(failed)?
-            } else if let Some(strip) = ruled_strip(s, surface) {
+            } else if let Some(strip) = paired_rims(s, surface).or_else(|| ruled_strip(s, surface))
+            {
                 fallback = None;
                 budget.charge(strip.len() as u64)?;
                 strip
@@ -5879,6 +5955,54 @@ mod tests {
         s
     }
 
+    #[test]
+    fn only_a_full_turn_closes_the_two_sampled_rims() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
+            .unwrap()
+            .into();
+        let p = TAU;
+        let mut rim = vec![
+            [f64::EPSILON, 0.],
+            [p / 4., 1.],
+            [p / 2., 0.],
+            [3. * p / 4., -1.],
+            [p, 0.],
+            [p, 3.],
+            [3. * p / 4., 2.],
+            [p / 2., 3.],
+            [p / 4., 4.],
+            [0., 3.],
+        ];
+        for offset in 0..rim.len() {
+            let mut s = gathered(&[rim.clone()]);
+            s.xy.clone_from(&s.uv);
+            let at = |i: usize| (i + offset) % rim.len();
+            s.mesh[at(4)] = s.mesh[at(0)];
+            s.mesh[at(5)] = s.mesh[at(9)];
+            assert!(ruled_strip(&s, &surface).is_none());
+            let tris = paired_rims(&s, &surface).unwrap();
+            assert_eq!(tris.len(), 8);
+            for t in tris {
+                let [a, b, c] = t.map(|i| s.mesh[i as usize].unwrap());
+                assert!(a != b && a != c && b != c);
+            }
+            // A second use at a nearby station cannot stand for a seam.
+            s.uv[at(4)].x = p - 0.1;
+            s.uv[at(5)].x = p - 0.1;
+            assert!(paired_rims(&s, &surface).is_none());
+            s.uv[at(4)].x = p;
+            s.uv[at(5)].x = p;
+            s.mesh[at(5)] = Some(51);
+            assert!(paired_rims(&s, &surface).is_none());
+            s.mesh[at(5)] = s.mesh[at(9)];
+            s.uv[at(3)].x += 0.1;
+            assert!(paired_rims(&s, &surface).is_none());
+            s.uv[at(3)].x = 3. * p / 4.;
+            s.mesh[at(2)] = s.mesh[at(8)];
+            assert!(paired_rims(&s, &surface).is_none());
+            rim.rotate_right(1);
+        }
+    }
     #[test]
     fn cylinder_strip_needs_two_runs_and_distinct_mesh_points() {
         let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
