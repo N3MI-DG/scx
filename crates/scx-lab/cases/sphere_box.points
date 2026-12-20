@@ -304,7 +304,7 @@ point face_mid_prove_nurbs
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs; the nurbs-on body also cuts four extra faces on the box's planes (raw 15 against 11), row PF6007 against the NURBS route
 
 point edges_junction
-  note The design: the junction edges rounded 3; the same body, scx's faces split differently.
+  note sphere_box_corner's design (was its point junction): a 10 mm square box, rise 5, sink 2, the junction edges rounded 3; the same body, scx's faces split differently.
   mode sample
   param angle 0.0
   param blend round
@@ -322,7 +322,7 @@ point edges_junction
   expect match
 
 point edges_vertical
-  note The vertical edges rounded 3: the same body.
+  note The 10 mm square box's vertical edges rounded 3 (was sphere_box_corner vertical): the same body.
   mode sample
   param angle 0.0
   param blend round
@@ -340,7 +340,7 @@ point edges_vertical
   expect match
 
 point edges_both
-  note One convex and two concave rounds at one corner: the pin builds, scx refuses (blend_corner_solve).
+  note The 10 mm square box's junction and vertical edges rounded 3 (was sphere_box_corner both): one convex and two concave rounds at one corner: the pin builds, scx refuses (blend_corner_solve).
   row PF5932
   mode sample
   param angle 0.0
@@ -360,7 +360,7 @@ point edges_both
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":7,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point edges_all
-  note Every edge: the pin builds, scx refuses (blend_corner_solve).
+  note Every edge of the 10 mm square box rounded 3, the top edges in the same blend (was sphere_box_corner all): the pin builds, scx refuses (blend_corner_solve).
   row PF5932
   mode sample
   param angle 0.0
@@ -380,7 +380,7 @@ point edges_all
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":7,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point edges_both_small
-  note Both, r 1 on a narrower box: the pin builds, scx refuses (blend_corner_solve).
+  note Junction and vertical edges, fillet 1 on a 6 mm square box (was sphere_box_corner both_small): the pin builds, scx refuses (blend_corner_solve).
   row PF5932
   mode sample
   param angle 0.0
