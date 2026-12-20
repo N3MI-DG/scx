@@ -240,7 +240,7 @@ point fillet1_exact
   expect match
 
 point pieces
-  note Extrude2's three profiles tapered each on its own. Closed form 12920.640115 (offset 0): scx builds it Full clean there since PF5996, 12 faces, but the case's face gate (8) is for construction merged, so it reads differs (PF6094: derive the pieces count, gate it); the pin refuses (DraftCornerRefused).
+  note Extrude2's three profiles tapered each on its own: the waist and both bosses touch only along the bottom arcs (the waist's arc walls flare to R + z t, the cones narrow to R - z t), 12 faces (PF6094, derived in the case). scx Full clean at the closed form 12920.640115 (offset 0) since PF5996; the pin refuses (DraftCornerRefused, docs/12 draft-refused-at-cusp-corners).
   row PF6094
   mode sample
   param blend none
@@ -256,8 +256,7 @@ point pieces
   param size 1.0
   param split none
   pin {"area":null,"kind":"pin","name":"DraftCornerRefused","node":0,"outcome":"DraftCornerRefused","rank":0,"volume":null}
-  expect known
-  scx {"area":4786.453354327366,"edges":20,"faces":12,"outcome":"differs","rank":2,"vertices":12,"volume":12920.64011474648}
+  expect ahead
 
 point split_fillet1
   note PF5990: each cone cut along its generators from the fillet's end vertex up (as SolidCraft's join leaves it), then Fillet1. Both kernels: the round adds one face, no end patches, 13320.657255; SolidCraft's build has a spline patch at each end (docs/12 fillet-end-patches-over-a-split-cone).

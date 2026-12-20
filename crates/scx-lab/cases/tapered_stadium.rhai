@@ -13,6 +13,18 @@
 //   rise 0:  bottom, top, two side walls, two cone ends: 6 faces;
 //   rise>0:  bottom, top, two side walls, two cones, two cone tops: 8 faces;
 // that is the gate below (`expect faces`), so the lab flags any sliver or split.
+// construction = pieces (PF6094) is another solid, 12 faces at every rise (draft > 0): at
+// height z the waist's arc walls are at R + z t from the circles' centres while the bosses'
+// cones are at R - z t, so a V groove (opening twice the draft) runs round each boss's inner
+// half from the bottom arc up, and the waist's side walls (x from 2 sqrt(R z t)) reach a cone
+// only at the bottom tangent point. The waist and the two bosses touch only along the two
+// bottom arcs: no other face of one meets a face of another, so each keeps its own faces: the
+// waist its bottom, top, two side walls and two arc walls (6), each boss its bottom, cone and
+// cap (3). The bottoms share a plane but meet only along those arcs, walls rising on both
+// sides, so they stay apart; at rise 0 each disc's top (radius R - H t) still misses the
+// waist's top (from R + H t). With discs = halves nothing covers either half of a boss's
+// cone (the groove keeps the waist off it), so each cone stays two faces up its whole height:
+// 14. Undrafted the groove closes: the merged solid and its count.
 //
 //   rise    how far the bosses continue past the stadium's top: 0 flush (the reduced repro),
 //           10 the design's value, larger.
@@ -109,7 +121,19 @@ let body = if rise == 0.0 || cones == "through" {
 // No sliver: the gate on the unblended body.
 // (with discs = halves and rise > 0 each cone stays two faces: the outer half, and the inner
 // half's piece above the top, 10)
-expect(body, #{ check: "clean", faces: if rise == 0.0 { 6 } else if discs == "halves" { 10 } else { 8 } });
+// (construction = pieces, drafted: the waist and both bosses apart but for the bottom arcs, 12;
+// with halved discs each cone two faces, 14)
+let pieces_faces = if discs == "halves" { 14 } else { 12 };
+let unblended = if construction == "pieces" && draft > 0.0 {
+    pieces_faces
+} else if rise == 0.0 {
+    6
+} else if discs == "halves" {
+    10
+} else {
+    8
+};
+expect(body, #{ check: "clean", faces: unblended });
 show(body);
 
 if split == "cones" {
@@ -136,7 +160,14 @@ if fillet1 == "on" {
     // the round adds one face per side and nothing else: each end is trimmed by its cone, and
     // the cone face the round bares below the top grows over it (PF6036: no end patch)
     if split == "none" {
-        let n = (if discs == "halves" { 10 } else { 8 }) + (if side == "both" { 2 } else { 1 });
+        // (pieces: the waist's wall-top edge ends at its arc walls, which trim the round)
+        let n = (if construction == "pieces" && draft > 0.0 {
+            pieces_faces
+        } else if discs == "halves" {
+            10
+        } else {
+            8
+        }) + (if side == "both" { 2 } else { 1 });
         expect(out, #{ check: "clean", faces: n });
     } else {
         expect(out, #{ check: "clean" });

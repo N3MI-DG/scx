@@ -107,6 +107,45 @@ fn the_tapered_stadium_and_its_bosses_have_their_closed_form_volumes() {
     }
 }
 
+/// PF6094: the stadium built from its three profiles each drafted on its own is the waist
+/// and the two bosses touching only along the bottom arcs (the waist's arc walls flare to
+/// R + z t, the cones narrow to R - z t), so 12 faces: the waist's bottom, top and two side
+/// walls (planes) and two arc walls (cones), each boss's bottom and cap (planes) and cone.
+#[test]
+fn the_stadium_in_pieces_is_the_waist_and_the_bosses_apart() {
+    let (r0, l, h): (f64, f64, f64) = (10.0, 30.0, 10.0);
+    let t = fmath::tan(5.0 * PI / 180.0);
+    // the waist's section at height z: the 2 w x L strip less both discs' parts in it,
+    // w = R - z t, rho = R + z t; midpoint rule over s = sqrt z, where it is smooth
+    let section = |z: f64| {
+        let (w, rho) = (r0 - z * t, r0 + z * t);
+        let disc = w * (rho * rho - w * w).max(0.0).sqrt() + rho * rho * fmath::asin(w / rho);
+        2.0 * w * l - 2.0 * disc
+    };
+    let n = 20_000;
+    let ds = h.sqrt() / f64::from(n);
+    let waist: f64 = (0..n)
+        .map(|i| {
+            let s = (f64::from(i) + 0.5) * ds;
+            section(s * s) * 2.0 * s * ds
+        })
+        .sum();
+    for rise in [0.0, 10.0] {
+        let m = sample(
+            CASE,
+            &at(&[
+                ("rise", Value::Num(rise)),
+                ("construction", Value::Text("pieces".into())),
+            ]),
+        );
+        let boss = frustum(r0, r0 - (h + rise) * t, h + rise);
+        volume_near(&m, waist + 2.0 * boss);
+        assert_eq!(m.counts.map(|c| c[0]), Some(12), "{m:?}");
+        assert_eq!(m.surfaces.get("plane"), Some(&8), "{m:?}");
+        assert_eq!(m.surfaces.get("cone"), Some(&4), "{m:?}");
+    }
+}
+
 #[test]
 fn a_stadium_offset_starts_its_line_on_the_circle() {
     let p = Profile::Stadium {
