@@ -190,14 +190,23 @@ pub(super) fn recess(
     if !d.is_finite() || d >= -b.resolution().zone().mm() || crosses(b, face, p, n, d).is_none() {
         return Ok(None);
     }
-    let target = face
-        .surface()
-        .transformed(&scx_num::math::Affine::translation(n * d))
-        .map_err(|_| super::topology(&[id]))?
-        .0;
-    let behind = face.shell(FaceSide::Back).region().is_solid();
+    let translated;
+    let target = if let super::Request::Supports([(_, target)]) = request {
+        target
+    } else {
+        translated = face
+            .surface()
+            .transformed(&scx_num::math::Affine::translation(n * d))
+            .map_err(|_| super::topology(&[id]))?
+            .0;
+        &translated
+    };
+    let Surface::Plane(plane) = target else {
+        return Ok(None);
+    };
+    let behind = plane.frame().z().as_vec().dot(n) > 0.;
     let stock = Done::new(b.clone(), scx_brep::Changes::default(), Report::empty(0));
-    section(stock, id, &target, behind, cx, cx.budget())
+    section(stock, id, target, behind, cx, cx.budget())
 }
 
 fn crosses(
@@ -211,7 +220,10 @@ fn crosses(
     let mut walls = BTreeSet::new();
     for u in face.uses() {
         let w = u.edge().fins().find(|f| f.face != face.id())?.face;
-        if !matches!(b.face(w)?.surface(), Surface::Plane(_)) {
+        // A split of the picked plane is a separate patch. A
+        // section through both would move an unselected face.
+        let (_, wall) = crate::thin::outward_plane(b.face(w)?)?;
+        if wall.cross(n).length() <= 64. * f64::EPSILON {
             return None;
         }
         walls.insert(w);

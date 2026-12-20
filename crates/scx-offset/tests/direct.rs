@@ -917,6 +917,44 @@ fn an_inward_bevel_opens_round_recesses_on_its_neighbours() {
             .transformed(&Affine::translation(v))
             .unwrap()
             .0;
+        // A reversed replacement frame changes which side of the
+        // section is stock. The sectioner may recenter its chart.
+        let Surface::Plane(t) = &target else { panic!() };
+        let frame = t.frame();
+        let flipped = Surface::Plane(scx_surface::Plane::new(
+            Frame::new(frame.origin(), -frame.z().as_vec(), frame.x().as_vec()).unwrap(),
+        ));
+        let result = direct::replace_faces(&stock, &[(id, flipped.clone())], cx).unwrap();
+        assert!((valid(&result.body, cx) - expected).abs() < 1e-6);
+        let kept = result.changes.faces.kept(id);
+        assert_eq!(kept.len(), pieces);
+        for k in kept {
+            let Surface::Plane(actual) = result.body.face(k).unwrap().surface() else {
+                panic!()
+            };
+            assert!(actual.frame().z().as_vec().dot(frame.z().as_vec()) < -0.999999);
+            assert!(actual.frame().x().as_vec().dot(frame.x().as_vec()) > 0.999999);
+            assert!(
+                (actual.frame().origin() - frame.origin())
+                    .dot(frame.z().as_vec())
+                    .abs()
+                    < 1e-7
+            );
+        }
+        // The same plane across a model split is a separate pick.
+        let divider = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let split =
+            scx_boolean::split_faces(&stock, &[id], &[scx_boolean::Tool::Surface(&divider)], cx)
+                .unwrap();
+        let parts = split.changes.faces.kept(id);
+        assert_eq!(parts.len(), 2);
+        for &patch in &parts {
+            if let Ok(changed) = direct::move_faces(&split.body, &[patch], motion, cx) {
+                let other = parts.iter().copied().find(|&f| f != patch).unwrap();
+                assert!(!changed.changes.faces.kept(other).is_empty());
+                assert!(valid(&changed.body, cx) > expected + 1e-5);
+            }
+        }
         for got in [
             direct::move_faces(&stock, &[id], motion, cx),
             direct::move_faces(&stock, &[id], Motion::Translate(v), cx),
