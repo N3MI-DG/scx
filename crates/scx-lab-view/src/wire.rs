@@ -650,6 +650,20 @@ pub fn compared_of(text: &str) -> Option<(u64, &str, &str)> {
     Some((seq, line, lines.next().unwrap_or("")))
 }
 
+/// The pin's side alone as a message, ahead of the comparison (lab-pin-early-1): the ask's
+/// number, then scx-lab-pin's pin body line ([`crate::pin::local_streamed`]) as it is. The
+/// comparison's own message ([`compared_text`]) follows for the same ask.
+pub fn pin_body_text(seq: u64, line: &str) -> String {
+    format!("pin_body\t{seq}\n{}\n", line.trim_end())
+}
+
+/// The ask's number and the pin body line a pin body message carries.
+pub fn pin_body_of(text: &str) -> Option<(u64, &str)> {
+    let mut lines = text.split_terminator('\n');
+    let seq = lines.next()?.strip_prefix("pin_body\t")?.parse().ok()?;
+    Some((seq, lines.next()?))
+}
+
 /// A worker's answer with the seconds its work took, measured where it ran (the worker's
 /// own clock, [`crate::clock`]): shown in the details panel, never part of the answer.
 pub fn timed_text(took: f64, answer: &str) -> String {
@@ -666,6 +680,25 @@ pub fn untimed(text: &str) -> (Option<f64>, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// lab-pin-early-1: the pin's body goes ahead of the comparison as a message of its own,
+    /// numbered as the ask, timed as any answer, and never read as the comparison or a
+    /// failure (nor they as it).
+    #[test]
+    fn a_pin_body_message_reads_back_and_is_never_the_comparison() {
+        let line = r#"{"bodies":{"pin":"x"},"pin":{"rank":4},"stage":"pin_body"}"#;
+        let m = pin_body_text(12, &format!("{line}\n"));
+        assert_eq!(pin_body_of(&m), Some((12, line)));
+        assert_eq!(compared_of(&m), None);
+        assert_eq!(failed_of(&m), None);
+        let (took, rest) = untimed(&timed_text(0.25, &m));
+        assert_eq!(took, Some(0.25));
+        assert_eq!(pin_body_of(rest), Some((12, line)));
+        let compared = compared_text(12, "{}", "{}");
+        assert_eq!(pin_body_of(&compared), None);
+        assert_eq!(pin_body_of(&failed_text(Some(12), "no")), None);
+        assert_eq!(pin_body_of("pin_body\tx\n{}\n"), None);
+    }
 
     #[test]
     fn an_ask_and_a_report_read_back_as_written() {

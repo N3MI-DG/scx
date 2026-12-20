@@ -124,6 +124,91 @@ pub struct Side {
     /// The rest of the solidcore view (PF5920, PF5921): the pin's own mesh, each source's
     /// provenance, the pin's faces and scx's check of its body beside the pin's.
     pub view: crate::source::PinView,
+    /// The pin's body and mesh came apart, before this comparison (`pin_body: "apart"`, a
+    /// [`PinBody`] line first): [`Pairing::take`] draws [`Side::scene`] and the view's mesh
+    /// from that body, until then they say it is awaited.
+    pub body_apart: bool,
+}
+
+/// The pin's side alone, read from the line that comes before the comparison
+/// (scx-lab-pin's `pin_body_json`, `--body-first`; lab-pin-early-1, Brett 12-20): enough to
+/// draw the solidcore view and say the pin's outcome while scx's side and the comparison are
+/// still running.
+#[derive(Debug, Clone)]
+pub struct PinBody {
+    /// The pin's numbers (its native body's).
+    pub pin: Numbers,
+    /// The pin's body read into scx, drawn by scx's mesher, nothing marked, or why there is
+    /// none.
+    pub scene: Result<Scene, String>,
+    /// The pin's own mesh and faces (no check of scx's beside, no marks yet).
+    pub view: crate::source::PinView,
+}
+
+/// What came from the solidcore side for an ask: the pin's body first, where the route sends it
+/// apart, then the comparison or why there is none.
+#[derive(Debug, Clone)]
+pub enum Got {
+    /// The pin's side alone, ahead of the comparison.
+    Body(Box<PinBody>),
+    /// The comparison, or why there is none: the ask's last word.
+    Compared(Result<Box<Side>, String>),
+}
+
+/// Why a comparison whose pin body came apart has none to draw: the body line never came.
+const BODY_MISSING: &str = "the pin's body did not come before its comparison";
+
+/// The scene of the pin's body in a comparison's JSON (`bodies.pin`), the edges in `differ`
+/// marked, or why there is none.
+fn pin_scene_of(j: &Json, differ: &[String]) -> Result<Scene, String> {
+    let pin = j.get("pin");
+    match j.get("bodies").and_then(|b| b.get("pin")) {
+        Some(Json::Str(record)) => scene_of(record, differ),
+        _ => Err(text(pin.and_then(|p| p.get("read")))
+            .filter(|r| r != "opened")
+            .map_or_else(
+                || "the pin made no body".to_string(),
+                |r| format!("the pin's body did not read into scx: {r}"),
+            )),
+    }
+}
+
+/// The pin's side from its own line (`{"stage": "pin_body", ..}`).
+///
+/// # Errors
+///
+/// Where the line is not JSON or not a pin body line.
+pub fn body_of(line: &str) -> Result<PinBody, String> {
+    let j = Json::parse(line.trim()).map_err(|at| format!("not JSON at byte {at}"))?;
+    body_from(&j)
+}
+
+fn body_from(j: &Json) -> Result<PinBody, String> {
+    if text(j.get("stage")).as_deref() != Some("pin_body") {
+        return Err("not the pin's body line".to_string());
+    }
+    let pin = j.get("pin").ok_or("no pin side")?;
+    let valid = pin.get("valid").and_then(Json::boolean);
+    Ok(PinBody {
+        pin: pin_numbers(pin, valid),
+        scene: pin_scene_of(j, &[]),
+        view: crate::source::PinView::of(j, &[]),
+    })
+}
+
+/// A line from the solidcore side: the pin's body line ([`body_of`]) or the comparison's
+/// ([`side_of`]), read once.
+///
+/// # Errors
+///
+/// Where the line is neither.
+pub fn got_of(line: &str) -> Result<Got, String> {
+    let j = Json::parse(line.trim()).map_err(|at| format!("not JSON at byte {at}"))?;
+    if j.get("stage").is_some() {
+        body_from(&j).map(|b| Got::Body(Box::new(b)))
+    } else {
+        Ok(Got::Compared(side_from(&j).map(Box::new)))
+    }
 }
 
 fn text(j: Option<&Json>) -> Option<String> {
@@ -240,6 +325,10 @@ fn edge_ids(diff: Option<&Json>, list: &str, key: &str) -> Vec<String> {
 /// Where the line is not the comparison's JSON.
 pub fn side_of(line: &str) -> Result<Side, String> {
     let j = Json::parse(line.trim()).map_err(|at| format!("not JSON at byte {at}"))?;
+    side_from(&j)
+}
+
+fn side_from(j: &Json) -> Result<Side, String> {
     let scx = j.get("scx").ok_or("no scx side")?;
     let pin = j.get("pin").ok_or("no pin side")?;
     let valid = j.get("valid");
@@ -258,12 +347,11 @@ pub fn side_of(line: &str) -> Result<Side, String> {
         .get("opened")
         .and_then(counts)
         .filter(|o| Some(*o) != pin_n.counts);
-    let scene = match j.get("bodies").and_then(|b| b.get("pin")) {
-        Some(Json::Str(record)) => scene_of(record, &pin_edges),
-        _ => Err(text(pin.get("read")).filter(|r| r != "opened").map_or_else(
-            || "the pin made no body".to_string(),
-            |r| format!("the pin's body did not read into scx: {r}"),
-        )),
+    let body_apart = text(j.get("pin_body")).as_deref() == Some("apart");
+    let scene = if body_apart {
+        Err(BODY_MISSING.to_string())
+    } else {
+        pin_scene_of(j, &pin_edges)
     };
     Ok(Side {
         scx: scx_numbers(scx, valid_of("scx")),
@@ -276,11 +364,12 @@ pub fn side_of(line: &str) -> Result<Side, String> {
         volume_gap: num(j.get("volume_gap")),
         scx_edges,
         scx_unresolved,
-        view: crate::source::PinView::of(&j, &pin_edges),
+        view: crate::source::PinView::of(j, &pin_edges),
         pin_edges,
         scene,
         timing: Vec::new(),
         took: None,
+        body_apart,
     })
 }
 
@@ -315,6 +404,34 @@ pub fn local(
     mode: Mode,
     scx_check: bool,
 ) -> Result<(String, String), String> {
+    local_with(source, point, mode, scx_check, None)
+}
+
+/// [`local`], the pin's side handed to `body` first as its own line (scx-lab-pin's
+/// `pin_body_json`, as `run --body-first` prints it) as soon as the pin has built, before scx's
+/// side and the comparison (lab-pin-early-1); the comparison's line then leaves the pin's
+/// record and mesh out (`pin_body: "apart"`). Nothing is handed on where the script refuses.
+///
+/// # Errors
+///
+/// As [`local`].
+pub fn local_streamed(
+    source: &str,
+    point: &Point,
+    mode: Mode,
+    scx_check: bool,
+    body: &mut dyn FnMut(String),
+) -> Result<(String, String), String> {
+    local_with(source, point, mode, scx_check, Some(body))
+}
+
+fn local_with(
+    source: &str,
+    point: &Point,
+    mode: Mode,
+    scx_check: bool,
+    mut body: Option<&mut dyn FnMut(String)>,
+) -> Result<(String, String), String> {
     #[cfg(feature = "pin")]
     {
         let clock = crate::clock::now;
@@ -322,23 +439,35 @@ pub fn local(
             pin_mesh: true,
             scx_check,
         };
-        scx_lab_pin::compare_point_asked(
+        let apart = body.is_some();
+        let mut first = |pin: &scx_lab_pin::side::PinRun| {
+            if let Some(b) = body.as_mut() {
+                b(scx_lab_pin::pin_body_json(pin, asks).line());
+            }
+        };
+        scx_lab_pin::compare_point_streamed(
             source,
             point,
             mode,
             scx_lab::run::Scope::Feature,
             asks,
             &clock,
+            &mut first,
         )
         .map(|s| {
             let timing = Json::obj().with("timing", s.timing_json()).line();
-            (s.json(true).line(), timing)
+            let line = if apart {
+                s.json_after_pin_body()
+            } else {
+                s.json(true)
+            };
+            (line.line(), timing)
         })
         .map_err(|e| e.to_string())
     }
     #[cfg(not(feature = "pin"))]
     {
-        let _ = (source, point, mode, scx_check);
+        let _ = (source, point, mode, scx_check, body.take());
         Err("this viewer was built without the pin feature".to_string())
     }
 }
@@ -359,6 +488,25 @@ pub fn local_line(
 }
 
 impl Side {
+    /// Takes the pin's body and mesh from `body`, the line that came before this comparison
+    /// ([`Side::body_apart`]), marking the edges the comparison found apart as a comparison
+    /// carrying them marks them.
+    fn adopt(&mut self, body: Option<&PinBody>) {
+        let Some(b) = body else {
+            self.scene = Err(BODY_MISSING.to_string());
+            return;
+        };
+        let marked = |s: &Result<Scene, String>| {
+            s.clone().map(|mut s| {
+                mark(&mut s, &self.pin_edges, &[]);
+                s
+            })
+        };
+        self.scene = marked(&b.scene);
+        self.view.full = marked(&b.view.full);
+        self.view.edge_faces.clone_from(&b.view.edge_faces);
+    }
+
     /// The scope scx's side was checked at, as the labels name it (row PF5778).
     #[must_use]
     pub fn scope(&self) -> &'static str {
@@ -392,14 +540,18 @@ pub fn mark(s: &mut Scene, apart: &[String], unresolved: &[String]) {
 
 /// The solidcore side's state in the viewer: which ask is awaited and the answer, kept apart
 /// from the drawing so that the comparison is only ever shown with the body it was asked for
-/// (t2 1218zzFP): the table, the pin's view and the marks on scx's body appear together, once
-/// both the body and the comparison of the newest request are in.
+/// (t2 1218zzFP): the table and the marks on both views appear together, once both scx's body
+/// and the comparison of the newest request are in. The pin's own body, where its route sends
+/// it first ([`Got::Body`]), is drawn as soon as it is in (lab-pin-early-1), unmarked until the
+/// comparison comes: only ever the newest request's.
 #[derive(Debug, Default)]
 pub struct Pairing {
     /// The last ask's number (each ask, and each hiding, takes a new one).
     asks: u64,
     /// The ask awaited and the request it was asked for.
     waiting: Option<(u64, u64)>,
+    /// The pin's body of the newest ask, with its request's number, where it came first.
+    body: Option<(u64, Box<PinBody>)>,
     /// The newest answer, with its request's number.
     answer: Option<(u64, Result<Box<Side>, String>)>,
 }
@@ -416,6 +568,7 @@ impl Pairing {
     pub fn ask(&mut self, seq: u64) -> u64 {
         self.asks += 1;
         self.waiting = Some((self.asks, seq));
+        self.body = None;
         self.answer = None;
         self.asks
     }
@@ -425,6 +578,7 @@ impl Pairing {
     pub fn hide(&mut self) {
         self.asks += 1;
         self.waiting = None;
+        self.body = None;
         self.answer = None;
     }
 
@@ -435,15 +589,65 @@ impl Pairing {
 
     /// Takes the runner's answer to ask `ask`: kept if it is the ask awaited (an earlier
     /// ask's, a superseded one's or one from before hiding are dropped). Whether it was kept.
+    /// A comparison whose pin body came apart takes its body and mesh from the one in hand.
     pub fn take(&mut self, ask: u64, side: Result<Box<Side>, String>) -> bool {
         match self.waiting {
             Some((a, seq)) if a == ask => {
                 self.waiting = None;
+                let side = side.map(|mut s| {
+                    if s.body_apart {
+                        s.adopt(self.body(seq));
+                    }
+                    s
+                });
                 self.answer = Some((seq, side));
                 true
             }
             _ => false,
         }
+    }
+
+    /// Takes the pin's body for ask `ask`, ahead of its comparison: kept if it is the ask
+    /// awaited, as [`Pairing::take`] keeps an answer (the comparison is still awaited).
+    /// Whether it was kept.
+    pub fn take_body(&mut self, ask: u64, body: Box<PinBody>) -> bool {
+        match self.waiting {
+            Some((a, seq)) if a == ask => {
+                self.body = Some((seq, body));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Takes whatever came for ask `ask` ([`Pairing::take_body`], [`Pairing::take`]).
+    pub fn take_got(&mut self, ask: u64, got: Got) -> bool {
+        match got {
+            Got::Body(b) => self.take_body(ask, b),
+            Got::Compared(side) => self.take(ask, side),
+        }
+    }
+
+    /// The pin's body of request `seq`, once in (drawn before its comparison comes).
+    pub fn body(&self, seq: u64) -> Option<&PinBody> {
+        match &self.body {
+            Some((s, b)) if *s == seq => Some(b),
+            _ => None,
+        }
+    }
+
+    /// What the solidcore view draws for request `seq` (scx's body on screen `shown`'s): the
+    /// comparison's body, its edges marked, once [`Pairing::side`] shows it; else the pin's body
+    /// alone as soon as it is in; else nothing. The scene read into scx, and the view (the pin's
+    /// own mesh).
+    pub fn drawn(
+        &self,
+        seq: u64,
+        shown: Option<u64>,
+    ) -> Option<(&Result<Scene, String>, &crate::source::PinView)> {
+        self.side(seq, shown)
+            .map(|s| (&s.scene, &s.view))
+            .or_else(|| self.body(seq).map(|b| (&b.scene, &b.view)))
     }
 
     /// The comparison to show with request `seq`, whose body on screen is `shown`'s (none
@@ -763,10 +967,11 @@ pub fn timing_table(scx: &ScxTimes, side: Option<&Side>, wasm: bool) -> TimingTa
     }
 }
 
-/// The arguments `scx-lab-pin run CASE k=v.. --mode M --check feature --bodies` takes after the
-/// case. The ask comes with each edit, so scx's side is checked at Feature, as the viewer's own
-/// per-edit check is (D77): the face pairs, nearly all of Full's cost, stay on the Full button
-/// (row PF5778).
+/// The arguments `scx-lab-pin run CASE k=v.. --mode M --check feature --bodies --body-first`
+/// takes after the case. The ask comes with each edit, so scx's side is checked at Feature, as
+/// the viewer's own per-edit check is (D77): the face pairs, nearly all of Full's cost, stay on
+/// the Full button (row PF5778). The pin's body comes first, on a line of its own, drawn while
+/// the comparison runs (lab-pin-early-1).
 ///
 /// With `scx_check`, `--scx-check` too: scx's Full check of the pin's body beside the pin's
 /// (the solidcore view's toggle, PF5920).
@@ -785,6 +990,7 @@ pub fn arguments(point: &Point, mode: Mode, scx_check: bool) -> Vec<String> {
         "--check".to_string(),
         "feature".to_string(),
         "--bodies".to_string(),
+        "--body-first".to_string(),
     ]);
     if scx_check {
         a.push("--scx-check".to_string());
@@ -841,13 +1047,25 @@ fn enc(s: &str) -> String {
     out
 }
 
-/// What the solidcore side gave for a request.
+/// What the solidcore side gave for a request: the pin's body ahead of the comparison, or the
+/// comparison (or why there is none), the ask's last word.
 #[derive(Debug, Clone)]
 pub struct PinDone {
     /// The ask's number ([`Pairing::ask`]'s).
     pub seq: u64,
-    /// The comparison, or why there is none.
-    pub side: Result<Box<Side>, String>,
+    /// What came.
+    pub got: Got,
+}
+
+impl PinDone {
+    /// The comparison of ask `seq`, or why there is none.
+    #[must_use]
+    pub fn compared(seq: u64, side: Result<Box<Side>, String>) -> Self {
+        Self {
+            seq,
+            got: Got::Compared(side),
+        }
+    }
 }
 
 /// Runs the comparison for the newest request off the drawing path. Natively a thread: with
@@ -946,10 +1164,13 @@ pub fn local_only() -> bool {
 pub const NOT_FOR_EDITED: &str =
     "not available for edited scripts (the server compares published cases only)";
 
+/// Runs ask `req` where [`source`] says, the pin's body handed to `give` as soon as it is in
+/// (in-process and from a program; a server answers with the comparison alone).
 #[cfg(not(target_arch = "wasm32"))]
 fn run_native(
     asks: &std::sync::mpsc::Receiver<Ask>,
     req: &Ask,
+    give: &dyn Fn(PinDone),
 ) -> Result<(PinDone, Option<Ask>), String> {
     use std::process::Command;
     match source().ok_or("no solidcore side: connect to a lab server")? {
@@ -957,14 +1178,25 @@ fn run_native(
         // takes only the newest)
         #[cfg(feature = "pin")]
         Source::Here => {
-            let (answer, took) = crate::clock::timed(|| local(&req.2, &req.3, req.4, req.5));
+            let seq = req.0;
+            // the pin's body read and meshed here, on this thread, and drawn at once
+            let mut first = |line: String| {
+                if let Ok(b) = body_of(&line) {
+                    give(PinDone {
+                        seq,
+                        got: Got::Body(Box::new(b)),
+                    });
+                }
+            };
+            let (answer, took) =
+                crate::clock::timed(|| local_streamed(&req.2, &req.3, req.4, req.5, &mut first));
             let side = computed(answer, Some(took));
-            Ok((PinDone { seq: req.0, side }, None))
+            Ok((PinDone::compared(seq, side), None))
         }
         Source::Server(root) => {
             let url = format!("{root}/{}", query(&req.1, &req.2, &req.3, req.4));
             let curl = crate::server::curl(&url, 900, ANSWER_MOST);
-            run_child(asks, req.0, curl, Answer::Http)
+            run_child(asks, req.0, curl, Answer::Http, give)
         }
         Source::Program(bin) => {
             let file = std::env::temp_dir().join(format!(
@@ -978,7 +1210,7 @@ fn run_native(
                 .arg(&file)
                 .args(arguments(&req.3, req.4, req.5));
             // the script is removed however the run ends: done, superseded or not started
-            let got = run_child(asks, req.0, run, Answer::Program);
+            let got = run_child(asks, req.0, run, Answer::Program, give);
             let _ = std::fs::remove_file(&file);
             got
         }
@@ -1008,17 +1240,53 @@ pub fn http_answer(out: &str) -> Result<Side, String> {
     side_of(crate::server::http_body(out)?)
 }
 
-/// Runs `cmd` for ask `seq`; a newer ask kills it. Both its output and its errors are read
-/// while it runs (either filling its pipe would stall it). On Windows it gets no console
-/// window of its own.
+/// A child's output as [`run_child`] reads it, line by line.
+#[cfg(not(target_arch = "wasm32"))]
+struct Lines {
+    /// The ask's number.
+    seq: u64,
+    answer: Answer,
+    /// A program's comparison (its last line), or why its line did not read.
+    compared: Option<Result<Box<Side>, String>>,
+    /// A server's answer, whole (read once the child is done).
+    text: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Lines {
+    /// Takes the lines read so far: a program's pin body line handed to `give` at once.
+    fn take(&mut self, lines: &std::sync::mpsc::Receiver<String>, give: &dyn Fn(PinDone)) {
+        while let Ok(line) = lines.try_recv() {
+            match self.answer {
+                Answer::Http => self.text.push_str(&line),
+                Answer::Program if line.trim().is_empty() => {}
+                Answer::Program => match got_of(&line) {
+                    Ok(Got::Body(b)) => give(PinDone {
+                        seq: self.seq,
+                        got: Got::Body(b),
+                    }),
+                    Ok(Got::Compared(side)) => self.compared = Some(side),
+                    Err(e) => self.compared = Some(Err(e)),
+                },
+            }
+        }
+    }
+}
+
+/// Runs `cmd` for ask `seq`; a newer ask kills it (and it is waited for: no child is left
+/// behind). Both its output and its errors are read while it runs (either filling its pipe
+/// would stall it). A program's output is read line by line: its pin body line
+/// (`--body-first`) goes to `give` as it comes, before the program ends. On Windows it gets no
+/// console window of its own.
 #[cfg(not(target_arch = "wasm32"))]
 fn run_child(
     asks: &std::sync::mpsc::Receiver<Ask>,
     seq: u64,
     mut cmd: std::process::Command,
     answer: Answer,
+    give: &dyn Fn(PinDone),
 ) -> Result<(PinDone, Option<Ask>), String> {
-    use std::io::Read;
+    use std::io::{BufRead as _, Read};
     use std::process::Stdio;
     #[cfg(windows)]
     {
@@ -1037,55 +1305,81 @@ fn run_child(
         .map_err(|e| format!("{what} did not start: {e}"))?;
     // at most ANSWER_MOST of each kept (a longer answer is cut, and refused as no
     // comparison); the rest is read and dropped, so the child never stalls on a full pipe
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+    let errors = child.stderr.take().map(|mut p| {
         std::thread::spawn(move || {
             let mut kept = Vec::new();
-            if let Some(mut p) = pipe {
-                let _ = (&mut p).take(ANSWER_MOST).read_to_end(&mut kept);
-                let _ = std::io::copy(&mut p, &mut std::io::sink());
-            }
+            let _ = (&mut p).take(ANSWER_MOST).read_to_end(&mut kept);
+            let _ = std::io::copy(&mut p, &mut std::io::sink());
             String::from_utf8_lossy(&kept).into_owned()
         })
+    });
+    // the output, line by line as it comes
+    let (line_to, lines) = std::sync::mpsc::channel::<String>();
+    let output = child.stdout.take().map(|p| {
+        std::thread::spawn(move || {
+            let mut r = std::io::BufReader::new(p.take(ANSWER_MOST));
+            loop {
+                let mut line = Vec::new();
+                match r.read_until(b'\n', &mut line) {
+                    Ok(1..) => {
+                        if line_to
+                            .send(String::from_utf8_lossy(&line).into_owned())
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            let _ = std::io::copy(&mut r.into_inner().into_inner(), &mut std::io::sink());
+        })
+    });
+    let join = |output: Option<std::thread::JoinHandle<()>>,
+                errors: Option<std::thread::JoinHandle<String>>| {
+        if let Some(o) = output {
+            let _ = o.join();
+        }
+        errors
+            .map(|e| e.join().unwrap_or_default())
+            .unwrap_or_default()
     };
-    let out = drain(
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let err = drain(
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
+    // a program's comparison, read as it came; a server's answer, its text whole
+    let mut read = Lines {
+        seq,
+        answer,
+        compared: None,
+        text: String::new(),
+    };
     loop {
         if let Ok(newer) = asks.try_recv() {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = out.join();
-            let _ = err.join();
-            let done = PinDone {
-                seq,
-                side: Err("superseded".to_string()),
-            };
-            return Ok((done, Some(newer)));
+            join(output, errors);
+            return Ok((
+                PinDone::compared(seq, Err("superseded".to_string())),
+                Some(newer),
+            ));
         }
+        read.take(&lines, give);
         match child.try_wait() {
             Ok(Some(status)) => {
-                let text = out.join().unwrap_or_default();
-                let why = err.join().unwrap_or_default();
+                let why = join(output, errors);
+                read.take(&lines, give);
                 let side = match (answer, status.code()) {
-                    (Answer::Program, Some(0 | 1)) => side_of(&text).map(Box::new),
-                    (Answer::Http, Some(0)) => http_answer(&text).map(Box::new),
+                    (Answer::Program, Some(0 | 1)) => read
+                        .compared
+                        .unwrap_or_else(|| Err("scx-lab-pin gave no comparison".to_string())),
+                    (Answer::Http, Some(0)) => http_answer(&read.text).map(Box::new),
                     (_, c) => Err(format!("{what} exit {c:?}: {}", why.trim())),
                 };
-                return Ok((PinDone { seq, side }, None));
+                return Ok((PinDone::compared(seq, side), None));
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(30)),
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                join(output, errors);
                 return Err(format!("{what}: {e}"));
             }
         }
@@ -1112,12 +1406,15 @@ impl PinRunner {
                         req = newer;
                     }
                     let seq = req.0;
-                    let (done, newer) = run_native(&rx, &req)
-                        .unwrap_or_else(|e| (PinDone { seq, side: Err(e) }, None));
-                    if let Ok(mut i) = inbox.lock() {
-                        i.push(done);
-                    }
-                    wake();
+                    let give = |done: PinDone| {
+                        if let Ok(mut i) = inbox.lock() {
+                            i.push(done);
+                        }
+                        wake();
+                    };
+                    let (done, newer) = run_native(&rx, &req, &give)
+                        .unwrap_or_else(|e| (PinDone::compared(seq, Err(e)), None));
+                    give(done);
                     next = newer.or_else(|| rx.recv().ok());
                 }
             });
@@ -1178,7 +1475,7 @@ impl PinRunner {
             wasm_bindgen_futures::spawn_local(async move {
                 let side = fetch(&url).await.and_then(|t| side_of(&t).map(Box::new));
                 if let Ok(mut i) = inbox.lock() {
-                    i.push(PinDone { seq, side });
+                    i.push(PinDone::compared(seq, side));
                 }
                 wake();
             });
@@ -1195,9 +1492,9 @@ impl PinRunner {
     }
 
     #[cfg(all(target_arch = "wasm32", feature = "pin"))]
-    fn give(&self, seq: u64, side: Result<Box<Side>, String>) {
+    fn give(&self, seq: u64, got: Got) {
         if let Ok(mut i) = self.receive.lock() {
-            i.push(PinDone { seq, side });
+            i.push(PinDone { seq, got });
         }
     }
 
@@ -1238,7 +1535,7 @@ impl PinRunner {
             Err(why) => {
                 worker.end();
                 drop(w);
-                self.give(seq, Err(format!("comparison {why}")));
+                self.give(seq, Got::Compared(Err(format!("comparison {why}"))));
                 (self.wake)();
             }
         }
@@ -1257,17 +1554,22 @@ impl PinRunner {
         if let Err(why) = posted {
             worker.end();
             if let Some(seq) = busy.take() {
-                done.push((seq, Err(format!("comparison {why}"))));
+                done.push((seq, Got::Compared(Err(format!("comparison {why}")))));
             }
         }
         for t in got {
             let (took, t) = crate::wire::untimed(&t);
-            if let Some((seq, line, timing)) = crate::wire::compared_of(t) {
+            if let Some((seq, line)) = crate::wire::pin_body_of(t) {
+                // the comparison is still running: the worker stays busy with this ask
+                if let Ok(b) = body_of(line) {
+                    done.push((seq, Got::Body(Box::new(b))));
+                }
+            } else if let Some((seq, line, timing)) = crate::wire::compared_of(t) {
                 if *busy == Some(seq) {
                     *busy = None;
                 }
                 let answer = Ok((line.to_string(), timing.to_string()));
-                done.push((seq, computed(answer, took)));
+                done.push((seq, Got::Compared(computed(answer, took))));
             } else if let Some((seq, why)) = crate::wire::failed_of(t) {
                 if seq.is_none() {
                     worker.end();
@@ -1276,13 +1578,13 @@ impl PinRunner {
                     if *busy == Some(s) {
                         *busy = None;
                     }
-                    done.push((s, Err(why)));
+                    done.push((s, Got::Compared(Err(why))));
                 }
             }
         }
         drop(w);
-        for (seq, side) in done {
-            self.give(seq, side);
+        for (seq, got) in done {
+            self.give(seq, got);
         }
     }
 }
@@ -1662,6 +1964,212 @@ mod tests {
         // hidden after the answer: nothing shown
         p.hide();
         assert!(p.side(5, Some(5)).is_none());
+    }
+
+    /// A unit cube built by scx, as scx-record's text record: the pin's body as its line
+    /// carries it (the pin's record read into scx and written again).
+    fn cube_record() -> String {
+        let script = "describe(\"cube\", \"a cube\");\n\
+            show(box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0));";
+        let case = scx_lab::load(script, &Point::new()).expect("loads");
+        let (_, body, _) = scx_lab::run::run_mode_timed(
+            &case,
+            Mode::Sample,
+            scx_lab::run::Scope::Feature,
+            &scx_num::budget::Stop::new(),
+            &|| 0.0,
+        );
+        scx_record::write_text(&body.expect("a cube")).expect("writes")
+    }
+
+    /// The pin's mesh of a two-face patch, its one edge opened as `E3` (source.rs's fixture).
+    fn pin_mesh() -> Json {
+        Json::parse(
+            r#"{"positions": [[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1]],
+              "normals": [[0,0,1],[0,0,1],[0,0,1],[0,0,1],[0,0,1]],
+              "triangles": [[0,1,2],[0,2,3],[0,1,4]], "face_of": [0, 0, 1],
+              "edges": [[[0,0,0],[1,0,0]]], "edge_faces": [[0, 1]], "refused": []}"#,
+        )
+        .expect("a mesh")
+    }
+
+    /// The pin's side alone (scx-lab-pin's `pin_body_json`): made, with the cube's record and
+    /// the mesh, or refused by the pin with no body.
+    fn body_line(record: Option<&str>) -> String {
+        let pin = if record.is_some() {
+            r#"{"outcome":"valid","rank":4,"valid":true,"volume":1.0,"read":"opened","opened_ids":{"faces":[null,"F7"],"edges":["E3"],"vertices":[]},"face_list":[{"kind":"plane","area":2.0},{"kind":"cylinder","area":0.5}]}"#
+        } else {
+            r#"{"outcome":"pin_error_unsupported","rank":0,"valid":null,"read":null,"not_made":{"node":2,"kind":"pin","name":"pin_error_unsupported"}}"#
+        };
+        let bodies = Json::obj().with("pin", record).with(
+            "pin_mesh",
+            if record.is_some() {
+                pin_mesh()
+            } else {
+                Json::Null
+            },
+        );
+        Json::obj()
+            .with("stage", "pin_body")
+            .with("pin", Json::parse(pin).expect("pin"))
+            .with("bodies", bodies)
+            .line()
+    }
+
+    /// The comparison after a pin body line (`pin_body: "apart"`), the pin's edge `extra`
+    /// (no scx partner) and `E3` marked.
+    fn apart_line(extra: &str) -> String {
+        let n = extra.trim_start_matches('e');
+        format!(
+            r#"{{"pin":{{"outcome":"valid","rank":4,"opened_ids":{{"faces":[null,"F7"],"edges":["E3"],"vertices":[]}}}},"scx":{{"outcome":"clean","rank":4}},"pin_vs_scx":"bodies_differ","diff":{{"verdict":"fails","moved":[],"unresolved":[],"extra":[{{"edge":{n}}}]}},"pin_body":"apart","bodies":{{"scx":null}}}}"#
+        )
+    }
+
+    /// lab-pin-early-1 (Brett 12-20): the pin's body line reads into a body to draw at once,
+    /// nothing marked; its comparison, coming after without the pin's record and mesh, takes
+    /// them from it and marks the edges it found apart, as a comparison carrying them does.
+    #[test]
+    fn the_pins_body_draws_before_its_comparison_which_then_marks_it() {
+        let record = cube_record();
+        let line = body_line(Some(&record));
+        let body = body_of(&line).expect("reads");
+        let scene = body.scene.as_ref().expect("the cube read into scx");
+        assert_eq!(scene.faces.len(), 6);
+        assert!(scene.edges.iter().all(|e| !e.differs && !e.unresolved));
+        let full = body.view.full.as_ref().expect("the pin's mesh");
+        assert_eq!(full.triangles.len(), 3);
+        assert!(!full.edges[0].differs);
+        assert_eq!(body.pin.outcome, ("valid".to_string(), 4));
+        // a line from the solidcore side is told apart by its stage, read once
+        assert!(matches!(got_of(&line), Ok(Got::Body(_))));
+        let extra = scene.edges[2].id.clone();
+        let apart = apart_line(&extra);
+        assert!(matches!(got_of(&apart), Ok(Got::Compared(Ok(_)))));
+        assert!(got_of("{").is_err() && body_of(&apart).is_err());
+
+        let mut p = Pairing::default();
+        let a = p.ask(8);
+        assert!(p.take_body(a, Box::new(body)));
+        // drawn at once, before the comparison, whichever scx body is on screen; the comparison
+        // is still awaited and nothing of it shows
+        assert!(p.waiting());
+        assert!(p.drawn(8, Some(7)).is_some_and(|(s, _)| s.is_ok()));
+        assert!(p.side(8, Some(8)).is_none() && p.error(8).is_none());
+        assert!(!answered(&p, 8));
+        // the comparison comes: it takes the body and marks it
+        assert!(p.take(a, Ok(Box::new(side_of(&apart).expect("reads")))));
+        assert!(!p.waiting());
+        let s = p.side(8, Some(8)).expect("shown with scx's body of 8");
+        let marked: Vec<&str> = s
+            .scene
+            .as_ref()
+            .expect("the body taken")
+            .edges
+            .iter()
+            .filter(|e| e.differs)
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(marked, [extra.as_str()]);
+        assert!(
+            s.view
+                .full
+                .as_ref()
+                .is_ok_and(|f| f.edges[0].differs == (extra == "E3"))
+        );
+        assert_eq!(s.view.edge_faces, [[0, 1]]);
+        // the drawn body is the comparison's (marked) once it shows, the body alone before
+        let (drawn, _) = p.drawn(8, Some(8)).expect("drawn");
+        assert!(
+            drawn
+                .as_ref()
+                .is_ok_and(|d| d.edges.iter().any(|e| e.differs))
+        );
+        let (drawn, _) = p.drawn(8, Some(7)).expect("drawn");
+        assert!(
+            drawn
+                .as_ref()
+                .is_ok_and(|d| d.edges.iter().all(|e| !e.differs))
+        );
+        // a comparison whose body never came says so rather than drawing nothing silently
+        let mut p = Pairing::default();
+        let a = p.ask(9);
+        assert!(p.take(a, Ok(Box::new(side_of(&apart).expect("reads")))));
+        let s = p.side(9, Some(9)).expect("shown");
+        assert_eq!(
+            s.scene.as_ref().err().map(String::as_str),
+            Some(BODY_MISSING)
+        );
+    }
+
+    /// A newer request overtakes the older one at each stage: before its body, between its
+    /// body and its comparison, and after both; the older one's body or comparison never shows
+    /// over the newer one's.
+    #[test]
+    fn a_newer_request_overtakes_the_pins_body_and_comparison_at_each_stage() {
+        let record = cube_record();
+        let body = || Box::new(body_of(&body_line(Some(&record))).expect("reads"));
+        let apart = || Ok(Box::new(side_of(&apart_line("e0")).expect("reads")));
+        let mut p = Pairing::default();
+        // before 7's body: 8 asked; 7's body and comparison arrive late and are dropped
+        let a7 = p.ask(7);
+        let a8 = p.ask(8);
+        assert!(!p.take_body(a7, body()));
+        assert!(p.drawn(8, Some(8)).is_none() && p.body(7).is_none());
+        assert!(!p.take(a7, apart()));
+        assert!(p.waiting() && p.side(8, Some(8)).is_none());
+        // between 8's body and its comparison: 9 asked; 8's body goes at once, its
+        // comparison is dropped when it comes
+        assert!(p.take_body(a8, body()));
+        assert!(p.drawn(8, Some(8)).is_some());
+        let a9 = p.ask(9);
+        assert!(p.drawn(8, Some(8)).is_none() && p.drawn(9, Some(8)).is_none());
+        assert!(!p.take(a8, apart()));
+        assert!(p.drawn(9, Some(9)).is_none() && p.side(9, Some(9)).is_none());
+        // after 9's body and comparison: 10 asked; nothing of 9 shows with 10
+        assert!(p.take_body(a9, body()));
+        assert!(p.take(a9, apart()));
+        assert!(p.side(9, Some(9)).is_some());
+        let a10 = p.ask(10);
+        assert!(p.drawn(10, Some(9)).is_none() && p.side(10, Some(10)).is_none());
+        assert!(
+            p.drawn(9, Some(9)).is_none(),
+            "scene 9's answer was dropped"
+        );
+        // hidden between 10's body and its comparison: neither shows, and the late ones drop
+        assert!(p.take_body(a10, body()));
+        p.hide();
+        assert!(p.drawn(10, Some(10)).is_none());
+        assert!(!p.take_body(a10, body()));
+        assert!(!p.take(a10, apart()));
+    }
+
+    /// The pin refuses: its body line says so (no record, the pin's error), at once, before
+    /// the comparison; a script that refuses the point gives no body, its refusal the ask's
+    /// answer at once.
+    #[test]
+    fn a_refusal_shows_at_once() {
+        let line = body_line(None);
+        let body = body_of(&line).expect("reads");
+        assert_eq!(body.pin.outcome, ("pin_error_unsupported".to_string(), 0));
+        assert!(body.pin.not_made.is_some());
+        assert_eq!(
+            body.scene.as_ref().err().map(String::as_str),
+            Some("the pin made no body")
+        );
+        assert!(body.view.full.is_err());
+        let mut p = Pairing::default();
+        let a = p.ask(4);
+        assert!(p.take_body(a, Box::new(body)));
+        let (scene, view) = p
+            .drawn(4, None)
+            .expect("the refusal, before the comparison");
+        assert!(scene.is_err() && view.full.is_err());
+        assert!(p.body(4).is_some_and(|b| b.pin.not_made.is_some()));
+        // the script refuses the point: the answer, no body
+        let a = p.ask(5);
+        assert!(p.take(a, Err("case refused: no such parameter".into())));
+        assert_eq!(p.error(5), Some("case refused: no such parameter"));
+        assert!(p.drawn(5, Some(5)).is_none() && answered(&p, 5));
     }
 
     #[test]
