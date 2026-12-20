@@ -950,6 +950,12 @@ fn rolling_ball_route(
     {
         return refused(RollingBallWhy::UnequalRadii);
     }
+    // the convex N x N corner of more than four rounds (row PF5933) is an interpolated
+    // n-sided patch over sections of different centres, built in no rolling pass: no ball
+    // rolls it (t2 1220zzLK). Its three-edge corner (row PF2442) is kept as it was.
+    if route == CornerRoute::ConvexNxN && crate::mixed::convex_nxn::n_sided(corner) {
+        return refused(RollingBallWhy::Shape);
+    }
     match route {
         CornerRoute::Built(
             CornerEvent::Ball

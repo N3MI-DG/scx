@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::{Curve, Curve2, Line2};
-use scx_make::PatchSide;
+use scx_make::{Neighbour, PatchSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -57,9 +57,9 @@ use crate::corner::{
     At, BlendOptions, CornerError, CornerFace, EdgeSetback, SidesFrom, ends_at, face_at, line_away,
     setbacks,
 };
-use crate::fill::{CornerFill, FillError, section_neighbour};
+use crate::fill::{CornerFill, FillError};
 use crate::law_hole::{hole_fill, point_spring};
-use crate::setback::{HoleError, HoleSection, SetbackHole, loop_order, section};
+use crate::setback::{HoleError, HoleSection, SectionForm, SetbackHole, loop_order, section};
 use crate::{BlendAsk, BlendFace, Corner, FaceEnd, Plan, Rib};
 
 /// The step of the convex N x N corner that refuses ([`MixedError::ConvexNxN`]).
@@ -495,11 +495,18 @@ pub(crate) fn hole(
 }
 
 /// The convex N x N corner of more than four rounds filled ([`hole`]): the pin's n-sided
-/// patch over the rounds' sections, each beside its round's cylinder ([`hole_fill`]).
+/// patch over the rounds' sections ([`hole_fill`]), proved G1 along every side. Each section
+/// is its arc as one rational quadratic span over `[0, 1]`, exactly the circle's points, beside
+/// its round's cylinder read as a cone of slope zero (the arc's centre, the circle's axis, the
+/// radius from the centre to the arc's start): the patch is then made tangent to it along the
+/// whole arc (`on_curved`), where the cylinder neighbour holds it along the axis only and
+/// leaves the outer joins 0.75 degrees off at r 3 (t2 1220zzLK).
 ///
 /// # Errors
 ///
-/// [`FillError::Hole`] as [`hole`]; [`FillError::Patch`] as [`scx_make::n_sided_tangent`].
+/// [`FillError::Hole`] as [`hole`]; [`FillError::Patch`] as [`scx_make::n_sided_tangent`];
+/// [`FillError::ConvexNxNNotG1`] where a side is not proved tangent to its round, or the
+/// patch's faces to each other, within [`scx_make::G1_ANGLE`].
 pub(crate) fn fill(
     body: &Brep,
     plan: &Plan,
@@ -511,13 +518,33 @@ pub(crate) fn fill(
 ) -> Result<CornerFill, FillError> {
     let hole = hole(body, plan, asks, corner, opts)?;
     let side = |s: &HoleSection| {
+        let no_ball = || FillError::Hole(HoleError::NoCentre { edge: s.edge });
+        let (SectionForm::Arc { centre, .. }, Curve::Circle(circle)) = (s.form, &s.curve) else {
+            return Err(FillError::Hole(HoleError::NotCircle { edge: s.edge }));
+        };
+        let [p, q] = s.ends;
+        let one_span = crate::law_coons::arc_crv(centre, p, q)
+            .ok()
+            .and_then(|c| to_curve(&c).ok())
+            .ok_or_else(no_ball)?;
         Ok((
-            PatchSide::new(s.curve.clone(), s.over),
-            section_neighbour(s)?,
+            PatchSide::new(
+                Curve::Nurbs(Arc::new(one_span)),
+                Extent1d::new(0.0, 1.0).ok_or_else(no_ball)?,
+            ),
+            Neighbour::Cone {
+                origin: centre,
+                axis: circle.frame().z().as_vec(),
+                radius: p.distance(centre),
+                slope: 0.0,
+            },
         ))
     };
-    // the setback fill's n-sided patch carries its sides' proved bounds whether or not each
-    // is proved tangent (`setback_fill`), as here
-    let (fill, _) = hole_fill(body, hole, side, budget, stop)?;
+    let (fill, g1) = hole_fill(body, hole, side, budget, stop)?;
+    if !g1 {
+        return Err(FillError::ConvexNxNNotG1 {
+            vertex: corner.vertex(),
+        });
+    }
     Ok(fill)
 }
