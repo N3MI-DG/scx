@@ -2,6 +2,7 @@
 //! WGSL point sampling for preview. Results are estimates, never certificates.
 //! Host applications own device selection, dispatch and fallback. See README.md.
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 use scx_field::{Error, Graph, Node, Vec3};
 use std::fmt::Write;
 

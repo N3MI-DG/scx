@@ -4,6 +4,7 @@
 //! backwards, allowing validation before evaluation without following recursion.
 //! A signed field only promises sign and zero-set semantics unless stated otherwise.
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod codec;
 mod fixtures;
