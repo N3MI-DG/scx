@@ -46,7 +46,8 @@ use crate::stats::{
 use crate::wire::{wire, wire_for, wire_levels_for};
 
 /// The mesh of every face of `body` under `spec`: [`wireframe`](crate::wireframe)'s points
-/// and polylines, then each face's triangles in face id order.
+/// and polylines, then each face's triangles in face id order. The budget charges
+/// are those of [`tessellate_faces`].
 ///
 /// # Errors
 ///
@@ -69,8 +70,15 @@ pub fn tessellate(
 /// curved face's are the surface's at each corner: on a pole or apex its limit along the
 /// triangle's way in (on a net to order three; past it the mean of its triangles' normals
 /// there, named in [`PlanStats::averaged_poles`]), on a NURBS face's C0 knot line its
-/// triangle's side's. One unit of `budget` per point inserted and per flip, on top of the
-/// wireframe's; a curved face pays again for each refinement round's triangulation.
+/// triangle's side's.
+///
+/// On top of the wireframe, triangulation charges one unit of `budget` per point
+/// inserted and per flip, including each new triangulation during refinement.
+/// A cylinder strip instead charges one unit per initial triangle. Refining
+/// an uncapped strip in place also charges one unit per
+/// triangle indexed, per queue entry taken, per neighbour examined while
+/// propagating a split and per triangle in the final scan. These scans cost
+/// work even when no point is inserted.
 ///
 /// # Errors
 ///
