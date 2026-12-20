@@ -10206,3 +10206,249 @@ fn a_cylinder_side_on_a_trimmed_surface_with_unequal_senses_is_read_as_written()
         );
     }
 }
+
+/// What a file of [`vase`] gets wrong (#34147).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VaseFault {
+    None,
+    /// The curved face's bound, its orientation the other way.
+    Loop,
+    /// The curved face's `same_sense`.
+    Sense,
+    /// The bound of the flat at angle 0, its orientation the other way.
+    Flat,
+    /// Every face's bound, its orientation the other way.
+    Loops,
+}
+
+/// The cubic Bézier (0, -10), (10, -10), (10, 10), (0, 10) in (radius, height), in the plane at
+/// `angle` about z: it touches the z axis at both ends.
+fn vase_profile(w: &mut W, angle: f64) -> u64 {
+    let (sin, cos) = fmath::sin_cos(angle);
+    let points: Vec<u64> = [(0.0, -10.0), (10.0, -10.0), (10.0, 10.0), (0.0, 10.0)]
+        .iter()
+        .map(|&(r, h)| w.pt([r * cos, r * sin, h]))
+        .collect();
+    w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,1.),.UNSPECIFIED.)",
+        list(&points)
+    ))
+}
+
+/// The faces of half a vase (#34147): [`vase_profile`] turned by `width` radians from angle 0,
+/// and the two flats between it and the axis. Its volume is 1/2 width (integral of r^2 dz) =
+/// 2700 / 7 width.
+fn vase(w: &mut W, width: f64, fault: VaseFault) -> Vec<u64> {
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let (low, high) = ([0.0, 0.0, -10.0], [0.0, 0.0, 10.0]);
+    let (vl, vh) = (w.vertex(low), w.vertex(high));
+    let first = vase_profile(w, 0.0);
+    let last = vase_profile(w, width);
+    let first_edge = w.add(format!("EDGE_CURVE('',#{vl},#{vh},#{first},.T.)"));
+    let last_edge = w.add(format!("EDGE_CURVE('',#{vl},#{vh},#{last},.T.)"));
+    let axis_edge = w.line_edge((vl, low), (vh, high), true);
+    // The revolution's natural normal, about +z with the profile running up, points outward.
+    let (o, d) = (w.pt([0.0; 3]), w.dir(z));
+    let about = w.add(format!("AXIS1_PLACEMENT('',#{o},#{d})"));
+    let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{first},#{about})"));
+    let uses = [w.oe(last_edge, true), w.oe(first_edge, false)];
+    let bound = w.bound(
+        &uses,
+        true,
+        !matches!(fault, VaseFault::Loop | VaseFault::Loops),
+    );
+    let curved = w.face(&[bound], surface, fault != VaseFault::Sense);
+    let (sin, cos) = fmath::sin_cos(width);
+    let flat = |w: &mut W, normal: V, x: V, uses: [(u64, bool); 2], right: bool| {
+        let plane = w.plane([0.0; 3], normal, x);
+        let uses = uses.map(|(e, way)| w.oe(e, way));
+        let bound = w.bound(&uses, true, right);
+        w.face(&[bound], plane, true)
+    };
+    let start = flat(
+        w,
+        [0.0, -1.0, 0.0],
+        x,
+        [(first_edge, true), (axis_edge, false)],
+        !matches!(fault, VaseFault::Flat | VaseFault::Loops),
+    );
+    let end = flat(
+        w,
+        [-sin, cos, 0.0],
+        [cos, sin, 0.0],
+        [(axis_edge, true), (last_edge, false)],
+        fault != VaseFault::Loops,
+    );
+    vec![curved, start, end]
+}
+
+/// [`vase`] as a solid of its own, built.
+fn vase_built(width: f64, fault: VaseFault) -> Result<Built, BuildError> {
+    let mut w = W::default();
+    let faces = vase(&mut w, width, fault);
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('vase',#{shell})"));
+    try_built(&w.file(&[solid]))
+}
+
+/// The Full check of `s`'s body is clean.
+#[track_caller]
+fn full_clean(s: &Built) {
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let f = scx_check::check(&s.body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(f.is_clean(), "{f:?}");
+}
+
+fn turned(s: &Built) -> usize {
+    s.notes
+        .iter()
+        .filter(|n| matches!(n, Note::TurnedFace { .. } | Note::TurnedShell { .. }))
+        .count()
+}
+
+/// #34147 (#33963): a spline that touches the axis at both ends, turned by more than half a
+/// turn, is as wide as its loop says (the pin read 4.7 rad as 1.58 rad, 610.66 mm^3 for
+/// 1812.86), with nothing turned over: half a turn, just under and just over it too.
+#[test]
+fn a_spline_between_two_poles_turned_past_half_a_turn_keeps_its_width() {
+    for width in [0.2, 1.2, 3.0, PI - 1e-3, PI, PI + 1e-3, 3.2, 4.7, 6.2] {
+        let s = vase_built(width, VaseFault::None).unwrap_or_else(|e| panic!("{width}: {e}"));
+        let want = 2700.0 / 7.0 * width;
+        assert!(
+            (vol(&s) - want).abs() < 1e-8 * want,
+            "{width}: {} for {want}",
+            vol(&s)
+        );
+        assert_eq!(turned(&s), 0, "{width}: {:?}", s.notes);
+    }
+}
+
+/// #34147: the half vase read from a right file checks clean (Full), as the pin's check passes
+/// it: scx's check leaves the spline face's meeting with a flat at the pole undecided.
+#[test]
+#[ignore = "PF6039 scx-check leaves the pole meeting undecided"]
+fn a_half_vase_between_two_poles_checks_clean() {
+    for width in [1.2, 4.7] {
+        full_clean(&vase_built(width, VaseFault::None).unwrap());
+    }
+}
+
+/// #34147: the narrow half vase whose curved face has its loop, or its `same_sense`, written
+/// the wrong way round is still the narrow half vase, its curved face turned over.
+#[test]
+#[ignore = "PF6038 a reversed bound between two poles reads the rest of the turn (#33963)"]
+fn a_narrow_face_between_two_poles_written_the_wrong_way_round_is_still_turned_over() {
+    for width in [0.2, 1.2, 3.0] {
+        for fault in [VaseFault::Loop, VaseFault::Sense] {
+            let s = vase_built(width, fault).unwrap_or_else(|e| panic!("{width} {fault:?}: {e}"));
+            let want = 2700.0 / 7.0 * width;
+            assert!(
+                (vol(&s) - want).abs() < 1e-8 * want,
+                "{width} {fault:?}: {} for {want}",
+                vol(&s)
+            );
+            full_clean(&s);
+            assert!(turned(&s) > 0, "{width} {fault:?}: {:?}", s.notes);
+        }
+    }
+}
+
+/// #34147: every loop written the wrong way round: the faces agree with each other, so the
+/// file is the narrow half vase written inside out, and is read as it, turned over.
+#[test]
+#[ignore = "PF6038 a reversed bound between two poles reads the rest of the turn (#33963)"]
+fn flats_whose_own_loops_are_wrong_settle_no_face_between_two_poles() {
+    let s = vase_built(1.2, VaseFault::Loops).unwrap();
+    let want = 2700.0 / 7.0 * 1.2;
+    assert!(
+        (vol(&s) - want).abs() < 1e-8 * want,
+        "{} for {want}",
+        vol(&s)
+    );
+    full_clean(&s);
+    assert!(turned(&s) > 0, "{:?}", s.notes);
+}
+
+/// #34147: where the flats beside the curved face disagree (one has its own loop the wrong way
+/// round), the narrow half vase still reads as its width.
+#[test]
+fn a_face_between_two_poles_whose_neighbours_disagree_is_read_the_nearest_way_round() {
+    let s = vase_built(1.2, VaseFault::Flat).unwrap();
+    let want = 2700.0 / 7.0 * 1.2;
+    assert!((vol(&s) - want).abs() < 1e-5, "{} for {want}", vol(&s));
+    // The wide one: the curved face's loop and the far flat both say 4.7 rad; only the near
+    // flat's own loop is wrong. The pin settles nothing and reads the rest of the turn
+    // (2700 / 7 (2 pi - 4.7)); scx reads the width the curved face's loop gives (docs/12
+    // `contradictory-lune-read-the-near-way`).
+    let s = vase_built(4.7, VaseFault::Flat).unwrap();
+    let want = 2700.0 / 7.0 * 4.7;
+    assert!((vol(&s) - want).abs() < 1e-5, "{} for {want}", vol(&s));
+}
+
+/// #34147: the cavity of a block, a half vase 1.2 or 4.7 rad wide, its shell written facing
+/// either way: as wide as a cavity as it is as a body.
+#[test]
+fn a_cavity_between_two_poles_turned_past_half_a_turn_keeps_its_width() {
+    for width in [1.2, 4.7] {
+        for orientation in [true, false] {
+            let mut w = W::default();
+            let block = box_faces(
+                &mut w,
+                [-20.0; 3],
+                [20.0; 3],
+                BoxStyle::default(),
+                &mut |_, _| Vec::new(),
+            );
+            let outer = closed_shell(&mut w, &block);
+            let faces = vase(&mut w, width, VaseFault::None);
+            let inner = closed_shell(&mut w, &faces);
+            let void = w.add(format!(
+                "ORIENTED_CLOSED_SHELL('',*,#{inner},{})",
+                b(orientation)
+            ));
+            let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
+            let s = try_built(&w.file(&[solid]))
+                .unwrap_or_else(|e| panic!("{width} {orientation}: {e}"));
+            let want = 64000.0 - 2700.0 / 7.0 * width;
+            assert!(
+                (vol(&s) - want).abs() < 1e-5,
+                "{width} {orientation}: {} for {want}",
+                vol(&s)
+            );
+        }
+    }
+}
+
+/// #34147: a whole vase whose curved side is two faces, 4.7 rad and the rest of the turn, each
+/// the other's neighbour on both its edges: the whole vase, nothing turned over.
+#[test]
+fn two_faces_between_the_same_poles_that_share_a_turn_keep_their_widths() {
+    let mut w = W::default();
+    let (low, high) = (w.vertex([0.0, 0.0, -10.0]), w.vertex([0.0, 0.0, 10.0]));
+    let curves = [vase_profile(&mut w, 0.0), vase_profile(&mut w, 4.7)];
+    let edges: Vec<u64> = curves
+        .iter()
+        .map(|c| w.add(format!("EDGE_CURVE('',#{low},#{high},#{c},.T.)")))
+        .collect();
+    let (o, d) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let about = w.add(format!("AXIS1_PLACEMENT('',#{o},#{d})"));
+    let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{},#{about})", curves[0]));
+    let faces: Vec<u64> = [(edges[1], edges[0]), (edges[0], edges[1])]
+        .iter()
+        .map(|&(up, down)| {
+            let uses = [w.oe(up, true), w.oe(down, false)];
+            let bound = w.bound(&uses, true, true);
+            w.face(&[bound], surface, true)
+        })
+        .collect();
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('vase',#{shell})"));
+    let s = try_built(&w.file(&[solid])).unwrap();
+    let want = 2700.0 / 7.0 * TAU;
+    assert!((vol(&s) - want).abs() < 1e-5, "{} for {want}", vol(&s));
+    full_clean(&s);
+    assert_eq!(turned(&s), 0, "{:?}", s.notes);
+}

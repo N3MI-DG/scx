@@ -5172,3 +5172,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5878): by 1.999985 the truth, 6 faces, Full clean; by 1.999989 and 1.999993 (the inner rim's ends within the zone, 8.42e-6 and 9.90e-6 apart) refused by name (`Collapses`): the inner face shrinks away with no neighbour to mate across, and the meridian route takes only a sheet turning a whole turn.
 - Row: none for the pin (scx right where it builds). Evidence: scx-offset `tests/thicken_past_bend.rs` `a_cylinder_sector_thickened_to_nearly_its_axis_keeps_its_angle`.
 - Seen: pin 64e7045992.
+
+### `contradictory-lune-read-the-near-way`
+
+**A differing answer on a file that contradicts itself (pin #34147, repin-c20): a half vase between two poles, 4.7 rad wide, whose near flat alone has its bound written the wrong way round.** solidcore settles nothing and reads the curved face the nearest way round, the rest of the turn; scx reads the width the curved face's own loop and the far flat give.
+- Input (plain values, scx-step `tp_step.rs` `vase`, fault `Flat`): the cubic Bezier (0, -10), (10, -10), (10, 10), (0, 10) in (radius, height), touching the z axis at both ends, turned 4.7 rad about z as a SURFACE_OF_REVOLUTION face, with the two flats between it and the axis; the flat at angle 0 has its FACE_OUTER_BOUND orientation `.F.`.
+- Truth: the file is inconsistent, so no single reading is forced. Two of the three faces (the curved face's loop and the far flat) agree on 4.7 rad, 2700 / 7 x 4.7 = 1812.86 mm3.
+- solidcore (pin da0f968e06, `a_face_between_two_poles_whose_neighbours_disagree_is_read_the_nearest_way_round`): 2700 / 7 x (2 pi - 4.7) = 610.66 mm3.
+- scx: 1812.86 mm3 (`a_face_between_two_poles_whose_neighbours_disagree_is_read_the_nearest_way_round`, the narrow 1.2 rad file reads the same way on both).
+- Row: none (a differing answer on purpose; the reversed-bound cases scx does get wrong are PF6038).
+- Seen: pin da0f968e06.
