@@ -225,8 +225,14 @@ pub struct Child<'a> {
 /// A part or assembly: its own bodies and its placed children.
 #[derive(Clone, Debug, Default)]
 pub struct Part<'a> {
-    /// The product's name; `Part` when blank.
+    /// The product's name (`PRODUCT.name`); `Part` when blank.
     pub name: &'a str,
+    /// The part number (`PRODUCT.id`), written as given; empty: none. A part number is also
+    /// written as a `part_number` property of the definition, which tells a reader it was
+    /// given, not made from the name (the pin's `solidcore_step::write::product`).
+    pub part_number: &'a str,
+    /// The revision (`PRODUCT_DEFINITION_FORMATION.id`), written as given; empty: none.
+    pub revision: &'a str,
     /// Its own bodies.
     pub bodies: Vec<Body<'a>>,
     /// Its placed children.
@@ -332,6 +338,34 @@ fn r(id: u64) -> Param {
 
 fn refs(ids: &[u64]) -> Param {
     Param::List(ids.iter().map(|i| r(*i)).collect())
+}
+
+/// The `part_number` property of definition `d`: a part number the writer was given, so a
+/// reader can tell one that reads like a name (`Body-1`) from a name older writers wrote as the
+/// id too (the pin's `solidcore_step::write::product`).
+fn part_number_property(
+    w: &mut Writer,
+    d: u64,
+    part_number: &str,
+    ctx: u64,
+) -> Result<(), P21Error> {
+    let property = w.add_distinct(Instance::simple(
+        "PROPERTY_DEFINITION",
+        vec![s("part_number"), s(""), r(d)],
+    ))?;
+    let item = w.add_distinct(Instance::simple(
+        "DESCRIPTIVE_REPRESENTATION_ITEM",
+        vec![s(""), s(part_number)],
+    ))?;
+    let rep = w.add_distinct(Instance::simple(
+        "REPRESENTATION",
+        vec![s(""), refs(&[item]), r(ctx)],
+    ))?;
+    w.add_distinct(Instance::simple(
+        "PROPERTY_DEFINITION_REPRESENTATION",
+        vec![r(property), r(rep)],
+    ))?;
+    Ok(())
 }
 
 fn product_name(p: &Part<'_>) -> String {
@@ -667,12 +701,12 @@ pub fn write(
         let name = product_name(p);
         let prod = w.add_distinct(Instance::simple(
             "PRODUCT",
-            vec![s(&name), s(&name), s(""), refs(&[pctx])],
+            vec![s(p.part_number), s(&name), s(""), refs(&[pctx])],
         ))?;
         products.push(prod);
         let pdf = w.add_distinct(Instance::simple(
             "PRODUCT_DEFINITION_FORMATION",
-            vec![s(""), s(""), r(prod)],
+            vec![s(p.revision), s(""), r(prod)],
         ))?;
         let d = w.add_distinct(Instance::simple(
             "PRODUCT_DEFINITION",
@@ -682,6 +716,9 @@ pub fn write(
             "PRODUCT_DEFINITION_SHAPE",
             vec![s(""), s(""), r(d)],
         ))?;
+        if !p.part_number.is_empty() {
+            part_number_property(&mut w, d, p.part_number, ctx)?;
+        }
         let mut items = vec![origin];
         items.extend(placements.get(&pi).into_iter().flatten().copied());
         let srep = w.add_distinct(Instance::simple(
@@ -1006,7 +1043,8 @@ pub fn write(
     Ok(out)
 }
 
-/// Writes one part of `bodies`, named `name`.
+/// Writes one part of `bodies`, named `name`, with no part number and no revision ([`write`]
+/// with one [`Part`] for those).
 ///
 /// # Errors
 ///
@@ -1019,6 +1057,8 @@ pub fn write_bodies(
 ) -> Result<Written, WriteError> {
     let part = Part {
         name,
+        part_number: "",
+        revision: "",
         bodies: bodies.to_vec(),
         children: Vec::new(),
         pmi: Pmi::default(),

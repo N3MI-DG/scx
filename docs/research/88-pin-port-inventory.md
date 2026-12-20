@@ -140938,3 +140938,22 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - Not audited (PF6023): the other internal passes (`carry_swallowed`, `on_edited` and the roll-over passes, `flattened`,
   `touching_faces::first`) still hand their pass the options unchanged; a pick at a corner one of them takes apart
   is untested.
+
+## PF6089 as built (12-20)
+
+- Pin: `solidcore_step::write::product::products_with_face_names` (#30509): `PRODUCT.id` is the product's part
+  number and `PRODUCT_DEFINITION_FORMATION.id` its revision, each written as given (empty: none), the name in
+  `PRODUCT.name`; a non-empty part number is also written as the definition's `part_number` property
+  (`PROPERTY_DEFINITION` / `REPRESENTATION` with one `DESCRIPTIVE_REPRESENTATION_ITEM`), so a reader can tell an
+  identifier such as `Body-1` from a name an older writer used as the id. scx wrote the name as the id and an empty
+  revision (port of the pre-#30509 writer).
+- scx: `scx_step::write::Part` gains `part_number: &str` and `revision: &str` (plain fields, written as given; no
+  value is made up from the name); `write` writes them and the property as the pin. `write_bodies` writes none
+  (a part number goes through `write` with one `Part`). Read back: `scx_p21::product::Definition::revision` (the
+  formation's id) and `scx_step::products::Part::{part_number, revision}` (the file's `PRODUCT.id` and formation id,
+  as given; SolidCraft's placeholder rules stay in SolidCraft's reader).
+- Tests (`scx-step/tests/sc_step_part_number.rs`, SolidCraft `step_out::part_number_tests` restated):
+  `single_part_number_and_revision_round_trip`, `identifiers_are_written_as_given` (tabs and line breaks, none,
+  `UNKNOWN`/`ANY` as given, a child of an assembly whose root has none), `name_is_never_the_part_number`. The
+  legacy-file case (an old file's name-as-id read as no part number) is SolidCraft's reader: not portable here.
+- sampled: none. retries: none. slow-downs: none (four more entities per part with a part number).

@@ -1426,12 +1426,16 @@ fn assembly(placements: usize, distinct: bool) -> Out {
     };
     let leaf_a = Part {
         name: "leaf_a",
+        part_number: "",
+        revision: "",
         bodies: vec![Body::new("a", &a)],
         children: vec![],
         pmi: Default::default(),
     };
     let leaf_b = Part {
         name: "leaf_b",
+        part_number: "",
+        revision: "",
         bodies: vec![Body::new("b", &b)],
         children: vec![],
         pmi: Default::default(),
@@ -1445,6 +1449,8 @@ fn assembly(placements: usize, distinct: bool) -> Out {
         .collect();
     let root = Part {
         name: "root",
+        part_number: "",
+        revision: "",
         bodies: vec![],
         children,
         pmi: Default::default(),

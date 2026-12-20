@@ -128,6 +128,8 @@ pub struct Definition {
     pub description: String,
     /// The `PRODUCT_DEFINITION_FORMATION` it defines (entity id).
     pub formation: u64,
+    /// That formation's `id`, the product's revision (empty when `$`).
+    pub revision: String,
     /// The product of that formation (index into [`ProductStructure::products`]).
     pub product: usize,
     /// The representations a `SHAPE_DEFINITION_REPRESENTATION` gives its shape (indices into
@@ -1004,13 +1006,15 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     for id in definition_ids {
         let p = entity(ex, id)?.params();
         let formation = reference(id, p, 2)?;
-        let of_product = reference(formation, entity(ex, formation)?.params(), 2)?;
+        let formation_params = entity(ex, formation)?.params();
+        let of_product = reference(formation, formation_params, 2)?;
         definitions.insert(id, out.definitions.len());
         out.definitions.push(Definition {
             entity: id,
             id: text(p.first()),
             description: text(p.get(1)),
             formation,
+            revision: text(formation_params.first()),
             product: index_of(ex, &products, of_product, "PRODUCT")?,
             shapes: Vec::new(),
         });

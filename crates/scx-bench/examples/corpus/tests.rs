@@ -331,12 +331,16 @@ fn a_part_placed_twice_holds_its_volume_twice() {
     let parts = [
         WritePart {
             name: "leaf",
+            part_number: "",
+            revision: "",
             bodies: vec![Body::new("box", &b.body)],
             children: Vec::new(),
             pmi: Pmi::default(),
         },
         WritePart {
             name: "assembly",
+            part_number: "",
+            revision: "",
             bodies: Vec::new(),
             children: vec![
                 Child {
