@@ -1,3 +1,4 @@
+// Written for solidcorex.
 //! Conservative octree pruning followed by dual contouring at a common finest
 //! depth. Empty regions cost no leaf storage. Active neighbors share integer
 //! edge IDs, so no coarse/fine stitching or floating point welding is needed.
@@ -7,6 +8,8 @@
 //! Equal-sign leaves whose bounds include zero and disconnected sign patterns
 //! are reported. Additional subcell crossings can still escape detection.
 #![forbid(unsafe_code)]
+
+mod audit;
 
 use scx_field::{Aabb, Error, Field, Vec3};
 use std::collections::BTreeMap;
@@ -51,6 +54,7 @@ pub enum MeshError {
 
 type Grid = [u32; 3];
 struct Ring {
+    hit: Vec3,
     ids: [Option<u32>; 4],
     positive: bool,
 }
@@ -135,7 +139,13 @@ impl Builder<'_> {
         }
         self.result.visited_cells += 1;
         match self.field.bounds(b) {
-            Ok(range) if range.lo.is_nan() || range.hi.is_nan() || range.lo > range.hi => {
+            Ok(range)
+                if range.lo.is_nan()
+                    || range.hi.is_nan()
+                    || range.lo == f64::INFINITY
+                    || range.hi == f64::NEG_INFINITY
+                    || range.lo > range.hi =>
+            {
                 return Err(MeshError::InvalidInput);
             }
             Ok(range) if range.lo > 0.0 || range.hi < 0.0 => return Ok(()),
@@ -143,6 +153,10 @@ impl Builder<'_> {
             Err(e) => return Err(MeshError::Field(e)),
         }
         if depth == 0 {
+            // Rounded midpoints at large offsets can produce uneven leaves.
+            if norm(sub(b.max, b.min)) > self.settings.tolerance {
+                return Err(MeshError::Precision);
+            }
             return self.leaf(b, cell);
         }
         let m = mid(b.min, b.max);
@@ -203,21 +217,31 @@ impl Builder<'_> {
                 let mut key = cell;
                 *key.get_mut(u).ok_or(MeshError::InvalidInput)? += u32::from(i != 0);
                 *key.get_mut(v).ok_or(MeshError::InvalidInput)? += u32::from(j != 0);
-                let ring = self.rings.entry((key, axis)).or_insert(Ring {
-                    ids: [None; 4],
-                    positive,
-                });
-                *ring.ids.get_mut(slot).ok_or(MeshError::InvalidInput)? = Some(id);
-                let (mut a, mut z) = (corner(low, b), corner(high, b));
-                for _ in 0..16 {
-                    let m = mid(a, z);
-                    if self.inside(m)? == positive {
-                        a = m;
-                    } else {
-                        z = m;
+                // All four cells share the exact same crossing. Bisect once
+                // and reject a provider whose sign changes between queries.
+                let ring = if let Some(ring) = self.rings.get_mut(&(key, axis)) {
+                    if ring.positive != positive {
+                        return Err(MeshError::InvalidInput);
                     }
-                }
-                hits.push(mid(a, z));
+                    ring
+                } else {
+                    let (mut a, mut z) = (corner(low, b), corner(high, b));
+                    for _ in 0..20 {
+                        let m = mid(a, z);
+                        if self.inside(m)? == positive {
+                            a = m;
+                        } else {
+                            z = m;
+                        }
+                    }
+                    self.rings.entry((key, axis)).or_insert_with(|| Ring {
+                        ids: [None; 4],
+                        positive,
+                        hit: mid(a, z),
+                    })
+                };
+                *ring.ids.get_mut(slot).ok_or(MeshError::InvalidInput)? = Some(id);
+                hits.push(ring.hit);
             }
         }
         self.result.vertices.push(fit(self.field, b, &hits)?);
@@ -256,6 +280,9 @@ fn fit(field: &dyn Field, b: Aabb, hits: &[Vec3]) -> Result<Vec3, MeshError> {
     for &p in hits {
         match field.gradient(p) {
             Ok(g) => {
+                if !g.into_iter().all(f64::is_finite) {
+                    return Err(MeshError::InvalidInput);
+                }
                 let len = norm(g);
                 if len.is_finite() && len > 0.0 {
                     planes.push((p, g.map(|v| v / len)));
@@ -269,8 +296,9 @@ fn fit(field: &dyn Field, b: Aabb, hits: &[Vec3]) -> Result<Vec3, MeshError> {
         return Ok(center);
     }
     let mut x = center;
-    for _ in 0..12 {
-        let mut delta = sub(x, center).map(|v| v * 0.001);
+    for _ in 0..32 {
+        let previous = x;
+        let mut delta = sub(x, center).map(|v| v * 0.00001);
         for &(p, n) in &planes {
             let d = sub(x, p);
             let e = (d[0] * n[0] + d[1] * n[1] + d[2] * n[2]) / planes.len() as f64;
@@ -284,128 +312,12 @@ fn fit(field: &dyn Field, b: Aabb, hits: &[Vec3]) -> Result<Vec3, MeshError> {
                 return Err(MeshError::Precision);
             }
         }
+        if previous == x {
+            break;
+        }
     }
     Ok(x)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use scx_field::{BoxField, Interval, Sphere};
-
-    const SPACE: Aabb = Aabb {
-        min: [-1.5; 3],
-        max: [1.5; 3],
-    };
-    const DEFAULT: Settings = Settings {
-        tolerance: 0.36,
-        max_cells: 100_000,
-    };
-
-    fn closed(m: &Mesh) {
-        let mut edges = BTreeMap::new();
-        assert!(!m.triangles.is_empty());
-        for &[a, b, c] in &m.triangles {
-            for (s, t) in [(a, b), (b, c), (c, a)] {
-                let e = edges.entry((s.min(t), s.max(t))).or_insert((0, 0));
-                e.0 += 1;
-                e.1 += if s < t { 1 } else { -1 };
-            }
-        }
-        assert!(edges.values().all(|&e| e == (2, 0)));
-    }
-
-    #[test]
-    fn sphere_refines_and_faces_outward() -> Result<(), MeshError> {
-        let f = Sphere {
-            center: [0.; 3],
-            radius: 1.,
-        };
-        let mut prev = f64::INFINITY;
-        for tolerance in [0.36, 0.18] {
-            let m = mesh(
-                &f,
-                SPACE,
-                Settings {
-                    tolerance,
-                    ..DEFAULT
-                },
-            )?;
-            closed(&m);
-            assert!(m.unresolved.is_empty());
-            let max = m
-                .vertices
-                .iter()
-                .map(|p| (norm(*p) - 1.).abs())
-                .fold(0., f64::max);
-            eprintln!(
-                "sphere tol={tolerance} triangles={} cells={} observed_max_vertex_error={max}",
-                m.triangles.len(),
-                m.visited_cells
-            );
-            assert!(max < prev && max < tolerance);
-            prev = max;
-            for t in &m.triangles {
-                let [Some(p), Some(q), Some(r)] = t.map(|i| m.vertices.get(i as usize).copied())
-                else {
-                    return Err(MeshError::InvalidInput);
-                };
-                let [x, y, z] = sub(q, p);
-                let [u, v, w] = sub(r, p);
-                assert!(
-                    p[0] * (y * w - z * v) + p[1] * (z * u - x * w) + p[2] * (x * v - y * u) > 0.
-                );
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn box_closes_with_sparse_octree() -> Result<(), MeshError> {
-        let f = BoxField {
-            center: [0.; 3],
-            half: [0.8, 0.6, 0.4],
-        };
-        let m = mesh(&f, SPACE, DEFAULT)?;
-        closed(&m);
-        assert!(m.visited_cells < 4096);
-        assert!(m.unresolved.is_empty());
-        assert!(m.vertices.iter().any(|p| norm(sub(*p, f.half)) < 0.01));
-        Ok(())
-    }
-
-    #[test]
-    fn thin_shell_and_budget() -> Result<(), MeshError> {
-        struct Shell;
-        impl Field for Shell {
-            fn sample(&self, p: Vec3) -> Result<f64, Error> {
-                Ok((norm(p) - 0.43).abs() - 0.004)
-            }
-            fn bounds(&self, _: Aabb) -> Result<Interval, Error> {
-                Err(Error::Unknown)
-            }
-        }
-        let m = mesh(
-            &Shell,
-            SPACE,
-            Settings {
-                tolerance: 3.,
-                ..DEFAULT
-            },
-        )?;
-        assert_eq!(m.unresolved.len(), 8);
-        assert!(m.triangles.is_empty());
-        assert!(matches!(
-            mesh(
-                &Shell,
-                SPACE,
-                Settings {
-                    max_cells: 10,
-                    ..DEFAULT
-                }
-            ),
-            Err(MeshError::Budget)
-        ));
-        Ok(())
-    }
-}
+mod tests;
