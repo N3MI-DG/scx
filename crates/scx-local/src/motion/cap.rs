@@ -76,14 +76,20 @@ fn plan(
     }
     let mut low = f64::INFINITY;
     let mut high = f64::NEG_INFINITY;
+    let mut contact = false;
+    let mut lids = BTreeSet::new();
     for lid in [base, top] {
         let mut adj = BTreeSet::new();
         for u in lid.uses() {
             tick()?;
             let e = u.edge();
-            for f in e.fins().filter(|f| f.face != lid.id()) {
-                tick()?;
-                adj.insert(f.face);
+            lids.insert(e.id());
+            let Some(wall) = wall_of(body, e.id(), lid.id()) else {
+                return Ok(None);
+            };
+            tick()?;
+            if !adj.insert(wall) {
+                return Ok(None);
             }
             if lid.id() != base.id() {
                 continue;
@@ -124,6 +130,20 @@ fn plan(
                 }
                 _ => return Ok(None),
             };
+            // The analytic apex requires an exact touch. Send a narrow
+            // gap, a sliver or a possible pinch inside a cut to the general
+            // plane split before drafting any edges.
+            let roundoff = 64.
+                * f64::EPSILON
+                * (1. + (e.start().point() - point).length() + (e.end().point() - point).length());
+            for gap in [lo, hi] {
+                if gap.abs() <= zone {
+                    if gap.abs() > roundoff {
+                        return Ok(None);
+                    }
+                    contact = true;
+                }
+            }
             low = low.min(lo);
             high = high.max(hi);
         }
@@ -131,8 +151,14 @@ fn plan(
             return Ok(None);
         }
     }
-    if low >= -zone || high < -zone {
+    if low >= -zone || high < -zone || (contact && high > zone) {
         return Ok(None);
+    }
+    for e in body.edges().filter(|e| !lids.contains(&e.id())) {
+        tick()?;
+        if (e.end().point() - e.start().point()).cross(axis).length() > zone {
+            return Ok(None);
+        }
     }
 
     Ok(Some(Plan {
@@ -609,7 +635,7 @@ fn direct(
         return None;
     }
     // A cut touching a surviving loop at an isolated vertex would
-    // pinch the solid. Defer that case to the ordinary move.
+    // pinch the solid. Refuse any such residual contact.
     contact.sort_by(f64::total_cmp);
     for &[left, right] in loose.as_chunks::<2>().0 {
         tick()?;
@@ -763,7 +789,7 @@ fn direct(
 /// supported section has straight and circular boundaries, including
 /// holes. A successful edit can leave several disconnected lumps.
 ///
-/// Returns `None` if this construction does not apply. The caller
+/// Returns `None` only when the input plan excludes this construction. The caller
 /// retains the remaining work allowance for further operations.
 ///
 /// # Errors
@@ -797,9 +823,7 @@ pub fn clip_end(
         halt.as_ref().ok().copied()
     });
     halt?;
-    let Some((made, changes, tips)) = built else {
-        return Ok(None);
-    };
+    let (made, changes, tips) = built.ok_or(MoveUnsupported::ClipSection { face: cap })?;
     let ids = made.faces().map(scx_brep::Face::id).collect();
     let read = tips
         .iter()

@@ -484,6 +484,13 @@ fn finish(
     if made.body.lumps().next().is_none() {
         return Err(OffsetError::NoSolid);
     }
+    // A tangent cut can join two disjoint fans at a single point.
+    // Test the actual trimmed result, not the infinite support cylinders.
+    if scx_check::pinched_vertex(&made.body).is_some()
+        || made.body.edges().any(|e| e.fins().len() > 2)
+    {
+        return Err(super::topology(picked));
+    }
     crate::join::gate(&made.body, cx)?;
     // Replace tool-local origins by the original moving faces. A wall
     // that left the stock has no descendant.

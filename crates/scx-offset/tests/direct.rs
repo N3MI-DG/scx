@@ -1525,6 +1525,21 @@ fn projecting_end_leaves_the_other_foot_in_place() {
             .id()
     };
     let id = bottom(&b, -17.);
+    for h in [2., 5.] {
+        let start = post(&base, -12., -10. - h, cx);
+        let landed = direct::move_faces(
+            &start,
+            &[bottom(&start, -10. - h)],
+            Motion::Offset(mm(-h - d.resolution().zone().mm())),
+            cx,
+        )
+        .unwrap();
+        assert_eq!(
+            landed.changes.faces.kept(bottom(&start, -10. - h)),
+            vec![bottom(&landed.body, -10.)]
+        );
+        valid(&landed.body, cx);
+    }
     let landed = direct::move_faces(&b, &[id], Motion::Offset(mm(-7.)), cx).unwrap();
     let expected = post(&base, -12., -10., cx);
     assert!((valid(&landed.body, cx) - valid(&expected, cx)).abs() < 1e-7);
@@ -1606,7 +1621,7 @@ fn the_tilted_end_crosses_a_circular_rim() {
         .body;
     let lid = top(&b);
     for axis in [Vec3::Y, -Vec3::Y, Vec3::new(1., 2., 0.)] {
-        for slope in [1.99_f64, 2., 2.01, 4.] {
+        for slope in [1.99_f64, 1.999999, 2., 2.000001, 2.01, 4.] {
             let by = Motion::Rotate {
                 point: Point3::new(0., 0., 10.),
                 axis: axis.normalized().unwrap(),
@@ -1656,6 +1671,39 @@ fn a_bore_moves_across_both_stepped_ends() {
             b.faces().find(|f|matches!(f.surface(),Surface::Cylinder(c) if (c.radius().mm()-4.).abs()<1e-8)).unwrap().id()
         };
         let f = id(&b);
+        if partial {
+            for gap in [-1e-3, -1e-7, 0., 1e-7, 1e-3] {
+                let v = Vec3::X * (-7. + gap);
+                let plane = b
+                    .face(f)
+                    .unwrap()
+                    .surface()
+                    .transformed(&Affine::translation(v))
+                    .unwrap()
+                    .0;
+                for out in [
+                    direct::move_faces(&b, &[f], Motion::Translate(v), cx),
+                    direct::replace_faces(&b, &[(f, plane)], cx),
+                ] {
+                    if gap.abs() < 1e-6 {
+                        assert!(
+                            matches!(
+                                out,
+                                Err(scx_offset::OffsetError::Unsupported(
+                                    scx_offset::OffsetUnsupported::TopologyChanges { .. }
+                                ))
+                            ),
+                            "gap {gap}"
+                        );
+                    } else {
+                        let made = out.unwrap();
+                        assert!(
+                            (valid(&made.body, cx) - valid(&cut(-7. + gap, cx), cx)).abs() < 1e-7
+                        );
+                    }
+                }
+            }
+        }
         for dx in [-5., -1.1, 0.2, 1.1, 5., 24.] {
             let want = cut(dx, cx);
             let v = Vec3::X * dx;

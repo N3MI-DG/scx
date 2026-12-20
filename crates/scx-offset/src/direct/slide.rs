@@ -147,6 +147,8 @@ fn outward(f: scx_brep::Face<'_>) -> Option<Vec3> {
     }
 }
 
+// perf: rigidly carrying the entire rounded end across unchanged
+// rulings gives the same geometry as stripping and reblending its rim.
 pub(super) fn slide(
     b: &Brep,
     ids: &[FaceId],

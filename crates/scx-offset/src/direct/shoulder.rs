@@ -215,7 +215,16 @@ pub(super) fn move_end(
     }
     let mut budget = cx.budget();
     let mut made = advance(b, id, first * direction, cx, &mut budget)?;
-    travel -= first;
+    // Compare before subtraction. (step + zone) - step can round
+    // above the zone and spuriously request a zero-thickness tool.
+    let remaining = |total: f64, step: f64| {
+        if total <= step + zone {
+            0.
+        } else {
+            total - step
+        }
+    };
+    travel = remaining(travel, first);
     for _ in 0..b.faces().len() {
         if travel <= zone {
             cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
@@ -237,7 +246,7 @@ pub(super) fn move_end(
         // extend to the requested support.
         let distance = if travel + zone < until { travel } else { until };
         let step = advance(&made.body, *next, distance * direction, cx, &mut budget)?;
-        travel -= distance;
+        travel = remaining(travel, distance);
         made = join_steps(made, *next, step);
     }
     Err(invalid())
