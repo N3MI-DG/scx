@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_lab::case::{Case, Node};
+use scx_lab::taper::Profile;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Definition, Surface};
 
@@ -258,6 +259,11 @@ pub fn vertex_lines(v: scx_brep::Vertex<'_>) -> Vec<String> {
     ]
 }
 
+/// The distance between a stadium's two centres.
+fn span(ends: &[[f64; 2]; 2]) -> f64 {
+    scx_num::fmath::hypot(ends[1][0] - ends[0][0], ends[1][1] - ends[0][1])
+}
+
 /// Ids as a comma list, or `none`.
 fn list(ids: &[String]) -> String {
     if ids.is_empty() {
@@ -287,6 +293,20 @@ pub fn node_label(case: &Case, i: usize) -> String {
         Some(Node::Blend { kind, size, .. }) => {
             let kind = format!("{kind:?}").to_lowercase();
             format!("{kind} {}", num(*size))
+        }
+        Some(Node::Tapered(t)) => {
+            let profile = match &t.profile {
+                Profile::Disc { radius, .. } => format!("disc r {}", num(*radius)),
+                Profile::Stadium { ends, radius, .. } => {
+                    format!("stadium r {}, l {}", num(*radius), num(span(ends)))
+                }
+                Profile::Polygon(corners) => format!("polygon of {} corners", corners.len()),
+            };
+            format!(
+                "tapered {profile}, h {}, draft {}",
+                num(t.height),
+                num(t.draft)
+            )
         }
         None => "unknown".to_string(),
     };
