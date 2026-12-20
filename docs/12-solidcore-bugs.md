@@ -5254,3 +5254,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 9915.139950 (104.484885 taken off, 4.154472 more than the cubes apart over the 10 crossings: a mean of 0.415447 each, not a per-crossing value), 220 faces (40 plane, 44 cylinder, 16 sphere, 120 NURBS), Full clean under Sample (owed BandSectionSolve, PointClass, RoomCross); Prove's check leaves 112 undecided (PF6112); the NURBS twin refuses `blend_via_setback` (PF6111).
 - Row: none for the pin's refusal. Evidence: crates/scx-lab/cases/two_rotated_boxes.points `round_convex`.
 - Seen: pin 040be9a512.
+
+### `pin-fit-named-under-a-used-up-face`
+
+**solidcore refuses a round past a face it uses up exactly naming the bound less its fit margin (9.99), though the bound itself (10) builds.**
+- Input (Brett's design `cylinder_out_of_nowhere`, re-made from plain values; scx-blend `tests/fit_exact_bound.rs`): a block 100 x 40 x 40 less a notch y 0..10, z 20..40 along its length, leaving a lip y 0..10, z 0..20; the lip's two outer edges, (y 0, z 0) and (y 0, z 20), rounded at 10.001, 10.01, 10.5 or 12.
+- Truth: the lip's top face is 10 wide, so the round of its top edge reaches the face's far edge (the notch wall's foot, parallel to the edge) along its whole length at 10: the largest radius that fits is min(t, h/2) = 10, the half-round nose, which builds (volume 140000 - 2 (1 - pi/4) 100^2 = 135707.963268).
+- solidcore (pin 040be9a512, SolidCraft at the pin): refused, "it builds at a radius of 9.99 mm" (the bound less its fit margin, #24528, kept as for an open bound); 10 builds.
+- scx (PF6138): refused naming 10 (`fit::Bound::UsedUp`: the ball rolls between two planes about a straight edge and the face's every edge sized is a line parallel to it at one size), which builds Full-clean at the closed form. A bound reached at a point (a ridge in the far wall) stays open and is named 9.99.
+- Row: none for the pin (conservative, not wrong). Seen: pin 040be9a512.

@@ -111,7 +111,8 @@ fn the_lip_s_drag_limit_is_its_top_face_used_up() {
 }
 
 /// The same lip with the notch's wall bent in to a ridge at x = 50 (10 from the front there,
-/// 15 at the ends): the round of the lip's top edge reaches the wall's ridge vertex at 10, a
+/// 15 at the ends), its two outer edges rounded as the design's: the round of the lip's top
+/// edge reaches the wall's ridge vertex at 10, a
 /// point, leaving the top face pinched there. The bound is open: every size past it is still
 /// refused naming the fit margin under it, 9.99, which builds.
 #[test]
@@ -129,7 +130,7 @@ fn a_lip_whose_top_face_narrows_to_a_point_names_the_open_bound_less_the_margin(
         41.0,
     );
     let b = cut(&block([0.0; 3], [100.0, 40.0, 40.0]), &notch);
-    let top = edges_at(&b, &[[25.0, 0.0, 20.0]]);
+    let top = edges_at(&b, &[[25.0, 0.0, 0.0], [25.0, 0.0, 20.0]]);
     for r in [10.5, 12.0] {
         let named = fits(&refused(round(&b, &top, r)));
         assert!((named - 9.99).abs() < 1e-9, "r {r}: names {named}");
@@ -139,19 +140,20 @@ fn a_lip_whose_top_face_narrows_to_a_point_names_the_open_bound_less_the_margin(
 }
 
 /// The lip on a lower step: past the lip's top face (10 wide, z 20) the part drops to z 15 at
-/// y 10, a convex far edge. A round of the lip's top edge uses the face up at 10, the round
-/// then meeting the step's wall at that edge at a right angle; it is named, and builds.
+/// y 10, a convex far edge. The lip's two outer edges rounded as the design's: the round of
+/// its top edge uses the face up at 10, then meeting the step's wall at that edge at a right
+/// angle; it is named, and builds. (One edge alone rolls past the face and is not refused.)
 #[test]
 fn a_lip_over_a_step_rounded_past_its_top_face_names_the_face_used_up() {
     let b = union(
         &block([0.0; 3], [100.0, 40.0, 15.0]),
         &block([0.0; 3], [100.0, 10.0, 20.0]),
     );
-    let top = edges_at(&b, &[[50.0, 0.0, 20.0]]);
+    let top = edges_at(&b, &[[50.0, 0.0, 0.0], [50.0, 0.0, 20.0]]);
     let named = fits(&refused(round(&b, &top, 10.5)));
     assert!((named - 10.0).abs() < 1e-9, "names {named}");
     let built = round(&b, &top, named).unwrap_or_else(|e| panic!("at {named}: {e:?}"));
     sound("over the step", &built);
-    let want = 100.0 * (40.0 * 15.0 + 10.0 * 5.0) - K * 100.0 * 100.0;
+    let want = 100.0 * (40.0 * 15.0 + 10.0 * 5.0) - 2.0 * K * 100.0 * 100.0;
     assert!((vol(&built) - want).abs() < 1e-6, "{} vs {want}", vol(&built));
 }
