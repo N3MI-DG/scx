@@ -619,14 +619,6 @@ pub fn failed_of(text: &str) -> Option<(Option<u64>, String)> {
     }
 }
 
-/// The ask as a comparison message (PF5889): the case at the point compared in the worker
-/// ([`crate::pin::local`]), scx's side as the viewer built it carried with it
-/// (lab-one-build-1): its report (at the ask's scope) and its body's record, so the worker
-/// runs only the pin.
-///
-/// # Errors
-///
-/// A body the record cannot write.
 /// A build's identity ([`crate::pin::ScxKey`]) as one line's text, carried unchanged from
 /// the worker that built to the comparison (t2 1220zzLI).
 pub fn key_text(k: &crate::pin::ScxKey) -> String {
@@ -664,6 +656,14 @@ pub fn key_of(text: &str) -> Option<crate::pin::ScxKey> {
     })
 }
 
+/// The ask as a comparison message (PF5889): the case at the point compared in the worker
+/// ([`crate::pin::local`]), scx's side as the viewer built it carried with it
+/// (lab-one-build-1): its report, its body's record and its build's identity
+/// ([`key_text`]), so the worker runs only the pin.
+///
+/// # Errors
+///
+/// A body the record cannot write.
 pub fn pin_text(a: &Ask, scx: &crate::pin::ScxSide) -> Result<String, String> {
     let mut s = tagged("pin", a);
     _ = writeln!(s, "r\t{}", esc(&report_text(a.seq, scx.check, &scx.report)));

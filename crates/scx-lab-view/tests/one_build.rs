@@ -122,7 +122,10 @@ fn browser(seq: u64) -> ScxSide {
     let c = checked_of(untimed(&answer).1).unwrap_or_else(|| panic!("{name}: {answer:.200}"));
     assert_eq!((c.seq, c.scope), (seq, Scope::Feature));
     let side = ScxSide {
-        key: c.key.expect("the build worker's identity of its build"),
+        key: c
+            .key
+            .filter(|k| *k == ScxKey::new(script, &ask.point, ask.mode))
+            .expect("the build worker's identity of its build, its input's"),
         report: c.report,
         check: Scope::Feature,
         body: c.body.map_or(ScxBody::Not, |b| ScxBody::Record(b.into())),

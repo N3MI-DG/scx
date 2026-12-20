@@ -1652,7 +1652,7 @@ mod tests {
         }
         fn refuses(s: Option<PinStep<u32>>) -> Option<u64> {
             match s {
-                Some(PinStep::Refuse(a, _)) => Some(a),
+                Some(PinStep::Refuse(a, why)) => (!why.is_empty()).then_some(a),
                 _ => None,
             }
         }
