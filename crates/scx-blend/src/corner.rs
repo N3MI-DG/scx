@@ -3789,6 +3789,9 @@ pub(crate) enum Next {
     /// foot read as one spoke along both ([`SpokeKind::Chain`], row `PF4356`): an end's free
     /// cap on a step ([`crate::free_cap::free_cap`]).
     Chained,
+    /// The free end of a landing rail meeting an upright at its
+    /// other end. A straight side may require a new span.
+    Landing,
 }
 
 /// The edge beside `e` in `face`'s loop at `v`; `None` where `e` is used other than once in
@@ -4499,7 +4502,7 @@ pub(crate) fn cap_by(
         let w = foot - point;
         let d = w.length();
         let on: Vec<EdgeId> = match next {
-            Next::One | Next::Chained => {
+            Next::One | Next::Chained | Next::Landing => {
                 let mut on: Vec<EdgeId> = others
                     .iter()
                     .copied()
@@ -4575,7 +4578,14 @@ pub(crate) fn cap_by(
                 None if bends_off(nc, nt, nside, m) => SpokeKind::Lean,
                 None => return None,
             }
-        } else if lean > LEAN {
+        // At a step the end wall may run straight away from the foot.
+        // Its continuation to the foot is a new spoke, like a lean.
+        } else if lean > LEAN
+            || (next_rule == Next::Landing
+                && line
+                && tau.dot(w) < 0.0
+                && tau.cross(w).length() <= tol)
+        {
             SpokeKind::Lean
         } else {
             return None;
