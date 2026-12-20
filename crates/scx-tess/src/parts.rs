@@ -9,7 +9,11 @@
 //! none of whose edges was cut meshes again to the same triangles, renumbered, and its part is
 //! put back as it was made instead (PF4162).
 
+mod display;
+pub use display::DisplayCache;
+
 use scx_brep::{Brep, FaceId};
+use scx_num::budget::Budget;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -74,8 +78,11 @@ impl At {
 
 /// What a face's meshing left beside its span of the mesh: the lists the round empties before
 /// its edges are cut (`splits`, `stations`), and the face's own notes the closure reads.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Notes {
+    spacing: Option<crate::sampled::Spacing>,
+    /// Charge to replay when crossing a display request boundary.
+    work: u64,
     splits: Vec<Split>,
     stations: Vec<Split>,
     unshaped: Option<f64>,
@@ -91,6 +98,8 @@ struct Notes {
 impl Notes {
     fn of(at: At, points: &Points, made: Result<(), TessError>) -> Option<Self> {
         Some(Self {
+            spacing: points.spacing,
+            work: 0,
             splits: tail(&points.splits, at.splits)?,
             stations: tail(&points.stations, at.stations)?,
             unshaped: points.unshaped,
@@ -104,7 +113,7 @@ impl Notes {
 }
 
 /// A face's part of this round: its spans, read once the round is over ([`Parts::keep`]).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Made {
     face: FaceId,
     at: At,
@@ -113,7 +122,7 @@ struct Made {
 }
 
 /// A face's part of the last round, renumbered onto this round's wireframe.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Part {
     /// Its first own point: an index from it on is one of `positions`, one below it the
     /// wireframe's.
@@ -249,21 +258,27 @@ impl Parts {
         mesh: &mut Mesh,
         points: &mut Points,
         face: FaceId,
-        mesh_face: impl FnOnce(&mut Mesh, &mut Points) -> Result<(), TessError>,
+        budget: &mut Budget,
+        mesh_face: impl FnOnce(&mut Mesh, &mut Points, &mut Budget) -> Result<(), TessError>,
     ) -> Result<(), TessError> {
         let at = At::of(mesh, points);
+        let before = budget.used();
         let put = self
             .kept
             .get_mut(face.index())
             .and_then(Option::take)
+            // If it would exhaust, run the real face so that even the
+            // failing charge and the reported spend match the fresh run.
+            .filter(|part| part.notes.work <= budget.remaining())
             .and_then(|part| part.put(mesh, points));
         let (made, notes) = match put {
             Some(notes) => {
                 #[cfg(test)]
                 watched(|_, put| *put += 1);
+                budget.record(notes.work);
                 (notes.made, Some(notes))
             }
-            None => (mesh_face(mesh, points), None),
+            None => (mesh_face(mesh, points, budget), None),
         };
         if made.is_err_and(|e| e.ends_run()) {
             return made;
@@ -272,7 +287,8 @@ impl Parts {
             Some(n) => Some(n),
             None => Notes::of(at, points, made),
         };
-        if let Some(notes) = notes {
+        if let Some(mut notes) = notes {
+            notes.work = budget.used() - before;
             self.made.push(Made {
                 face,
                 at,
@@ -337,6 +353,8 @@ impl Parts {
             let Some(mut part) = Part::of(m, mesh, points) else {
                 continue;
             };
+            // Within one display, earlier rounds already paid for this face.
+            part.notes.work = 0;
             if part.notes.unresolved != unresolved {
                 continue;
             }

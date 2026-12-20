@@ -144,9 +144,44 @@ pub fn display_mesh(
         Capture::default(),
         Quality::Sampled,
         Proofs::Prove,
+        None,
         budget,
         stop,
     )?;
+    Ok((DisplayMesh { mesh }, stats))
+}
+
+/// As [`display_mesh`], with an optional previous display in `cache`.
+/// Reuses first-round parts only when the surface, orientation, trimming
+/// geometry, edge samples, specification and cylinder spacing still agree.
+/// The wireframe, meeting checks and any repairs run on the new body.
+/// The budget includes the same first-round charges as a fresh display.
+/// The cache is replaced only on success.
+///
+/// # Errors
+///
+/// As [`display_mesh`].
+pub fn display_mesh_cached(
+    body: &Brep,
+    spec: &TessSpec,
+    cache: &mut crate::DisplayCache,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(DisplayMesh, PlanStats), TessError> {
+    let mut next = cache.clone();
+    let (mesh, stats, _) = plan_run(
+        body,
+        spec,
+        &[],
+        &[],
+        Capture::default(),
+        Quality::Sampled,
+        Proofs::Prove,
+        Some(&mut next),
+        budget,
+        stop,
+    )?;
+    *cache = next;
     Ok((DisplayMesh { mesh }, stats))
 }
 
@@ -423,10 +458,45 @@ pub(crate) fn divide(
     Reads::new(surface, axis, across).divide(range, lines)
 }
 
+/// Bounds on the size tests made when dividing a structured chart.
+/// Any spacing with the same answers gives exactly the same cuts,
+/// including their order on reaching the line cap.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spacing {
+    passed: f64,
+    failed: f64,
+}
+
+impl Default for Spacing {
+    fn default() -> Self {
+        Self {
+            passed: 0.,
+            failed: f64::INFINITY,
+        }
+    }
+}
+
+impl Spacing {
+    pub(crate) fn accepts(self, spacing: f64) -> bool {
+        let limit = spacing * (1.0 + 1e-9);
+        self.passed <= limit && limit < self.failed
+    }
+
+    pub(crate) fn combine(&mut self, other: Self) {
+        self.passed = self.passed.max(other.passed);
+        self.failed = self.failed.min(other.failed);
+    }
+
+    pub(crate) const fn longest(self) -> f64 {
+        self.passed
+    }
+}
+
 /// One direction's reads of a face's surface for [`divide`]: its points along [`ACROSS`]
 /// iso-lines evenly over `across`, each read once (a halved interval's ends and middle are its
 /// parent's), and kept for the lines' lengths ([`Reads::lengths`]).
 pub(crate) struct Reads<'a> {
+    pub(crate) spacing: Spacing,
     surface: &'a Surface,
     axis: ParamAxis,
     ys: [f64; ACROSS as usize],
@@ -444,6 +514,7 @@ impl<'a> Reads<'a> {
             surface,
             axis,
             ys,
+            spacing: Spacing::default(),
             points: HashMap::default(),
         }
     }
@@ -488,9 +559,12 @@ impl<'a> Reads<'a> {
         let mut turned = false;
         for k in 0..ACROSS as usize {
             let (pa, pb) = (self.at(a, k), self.at(b, k));
-            if pa.distance(pb) > lines.longest * (1.0 + 1e-9) {
+            let length = pa.distance(pb);
+            if length > lines.longest * (1.0 + 1e-9) {
+                self.spacing.failed = self.spacing.failed.min(length);
                 return false;
             }
+            self.spacing.passed = self.spacing.passed.max(length);
             let pm = self.at(a + (b - a) * 0.5, k);
             let sag = [
                 self.at(a + (b - a) * 0.25, k),
