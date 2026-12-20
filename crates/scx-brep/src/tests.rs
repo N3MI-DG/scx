@@ -427,6 +427,56 @@ fn remove_face_drops_its_fins() {
 }
 
 #[test]
+fn compact_preserves_every_live_id_that_fits() {
+    let mut d = Draft::new();
+    let mut ids = Vec::new();
+    for x in 0..7 {
+        let v = d
+            .add_vertex(VertexRecord::new(Point3::new(f64::from(x), 0., 0.)))
+            .unwrap();
+        let e = d
+            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+            .unwrap();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let u = EdgeUse::new(
+            e,
+            Sense::Forward,
+            UseGeom::Point(Point2::new(f64::from(x), 0.)),
+        );
+        let f = d
+            .add_face(FaceRecord::new(
+                plane(),
+                [shell, shell],
+                vec![LoopRecord::new(vec![u])],
+            ))
+            .unwrap();
+        ids.push((v, e, shell, f));
+    }
+    for i in [1, 3, 6] {
+        let (v, e, s, f) = ids[i];
+        d.remove_face(f).unwrap();
+        d.remove_shell(s).unwrap();
+        d.remove_edge(e).unwrap();
+        d.remove_vertex(v).unwrap();
+    }
+    let doc = Document::default();
+    let (b, _) = d.finish(&doc).unwrap();
+    let (out, map) = b.compact_preserving_ids();
+    for (old, new) in [(0, 0), (2, 2), (4, 1), (5, 3)] {
+        let (v, e, s, f) = ids[old];
+        assert_eq!(map.vertex(v).unwrap().index(), new);
+        assert_eq!(map.edge(e).unwrap().index(), new);
+        assert_eq!(map.shell(s).unwrap().index(), new);
+        assert_eq!(map.face(f).unwrap().index(), new);
+        let edge = out.edge(map.edge(e).unwrap()).unwrap();
+        assert_eq!(edge.start().point(), b.vertex(v).unwrap().point());
+        assert_eq!(edge.fins().next().unwrap().face, map.face(f).unwrap());
+    }
+    assert!(out.compact_preserving_ids().1.is_identity());
+    out.edit().finish_checking_all(&doc).unwrap();
+}
+
+#[test]
 fn compact_renumbers_densely_in_order() {
     let mut s = sheet();
     // Leave empty slots: a dead vertex, edge, face and shell before the live ones.

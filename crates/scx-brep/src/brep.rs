@@ -109,12 +109,26 @@ impl Brep {
     /// with no empty slot keeps every id. Never done implicitly (01 §2.2).
     #[must_use]
     pub fn compact(&self) -> (Self, IdMap) {
+        self.compact_with(false)
+    }
+
+    /// Compact for an incremental consumer. A table with n live entries
+    /// keeps every live id below n. Fill its holes with the remaining
+    /// entries in ascending id order. This minimises the number of ids
+    /// that change, so distant edits can reuse face records and meshes.
+    /// Use [`Self::compact`] if relative order must be preserved.
+    #[must_use]
+    pub fn compact_preserving_ids(&self) -> (Self, IdMap) {
+        self.compact_with(true)
+    }
+
+    fn compact_with(&self, preserve: bool) -> (Self, IdMap) {
         let map = IdMap {
-            regions: renumber(&self.t.regions),
-            shells: renumber(&self.t.shells),
-            faces: renumber(&self.t.faces),
-            edges: renumber(&self.t.edges),
-            vertices: renumber(&self.t.vertices),
+            regions: renumber(preserve, &self.t.regions),
+            shells: renumber(preserve, &self.t.shells),
+            faces: renumber(preserve, &self.t.faces),
+            edges: renumber(preserve, &self.t.edges),
+            vertices: renumber(preserve, &self.t.vertices),
         };
         if map.is_identity() {
             return (self.clone(), map);
@@ -125,15 +139,23 @@ impl Brep {
         let edge = |e| Finished::look(map.edge(e));
         let vertex = |v| Finished::look(map.vertex(v));
         let t = Tables {
-            regions: rebuilt(&self.t.regions, Clone::clone),
-            shells: rebuilt(&self.t.shells, |s: &ShellRecord| {
+            regions: rebuilt(preserve, &self.t.regions, Clone::clone),
+            shells: rebuilt(preserve, &self.t.shells, |s: &ShellRecord| {
                 let mut s = s.clone();
                 s.region = region(s.region);
                 s.wires.iter_mut().for_each(|e| *e = edge(*e));
                 s.lone_vertices.iter_mut().for_each(|v| *v = vertex(*v));
                 s
             }),
-            faces: rebuilt(&self.t.faces, |f: &Arc<FaceRecord>| {
+            faces: rebuilt(preserve, &self.t.faces, |f: &Arc<FaceRecord>| {
+                if f.sides.map(shell) == f.sides
+                    && f.loops
+                        .iter()
+                        .flat_map(|lp| &lp.uses)
+                        .all(|u| edge(u.edge) == u.edge)
+                {
+                    return Arc::clone(f);
+                }
                 let mut f = FaceRecord::clone(f);
                 f.sides = f.sides.map(shell);
                 for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
@@ -141,17 +163,17 @@ impl Brep {
                 }
                 Arc::new(f)
             }),
-            edges: rebuilt(&self.t.edges, |g: &EdgeGeom| {
+            edges: rebuilt(preserve, &self.t.edges, |g: &EdgeGeom| {
                 let mut g = g.clone();
                 g.ends = g.ends.map(vertex);
                 g
             }),
-            adjacency: rebuilt(&self.t.adjacency, |a: &EdgeAdj| {
+            adjacency: rebuilt(preserve, &self.t.adjacency, |a: &EdgeAdj| {
                 let mut a = a.clone();
                 a.fins.iter_mut().for_each(|fin| fin.face = face(fin.face));
                 a
             }),
-            vertices: rebuilt(&self.t.vertices, Clone::clone),
+            vertices: rebuilt(preserve, &self.t.vertices, Clone::clone),
             removed: self.t.removed.clone(),
             noted: self.t.noted.clone(),
         };
@@ -743,10 +765,28 @@ impl Brep {
     }
 }
 
-/// Each slot's new number: live slots numbered in order, empty ones `None`.
-fn renumber<I: Id, T>(table: &Table<I, T>) -> Vec<Option<u32>> {
+/// The same iterator drives both the id map and the corresponding
+/// table writes (in particular, edges and their radial adjacency).
+fn dense_order<I: Id, T>(preserve: bool, table: &Table<I, T>) -> impl Iterator<Item = (I, &T)> {
+    let n = table.live();
+    let mut live = table.iter();
+    let mut tail = (n..table.slots()).filter_map(|i| {
+        let id = I::from_slot(i as u32);
+        table.get(id).map(|r| (id, r))
+    });
+    (0..n).filter_map(move |i| {
+        if !preserve {
+            return live.next();
+        }
+        let id = I::from_slot(i as u32);
+        table.get(id).map(|r| (id, r)).or_else(|| tail.next())
+    })
+}
+
+/// Each slot's new number, empty slots `None`.
+fn renumber<I: Id, T>(preserve: bool, table: &Table<I, T>) -> Vec<Option<u32>> {
     let mut map = vec![None; table.slots()];
-    for (new, (old, _)) in table.iter().enumerate() {
+    for (new, (old, _)) in dense_order(preserve, table).enumerate() {
         if let Some(slot) = map.get_mut(old.slot()) {
             *slot = Some(new as u32);
         }
@@ -755,9 +795,13 @@ fn renumber<I: Id, T>(table: &Table<I, T>) -> Vec<Option<u32>> {
 }
 
 /// The live records of `table`, each rewritten by `f`, in fresh dense slots.
-fn rebuilt<I: Id, T: Clone>(table: &Table<I, T>, f: impl Fn(&T) -> T) -> Table<I, T> {
+fn rebuilt<I: Id, T: Clone>(
+    preserve: bool,
+    table: &Table<I, T>,
+    f: impl Fn(&T) -> T,
+) -> Table<I, T> {
     let mut out = Table::default();
-    for (_, record) in table.iter() {
+    for (_, record) in dense_order(preserve, table) {
         // Fewer slots than the source, which fit in a `u32`.
         out.push(f(record)).ok();
     }
