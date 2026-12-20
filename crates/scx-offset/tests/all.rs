@@ -10,6 +10,7 @@ mod ball_side_shell;
 mod band_rims;
 mod cavity_past_zone;
 mod cavity_rim_chamfer;
+mod cavity_walls_meet;
 mod chamfered_tray_floor;
 mod chamfers_consumed;
 mod closed_shell_no_cavity;

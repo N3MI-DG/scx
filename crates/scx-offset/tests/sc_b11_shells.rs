@@ -918,8 +918,10 @@ fn the_circle_helpers_are_closed_forms() {
 /// shelled closed leaving a flat cavity 0.99 zone thick is the slab with one `CavityGone` on
 /// its solid region; at exactly the zone the cavity stays and is built (row PF3361: the
 /// replacement reads an edge the zone long as two ends; it refused `TopologyChanges` before);
-/// 1.01 zones builds the cavity, exact. A cube 20 shelled 0.99 zone past its room is gone; 1.01 is refused naming
-/// the room.
+/// 1.01 zones builds the cavity, exact. A cube 20 shelled past its room by under half a zone
+/// is gone (its walls cross by under the zone: the cavity's width is twice the overshoot,
+/// PF6010); by half a zone or more it is refused naming the room. (Before PF6010 the cube was
+/// gone up to a zone past, its walls crossing by up to two.)
 #[test]
 fn a_flat_cavity_is_gone_only_under_the_zone() {
     let slab = block([0.0; 3], [20.0, 20.0, 1.0]);
@@ -973,12 +975,17 @@ fn a_flat_cavity_is_gone_only_under_the_zone() {
     );
 
     let cube = block([0.0; 3], [20.0, 20.0, 20.0]);
-    gone("cube 0.99 zone past", &cube, 10.0 + 0.99 * zone);
-    assert!(
-        matches!(
-            shelled_by(&cube, 10.0 + 1.01 * zone),
-            Err(OffsetError::WallTooThin { face: None, .. })
-        ),
-        "cube 1.01 zone past"
-    );
+    gone("cube 0.49 zone past", &cube, 10.0 + 0.49 * zone);
+    let Err(OffsetError::WallTooThin {
+        face: None, room, ..
+    }) = shelled_by(&cube, 10.0 + 0.51 * zone)
+    else {
+        panic!("cube 0.51 zone past")
+    };
+    // every face moves: the walls meet at 10, the room two zones short, and it builds
+    let r = room.mm();
+    assert!((r - (10.0 - 2.0 * zone)).abs() <= 1e-12, "{r}");
+    let built = shelled_by(&cube, r).unwrap_or_else(|e| panic!("cube room: {e:?}"));
+    let side = 20.0 - 2.0 * r;
+    assert!(rel(vol(&built.body), 8000.0 - side * side * side) < 1e-9);
 }
