@@ -207,10 +207,16 @@ impl State {
 
     /// The unit tangent here, along `along`'s side; `None` where the surfaces touch.
     fn tangent(&self, along: Vec3) -> Option<Vec3> {
+        self.direction(along, 1e-3)
+    }
+
+    /// The angle classifies the two ends of the run. In the interior
+    /// the corrected step supplies the point and the previous tangent its
+    /// side. Require the normals to resolve a direction there.
+    fn direction(&self, along: Vec3, least: f64) -> Option<Vec3> {
         let d = self.turn()?;
         let len = d.length();
-        // Under a thousandth of a radian between the normals: tangent surfaces.
-        if len.is_nan() || len <= 1e-3 {
+        if !(len > least && len.is_finite()) {
             return None;
         }
         let d = d * (1.0 / len);
@@ -2393,7 +2399,17 @@ fn march(
                 Point2::new(cur.uv[1].x + rb.x * h, cur.uv[1].y + rb.y * h),
             ];
             let st = pair.correct(guess, cur.p + t * h, t)?;
-            let tn = st.tangent(t)?;
+            // The normals may come within the tangent angle before the
+            // closing chord has turned toward the cut. Where that chord
+            // still turns too far, keep stepping along the corrected cut.
+            let tn = if tangent
+                && to_end.dot(t) > 0.0
+                && to_end.dot(t) <= to_end.length() * fmath::cos(CLOSE_TURN)
+            {
+                st.direction(t, EFF_ZERO_SQRT)?
+            } else {
+                st.tangent(t)?
+            };
             let step = (st.p - cur.p).length();
             if !(t.dot(tn) > fmath::cos(TURN) && step <= 2.0 * h && step > 0.25 * h)
                 || bends(was, cur.p, st.p)
@@ -2932,6 +2948,60 @@ mod tests {
                 assert!(w[0].y >= 0.0 && w[0].z >= -1e-12, "on the y > 0 branch");
                 let (da, db) = off(w[0].midpoint(w[1]));
                 assert!(da <= TOL && db <= TOL, "chord off: {da:e} {db:e}");
+            }
+        }
+    }
+
+    /// Two equal tori a little apart. Their outside cut lies in the
+    /// midplane. The normals come within the tangent angle while the chord
+    /// to the top still turns too far to close.
+    #[test]
+    fn a_shallow_cut_keeps_turning_towards_its_tangent_end() {
+        let tol = 5e-6;
+        let half = 0.012;
+        let ring = |x| {
+            let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Surface::Torus(
+                Torus::new(
+                    frame,
+                    Length::from_mm(6.0),
+                    Length::from_mm(4.0),
+                    Sense::Forward,
+                )
+                .unwrap(),
+            )
+        };
+        let (a, b) = (ring(-half), ring(half));
+        let at = |r: f64, z| feet(&a, &b, Point3::new(0.0, (r * r - half * half).sqrt(), z));
+        for ends in [[at(10.0, 0.0), at(6.0, 4.0)], [at(6.0, 4.0), at(10.0, 0.0)]] {
+            let m = between(
+                &a,
+                &b,
+                [None; 2],
+                ends,
+                tol,
+                2e-5,
+                None,
+                &mut Budget::new(100_000),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(m.tangent_end && m.gap <= tol);
+            for (t, (p, _)) in [m.over.min(), m.over.max()].into_iter().zip(ends) {
+                assert!(m.curve.point(t).distance(p) <= tol);
+            }
+            let Curve::Nurbs(c) = &m.curve else {
+                panic!("a polyline")
+            };
+            for w in c.points().windows(2) {
+                let [a, b] = [w[0], w[1]].map(|p| Point3::new(p[0], p[1], p[2]));
+                for p in [a, a.midpoint(b), b] {
+                    assert!(p.x.abs() <= tol && p.y > 0.0 && p.z >= -tol);
+                    for x in [-half, half] {
+                        let r = ((p.x - x) * (p.x - x) + p.y * p.y).sqrt() - 6.0;
+                        assert!(((r * r + p.z * p.z).sqrt() - 4.0).abs() <= tol);
+                    }
+                }
             }
         }
     }
