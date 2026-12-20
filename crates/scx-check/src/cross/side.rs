@@ -182,6 +182,11 @@ fn corner_strips(
         ParamAxis::U => (n.points().nrows(), n.points().ncols(), ParamAxis::V),
         ParamAxis::V => (n.points().ncols(), n.points().nrows(), ParamAxis::U),
     };
+    // Clamping alone does not make the ends physical rims. A
+    // periodic parameter can continue across either chart cut.
+    if n.period(side.axis).is_some() || n.period(other).is_some() {
+        return None;
+    }
     if a < 3 || b < 2 {
         return None;
     }
@@ -905,6 +910,27 @@ mod tests {
     /// The plane's point and unit normal, as the heights read them.
     fn at(p: &Plane) -> (Point3, Vec3) {
         (p.frame().origin(), p.frame().z().as_vec())
+    }
+
+    #[test]
+    fn a_clamped_periodic_seam_is_not_a_trim_boundary() {
+        let k = || KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        let mut pts = Vec::new();
+        for i in [0, 1, 2, 0] {
+            for j in 0..4 {
+                let z = match (i, j) {
+                    (0 | 1, 0) => 3.,
+                    (1, _) | (_, 0) => 3. - 2. * f64::EPSILON,
+                    _ => 4.,
+                };
+                pts.push([f64::from(i), f64::from(j), z]);
+            }
+        }
+        let net = NurbsSurface::new(k(), k(), Net::new(4, 4, pts).unwrap(), None).unwrap();
+        assert!(meets(&Surface::Nurbs(Arc::new(net.clone())), &floor()));
+        let repeated = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()));
+        assert!(!meets(&repeated, &floor()));
+        assert!(!meets(&floor(), &repeated));
     }
 
     #[test]
