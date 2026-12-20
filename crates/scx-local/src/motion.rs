@@ -429,7 +429,9 @@ fn moved_as_given(
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
     }
     // perf: a turn of all parallel ends can carry each shared wall once.
-    if with.len() >= 2 && changed.len() == with.len() && matches!(by, Motion::Rotate { .. }) {
+    // A shift after the turn is already in the target plane origins.
+    let turn = matches!(by, Motion::Rotate { .. } | Motion::TurnThenShift { .. });
+    if with.len() >= 2 && changed.len() == with.len() && turn {
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
         let plan = ends::plan(body, &with, cx);
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
