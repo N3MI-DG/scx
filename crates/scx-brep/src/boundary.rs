@@ -1905,7 +1905,7 @@ mod tests {
     }
 
     /// The circle of radius `r` about `(cu, cv)`, run clockwise: a hole.
-    fn hole(cu: f64, cv: f64, r: f64) -> LoopRecord {
+    fn circle_hole(cu: f64, cv: f64, r: f64) -> LoopRecord {
         let frame = Frame2::new(Point2::new(cu, cv), Vec2::new(1.0, 0.0)).unwrap();
         let c = Circle2::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
         LoopRecord::new(vec![EdgeUse::new(
@@ -1925,7 +1925,10 @@ mod tests {
     fn holed_band(cu: f64) -> FaceRecord {
         let cyl = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
         let outer = polygon(&[(0.0, 0.0), (TAU, 0.0), (TAU, 4.0), (0.0, 4.0)]);
-        face(Surface::Cylinder(cyl), vec![outer, hole(cu, 2.0, HOLE_R)])
+        face(
+            Surface::Cylinder(cyl),
+            vec![outer, circle_hole(cu, 2.0, HOLE_R)],
+        )
     }
 
     const HOLE_R: f64 = 0.5;

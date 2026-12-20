@@ -106,7 +106,7 @@ fn crossed_bores() -> Brep {
             size: Size::Radius(mm(R)),
             section: Section::Circle,
         }];
-        blend(&body, &asks, cx).unwrap().body
+        blend(&body, &asks, cx).unwrap().done.body
     })
 }
 
