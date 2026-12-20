@@ -1,5 +1,7 @@
 // Written for solidcorex.
-//! Geometric screening of clipped delta wings. No aerodynamic predictions.
+//! Geometric screening of clipped delta wings. Opt-in flow study in wing/WING.md.
+#[path = "wing/mod.rs"]
+mod aero;
 use scx_field::{Error, Field, Graph, GraphBuilder, Vec3};
 use scx_field_eval::{Evaluator, Study};
 use std::{fs::OpenOptions, io::Write};
@@ -89,54 +91,68 @@ fn grid() -> Vec<Vec3> {
     points
 }
 
-fn screen(e: &Evaluator<'_>, points: &[Vec3]) -> Result<Option<f64>, Error> {
+fn probes_ok(e: &Evaluator<'_>) -> Result<bool, Error> {
     // A pair of spar attachment samples and one excluded point.
     let probes = e.batch(&[[75., 72., 0.], [75., -72., 0.], [40., 64., 0.]])?;
-    if !matches!(probes.as_slice(),[a,b,c] if *a<0. && *b<0. && *c>0.) {
+    Ok(matches!(probes.as_slice(),[a,b,c] if *a<0. && *b<0. && *c>0.))
+}
+
+fn screen(e: &Evaluator<'_>, points: &[Vec3]) -> Result<Option<f64>, Error> {
+    if !probes_ok(e)? {
         return Ok(None);
     }
     let occupied = e.batch(points)?.into_iter().filter(|&v| v < 0.).count();
     Ok(Some(occupied as f64 * 2. * 4. * 1. * 2.))
 }
 
-fn run() -> Result<(Design, Graph, f64), Error> {
-    let points = grid();
-    let mut best_score = (f64::INFINITY, f64::INFINITY);
-    let mut best: Option<(Design, Graph, f64)> = None;
+fn designs() -> impl Iterator<Item = Design> {
+    [50., 65., 75.].into_iter().flat_map(|sweep_mm| {
+        [10., 20., 30.].into_iter().flat_map(move |tip_mm| {
+            [-0.08, 0., 0.08].into_iter().map(move |twist_rad| Design {
+                sweep_mm,
+                tip_mm,
+                twist_rad,
+            })
+        })
+    })
+}
+
+fn study() -> Result<Study<'static>, Error> {
     let (template, ids) = Design {
         sweep_mm: 50.,
         tip_mm: 10.,
         twist_rad: 0.,
     }
     .graph()?;
-    let mut study = Study::new(template, None, &ids)?;
-    for sweep_mm in [50., 65., 75.] {
-        for tip_mm in [10., 20., 30.] {
-            for twist_rad in [-0.08, 0., 0.08] {
-                let d = Design {
-                    sweep_mm,
-                    tip_mm,
-                    twist_rad,
-                };
-                study.set(&[sweep_mm, tip_mm - ROOT, twist_rad])?;
-                let e = study.evaluator();
-                let Some(volume) = screen(e, &points)? else {
-                    continue;
-                };
-                // Rank by exact volume first. Break ties by maximizing the
-                // sampled local section margin at the attachment.
-                let score = ((d.volume() - TARGET).abs(), e.sample([75., 72., 0.])?);
-                if score < best_score {
-                    best_score = score;
-                    best = Some((d, study.graph().clone(), volume));
-                }
-            }
+    Study::new(template, None, &ids)
+}
+
+fn run() -> Result<(Design, Graph, f64), Error> {
+    let points = grid();
+    let mut best_score = (f64::INFINITY, f64::INFINITY);
+    let mut best: Option<(Design, Graph, f64)> = None;
+    let mut study = study()?;
+    for d in designs() {
+        study.set(&[d.sweep_mm, d.tip_mm - ROOT, d.twist_rad])?;
+        let e = study.evaluator();
+        let Some(volume) = screen(e, &points)? else {
+            continue;
+        };
+        // Rank by exact volume first. Break ties by maximizing the
+        // sampled local section margin at the attachment.
+        let score = ((d.volume() - TARGET).abs(), e.sample([75., 72., 0.])?);
+        if score < best_score {
+            best_score = score;
+            best = Some((d, study.graph().clone(), volume));
         }
     }
     best.ok_or(Error::Unknown)
 }
 
 fn main() -> Result<(), String> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--aero")) {
+        return aero::run(std::env::args_os().skip(2));
+    }
     let (d, g, v) = run().map_err(|e| format!("screening failed {e:?}"))?;
     println!("{d:?} sampled_mm3={v} analytic_mm3={:.2}", d.volume());
     if let Some(path) = std::env::args_os().nth(1) {
