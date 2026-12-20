@@ -1,0 +1,51 @@
+points 1
+pin 64e7045992
+
+point unblended
+  note The groove, no blend.
+  mode sample
+  param blend none
+  param nurbs off
+  param rc 11.0
+  param rims both
+  param s 1.0
+  pin {"area":2091.6821818052804,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":5626.2832528933395}
+  expect match
+
+point rims_chamfer
+  note The design: both rims chamfered 1. The pin builds; scx refuses (blend_corner_solve).
+  row PF5934
+  mode sample
+  param blend chamfer
+  param nurbs off
+  param rc 11.0
+  param rims both
+  param s 1.0
+  pin {"area":2040.8001443019364,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5570.447046077724}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point rims_round
+  note Both rims rounded 1: both build 37 faces, 8e-6 mm3 apart.
+  row PF5934
+  mode sample
+  param blend round
+  param nurbs off
+  param rc 11.0
+  param rims both
+  param s 1.0
+  pin {"area":2065.2765152340985,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5614.330337321241}
+  expect match
+
+point flat_faces_chamfer
+  note Only the rims on the flat faces chamfered 1: both build 29 faces, the pin 1.16 mm3 above.
+  row PF5934
+  mode sample
+  param blend chamfer
+  param nurbs off
+  param rc 11.0
+  param rims flat_faces
+  param s 1.0
+  pin {"area":2058.036571411696,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5590.353775571998}
+  expect known
+  scx {"area":2057.4016331493,"edges":79,"faces":29,"outcome":"warned","rank":3,"vertices":52,"volume":5589.190155829506}

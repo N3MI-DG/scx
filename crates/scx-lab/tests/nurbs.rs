@@ -161,10 +161,7 @@ fn fillet_top_rounds_the_four_edges_of_the_boxs_top() {
         .position(|n| {
             matches!(
                 n,
-                Node::Blend {
-                    from: Edges::InPlane { .. },
-                    ..
-                }
+                Node::Blend { from, .. } if matches!(from.as_slice(), [Edges::InPlane { .. }])
             )
         })
         .unwrap_or_else(|| unreachable!("no top round"));

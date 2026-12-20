@@ -281,6 +281,9 @@ pub fn node_label(case: &Case, i: usize) -> String {
             format!("cylinder r {}, h {}", num(*radius), num(*height))
         }
         Some(Node::Sphere { radius, .. }) => format!("sphere r {}", num(*radius)),
+        Some(Node::Torus { major, minor, .. }) => {
+            format!("torus R {}, r {}", num(*major), num(*minor))
+        }
         Some(Node::Block { size, .. }) => {
             format!(
                 "block {} x {} x {}",

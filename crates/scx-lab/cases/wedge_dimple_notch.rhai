@@ -3,7 +3,9 @@
 // centre (10, 5, 15), above the slope) and a square notch (x 5..15, y 10..20, z up to 10)
 // under the high side of the slope. The dimple breaks into the notch: the sphere meets the
 // notch's walls. Those curves (between faces from the ball and faces from the notch) are
-// rounded or chamfered.
+// rounded or chamfered: all of them (`edges` all, between(ball, notch)), or the design's
+// three break curves only (`edges` curves: the sphere against the notch's side walls, its -x and
+// +x faces, and its front wall, -y), picked by face name (PF5977; row PF5936).
 //
 // Expected: the pin as reference (r 1: 2809.601056 mm^3, 13 faces).
 
@@ -12,6 +14,7 @@ describe("wedge_dimple_notch", "A wedge with a spherical dimple breaking into a 
 let R     = param("R", 10.0, #{ min: 8.0, max: 11.0, unit: "mm" });
 let r     = param("r", 1.0, #{ min: 0.25, max: 2.0, unit: "mm" });
 let blend = choice("blend", "round", ["none", "round", "chamfer"]);
+let edges = choice("edges", "all", ["all", "curves"]);
 
 let cube  = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 20.0, 20.0, 20.0);
 // the half-space y - z >= 0: a box whose z axis is the plane's normal, its bottom face on
@@ -26,7 +29,12 @@ expect(body, #{ check: "clean" });
 show(body);
 
 if blend != "none" {
-    let out = if blend == "round" { round(body, between(ball, notch), r) } else { chamfer(body, between(ball, notch), r) };
+    let js = if edges == "all" {
+        between(ball, notch)
+    } else {
+        [between(ball, face(notch, "-x")), between(ball, face(notch, "+x")), between(ball, face(notch, "-y"))]
+    };
+    let out = if blend == "round" { round(body, js, r) } else { chamfer(body, js, r) };
     expect(out, #{ check: "clean" });
     show(out);
 }
@@ -39,3 +47,5 @@ gate(#{ blend: "none" });
 gate(#{});
 gate(#{ r: 0.5 });
 gate(#{ blend: "chamfer" });
+gate(#{ edges: "curves" });
+gate(#{ edges: "curves", blend: "chamfer" });

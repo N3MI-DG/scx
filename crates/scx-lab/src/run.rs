@@ -20,20 +20,23 @@
 //! no allowance). The volumes' difference is reported beside it, a diagnostic only: equal
 //! counts and volumes can hide a moved feature.
 //!
-//! **Edges by origin.** Each primitive's faces carry its node number; every operation carries
-//! the numbers to the faces it makes from them ([`scx_brep::carry`]: a piece keeps its
-//! parent's, a merge takes all of them). A blend's `between(a, b)` takes the edges with a face
-//! descended from `a` on one side and a face descended from `b` on the other. The two must
-//! descend from disjoint sets of primitives: where they share one, which side a face of it
-//! stands for is not defined, and the blend is not made (`lab_between_overlaps`). A selection
-//! with no edge is not made either (`lab_no_edges`): a blend of nothing is a script's mistake.
+//! **Edges by origin.** Each primitive's faces carry its node number and, for a box or a
+//! cylinder, the face's name ([`crate::case::FaceName`]); every operation carries these to the
+//! faces it makes from them ([`scx_brep::carry`]: a piece keeps its parent's, a merge takes all
+//! of them). A blend's `between(a, b)` takes the edges with a face `a` picks on one side and a
+//! face `b` picks on the other (a shape picks every face descended from its primitives,
+//! `face(p, name)` those descended from that face of `p`); a blend of several selections takes
+//! the edges of each, once. The two sides of a `between` must not pick the same face: where
+//! they can, which side a face stands for is not defined, and the blend is not made
+//! (`lab_between_overlaps`). A selection with no edge is not made either (`lab_no_edges`): a
+//! blend of nothing is a script's mistake.
 //!
 //! No clock: a run reports the work its context charged, the same on every machine; the
 //! command line times a run around it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean_marked};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Carry, EdgeId, Entity, FaceId, carry};
@@ -47,7 +50,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::case::{BlendKind, Case, Edges, Node, Op, Place, Value};
+use crate::case::{
+    BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, Value,
+};
 use crate::json::Json;
 use crate::nurbs::{Conversion, Converted};
 use crate::pin::{Allowance, Verdict, compare};
@@ -301,7 +306,10 @@ fn mode_json(m: &ModeReport) -> Json {
 /// takes all of them.
 struct Origins;
 
-type Tags = BTreeSet<usize>;
+type Tags = BTreeSet<Origin>;
+
+/// What a side of a selection picks ([`Case::picked`]).
+type Picked = BTreeSet<(usize, Option<FaceName>)>;
 
 impl Carry<Tags> for Origins {
     fn split(&self, from: &Tags) -> Option<Tags> {
@@ -337,8 +345,16 @@ struct Made {
 }
 
 impl Made {
-    fn new(body: Brep, node: usize) -> Self {
-        let tags = body.faces().map(|f| (f.id(), Tags::from([node]))).collect();
+    /// A primitive's body, each face tagged with the node and its name in `names` (a face
+    /// not named there: the node alone).
+    fn new(body: Brep, node: usize, names: &[(FaceId, FaceName)]) -> Self {
+        let tags = body
+            .faces()
+            .map(|f| {
+                let face = names.iter().find(|(id, _)| *id == f.id()).map(|(_, n)| *n);
+                (f.id(), Tags::from([Origin { node, face }]))
+            })
+            .collect();
         Self {
             body,
             tags,
@@ -448,10 +464,16 @@ pub fn frame(at: &Place) -> Option<Frame> {
     )
 }
 
-/// The edges of `made` between a face descended from a primitive of `a` and one descended
-/// from a primitive of `b`, in id order.
-fn joint(made: &Made, a: &Tags, b: &Tags) -> Vec<EdgeId> {
-    let from = |f: FaceId, set: &Tags| made.tags.get(&f).is_some_and(|t| !t.is_disjoint(set));
+/// Whether the face `f` of `made` descends from a face `set` picks.
+fn picked_face(made: &Made, f: FaceId, set: &Picked) -> bool {
+    made.tags
+        .get(&f)
+        .is_some_and(|t| t.iter().any(|&o| Case::picks(set, o)))
+}
+
+/// The edges of `made` between a face `a` picks and another face `b` picks, in id order.
+fn joint(made: &Made, a: &Picked, b: &Picked) -> Vec<EdgeId> {
+    let from = |f: FaceId, set: &Picked| picked_face(made, f, set);
     made.body
         .edges()
         .filter(|e| {
@@ -468,9 +490,9 @@ type Built = Vec<Option<Result<Made, NotMade>>>;
 
 /// The edges of `made` bounding a plane face descended from a primitive of `of` that lies in
 /// the plane through `point` square to `normal` ([`crate::case::same_plane`]), in id order.
-fn in_plane(made: &Made, of: &Tags, point: [f64; 3], normal: [f64; 3]) -> Vec<EdgeId> {
+fn in_plane(made: &Made, of: &Picked, point: [f64; 3], normal: [f64; 3]) -> Vec<EdgeId> {
     let on = |f: FaceId| {
-        made.tags.get(&f).is_some_and(|t| !t.is_disjoint(of))
+        picked_face(made, f, of)
             && made.body.face(f).is_some_and(|face| match face.surface() {
                 Surface::Plane(p) => crate::case::same_plane(
                     p.frame().origin().to_array(),
@@ -488,35 +510,41 @@ fn in_plane(made: &Made, of: &Tags, point: [f64; 3], normal: [f64; 3]) -> Vec<Ed
         .collect()
 }
 
-/// The edges the blend node `i` takes from its input `m`: those between faces descended from
-/// the two shapes `from` names ([`joint`]), refused where the two overlap, or those of the
-/// faces in a plane ([`in_plane`]); refused where none is found.
-fn blend_edges(case: &Case, i: usize, m: &Made, from: Edges) -> Result<Vec<EdgeId>, NotMade> {
-    let edges = match from {
-        Edges::Between(a, b) => {
-            let (a, b) = (case.primitives(a), case.primitives(b));
-            if !a.is_disjoint(&b) {
-                return Err(lab_refusal(i, "lab_between_overlaps"));
+/// The edges the blend node `i` takes from its input `m`, over every selection in `from`, in
+/// id order and once each: those between the faces the two sides of a `between` pick
+/// ([`joint`]), refused where the two overlap, or those of the faces in a plane
+/// ([`in_plane`]); refused where a selection finds none.
+fn blend_edges(case: &Case, i: usize, m: &Made, from: &[Edges]) -> Result<Vec<EdgeId>, NotMade> {
+    let mut all = BTreeSet::new();
+    for &sel in from {
+        let edges = match sel {
+            Edges::Between(a, b) => {
+                if case.overlaps(a, b) {
+                    return Err(lab_refusal(i, "lab_between_overlaps"));
+                }
+                joint(m, &case.picked(a), &case.picked(b))
             }
-            joint(m, &a, &b)
+            Edges::InPlane { of, point, normal } => {
+                in_plane(m, &case.picked(Pick::Shape(of)), point, normal)
+            }
+            Edges::Meeting {
+                of,
+                planes: [(pa, na), (pb, nb)],
+            } => {
+                let of = case.picked(Pick::Shape(of));
+                let b = in_plane(m, &of, pb, nb);
+                in_plane(m, &of, pa, na)
+                    .into_iter()
+                    .filter(|e| b.contains(e))
+                    .collect()
+            }
+        };
+        if edges.is_empty() {
+            return Err(lab_refusal(i, "lab_no_edges"));
         }
-        Edges::InPlane { of, point, normal } => in_plane(m, &case.primitives(of), point, normal),
-        Edges::Meeting {
-            of,
-            planes: [(pa, na), (pb, nb)],
-        } => {
-            let of = case.primitives(of);
-            let b = in_plane(m, &of, pb, nb);
-            in_plane(m, &of, pa, na)
-                .into_iter()
-                .filter(|e| b.contains(e))
-                .collect()
-        }
-    };
-    if edges.is_empty() {
-        return Err(lab_refusal(i, "lab_no_edges"));
+        all.extend(edges);
     }
-    Ok(edges)
+    Ok(all.into_iter().collect())
 }
 
 /// The blend node `node`'s input body under `mode` and the edges of it the blend takes, by
@@ -552,7 +580,7 @@ pub fn blend_targets(case: &Case, node: usize, mode: Mode) -> Result<(Brep, Vec<
             .map_err(|_| lab_refusal(node, "lab_nurbs_unconverted"))?
             .0;
     }
-    let edges = blend_edges(case, node, &m, *from)?;
+    let edges = blend_edges(case, node, &m, from)?;
     Ok((m.body, edges))
 }
 
@@ -605,24 +633,50 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
         Some(Node::Cylinder { at, radius, height }) => {
             let f = frame(at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
             scx_make::cylinder(&f, mm(*radius), mm(*height), cx)
-                .map(|m| Made::new(m.body, i))
+                .map(|m| {
+                    let c = m.faces;
+                    let names = [
+                        (c.bottom, FaceName::MinusZ),
+                        (c.top, FaceName::PlusZ),
+                        (c.wall, FaceName::Side),
+                    ];
+                    Made::new(m.body, i, &names)
+                })
                 .map_err(|e| not_made!(i, e, no_entities))
         }
         Some(Node::Sphere { at, radius }) => {
             let f = frame(at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
             scx_make::sphere(&f, mm(*radius), cx)
-                .map(|m| Made::new(m.body, i))
+                .map(|m| Made::new(m.body, i, &[]))
+                .map_err(|e| not_made!(i, e, no_entities))
+        }
+        Some(Node::Torus { at, major, minor }) => {
+            let f = frame(at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
+            scx_make::torus(&f, mm(*major), mm(*minor), cx)
+                .map(|m| Made::new(m.body, i, &[]))
                 .map_err(|e| not_made!(i, e, no_entities))
         }
         Some(Node::Block { at, size }) => {
             let f = frame(at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
             scx_make::block(&f, size.map(mm), cx)
-                .map(|m| Made::new(m.body, i))
+                .map(|m| {
+                    let b = m.faces;
+                    let [s0, s1, s2, s3] = b.sides;
+                    let names = [
+                        (b.bottom, FaceName::MinusZ),
+                        (b.top, FaceName::PlusZ),
+                        (s0, FaceName::MinusY),
+                        (s1, FaceName::PlusX),
+                        (s2, FaceName::PlusY),
+                        (s3, FaceName::MinusX),
+                    ];
+                    Made::new(m.body, i, &names)
+                })
                 .map_err(|e| not_made!(i, e, no_entities))
         }
         Some(Node::Tapered(t)) => {
             let f = frame(&t.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
-            crate::taper::build(t, i, &f, cx).map(|b| Made::new(b, i))
+            crate::taper::build(t, i, &f, cx).map(|b| Made::new(b, i, &[]))
         }
         Some(Node::Boolean {
             op: Op::Imprint,
@@ -679,9 +733,10 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             from,
             kind,
             size,
+            overflow,
         }) => {
             let m = get(*body)?;
-            let edges = blend_edges(case, i, m, *from)?;
+            let edges = blend_edges(case, i, m, from)?;
             let (size, section) = match kind {
                 BlendKind::Round => (Size::Radius(mm(*size)), Section::Circle),
                 BlendKind::Chamfer => (Size::Chamfer(Chamfer::Equal(mm(*size))), Section::Chord),
@@ -691,7 +746,15 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 size,
                 section,
             };
-            let done = blend_with(&m.body, &[ask], &BlendOptions::default(), cx)
+            let options = BlendOptions {
+                edge_overflow: match overflow {
+                    None => EdgeOverflow::default(),
+                    Some(Overflow::KeepEdges) => EdgeOverflow::KeepEdges,
+                    Some(Overflow::RollPast) => EdgeOverflow::RollPast,
+                },
+                ..BlendOptions::default()
+            };
+            let done = blend_with(&m.body, &[ask], &options, cx)
                 .map_err(|e| {
                     let named = |e: &scx_blend::InsertError| {
                         let of = e.input_entities().into_iter().map(|x| (*body, x));
@@ -1019,7 +1082,14 @@ pub fn shown_made_until(
         return Err(e.clone());
     }
     match built.get_mut(shown).and_then(Option::take) {
-        Some(Ok(m)) => Ok((m.body, m.tags)),
+        Some(Ok(m)) => {
+            let tags = m
+                .tags
+                .into_iter()
+                .map(|(f, o)| (f, o.into_iter().map(|o| o.node).collect()))
+                .collect();
+            Ok((m.body, tags))
+        }
         Some(Err(e)) => Err(e),
         None => Err(lab_refusal(shown, "lab_operand_unbuilt")),
     }

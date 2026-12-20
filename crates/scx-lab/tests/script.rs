@@ -24,10 +24,10 @@ fn the_two_cylinders_declare_their_parameters_and_recipe() {
     assert_eq!(c.nodes.len(), 4);
     assert!(matches!(
         c.nodes.last(),
-        Some(Node::Blend {
-            from: scx_lab::case::Edges::Between(0, 1),
-            ..
-        })
+        Some(Node::Blend { from, .. }) if from.as_slice() == [scx_lab::case::Edges::Between(
+            scx_lab::case::Pick::Shape(0),
+            scx_lab::case::Pick::Shape(1)
+        )]
     ));
     assert_eq!(c.shown(), Some(3));
     assert_eq!(

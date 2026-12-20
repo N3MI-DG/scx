@@ -9,9 +9,11 @@
 //! |---|---|
 //! | `cylinder(frame, r, h)` | `make_cylinder([0; 3], r, h)` then `Body::transform` by the frame |
 //! | `sphere(frame, r)` | `make_sphere([0; 3], r)` then the frame |
+//! | `torus(frame, R, r)` | `make_torus([0; 3], R, r)` then the frame |
 //! | `box(frame, size)` | `make_box([0; 3], size)` then the frame |
 //! | `union` / `subtract` / `intersect` | `boolean::boolean` (an empty result is not made, `Empty`) |
-//! | `round` / `chamfer` of `between(a, b)` or `in_plane(a, point, normal)` | `blend_ordered`, `Blend::Round` / `Blend::Chamfer`, one size, `Corners::Filled`, default options |
+//! | `round` / `chamfer` of `between(a, b)` or `in_plane(a, point, normal)` | one `blend_ordered` of every selection's edges, `Blend::Round` / `Blend::Chamfer`, one size, `Corners::Filled`, default options but `edge_overflow` |
+//! | options `#{ overflow: "keep_edges" / "roll_past" }` | `BlendOptions::edge_overflow`, `EdgeOverflow::KeepEdges` / `RollPast` (the default `KeepEdges`, as scx's) |
 //! | the NURBS switch (`nurbs` = `on`, PF5895) | `SmApiTurnToNurbs` (`solidcore::topology::api_files::turn_to_nurbs`) on each input of the final operation, just before it |
 //!
 //! The frame is scx's own ([`scx_lab::run::frame`]): the matrix's rows are its x, y and z axes and
@@ -48,16 +50,18 @@ use std::sync::Once;
 
 use scx_brep::Brep;
 use scx_brep::op::PlainCx;
-use scx_lab::case::{BlendKind, Case, Edges, Node, Op, Place, same_plane};
+use scx_lab::case::{
+    BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, same_plane,
+};
 use scx_lab::nurbs::{Conversion, Converted};
 use scx_lab::run::{NotMade, Outcome};
 use solidcore_ops as ops;
 use solidcore_ops::Order;
-use solidcore_ops::blend::{Blend, BlendOptions, Corners};
+use solidcore_ops::blend::{Blend, BlendOptions, Corners, EdgeOverflow};
 use solidcore_ops::boolean::BooleanOp;
 use solidcore_ops::check::CheckLevel;
-use solidcore_ops::provenance::{Carrier, FIRST_ID, Provenance};
-use solidcore_ops::{Body, make_box, make_cylinder, make_sphere};
+use solidcore_ops::provenance::{CarriedBy, Carrier, FIRST_ID, Provenance};
+use solidcore_ops::{Body, make_box, make_cylinder, make_sphere, make_torus};
 use solidcore_record::brep::{Brep as Record, Curve, Loop, Surface};
 use solidcore_record::native::{Runtime, Saved, encode};
 
@@ -146,9 +150,22 @@ pub struct PinTiming {
     pub mesh: f64,
 }
 
-/// Which primitives (node numbers) a face descends from: the provenance the pin carries.
+/// Which primitives' faces (node numbers, with the face's name where the primitive names
+/// it) a face descends from: the provenance the pin carries.
 #[derive(Clone, Debug, PartialEq)]
-struct Origins(BTreeSet<usize>);
+struct Origins(BTreeSet<Origin>);
+
+/// What a side of a selection picks ([`Case::picked`]).
+type Picked = BTreeSet<(usize, Option<FaceName>)>;
+
+/// Whether the record face `f` descends from a face `set` picks.
+fn picked_face(carried: &CarriedBy<Origins>, f: usize, set: &Picked) -> bool {
+    carried
+        .faces
+        .get(f)
+        .and_then(Option::as_ref)
+        .is_some_and(|o| o.0.iter().any(|&x| Case::picks(set, x)))
+}
 
 impl Origins {
     fn joined(&self, other: Option<&Self>) -> Self {
@@ -226,39 +243,117 @@ fn matrix(at: &Place) -> Option<[[f64; 4]; 4]> {
     ])
 }
 
-/// A primitive placed and its faces tagged with its node.
+/// How a primitive names its faces, read from its record in its own frame.
+#[derive(Clone, Copy)]
+enum Names {
+    /// None: a sphere's or a torus's.
+    None,
+    /// A box of these sizes: a face on `x = 0` is `-x`, on `x = size x` `+x`, and so on.
+    Block([f64; 3]),
+    /// A cylinder of this height: its caps `-z` and `+z`, every other face `side`.
+    Cylinder(f64),
+}
+
+/// The name of a face of a primitive whose vertices, in the primitive's frame, are `pts`.
+fn face_name(names: Names, pts: &[[f64; 3]]) -> Option<FaceName> {
+    const TOL: f64 = 1e-9;
+    let all_at = |axis: usize, at: f64| {
+        !pts.is_empty()
+            && pts.iter().all(|p| {
+                p.get(axis)
+                    .is_some_and(|c| (c - at).abs() <= TOL * (1.0 + at.abs()))
+            })
+    };
+    match names {
+        Names::None => None,
+        Names::Block(size) => {
+            let minus = [FaceName::MinusX, FaceName::MinusY, FaceName::MinusZ];
+            let plus = [FaceName::PlusX, FaceName::PlusY, FaceName::PlusZ];
+            (0..3).find_map(|a| {
+                if all_at(a, 0.0) {
+                    minus.get(a).copied()
+                } else if all_at(a, size.get(a).copied().unwrap_or(f64::NAN)) {
+                    plus.get(a).copied()
+                } else {
+                    None
+                }
+            })
+        }
+        Names::Cylinder(h) => Some(if all_at(2, 0.0) {
+            FaceName::MinusZ
+        } else if all_at(2, h) {
+            FaceName::PlusZ
+        } else {
+            FaceName::Side
+        }),
+    }
+}
+
+/// A primitive placed and its faces tagged with its node and, where it names them, their
+/// names ([`face_name`], from the record's vertices taken back into the primitive's frame).
 fn primitive(
     i: usize,
     at: &Place,
+    names: Names,
     make: impl FnOnce() -> ops::Result<Body>,
 ) -> Result<Body, NotMade> {
     let m = matrix(at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
+    let f = scx_lab::run::frame(at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
     let body = make().map_err(|e| pin_error(i, &e))?;
     body.transform(&m).map_err(|e| pin_error(i, &e))?;
-    let (_, order) = body.to_record().map_err(|e| pin_error(i, &e))?;
-    let tags = (0..order.faces.len())
-        .map(|f| (Carrier::Face(f), Origins(BTreeSet::from([i]))))
+    let (record, order) = body.to_record().map_err(|e| pin_error(i, &e))?;
+    let (o, x, y, z) = (
+        f.origin().to_array(),
+        f.x().as_vec().to_array(),
+        f.y().as_vec().to_array(),
+        f.z().as_vec().to_array(),
+    );
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let local = |p: [f64; 3]| {
+        let d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+        [dot(d, x), dot(d, y), dot(d, z)]
+    };
+    let tags = record
+        .faces
+        .iter()
+        .enumerate()
+        .map(|(fi, face)| {
+            let mut pts = Vec::new();
+            for l in &face.loops {
+                if let Loop::Edges { edges } = l {
+                    for e in edges {
+                        let Some(edge) = record.edges.get(e.edge as usize) else {
+                            continue;
+                        };
+                        for v in edge.vertices {
+                            if let Some(v) = record.vertices.get(v as usize) {
+                                pts.push(local(v.point));
+                            }
+                        }
+                    }
+                }
+            }
+            let origin = Origin {
+                node: i,
+                face: face_name(names, &pts),
+            };
+            (Carrier::Face(fi), Origins(BTreeSet::from([origin])))
+        })
         .collect();
     body.attach(&order, tags).map_err(|e| pin_error(i, &e))?;
     Ok(body)
 }
 
-/// The record edges of `body` between a face descended from `a` and another from `b`.
+/// The record edges of `body` between a face `a` picks and another face `b` picks.
 fn joint(
     body: &Body,
     record: &Record,
     order: &Order,
-    a: &BTreeSet<usize>,
-    b: &BTreeSet<usize>,
+    a: &Picked,
+    b: &Picked,
 ) -> ops::Result<Vec<usize>> {
     let carried = body.carried::<Origins>(order)?;
-    let from = |f: usize, set: &BTreeSet<usize>| {
-        carried
-            .faces
-            .get(f)
-            .and_then(Option::as_ref)
-            .is_some_and(|o| !o.0.is_disjoint(set))
-    };
+    let from = |f: usize, set: &Picked| picked_face(&carried, f, set);
     let mut faces_of: Vec<Vec<usize>> = vec![Vec::new(); record.edges.len()];
     for (f, face) in record.faces.iter().enumerate() {
         for l in &face.loops {
@@ -289,18 +384,14 @@ fn in_plane(
     body: &Body,
     record: &Record,
     order: &Order,
-    of: &BTreeSet<usize>,
+    of: &Picked,
     point: [f64; 3],
     normal: [f64; 3],
 ) -> ops::Result<Vec<usize>> {
     let carried = body.carried::<Origins>(order)?;
     let mut out = BTreeSet::new();
     for (f, face) in record.faces.iter().enumerate() {
-        let from = carried
-            .faces
-            .get(f)
-            .and_then(Option::as_ref)
-            .is_some_and(|o| !o.0.is_disjoint(of));
+        let from = picked_face(&carried, f, of);
         let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
         let cross = |a: [f64; 3], b: [f64; 3]| {
             [
@@ -448,11 +539,20 @@ fn build(
     };
     match case.nodes.get(i) {
         Some(Node::Cylinder { at, radius, height }) => {
-            primitive(i, at, || make_cylinder([0.0; 3], *radius, *height))
+            primitive(i, at, Names::Cylinder(*height), || {
+                make_cylinder([0.0; 3], *radius, *height)
+            })
         }
-        Some(Node::Sphere { at, radius }) => primitive(i, at, || make_sphere([0.0; 3], *radius)),
-        Some(Node::Block { at, size }) => primitive(i, at, || make_box([0.0; 3], *size)),
-        Some(Node::Tapered(t)) => primitive(i, &t.at, || crate::taper::make(t)),
+        Some(Node::Sphere { at, radius }) => {
+            primitive(i, at, Names::None, || make_sphere([0.0; 3], *radius))
+        }
+        Some(Node::Torus { at, major, minor }) => {
+            primitive(i, at, Names::None, || make_torus([0.0; 3], *major, *minor))
+        }
+        Some(Node::Block { at, size }) => {
+            primitive(i, at, Names::Block(*size), || make_box([0.0; 3], *size))
+        }
+        Some(Node::Tapered(t)) => primitive(i, &t.at, Names::None, || crate::taper::make(t)),
         Some(Node::Boolean {
             op: Op::Imprint,
             a,
@@ -479,40 +579,49 @@ fn build(
             from,
             kind,
             size,
+            overflow,
         }) => {
-            if let Edges::Between(a, b) = from
-                && !case.primitives(*a).is_disjoint(&case.primitives(*b))
+            if from
+                .iter()
+                .any(|e| matches!(*e, Edges::Between(a, b) if case.overlaps(a, b)))
             {
                 return Err(lab_refusal(i, "lab_between_overlaps"));
             }
             let m = get(*body)?;
             let (record, order) = m.to_record().map_err(|e| pin_error(i, &e))?;
-            let edges = match *from {
-                Edges::Between(a, b) => joint(
-                    &m,
-                    &record,
-                    &order,
-                    &case.primitives(a),
-                    &case.primitives(b),
-                ),
-                Edges::InPlane { of, point, normal } => {
-                    in_plane(&m, &record, &order, &case.primitives(of), point, normal)
+            // every selection's edges, in record order, once each; a selection with none refused
+            let mut all = BTreeSet::new();
+            for sel in from {
+                let edges = match *sel {
+                    Edges::Between(a, b) => {
+                        joint(&m, &record, &order, &case.picked(a), &case.picked(b))
+                    }
+                    Edges::InPlane { of, point, normal } => in_plane(
+                        &m,
+                        &record,
+                        &order,
+                        &case.picked(Pick::Shape(of)),
+                        point,
+                        normal,
+                    ),
+                    Edges::Meeting {
+                        of,
+                        planes: [(pa, na), (pb, nb)],
+                    } => {
+                        let of = case.picked(Pick::Shape(of));
+                        in_plane(&m, &record, &order, &of, pb, nb).and_then(|b| {
+                            in_plane(&m, &record, &order, &of, pa, na)
+                                .map(|a| a.into_iter().filter(|e| b.contains(e)).collect())
+                        })
+                    }
                 }
-                Edges::Meeting {
-                    of,
-                    planes: [(pa, na), (pb, nb)],
-                } => {
-                    let of = case.primitives(of);
-                    in_plane(&m, &record, &order, &of, pb, nb).and_then(|b| {
-                        in_plane(&m, &record, &order, &of, pa, na)
-                            .map(|a| a.into_iter().filter(|e| b.contains(e)).collect())
-                    })
+                .map_err(|e| pin_error(i, &e))?;
+                if edges.is_empty() {
+                    return Err(lab_refusal(i, "lab_no_edges"));
                 }
+                all.extend(edges);
             }
-            .map_err(|e| pin_error(i, &e))?;
-            if edges.is_empty() {
-                return Err(lab_refusal(i, "lab_no_edges"));
-            }
+            let edges: Vec<usize> = all.into_iter().collect();
             let kind = match kind {
                 BlendKind::Round => Blend::Round,
                 BlendKind::Chamfer => Blend::Chamfer,
@@ -526,7 +635,14 @@ fn build(
                 &[*size],
                 &[],
                 Corners::Filled,
-                BlendOptions::default(),
+                BlendOptions {
+                    edge_overflow: match overflow {
+                        None => EdgeOverflow::default(),
+                        Some(Overflow::KeepEdges) => EdgeOverflow::KeepEdges,
+                        Some(Overflow::RollPast) => EdgeOverflow::RollPast,
+                    },
+                    ..BlendOptions::default()
+                },
             )
             .map_err(|e| pin_error(i, &e))?;
             joined_origins(&m, &pairs).map_err(|e| pin_error(i, &e))?;

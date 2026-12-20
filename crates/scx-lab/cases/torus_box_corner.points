@@ -1,0 +1,58 @@
+points 1
+pin 64e7045992
+
+point curves
+  note The curved edges rounded 0.5. The pin builds; scx refuses (blend_mitre).
+  row PF5935
+  mode sample
+  param edges curves
+  param half 16.0
+  param nurbs off
+  param r 0.5
+  pin {"area":3842.711482992825,"edges":37,"faces":16,"outcome":"valid","rank":4,"vertices":21,"volume":7578.000836822421}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point corner_1
+  note The corner of three rounds, r 1: scx builds a body its check refuses; the pin refuses (NotSolidBecause).
+  row PF5935
+  mode sample
+  param edges corner
+  param half 16.0
+  param nurbs off
+  param r 1.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":5,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect known
+  scx {"area":3784.163185072532,"edges":63,"faces":27,"outcome":"invalid","rank":1,"vertices":36,"volume":7546.3387646610445}
+
+point corner_half
+  note The corner, r 0.5: scx's body fails its check; the pin builds, 0.067 mm3 below.
+  row PF5935
+  mode sample
+  param edges corner
+  param half 16.0
+  param nurbs off
+  param r 0.5
+  pin {"area":3836.2197397942914,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7579.967353435823}
+  expect known
+  scx {"area":3836.225007855201,"edges":63,"faces":27,"outcome":"invalid","rank":1,"vertices":36,"volume":7580.034161500318}
+
+point unblended
+  note The torus less the box, no round: the same body on both.
+  mode sample
+  param edges none
+  param half 16.0
+  param nurbs off
+  param r 1.0
+  pin {"area":3881.3672742608724,"edges":17,"faces":6,"outcome":"valid","rank":4,"vertices":11,"volume":7588.510191566142}
+  expect match
+
+point uprights
+  note The default: the box's upright edges rounded 1: the same body on both, the faces split differently.
+  mode sample
+  param edges uprights
+  param half 16.0
+  param nurbs off
+  param r 1.0
+  pin {"area":3869.085476737683,"edges":29,"faces":10,"outcome":"valid","rank":4,"vertices":19,"volume":7596.117233064729}
+  expect match

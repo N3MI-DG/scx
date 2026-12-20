@@ -7,13 +7,15 @@
 // Expected: the pin as reference (scx and the pin agree to 1e-9 at R 15: round 0.5/1/2
 // 7899.542408 / 7895.887372 / 7880.336833, chamfer 0.5/1 7885.028941 / 7838.932004, 38 faces).
 // Chamfer 2 is refused by both kernels (scx names 1.18 mm as the largest that fits): an expected
-// refusal, not a kernel row.
+// refusal, not a kernel row. `edges` all: the design's 36 edges, the arcs and the cube's own 12
+// (each between two of the cube's named faces), in one blend.
 
 describe("box_sphere_cap", "Cube intersected with a sphere; the 24 corner arcs rounded or chamfered");
 
 let R     = param("R", 15.0, #{ min: 14.2, max: 17.0, unit: "mm" });
 let s     = param("s", 1.0, #{ min: 0.1, max: 2.5, unit: "mm" });
 let blend = choice("blend", "round", ["none", "round", "chamfer"]);
+let edges = choice("edges", "arcs", ["arcs", "all"]);
 const A = 10.0;
 
 let cube = box(frame([-A, -A, -A], [0.0, 0.0, 1.0]), 2.0 * A, 2.0 * A, 2.0 * A);
@@ -23,8 +25,20 @@ expect(body, #{ check: "clean", faces: 14 });
 show(body);
 
 if blend != "none" {
-    let out = if blend == "round" { round(body, between(cube, ball), s) } else { chamfer(body, between(cube, ball), s) };
-    expect(out, #{ check: "clean", faces: 38 });
+    let js = [between(cube, ball)];
+    if edges == "all" {
+        for p in [["-x", "-y"], ["-x", "+y"], ["+x", "-y"], ["+x", "+y"],
+                  ["-x", "-z"], ["-x", "+z"], ["+x", "-z"], ["+x", "+z"],
+                  ["-y", "-z"], ["-y", "+z"], ["+y", "-z"], ["+y", "+z"]] {
+            js.push(between(face(cube, p[0]), face(cube, p[1])));
+        }
+    }
+    let out = if blend == "round" { round(body, js, s) } else { chamfer(body, js, s) };
+    if edges == "arcs" {
+        expect(out, #{ check: "clean", faces: 38 });
+    } else {
+        expect(out, #{ check: "clean" });
+    }
     show(out);
 }
 
@@ -35,3 +49,5 @@ gate(#{ });
 gate(#{ blend: "chamfer" });
 gate(#{ R: 14.5 });
 gate(#{ blend: "chamfer", s: 2.0 });
+gate(#{ edges: "all" });
+gate(#{ edges: "all", blend: "chamfer" });
