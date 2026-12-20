@@ -34,11 +34,12 @@ fn pin_part(line: &str) -> (bool, Vec<u64>) {
     (certified, unchecked)
 }
 
-/// The library: Sample builds the case's blend uncertified and marks its faces unproved; Prove
-/// certifies and leaves nothing unproved.
+/// The library: Sample builds the case's blend uncertified and marks its face unproved; Prove
+/// certifies and leaves nothing unproved. (Not every blend is left unproved with the setting
+/// off: the sphere and box case's fillet is proved at build either way.)
 #[test]
 fn sample_runs_the_pin_uncertified_and_prove_certified() {
-    let (source, _) = script("sphere_box_fillet");
+    let (source, _) = script("two_cylinders");
     for (mode, certified) in [(Mode::Sample, false), (Mode::Prove, true)] {
         let line = compare_point(&source, &Point::new(), mode, Scope::Feature, &|| 0.0)
             .unwrap()

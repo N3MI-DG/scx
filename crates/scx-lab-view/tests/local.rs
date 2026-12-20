@@ -93,7 +93,7 @@ fn the_workers_comparison_is_the_viewers_line() {
     // the line is the program's, to the byte; the timings come apart from it
     assert_eq!(line, want, "{name}");
     // the page's worker runs the pin certified for Prove (PF5984)
-    assert_eq!(side_of(&line).unwrap().view.certified, Some(true), "{name}");
+    assert_eq!(side_of(line).unwrap().view.certified, Some(true), "{name}");
     let stages: Vec<String> = timing_of(timing).into_iter().map(|(k, _)| k).collect();
     for k in [
         "scx_build_s",
