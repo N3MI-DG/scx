@@ -20,6 +20,12 @@ The saddle spans Y = −5.7 to 0.3. Two 1.7 mm through holes on 14 mm centres ru
 apply only to the pinned fixture. Reusing the example for another motor requires
 new bindings and a new contract.
 
+The native shaft and saddle checks share one work budget across point and box
+queries. The demo also verifies that a budget covering only the external load
+cannot pay for the native search, and that a pre-cancelled query spends no work.
+The reported total excludes import, preview meshing and the separate interface
+sampling pass.
+
 ## Two query paths
 
 The direct path registers the imported B-rep as an external field and subtracts
