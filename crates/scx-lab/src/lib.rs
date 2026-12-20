@@ -24,6 +24,7 @@ pub mod case;
 pub mod edges;
 pub mod gap;
 pub mod json;
+pub mod notes;
 pub mod nurbs;
 pub mod pin;
 pub mod points;
