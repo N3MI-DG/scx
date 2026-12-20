@@ -44,7 +44,7 @@ fn a_wrong_seed_is_a_seeds_defect() {
     let c = classify(ops, &f, &m, Reading::CERTIFIED, &mut budget, &stop).unwrap();
     // No edge counts as met, so a cut's middle falls on the other operand and checks
     // nothing: the plate's two disks in the hole, bounded by the cut alone, go unchecked.
-    let met = BTreeSet::new();
+    let met = crate::classify::Met::new(&m.points);
     let (mut caught, mut unchecked) = (0, Vec::new());
     for (&p, &class) in &c.class {
         let other = if c.owner[&p].0 == Side::A { &b } else { &a };
