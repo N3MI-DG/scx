@@ -82,11 +82,9 @@ fn by_face(m: &Mesh) -> BTreeMap<FaceId, Vec<[[u64; 3]; 3]>> {
     out
 }
 
-#[test]
-fn a_corner_both_faces_cut_off_is_split_in_one_of_them() {
-    let b = body(include_str!("data/corner_cut_by_both_faces.txt"));
-    let spec = spec(&b);
-    let m = mesh(&b, &spec).unwrap();
+/// Count the faces that need a shared chord split in the whole body.
+fn mended_faces(b: &Brep, spec: &TessSpec) -> usize {
+    let m = mesh(b, spec).unwrap();
     assert_eq!(violations(&m), vec![]);
     // The mesh keeps its order: the faces' triangles and bounds by face id.
     assert!(m.face_of.is_sorted());
@@ -100,7 +98,7 @@ fn a_corner_both_faces_cut_off_is_split_in_one_of_them() {
     let mut mended = 0;
     for f in b.faces() {
         let one =
-            tessellate_faces(&b, &spec, &[f.id()], &mut Budget::unlimited(), &Stop::new()).unwrap();
+            tessellate_faces(b, spec, &[f.id()], &mut Budget::unlimited(), &Stop::new()).unwrap();
         let one = &by_face(&one)[&f.id()];
         let all = &whole[&f.id()];
         if one != all {
@@ -109,6 +107,21 @@ fn a_corner_both_faces_cut_off_is_split_in_one_of_them() {
             mended += 1;
         }
     }
+    mended
+}
+
+#[test]
+fn a_corner_both_faces_cut_off_is_split_in_one_of_them() {
+    let b = body(include_str!("data/corner_cut_by_both_faces.txt"));
+    let spec = spec(&b);
+    // The cylinder strips no longer cut off the same corner. Each face
+    // alone now gives exactly its triangles in the whole mesh.
+    assert_eq!(mended_faces(&b, &spec), 0);
+
+    // Keep the chord and divide the long sides too. The two faces again
+    // share an interior chord, so the mend still has to split it.
+    let divided = spec.with_edge_length(Length::from_mm(10.0)).unwrap();
+    let mended = mended_faces(&b, &divided);
     assert!((1..b.faces().count()).contains(&mended), "{mended}");
 }
 
