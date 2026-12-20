@@ -30,7 +30,7 @@
 //           10 the design's value, larger.
 //   offset  the right-hand line's start off the exact tangent point of circle a, along the
 //           line, the point snapped on the circle (the design has 7.46e-5): 0 / 1e-6 / 1e-5 /
-//           7.46e-5 / 1e-3. scx refuses the taper from 1e-4 (PF5937, PF5640).
+//           7.46e-5 / 1e-3 (scx refused some of these before PF5937).
 //   cones   `through`: the bosses extruded from the base, as in the design, and the stadium
 //           joined to them; `above`: the bosses' frustums from the stadium's top up only (the
 //           same solid).

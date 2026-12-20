@@ -39,12 +39,13 @@ use scx_num::cert::Owed;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_brep::{EdgeId, FaceId, VertexId};
-use scx_curve::{Circle, Curve};
+use scx_curve::{Circle, Curve, Parabola};
 use scx_make::{Defect, Made, Span};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::EFF_ZERO;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -1567,7 +1568,12 @@ impl Build<'_> {
         let between = [pieces[0].source, pieces[1].source];
         let pts = [self.w.point(ends[0])?, self.w.point(ends[1])?];
         let (cone, plane) = match walls {
-            [Wall::Cone(c), Wall::Plane(p)] | [Wall::Plane(p), Wall::Cone(c)] => (*c, *p),
+            [Wall::Cone(_), Wall::Plane(_)] => {
+                return self.line_circle_seam([pieces[1], pieces[0]], pts, ends, between);
+            }
+            [Wall::Plane(_), Wall::Cone(_)] => {
+                return self.line_circle_seam(pieces, pts, ends, between);
+            }
             [Wall::Cone(c), Wall::Cone(_)] => (*c, self.radical(pieces, pts[0])?),
             _ => return Err(TaperError::Defect(TaperDefect::SeamMissing { between })),
         };
@@ -1600,6 +1606,114 @@ impl Build<'_> {
             }
         }
         Err(TaperError::Defect(TaperDefect::SeamMissing { between }))
+    }
+
+    /// The seam of a joint where a line meets a circle (PF5937), from the joint's own motion.
+    ///
+    /// The line's wall leans by the draft as the cone's generators do, so the plane is
+    /// parallel to a generator and cuts the cone in a parabola. With `n` the line's unit
+    /// normal, `u` along it, `a(h) = a0 + t h` the moving line's distance from the centre
+    /// along `n` (`n·p = c + t h`, [`Build::wall`]) and `rho(h) = R - sigma t h` the moving
+    /// radius ([`moved_circle`]), the joint at height `h` is `centre + a n + s u` with
+    /// `s^2 = rho^2 - a^2 = A + B h`, `A = (R - a0)(R + a0)`, `B = -2 t (sigma R + a0)`
+    /// (`sigma^2 = 1` cancels the `h^2` term). In the wall's plane that is
+    /// `O + s U + (s^2 - A) / B w`, `O` the foot of the centre on the base line, `U` along
+    /// the line and `w = t n + up` the plane's rise: the parabola of focal `|B| / (4 |w|)`,
+    /// its axis along `sign(B) w`, its parameter `s / (2 F)`, `s = sqrt(A + B h)` with the
+    /// sign of the joint's side.
+    ///
+    /// The section of the two walls by the SSI gives the same curve where it is well apart
+    /// from a tangent, but not for a line that leaves the circle near its tangent point (a
+    /// corner of `offset / R` radians): the plane is then within the tolerance of the cone
+    /// over a strip about the tangent generator, which the section takes for the touch, and
+    /// the joint lies off that generator by the offset (PF5937, the tapered stadium). Each
+    /// line-circle joint takes this route, whatever its angle.
+    ///
+    /// A parabola whose focal is not above `EFF_ZERO` (`Parabola::new`'s floor: an offset
+    /// below about 2e-5 mm on a radius of 10 at 5 degrees) is written as its chord, which
+    /// is the same curve within `(s1 - s0)^2 / (4 |s1 + s0|)` (the parabola's sagitta over
+    /// the joint's `s` range, measured square to the chord): refused when that is above the
+    /// tolerance (it is far below it for any focal at that floor and a seam of any length
+    /// a model holds).
+    fn line_circle_seam(
+        &mut self,
+        [line, circle]: [&PlanPiece; 2],
+        pts: [Point3; 2],
+        ends: [VertexId; 2],
+        between: [SegmentRef; 2],
+    ) -> Result<(EdgeId, Sense), TaperError> {
+        let missing = || TaperError::Defect(TaperDefect::SeamMissing { between });
+        let (
+            PieceCarrier::Line { normal, offset: c },
+            PieceCarrier::Circle {
+                centre,
+                radius,
+                sense,
+            },
+        ) = (line.carrier, circle.carrier)
+        else {
+            return Err(missing());
+        };
+        let t = self.slope;
+        let pl = &self.place;
+        let len = fmath::hypot(normal.x, normal.y);
+        if len.is_nan() || len <= 0.0 {
+            return Err(missing());
+        }
+        let (nx, ny) = (normal.x / len, normal.y / len);
+        let c = c / len;
+        let a0 = c - (nx * centre.x + ny * centre.y);
+        let big_a = (radius - a0) * (radius + a0);
+        let big_b = -2.0 * t * (sense.sign() * radius + a0);
+        let o = pl.at(Point2::new(centre.x + a0 * nx, centre.y + a0 * ny), 0.0);
+        let along = pl.dir(-ny, nx);
+        let w = pl.dir(nx, ny) * t + pl.up();
+        let s = [along.dot(pts[0] - o), along.dot(pts[1] - o)];
+        let wl = w.length();
+        let focal = big_b.abs() / (4.0 * wl);
+        if !focal.is_finite() || focal <= EFF_ZERO {
+            let ds = s[1] - s[0];
+            let sag = if ds == 0.0 {
+                0.0
+            } else {
+                ds * ds / (4.0 * (s[1] + s[0]).abs())
+            };
+            if sag.is_nan() || sag > self.tol {
+                return Err(missing());
+            }
+            return self.w.line(ends[0], ends[1]);
+        }
+        let axis = w * (big_b.signum() / wl);
+        let vertex = o - w * (big_a / big_b);
+        let frame = Frame::new(vertex, axis.cross(along), axis).ok_or(Defect::PlaneFrame)?;
+        let curve = Curve::Parabola(
+            Parabola::new(frame, Length::from_mm(focal), Sense::Forward).map_err(|_| missing())?,
+        );
+        // Each end's parameter from its height, not its `s`: along the needle `h` moves
+        // with `s^2 / B`, so `s` read off the vertex holds its height to `B`'s rounding
+        // only, while `s` from `h` misses the vertex by about the rounding of `A`.
+        let param = |sk: f64, pk: Point3| {
+            let hk = w.dot(pk - o) / (wl * wl);
+            sk.signum() * (big_a + big_b * hk).max(0.0).sqrt() / (2.0 * focal)
+        };
+        let ([s0, s1], [p0, p1]) = (s, pts);
+        let (tb, tt) = (param(s0, p0), param(s1, p1));
+        if (curve.point(tb) - p0).length() > self.tol || (curve.point(tt) - p1).length() > self.tol
+        {
+            return Err(missing());
+        }
+        if tb == tt {
+            return Err(missing());
+        }
+        let interval = Extent1d::new(tb.min(tt), tb.max(tt)).ok_or(Defect::Interval)?;
+        if tb < tt {
+            Ok((self.w.edge(curve, interval, ends)?, Sense::Forward))
+        } else {
+            Ok((
+                self.w.edge(curve, interval, [ends[1], ends[0]])?,
+                Sense::Reversed,
+            ))
+        }
     }
 
     /// The radical plane of two moving circles, through `at`: `2 (c2 - c1)·x + 2 t

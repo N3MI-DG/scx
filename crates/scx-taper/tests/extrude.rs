@@ -1235,3 +1235,115 @@ fn a_round_hole_whole_at_the_span_end_event_is_seamed_as_its_cap() {
         }
     }
 }
+
+/// PF5937 (the tapered stadium's offset line): a `D` of radius 10 and length 30 whose lower
+/// line starts `o` along itself past the circle's tangent point, at `(o, -sqrt(100 - o^2))`,
+/// so it leaves the circle at a corner of about `o / 10` radians, as a sketch line snapped to
+/// the circle a little off the tangent point does. Pieces, counter-clockwise: the arc from
+/// `(0, 10)` round to that point, the line to `(30, -10)`, up to `(30, 10)`, back to `(0, 10)`
+/// (tangent to the arc there).
+fn offset_d(o: f64) -> (Region, Point2) {
+    let (r, l) = (10.0, 30.0);
+    let at = p(o, -(r * r - o * o).sqrt());
+    let d = region(
+        vec![
+            Segment::arc(p(0.0, 0.0), p(0.0, r), at, Sense::Forward),
+            Segment::line(at, p(l, -r)),
+            Segment::line(p(l, -r), p(l, r)),
+            Segment::line(p(l, r), p(0.0, r)),
+        ],
+        vec![],
+    );
+    (d, at)
+}
+
+/// The section of [`offset_d`] moved in by `d`, independently of the build: the lower line
+/// moved `d` to its left, the arc's radius `10 - d`, the right line to `x = 30 - d`, the top
+/// to `y = 10 - d`. The corner where the line meets the circle is the root of
+/// `|foot + s u|^2 = (10 - d)^2` on the side of the start (`s` of the start's sign); the area
+/// is the polygon through the four corners plus the circular segment over the chord from
+/// `(0, 10 - d)` counter-clockwise to that corner.
+fn offset_d_area(o: f64, d: f64) -> f64 {
+    let (r, l) = (10.0, 30.0);
+    let start = [o, -(r * r - o * o).sqrt()];
+    let (dx, dy) = (l - start[0], -r - start[1]);
+    let len = fmath::hypot(dx, dy);
+    let u = [dx / len, dy / len];
+    let n = [-u[1], u[0]];
+    let c = n[0] * start[0] + n[1] * start[1] + d;
+    let rho = r - d;
+    let s0 = u[0] * start[0] + u[1] * start[1];
+    let s = s0.signum() * (rho * rho - c * c).sqrt();
+    let j = [c * n[0] + s * u[0], c * n[1] + s * u[1]];
+    // the moved line meets x = 30 - d
+    let x = l - d;
+    let q = [x, (c - n[0] * x) / n[1]];
+    let pts = [[0.0, rho], j, q, [x, rho]];
+    let mut poly = 0.0;
+    for k in 0..4 {
+        let (a, b) = (pts[k], pts[(k + 1) % 4]);
+        poly += a[0] * b[1] - b[0] * a[1];
+    }
+    let theta = fmath::atan2(j[1], j[0]) + 2.0 * PI - FRAC_PI_2;
+    0.5 * poly + 0.5 * rho * rho * (theta - fmath::sin(theta))
+}
+
+/// PF5937: the `D` with its line `o` off the tangent point drafts at 5 degrees over 10 for
+/// every offset, from the tangent itself to a corner of 0.01 radians: six faces (the cone,
+/// three planes, two caps), the full check clean, the volume within 1e-11 of the section's
+/// integral, and the seam up the corner (a parabola, or its chord where the parabola is too
+/// narrow to hold: an offset below about 2e-5) through the corner at the base and on both
+/// walls to 1e-9. At 1e-3 the volume is below the tangent `D`'s by about `30 o^2 h / 40` =
+/// 7.5e-6 (the sliver the line cuts off, to 10%), which the tolerance resolves.
+#[test]
+fn a_line_leaving_a_circle_off_its_tangent_point_drafts_at_any_offset() {
+    let (h, t) = (10.0, fmath::tan(5.0_f64.to_radians()));
+    let tangent = integral(h, |z| offset_d_area(0.0, z * t));
+    for o in [0.0, 1e-6, 1e-5, 7.461_253_125_413_648e-5, 1e-4, 1e-3, 1e-2] {
+        let (d, at) = offset_d(o);
+        let (b, _) = built(&d, &plain(), [0.0, h], 5.0, Corner::Extend);
+        full_clean(&b);
+        assert_eq!(b.faces().len(), 6, "offset {o}");
+        let want = integral(h, |z| offset_d_area(o, z * t));
+        let got = volume(&b, Point3::new(15.0, 0.0, h / 2.0));
+        assert!(
+            (got - want).abs() <= 1e-11 * want,
+            "offset {o}: {got} vs {want}"
+        );
+        if o == 1e-3 {
+            let sliver = 30.0 * o * o * h / 40.0;
+            assert!(
+                (tangent - want - sliver).abs() < 0.1 * sliver,
+                "{tangent} {want}"
+            );
+        }
+        // the seam from the corner: on the line's plane and on the cone
+        let base = Point3::new(at.x, at.y, 0.0);
+        let (u, v) = (30.0 - at.x, -10.0 - at.y);
+        let len = fmath::hypot(u, v);
+        let n = [-v / len, u / len];
+        let mut seams = 0;
+        for e in b.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let ends = [curve.point(interval.min()), curve.point(interval.max())];
+            if !ends.iter().any(|q| (*q - base).length() < 1e-9)
+                || ends.iter().all(|q| q.z.abs() < 1e-9)
+            {
+                continue;
+            }
+            seams += 1;
+            for i in 0..=16 {
+                let s = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 16.0;
+                let q = curve.point(s);
+                let dz = q.z * t;
+                let off = n[0] * (q.x - at.x) + n[1] * (q.y - at.y) - dz;
+                assert!(off.abs() < 1e-9, "offset {o}: {q:?} off the plane by {off}");
+                let gap = fmath::hypot(q.x, q.y) - (10.0 - dz);
+                assert!(gap.abs() < 1e-9, "offset {o}: {q:?} off the cone by {gap}");
+            }
+        }
+        assert_eq!(seams, 1, "offset {o}");
+    }
+}
