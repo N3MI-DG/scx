@@ -36,7 +36,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_paths::{
-    PathPiece, PathSeg, PathSweepCause, PointPath, sweep_point_path, sweep_point_path_open,
+    PathPiece, PathSeg, PathSweepCause, PointPath, SpaceBezier, sweep_point_path,
+    sweep_point_path_open,
 };
 use scx_planar::{Polycurve, Region, Segment};
 
@@ -1411,6 +1412,700 @@ fn a_tilted_profile_keeps_its_lean_under_the_end_scale() {
             "tilted bend volume",
         );
         vertices_are(b, &corners, 1e-9, "tilted bend");
+    }
+}
+
+/// PF5873 (the pin's `controlled_stations`: every orientation twists and scales about the
+/// start tangent `t0`, its parallel frames the identity): the 2 x 2 square tilted `g` = 20
+/// degrees about x off square to z, kept parallel. Its corner `(x, y)` stands at `(x, y cos
+/// g, y sin g)`; the laws scale by `k` and turn by `theta` its part square to `t0` = z and
+/// keep its part along it, so at the end of a line of 10 it stands at `Rot(z, theta) (e x, e
+/// y cos g) + (0, 0, 10 + y sin g)`: `10 +- 0.34202014`, where turning and scaling about the
+/// profile's normal (scx before) put it at `10 +- 0.17101007` under the end scale 0.5. On a
+/// line the parallel carry is the minimising one, so the volume is the tilted square's,
+/// `4 cos g 10 (e^2 + e + 1) / 3`. The pin, 6b3886e7c2: 21.926161151671195 (scale 0.5,
+/// with or without a quarter turn, 21.92616114704443), the same eight vertices.
+///
+/// Round 45 degrees of a bend of radius 20 (up z at the origin, turning to +y) nothing
+/// turns the square but the laws: its corner ends at `C + Rot(z, theta) (k x, k y cos g) +
+/// (0, 0, y sin g)`, `C = (0, 20 - 20 cos(pi/4), 20 sin(pi/4))`. The map's Jacobian, less
+/// terms odd in the profile, is `t . R w` with `w = k^2 cos g z + k (0, -sin g, 0)` and `t =
+/// (0, sin phi, cos phi)`: `k^2 cos g cos phi - k sin g sin phi cos theta`, integrated over
+/// the arc (Simpson, 2000 panels, far under 1e-9): the pin's 26.706497297441032 (scale 0.5)
+/// and 49.379191762891764 (a quarter turn). Both entry points build each on the exact
+/// walls, Full clean.
+#[test]
+fn a_tilted_parallel_profile_turns_and_sizes_about_the_path_s_start() {
+    use scx_make::Piece;
+    let g = 20f64.to_radians();
+    let (c, s) = (g.cos(), g.sin());
+    let parallel = Orientation::Parallel {
+        least_crossing: 5f64.to_radians(),
+    };
+    let square = square(1.0);
+    let line = [Piece::Line {
+        from: Point3::ORIGIN,
+        to: p3(0.0, 0.0, 10.0),
+    }];
+    let line_seg = [PathSeg::Line {
+        a: Point3::ORIGIN,
+        b: p3(0.0, 0.0, 10.0),
+    }];
+    let quarter_arc = FRAC_PI_4;
+    let bend = [Piece::Arc {
+        centre: p3(0.0, 20.0, 0.0),
+        axis: unit(Vec3::new(-1.0, 0.0, 0.0)),
+        start: Point3::ORIGIN,
+        angle: quarter_arc,
+    }];
+    let bend_seg = [PathSeg::Arc {
+        a: Point3::ORIGIN,
+        centre: p3(0.0, 20.0, 0.0),
+        axis: Vec3::new(-1.0, 0.0, 0.0),
+        angle: quarter_arc,
+    }];
+    // the corners at the start and at the end `end`, turned by `theta`, scaled by `e`
+    let corners = |end: Point3, theta: f64, e: f64| {
+        let (st, ct) = theta.sin_cos();
+        let mut out = Vec::new();
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            out.push(p3(x, y * c, y * s));
+            let (u, v) = (e * x, e * y * c);
+            out.push(end + Vec3::new(u * ct - v * st, u * st + v * ct, y * s));
+        }
+        out
+    };
+    // the volume round the bend: `4 R` times the Jacobian over the arc's angle
+    let bent_volume = |twist: f64, e: f64| {
+        let n = 2000;
+        let h = quarter_arc / f64::from(n);
+        let f = |phi: f64| {
+            let u = phi / quarter_arc;
+            let k = 1.0 + (e - 1.0) * u;
+            k * k * c * phi.cos() - k * s * phi.sin() * (twist * u).cos()
+        };
+        let sum: f64 = (0..=n)
+            .map(|i| {
+                let w = if i == 0 || i == n {
+                    1.0
+                } else if i % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                };
+                w * f(h * f64::from(i))
+            })
+            .sum();
+        4.0 * 20.0 * sum * h / 3.0
+    };
+    let top = p3(0.0, 0.0, 10.0);
+    let bent = p3(
+        0.0,
+        20.0 - 20.0 * quarter_arc.cos(),
+        20.0 * quarter_arc.sin(),
+    );
+    let frustum = |e: f64| (e * e + e + 1.0) / 3.0;
+    for (twist, e, pin_line, pin_bend) in [
+        (0.0, 0.5, 21.926161151671195, 26.706497297441032),
+        (FRAC_PI_2, 1.0, 37.58770482406656, 49.379191762891764),
+        (FRAC_PI_2, 0.5, 21.92616114704443, f64::NAN),
+    ] {
+        let laws = shaped(parallel, twist, e);
+        let what = format!("parallel, twist {twist}, end scale {e}");
+        let want = 4.0 * c * 10.0 * frustum(e);
+        assert!(
+            (want - pin_line).abs() <= 1e-8 * want,
+            "{what}: pin {pin_line}"
+        );
+        for b in &both_entries(&square, &tilted(g), &line, &line_seg, &laws) {
+            full(b, &what);
+            assert_eq!(b.faces().count(), 6, "{what}");
+            near(measure(b).volume, want, 1e-9, &what);
+            vertices_are(b, &corners(top, twist, e), 1e-9, &what);
+        }
+        // the same as the minimising carry, which a line does not turn
+        let perpendicular = shaped(Orientation::Perpendicular, twist, e);
+        let [same, _] = both_entries(&square, &tilted(g), &line, &line_seg, &perpendicular);
+        vertices_are(
+            &same,
+            &corners(top, twist, e),
+            1e-9,
+            "perpendicular on a line",
+        );
+        if pin_bend.is_nan() {
+            continue;
+        }
+        let want = bent_volume(twist, e);
+        assert!(
+            (want - pin_bend).abs() <= 1e-8 * want,
+            "{what}: pin {pin_bend}"
+        );
+        for b in &both_entries(&square, &tilted(g), &bend, &bend_seg, &laws) {
+            full(b, &what);
+            near(measure(b).volume, want, 1e-9, &what);
+            vertices_are(b, &corners(bent, twist, e), 1e-9, &what);
+        }
+    }
+}
+
+/// PF5873 round 2 (t2 zzIC): the laws act about `t0` however little the profile leans. A
+/// 20000-wide square tilted `g` = 9e-9 about x (under [`G1_TANGENTS`], 1e-8) stands `1e4 sin
+/// g` = 9e-5 along the path at its corners: swept up 10 with an end scale of 0.5 its corner
+/// `(x, y)` ends at `(e x, e y cos g, 10 + y sin g)`, the axial part kept. The stations
+/// scaled about the plane's normal within the cutoff (corner at `10 + e y sin g`) while the
+/// walls took `t0`, so the cap missed the walls by 4.5e-5 (`EdgeEndOffVertex`). Built here
+/// for tilts on both sides of the cutoff (9e-9 and 1.1e-8), with the plane's normal either
+/// way round, kept parallel and carried perpendicular, through both entry points: Full
+/// clean, the eight corners within 1e-7, volume `A cos g 10 (e^2 + e + 1) / 3` to 1e-9.
+/// The 2 x 2 square at the same tilts leans 9e-9 along the path, under the zone: built the
+/// same way, its corners within 1e-7 of the law.
+///
+/// [`G1_TANGENTS`]: scx_surface::frames::G1_TANGENTS
+#[test]
+fn the_laws_act_about_the_start_tangent_however_little_the_profile_leans() {
+    use scx_make::Piece;
+    let e = 0.5;
+    let line = [Piece::Line {
+        from: Point3::ORIGIN,
+        to: p3(0.0, 0.0, 10.0),
+    }];
+    let line_seg = [PathSeg::Line {
+        a: Point3::ORIGIN,
+        b: p3(0.0, 0.0, 10.0),
+    }];
+    let parallel = Orientation::Parallel {
+        least_crossing: 5f64.to_radians(),
+    };
+    for half in [1e4, 1.0] {
+        for g in [9e-9_f64, 1.1e-8] {
+            for back in [false, true] {
+                for orientation in [parallel, Orientation::Perpendicular] {
+                    let (c, s) = (g.cos(), g.sin());
+                    let normal = Vec3::new(0.0, -s, c);
+                    let plane = if back {
+                        // facing back down the path, drawn mirrored so its points are the same
+                        Frame::new(Point3::ORIGIN, -normal, Vec3::X).unwrap()
+                    } else {
+                        tilted(g)
+                    };
+                    let y_axis = *plane.y();
+                    let what = format!("half {half}, tilt {g}, back {back}, {orientation:?}");
+                    let mut corners = Vec::new();
+                    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                        let at = Vec3::X * (half * x) + y_axis * (half * y);
+                        corners.push(Point3::ORIGIN + at);
+                        corners.push(p3(e * at.x, e * at.y, 10.0 + at.z));
+                    }
+                    let want = 4.0 * half * half * c * 10.0 * (e * e + e + 1.0) / 3.0;
+                    let laws = shaped(orientation, 0.0, e);
+                    for b in &both_entries(&square(half), &plane, &line, &line_seg, &laws) {
+                        full(b, &what);
+                        near(measure(b).volume, want, 1e-9, &what);
+                        vertices_are(b, &corners, 1e-7, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A lean within both of `tilted_by_laws`' cutoffs is still held to the fold bound (PF5873,
+/// t2 zzIM): a 1200 square with a clockwise 200-wide hole, 9e-9 off square (`q = sin g`),
+/// stands at most 7.6e-6 along the path, under the zone, yet scaled to 0.001 up a line of
+/// 0.001 its sections map `(x, y)` to `(k x, k c y, s + q y)`, `k = 1 - 999 s`, whose
+/// Jacobian `k c (k + 999 q y)` changes sign: the outer wall `y = -600` crossed the hole's
+/// `y = -200` near `(0, -1.0789, 0.00099)`, ten faces built through both entry points. The
+/// margin `c - sigma r |k'| / k` at the least scale is `1 - 9e-9 600 sqrt 2 999 / 0.001`,
+/// about -6.6: both refuse it `LawFault::Crossing`, in either orientation.
+#[test]
+fn a_lean_under_the_cutoffs_is_still_held_to_the_fold_bound() {
+    use scx_make::Piece;
+    let h = 200.0;
+    let hole = [(-h, -h), (-h, h), (h, h), (h, -h)];
+    let hole: Vec<Segment> = (0..4)
+        .map(|i| {
+            let (a, b) = (hole[i], hole[(i + 1) % 4]);
+            Segment::line(p2(a.0, a.1), p2(b.0, b.1))
+        })
+        .collect();
+    let holed = region(square_loop(600.0), vec![hole]);
+    let to = p3(0.0, 0.0, 0.001);
+    let pieces = [Piece::Line {
+        from: Point3::ORIGIN,
+        to,
+    }];
+    let line = [PathSeg::Line {
+        a: Point3::ORIGIN,
+        b: to,
+    }];
+    let parallel = Orientation::Parallel {
+        least_crossing: 5f64.to_radians(),
+    };
+    let plane = tilted(9e-9);
+    let path = scx_make::Path::new(&pieces, doc().resolution()).unwrap();
+    for orientation in [parallel, Orientation::Perpendicular] {
+        let laws = shaped(orientation, 0.0, 0.001);
+        let what = format!("{orientation:?}");
+        let e =
+            run(|cx| scx_make::sweep(&holed, &plane, &path, &laws, cx).map(|_| ())).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                MakeError::Refused(Refusal::Law(LawFault::Crossing { .. }))
+            ),
+            "direct, {what}: {e:?}"
+        );
+        let e = run(|cx| {
+            sweep_point_path(
+                &holed,
+                &plane,
+                &segs(line.to_vec()),
+                &laws,
+                cx,
+                &mut Budget::unlimited(),
+            )
+            .map(|_| ())
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                PathSweepCause::Make(MakeError::Refused(Refusal::Law(LawFault::Crossing { .. })))
+            ),
+            "feature, {what}: {e:?}"
+        );
+    }
+}
+
+/// The cubic over `p` at `u`, and its derivative there.
+fn cubic_at(p: [[f64; 3]; 4], u: f64) -> (Vec3, Vec3) {
+    let v = |q: [f64; 3]| Vec3::new(q[0], q[1], q[2]);
+    let (a, b, c, d) = (v(p[0]), v(p[1]), v(p[2]), v(p[3]));
+    let w = 1.0 - u;
+    let at = a * (w * w * w) + b * (3.0 * w * w * u) + c * (3.0 * w * u * u) + d * (u * u * u);
+    let du = (b - a) * (3.0 * w * w) + (c - b) * (6.0 * w * u) + (d - c) * (3.0 * u * u);
+    (at, du)
+}
+
+/// `f(u, s)` integrated over the cubic `p` in its parameter, `s` the arc length to `u`
+/// (trapezoids on 20000 steps, `s` by the same): for its truths below.
+fn along_cubic(p: [[f64; 3]; 4], f: impl Fn(f64, f64, Vec3) -> f64) -> (f64, f64) {
+    let n = 20000;
+    let h = 1.0 / f64::from(n);
+    let (mut s, mut total) = (0.0, 0.0);
+    let mut d0 = cubic_at(p, 0.0).1;
+    let mut f0 = f(0.0, 0.0, d0);
+    for i in 1..=n {
+        let u1 = f64::from(i) * h;
+        let d1 = cubic_at(p, u1).1;
+        s += 0.5 * h * (d0.length() + d1.length());
+        let f1 = f(u1, s, d1);
+        total += 0.5 * h * (f0 + f1);
+        (d0, f0) = (d1, f1);
+    }
+    (total, s)
+}
+
+/// A unit-ish square profile kept upright to `y` along a cubic in the `xz` plane under an
+/// end scale, leaning 1e-9 off square, within `tilted_by_laws`' cutoffs (PF5873 round 3b):
+/// round 3 held it to the fold bound but could not bound the frame's spin along a span and
+/// refused it; it built before. Bounded by the span's proved curvature and its tangent's
+/// least lean from `y`, it builds: upright to the span's binormal the frame is the
+/// rotation-minimising one, and the section's centroid on the path, so the volume is
+/// `A L (1 + e + e^2) / 3` (sections square to the path, `L` the span's length), and the
+/// end's corners `C(1) + e (x cos th, y, -x sin th)`, `th` the end tangent's angle from z.
+/// Drawn exactly square, the same.
+#[test]
+fn a_profile_kept_upright_along_a_span_is_bounded_not_refused() {
+    let p = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 5.0],
+        [1.0, 0.0, 10.0],
+        [4.0, 0.0, 14.0],
+    ];
+    let span = SpaceBezier::cubic(p.map(|q| p3(q[0], q[1], q[2]))).unwrap();
+    let path = segs(vec![PathSeg::Bezier(span)]);
+    let e = 0.5;
+    let laws = shaped(
+        Orientation::Direction {
+            along: unit(Vec3::Y),
+            least_sine: 0.01,
+        },
+        0.0,
+        e,
+    );
+    let (_, length) = along_cubic(p, |_, _, _| 0.0);
+    let (end, _) = cubic_at(p, 1.0);
+    let (sin, cos) = (0.6, 0.8);
+    for g in [1e-9, 0.0] {
+        let plane = tilted(g);
+        let what = format!("tilt {g}");
+        let body = run(|cx| {
+            sweep_point_path(
+                &square(1.0),
+                &plane,
+                &path,
+                &laws,
+                cx,
+                &mut Budget::unlimited(),
+            )
+            .map(|m| m.body)
+        })
+        .unwrap();
+        full(&body, &what);
+        let area = 4.0 * g.cos();
+        near(
+            measure(&body).volume,
+            area * length * (1.0 + e + e * e) / 3.0,
+            2e-3,
+            &what,
+        );
+        let mut corners = Vec::new();
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            corners.push(p3(x, y * g.cos(), y * g.sin()));
+            corners.push(p3(end.x + e * x * cos, e * y, end.z - e * x * sin));
+        }
+        vertices_are(&body, &corners, 1e-7, &what);
+    }
+}
+
+/// A square profile kept parallel along an S-bend span whose tangent stays within 45
+/// degrees of the start's but whose middle control points' difference lies square to it,
+/// under an end scale, leaning 1e-9 off square (PF5873 round 3b): round 3 read the span's
+/// least `t . t0` from its control points' differences only, declined, and refused it; it
+/// built before. Read over its halves the bound holds (about `1 / sqrt 2`), and it builds:
+/// its sections are squares across z, so the volume is `A` times the integral of `k(s)^2
+/// z'(u)` over the span (`k` linear in arc length, Cavalieri), and the end's corners
+/// `C(1) + e (x, y, 0)`. Drawn exactly square, the same.
+#[test]
+fn a_parallel_profile_along_an_s_bend_span_is_bounded_not_refused() {
+    let p = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 5.0],
+        [5.0, 0.0, 5.0],
+        [5.0, 0.0, 10.0],
+    ];
+    let span = SpaceBezier::cubic(p.map(|q| p3(q[0], q[1], q[2]))).unwrap();
+    let path = segs(vec![PathSeg::Bezier(span)]);
+    let e = 0.5;
+    let laws = shaped(
+        Orientation::Parallel {
+            least_crossing: 5f64.to_radians(),
+        },
+        0.0,
+        e,
+    );
+    let (_, length) = along_cubic(p, |_, _, _| 0.0);
+    let (want, _) = along_cubic(p, |_, s, d| {
+        let k = 1.0 + (e - 1.0) * s / length;
+        k * k * d.z
+    });
+    let (end, _) = cubic_at(p, 1.0);
+    for g in [1e-9, 0.0] {
+        let plane = tilted(g);
+        let what = format!("tilt {g}");
+        let body = run(|cx| {
+            sweep_point_path(
+                &square(1.0),
+                &plane,
+                &path,
+                &laws,
+                cx,
+                &mut Budget::unlimited(),
+            )
+            .map(|m| m.body)
+        })
+        .unwrap();
+        full(&body, &what);
+        near(measure(&body).volume, 4.0 * g.cos() * want, 2e-3, &what);
+        let mut corners = Vec::new();
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            corners.push(p3(x, y * g.cos(), y * g.sin()));
+            corners.push(p3(end.x + e * x, e * y, end.z));
+        }
+        vertices_are(&body, &corners, 1e-7, &what);
+    }
+}
+
+/// A profile leaning only by its unit vectors' rounding (`|n x t0|` about 1e-16) is held to
+/// the fold bound like any lean (PF5873, t2 zzIX), and where its margin holds it builds as
+/// the exact square does: along t2 zzIM's line (the 1200 square with its hole, scale 0.001
+/// up 0.001, margin `1 - 1e-16 600 sqrt 2 999 / 0.001`), and kept upright and parallel
+/// along the spans above, through every entry point that builds the exact square, at the
+/// same volume.
+#[test]
+fn a_lean_within_rounding_builds_where_its_margin_holds() {
+    use scx_make::Piece;
+    let h = 200.0;
+    let hole = [(-h, -h), (-h, h), (h, h), (h, -h)];
+    let hole: Vec<Segment> = (0..4)
+        .map(|i| {
+            let (a, b) = (hole[i], hole[(i + 1) % 4]);
+            Segment::line(p2(a.0, a.1), p2(b.0, b.1))
+        })
+        .collect();
+    let holed = region(square_loop(600.0), vec![hole]);
+    let to = p3(0.0, 0.0, 0.001);
+    let pieces = [Piece::Line {
+        from: Point3::ORIGIN,
+        to,
+    }];
+    let line = [PathSeg::Line {
+        a: Point3::ORIGIN,
+        b: to,
+    }];
+    let parallel = Orientation::Parallel {
+        least_crossing: 5f64.to_radians(),
+    };
+    let upright = Orientation::Direction {
+        along: unit(Vec3::Y),
+        least_sine: 0.01,
+    };
+    let rounding = 1e-16;
+    assert!(tilted(rounding).z().as_vec().cross(Vec3::Z).length() > 0.0);
+    for orientation in [parallel, Orientation::Perpendicular] {
+        let laws = shaped(orientation, 0.0, 0.001);
+        let volume = |g: f64| {
+            both_entries(&holed, &tilted(g), &pieces, &line, &laws).map(|b| measure(&b).volume)
+        };
+        let (got, want) = (volume(rounding), volume(0.0));
+        for (g, w) in got.iter().zip(&want) {
+            near(*g, *w, 1e-12, &format!("line, {orientation:?}"));
+        }
+    }
+    let upright_span = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 5.0],
+        [1.0, 0.0, 10.0],
+        [4.0, 0.0, 14.0],
+    ];
+    let s_bend = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 5.0],
+        [5.0, 0.0, 5.0],
+        [5.0, 0.0, 10.0],
+    ];
+    for (p, orientation) in [(upright_span, upright), (s_bend, parallel)] {
+        let span = SpaceBezier::cubic(p.map(|q| p3(q[0], q[1], q[2]))).unwrap();
+        let path = segs(vec![PathSeg::Bezier(span)]);
+        let laws = shaped(orientation, 0.0, 0.5);
+        let volume = |g: f64| {
+            run(|cx| {
+                sweep_point_path(
+                    &square(1.0),
+                    &tilted(g),
+                    &path,
+                    &laws,
+                    cx,
+                    &mut Budget::unlimited(),
+                )
+                .map(|m| measure(&m.body).volume)
+            })
+            .unwrap()
+        };
+        near(
+            volume(rounding),
+            volume(0.0),
+            1e-9,
+            &format!("span, {orientation:?}"),
+        );
+    }
+}
+
+/// t2 zzIX: a lean of the unit vectors' own rounding folds the walls where the laws' rates
+/// are large enough, so it is held to the bound too. The zzIM square hole at `h = 2^17`
+/// inside the square at `3 h`, on the plane tilted `2^-51` (`q`), scaled to `e = 2^-19` up
+/// a line of `2^-16`: with `g = (1 - e) / L` and `k = 1 - g s` the walls `y = -3 h` and `y =
+/// -h` lie at `(k y cos, s + q y)` in the section `x = 0`, and `k + g q y` turns negative
+/// for both, so the outer wall crossed the hole's near `(0, -1.5, 1.526e-5)`, ten faces
+/// through both entry points. The margin `1 - 2^-51 3 h sqrt 2 g / e` is about -7.5: both
+/// refuse it `LawFault::Crossing`, in either orientation.
+#[test]
+fn a_lean_of_rounding_is_held_to_the_fold_bound_too() {
+    use scx_make::Piece;
+    let h = 2f64.powi(17);
+    let hole = [(-h, -h), (-h, h), (h, h), (h, -h)];
+    let hole: Vec<Segment> = (0..4)
+        .map(|i| {
+            let (a, b) = (hole[i], hole[(i + 1) % 4]);
+            Segment::line(p2(a.0, a.1), p2(b.0, b.1))
+        })
+        .collect();
+    let holed = region(square_loop(3.0 * h), vec![hole]);
+    let to = p3(0.0, 0.0, 2f64.powi(-16));
+    let pieces = [Piece::Line {
+        from: Point3::ORIGIN,
+        to,
+    }];
+    let line = [PathSeg::Line {
+        a: Point3::ORIGIN,
+        b: to,
+    }];
+    let plane = tilted(2f64.powi(-51));
+    let path = scx_make::Path::new(&pieces, doc().resolution()).unwrap();
+    let parallel = Orientation::Parallel {
+        least_crossing: 5f64.to_radians(),
+    };
+    for orientation in [parallel, Orientation::Perpendicular] {
+        let laws = shaped(orientation, 0.0, 2f64.powi(-19));
+        let what = format!("{orientation:?}");
+        let e =
+            run(|cx| scx_make::sweep(&holed, &plane, &path, &laws, cx).map(|_| ())).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                MakeError::Refused(Refusal::Law(LawFault::Crossing { .. }))
+            ),
+            "direct, {what}: {e:?}"
+        );
+        let e = run(|cx| {
+            sweep_point_path(
+                &holed,
+                &plane,
+                &segs(line.to_vec()),
+                &laws,
+                cx,
+                &mut Budget::unlimited(),
+            )
+            .map(|_| ())
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                PathSweepCause::Make(MakeError::Refused(Refusal::Law(LawFault::Crossing { .. })))
+            ),
+            "feature, {what}: {e:?}"
+        );
+    }
+}
+
+/// A parallel profile leaning the way the path turns is not refused for the tangent's part
+/// off `t0` (PF5873, t2 zzIX): a 2 x 2 square tilted 10 degrees about x, end scale 0.9, up a
+/// quarter turn of radius 20 about x from the origin (`t = (0, -sin phi, cos phi)`, `phi =
+/// s / 20`), whose `t . t0` reaches 0, was refused at the start. Read signed, the tangent's
+/// term is `k c cos phi + b sin phi` (`c, b = cos, sin 10 degrees`), at least `b`, and the
+/// scale's costs under 0.0006: it builds through both entry points, Full clean, its volume
+/// `4 int (k b sin phi + k^2 c cos phi) ds` (the Jacobian over the square, its `y` term odd),
+/// and the same 0.1 short of the quarter turn. Tilted the other way the drawn plane's
+/// crossing (`cos(phi + 10 degrees)`) falls under 5 degrees and both refuse it.
+#[test]
+fn a_parallel_profile_leaning_with_the_turn_is_bounded_signed() {
+    use scx_make::Piece;
+    let (b, c) = 10f64.to_radians().sin_cos();
+    let e = 0.9;
+    let parallel = Orientation::Parallel {
+        least_crossing: 5f64.to_radians(),
+    };
+    let laws = shaped(parallel, 0.0, e);
+    let centre = p3(0.0, -20.0, 0.0);
+    for angle in [FRAC_PI_2, FRAC_PI_2 - 0.1] {
+        let pieces = [Piece::Arc {
+            centre,
+            axis: unit(Vec3::X),
+            start: Point3::ORIGIN,
+            angle,
+        }];
+        let arc = [PathSeg::Arc {
+            a: Point3::ORIGIN,
+            centre,
+            axis: Vec3::X,
+            angle,
+        }];
+        let length = 20.0 * angle;
+        // Simpson on 2000 steps
+        let n = 2000;
+        let f = |s: f64| {
+            let (k, phi) = (1.0 + (e - 1.0) * s / length, s / 20.0);
+            k * b * phi.sin() + k * k * c * phi.cos()
+        };
+        let step = length / f64::from(n);
+        let mut sum = f(0.0) + f(length);
+        for i in 1..n {
+            sum += f(f64::from(i) * step) * if i % 2 == 1 { 4.0 } else { 2.0 };
+        }
+        let want = 4.0 * sum * step / 3.0;
+        let what = format!("angle {angle}");
+        for body in both_entries(
+            &square(1.0),
+            &tilted(10f64.to_radians()),
+            &pieces,
+            &arc,
+            &laws,
+        ) {
+            full(&body, &what);
+            near(measure(&body).volume, want, 1e-6, &what);
+        }
+        let plane = tilted(-(10f64.to_radians()));
+        let path = scx_make::Path::new(&pieces, doc().resolution()).unwrap();
+        let direct = run(|cx| scx_make::sweep(&square(1.0), &plane, &path, &laws, cx).map(|_| ()));
+        assert!(
+            matches!(direct, Err(MakeError::Refused(_))),
+            "direct, {what}: {direct:?}"
+        );
+        let feature = run(|cx| {
+            sweep_point_path(
+                &square(1.0),
+                &plane,
+                &segs(arc.to_vec()),
+                &laws,
+                cx,
+                &mut Budget::unlimited(),
+            )
+            .map(|_| ())
+        });
+        assert!(
+            matches!(feature, Err(PathSweepCause::Make(MakeError::Refused(_)))),
+            "feature, {what}: {feature:?}"
+        );
+    }
+}
+
+/// A profile kept upright to a direction its span's tangent starts nearly along (PF5873,
+/// t2 zzIX): the upright cubic above, the unit square tilted 1e-9, end scale 0.5, kept
+/// upright to `(-1e-8, 0, 1)` (least sine 1e-9) and `(-1e-9, 0, 1)` (1e-10). The tangent
+/// turns away from the direction in the `xz` plane, so the sine starts near 1e-8 and grows;
+/// read through a cosine near one it rounded to no bound and was refused. Read directly the
+/// spin is bounded: both build, Full clean, at `A L (1 + e + e^2) / 3` (sections square to
+/// the path, centroids on it).
+#[test]
+fn a_profile_kept_upright_nearly_along_its_span_is_bounded() {
+    let p = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 5.0],
+        [1.0, 0.0, 10.0],
+        [4.0, 0.0, 14.0],
+    ];
+    let span = SpaceBezier::cubic(p.map(|q| p3(q[0], q[1], q[2]))).unwrap();
+    let path = segs(vec![PathSeg::Bezier(span)]);
+    let e = 0.5;
+    let (_, length) = along_cubic(p, |_, _, _| 0.0);
+    let g: f64 = 1e-9;
+    for (x, least_sine) in [(-1e-8, 1e-9), (-1e-9, 1e-10)] {
+        let laws = shaped(
+            Orientation::Direction {
+                along: unit(Vec3::new(x, 0.0, 1.0)),
+                least_sine,
+            },
+            0.0,
+            e,
+        );
+        let what = format!("upright to ({x}, 0, 1)");
+        let body = run(|cx| {
+            sweep_point_path(
+                &square(1.0),
+                &tilted(g),
+                &path,
+                &laws,
+                cx,
+                &mut Budget::unlimited(),
+            )
+            .map(|m| m.body)
+        })
+        .unwrap();
+        full(&body, &what);
+        let want = 4.0 * g.cos() * length * (1.0 + e + e * e) / 3.0;
+        near(measure(&body).volume, want, 2e-3, &what);
     }
 }
 

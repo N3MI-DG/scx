@@ -82,7 +82,11 @@ use crate::tag::{SlotKind, Tag};
 ///   wrote neither, so their layout is the same; but version 20's `chords` (tag 6) wrote no
 ///   lead, so a held chamfer of it is refused (`ReadCause::UnledChords`) rather than read as
 ///   another definition.
-pub const FORMAT_VERSION: u16 = 21;
+/// - 22: adds the sweep carry tag 3, `parallel_start` (row PF5873: a parallel profile twisted
+///   and scaled about the path's start tangent, as every carry is). Tag 1, `parallel`, keeps
+///   its meaning (about the drawn normal) and reads as `Carry::ParallelAboutNormal`; no sweep
+///   writes it now. Earlier versions wrote no tag 3, so their layout is the same.
+pub const FORMAT_VERSION: u16 = 22;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

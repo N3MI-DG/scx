@@ -779,3 +779,80 @@ fn a_sweep_carried_past_its_domain_round_trips_or_is_refused() {
         "{e:?}"
     );
 }
+
+/// t2 zzIC's sweep (PF5873): the radius 2 ring in the plane `z = 0` carried up the line
+/// from the origin to `(3, 0, 10)`, kept parallel to its plane (normal `+z`), scaled to 0.5,
+/// untwisted, at the default resolution, by `carry`.
+fn parallel_scaled(carry: scx_surface::Carry) -> Surface {
+    use scx_surface::PathMotion;
+    use scx_surface::frames::{Path, Piece};
+    let pieces = [Piece::Line {
+        from: Point3::new(0.0, 0.0, 0.0),
+        to: Point3::new(3.0, 0.0, 10.0),
+    }];
+    let path = Path::new(&pieces, res()).unwrap();
+    let m = PathMotion::carried(path, carry, 0.0, 0.5, res()).unwrap();
+    let (g, range) = ring_at_origin();
+    let s = Sweep::new(&g, range, m).unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(s).unwrap()))
+}
+
+/// The surface's point at the path's end at the ring's angle 0 (its point `(2, 0, 0)`), and
+/// the net's bound.
+fn end_point(s: &Surface) -> (Point3, f64) {
+    let Surface::Procedural(p) = s else {
+        panic!("not procedural")
+    };
+    let end = Vec3::new(3.0, 0.0, 10.0).length();
+    (p.point(Point2::new(end, 0.0)), p.bound())
+}
+
+/// Records format 21 and earlier wrote a parallel carry (tag `parallel`) scaled about the
+/// plane's normal: t2 zzIC's sweep, written by main 6ebee207f8 in text and binary.
+const FORMAT_21_PARALLEL_TEXT: &str = include_str!("data/path_v21_parallel_scaled.txt");
+const FORMAT_21_PARALLEL_HEX: &str = include_str!("data/path_v21_parallel_scaled.hex");
+
+/// A parallel carry written before PF5873 keeps its meaning (t2 zzIC): read back from main's
+/// own text and bytes it is `Carry::ParallelAboutNormal`, scaled about `+z`, so the ring's
+/// point `(2, 0, 0)` ends at `(3, 0, 10) + (1, 0, 0)`, with its net proved on read (read as
+/// today's parallel carry, about the start tangent, the net was refused `NotAsStated`); it
+/// writes the same text and bytes again. Today's parallel carry writes the tag
+/// `parallel_start` and reads back to the bit, its point there `(3, 0, 10) + (w . t0) t0 +
+/// 0.5 (w - (w . t0) t0)`, `w = (2, 0, 0)`, `t0` the line's unit direction.
+#[test]
+fn a_parallel_carry_written_before_pf5873_keeps_its_meaning() {
+    use scx_num::vector3d::UnitVec3;
+    use scx_surface::Carry;
+    let z = UnitVec3::checked(Vec3::Z).unwrap();
+    let bytes: Vec<u8> = (0..FORMAT_21_PARALLEL_HEX.trim().len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&FORMAT_21_PARALLEL_HEX[i..i + 2], 16).unwrap())
+        .collect();
+    let legacy = parallel_scaled(Carry::ParallelAboutNormal { normal: z });
+    for (what, back) in [
+        ("text", from_txt::<Surface>(FORMAT_21_PARALLEL_TEXT)),
+        ("binary", from_bin::<Surface>(&bytes)),
+    ] {
+        let back = back.unwrap_or_else(|e| panic!("{what}: {e}"));
+        let (q, bound) = end_point(&back);
+        assert!(
+            q.distance(Point3::new(4.0, 0.0, 10.0)) <= bound + 1e-12,
+            "{what}: {q:?} {bound}"
+        );
+        assert_eq!(&back, &legacy, "{what}");
+        assert_eq!(txt(&back), FORMAT_21_PARALLEL_TEXT, "{what}: text");
+        assert_eq!(bin(&back), bytes, "{what}: bytes");
+    }
+    let today = parallel_scaled(Carry::Parallel { normal: z });
+    let text = txt(&today);
+    assert!(text.contains("parallel_start"), "{text}");
+    txt_trip(&today, "parallel today");
+    bin_trip(&today, "parallel today");
+    let d = Vec3::new(3.0, 0.0, 10.0);
+    let t0 = d * (1.0 / d.length());
+    let w = Vec3::new(2.0, 0.0, 0.0);
+    let along = t0 * w.dot(t0);
+    let want = Point3::new(0.0, 0.0, 0.0) + d + along + (w - along) * 0.5;
+    let (q, bound) = end_point(&today);
+    assert!(q.distance(want) <= bound + 1e-12, "{q:?} {want:?} {bound}");
+}

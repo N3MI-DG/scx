@@ -86,8 +86,12 @@ tags! {
     /// How a path sweep carries its profile ([`Carry`]).
     pub(crate) enum CarryTag: "sweep_carry" {
         Minimising = 0, "minimising";
+        /// The parallel carry before PF5873 (format 21 and earlier), twisted and scaled about
+        /// the drawn normal: read as [`Carry::ParallelAboutNormal`].
         Parallel = 1, "parallel";
         Upright = 2, "upright";
+        /// The parallel carry twisted and scaled about the start tangent (PF5873, format 22).
+        ParallelStart = 3, "parallel_start";
     }
 }
 
@@ -381,6 +385,10 @@ fn put_path<S: Sink>(w: &mut S, m: &PathMotion, tag: MotionTag) -> Result<(), Wr
     match m.carry() {
         Carry::Minimising => w.tag(CarryTag::Minimising),
         Carry::Parallel { normal } => {
+            w.tag(CarryTag::ParallelStart);
+            put_vec(w, normal.as_vec())?;
+        }
+        Carry::ParallelAboutNormal { normal } => {
             w.tag(CarryTag::Parallel);
             put_vec(w, normal.as_vec())?;
         }
@@ -606,7 +614,11 @@ fn take_path<R: Source>(r: &mut R, at_motion: usize, at: usize) -> Result<PathMo
     let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
     let carry = match r.tag()? {
         CarryTag::Minimising => Carry::Minimising,
-        CarryTag::Parallel => Carry::Parallel {
+        // a record written before PF5873 keeps the motion it was written as
+        CarryTag::Parallel => Carry::ParallelAboutNormal {
+            normal: unit(r, at_motion)?,
+        },
+        CarryTag::ParallelStart => Carry::Parallel {
             normal: unit(r, at_motion)?,
         },
         CarryTag::Upright => Carry::Upright {

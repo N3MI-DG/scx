@@ -11,6 +11,7 @@ use scx_num::fmath::hypot;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
+use scx_num::rational::scale_by_pow2;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -609,9 +610,143 @@ fn the_tangent_along_a_direction_is_read_at_its_ends_and_turning_points() {
     );
 }
 
+/// t2 zzJQ: a helix about the tilted axis `(1, 1, 0)` through `(C, C, 0)` from `(0, 0, 1)`,
+/// a quarter turn rising 1 a radian, is one helix for every `C`; its `t . x` is `(1 + cos
+/// phi) / 2`, least 1/2 at its end. The start's radial keeps a rounded part along the axis
+/// that grows with `C`; the read stands within it, at or under 1/2 for every `C`.
+#[test]
+fn the_tangent_along_holds_on_a_tilted_axis_however_far_its_centre() {
+    for c in [0.0, 16.0, 1000.0, 1e6, 1e9] {
+        let helix = path(&[Piece::Helix {
+            centre: p(c, c, 0.0),
+            axis: Vec3::new(1.0, 1.0, 0.0).normalized().unwrap(),
+            start: p(0.0, 0.0, 1.0),
+            angle: FRAC_PI_2,
+            rise: 1.0,
+        }]);
+        let m = PathMotion::new(helix, 0.0, 1.0, res()).unwrap();
+        let [(lo, _), (hi, _)] = m.tangent_along(Vec3::X);
+        assert!((0.5 - 1e-6..=0.5).contains(&lo), "{c}: {lo}");
+        assert!((1.0 - 1e-12..=1.0 + 1e-6).contains(&hi), "{c}: {hi}");
+    }
+}
+
+/// t2 zzKF: the same quarter turn read along `z`, square to its axis, where the widening by
+/// the radial's part along the axis is none. Its `t . z` is `-r sin phi / hypot(r, rise)`
+/// (the rise runs square to `z`), least at the end: `-1` on the arcs, `-1 / sqrt 2` on the
+/// helices rising 1 or -1 a radian. At `C = 1e9` the arc read -0.9999999999999858 and the
+/// helix -0.7071067811865425, above the end; the read now stands at or under the end's
+/// tangent (`Piece::tangents`) for every centre and radius; an upright frame held to `z` is refused (the
+/// tangent reaches `-z`) however far the centre, at a resolution of `1e-5`.
+#[test]
+fn the_tangent_along_holds_square_to_a_tilted_axis_however_far_its_centre() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let axis = Vec3::new(1.0, 1.0, 0.0).normalized().unwrap();
+    for (c, r, rise) in [
+        (0.0, 1.0, 0.0),
+        (1e9, 1.0, 0.0),
+        (1e6, 0.001, 0.0),
+        (0.0, 1.0, 1.0),
+        (1e9, 1.0, 1.0),
+        (1e9, 1.0, -1.0),
+    ] {
+        let piece = if rise == 0.0 {
+            Piece::Arc {
+                centre: p(c, c, 0.0),
+                axis,
+                start: p(0.0, 0.0, r),
+                angle: FRAC_PI_2,
+            }
+        } else {
+            Piece::Helix {
+                centre: p(c, c, 0.0),
+                axis,
+                start: p(0.0, 0.0, r),
+                angle: FRAC_PI_2,
+                rise,
+            }
+        };
+        let end = -r / hypot(r, rise);
+        let pa = Path::new(&[piece], res).unwrap();
+        let m = PathMotion::new(pa.clone(), 0.0, 1.0, res).unwrap();
+        let [(lo, _), _] = m.tangent_along(Vec3::Z);
+        assert!(
+            lo <= end && lo >= end - 1e-6,
+            "{c} {r} {rise}: {lo} vs {end}"
+        );
+        let at_end = piece.tangents().unwrap().1.as_vec().z;
+        assert!(lo <= at_end, "{c} {r} {rise}: {lo} vs {at_end}");
+        if rise == 0.0 {
+            let up = PathMotion::carried(pa, Carry::Upright { along: UnitVec3::Z }, 0.0, 1.0, res);
+            assert!(
+                matches!(up, Err(ProceduralError::Law)),
+                "{c} {r}: {:?}",
+                up.map(|_| ())
+            );
+        }
+    }
+}
+
+/// A line from `(r, -l, 0)` to `(r, 0, 0)`, then the arc about `+z` through the origin
+/// turning `angle` from its end, at a resolution of `1e-5`.
+fn line_then_arc(l: f64, r: f64, angle: f64) -> Path {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let pieces = [
+        line(p(r, -l, 0.0), p(r, 0.0, 0.0)),
+        Piece::Arc {
+            centre: p(0.0, 0.0, 0.0),
+            axis: UnitVec3::Z,
+            start: p(r, 0.0, 0.0),
+            angle,
+        },
+    ];
+    Path::new(&pieces, res).unwrap()
+}
+
+/// t2 zzKR: the definition reaches its arc's angle `(station - start) / c`, the next
+/// station the rounded sum `start + length`, which may run past `length / c`. A line of
+/// `2^24` then an arc of radius `400000 2^-28 / (pi / 2)` turning `pi / 2 - 3e-7` reaches
+/// `pi / 2` at the path's end, where its tangent is `-x`: the bound read -0.9999999999999577
+/// along `x`, an upright frame held to `x` was let through and its point there was NaN. The
+/// bound now reads the angle reached and the frame is refused.
+#[test]
+fn the_tangent_along_holds_to_the_angle_the_stations_reach() {
+    let l = scale_by_pow2(1.0, 24);
+    let r = 400_000.0 * scale_by_pow2(1.0, -28) / FRAC_PI_2;
+    let pa = line_then_arc(l, r, FRAC_PI_2 - 3e-7);
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let m = PathMotion::new(pa.clone(), 0.0, 1.0, res).unwrap();
+    let [(lo, _), _] = m.tangent_along(Vec3::X);
+    assert!(lo <= -1.0, "{lo}");
+    let up = PathMotion::carried(pa, Carry::Upright { along: UnitVec3::X }, 0.0, 1.0, res);
+    assert!(
+        matches!(up, Err(ProceduralError::Law)),
+        "{:?}",
+        up.map(|_| ())
+    );
+}
+
+/// t2 zzKR: a line of 5000 then a unit arc turning 1.3 reaches the angle
+/// `1.300000000000182`, where `t . y` is 0.26749882862441215, under the bound's
+/// 0.2674988286245847 (a least crossing of `pi / 2 - 1.3 - 1e-13`, sine 0.267498828624491,
+/// fell between). The bound now stands at or under the angle reached.
+#[test]
+fn the_tangent_along_holds_to_the_angle_the_stations_reach_parallel() {
+    let pa = line_then_arc(5000.0, 1.0, 1.3);
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let m = PathMotion::new(pa, 0.0, 1.0, res).unwrap();
+    let [(lo, _), _] = m.tangent_along(Vec3::Y);
+    let reached = ((5000.0 + 1.3) - 5000.0) / 1.0;
+    assert!(lo <= scx_num::fmath::cos(reached), "{lo} vs {reached}");
+    assert!(lo <= 0.267_498_828_624_412_15, "{lo}");
+    assert!(lo >= scx_num::fmath::cos(1.3) - 1e-9, "{lo}");
+}
+
 /// The carried definitions to rounding: a parallel profile point only moves with the path
-/// (and twists about the plane's normal); an upright one along a line keeps the frame the
-/// direction fixes at the start; an upright direction the tangent reaches is refused.
+/// (and twists about the start tangent, whatever the plane's normal: PF5873, so along a
+/// line it is the minimising carry, a tilted plane's too); an upright one along a line
+/// keeps the frame the direction fixes at the start; an upright direction the tangent
+/// reaches is refused.
 #[test]
 fn parallel_and_upright_carries_place_points_by_their_laws() {
     let quarter = path(&[arc(p(0.0, 0.0, 0.0), p(30.0, 0.0, 0.0), p(0.0, 30.0, 0.0))]);
@@ -631,6 +766,20 @@ fn parallel_and_upright_carries_place_points_by_their_laws() {
     let q = par.eval(l, p(31.0, 0.0, 0.0), Approach::Below);
     assert!(q.distance(p(0.0, 30.0, -1.0)) < 1e-12, "{q:?}");
     let up = path(&[line(p(0.0, 0.0, 0.0), p(0.0, 0.0, 10.0))]);
+    let tilted = Vec3::new(0.0, -0.3, 1.0).normalized().unwrap();
+    let par = PathMotion::carried(
+        up.clone(),
+        Carry::Parallel { normal: tilted },
+        FRAC_PI_2,
+        0.5,
+        res(),
+    )
+    .unwrap();
+    let minimising = PathMotion::new(up.clone(), FRAC_PI_2, 0.5, res()).unwrap();
+    // the corner (1, 1, 0.3) at the end: (0.5, 0.5) turned a quarter about z, its 0.3 kept
+    let q = par.eval(10.0, p(1.0, 1.0, 0.3), Approach::Below);
+    assert!(q.distance(p(-0.5, 0.5, 10.3)) < 1e-12, "{q:?}");
+    assert!(q.distance(minimising.eval(10.0, p(1.0, 1.0, 0.3), Approach::Below)) < 1e-12);
     let along = Vec3::new(1.0, 0.0, 1.0).normalized().unwrap();
     let upr = PathMotion::carried(up.clone(), Carry::Upright { along }, 0.0, 1.0, res()).unwrap();
     let q = upr.eval(5.0, p(1.0, 2.0, 0.0), Approach::Above);

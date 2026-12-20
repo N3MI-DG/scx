@@ -163,8 +163,10 @@
 //! | guide rails (`smlib_sweeps::sweep_controlled`, `sweep_path::controlled_stations`) | the rails route above, Sampled [`Owed::PathSkin`]; at a corner, the rails cut there (`run_rails`, `cornered_controlled`) |
 
 mod sampled;
+#[cfg(test)]
+mod tests;
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use crate::fold::{Fold, SweepFold};
@@ -812,10 +814,22 @@ fn swept(
         {
             let bends =
                 crate::bend::clear_of_bends(&segs, reach * most, zone, fold, budget, cx.stop)?;
-            (bends.folds, Vec::new())
+            (bends.folds, bends.most)
         }
         _ => (Vec::new(), Vec::new()),
     };
+    // a profile kept upright along a span, leaning within the cutoffs, is held to the fold
+    // bound with the spans' proved curvature (PF5873 round 3b, [`Walk::held_upright`])
+    if let PathFrame::Shaped(shape) = frame {
+        let offset = plane.origin().distance(start.0);
+        walk.held_upright(
+            plane,
+            start.1,
+            shape,
+            (reach + offset, offset, zone),
+            &curvature,
+        )?;
+    }
     // a chain by a controlled frame runs along one smooth run only, as SolidCraft's
     // `sweep_sheet_with` refuses it (KC-18 item 4); a region's skins through corners (PF1275)
     // (a closed path's closing join is no corner to SolidCraft's `smooth_runs`)
@@ -852,11 +866,22 @@ fn swept(
     // a circle stretched across is an ellipse, which a section holds as two halves: every
     // section's circle is cut there, so the loft pairs them. A profile tilted under an end
     // scale is stretched too: the scale sizes only the part square to the start tangent
-    // (`scx_make::sweep::law`, PF5849), so its sections are the profile's affine images.
+    // (`scx_make::sweep::law`, PF5849), so its sections are the profile's affine images, in
+    // any orientation and however little it leans past square (PF5873,
+    // `scx_make::tilted_by_laws`).
     let (halved_region, halved_chain);
     let stretch = match &laws {
         Laws::Railed { guides, .. } => guides.first().is_some_and(|g| g.fit() == RailFit::Stretch),
-        Laws::Shaped(shape) => lean > 1.0 && shape.end_scale != 1.0,
+        Laws::Shaped(shape) => {
+            let far = reach + plane.origin().distance(start.0);
+            shape.end_scale != 1.0
+                && scx_make::tilted_by_laws(
+                    plane.z().as_vec(),
+                    start.1.as_vec(),
+                    shape,
+                    (far, zone),
+                )
+        }
     };
     let profile = match profile {
         Carried::Region(region) if stretch => {
@@ -1220,6 +1245,401 @@ fn rails_points(rails: &Rails) -> usize {
     }
 }
 
+/// A lower bound on `t . d` over a rational Bezier span of homogeneous control points `h =
+/// (w X, w)` (positive weights), `t` its unit tangent and `d` a unit vector (PF5873): the
+/// least of [`pairs_along`] over the span, or over its halves where that does not resolve
+/// it, halved again as needed up to [`HALVINGS`] deep (de Casteljau at `1/2`, each half's
+/// points held within a radius of their exact values: a span whose tangent stays ahead of
+/// `d` but whose control points' differences do not, as an S-bend's, is resolved by its
+/// halves, whose differences close on the tangent). `-1` where some piece at that depth
+/// still does not resolve. The points are first taken by a common power of two to a
+/// largest magnitude in `[1, 2)`, exactly or not at all (declined), so no product or square
+/// leaves the normal range unaccounted (t2 zzIM).
+fn span_least_along(ctrl: &[[f64; 4]], d: Vec3) -> f64 {
+    pieces_read(ctrl, &|pts, rad| pairs_along(pts, rad, d))
+        .map_or(-1.0, |reads| reads.into_iter().fold(1.0, f64::min))
+}
+
+/// A lower bound on the sine `|t x a| / |a|` over a rational Bezier span (as
+/// [`span_least_along`]), `t` its unit tangent and `a` a direction, read directly rather
+/// than through a cosine near one (t2 zzIX: a tangent 5.7e-11 off `a` read through `w`, the
+/// chord's part square to `a`, lost its residual along `a`): for each piece (halved as
+/// there) `e = chord x a`, so that `|t x a| |e| >= (t x a) . e = t . (a x e)`; `m`, the
+/// rounded `a x e`, lies within `gamma(6) |a| |e|` of it, and [`pairs_along`] bounds `t .
+/// m` from below, `m` and the scale first taken by a common power of two to `|m| < 1`
+/// (`pairs_along` reads a cosine, at most one). `0` (no bound) where a piece does not
+/// resolve.
+fn span_least_sine(ctrl: &[[f64; 4]], a: Vec3) -> f64 {
+    let read = |pts: &[[f64; 4]], rad: f64| -> Option<f64> {
+        let (first, last) = (pts.first()?, pts.last()?);
+        let at = |h: &[f64; 4]| Vec3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+        let e = (at(last) - at(first)).cross(a);
+        let m = a.cross(e);
+        let scale = a.length() * e.length() * (1.0 + gamma(4));
+        if scale.is_nan() || scale <= 0.0 || !scale.is_finite() {
+            return None;
+        }
+        // `m` and `scale` by a common power of two putting `m`'s largest part in `[1/4,
+        // 1/2)`, exactly or not at all: `pairs_along` reads at most one, `|m|` now under it
+        let big = m.x.abs().max(m.y.abs()).max(m.z.abs());
+        if !big.is_normal() {
+            return None;
+        }
+        let biased = i64::try_from((big.to_bits() >> 52) & 0x7ff).ok()?;
+        let shift = 1023 - 2 - biased;
+        let by = |x: f64| {
+            let y = scx_num::rational::scale_by_pow2(x, shift);
+            (scx_num::rational::scale_by_pow2(y, -shift) == x).then_some(y)
+        };
+        let (m, scale) = (Vec3::new(by(m.x)?, by(m.y)?, by(m.z)?), by(scale)?);
+        let sine = (pairs_along(pts, rad, m)? - gamma(6) * scale) / scale * (1.0 - gamma(4));
+        (sine > 0.0).then_some(sine)
+    };
+    pieces_read(ctrl, &read).map_or(0.0, |reads| reads.into_iter().fold(1.0, f64::min))
+}
+
+/// A span's homogeneous control points.
+type Hull = Vec<[f64; 4]>;
+
+/// A read of a span's piece: its points, and the radius within which each coordinate lies
+/// of its exact value.
+type PieceRead<'a> = &'a dyn Fn(&[[f64; 4]], f64) -> Option<f64>;
+
+/// The most halvings [`pieces_read`] takes a span to: 256 pieces.
+const HALVINGS: u32 = 8;
+
+/// `read` of each piece of the span `ctrl` (taken to `[1, 2)` by [`to_unit_binade`]), the
+/// span itself where `read` resolves it, else its halves in turn, at most [`HALVINGS`]
+/// deep; `None` where a piece at that depth is not resolved. `read` takes a piece's points
+/// and the radius within which each coordinate lies of its exact value.
+fn pieces_read(ctrl: &[[f64; 4]], read: PieceRead<'_>) -> Option<Vec<f64>> {
+    let ctrl = to_unit_binade(ctrl)?;
+    let mut reads = Vec::new();
+    let mut todo = vec![(ctrl, 0.0_f64, 0_u32)];
+    while let Some((pts, rad, depth)) = todo.pop() {
+        if let Some(r) = read(&pts, rad) {
+            reads.push(r);
+            continue;
+        }
+        if depth >= HALVINGS {
+            return None;
+        }
+        let (left, right, rad) = span_halves(&pts, rad)?;
+        todo.push((right, rad, depth + 1));
+        todo.push((left, rad, depth + 1));
+    }
+    Some(reads)
+}
+
+/// The halves of the span `pts` at `1/2` (de Casteljau), and the radius within which their
+/// coordinates lie of their exact values: each step a half sum, its sum rounded within
+/// `u` of its value (at most twice the largest), its half exact but below the normal range,
+/// so each of the `n` steps adds at most `gamma(2)` of the largest and a least normal.
+fn span_halves(pts: &[[f64; 4]], rad: f64) -> Option<(Hull, Hull, f64)> {
+    let top = pts.iter().flatten().fold(0.0_f64, |m, &x| m.max(x.abs()));
+    let mut row = pts.to_vec();
+    let mut left = vec![*row.first()?];
+    let mut right = vec![*row.last()?];
+    let mut grown = rad;
+    while row.len() > 1 {
+        row = row
+            .windows(2)
+            .map(|w| {
+                let mut mid = [f64::NAN; 4];
+                if let [p, q] = w {
+                    for ((m, a), b) in mid.iter_mut().zip(p).zip(q) {
+                        *m = (a + b) * 0.5;
+                    }
+                }
+                mid
+            })
+            .collect();
+        left.push(*row.first()?);
+        right.push(*row.last()?);
+        grown += gamma(2) * top + f64::MIN_POSITIVE;
+    }
+    right.reverse();
+    Some((left, right, grown))
+}
+
+/// A lower bound on `t . d` over the span of homogeneous points `ctrl` (taken to `[1, 2)`,
+/// each coordinate within `rad` of its exact value), or `None` where it is not shown
+/// positive. With `B_i` the Bernstein basis the derivative's numerator is a positive
+/// combination of `v_ij = w_i (w X)_j - w_j (w X)_i`, `i < j` (`sum B_i B_j (j - i) w_i w_j
+/// (b_j - b_i) / (u (1 - u))`), so where every `v_ij . d / |v_ij|` is at least `m > 0`, so
+/// is `t . d` (the triangle inequality). Each `v_ij` is enclosed before it is normalised
+/// (t2 zzIC: two points 1e12 out whose quotients round together lose a difference of
+/// 2.5e-5): each component within `gamma(4)` of its two products, a least normal and the
+/// radius's reach, its dot with `d` taken at its least and its length at its most, read
+/// over its largest part so no square leaves the range (t2 zzIM). A `v_ij` proved zero
+/// (exact points, each component's products equal with equal exact residuals) is skipped;
+/// one whose least dot is not positive is not resolved.
+fn pairs_along(ctrl: &[[f64; 4]], rad: f64, d: Vec3) -> Option<f64> {
+    // a product's or a sum's least step below the normal range, and the least product whose
+    // `two_prod` residual is exact (its exponents' sum past the normal range by 53)
+    let (tiny, exact) = (f64::MIN_POSITIVE, f64::from_bits(0x03f0_0000_0000_0000));
+    let d = [d.x, d.y, d.z];
+    let mut low = 1.0_f64;
+    for (i, hi) in ctrl.iter().enumerate() {
+        for hj in ctrl.iter().skip(i + 1) {
+            let (wi, wj) = (hi[3], hj[3]);
+            let (mut dot, mut slack, mut size) = (0.0, 0.0, 0.0);
+            let mut parts = [0.0_f64; 3];
+            let mut zero = rad == 0.0;
+            for (((&xj, &xi), &dk), part) in hj.iter().zip(hi.iter()).zip(d.iter()).zip(&mut parts)
+            {
+                let ((a, ra), (b, rb)) = (
+                    scx_num::eft::two_prod(wi, xj),
+                    scx_num::eft::two_prod(wj, xi),
+                );
+                // equal products with equal exact residuals, or both exactly zero
+                zero &= a == b && ra == rb && (a.abs() >= exact || (xi == 0.0 && xj == 0.0));
+                let v = a - b;
+                // the products' rounding, and the points' radius: `|w x' - w' x| <= rad
+                // (|w| + |x|) + rad^2` for each
+                let near = rad * (wi.abs() + xj.abs() + wj.abs() + xi.abs()) + 2.0 * rad * rad;
+                let e = gamma(4) * (a.abs() + b.abs()) + near * (1.0 + gamma(4)) + tiny;
+                dot += v * dk;
+                slack += e * dk.abs();
+                size += v.abs() * dk.abs();
+                *part = v.abs() + e;
+            }
+            if zero {
+                continue;
+            }
+            // the least dot: less the enclosures' reach along `d` and the sum's own rounding
+            let least = dot - slack * (1.0 + gamma(4)) - gamma(4) * size - 4.0 * tiny;
+            // the most length, its parts over the largest so no square falls out of range
+            let top = parts.iter().fold(0.0_f64, |m, &p| m.max(p));
+            let sum: f64 = parts.iter().map(|&p| (p / top) * (p / top)).sum();
+            let most = top * sum.sqrt() * (1.0 + gamma(10));
+            if least.is_nan() || least <= 0.0 || most.is_nan() || most <= 0.0 {
+                return None;
+            }
+            low = low.min(least / most * (1.0 - gamma(2)));
+        }
+    }
+    Some(low)
+}
+
+/// `ctrl` times the common power of two putting its largest magnitude in `[1, 2)`: the same
+/// span (homogeneous points sharing a factor), its products then clear of overflow and its
+/// largest well inside the normal range. `None` where a coordinate is not finite, every one
+/// is zero, or one would lose a bit (falling below the normal range).
+fn to_unit_binade(ctrl: &[[f64; 4]]) -> Option<Vec<[f64; 4]>> {
+    use scx_num::rational::scale_by_pow2;
+    let most = ctrl
+        .iter()
+        .flatten()
+        .try_fold(0.0_f64, |m, &x| x.is_finite().then(|| m.max(x.abs())))?;
+    if most <= 0.0 {
+        return None;
+    }
+    // the largest's exponent by its bits, a subnormal lifted into the normal range first
+    let lift = if most < f64::MIN_POSITIVE { 600 } else { 0 };
+    let biased = i64::try_from((scale_by_pow2(most, lift).to_bits() >> 52) & 0x7ff).ok()?;
+    let shift = lift + 1023 - biased;
+    ctrl.iter()
+        .map(|h| {
+            let s = h.map(|x| scale_by_pow2(x, shift));
+            s.iter()
+                .zip(h)
+                .all(|(&y, &x)| scale_by_pow2(y, -shift) == x)
+                .then_some(s)
+        })
+        .collect()
+}
+
+/// An arc's or a helix's turn read as its evaluator reads it (`space_path`'s `helix_point`
+/// and `helix_tangent`, PF5873 t2 zzJQ): `k` the unit axis, `r0` the start's radial `w - k (k
+/// . w)` (`w` the start from the centre), `kr = k x r0` and `kkr = k x kr`, so the turn's
+/// derivative at `phi` is `cos phi kr + sin phi kkr + rise k`, of length about `h = hypot(|kr|,
+/// rise)`. Off a coordinate axis `r0` keeps a part along `k` of the order of `u |w|`, which
+/// grows with the centre's distance along the axis; the crosses drop it as the evaluator's
+/// do, and `reach` bounds how far `kr` and `kkr` lie from the exact `k^ x w*` and `-r0*`
+/// (and from the evaluator's own reads): each rounding of the normalisation, the
+/// difference, the projection and the two crosses is within `gamma(n) |w|` for a small
+/// `n`, taken generously as `gamma(64) |w|`; the rise's along `k` within `gamma(16) |rise|`.
+#[derive(Clone, Copy)]
+struct Turn {
+    k: Vec3,
+    kr: Vec3,
+    kkr: Vec3,
+    rho: f64,
+    h: f64,
+    rise: f64,
+    reach: f64,
+}
+
+impl Turn {
+    /// The turn about `axis` through `centre` from `a`, rising `rise` a radian; `None` where
+    /// the axis or the radius is none or a value is not finite.
+    fn of(a: Point3, centre: Point3, axis: Vec3, rise: f64) -> Option<Self> {
+        let k = axis.normalized()?.as_vec();
+        let w = a - centre;
+        let r0 = w - k * k.dot(w);
+        let kr = k.cross(r0);
+        let kkr = k.cross(kr);
+        let rho = kr.length();
+        let h = fmath::hypot(rho, rise);
+        let reach = gamma(64) * w.length();
+        let finite = rho.is_finite() && h.is_finite() && reach.is_finite();
+        (finite && rho > 0.0).then_some(Self {
+            k,
+            kr,
+            kkr,
+            rho,
+            h,
+            rise,
+            reach,
+        })
+    }
+
+    /// The rise's reach, `gamma(16) |rise|`.
+    fn rise_reach(&self) -> f64 {
+        gamma(16) * self.rise.abs()
+    }
+
+    /// How far `h` lies from the exact `hypot(rho*, rise)`: `|kr|`'s reach and the length's
+    /// and `hypot`'s own rounding.
+    fn h_reach(&self) -> f64 {
+        self.reach + gamma(4) * self.h
+    }
+
+    /// How far a read `N . d / h`, `N = c kr + s kkr + rise k` (`c^2 + s^2 = 1`), lies from
+    /// the exact unit tangent's `t* . d = N* . d / h*`: with the numerator's reach `E =
+    /// (sqrt 2 reach + rise_reach) |d|` and `e = h_reach` (`|h - h*| <= e < h`), the
+    /// difference `|N . d / h - N* . d / h*| <= (E + (|N . d| / h) e) / (h - e)`, a
+    /// quotient of lengths, the same at every scale (t2 zzKF). `reach` holds both the coefficients' rounding here and the
+    /// evaluator's own (its `r0` the same, its crosses and normalisation within the same
+    /// `gamma(n) |w|`), so the bound holds for the exact turn and for the turn as evaluated;
+    /// the read's own `sin_cos` and sums are within the `gamma(8)` [`least_along`] takes off.
+    /// Infinite where `h_reach` is not under `h`.
+    fn slack(&self, d: Vec3) -> f64 {
+        let (h, eh) = (self.h, self.h_reach());
+        let under = h - eh;
+        if under.is_nan() || under <= 0.0 {
+            return f64::INFINITY;
+        }
+        let dl = d.length() * (1.0 + gamma(3));
+        let size = self.kr.dot(d).abs() + self.kkr.dot(d).abs() + (self.rise * self.k.dot(d)).abs();
+        let num = (core::f64::consts::SQRT_2 * self.reach + self.rise_reach()) * dl + size / h * eh;
+        num / under * (1.0 + gamma(8))
+    }
+
+    /// Bounds on the exact radius `rho*`: `|kr|` less and more its reach and rounding.
+    fn rho_range(&self) -> (f64, f64) {
+        let e = self.reach + gamma(3) * self.rho;
+        (self.rho - e, self.rho + e)
+    }
+
+    /// A bound on the curvature `rho / (rho^2 + rise^2)` over `rho_range` (its greatest at
+    /// `rho = |rise|`, falling either side): infinite where the range reaches zero.
+    fn most_curvature(&self) -> f64 {
+        let (lo, hi) = self.rho_range();
+        if lo.is_nan() || lo <= 0.0 {
+            return f64::INFINITY;
+        }
+        let c = self.rise.abs();
+        let at = |r: f64| r / (r * r + c * c);
+        let most = if lo <= c && c <= hi {
+            0.5 / c
+        } else {
+            at(lo).max(at(hi))
+        };
+        most * (1.0 + gamma(8))
+    }
+}
+
+/// A lower bound on `t . d` over the path `segs`, `t` its unit tangent and `d` a unit
+/// vector (PF5873: the least `t . t0` [`scx_make::law_lean`] holds a tilted parallel
+/// profile's walls to). A line's is its own; an arc's is the sinusoid `(A cos phi - B sin
+/// phi) / rho` in its angle `phi` (a helix's the same over `hypot(rho, rise)`, plus its
+/// rise's constant part), read at its ends and its turning points inside (at
+/// most three under a whole turn; a whole turn or more reaches its least); a span's
+/// tangent is a positive combination of its control points' differences, read as
+/// [`span_least_along`] reads them. An arc's or a helix's coefficients are read off the
+/// evaluator's own crosses, less the reach of their rounding ([`Turn::slack`], t2 zzJQ: a
+/// centre far along a tilted axis); each line's and arc's read less its own rounding,
+/// `gamma(8)`.
+///
+/// # Errors
+///
+/// [`PathSweepCause::Station`] for an arc with no axis or radius, or an angle not a number.
+fn least_along(segs: &[PathSeg], d: Vec3) -> Result<f64, PathSweepCause> {
+    let mut least = 1.0_f64;
+    for seg in segs {
+        let here = match *seg {
+            PathSeg::Line { a, b } => {
+                let t = (b - a).normalized().ok_or(PathSweepCause::Station)?;
+                t.as_vec().dot(d)
+            }
+            PathSeg::Arc {
+                a,
+                centre,
+                axis,
+                angle,
+            }
+            | PathSeg::Helix {
+                a,
+                centre,
+                axis,
+                angle,
+                ..
+            } => {
+                let rise = match *seg {
+                    PathSeg::Helix { rise, .. } => rise,
+                    _ => 0.0,
+                };
+                let turn = Turn::of(a, centre, axis, rise).ok_or(PathSweepCause::Station)?;
+                if !angle.is_finite() {
+                    return Err(PathSweepCause::Station);
+                }
+                // `t(phi) = sign(angle) (cos phi (k x r0) + sin phi (k x (k x r0)) + rise k) /
+                // h` (an arc's rise none): a sinusoid and a constant, read off the evaluator's
+                // own crosses, less the reach of every rounding (`Turn::slack`)
+                let Turn { k, kr, kkr, h, .. } = turn;
+                let s = if angle < 0.0 { -1.0 } else { 1.0 };
+                let (ca, cb) = (s * kr.dot(d) / h, -s * kkr.dot(d) / h);
+                let lift = s * rise * k.dot(d) / h;
+                let slack = turn.slack(d);
+                let f = |phi: f64| {
+                    let (sp, cp) = fmath::sin_cos(phi);
+                    ca * cp - cb * sp + lift
+                };
+                let (lo, hi) = (angle.min(0.0), angle.max(0.0));
+                if hi - lo >= TAU {
+                    // a whole turn reaches the sinusoid's least (t2 zzIM: no walk of a
+                    // huge angle by half turns)
+                    lift - fmath::hypot(ca, cb) * (1.0 + gamma(2)) - slack
+                } else {
+                    let mut most_down = f(lo).min(f(hi));
+                    // the turning points: `tan phi = -cb / ca`, every half turn, from the
+                    // first at or below `lo`: under a whole turn, at most three inside
+                    let first = fmath::atan2(-cb, ca);
+                    let mut phi = first - PI * ((first - lo) / PI).floor();
+                    for _ in 0..4 {
+                        if phi > hi {
+                            break;
+                        }
+                        if phi >= lo {
+                            most_down = most_down.min(f(phi));
+                        }
+                        phi += PI;
+                    }
+                    most_down - slack
+                }
+            }
+            PathSeg::Bezier(ref b) => span_least_along(b.ctrl(), d),
+        };
+        if here.is_nan() {
+            return Err(PathSweepCause::Station);
+        }
+        least = least.min(here - gamma(8));
+    }
+    Ok(least.max(-1.0))
+}
+
 /// A free-form path's segments with their lengths, its corners, and whether it ends where it
 /// starts.
 struct Walk<'a> {
@@ -1345,13 +1765,20 @@ impl<'a> Walk<'a> {
     /// How far a profile tilted from the path's start leans under a twist or an end scale
     /// (PF3565), decided from the laws before any station; `1` where the laws do not carry
     /// it tilted (square to the start within [`G1_TANGENTS`], facing either way, as
-    /// `scx_make::placement_at` reads it; parallel; no twist or scale; a plane holding the
-    /// start's tangent, off the start or twisted through corners, refused `Placement` by
-    /// [`Walk::stations`]).
+    /// `scx_make::placement_at` reads it; no twist or scale; a plane holding the start's
+    /// tangent, off the start or, but for a parallel profile, twisted through corners,
+    /// refused `Placement` by [`Walk::stations`]).
+    ///
+    /// A profile within those cutoffs that leans at all under the laws
+    /// ([`scx_make::leans_under_laws`]) is held to the same fold bound and leans by `1` (t2
+    /// zzIM: a small height does not bound its height times the scale's rate over its
+    /// least).
     ///
     /// The lean itself, and the fold bound it holds, are [`scx_make::law_lean`]'s (PF5849:
     /// one bound for the skin and the exact walls). For a plain profile the factor is `1 /
-    /// c`, [`Walk::lean`]'s.
+    /// c`, [`Walk::lean`]'s. A tilted parallel profile, twisted and sized about the start
+    /// tangent too (PF5873), is held to the bound with the least `t . t0` over the path
+    /// ([`least_along`]) and leans by `1`: its sections turn about no arc's axis.
     ///
     /// # Errors
     ///
@@ -1365,74 +1792,151 @@ impl<'a> Walk<'a> {
         (r, offset, zone): (f64, f64, f64),
     ) -> Result<f64, PathSweepCause> {
         let (n, t) = (plane.z().as_vec(), t0.as_vec());
+        let parallel = matches!(shape.orientation, scx_make::Orientation::Parallel { .. });
+        let tilted = scx_make::tilted_by_laws(n, t, shape, (r, zone));
+        // every lean the laws act on is held to the fold bound, within the cutoffs too (t2
+        // zzIM); only a tilted one leans by it
         if !(offset <= zone
-            && scx_make::tilted_by_laws(n, t, shape)
-            && !self.twists_through_corners(shape))
+            && scx_make::leans_under_laws(n, t, shape)
+            && (parallel || !tilted || !self.twists_through_corners(shape)))
         {
             return Ok(1.0);
         }
-        let spin = self.spin(shape)?;
-        Ok(scx_make::law_lean(n, t, shape, r, self.total, spin)?)
+        if parallel {
+            let facing = if n.dot(t) < 0.0 { -n } else { n };
+            let (along, across) = (least_along(self.segs, t)?, least_along(self.segs, facing)?);
+            scx_make::law_lean(n, t, shape, r, self.total, (0.0, along, across))?;
+            return Ok(1.0);
+        }
+        if !tilted && self.kept_upright_along_spans(shape) {
+            // held once the spans' curvature is proved ([`Walk::held_upright`])
+            return Ok(1.0);
+        }
+        let spin = self.spin(shape, None)?;
+        let lean = scx_make::law_lean(n, t, shape, r, self.total, (spin, 1.0, 1.0))?;
+        Ok(if tilted { lean } else { 1.0 })
+    }
+
+    /// Whether `shape` keeps a direction upright along a path with a free-form span: its
+    /// spin there is bounded only from the spans' proved curvature ([`Walk::held_upright`]).
+    fn kept_upright_along_spans(&self, shape: &Shape) -> bool {
+        matches!(shape.orientation, scx_make::Orientation::Direction { .. })
+            && self.segs.iter().any(|s| matches!(s, PathSeg::Bezier(_)))
+    }
+
+    /// The fold bound ([`scx_make::law_lean`]) for a profile kept upright along a path with
+    /// a free-form span that leans under the laws within [`scx_make::tilted_by_laws`]'
+    /// cutoffs (PF5873 round 3b: such a profile built before the bound took every lean, and
+    /// must not be refused for want of a bound): its spin read with each piece's proved
+    /// greatest curvature `kappas` (module `bend`) and each span's least sine to the direction ([`span_least_sine`]). A
+    /// tilted one stays refused at the start, as before (PF5849, t2 zzHE).
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Law`] [`scx_make::LawFault::Crossing`] as [`scx_make::law_lean`].
+    fn held_upright(
+        &self,
+        plane: &Frame,
+        t0: UnitVec3,
+        shape: &Shape,
+        (r, offset, zone): (f64, f64, f64),
+        kappas: &[f64],
+    ) -> Result<(), PathSweepCause> {
+        let (n, t) = (plane.z().as_vec(), t0.as_vec());
+        if !(offset <= zone
+            && self.kept_upright_along_spans(shape)
+            && scx_make::leans_under_laws(n, t, shape)
+            && !scx_make::tilted_by_laws(n, t, shape, (r, zone)))
+        {
+            return Ok(());
+        }
+        let spin = self.spin(shape, Some(kappas))?;
+        scx_make::law_lean(n, t, shape, r, self.total, (spin, 1.0, 1.0))?;
+        Ok(())
     }
 
     /// How fast `shape`'s frame spins about the tangent past the rotation-minimising one
     /// ([`scx_make::frame_spin`], charged in [`scx_make::law_lean`]): none but for a
     /// direction `a` kept upright, bounded by the largest `|a . T|` (a line's own, an arc's
-    /// the part of `a` in its plane, which its tangent may reach, a helix's its rising tangent's
-    /// reach) and the largest curvature (an arc's `1 / rho`, a helix's `r / (r^2 + c^2)`). A free-form span's spin is not bounded here: a tilted profile
-    /// kept upright along one is refused `LawFault::Crossing` at the start (PF5849, t2 zzHE).
-    fn spin(&self, shape: &Shape) -> Result<f64, PathSweepCause> {
+    /// the part of `a` in its plane, which its tangent may reach, a helix's its rising
+    /// tangent's reach) and the largest curvature (an arc's `1 / rho`, a helix's `r / (r^2 +
+    /// c^2)`). A free-form span's is bounded only given each piece's proved greatest
+    /// curvature `kappas` (module `bend`) over its least sine to `a` ([`span_least_sine`]);
+    /// without them a profile kept upright along one is refused `LawFault::Crossing` at the
+    /// start (PF5849, t2 zzHE).
+    fn spin(&self, shape: &Shape, kappas: Option<&[f64]>) -> Result<f64, PathSweepCause> {
         let scx_make::Orientation::Direction { along, .. } = shape.orientation else {
             return Ok(0.0);
         };
         let a = along.as_vec();
-        let (mut most, mut kappa) = (0.0_f64, 0.0_f64);
-        for seg in self.segs {
+        let (mut most, mut kappa, mut spans) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (i, seg) in self.segs.iter().enumerate() {
             match *seg {
                 PathSeg::Line { a: from, b: to } => {
                     let t = (to - from).normalized().ok_or(PathSweepCause::Station)?;
                     most = most.max(a.dot(*t).abs());
                 }
+                // an arc's or a helix's tangent (rho u + c k) / hypot(rho, c), u any unit
+                // square to k (an arc's c none): its largest `|a . T|` and its curvature rho /
+                // (rho^2 + c^2), each over the radius's and the axis's reach (`Turn`, t2 zzJQ)
                 PathSeg::Arc {
                     a: start,
                     centre,
                     axis,
                     ..
-                } => {
-                    let k = axis.normalized().ok_or(PathSweepCause::Station)?.as_vec();
-                    let d = start - centre;
-                    let rho = (d - k * k.dot(d)).length();
-                    most = most.max((a - k * k.dot(a)).length());
-                    kappa = kappa.max(1.0 / rho);
                 }
-                // a helix's tangent (r u + c k) / hypot(r, c), u any unit square to k: its
-                // largest `|a . T|` and its curvature r / (r^2 + c^2)
-                PathSeg::Helix {
+                | PathSeg::Helix {
                     a: start,
                     centre,
                     axis,
-                    rise,
                     ..
                 } => {
-                    let k = axis.normalized().ok_or(PathSweepCause::Station)?.as_vec();
-                    let d = start - centre;
-                    let rho = (d - k * k.dot(d)).length();
-                    let h = fmath::hypot(rho, rise);
-                    let across = (a - k * k.dot(a)).length();
-                    most = most.max(((rho * across + (rise * k.dot(a)).abs()) / h).min(1.0));
-                    kappa = kappa.max(rho / (h * h));
+                    let rise = match *seg {
+                        PathSeg::Helix { rise, .. } => rise,
+                        _ => 0.0,
+                    };
+                    let turn =
+                        Turn::of(start, centre, axis, rise).ok_or(PathSweepCause::Station)?;
+                    let k = turn.k;
+                    // `a`'s part square to `k`, its rounding and `k`'s within `gamma(16)`
+                    let across = (a - k * k.dot(a)).length() * (1.0 + gamma(4)) + gamma(16);
+                    let (_, rho_hi) = turn.rho_range();
+                    let under = turn.h - turn.h_reach();
+                    let reach = if rise == 0.0 {
+                        across
+                    } else if under > 0.0 {
+                        (rho_hi * across + (rise * k.dot(a)).abs() + turn.rise_reach()) / under
+                            * (1.0 + gamma(8))
+                    } else {
+                        1.0
+                    };
+                    most = most.max(reach.min(1.0));
+                    kappa = kappa.max(turn.most_curvature());
                 }
-                PathSeg::Bezier(_) => {
-                    return Err(
-                        MakeError::Refused(Refusal::Law(scx_make::LawFault::Crossing {
-                            stop: Stop::At(0.0),
-                        }))
-                        .into(),
-                    );
+                PathSeg::Bezier(ref b) => {
+                    let Some(&k) = kappas.and_then(|k| k.get(i)) else {
+                        return Err(MakeError::Refused(Refusal::Law(
+                            scx_make::LawFault::Crossing {
+                                stop: Stop::At(0.0),
+                            },
+                        ))
+                        .into());
+                    };
+                    // the span's own spin, `|a . T| kappa / beta <= kappa / beta`, `beta`
+                    // the sine read directly (t2 zzIX): none where its curvature is none
+                    let sine = span_least_sine(b.ctrl(), a);
+                    let spin = if k == 0.0 {
+                        0.0
+                    } else if sine > 0.0 {
+                        k / sine * (1.0 + gamma(2))
+                    } else {
+                        f64::INFINITY
+                    };
+                    spans = spans.max(spin);
                 }
             }
         }
-        Ok(scx_make::frame_spin(most, kappa))
+        Ok(scx_make::frame_spin(most, kappa).max(spans))
     }
 
     /// A tilted profile twisted through a corner stays refused `Placement` (PF3672, PF3708):
