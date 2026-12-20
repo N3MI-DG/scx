@@ -1033,6 +1033,19 @@ fn analytic(
         if !alone && !whole {
             across.retain(|g| !members.contains(g));
             let stays = across.iter().find(|g| !asked.contains_key(g));
+            // The common support can itself turn. Require the same
+            // plane on a rail of every member, not just at an end.
+            let mut common: BTreeSet<_> = across
+                .iter()
+                .copied()
+                .filter(|g| {
+                    asked.contains_key(g)
+                        && body
+                            .face(*g)
+                            .is_some_and(|h| matches!(h.surface(), Surface::Plane(_)))
+                })
+                .collect();
+            let mut needs_common = false;
             // Each of the chain's rounds lies on an asked face; under a turn also on the one
             // that stays, which the others lean against. The rounds end on two faces, or on none
             // in a ring: a further one is a hole's or a pocket's in the rounds, which the heal
@@ -1065,13 +1078,14 @@ fn analytic(
                 // again on the turned body, as the body turned first and rounded after (row
                 // `PF736`).
                 let between_turned = !own.is_empty() && own.iter().all(|n| asked.contains_key(n));
-                if moves == Moves::Turned
-                    && !stays.is_some_and(|s| near.contains(s))
-                    && !between_turned
-                {
-                    return Err(unsupported(f, BlendWhy::Chain));
+                if moves == Moves::Turned {
+                    common.retain(|s| own.contains(s));
+                    needs_common |= !stays.is_some_and(|s| near.contains(s)) && !between_turned;
                 }
                 ring &= near.iter().filter(|n| members.contains(n)).count() > 1;
+            }
+            if needs_common && common.is_empty() {
+                return Err(unsupported(f, BlendWhy::Chain));
             }
             ends.retain(|n| !sides.contains(n) && !members.contains(n));
             let cut = |n: &FaceId| {
@@ -1444,6 +1458,25 @@ fn follow<K>(
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
+    let mark = cx.scratch.owed_mark();
+    let gone: Vec<_> = carried.iter().map(|c| c.face).collect();
+    let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
+    let mut done = rebuild(body, carried, removed.kind(), cx, step)?;
+    done.settle(cx.scratch, mark);
+    Ok(done)
+}
+
+mod turn;
+pub(crate) use turn::{Turn, prepare_turn};
+
+fn rebuild<K>(
+    body: &Brep,
+    carried: &[Carried],
+    removed: Done<K>,
+    cx: &mut Cx<'_>,
+    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
+) -> Result<Done<K>, OffsetError> {
+    let mut budget = cx.budget();
     let gone: Vec<FaceId> = carried.iter().map(|c| c.face).collect();
     // sampled: a NURBS round is carried only as read at samples ([`sampled`]): its ribs
     // between them are not shown to be the round put back (Owed::FilletRibs; the pin's
@@ -1455,13 +1488,11 @@ fn follow<K>(
             Some(Surface::Nurbs(_))
         )
     };
-    let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
-    let removed: Done<K> = removed.kind();
     let Done {
         body: mut moved,
         mut changes,
         mut report,
-    } = match step(&removed.body, cx)? {
+    } = match cx.metered(&mut budget, |cx| step(&removed.body, cx))? {
         None => removed,
         Some(done) => removed.then(done),
     };
@@ -1617,7 +1648,7 @@ fn follow<K>(
         });
     }
     let mut out = if blend_asks.is_empty() {
-        gate(&moved, cx)?;
+        cx.metered(&mut budget, |cx| gate(&moved, cx))?;
         Done::new(moved, changes, report)
     } else {
         // the reblend rolls past a face's far edge, as the pin's session nobody asks to keep
@@ -1626,8 +1657,14 @@ fn follow<K>(
             edge_overflow: scx_blend::EdgeOverflow::RollPast,
             ..scx_blend::BlendOptions::default()
         };
-        let made =
-            scx_blend::blend_with(&moved, &blend_asks, &opts, cx).map_err(OffsetError::Reblend)?;
+        let made = crate::direct::stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_blend::blend_with(&moved, &blend_asks, &opts, cx).map_err(OffsetError::Reblend)
+            },
+            |m| Some(&m.done.report),
+        )?;
         for m in &made.made {
             if asks_sampled.get(m.ask()) == Some(&true) {
                 cx.scratch
@@ -1635,7 +1672,7 @@ fn follow<K>(
             }
         }
         let done = made.done;
-        gate(&done.body, cx)?;
+        cx.metered(&mut budget, |cx| gate(&done.body, cx))?;
         let new: Vec<FaceId> = done.changes.faces.created.iter().map(|(f, _)| *f).collect();
         let mut out = Done::new(moved, changes, report).then(done.kind());
         restore(body, carried, &new, &mut out);
@@ -1805,11 +1842,32 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K
             .uses()
             .flat_map(|u| across(final_body, u.edge().id(), f))
             .collect();
-        let found = carried.iter().find(|c| {
+        // A mitred round can also end on the support of its neighbour.
+        // When both pairs match, prefer the pair meeting along the rails:
+        // a circular end on a plane is not a cylinder's line of contact.
+        let mut candidates = carried.iter().filter(|c| {
             c.supports
                 .iter()
                 .all(|&s| now(s).iter().any(|g| beside.contains(g)))
         });
+        let first = candidates.next();
+        let found = if candidates.next().is_some() {
+            let rails: BTreeSet<_> = face
+                .uses()
+                .filter(|u| rules(face.surface(), u.edge().shape()))
+                .flat_map(|u| across(final_body, u.edge().id(), f))
+                .collect();
+            carried
+                .iter()
+                .find(|c| {
+                    c.supports
+                        .iter()
+                        .all(|&s| now(s).iter().any(|g| rails.contains(g)))
+                })
+                .or(first)
+        } else {
+            first
+        };
         if let Some(c) = found {
             faces.push((f, c));
         }
@@ -1857,6 +1915,15 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K
             *origins = scx_brep::Origins::new(vec![Origin::Face(c.face)]);
         }
     }
+    // A reblend may first have been recorded as a piece of a
+    // trimmed support. Its new origin supersedes that split too,
+    // otherwise selecting the support also selects its own round.
+    changes.faces.split.retain_mut(|split| {
+        split
+            .pieces
+            .retain(|id| !faces.iter().any(|(f, c)| f == id && c.face != split.from));
+        split.pieces.len() >= 2
+    });
     for (e, origins) in &mut changes.edges.created {
         if let Some((_, olds)) = edges.iter().find(|(x, _)| x == e) {
             *origins = scx_brep::Origins::new(olds.iter().map(|&o| Origin::Edge(o)).collect());

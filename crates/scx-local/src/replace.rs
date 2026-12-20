@@ -643,7 +643,15 @@ fn replace_judged(
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let carry = if given.is_empty() {
-        lone_sheet_carry(body, with)
+        // Preserve the parameter interval of a moved seam. Rebuilding
+        // a unit ruling would lose the ends of the old trimmed line.
+        lone_sheet_carry(body, with).or_else(|| {
+            if matches!(finish, Finish::Oriented) && images.is_empty() {
+                translated_seam(body, with)
+            } else {
+                None
+            }
+        })
     } else {
         None
     };
@@ -661,6 +669,34 @@ fn replace_judged(
         definitions,
     };
     replace_open(body, with, known, cx)
+}
+
+/// A rigid image of a single cylindrical wall, including the two
+/// uses of its seam. Leave a change of radius or chart to replacement.
+fn translated_seam(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Carry> {
+    let [(id, Surface::Cylinder(new))] = with else {
+        return None;
+    };
+    let f = body.face(*id)?;
+    let Surface::Cylinder(old) = f.surface() else {
+        return None;
+    };
+    let delta = new.frame().origin() - old.frame().origin();
+    if old.radius() != new.radius()
+        || old.sense() != new.sense()
+        || old.frame().x() != new.frame().x()
+        || old.frame().z() != new.frame().z()
+        || delta.cross(old.frame().z().as_vec()).length() <= body.resolution().zone().mm()
+        || !f
+            .uses()
+            .any(|u| u.edge().fins().filter(|v| v.face == *id).count() == 2)
+    {
+        return None;
+    }
+    Some(Carry {
+        map: Affine::translation(delta),
+        faces: BTreeSet::from([*id]),
+    })
 }
 
 /// The carry of a lone sheet face given a plane parallel to its own, the same way round:
