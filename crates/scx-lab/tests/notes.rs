@@ -426,6 +426,54 @@ fn a_case_reads_its_parameters() {
     assert!(bad.error.is_some());
 }
 
+/// A point gaining a parameter (the case's new one) has not moved; a value changed has. A
+/// commit goes under the group most of its files are in. A backfilled release names its rows
+/// with today's status, never "closed" or "opened" as if then.
+#[test]
+fn moves_groups_and_backfilled_rows() {
+    let base = || {
+        point(
+            "a",
+            "2.0",
+            "match",
+            outcome(true, 8.0, 6, None),
+            outcome(true, 8.0, 6, None),
+        )
+    };
+    let old = snap(1, vec![case(vec![base()])], &[("PF7", "open")]);
+    let mut grown = base();
+    grown.values.insert("extra".into(), "on".into());
+    let mut shifted = base();
+    shifted.name = "b".into();
+    let mut old2 = old.clone();
+    old2.cases[0].points.push({
+        let mut b = base();
+        b.name = "b".into();
+        b
+    });
+    shifted.values.insert("w".into(), "3.0".into());
+    let mut new = snap(
+        2,
+        vec![case(vec![grown, shifted])],
+        &[("PF7", "open"), ("PF8", "done")],
+    );
+    new.rows_checked = Some("2026-12-21 at backfill".into());
+    let log = parse_log(
+        "commit 1111111\tscx-lab: names (PF8)\ncrates/scx-lab/src/case.rs\ncrates/scx-lab/src/script.rs\ncrates/scx-lab-view/src/app.rs\n",
+    );
+    let e = entry(Some(&old2), &new, &log);
+    assert_eq!(
+        e.cases,
+        vec!["cube_cut: test point b moved: w 2.0 -> 3.0".to_string()]
+    );
+    assert_eq!(e.changes.len(), 1);
+    assert_eq!(e.changes[0].0, "The lab (scripts, runs and checks)");
+    assert_eq!(
+        e.rows,
+        vec!["named [PF8] (done): a row (status as of 2026-12-21 at backfill)".to_string()]
+    );
+}
+
 #[test]
 fn rows_and_the_page() {
     assert_eq!(

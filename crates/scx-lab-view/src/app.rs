@@ -1199,20 +1199,20 @@ impl App {
         ui.separator();
     }
 
-    /// The release notes' page (lab-notes-1): beside the page in the browser; natively, on the
-    /// server connected to (none when not connected).
+    /// The release notes' page, beside the page in the browser.
+    #[cfg(target_arch = "wasm32")]
+    #[allow(clippy::unused_self, clippy::unnecessary_wraps)] // one signature with the native one
     fn notes_url(&self) -> Option<String> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            Some(NOTES_PAGE.to_string())
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.remote
-                .connected
-                .as_ref()
-                .map(|root| notes_url_on(root))
-        }
+        Some(NOTES_PAGE.to_string())
+    }
+
+    /// The release notes' page natively: on the server connected to (none when not connected).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn notes_url(&self) -> Option<String> {
+        self.remote
+            .connected
+            .as_ref()
+            .map(|root| notes_url_on(root))
     }
 
     fn left(&mut self, ui: &mut egui::Ui) {

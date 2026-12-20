@@ -691,12 +691,7 @@ pub fn entry(old: Option<&Snapshot>, new: &Snapshot, log: &[Commit]) -> Entry {
     for (prefix, title) in GROUPS {
         let lines: Vec<String> = log
             .iter()
-            .filter(|c| {
-                GROUPS
-                    .iter()
-                    .find(|(p, _)| c.files.iter().any(|f| f.starts_with(p)))
-                    .is_some_and(|(p, _)| *p == prefix)
-            })
+            .filter(|c| group_of(c) == Some(prefix))
             .map(|c| format!("{} ({})", c.subject, c.sha))
             .collect();
         if !lines.is_empty() {
@@ -704,6 +699,23 @@ pub fn entry(old: Option<&Snapshot>, new: &Snapshot, log: &[Commit]) -> Entry {
         }
     }
     e
+}
+
+/// A commit's group: the one most of its files are under (the first such on a tie).
+fn group_of(c: &Commit) -> Option<&'static str> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for (prefix, _) in GROUPS {
+        // a file counts under the first group it falls in (cases before the lab)
+        let n = c
+            .files
+            .iter()
+            .filter(|f| GROUPS.iter().find(|(p, _)| f.starts_with(p)).map(|g| g.0) == Some(prefix))
+            .count();
+        if n > 0 && best.is_none_or(|(_, m)| n > m) {
+            best = Some((prefix, n));
+        }
+    }
+    best.map(|(p, _)| p)
 }
 
 fn case_changes(old: Option<&Snapshot>, new: &Snapshot, out: &mut Vec<String>) {
@@ -860,8 +872,11 @@ fn case_diff(b: &CaseSnap, c: &CaseSnap, results: bool, what: &mut Vec<String>) 
                 what.push(s);
             }
             Some(q) => {
-                if q.values != p.values {
-                    what.push(format!("test point {} now at {}", p.name, p.args()));
+                // a parameter added or removed is the case's change, said once above; a
+                // value moved is the point's
+                let moved = value_moves(q, p);
+                if !moved.is_empty() {
+                    what.push(format!("test point {} moved: {}", p.name, moved.join(", ")));
                 }
                 if q.expect != p.expect {
                     let why = match (q.expect.as_str(), p.expect.as_str()) {
@@ -886,6 +901,17 @@ fn case_diff(b: &CaseSnap, c: &CaseSnap, results: bool, what: &mut Vec<String>) 
             what.push(format!("test point {} removed", p.name));
         }
     }
+}
+
+/// The values a test point moved, `k old -> new` each, over the parameters both releases have.
+fn value_moves(old: &PointSnap, new: &PointSnap) -> Vec<String> {
+    new.values
+        .iter()
+        .filter_map(|(k, v)| {
+            let w = old.values.get(k)?;
+            (w != v).then(|| format!("{k} {w} -> {v}"))
+        })
+        .collect()
 }
 
 fn results(old: Option<&Snapshot>, new: &Snapshot, e: &mut Entry) {
@@ -932,7 +958,7 @@ fn results(old: Option<&Snapshot>, new: &Snapshot, e: &mut Entry) {
                         continue;
                     };
                     let at = format!("{} / {}", c.name, p.name);
-                    let moved = if q.values == p.values {
+                    let moved = if value_moves(q, p).is_empty() {
                         ""
                     } else {
                         " (the point itself moved)"
@@ -1025,7 +1051,10 @@ fn rows(old: Option<&Snapshot>, new: &Snapshot, log: &[Commit], out: &mut Vec<St
                 ))
             }
             None if old.is_some_and(|o| !o.rows.is_empty()) || in_log.contains(id) => {
-                let verb = if closed(&r.status) {
+                // a backfilled release knows only today's status: it names the row
+                let verb = if !as_of.is_empty() {
+                    "named"
+                } else if closed(&r.status) {
                     "closed"
                 } else if in_log.contains(id) {
                     "worked on"
