@@ -472,3 +472,32 @@ fn a_closed_shell_with_no_solid_region_is_sewn_into_a_solid() {
     assert_eq!(done.body.regions().filter(|r| r.is_solid()).count(), 1);
     assert!((volume(&done.body) - 6000.0).abs() < 1e-6);
 }
+
+/// #30637 (`a_lifted_cube_lid_sews_only_within_the_requested_tolerance`): the lid lifted 1e-5,
+/// 2e-5 or 5e-5 sews shut (6 faces, 12 edges, 8 vertices, no open edge) only when the asked gap
+/// is wider than the lift; asked 1e-6 or 1e-9 it stays two pieces (6, 16, 12, eight open
+/// edges), the edges' own accuracies never widening what is asked. At a zone of 1e-6, so
+/// every lift is above the zone and under the ratio limit (1e-3).
+#[test]
+fn a_lifted_lid_sews_only_within_the_asked_gap() {
+    let d = doc(1e-6);
+    for lift in [1e-5, 2e-5, 5e-5] {
+        let b = lidded(lift, &d);
+        for gap in [1e-4, 1e-6, 1e-9] {
+            let done = run(&b, gap, OnItemFailure::Skip).unwrap();
+            let joins = lift < gap;
+            let s = &done.body;
+            assert_eq!(
+                counts(s),
+                if joins { (6, 12, 8) } else { (6, 16, 12) },
+                "lift {lift}, gap {gap}"
+            );
+            assert_eq!(
+                open_edges(s).len(),
+                if joins { 0 } else { 8 },
+                "lift {lift}, gap {gap}"
+            );
+            assert_eq!(done.report.skipped.is_empty(), joins, "lift {lift}, gap {gap}");
+        }
+    }
+}

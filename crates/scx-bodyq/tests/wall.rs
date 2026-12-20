@@ -1405,3 +1405,37 @@ fn a_slanted_cut_of_a_wall_unrolls_to_a_cosine() {
         assert!(scx_bodyq::ellipse_on_wall(&cut, o, z, x, y, mm(r), &n).is_none());
     }
 }
+
+/// #35154 (`a_tall_wall_leaning_a_third_of_a_degree_is_drafted_and_its_middle_stays_in_its_middle`):
+/// a wall 1000 tall along x, 2 thick at its foot x = 0: one side z = 2 facing up, the other
+/// through the origin leaning 0.3 degrees, `z = -x tan t` facing down, so 2 + x tan t thick at x.
+/// Over a reach of 1000 that is far from one line, so the pair is drafted by t, its bisector
+/// `z = (2 - x sin t) / (1 + cos t)`: 1 at the foot, -1.618 at the top (a half-degree window
+/// would call the sides parallel and put the middle at z = 1 all along, 2.618 off at the top).
+/// A short wall (reach 1) leaning by the same lateral amount within coincidence still pairs,
+/// 2 thick.
+#[test]
+fn a_tall_wall_leaning_a_third_of_a_degree_is_drafted_and_its_middle_stays_in_its_middle() {
+    let t = 0.3_f64.to_radians();
+    let (st, ct) = fmath::sin_cos(t);
+    let top = plane([0.0, 0.0, 2.0], [0.0, 0.0, 1.0]);
+    let side = plane([0.0, 0.0, 0.0], [-st, 0.0, -ct]);
+    assert_eq!(
+        facing_planes(&top, &side, &near(1000.0)).unwrap(),
+        Facing::Apart(Apart::Tilted)
+    );
+    let d = drafted(drafted_planes(&top, &side, &near(1000.0)).unwrap());
+    assert!((d.draft - t).abs() < 1e-12, "{d:?}");
+    for x in [0.0, 500.0, 1000.0] {
+        let middle = p(x, 0.0, (2.0 - x * st) / (1.0 + ct));
+        assert!(
+            middle.distance_along(d.bisector.point, d.bisector.outward).abs() < 1e-9,
+            "{x}: {d:?}"
+        );
+    }
+    // The coincidence over a reach of 1 mm: a lean under it pairs, the thickness the foot's.
+    let lean = 0.9 * doc().resolution().zone().mm() / 3.0;
+    let short = plane([0.0, 0.0, 0.0], [-lean, 0.0, -(1.0 - lean * lean).sqrt()]);
+    let f = pair(facing_planes(&top, &short, &near(1.0)).unwrap());
+    assert!((f.thickness.mm() - 2.0).abs() < 1e-12, "{f:?}");
+}

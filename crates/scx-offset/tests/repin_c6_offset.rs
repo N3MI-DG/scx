@@ -807,6 +807,36 @@ fn a_chamfered_cylinder_shells_far_from_the_origin() {
     assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
 }
 
+/// #34153 (`issue_34135_shell_thin_chamfer_far_from_origin`): at scale 1000 a wall of 5999.99,
+/// just under the inner chamfer's collapse at 6000, leaves a conical band (6000 - 5999.99) / 2
+/// = 0.005 wide. The band is far above the part's resolution, so it stays: seven faces (outer
+/// side, chamfer and top; the cavity's side, band and top; no bottom, the shell is open there),
+/// at the origin and far from it, with the closed-form volume.
+#[test]
+fn a_chamfered_cylinder_shelled_just_short_of_its_inner_chamfer_keeps_the_band_far_away() {
+    let cases: &[(&str, [f64; 3], f64, &[f64])] = &[
+        ("s=1000 origin", [0.0; 3], 1000.0, &[5999.99]),
+        ("s=1000 far", FAR, 1000.0, &[5999.99]),
+    ];
+    let (wrong, n) = chamfered_cylinder_misses(cases);
+    assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
+    for &(label, base, s, ts) in cases {
+        let (r, h) = (20.0 * s, 30.0 * s);
+        let c = cylinder(base, r, h);
+        let rim = edge_at(&c, [base[0], base[1] + r, base[2] + h]);
+        let top = flat_through(&c, [base[0], base[1], base[2] + h], [0.0, 0.0, 1.0]);
+        let size = Size::Chamfer(Chamfer::Distances {
+            first: mm(3.0 * s),
+            second: mm(4.0 * s),
+            along: top,
+        });
+        let b = blended(&c, vec![rim], size, Section::Chord).unwrap();
+        let bottom = flat_through(&b, base, [0.0, 0.0, 1.0]);
+        let got = shelled(&b, &[bottom], ts[0]).unwrap();
+        assert_eq!(got.faces().count(), 7, "{label}: the 0.005 band stays");
+    }
+}
+
 /// The pin's wall 0.05999 at scale 0.01 far from the origin (and the same at the origin), the
 /// inner chamfer left 5e-6 wide, under the tolerance: the band goes and the cavity's side and
 /// top meet each at its own inset, as the pin builds it (row `PF5724`). Before, scx's offset

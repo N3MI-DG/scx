@@ -139,3 +139,43 @@ impl IntoAccuracy for Length {
         Accuracy::new(self).unwrap()
     }
 }
+
+/// #30631 (`a_point_on_a_cylinders_seam_is_its_own_nearest_from_the_middle`): a cylinder of
+/// radius 10 on Z, its seam on x = 10, y = 0. The nearest point of a point level with the seam
+/// (on it, outside, inside, or a hair round from it), searched from the middle of the face's
+/// parameter box (the far side of the circle), is the circle's point at the query's angle, at
+/// the radius's difference; within the pin's seam snap (1e-5 / 100) where the foot is that
+/// close to the seam.
+#[test]
+fn a_point_on_a_cylinders_seam_is_its_own_nearest_from_the_middle() {
+    let m = cylinder(&Frame::WORLD, mm(10.0), mm(20.0), &doc()).unwrap();
+    let f = face_surface(&m.body, m.faces.wall).unwrap();
+    let d = f.domain();
+    let middle = Point2::new(
+        0.5 * (d.x_min() + d.x_max()),
+        0.5 * (d.y_min() + d.y_max()),
+    );
+    let snap = 1e-5 / 100.0;
+    for (rho, angle, bound) in [
+        (10.0, 0.0, 1e-9),
+        (12.0, 0.0, 1e-9),
+        (5.0, 0.0, 1e-9),
+        (10.0, 1e-10, snap + 1e-9),
+        (10.0, -1e-10, snap + 1e-9),
+        (10.0, 1e-8, snap + 1e-9),
+        (10.0, -1e-8, snap + 1e-9),
+        (10.0, 0.5 * core::f64::consts::PI, 1e-9),
+    ] {
+        let (s, c) = scx_num::fmath::sin_cos(angle);
+        let q = Point3::new(rho * c, rho * s, 10.0);
+        let foot = Point3::new(10.0 * c, 10.0 * s, 10.0);
+        let near = f
+            .closest_point(q, Some(middle), &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert!((near.point - foot).length() <= bound, "{q:?}: {near:?}");
+        assert!(
+            (near.distance.mm() - (rho - 10.0_f64).abs()).abs() <= bound,
+            "{q:?}: {near:?}"
+        );
+    }
+}

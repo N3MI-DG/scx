@@ -51,6 +51,8 @@ scx-tess = { path = "../scx-tess" }
 scx-planar = { path = "../scx-planar" }
 # A read body saves and reads back (rows PF1509, PF1510).
 scx-record = { path = "../scx-record" }
+# A shelled body written and read back (repin-c20, #33292).
+scx-offset = { path = "../scx-offset" }
 # The result relations (research 74 MR1).
 scx-testkit = { path = "../scx-testkit", features = ["relations"] }
 
