@@ -190,7 +190,7 @@ pub(crate) fn angle(a: Vec3, b: Vec3) -> f64 {
 
 /// A box's middle, and an upper bound of the distance from the middle to the box's edge
 /// along any one coordinate.
-fn mid_and_rounding(b: Point3<Ivl>) -> Option<(Point3, f64)> {
+pub(crate) fn mid_and_rounding(b: Point3<Ivl>) -> Option<(Point3, f64)> {
     let mut e = 0.0_f64;
     let mut m = [0.0; 3];
     for (out, c) in m.iter_mut().zip([b.x, b.y, b.z]) {
