@@ -788,23 +788,29 @@ fn kept_net<'n, 'b: 'n>(asked: &'n AskedNets<'b>, f: Face<'b>) -> (Cow<'n, Surfa
 /// The pairs whose boxes meet, and every pair with a face that has no box, each once, the
 /// lower id first, in order.
 pub(crate) fn pairs(body: &Brep) -> Vec<(FaceId, FaceId)> {
+    pairs_at(body, body.faces())
+}
+
+/// Query only the supplied faces, always against the whole body. Box
+/// intersection is symmetric. A face without a box meets every face,
+/// even when none of the other faces is in the query.
+pub(crate) fn pairs_at<'b>(
+    body: &'b Brep,
+    faces: impl Iterator<Item = Face<'b>>,
+) -> Vec<(FaceId, FaceId)> {
     let mut set = BTreeSet::new();
-    let mut unboxed = Vec::new();
-    for a in body.faces() {
-        let Some(bx) = a.bounding_box() else {
-            unboxed.push(a.id());
-            continue;
-        };
-        for b in body.faces_meeting(bx) {
-            let (x, y) = (a.id(), b.id());
+    for a in faces {
+        let x = a.id();
+        let mut add = |b: Face<'_>| {
+            let y = b.id();
             if x != y {
                 set.insert((x.min(y), x.max(y)));
             }
-        }
-    }
-    for (i, &x) in unboxed.iter().enumerate() {
-        for &y in unboxed.iter().skip(i + 1) {
-            set.insert((x.min(y), x.max(y)));
+        };
+        if let Some(bx) = a.bounding_box() {
+            body.faces_meeting(bx).for_each(&mut add);
+        } else {
+            body.faces().for_each(&mut add);
         }
     }
     set.into_iter().collect()
@@ -6419,6 +6425,40 @@ mod tests {
     use scx_testkit::bodies::{Kind, generate};
 
     use super::*;
+
+    #[test]
+    fn local_box_queries_match_filtering_the_whole_set() {
+        for kind in [
+            Kind::Block,
+            Kind::Prism,
+            Kind::Cylinder,
+            Kind::Cone,
+            Kind::Torus,
+        ] {
+            let draft = generate(kind, 0, 3).map(|g| g.draft);
+            let Some((body, _)) = draft.ok().and_then(|d| d.finish(&Document::default()).ok())
+            else {
+                panic!("a {kind:?} is made")
+            };
+            let all = pairs(&body);
+            for f in body.faces() {
+                let one = f.id();
+                let expected: Vec<_> = all
+                    .iter()
+                    .copied()
+                    .filter(|&(a, b)| a == one || b == one)
+                    .collect();
+                assert_eq!(pairs_at(&body, std::iter::once(f)), expected);
+            }
+            let even = |id: FaceId| id.index().is_multiple_of(2);
+            let selected = body.faces().filter(|f| even(f.id()));
+            let expected: Vec<_> = all
+                .into_iter()
+                .filter(|&(a, b)| even(a) || even(b))
+                .collect();
+            assert_eq!(pairs_at(&body, selected), expected);
+        }
+    }
 
     /// Row PF2838: a NURBS face that closes exactly across one axis (a cylinder's whole turn
     /// as a NURBS image, its end rows one row bit for bit) is asked on its periodic cover: the
