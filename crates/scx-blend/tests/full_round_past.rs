@@ -293,3 +293,32 @@ fn unequal_g2_rounds_past_the_full_round_go_one_after_the_other() {
         );
     }
 }
+
+/// The smaller ball rolls onto the larger cylinder just past the last straight strip.
+/// The strip's side on each cap lies within the zone of the small round, but is gone
+/// from the new loop. The two axes are big - small apart, so the small one stands
+/// a little farther than its radius from the old common plane.
+#[test]
+fn the_side_a_roll_consumes_is_no_obstacle_on_the_end_face() {
+    let small = 8.0;
+    for big in [12.001, 12.006] {
+        let first = pair(big, 0.0, Section::Circle).unwrap();
+        let second = pair_on(&first.done.body, 0.0, small, Section::Circle).unwrap();
+        let v = sound_volume(&second);
+        let past = big + small - L;
+        let gap = big - small;
+        let x = L - big + (gap * gap - past * past).sqrt();
+        for (front, back) in [(big, small), (small, big)] {
+            let got = pair(front, back, Section::Circle).unwrap();
+            assert!((sound_volume(&got) - v).abs() < 1e-8);
+            let b = &got.done.body;
+            assert_eq!(b.faces().count(), 7);
+            assert!(b.faces().any(|f| matches!(
+                f.surface(),
+                scx_surface::Surface::Cylinder(c)
+                    if (c.radius().mm() - small).abs() < 1e-10
+                        && (c.frame().origin().x - x).abs() < 1e-10
+            )));
+        }
+    }
+}

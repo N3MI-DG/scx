@@ -11732,7 +11732,8 @@ fn once_routed(
     // the retries the caps took on the way (`Cap::retried`), noted with the pass's result
     retried.extend(caps.iter().flat_map(|c| c.retried.iter().copied()));
     if ends == Ends::Judged
-        && let Some(o) = crate::end_fits::overflow(body, plan, &all, reach, res, budget, cx.stop)?
+        && let Some(o) =
+            crate::end_fits::overflow(body, plan, &rolls, &all, reach, res, budget, cx.stop)?
     {
         return Ok(Pass::Overflows(o));
     }
