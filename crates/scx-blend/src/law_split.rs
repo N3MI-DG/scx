@@ -490,14 +490,15 @@ struct Span {
 }
 
 /// Whether the rails `[r, s]` on one face meet nowhere but within `least` of an apex where
-/// both vanish: every pair of their spans ([`spans`]) has certified boxes apart, or is held
+/// both vanish: every pair of their spans ([`each_span`]) has certified boxes apart, or is held
 /// on the two sides of a plane through an apex ([`sides`]). A pair that is neither is not
 /// read apart, so rails that cross anywhere else are never passed. Each span's box and
 /// derivative are enclosed once.
 ///
 /// The work is charged to the operation's `budget`, the `stop` polled at each charge: a unit
-/// a span enclosed, a unit a plane test, and a unit for each [`BOX_BLOCK`] box comparisons
-/// (the pair walk is the product of the rails' spans).
+/// a span sought and enclosed (the first before the rail is read at all), a unit a plane
+/// test, and a unit at the first of each [`BOX_BLOCK`] box comparisons (the pair walk is the
+/// product of the rails' spans).
 ///
 /// # Errors
 ///
@@ -517,14 +518,13 @@ fn spans_apart(
     };
     let mut read = |x: Rail<'_>| -> Result<Vec<Span>, InsertError> {
         let mut out = Vec::new();
-        for t in spans(x.curve, x.over) {
-            pay(1)?;
+        each_span(x.curve, x.over, &mut || pay(1), &mut |t| {
             out.push(Span {
                 t,
                 point: x.curve.enclose_over(t[0], t[1]),
                 d: x.curve.enclose_jet_over(t[0], t[1]).d[0],
             });
-        }
+        })?;
         Ok(out)
     };
     let (rs, ss) = (read(r)?, read(s)?);
@@ -532,11 +532,10 @@ fn spans_apart(
     let mut boxes = 0;
     for x in &rs {
         for y in &ss {
-            boxes += 1;
-            if boxes == BOX_BLOCK {
+            if boxes == 0 {
                 pay(1)?;
-                boxes = 0;
             }
+            boxes = (boxes + 1) % BOX_BLOCK;
             let (p, q) = (x.point, y.point);
             if off(p.x, q.x) || off(p.y, q.y) || off(p.z, q.z) {
                 continue;
@@ -561,18 +560,37 @@ fn spans_apart(
 /// float comparisons, far under a unit's evaluation.
 const BOX_BLOCK: u32 = 64;
 
-/// A curve's spans over `[t0, t1]`: a NURBS curve's knot spans, any other curve whole.
-fn spans(curve: &Curve, [t0, t1]: [f64; 2]) -> Vec<[f64; 2]> {
-    let mut breaks = vec![t0];
-    if let Curve::Nurbs(n) = curve {
-        breaks.extend(n.knots().iter().copied().filter(|&k| k > t0 && k < t1));
-        breaks.dedup();
+/// Each of a curve's spans over `[t0, t1]` in turn, to `visit` once `pay` has taken its
+/// unit: a NURBS curve's knot spans, any other curve whole. Each span's end is sought by
+/// bisection, the first knot past its start, so a short trim of a long knot vector reads
+/// a few knots a span, none before the first charge, and nothing is gathered ahead.
+///
+/// # Errors
+///
+/// `pay`'s, as soon as it refuses.
+fn each_span<E>(
+    curve: &Curve,
+    [t0, t1]: [f64; 2],
+    pay: &mut impl FnMut() -> Result<(), E>,
+    visit: &mut impl FnMut([f64; 2]),
+) -> Result<(), E> {
+    let mut lo = t0;
+    loop {
+        pay()?;
+        let knots: &[f64] = if let Curve::Nurbs(n) = curve {
+            n.knots()
+        } else {
+            &[]
+        };
+        let next = knots.get(knots.partition_point(|&k| k <= lo)).copied();
+        let hi = next.filter(|&k| k < t1).unwrap_or(t1);
+        visit([lo, hi]);
+        // each span ends past its start, so the walk ends at `t1`
+        if hi.partial_cmp(&t1) != Some(core::cmp::Ordering::Less) {
+            return Ok(());
+        }
+        lo = hi;
     }
-    breaks.push(t1);
-    breaks
-        .windows(2)
-        .filter_map(|w| Some([*w.first()?, *w.last()?]))
-        .collect()
 }
 
 /// Whether a plane through the apex, containing its normal, is proved to hold span `x` of
@@ -959,7 +977,7 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{Apex, Rail, spans_apart};
+    use super::{Apex, Rail, each_span, spans_apart};
     use crate::InsertError;
 
     /// The default resolution's `least`, in mm.
@@ -1072,6 +1090,55 @@ mod tests {
         assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
         let mut enough = Budget::new(all.used());
         assert!(paid(&r, &s, &ap, &mut enough, &Stop::default()).unwrap());
+    }
+
+    /// The rail's spans are sought one at a time, each after its charge (review of row
+    /// PF5982): a set stop or an empty budget reads none; a trim three spans long of a
+    /// 65,536-span knot vector reads three, and the walk of two such trims costs a unit a span
+    /// and one for its box comparisons.
+    #[test]
+    fn spans_are_read_only_as_paid() {
+        let n = 65_536_u32;
+        let knots: Vec<f64> = (1..n).map(|i| f64::from(i) / f64::from(n)).collect();
+        let long = polyline([0.0; 3], [1.0, 0.3, 0.0], &knots);
+        let other = polyline([0.0; 3], [0.3, 1.0, 0.0], &knots);
+        let trim = [0.5, 0.5 + 3.0 / f64::from(n)];
+        let mut seen = Vec::new();
+        let stop = Stop::default();
+        stop.set();
+        let got = each_span(&long, trim, &mut || stop.check(), &mut |t| {
+            seen.push(t);
+        });
+        assert!(got.is_err() && seen.is_empty(), "{seen:?}");
+        let mut none = Budget::new(0);
+        let got = each_span(&long, trim, &mut || none.charge(1), &mut |t| {
+            seen.push(t);
+        });
+        assert!(got.is_err() && seen.is_empty(), "{seen:?}");
+        let mut paid_for = Budget::unlimited();
+        each_span(&long, trim, &mut || paid_for.charge(1), &mut |t| {
+            seen.push(t);
+        })
+        .unwrap();
+        let at = |i: u32| 0.5 + f64::from(i) / f64::from(n);
+        assert_eq!(seen, [[at(0), at(1)], [at(1), at(2)], [at(2), at(3)]]);
+        assert_eq!(paid_for.used(), 3);
+        let rail = |c| Rail {
+            curve: c,
+            over: trim,
+        };
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let ap = Apex::new(Point3::new(0.0, 0.0, 0.0), x, y, None).unwrap();
+        let mut low = Budget::new(7);
+        let apart = spans_apart(
+            [rail(&long), rail(&other)],
+            core::slice::from_ref(&ap),
+            LEAST,
+            &mut low,
+            &Stop::default(),
+        );
+        assert!(apart.unwrap());
+        assert_eq!(low.used(), 7);
     }
 
     /// The control: rails from the apex itself, each leaving near its own edge, are apart
