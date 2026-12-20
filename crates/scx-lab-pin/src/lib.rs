@@ -304,7 +304,8 @@ pub fn compare_case_asked(
         made: report.outcome.rank > 0,
         valid: scx_shown_valid(&report),
     };
-    let pin = side::run_asked(case, asks, clock);
+    // the pin runs as the mode does (PF5984): certified for Prove, "Certify geometry" off for Sample
+    let pin = side::run_asked(case, asks, mode == Mode::Prove, clock);
     let pin_time = pin.timing;
     let pin_side = Made {
         made: pin.outcome.rank > 0,
@@ -482,6 +483,8 @@ fn pin_json(p: &PinRun) -> Json {
             p.area.as_ref().and_then(|a| a.as_ref().err().cloned()),
         )
         .with("surfaces", kinds_json(&p.surfaces))
+        .with("certified", p.certified)
+        .with("unchecked_faces", p.unchecked.clone())
         .with("tolerance", p.tolerance)
         .with("read", read)
         .with("opened", opened)

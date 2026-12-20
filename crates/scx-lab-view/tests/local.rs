@@ -53,6 +53,8 @@ fn a_published_case_is_compared_in_process_with_no_server() {
         assert_eq!(got.standing, expected.standing, "{name}");
         assert_eq!(got.check.as_deref(), Some("feature"), "{name}");
         assert!(got.scene.is_ok(), "{name}: {:?}", got.scene.err());
+        // the in-process pin runs as the mode does (PF5984): Sample, "Certify geometry" off
+        assert_eq!(got.view.certified, Some(false), "{name}");
         // the solidcore view's Full source comes from the in-process route too (PF5920)
         assert!(
             got.view.full.is_ok(),
@@ -90,6 +92,8 @@ fn the_workers_comparison_is_the_viewers_line() {
     assert_eq!(seq, 7);
     // the line is the program's, to the byte; the timings come apart from it
     assert_eq!(line, want, "{name}");
+    // the page's worker runs the pin certified for Prove (PF5984)
+    assert_eq!(side_of(&line).unwrap().view.certified, Some(true), "{name}");
     let stages: Vec<String> = timing_of(timing).into_iter().map(|(k, _)| k).collect();
     for k in [
         "scx_build_s",
@@ -157,4 +161,24 @@ fn the_worker_compares_the_edited_script_it_is_sent() {
         assert_eq!(got_seq, seq);
         assert_eq!(line, want, "case {case}");
     }
+}
+
+/// The page's worker runs the pin as the ask's mode does (PF5984): Sample, with "Certify
+/// geometry" off, and says so with the faces it left unproved.
+#[test]
+fn the_worker_runs_the_pin_uncertified_for_sample() {
+    let (name, _) = CASES[0];
+    let ask = Ask {
+        seq: 5,
+        scope: Scope::Feature,
+        case: 0,
+        mode: Mode::Sample,
+        point: Point::new(),
+        source: None,
+    };
+    let answer = serve(&pin_text(&ask));
+    let (_, line, _) = compared_of(&answer).unwrap_or_else(|| panic!("{name}: {answer:.200}"));
+    let side = side_of(line).unwrap();
+    assert_eq!(side.view.certified, Some(false), "{name}");
+    assert!(side.view.certify_line().contains("uncertified"), "{name}");
 }

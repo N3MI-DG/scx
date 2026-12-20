@@ -1284,6 +1284,7 @@ impl App {
         let v = &s.view;
         ui.separator();
         ui.label(RichText::new(format!("solidcore view: {}", self.pin_source.label())).strong());
+        ui.label(RichText::new(v.certify_line()).small());
         if let Some(p) = v
             .sources
             .get(usize::from(self.pin_source == PinSource::ScxMesher))

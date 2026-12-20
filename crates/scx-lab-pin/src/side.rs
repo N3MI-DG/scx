@@ -120,6 +120,13 @@ pub struct PinRun {
     pub timing: PinTiming,
     /// What the NURBS switch converted before the final operation (`None` with it off).
     pub nurbs: Option<Conversion>,
+    /// Whether the pin ran with "Certify geometry" on (PF5984): every proof, as Prove runs scx.
+    /// Off, blends, corner patches and offset sheets refine by sampling and are marked
+    /// unproved, as SolidCraft's fast mode runs them.
+    pub certified: bool,
+    /// The shown body's faces (record positions) built uncertified and not proved: blends and
+    /// offset sheets of a run with "Certify geometry" off (`Body::unchecked_faces`).
+    pub unchecked: Vec<usize>,
 }
 
 /// How long each part of the pin's run took, in the seconds of [`run`]'s clock (`--timing`,
@@ -607,13 +614,22 @@ fn read(record: Record) -> (Read, Option<OpenedIds>) {
 /// (seconds from any origin; time never reaches the report).
 #[must_use]
 pub fn run(case: &Case, clock: &dyn Fn() -> f64) -> PinRun {
-    run_asked(case, Asks::NONE, clock)
+    run_asked(case, Asks::NONE, true, clock)
 }
 
 /// [`run`], with what the solidcore view asks besides ([`Asks::pin_mesh`]: the pin's display
-/// mesh and its faces' kinds and areas).
+/// mesh and its faces' kinds and areas), and the pin's "Certify geometry" `certify` (PF5984):
+/// the whole run, building, check, measures, record and mesh, is on this thread under it
+/// (`solidcore_ops::session::certifying`). The lab runs it on for Prove and off for Sample, so
+/// each mode compares the pin run as the app runs that setting.
 #[must_use]
-pub fn run_asked(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
+pub fn run_asked(case: &Case, asks: Asks, certify: bool, clock: &dyn Fn() -> f64) -> PinRun {
+    let mut out = ops::session::certifying(certify, || run_certifying(case, asks, clock));
+    out.certified = certify;
+    out
+}
+
+fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
     let start = clock();
     fixes();
     let need = needed(case);
@@ -658,6 +674,8 @@ pub fn run_asked(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
             ..PinTiming::default()
         },
         nurbs,
+        certified: true,
+        unchecked: Vec::new(),
     };
     if let Some(n) = &out.not_made {
         out.outcome = Outcome {
@@ -693,6 +711,7 @@ pub fn run_asked(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
     );
     out.counts = body.counts().ok();
     out.tolerance = body.tolerance().ok();
+    out.unchecked = body.unchecked_faces().unwrap_or_default();
     out.timing.measure = clock() - at;
     let at = clock();
     match body.to_record() {
