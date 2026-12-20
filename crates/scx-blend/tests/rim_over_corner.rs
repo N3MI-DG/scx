@@ -231,11 +231,25 @@ fn a_single_inside_corner_keeps_the_other_turn() {
         for size in [1., 2., 6.] {
             let raw = roll(&b, vec![edge(&b, foot, p(24., 24., 20.))], size);
             let expected = roll(&raw, top(&raw), 2.);
-            let made = roll(&rim, picks.clone(), size);
-            check(&made, &expected);
-            assert!(made.faces().any(
-                |f| matches!(f.surface(), Surface::Torus(t) if (t.major().mm()-size-2.).abs()<1e-7)
-            ));
+            for pick in [TurnChoice::Mitre, TurnChoice::Auto, TurnChoice::Swept] {
+                let opts = BlendOptions {
+                    turn: pick,
+                    ..Default::default()
+                };
+                let made = blend_with(
+                    &rim,
+                    &[ask(picks.clone(), size)],
+                    &opts,
+                    &mut PlainCx::new().cx(&Document::default()),
+                )
+                .unwrap()
+                .done
+                .body;
+                check(&made, &expected);
+                assert!(made.faces().any(
+                    |f| matches!(f.surface(), Surface::Torus(t) if (t.major().mm()-size-2.).abs()<1e-7)
+                ));
+            }
         }
     }
 }
@@ -283,6 +297,17 @@ fn round_between_two_rims_keeps_each_cap_and_its_arc() {
             let sharp = roll(&b, &[ask(raw, 6.)]).done.body;
             let made = roll(&rim, &[ask(picks.clone(), 6.)]);
             check(&made.done.body, &rims(&sharp));
+            if mask != 3 {
+                // Three added rounds and their eight immediate neighbours.
+                let delta = made.done.body.changed_since(&rim).unwrap();
+                assert_eq!(delta.faces.len(), 11);
+                for f in rim.faces().filter(|f| !delta.faces.contains(&f.id())) {
+                    assert!(std::ptr::eq(
+                        f.record(),
+                        made.done.body.face(f.id()).unwrap().record()
+                    ));
+                }
+            }
             assert!(made.made.iter().all(|m| m.ask() == 0));
             for id in picks {
                 assert!(

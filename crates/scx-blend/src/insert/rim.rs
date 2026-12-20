@@ -11,6 +11,8 @@ use scx_curve::Curve;
 use scx_surface::blend::Section;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod local;
+
 struct Rim {
     cap: FaceId,
     faces: BTreeSet<FaceId>,
@@ -184,6 +186,18 @@ fn recognise(
                 face: rim.cap,
                 cause,
             })?;
+        if budget.remaining() == 0
+            && matches!(
+                chain,
+                scx_local::blend::Recognised::NotRecognised {
+                    why: scx_local::blend::NotAFillet::TangencyUndecided { .. }
+                }
+            )
+        {
+            return Err(InsertError::Exhausted(scx_num::budget::Exhausted {
+                limit: budget.limit(),
+            }));
+        }
         let scx_local::blend::Recognised::Found(chain) = chain else {
             return Ok(false);
         };
@@ -209,6 +223,65 @@ fn recognise(
     Ok(belt == rim.faces)
 }
 
+// Map a surviving wall to its original straight round. At an old
+// corner two strips either meet directly or meet through a horn.
+// The rule is per endpoint: a single strip can end in both styles.
+fn preserve_turns(
+    b: &Brep,
+    rim: &Rim,
+    removed: &scx_brep::Changes,
+    first: &Blended,
+    cap: FaceId,
+    opts: &mut BlendOptions,
+) -> Option<()> {
+    use crate::{EdgeTurn, TurnChoice};
+    let mut strips = BTreeMap::new();
+    let mut horns = BTreeSet::new();
+    for &id in &rim.faces {
+        if let Some([a, c]) = horn(b, id, rim) {
+            horns.insert((a.min(c), a.max(c)));
+        } else if matches!(b.face(id)?.surface(), Surface::Cylinder(_)) {
+            let Some(wall) = one(sides(b, id)?
+                .into_iter()
+                .filter(|g| *g != rim.cap && !rim.faces.contains(g)))
+            else {
+                continue;
+            };
+            for healed in removed.faces.kept(wall) {
+                for current in first.done.changes.faces.kept(healed) {
+                    strips.insert(current, id);
+                }
+            }
+        }
+    }
+    let body = &first.done.body;
+    let face = body.face(cap)?;
+    for lp in face.loops() {
+        for (u, v) in lp.uses().zip(lp.uses().cycle().skip(1)) {
+            let strip = |e: scx_brep::Edge<'_>| {
+                one(e.fins().filter_map(|fin| strips.get(&fin.face).copied()))
+            };
+            let (Some(a), Some(c)) = (strip(u.edge()), strip(v.edge())) else {
+                continue;
+            };
+            let turn = if horns.contains(&(a.min(c), a.max(c))) {
+                TurnChoice::Auto
+            } else if sides(b, a)?.contains(&c) {
+                TurnChoice::Mitre
+            } else {
+                continue;
+            };
+            opts.edge_turns.push(EdgeTurn {
+                edge: u.edge().id(),
+                turn,
+                group: 0,
+                vertex: Some(u.end().id()),
+            });
+        }
+    }
+    Some(())
+}
+
 pub(super) fn over(
     b: &Brep,
     ask: &BlendAsk,
@@ -232,6 +305,9 @@ pub(super) fn over(
             return Ok(Some(result));
         }
         belt.extend(rim.faces.iter().copied());
+    }
+    if let Some(result) = local::over(b, &direct, &rims, ask, opts, cx, &mut budget)? {
+        return Ok(Some(result));
     }
     let Some(primary) = rims.first() else {
         return Ok(None);
@@ -292,6 +368,7 @@ pub(super) fn over(
     // borders both caps, but each rail inherits only its own picked arc.
     let mut sources = BTreeMap::new();
     let mut restore = Vec::new();
+    let mut restore_opts = opts.clone();
     for rim in &rims {
         let lost = || InsertError::RimTopology { face: rim.cap };
         let cap = one(removed.changes.faces.kept(rim.cap).into_iter()).ok_or_else(lost)?;
@@ -303,6 +380,15 @@ pub(super) fn over(
         {
             return Err(lost());
         }
+        preserve_turns(
+            b,
+            rim,
+            &removed.changes,
+            &first,
+            plane.id(),
+            &mut restore_opts,
+        )
+        .ok_or_else(lost)?;
         let mut edges = Vec::new();
         for u in plane.uses() {
             edges.push(u.edge().id());
@@ -319,7 +405,7 @@ pub(super) fn over(
         });
     }
     let mut last = cx.metered(&mut budget, |cx| {
-        super::ordinary(&first.done.body, &restore, opts, cx)
+        super::ordinary(&first.done.body, &restore, &restore_opts, cx)
     })?;
     let mut answers = BTreeMap::new();
     for m in &last.made {
