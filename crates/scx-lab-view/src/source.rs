@@ -143,6 +143,29 @@ pub struct PinView {
     pub lines: Vec<(String, Option<usize>)>,
     /// scx's check beside the pin's, where asked and run.
     pub check: Option<CheckView>,
+    /// Whether the pin ran with "Certify geometry" on (Prove) or off (Sample), PF5984; `None`
+    /// for an answer from a program that does not say.
+    pub certified: Option<bool>,
+    /// The record faces the pin built uncertified and left unproved (a Sample run's blends,
+    /// corner patches and offset sheets).
+    pub unchecked: Vec<usize>,
+}
+
+impl PinView {
+    /// How the pin was run, for the panel (PF5984): its "Certify geometry" setting, and how many
+    /// faces it left unproved.
+    #[must_use]
+    pub fn certify_line(&self) -> String {
+        match self.certified {
+            Some(true) => "solidcore ran certified (Certify geometry on, as Prove)".to_string(),
+            Some(false) => format!(
+                "solidcore ran uncertified (Certify geometry off, as Sample): {} face{} unproved",
+                self.unchecked.len(),
+                if self.unchecked.len() == 1 { "" } else { "s" }
+            ),
+            None => "solidcore's Certify geometry not stated".to_string(),
+        }
+    }
 }
 
 /// A surface kind the pin's record names, as the scenes keep it (the lab's names, which
@@ -398,6 +421,13 @@ impl PinView {
                 .collect(),
             faces,
             edge_ids,
+            certified: pin.and_then(|p| p.get("certified")).and_then(Json::boolean),
+            unchecked: pin
+                .and_then(|p| p.get("unchecked_faces"))
+                .map_or(&[][..], Json::items)
+                .iter()
+                .filter_map(index)
+                .collect(),
             lines: pin
                 .and_then(|p| p.get("check_lines"))
                 .map_or(&[][..], Json::items)
@@ -526,6 +556,9 @@ pub fn face_lines(v: &PinView, id: &str) -> Vec<String> {
             Ok(a) => format!("area {a:.9} (solidcore)"),
             Err(e) => format!("area: {e}"),
         });
+    }
+    if v.unchecked.contains(&i) {
+        out.push("unproved: built with Certify geometry off (sampled)".to_string());
     }
     let found = v.findings_on(i);
     if found.is_empty() {
