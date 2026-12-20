@@ -6,6 +6,19 @@ using the plan. References are resolved afresh for each sample. Gradients
 are spatial derivatives in the parent frame, with `Unknown` at ambiguous
 Boolean ties and primitive singularities. No parameter derivatives are inferred.
 
+Use `batch_with_budget(&points, &mut budget, &stop)` for self-contained
+fields with SCX `Point3` inputs. A single point runs scalar. Full eight-point
+packets use the same vectorizable loops as the unmetered path. Both reserve
+the entire batch before sampling, charging each reachable instruction once
+per point and coordinate frame. Unused nodes and padding are free. A short
+budget charges through the first point that would exceed the limit and
+returns `BatchError::Exhausted` without starting the job. A pre-set stop
+returns `BatchError::Cancelled` without charge. After admission the charge
+stands even on cancellation or numerical failure. No partial answer escapes.
+Plans with external providers return `Unsupported` until their searches can
+share this budget. The [WGSL preview](../scx-field-gpu/README.md) uses the
+same logical units with f32 arithmetic.
+
 `batch_cancellable` accepts up to 1,048,576 points, preserves input order,
 and discards partial results on cancellation. Primitive, Boolean and scalar expression graphs process eight
 points per packet with independent binary64 arithmetic. LLVM may vectorize
@@ -116,3 +129,22 @@ negative. Tangencies or exhaustion can produce Indeterminate. Budget
 and cell tolerance control work, without weakening the sign criteria.
 A global conclusion requires a domain covering all possible interference,
 stable providers and conservative enclosures for the mathematical inputs.
+
+### Budgeted CPU sampling
+
+The release bench above also times admission, stop polling and evaluation
+on the same box-minus-sphere fixture. Medians across 11 runs on a shared
+Xeon Platinum 8573C with rustc 1.100.0, in ns per point, include output
+allocation and exclude graph compilation and input preparation.
+
+| Points | Scalar calls | Packed batch | Budgeted batch |
+| ---: | ---: | ---: | ---: |
+| 1 | 92.5 | 117.5 | 131.1 |
+| 256 | 97.4 | 25.5 | 24.8 |
+| 65,536 | 97.7 | 30.0 | 26.7 |
+
+The one-point batch takes the scalar path. Both batch variants share the
+packet function, which emitted packed double division and square root
+instructions in this build. Timings vary with host load and test order.
+The small differences between batch variants do not establish a speedup
+from accounting.

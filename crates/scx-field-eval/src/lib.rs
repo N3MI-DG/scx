@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod budgeted;
 #[cfg(test)]
 mod conformance;
 mod interference;
@@ -265,7 +266,7 @@ impl<'a> Evaluator<'a> {
         if ps.len() > MAX_BATCH {
             return Err(Error::Limit);
         }
-        self.ordered_batch(ps, &cancel)
+        self.ordered_batch(ps, |p| p, &cancel)
     }
 
     /// Indices of closed cells that might contain the specified level.
