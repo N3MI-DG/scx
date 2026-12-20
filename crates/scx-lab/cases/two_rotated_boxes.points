@@ -60,8 +60,7 @@ point round_1_off_1e_6
   param off 1e-6
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":2968.879303112672,"edges":444,"faces":180,"outcome":"invalid","rank":1,"vertices":266,"volume":10032.036619278684}
+  expect ahead
 
 point round_1_typed_angle
   note Rounded 1 at the typed angle: built but the check refuses InnerPoles; expected to build.
@@ -72,8 +71,7 @@ point round_1_typed_angle
   param off -2.96e-5
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":2968.8793031174164,"edges":444,"faces":180,"outcome":"invalid","rank":1,"vertices":266,"volume":10032.036619272752}
+  expect ahead
 
 point round_1_off_1e_4
   note Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx refuses blend_corner_solve; expected to build.

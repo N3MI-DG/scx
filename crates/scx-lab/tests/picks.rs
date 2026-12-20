@@ -74,7 +74,14 @@ fn the_picked_cases_bodies_are_made_clean() {
 }
 
 /// The default points: each blended and made (the viewer shows them). The equal crossed
-/// bores, rounded 0.5, are refused (`blend_via_setback`, PF5982: g1093 built it).
+/// bores, rounded 0.5, build since PF5982 (merge 998e428a61: vanishing rounds' rails proved
+/// apart by a separating plane; before it scx refused `blend_via_setback`, the pin refuses
+/// `CornerUnsupported`): Sample's body is Full clean and warned only for its sampled sites
+/// (owed `BandSectionSolve`, `PointClass`, `SampledTrace`), 14 faces, and its volume is the
+/// ideal rolling ball's, 4626.491997435 by an independent flux quadrature (scx-blend
+/// `tests/crossed_bores.rs`), within the body's reach: its area times the 1e-5 mm resolution
+/// (2873 mm2, so 0.029 mm3; the body gives 4626.492013, 1.6e-5 off), and within docs/12's
+/// first-order estimate.
 #[test]
 fn the_picked_cases_default_points() {
     for name in [
@@ -91,11 +98,21 @@ fn the_picked_cases_default_points() {
         "crossed_bores",
         &[("rb", Value::Num(6.0)), ("r", Value::Num(0.5))],
     );
-    assert_eq!(
-        m.not_made.as_ref().map(|n| n.name.as_str()),
-        Some("blend_via_setback"),
-        "{m:?}"
+    assert!(m.not_made.is_none(), "{m:?}");
+    assert_eq!(m.outcome.name, "warned", "{m:?}");
+    assert!(m.findings.is_empty() && m.unmet.is_empty(), "{m:?}");
+    assert!(!m.owed.is_empty(), "warned for its sampled sites: {m:?}");
+    assert_eq!(m.counts.map(|c| c[0]), Some(14), "{m:?}");
+    let (Some(volume), Some(area)) = (m.volume.map(|v| v.0), m.area.map(|a| a.0)) else {
+        panic!("not measured: {m:?}");
+    };
+    assert!(
+        (volume - 4_626.491_997_435).abs() <= area * 1e-5,
+        "{volume}, not the rolling ball's 4626.491997435 within {}",
+        area * 1e-5
     );
+    // and docs/12's first-order estimate, 4626.484133 +- 0.3605 (lab-nurbs-2's check)
+    assert!((volume - 4_626.484_133).abs() <= 0.3605, "{volume}");
 }
 
 /// PF5460: the post's seam ending on the cut's curved edge once split that edge's round in
