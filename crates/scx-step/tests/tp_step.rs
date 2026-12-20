@@ -10381,7 +10381,8 @@ fn a_face_between_two_poles_whose_neighbours_disagree_is_read_the_nearest_way_ro
     assert!((vol(&s) - want).abs() < 1e-5, "{} for {want}", vol(&s));
     // The wide one: the curved face's loop and the far flat both say 4.7 rad; only the near
     // flat's own loop is wrong. The pin settles nothing and reads the rest of the turn
-    // (2700 / 7 (2 pi - 4.7)); scx reads the width the curved face's loop gives.
+    // (2700 / 7 (2 pi - 4.7)); scx reads the width the curved face's loop gives (docs/12
+    // `contradictory-lune-read-the-near-way`).
     let s = vase_built(4.7, VaseFault::Flat).unwrap();
     let want = 2700.0 / 7.0 * 4.7;
     assert!((vol(&s) - want).abs() < 1e-5, "{} for {want}", vol(&s));
