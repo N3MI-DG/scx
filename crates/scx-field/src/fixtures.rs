@@ -1,3 +1,4 @@
+// Written for solidcorex.
 //! Analytic query providers for exercising consumers before the CPU compiler is linked.
 //! Interval paths widen every non-exact elementary operation by one representable step
 //! (IEEE binary64, nearest rounding with subnormals, correctly rounded square root).
@@ -82,13 +83,26 @@ fn extremes(center: Vec3, b: Aabb) -> Result<(Vec3, Vec3), Error> {
     Ok((near, far))
 }
 type Round = fn(f64) -> Result<f64, Error>;
-fn norm_bound(v: Vec3, round: Round) -> Result<f64, Error> {
-    let mut total = 0.;
-    for x in v {
-        let t = x.max(0.);
-        total = round(total + round(t * t)?)?.max(0.);
+fn norm_bound(v: Vec3, upper: bool) -> Result<f64, Error> {
+    // Normalize before squaring. Both extremes must remain useful even
+    // when a component squared would underflow or overflow binary64.
+    use scx_num::interval::Ivl;
+    let positive = v.map(|x| x.max(0.));
+    let m = largest(positive);
+    if m == 0. {
+        return Ok(0.);
     }
-    round(total.sqrt())
+    let scale = Ivl::from(m);
+    let [x, y, z] = positive.map(|a| {
+        let t = Ivl::from(a).div_ulp(scale);
+        t.mul_ulp(t)
+    });
+    let norm = x.add_ulp(y).add_ulp(z).sqrt_ulp().mul_ulp(scale);
+    if upper {
+        scalar(norm.hi)
+    } else {
+        scalar(norm.lo)
+    }
 }
 impl Sphere {
     fn check_radius(&self) -> Result<(), Error> {
@@ -111,8 +125,8 @@ impl Field for Sphere {
         self.check_radius()?;
         let (near, far) = extremes(self.center, b)?;
         Ok(Interval {
-            lo: down(norm_bound(near, down)? - self.radius)?,
-            hi: up(norm_bound(far, up)? - self.radius)?,
+            lo: down(norm_bound(near, false)? - self.radius)?,
+            hi: up(norm_bound(far, true)? - self.radius)?,
         })
     }
 }
@@ -159,18 +173,45 @@ impl Field for BoxField {
     fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
         self.check_half()?;
         let (near, far) = extremes(self.center, b)?;
-        let bound = |v, round: Round| -> Result<f64, Error> {
+        let bound = |v, upper: bool| -> Result<f64, Error> {
+            let round: Round = if upper { up } else { down };
             let [x, y, z] = delta(v, self.half);
             let q = [round(x)?, round(y)?, round(z)?];
             if largest(q) <= 0. {
                 Ok(largest(q))
             } else {
-                norm_bound(q, round)
+                norm_bound(q, upper)
             }
         };
         Ok(Interval {
-            lo: bound(near, down)?,
-            hi: bound(far, up)?,
+            lo: bound(near, false)?,
+            hi: bound(far, true)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaled_bounds_retain_separation() -> Result<(), Error> {
+        for r in [1e-250, 1e250] {
+            let sphere = Sphere {
+                center: [0.; 3],
+                radius: r,
+            };
+            let cuboid = BoxField {
+                center: [0.; 3],
+                half: [r; 3],
+            };
+            for shape in [&sphere as &dyn Field, &cuboid] {
+                let p = [4. * r, 5. * r, 0.];
+                let b = shape.bounds(Aabb { min: p, max: p })?;
+                let sample = shape.sample(p)?;
+                assert!(b.lo > 0. && b.lo <= sample && sample <= b.hi && b.hi < 7. * r);
+            }
+        }
+        Ok(())
     }
 }

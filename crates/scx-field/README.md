@@ -1,8 +1,8 @@
 # scx-field
 
-The v1 prototype defines the shared graph and query interface for SCX issue [#167](https://github.com/tangency-labs/scx/issues/167). It has no runtime dependencies. The analytic fixtures use plain binary64 arrays for isolated testing. Review integration with SCX's own numeric types and interval arithmetic before promoting this format to a public compatibility contract.
+The v1 prototype defines the shared graph and query interface for SCX issue [#167](https://github.com/tangency-labs/scx/issues/167). The only dependency is scx-num. The public wire types use binary64 arrays. Enclosures use scaled scx-num interval arithmetic.
 
-Run `cargo test -p scx-field` from the prototype workspace.
+Run `cargo test -p scx-field` from the SCX workspace.
 
 ## Semantics
 

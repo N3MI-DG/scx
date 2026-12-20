@@ -1,3 +1,4 @@
+// Written for solidcorex.
 //! Field graph v1. All lengths are in millimetres. Negative values denote the interior.
 //! Node IDs are indices. Appending nodes preserves earlier IDs. Edges always point
 //! backwards, allowing validation before evaluation without following recursion.
