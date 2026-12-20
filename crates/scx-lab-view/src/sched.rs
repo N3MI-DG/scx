@@ -788,7 +788,7 @@ mod tests {
 
     #[test]
     fn a_worker_that_fails_to_start_answers_its_build_and_the_waiting_edit_runs() {
-        use crate::job::{START_TRIES, Starts, build_failure};
+        use crate::job::build_failure;
         use crate::wire::failed_of;
         // the loader's own failure message is the worker's unnumbered failure
         let loader = include_str!("../lab-worker_loader.js");
@@ -804,31 +804,18 @@ mod tests {
         // value 1's worker fails to start while the edit 2 waits: build 1 is answered as
         // failed (its body says why), the scheduler moves on, and 2 starts on a healthy worker
         let mut s = Sched::queued();
-        let mut starts = Starts::default();
         drag(&mut s, 1, 0.0);
         drag(&mut s, 2, 0.01);
         let f = build_failure(Some(1), n);
         assert!(f.retire);
         assert_eq!(f.fail, Some(1));
-        starts.failed();
-        assert!(starts.may_warm());
         assert_eq!(
             s.on(Event::Built { seq: 1 }),
             [Action::Show(1), Action::Start(2)]
         );
-        starts.ready();
         assert_eq!(s.on(Event::Built { seq: 2 }), [Action::Show(2)]);
         assert!(s.in_flight().is_empty() && s.waiting().is_none());
-        // a program that never loads: idle workers stop being started after START_TRIES
-        // failures in a row (no restart loop); a ready worker starts the count afresh
-        let mut starts = Starts::default();
-        for _ in 0..START_TRIES {
-            assert!(starts.may_warm());
-            starts.failed();
-        }
-        assert!(!starts.may_warm());
-        starts.ready();
-        assert!(starts.may_warm());
+        // the idle workers' start limit: crate::job's spares tests (t2 1220zzJH)
     }
 
     #[test]
