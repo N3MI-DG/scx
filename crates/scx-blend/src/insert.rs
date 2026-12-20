@@ -3865,9 +3865,10 @@ fn full_round_in_turns(
             .map_or((opts.turn, 0), |t| (t.turn, t.group));
         rules.extend(caps.iter().map(|&edge| EdgeTurn::new(edge, turn, group)));
     }
+    // the corners the first turn made at a corner of `body` keep its style (row PF5961)
     let then = BlendOptions {
         edge_turns: rules,
-        ..opts.clone()
+        ..styles_inherited(opts, &first.done.changes)
     };
     let done = match blend_seams(at, &turn, &then, cx) {
         Ok(done) => done,
@@ -8046,9 +8047,10 @@ fn overflow_first(
     let (out, changes, work) = if second.is_empty() {
         (done.body, done.changes, done.report.work)
     } else {
+        // the corners the lead made at a corner of `body` keep its style (row PF5961)
         let opts = BlendOptions {
             edge_turns: turns,
-            ..opts.clone()
+            ..styles_inherited(opts, &done.changes)
         };
         let then = blend_after(&done.body, &second, &opts, &earlier, cx).map_err(as_main)?;
         made.extend(then.made.into_iter().map(|m| named(m, &places)));
@@ -9114,12 +9116,45 @@ fn saddle_ahead(
     found
 }
 
+/// `opts` for a later pass of one blend, on the body an earlier pass made with `changes`
+/// (row `PF5961`, Brett D85, D90): a corner style is the user's at a corner of the body as
+/// given, so each vertex the earlier pass made at a vertex of its body (its
+/// [`Origin::Vertex`] origins) takes that vertex's style, as a [`crate::CornerAt`] where it
+/// differs from the blend's own; never the blend's own style read again at a vertex the user
+/// never had. A vertex made at vertices whose styles differ takes the blend's own. Decided
+/// from the lineage before the pass, nothing tried twice.
+fn styles_inherited(opts: &BlendOptions, changes: &Changes) -> BlendOptions {
+    let mut corner_at = opts.corner_at.clone();
+    for (vertex, origins) in &changes.vertices.created {
+        let mut styles = origins.iter().filter_map(|o| match *o {
+            Origin::Vertex(v) => Some(opts.corner_style(v)),
+            _ => None,
+        });
+        let Some(corner) = styles.next() else {
+            continue;
+        };
+        if corner != opts.corner && styles.all(|c| c == corner) {
+            corner_at.push(crate::CornerAt {
+                vertex: *vertex,
+                corner,
+            });
+        }
+    }
+    BlendOptions {
+        corner_at,
+        ..opts.clone()
+    }
+}
+
 /// Row `PF2160`, the pin's `mixed_saddle_passes` (solidcore-ops `blend.rs`, #26824): where
 /// `plan` has saddle corners ([`corner::saddle::saddle`]), the odd rounds go first, on
 /// `body`; then what that pass left of every other asked edge, with the tangent arc it left
 /// at each saddle corner added to the pair's ask ([`saddle_arc`]), on that body, each edge's
 /// sizes, section and turn rule kept. The arc's faces are named by the pair edge it runs on
-/// from. `None` where no corner is one.
+/// from. The second pass's corners made at a saddle corner (the arc's ends) take that
+/// corner's style as resolved on `body` ([`styles_inherited`], row `PF5961`): an `Auto` pick
+/// there under the blend's rolling ball holds through both passes. `None` where no corner is
+/// one.
 ///
 /// # Errors
 ///
@@ -9280,7 +9315,7 @@ fn saddle_first(
     } else {
         let opts = BlendOptions {
             edge_turns: turns,
-            ..opts.clone()
+            ..styles_inherited(opts, &done.changes)
         };
         let then = blend_once(&done.body, &second, &opts, cx)?;
         // the first pass's faces as the second left them: the ones it took away dropped, the

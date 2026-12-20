@@ -140769,3 +140769,30 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   1244.597051042682 to 1e-12).
 - sampled: none. retries: none. slow-downs: none measured (one pass over the stages' whole circles before the
   build, a scan of the child regions' segments per event a circle passes).
+
+## PF5961 as built (12-20, area-reblend-corner-1): an Auto pick holds through the saddle passes
+
+- Cause: SolidCraft's reblend of the 20 mm block's corner (r 4 on the x and y edges, r 3 on the upright, MitreFirst
+  turns) under a blend-wide `RollingBall` with `corner_at` = Auto at the origin was refused
+  `rolling_ball_unequal_radii` at a vertex not in the body as given (VertexId(10) in SolidCraft, (3, 0, 0)). The
+  origin's Auto is resolved on the body as given and routes the corner to the saddle passes (`saddle_first`, row
+  PF2160, the pin's `mixed_saddle_passes`): the r 3 upright first, then the r 4 pair with the tangent arc it left.
+  The second pass's `blend_once` checks the explicit styles again (`corner_styles_checked`) on its own corners, the
+  arc's ends, which no pick names, so the blend's own RollingBall applied there and refused.
+- Fix (`styles_inherited`): a later pass of one blend gets, for each vertex the earlier pass created at a vertex of
+  its body (the pass's `Changes`, `Origin::Vertex`: the saddle arc's ends both have the origin's vertex as their only
+  vertex origin), a `CornerAt` with that vertex's style where it differs from the blend's own; a vertex made at
+  vertices of different styles takes the blend's own. Applied at the three passes that hand a second pass a body
+  the first made: `saddle_first`, `overflow_first`, `full_round_in_turns`. Decided up front from the lineage;
+  nothing is tried and retried. With no pick, or picks equal to the blend's style, no entry is added and nothing
+  changes. The pin has no corner style (beyond-pin feature, D65, D66, D85, D90); its route for this corner is the
+  same saddle passes, which scx's Auto builds.
+- Tests (corner_style): `an_auto_pick_holds_through_the_saddle_passes` (RollingBall + Auto pick builds Auto's body
+  to the bit: 10 faces, Full no defect with one undecided SSI as on Auto's body, volume between the block's and the
+  block less the three straight sections); `the_rolling_ball_refuses_the_reblends_corner_at_the_given_vertex`
+  (blend-wide RollingBall with no pick, and RollingBall picked under Auto, refuse `UnequalRadii` at the origin's
+  vertex of the body as given).
+- sampled: none. retries: none. slow-downs: none (a few `CornerAt` entries per saddle corner).
+- Not audited: the other internal passes (`carry_swallowed`, `on_edited` and the roll-over passes, `flattened`,
+  `touching_faces::first`) still hand their pass the options unchanged; a pick at a corner one of them takes apart
+  is untested.
