@@ -82,6 +82,59 @@ fn box_sphere_cap_rounded_arcs_match_the_pin() {
     assert_eq!(faces, 38);
 }
 
+/// G at its default, in closed form (row PF6100): the rolling ball of radius 1 has its centre
+/// on `x = 9`, 14 from the origin, so each round is the torus of major radius `q = sqrt 115`
+/// about a cube axis, from its tangent line on the plane (tube angle 0) to the one on the
+/// sphere (`alpha = acos(9/14)`); the plane keeps the square within `q` of its centre, the
+/// sphere its points with every coordinate within `X = 15 * 9/14`, and two rounds meeting at
+/// a sharp cube edge meet on the symmetry plane between them. With `W(b, r) = pi/2 - 2
+/// acos(b/r)`, the azimuth a quadrant keeps where both other coordinates are within `b`:
+/// a plane `pi q^2 - 4 (q^2 acos(10/q) - 10 sqrt 15)`, a sphere triangle
+/// `15 * integral of W(X, sqrt(225 - x^2))` over `[sqrt(225 - 2 X^2), X]`, a round the integral
+/// of `(q + sin t) W(9 + cos t, q + sin t)` over `[0, alpha]` (the same values within 1e-12 by
+/// inclusion-exclusion of the six caps on the sphere and by each round's limit solved from its
+/// distance to the neighbour's ball centres). Area 2290.511207580, volume (each piece's
+/// integrand times `p . n`: 10, 15, `1 + 9 cos t + q sin t`, over 3) 7895.887371890.
+///
+/// The area holds the ribs where two rounds meet as built: each is marched to 5e-6 (Owed
+/// `RibTangentEnd`) and its pcurves' parabolas enclose 2.2e-8 more of each round than the
+/// symmetry plane does (scx 2290.5112081, read from the stored pcurves apart from `scx_mass`),
+/// so the area is held to 1e-6. The pin's 2290.5115543 is 3.5e-4 high
+/// (docs/12 `pin-round-area-high-on-box-sphere-cap`).
+#[test]
+fn box_sphere_cap_rounded_arcs_have_the_closed_form_area_and_volume() {
+    let pi = core::f64::consts::PI;
+    let q = 115.0_f64.sqrt();
+    let big_x = 15.0_f64 * 9.0 / 14.0;
+    let alpha = fmath::acos(9.0 / 14.0);
+    let w = |b: f64, r: f64| pi / 2.0 - 2.0 * fmath::acos((b / r).min(1.0));
+    let plane = pi * q * q - 4.0 * (q * q * fmath::acos(10.0 / q) - 10.0 * 15.0_f64.sqrt());
+    let sphere = 15.0
+        * simpson(
+            |x| w(big_x, (225.0 - x * x).sqrt()),
+            (225.0 - 2.0 * big_x * big_x).sqrt(),
+            big_x,
+            20_000,
+        );
+    let ring = |t: f64| (q + fmath::sin(t)) * w(9.0 + fmath::cos(t), q + fmath::sin(t));
+    let round = simpson(ring, 0.0, alpha, 20_000);
+    let round_moment = simpson(
+        |t| ring(t) * (1.0 + 9.0 * fmath::cos(t) + q * fmath::sin(t)),
+        0.0,
+        alpha,
+        20_000,
+    );
+    let area = 6.0 * plane + 8.0 * sphere + 24.0 * round;
+    let volume = (60.0 * plane + 120.0 * sphere + 24.0 * round_moment) / 3.0;
+    let case = load(BOX_SPHERE_CAP, &at(&[])).unwrap_or_else(|e| unreachable!("{e}"));
+    let r = run(&case, &[Mode::Sample]);
+    let m = r.modes.first().unwrap_or_else(|| unreachable!("one mode"));
+    let (v, _) = m.volume.unwrap_or_else(|| unreachable!("{m:?}"));
+    let (a, _) = m.area.unwrap_or_else(|| unreachable!("{m:?}"));
+    assert!((v - volume).abs() <= 1e-10 * volume, "{v} {volume}");
+    assert!((a - area).abs() <= 1e-6, "{a} {area}");
+}
+
 const HOLE_RIM_OVER_ROUND: &str = include_str!("../cases/hole_rim_over_round.rhai");
 
 /// H, `hole_rim_over_round` with no second blend: the block 50 x 50 x 10 less the round of its
