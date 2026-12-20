@@ -394,8 +394,19 @@ fn an_interrupted_second_rim_keeps_the_first_proof_in_the_budget() {
     assert_eq!(cost, pc.charged());
     assert!(cost > 0);
     assert!(run(&mut PlainCx::with_budget(cost)).is_ok());
+    // The unlimited run need not be the cheapest successful run.
+    // Even when a smaller allowance suffices, it covers both stages.
+    let mut limited = PlainCx::with_budget(cost - 1);
+    match run(&mut limited) {
+        Ok(made) => {
+            assert_eq!(made.done.report.work, limited.charged());
+            assert!(limited.charged() < cost);
+        }
+        Err(scx_blend::InsertError::Exhausted(_)) => {}
+        Err(other) => panic!("unexpected failure on a smaller allowance: {other:?}"),
+    }
     assert!(matches!(
-        run(&mut PlainCx::with_budget(cost - 1)),
+        run(&mut PlainCx::with_budget(0)),
         Err(scx_blend::InsertError::Exhausted(_))
     ));
 }
