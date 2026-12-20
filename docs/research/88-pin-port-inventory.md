@@ -140787,7 +140787,8 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   `CornerAt`, so it stays explicit in the passes after. Picks of different styles made one vertex (r3, t2
   1220zzKE) are a pending dispute: every choice is carried with its source, refused nowhere at the pass that made
   it, carried on through later passes as single choices are, refused once where it reaches a corner a pass plans
-  (`disputed_at`, read first in `corner_styles_checked`, before any route reads a style): `InsertError::CornerPick
+  (`disputes_checked`; r4, t2 1220zzKO: right after `across_seams`, before
+  `swept_short` reads a corner's style to drop leaves, in `checked_plan`, the plan steps of `blend_metered`): `InsertError::CornerPick
   { why: CornerPickWhy::Disputed { corner, other, other_corner } }` (`blend_corner_pick_disputed`); dropped where
   its lineage ends at no corner. Each pass's `Inherited::as_given` maps the refusal back, choice by choice, to the
   vertices picked on the body as given; the location report names both. `overflow_first`'s `as_main` and
@@ -140805,6 +140806,9 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   `a_pick_carries_to_the_second_generation_and_a_dispute_names_the_given_vertices`,
   `a_dispute_at_a_vertex_no_corner_reads_is_carried_to_the_corner_it_reaches` (t2 KE's two-step merge, alone and
   with an unpicked vertex, against the one-step merge), `a_dispute_whose_lineage_ends_unused_is_dropped`,
+  `a_dispute_at_a_planned_corner_is_refused_before_the_leaves_read_a_style` (t2 KO's boss-notch plan, mitre turn,
+  corner 8 made of picks 1000 and 1001 in both assignments, two units past the plan and unlimited: Disputed naming
+  both; under r3's order Setback, Auto ran out first),
   `merges_and_splits_keep_the_pick` (synthetic lineage; no end-to-end blend with disputed picks was found).
 - sampled: none. retries: none. slow-downs: none (one pass over the picks and the vertex changes per later pass).
 - Not audited (PF6023): the other internal passes (`carry_swallowed`, `on_edited` and the roll-over passes, `flattened`,

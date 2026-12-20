@@ -2276,11 +2276,6 @@ fn corner_styles_checked(
     }
     for c in plan.corners() {
         let vertex = c.vertex();
-        // picks of different styles carried to one corner (row PF5961): refused here, where
-        // the dispute reaches a corner a pass builds
-        if let Some(styles) = disputed_at(opts, vertex) {
-            return Err(disputed_refusal(vertex, styles));
-        }
         if opts.corner_style(vertex) == auto {
             continue;
         }
@@ -7676,19 +7671,20 @@ fn blend_after(
     done
 }
 
-/// [`blend_once`] on `budget`.
-fn blend_metered(
+/// The plan [`blend_metered`] builds on, its corners' styles checked before any of them is
+/// read: planned, planned again across the seams ([`across_seams`]), a pending dispute of
+/// carried picks refused at a planned corner ([`disputes_checked`], row `PF5961`, t2
+/// 1220zzKO) before [`swept_short`] reads a corner's style to drop leaves, then the explicit
+/// styles' corners ([`corner_styles_checked`], [`mixed_setback_checked`]).
+fn checked_plan(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     earlier: &[FaceId],
-    cx: &mut Cx<'_>,
+    tolerance: Length,
+    cx: &Cx<'_>,
     budget: &mut Budget,
-) -> Result<Blended, InsertError> {
-    if body.resolution() != cx.doc.resolution() {
-        return Err(InsertError::OtherDocument);
-    }
-    let tolerance = cx.doc.resolution().approx();
+) -> Result<Plan, InsertError> {
     let plan = crate::plan::plan_after(
         body,
         asks,
@@ -7708,6 +7704,10 @@ fn blend_metered(
         cx.stop,
         cx.settings.proofs,
     )?;
+    // picks of different styles carried to one planned corner (row PF5961), refused before
+    // any read of a style there spends work on one of them; `swept_short` drops leaves only,
+    // so the corners checked are the ones built
+    disputes_checked(&plan, opts)?;
     let plan = swept_short(body, plan, asks, opts, budget)?;
     // the explicit styles' corners (the rolling ball's, row PF5508; the setback's, row
     // PF5890) decided on the corners as planned, before any pass below takes one apart
@@ -7715,6 +7715,23 @@ fn blend_metered(
     // so is a setback asked at a corner of both convexities, which is not set back (row
     // PF5803)
     mixed_setback_checked(body, &plan, asks, opts)?;
+    Ok(plan)
+}
+
+/// [`blend_once`] on `budget`.
+fn blend_metered(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: &[FaceId],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Blended, InsertError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Err(InsertError::OtherDocument);
+    }
+    let tolerance = cx.doc.resolution().approx();
+    let plan = checked_plan(body, asks, opts, earlier, tolerance, cx, budget)?;
     if plan.retried().is_some() {
         // a read of the plan took a refusal as the pin takes it (RD14, RD15)
         cx.scratch.owe(Owed::PinRetry, None);
@@ -9162,7 +9179,7 @@ fn saddle_ahead(
 /// A vertex the pass made of picked vertices of different styles carries every one of those
 /// choices, each with where it came from: a pending dispute, applied nowhere. It is carried on
 /// through every pass after as single choices are, refused once where it reaches a corner a
-/// pass builds ([`disputed_at`], read by [`corner_styles_checked`] on that pass's plan), and
+/// pass builds ([`disputes_checked`], before any read of a style there), and
 /// dropped where its lineage ends at no corner.
 struct Inherited {
     opts: BlendOptions,
@@ -9279,6 +9296,25 @@ fn disputed_at(
         .map(|c| c.corner);
     let first = here.next()?;
     here.find(|&c| c != first).map(|other| (first, other))
+}
+
+/// A pending dispute of carried picks at a corner of `plan` (row `PF5961`, t2 1220zzKE,
+/// 1220zzKO), refused at the first such corner: the dispute reaches a corner the pass builds.
+/// A dispute at a vertex no corner of the plan is at is left to carry on to the next pass.
+///
+/// # Errors
+///
+/// [`InsertError::CornerPick`] with [`CornerPickWhy::Disputed`].
+fn disputes_checked(plan: &Plan, opts: &BlendOptions) -> Result<(), InsertError> {
+    if opts.corner_at.len() < 2 {
+        return Ok(());
+    }
+    plan.corners()
+        .iter()
+        .find_map(|c| disputed_at(opts, c.vertex()).map(|styles| (c.vertex(), styles)))
+        .map_or(Ok(()), |(vertex, styles)| {
+            Err(disputed_refusal(vertex, styles))
+        })
 }
 
 /// The refusal of the pending dispute `styles` at the corner `vertex` of a pass: named by
@@ -25360,6 +25396,121 @@ mod tests {
         let pass = [changes];
         for (x, style) in [(5, Auto), (6, Auto), (7, Auto), (8, RollingBall)] {
             assert_eq!(at_corner(&opts, &pass, x).unwrap(), style, "{x}");
+        }
+    }
+
+    /// t2 1220zzKO: a pending dispute at a corner of a pass is refused before any read of a
+    /// style there spends work. The boss with a notch beside its corner, rounded r 2 with the
+    /// mitre turn: the plan's corner at vertex 8 made of two picks of different styles is
+    /// refused naming both picks, in either assignment, on a budget of two units past the
+    /// plan (where the mitre's leave test reading the last carried style ran out first).
+    #[test]
+    fn a_dispute_at_a_planned_corner_is_refused_before_the_leaves_read_a_style() {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_brep::{Brep, Document, EdgeShape};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector2d::Point2;
+        use scx_num::vector3d::Point3;
+        use scx_testkit::bodies::made::{self as shape, Region, Segment, Span};
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let bx = |[x, y, z]: [f64; 3], [a, b, c]: [f64; 3]| {
+            let pts = [[x, y], [x + a, y], [x + a, y + b], [x, y + b]];
+            let segs = (0..4)
+                .map(|i| {
+                    let (p, q) = (pts[i], pts[(i + 1) % 4]);
+                    Segment::line(Point2::new(p[0], p[1]), Point2::new(q[0], q[1]))
+                })
+                .collect();
+            let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(z), Length::from_mm(z + c));
+            shape::extrude(&region, &Frame::WORLD, span, &doc)
+                .unwrap()
+                .body
+        };
+        let mut op = |a: &Brep, b: &Brep, o| boolean(a, b, o, &mut cx).unwrap().body;
+        let boss = op(
+            &bx([0.0; 3], [40.0, 30.0, 10.0]),
+            &bx([15.0, 10.0, 10.0], [10.0, 10.0, 5.0]),
+            BooleanOp::Union,
+        );
+        let body = op(
+            &boss,
+            &bx([8.4, 3.4, 8.0], [5.0, 5.0, 3.0]),
+            BooleanOp::Subtract,
+        );
+        let edges = [
+            [20.0, 10.0, 10.0],
+            [25.0, 15.0, 10.0],
+            [20.0, 20.0, 10.0],
+            [15.0, 15.0, 10.0],
+        ]
+        .iter()
+        .map(|p| {
+            let p = Point3::new(p[0], p[1], p[2]);
+            body.edges()
+                .find(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        (curve.point(interval.mid()) - p).length() < 1e-9
+                    }
+                    EdgeShape::Collapsed => false,
+                })
+                .unwrap()
+                .id()
+        })
+        .collect();
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(2.0)),
+            section: Section::Circle,
+        }];
+        let tolerance = doc.resolution().approx();
+        // the plan's own work, through the seams, and its corner at 8
+        let mut planned = Budget::unlimited();
+        let plan = crate::plan::plan_after(
+            &body,
+            &asks,
+            &[],
+            tolerance,
+            &mut planned,
+            &stop,
+            settings.proofs,
+        )
+        .unwrap();
+        let plan = super::across_seams(
+            &body,
+            &asks,
+            plan,
+            tolerance,
+            &mut planned,
+            &stop,
+            settings.proofs,
+        )
+        .unwrap();
+        assert!(plan.corners().iter().any(|c| c.vertex() == v(8)));
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for (a, b) in [(Auto, Setback), (Setback, Auto)] {
+            let given = picked(Auto, &[(1000, a), (1001, b)]);
+            let carried = super::Inherited::new(&given, &made(&[(8, &[1000, 1001])]));
+            let opts = super::BlendOptions {
+                turn: crate::TurnChoice::Mitre,
+                ..carried.opts.clone()
+            };
+            for limit in [planned.used() + 2, u64::MAX] {
+                let mut budget = Budget::new(limit);
+                let got =
+                    super::checked_plan(&body, &asks, &opts, &[], tolerance, &cx, &mut budget)
+                        .map(|_| a)
+                        .map_err(|e| carried.as_given(e));
+                assert_eq!(
+                    disputed(got),
+                    (v(1000), a, v(1001), b),
+                    "{a:?}, {b:?} on {limit}"
+                );
+            }
         }
     }
 
