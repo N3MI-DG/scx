@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_make::{Bound, face};
@@ -23,11 +23,11 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{cos, hypot, sin};
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_offset::{Join, Thicken, thicken};
+use scx_offset::{Join, OffsetError, Thicken, thicken};
 use scx_stitch::{Want, stitch};
 use scx_surface::{Cylinder, Plane, Surface};
 
@@ -87,6 +87,22 @@ enum Section {
 /// The cubic wall's control points in the xz plane.
 const CUBIC: [[f64; 2]; 4] = [[2.0, 2.0], [2.0, 5.0], [2.5, 9.0], [3.0, 12.0]];
 
+/// The cubic wall: the cubic of [`CUBIC`] in the xz plane run 8 along y, u along the cubic.
+fn cubic_wall() -> Brep {
+    let net = CUBIC
+        .iter()
+        .flat_map(|p| [[p[0], 0.0, p[1]], [p[0], 8.0, p[1]]])
+        .collect();
+    let s = NurbsSurface::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(4, 2, net).unwrap(),
+        None,
+    )
+    .unwrap();
+    on_box(&Surface::Nurbs(Arc::new(s)), 0.0, 0.0, 1.0, 1.0)
+}
+
 /// The bent sheet past the bend `section`, its natural normal `up` (with the plane wall: the
 /// stitch turns the floor to agree with the bend and the wall).
 fn sheet(up: Up, section: Section) -> Brep {
@@ -116,21 +132,7 @@ fn sheet(up: Up, section: Section) -> Brep {
             let wall = Plane::new(frame([2.0, 0.0, 0.0], [x, 0.0, 0.0], [0.0, 1.0, 0.0]));
             on_box(&Surface::Plane(wall), 0.0, z[0], 8.0, z[1])
         }
-        Section::Cubic => {
-            // u along the cubic, v along y
-            let net = CUBIC
-                .iter()
-                .flat_map(|p| [[p[0], 0.0, p[1]], [p[0], 8.0, p[1]]])
-                .collect();
-            let s = NurbsSurface::new(
-                KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
-                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-                Net::new(4, 2, net).unwrap(),
-                None,
-            )
-            .unwrap();
-            on_box(&Surface::Nurbs(Arc::new(s)), 0.0, 0.0, 1.0, 1.0)
-        }
+        Section::Cubic => cubic_wall(),
     };
     let parts = [floor, bend, wall];
     let refs: Vec<&Brep> = parts.iter().collect();
@@ -239,6 +241,7 @@ fn measured(made: &Brep) -> (f64, f64) {
     let report = with_cx(|cx| scx_check::check(made, cx, Scope::Full).unwrap());
     assert_eq!(report.class, Class::Solid, "{report:?}");
     assert!(report.list.is_empty(), "{report:?}");
+    assert!(report.is_clean(), "{report:?}");
     (v, a)
 }
 
@@ -367,5 +370,363 @@ fn a_bent_sheet_with_a_spline_wall_thickened_past_its_bend_fills_behind_it() {
             assert!((pin - truth).abs() <= 3e-8 * truth, "by {t}: pin {pin}");
         }
         assert_eq!(made.faces().count(), 9, "by {t}");
+    }
+}
+
+/// The bend of [`net_bent`] alone: the rational quadratic net with control points (0, 0),
+/// (2 + `delta`, 0), (2 + `delta`, 2) in the xz plane weighted 1, `1 / sqrt 2`, 1, run 8 along
+/// y (a quarter circle at `delta` 0).
+fn quarter_net(delta: f64) -> Brep {
+    let arc = [[0.0, 0.0], [2.0 + delta, 0.0], [2.0 + delta, 2.0]];
+    let net = arc
+        .iter()
+        .flat_map(|p| [[p[0], 0.0, p[1]], [p[0], 8.0, p[1]]])
+        .collect();
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let s = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, net).unwrap(),
+        Some(Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap()),
+    )
+    .unwrap();
+    on_box(&Surface::Nurbs(Arc::new(s)), 0.0, 0.0, 1.0, 1.0)
+}
+
+/// The bent sheet (its natural normal away from the axis) whose bend is the rational quadratic
+/// net of the quarter circle, control points (0, 0), (2, 0), (2, 2) in the xz plane weighted 1,
+/// `1 / sqrt 2`, 1, run 8 along y: the cylinder of [`sheet`] as a NURBS face, the wall of
+/// `section`.
+fn net_bent(section: Section) -> Brep {
+    let floor = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    let floor = on_box(&Surface::Plane(floor), -10.0, 0.0, 0.0, 8.0);
+    let bend = quarter_net(0.0);
+    let wall = match section {
+        Section::Line => {
+            let wall = Plane::new(frame([2.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+            on_box(&Surface::Plane(wall), 0.0, 2.0, 8.0, 12.0)
+        }
+        Section::Cubic => cubic_wall(),
+    };
+    let parts = [floor, bend, wall];
+    let refs: Vec<&Brep> = parts.iter().collect();
+    with_cx(|cx| stitch(&refs, Want::Sheets, cx))
+        .unwrap()
+        .done
+        .body
+}
+
+/// Row `PF5878`: the bent sheet whose bend is a NURBS face, the rational net of its quarter
+/// circle ([`net_bent`]), thickened toward the bend's axis by its radius and past it. The net is
+/// read as its cylinder (the pin's thicken reads its input through `CopyAndAddAnalytics`), which
+/// collapses whole and is mated across as the cylinder of [`bent`] is: the same closed forms,
+/// `8 (40 + pi)` at 2 and `8 (59 + pi)` at 3, as the pin gives on this net
+/// (345.132741228718 and 497.132741228718, 9 faces, 21 edges, 14 vertices). Under the radius
+/// the bend is kept: its quarter ring, `8 (20 + 3 pi / 4)` at 1.
+#[test]
+fn a_bent_sheet_whose_bend_is_a_net_thickened_past_its_radius_fills_behind_it() {
+    let sheet = net_bent(Section::Line);
+    for (t, pin) in [
+        (2.0, 345.132_741_228_718),
+        (3.0, 497.132_741_228_718),
+        (1.0, 0.0),
+    ] {
+        let how = Thicken::Toward {
+            point: Point3::new(1.0, 4.0, 6.0),
+            thickness: mm(t),
+        };
+        let made = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("by {t}: {e:?}"))
+            .body;
+        let (v, a) = measured(&made);
+        close(v, 8.0 * section(t));
+        if pin > 0.0 {
+            close(pin, 8.0 * section(t));
+            close(a, area_past(t));
+            assert_eq!(
+                [
+                    made.faces().count(),
+                    made.edges().count(),
+                    made.vertices().count()
+                ],
+                [9, 21, 14],
+                "by {t}"
+            );
+        }
+    }
+}
+
+/// Row `PF5878`: the net bend of [`net_bent`] beside the cubic wall, thickened toward the
+/// bend's axis by its radius and past it. The net is read as its cylinder and collapses; the
+/// edge it shares with the cubic is carried by the cubic's net. The volume is the cubic wall's
+/// section's, as with the cylinder bend; the pin gives the same on this net (348.731135516341
+/// at 2, 504.553817257304 at 3, 9 faces).
+#[test]
+fn a_net_bend_beside_a_spline_wall_thickened_past_its_radius_fills_behind_it() {
+    let sheet = net_bent(Section::Cubic);
+    for (t, pin) in [(2.0, 348.731_135_516_341), (3.0, 504.553_817_257_304)] {
+        let how = Thicken::Toward {
+            point: Point3::new(1.0, 4.0, 6.0),
+            thickness: mm(t),
+        };
+        let made = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("by {t}: {e:?}"))
+            .body;
+        let (v, _) = measured(&made);
+        let truth = 8.0 * cubic_section(t, 20_000);
+        assert!((v - truth).abs() <= 3e-8 * truth, "by {t}: {v} != {truth}");
+        assert!((pin - truth).abs() <= 3e-8 * truth, "by {t}: pin {pin}");
+        assert_eq!(made.faces().count(), 9, "by {t}");
+    }
+}
+
+/// The section of the sheet with the cubic wall thickened by `t` toward the bend's axis under
+/// its radius: the polygon round the sheet's section (floor, quarter circle, cubic), the cubic
+/// moved `t` along its normal, the quarter circle of radius `2 - t` and the floor moved `t`
+/// up, each curve sampled at `n` points.
+fn cubic_section_under(t: f64, n: u32) -> f64 {
+    let at = |s: f64| {
+        let r = 1.0 - s;
+        let w = [r * r * r, 3.0 * s * r * r, 3.0 * s * s * r, s * s * s];
+        let p = |k: usize| (0..4).map(|i| w[i] * CUBIC[i][k]).sum::<f64>();
+        let d = [r * r, 2.0 * s * r, s * s];
+        let q = |k: usize| {
+            (0..3)
+                .map(|i| d[i] * 3.0 * (CUBIC[i + 1][k] - CUBIC[i][k]))
+                .sum::<f64>()
+        };
+        let len = hypot(q(0), q(1));
+        ([p(0), p(1)], [p(0) - t * q(1) / len, p(1) + t * q(0) / len])
+    };
+    let k = f64::from(n);
+    let mut pts = vec![[-10.0, 0.0], [0.0, 0.0]];
+    for i in 1..n {
+        let a = -PI / 2.0 + PI / 2.0 * f64::from(i) / k;
+        pts.push([2.0 * cos(a), 2.0 + 2.0 * sin(a)]);
+    }
+    pts.extend((0..=n).map(|i| at(f64::from(i) / k).0));
+    pts.extend((0..=n).map(|i| at(1.0 - f64::from(i) / k).1));
+    let r = 2.0 - t;
+    for i in 1..n {
+        let a = -PI / 2.0 * f64::from(i) / k;
+        pts.push([r * cos(a), 2.0 + r * sin(a)]);
+    }
+    pts.push([0.0, t]);
+    pts.push([-10.0, t]);
+    let twice: f64 = (0..pts.len())
+        .map(|i| {
+            let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
+            p[0] * q[1] - q[0] * p[1]
+        })
+        .sum();
+    twice.abs() / 2.0
+}
+
+/// Row `PF5878`: the net bend beside the cubic wall thickened by 1, under its radius: the bend
+/// is kept, its quarter ring between radii 1 and 2 (10 faces, 24 edges, 16 vertices).
+#[test]
+fn a_net_bend_beside_a_spline_wall_thickened_under_its_radius_keeps_its_bend() {
+    let sheet = net_bent(Section::Cubic);
+    let how = Thicken::Toward {
+        point: Point3::new(1.0, 4.0, 6.0),
+        thickness: mm(1.0),
+    };
+    let made = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx))
+        .unwrap()
+        .body;
+    let (v, _) = measured(&made);
+    let truth = 8.0 * cubic_section_under(1.0, 20_000);
+    assert!((v - truth).abs() <= 3e-8 * truth, "{v} != {truth}");
+    assert_eq!(
+        [
+            made.faces().count(),
+            made.edges().count(),
+            made.vertices().count()
+        ],
+        [10, 24, 16]
+    );
+}
+
+/// Row `PF5878`: the bend beside the cubic wall (as a cylinder and as its net) thickened to
+/// within a few millionths of its radius 2. The bend is kept while its rim arcs moved onto
+/// the offset (radius `r = 2 - t`, a quarter turn) are edges at the zone 1e-5: their ends,
+/// `sqrt 2 r` apart, part first, at `t` = 1.999992929. Kept, the solid is clean under Full
+/// (to 1.9999928); past that it is never a solid with degenerate rims: the floor's and the
+/// cubic's offsets are mated across the bend (9 faces) or, where that mate cannot be built
+/// (`refused`), the bend's collapse is refused by name. Built sides meet the section truth.
+#[test]
+fn a_bent_sheet_with_a_spline_wall_thickened_by_nearly_its_radius_keeps_or_mates_its_bend() {
+    for sheet in [sheet(Up::Away, Section::Cubic), net_bent(Section::Cubic)] {
+        for (t, faces) in [
+            (1.999_989, Some(10)),
+            (1.999_991, Some(10)),
+            (1.999_992_8, Some(10)),
+            (1.999_993, None),
+            (1.999_994, None),
+            (1.999_995, Some(9)),
+            (1.999_999, Some(9)),
+            (2.0, Some(9)),
+        ] {
+            let how = Thicken::Toward {
+                point: Point3::new(1.0, 4.0, 6.0),
+                thickness: mm(t),
+            };
+            let made = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx));
+            let Some(faces) = faces else {
+                let e = made.map(|_| ()).unwrap_err();
+                assert!(format!("{e:?}").contains("Collapses"), "by {t}: {e:?}");
+                continue;
+            };
+            let made = made.unwrap_or_else(|e| panic!("by {t}: {e:?}")).body;
+            let (v, _) = measured(&made);
+            // Under the radius the mated solid differs from the kept one only by the sliver
+            // between the bend's offset arc and the corner the mate makes,
+            // `(1 - pi / 4) (2 - t)^2` a section (below 1e-10 here): one truth for both.
+            let truth = 8.0
+                * if t < 2.0 {
+                    cubic_section_under(t, 20_000)
+                } else {
+                    cubic_section(t, 20_000)
+                };
+            assert!((v - truth).abs() <= 3e-8 * truth, "by {t}: {v} != {truth}");
+            assert_eq!(made.faces().count(), faces, "by {t}");
+        }
+    }
+}
+
+/// Row `PF5878`: the net bend is checked against the operation's document before it is read
+/// as its cylinder: a sheet made at the default resolution, thickened in a document of twice
+/// it, is of another document (as the cylinder bend is).
+#[test]
+fn a_net_bend_of_another_document_is_refused_before_it_is_read() {
+    let doc = Document::with_resolution(Resolution::new(mm(2e-5)).unwrap());
+    let how = Thicken::Toward {
+        point: Point3::new(1.0, 4.0, 6.0),
+        thickness: mm(3.0),
+    };
+    for sheet in [net_bent(Section::Line), net_bent(Section::Cubic), bent()] {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let e = thicken(&sheet, how, Join::Extend, &mut cx).unwrap_err();
+        assert!(matches!(e, OffsetError::OtherDocument), "{e:?}");
+        let e = scx_boolean::with_analytics(
+            &sheet,
+            &doc,
+            Proofs::Prove,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                scx_boolean::BooleanError::Refused(
+                    scx_boolean::BooleanRefusal::OtherDocument { .. }
+                )
+            ),
+            "{e:?}"
+        );
+    }
+}
+
+/// Whether `thicken` of `sheet` by 3 builds within the budget `limit`; `false` where it runs
+/// out.
+fn builds_within(sheet: &Brep, limit: u64) -> bool {
+    let how = Thicken::Toward {
+        point: Point3::new(1.0, 4.0, 6.0),
+        thickness: mm(3.0),
+    };
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_budget(limit),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    match thicken(sheet, how, Join::Extend, &mut cx) {
+        Ok(_) => true,
+        // a run out of budget may surface as the face pair it left undecided
+        Err(e) if format!("{e:?}").contains("Exhausted") => false,
+        Err(e) => panic!("at {limit}: {e:?}"),
+    }
+}
+
+/// The least budget `thicken` of `sheet` by 3 builds within (a bisection: a smaller limit
+/// runs out).
+fn least_budget(sheet: &Brep) -> u64 {
+    let (mut lo, mut hi) = (0_u64, 1_u64);
+    while !builds_within(sheet, hi) {
+        lo = hi;
+        hi *= 2;
+    }
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if builds_within(sheet, mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
+/// The work `thicken` of `sheet` by 3 charges a caller metering its own budget across it
+/// ([`Cx::metered`]).
+fn metered_work(sheet: &Brep) -> u64 {
+    let how = Thicken::Toward {
+        point: Point3::new(1.0, 4.0, 6.0),
+        thickness: mm(3.0),
+    };
+    let mut outer = Budget::unlimited();
+    with_cx(|cx| cx.metered(&mut outer, |inner| thicken(sheet, how, Join::Extend, inner))).unwrap();
+    outer.used()
+}
+
+/// Row `PF5878`: the reading of the net bend as its cylinder, the thicken and its gate draw
+/// on one budget: the raw sheet needs exactly the prepared (already read) sheet's least limit
+/// plus the reading's own work, and charges a caller metering across it that much more, once.
+#[test]
+fn a_net_bend_is_read_and_thickened_within_one_budget() {
+    let raw = net_bent(Section::Line);
+    let mut budget = Budget::unlimited();
+    let prepared = scx_boolean::with_analytics(
+        &raw,
+        &Document::default(),
+        Proofs::Prove,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let read = budget.used();
+    assert!(read > 0);
+    let (r, p) = (least_budget(&raw), least_budget(&prepared));
+    assert_eq!(r, p + read, "raw {r}, prepared {p}, read {read}");
+    let (wr, wp) = (metered_work(&raw), metered_work(&prepared));
+    assert_eq!(wr, wp + read, "raw {wr}, prepared {wp}, read {read}");
+}
+
+/// Row `PF5878`: the reading is bounded: a net a little off its quarter circle (its corner
+/// pole moved `delta` out) is not its cylinder and keeps its net; on the circle it is read.
+#[test]
+fn a_net_bend_off_its_circle_keeps_its_net() {
+    for (delta, read) in [(0.0, true), (1e-5, false), (1e-2, false)] {
+        let bend = quarter_net(delta);
+        let made = scx_boolean::with_analytics(
+            &bend,
+            &Document::default(),
+            Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(made.is_some(), read, "delta {delta}");
+        if let Some(b) = made {
+            assert!(
+                b.faces()
+                    .all(|f| matches!(f.surface(), Surface::Cylinder(_))),
+                "delta {delta}"
+            );
+        }
     }
 }

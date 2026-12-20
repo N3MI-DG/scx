@@ -203,8 +203,8 @@ pub(crate) enum Image {
 
 /// The image of `e`, an edge with a use on a spline face, read off its recorded uses;
 /// `Ok(None)` for an edge with none, and `Err(())` where it has no image here: an edge or
-/// pcurve recorded with a gap past the resolution's `zone`, an edge with no pcurve, or one
-/// that is not a line or circle shared with a curved analytic face.
+/// pcurve recorded with a gap past the resolution's `zone`, or an edge with no pcurve. An
+/// edge shared with any analytic face, plane or curved, takes the spline's net image.
 pub(crate) fn image_of(e: Edge<'_>, zone: Length) -> Result<Option<Image>, ()> {
     let mut spline = None;
     let mut iso = None;
@@ -245,7 +245,8 @@ pub(crate) fn image_of(e: Edge<'_>, zone: Length) -> Result<Option<Image>, ()> {
         Some(f) if matches!(curve, Curve::Line(_) | Curve::Circle(_)) => {
             Ok(Some(Image::Closed(f.id())))
         }
-        Some(f) if !matches!(f.surface(), Surface::Plane(_)) => Err(()),
+        // on a curved analytic face too (a net bend read as its cylinder beside a spline
+        // wall, row `PF5878`): the spline's net carries it
         _ => iso.map(Some).ok_or(()),
     }
 }

@@ -36,7 +36,10 @@
 //! definitions, and no net is read back as one): those faces keep their nets.
 
 use scx_brep::op::Proofs;
-use scx_brep::{Document, Draft, EdgeId, FaceId, FitCause, PcurveWriteError};
+use std::collections::BTreeSet;
+
+use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, FitCause, PcurveWriteError};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::frame::Sense;
@@ -99,6 +102,118 @@ pub(crate) fn add(
         });
     }
     Ok(())
+}
+
+/// `body` with each NURBS face that is a plane, cone, cylinder or sphere written as that surface
+/// ([`add`]), every id kept: a body read as the pin's operations read their input, whose faces
+/// reach them through the same `CopyAndAddAnalytics` reading (the pin's thicken of a sheet
+/// whose bend is a rational net of a circular arc offsets that bend as its cylinder, row
+/// `PF5878`). `None` where no face is written again. The reading is bounded: a face is
+/// written only where its net is the kind over its whole domain within the zone (`read`), so
+/// a net a little off its kind keeps its net.
+///
+/// An edge of a face written again whose every use is now on an analytic face, on a NURBS
+/// curve of degree 1 ([`Curve::as_line`]), is written as its line by the same parameter where
+/// the two are proved the same curve to the rounding of the net's own points
+/// ([`same_line`]): a plane face's edge then runs on past its ends where an offset of it is
+/// extended to a corner (a convex crease thickened over its ridge). Any other edge keeps its
+/// curve.
+///
+/// # Errors
+///
+/// [`BooleanRefusal::OtherDocument`](crate::BooleanRefusal::OtherDocument) for a body of another
+/// resolution than `doc`'s (whether or not a face would be written); the budget's exhaustion
+/// and a stop; a draft the reading leaves unfinished is a defect (each face's loops are
+/// written again exactly or by a proved fit with no raise, so it has none).
+pub fn with_analytics(
+    body: &Brep,
+    doc: &Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Brep>, BooleanError> {
+    if body.resolution() != doc.resolution() {
+        return Err(BooleanError::Refused(
+            crate::BooleanRefusal::OtherDocument {
+                operand: scx_brep::Operand::from_raw(0),
+            },
+        ));
+    }
+    // Only a body with a NURBS face of a kind's structure is read again (`structure`): any
+    // other is the body itself, at the cost of one pass over its faces.
+    if !body
+        .faces()
+        .any(|f| matches!(f.surface(), Surface::Nurbs(n) if structure(n).is_some()))
+    {
+        return Ok(None);
+    }
+    let mut draft = body.edit();
+    add(&mut draft, *doc, proofs, budget, stop)?;
+    let written: BTreeSet<FaceId> = body
+        .faces()
+        .filter(|f| is_nurbs(f.surface()))
+        .filter(|f| draft.face(f.id()).is_some_and(|g| !is_nurbs(g.surface())))
+        .map(scx_brep::Face::id)
+        .collect();
+    if written.is_empty() {
+        return Ok(None);
+    }
+    let lines: Vec<_> = body
+        .edges()
+        .filter(|e| e.fins().any(|u| written.contains(&u.face)))
+        .filter(|e| {
+            e.fins()
+                .all(|u| draft.face(u.face).is_some_and(|g| !is_nurbs(g.surface())))
+        })
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: curve @ Curve::Nurbs(_),
+                interval,
+            } => same_line(curve, *interval).map(|l| (e.id(), l, *interval)),
+            _ => None,
+        })
+        .collect();
+    for (e, line, interval) in lines {
+        draft
+            .attach_curve(e, Curve::Line(line), interval)
+            .map_err(|_| crate::trim::defect())?;
+    }
+    draft
+        .finish_sides_carried(doc, &[body])
+        .map(|(b, _)| Some(b))
+        .map_err(|_| crate::trim::defect())
+}
+
+/// The line of a degree-1 NURBS `curve` ([`Curve::as_line`]) where it is that curve over
+/// `interval` to the rounding of the curve's own points: both are affine in the parameter, so
+/// they part most at an end, and the line's points there (with the rounding of evaluating it
+/// anywhere on the interval, bounded by `4 eps (|origin| + |direction| |t|)`) lie within
+/// `64 eps` of the largest coordinate of the curve's points from the curve's own. `None`
+/// otherwise: far from the origin (a knot of `1e12`) the line's origin, read back to the
+/// parameter's zero, loses the ends' digits, and the edge keeps its curve.
+fn same_line(curve: &Curve, interval: scx_num::extent1d::Extent1d) -> Option<scx_curve::Line> {
+    let line = curve.as_line()?;
+    let Curve::Nurbs(n) = curve else {
+        return None;
+    };
+    let size = n
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, c| m.max(c.abs()));
+    let reach = interval.min().abs().max(interval.max().abs());
+    let o = line.origin();
+    let origin = o.x.abs().max(o.y.abs()).max(o.z.abs());
+    let round = 4.0 * f64::EPSILON * (origin + line.direction().length() * reach);
+    let drift = [interval.min(), interval.max()]
+        .into_iter()
+        .map(|t| (line.point(t) - curve.point(t)).length())
+        .fold(0.0_f64, f64::max);
+    (drift + round <= 64.0 * f64::EPSILON * size && drift.is_finite()).then_some(line)
+}
+
+const fn is_nurbs(s: &Surface) -> bool {
+    matches!(s, Surface::Nurbs(_))
 }
 
 /// The analytic surface a Boolean writes `surface` as ([`add`]): for a NURBS surface whose net
