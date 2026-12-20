@@ -114,16 +114,24 @@ let body = if rise == 0.0 || cones == "through" {
     // the boss frustums from the stadium's top, their base the stadium's end circle there
     let r = R - H * tan(draft * pi() / 180.0);
     let top = frame([0.0, 0.0, H], up, [1.0, 0.0, 0.0]);
-    let a = tapered(top, disc([0.0, 0.0], r), rise, draft);
-    let b = tapered(top, disc([L, 0.0], r), rise, draft);
+    // `discs` as asked: whole, or broken where the stadium's lines meet the top's circles
+    // (circle a's right-hand line `offset` along off the tangent point there too)
+    let ra_at = -90.0 + asin(offset / r) * 180.0 / pi();
+    let ta = if discs == "whole" { disc([0.0, 0.0], r) } else { disc([0.0, 0.0], r, [ra_at, 90.0]) };
+    let tb = if discs == "whole" { disc([L, 0.0], r) } else { disc([L, 0.0], r, [-90.0, 90.0]) };
+    let a = tapered(top, ta, rise, draft);
+    let b = tapered(top, tb, rise, draft);
     union(stadium, union(a, b))
 };
 // No sliver: the gate on the unblended body.
 // (with discs = halves and rise > 0 each cone stays two faces: the outer half, and the inner
 // half's piece above the top, 10)
 // (construction = pieces, drafted: the waist and both bosses apart but for the bottom arcs, 12;
-// with halved discs each cone two faces, 14)
-let pieces_faces = if discs == "halves" { 14 } else { 12 };
+// with halved discs from the base (cones through) each cone two faces, 14. With cones above
+// the pieces' own discs, whole, run up to the top and the halved frustums on them share
+// their cone and circle, so each cone is one face again, 12: the count follows the discs
+// that enter the union, PF6094)
+let pieces_faces = if discs == "halves" && (rise == 0.0 || cones == "through") { 14 } else { 12 };
 let unblended = if construction == "pieces" && draft > 0.0 {
     pieces_faces
 } else if rise == 0.0 {
@@ -160,14 +168,9 @@ if fillet1 == "on" {
     // the round adds one face per side and nothing else: each end is trimmed by its cone, and
     // the cone face the round bares below the top grows over it (PF6036: no end patch)
     if split == "none" {
+        // the unblended body's count (the same discs, the same base) and one face per side
         // (pieces: the waist's wall-top edge ends at its arc walls, which trim the round)
-        let n = (if construction == "pieces" && draft > 0.0 {
-            pieces_faces
-        } else if discs == "halves" {
-            10
-        } else {
-            8
-        }) + (if side == "both" { 2 } else { 1 });
+        let n = unblended + (if side == "both" { 2 } else { 1 });
         expect(out, #{ check: "clean", faces: n });
     } else {
         expect(out, #{ check: "clean" });
@@ -201,3 +204,6 @@ gate(#{ rise: 10.0, offset: 0.00007461253125413648, construction: "pieces" });
 gate(#{ rise: 10.0, split: "cones", fillet1: "on" });
 gate(#{ rise: 10.0, offset: 0.00007461253125413648, discs: "halves", fillet1: "on" });
 gate(#{ rise: 10.0, discs: "halves", fillet1: "on", side: "both" });
+gate(#{ rise: 10.0, cones: "above", discs: "halves" });
+gate(#{ rise: 10.0, cones: "above", discs: "halves", construction: "pieces" });
+gate(#{ rise: 10.0, cones: "above", discs: "halves", construction: "pieces", fillet1: "on" });
