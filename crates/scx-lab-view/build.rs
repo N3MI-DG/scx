@@ -4,7 +4,7 @@
 //! its order. A case file not named there is never built in. Each named file must be a
 //! regular file (never a link) of at most 1 MiB, its name plain and at most 64 long, at most
 //! 64 cases. With `SCX_LAB_PREVIEWS` naming a folder, each case's preview picture there
-//! (PF6131: `NAME.MARK.png`, drawn by `lab-preview` at publish) is built in beside it.
+//! and its test points' (PF6131: `NAME.KEY.qoi`, drawn by `lab-preview` at publish) is built in.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -72,44 +72,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     out.push_str("];\n");
-    // each case's preview picture (PF6131), where the build is given a folder of them
-    // (`SCX_LAB_PREVIEWS`, set by the publish after `lab-preview` drew them): NAME.MARK.png,
-    // MARK the mark of the bundled script (so a picture of another script is never built in),
-    // a regular file of at most 256 KiB
+    // the preview pictures (PF6131), where the build is given a folder of them
+    // (`SCX_LAB_PREVIEWS`, set by the publish after `lab-preview` drew them): each NAME.KEY.qoi
+    // of a bundled case, KEY its script's mark (the case's picture) or a test point's key (16
+    // hex digits; a picture of another script or point is never asked for), a regular file of
+    // at most 256 KiB
     println!("cargo::rerun-if-env-changed=SCX_LAB_PREVIEWS");
-    out.push_str(
-        "/// The bundled cases' preview pictures (PNG): case name, script mark and file.\n",
-    );
+    out.push_str("/// The bundled cases' preview pictures (QOI, [`crate::thumb::encode`]): case name, key and file.\n");
     out.push_str("pub const PREVIEWS: &[(&str, &str, &[u8])] = &[\n");
     if let Some(folder) = env::var_os("SCX_LAB_PREVIEWS").filter(|f| !f.is_empty()) {
         let folder = PathBuf::from(folder);
-        for (name, path) in &cases {
-            let mark = script_mark(&fs::read_to_string(path)?);
-            let file = folder.join(format!("{name}.{mark}.png"));
-            println!("cargo::rerun-if-changed={}", file.display());
-            let Ok(meta) = fs::symlink_metadata(&file) else {
+        println!("cargo::rerun-if-changed={}", folder.display());
+        let mut files: Vec<(String, String, PathBuf)> = Vec::new();
+        for entry in fs::read_dir(&folder)? {
+            let path = entry?.path();
+            let Some(file) = path.file_name().and_then(|f| f.to_str()) else {
                 continue;
             };
-            if meta.file_type().is_file() && meta.len() <= 1 << 18 {
-                writeln!(
-                    out,
-                    "    ({name:?}, {mark:?}, include_bytes!({:?})),",
-                    fs::canonicalize(&file)?.display().to_string()
-                )?;
+            let Some((name, key)) = file
+                .strip_suffix(".qoi")
+                .and_then(|stem| stem.split_once('.'))
+            else {
+                continue;
+            };
+            let key_ok = key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit());
+            let meta = fs::symlink_metadata(&path)?;
+            if key_ok
+                && cases.iter().any(|(n, _)| n == name)
+                && meta.file_type().is_file()
+                && meta.len() <= 1 << 18
+            {
+                files.push((name.to_string(), key.to_string(), fs::canonicalize(&path)?));
             }
+        }
+        files.sort();
+        for (name, key, path) in &files {
+            println!("cargo::rerun-if-changed={}", path.display());
+            writeln!(
+                out,
+                "    ({name:?}, {key:?}, include_bytes!({:?})),",
+                path.display().to_string()
+            )?;
         }
     }
     out.push_str("];\n");
     fs::write(PathBuf::from(env::var("OUT_DIR")?).join("cases.rs"), out)?;
     Ok(())
-}
-
-/// The mark of a case script (`scx_lab_view::pin::script_mark`, the same sum): FNV-1a 64 of
-/// its bytes, carriage returns left out, as 16 hex digits.
-fn script_mark(source: &str) -> String {
-    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
-    for b in source.bytes().filter(|b| *b != b'\r') {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
-    }
-    format!("{h:016x}")
 }

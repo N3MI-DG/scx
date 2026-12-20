@@ -898,17 +898,24 @@ impl App {
         };
         // the cases offered changed under the open browser (a server's list came): new cards
         if self.cards.len() != self.list.len()
-            || self.cards.iter().zip(&self.list).any(|(c, l)| c.name != l.0)
+            || self
+                .cards
+                .iter()
+                .zip(&self.list)
+                .any(|(c, l)| c.name != l.0)
         {
             self.cards = crate::picker::cards(&self.list, &self.test_points_text);
         }
         let current = self.missing.is_none().then_some(self.case);
+        let current_point = self.test_points.current(&self.point, self.mode);
         match crate::picker::ui(
             ctx,
             state,
             &self.cards,
             &self.list,
+            &self.test_points_text,
             current,
+            current_point,
             &mut self.previews,
         ) {
             crate::picker::Outcome::Open => {}
@@ -919,6 +926,22 @@ impl App {
                     self.choose(i);
                     self.edit(false);
                 }
+            }
+            // a test point (PF6131 part 2): its case, then every parameter and the mode set to
+            // the point's, as picking it in the side panel's list did
+            crate::picker::Outcome::Point(i, j) => {
+                self.picker = None;
+                if i != self.case || self.missing.is_some() {
+                    self.choose(i);
+                }
+                match self
+                    .test_points
+                    .pick(j, &self.params, &mut self.point, &mut self.mode)
+                {
+                    Ok(()) => {}
+                    Err(e) => self.test_points.error = Some(e),
+                }
+                self.edit(false);
             }
         }
     }
@@ -1394,7 +1417,8 @@ impl App {
             "(not available)"
         } else {
             self.list.get(self.case).map_or("", |c| &*c.0)
-        };
+        }
+        .to_string();
         ui.horizontal(|ui| {
             ui.label("case");
             if ui
@@ -1430,8 +1454,8 @@ impl App {
         // a slider's value builds at once while dragged (row PF5901); a click, a choice or
         // the defaults are an edit the user has stopped at
         let (mut changed, mut held, mut released) = (false, false, false);
-        // picking a test point sets every parameter at once: a click, an edit stopped at
-        changed |= self.points_ui(ui);
+        // picking a test point (in the case browser) sets every parameter at once
+        self.points_ui(ui);
         for p in &self.params {
             let Some(v) = self.point.get_mut(&p.name) else {
                 continue;
@@ -1682,73 +1706,64 @@ impl App {
     /// parameter and the mode, and editing any of them leaves it ("custom"). Whether it was
     /// picked is read from the values, so no edit path need forget it. True when a point was
     /// picked (the parameters changed).
-    fn points_ui(&mut self, ui: &mut egui::Ui) -> bool {
+    /// The case's test points (PF5896): their number and the point shown, with its note,
+    /// signature and standing now; the points themselves are listed, with pictures, in the
+    /// case browser (PF6131 part 2), which the button opens on this case. Picking a point
+    /// there sets every parameter at once.
+    fn points_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(e) = &self.test_points.error {
             ui.colored_label(Color32::LIGHT_RED, e);
         }
-        if self.test_points.list().is_empty() {
-            return false;
+        let n = self.test_points.list().len();
+        if n == 0 {
+            return;
         }
         let current = self.test_points.current(&self.point, self.mode);
-        let mut pick = None;
-        egui::CollapsingHeader::new(RichText::new("test points").strong())
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(match current {
-                        Some(i) => format!(
-                            "point: {}",
-                            self.test_points
-                                .list()
-                                .get(i)
-                                .map_or("", |p| p.name.as_str())
-                        ),
-                        None => "custom".to_string(),
-                    })
-                    .small(),
-                );
-                for (i, p) in self.test_points.list().iter().enumerate() {
-                    let row = p
-                        .row
-                        .as_ref()
-                        .map_or_else(String::new, |r| format!(" [{r}]"));
-                    let label = format!("{}{row}: {}", p.name, points::status_text(p));
-                    if ui
-                        .selectable_label(current == Some(i), label)
-                        .on_hover_text(&p.note)
-                        .clicked()
-                    {
-                        pick = Some(i);
-                    }
-                }
-                if let Some(p) = current.and_then(|i| self.test_points.list().get(i)) {
-                    ui.label(RichText::new(&p.note).small());
-                    if let Some(sig) = &p.signature {
-                        ui.label(RichText::new(format!("signature {sig}")).small());
-                    }
-                    // the CI's judgement is of the Full check: say so when it is that
-                    match self.report.as_ref().filter(|(s, _)| *s == Scope::Full) {
-                        Some((_, r)) if !self.building => {
-                            ui.label(
-                                RichText::new(format!("now: {}", points::live_text(p, r))).small(),
-                            );
-                        }
-                        _ => {
-                            ui.label(RichText::new("Full check for its standing").small());
-                        }
-                    }
-                }
-            });
-        if let Some(i) = pick {
-            match self
-                .test_points
-                .pick(i, &self.params, &mut self.point, &mut self.mode)
+        ui.horizontal(|ui| {
+            if ui
+                .button(format!("test points ({n})  \u{25B8}"))
+                .on_hover_text("the case's test points, with pictures: a click opens one")
+                .clicked()
             {
-                Ok(()) => return true,
-                Err(e) => self.test_points.error = Some(e),
+                self.open_points(current);
+            }
+            ui.label(
+                RichText::new(match current.and_then(|i| self.test_points.list().get(i)) {
+                    Some(p) => format!("point: {}", p.name),
+                    None => "custom".to_string(),
+                })
+                .small(),
+            );
+        });
+        if let Some(p) = current.and_then(|i| self.test_points.list().get(i)) {
+            ui.label(RichText::new(format!("{}: {}", p.name, points::status_text(p))).small());
+            ui.label(RichText::new(&p.note).small());
+            if let Some(sig) = &p.signature {
+                ui.label(RichText::new(format!("signature {sig}")).small());
+            }
+            // the CI's judgement is of the Full check: say so when it is that
+            match self.report.as_ref().filter(|(s, _)| *s == Scope::Full) {
+                Some((_, r)) if !self.building => {
+                    ui.label(RichText::new(format!("now: {}", points::live_text(p, r))).small());
+                }
+                _ => {
+                    ui.label(RichText::new("Full check for its standing").small());
+                }
             }
         }
-        false
+    }
+
+    /// Opens the case browser on the test points of the case shown, the point `current`
+    /// marked.
+    fn open_points(&mut self, current: Option<usize>) {
+        self.cards = crate::picker::cards(&self.list, &self.test_points_text);
+        let (name, source) = (self.name(), self.source());
+        self.picker = Some(crate::picker::Picker::on_points(
+            self.case,
+            &source,
+            self.test_points_text.get(&*name).map(|t| &**t),
+            current,
+        ));
     }
 
     fn right(&mut self, ui: &mut egui::Ui) {

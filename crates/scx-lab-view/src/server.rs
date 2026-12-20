@@ -170,7 +170,7 @@ pub fn http_body(out: &str) -> Result<&str, String> {
 }
 
 /// The preview pictures (PF6131) a server's case list carries: each case's optional `preview`,
-/// a PNG file in base64 drawn by the publish from the script beside it, by that script's mark
+/// a QOI file in base64 drawn by the publish from the script beside it, by that script's mark
 /// ([`crate::pin::script_mark`]). One that is not base64, or is over 256 KiB, is left out (the
 /// browser shows that case without it); a list with no such field (an older server) gives none.
 #[must_use]
@@ -184,11 +184,11 @@ pub fn previews_of(body: &str) -> std::collections::BTreeMap<String, std::sync::
         .filter_map(|c| {
             let script = c.get("script").and_then(Json::text)?;
             let text = c.get("preview").and_then(Json::text)?;
-            if text.len() > crate::thumb::PNG_MOST / 3 * 4 + 4 {
+            if text.len() > crate::thumb::FILE_MOST / 3 * 4 + 4 {
                 return None;
             }
-            let png = crate::picker::base64(text).ok()?;
-            Some((crate::pin::script_mark(script), png.into()))
+            let file = crate::picker::base64(text).ok()?;
+            Some((crate::pin::script_mark(script), file.into()))
         })
         .collect()
 }
@@ -448,12 +448,12 @@ mod tests {
                 .with("cases", Json::Arr(vec![a, b]))
                 .line()
         };
-        // a PNG's signature, base64 as the server writes it
-        let got = previews_of(&list(Some("iVBORw0KGgo=")));
+        // a QOI file's start, base64 as the server writes it
+        let got = previews_of(&list(Some("cW9pZg==")));
         assert_eq!(got.len(), 1);
         assert_eq!(
             got.get(&crate::pin::script_mark("x")).map(|p| &**p),
-            Some(&b"\x89PNG\r\n\x1a\n"[..])
+            Some(&b"qoif"[..])
         );
         // an older server (no field), text that is not base64 and a picture too big give none
         assert!(previews_of(&list(None)).is_empty());

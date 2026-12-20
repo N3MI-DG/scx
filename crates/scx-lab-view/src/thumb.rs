@@ -18,8 +18,12 @@ use crate::scene::{Scene, cross, dot};
 pub const WIDTH: usize = 192;
 /// The preview's height.
 pub const HEIGHT: usize = 144;
+/// A test point's preview's width (smaller: a case may have 20 or more points).
+pub const POINT_WIDTH: usize = 128;
+/// A test point's preview's height.
+pub const POINT_HEIGHT: usize = 96;
 /// The largest preview file taken from anywhere (a server, a build's folder).
-pub const PNG_MOST: usize = 256 << 10;
+pub const FILE_MOST: usize = 256 << 10;
 
 /// A picture: `width` by `height` pixels of sRGB and alpha, row by row from the top.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,11 +95,17 @@ pub fn draw(scene: &Scene, width: usize, height: usize) -> Picture {
         let shade = 0.35 + 0.65 * light;
         let face = scene.face_of.get(t).and_then(|&f| scene.faces.get(f));
         let base = face.map_or([128, 128, 128], |f| {
-            f.tint
-                .unwrap_or_else(|| crate::app::kind_colour(f.kind))
+            f.tint.unwrap_or_else(|| crate::app::kind_colour(f.kind))
         });
         let rgb = base.map(|x| (f64::from(x) * shade).round().clamp(0.0, 255.0) as u8);
-        fill(&mut colour, &mut depth, w, h, [a, b, c], [rgb[0], rgb[1], rgb[2], 255]);
+        fill(
+            &mut colour,
+            &mut depth,
+            w,
+            h,
+            [a, b, c],
+            [rgb[0], rgb[1], rgb[2], 255],
+        );
     }
     // edges over the faces they bound: drawn where they are not behind a face (a depth
     // allowance of a hundredth of the body's size, so an edge on the body's surface shows)
@@ -213,76 +223,232 @@ fn down(colour: &[[u8; 4]], w: usize, h: usize, k: usize) -> Vec<u8> {
                 }
             }
             let covered = sum[3];
-            if covered == 0 {
-                out.extend_from_slice(&[0, 0, 0, 0]);
-            } else {
-                for s in sum.iter().take(3) {
-                    out.push((s / covered) as u8);
-                }
-                out.push((covered / (k * k) as u32) as u8);
+            for s in sum.iter().take(3) {
+                out.push(s.checked_div(covered).unwrap_or(0) as u8);
             }
+            out.push((covered / (k * k) as u32) as u8);
         }
     }
     out
 }
 
 /// The preview of the case script `source`: its default body (every parameter at its
-/// default, under Sample, the viewer's starting mode) drawn by [`draw`]. Where the case's
-/// shown shape is not made, the inputs of the operation that failed, as the view shows them.
+/// default, under Sample, the viewer's starting mode), [`WIDTH`] by [`HEIGHT`].
+///
+/// # Errors
+///
+/// As [`of_case_at`].
+pub fn of_case(source: &str) -> Result<Picture, String> {
+    of_case_at(source, &Point::new(), Mode::Sample, WIDTH, HEIGHT)
+}
+
+/// The preview of the case script `source` at `point` under `mode` (a test point, PF6131
+/// part 2), drawn by [`draw`] `width` by `height`. Where the case's shown shape is not made,
+/// the inputs of the operation that failed, as the view shows them.
 ///
 /// # Errors
 ///
 /// Where the script does not load or there is nothing to draw: why.
-pub fn of_case(source: &str) -> Result<Picture, String> {
+pub fn of_case_at(
+    source: &str,
+    point: &Point,
+    mode: Mode,
+    width: usize,
+    height: usize,
+) -> Result<Picture, String> {
     let shown = crate::job::show(&crate::job::Request {
         seq: 0,
         case: 0,
         source: source.into(),
-        point: Point::new(),
-        mode: Mode::Sample,
+        point: point.clone(),
+        mode,
     });
     shown.case?;
     let scene = shown.scene?;
     if scene.triangles.is_empty() {
         return Err("nothing to draw".to_string());
     }
-    Ok(draw(&scene, WIDTH, HEIGHT))
+    Ok(draw(&scene, width, height))
 }
 
-/// `picture` as a PNG file.
-///
-/// # Errors
-///
-/// The encoder's refusal, as text.
-pub fn png(picture: &Picture) -> Result<Vec<u8>, String> {
-    use eframe::icon_data::IconDataExt as _;
-    egui::IconData {
-        rgba: picture.rgba.clone(),
-        width: picture.width as u32,
-        height: picture.height as u32,
+/// `picture` as a QOI file ("Quite OK Image", qoiformat.org: lossless, a 14-byte header,
+/// then each pixel as a run of the one before, an index into the last 64 seen, a small
+/// difference from the one before, or whole; then 7 zero bytes and a 1). Encoded here, not by
+/// a library: PNG's inflate is not among the page's crates, and QOI is about 100 lines.
+#[must_use]
+pub fn encode(picture: &Picture) -> Vec<u8> {
+    let mut out = Vec::with_capacity(picture.rgba.len() / 4 + 22);
+    out.extend_from_slice(b"qoif");
+    out.extend_from_slice(&(picture.width as u32).to_be_bytes());
+    out.extend_from_slice(&(picture.height as u32).to_be_bytes());
+    out.extend_from_slice(&[4, 0]);
+    let mut seen = [[0u8; 4]; 64];
+    let mut prev = [0, 0, 0, 255];
+    let mut run = 0u8;
+    let n = picture.rgba.len() / 4;
+    for (i, &px) in picture.rgba.as_chunks::<4>().0.iter().enumerate() {
+        if px == prev {
+            run += 1;
+            if run == 62 || i + 1 == n {
+                out.push(0xc0 | (run - 1));
+                run = 0;
+            }
+            continue;
+        }
+        if run > 0 {
+            out.push(0xc0 | (run - 1));
+            run = 0;
+        }
+        let h = hash(px);
+        let slot = seen.get_mut(h);
+        if slot.as_deref() == Some(&px) {
+            out.push(h as u8);
+        } else {
+            if let Some(slot) = slot {
+                *slot = px;
+            }
+            let [r, g, b, a] = px;
+            let [pr, pg, pb, pa] = prev;
+            if a == pa {
+                let (dr, dg, db) = (
+                    r.wrapping_sub(pr) as i8,
+                    g.wrapping_sub(pg) as i8,
+                    b.wrapping_sub(pb) as i8,
+                );
+                let (rg, bg) = (dr.wrapping_sub(dg), db.wrapping_sub(dg));
+                if (-2..2).contains(&dr) && (-2..2).contains(&dg) && (-2..2).contains(&db) {
+                    out.push(
+                        0x40 | (((dr + 2) as u8) << 4) | (((dg + 2) as u8) << 2) | (db + 2) as u8,
+                    );
+                } else if (-32..32).contains(&dg) && (-8..8).contains(&rg) && (-8..8).contains(&bg)
+                {
+                    out.push(0x80 | (dg + 32) as u8);
+                    out.push((((rg + 8) as u8) << 4) | (bg + 8) as u8);
+                } else {
+                    out.extend_from_slice(&[0xfe, r, g, b]);
+                }
+            } else {
+                out.extend_from_slice(&[0xff, r, g, b, a]);
+            }
+        }
+        prev = px;
     }
-    .to_png_bytes()
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+    out
 }
 
-/// The picture a PNG file holds: at most [`PNG_MOST`] bytes and 1024 pixels each way.
+/// The slot of the last 64 pixels seen that `px` takes.
+fn hash([r, g, b, a]: [u8; 4]) -> usize {
+    (usize::from(r) * 3 + usize::from(g) * 5 + usize::from(b) * 7 + usize::from(a) * 11) % 64
+}
+
+/// The picture a QOI file ([`encode`]) holds: at most [`FILE_MOST`] bytes and 1024 pixels
+/// each way, four channels.
 ///
 /// # Errors
 ///
-/// Where it is too big or not a PNG the decoder reads.
-pub fn unpng(bytes: &[u8]) -> Result<Picture, String> {
-    if bytes.len() > PNG_MOST {
+/// Where it is too big, not QOI or cut short.
+pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
+    if bytes.len() > FILE_MOST {
         return Err("the preview is over 256 KiB".to_string());
     }
-    let icon = eframe::icon_data::from_png_bytes(bytes).map_err(|e| e.to_string())?;
-    let (width, height) = (icon.width as usize, icon.height as usize);
+    let Some(&[b'q', b'o', b'i', b'f', w0, w1, w2, w3, h0, h1, h2, h3, 4, _]) =
+        bytes.first_chunk::<14>()
+    else {
+        return Err("the preview is not a QOI picture of four channels".to_string());
+    };
+    let (width, height) = (
+        u32::from_be_bytes([w0, w1, w2, w3]) as usize,
+        u32::from_be_bytes([h0, h1, h2, h3]) as usize,
+    );
     if width == 0 || height == 0 || width > 1024 || height > 1024 {
         return Err("the preview is not a picture of 1 to 1024 pixels each way".to_string());
+    }
+    let short = || "the preview is cut short".to_string();
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    let mut seen = [[0u8; 4]; 64];
+    let mut px = [0, 0, 0, 255];
+    let mut at = 14;
+    let mut run = 0u8;
+    let mut byte = || {
+        let b = bytes.get(at).copied();
+        at += 1;
+        b.ok_or_else(short)
+    };
+    for _ in 0..width * height {
+        if run > 0 {
+            run -= 1;
+        } else {
+            let b = byte()?;
+            let [r, g, bl, a] = px;
+            match b {
+                0xfe => px = [byte()?, byte()?, byte()?, a],
+                0xff => px = [byte()?, byte()?, byte()?, byte()?],
+                _ => match b >> 6 {
+                    0 => px = seen.get(usize::from(b & 0x3f)).copied().unwrap_or(px),
+                    1 => {
+                        let d = |shift: u8| ((b >> shift) & 3).wrapping_sub(2);
+                        px = [
+                            r.wrapping_add(d(4)),
+                            g.wrapping_add(d(2)),
+                            bl.wrapping_add(d(0)),
+                            a,
+                        ];
+                    }
+                    2 => {
+                        let dg = (b & 0x3f).wrapping_sub(32);
+                        let b2 = byte()?;
+                        px = [
+                            r.wrapping_add(dg).wrapping_add((b2 >> 4).wrapping_sub(8)),
+                            g.wrapping_add(dg),
+                            bl.wrapping_add(dg).wrapping_add((b2 & 0xf).wrapping_sub(8)),
+                            a,
+                        ];
+                    }
+                    _ => run = b & 0x3f,
+                },
+            }
+            if let Some(slot) = seen.get_mut(hash(px)) {
+                *slot = px;
+            }
+        }
+        rgba.extend_from_slice(&px);
     }
     Ok(Picture {
         width,
         height,
-        rgba: icon.rgba,
+        rgba,
     })
+}
+
+/// The seconds one picture may take ([`within`]): one build or mesh that does not end (a
+/// `tapered_stadium` point's mesh, seen 12-21) must not hold up the pictures after it.
+pub const LIMIT: u64 = 120;
+
+/// `draw`'s answer, drawn on a thread of its own, or why there is none: it panicked, or it
+/// was still drawing after `secs` seconds (then left running; it ends with the program).
+///
+/// # Errors
+///
+/// `draw`'s own error, a panic, or the time run out, as text.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn within<T: Send + 'static>(
+    secs: u64,
+    draw: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(draw());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(secs)) {
+        Ok(answer) => answer,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err(format!("still drawing after {secs} s, left"))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("the drawing stopped (a panic)".to_string())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -341,13 +507,33 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_comes_back_whole_from_its_png() {
-        let p = draw(&one_triangle(), 24, 18);
-        let bytes = png(&p).unwrap();
-        assert!(bytes.starts_with(b"\x89PNG"));
-        assert_eq!(unpng(&bytes).unwrap(), p);
-        assert!(unpng(b"not a png").is_err());
-        assert!(unpng(&vec![0; PNG_MOST + 1]).is_err());
+    fn a_picture_comes_back_whole_from_its_file() {
+        // every kind of step: runs (long and at the end), repeats from the index, small and
+        // middling differences, whole colours and changes of alpha
+        let mut rgba = Vec::new();
+        for i in 0u32..300 {
+            let v = (i * i % 251) as u8;
+            let px = match i % 7 {
+                2 => [v, v / 2, 255 - v, 255],
+                3 => [11, 19, 31, 255],
+                4 => [40, 45, 38, 255],
+                5 => [v, v, v, (i % 256) as u8],
+                _ => [10, 20, 30, 255],
+            };
+            rgba.extend_from_slice(&px);
+        }
+        rgba.extend_from_slice(&[0; 4 * 100]);
+        let p = Picture {
+            width: 20,
+            height: 20,
+            rgba,
+        };
+        let bytes = encode(&p);
+        assert!(bytes.starts_with(b"qoif") && bytes.ends_with(&[0, 0, 0, 0, 0, 0, 0, 1]));
+        assert_eq!(decode(&bytes).unwrap(), p);
+        assert!(decode(b"not a picture").is_err());
+        assert!(decode(&bytes[..bytes.len() / 2]).is_err());
+        assert!(decode(&vec![0; FILE_MOST + 1]).is_err());
     }
 
     #[test]
@@ -359,5 +545,17 @@ mod tests {
         // the body fills a good part of the view, framed as the viewer frames it
         assert!(opaque > WIDTH * HEIGHT / 10, "{name}: {opaque} pixels");
         assert!(of_case("not a script (").is_err());
+    }
+
+    #[test]
+    fn a_drawing_that_does_not_end_is_left_and_the_next_is_drawn() {
+        let (_held, never) = std::sync::mpsc::channel::<()>();
+        let stuck = within(1, move || {
+            let _ = never.recv();
+            Ok(())
+        });
+        assert_eq!(stuck, Err("still drawing after 1 s, left".to_string()));
+        assert_eq!(within(1, || Ok(7)), Ok(7));
+        assert_eq!(within::<()>(1, || Err("no".into())), Err("no".to_string()));
     }
 }
