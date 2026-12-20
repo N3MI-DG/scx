@@ -465,6 +465,155 @@ fn origin<'a>(
     at
 }
 
+/// The segment `k` of loop `li` (0 the outer, `1 + h` hole `h`) of a region.
+const fn segment_ref(li: usize, k: usize) -> SegmentRef {
+    SegmentRef {
+        in_loop: match li.checked_sub(1) {
+            None => LoopId::Outer,
+            Some(h) => LoopId::Hole(h),
+        },
+        segment: k,
+    }
+}
+
+/// A stage's piece that is a whole circle given ([`Segment::Circle`]), alone in its ring.
+fn whole_circle_piece(st: &Stage, at: PlanRef) -> Option<&PlanPiece> {
+    let ring = st.off.as_ref()?.1.get(at.ring)?;
+    match ring.pieces.as_slice() {
+        [p] if at.piece == 0
+            && p.end.is_none()
+            && matches!(p.base, Some(Segment::Circle { .. })) =>
+        {
+            Some(p)
+        }
+        _ => None,
+    }
+}
+
+/// Each whole circle's seam (PF5996), by stage and segment, decided from the route before
+/// anything is written. A whole circle's bands, from the stage it first appears in through
+/// each event it passes whole (another wall vanishing) to the one where it first meets the
+/// walls round it and parts into arcs, join into one face; its seam must run from rim to rim
+/// of that face, so all of them are seamed at the first vertex of that event on the
+/// circle from its own seam in its sense, the vertex the arcs above start from. A seam
+/// anywhere else would end inside the joined face and leave it a loop round the cone. A
+/// circle never parted keeps its own seam, unless its chain ends in a stage at the span's
+/// end (only a cap, its circle seamed afresh): then the chain takes the cap's seam, so the
+/// last band's top rim is the cap's whole edge. Circles not given here keep their own.
+fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, SegmentRef), UnitVec2> {
+    let mut out = BTreeMap::new();
+    for (si, st) in stages.iter().enumerate() {
+        let Some((_, plan)) = &st.off else { continue };
+        for ring in 0..plan.len() {
+            let Some(root) = whole_circle_piece(st, PlanRef { ring, piece: 0 }) else {
+                continue;
+            };
+            if out.contains_key(&(si, root.source)) {
+                continue;
+            }
+            let (Some(Segment::Circle { seam: own, .. }), PieceCarrier::Circle { sense, .. }) =
+                (root.base, root.carrier)
+            else {
+                continue;
+            };
+            // the chain of stages the circle passes whole, up to the first that parts it
+            let mut chain = vec![(si, root.source)];
+            let mut cur = (si, PlanRef { ring, piece: 0 }, root);
+            let mut parted = None;
+            let mut capped = None;
+            loop {
+                let (s, at, piece) = cur;
+                let Some(sc) = stages.get(s) else { break };
+                if !matches!(sc.top, Top::Event) {
+                    break;
+                }
+                let Ok((c, rho)) = moved_circle(piece, slope * sc.h_top) else {
+                    break;
+                };
+                let on = |q: Point2| (fmath::hypot(q.x - c.x, q.y - c.y) - rho).abs() <= tol;
+                let mut ends = Vec::new();
+                let mut next = None;
+                for &ci in &sc.children {
+                    let Some(child) = stages.get(ci) else {
+                        continue;
+                    };
+                    for (li, l) in core::iter::once(child.region.outer())
+                        .chain(child.region.holes())
+                        .enumerate()
+                    {
+                        for (k, seg) in l.segments().iter().enumerate() {
+                            if matches!(seg, Segment::Circle { .. }) {
+                                let from = child
+                                    .parent
+                                    .as_ref()
+                                    .and_then(|(_, src)| src.get(li))
+                                    .and_then(|l| l.get(k));
+                                if from.is_some_and(|f| f.as_slice() == [at]) {
+                                    next = Some((ci, segment_ref(li, k)));
+                                }
+                            } else if on(seg.start()) {
+                                ends.push(seg.start());
+                            }
+                        }
+                    }
+                }
+                if !ends.is_empty() {
+                    parted = Some((c, ends));
+                    break;
+                }
+                // passed whole: on to the child stage's piece on that circle
+                let Some((ci, src)) = next else { break };
+                let Some(child) = stages.get(ci) else { break };
+                if child.off.is_none() {
+                    // a stage at the span's end, only its cap: the cap's rim is the child's
+                    // circle as given (seamed afresh), so the whole chain takes its seam
+                    capped = core::iter::once(child.region.outer())
+                        .chain(child.region.holes())
+                        .nth(loop_index(src.in_loop))
+                        .and_then(|l| l.segments().get(src.segment))
+                        .and_then(|seg| match *seg {
+                            Segment::Circle { seam, .. } => Some(seam),
+                            _ => None,
+                        });
+                    break;
+                }
+                let Some(found) = child.off.as_ref().and_then(|(_, pl)| {
+                    (0..pl.len()).find_map(|r| {
+                        let at = PlanRef { ring: r, piece: 0 };
+                        whole_circle_piece(child, at)
+                            .filter(|p| p.source == src)
+                            .map(|p| (at, p))
+                    })
+                }) else {
+                    break;
+                };
+                chain.push((ci, src));
+                cur = (ci, found.0, found.1);
+            }
+            let seam = parted
+                .and_then(|(c, ends)| {
+                    let a = fmath::atan2(own.y, own.x);
+                    let turn = |q: &Point2| {
+                        let b = fmath::atan2(q.y - c.y, q.x - c.x);
+                        match sense {
+                            Sense::Forward => b - a,
+                            Sense::Reversed => a - b,
+                        }
+                        .rem_euclid(TAU)
+                    };
+                    let q = ends.iter().min_by(|x, y| turn(x).total_cmp(&turn(y)))?;
+                    scx_num::vector2d::Vec2::new(q.x - c.x, q.y - c.y).normalized()
+                })
+                .or(capped)
+                .unwrap_or(own);
+            for k in chain {
+                out.insert(k, seam);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Closing {
     Apex(Point2),
@@ -532,6 +681,11 @@ struct Build<'d> {
     made: BTreeMap<FaceId, (Surface, Vec<(EdgeId, Sense)>)>,
     /// The faces owing a proof, recorded on the result ([`Owed::RuledCorner`]).
     owed: Vec<(Owed, FaceId)>,
+    /// The stage being built ([`Build::whole_seam`]).
+    stage: usize,
+    /// Each whole circle's seam, by stage and segment of its region, planned before
+    /// anything is written ([`whole_seams`]).
+    seams: BTreeMap<(usize, SegmentRef), UnitVec2>,
 }
 
 /// A wall band: its stage, ring and piece; its face; whether a corner rule inserted the
@@ -576,6 +730,8 @@ impl<'d> Build<'d> {
             arcs: BTreeMap::new(),
             made: BTreeMap::new(),
             owed: Vec::new(),
+            stage: 0,
+            seams: BTreeMap::new(),
         })
     }
 }
@@ -592,18 +748,37 @@ impl Build<'_> {
         let mut bands: Vec<Band> = Vec::new();
         let mut start_face = None;
         let mut ends = Vec::new();
+        self.seams = whole_seams(stages, self.slope, self.tol);
         for (si, st) in stages.iter().enumerate() {
             self.place = Place::of(frame, start + g * st.h0, g);
             self.h_top = st.h_top;
             let below = st.parent.as_ref().map(|(p, _)| *p);
             let above = matches!(st.top, Top::Event).then_some(si);
+            self.stage = si;
             if above.is_some() {
-                // The ends of the regions above are vertices of this event.
+                // The ends of the regions above are vertices of this event; a whole
+                // circle's, its seam as planned.
                 for &c in &st.children {
                     let Some(child) = stages.get(c) else { continue };
-                    for l in core::iter::once(child.region.outer()).chain(child.region.holes()) {
-                        for seg in l.segments() {
-                            self.shared_vertex(si, seg.start(), st.h_top)?;
+                    for (li, l) in core::iter::once(child.region.outer())
+                        .chain(child.region.holes())
+                        .enumerate()
+                    {
+                        for (k, seg) in l.segments().iter().enumerate() {
+                            let at = match *seg {
+                                Segment::Circle {
+                                    centre,
+                                    radius,
+                                    seam,
+                                    ..
+                                } => {
+                                    let key = (c, segment_ref(li, k));
+                                    let seam = self.seams.get(&key).copied().unwrap_or(seam);
+                                    scx_planar::circle_point(centre, seam, radius, 0.0)
+                                }
+                                _ => seg.start(),
+                            };
+                            self.shared_vertex(si, at, st.h_top)?;
                         }
                     }
                 }
@@ -979,7 +1154,7 @@ impl Build<'_> {
                     {
                         // at the circle's own seam, as its base vertex and both rims
                         let (c, rho) = moved_circle(p, self.slope * h)?;
-                        let at = scx_planar::circle_point(c, whole_seam(p), rho, 0.0);
+                        let at = scx_planar::circle_point(c, self.whole_seam(p), rho, 0.0);
                         ids.push(self.top_vertex(at, h, event)?);
                     }
                     for &q in r.tops {
@@ -1075,7 +1250,7 @@ impl Build<'_> {
         if let [p] = ring.pieces
             && p.end.is_none()
         {
-            let (f, uses) = self.whole_circle(p, top, below)?;
+            let (f, uses) = self.whole_circle(p, top, [below, above])?;
             record(0, f, false, p.source);
             return Ok(uses);
         }
@@ -1198,13 +1373,22 @@ impl Build<'_> {
         &mut self,
         p: &PlanPiece,
         top: &[VertexId],
-        below: Option<usize>,
+        [below, above]: [Option<usize>; 2],
     ) -> Result<(FaceId, RimUses), TaperError> {
         let Some(seg) = p.base else {
             return Err(TaperError::Defect(TaperDefect::Plan));
         };
         let &[t] = top else {
             return Err(TaperError::Defect(TaperDefect::Plan));
+        };
+        let seg = match seg {
+            Segment::Circle {
+                centre,
+                radius,
+                sense,
+                ..
+            } => Segment::circle_from(centre, radius, self.whole_seam(p), sense),
+            other => other,
         };
         let b = self.top_vertex(seg.start(), 0.0, below)?;
         let surface = self.wall(p)?;
@@ -1220,18 +1404,80 @@ impl Build<'_> {
                 PieceCarrier::Circle { sense, .. } => sense,
                 _ => Sense::Forward,
             };
-            let e = self.rim(
-                &Segment::circle_from(c, rho, whole_seam(p), sense),
-                self.h_top,
-                [t, t],
-                p.source,
-            )?;
-            upper.push(e);
-            uses.push((e.0, e.1.reversed()));
+            let es = self.top_circle(c, rho, sense, self.whole_seam(p), t, p.source, above)?;
+            uses.extend(es.iter().rev().map(|e| (e.0, e.1.reversed())));
+            upper.extend(es);
         }
         uses.push((seam, up.reversed()));
         let f = self.face(surface.surface(), uses)?;
         Ok((f, (vec![base], upper)))
+    }
+
+    /// A whole circle's top rim about `c` of radius `rho` from its seam vertex `t` round to
+    /// it, as uses along the circle: one closed edge, or, at an event (`above`) whose
+    /// vertices lie on it (a hole growing until it touches the walls round it, PF5996), the
+    /// arcs between them in the circle's sense, the very edges the stages above start on.
+    #[allow(clippy::too_many_arguments)]
+    fn top_circle(
+        &mut self,
+        c: Point2,
+        rho: f64,
+        sense: Sense,
+        seam: UnitVec2,
+        t: VertexId,
+        at: SegmentRef,
+        above: Option<usize>,
+    ) -> Result<Vec<(EdgeId, Sense)>, TaperError> {
+        let whole = Segment::circle_from(c, rho, seam, sense);
+        let start = whole.start();
+        let turn = |q: Point2| {
+            let a = fmath::atan2(start.y - c.y, start.x - c.x);
+            let b = fmath::atan2(q.y - c.y, q.x - c.x);
+            // the angle from the seam to `q` in the circle's sense, in [0, 2π)
+            let d = match sense {
+                Sense::Forward => b - a,
+                Sense::Reversed => a - b,
+            };
+            d.rem_euclid(TAU)
+        };
+        let mut cuts: Vec<(f64, Point2, VertexId)> = above
+            .and_then(|e| self.events.get(&e))
+            .map_or_else(Vec::new, |l| {
+                l.iter()
+                    .filter(|(q, v)| {
+                        *v != t && (fmath::hypot(q.x - c.x, q.y - c.y) - rho).abs() <= self.tol
+                    })
+                    .map(|&(q, v)| (turn(q), q, v))
+                    .collect()
+            });
+        if cuts.is_empty() {
+            return Ok(vec![self.rim(&whole, self.h_top, [t, t], at)?]);
+        }
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        cuts.dedup_by_key(|e| e.2);
+        let mut pts = vec![(start, t)];
+        pts.extend(cuts.iter().map(|e| (e.1, e.2)));
+        pts.push((start, t));
+        let mut out = Vec::with_capacity(pts.len() - 1);
+        for w in pts.windows(2) {
+            let [(a, va), (b, vb)] = *w else { continue };
+            out.push(self.rim(&Segment::arc(c, a, b, sense), self.h_top, [va, vb], at)?);
+        }
+        Ok(out)
+    }
+
+    /// Where a whole circle's wall is seamed in the stage being built: as planned for its
+    /// whole-circle bands ([`whole_seams`]); any other piece's angle 0 (a round corner's
+    /// cone, whose seam no face edge meets).
+    fn whole_seam(&self, p: &PlanPiece) -> UnitVec2 {
+        match p.base {
+            Some(Segment::Circle { seam, .. }) => self
+                .seams
+                .get(&(self.stage, p.source))
+                .copied()
+                .unwrap_or(seam),
+            _ => UnitVec2::X,
+        }
     }
 
     /// The wall face: `uses` run along the base, up the end's seam, back along the top and
@@ -1280,7 +1526,7 @@ impl Build<'_> {
             } => {
                 let sigma = sense.sign();
                 // a whole circle's wall is seamed where it is
-                let x = scx_planar::seam_axis(pl.x, pl.y, whole_seam(p));
+                let x = scx_planar::seam_axis(pl.x, pl.y, self.whole_seam(p));
                 if t == 0.0 {
                     let frame = Frame::new(pl.at(centre, 0.0), pl.up() * sigma, x)
                         .ok_or(Defect::PlaneFrame)?;
@@ -1547,13 +1793,4 @@ fn plane_extent(plane: &Plane, pts: [Point3; 2]) -> Result<Extent2d, TaperError>
     Extent2d::spanning(a, b)
         .and_then(|e| e.expanded(grow))
         .ok_or_else(|| Defect::Interval.into())
-}
-
-/// The seam of a piece that is a whole circle given ([`Segment::Circle`]); angle 0 for any
-/// other piece (a round corner's cone, whose seam no face edge meets).
-fn whole_seam(p: &PlanPiece) -> UnitVec2 {
-    match p.base {
-        Some(Segment::Circle { seam, .. }) => seam,
-        _ => UnitVec2::X,
-    }
 }
