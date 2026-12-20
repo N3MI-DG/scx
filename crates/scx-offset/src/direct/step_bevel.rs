@@ -34,6 +34,8 @@ struct Strip {
     span: scx_make::Span,
     edges: Vec<Segment>,
     old: [scx_brep::VertexId; 2],
+    local: [FaceId; 6],
+    bounds: [(Vec3, f64, f64); 3],
 }
 
 fn neighbour<'a>(b: &'a Brep, e: Edge<'_>, id: FaceId) -> Option<Face<'a>> {
@@ -253,9 +255,6 @@ fn plan(b: &Brep, f: Face<'_>, n: Vec3, d: f64) -> Option<Strip> {
         (y, s.y.min(t.y), 0.),
         (frame.z().as_vec(), lo, hi),
     ];
-    if !clear(b, &local, o, &bounds) {
-        return None;
-    }
     let corner = Point2::new(0., 0.);
     let mut edges = vec![
         Segment::line(l, s),
@@ -271,18 +270,36 @@ fn plan(b: &Brep, f: Face<'_>, n: Vec3, d: f64) -> Option<Strip> {
     Some(Strip {
         frame,
         old: round.ends(),
+        local,
+        bounds,
         span: scx_make::Span::new(Length::from_mm(lo), Length::from_mm(hi)),
         edges,
     })
 }
 
+fn tick(cx: &mut Cx<'_>, budget: &mut scx_num::budget::Budget) -> Result<(), OffsetError> {
+    if cx.stop.is_set() {
+        return Err(OffsetError::Stopped);
+    }
+    cx.scratch.note_charged(1);
+    budget.charge(1).map_err(|_| OffsetError::Exhausted)
+}
+
 // Query only branches of the face tree whose boxes can reach the
 // strip. A rotated planar face can have a loose world box; its exact
 // directional extrema occur on its finite edges.
-fn clear(b: &Brep, local: &[FaceId], o: Point3, bounds: &[(Vec3, f64, f64)]) -> bool {
+fn clear(
+    b: &Brep,
+    strip: &Strip,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<bool, OffsetError> {
+    let o = strip.frame.origin();
+    let bounds = &strip.bounds;
+    tick(cx, budget)?;
     let tree = b.face_tree();
     if !tree.unboxed().is_empty() {
-        return false;
+        return Ok(false);
     }
     let zone = b.resolution().zone().mm();
     let separated = |bx: scx_num::extent3d::Extent3d| {
@@ -293,6 +310,7 @@ fn clear(b: &Brep, local: &[FaceId], o: Point3, bounds: &[(Vec3, f64, f64)]) -> 
     };
     let mut todo: Vec<_> = tree.root().into_iter().collect();
     while let Some(node) = todo.pop() {
+        tick(cx, budget)?;
         if separated(node.bounding_box()) {
             continue;
         }
@@ -301,32 +319,40 @@ fn clear(b: &Brep, local: &[FaceId], o: Point3, bounds: &[(Vec3, f64, f64)]) -> 
             continue;
         }
         for &(id, bx) in node.faces() {
-            if local.contains(&id) || separated(bx) {
+            if strip.local.contains(&id) || separated(bx) {
                 continue;
             }
-            let Some(g) = b.face(id) else { return false };
-            if !matches!(g.surface(), Surface::Plane(_))
-                || !bounds.iter().any(|&(axis, a, b)| {
-                    let mut range = (f64::INFINITY, f64::NEG_INFINITY);
-                    g.uses().all(|u| {
-                        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
-                            return false;
-                        };
-                        let Some((l, h)) =
-                            scx_curve::circle_gap::distance_range(curve, *interval, o, axis)
-                        else {
-                            return false;
-                        };
-                        range = (range.0.min(l), range.1.max(h));
-                        true
-                    }) && (range.0 > b + zone || range.1 < a - zone)
-                })
+            let Some(g) = b.face(id) else {
+                return Ok(false);
+            };
+            if !matches!(g.surface(), Surface::Plane(_)) {
+                return Ok(false);
+            }
+            let mut range = [(f64::INFINITY, f64::NEG_INFINITY); 3];
+            for u in g.uses() {
+                tick(cx, budget)?;
+                let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                    return Ok(false);
+                };
+                for (span, &(axis, _, _)) in range.iter_mut().zip(bounds) {
+                    let Some((l, h)) =
+                        scx_curve::circle_gap::distance_range(curve, *interval, o, axis)
+                    else {
+                        return Ok(false);
+                    };
+                    *span = (span.0.min(l), span.1.max(h));
+                }
+            }
+            if !range
+                .iter()
+                .zip(bounds)
+                .any(|(&(l, h), &(_, a, b))| l > b + zone || h < a - zone)
             {
-                return false;
+                return Ok(false);
             }
         }
     }
-    true
+    Ok(true)
 }
 
 pub(super) fn travel(
@@ -354,8 +380,16 @@ pub(super) fn travel(
     let Some(strip) = plan(b, f, n, d) else {
         return Ok(None);
     };
-    let region = Region::new(strip.edges, Vec::new(), b.resolution()).map_err(|_| invalid())?;
     let mut budget = cx.budget();
+    if !clear(b, &strip, cx, &mut budget)? {
+        return Ok(None);
+    }
+    if let Some(target) = target
+        && !super::parallel_target(b, f.surface(), target, n * d)
+    {
+        return Ok(None);
+    }
+    let region = Region::new(strip.edges, Vec::new(), b.resolution()).map_err(|_| invalid())?;
     let tool = cx
         .metered(&mut budget, |cx| {
             scx_make::extrude(&region, &strip.frame, strip.span, cx)
@@ -366,6 +400,7 @@ pub(super) fn travel(
     } else {
         scx_boolean::BooleanOp::Subtract
     };
+    let clearance = budget.used();
     let mut made: Done<Moved> = super::stage(
         cx,
         &mut budget,
@@ -391,6 +426,7 @@ pub(super) fn travel(
     if made.changes.faces.kept(id).len() != 1 || made.body.face(id).is_some() {
         return Err(invalid());
     }
+    let before_join = budget.used();
     if d < 0. {
         let mut draft = made.body.edit();
         let mut joined = false;
@@ -398,6 +434,7 @@ pub(super) fn travel(
         // of one circle. Join only those two arcs when their intervals
         // admit an exact join. Preserve recorded splits otherwise.
         for id in strip.old {
+            tick(cx, &mut budget)?;
             if let Some(v) = made.body.vertex(id)
                 && v.edges().count() == 2
                 && v.edges().all(|e| {
@@ -415,10 +452,38 @@ pub(super) fn travel(
             }
         }
         if joined {
+            tick(cx, &mut budget)?;
             let (body, changes) = draft.finish(cx.doc).map_err(|_| invalid())?;
             made = made.then(Done::new(body, changes, scx_brep::op::Report::empty(0)));
         }
     }
+    made.report.work = made
+        .report
+        .work
+        .saturating_add(clearance + (budget.used() - before_join));
+    made = super::support_chart(made, id, request, cx)?;
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     Ok(Some(made))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_brep::{Document, op::PlainCx};
+
+    #[test]
+    fn a_distant_origin_can_amplify_a_small_turn() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let b = scx_make::block(&Frame::WORLD, [Length::from_mm(1.); 3], &mut pc.cx(&doc))
+            .unwrap()
+            .body;
+        let old = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let shift = Vec3::Z * 0.5;
+        let origin = Point3::ORIGIN + shift + Vec3::X * 1e14;
+        let frame = Frame::new(origin, Vec3::Z + Vec3::X * 1e-14, Vec3::Y).unwrap();
+        let target = Surface::Plane(scx_surface::Plane::new(frame));
+        assert!(!super::super::parallel_target(&b, &old, &target, shift));
+    }
 }

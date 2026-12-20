@@ -1013,6 +1013,35 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
             for u in face.uses() {
                 assert!(((u.start().point() - pl.frame().origin()).dot(n) - by).abs() < 1e-7);
             }
+            if by == 0.5 {
+                let mut low = PlainCx::with_budget(1);
+                assert!(matches!(
+                    direct::move_faces(&solid, &[id], Motion::Offset(mm(by)), &mut low.cx(&d)),
+                    Err(scx_offset::OffsetError::Exhausted)
+                ));
+                assert!(low.charged() > 0);
+                for (body, old, height, volume) in
+                    [(&solid, id, by, want), (&out.body, new, 0., before)]
+                {
+                    for sign in [1., -1.] {
+                        let f = pl.frame();
+                        let turned = Frame::new(
+                            f.origin() + n * height + f.x().as_vec() * 2.,
+                            f.z().as_vec() * sign,
+                            f.y().as_vec(),
+                        )
+                        .unwrap();
+                        let target = Surface::Plane(scx_surface::Plane::new(turned));
+                        let moved =
+                            direct::replace_faces(body, &[(old, target.clone())], cx).unwrap();
+                        let kept = moved.changes.faces.kept(old);
+                        assert_eq!(kept.len(), 1);
+                        assert_eq!(moved.body.face(kept[0]).unwrap().surface(), &target);
+                        no_tool(&moved.changes);
+                        assert!((valid(&moved.body, cx) - volume).abs() < 1e-6);
+                    }
+                }
+            }
             let back =
                 direct::move_faces(&out.body, &[new], Motion::Translate(n * -by), cx).unwrap();
             assert!((valid(&back.body, cx) - before).abs() < 1e-6);
