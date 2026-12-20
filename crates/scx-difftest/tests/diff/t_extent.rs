@@ -1115,7 +1115,11 @@ holds!(e2_pair_tol, e2_pair_tol_law, |a: R, b: R, t: f64| xe2(a)
         e.is_contained_by(&f, t),
         e.is_degenerate(t),
     )));
-diff!(e2_point_tol, recorded, |a: R, p: P, t: f64| m::e2(a).map(
+diff!(
+    e2_point_tol,
+    recorded,
+    pin_defect = crate::pin_defects::e2_point_tol,
+    |a: R, p: P, t: f64| m::e2(a).map(
     |e| {
         let p = m::p2(p);
         (

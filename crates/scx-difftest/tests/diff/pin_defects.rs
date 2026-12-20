@@ -4943,6 +4943,45 @@ pub fn e1_point_inversion() -> PinDefect<([f64; 2], f64), E1Ops> {
     }
 }
 
+fn e2_refused(r: &scx_num::Result<scx_num::vector2d::Point2>) -> Result<(), String> {
+    match r {
+        Err(e)
+            if matches!(
+                e.failure(),
+                Some(scx_num::error::NumFailure::PointOutsideExtent { .. })
+            ) =>
+        {
+            Ok(())
+        }
+        other => Err(format!("{other:?}: a point outside is refused")),
+    }
+}
+
+type E2Tol = Option<(
+    (bool, (bool, f64), (bool, scx_num::vector2d::Vec2)),
+    (u32, scx_num::Result<scx_num::vector2d::Point2>),
+)>;
+
+/// `bug:point-outside-box-called-inside`. Since #33809 the pin's boundary test asks for the
+/// other coordinate within the side's span, but where the tolerance is as large as the
+/// coordinates (1e20 and up) its inversion still accepts a point its own containment test
+/// refuses, and refuses one inside to tolerance of a box of no width. scx's inversion takes
+/// exactly the points its containment test does.
+pub fn e2_point_tol() -> PinDefect<([f64; 4], [f64; 2], f64), E2Tol> {
+    PinDefect {
+        reason: "the pin's inversion and its containment test disagree where the tolerance is as large as the coordinates",
+        applies: Applies::Disagreeing,
+        check: |_, r| {
+            let ((inside, _, _), (_, inv)) = r.as_ref().ok_or("scx takes this extent")?;
+            match (inside, inv) {
+                (true, Ok(_)) => Ok(()),
+                (false, _) => e2_refused(inv),
+                (true, Err(e)) => Err(format!("a point inside is refused: {e:?}")),
+            }
+        },
+    }
+}
+
 type PbQ = Option<(bool, [scx_num::extent1d::ExtentPointType; 3], f64)>;
 
 /// The distance from `p` to the box `r` by projected coordinate descent on its basis
