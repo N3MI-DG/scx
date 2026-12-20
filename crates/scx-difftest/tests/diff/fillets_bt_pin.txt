@@ -1,4 +1,4 @@
-# pin 64e70459923b47cfbd41c6f960c02b50163644c3 driver d7323f3f575e5a1f
+# pin da0f968e064166a80e6ba53c461213e4963ab47f driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -166,7 +166,7 @@
 22694-fillet-rim-of-a-cone-and-a-cylinder-on-one-axis-r1%235 1c8209323ad5e5eb built ok 40e9b1b9e50c42a0 ok
 22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1%235 3caf4ec47308b47f built ok 40ea054f36f6568a ok
 22694-fillet-rim-where-a-cone-and-a-cylinder-touch-along-a-line-r1%235 d8d9cbb7f0cffe90 unsupported the%20blend%20failed%20%28status%201001%29:%20unsupported:%20the%20round%20fades%20to%20nothing%20at%20%280.000000000000000000000000000000022579209350943167%2c%200.00000000000000202134343487911%2c%2030%29%2c%20where%20the%20edge%27s%20faces%20touch:%20a%20fading%20round%20is%20not%20built%20yet
-23551-fillet-plate-twelve-edges-at-half-thickness-r3%233 38c813ad3c630987 built ok 40b9f9023a359345 ok
+23551-fillet-plate-twelve-edges-at-half-thickness-r3%233 38c813ad3c630987 built ok 40b9f9023a359344 ok
 24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1%237 d5cf9e4a506ffba6 refused the%20result%20is%20not%20a%20closed%20solid
 24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1%237 79af8d6076e322f3 built ok 40ed815a7cd148a0 ok
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2%236 eb1c1fdc2624c9c2 built ok 40e039ccccccccd7 ok
