@@ -166,3 +166,25 @@ fn missing_face_makes_a_sheet_not_a_solid() -> Result<(), Error> {
     assert_eq!(src.body().faces().len(), 3);
     Ok(())
 }
+
+#[test]
+fn tightening_resolution_rechecks_coincidence() -> Result<(), Error> {
+    use scx_num::units::Resolution;
+    let coarse = motor(&Frame::WORLD, 3.)?;
+    let zone = coarse.body().resolution().zone().mm();
+    let p = [0., 3. + zone * 0.25, 3.];
+    let tighter = Resolution::new(Length::from_mm(zone / 100.)).ok_or(Error::Invalid)?;
+    let (body, _) = coarse
+        .body()
+        .edit()
+        .finish(&Document::with_resolution(tighter))
+        .map_err(|_| Error::Invalid)?;
+    let fine = BrepSolid::new(body, 100_000)?;
+    let mut refs = Registry::new();
+    refs.insert(3, 1, coarse, 0.)?;
+    assert_eq!(refs.resolve(3, 1)?.sample(p), Err(Error::Unknown));
+    refs.insert(3, 2, fine, 0.)?;
+    assert!(matches!(refs.resolve(3, 1), Err(Error::Missing)));
+    assert!(refs.resolve(3, 2)?.sample(p)? > 0.);
+    Ok(())
+}
