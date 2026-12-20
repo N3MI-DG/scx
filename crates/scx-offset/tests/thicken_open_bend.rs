@@ -342,12 +342,17 @@ fn cubic_section(t: f64, n: u32) -> f64 {
 /// the plane wall. The volume is 8 times the section (`cubic_section`, its chords' relative
 /// error under 1e-8 at 20000 points; an independent Simpson integral gives 428.461937915048
 /// at 2.5 and 504.553804203881 at 3). scx's fitted offset and the pin's (`thicken(sheet, -3)`:
-/// 504.553817257304) are each within 3e-8 relative of it, 9 faces. By the radius exactly (the
-/// pin's 348.731135516341 at 2) the meet is read as a tangency and refused: row `PF5879`.
+/// 504.553817257304) are each within 3e-8 relative of it, 9 faces. By the radius exactly (row
+/// `PF5879`, the pin's 348.731135516341 at 2) the floor's offset meets the cubic's on the
+/// cubic's first ruling, the two square there: a crossing at the offset's end, not a tangency.
 #[test]
 fn a_bent_sheet_with_a_spline_wall_thickened_past_its_bend_fills_behind_it() {
     let sheet = sheet(Up::Away, Section::Cubic);
-    for (t, pin) in [(2.5, 0.0), (3.0, 504.553817257304)] {
+    for (t, pin) in [
+        (2.0, 348.731_135_516_341),
+        (2.5, 0.0),
+        (3.0, 504.553817257304),
+    ] {
         let how = Thicken::Toward {
             point: Point3::new(1.0, 4.0, 6.0),
             thickness: mm(t),
