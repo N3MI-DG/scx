@@ -5152,3 +5152,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5996): 2424.850979364753 within 1e-9, 6 faces, Full clean; joined to the frusta 12920.640115, Full clean. Before PF5996 scx returned an invalid body (FacesCross, LoopsCross; 2313.07, and 12808.86 with the frusta): at a cusp the moved line and circle meet on both sides of it and the branch was read from rounding.
 - Row: none for the pin's refusal (scx right). Evidence: scx-taper `tests/extrude.rs` `a_waists_cusp_corners_taper_inward_to_its_section`, `the_stadium_as_three_tapered_regions_joins_to_its_closed_form`, `a_waists_cusp_corners_drafted_outward_round_or_refuse` (outward the carriers part at once: Extend refuses CornerParts at the cusp, as the pin's own horn tip; Round builds `A0 + P0 d + pi d^2`).
 - Seen: pin 64e7045992.
+
+### `contradictory-lune-read-the-near-way`
+
+**A differing answer on a file that contradicts itself (pin #34147, repin-c20): a half vase between two poles, 4.7 rad wide, whose near flat alone has its bound written the wrong way round.** solidcore settles nothing and reads the curved face the nearest way round, the rest of the turn; scx reads the width the curved face's own loop and the far flat give.
+- Input (plain values, scx-step `tp_step.rs` `vase`, fault `Flat`): the cubic Bezier (0, -10), (10, -10), (10, 10), (0, 10) in (radius, height), touching the z axis at both ends, turned 4.7 rad about z as a SURFACE_OF_REVOLUTION face, with the two flats between it and the axis; the flat at angle 0 has its FACE_OUTER_BOUND orientation `.F.`.
+- Truth: the file is inconsistent, so no single reading is forced. Two of the three faces (the curved face's loop and the far flat) agree on 4.7 rad, 2700 / 7 x 4.7 = 1812.86 mm3.
+- solidcore (pin da0f968e06, `a_face_between_two_poles_whose_neighbours_disagree_is_read_the_nearest_way_round`): 2700 / 7 x (2 pi - 4.7) = 610.66 mm3.
+- scx: 1812.86 mm3 (`a_face_between_two_poles_whose_neighbours_disagree_is_read_the_nearest_way_round`, the narrow 1.2 rad file reads the same way on both).
+- Row: none (a differing answer on purpose; the reversed-bound cases scx does get wrong are PF6038).
+- Seen: pin da0f968e06.
