@@ -292,3 +292,59 @@ fn the_rail_can_run_along_a_cylinder() {
         }
     }
 }
+
+#[test]
+fn the_end_of_a_bevel_can_retract_into_a_notch() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let b = cube(cx);
+    for angle in [0_f64, 0.06] {
+        let (s, c) = scx_num::fmath::sin_cos(angle);
+        let x = Vec3::new(c, 0., s);
+        let z = Vec3::new(-s, 0., c);
+        let base = Point3::new(9., 2., 0.) - x * 6.5 - z * 12.;
+        let cutter = Frame::new(base, z, x).unwrap();
+        let tool = scx_make::block(&cutter, [mm(13.), mm(12.), mm(24.)], cx)
+            .unwrap()
+            .body;
+        let stock = scx_boolean::boolean(&b, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let v = valid(&stock, cx);
+        let edge = stock
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()].iter().all(|v| {
+                    let p = v.point();
+                    (p.z + 10.).abs() < 1e-8 && p.y > 1.99 && p.x > 1. && p.x < 4.
+                })
+            })
+            .unwrap();
+        let cut = scx_blend::blend(
+            &stock,
+            &[BlendAsk {
+                edges: vec![edge.id()],
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
+                section: Section::Chord,
+            }],
+            cx,
+        )
+        .unwrap()
+        .done
+        .body
+        .compact()
+        .0;
+        let id = cut.faces().find(sloped).unwrap().id();
+        for by in [0.5, 0.9] {
+            let out = direct::move_faces(&cut, &[id], Motion::Offset(mm(by)), cx).unwrap();
+            let got = valid(&out.body, cx);
+            if by < 0.7 {
+                assert!(got < v - 1e-3);
+            } else {
+                assert!((got - v).abs() < 1e-7);
+                assert_eq!(out.body.faces().len(), stock.faces().len());
+            }
+        }
+    }
+}

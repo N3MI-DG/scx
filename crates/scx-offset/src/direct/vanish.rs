@@ -51,6 +51,7 @@ fn closes(b: &Brep, id: FaceId, ids: &[FaceId], request: Request<'_>) -> Option<
     }
     let moves = n * d.signum();
     let mut ring = Vec::new();
+    let mut next_vertex = f64::INFINITY;
     for u in f.uses() {
         let edge = u.edge();
         let other = edge.fins().find(|a| a.face != id)?.face;
@@ -74,10 +75,13 @@ fn closes(b: &Brep, id: FaceId, ids: &[FaceId], request: Request<'_>) -> Option<
         };
         let r = far.point() - v.point();
         let speed = r.dot(moves);
-        // Only extension can heal this patch. Shortening a spoke can
-        // remove another face before the proposed event.
-        if speed >= -zone {
+        // A re-entrant end can shorten a spoke even while both
+        // supporting faces extend. Stop before any far endpoint.
+        if speed.abs() <= zone {
             return None;
+        }
+        if speed > 0. {
+            next_vertex = next_vertex.min(speed);
         }
         ring.push((v.point(), r / speed));
     }
@@ -89,7 +93,8 @@ fn closes(b: &Brep, id: FaceId, ids: &[FaceId], request: Request<'_>) -> Option<
             first = first.min(along.dot(along) / rate);
         }
     }
-    if !first.is_finite() || first <= zone || d.abs() + zone < first {
+    if !first.is_finite() || first <= zone || first + zone >= next_vertex || d.abs() + zone < first
+    {
         return None;
     }
     let mut destinations = ring.iter().map(|&(q, v)| q + v * first);
