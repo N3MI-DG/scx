@@ -33,7 +33,8 @@ fn travel(n: Vec3, z: Vec3, past: f64, reach: f64) -> Option<f64> {
 /// spline side. In that direction signed height increases strictly.
 /// The finite face must end by its greatest boundary height. Thus
 /// the overlap of the two height ranges divided by the ruling's
-/// normal speed bounds the distance to the cylinder trim.
+/// normal speed bounds the distance to the wall's boundary. The first
+/// exit may be through a side edge instead of the shared trim.
 pub(super) fn near_trim(
     a: Face<'_>,
     b: Face<'_>,
@@ -92,13 +93,10 @@ pub(super) fn near_trim(
     // net's greatest height. Reverse both signs for the upper bound.
     let hulls = hulls_in_domain(net, &patch.uv_box()?)?;
     let mut gap = 0f64;
-    // An edge record can already hold the image gap even when
-    // the use has no separate bound. Count the gap twice: once
-    // for the height of the trim, once to reach the edge itself.
+    // No recorded bound does not imply a zero gap. Measure every
+    // use, including the shared trim. The gap enters twice, once
+    // for the height range and once to reach the edge in space.
     for u in wall.uses() {
-        if u.bound().is_none() && u.edge().accuracy().is_none() {
-            continue;
-        }
         let scx_brep::UseGeom::Pcurve {
             curve: q,
             interval: on,
@@ -112,6 +110,9 @@ pub(super) fn near_trim(
         if on != interval {
             return None;
         }
+        // Reserve half the allowance for travel. The gap enters
+        // twice, so try to bound it by a quarter. The final test
+        // uses the measured gap and accounts for the slope.
         let cap = allowed * 0.25;
         gap = gap.max(super::band::image_gap(
             wall.surface(),

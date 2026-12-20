@@ -87,6 +87,16 @@
 //! where its mirror image, whose band proof the budget's share for the pair cut short, asked
 //! one).
 //!
+//! **Cylinder rulings.** A cylindrical wall and a spline corner may share
+//! a planar curve even where the corner ends at a pole. Bound the heights
+//! above that plane by the wall's boundary and the spline's Bézier hulls.
+//! If height changes along the rulings, a common point reaches the wall's
+//! boundary within the overlap divided by the absolute rate of change.
+//! It can leave through a side edge. Include the image gap both in the
+//! height range and on the way from that boundary to the edge in space.
+//! A parallel ruling or an inconclusive bound leaves the pair undecided
+//! by this test (module `ruling`).
+//!
 //! **Narrow ends** (row `PF1811`, the `narrow` module). A face with a curve edge's pcurve on
 //! each of two opposite sides of its box (a chamfer between its rails) is no wider across,
 //! near an end where the surface collapses, than twice the allowance: every point there lies
