@@ -5223,3 +5223,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 040be9a512, Sample): `BlendFailed` at the chamfer; with the case lab's `nurbs on` it builds 4655.035041363494, 10 faces.
 - scx: 4655.035041363874, 10 faces, valid (Sample); with nurbs on it refuses `geom_rib_needs_general` (row PF6102).
 - Row: none for the pin. Seen: pin 040be9a512.
+
+### `pin-round-area-high-on-box-sphere-cap`
+
+**solidcore's area of the case lab's box_sphere_cap at its default (the 24 corner arcs rounded 1) is 3.5e-4 mm2 high, about 3e6 times its asked relative accuracy of 1e-10, while its volume and its planes' areas are right.**
+- Input (row PF6100, `crates/scx-lab/cases/box_sphere_cap.rhai` defaults): the cube of half-width 10 centred on the origin and the ball of radius 15 in common; the 24 arcs where the sphere meets the cube's faces rounded 1, each round ending where its arc meets a sharp cube edge.
+- Truth (closed forms, `scx-lab` `tests/ext.rs` `box_sphere_cap_rounded_arcs_have_the_closed_form_area_and_volume`): each round is the torus about a cube axis with major radius `sqrt 115` and minor radius 1, from tube angle 0 to `acos(9/14)`; two rounds meet on the symmetry plane between them. Plane 346.228376838 each, sphere triangle 8.608522018 each, round 6.011365434 each; area 2290.511207580, volume 7895.887371890. The sphere triangle agrees by inclusion-exclusion of the six caps, and the round by each limit solved from the distance to the neighbouring ball centres. t2 found the same area independently.
+- solidcore (pin 64e7045992 in the lab, `Body::area(1e-10)`): 2290.511554296. Its planes are right. Each sphere triangle is 8.6085246 (+2.6e-6) and each round is 6.0113790 (+1.36e-5): 8 x 2.6e-6 + 24 x 1.36e-5 = 3.47e-4. Its volume 7895.887371889 is right to 1.5e-9. The pin's rounds are NURBS, procedural rolling-ball surfaces. Where two rounds meet, the edge is a 26-point cubic. Both faces it bounds come out high, so the cubic or the procedural surface stands off the true meeting. The volume barely moves because the two surfaces are tangent there.
+- scx: 2290.5112081 (stated error 1.2e-8). Its planes and spheres are exact to 1e-10. Each round is 2.18e-8 high. That is the marched rib where two rounds meet: 706 C0 parabola spans, marched to 5e-6, owing RibTangentEnd. The area the stored pcurves enclose, read from the record apart from scx_mass, is 6.0113654554 per round, so scx_mass integrates the stored body to its stated error.
+- Row: none for the pin. scx's cost on this body (the 706-span ribs) is PF6100.
+- Seen: pin 64e7045992.
