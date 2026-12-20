@@ -397,3 +397,60 @@ fn closing_a_bevel_preserves_an_oblique_sphere_trim() {
     assert!((valid(&out.body, cx) - volume).abs() < 1e-6);
     assert_eq!(out.body.faces().len(), stock.faces().len());
 }
+
+#[test]
+fn a_bevel_ending_on_a_sphere_keeps_the_other_planar_component() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let b = scx_make::block(
+        &frame(-11.5, -11.125, -9.75),
+        [mm(23.), mm(22.25), mm(19.5)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let ball = scx_make::sphere(&frame(6., 5., 8.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&b, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let volume = valid(&stock, cx);
+    let edge = stock
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                (p.z - 9.75).abs() < 1e-8 && (p.x - 11.5).abs() < 1e-8 && p.y > 8.
+            })
+        })
+        .unwrap();
+    let cut = scx_blend::blend(
+        &stock,
+        &[BlendAsk {
+            edges: vec![edge.id()],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body
+    .compact()
+    .0;
+    let id = cut.faces().find(sloped).unwrap().id();
+    for by in [0.5, std::f64::consts::FRAC_1_SQRT_2, 0.9] {
+        let out = direct::move_faces(&cut, &[id], Motion::Offset(mm(by)), cx).unwrap();
+        let v = valid(&out.body, cx);
+        if by < 0.7 {
+            assert!(v < volume - 1e-3);
+            assert_eq!(out.body.faces().len(), cut.faces().len());
+        } else {
+            assert!((v - volume).abs() < 1e-6);
+            assert_eq!(out.body.faces().len(), stock.faces().len());
+            assert_eq!(out.body.faces().filter(|f|matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().z.abs()>0.999 && (p.frame().origin().z-9.75).abs()<1e-8)).count(),2);
+        }
+    }
+}

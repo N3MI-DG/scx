@@ -112,7 +112,7 @@ pub(super) fn all(body: &Brep, faces: &[FaceId], request: Request<'_>) -> bool {
             .all(|&id| closes(body, id, faces, request) == Some(true))
 }
 
-/// A cylindrical end can give the bevel a curved boundary and curved
+/// A cylindrical or spherical end can give the bevel a curved boundary and curved
 /// spokes. Its two planar rails still meet on a straight line. Intersect
 /// the supports in a section normal to that line. The ordinary deletion
 /// must then certify the finite ends on the trimmed neighbouring faces.
@@ -134,6 +134,7 @@ fn rail_meeting(b: &Brep, id: FaceId, ids: &[FaceId], p: Point3, n: Vec3) -> Opt
         let face = b.face(other)?;
         match face.surface() {
             Surface::Plane(_) if straight(edge) => *rail = outward_plane(face),
+            Surface::Sphere(_) => curved = true,
             Surface::Cylinder(c) => {
                 let axis = c.frame().z().as_vec();
                 if straight(edge) && axis.dot(n).abs() <= 128. * f64::EPSILON {

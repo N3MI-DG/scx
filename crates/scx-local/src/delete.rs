@@ -1590,6 +1590,7 @@ fn plan(
                 plan.apart.extend(rests.into_iter().map(|n| (n, Some(f))));
             } else if net_apart(work, f, &reached, touch)?
                 || flat_apart(body, f, &added.pieces, &faces, zone, work.tol)
+                || rim_apart(body, f, held, &hull, zone, work.tol).unwrap_or(false)
             {
                 clear.insert(f);
             }
@@ -2371,6 +2372,39 @@ fn flat_apart(
         boxes.push(b);
     }
     misses_boxes(face.surface(), held, &boxes, tol)
+}
+
+/// A planar component can share a support with a growing neighbour
+/// but be on the far side of a cut. Its rectangular bounds may cover
+/// the gap. Try a separating direction in the plane, chosen from the
+/// two box centres. Every linear extremum on a bounded plane patch
+/// lies on its rim. Enclose the full curves, including their accuracy,
+/// and all eight corners of the reach in this frame.
+fn rim_apart(
+    body: &Brep,
+    f: FaceId,
+    held: Held,
+    hull: &Extent3d,
+    zone: f64,
+    tol: f64,
+) -> Option<bool> {
+    let face = body.face(f)?;
+    let Surface::Plane(plane) = face.surface() else {
+        return None;
+    };
+    if face.record().is_bounded_region() != Some(true) {
+        return None;
+    }
+    let d = held.world(hull.mid()) - face.bounding_box()?.mid();
+    let z = plane.frame().z().as_vec();
+    let y = z.cross(d).normalized()?.as_vec();
+    let x = y.cross(z).normalized()?.as_vec();
+    let frame = Held::along([x, y, z]);
+    let extent = frame.hull(held.corners(hull))?;
+    let uses: Vec<_> = face.uses().map(|u| u.record().clone()).collect();
+    let rim = edges_box(body, frame, &uses).ok()?;
+    let grow = face.accuracy().map_or(0., |a| a.length().mm()) + zone;
+    Some(rim.expanded(grow)?.are_disjoint(&extent, tol))
 }
 
 /// Whether face `f` is a whole sphere (each edge collapsed or a seam of `f` alone) that

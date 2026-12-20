@@ -719,3 +719,32 @@ fn near_parallel_bores_hold_a_square_frame() {
     let base = Surface::Plane(Plane::new(Frame::WORLD));
     assert!(!super::misses_boxes(&base, held, &[hull], 1e-5));
 }
+
+#[test]
+fn the_middle_of_a_curved_rim_can_meet_the_reach() {
+    let doc = Document::default();
+    let b = scx_make::cylinder(&upright(), mm(5.), mm(2.), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let base = b
+        .faces()
+        .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().origin().z.abs()<1e-8))
+        .unwrap();
+    let res = b.resolution();
+    // In the rectangular bounds in all three cases, away from the seam.
+    for (scale, clear) in [(0.99, false), (1., false), (1.01, true)] {
+        let q = Point3::new(3. * scale, 4. * scale, 0.);
+        let reach = Extent3d::hull([q]).unwrap().expanded(0.001).unwrap();
+        assert_eq!(
+            super::rim_apart(
+                &b,
+                base.id(),
+                Held::WORLD,
+                &reach,
+                res.zone().mm(),
+                res.xsect().mm()
+            ),
+            Some(clear)
+        );
+    }
+}
