@@ -1,0 +1,245 @@
+//! Revisioned solid adapters for external field nodes.
+//!
+//! The host keeps the B-rep, resolves model units to mm and applies assembly
+//! placement via a Rigid graph node. Native queries operate in that local frame.
+//! A new source, units, tolerance or clearance requires a fresh revision.
+#![forbid(unsafe_code)]
+
+use scx_field::{Aabb, Error, Field, Interval, Provider, Vec3};
+use std::collections::BTreeMap;
+
+/// A closed solid snapshot. Distance must be Euclidean in mm and negative inside.
+/// Return Unsupported for open solids and Unknown when a sign cannot be resolved.
+/// Approximate sources must include their geometric error in the enclosure.
+pub trait NativeSolid {
+    /// Signed distance at a local point. Only available for exact source geometry.
+    fn signed_distance(&self, point: Vec3) -> Result<f64, Error>;
+    /// Enclose signed distances across the entire closed cell.
+    fn distance_range(&self, _cell: Aabb) -> Result<Interval, Error> {
+        Err(Error::Unsupported)
+    }
+    /// Optional local derivative at smooth points.
+    fn normal(&self, _point: Vec3) -> Result<Vec3, Error> {
+        Err(Error::Unsupported)
+    }
+}
+
+struct Envelope {
+    revision: u64,
+    source: Box<dyn NativeSolid>,
+    clearance: f64,
+}
+
+fn finite(x: f64) -> Result<f64, Error> {
+    if x.is_finite() {
+        Ok(x)
+    } else {
+        Err(Error::Unknown)
+    }
+}
+
+fn point(p: Vec3) -> Result<(), Error> {
+    if p.into_iter().all(f64::is_finite) {
+        Ok(())
+    } else {
+        Err(Error::Invalid)
+    }
+}
+
+impl Field for Envelope {
+    fn sample(&self, p: Vec3) -> Result<f64, Error> {
+        point(p)?;
+        finite(self.source.signed_distance(p)? - self.clearance)
+    }
+    fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
+        point(p)?;
+        let n = self.source.normal(p)?;
+        point(n).map_err(|_| Error::Unknown)?;
+        Ok(n)
+    }
+    fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
+        b.validate()?;
+        let d = self.source.distance_range(b)?;
+        if !d.lo.is_finite() || !d.hi.is_finite() || d.lo > d.hi {
+            return Err(Error::Unknown);
+        }
+        Ok(Interval {
+            lo: finite((d.lo - self.clearance).next_down())?,
+            hi: finite((d.hi - self.clearance).next_up())?,
+        })
+    }
+    // Retain Metric::General. A dilated nonconvex solid's level set need
+    // not give the true distance to its new boundary.
+}
+
+/// One live revision per source. Stale graphs fail until explicitly rebound.
+#[derive(Default)]
+pub struct Registry {
+    sources: BTreeMap<u64, Envelope>,
+}
+impl Registry {
+    /// Empty registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Classify a point using a conservative range, never a sampled sign.
+    /// True means strictly inside the keep-out. Exact contact and unresolved
+    /// approximation error both yield Unknown.
+    pub fn inside_keepout(&self, id: u64, revision: u64, p: Vec3) -> Result<bool, Error> {
+        let interval = self
+            .resolve(id, revision)?
+            .bounds(Aabb { min: p, max: p })?;
+        if interval.hi < 0.0 {
+            Ok(true)
+        } else if interval.lo > 0.0 {
+            Ok(false)
+        } else {
+            Err(Error::Unknown)
+        }
+    }
+
+    /// Install or replace an immutable geometry snapshot. Clearance is in mm.
+    pub fn insert(
+        &mut self,
+        id: u64,
+        revision: u64,
+        source: impl NativeSolid + 'static,
+        clearance: f64,
+    ) -> Result<(), Error> {
+        if !clearance.is_finite()
+            || clearance < 0.0
+            || self
+                .sources
+                .get(&id)
+                .is_some_and(|old| revision <= old.revision)
+        {
+            return Err(Error::Invalid);
+        }
+        self.sources.insert(
+            id,
+            Envelope {
+                revision,
+                source: Box::new(source),
+                clearance,
+            },
+        );
+        Ok(())
+    }
+}
+
+impl Provider for Registry {
+    fn resolve(&self, id: u64, revision: u64) -> Result<&dyn Field, Error> {
+        let body = self
+            .sources
+            .get(&id)
+            .filter(|body| body.revision == revision)
+            .ok_or(Error::Missing)?;
+        Ok(body)
+    }
+}
+
+/// Analytic capped cylinder parallel to local Z, for adapter conformance tests.
+#[derive(Clone, Copy, Debug)]
+pub struct Cylinder {
+    center: Vec3,
+    radius: f64,
+    half_height: f64,
+}
+
+impl Cylinder {
+    /// Lengths are positive and in mm.
+    pub fn new(center: Vec3, radius: f64, half_height: f64) -> Result<Self, Error> {
+        point(center)?;
+        if !radius.is_finite() || !half_height.is_finite() || radius <= 0.0 || half_height <= 0.0 {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            center,
+            radius,
+            half_height,
+        })
+    }
+
+    fn local(&self, p: Vec3) -> Result<Vec3, Error> {
+        point(p)?;
+        Ok([
+            finite(p[0] - self.center[0])?,
+            finite(p[1] - self.center[1])?,
+            finite(p[2] - self.center[2])?,
+        ])
+    }
+
+    // The capped-cylinder distance is monotone in each absolute coordinate.
+    // Evaluate the two extrema with directed padding on every arithmetic step.
+    fn bound(&self, [x, y, z]: Vec3, up: bool) -> Result<f64, Error> {
+        let round = |v: f64| if up { v.next_up() } else { v.next_down() };
+        let norm =
+            |a: f64, b: f64| round(round(round(a * a) + round(b * b)).max(0.0).sqrt()).max(0.0);
+        let side = round(norm(x, y) - self.radius);
+        let cap = round(z - self.half_height);
+        finite(round(
+            norm(side.max(0.0), cap.max(0.0)) + side.max(cap).min(0.0),
+        ))
+    }
+}
+
+// Avoid platform-dependent libm behaviour and overflow in x*x + y*y.
+fn length2(x: f64, y: f64) -> f64 {
+    let scale = x.abs().max(y.abs());
+    if scale == 0.0 {
+        return 0.0;
+    }
+    let ratio = x.abs().min(y.abs()) / scale;
+    scale * (1.0 + ratio * ratio).sqrt()
+}
+
+impl NativeSolid for Cylinder {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, Error> {
+        let [x, y, z] = self.local(p)?;
+        let side = finite(length2(x, y) - self.radius)?;
+        let cap = z.abs() - self.half_height;
+        finite(length2(side.max(0.0), cap.max(0.0)) + side.max(cap).min(0.0))
+    }
+    fn distance_range(&self, b: Aabb) -> Result<Interval, Error> {
+        b.validate()?;
+        let mut near = [0.0; 3];
+        let mut far = [0.0; 3];
+        let axes = b.min.into_iter().zip(b.max).zip(self.center);
+        for (((min, max), center), (n, f)) in axes.zip(near.iter_mut().zip(&mut far)) {
+            let l = (min - center).next_down();
+            let h = (max - center).next_up();
+            *n = l.max(-h).max(0.0);
+            *f = l.abs().max(h.abs());
+        }
+        Ok(Interval {
+            lo: self.bound(near, false)?,
+            hi: self.bound(far, true)?,
+        })
+    }
+    fn normal(&self, p: Vec3) -> Result<Vec3, Error> {
+        let [x, y, z] = self.local(p)?;
+        let rho = finite(length2(x, y))?;
+        let a = rho - self.radius;
+        let b = z.abs() - self.half_height;
+        if a <= 0.0 && b > a {
+            return if z == 0.0 {
+                Err(Error::Unknown)
+            } else {
+                Ok([0.0, 0.0, z.signum()])
+            };
+        }
+        if rho == 0.0 || (a == b && b <= 0.0) {
+            return Err(Error::Unknown);
+        }
+        if b <= 0.0 {
+            return Ok([x / rho, y / rho, 0.0]);
+        }
+        let d = finite(length2(a, b))?;
+        Ok([x / rho * (a / d), y / rho * (a / d), z.signum() * (b / d)])
+    }
+}
+
+pub mod native;
+#[cfg(test)]
+mod tests;

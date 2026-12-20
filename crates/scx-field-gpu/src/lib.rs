@@ -1,0 +1,181 @@
+//! WGSL point sampling for preview. Results are estimates, never certificates.
+//! Host applications own device selection, dispatch and fallback. See README.md.
+#![forbid(unsafe_code)]
+use scx_field::{Error, Graph, Node, Vec3};
+use std::fmt::Write;
+
+// Each node emits a function. Bound both the number of functions and the cost
+// of *inlining* a shared subtree repeatedly in a shader compiler.
+const MAX_NODES: usize = 256;
+const MAX_VISITS: usize = 2048;
+/// Number of sample lanes per compute workgroup along X.
+pub const WORKGROUP_SIZE: u32 = 64;
+
+fn scalar(x: f64) -> Result<String, Error> {
+    let y = x as f32;
+    if x == 0.0 {
+        return Ok("0.0f".into());
+    }
+    if !y.is_normal() {
+        return Err(Error::Unsupported);
+    }
+    Ok(format!("{y:.9e}f"))
+}
+fn vec3([x, y, z]: Vec3) -> Result<String, Error> {
+    Ok(format!(
+        "vec3<f32>({}, {}, {})",
+        scalar(x)?,
+        scalar(y)?,
+        scalar(z)?
+    ))
+}
+
+/// Produces a standalone shader with a single compute entry point, main.
+/// Unsupported operations and excessive expansion require a host fallback.
+pub fn compile(graph: &Graph) -> Result<String, Error> {
+    if graph.nodes.len() > MAX_NODES {
+        return Err(Error::Limit);
+    }
+    graph.validate()?;
+    let mut out = String::new();
+    let mut costs = Vec::<usize>::new();
+    for (id, node) in graph.nodes.iter().enumerate() {
+        let read = |key: &u32| costs.get(*key as usize).copied().ok_or(Error::Invalid);
+        let (cost, expr) = match node {
+            Node::Sphere { center, radius } => (
+                1,
+                format!(
+                    "return length(p - {}) - {};",
+                    vec3(*center)?,
+                    scalar(*radius)?
+                ),
+            ),
+            Node::Box { center, half } => (
+                1,
+                format!(
+                    "let q = abs(p - {}) - {};
+    return length(max(q, vec3<f32>(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);",
+                    vec3(*center)?,
+                    vec3(*half)?
+                ),
+            ),
+            Node::Union(a, b) | Node::Intersection(a, b) | Node::Difference(a, b) => {
+                let op = if matches!(node, Node::Union(..)) {
+                    "min"
+                } else {
+                    "max"
+                };
+                let sign = if matches!(node, Node::Difference(..)) {
+                    "-"
+                } else {
+                    ""
+                };
+                (
+                    1 + read(a)? + read(b)?,
+                    format!("return {op}(field_{a}(p), {sign}field_{b}(p));"),
+                )
+            }
+            Node::Rigid {
+                child,
+                rotation: [x, y, z],
+                translation,
+            } => {
+                // WGSL matrix constructors take columns. Feeding the three
+                // local-to-world rows directly forms the inverse rotation.
+                (
+                    1 + read(child)?,
+                    format!(
+                        "let inv = mat3x3<f32>({}, {}, {});
+    return field_{child}(inv * (p - {}));",
+                        vec3(*x)?,
+                        vec3(*y)?,
+                        vec3(*z)?,
+                        vec3(*translation)?
+                    ),
+                )
+            }
+            Node::External { .. } => return Err(Error::Unsupported),
+        };
+        if cost > MAX_VISITS {
+            return Err(Error::Limit);
+        }
+        costs.push(cost);
+        writeln!(out, "fn field_{id}(p: vec3<f32>) -> f32 {{\n    {expr}\n}}")
+            .map_err(|_| Error::Limit)?;
+    }
+    writeln!(
+        out,
+        "@group(0) @binding(0) var<storage, read> points: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> samples: array<f32>;
+@compute @workgroup_size({WORKGROUP_SIZE})
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.x;
+    if (i >= arrayLength(&points) || i >= arrayLength(&samples)) {{ return; }}
+    samples[i] = field_{}(points[i].xyz);
+}}",
+        graph.root
+    )
+    .map_err(|_| Error::Limit)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sphere(radius: f64) -> Node {
+        Node::Sphere {
+            center: [0.; 3],
+            radius,
+        }
+    }
+    #[test]
+    fn source_is_repeatable_and_checks_the_dispatch_tail() -> Result<(), Error> {
+        let g = Graph {
+            nodes: vec![sphere(1.0), sphere(0.5), Node::Difference(0, 1)],
+            root: 2,
+        };
+        let s = compile(&g)?;
+        assert_eq!(s, compile(&g)?);
+        assert!(s.contains("max(field_0(p), -field_1(p))"));
+        assert!(s.contains("arrayLength(&points)"));
+        assert!(s.contains("arrayLength(&samples)"));
+        Ok(())
+    }
+    #[test]
+    fn unsupported_inputs_fail_before_dispatch() {
+        for n in [
+            sphere(1e80),
+            sphere(1e-80),
+            Node::External {
+                id: 42,
+                revision: 1,
+            },
+        ] {
+            assert!(matches!(
+                compile(&Graph {
+                    nodes: vec![n],
+                    root: 0
+                }),
+                Err(Error::Unsupported)
+            ));
+        }
+        assert!(
+            compile(&Graph {
+                nodes: vec![Node::Union(0, 0)],
+                root: 0
+            })
+            .is_err()
+        );
+    }
+    #[test]
+    fn repeated_shared_subtrees_are_bounded() {
+        let mut nodes = vec![sphere(1.)];
+        for k in 0..12 {
+            nodes.push(Node::Union(k, k));
+        }
+        assert!(matches!(
+            compile(&Graph { nodes, root: 12 }),
+            Err(Error::Limit)
+        ));
+    }
+}
