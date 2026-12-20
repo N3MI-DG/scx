@@ -55,8 +55,8 @@ use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position
 use scx_num::fmath;
 
 use crate::case::{
-    Bend, BlendKind, Case, Edges, Expect, FaceName, NURBS, Node, Op, Overflow, Param, Pick, Place, Point,
-    Range, Sweep, Value,
+    Bend, BlendKind, Case, Edges, Expect, FaceName, NURBS, Node, Op, Overflow, Param, Pick, Place,
+    Point, Range, Sweep, Value,
 };
 
 /// The most operations one script run may take.

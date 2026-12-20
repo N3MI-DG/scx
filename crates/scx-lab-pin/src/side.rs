@@ -667,15 +667,13 @@ fn build(
                                 .map(|a| a.into_iter().filter(|e| b.contains(e)).collect())
                         })
                     }
-                    Edges::Bent { of, bend } => Ok(bent(
-                        &m,
-                        &record,
-                        &order,
-                        &case.picked(Pick::Shape(of)),
-                        bend,
-                    )
-                    .map_err(|e| pin_error(i, &e))?
-                    .map_err(|name| lab_refusal(i, name))?),
+                    Edges::Bent { of, bend } => {
+                        Ok(
+                            bent(&m, &record, &order, &case.picked(Pick::Shape(of)), bend)
+                                .map_err(|e| pin_error(i, &e))?
+                                .map_err(|name| lab_refusal(i, name))?,
+                        )
+                    }
                 }
                 .map_err(|e| pin_error(i, &e))?;
                 if edges.is_empty() {
@@ -887,8 +885,8 @@ fn open(record: Record) -> Result<scx_import_sc::Opened, String> {
             coarse_missing: None,
         },
     };
-    let bytes = encode(&saved)
-        .map_err(|e| format!("pin_encode_{}", variant_name(&format!("{e:?}"))))?;
+    let bytes =
+        encode(&saved).map_err(|e| format!("pin_encode_{}", variant_name(&format!("{e:?}"))))?;
     let file = scx_import_sc::read(&bytes, &scx_import_sc::Limits::default())
         .map_err(|e| format!("scx_read_{}", variant_name(&format!("{e:?}"))))?;
     let doc = scx_brep::Document::default();
@@ -897,12 +895,7 @@ fn open(record: Record) -> Result<scx_import_sc::Opened, String> {
         scx_import_sc::Trust::Exact,
         &mut PlainCx::new().cx(&doc),
     )
-    .map_err(|e| {
-        format!(
-            "scx_open_{}",
-            variant_name(&format!("{:?}", e.cause))
-        )
-    })
+    .map_err(|e| format!("scx_open_{}", variant_name(&format!("{:?}", e.cause))))
 }
 
 /// Builds `case` on the pin and reports on its shown shape, its parts timed by `clock`

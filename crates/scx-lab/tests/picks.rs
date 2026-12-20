@@ -192,7 +192,10 @@ fn two_rotated_boxes_round_is_continuous_in_the_turn() {
 /// converted body). The convex round: bug:rotated-cubes-outside-rounds-refused.
 #[test]
 fn two_rotated_boxes_edges_choice_takes_concave_convex_or_all() {
-    let path = format!("{}/cases/two_rotated_boxes.rhai", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/cases/two_rotated_boxes.rhai",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let source = std::fs::read_to_string(path).unwrap_or_default();
     let took = |edges: &str, nurbs: &str, mode: Mode| {
         let case = load(
@@ -222,7 +225,10 @@ fn two_rotated_boxes_edges_choice_takes_concave_convex_or_all() {
                 (20, 44, 64),
                 "{mode:?} nurbs {nurbs}"
             );
-            assert!(concave.iter().all(|e| !convex.contains(e)), "{mode:?} {nurbs}");
+            assert!(
+                concave.iter().all(|e| !convex.contains(e)),
+                "{mode:?} {nurbs}"
+            );
             assert!(
                 concave.iter().chain(&convex).all(|e| both.contains(e)),
                 "{mode:?} {nurbs}"
@@ -231,7 +237,10 @@ fn two_rotated_boxes_edges_choice_takes_concave_convex_or_all() {
     }
     // concave(body) is between(a, b) here
     let case = load(
-        &source.replace("between(a, b)\n    } else if", "concave(body)\n    } else if"),
+        &source.replace(
+            "between(a, b)\n    } else if",
+            "concave(body)\n    } else if",
+        ),
         &at(&[("blend", text("round")), ("edges", text("concave"))]),
     )
     .unwrap_or_else(|e| panic!("{e}"));
