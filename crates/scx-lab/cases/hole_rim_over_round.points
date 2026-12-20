@@ -239,3 +239,113 @@ point rim_round_2_nurbs
   param second round
   pin {"area":6840.734026893718,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23092.689126413297}
   expect match
+
+point rim_round_2_3
+  note The whole rim rounded 2.3, the largest the sweep builds: at y = 25 the ball clears the bottom by 0.149 (a ball fits to 2.5). Both build; truth from an independent rolling-ball section integral (hole-rim-range-1).
+  mode sample
+  param R 10.0
+  param d 2.3
+  param hx 10.0
+  param nurbs off
+  param second round
+  pin {"area":6831.644438091927,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23062.731629475733}
+  expect match
+
+point rim_round_2_3_nurbs
+  note NURBS twin of rim_round_2_3: The whole rim rounded 2.3, the largest the sweep builds: at y = 25 the ball clears the bottom by 0.149 (a ball fits to 2.5). Both build; truth from an independent rolling-ball section integral (hole-rim-range-1).
+  mode sample
+  param R 10.0
+  param d 2.3
+  param hx 10.0
+  param nurbs on
+  param second round
+  pin {"area":6831.6443842961935,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23062.731629475737}
+  expect match
+
+point rim_round_2_4
+  note Round 2.4: a ball of 2.4 fits between the wall and the round (to 2.5) but dips below the bottom; the pin refuses TooLarge and scx trace_ball_folds from 2.31 (beyond the pin, row requested by hole-rim-range-1).
+  mode sample
+  param R 10.0
+  param d 2.4
+  param hx 10.0
+  param nurbs off
+  param second round
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+
+point rim_round_2_4_nurbs
+  note NURBS twin of rim_round_2_4: Round 2.4: a ball of 2.4 fits between the wall and the round (to 2.5) but dips below the bottom; the pin refuses TooLarge and scx trace_ball_folds from 2.31 (beyond the pin, row requested by hole-rim-range-1).
+  mode sample
+  param R 10.0
+  param d 2.4
+  param hx 10.0
+  param nurbs on
+  param second round
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+
+point past_break_out
+  note Chamfer 10.5, past the break-out at 10 pi / 3: the chain at y = 25 ends at the round's lower end, so no foot exists there and the chamfer is refused (the pin NoRoom; scx blend_unrolled RunsOff, which it reports unsupported: a typed too-large refusal is requested by hole-rim-range-1).
+  mode sample
+  param R 10.0
+  param d 10.5
+  param hx 10.0
+  param nurbs off
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect match
+
+point past_break_out_nurbs
+  note NURBS twin of past_break_out: Chamfer 10.5, past the break-out at 10 pi / 3: the chain at y = 25 ends at the round's lower end, so no foot exists there and the chamfer is refused (the pin NoRoom; scx blend_unrolled RunsOff, which it reports unsupported: a typed too-large refusal is requested by hole-rim-range-1).
+  mode sample
+  param R 10.0
+  param d 10.5
+  param hx 10.0
+  param nurbs on
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+
+point left_face_past_end
+  note R 8, chamfer 11.6: past the chain's end at y = 25 (8 (pi/2 - asin(3/8)) down the round + 2 down the left face = 11.491): refused by both.
+  mode sample
+  param R 8.0
+  param d 11.6
+  param hx 10.0
+  param nurbs off
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect match
+
+point left_face_past_end_nurbs
+  note NURBS twin of left_face_past_end: R 8, chamfer 11.6: past the chain's end at y = 25 (8 (pi/2 - asin(3/8)) down the round + 2 down the left face = 11.491): refused by both.
+  mode sample
+  param R 8.0
+  param d 11.6
+  param hx 10.0
+  param nurbs on
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+
+point chamfer_large_12
+  note hx 20 (the hole on the top plane), chamfer 12: a cone through the bottom, room to 20 (the front edge); both refuse TooLarge (beyond the pin, row requested by hole-rim-range-1).
+  mode sample
+  param R 10.0
+  param d 12.0
+  param hx 20.0
+  param nurbs off
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+
+point chamfer_large_12_nurbs
+  note NURBS twin of chamfer_large_12: hx 20 (the hole on the top plane), chamfer 12: a cone through the bottom, room to 20 (the front edge); both refuse TooLarge (beyond the pin, row requested by hole-rim-range-1).
+  mode sample
+  param R 10.0
+  param d 12.0
+  param hx 20.0
+  param nurbs on
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
