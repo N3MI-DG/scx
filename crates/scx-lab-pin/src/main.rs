@@ -5,14 +5,21 @@
 //! scx-lab-pin run CASE.rhai [k=v ...] [--mode M] [--check C] [--bodies] [--scx-check]
 //!                    [--body-first] [--timing]                one point, one JSON line
 //!                                                             (and its timing line)
-//! scx-lab-pin sweep CASE.rhai [--sweep NAME] [--mode M]       every grid point, JSON Lines,
+//! scx-lab-pin sweep CASE.rhai [--sweep NAME] [--mode M]       every grid point and its NURBS
+//!                                                             twin (`nurbs` on, PF5997, unless
+//!                                                             the grid varies it), JSON Lines,
 //!                                                             then a summary line
 //! scx-lab-pin gate CASE.rhai [--mode M]                       the points proposed for pinning
 //! scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA  the pin's recorded answers at every
 //!                                                             test point, rebuilt (PF5896)
 //! scx-lab-pin points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx]
-//!                        [--signature S] [--mode M] [--known] [--pin SHA]   a new test point, its
-//!                                                             expectation what scx does
+//!                        [--signature S] [--mode M] [--known] [--pin SHA] [--owners F]
+//!                                                             a new test point, its
+//!                                                             expectation what scx does, and
+//!                                                             its NURBS twin (PF5997)
+//! scx-lab-pin points twins CASE.rhai FILE.points [--write] [--owners F]   the NURBS twin of
+//!                                                             every point without one, both
+//!                                                             kernels' twin gates
 //! ```
 //!
 //! `M` is scx's proof mode, prove (the default) or sample. `C` is the scope scx's shown body is
@@ -162,9 +169,20 @@ fn each_point(
     match cmd {
         "run" => go(&o.point)?,
         "sweep" => {
+            // every grid point and its NURBS twin (PF5997: the switch on, the inputs of the
+            // final operation as exact NURBS), unless the sweep varies the switch itself
             let grid = sweep::grid(source, o.sweep.as_deref()).map_err(err)?;
+            let twins = !grid.axes.contains_key(scx_lab::case::NURBS);
             for p in grid.points() {
                 go(&p)?;
+                let mut on = p.clone();
+                on.insert(
+                    scx_lab::case::NURBS.to_string(),
+                    Value::Text("on".to_string()),
+                );
+                if twins {
+                    go(&on)?;
+                }
             }
         }
         "gate" => {
@@ -224,7 +242,7 @@ fn wall() -> f64 {
 /// `points refresh|add ...` (module docs): the test points file rewritten in place.
 fn points_cmd(rest: &[String]) -> Result<bool, String> {
     use scx_lab::points::PointFile;
-    let usage = "usage: scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA | points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx] [--signature S] [--mode M] [--pin SHA]";
+    let usage = "usage: scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA | points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx] [--signature S] [--mode M] [--pin SHA] | points twins CASE.rhai FILE.points [--write] [--owners FILE]";
     let [sub, case, file, args @ ..] = rest else {
         return Err(usage.to_string());
     };
@@ -233,6 +251,8 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
     let (mut sha, mut note, mut row, mut signature) = (None, None, None, None);
     let mut mode = Mode::Sample;
     let mut known = false;
+    let mut write = false;
+    let mut owners: Option<String> = None;
     let mut name = None;
     let mut values = Point::new();
     let mut it = args.iter();
@@ -240,6 +260,8 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
         let mut value = |what: &str| it.next().cloned().ok_or_else(|| format!("{what}: a value"));
         match a.as_str() {
             "--pin" => sha = Some(value("--pin")?),
+            "--write" => write = true,
+            "--owners" => owners = Some(value("--owners")?),
             "--known" => known = true,
             "--note" => note = Some(value("--note")?),
             "--row" => row = Some(value("--row")?),
@@ -267,12 +289,12 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
             let sha = sha.ok_or("refresh: --pin SHA, the pin commit the answers are taken at")?;
             let text = text.ok_or_else(|| format!("{file}: not readable"))?;
             let parsed = PointFile::parse(&text).map_err(|e| format!("{file}: {e}"))?;
-            let (out, lines) = points::refresh(&source, &parsed, &sha)?;
+            let (out, lines, stands) = points::refresh(&source, &parsed, &sha)?;
             for l in lines {
                 println!("{l}");
             }
             std::fs::write(file, out.to_text()).map_err(|e| format!("{file}: {e}"))?;
-            Ok(true)
+            Ok(stands)
         }
         "add" => {
             let name = name.ok_or(usage)?;
@@ -300,9 +322,40 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
                 &values,
                 known,
             )?;
-            std::fs::write(file, parsed.to_text()).map_err(|e| format!("{file}: {e}"))?;
             println!("added {} (expect {})", p.name, p.expect.word());
+            // and its NURBS twin, by default (PF5997): every point is gated against it
+            let owners = match &owners {
+                Some(o) => points::parse_owners(
+                    &std::fs::read_to_string(o).map_err(|e| format!("{o}: {e}"))?,
+                )?,
+                None => points::Owners::new(),
+            };
+            let (out, runs) = points::twins(&source, &parsed, &owners, true)?;
+            for r in &runs {
+                println!("added {} (twin gate: {})", r.name, r.json().line());
+            }
+            std::fs::write(file, out.to_text()).map_err(|e| format!("{file}: {e}"))?;
             Ok(true)
+        }
+        "twins" => {
+            let text = text.ok_or_else(|| format!("{file}: not readable"))?;
+            let parsed = PointFile::parse(&text).map_err(|e| format!("{file}: {e}"))?;
+            let owners = match &owners {
+                Some(o) => points::parse_owners(
+                    &std::fs::read_to_string(o).map_err(|e| format!("{o}: {e}"))?,
+                )?,
+                None => points::Owners::new(),
+            };
+            let (out, runs) = points::twins(&source, &parsed, &owners, write)?;
+            for r in &runs {
+                println!("{}", r.json().line());
+            }
+            if write {
+                std::fs::write(file, out.to_text()).map_err(|e| format!("{file}: {e}"))?;
+            }
+            Ok(runs
+                .iter()
+                .all(|r| r.scx_gate.is_empty() && r.pin_gate.is_empty()))
         }
         _ => Err(usage.to_string()),
     }
@@ -414,7 +467,8 @@ mod tests {
         };
         let p = count("gate", &o);
         assert!(p.as_ref().is_err_and(|e| e.contains("no point")), "{p:?}");
-        assert_eq!(count("sweep", &o), Ok(2));
+        // the grid's two points and their NURBS twins (PF5997)
+        assert_eq!(count("sweep", &o), Ok(4));
         assert_eq!(count("run", &o), Ok(1));
         assert!(count("nope", &o).is_err());
     }

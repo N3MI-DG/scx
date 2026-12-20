@@ -790,6 +790,20 @@ pub fn rows(s: &Side) -> Vec<Row> {
             pin: words(b),
             differs: a.nurbs != b.nurbs,
         });
+        // the switch converts the inputs only: the non-NURBS result faces (PF5997), the
+        // operation's own only where every input was converted
+        let made = |n: &Numbers| {
+            n.nurbs.as_ref().map_or_else(
+                || "-".to_string(),
+                |_| scx_lab::nurbs::non_nurbs_faces(&n.surfaces).to_string(),
+            )
+        };
+        out.push(Row {
+            what: "non-NURBS result faces",
+            scx: made(a),
+            pin: made(b),
+            differs: made(a) != made(b),
+        });
     }
     if !a.errors.is_empty() || !b.errors.is_empty() {
         out.push(Row {

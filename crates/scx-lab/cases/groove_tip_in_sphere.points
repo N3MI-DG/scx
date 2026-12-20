@@ -13,6 +13,18 @@ point groove_only
   pin {"area":1267.777789901033,"edges":5,"faces":3,"outcome":"valid","rank":4,"vertices":4,"volume":4163.769340424968}
   expect match
 
+point groove_only_nurbs
+  note NURBS twin of groove_only: The V-groove in the sphere, no blend.
+  mode sample
+  param blend none
+  param half 45.0
+  param nurbs on
+  param rims both
+  param s 0.3
+  param zA 8.0
+  pin {"area":1267.777772321313,"edges":5,"faces":3,"outcome":"valid","rank":4,"vertices":4,"volume":4163.769340424972}
+  expect match
+
 point chamfer_both
   note The default: both rims chamfered 0.3, closing in the tips.
   mode sample
@@ -24,6 +36,21 @@ point chamfer_both
   param zA 8.0
   pin {"area":1265.911511034469,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.7503786195675}
   expect match
+
+point chamfer_both_nurbs
+  note NURBS twin of chamfer_both: The default: both rims chamfered 0.3, closing in the tips.
+  mode sample
+  param blend chamfer
+  param half 45.0
+  param nurbs on
+  param rims both
+  param s 0.3
+  param zA 8.0
+  pin {"area":1265.844517807791,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.677860146163}
+  expect match
+  twin scx PF6008 patches,volume,undecided-shape right=analytic
+  twin pin PF6008 undecided-shape right=undecided
+  equivalence required the setback feet lie on the input trims clear of the tips: t2 measured scx's nurbs-on setbacks 0.3057 and 0.3148 against the 0.3 asked, the analytic feet exact (D59)
 
 point narrow_chamfer
   note A narrow groove (10 degree walls), both rims chamfered 0.3.
@@ -37,6 +64,23 @@ point narrow_chamfer
   pin {"area":1280.520051980289,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4182.861763029338}
   expect match
 
+point narrow_chamfer_nurbs
+  note NURBS twin of narrow_chamfer: A narrow groove (10 degree walls), both rims chamfered 0.3.
+  row PF6004
+  mode sample
+  param blend chamfer
+  param half 10.0
+  param nurbs on
+  param rims both
+  param s 0.3
+  param zA 8.0
+  pin {"area":1280.4432719069077,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4182.792779535792}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+  twin scx PF6004 verdict right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs undecided-shape right=undecided
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer; the pin's own move is an observation (docs/12)
+
 point round_both
   note Both rims rounded 0.3.
   mode sample
@@ -48,6 +92,20 @@ point round_both
   param zA 8.0
   pin {"area":1267.088510355793,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4163.664083836528}
   expect match
+
+point round_both_nurbs
+  note NURBS twin of round_both: Both rims rounded 0.3.
+  mode sample
+  param blend round
+  param half 45.0
+  param nurbs on
+  param rims both
+  param s 0.3
+  param zA 8.0
+  pin {"area":1267.0884699179862,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4163.664083836528}
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
 
 point chamfer_one
   note One rim chamfered 0.3.
@@ -61,6 +119,21 @@ point chamfer_one
   pin {"area":1265.911511034469,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.7503786195675}
   expect match
 
+point chamfer_one_nurbs
+  note NURBS twin of chamfer_one: One rim chamfered 0.3.
+  mode sample
+  param blend chamfer
+  param half 45.0
+  param nurbs on
+  param rims one
+  param s 0.3
+  param zA 8.0
+  pin {"area":1265.844517807791,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.677860146163}
+  expect match
+  twin scx PF6008 patches,volume,undecided-shape right=analytic
+  twin pin PF6008 undecided-shape right=undecided
+  equivalence required the setback feet lie on the input trims clear of the tips: t2 measured scx's nurbs-on setbacks 0.3057 and 0.3148 against the 0.3 asked, the analytic feet exact (D59)
+
 point shallow_chamfer
   note A shallow apex (zA 7), 20 degree walls, chamfered 1.
   mode sample
@@ -73,6 +146,23 @@ point shallow_chamfer
   pin {"area":1283.5267975372792,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4145.505324031113}
   expect match
 
+point shallow_chamfer_nurbs
+  note NURBS twin of shallow_chamfer: A shallow apex (zA 7), 20 degree walls, chamfered 1.
+  row PF6004
+  mode sample
+  param blend chamfer
+  param half 20.0
+  param nurbs on
+  param rims both
+  param s 1.0
+  param zA 7.0
+  pin {"area":1282.183872829917,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4141.659856818462}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+  twin scx PF6004 verdict right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer; the pin's own move is an observation (docs/12)
+
 point deep_round
   note A high apex (zA 9), 30 degree walls, rounded 0.1.
   mode sample
@@ -84,3 +174,17 @@ point deep_round
   param zA 9.0
   pin {"area":1262.9569503895202,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4186.079700517576}
   expect match
+
+point deep_round_nurbs
+  note NURBS twin of deep_round: A high apex (zA 9), 30 degree walls, rounded 0.1.
+  mode sample
+  param blend round
+  param half 30.0
+  param nurbs on
+  param rims both
+  param s 0.1
+  param zA 9.0
+  pin {"area":1262.9569411874975,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4186.079700517576}
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs

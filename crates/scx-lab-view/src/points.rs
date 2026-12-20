@@ -112,6 +112,7 @@ pub fn live_text(p: &TestPoint, report: &ModeReport) -> String {
         Status::Regressed(why) => format!("regressed: {why}"),
         Status::Fixed(_) => "fixed: it now matches the pin; update the expectation".to_string(),
         Status::Stale(why) => format!("stale: {why}"),
+        Status::Twin(why) => format!("twin: {why}"),
     }
 }
 

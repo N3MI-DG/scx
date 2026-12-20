@@ -12,6 +12,17 @@ point bores_only
   pin {"area":2902.3829591539375,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":4839.747000824584}
   expect match
 
+point bores_only_nurbs
+  note NURBS twin of bores_only: Two bores, B radius 5.5, no blend.
+  mode sample
+  param blend none
+  param lean 90.0
+  param nurbs on
+  param r 1.0
+  param rb 5.5
+  pin {"area":2902.383212786217,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":4839.747000824584}
+  expect match
+
 point rb4_round1
   note Bore B radius 4, the meeting curves rounded 1.
   mode sample
@@ -23,6 +34,17 @@ point rb4_round1
   pin {"area":2948.3314535955064,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":5294.820518872668}
   expect match
 
+point rb4_round1_nurbs
+  note NURBS twin of rb4_round1: Bore B radius 4, the meeting curves rounded 1.
+  mode sample
+  param blend round
+  param lean 90.0
+  param nurbs on
+  param r 1.0
+  param rb 4.0
+  pin {"area":2948.3316763078083,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":5294.82051887267}
+  expect match
+
 point rb5_5_round1
   note The default: bore B radius 5.5, the meeting curves rounded 1.
   mode sample
@@ -32,6 +54,17 @@ point rb5_5_round1
   param r 1.0
   param rb 5.5
   pin {"area":2891.172918438634,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":4833.568642321547}
+  expect match
+
+point rb5_5_round1_nurbs
+  note NURBS twin of rb5_5_round1: The default: bore B radius 5.5, the meeting curves rounded 1.
+  mode sample
+  param blend round
+  param lean 90.0
+  param nurbs on
+  param r 1.0
+  param rb 5.5
+  pin {"area":2891.1732021826724,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":4833.568642321549}
   expect match
 
 point equal_round0_5
@@ -46,6 +79,19 @@ point equal_round0_5
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect ahead
 
+point equal_round0_5_nurbs
+  note NURBS twin of equal_round0_5: Equal bores (walls tangent at the crossing), rounded 0.5: scx builds the rolling ball's 4626.491997 mm3 (its seams through the crossing; refused blend_via_setback before PF5982, a seam placement, not a regression); the pin refuses CornerUnsupported.
+  mode sample
+  param blend round
+  param lean 90.0
+  param nurbs on
+  param r 0.5
+  param rb 6.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF6046 verdict right=analytic
+  equivalence required the rolling-ball round exists whatever the faces' kind: scx builds it from the analytic bores (PF5982), so a refusal of their NURBS images is no answer; the pin refuses both ways
+
 point equal_round1
   note Equal bores rounded 1: scx builds the rolling ball's 4621.679710 mm3 (PF5982); the pin refuses CornerUnsupported.
   row PF5982
@@ -57,3 +103,16 @@ point equal_round1
   param rb 6.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect ahead
+
+point equal_round1_nurbs
+  note NURBS twin of equal_round1: Equal bores rounded 1: scx builds the rolling ball's 4621.679710 mm3 (PF5982); the pin refuses CornerUnsupported.
+  mode sample
+  param blend round
+  param lean 90.0
+  param nurbs on
+  param r 1.0
+  param rb 6.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF6046 verdict right=analytic
+  equivalence required the rolling-ball round exists whatever the faces' kind: scx builds it from the analytic bores (PF5982), so a refusal of their NURBS images is no answer; the pin refuses both ways

@@ -930,6 +930,18 @@ impl App {
                     return Vec::new();
                 };
                 let mut out = crate::source::face_lines(view, &f.id);
+                // with the switch on, a non-NURBS result face and what it may be (PF5997)
+                let words = self
+                    .pairing
+                    .side(self.seq, self.built.as_ref().map(|b| b.seq))
+                    .and_then(|side| side.pin.nurbs.as_deref());
+                if let Some(note) = scx_lab::nurbs::face_note(
+                    f.kind,
+                    words.is_some(),
+                    words.is_some_and(|w| w.starts_with("every face exact")),
+                ) {
+                    out.push(note.to_string());
+                }
                 let read = same(&f.id, true);
                 if !read.is_empty() {
                     out.push("read into scx:".to_string());
@@ -1659,6 +1671,19 @@ impl App {
                     Some(p) => {
                         for l in details(s, &s.verts, p) {
                             ui.label(RichText::new(l).small());
+                        }
+                        // with the switch on, a non-NURBS result face and what it may be (PF5997)
+                        if let Pick::Face(i) = p
+                            && let Some(f) = s.faces.get(i)
+                        {
+                            let conv = self.report().and_then(|r| r.nurbs.as_ref());
+                            if let Some(note) = scx_lab::nurbs::face_note(
+                                f.kind,
+                                conv.is_some(),
+                                conv.is_some_and(scx_lab::nurbs::Conversion::exact),
+                            ) {
+                                ui.label(RichText::new(note).small());
+                            }
                         }
                     }
                     None => {
@@ -2637,6 +2662,12 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
             ui.label(line);
         } else {
             ui.colored_label(Color32::LIGHT_RED, line);
+        }
+        let made = scx_lab::nurbs::non_nurbs_faces(&r.surfaces);
+        if made > 0 {
+            ui.label(format!(
+                "{made} non-NURBS result faces (the switch converts the inputs only; pick one for its note)"
+            ));
         }
     }
     ui.separator();

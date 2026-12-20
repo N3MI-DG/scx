@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use scx_lab::Point;
 use scx_lab::case::Value;
 use scx_lab::points::{
-    Agreement, Answer, Expect, PointFile, Status, TestPoint, adopt, check, report_line,
+    Agreement, Answer, Expect, PointFile, Status, TestPoint, adopt, check, report_line, twin_base,
 };
 use scx_lab::run::Mode;
 
@@ -32,6 +32,20 @@ const THREADS: usize = 4;
 /// Every point of every published case, built on scx and judged against its recorded
 /// expectation (module docs of `scx_lab::points`). A regression fails; so does a known
 /// failure that now matches the pin, until the points file is updated.
+/// The published cases whose points are owed their NURBS twins (PF5997): cases and points
+/// published after the twins were first recorded. Every other case's points each have theirs;
+/// remove a case from here once `scx-lab-pin points twins` has added them.
+const TWINS_OWED: [&str; 8] = [
+    "box_sphere_cap",
+    "disc_rim_overflow",
+    "six_edge_vertex",
+    "sphere_box_corner",
+    "tapered_stadium",
+    "torus_box_corner",
+    "torus_groove_rim",
+    "wedge_dimple_notch",
+];
+
 #[test]
 fn every_point_of_every_published_case_holds() {
     let mut bad = Vec::new();
@@ -51,17 +65,47 @@ fn every_point_of_every_published_case_holds() {
             text,
             "{name}.points is not canonical: scx-lab points adopt rewrites it"
         );
-        // each point on a thread of its own, a few at a time: the points are independent
-        // builds and the file's cost is the sum of theirs
+        // every point has its NURBS twin (PF5997): `scx-lab-pin points add` adds it, `points
+        // twins` adds those missing; the cases in TWINS_OWED are owed theirs
+        let owed = TWINS_OWED.contains(&name.as_str());
+        for p in file.points.iter().filter(|_| !owed) {
+            if let Some(v) = scx_lab::points::twin_values(&p.values) {
+                assert!(
+                    file.points
+                        .iter()
+                        .any(|t| t.mode == p.mode && t.values == v),
+                    "{name}: point {} has no NURBS twin: scx-lab-pin points twins adds it",
+                    p.name
+                );
+            }
+        }
+        // each point with its NURBS twin (the twin gate compares the two) on a thread of its
+        // own, a few at a time: the pairs are independent builds and the file's cost is the
+        // sum of theirs
+        let groups: Vec<Vec<TestPoint>> = file
+            .points
+            .iter()
+            .filter(|p| twin_base(&file, p).is_none())
+            .map(|p| {
+                let mut g = vec![p.clone()];
+                g.extend(
+                    file.points
+                        .iter()
+                        .filter(|t| twin_base(&file, t).is_some_and(|b| b.name == p.name))
+                        .cloned(),
+                );
+                g
+            })
+            .collect();
         let results = std::thread::scope(|scope| {
             let mut out = Vec::new();
-            for batch in file.points.chunks(THREADS) {
+            for batch in groups.chunks(THREADS) {
                 let handles: Vec<_> = batch
                     .iter()
-                    .map(|p| {
+                    .map(|g| {
                         let one = PointFile {
                             pin_commit: file.pin_commit.clone(),
-                            points: vec![p.clone()],
+                            points: g.clone(),
                         };
                         let source = &source;
                         scope.spawn(move || check(source, &one))
@@ -127,6 +171,8 @@ fn cube(name: &str, s: f64, pin: Answer, expect: Expect) -> TestPoint {
         values,
         pin,
         expect,
+        twin_known: Vec::new(),
+        equivalence: None,
     }
 }
 
@@ -249,4 +295,106 @@ fn a_point_ahead_of_the_pin_holds_and_a_stale_point_is_named() {
             "{what}: {s:?}"
         );
     }
+}
+
+/// A NURBS twin (PF5997): the cube with the switch on is the same cube (a primitive shown has
+/// no final operation to convert), so its twin gate holds; a recorded mismatch that no longer
+/// happens fails until its line is dropped, and a point that is no twin is not gated.
+#[test]
+fn a_nurbs_twin_is_gated_against_its_point() {
+    use scx_lab::points::{Kernel, TwinKnown, twin_values};
+    let base = cube("c", 2.0, cube_pin(2.0), Expect::Match);
+    let twin = |known: Vec<TwinKnown>| TestPoint {
+        name: "c_nurbs".to_string(),
+        values: twin_values(&base.values).unwrap_or_else(|| unreachable!("switch off")),
+        equivalence: (!known.is_empty()).then(|| scx_lab::points::Equivalence {
+            required: true,
+            why: "a cube".to_string(),
+        }),
+        twin_known: known,
+        ..base.clone()
+    };
+    let f = file(vec![base.clone(), twin(Vec::new())]);
+    assert_eq!(
+        twin_base(&f, &f.points[1]).map(|b| b.name.as_str()),
+        Some("c")
+    );
+    assert_eq!(twin_base(&f, &f.points[0]), None);
+    let s = statuses(&f);
+    assert!(s.iter().all(|(_, st)| *st == Status::Holds), "{s:?}");
+    let stale = file(vec![
+        base.clone(),
+        twin(vec![TwinKnown {
+            kernel: Kernel::Scx,
+            owner: "PF5997".to_string(),
+            dims: [scx_lab::points::Dim::Verdict].into(),
+            right: scx_lab::points::Right::Undecided,
+        }]),
+    ]);
+    let s = statuses(&stale);
+    assert!(
+        matches!(&s[1].1, Status::Twin(w) if w.contains("now agrees")),
+        "{s:?}"
+    );
+    // the pin's own recorded mismatch is not scx's gate
+    let pin_known = file(vec![
+        base.clone(),
+        twin(vec![TwinKnown {
+            kernel: Kernel::Pin,
+            owner: "PF5997".to_string(),
+            dims: [scx_lab::points::Dim::Verdict].into(),
+            right: scx_lab::points::Right::Undecided,
+        }]),
+    ]);
+    assert!(
+        statuses(&pin_known)
+            .iter()
+            .all(|(_, st)| *st == Status::Holds)
+    );
+}
+
+/// t2's substitution tests (1220zzKW): the shipped pin pairs of two twins with recorded
+/// shape uncertainty, with evidence taken away. The pin's `post_cross_cut_seam/chamfer_1_nurbs`
+/// pair (both valid) with both bodies lost, at combined reach 2e-5, must not stand against its
+/// `volume,undecided-shape` line; `groove_tip_in_sphere/chamfer_both_nurbs` with bodies and
+/// volumes lost must not stand against `undecided-shape`. Each lost piece is named as new.
+#[test]
+fn a_recorded_shape_uncertainty_does_not_waive_lost_bodies_or_measurements() {
+    use scx_lab::points::{Kernel, twin_compare, twin_stands};
+    let pair = |case: &str, name: &str| {
+        let path = cases_dir().join(format!("{case}.points"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let f = PointFile::parse(&text).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let twin = f
+            .points
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("{case}/{name}"))
+            .clone();
+        let base = twin_base(&f, &twin)
+            .unwrap_or_else(|| panic!("{case}/{name}: no base"))
+            .clone();
+        assert!(base.pin.valid() && twin.pin.valid(), "{case}/{name}");
+        (base, twin)
+    };
+    let (base, twin) = pair("post_cross_cut_seam", "chamfer_1_nurbs");
+    let diffs = twin_compare((&base.pin, None), (&twin.pin, None), 2e-5);
+    let stands = twin_stands(&twin, Kernel::Pin, &diffs);
+    assert!(
+        stands
+            .as_ref()
+            .is_err_and(|w| w.contains("new: readback,undecided-patches")),
+        "{stands:?}"
+    );
+    let (mut base, mut twin) = pair("groove_tip_in_sphere", "chamfer_both_nurbs");
+    base.pin.volume = None;
+    twin.pin.volume = None;
+    let diffs = twin_compare((&base.pin, None), (&twin.pin, None), 2e-5);
+    let stands = twin_stands(&twin, Kernel::Pin, &diffs);
+    assert!(
+        stands
+            .as_ref()
+            .is_err_and(|w| w.contains("new: readback,undecided-patches,undecided-volume")),
+        "{stands:?}"
+    );
 }

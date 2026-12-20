@@ -41,7 +41,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::case::{Case, Point, Value};
+use scx_brep::Brep;
+
+use crate::case::{Case, NURBS, Point, Value};
 use crate::json::Json;
 use crate::run::{Mode, ModeReport};
 use crate::script::load;
@@ -275,6 +277,164 @@ pub struct TestPoint {
     pub pin: Answer,
     /// What scx is expected to do.
     pub expect: Expect,
+    /// The twin gate's known discrepancies at this point, a NURBS twin ([`twin_compare`]):
+    /// each kernel whose nurbs=on answer differs from its nurbs=off one, with the row (or, for
+    /// the pin, the row or docs/12 slug) that owns it, the dimensions apart and the side that
+    /// is right. Empty for a twin both kernels agree on.
+    pub twin_known: Vec<TwinKnown>,
+    /// At a NURBS twin with a known discrepancy: whether its two answers must be the same
+    /// solid, and why.
+    pub equivalence: Option<Equivalence>,
+}
+
+/// The kernel a twin gate's known mismatch is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kernel {
+    /// scx.
+    Scx,
+    /// The pin.
+    Pin,
+}
+
+impl Kernel {
+    /// Its word in the file.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Scx => "scx",
+            Self::Pin => "pin",
+        }
+    }
+}
+
+/// Which side of a NURBS twin's discrepancy gives what the user would expect, judged against
+/// the shape (derived where it can be). Neither kind is the truth: an analytic face is often
+/// only how a surface is held, and the analytic route may follow it where the user's surface
+/// never went (Brett, PF6029).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Right {
+    /// The point's answer, nurbs=off: the row is against the NURBS route.
+    Analytic,
+    /// The twin's answer, nurbs=on: the row is against the analytic route.
+    Nurbs,
+    /// Both: an explained difference (`equivalence explained`), each side a fair answer.
+    Both,
+    /// Not yet judged either way.
+    Undecided,
+}
+
+impl Right {
+    /// The word in the points file.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Analytic => "analytic",
+            Self::Nurbs => "nurbs",
+            Self::Both => "both",
+            Self::Undecided => "undecided",
+        }
+    }
+
+    /// The side named by `w`.
+    #[must_use]
+    pub fn from_word(w: &str) -> Option<Self> {
+        [Self::Analytic, Self::Nurbs, Self::Both, Self::Undecided]
+            .into_iter()
+            .find(|r| r.word() == w)
+    }
+}
+
+/// A known twin-gate discrepancy, keyed to what it is: `twin KERNEL OWNER DIMS right=SIDE`,
+/// KERNEL scx (OWNER a row, `PFxxxx`) or pin (a row or a docs/12 slug), DIMS the
+/// discrepancy's dimensions ([`Dim`], `,` between), SIDE the side that is right ([`Right`]).
+/// It stands only while the gate finds exactly those dimensions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TwinKnown {
+    /// The kernel.
+    pub kernel: Kernel,
+    /// The row (`PFxxxx`) or, for the pin, a docs/12 slug.
+    pub owner: String,
+    /// The dimensions the gate finds apart.
+    pub dims: BTreeSet<Dim>,
+    /// Which side is right.
+    pub right: Right,
+}
+
+impl TwinKnown {
+    /// Its line in the file, without the indent.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "twin {} {} {} right={}",
+            self.kernel.word(),
+            self.owner,
+            dims_word(&self.dims),
+            self.right.word()
+        )
+    }
+
+    /// The line's words after `twin`.
+    fn parse(rest: &str) -> Option<Self> {
+        let w: Vec<&str> = rest.split(' ').collect();
+        let [k, o, d, r] = w.as_slice() else {
+            return None;
+        };
+        let kernel = match *k {
+            "scx" if row_ok(o) => Kernel::Scx,
+            "pin" if plain_slug(o) => Kernel::Pin,
+            _ => return None,
+        };
+        let dims: BTreeSet<Dim> = d.split(',').map(Dim::from_word).collect::<Option<_>>()?;
+        let right = r.strip_prefix("right=").and_then(Right::from_word)?;
+        (!dims.is_empty()).then(|| Self {
+            kernel,
+            owner: (*o).to_string(),
+            dims,
+            right,
+        })
+    }
+}
+
+/// Whether a NURBS twin's two answers must be the same solid, and why: `equivalence required
+/// WHY` (the operation stays on the inputs' represented trims, where exact images agree) or
+/// `equivalence explained WHY` (it extends a face past them, where the analytic and NURBS
+/// routes are different design choices, or another reason the two may differ).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Equivalence {
+    /// Whether the two must be the same solid.
+    pub required: bool,
+    /// Why, in words.
+    pub why: String,
+}
+
+impl Equivalence {
+    /// Its line in the file, without the indent.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "equivalence {} {}",
+            if self.required {
+                "required"
+            } else {
+                "explained"
+            },
+            self.why
+        )
+    }
+
+    /// The line's words after `equivalence`.
+    fn parse(rest: &str) -> Option<Self> {
+        let (k, why) = rest.split_once(' ')?;
+        let required = match k {
+            "required" => true,
+            "explained" => false,
+            _ => return None,
+        };
+        (!why.trim().is_empty() && why.len() <= MOST_NOTE).then(|| Self {
+            required,
+            why: why.trim().to_string(),
+        })
+    }
 }
 
 /// A case's points file.
@@ -295,6 +455,14 @@ fn plain(s: &str) -> bool {
 fn row_ok(s: &str) -> bool {
     s.strip_prefix("PF")
         .is_some_and(|d| !d.is_empty() && d.len() <= 9 && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A docs/12 slug or a row: 1 to 64 of letters, digits, `_` and `-`.
+fn plain_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// A commit: 7 to 40 hex digits.
@@ -322,6 +490,8 @@ struct Draft {
     pin: Option<Answer>,
     expect: Option<String>,
     scx: Option<Answer>,
+    twin_known: Vec<TwinKnown>,
+    equivalence: Option<Equivalence>,
 }
 
 impl Draft {
@@ -345,6 +515,11 @@ impl Draft {
         if self.values.is_empty() {
             return Err(at("no param lines (a point is every parameter's value)"));
         }
+        if !self.twin_known.is_empty() && self.equivalence.is_none() {
+            return Err(at(
+                "a twin line needs an equivalence line: required or explained, and why",
+            ));
+        }
         Ok(TestPoint {
             note: self.note.ok_or_else(|| at("no note line"))?,
             row: self.row,
@@ -353,6 +528,8 @@ impl Draft {
             values: self.values,
             pin,
             expect,
+            twin_known: self.twin_known,
+            equivalence: self.equivalence,
             name: self.name,
         })
     }
@@ -473,6 +650,29 @@ impl PointFile {
                             once(d.expect.is_some())?;
                             d.expect = Some(rest.to_string());
                         }
+                        "twin" => {
+                            let known = TwinKnown::parse(rest).ok_or_else(|| {
+                                bad("`twin scx PFxxxx DIMS right=SIDE` or `twin pin <row or \
+                                     docs/12 slug> DIMS right=SIDE`: DIMS of verdict, readback, \
+                                     patches, volume, shape, undecided-patches, \
+                                     undecided-volume, undecided-shape (`,` between), SIDE analytic, \
+                                     nurbs, both or undecided")
+                            })?;
+                            if d.twin_known.iter().any(|t| t.kernel == known.kernel) {
+                                return Err(bad(&format!(
+                                    "twin {} given twice",
+                                    known.kernel.word()
+                                )));
+                            }
+                            d.twin_known.push(known);
+                            d.twin_known.sort_by_key(|t| t.kernel);
+                        }
+                        "equivalence" => {
+                            once(d.equivalence.is_some())?;
+                            d.equivalence = Some(Equivalence::parse(rest).ok_or_else(|| {
+                                bad("`equivalence required WHY` or `equivalence explained WHY`")
+                            })?);
+                        }
                         other => return Err(bad(&format!("no line {other}"))),
                     }
                 }
@@ -510,6 +710,12 @@ impl PointFile {
             if let Expect::Known(a) = &p.expect {
                 let _ = writeln!(out, "  scx {}", a.json().line());
             }
+            for t in &p.twin_known {
+                let _ = writeln!(out, "  {}", t.line());
+            }
+            if let Some(e) = &p.equivalence {
+                let _ = writeln!(out, "  {}", e.line());
+            }
         }
         out
     }
@@ -535,6 +741,9 @@ pub enum Status {
     /// The point cannot be run (a parameter missing or outside its range, the script not
     /// loading): the file is out of date with the case.
     Stale(String),
+    /// A NURBS twin's expectation holds but its twin gate does not stand ([`twin_compare`]):
+    /// it differs from its point with no known mismatch recorded, or a recorded one is gone.
+    Twin(String),
 }
 
 impl Status {
@@ -552,6 +761,7 @@ impl Status {
             Self::Regressed(_) => "regressed",
             Self::Fixed(_) => "fixed",
             Self::Stale(_) => "stale",
+            Self::Twin(_) => "twin",
         }
     }
 }
@@ -597,15 +807,370 @@ pub fn fits_params(params: &[crate::case::Param], values: &Point) -> Result<(), 
 ///
 /// The script's, or a value that does not fit the case.
 pub fn scx_answer(source: &str, p: &TestPoint) -> Result<Answer, String> {
+    scx_run(source, p).map(|(a, _)| a)
+}
+
+/// [`scx_answer`], with the shown body where it was made.
+///
+/// # Errors
+///
+/// As [`scx_answer`].
+pub fn scx_run(source: &str, p: &TestPoint) -> Result<(Answer, Option<Brep>), String> {
     let defaults = load(source, &Point::new()).map_err(|e| e.to_string())?;
     fits(&defaults, &p.values)?;
     let case = load(source, &p.values).map_err(|e| e.to_string())?;
-    let report = crate::run::run(&case, &[p.mode]);
-    report
-        .modes
-        .first()
-        .map(Answer::of_scx)
-        .ok_or_else(|| "no mode ran".to_string())
+    let (report, body) = crate::run::run_mode_body(&case, p.mode);
+    Ok((Answer::of_scx(&report), body))
+}
+
+/// The suffix a NURBS twin's name takes after its point's name (PF5997).
+pub const TWIN_SUFFIX: &str = "_nurbs";
+
+/// `values` with the NURBS switch ([`crate::case::NURBS`]) on, where it is given and off:
+/// the values of the point's NURBS twin.
+#[must_use]
+pub fn twin_values(values: &Point) -> Option<Point> {
+    match values.get(NURBS) {
+        Some(Value::Text(t)) if t == "off" => {
+            let mut v = values.clone();
+            v.insert(NURBS.to_string(), Value::Text("on".to_string()));
+            Some(v)
+        }
+        _ => None,
+    }
+}
+
+/// The point of `file` whose NURBS twin `p` is: under the same mode, at the same values with
+/// the switch off. `None` for a point that is not a twin.
+#[must_use]
+pub fn twin_base<'a>(file: &'a PointFile, p: &TestPoint) -> Option<&'a TestPoint> {
+    file.points
+        .iter()
+        .find(|b| b.mode == p.mode && twin_values(&b.values).is_some_and(|v| v == p.values))
+}
+
+/// A dimension the NURBS twin gate compares (PF5997).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Dim {
+    /// The verdict: both valid, both not made, or both made and invalid.
+    Verdict,
+    /// Both valid and a body not read back: the patches and shape go undecided with it
+    /// (recorded as their own dimensions), so a known line must name the lost evidence.
+    Readback,
+    /// The merged topology's patch count ([`crate::split`]: faces joined across seams, poles
+    /// and edges between faces on one surface, as the pin's `merged_topology` merges them).
+    Patches,
+    /// The volumes, past the warning threshold ([`twin_compare`]).
+    Volume,
+    /// The shapes, measured apart by sampled distances both ways ([`crate::deviation`]).
+    Shape,
+    /// The patches not compared: a body not read back, or its merged topology not read.
+    UndecidedPatches,
+    /// The volumes not compared: a volume or area not measured.
+    UndecidedVolume,
+    /// The shapes not compared: a body not read back, or a sampled distance not established
+    /// (an upper bound past the allowance, a sample not measured, a face with no interior
+    /// sample).
+    UndecidedShape,
+}
+
+impl Dim {
+    /// Every dimension, in order. Each undecided one is kept apart from the others, so a
+    /// recorded shape uncertainty cannot waive a newly missing body or measurement (t2
+    /// 1220zzKW).
+    pub const ALL: [Self; 8] = [
+        Self::Verdict,
+        Self::Readback,
+        Self::Patches,
+        Self::Volume,
+        Self::Shape,
+        Self::UndecidedPatches,
+        Self::UndecidedVolume,
+        Self::UndecidedShape,
+    ];
+
+    /// Its word in the file.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Verdict => "verdict",
+            Self::Readback => "readback",
+            Self::Patches => "patches",
+            Self::Volume => "volume",
+            Self::Shape => "shape",
+            Self::UndecidedPatches => "undecided-patches",
+            Self::UndecidedVolume => "undecided-volume",
+            Self::UndecidedShape => "undecided-shape",
+        }
+    }
+
+    /// The dimension named `w`.
+    #[must_use]
+    pub fn from_word(w: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|d| d.word() == w)
+    }
+}
+
+/// One discrepancy the twin gate found: its dimension and what it is, in words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TwinDiff {
+    /// The dimension.
+    pub dim: Dim,
+    /// What differs, in words.
+    pub what: String,
+}
+
+/// The discrepancies' dimensions.
+#[must_use]
+pub fn diff_dims(diffs: &[TwinDiff]) -> BTreeSet<Dim> {
+    diffs.iter().map(|d| d.dim).collect()
+}
+
+/// The discrepancies in words, `; ` between them.
+#[must_use]
+pub fn diff_text(diffs: &[TwinDiff]) -> String {
+    diffs
+        .iter()
+        .map(|d| format!("{}: {}", d.dim.word(), d.what))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The dimensions in the file: their words, `,` between them.
+#[must_use]
+pub fn dims_word(dims: &BTreeSet<Dim>) -> String {
+    dims.iter().map(|d| d.word()).collect::<Vec<_>>().join(",")
+}
+
+/// The NURBS twin gate (PF5997) on one kernel's answer at a point (`off`) and at its NURBS
+/// twin (`on`), with the bodies read back: every discrepancy, each dimension compared that
+/// applies (none stops the others). Empty where the two agree.
+///
+/// The twin's inputs are exact NURBS images of the point's inputs over their represented
+/// trims, so where the operation stays on those trims it must give the same solid. Where it
+/// extends a face past them the two can differ by design: an analytic face continued round
+/// its axis and a finite patch extended from its boundary are different choices, and neither
+/// side is the truth by its kind. A discrepancy is evidence for the points file to record
+/// with the side the user would expect (`twin` lines, `equivalence`), not a verdict on
+/// either side.
+///
+/// - **verdict**: both valid, both not made, or both made and invalid; where it differs
+///   nothing else is compared.
+/// - both valid: each body read back: a missing body is **readback**, and the patches and
+///   shape it leaves uncompared are **undecided-patches** and **undecided-shape**; then
+///   - **patches**: the merged topology's patch counts, read whether or not the raw face
+///     counts differ (a face cut at a NURBS image's seam is one patch);
+///   - **volume**, a warning threshold: `reach` (mm, the two results' resolutions summed)
+///     plus the largest recorded face accuracy of either body, times the larger area (a
+///     first-order estimate of the volume between two boundaries that far apart), plus
+///     both integrations' errors ([`crate::run::VOLUME_ACCURACY`] of each volume);
+///   - **shape**: [`twin_shape`].
+#[must_use]
+pub fn twin_compare(
+    off: (&Answer, Option<&Brep>),
+    on: (&Answer, Option<&Brep>),
+    reach: f64,
+) -> Vec<TwinDiff> {
+    let mut out = Vec::new();
+    let mut diff = |dim, what: String| out.push(TwinDiff { dim, what });
+    let (a, b) = (off.0, on.0);
+    match (a.valid(), b.valid()) {
+        (false, false) if (a.rank == 0) == (b.rank == 0) => {}
+        (true, true) => {
+            let raw = match (a.counts, b.counts) {
+                (Some([f0, ..]), Some([f1, ..])) => format!("raw faces {f0} off, {f1} on"),
+                _ => "raw faces not counted".to_string(),
+            };
+            match (off.1, on.1) {
+                (Some(x), Some(y)) => {
+                    match crate::split::compare_shape(x, y, crate::pin::Allowance::NONE) {
+                        Ok(shape) => {
+                            let [p0, p1] = [shape.layouts[0].patches, shape.layouts[1].patches];
+                            if p0 != p1 {
+                                diff(Dim::Patches, format!("{p0} off, {p1} on ({raw})"));
+                            }
+                        }
+                        Err(e) => {
+                            diff(Dim::UndecidedPatches, format!("not read: {}", e.0));
+                        }
+                    }
+                }
+                (x, y) => {
+                    let lost = [(x.is_none(), "off"), (y.is_none(), "on")]
+                        .into_iter()
+                        .filter_map(|(gone, side)| gone.then_some(side))
+                        .collect::<Vec<_>>()
+                        .join(" and ");
+                    diff(Dim::Readback, format!("{lost} not read back ({raw})"));
+                    diff(Dim::UndecidedPatches, format!("no {lost} body to read"));
+                    diff(Dim::UndecidedShape, format!("no {lost} body to sample"));
+                }
+            }
+            match (a.volume, b.volume, a.area, b.area) {
+                (Some(v0), Some(v1), Some(a0), Some(a1)) => {
+                    let fitted = [off.1, on.1]
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|body| body.faces().map(scx_brep::Face::rim_accuracy))
+                        .flatten()
+                        .map(|acc| acc.length().mm())
+                        .fold(0.0, f64::max);
+                    let allowed = (reach + fitted) * a0.max(a1)
+                        + crate::run::VOLUME_ACCURACY * (v0.abs() + v1.abs());
+                    let gap = (v1 - v0).abs();
+                    if gap > allowed {
+                        diff(
+                            Dim::Volume,
+                            format!(
+                                "{v0} off, {v1} on: {gap:.3e} apart, warning past {allowed:.3e}"
+                            ),
+                        );
+                    }
+                }
+                _ => diff(
+                    Dim::UndecidedVolume,
+                    format!(
+                        "not measured (volume {}, area {})",
+                        measured(a.volume, b.volume),
+                        measured(a.area, b.area)
+                    ),
+                ),
+            }
+            if let (Some(x), Some(y)) = (off.1, on.1) {
+                out.extend(twin_shape(x, y));
+            }
+        }
+        _ => diff(
+            Dim::Verdict,
+            format!(
+                "off {} (rank {}), on {} (rank {})",
+                describe(a),
+                a.rank,
+                describe(b),
+                b.rank
+            ),
+        ),
+    }
+    out
+}
+
+/// Which of a measurement's two sides were measured, in words.
+fn measured(off: Option<f64>, on: Option<f64>) -> &'static str {
+    match (off.is_some(), on.is_some()) {
+        (true, true) => "both",
+        (true, false) => "off only",
+        (false, true) => "on only",
+        (false, false) => "neither",
+    }
+}
+
+/// The twin gate's shape check (PF5997): the two bodies are the same shape to their sampled
+/// distances both ways ([`crate::deviation`]). A sample measured past its own allowance is a
+/// **shape** discrepancy; a distance not established (an upper bound past the allowance, a
+/// sample not measured, a face with no interior sample) is **undecided-shape**.
+#[must_use]
+pub fn twin_shape(off: &Brep, on: &Brep) -> Vec<TwinDiff> {
+    use crate::deviation::Verdict as V;
+    let d = crate::deviation::deviation(off, on);
+    let side = |s: &crate::deviation::Side, way: &str| {
+        let say = |label: &str, w: &crate::deviation::Worst| {
+            format!(
+                ", {label} {:.3e} mm against its {:.3e} at {} ({:.4}, {:.4}, {:.4})",
+                w.distance, w.allowed, w.on, w.at.x, w.at.y, w.at.z
+            )
+        };
+        let mut worst = s.worst.as_ref().map_or_else(String::new, |w| {
+            say(
+                if w.exact {
+                    "worst"
+                } else {
+                    "worst upper bound"
+                },
+                w,
+            )
+        });
+        if let Some(w) = s
+            .worst_past
+            .as_ref()
+            .filter(|w| Some(*w) != s.worst.as_ref())
+        {
+            worst.push_str(&say("worst confirmed miss", w));
+        }
+        format!(
+            "{way} {} of {} samples past{worst}, {} bounded only, {} unmeasured, {} faces unsampled",
+            s.past,
+            s.samples,
+            s.bounded,
+            s.unmeasured,
+            s.unsampled.len()
+        )
+    };
+    let [s0, s1] = &d.sides;
+    let what = format!(
+        "{}; {} (reach {:.3e})",
+        side(s0, "off to on"),
+        side(s1, "on to off"),
+        d.reach
+    );
+    match d.verdict {
+        V::Same => Vec::new(),
+        V::Differ => vec![TwinDiff {
+            dim: Dim::Shape,
+            what,
+        }],
+        V::Undecided => vec![TwinDiff {
+            dim: Dim::UndecidedShape,
+            what,
+        }],
+    }
+}
+
+/// The twin gate's standing at a twin given the discrepancies `diffs` found and the recorded
+/// known line, if any: `Ok` where they are exactly the ones recorded (none and none, or the
+/// line's dimensions), else why not: a new discrepancy (a regression), or a recorded one gone
+/// (resolved: the line is retired or narrowed).
+fn twin_standing(diffs: &[TwinDiff], known: Option<&TwinKnown>) -> Result<(), String> {
+    let now = diff_dims(diffs);
+    match known {
+        None if now.is_empty() => Ok(()),
+        None => Err(format!("the NURBS twin differs: {}", diff_text(diffs))),
+        Some(k) if k.dims == now => Ok(()),
+        Some(k) if now.is_empty() => Err(format!(
+            "the NURBS twin now agrees: drop its `{}` line so the fix is recorded",
+            k.line()
+        )),
+        Some(k) => {
+            let new: Vec<&str> = now.difference(&k.dims).map(|d| d.word()).collect();
+            let gone: Vec<&str> = k.dims.difference(&now).map(|d| d.word()).collect();
+            Err(format!(
+                "the NURBS twin's discrepancies are now {} where `{}` records {}{}{}: {}",
+                dims_word(&now),
+                k.line(),
+                dims_word(&k.dims),
+                if new.is_empty() {
+                    String::new()
+                } else {
+                    format!("; new: {}", new.join(","))
+                },
+                if gone.is_empty() {
+                    String::new()
+                } else {
+                    format!("; resolved: {}", gone.join(","))
+                },
+                diff_text(diffs)
+            ))
+        }
+    }
+}
+
+/// [`twin_standing`] for `kernel` at a twin point `p`, its discrepancies `diffs`: public for
+/// the pin's side, which rechecks its own recorded lines at refresh.
+///
+/// # Errors
+///
+/// As [`twin_standing`].
+pub fn twin_stands(p: &TestPoint, kernel: Kernel, diffs: &[TwinDiff]) -> Result<(), String> {
+    twin_standing(diffs, p.twin_known.iter().find(|t| t.kernel == kernel))
 }
 
 /// Judges scx's `answer` at `p` against the point's expectation.
@@ -686,20 +1251,40 @@ pub struct Checked {
     pub answer: Option<Answer>,
 }
 
-/// Runs every point of `file` on scx (the case script `source`) and judges each.
+/// Runs every point of `file` on scx (the case script `source`) and judges each; a NURBS
+/// twin ([`twin_base`]) is judged by the twin gate ([`twin_compare`]) against its point's run
+/// as well, once its own expectation holds.
 #[must_use]
 pub fn check(source: &str, file: &PointFile) -> Vec<Checked> {
+    let runs: Vec<Result<(Answer, Option<Brep>), String>> =
+        file.points.iter().map(|p| scx_run(source, p)).collect();
     file.points
         .iter()
-        .map(|p| match scx_answer(source, p) {
-            Ok(a) => Checked {
-                name: p.name.clone(),
-                status: judge(p, &a),
-                answer: Some(a),
-            },
+        .zip(&runs)
+        .map(|(p, run)| match run {
+            Ok((a, body)) => {
+                let mut status = judge(p, a);
+                let base = twin_base(file, p)
+                    .and_then(|b| file.points.iter().position(|q| q.name == b.name))
+                    .and_then(|i| runs.get(i))
+                    .and_then(|r| r.as_ref().ok());
+                if let (Status::Holds, Some((a0, body0))) = (&status, base) {
+                    let reach = body0.as_ref().map_or(0.0, crate::pin::resolution)
+                        + body.as_ref().map_or(0.0, crate::pin::resolution);
+                    let gate = twin_compare((a0, body0.as_ref()), (a, body.as_ref()), reach);
+                    if let Err(w) = twin_stands(p, Kernel::Scx, &gate) {
+                        status = Status::Twin(w);
+                    }
+                }
+                Checked {
+                    name: p.name.clone(),
+                    status,
+                    answer: Some(a.clone()),
+                }
+            }
             Err(e) => Checked {
                 name: p.name.clone(),
-                status: Status::Stale(e),
+                status: Status::Stale(e.clone()),
                 answer: None,
             },
         })
@@ -729,7 +1314,7 @@ pub fn adopt(file: &PointFile, checked: &[Checked]) -> PointFile {
 pub fn report_line(c: &Checked) -> String {
     let why = match &c.status {
         Status::Holds => String::new(),
-        Status::Regressed(w) | Status::Stale(w) => format!(": {w}"),
+        Status::Regressed(w) | Status::Stale(w) | Status::Twin(w) => format!(": {w}"),
         Status::Fixed(a) => format!(
             ": now {}; update the expectation (scx-lab points adopt) so the fix is recorded",
             if *a == Agreement::Ahead {
@@ -774,6 +1359,8 @@ pub fn new_point(
         values: case.point.clone(),
         pin: pin.clone(),
         expect: Expect::Match,
+        twin_known: Vec::new(),
+        equivalence: None,
     };
     let answer = scx_answer(source, &point)?;
     if known && row.is_none() {
@@ -845,6 +1432,8 @@ mod tests {
             values,
             pin,
             expect,
+            twin_known: Vec::new(),
+            equivalence: None,
         }
     }
 
@@ -1006,5 +1595,135 @@ mod tests {
             judge(&both, &refused(3, "other")),
             Status::Regressed(_)
         ));
+    }
+
+    #[test]
+    fn a_twin_gate_compares_every_dimension_and_names_each_missing_piece_of_evidence() {
+        use super::{Dim, diff_dims, twin_compare};
+        let dims =
+            |off: &Answer, on: &Answer| diff_dims(&twin_compare((off, None), (on, None), 1e-6));
+        // both valid but no body read back: the lost readback, and the patches and shape it
+        // leaves uncompared, each named; never the same
+        let lost = [Dim::Readback, Dim::UndecidedPatches, Dim::UndecidedShape];
+        assert_eq!(dims(&clean(312.5), &clean(312.5)), lost.into());
+        // the volume past its warning threshold is named beside the missing bodies
+        let mut far = clean(312.5);
+        far.volume = Some(312.5 + 2e-4);
+        let mut want = std::collections::BTreeSet::from(lost);
+        want.insert(Dim::Volume);
+        assert_eq!(dims(&clean(312.5), &far), want);
+        let mut near = clean(312.5);
+        near.volume = Some(312.5 + 0.5e-4);
+        assert_eq!(dims(&clean(312.5), &near), lost.into());
+        // a volume not measured is its own undecided dimension
+        let mut unmeasured = clean(312.5);
+        unmeasured.volume = None;
+        let mut want = std::collections::BTreeSet::from(lost);
+        want.insert(Dim::UndecidedVolume);
+        assert_eq!(dims(&clean(312.5), &unmeasured), want);
+        // a verdict differs: built off, refused on; both refused is the same verdict
+        assert_eq!(dims(&clean(1.0), &refused(3, "x")), [Dim::Verdict].into());
+        assert!(dims(&refused(2, "a"), &refused(3, "b")).is_empty());
+    }
+
+    #[test]
+    fn a_known_twin_line_stands_only_for_the_discrepancies_it_records() {
+        use super::{Dim, Kernel, Right, TwinDiff, TwinKnown, twin_standing};
+        let diff = |dim| TwinDiff {
+            dim,
+            what: "x".to_string(),
+        };
+        let known = TwinKnown {
+            kernel: Kernel::Scx,
+            owner: "PF6007".to_string(),
+            dims: [Dim::Patches].into(),
+            right: Right::Undecided,
+        };
+        assert_eq!(twin_standing(&[], None), Ok(()));
+        assert_eq!(twin_standing(&[diff(Dim::Patches)], Some(&known)), Ok(()));
+        // a new discrepancy beside the recorded one is not hidden by it
+        assert!(
+            twin_standing(&[diff(Dim::Patches), diff(Dim::Volume)], Some(&known))
+                .is_err_and(|w| w.contains("new: volume"))
+        );
+        // another discrepancy in place of the recorded one: new and resolved
+        assert!(
+            twin_standing(&[diff(Dim::UndecidedPatches)], Some(&known)).is_err_and(|w| w
+                .contains("new: undecided-patches")
+                && w.contains("resolved: patches"))
+        );
+        // a recorded shape uncertainty does not waive a lost body or measurement
+        let shape = TwinKnown {
+            dims: [Dim::UndecidedShape].into(),
+            ..known.clone()
+        };
+        for lost in [Dim::Readback, Dim::UndecidedPatches, Dim::UndecidedVolume] {
+            assert!(
+                twin_standing(&[diff(Dim::UndecidedShape), diff(lost)], Some(&shape))
+                    .is_err_and(|w| w.contains(&format!("new: {}", lost.word()))),
+                "{lost:?}"
+            );
+        }
+        assert!(twin_standing(&[], Some(&known)).is_err_and(|w| w.contains("now agrees")));
+        assert!(twin_standing(&[diff(Dim::Shape)], None).is_err());
+    }
+
+    #[test]
+    fn twin_lines_read_back_and_a_bad_one_is_refused() {
+        let mut t = point(clean(1.0), Expect::Match);
+        t.twin_known = vec![
+            super::TwinKnown {
+                kernel: super::Kernel::Scx,
+                owner: "PF6001".to_string(),
+                dims: [super::Dim::Verdict].into(),
+                right: super::Right::Analytic,
+            },
+            super::TwinKnown {
+                kernel: super::Kernel::Pin,
+                owner: "round-recognises-planes".to_string(),
+                dims: [super::Dim::Volume, super::Dim::Shape].into(),
+                right: super::Right::Undecided,
+            },
+        ];
+        t.equivalence = Some(super::Equivalence {
+            required: true,
+            why: "the chamfer stays on the inputs' trims".to_string(),
+        });
+        let f = PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![t],
+        };
+        let text = f.to_text();
+        assert!(
+            text.contains(
+                "  twin scx PF6001 verdict right=analytic\n  twin pin round-recognises-planes \
+                 volume,shape right=undecided\n  equivalence required the chamfer stays on the \
+                 inputs' trims\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(PointFile::parse(&text).as_ref(), Ok(&f), "{text}");
+        for bad in [
+            "twin scx slug verdict right=analytic",
+            "twin both PF1 verdict right=analytic",
+            "twin pin",
+            "twin scx PF1 right=analytic",
+            "twin scx PF1 verdict",
+            "twin scx PF1 faces right=analytic",
+            "twin scx PF1 verdict right=off",
+            "twin scx PF1 verdict right=nurbs\n  twin scx PF2 verdict right=nurbs",
+        ] {
+            let t = text.replace(
+                "  twin pin round-recognises-planes volume,shape right=undecided",
+                &format!("  {bad}"),
+            );
+            assert!(PointFile::parse(&t).is_err(), "{bad} read");
+        }
+        // a twin line without its equivalence line
+        let t = text.replace(
+            "  equivalence required the chamfer stays on the inputs' trims\n",
+            "",
+        );
+        assert!(PointFile::parse(&t).is_err_and(|w| w.contains("equivalence")));
     }
 }

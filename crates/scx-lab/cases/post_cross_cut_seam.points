@@ -13,6 +13,18 @@ point cut_only
   pin {"area":1706.3840580614892,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":4379.621811886698}
   expect match
 
+point cut_only_nurbs
+  note NURBS twin of cut_only: The post cut across, no blend.
+  mode sample
+  param blend none
+  param nurbs on
+  param off 10.0
+  param r 2.0
+  param rc 10.0
+  param seam 0.0
+  pin {"area":1706.3838439150443,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":4379.621811886698}
+  expect match
+
 point seam_on_cut
   note The default: the cut's edges rounded 2, the post's seam ending on the cut's curved edge.
   mode sample
@@ -25,11 +37,35 @@ point seam_on_cut
   pin {"area":1625.0611891458768,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4304.522871038283}
   expect match
 
+point seam_on_cut_nurbs
+  note NURBS twin of seam_on_cut: The default: the cut's edges rounded 2, the post's seam ending on the cut's curved edge.
+  mode sample
+  param blend round
+  param nurbs on
+  param off 10.0
+  param r 2.0
+  param rc 10.0
+  param seam 0.0
+  pin {"area":1625.0609116018159,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4304.522871038283}
+  expect match
+
 point seam_90
   note The seam turned 90 degrees, away from the cut: scx builds; the pin refuses NoRoom.
   mode sample
   param blend round
   param nurbs off
+  param off 10.0
+  param r 2.0
+  param rc 10.0
+  param seam 90.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point seam_90_nurbs
+  note NURBS twin of seam_90: The seam turned 90 degrees, away from the cut: scx builds; the pin refuses NoRoom.
+  mode sample
+  param blend round
+  param nurbs on
   param off 10.0
   param r 2.0
   param rc 10.0
@@ -49,6 +85,18 @@ point seam_180
   pin {"area":1625.0611885402748,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4304.522871038284}
   expect match
 
+point seam_180_nurbs
+  note NURBS twin of seam_180: The seam turned 180 degrees, on the far side.
+  mode sample
+  param blend round
+  param nurbs on
+  param off 10.0
+  param r 2.0
+  param rc 10.0
+  param seam 180.0
+  pin {"area":1625.06091099623,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4304.522871038283}
+  expect match
+
 point chamfer_1
   note The cut's edges chamfered 1: scx builds 4348.689498 mm3 at every seam (PF5981); the pin builds 4335.947164 here, its volume following the seam from 0 to 75 degrees (docs/12 chamfer-wedge-at-link-middle).
   row PF5981
@@ -63,6 +111,23 @@ point chamfer_1
   expect known
   scx {"area":1661.0468405820536,"edges":12,"faces":6,"outcome":"warned","rank":3,"vertices":8,"volume":4348.689497965782}
 
+point chamfer_1_nurbs
+  note NURBS twin of chamfer_1: The cut's edges chamfered 1: scx builds 4348.689498 mm3 at every seam (PF5981); the pin builds 4335.947164 here, its volume following the seam from 0 to 75 degrees (docs/12 chamfer-wedge-at-link-middle).
+  row PF5981
+  mode sample
+  param blend chamfer
+  param nurbs on
+  param off 10.0
+  param r 1.0
+  param rc 10.0
+  param seam 0.0
+  pin {"area":1655.4292080286973,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4336.954731597022}
+  expect known
+  scx {"area":1662.2543793784205,"edges":12,"faces":6,"outcome":"warned","rank":3,"vertices":8,"volume":4349.721036249612}
+  twin scx PF6008 volume,undecided-shape right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,undecided-shape right=undecided
+  equivalence required the chamfer's feet lie inside the top plane and the cut cylinder: at y=0 the analytic feet are exact (plane x 0.339746, arc foot 0.883844, 19.110438) and the NURBS ones set back 0.948 and about 0.92, on both kernels; the pin's seam-split analytic chamfer misses too (PF5981), so neither of its two is right
+
 point chamfer_1_seam_180
   note The cut edges chamfered 1 with the seam at 180 degrees, off the cut: both build, scx 3.4e-3 mm3 above the pin (docs/12 chamfer-section-chord-setback).
   mode sample
@@ -74,3 +139,18 @@ point chamfer_1_seam_180
   param seam 180.0
   pin {"area":1661.0432545445271,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4348.686125992961}
   expect match
+
+point chamfer_1_seam_180_nurbs
+  note NURBS twin of chamfer_1_seam_180: The cut edges chamfered 1 with the seam at 180 degrees, off the cut: both build, scx 3.4e-3 mm3 above the pin (docs/12 chamfer-section-chord-setback).
+  mode sample
+  param blend chamfer
+  param nurbs on
+  param off 10.0
+  param r 1.0
+  param rc 10.0
+  param seam 180.0
+  pin {"area":1662.254161873382,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4349.721004649651}
+  expect match
+  twin scx PF6008 volume,undecided-shape right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,undecided-shape right=analytic
+  equivalence required the chamfer's feet lie inside the top plane and the cut cylinder: at y=0 the analytic feet are exact (plane x 0.339746, arc foot 0.883844, 19.110438) and the NURBS ones set back 0.948 and about 0.92, on both kernels

@@ -61,7 +61,7 @@ use crate::pin::{Allowance, Verdict, compare};
 pub const NURBS_INEXACT: &str = "nurbs_inexact";
 
 /// The relative accuracy volumes and areas are integrated to.
-const VOLUME_ACCURACY: f64 = 1e-10;
+pub const VOLUME_ACCURACY: f64 = 1e-10;
 
 /// A proof mode a point is built under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

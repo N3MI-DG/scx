@@ -97,3 +97,37 @@ impl Conversion {
             .with("inputs", inputs)
     }
 }
+
+/// What a face of the final operation's result is, by its surface's kind, with the switch on
+/// (PF5997): a **non-NURBS result face**. The switch converts the operation's *inputs* only,
+/// so such a face is the operation's own (a Boolean or a blend that recognises a NURBS plane
+/// or cylinder as one, or a new face such as a blend's) only where every input face was
+/// converted ([`Conversion::exact`], `inputs_exact`); where one was kept in its own form (a
+/// procedural surface with no exact net, among others) the face may be that input surviving
+/// unchanged, and the note says so rather than naming either. `None` for a NURBS face, and
+/// with the switch off.
+#[must_use]
+pub fn face_note(kind: &str, switch_on: bool, inputs_exact: bool) -> Option<&'static str> {
+    if !switch_on {
+        return None;
+    }
+    match kind {
+        "nurbs" => None,
+        _ if inputs_exact => Some(
+            "non-NURBS result face: every input face was converted, so the operation made it in this form",
+        ),
+        _ => Some(
+            "non-NURBS result face: the operation's, or an input face the switch kept in its own form",
+        ),
+    }
+}
+
+/// The non-NURBS faces of a result, given by surface kind ([`face_note`]).
+#[must_use]
+pub fn non_nurbs_faces(surfaces: &std::collections::BTreeMap<String, usize>) -> usize {
+    surfaces
+        .iter()
+        .filter(|(k, _)| k.as_str() != "nurbs")
+        .map(|(_, n)| n)
+        .sum()
+}
