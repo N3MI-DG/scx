@@ -550,3 +550,50 @@ fn the_shorter_ribs_land_together() {
         face_at(&made.body, [10.0, 5.0, 1.0])
     );
 }
+
+/// The end tread reaches the side of the bar. Its closure lengthens the
+/// two rim edges of the next high face. At their other ends, the interior
+/// tread joins that same face to its coplanar neighbour.
+#[test]
+fn the_end_and_interior_treads_land_together() {
+    let b = extrude_xy(
+        polygon(&[
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 10.0],
+            [30.0, 10.0],
+            [30.0, 12.0],
+            [20.0, 12.0],
+            [20.0, 10.0],
+            [10.0, 10.0],
+            [10.0, 12.0],
+            [0.0, 12.0],
+        ]),
+        0.0,
+        10.0,
+    );
+    let end = face_at(&b, [35.0, 10.0, 5.0]);
+    let inside = face_at(&b, [15.0, 10.0, 5.0]);
+    for ids in [[end, inside], [inside, end]] {
+        let asks = ids.map(|f| (f, mm(2.0)));
+        let landed = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+        let moved = with_cx(|cx| {
+            move_faces(
+                &b,
+                &ids,
+                Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 2.0, 0.0)),
+                cx,
+            )
+        })
+        .unwrap();
+        assert!(moved.body.same_content(&landed.body));
+        assert_eq!(moved.changes, landed.changes);
+        sound("both treads", &landed.body);
+        assert_eq!(landed.body.faces().len(), 6);
+        assert!((vol(&landed.body) - 4800.0).abs() < 1e-9);
+        let top = face_at(&landed.body, [5.0, 12.0, 5.0]);
+        for x in [15.0, 25.0, 35.0] {
+            assert_eq!(face_at(&landed.body, [x, 12.0, 5.0]), top);
+        }
+    }
+}
