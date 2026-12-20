@@ -1140,9 +1140,31 @@ pub(crate) fn tangent(
     }
 }
 
-/// Whether `edge`'s two faces continue each other at its middle, a smooth seam with no
-/// crease (the knife-edge rule's [`TraceError::Smooth`], [`decide_sides`]); a cusp, its faces
-/// folded back onto each other, is not one.
+/// Row `PF5771`: whether `edge`'s two faces continue each other at its parameter `t`, a
+/// smooth seam with no crease there (the knife-edge rule's [`TraceError::Smooth`],
+/// [`decide_sides`]): read where a rail crosses the edge, not at its middle (t2 1218zzFY). A
+/// cusp, its faces folded back onto each other, is not one, whether its second order is
+/// resolved (a knife edge, t2 1218zzGM) or not; nor is a crease.
+///
+/// # Errors
+///
+/// As [`sides`], but [`TraceError::Smooth`] and [`TraceError::Osculating`], which answer.
+pub(crate) fn smooth_at(
+    body: &Brep,
+    edge: EdgeId,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let r = read(body, edge, t, budget, stop)?;
+    match decide_sides(body, edge, &r, 1.0) {
+        Err(TraceError::Smooth { .. }) => Ok(true),
+        Ok(_) | Err(TraceError::Osculating { .. }) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`smooth_at`] `edge`'s middle.
 pub(crate) fn smooth_seam(
     body: &Brep,
     edge: EdgeId,
@@ -1150,12 +1172,7 @@ pub(crate) fn smooth_seam(
     stop: &Stop,
 ) -> Result<bool, TraceError> {
     let (_, [a, b]) = curve_of(body, edge)?;
-    let r = read(body, edge, 0.5 * (a + b), budget, stop)?;
-    match decide_sides(body, edge, &r, 1.0) {
-        Err(TraceError::Smooth { .. }) => Ok(true),
-        Ok(_) | Err(TraceError::Osculating { .. }) => Ok(false),
-        Err(e) => Err(e),
-    }
+    smooth_at(body, edge, 0.5 * (a + b), budget, stop)
 }
 
 /// Where [`fades`] reads the sides away from the edge's middle: the eighths of the edge's
@@ -2284,5 +2301,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Row `PF5771` (t2 1218zzGM): a knife edge (the plate whose arc runs tangent into its
+    /// end line, the two walls folded back onto each other along the edge, a cusp whose
+    /// curvature gap is resolved) is no smooth seam at any parameter: [`smooth_at`] reads it
+    /// as [`smooth_seam`] does, not as a smooth continuation.
+    #[test]
+    fn a_knife_edge_is_no_smooth_seam_where_a_rail_crosses_it() {
+        use scx_brep::{Document, EdgeShape};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector2d::Point2;
+        use scx_testkit::bodies::made::{self, Region, Segment, Span};
+        let (l, r, h) = (42.0, 21.0, 10.0);
+        let q = Point2::new;
+        let doc = Document::default();
+        let segs = vec![
+            Segment::line(q(0.0, 0.0), q(0.0, -r)),
+            Segment::line(q(0.0, -r), q(l - r, -r)),
+            Segment::arc(q(l, -r), q(l - r, -r), q(l, 0.0), Sense::Reversed),
+            Segment::line(q(l, 0.0), q(0.0, 0.0)),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let body = made::extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(h)),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let at = Point3::new(l, 0.0, 5.0);
+        let (mut near, mut edge) = (f64::INFINITY, None);
+        for e in body.edges() {
+            if let EdgeShape::Curve { curve, interval } = e.shape() {
+                let d = (curve.point(interval.mid()) - at).length();
+                if d < near {
+                    (near, edge) = (d, Some((e.id(), interval.mid())));
+                }
+            }
+        }
+        assert!(near < 1e-6);
+        let (edge, t) = edge.unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let r = read(&body, edge, t, &mut budget, &stop).unwrap();
+        // the cusp's second order is resolved: the knife-edge rule's sides, with a gap
+        let (_, gap) = decide_sides(&body, edge, &r, 1.0).unwrap();
+        assert!(gap.is_some_and(|g| g > 0.04), "{gap:?}");
+        assert!(!smooth_at(&body, edge, t, &mut budget, &stop).unwrap());
+        assert!(!smooth_seam(&body, edge, &mut budget, &stop).unwrap());
     }
 }

@@ -154,7 +154,7 @@ impl Leaver<'_, '_> {
 
     /// `g` at the feet `f`: the form's value at the rail's foot, or the foot's parameter less
     /// the iso line's; `None` where not finite.
-    fn value_sampled(&self, _licence: &Licence<'_>, gauge: Gauge<'_>, f: &FeetNear) -> Option<f64> {
+    fn value_sampled(&self, licence: &Licence<'_>, gauge: Gauge<'_>, f: &FeetNear) -> Option<f64> {
         let g = match gauge {
             Gauge::Form(form) => {
                 let p = f.feet.get(self.j)?;
@@ -163,7 +163,16 @@ impl Leaver<'_, '_> {
             }
             Gauge::Iso { axis, at } => {
                 let uv = f.uv.get(self.j)?;
-                (if axis == 0 { uv.x } else { uv.y }) - at
+                band_value(licence, if axis == 0 { uv.x } else { uv.y }, at)
+            }
+            Gauge::Graph(b) => {
+                let uv = f.uv.get(self.j)?;
+                let (held, other) = if b.axis == 0 {
+                    (uv.x, uv.y)
+                } else {
+                    (uv.y, uv.x)
+                };
+                held - b.held_at(other)?
             }
         };
         g.is_finite().then_some(g)
@@ -197,6 +206,23 @@ impl Leaver<'_, '_> {
                 _ => false,
             },
         )
+    }
+
+    /// Row `PF5771`: the first stretch from `from` towards `to` over which `gauge` changes
+    /// sign at the rail's `f64` feet, read at [`SCAN`] even steps ([`first_change`]): the
+    /// window [`Self::root_sampled`] narrows, the crossing nearest the inside end. A graph's
+    /// value is zero only on the pcurve (t2 1218zzGM: never a whole band read as zero).
+    pub(super) fn first_change_sampled(
+        &self,
+        licence: &Licence<'_>,
+        gauge: Gauge<'_>,
+        [from, to]: [f64; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<[f64; 2]>, TraceError> {
+        first_change(licence, [from, to], SCAN, |t| {
+            Ok(soft(self.feet(licence, t, budget))?
+                .and_then(|f| self.value_sampled(licence, gauge, &f)))
+        })
     }
 
     /// The crossing of `g` between the feet `a` and `b`, whose signs differ: regula falsi
@@ -286,5 +312,193 @@ impl Leaver<'_, '_> {
             point,
             bound: up(far),
         })
+    }
+}
+
+/// How many steps [`first_change`] reads a window in.
+const SCAN: usize = 16;
+
+/// The first of `steps` even steps from `from` towards `to` over which `g` changes sign, low
+/// to high; `None` where no step does or `g` is read at no step.
+///
+/// A sign is read only off zero. Zeros read between two readings of opposite sides are the
+/// crossing: one zero is its own window, more are the window from the last side before them
+/// to the first after. Zeros between readings of the same side are a touch, and the scan goes
+/// on past them (row PF5771, t2 1218zzIL: a rail that touches the seam and stays on its face
+/// is no exit). Zeros with no side read on one hand (the window's end, or a missing reading)
+/// decide nothing. A step `g` cannot read (no foot, or off the finite graph) is never bridged:
+/// the sides on either hand of it are not paired.
+///
+/// # Errors
+///
+/// `g`'s.
+pub(super) fn first_change<E>(
+    _licence: &Licence<'_>,
+    [from, to]: [f64; 2],
+    steps: usize,
+    mut g: impl FnMut(f64) -> Result<Option<f64>, E>,
+) -> Result<Option<[f64; 2]>, E> {
+    // the last side read, and the zeros read since it (the first and the last, and how many)
+    let mut last: Option<(f64, f64)> = None;
+    let mut zeros: Option<([f64; 2], usize)> = None;
+    for i in 0..=steps {
+        #[allow(clippy::cast_precision_loss)]
+        let t = if i == steps {
+            to
+        } else {
+            from + (to - from) * (i as f64 / steps as f64)
+        };
+        let Some(v) = g(t)? else {
+            last = None;
+            zeros = None;
+            continue;
+        };
+        if v == 0.0 {
+            zeros = Some(match zeros {
+                Some(([z0, _], n)) => ([z0, t], n + 1),
+                None => ([t, t], 1),
+            });
+            continue;
+        }
+        if let Some((tp, vp)) = last
+            && (vp > 0.0) != (v > 0.0)
+        {
+            return Ok(Some(match zeros {
+                Some(([z, _], 1)) => [z, z],
+                _ => [tp.min(t), tp.max(t)],
+            }));
+        }
+        last = Some((t, v));
+        zeros = None;
+    }
+    Ok(None)
+}
+
+/// The iso gauge's value at a foot's parameter `x` against the line's value `at` (one value, or
+/// a band, row `PF5771`): its side read outside the band only. A foot inside reads zero, never
+/// a side, so two readings inside the band are no crossing, and a narrowing that reaches the
+/// band stops there, the crossing kept in its window (t2 1218zzFY).
+fn band_value(_licence: &Licence<'_>, x: f64, at: Ivl) -> f64 {
+    if x > at.hi {
+        x - at.hi
+    } else if x < at.lo {
+        x - at.lo
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::convert::Infallible;
+    use scx_num::cert::{DecisionSite, Proofs};
+
+    /// `f` run as the Sample arm of the leave's crossing site, with its licence.
+    fn sampled<T>(f: impl for<'f> FnOnce(&Licence<'f>) -> T) -> T {
+        let d = Proofs::Sample.fork_decision(
+            DecisionSite::LeaveCross,
+            &mut 0_u8,
+            (),
+            |_, ()| -> Result<_, Infallible> { unreachable!("Sample runs its arm") },
+            |_, licence, ()| Ok(licence.unproved(f(licence))),
+        );
+        let d = d.unwrap_or_else(|e| match e {});
+        assert!(d.is_sampled());
+        d.settle_with(|_| {})
+    }
+
+    /// Row `PF5771`: two feet on either side of a wide band's middle, both inside it, read no
+    /// side (before, each read the side of the middle, a crossing the band does not prove);
+    /// feet outside read their side, and a single value reads as before.
+    /// Row `PF5771` (t2 1218zzGM, Sample): the pcurve `u = w v^2` (controls `u` 0, 0, w/3,
+    /// w) and the rail `(w (1.25 t - 0.125), t)`, `w` 1e-6, cross once, at 0.1096. The band
+    /// read every foot inside it as zero, and the first falsi step at 0.5 stopped there; read
+    /// on the graph at the rail's `f64` feet, the value there is a side, and the first change
+    /// of sign from the inside end brackets the crossing.
+    #[test]
+    fn a_rail_inside_the_band_is_read_against_the_pcurve_at_its_feet() {
+        let w = 1e-6;
+        let band = super::super::iso::Band::of(
+            &super::super::tests::pcurve([0.0, 0.0, w / 3.0, w]),
+            [0.0, 1.0],
+        )
+        .unwrap();
+        let g = |t: f64| w * (1.25 * t - 0.125) - band.held_at(t).unwrap();
+        assert!(g(0.5) > 0.2 * w, "{}", g(0.5));
+        let found = sampled(|l| {
+            first_change(l, [0.01, 0.99], SCAN, |t| Ok::<_, ()>(Some(g(t))))
+                .unwrap()
+                .unwrap()
+        });
+        let root = 0.109_611_796_8;
+        assert!(found[0] <= root && root <= found[1], "{found:?}");
+        assert!(found[1] < 0.5);
+    }
+
+    /// Row `PF5771` (t2 1218zzIL, Sample): the pcurve `u = w v^2` (`w` 2^-20) and the rail
+    /// `(w (t^2 + 4096 (t - 5/16)^2 (t - 11/16)), t)`, scanned over [1/8, 7/8] in [`SCAN`]
+    /// steps: the rail touches the graph at 5/16, a sample, and stays on its side, and crosses
+    /// it only at 11/16. A zero read at a sample was taken as the crossing, the exit read at
+    /// 0.3125; the touch is passed and the exit is 0.6875.
+    #[test]
+    fn a_touch_at_a_sample_is_not_the_exit() {
+        let w = 1.0 / 1_048_576.0;
+        let band = super::super::iso::Band::of(
+            &super::super::tests::pcurve_quadratic([0.0, 0.0, w]),
+            [0.0, 1.0],
+        )
+        .unwrap();
+        let rail = |t: f64| w * (t * t + 4096.0 * (t - 0.3125) * (t - 0.3125) * (t - 0.6875));
+        let g = |t: f64| rail(t) - band.held_at(t).unwrap();
+        assert!(g(0.25) < 0.0 && g(0.375) < 0.0 && g(0.3125) == 0.0);
+        let found = sampled(|l| {
+            first_change(l, [0.125, 0.875], SCAN, |t| Ok::<_, ()>(Some(g(t))))
+                .unwrap()
+                .unwrap()
+        });
+        assert!(found[0] <= 0.6875 && 0.6875 <= found[1], "{found:?}");
+    }
+
+    /// Row `PF5771` (t2 1218zzIL): a crossing exactly at a sample is read there, its window
+    /// that one parameter; a missing reading beside it is not bridged, and a zero at the
+    /// window's end with no side past it decides nothing.
+    #[test]
+    fn a_crossing_at_a_sample_is_its_own_window() {
+        sampled(|l| {
+            let at = |g: &dyn Fn(f64) -> Option<f64>| {
+                first_change(l, [0.0, 1.0], 8, |t| Ok::<_, ()>(g(t))).unwrap()
+            };
+            assert_eq!(at(&|t| Some(t - 0.5)), Some([0.5, 0.5]));
+            assert_eq!(at(&|t| Some(0.5 - t)), Some([0.5, 0.5]));
+            // two zeros between opposite sides: the window from side to side
+            let flat = |t: f64| {
+                Some(if (t - 0.5625).abs() < 0.1 {
+                    0.0
+                } else {
+                    t - 0.5625
+                })
+            };
+            assert_eq!(at(&flat), Some([0.375, 0.75]));
+            // a touch, then nothing
+            assert_eq!(at(&|t| Some((t - 0.5) * (t - 0.5))), None);
+            // a missing reading between opposite sides
+            assert_eq!(at(&|t| (t != 0.5).then_some(t - 0.5)), None);
+            // a zero at the window's end
+            assert_eq!(at(&|t| Some(t - 1.0)), None);
+        });
+    }
+
+    #[test]
+    fn feet_inside_a_band_read_no_side() {
+        sampled(|l| {
+            let band = Ivl::new(0.0, 1.0);
+            assert_eq!(band_value(l, 0.3, band), 0.0);
+            assert_eq!(band_value(l, 0.7, band), 0.0);
+            assert!(band_value(l, -0.1, band) < 0.0);
+            assert!(band_value(l, 1.1, band) > 0.0);
+            let line = Ivl::from(0.5);
+            assert!(band_value(l, 0.3, line) < 0.0 && band_value(l, 0.7, line) > 0.0);
+        });
     }
 }

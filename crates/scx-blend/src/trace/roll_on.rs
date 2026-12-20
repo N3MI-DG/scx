@@ -199,6 +199,85 @@ fn joined_section(next: &Run, vertex: VertexId) -> Option<(Point3, Vec3)> {
     Some((at.point, at.d[0]))
 }
 
+/// Row `PF5771`: the route of a candidate piece toward a join off a centred run
+/// ([`edge_route`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EdgeRoute {
+    /// On the edge's own curve, its first station at this edge parameter.
+    Edge(f64),
+    /// The established routes (PF5769's refold, with its own start and joined section).
+    Refold,
+    /// No piece: the edge's section through the ball was not found.
+    Refused,
+}
+
+/// Row `PF5771` (t2 1218zzIU): where a piece toward a join off a centred run, from the run's
+/// crossing at `from` (on the run's spine) to its end at `limit`, runs. Not at an ordinary
+/// join (the run's end not the join `vertex` on the edge's `curve`), the refold. Else the
+/// edge's section through the crossing ball's `centre` is found once, short of the join
+/// ([`crate::closed::still::through`]; none, no piece), and the edge carries the piece only
+/// where it has no kink from that parameter, the one the piece marches from, to `limit`
+/// ([`edge_carries`]): a kinked span is the refold's. The march's own foot jump check
+/// ([`Tracer::joined`]) still holds on the edge route; this is the route's choice only.
+///
+/// [`Tracer::joined`]: super::Tracer
+fn edge_route(
+    curve: &scx_curve::Curve,
+    centre: Point3,
+    [from, limit]: [f64; 2],
+    vertex: Point3,
+    offsets: [f64; 2],
+    tol: f64,
+) -> EdgeRoute {
+    if (curve.point(limit) - vertex).length() > tol {
+        return EdgeRoute::Refold;
+    }
+    let dir = if limit > from { 1.0 } else { -1.0 };
+    let toward = |t: f64| (limit - t) * dir > 0.0;
+    let Some(t) = crate::closed::still::through(&Spine::from(curve.clone()), centre, from, toward)
+    else {
+        return EdgeRoute::Refused;
+    };
+    if edge_carries(curve, [t, limit], vertex, offsets, tol) {
+        EdgeRoute::Edge(t)
+    } else {
+        EdgeRoute::Refold
+    }
+}
+
+/// Row `PF5771`: whether the edge's `curve` carries a roll-on piece toward a join from its
+/// crossing at `from` to the run's end at `limit`, a ball of `offsets`: the run ends at the
+/// edge's own end, the join `vertex` (the ordinary join, not one moved on the run's spine to
+/// hold the next link's ball, row PF1001), and at every break of the curve between the two
+/// the tangent turns by less than the feet may jump across a spine kink there, `tol` over
+/// the ball's reach (the march refuses a larger jump, [`RailError::SpineKink`]). Either way
+/// round along the curve; an analytic curve has no breaks.
+///
+/// [`RailError::SpineKink`]: scx_surface::blend::RailError::SpineKink
+fn edge_carries(
+    curve: &scx_curve::Curve,
+    [from, limit]: [f64; 2],
+    vertex: Point3,
+    offsets: [f64; 2],
+    tol: f64,
+) -> bool {
+    if (curve.point(limit) - vertex).length() > tol {
+        return false;
+    }
+    let reach = offsets[0].abs().max(offsets[1].abs());
+    let spine = Spine::from(curve.clone());
+    let (lo, hi) = (from.min(limit), from.max(limit));
+    spine.breaks(lo, hi).into_iter().all(|t| {
+        match (
+            spine.tangent_dir(t, Approach::Below),
+            spine.tangent_dir(t, Approach::Above),
+        ) {
+            (Some(a), Some(b)) => reach * (a.as_vec() - b.as_vec()).length() <= tol,
+            _ => false,
+        }
+    })
+}
+
 /// Row `PF4438`: whether rail `keep` of `run` leaves its face at `at.end` across an edge `x`
 /// that is a side edge of the corner at `next`'s far vertex `w` (the chain's end there): `x`
 /// bounds the kept face, ends at `w`, and is neither link's edge. The pin's
@@ -666,10 +745,55 @@ fn march_piece(
     // (`recovery.rs` 1433-1490); on the edge's own curve the run's planes are the edge's and
     // the piece keeps them unless both seams are crossed (row PF5535)
     let centred_run = own.spine().single() != Some(edge_curve);
+    // Row `PF5771`: a ball of one radius off a centred run toward the join the run ends at
+    // the edge's own end (the ordinary join, not moved to hold the next link's ball: its
+    // `limit` the edge's parameter at the join vertex) runs on the edge's own curve instead,
+    // from the edge's section through the run's ball at the crossing to the edge's end. That
+    // is the one Join section the next link meets the piece on (`join::rolled_sides`, square
+    // to the edge at its end), the same ball's centre the planes of PF5769's refold hold, on
+    // the same new support pair; on the edge's curve the piece leads the group of faces it
+    // shares one net with ([`crate::geom`]'s groups), the next link read onto it by its ball.
+    // The parametrization is chosen here from the geometry, before the march: the edge's
+    // section through the crossing's centre ([`crate::closed::still::through`]), carried to
+    // the plan's seam end ([`Run::seam_station`]); where there is none, the piece is not built.
+    // A moved join (row PF1001's turned joint) ends on a section that is not the edge's at its
+    // end, a chamfer's or fixed unequal offsets' piece has no common ball to move the section
+    // through, and a piece across both seams (row `PF5535`) refolds as before: those keep the
+    // routes below, and so does an edge whose curve turns at a knot inside the piece by more
+    // than its feet may jump there ([`edge_carries`]): the run is centred to pass that kink.
+    // The twisted notch's cap (user `case_33` H) ran on the run's centre planes to a section
+    // tilted 3.7 degrees from the edge's, its ball 1.8e-3 off the next link's; the notch
+    // wall's rim (PF5769) kinks 7e-4 inside its piece and keeps its refold
+    // the edge's section through the crossing's ball is found once, before the route is
+    // chosen, and the edge is checked over the span the piece would march from it
+    let candidate = at.to == Toward::Join
+        && centred_run
+        && leave != KeptLeave::AcrossBoth
+        && at.beyond.is_none()
+        && matches!(size, Size::Constant(_));
+    let route = match body.vertex(at.vertex) {
+        Some(v) if candidate => edge_route(
+            edge_curve,
+            before.centre(),
+            [at.t, limit],
+            v.point(),
+            before.offsets(),
+            tol,
+        ),
+        _ => EdgeRoute::Refold,
+    };
+    let seam_station = match route {
+        EdgeRoute::Edge(t) => Some(t),
+        EdgeRoute::Refold => None,
+        EdgeRoute::Refused => return Ok(None),
+    };
+    let to_edge = seam_station.is_some();
     let refold = at.to == Toward::Join
+        && !to_edge
         && (leave == KeptLeave::AcrossBoth || centred_run)
         && at.beyond.is_none()
         && matches!(size, Size::Constant(_) | Size::Offsets(_));
+    let start = seam_station.unwrap_or(start);
     // row `PF1568`: a piece to the End's plane off a run on a centre spine (not the edge's own
     // curve: the run's supports' centre curve, rows `PF1087`, `PF1144`) runs on its own
     // supports' centre curve, from the run's station plane at the crossing to the End's plane,
@@ -685,6 +809,8 @@ fn march_piece(
             return Ok(None);
         };
         Spine::from(scx_curve::Curve::Line(line))
+    } else if to_edge {
+        Spine::from(edge_curve.clone())
     } else if refold || (at.to == Toward::End && !free && centred_run) {
         // read on the run's side of the crossing where it is the run's own end (row PF2076)
         let side = if (dir > 0.0) == seam_end {
@@ -758,6 +884,13 @@ fn march_piece(
         ruled: {
             let mut r = [false; 2];
             if let (Some(slot), Some(&was)) = (r.get_mut(keep), run.ruled.get(keep)) {
+                *slot = was;
+            }
+            r
+        },
+        continued: {
+            let mut r = [false; 2];
+            if let (Some(slot), Some(&was)) = (r.get_mut(keep), run.continued.get(keep)) {
                 *slot = was;
             }
             r
@@ -965,6 +1098,7 @@ fn march_piece(
             tol,
             swapped: [None; 2],
             ruled: tracer.ruled,
+            continued: tracer.continued,
             stalls: [None; 2],
             handed: [false; 2],
             // a roll-on piece is the roll-on's own (its rails the march past the rollover)
@@ -981,6 +1115,7 @@ fn march_piece(
             folds: None,
             seam_crosses: [None; 2],
             valleys,
+            seam_station,
         },
         whole: free || gone.is_none(),
         left: gone,
@@ -1465,8 +1600,117 @@ fn pick<T>(pair: &[T; 2], j: usize) -> &T {
 
 #[cfg(test)]
 mod tests {
-    use super::{EndPlane, first_exit};
+    use super::{EdgeRoute, EndPlane, edge_carries, edge_route, first_exit};
     use scx_num::vector3d::{Point3, Vec3};
+
+    /// The degree 1 edge from (0, 0, 0) through (1, 0, 0) to (2, k, 0) at t 0, 1, 2.
+    fn poly(k: f64) -> scx_curve::Curve {
+        let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        scx_curve::Curve::Nurbs(std::sync::Arc::new(
+            scx_nurbs::NurbsCurve::new(
+                knots,
+                vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, k, 0.0]],
+                None,
+            )
+            .unwrap(),
+        ))
+    }
+
+    /// Row `PF5771` (t2 1220zzIU): the kink check runs from the edge station the piece
+    /// marches from, not the run's crossing parameter. On [`poly`]`(1e-6)` (a kink at t 1, a
+    /// ball of radius 1, `tol` 1e-7): the run's crossing at 1.01 toward the end at t 2 with
+    /// the ball's centre at (0.99, 1, 0), whose edge section is at 0.99, across the kink; and
+    /// reversed, the crossing at 0.99 toward the start with the centre at (1.01, 1, 0), its
+    /// section at 1.01. Both old spans are clear of the kink, both marched spans cross it:
+    /// both take the refold. On the straight edge the same two take the edge from 0.99 and
+    /// 1.01. A centre whose section is past the join is no piece.
+    #[test]
+    fn the_route_is_checked_from_the_edge_station_the_piece_marches_from() {
+        let (tol, ball) = (1e-7, [1.0, -1.0]);
+        let (end, start) = (Point3::new(2.0, 1e-6, 0.0), Point3::new(0.0, 0.0, 0.0));
+        let kinked = poly(1e-6);
+        let up = Point3::new(0.99, 1.0, 0.0);
+        let down = Point3::new(1.01, 1.0, 0.0);
+        assert!(edge_carries(&kinked, [1.01, 2.0], end, ball, tol));
+        assert!(edge_carries(&kinked, [0.99, 0.0], start, ball, tol));
+        assert_eq!(
+            edge_route(&kinked, up, [1.01, 2.0], end, ball, tol),
+            EdgeRoute::Refold
+        );
+        assert_eq!(
+            edge_route(&kinked, down, [0.99, 0.0], start, ball, tol),
+            EdgeRoute::Refold
+        );
+        let straight = poly(0.0);
+        let end = Point3::new(2.0, 0.0, 0.0);
+        let EdgeRoute::Edge(t) = edge_route(&straight, up, [1.01, 2.0], end, ball, tol) else {
+            panic!("no edge route up");
+        };
+        assert!((t - 0.99).abs() < 1e-12, "{t}");
+        let EdgeRoute::Edge(t) = edge_route(&straight, down, [0.99, 0.0], start, ball, tol) else {
+            panic!("no edge route down");
+        };
+        assert!((t - 1.01).abs() < 1e-12, "{t}");
+        // a moved join: the refold, no section sought
+        assert_eq!(
+            edge_route(&straight, up, [1.01, 1.9], end, ball, tol),
+            EdgeRoute::Refold
+        );
+        // the ball's section past the join: no piece
+        let past = Point3::new(2.5, 1.0, 0.0);
+        assert_eq!(
+            edge_route(&straight, past, [1.01, 2.0], end, ball, tol),
+            EdgeRoute::Refused
+        );
+    }
+
+    /// Row `PF5771` (t2 1218zzIL): the edge's curve carries a piece toward the join only to
+    /// the edge's own end. A degree 1 NURBS edge from (0, 0, 0) through (1, 0, 0) to
+    /// (2, k, 0) at t 0, 1, 2, its join vertex at t 2, a ball of radius 1 at `tol` 1e-7: the
+    /// run ending at the vertex (either way round: from 0.5 up to 2, or a reversed edge from
+    /// its own crossing down to its start) is carried where the kink at t 1 turns the tangent
+    /// by less than `tol` over the radius, and not where it turns farther. A join moved on the
+    /// run's spine (its end at t 1.9, short of the vertex) is not carried, on a straight edge.
+    #[test]
+    fn the_edge_carries_a_piece_to_its_own_end_over_no_kink() {
+        let (tol, ball) = (1e-7, [1.0, -1.0]);
+        let straight = poly(0.0);
+        let end = Point3::new(2.0, 0.0, 0.0);
+        assert!(edge_carries(&straight, [0.5, 2.0], end, ball, tol));
+        // a moved join: the run ends short of the vertex
+        assert!(!edge_carries(&straight, [0.5, 1.9], end, ball, tol));
+        // the reversed chain: toward the edge's start
+        let start = Point3::new(0.0, 0.0, 0.0);
+        assert!(edge_carries(&straight, [1.5, 0.0], start, ball, tol));
+        assert!(!edge_carries(&straight, [1.5, 0.1], start, ball, tol));
+        // a kink inside the piece: 1e-8 rad passes, 1e-6 rad does not, either way round
+        let slight = poly(1e-8);
+        assert!(edge_carries(
+            &slight,
+            [0.5, 2.0],
+            Point3::new(2.0, 1e-8, 0.0),
+            ball,
+            tol
+        ));
+        assert!(edge_carries(&slight, [1.5, 0.0], start, ball, tol));
+        let kinked = poly(1e-6);
+        assert!(!edge_carries(
+            &kinked,
+            [0.5, 2.0],
+            Point3::new(2.0, 1e-6, 0.0),
+            ball,
+            tol
+        ));
+        assert!(!edge_carries(&kinked, [1.5, 0.0], start, ball, tol));
+        // a kink outside the piece is not crossed
+        assert!(edge_carries(
+            &kinked,
+            [1.5, 2.0],
+            Point3::new(2.0, 1e-6, 0.0),
+            ball,
+            tol
+        ));
+    }
 
     /// The signed distance past the plane through `o` with outward normal `out` of the rail
     /// `rail`.

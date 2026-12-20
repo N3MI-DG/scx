@@ -7342,6 +7342,13 @@ fn across_seams(
             .iter()
             .any(|o| matches!(o, Overflow::Off { .. }))
     };
+    // row PF5771: whether a chain rolled off is concave
+    let off_concave = |p: &Plan| {
+        p.overflows().iter().any(|o| {
+            matches!(o, Overflow::Off { chain, .. }
+                if p.chains().get(*chain).is_some_and(|c| c.bend() == Bend::Concave))
+        })
+    };
     if !unsettled(&plan) && !off(&plan) {
         return Ok(plan);
     }
@@ -7349,6 +7356,24 @@ fn across_seams(
         crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop, proofs);
     match again {
         Ok(p) if !p.on_neighbours() && !unsettled(&p) && unsettled(&plan) => Ok(p),
+        // row PF5771: a face rolled off in the plan before ([`Overflow::Off`]) that the plan
+        // across seams traces on the chains' own faces, every crossing settled and none off (a
+        // link started where its ball touches its face, its rail rolling over the smooth seam
+        // onto the round partway, the pin's `ProcessRollOver`)
+        // Only for convex chains rolled off: a concave chain off its face (the rails_cross peg
+        // at r 10, its second pass's round run off as a concave chain, which no overflow is
+        // built for) keeps the refusal, the plan across seams there cutting the other round
+        // down to a sliver (two edges of the top within 1.5e-6 mm over 12 mm, nine faces where
+        // the pin builds ten, row PF5830)
+        Ok(p)
+            if !p.on_neighbours()
+                && !unsettled(&p)
+                && off(&plan)
+                && !off(&p)
+                && !off_concave(&plan) =>
+        {
+            Ok(p)
+        }
         // row PF4478: an overflow the plan before had too (another chain's leave, which the
         // insert answers as it would on that plan) does not hold the plan across seams back
         Ok(p)
