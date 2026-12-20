@@ -1366,6 +1366,8 @@ struct Seed {
 /// One face's points, kept from face to face.
 #[derive(Default)]
 pub(crate) struct Points {
+    /// Area thresholds that reproduce a flat display's refinement walk.
+    pub(crate) flat_areas: Option<crate::face::FlatAreas>,
     /// Size decisions of a structured cylinder, independent of the body extent.
     pub(crate) spacing: Option<crate::sampled::Spacing>,
     /// One starting triangulation kept across faces, never its refinements.

@@ -119,11 +119,7 @@ impl DisplayCache {
     ) {
         self.reused = 0;
         let Some(old) = self.last.take() else { return };
-        // A changed tolerance can leave edge parameters intact while
-        // changing interior refinement, even on a plane.
-        if old.spec != *spec {
-            return;
-        }
+        let changed_spec = old.spec != *spec;
         // A changed edge can shift the indices of every later sample.
         // Match a whole line at once, including its curve parameters.
         // A common point must keep one image and the numbering must
@@ -182,6 +178,18 @@ impl DisplayCache {
                 continue;
             };
             if !f.same_content(prior) || flipped(f) != flipped(prior) {
+                continue;
+            }
+            // Planar interiors only read the area cutoff when the
+            // boundary is unchanged. Other surfaces also read the spec
+            // in their charts and refinement rules.
+            if changed_spec
+                && !(matches!(f.surface(), Surface::Plane(_))
+                    && part
+                        .notes
+                        .flat_areas
+                        .is_some_and(|range| range.accepts(spec.chord().mm())))
+            {
                 continue;
             }
             // The body extent can change even on a bore drag. A cylinder
@@ -405,7 +413,7 @@ mod tests {
         assert_eq!(check(&mut cache, &b, &spec), 1);
         assert_eq!(check(&mut fork, &a, &spec), 3);
         let adjusted = TessSpec::new(mm(0.010001), doc.resolution()).unwrap();
-        assert_eq!(check(&mut cache, &b, &adjusted), 0);
+        assert_eq!(check(&mut cache, &b, &adjusted), 2);
         assert!(cache.reused_edges() >= 2);
         let finer = TessSpec::new(mm(0.005), doc.resolution()).unwrap();
         assert_eq!(check(&mut cache, &b, &finer), 0);
@@ -421,6 +429,42 @@ mod tests {
                 .is_err()
         );
         assert_eq!(check(&mut cache, &other, &finer), 6);
+    }
+
+    #[test]
+    fn changing_chord_preserves_only_equivalent_flat_fills() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let mut cache = DisplayCache::default();
+        let stop = Stop::new();
+        let b = block(&Frame::WORLD, [mm(10.), mm(2.), mm(1.)], &doc)
+            .unwrap()
+            .body;
+        for (i, chord) in [0.01, 0.02, 0.001, 0.1, 0.01].into_iter().enumerate() {
+            let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
+            let mut fresh = Budget::unlimited();
+            let want = display_mesh(&b, &spec, &mut fresh, &stop).unwrap();
+            let mut exact = Budget::new(fresh.used());
+            let got = display_mesh_cached(&b, &spec, &mut cache, &mut exact, &stop).unwrap();
+            assert_eq!(got, want);
+            assert_eq!(fresh.used(), exact.used());
+            if i != 0 {
+                assert_eq!(cache.reused_faces(), 6);
+            }
+        }
+        // The chord threshold sweeps over every original triangle.
+        let small = block(&Frame::WORLD, [mm(1.), mm(0.01), mm(0.005)], &doc)
+            .unwrap()
+            .body;
+        let mut cache = DisplayCache::default();
+        for chord in [0.01, 1000., 0.01] {
+            let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
+            let mut work = Budget::unlimited();
+            let want = display_mesh(&small, &spec, &mut work, &stop).unwrap();
+            let got = display_mesh_cached(&small, &spec, &mut cache, &mut work, &stop).unwrap();
+            assert_eq!(got, want);
+            assert_eq!(cache.reused_faces(), 0);
+        }
     }
 
     #[test]

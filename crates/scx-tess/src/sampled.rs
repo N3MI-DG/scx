@@ -153,7 +153,8 @@ pub fn display_mesh(
 
 /// As [`display_mesh`], with an optional previous display in `cache`.
 /// Reuses first-round parts only when the surface, orientation, trimming
-/// geometry, edge samples, specification and spacing decisions still agree.
+/// geometry, edge samples and refinement decisions still agree. A flat
+/// fill may survive a change of chord if every area comparison is unchanged.
 /// Reuses interior edge points when the curve and sample parameters agree.
 /// Edge planning, trimming, meeting checks and repairs run on the new body.
 /// The budget includes the same first-round charges as a fresh display.
