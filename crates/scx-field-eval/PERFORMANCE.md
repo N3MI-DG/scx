@@ -37,3 +37,28 @@ Compare stdout and the file contents after stopping the timer. Warm up
 each once, then measure 21 pairs, alternating which runs first.
 Concurrent workloads caused substantial variation. These wall times
 describe this fixture and machine, with no general speed guarantee.
+
+## Per-operation timings
+
+Run `cargo run --release --locked -p scx-field-eval --example latency -- /tmp/param-wing.scxf`
+after generating the [reference wing](PROTOCOL.md). Median and p95 over
+101 warm samples in milliseconds, on the same shared VM model. Single
+queries and the eight-point batch use the mean of 100 calls per timed
+sample. Larger batches use one call per sample. The example checks all
+batch outputs bitwise against scalar calls before timing them.
+
+| Operation | Median ms | p95 ms |
+|---|---:|---:|
+| Decode | 0.000381 | 0.000593 |
+| Compile | 0.002374 | 0.003818 |
+| Value | 0.000407 | 0.000596 |
+| Spatial gradient | 0.000455 | 0.000635 |
+| Box enclosure | 0.000686 | 0.000899 |
+| 256 points | 0.0240 | 0.0267 |
+| 4,096 points | 0.3968 | 0.4683 |
+| 65,536 points | 6.5432 | 7.5889 |
+
+The separate Python sweep took 0.1546 ms median and 0.3492 ms p95 per
+256-point request across 1,001 parameter edits. Maximum absolute field
+difference from the Python formula was 7.105e-14. Timings depend on
+the graph and data distribution, including repeated trigonometric inputs.

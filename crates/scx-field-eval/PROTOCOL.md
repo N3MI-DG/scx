@@ -11,7 +11,7 @@ The driver writes the SCXF v2 graph for `1 / x`, starts a single Rust worker
 and checks five requests, including recovery after a division by zero. The
 worker accepts v1 and v2 [SCXF files](../scx-field/README.md). Start it with
 `query GRAPH.scxf`. It reads and validates one graph, compiles one tape and
-serves it until stdin closes. Restart to change the graph. The worker does
+serves it until stdin closes. Restart to change the graph topology. The optional parameter mode below changes constants in place. The worker does
 not load user code or bind external geometry.
 
 ## Binary framing, example version 1
@@ -40,3 +40,30 @@ externally before accepting arbitrary workloads.
 Samples estimate field values. Arithmetic graphs can express dimensionless
 or non-distance quantities. Never use these estimates alone to certify
 clearance or topology.
+
+## Reusing a parameterized plan
+
+Start `query GRAPH.scxf ID ...` to select distinct reachable scalar
+constants by node ID. Insert one little-endian binary64 per ID immediately
+after the count in **every** request. Their order follows the command
+line. The complete parameter vector is mandatory even for zero points.
+Failure leaves the stream aligned. A non-finite parameter is rejected
+before updating the plan. A domain error during evaluation can occur after
+the update. Supply the next full vector regardless. Changing topology or
+the ID list requires a fresh process.
+
+Run from the workspace root with a new output path.
+
+```sh
+cargo build --release --locked -p scx-field-eval --example query --example wing
+target/release/examples/wing /tmp/param-wing.scxf
+python3 -B crates/scx-field-eval/examples/sweep.py target/release/examples/query /tmp/param-wing.scxf
+```
+
+The script uses the example's setback, taper and twist IDs, including
+the stored taper convention of tip chord minus root chord. It sends an
+invalid parameter first, then 1,001 designs with 256 points each and
+checks every result against an independent Python formula. It requires
+Python 3.10 or later. This measures point queries including Python packing,
+pipe round trip and decoding. It excludes the independent checks, mesh
+extraction and fluid simulation.

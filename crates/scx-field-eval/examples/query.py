@@ -13,11 +13,11 @@ def reciprocal():
     return header + pack("<BdBBII", 11, 1.0, 8, 15, 0, 1)
 
 
-def query(worker, points):
+def query(worker, points, parameters=()):
     if len(points) > 65536:
         raise ValueError("batch too large")
     records = b"".join(pack("<ddd", *p) for p in points)
-    worker.stdin.write(pack("<I", len(points)) + records)
+    worker.stdin.write(pack("<I" + "d" * len(parameters), len(points), *parameters) + records)
     worker.stdin.flush()
     status, = unpack("<I", worker.stdout.read(4))
     if status:
