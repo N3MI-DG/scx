@@ -110,3 +110,39 @@ fn the_designs_fillet1_has_solidcrafts_volume_on_both_kernels() {
         assert!((v - 13_320.657_255).abs() <= 1e-6, "{v}");
     }
 }
+
+/// Fillet1 on the input SolidCraft gives it (PF5990): each cone cut in two along its
+/// generators from the fillet's end vertex up (`split = cones`, an imprint). On both kernels
+/// the round adds exactly one face (no end patches on the cones), at the same volume as
+/// on the unsplit body.
+#[test]
+fn fillet1_on_split_cones_adds_one_face_on_both_kernels() {
+    let split = case(&[
+        ("rise", Value::Num(10.0)),
+        ("split", Value::Text("cones".into())),
+    ]);
+    let filleted = case(&[
+        ("rise", Value::Num(10.0)),
+        ("split", Value::Text("cones".into())),
+        ("fillet1", Value::Text("on".into())),
+    ]);
+    let faces = |s: &SideBySide| {
+        (
+            s.scx.modes[0].counts.map(|c| c[0]),
+            s.pin.counts.map(|c| c[0]),
+        )
+    };
+    let (scx, pin) = faces(&split);
+    assert_eq!(
+        faces(&filleted),
+        (scx.map(|n| n + 1), pin.map(|n| n + 1)),
+        "{}",
+        filleted.json(false).line()
+    );
+    for v in [
+        filleted.scx.modes[0].volume.unwrap().0,
+        filleted.pin.volume.clone().unwrap().unwrap(),
+    ] {
+        assert!((v - 13_320.657_255).abs() <= 1e-6, "{v}");
+    }
+}

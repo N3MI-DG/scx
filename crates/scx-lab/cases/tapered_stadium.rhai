@@ -29,6 +29,12 @@
 //           walls lean away from the cones) and both discs 10 high.
 //   fillet1 none / on: the design's Fillet1, r 3 on the right-hand (y = -R) side wall's top
 //           edge (`meeting` the wall's plane and the top's), on the unblended body.
+//   split   none / cones: each boss's cone cut in two along its generators at +-90 deg from the
+//           top's level up (`imprint` of a block over the middle), the input SolidCraft's
+//           Fillet1 meets: its join keeps the cone's Extrude1 piece (the inner half above the
+//           top) apart from the rest, so the fillet's end vertex has a smooth split edge
+//           running up the cone (PF5990). The same solid, 10 faces (both kernels' imprints
+//           also cut each piece at the cone's seam, and the pin each cap: scx 12, pin 14).
 //   blend   none / round / chamfer of the stadium top's outline (`in_plane`): the side
 //           walls' top edges and the arcs where the top meets the bosses, round each boss and
 //           back out; `size` the radius or distance. (Chosen by plane: by origin (`between`)
@@ -50,6 +56,7 @@ let blend  = choice("blend", "none", ["none", "round", "chamfer"]);
 let size   = param("size", 1.0, #{ min: 0.1, max: 3.0, unit: "mm" });
 let construction = choice("construction", "merged", ["merged", "pieces"]);
 let fillet1 = choice("fillet1", "none", ["none", "on"]);
+let split = choice("split", "none", ["none", "cones"]);
 
 const R = 10.0;
 const L = 30.0;
@@ -89,6 +96,20 @@ let body = if rise == 0.0 || cones == "through" {
 expect(body, #{ check: "clean", faces: if rise == 0.0 { 6 } else { 8 } });
 show(body);
 
+if split == "cones" {
+    if rise <= 0.0 || cones != "through" {
+        throw "split = cones needs rise > 0 and cones through";
+    }
+    // a block over the middle from the top's level up: its x = 0 and x = L faces cut each
+    // cone along its generators at +-90 deg (below the top those are the walls' tangent
+    // edges already); its bottom lies on the top face, its top on the bosses' caps (both
+    // plane on plane, cutting nothing) and its other faces miss the body
+    let cut = box(frame([0.0, -2.0 * R, H], up, [1.0, 0.0, 0.0]), L, 4.0 * R, rise);
+    body = imprint(body, cut);
+    expect(body, #{ check: "clean" });
+    show(body);
+}
+
 if fillet1 == "on" {
     // the y = -R wall: through (L, -R, 0), leaning in by the draft
     let t = tan(draft * pi() / 180.0);
@@ -121,3 +142,4 @@ gate(#{ rise: 10.0, blend: "chamfer", size: 1.0 });
 gate(#{ rise: 0.0, blend: "round", size: 1.0 });
 gate(#{ rise: 10.0, offset: 0.00007461253125413648, fillet1: "on" });
 gate(#{ rise: 10.0, offset: 0.00007461253125413648, construction: "pieces" });
+gate(#{ rise: 10.0, split: "cones", fillet1: "on" });

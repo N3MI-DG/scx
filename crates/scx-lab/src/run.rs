@@ -624,13 +624,31 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             let f = frame(&t.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
             crate::taper::build(t, i, &f, cx).map(|b| Made::new(b, i))
         }
+        Some(Node::Boolean {
+            op: Op::Imprint,
+            a,
+            b,
+        }) => {
+            let (a, b) = (get(*a)?, get(*b)?);
+            let done = scx_boolean::imprint(&a.body, &b.body, scx_boolean::Imprint::Edges, cx)
+                .map_err(|e| not_made!(i, e, no_entities))?;
+            let tags = carry(&done.changes.faces, &a.tags, &[&a.tags, &b.tags], &Origins);
+            let (owed, warnings) = debt_of(&done.report.warnings);
+            Ok(Made {
+                owed,
+                warnings,
+                body: done.body,
+                tags,
+            }
+            .live())
+        }
         Some(Node::Boolean { op, a, b }) => {
             let nodes = [*a, *b];
             let (a, b) = (get(*a)?, get(*b)?);
             let op = match op {
                 Op::Union => BooleanOp::Union,
                 Op::Subtract => BooleanOp::Subtract,
-                Op::Intersect => BooleanOp::Intersect,
+                Op::Intersect | Op::Imprint => BooleanOp::Intersect,
             };
             // the operands' entities, each in the node of its operand (0: `a`, 1: `b`), where
             // the error is known to name them (`boolean_marked`)

@@ -14,7 +14,8 @@
 //! - `frame(origin, z)` and `frame(origin, z, x)`, each an array of three numbers;
 //! - `cylinder(frame, radius, height)`, `sphere(frame, radius)` (poles on the frame's z, seam
 //!   through its x), `box(frame, sx, sy, sz)`;
-//! - `union(a, b)`, `subtract(a, b)`, `intersect(a, b)`;
+//! - `union(a, b)`, `subtract(a, b)`, `intersect(a, b)`, `imprint(a, b)` (`b`'s sections cut into
+//!   `a`'s faces, nothing added or removed);
 //! - `between(a, b)`: the edges between faces descended from `a` and faces descended from
 //!   `b`, chosen by origin when the blend runs, never by index;
 //! - `in_plane(a, point, normal)`: the edges of the plane faces descended from `a` that lie
@@ -434,6 +435,7 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         ("union", Op::Union),
         ("subtract", Op::Subtract),
         ("intersect", Op::Intersect),
+        ("imprint", Op::Imprint),
     ] {
         let s = Rc::clone(state);
         e.register_fn(name, move |a: Shape, b: Shape| -> Fallible<Shape> {

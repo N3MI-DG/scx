@@ -88,6 +88,9 @@ pub enum Op {
     Subtract,
     /// What is in both.
     Intersect,
+    /// The first with the second's sections cut into its faces and edges, nothing added or
+    /// removed (PF5990): a face split where the tool's surface crosses it.
+    Imprint,
 }
 
 /// A blend's section.

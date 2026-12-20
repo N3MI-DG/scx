@@ -5104,3 +5104,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 8762.139646 after r 3 (the rims are `Torus` faces), 8760.901882 after the chain, Full clean; both match the truth within 1e-8.
 - Row: none (scx right). Evidence: scx-blend `tests/notch_wall_rim.rs` `the_twisted_notch_wall_rim_chain_rounds`; coord picture `PF5769/r3-rim-off-torus.png` (each pin rim face's distance from its torus along the rim); pin probe sampling each face's surface over its trims against the torus.
 - Seen: pin 6b3886e7c2 and a04dce878a.
+
+### `fillet-end-patches-over-a-split-cone`
+
+**Extra faces, not a wrong solid (PF5990): built through SolidCraft, solidcore's r 3 round of a tapered stadium's side-wall top edge ends at each boss's cone in a spline patch (7.57 mm2) named for the round, where the round should be trimmed by the cone and the cone kept one cone face. The body is the same solid (volume and area match the clean result), but each end shows as a twisted tip, and the raw count is 13 faces where 9 are right.**
+- Input (SolidCraft's tapered_stadium source design, plain values): circles r 10 about (0, 0) and (30, 0) with their tangent lines (the bottom one from 7.46e-5 off the tangent point). Extrude1 is both discs 20 high at taper -5 deg, as two bodies. Extrude2 joins the merged stadium region and both discs, 10 high at taper -5 deg. Fillet1 is r 3 on the bottom wall's top edge (turn auto, overflow keep edges, edge picked nearest).
+- Truth: the round is one cylinder from x 0 to 30 along the wall, trimmed by each cone along their intersection. Each cone stays one cone face. Volume 13320.657255 and area 3905.73877. 9 faces, or 9 plus the splits of the input it is given.
+- solidcore (SolidCraft CLI 0.68.0, the peer's face list): 13 faces, 27 edges, 16 vertices, volume 13320.657255, area 3905.73872.
+  - Each cone is in two pieces of one surface: Extrude1's inner half above the top (274 mm2) and the rest (575 mm2).
+  - Two spline faces `blend(F3:side:l2|F3:top)#[...c2...]` and `#[...c1...]`, 7.57 mm2 each, centroids (28.04, -8.83, 9.15) and (1.96, -8.83, 9.15). These are the round's ends rolled onto the cones; the cone b patch carries both cone pieces' names.
+  - SolidCraft's merged count is 11.
+- Not reproduced on pin 64e7045992 through `blend_ordered` (the case lab's call). The cones split the same way (imprint) and turn Auto or Mitre with `EdgeOverflow::KeepEdges` give the clean round: the split body's faces plus one round face, volume 13320.657255497. So the patches come from SolidCraft's path to the blend (`smlib` `blend_with_turns`, its finish judge, or the pin it ships), not from the split alone.
+- scx: 9 faces unsplit and 12 + 1 split (scx's imprint also cuts each cone piece at its seam), volume 13320.6572555, the round one `Cylinder` face trimmed by the cones. No end patches.
+- Row: none for scx (scx right). Evidence: scx-lab case `tapered_stadium` points `design_fillet1` and `split_fillet1` (split cones then Fillet1, both kernels). Coord pictures `PF5990/fillet1.png` and `PF5990/split_fillet1.png`. The peer's `T_design_faces_pin.json` and `T_design_with_fillet1_pin.png`.
+- Seen: SolidCraft 0.68.0; not on pin 64e7045992.
