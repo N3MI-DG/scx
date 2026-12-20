@@ -668,25 +668,31 @@ fn closed_facing(
     // the loops it leaves to be checked once built.
     let made = plan(&mut work, &gone, reach, strict, (rebuild, loops), cx)
         .map_err(lift)
-        .and_then(|plan| match apply(body, &gone, &plan, facing, cx) {
-            Ok(made) => {
-                let crossed = plan
-                    .apart
-                    .iter()
-                    .find(|&(&n, _)| !bounds_region(&made.0, n));
-                match crossed {
-                    None => Ok(Ok(made)),
-                    Some((_, &Some(face))) => {
-                        Err(DeleteRefusal::PatchIntersectsFace { face }.into())
+        .and_then(
+            |plan| match apply(body, &gone, &plan, facing, work.budget, cx) {
+                Ok(made) => {
+                    let crossed = plan
+                        .apart
+                        .iter()
+                        .find(|&(&n, _)| !bounds_region(&made.0, n));
+                    match crossed {
+                        None => Ok(Ok(made)),
+                        Some((_, &Some(face))) => {
+                            Err(DeleteRefusal::PatchIntersectsFace { face }.into())
+                        }
+                        Some((_, None)) => Err(DeleteUnsupported::MixedLoops {
+                            faces: gone.iter().copied().collect(),
+                        }
+                        .into()),
                     }
-                    Some((_, None)) => Err(DeleteUnsupported::MixedLoops {
-                        faces: gone.iter().copied().collect(),
-                    }
-                    .into()),
                 }
-            }
-            Err(e) => Ok(Err(e)),
-        });
+                Err(e) => Ok(Err(e)),
+            },
+        );
+    // The deletion report counts intersections. A metered caller also
+    // needs the work actually charged while planning and fitting pcurves,
+    // including the part spent before a refusal.
+    cx.scratch.note_charged(work.budget.used());
     let made = match made {
         Ok(made) => made,
         // The grown walls would run through the part: one face between two walls closes
@@ -929,12 +935,15 @@ fn delete_groups(
     let mut at = body.clone();
     let mut changes: Option<scx_brep::Changes> = None;
     let (mut raised, mut work, mut turned) = (Vec::new(), 0, false);
+    let mut budget = cx.budget();
     for g in groups {
         // a face of a later group is untouched by the earlier ones, its id kept
         if g.iter().any(|&f| at.face(f).is_none()) {
             return Err(LocalDefect::Boundary.into());
         }
-        let (done, t) = delete_facing(&at, g, reach, strict, rebuild, facing, cx)?;
+        let (done, t) = cx.metered(&mut budget, |cx| {
+            delete_facing(&at, g, reach, strict, rebuild, facing, cx)
+        })?;
         turned |= t;
         work += done.report.work;
         raised.extend(done.report.raised);
@@ -8491,6 +8500,7 @@ fn apply(
     gone: &BTreeSet<FaceId>,
     plan: &Plan,
     facing: Facing,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, scx_brep::Changes, Vec<Raise>, bool), LocalError> {
     let mut draft = body.edit();
@@ -8755,29 +8765,14 @@ fn apply(
     // A face on a NURBS surface, or with a NURBS edge, has pcurves with no closed form: they
     // are fitted (FT6), as the face replacement's are. Every other face's are exact.
     let mut raised = Vec::new();
-    let mut budget = cx.budget();
     for &f in &touched {
-        pcurves(
-            &mut draft,
-            f,
-            (plan, &new_ids),
-            cx,
-            &mut budget,
-            &mut raised,
-        )?;
+        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
     }
     // A cap's loop runs counter-clockwise about the way out (its uses are the deleted face's
     // read the way out), so its region is bounded about that normal: a loop that bounds a
     // hole about the plane's normal turns the plane over.
     for (f, cap, frame) in caps {
-        pcurves(
-            &mut draft,
-            f,
-            (plan, &new_ids),
-            cx,
-            &mut budget,
-            &mut raised,
-        )?;
+        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
         let rec = draft.face(f).ok_or_else(|| absent(f.into()))?.record();
         match rec.is_bounded_region() {
             Some(true) => {}
@@ -8786,14 +8781,7 @@ fn apply(
                 draft
                     .edit_face(f, |r| r.surface = turned)
                     .ok_or_else(|| absent(f.into()))?;
-                pcurves(
-                    &mut draft,
-                    f,
-                    (plan, &new_ids),
-                    cx,
-                    &mut budget,
-                    &mut raised,
-                )?;
+                pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
             }
             None => return Err(DeleteUnsupported::LoopSense { face: cap.of }.into()),
         }
@@ -8801,14 +8789,7 @@ fn apply(
     // A patch piece's loops are the piece's as it lay on its ring, so its region is bounded
     // about its surface's normal as there.
     for (f, cap) in pieces {
-        pcurves(
-            &mut draft,
-            f,
-            (plan, &new_ids),
-            cx,
-            &mut budget,
-            &mut raised,
-        )?;
+        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
         let rec = draft.face(f).ok_or_else(|| absent(f.into()))?.record();
         if rec.is_bounded_region() != Some(true) {
             return Err(DeleteUnsupported::LoopSense { face: cap.of }.into());

@@ -188,6 +188,59 @@ fn a_chamfer_deleted_meets_at_the_corner_edge() {
     assert!(corner);
     // The pair of walls: two spoke hits and their section; the caps: one spoke hit misses.
     assert_eq!(done.report.work, 4);
+
+    metered(&m.body, &[chamfer], &done);
+}
+
+/// Two clipped corners meet at the midpoint of the top edge.
+/// Their gaps are closed separately, drawing on the same budget.
+#[test]
+fn two_corners_meeting_at_a_vertex_share_the_allowance() {
+    let mut body = block_at([0.; 3], [10.; 3]);
+    for x in [-1., 1.] {
+        let f = Frame::new(
+            Point3::new(5., 0., 10.),
+            Vec3::new(x, -1., 1.),
+            Vec3::new(1., x, 0.),
+        )
+        .unwrap();
+        let plane = Surface::Plane(Plane::new(f));
+        let cut = with_cx(|cx| scx_boolean::split(&body, &scx_boolean::Tool::Surface(&plane), cx))
+            .unwrap();
+        body = cut.done.body.part(&cut.back, &doc()).unwrap().0;
+    }
+    let corners: Vec<_> = body
+        .faces()
+        .filter(|f| f.uses().count() == 3)
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(corners.len(), 2);
+    let done = healed(&body, &corners, 1000.);
+    metered(&body, &corners, &done);
+}
+
+fn metered(body: &Brep, faces: &[FaceId], done: &Done<Deleted>) {
+    // The report counts intersections. A caller sharing a budget also
+    // pays for the work of fitting the new boundaries on the faces.
+    let run =
+        |budget: &mut Budget| with_cx(|cx| cx.metered(budget, |cx| delete_faces(body, faces, cx)));
+    let mut full = Budget::unlimited();
+    let measured = run(&mut full).unwrap();
+    assert!(full.used() > 0);
+    assert_eq!(measured.report.work, done.report.work);
+    let mut exact = Budget::new(full.used());
+    let again = run(&mut exact).unwrap();
+    assert_eq!(exact.used(), full.used());
+    assert!(again.body.same_content(&done.body));
+    assert_eq!(again.changes, done.changes);
+    let mut short = Budget::new(full.used() - 1);
+    assert!(
+        run(&mut short).is_err(),
+        "spent {} with {} allowed",
+        short.used(),
+        short.limit()
+    );
+    assert!(short.used() > short.limit());
 }
 
 /// A triangular prism with its walls tilted to meet at `apex`, so its top is a frustum's.
