@@ -41,14 +41,32 @@
 //! wall). An open circular edge is decided as a closed one, in the same section, where its two
 //! end vertices each have one other face and that is one face `g` (the bite's wall, any
 //! surface); the face rolled off is the strip between the edge and its far rim (a coaxial arc
-//! covering the edge's turn) closed on `g` at both ends; and no edge of the body on none of
-//! the kept face, the face rolled off, the face across and `g` reaches the region's `(rho, z)`
-//! box ([`open_arc_clear`]). The region is then turned whole, as a closed rim's: past the arc's
+//! covering the edge's turn) closed on `g` at both ends; and `g`, and every other face whose
+//! box (interior and rim) reaches the region's `(rho, z)` box, is a cut into the solid the kept
+//! face, the face rolled off and the face across bound turned about the axis: a face of the
+//! edge's own solid, a plane or cylinder ruled along the axis, its edges inside that solid
+//! ([`open_arc_clear`]). Material carried on past the wall (an outward tab joined on where the
+//! bite is cut, review 1220zzIW) is not taken: the region turned whole would cut it clean off;
+//! nor is a face of another solid in reach (a ball sitting in the bite, review 1220zzJG): the
+//! region would cut it too. The region is then turned whole, as a closed
+//! rim's: past the arc's
 //! ends it is the round continued until `g` cuts it, or until it meets itself where `g` does
 //! not reach across the section (the bite reaches in to `rho = 40`, the round to `rc = 28.09`,
 //! so the round passes in front of the bite and the bite cuts a hole through its band). Ends
 //! on two faces (a disc with two bites) are not taken: the whole turn would reach the other
 //! arc's material.
+//!
+//! **Rolled past** (row `PF5931`, beyond the pin for the user's bite, whose roll refuses it
+//! with status 1001 while it builds a bite square to the axes). An open arc rolled past its
+//! wall ([`EdgeOverflow::RollPast`], or kept where the outline decides no ball, [`decide`]) is
+//! the closed rim's analytic roll ([`crate::overflow`]) continued until the arc's end face
+//! cuts it: the ball tangent to the kept face and to the face rolled off (a coaxial cylinder)
+//! continued, its arc from its foot `F` on the kept face crossing the face across (a plane
+//! square to the axis) at `X`. The region `P F (arc) X Q`, `Q` the rim rolled past, is turned
+//! whole and taken from the body under the same conditions as a kept open arc's, the box
+//! read over `X` too; a round whose ball's circle crosses the axis (a spindle torus's apple
+//! band, which a turn does not make) is left to the routed path. The round is the ball's
+//! torus, recorded as the rolled blend between the two faces continued.
 //!
 //! **Not taken here** (rolled past, as on main): a round of several edges, a chamfer or a law,
 //! a NURBS face or rim, an open circular edge other than above, an end vertex of more than
@@ -61,9 +79,11 @@
 // `!(a <= b)` also passes a NaN, on purpose
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::sync::Arc;
+
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, Line};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
@@ -72,12 +92,12 @@ use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
-use scx_surface::blend::{Section, Size};
+use scx_surface::blend::{Blend, Section, Side, Size, Support};
+use scx_surface::{Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::crease::CreaseError;
-use crate::on_edge::{EndCut, Reach, Sect, Touch, face_edges, faces_of};
+use crate::on_edge::{EndCut, Reach, RolledPast, Sect, Touch, face_edges, faces_of};
 use crate::{
     Bend, BlendAsk, BlendOptions, EdgeOverflow, EdgeRoll, InsertError, MadeBlend, MadeFace,
     MadeFill, Overflow, Plan,
@@ -216,22 +236,16 @@ struct Outline {
     touches: [Option<Point2>; 2],
 }
 
-/// The ball of `radius` the round ends on the outline with, if it does (the pin's `decide`):
-/// `lines` the faces' lines in the section, `c2` the centre of the ball on the faces'
-/// continuations, `rims[i]` the rims of face `i` in the section.
-///
-/// A rim counts when the ball's rail on that face runs past it and the ball on the face's
-/// continuation passes inside it by more than `tol`. The ball then touches that rim and stays
-/// tangent to the other face, if its foot there lies on that face (up to that face's own
-/// nearest rim) and it cuts neither face. Otherwise (no rim passed, or no such ball, or two)
-/// `None`.
-fn decide(
+/// Each face's side in the section ([`SideAt`]) and whether the ball's rail on it runs past its
+/// nearest rim, the ball on the face's continuation passing inside that rim by more than `tol`
+/// ([`decide`]); with the edge's point. `None` where a rail does not leave the edge.
+fn sides_at(
     lines: [Line2; 2],
     c2: Point2,
     radius: f64,
     rims: [&[Point2]; 2],
     tol: f64,
-) -> Option<Outline> {
+) -> Option<(Point2, [SideAt; 2], [bool; 2])> {
     let [l0, l1] = lines;
     // the filleted edge: where the faces' lines meet
     let e = l0.meet(&l1)?;
@@ -265,7 +279,26 @@ fn decide(
     let [Some(s0), Some(s1)] = sides else {
         return None;
     };
-    let [p0, p1] = passed;
+    Some((e, [s0, s1], passed))
+}
+
+/// The ball of `radius` the round ends on the outline with, if it does (the pin's `decide`):
+/// `lines` the faces' lines in the section, `c2` the centre of the ball on the faces'
+/// continuations, `rims[i]` the rims of face `i` in the section.
+///
+/// A rim counts when the ball's rail on that face runs past it and the ball on the face's
+/// continuation passes inside it by more than `tol`. The ball then touches that rim and stays
+/// tangent to the other face, if its foot there lies on that face (up to that face's own
+/// nearest rim) and it cuts neither face. Otherwise (no rim passed, or no such ball, or two)
+/// `None`.
+fn decide(
+    lines: [Line2; 2],
+    c2: Point2,
+    radius: f64,
+    rims: [&[Point2]; 2],
+    tol: f64,
+) -> Option<Outline> {
+    let (e, [s0, s1], [p0, p1]) = sides_at(lines, c2, radius, rims, tol)?;
     if !p0 && !p1 {
         return None;
     }
@@ -507,25 +540,33 @@ pub(crate) fn decided(
     if opts.edge_overflow != EdgeOverflow::KeepEdges {
         return Ok(None);
     }
-    // a round asked alone (the pin's `edges.len() == 1`, its session's one solver), off a face
+    let Some((edge, r)) = lone(plan, asks) else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    touch(body, edge, r, budget, stop)
+}
+
+/// The edge and radius of `plan`'s round where it is a lone constant circular convex round off
+/// a face (the pin's `edges.len() == 1`, its session's one solver, a `ConstantRadius` solver of
+/// a `Circular` section); `None` otherwise.
+fn lone(plan: &Plan, asks: &[BlendAsk]) -> Option<(EdgeId, f64)> {
     let ([ask], [planned], [Overflow::Off { chain: 0, edge, .. }]) =
         (asks, plan.chains(), plan.overflows())
     else {
-        return Ok(None);
+        return None;
     };
     if ask.edges.len() != 1
         || planned.bend() != Bend::Convex
         || planned.chain().links().len() != 1
         || planned.ask() != 0
     {
-        return Ok(None);
+        return None;
     }
-    // a constant circular round (the pin's `ConstantRadius` solver of a `Circular` section)
     let (crate::Size::Radius(r), Section::Circle) = (&ask.size, ask.section) else {
-        return Ok(None);
+        return None;
     };
-    budget.charge(1)?;
-    touch(body, *edge, r.mm(), budget, stop)
+    Some((*edge, r.mm()))
 }
 
 /// The keep-edge round of `plan`, where it is one (module docs); `None` leaves the plan to the
@@ -605,21 +646,134 @@ pub(crate) fn keep(
     Ok(Some((done, changes, made, Vec::new())))
 }
 
-/// The ball of the round of radius `r` on convex edge `e` touching a rim, where the pin's
-/// outline takes it (module docs: **Decided**), as the edge roll's touch; `None` where it does
-/// not.
+/// The rolled-past round of `plan` on an open circular arc (row `PF5931`, module docs:
+/// **Rolled past**), where it is one; `None` leaves the plan to the routed path.
+///
+/// # Errors
+///
+/// [`InsertError::Crease`] where the region or its Boolean does not finish; a spent budget or
+/// a stop.
+pub(crate) fn roll_past(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Kept>, InsertError> {
+    let Some((e, r)) = lone(plan, asks) else {
+        return Ok(None);
+    };
+    // an open circular arc only, before any charge (a closed rim keeps its own route)
+    let open_arc = body.edge(e).is_some_and(|x| {
+        x.start().id() != x.end().id()
+            && matches!(
+                x.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+    });
+    if !open_arc {
+        return Ok(None);
+    }
+    budget.charge(1)?;
+    let Some(t) = rolled(body, e, r, opts.edge_overflow, budget, cx.stop)? else {
+        cx.stop.check()?;
+        return Ok(None);
+    };
+    let res = cx.doc.resolution();
+    let refused = |cause: CreaseError| InsertError::Crease { chain: 0, cause };
+    let (done, changes, rounds, _) = region(body, &t, res, budget, cx)?;
+    if let Some(refused) = crate::room::opened(body, (body, None), (e, 0), Some(r), &done, &changes)
+    {
+        return Err(refused);
+    }
+    let def_res = Resolution::new(res.approx() * 2.0).ok_or(InsertError::Full)?;
+    let blend = rolled_blend(body, &t, def_res).ok_or_else(|| refused(CreaseError::NoRound))?;
+    let made: Vec<MadeFace> = changes
+        .faces
+        .created
+        .iter()
+        .filter(|(face, _)| rounds.contains(face))
+        .map(|(face, _)| MadeFace {
+            face: *face,
+            edge: e,
+            chain: 0,
+            ask: 0,
+            blend: MadeBlend::Rolled(blend.clone()),
+        })
+        .collect();
+    if made.is_empty() {
+        return Err(refused(CreaseError::NoRound));
+    }
+    Ok(Some((done, changes, made, Vec::new())))
+}
+
+/// The rolled-past round's definition (row `PF5931`): the ball rolling between the kept face
+/// and the face it rolls off, both continued, its rails the circles of its feet `F` and `W`.
+fn rolled_blend(body: &Brep, t: &Touch, res: Resolution) -> Option<Blend> {
+    let Curve::Circle(c) = &t.spine else {
+        return None;
+    };
+    let (kept, _) = crate::on_edge::kept_support(body, t, res)?;
+    let s_off = body.face(t.off)?.surface().clone();
+    let a: Vec3 = t.sect.frame.y().into();
+    let o = t.sect.frame.origin();
+    let x0: Vec3 = c.frame().x().into();
+    let RolledPast { w, off_side, .. } = t.rolled?;
+    let fr = Frame::new(o + a * w.y, a, x0)?;
+    let rail = Curve::Circle(scx_curve::Circle::new(fr, Length::from_mm(w.x), c.sense()).ok()?);
+    let off = Support::new(
+        Arc::new(s_off.clone()),
+        off_side,
+        pcurve_of(&rail, &s_off, t.over, res).ok()?,
+    );
+    Blend::new(
+        [kept, off],
+        t.spine.clone(),
+        Size::Constant(Length::from_mm(t.r)),
+        Section::Circle,
+    )
+    .ok()
+}
+
+/// A lone round's section, read for both overflow laws (module docs): the edge, its faces'
+/// lines and the ball's centre on their continuations, and each face's rims.
+struct Setup {
+    tol: f64,
+    closed: bool,
+    ends: Vec<FaceId>,
+    spine: Spine,
+    spine_curve: Curve,
+    over: Extent1d,
+    rd: crate::chain::Reading,
+    sides: [Side; 2],
+    sect: Sect,
+    p: Point2,
+    lines: [Line2; 2],
+    offsets: [f64; 2],
+    cylinder: [Option<f64>; 2],
+    c2: Point2,
+    ends3: [Point3; 2],
+    rims: [Vec<Point2>; 2],
+}
+
+/// The section of the round of radius `r` on convex edge `e` where the outline reads one
+/// (module docs: **Decided**, **Open arcs**); `None` where it does not.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
 #[allow(clippy::too_many_lines)]
-fn touch(
+fn setup(
     body: &Brep,
     e: EdgeId,
     r: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Touch>, InsertError> {
+) -> Result<Option<Setup>, InsertError> {
     // the body's tolerance, as the pin's `target.tolerance()`
     let tol = body.resolution().zone().mm();
     let Some(ed) = body.edge(e) else {
@@ -783,8 +937,64 @@ fn touch(
     for (slot, face) in rims.iter_mut().zip(rd.faces) {
         *slot = rims_of_face(body, e, ends3, face, spine, &sect, r, tol, budget, stop)?;
     }
+    Ok(Some(Setup {
+        tol,
+        closed,
+        ends,
+        spine,
+        spine_curve,
+        over,
+        rd,
+        sides,
+        sect,
+        p,
+        lines,
+        offsets,
+        cylinder,
+        c2,
+        ends3,
+        rims,
+    }))
+}
+
+/// The ball of the round of radius `r` on convex edge `e` touching a rim, where the pin's
+/// outline takes it (module docs: **Decided**), as the edge roll's touch; `None` where it does
+/// not.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+#[allow(clippy::too_many_lines)]
+fn touch(
+    body: &Brep,
+    e: EdgeId,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Touch>, InsertError> {
+    let Some(Setup {
+        tol,
+        closed,
+        ends,
+        spine,
+        spine_curve,
+        over,
+        rd,
+        sides,
+        sect,
+        p,
+        lines,
+        offsets,
+        cylinder,
+        c2,
+        ends3,
+        rims,
+    }) = setup(body, e, r, budget, stop)?
+    else {
+        return Ok(None);
+    };
     let [r0, r1] = &rims;
-    let Some(outline) = decide([l0, l1], c2, r, [r0, r1], tol) else {
+    let Some(outline) = decide(lines, c2, r, [r0, r1], tol) else {
         return Ok(None);
     };
     let (kk, q) = match outline.touches {
@@ -869,7 +1079,7 @@ fn touch(
             [kept, off, onto],
             &ends,
             (o, a),
-            [p, f, q],
+            ([p, f, q], None),
             (c, r),
             tol,
         )
@@ -878,11 +1088,11 @@ fn touch(
     }
     let (length, cuts, past) = match spine {
         Spine::Straight { du } => {
-            let length = (ed.end().point() - p3).dot(du);
+            let length = (ends3[1] - ends3[0]).dot(du);
             if length.is_nan() || length <= tol {
                 return Ok(None);
             }
-            let Ok(line) = Line::new(p3, du) else {
+            let Ok(line) = Line::new(ends3[0], du) else {
                 return Ok(None);
             };
             let mut cuts: Vec<(EndCut, f64)> = Vec::new();
@@ -890,7 +1100,7 @@ fn touch(
                 let Some(cut) = crate::on_edge::end_cut(body, *g, at, &line, tol) else {
                     return Ok(None);
                 };
-                cuts.push((cut, (at - p3).dot(du)));
+                cuts.push((cut, (at - ends3[0]).dot(du)));
             }
             // both ends planes square to the edge: the region ends on them as swept
             if cuts
@@ -931,18 +1141,185 @@ fn touch(
         f,
         c,
         q,
+        rolled: None,
         r,
         kept_centre: None,
         kept_side: side_k,
     }))
 }
 
+/// The rolled-past round of radius `r` on the open circular edge `e` (row `PF5931`, module
+/// docs: **Rolled past**): the ball on the faces' continuations, its region `P F (arc) X Q`
+/// turned whole, as an open arc's kept round's is. Under [`EdgeOverflow::KeepEdges`] only a
+/// round the outline does not decide ([`decide`]) rolls past. `None` where it is not one.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+#[allow(clippy::too_many_lines)]
+fn rolled(
+    body: &Brep,
+    e: EdgeId,
+    r: f64,
+    law: EdgeOverflow,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Touch>, InsertError> {
+    let Some(Setup {
+        tol,
+        closed,
+        ends,
+        spine,
+        spine_curve,
+        over,
+        rd,
+        sides,
+        sect,
+        p,
+        lines,
+        offsets: _,
+        cylinder,
+        c2,
+        ends3: _,
+        rims,
+    }) = setup(body, e, r, budget, stop)?
+    else {
+        return Ok(None);
+    };
+    // an open arc only: a closed rim rolls past in [`crate::overflow`]'s analytic roll
+    let (Spine::Turned { o, a }, false) = (spine, closed) else {
+        return Ok(None);
+    };
+    let [r0, r1] = &rims;
+    if law == EdgeOverflow::KeepEdges && decide(lines, c2, r, [r0, r1], tol).is_some() {
+        return Ok(None);
+    }
+    let Some((pe, [s0, s1], _)) = sides_at(lines, c2, r, [r0, r1], tol) else {
+        return Ok(None);
+    };
+    // the face rolled off: the one whose rail runs past its nearest rim, exactly one
+    let runs_past = |sd: &SideAt| {
+        let reach = (sd.line.foot(c2) - pe).dot(sd.along);
+        sd.rim.is_some_and(|(_, s)| s < reach - tol)
+    };
+    let (kk, ko, sk, so) = match [runs_past(&s0), runs_past(&s1)] {
+        [true, false] => (1, 0, s1, s0),
+        [false, true] => (0, 1, s0, s1),
+        _ => return Ok(None),
+    };
+    let Some((q, _)) = so.rim else {
+        return Ok(None);
+    };
+    // the ball's foot on the kept face lies on it, short of its own rim
+    let f = sk.line.foot(c2);
+    let sf = (f - pe).dot(sk.along);
+    if !(sf > tol && sk.rim.is_none_or(|(_, limit)| sf <= limit + tol)) {
+        return Ok(None);
+    }
+    let (Some(&kept), Some(&off), Some(&kept_side), Some(&off_side), Some(Some(_))) = (
+        rd.faces.get(kk),
+        rd.faces.get(ko),
+        sides.get(kk),
+        sides.get(ko),
+        cylinder.get(ko),
+    ) else {
+        return Ok(None);
+    };
+    let Some(far) = far_of(body, off, q, &sect, spine, tol) else {
+        return Ok(None);
+    };
+    let Some(onto) = faces_of(body, far).into_iter().find(|g| *g != off) else {
+        return Ok(None);
+    };
+    // the face across: a plane square to the axis, its line through Q along the kept face's
+    let Some(Surface::Plane(pl)) = body.face(onto).map(scx_brep::Face::surface) else {
+        return Ok(None);
+    };
+    let n: Vec3 = pl.frame().z().into();
+    if !(n.cross(a).length() <= DIR_TOL) {
+        return Ok(None);
+    }
+    // X: where the ball's arc from F to its foot W on the face rolled off crosses that plane
+    let w = so.line.foot(c2);
+    let h = q.y - c2.y;
+    let s2 = r * r - h * h;
+    if !(s2 > tol * r) {
+        return Ok(None);
+    }
+    let between = |x: Point2| {
+        let turn = |u: Point2, v: Point2| (u - c2).cross(v - c2);
+        let way = turn(f, w);
+        turn(f, x) * way >= 0.0 && turn(x, w) * way >= 0.0
+    };
+    let hits: Vec<Point2> = [
+        Point2::new(c2.x + s2.sqrt(), q.y),
+        Point2::new(c2.x - s2.sqrt(), q.y),
+    ]
+    .into_iter()
+    .filter(|x| between(*x))
+    .collect();
+    let [x] = hits.as_slice() else {
+        return Ok(None);
+    };
+    let x = *x;
+    // X on the face across, past Q the way the kept face runs from the edge
+    if !((x - q).dot(sk.along) > tol && x.x > tol) {
+        return Ok(None);
+    }
+    // the round a ring or horn torus (a spindle's apple band is not turned here)
+    if !(c2.x - r >= -tol) {
+        return Ok(None);
+    }
+    if !open_arc_clear(
+        body,
+        (e, far),
+        [kept, off, onto],
+        &ends,
+        (o, a),
+        ([p, f, q], Some(x)),
+        (c2, r),
+        tol,
+    ) {
+        return Ok(None);
+    }
+    Ok(Some(Touch {
+        edge: e,
+        kept,
+        off,
+        onto,
+        far,
+        turn: Turn::Full,
+        sect,
+        spine: spine_curve,
+        over,
+        ends,
+        length: 0.0,
+        cuts: Vec::new(),
+        past: 0.0,
+        arc_cuts: [None, None],
+        arc_foot: Some(over),
+        p,
+        f,
+        c: c2,
+        q,
+        rolled: Some(RolledPast { x, w, off_side }),
+        r,
+        kept_centre: None,
+        kept_side,
+    }))
+}
+
 /// Whether an open arc's region may be turned whole (row `PF4981`, module docs: **Open
 /// arcs**): its two ends on one face `g` (`ends`), not the kept face, the face rolled off or
 /// the face across; the face rolled off a strip between the edge and the far rim `far` closed
-/// on `g` at both ends; and no edge of the body on none of those four faces reaching the
-/// `(rho, z)` box of the section region `P F (arc) Q` turned about the axis (each edge's box
-/// proved clear of it, else not taken).
+/// on `g` at both ends; and every face reaching the `(rho, z)` box of the section region
+/// `P F (arc) Q` turned about the axis (its box, interior and rim, not proved clear of it),
+/// and `g`, a cut into the solid the kept face, the face rolled off and the face across bound
+/// turned about the axis: a face of the edge's own solid, a plane or cylinder ruled along the
+/// axis with every edge inside that solid (review 1220zzIW: an outward tab, material carried on
+/// past the wall, is not taken, since the region turned whole would cut it off; review
+/// 1220zzJG: nor a face of another solid, which the region would cut too). Rolled past (row `PF5931`, [`rolled`]) the region is
+/// `P F (arc) X Q` instead, the arc ending at `X` on the face across: `x` is `Some(X)`.
 #[allow(clippy::too_many_arguments)]
 fn open_arc_clear(
     body: &Brep,
@@ -950,7 +1327,7 @@ fn open_arc_clear(
     [kept, off, onto]: [FaceId; 3],
     ends: &[FaceId],
     (o, a): (Point3, Vec3),
-    [p, f, q]: [Point2; 3],
+    ([p, f, q], x): ([Point2; 3], Option<Point2>),
     (c, r): (Point2, f64),
     tol: f64,
 ) -> bool {
@@ -966,7 +1343,8 @@ fn open_arc_clear(
     {
         return false;
     }
-    // the section region's box: P, F, Q and the ball's extremes on its arc from F to Q
+    // the section region's box: P, F, Q (and X) and the ball's extremes on its arc from F to
+    // its end (Q, or X)
     let (mut lo, mut hi) = (p, p);
     let mut take = |x: Point2| {
         lo = Point2::new(lo.x.min(x.x), lo.y.min(x.y));
@@ -974,8 +1352,10 @@ fn open_arc_clear(
     };
     take(f);
     take(q);
+    let end = x.unwrap_or(q);
+    take(end);
     let ang = |x: Point2| scx_num::fmath::atan2(x.y - c.y, x.x - c.x);
-    let (tf, tq) = (ang(f), ang(q));
+    let (tf, tq) = (ang(f), ang(end));
     let wrap = |x: f64| {
         let t = core::f64::consts::TAU;
         x - t * (x / t).round()
@@ -991,24 +1371,215 @@ fn open_arc_clear(
             ));
         }
     }
-    let near = [kept, off, onto, *g];
-    body.edges().all(|x| {
-        if faces_of(body, x.id()).iter().any(|h| near.contains(h)) {
-            return true;
-        }
-        let Some(bx) = x.bounding_box() else {
-            return false;
+    // the section's lines and their material sides: the kept face's (P F, Q inside), the face
+    // rolled off's (P Q, F inside) and the face across's (through Q, P inside)
+    let through = |u: Point2, d: Vec2, inside: Point2| {
+        let n = (*d.normalized()?).perp();
+        let l = Line2 {
+            n,
+            c: n.dot(u.to_vec()),
         };
-        let m = bx.mid();
-        let half = (bx.max() - bx.min()).length() / 2.0;
-        let d = m - o;
+        let s = l.signed(inside);
+        if s.is_nan() || s.abs() <= tol {
+            return None;
+        }
+        Some(if s > 0.0 {
+            Line2 {
+                n: n * -1.0,
+                c: -l.c,
+            }
+        } else {
+            l
+        })
+    };
+    let across = match body.face(onto).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(pl)) if Vec3::from(pl.frame().z()).cross(a).length() <= DIR_TOL => {
+            Vec2::new(1.0, 0.0)
+        }
+        Some(Surface::Cylinder(cy)) if Vec3::from(cy.frame().z()).cross(a).length() <= DIR_TOL => {
+            Vec2::new(0.0, 1.0)
+        }
+        _ => return false,
+    };
+    let (Some(lk), Some(lw), Some(la)) = (
+        through(p, f - p, q),
+        through(p, q - p, f),
+        through(q, across, p),
+    ) else {
+        return false;
+    };
+    let solid = [lk, lw, la];
+    // an edge within the solid those lines bound turned about the axis (each of its reach's
+    // corners on the material side of every line)
+    let within = |x: EdgeId| {
+        reach(body, x, (o, a)).is_some_and(|[r0, r1, z0, z1]| {
+            [(r0, z0), (r0, z1), (r1, z0), (r1, z1)]
+                .into_iter()
+                .all(|(rho, z)| solid.iter().all(|l| l.signed(Point2::new(rho, z)) <= tol))
+        })
+    };
+    // a face ruled by lines along the axis: a plane through its direction or a cylinder about
+    // it (inside the solid where its edges are, each of its rulings ending on them)
+    let ruled = |h: FaceId| match body.face(h).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(pl)) => Vec3::from(pl.frame().z()).dot(a).abs() <= DIR_TOL,
+        Some(Surface::Cylinder(cy)) => Vec3::from(cy.frame().z()).cross(a).length() <= DIR_TOL,
+        _ => false,
+    };
+    // a face whose whole box, interior and rim, stays off the region's box (review 1220zzJG:
+    // a face's edges may all be clear while its interior reaches in, the sphere whose seam
+    // points away from the axis)
+    let off_box = |[r0, r1, z0, z1]: [f64; 4]| {
+        z1 < lo.y - tol || z0 > hi.y + tol || r1 < lo.x - tol || r0 > hi.x + tol
+    };
+    // the box is a first, conservative bound; a plane face it does not clear is cleared from
+    // its rim (review 1220zzKB: a pocket's octagonal floor, its box corner at rho 29.7 past
+    // the turn, the octagon itself inside rho 21): over a bounded plane the distance from the
+    // axis is convex and the height along it linear, so their greatest (and the height's
+    // least) lie on the rim, bounded by each rim edge's sure reach grown by the rim's
+    // accuracy; the least distance may lie inside and is not read from the rim
+    let rim_clear = |h: scx_brep::Face<'_>| {
+        if !matches!(h.surface(), Surface::Plane(_)) {
+            return false;
+        }
+        let pad = h.rim_accuracy().map_or(0.0, |x| x.length().mm());
+        let edges = face_edges(body, h.id());
+        let (mut r1, mut z0, mut z1) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
+        for x in &edges {
+            let Some([_, er1, ez0, ez1]) = reach(body, *x, (o, a)) else {
+                return false;
+            };
+            (r1, z0, z1) = (r1.max(er1), z0.min(ez0), z1.max(ez1));
+        }
+        // the least distance is not proved: only inside the turn, below or above it count
+        !edges.is_empty()
+            && (r1 + pad < lo.x - tol || z1 + pad < lo.y - tol || z0 - pad > hi.y + tol)
+    };
+    let clear = |h: scx_brep::Face<'_>| {
+        h.bounding_box()
+            .is_some_and(|bx| off_box(box_reach(&bx, (o, a))))
+            || rim_clear(h)
+    };
+    // the faces the turned region may reach past the arc: `g` and every face but the three
+    // not proved clear of the region's box; each must be a cut into the solid of the edge,
+    // never material carried on past it (an outward tab, review 1220zzIW) nor a face of
+    // another solid the region would cut too (review 1220zzJG), so that turning the region
+    // whole takes no more than the plain wall's round would
+    let near = [kept, off, onto];
+    let mut reached = vec![*g];
+    for h in body.faces() {
+        if !near.contains(&h.id()) && !reached.contains(&h.id()) && !clear(h) {
+            reached.push(h.id());
+        }
+    }
+    let own = solid_of(body, kept);
+    own.is_some()
+        && reached.iter().all(|h| {
+            solid_of(body, *h) == own && ruled(*h) && face_edges(body, *h).into_iter().all(within)
+        })
+}
+
+/// The solid region face `h` bounds (the region on its material side).
+fn solid_of(body: &Brep, h: FaceId) -> Option<scx_brep::RegionId> {
+    let face = body.face(h)?;
+    [FaceSide::Front, FaceSide::Back]
+        .into_iter()
+        .map(|side| face.shell(side).region())
+        .find(|r| r.is_solid())
+        .map(scx_brep::Region::id)
+}
+
+/// Where box `bx` reaches in the section about the axis `(o, a)`: `[rho_lo, rho_hi, z_lo,
+/// z_hi]`, each a sure bound (the corners' greatest distance and their extremes along the axis,
+/// exact for a convex box; the least distance from the box's bounding ball).
+fn box_reach(bx: &scx_num::extent3d::Extent3d, (o, a): (Point3, Vec3)) -> [f64; 4] {
+    let (b0, b1) = (bx.min(), bx.max());
+    let radial = |p: Point3| {
+        let d = p - o;
         let z = d.dot(a);
-        let rho = (d - a * z).length();
-        z + half < lo.y - tol
-            || z - half > hi.y + tol
-            || rho + half < lo.x - tol
-            || rho - half > hi.x + tol
-    })
+        ((d - a * z).length(), z)
+    };
+    let (mut hi, mut zl, mut zh) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
+    for k in 0..8 {
+        let pick = |bit: u32, l: f64, h: f64| if k & bit == 0 { l } else { h };
+        let (rho, z) = radial(Point3::new(
+            pick(1, b0.x, b1.x),
+            pick(2, b0.y, b1.y),
+            pick(4, b0.z, b1.z),
+        ));
+        hi = hi.max(rho);
+        zl = zl.min(z);
+        zh = zh.max(z);
+    }
+    let (mid, _) = radial(bx.mid());
+    let half = (b1 - b0).length() / 2.0;
+    [(mid - half).max(0.0), hi, zl, zh]
+}
+
+/// Where edge `x` reaches in the section about the axis `(o, a)`: its least and greatest
+/// distance from the axis and along it, `[rho_lo, rho_hi, z_lo, z_hi]`, each a sure bound (a
+/// line's exact; a circle's square to the axis within the direction tolerance exact but for
+/// its tilt's excursion, enclosed; any other edge's from its box).
+fn reach(body: &Brep, x: EdgeId, (o, a): (Point3, Vec3)) -> Option<[f64; 4]> {
+    let radial = |p: Point3| {
+        let d = p - o;
+        let z = d.dot(a);
+        (d - a * z, z)
+    };
+    let ed = body.edge(x)?;
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return None;
+    };
+    let [(v0, z0), (v1, z1)] = [ed.start().point(), ed.end().point()].map(radial);
+    let (l0, l1) = (v0.length(), v1.length());
+    match curve {
+        Curve::Line(_) => {
+            // the nearest point to the axis on the segment's radial shadow
+            let w = v1 - v0;
+            let ww = w.dot(w);
+            let t = if ww > 0.0 {
+                (-v0.dot(w) / ww).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let near = (v0 + w * t).length();
+            Some([near.min(l0).min(l1), l0.max(l1), z0.min(z1), z0.max(z1)])
+        }
+        Curve::Circle(c) if Vec3::from(c.frame().z()).cross(a).length() <= DIR_TOL => {
+            let (m, z) = radial(c.frame().origin());
+            let s = c.radius().mm();
+            let (mut lo, mut hi) = (l0.min(l1), l0.max(l1));
+            let ml = m.length();
+            if ml > 0.0 {
+                // the circle's points farthest from and nearest to the axis, where the arc
+                // covers them (an angle's slack taken toward covering)
+                let x0: Vec3 = c.frame().x().into();
+                let zc: Vec3 = c.frame().z().into();
+                let side = zc.cross(x0);
+                let arc = arc_about(c.frame().origin(), zc, x0, c, *interval);
+                for (dir, far) in [(m * (1.0 / ml), true), (m * (-1.0 / ml), false)] {
+                    let ang = scx_num::fmath::atan2(dir.dot(side), dir.dot(x0));
+                    if arc_covers(arc, (ang, 0.0), 1.0e-9) {
+                        if far {
+                            hi = hi.max(ml + s);
+                        } else {
+                            lo = lo.min((ml - s).abs());
+                        }
+                    }
+                }
+            }
+            // a circle tilted off square by `skew` (within the direction tolerance) leaves its
+            // plane's height and the circle's radial reach by at most `s * skew` between its
+            // ends (review 1220zzJG): enclosed
+            let pad = s * Vec3::from(c.frame().z()).cross(a).length();
+            Some([
+                (lo - pad).max(0.0),
+                hi + pad,
+                z.min(z0).min(z1) - pad,
+                z.max(z0).max(z1) + pad,
+            ])
+        }
+        _ => Some(box_reach(&ed.bounding_box()?, (o, a))),
+    }
 }
 
 /// Arc `c` over `over` about the axis `(o, a)` (row `PF4981`): the angle of its start from the
@@ -1097,7 +1668,13 @@ fn region(
     ),
     InsertError,
 > {
-    let refused = |cause: CreaseError| InsertError::KeptEdge { chain: 0, cause };
+    let refused = |cause: CreaseError| {
+        if t.rolled.is_some() {
+            InsertError::Crease { chain: 0, cause }
+        } else {
+            InsertError::KeptEdge { chain: 0, cause }
+        }
+    };
     let section =
         crate::on_edge::section_of(t, res).ok_or_else(|| refused(CreaseError::NoRound))?;
     budget.charge(1)?;
@@ -1191,6 +1768,28 @@ mod tests {
         let lines = [line([-1.0, 0.0], 0.0), line([0.0, 1.0], t)];
         let rims: [&[Point2]; 2] = [&[Point2::new(0.0, 0.0)], &[Point2::new(20.0, t)]];
         assert!(decide(lines, Point2::new(r, t - r), r, rims, 1e-5).is_none());
+    }
+
+    /// The ball of review 1220zzJG, `R 5` about `(54, 0, 10)`: its box reaches `rho` from at
+    /// most 49 (the ball's own nearest) to the far corner, `z` 5 to 15, about the `z` axis.
+    #[test]
+    fn a_box_s_reach_holds_the_ball_inside_it() {
+        let bx = scx_num::extent3d::Extent3d::from_corners(
+            Point3::new(49.0, -5.0, 5.0),
+            Point3::new(59.0, 5.0, 15.0),
+        )
+        .expect("box");
+        let [r0, r1, z0, z1] =
+            box_reach(&bx, (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)));
+        assert!((0.0..=49.0).contains(&r0), "{r0}");
+        assert!(
+            (r1 - (59.0_f64 * 59.0 + 25.0).sqrt()).abs() <= 1e-12,
+            "{r1}"
+        );
+        assert!(
+            (z0 - 5.0).abs() <= 1e-12 && (z1 - 15.0).abs() <= 1e-12,
+            "{z0} {z1}"
+        );
     }
 
     /// A round whose rail stays on the wall passes no rim.
