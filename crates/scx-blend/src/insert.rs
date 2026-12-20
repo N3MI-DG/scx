@@ -3412,9 +3412,12 @@ fn blend_clean(
     if let Some(off) = crate::seam_pieces::off_short_pieces(body, asks, opts, cx) {
         return blend_off(off, opts, 0, cx);
     }
-    // a single open round beside a cylinder whose seam its End may reach: the seam turned
-    // into the widest gap the round's edge leaves first, and put back after (pin #24782);
-    // not on the Roll-over's second pass (the pin's `roll_over == RollOverStep::No`)
+    // an open round beside a cylinder whose seam its End or band may reach: the seam turned
+    // into the widest gap the round's edges leave first, and put back after (pin #24782; a
+    // chain of more than one edge too, row PF6107); not on the Roll-over's second pass (the
+    // pin's `roll_over == RollOverStep::No`)
+    // perf: PF6107: on a chain the test reads each asked edge's faces' loops once; where a
+    // cylinder's seam is off the middle of the gap, a turn and a turn back
     if pass == Entry::Asked
         && let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx)
     {
@@ -8207,8 +8210,8 @@ fn overflow_first(
     if lead_asks.is_empty() {
         return Ok(None);
     }
-    // a lead of one open round beside a cylinder whose seam its End may reach takes the seam
-    // turn as any single open round does (row PF1972, the pin's `together` pass is its `pass`,
+    // a lead of open rounds beside a cylinder whose seam its End may reach takes the seam
+    // turn as any open round does (row PF1972, the pin's `together` pass is its `pass`,
     // `chain_seams::seam_turns_for_open_round`)
     let first = match crate::seam_pieces::off_open_round(body, &lead_asks, opts, cx) {
         Some((off, turned)) => blend_turned_back(off, &turned, opts, blend_once, cx),

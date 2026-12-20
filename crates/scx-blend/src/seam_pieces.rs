@@ -674,14 +674,27 @@ fn seam_ends(body: &Brep, face: FaceId) -> Vec<VertexId> {
     out
 }
 
-/// The turns a single open round takes before it is blended (pin #24782,
+/// The turns an open round takes before it is blended (pin #24782,
 /// `chain_seams::seam_turns_for_open_round`): an End can carry the round's contact past the
 /// boundary that meets its end, so each cylinder beside the round whose seam meets neither
-/// the round's edge nor its ends has its seam turned into the widest gap the round's edge
-/// leaves on it ([`Region::Band`] of that edge), unless the seam already lies in that gap's
-/// middle ([`SeamRoom::Clear`]). The asks are those given: the turn joins nothing on the
-/// chain. `None` for anything but one ask of one open edge, a circle section of a constant
-/// radius and no setback, where no face is turned, or where the draft does not finish.
+/// the round's edges nor their ends has its seam turned into the widest gap the round's
+/// edges leave on it ([`Region::Band`] of the asked edges on it), unless the seam already
+/// lies in that gap's middle ([`SeamRoom::Clear`]). The asks are those given: the turn joins
+/// nothing on the chain. `None` for anything but asks of open edges, each a circle section
+/// of a constant radius, with no setback, where no face is turned, or where the draft does
+/// not finish.
+///
+/// **A chain of more than one edge** (row `PF6107`, case lab `post_cross_cut_seam`, the
+/// post's seam a few degrees past where the cut's curved edge turns back). The pin builds
+/// this turn set (its `chain_seam_turns` with the chain's end boundaries let in) for a
+/// single open round only; for a longer chain it turns only cylinders none of whose other
+/// edges meet the chain, and only after a pass that failed across the seam, so a post whose
+/// top rim meets the chain keeps its seam in the band and is refused (docs/12
+/// `seam-in-band-of-chain-status`). The seam meets no asked edge there, nothing splits the
+/// rails at it, and a rail run across its edge with no vertex left the wall's loops
+/// crossing. A seam is no feature: scx takes the open round's turn set for the chain too,
+/// decided from the body before the blend, so the round runs on unsplit with the seam out
+/// of its band wherever the seam was given.
 ///
 /// The pin's other conditions: no overflow stop (its `overflow` is set only on a pass of
 /// more than one asked edge, or on a probe of one edge's overflow, which scx reads from the
@@ -694,23 +707,28 @@ pub(crate) fn off_open_round(
     opts: &BlendOptions,
     cx: &Cx<'_>,
 ) -> Option<(Off, Vec<Turned>)> {
-    let [ask] = asks else { return None };
-    let [e] = ask.edges[..] else { return None };
-    if ask.section != Section::Circle
-        || !matches!(ask.size, Size::Radius(_))
+    if asks.is_empty()
         || !opts.setbacks.is_empty()
+        || asks
+            .iter()
+            .any(|a| a.section != Section::Circle || !matches!(a.size, Size::Radius(_)))
     {
         return None;
     }
-    let edge = body.edge(e)?;
-    let ends = edge.ends();
-    if ends[0] == ends[1] {
-        return None;
-    }
+    let asked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let mut ends: Vec<VertexId> = Vec::new();
     let mut faces: Vec<FaceId> = Vec::new();
-    for fin in edge.fins() {
-        if !faces.contains(&fin.face) {
-            faces.push(fin.face);
+    for &e in &asked {
+        let edge = body.edge(e)?;
+        let [a, b] = edge.ends();
+        if a == b {
+            return None;
+        }
+        ends.extend([a, b]);
+        for fin in edge.fins() {
+            if !faces.contains(&fin.face) {
+                faces.push(fin.face);
+            }
         }
     }
     let mut draft: Option<Draft> = None;
@@ -727,13 +745,21 @@ pub(crate) fn off_open_round(
                 continue;
             }
             seamed = true;
-            seam_meets |= u.edge == e || x.ends().iter().any(|v| ends.contains(v));
+            seam_meets |= asked.contains(&u.edge) || x.ends().iter().any(|v| ends.contains(v));
         }
         if !seamed || seam_meets {
             continue;
         }
+        let on: Vec<EdgeId> = asked
+            .iter()
+            .copied()
+            .filter(|&e| {
+                body.edge(e)
+                    .is_some_and(|x| x.fins().any(|fin| fin.face == f))
+            })
+            .collect();
         let band = Region::Band {
-            edges: vec![e],
+            edges: on,
             margin: Length::ZERO,
         };
         let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, f, &band) else {
