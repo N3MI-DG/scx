@@ -220,7 +220,7 @@ pub(super) fn over(
     // From here on this is the chosen construction. Never repeat
     // the request on the original body after spending its budget.
     let lost = || InsertError::RimTopology { face: rim.cap };
-    let first = budget.used();
+    let recognition = budget.used();
     let removed = cx
         .metered(&mut budget, |cx| {
             scx_local::delete_faces(b, &belt.into_iter().collect::<Vec<_>>(), cx)
@@ -232,7 +232,10 @@ pub(super) fn over(
                 cause,
             },
         })?;
-    let charge = removed.report.work.saturating_sub(budget.used() - first);
+    let charge = removed
+        .report
+        .work
+        .saturating_sub(budget.used() - recognition);
     cx.scratch.note_charged(charge);
     budget.charge(charge)?;
     let Some(cap) = one(removed.changes.faces.kept(rim.cap).into_iter()) else {
@@ -307,6 +310,7 @@ pub(super) fn over(
     }
     first.made.retain(|m| last.done.body.face(m.face).is_some());
     first.done = removed.kind().then(first.done).then(last.done);
+    first.done.report.work = first.done.report.work.saturating_add(recognition);
     for (f, src) in &mut first.done.changes.faces.created {
         if let Some(arcs) = answers.get(f) {
             let mut origins = src.as_slice().to_vec();
