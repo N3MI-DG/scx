@@ -3,7 +3,7 @@
 //! wireframe and run the ordinary closure and repair passes every time.
 
 use super::{Part, Parts};
-use crate::curved::{Lines, Points};
+use crate::curved::{Lines, Points, Rules};
 use crate::face::flipped;
 use crate::{EdgePolyline, Mesh, TessSpec};
 use scx_brep::Brep;
@@ -25,6 +25,7 @@ pub struct DisplayCache {
 struct Snapshot {
     body: Brep,
     spec: TessSpec,
+    most: f64,
     positions: Vec<Point3>,
     edges: Vec<EdgePolyline>,
     params: Vec<Vec<f64>>,
@@ -43,6 +44,7 @@ impl DisplayCache {
         &mut self,
         body: &Brep,
         spec: &TessSpec,
+        most: f64,
         mesh: &Mesh,
         lines: &Lines<'_>,
         parts: &mut Parts,
@@ -113,6 +115,28 @@ impl DisplayCache {
             if !f.same_content(prior) || flipped(f) != flipped(prior) {
                 continue;
             }
+            // The body extent can change even on a bore drag. A cylinder
+            // has constant bend, so one cap covers its entire chart. A
+            // different spacing needs the same structured split decisions.
+            // Other lattices also read the spacing in their chart scale.
+            if let Surface::Cylinder(_) = f.surface()
+                && old.most != most
+            {
+                let Some(rules) = Rules::of(f.surface(), spec) else {
+                    continue;
+                };
+                let step = |limit| rules.clone().with_most(limit).spacing([0.0; 2]);
+                let now = step(most);
+                if step(old.most) != now
+                    && !part
+                        .notes
+                        .spacing
+                        .zip(now)
+                        .is_some_and(|(span, e)| span.accepts(e))
+                {
+                    continue;
+                }
+            }
             if f.uses().zip(prior.uses()).all(|(a, b)| {
                 let e = a.edge();
                 e.id() == b.edge().id()
@@ -143,6 +167,7 @@ impl DisplayCache {
         &mut self,
         body: &Brep,
         spec: &TessSpec,
+        most: f64,
         wire: usize,
         mesh: &Mesh,
         lines: &Lines<'_>,
@@ -176,6 +201,7 @@ impl DisplayCache {
         self.last = Some(Arc::new(Snapshot {
             body: body.clone(),
             spec: spec.clone(),
+            most,
             positions: mesh.positions.iter().take(wire).copied().collect(),
             edges: mesh.edges.clone(),
             params: lines.params.to_vec(),
@@ -229,5 +255,84 @@ mod tests {
                 .is_err()
         );
         assert_eq!(check(&mut cache, &other, &finer), 6);
+    }
+
+    #[test]
+    fn cylinder_spacing_and_budget_follow_the_current_display() {
+        use scx_num::{frame::Sense, vector2d::Point2};
+        use scx_planar::{Region, Segment};
+        use scx_testkit::bodies::made::{Span, extrude};
+
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let plate = |width: f64, drag: f64| {
+            let pt = Point2::new;
+            let [a, b, c, d] = [pt(0., 0.), pt(width, 0.), pt(width, 60.), pt(0., 60.)];
+            let outer = [(a, b), (b, c), (c, d), (d, a)]
+                .into_iter()
+                .map(|(p, q)| Segment::line(p, q))
+                .collect();
+            let holes = (0..25)
+                .map(|i| {
+                    let x = 10. + 20. * f64::from(i % 5);
+                    let y = 6. + 12. * f64::from(i / 5);
+                    let by = if i == 0 { drag } else { 0. };
+                    vec![Segment::circle(
+                        pt(x - 0.2 * by, y - 0.1 * by),
+                        2.,
+                        Sense::Reversed,
+                    )]
+                })
+                .collect();
+            let section = Region::new(outer, holes, doc.resolution()).unwrap();
+            extrude(&section, &Frame::WORLD, Span::new(mm(0.), mm(10.)), &doc)
+                .unwrap()
+                .body
+        };
+        let stop = Stop::new();
+        let fine = TessSpec::new(mm(0.01), doc.resolution()).unwrap();
+        let coarse = TessSpec::new(mm(0.05), doc.resolution())
+            .unwrap()
+            .with_angle(0.35)
+            .unwrap();
+        for spec in [&fine, &coarse] {
+            let mut cache = DisplayCache::default();
+            for (width, drag) in [
+                (100., 0.),
+                (120., 0.),
+                (102.895, 0.),
+                (102.895, 1.),
+                (102.895, 2.),
+            ] {
+                let body = plate(width, drag);
+                let mut fresh = Budget::unlimited();
+                let expected = display_mesh(&body, spec, &mut fresh, &stop).unwrap();
+                for repeated in [false, true] {
+                    let mut budget = Budget::new(fresh.used());
+                    let actual =
+                        display_mesh_cached(&body, spec, &mut cache, &mut budget, &stop).unwrap();
+                    assert!(
+                        actual == expected,
+                        "width {width}, drag {drag}, repeated {repeated}"
+                    );
+                    assert_eq!(budget.used(), fresh.used());
+                    if repeated || drag > 0. {
+                        assert!(cache.reused_faces() >= 24);
+                    }
+                }
+            }
+            let body = plate(102.895, 2.);
+            let mut full = Budget::unlimited();
+            display_mesh(&body, spec, &mut full, &stop).unwrap();
+            for limit in [full.used() * 9 / 10, full.used() - 1] {
+                let mut fresh = Budget::new(limit);
+                let mut warm = Budget::new(limit);
+                let expected = display_mesh(&body, spec, &mut fresh, &stop).unwrap_err();
+                let err =
+                    display_mesh_cached(&body, spec, &mut cache, &mut warm, &stop).unwrap_err();
+                assert_eq!(err, expected);
+                assert_eq!(warm.used(), fresh.used());
+            }
+        }
     }
 }

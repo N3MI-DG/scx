@@ -155,7 +155,7 @@ fn mesh_all(
                   budget: &mut Budget| {
         for (face, work) in jobs {
             stop.check()?;
-            parts.face(mesh, points, face.id(), |mesh, points| {
+            parts.face(mesh, points, face.id(), budget, |mesh, points, budget| {
                 mesh_face(
                     mesh,
                     lines,
@@ -380,7 +380,15 @@ pub(crate) fn plan_run(
         &keep,
         uv,
         Lenient::No,
-        cache,
+        cache.and_then(|c| {
+            if stats.relaxed_faces.is_empty() {
+                Some((c, grids.most()))
+            } else {
+                // A relaxed face may have different effective rules even at the same spec.
+                *c = crate::DisplayCache::default();
+                None
+            }
+        }),
         &mut on,
         budget,
         stop,
@@ -533,7 +541,7 @@ fn plan_all(
     keep: &[bool],
     uv: Capture,
     lenient: Lenient,
-    mut cache: Option<&mut crate::DisplayCache>,
+    mut cache: Option<(&mut crate::DisplayCache, f64)>,
     on: &mut Wire,
     budget: &mut Budget,
     stop: &Stop,
@@ -546,8 +554,8 @@ fn plan_all(
                   budget: &mut Budget| {
         let mut first = cache.take();
         let wire = mesh.positions.len();
-        if let Some(c) = first.as_deref_mut() {
-            c.begin(body, spec, mesh, lines, parts);
+        if let Some((c, most)) = first.as_mut() {
+            c.begin(body, spec, *most, mesh, lines, parts);
         }
         let mut round = PlanStats::default();
         let mut ids = Vec::with_capacity(jobs.len());
@@ -573,7 +581,7 @@ fn plan_all(
                 mesh.face_of.truncate(t);
                 mesh.chord_bound.truncate(c);
             };
-            let mut made = parts.face(mesh, points, face.id(), |mesh, points| {
+            let mut made = parts.face(mesh, points, face.id(), budget, |mesh, points, budget| {
                 mesh_face(
                     mesh,
                     lines,
@@ -698,8 +706,8 @@ fn plan_all(
                 }
             }
         }
-        if let Some(c) = first {
-            c.finish(body, spec, wire, mesh, lines, points, parts);
+        if let Some((c, most)) = first {
+            c.finish(body, spec, most, wire, mesh, lines, points, parts);
         }
         Ok((ids, round))
     };

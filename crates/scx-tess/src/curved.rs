@@ -248,7 +248,7 @@ impl Rules {
     /// a cylinder's, sphere's or torus's tightest radius, a cone's smallest circle over `ys`
     /// (its normal turning `1 / (rho slant)` per mm there, an apex none). Spaces the lattice
     /// only; triangles are held to the edge length alone ([`Rules::bound`]).
-    fn spacing(&self, ys: [f64; 2]) -> Option<f64> {
+    pub(crate) fn spacing(&self, ys: [f64; 2]) -> Option<f64> {
         let cap = self.display_cap(ys);
         match (self.edge, cap) {
             (Some(e), Some(c)) => Some(e.min(c)),
@@ -1366,6 +1366,8 @@ struct Seed {
 /// One face's points, kept from face to face.
 #[derive(Default)]
 pub(crate) struct Points {
+    /// Size decisions of a structured cylinder, independent of the body extent.
+    pub(crate) spacing: Option<crate::sampled::Spacing>,
     /// One starting triangulation kept across faces, never its refinements.
     seed: Option<Box<Seed>>,
     /// Each point's `uv`.
@@ -1736,6 +1738,7 @@ impl Points {
     }
 
     fn clear(&mut self) {
+        self.spacing = None;
         self.uv.clear();
         self.at.clear();
         self.mesh.clear();
@@ -2025,9 +2028,19 @@ pub(crate) fn curved_face(
         lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
         hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
     }
-    let scale = scale(rules, lo, hi).ok_or_else(lost)?;
+    let chart = scale(rules, lo, hi).ok_or_else(lost)?;
 
-    lattice(rules, surface, lo, hi, scale, s);
+    lattice(rules, surface, lo, hi, chart, s);
+    // A structured cylinder already has its rows. Scale its chart by the
+    // longest accepted interval, not the body's continuously moving cap.
+    // Otherwise an unchanged rectangle can get a different Delaunay order.
+    let scale = if let Some(spacing) = s.spacing {
+        let rho = rho_max;
+        let ratio = (SIDE * spacing.longest() / (rules.ruled_step(rho) * rho)).max(1.0);
+        (chart.0, 1.0 / ratio)
+    } else {
+        chart
+    };
     // A cylinder strip is split in place. Other walls with no initial
     // rows take them if the boundary triangulation fails.
     let rows = |s: &mut Points| cylinder_rows(rules, surface, lo, hi, scale, s);
@@ -4603,9 +4616,10 @@ fn structured(
     surface: &Surface,
     lo: Point2,
     hi: Point2,
-    s: &Points,
+    s: &mut Points,
 ) -> Option<Vec<Point2>> {
     let q = quad(s, lo, hi)?;
+    let mut spacing = crate::sampled::Spacing::default();
     let limits = crate::sampled::Lines {
         chord: rules.chord,
         longest: rules.spacing([lo.y, hi.y]).unwrap_or(f64::INFINITY),
@@ -4631,6 +4645,10 @@ fn structured(
             }
             None => reads.divide(range, &limits),
         };
+        spacing.combine(reads.spacing);
+    }
+    if matches!(surface, Surface::Cylinder(_)) {
+        s.spacing = Some(spacing);
     }
     let [us, vs] = &mut lines;
     // perf: thinned only past the pin's grid cap (150 000 crossings), as the pin's division.
