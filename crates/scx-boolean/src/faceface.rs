@@ -5301,11 +5301,13 @@ fn stage(
     let more = vertex_dips(ops, &found.points, &out);
     out.dips.extend(more);
     // PF6068: a circle crossing a line in its own plane under the resolution, the lens a
-    // tangent point stands for.
-    let unites = found.pinch.is_some_and(crate::mouth::Pinch::unites);
-    let more =
-        crate::plane_lens::plane_lenses(ops, &mut found.points, &out.dips, unites, budget, stop)?;
-    out.dips.extend(more);
+    // tangent point stands for where the selection unites the two (a union): only there does
+    // a vertex of the result stand for it.
+    if found.pinch.is_some_and(crate::mouth::Pinch::unites) {
+        let more =
+            crate::plane_lens::plane_lenses(ops, &mut found.points, &out.dips, budget, stop)?;
+        out.dips.extend(more);
+    }
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
     out.feet.extend(found.ranged.iter().copied());

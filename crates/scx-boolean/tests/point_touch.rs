@@ -1124,16 +1124,18 @@ fn a_lens_past_the_capture_distance_is_removed_from_a_subtraction_and_an_interse
     }
 }
 
-/// [`rim_on_edge`]'s pair with the cylinder moved `d` towards the box (`d` < 0 away from it):
-/// its cap rim crosses the box's top edge line twice where `d` > 0, the cap lying on the top
-/// over the lens between them, `d` wide.
-fn rim_near_edge(d: f64) -> (Brep, Brep) {
+/// [`rim_on_edge`]'s pair with the cylinder moved `d` towards the box (`d` < 0 away from it)
+/// and `lift` up, its seam turned `seam` degrees from +x (90: at the rim's apex, nearest the
+/// box): its cap rim crosses the box's top edge line twice where `d` > 0, the cap lying on
+/// the top over the lens between them, `d` wide, where `lift` is 0.
+fn rim_near_edge(d: f64, lift: f64, seam: f64) -> (Brep, Brep) {
     let (bx, _) = rim_on_edge(0.0);
+    let (s, c) = fmath::sin_cos(seam.to_radians());
     let cyl = cylinder(
         &Frame::new(
-            Point3::new(10.0, 22.5 + d, 30.0),
+            Point3::new(10.0, 22.5 + d, 30.0 + lift),
             Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(c, s, 0.0),
         )
         .unwrap(),
         Length::from_mm(2.5),
@@ -1157,14 +1159,20 @@ fn rim_near_edge(d: f64) -> (Brep, Brep) {
 /// lens's depth, and the Full check found the cap on the top beside the vertex
 /// (`ShellsTouch`). Exactly tangent, or moved away, nothing is removed (a gap's record is
 /// PF4010's). Moved past the resolution (`1e-4`) the lens is a face contact and the union one
-/// solid, Full clean. The other operations lose nothing of zero volume: the box, and nothing.
+/// solid, Full clean. The same with the rim's seam vertex at the apex (t2's zzLC §1: the
+/// point read only the vertex there, and the lens was missed). Each removal is one collapse
+/// (`Removal::Collapsed`), named as such. The other operations lose nothing of zero volume:
+/// the box, the cylinder, and nothing, in either order.
 #[test]
 fn a_cylinder_whose_cap_rim_crosses_a_boxs_top_edge_under_the_resolution_unites_at_one_vertex() {
     let want = 500.0 + PI * 2.5 * 2.5 * 5.0;
-    for d in [0.0, -1e-9, -1e-6, 1e-12, 1e-9, 1e-7, 1e-6, 5e-6, 1e-4] {
-        let (bx, cyl) = rim_near_edge(d);
+    let cases = [0.0, -1e-9, -1e-6, 1e-12, 1e-9, 1e-7, 1e-6, 5e-6, 1e-4]
+        .into_iter()
+        .flat_map(|d| [(d, 0.0), (d, 90.0)]);
+    for (d, seam) in cases {
+        let (bx, cyl) = rim_near_edge(d, 0.0, seam);
         for (x, y, order) in [(&bx, &cyl, "box first"), (&cyl, &bx, "cylinder first")] {
-            let tag = format!("d {d:e} {order}");
+            let tag = format!("d {d:e} seam {seam} {order}");
             let done = boolean(
                 x,
                 y,
@@ -1200,7 +1208,20 @@ fn a_cylinder_whose_cap_rim_crosses_a_boxs_top_edge_under_the_resolution_unites_
             // size), so gone.
             if d > 0.0 {
                 assert!(crate::x::removed_named(&done) > 0, "{tag}");
+                assert!(
+                    done.report.warnings.iter().all(|w| w.kind
+                        == scx_brep::op::WarningKind::FeatureRemoved {
+                            how: scx_brep::op::Removal::Collapsed
+                        }),
+                    "{tag}: {:?}",
+                    done.report.warnings
+                );
                 assert_eq!(b.removed().len(), 1, "{tag}");
+                assert_eq!(
+                    b.removed()[0].how,
+                    scx_brep::op::Removal::Collapsed,
+                    "{tag}"
+                );
                 let h = 2.5 - d;
                 let lens = 2.5 * 2.5 * fmath::acos(h / 2.5) - h * (2.5 * 2.5 - h * h).sqrt();
                 assert!(b.removed()[0].area >= lens, "{tag}: {:?}", b.removed());
@@ -1209,17 +1230,110 @@ fn a_cylinder_whose_cap_rim_crosses_a_boxs_top_edge_under_the_resolution_unites_
                 assert!(b.removed().is_empty(), "{tag}");
             }
         }
-        for (op, faces, vol) in [
-            (BooleanOp::Subtract, 6, 500.0),
-            (BooleanOp::Intersect, 0, 0.0),
+        let tube = PI * 2.5 * 2.5 * 5.0;
+        for (x, y, op, faces, vol) in [
+            (&bx, &cyl, BooleanOp::Subtract, 6, 500.0),
+            (&cyl, &bx, BooleanOp::Subtract, 3, tube),
+            (&bx, &cyl, BooleanOp::Intersect, 0, 0.0),
+            (&cyl, &bx, BooleanOp::Intersect, 0, 0.0),
         ] {
-            let tag = format!("d {d:e} {op:?}");
-            let done = boolean(&bx, &cyl, op, &mut PlainCx::new().cx(&Document::default()))
+            let tag = format!("d {d:e} seam {seam} {op:?} {}", x.faces().len());
+            let done = boolean(x, y, op, &mut PlainCx::new().cx(&Document::default()))
                 .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
             assert_eq!(done.body.faces().len(), faces, "{tag}");
-            assert!((volume(&done.body) - vol).abs() <= 1e-12 * 500.0, "{tag}");
+            assert!((volume(&done.body) - vol).abs() <= 1e-12 * want, "{tag}");
             assert_eq!(crate::x::removed_named(&done), 0, "{tag}");
+            assert!(done.body.removed().is_empty(), "{tag}");
             full_clean(&done.body, &tag);
         }
+    }
+}
+
+/// PF6068's raised control (t2's zzLC §1): the cylinder of [`rim_near_edge`] over the box's
+/// top edge by `1e-6`, its rim's shadow crossing the edge line, but its cap raised `lift`
+/// over the top, every point of the cylinder above the box. The cap and the top share no
+/// patch (the gap between them is PF4010's), so the union removes nothing and names nothing,
+/// in either order.
+#[test]
+fn a_cylinder_raised_over_a_boxs_top_edge_under_the_resolution_removes_nothing() {
+    let want = 500.0 + PI * 2.5 * 2.5 * 5.0;
+    for lift in [1e-9, 5e-6] {
+        let (bx, cyl) = rim_near_edge(1e-6, lift, 0.0);
+        for (x, y, order) in [(&bx, &cyl, "box first"), (&cyl, &bx, "cylinder first")] {
+            let tag = format!("lift {lift:e} {order}");
+            let done = boolean(
+                x,
+                y,
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let v = volume(&done.body);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
+            assert_eq!(crate::x::removed_named(&done), 0, "{tag}");
+            assert!(
+                done.body.removed().is_empty(),
+                "{tag}: {:?}",
+                done.body.removed()
+            );
+        }
+    }
+}
+
+/// PF6068's capture limit (t2's zzLC §1): the block `[0, 10] x [0, 0.001] x [0, 2]` with a
+/// cylinder r 1 on its top, its rim crossing the top's edge line `1e-6` deep, the chord
+/// `2.8e-3` long. The block's vertices `0.001` apart cap the distance a merged point holds a
+/// place at `5e-4`, under the lens's reach from its point, so no vertex of the union can
+/// stand for the lens: the union is the typed refusal `TouchSpread`, in either order, not a
+/// body whose vertex holds less than the lens (main's, `ShellsTouch` beside it). The other
+/// operations keep no such vertex and build: the block, the cylinder, and nothing.
+#[test]
+fn a_lens_wider_than_the_capture_distance_is_refused_in_a_union_only() {
+    let doc = Document::default();
+    let at = |p: Point3| Frame::new(p, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let bx = block(
+        &at(Point3::new(0.0, 0.0, 0.0)),
+        [10.0, 0.001, 2.0].map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let cyl = cylinder(
+        &at(Point3::new(5.0, -1.0 + 1e-6, 2.0)),
+        Length::from_mm(1.0),
+        Length::from_mm(2.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    for (x, y, order) in [(&bx, &cyl, "block first"), (&cyl, &bx, "cylinder first")] {
+        let e = boolean(x, y, BooleanOp::Union, &mut PlainCx::new().cx(&doc));
+        assert!(
+            matches!(
+                e,
+                Err(scx_boolean::BooleanError::Unsupported(
+                    scx_boolean::BooleanUnsupported::TouchSpread { .. }
+                ))
+            ),
+            "{order}: {:?}",
+            e.map(|d| d.body.faces().len())
+        );
+    }
+    let tube = PI * 2.0;
+    for (x, y, op, vol) in [
+        (&bx, &cyl, BooleanOp::Subtract, 0.02),
+        (&cyl, &bx, BooleanOp::Subtract, tube),
+        (&bx, &cyl, BooleanOp::Intersect, 0.0),
+        (&cyl, &bx, BooleanOp::Intersect, 0.0),
+    ] {
+        let tag = format!("{op:?} {}", x.faces().len());
+        let done = boolean(x, y, op, &mut PlainCx::new().cx(&doc))
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+        assert!((volume(&done.body) - vol).abs() <= 1e-12 * tube, "{tag}");
+        assert_eq!(crate::x::removed_named(&done), 0, "{tag}");
+        full_clean(&done.body, &tag);
     }
 }
