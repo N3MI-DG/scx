@@ -36,7 +36,9 @@
 // so the bottom face lies wholly inside the sphere. sphere_box_corner's box (w x w, top 15,
 // 2 below the junction) is w = d, rise 5, sink 2 here (the `edges_*` test points).
 //
-// `edges` (with `blend` round) picks what the one blend rounds, radius `fillet`:
+// `blend` is what the one blend does to the picked edges: `round` (the default; radius `fillet`) or
+// `chamfer` (Brett 12-20; equal distances `fillet`), or `none`: the union alone.
+// `edges` picks what the one blend takes:
 //   junction  the junction loop (the default);
 //   vertical  the box's 4 upright edges (they end on the sphere);
 //   both      the two together: where an upright edge meets the sphere, one convex round meets
@@ -48,7 +50,7 @@
 // `fillet_top` (PF5895) rounds the box's four top edges, radius `top_fillet`, on the box alone
 // before the union: the junction loop then meets the box's sides as before, and with the top
 // rounds dipping below the sphere (`top_fillet` > `rise`) it crosses their cylinders too. It is a
-// separate step from `edges` = all, which rounds the top edges in the same blend as the rest, so
+// separate step from `edges` = all, which blends the top edges in the same blend as the rest, so
 // the two are not taken together: with both on the case refuses (a script error naming them).
 
 describe("sphere_box", "Box standing out of a sphere's top, united; the junction loop, the box's upright edges, both, or every edge rounded in one blend; the sphere's seam crossing the loop at chosen places");
@@ -59,7 +61,7 @@ let rise   = param("rise", 3.0, #{ min: 0.2, max: 10.0, unit: "mm" });
 let sink   = param("sink", 1.0, #{ min: 0.2, max: 5.0, unit: "mm" });
 let angle  = param("angle", 0.0, #{ min: 0.0, max: 359.0, unit: "deg" });
 let poles  = choice("poles", "vertical", ["vertical", "horizontal"]);
-let blend  = choice("blend", "round", ["none", "round"]);
+let blend  = choice("blend", "round", ["none", "round", "chamfer"]);
 let edges  = choice("edges", "junction", ["junction", "vertical", "both", "all"]);
 let fillet = param("fillet", 1.0, #{ min: 0.1, max: 4.0, unit: "mm" });
 let fillet_top = choice("fillet_top", "off", ["off", "on"]);
@@ -73,7 +75,7 @@ if hd > 0.95 * R {
     throw `the box's half-diagonal ${hd} reaches past 0.95 of the sphere's radius`;
 }
 // The top edges rounded twice: before the union and again in the blend.
-if fillet_top == "on" && blend == "round" && edges == "all" {
+if fillet_top == "on" && blend != "none" && edges == "all" {
     throw `fillet_top rounds the box's top edges before the union and edges "all" rounds them in the blend: choose one`;
 }
 
@@ -107,7 +109,7 @@ let body = union(s, b);
 expect(body, #{ check: "clean" });
 show(body);
 
-if blend == "round" {
+if blend != "none" {
     // the box's side planes, each a point on it and its outward normal, going round
     let sides = [
         [[0.5 * w * c, 0.5 * w * sn, 0.0], [c, sn, 0.0]],
@@ -130,7 +132,7 @@ if blend == "round" {
     } else {
         [between(s, b)] + upright + [in_plane(body, [0.0, 0.0, top], [0.0, 0.0, 1.0])]
     };
-    let out = round(body, picks, fillet);
+    let out = if blend == "chamfer" { chamfer(body, picks, fillet) } else { round(body, picks, fillet) };
     expect(out, #{ check: "clean" });
     show(out);
 }
