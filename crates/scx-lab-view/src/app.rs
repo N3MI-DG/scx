@@ -92,6 +92,9 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     remote: Remote,
     case: usize,
+    /// The case the address names that this viewer does not have (someone else's local copy):
+    /// said so, and no case is shown or built until one is picked (PF5962).
+    missing: Option<String>,
     params: Vec<Param>,
     about: String,
     point: Point,
@@ -205,6 +208,7 @@ impl App {
                 repaint: cc.egui_ctx.clone(),
             },
             case: 0,
+            missing: None,
             params: Vec::new(),
             about: String::new(),
             point: Point::new(),
@@ -241,27 +245,32 @@ impl App {
             gpu,
         };
         let (case, point, mode) = crate::link::read();
-        app.choose(
-            case.as_deref()
-                .and_then(|n| app.list.iter().position(|(c, _)| **c == *n))
-                .unwrap_or(0),
-        );
-        for (k, v) in point {
-            if let Some(p) = app.params.iter().find(|p| p.name == k) {
-                let v = match p.range {
-                    Range::Number { .. } => v.parse().ok().map(Value::Num),
-                    Range::Choice(_) => Some(Value::Text(v)),
-                };
-                if let Some(v) = v.filter(|v| p.admits(v)) {
-                    app.point.insert(k, v);
+        let opens = crate::link::opens(&app.list, case.as_deref());
+        app.choose(match opens {
+            crate::link::Opens::Case(i) => i,
+            _ => 0,
+        });
+        app.sched.on(Event::Pin(app.beside));
+        if let crate::link::Opens::Missing(name) = opens {
+            // never quietly the built-in case: the address stays as it is, nothing is built
+            app.missing = Some(name);
+        } else {
+            for (k, v) in point {
+                if let Some(p) = app.params.iter().find(|p| p.name == k) {
+                    let v = match p.range {
+                        Range::Number { .. } => v.parse().ok().map(Value::Num),
+                        Range::Choice(_) => Some(Value::Text(v)),
+                    };
+                    if let Some(v) = v.filter(|v| p.admits(v)) {
+                        app.point.insert(k, v);
+                    }
                 }
             }
+            if let Some(m) = mode.as_deref().and_then(Mode::named) {
+                app.mode = m;
+            }
+            app.edit(false);
         }
-        if let Some(m) = mode.as_deref().and_then(Mode::named) {
-            app.mode = m;
-        }
-        app.sched.on(Event::Pin(app.beside));
-        app.edit(false);
         // the default server (the lab's own, on the tailnet) is connected to at start: its
         // cases replace the built-in ones once they come; unreachable, the built-in ones stay
         #[cfg(not(target_arch = "wasm32"))]
@@ -274,6 +283,7 @@ impl App {
     /// Picks the case at `i`: its parameters at their defaults.
     fn choose(&mut self, i: usize) {
         self.case = i;
+        self.missing = None;
         self.fit = true;
         self.running = None;
         if let Some((name, source)) = self.list.get(i) {
@@ -360,10 +370,55 @@ impl App {
                 self.params = c.params;
                 self.about = c.about;
                 self.point = point;
+                self.keep_edit(&text);
                 let offered = self.list.get(self.case).map(|c| c.1.clone());
                 self.running = (offered.as_deref() != Some(&*text)).then_some(text);
                 self.edit(false);
             }
+        }
+    }
+
+    /// The edit `text` of the case shown, which loads, is kept (row PF5962): the first edit of
+    /// a published case makes a copy `NAME_2` (`NAME_3`, ...) that the editor, the view and the
+    /// address show from then on, never changing the case itself; the edits of a copy (or of any
+    /// case of the user's) are stored under its name. A store that cannot be written is said in
+    /// the pane; the case still runs.
+    fn keep_edit(&mut self, text: &str) {
+        let comparable = &self.comparable;
+        let published = |n: &str| {
+            crate::CASES.iter().any(|c| c.0 == n) || comparable.iter().any(|c| *c.0 == *n)
+        };
+        let made = crate::copy::first_edit(
+            &mut self.list,
+            &mut self.test_points_text,
+            self.case,
+            text,
+            published,
+        );
+        let name = match &made {
+            Some(m) => m.name.clone(),
+            None => self.name(),
+        };
+        if made.is_none() && published(&name) {
+            return;
+        }
+        let mut stored = crate::store::save(&name, "rhai", text);
+        if let Some(m) = &made {
+            self.case = m.index;
+            self.editor.name = name.to_string();
+            self.test_points = Points::load(m.points.as_deref());
+            if let (Ok(_), Some(p)) = (&stored, &m.points) {
+                stored = crate::store::save(&name, "points", p);
+            }
+            self.editor.note = Some(match &stored {
+                Ok(at) => (
+                    format!("an edit of a built-in case is a copy: {name}, in {at}"),
+                    false,
+                ),
+                Err(e) => (format!("{name} is a copy, not stored: {e}"), true),
+            });
+        } else if let Err(e) = stored {
+            self.editor.note = Some((format!("{name} not stored: {e}"), true));
         }
     }
 
@@ -616,6 +671,9 @@ impl App {
 
     /// The view changed: both views redrawn and the address updated.
     fn legend_changed(&mut self) {
+        if self.missing.is_some() {
+            return;
+        }
         self.upload();
         crate::link::write(
             self.list.get(self.case).map_or("", |c| &*c.0),
@@ -764,13 +822,20 @@ impl App {
     /// where the new list has one of its name.
     #[cfg(not(target_arch = "wasm32"))]
     fn offer(&mut self, list: Vec<crate::Offered>, points: crate::PointsText) {
-        let name = self.list.get(self.case).map(|c| c.0.clone());
+        // a case the address named and the viewer lacked may be the new list's
+        let name = self
+            .missing
+            .as_deref()
+            .map(Arc::<str>::from)
+            .or_else(|| self.list.get(self.case).map(|c| c.0.clone()));
+        let was_missing = self.missing.is_some();
         self.list = list;
         self.test_points_text = points;
-        let i = name
-            .and_then(|n| self.list.iter().position(|(c, _)| *c == n))
-            .unwrap_or(0);
-        self.choose(i);
+        let found = name.and_then(|n| self.list.iter().position(|(c, _)| *c == n));
+        if found.is_none() && was_missing {
+            return;
+        }
+        self.choose(found.unwrap_or(0));
         self.edit(false);
     }
 
@@ -857,9 +922,14 @@ impl App {
                     }
                 }
             });
-        if let Some(i) = choose.filter(|i| *i != self.case) {
+        if let Some(i) = choose.filter(|i| *i != self.case || self.missing.is_some()) {
             self.choose(i);
             self.edit(false);
+        }
+        if let Some(name) = &self.missing {
+            ui.colored_label(Color32::LIGHT_RED, crate::link::missing_text(name));
+            ui.label(RichText::new("pick a case above").small());
+            return;
         }
         ui.label(RichText::new(&self.about).small());
         ui.checkbox(&mut self.editor.open, "script editor")
@@ -1479,6 +1549,16 @@ impl App {
     }
 
     fn view(&mut self, ui: &mut egui::Ui) {
+        if let Some(name) = &self.missing {
+            ui.centered_and_justified(|ui| {
+                ui.label(
+                    RichText::new(crate::link::missing_text(name))
+                        .size(22.0)
+                        .color(Color32::LIGHT_RED),
+                );
+            });
+            return;
+        }
         let (whole, response) =
             ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         // side by side: scx on the left, the pin on the right, one camera for both
@@ -2044,7 +2124,7 @@ impl eframe::App for App {
             .default_size(280.0)
             .min_size(260.0)
             .show(ui, |ui| self.left(ui));
-        if self.editor.open {
+        if self.editor.open && self.missing.is_none() {
             let edited = self.running.is_some();
             let mut act = None;
             egui::Panel::left("script")

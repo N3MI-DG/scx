@@ -12,6 +12,7 @@
 pub mod app;
 pub mod camera;
 pub mod clock;
+pub mod copy;
 pub mod display;
 pub mod editor;
 pub mod job;
@@ -23,6 +24,7 @@ pub mod scene;
 pub mod sched;
 pub mod server;
 pub mod source;
+pub mod store;
 pub mod wire;
 
 include!(concat!(env!("OUT_DIR"), "/cases.rs"));
@@ -47,7 +49,15 @@ pub fn offered() -> Vec<Offered> {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        cases().iter().map(|&(n, s)| (n.into(), s.into())).collect()
+        // the page's own copies (PF5962) go beside the case each was made from
+        let mut all: Vec<Offered> = CASES.iter().map(|&(n, s)| (n.into(), s.into())).collect();
+        for (name, source) in store::browser_files("rhai") {
+            if all.iter().all(|c| *c.0 != *name) {
+                let at = copy::insert_position(&all, &name);
+                all.insert(at, (name.into(), source.into()));
+            }
+        }
+        all
     }
 }
 
@@ -58,13 +68,15 @@ pub type PointsText = std::collections::BTreeMap<String, std::sync::Arc<str>>;
 /// The bundled test points, with a cases folder's natively (as [`cases`]).
 #[must_use]
 pub fn bundled_points() -> PointsText {
-    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut out: PointsText = POINTS
         .iter()
         .map(|&(n, t)| (n.to_string(), t.into()))
         .collect();
     #[cfg(not(target_arch = "wasm32"))]
-    for (name, text) in folder_files("points") {
+    let own = folder_files("points");
+    #[cfg(target_arch = "wasm32")]
+    let own = store::browser_files("points");
+    for (name, text) in own {
         out.insert(name, text.into());
     }
     out
