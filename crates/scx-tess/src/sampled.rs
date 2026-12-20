@@ -144,9 +144,44 @@ pub fn display_mesh(
         Capture::default(),
         Quality::Sampled,
         Proofs::Prove,
+        None,
         budget,
         stop,
     )?;
+    Ok((DisplayMesh { mesh }, stats))
+}
+
+/// As [`display_mesh`], with an optional previous display in `cache`.
+/// Reuses first-round parts only when the surface, orientation, trimming
+/// geometry, edge samples and specification still agree. The wireframe,
+/// meeting checks and any repairs run on the new body. Work for faces
+/// that need no triangulation is not charged a second time. The cache
+/// is replaced only on success.
+///
+/// # Errors
+///
+/// As [`display_mesh`].
+pub fn display_mesh_cached(
+    body: &Brep,
+    spec: &TessSpec,
+    cache: &mut crate::DisplayCache,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(DisplayMesh, PlanStats), TessError> {
+    let mut next = cache.clone();
+    let (mesh, stats, _) = plan_run(
+        body,
+        spec,
+        &[],
+        &[],
+        Capture::default(),
+        Quality::Sampled,
+        Proofs::Prove,
+        Some(&mut next),
+        budget,
+        stop,
+    )?;
+    *cache = next;
     Ok((DisplayMesh { mesh }, stats))
 }
 

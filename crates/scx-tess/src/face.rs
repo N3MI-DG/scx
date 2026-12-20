@@ -267,6 +267,7 @@ pub(crate) fn plan_with(
         Capture::default(),
         Quality::Proved,
         Proofs::Prove,
+        None,
         budget,
         stop,
     )?;
@@ -307,6 +308,7 @@ pub(crate) fn plan_run(
     uv: Capture,
     quality: Quality,
     proofs: Proofs,
+    cache: Option<&mut crate::DisplayCache>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
@@ -378,6 +380,7 @@ pub(crate) fn plan_run(
         &keep,
         uv,
         Lenient::No,
+        cache,
         &mut on,
         budget,
         stop,
@@ -439,6 +442,7 @@ pub(crate) fn plan_run(
                 &keep,
                 uv,
                 Lenient::No,
+                None,
                 &mut on,
                 budget,
                 stop,
@@ -484,6 +488,7 @@ pub(crate) fn plan_run(
             &keep,
             uv,
             Lenient::Yes,
+            None,
             &mut on,
             budget,
             stop,
@@ -528,6 +533,7 @@ fn plan_all(
     keep: &[bool],
     uv: Capture,
     lenient: Lenient,
+    mut cache: Option<&mut crate::DisplayCache>,
     on: &mut Wire,
     budget: &mut Budget,
     stop: &Stop,
@@ -538,6 +544,11 @@ fn plan_all(
                   points: &mut Points,
                   parts: &mut Parts,
                   budget: &mut Budget| {
+        let mut first = cache.take();
+        let wire = mesh.positions.len();
+        if let Some(c) = first.as_deref_mut() {
+            c.begin(body, spec, mesh, lines, parts);
+        }
         let mut round = PlanStats::default();
         let mut ids = Vec::with_capacity(jobs.len());
         for (face, work) in jobs {
@@ -686,6 +697,9 @@ fn plan_all(
                     });
                 }
             }
+        }
+        if let Some(c) = first {
+            c.finish(body, spec, wire, mesh, lines, points, parts);
         }
         Ok((ids, round))
     };

@@ -9,6 +9,9 @@
 //! none of whose edges was cut meshes again to the same triangles, renumbered, and its part is
 //! put back as it was made instead (PF4162).
 
+mod display;
+pub use display::DisplayCache;
+
 use scx_brep::{Brep, FaceId};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -74,7 +77,7 @@ impl At {
 
 /// What a face's meshing left beside its span of the mesh: the lists the round empties before
 /// its edges are cut (`splits`, `stations`), and the face's own notes the closure reads.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Notes {
     splits: Vec<Split>,
     stations: Vec<Split>,
@@ -104,7 +107,7 @@ impl Notes {
 }
 
 /// A face's part of this round: its spans, read once the round is over ([`Parts::keep`]).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Made {
     face: FaceId,
     at: At,
@@ -113,7 +116,7 @@ struct Made {
 }
 
 /// A face's part of the last round, renumbered onto this round's wireframe.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Part {
     /// Its first own point: an index from it on is one of `positions`, one below it the
     /// wireframe's.
