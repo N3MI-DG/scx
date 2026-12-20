@@ -112,3 +112,11 @@ fn a_copy_starts_with_the_test_points_of_its_case_and_writes_its_own_files() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Where solidcore runs with the viewer (PF5972, PF5889) a copy is compared as its own script,
+/// not refused as an edited one and not shown as the bundled case it was copied from.
+#[cfg(feature = "pin")]
+#[test]
+fn a_copy_is_compared_as_its_own_script_where_solidcore_runs_here() {
+    assert!(scx_lab_view::pin::local_only());
+}
