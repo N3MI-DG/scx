@@ -6,8 +6,9 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use scx_num::budget::{Budget, Stop};
 mod work;
-pub use work::{BatchError, SampleWork};
+pub use work::{BatchError, SampleWork, charge};
 mod builder;
 pub use builder::GraphBuilder;
 mod codec;
@@ -34,6 +35,12 @@ pub enum Error {
     Limit,
     /// Missing external asset or revision.
     Missing,
+    /// Caller requested cancellation.
+    Cancelled,
+    /// The kernel detected an internal defect.
+    Defect,
+    /// Geometry cannot satisfy the requested operation.
+    Refused,
 }
 
 /// Numeric meaning of field samples. Range bounds are a separate capability.
@@ -91,6 +98,21 @@ pub trait Field {
     }
     /// Enclose all field values in the closed box or signal uncertainty.
     fn bounds(&self, _b: Aabb) -> Result<Interval, Error> {
+        Err(Error::Unsupported)
+    }
+    /// Metered sample. Providers must explicitly support shared accounting.
+    fn sample_with(&self, _p: Vec3, _budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+        stop.check().map_err(|_| Error::Cancelled)?;
+        Err(Error::Unsupported)
+    }
+    /// Metered gradient. Providers must explicitly support shared accounting.
+    fn gradient_with(&self, _p: Vec3, _budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
+        stop.check().map_err(|_| Error::Cancelled)?;
+        Err(Error::Unsupported)
+    }
+    /// Metered bounds. Providers must explicitly support shared accounting.
+    fn bounds_with(&self, _b: Aabb, _budget: &mut Budget, stop: &Stop) -> Result<Interval, Error> {
+        stop.check().map_err(|_| Error::Cancelled)?;
         Err(Error::Unsupported)
     }
     /// Samples in input order. Any error aborts the batch.
@@ -155,11 +177,14 @@ pub enum Node {
     Intersection(Id, Id),
     /// Maximum of first field and negative second field.
     Difference(Id, Id),
-    /// Local-to-parent transform. Query by applying the inverse transform.
+    /// Field at a parent point `p` is `child(Rᵀ(p − t))`. The stored coefficients
+    /// define this pullback, including any rounding in the rotation. Only an
+    /// exactly orthogonal matrix makes its transpose an exact inverse.
     Rigid {
         /// Earlier node.
         child: Id,
-        /// Proper rotation with rows in parent coordinates.
+        /// Row-major R. Its columns are the local axes in parent coordinates,
+        /// checked with [`scx_num::frame::AXIS_TOLERANCE`].
         rotation: [Vec3; 3],
         /// Parent-space displacement in mm.
         translation: Vec3,
@@ -188,19 +213,12 @@ fn check(ok: bool) -> Result<(), Error> {
 fn finite(v: Vec3) -> bool {
     v.into_iter().all(f64::is_finite)
 }
-fn rotation_ok([a, b, c]: [Vec3; 3]) -> bool {
-    let dot = |[x, y, z]: Vec3, [u, v, w]: Vec3| x * u + y * v + z * w;
-    let [x, y, z] = a;
-    let [u, v, w] = b;
-    let cross = [y * w - z * v, z * u - x * w, x * v - y * u];
-    let tol = 1e-12;
-    [a, b, c]
-        .into_iter()
-        .all(|row| (dot(row, row) - 1.).abs() <= tol)
-        && dot(a, b).abs() <= tol
-        && dot(a, c).abs() <= tol
-        && dot(b, c).abs() <= tol
-        && dot(cross, c) > 0.
+fn rotation_ok([[a, b, c], [d, e, f], [g, h, i]]: [Vec3; 3]) -> bool {
+    use scx_num::{affine_fit::proper_axes, frame::AXIS_TOLERANCE, vector3d::Vec3 as Axis};
+    proper_axes(
+        [Axis::new(a, d, g), Axis::new(b, e, h), Axis::new(c, f, i)],
+        AXIS_TOLERANCE,
+    )
 }
 
 fn validate_node(node: &Node, i: usize) -> Result<(), Error> {
@@ -288,6 +306,28 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn rigid_rejects_scale_and_shear_beyond_kernel_axis_tolerance() {
+        for rotation in [
+            [[1. + 4e-13, 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            [[1., 4e-13, 0.], [0., 1., 0.], [0., 0., 1.]],
+        ] {
+            let g = Graph {
+                root: 1,
+                nodes: vec![
+                    Node::X,
+                    Node::Rigid {
+                        child: 0,
+                        rotation,
+                        translation: [0.; 3],
+                    },
+                ],
+            };
+            assert_eq!(g.validate(), Err(Error::Invalid));
+            assert_eq!(g.to_bytes(), Err(Error::Invalid));
+        }
+    }
+
     #[test]
     fn invalid_definitions_are_rejected() {
         let sphere = Node::Sphere {

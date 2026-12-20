@@ -11,6 +11,9 @@ fn status(error: Error) -> u32 {
         Error::Unknown => 3,
         Error::Limit => 4,
         Error::Missing => 5,
+        Error::Cancelled => 6,
+        Error::Defect => 7,
+        Error::Refused => 8,
     }
 }
 

@@ -1,6 +1,6 @@
 // Written for solidcorex.
 //! Caller-controlled admission for scalar and packed field samples.
-use super::{Evaluator, MAX_BATCH};
+use super::{Evaluator, MAX_BATCH, Scratch};
 use scx_field::{BatchError, Error, SampleWork};
 use scx_num::{
     budget::{Budget, Stop},
@@ -9,7 +9,7 @@ use scx_num::{
 
 impl Evaluator<'_> {
     /// Cost of one point on the compiled tape. External searches have
-    /// data-dependent cost and cannot yet share the caller's budget.
+    /// data-dependent cost and require incremental admission.
     pub fn sample_work(&self) -> Result<SampleWork, Error> {
         if !self.packed {
             return Err(Error::Unsupported);
@@ -17,7 +17,8 @@ impl Evaluator<'_> {
         SampleWork::new(u32::try_from(self.tape.len()).map_err(|_| Error::Limit)?)
     }
 
-    /// Evaluate a self-contained plan in binary64. Reserve all points once
+    /// Evaluate in binary64. Provider plans charge one point and its searches
+    /// at a time in input order. Self-contained plans reserve all points once
     /// before sampling, poll inside the tape and discard interrupted results.
     /// A one-point slice uses the scalar path. See [`SampleWork::admit`].
     pub fn batch_with_budget(
@@ -28,6 +29,26 @@ impl Evaluator<'_> {
     ) -> Result<Vec<f64>, BatchError> {
         if points.len() > MAX_BATCH {
             return Err(BatchError::Field(Error::Limit));
+        }
+        if !self.packed {
+            stop.check().map_err(BatchError::Cancelled)?;
+            let mut scratch = Scratch::default();
+            let mut values = Vec::new();
+            for p in points {
+                let value = self
+                    .metered([p.x, p.y, p.z], false, &mut scratch, budget, stop)
+                    .map_err(|e| match e {
+                        Error::Cancelled => BatchError::Cancelled(scx_num::budget::Stopped),
+                        Error::Limit if budget.used() > budget.limit() => {
+                            BatchError::Exhausted(scx_num::budget::Exhausted {
+                                limit: budget.limit(),
+                            })
+                        }
+                        _ => BatchError::Field(e),
+                    })?;
+                values.push(value.v);
+            }
+            return Ok(values);
         }
         self.sample_work()
             .map_err(BatchError::Field)?
@@ -103,6 +124,67 @@ mod tests {
             None,
         )?;
         assert_eq!(external.sample_work(), Err(Error::Unsupported));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+    use scx_field::{Aabb, Field, Graph, Interval, Node, Provider, Vec3};
+
+    struct Interrupt(Error);
+    impl Provider for Interrupt {
+        fn resolve(&self, _: u64, _: u64) -> Result<&dyn Field, Error> {
+            Ok(self)
+        }
+    }
+    impl Field for Interrupt {
+        fn sample(&self, _: Vec3) -> Result<f64, Error> {
+            Err(Error::Defect)
+        }
+        fn sample_with(&self, _: Vec3, _: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+            stop.set();
+            Err(self.0)
+        }
+        fn bounds_with(&self, _: Aabb, _: &mut Budget, stop: &Stop) -> Result<Interval, Error> {
+            stop.set();
+            Err(self.0)
+        }
+    }
+
+    #[test]
+    fn provider_stop_overrides_uncertainty_and_preserves_defect() -> Result<(), Error> {
+        let g = Graph {
+            nodes: vec![Node::External { id: 1, revision: 1 }],
+            root: 0,
+        };
+        for cause in [Error::Unknown, Error::Unsupported, Error::Defect] {
+            let provider = Interrupt(cause);
+            let e = Evaluator::new(&g, Some(&provider))?;
+            let mut budget = Budget::new(2);
+            let cell = Aabb {
+                min: [0.; 3],
+                max: [1.; 3],
+            };
+            let (batch, point) = if cause == Error::Defect {
+                (BatchError::Field(cause), cause)
+            } else {
+                (
+                    BatchError::Cancelled(scx_num::budget::Stopped),
+                    Error::Cancelled,
+                )
+            };
+            assert_eq!(
+                e.batch_with_budget(&[Point3::new(0., 0., 0.)], &mut budget, &Stop::new()),
+                Err(batch)
+            );
+            assert_eq!(
+                e.candidate_cells_with_budget(&[cell], 0., &mut budget, &Stop::new()),
+                Err(point)
+            );
+            assert_eq!(budget.used(), 2);
+        }
         Ok(())
     }
 }

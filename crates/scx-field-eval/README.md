@@ -15,9 +15,19 @@ budget charges through the first point that would exceed the limit and
 returns `BatchError::Exhausted` without starting the job. A pre-set stop
 returns `BatchError::Cancelled` without charge. After admission the charge
 stands even on cancellation or numerical failure. No partial answer escapes.
-Plans with external providers return `Unsupported` until their searches can
-share this budget. The [WGSL preview](../scx-field-gpu/README.md) uses the
+For provider plans the search cost depends on the geometry. These plans
+reserve one point at a time in input order, charging the same counter for
+each native search. Providers without metered support return `Unsupported`.
+`sample_work` returns a static cost only for self-contained plans. The [WGSL preview](../scx-field-gpu/README.md) uses the
 same logical units with f32 arithmetic.
+
+For single queries, `value_at` and `gradient_at` take an SCX `Point3`,
+a shared budget and a stop flag. `Answer::Undecided` preserves numerical
+uncertainty. `QueryError` identifies the source node when known and exposes
+the underlying error and kernel kind. Gradients use SCX `Vec3`. A general
+expression can have a dimensionless value, so its scalar result remains f64.
+`candidate_cells_with_budget`, `volume_enclosure_with_budget` and
+`interference_with_budget` forward the same controls into field bounds.
 
 `batch_cancellable` accepts up to 1,048,576 points, preserves input order,
 and discards partial results on cancellation. Primitive, Boolean and scalar expression graphs process eight

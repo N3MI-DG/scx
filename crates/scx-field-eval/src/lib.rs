@@ -8,20 +8,25 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod budgeted;
+mod query;
+pub use query::{Answer, QueryError};
 #[cfg(test)]
 mod conformance;
+mod enclosure;
 mod interference;
 mod lanes;
-pub use interference::{Interference, interference};
+pub use interference::{Interference, interference, interference_with_budget};
 mod measure;
-pub use measure::{VolumeReport, volume_enclosure};
+pub use measure::{VolumeReport, volume_enclosure, volume_enclosure_with_budget};
 mod scalar;
 mod study;
 pub use study::Study;
 type Slots = BTreeMap<(Id, usize), usize>;
 use scalar::Scalar;
 use scx_field::{Aabb, BoxField, Error, Field, Graph, Id, Interval, Node, Provider, Sphere, Vec3};
+use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
+type Meter<'a> = Option<(&'a mut Budget, &'a Stop)>;
 use std::collections::BTreeMap;
 
 const MAX_OPS: usize = 131_072;
@@ -45,6 +50,7 @@ enum Instruction {
 }
 
 struct Frame {
+    node: Id,
     parent: usize,
     rotation: Matrix,
     translation: Vec3,
@@ -53,7 +59,7 @@ struct Frame {
 /// A reusable plan. The provider is queried by revision at evaluation time.
 pub struct Evaluator<'a> {
     packed: bool,
-    tape: Vec<(usize, Instruction)>,
+    tape: Vec<(usize, Instruction, Id)>,
     frames: Vec<Frame>,
     provider: Option<&'a dyn Provider>,
 }
@@ -103,6 +109,7 @@ impl<'a> Evaluator<'a> {
                             translation,
                         } => {
                             frames.push(Frame {
+                                node: id,
                                 parent: f,
                                 rotation,
                                 translation,
@@ -158,13 +165,13 @@ impl<'a> Evaluator<'a> {
                 ),
             };
             slots.insert((id, frame), tape.len());
-            tape.push((frame, instruction));
+            tape.push((frame, instruction, id));
         }
         Ok((
             Self {
                 packed: !tape
                     .iter()
-                    .any(|(_, op)| matches!(op, Instruction::External(..))),
+                    .any(|(_, op, _)| matches!(op, Instruction::External(..))),
                 tape,
                 frames,
                 provider,
@@ -190,17 +197,23 @@ impl<'a> Evaluator<'a> {
         gradients: bool,
         scratch: &mut Scratch,
         cancel: &dyn Fn() -> bool,
+        mut meter: Meter,
     ) -> Result<Value, Error> {
+        scratch.node = None;
         if !finite(point) {
             return Err(Error::Invalid);
+        }
+        if let Some((budget, stop)) = &mut meter {
+            scx_field::charge(budget, stop, self.tape.len() as u64)?;
         }
         scratch.points.clear();
         scratch.values.clear();
         scratch.points.push(point);
         for (i, f) in self.frames.iter().enumerate() {
-            if i % 256 == 0 && cancel() {
-                return Err(Error::Limit);
+            if i % 32 == 0 && cancel() {
+                return Err(Error::Cancelled);
             }
+            scratch.node = Some(f.node);
             let p = at(&scratch.points, f.parent)?;
             let [x, y, z] = p;
             let [a, b, c] = f.translation;
@@ -211,10 +224,11 @@ impl<'a> Evaluator<'a> {
             }
             scratch.points.push(q);
         }
-        for (i, (frame, ins)) in self.tape.iter().enumerate() {
-            if i % 256 == 0 && cancel() {
-                return Err(Error::Limit);
+        for (i, (frame, ins, id)) in self.tape.iter().enumerate() {
+            if i % 32 == 0 && cancel() {
+                return Err(Error::Cancelled);
             }
+            scratch.node = Some(*id);
             let result = match *ins {
                 Instruction::Scalar(op, i, j) => op.eval(
                     at(&scratch.points, *frame)?,
@@ -234,11 +248,21 @@ impl<'a> Evaluator<'a> {
                 _ => {
                     let p = at(&scratch.points, *frame)?;
                     let field = self.leaf(ins)?;
-                    let v = field.sample(p)?;
+                    let mut external = meter
+                        .as_mut()
+                        .filter(|_| matches!(ins, Instruction::External(..)));
+                    let v = match &mut external {
+                        Some((budget, stop)) => field.sample_with(p, budget, stop)?,
+                        None => field.sample(p)?,
+                    };
                     let grad = if gradients {
                         // A Boolean can ignore an unavailable derivative on its
                         // inactive branch. Hard failures abort before selection.
-                        match field.gradient(p) {
+                        let derivative = match external {
+                            Some((budget, stop)) => field.gradient_with(p, budget, stop),
+                            None => field.gradient(p),
+                        };
+                        match derivative {
                             g @ (Ok(_) | Err(Error::Unknown | Error::Unsupported)) => g,
                             Err(e) => return Err(e),
                         }
@@ -257,7 +281,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Preserve input order, reuse scratch, and discard partial results on
-    /// cancellation. Both cancellation and exhausted budgets return Limit.
+    /// cancellation. Cancellation returns `Error::Cancelled`.
     pub fn batch_cancellable(
         &self,
         ps: &[Vec3],
@@ -266,23 +290,47 @@ impl<'a> Evaluator<'a> {
         if ps.len() > MAX_BATCH {
             return Err(Error::Limit);
         }
-        self.ordered_batch(ps, |p| p, &cancel)
+        let values = self.ordered_batch(ps, |p| p, &cancel)?;
+        if cancel() {
+            return Err(Error::Cancelled);
+        }
+        Ok(values)
     }
 
     /// Indices of closed cells that might contain the specified level.
     /// Retain unknown or unsupported regions. Missing revisions, invalid
     /// data and resource exhaustion invalidate the entire result.
     pub fn candidate_cells(&self, cells: &[Aabb], level: f64) -> Result<Vec<usize>, Error> {
+        self.prune(cells, level, None)
+    }
+
+    /// Filter cells using the same budget for traversal, bounds and providers.
+    pub fn candidate_cells_with_budget(
+        &self,
+        cells: &[Aabb],
+        level: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<usize>, Error> {
+        completed(self.prune(cells, level, Some((budget, stop))), stop)
+    }
+
+    fn prune(&self, cells: &[Aabb], level: f64, mut meter: Meter) -> Result<Vec<usize>, Error> {
         if !level.is_finite() {
             return Err(Error::Invalid);
         }
         if cells.len() > MAX_BATCH {
             return Err(Error::Limit);
         }
-        // An unsupported enclosure can short-circuit bounds before it sees
-        // a later stale binding. Check all reachable references up front.
-        if !self.packed {
-            for (_, op) in &self.tape {
+        // An empty cell list must still reject stale bindings.
+        if cells.is_empty() && !self.packed {
+            if let Some((budget, stop)) = &mut meter {
+                scx_field::charge(budget, stop, self.tape.len() as u64)?;
+            }
+            for (_, op, _) in &self.tape {
+                if let Some((_, stop)) = &meter {
+                    stop.check().map_err(|_| Error::Cancelled)?;
+                }
                 if matches!(op, Instruction::External(..)) {
                     self.leaf(op)?;
                 }
@@ -290,7 +338,11 @@ impl<'a> Evaluator<'a> {
         }
         let mut candidates = Vec::new();
         for (i, &cell) in cells.iter().enumerate() {
-            match self.bounds(cell) {
+            let range = match &mut meter {
+                Some((budget, stop)) => self.bounds_with(cell, budget, stop),
+                None => self.bounds(cell),
+            };
+            match range {
                 Ok(range) if range.lo > level || range.hi < level => {}
                 Ok(_) | Err(Error::Unknown | Error::Unsupported) => candidates.push(i),
                 Err(e) => return Err(e),
@@ -302,6 +354,7 @@ impl<'a> Evaluator<'a> {
 
 #[derive(Default)]
 struct Scratch {
+    node: Option<Id>,
     points: Vec<Vec3>,
     values: Vec<Value>,
 }
@@ -347,40 +400,14 @@ fn finite(p: Vec3) -> bool {
     p.iter().all(|v| v.is_finite())
 }
 
-// Enclose the pullback R^T (p-t) in local coordinates. Each subtraction,
-// multiplication and addition widens by one ULP under ordinary binary64
-// rounding. Reject overflow instead of pruning from nonfinite bounds.
-fn pullback(f: &Frame, b: Aabb) -> Result<Aabb, Error> {
-    let mut out = Aabb {
-        min: [0.; 3],
-        max: [0.; 3],
-    };
-    for ((min, max), col) in out
-        .min
-        .iter_mut()
-        .zip(&mut out.max)
-        .zip(transpose(f.rotation))
-    {
-        let mut sum = Ivl::from(0.);
-        for (((a, b), offset), c) in b.min.into_iter().zip(b.max).zip(f.translation).zip(col) {
-            let shifted = Ivl::new(a, b).sub_ulp(Ivl::from(offset));
-            sum = sum.add_ulp(shifted.mul_ulp(Ivl::from(c)));
-        }
-        *min = sum.lo;
-        *max = sum.hi;
-    }
-    out.validate().map_err(|_| Error::Unknown)?;
-    Ok(out)
-}
-
 impl Field for Evaluator<'_> {
     fn sample(&self, p: Vec3) -> Result<f64, Error> {
-        self.evaluate(p, false, &mut Scratch::default(), &|| false)
+        self.evaluate(p, false, &mut Scratch::default(), &|| false, None)
             .map(|x| x.v)
     }
     fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
         let g = self
-            .evaluate(p, true, &mut Scratch::default(), &|| false)?
+            .evaluate(p, true, &mut Scratch::default(), &|| false, None)?
             .grad?;
         if finite(g) {
             Ok(g)
@@ -391,45 +418,56 @@ impl Field for Evaluator<'_> {
     fn batch(&self, ps: &[Vec3]) -> Result<Vec<f64>, Error> {
         self.batch_cancellable(ps, || false)
     }
-    fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
-        b.validate()?;
-        let mut boxes = Vec::with_capacity(self.frames.len() + 1);
-        boxes.push(b);
-        for f in &self.frames {
-            boxes.push(pullback(f, at(&boxes, f.parent)?)?);
-        }
-        let mut ranges = Vec::<Interval>::with_capacity(self.tape.len());
-        for (frame, ins) in &self.tape {
-            let range = match *ins {
-                Instruction::Scalar(op, i, j) => op.range(at(&boxes, *frame)?, &ranges, i, j)?,
-                Instruction::Boolean(op, i, j) => {
-                    let a = at(&ranges, i)?;
-                    let b = at(&ranges, j)?;
-                    match op {
-                        Op::Union => Interval {
-                            lo: a.lo.min(b.lo),
-                            hi: a.hi.min(b.hi),
-                        },
-                        Op::Intersection => Interval {
-                            lo: a.lo.max(b.lo),
-                            hi: a.hi.max(b.hi),
-                        },
-                        Op::Difference => Interval {
-                            lo: a.lo.max(-b.hi),
-                            hi: a.hi.max(-b.lo),
-                        },
-                    }
-                }
-                Instruction::Rotate(i, _) => at(&ranges, i)?,
-                _ => self.leaf(ins)?.bounds(at(&boxes, *frame)?)?,
-            };
-            if !range.lo.is_finite() || !range.hi.is_finite() || range.lo > range.hi {
-                return Err(Error::Unknown);
-            }
-            ranges.push(range);
-        }
-        ranges.last().copied().ok_or(Error::Invalid)
+    fn sample_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+        self.metered(p, false, &mut Scratch::default(), budget, stop)
+            .map(|x| x.v)
     }
+    fn gradient_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
+        let g = self
+            .metered(p, true, &mut Scratch::default(), budget, stop)?
+            .grad?;
+        if finite(g) {
+            Ok(g)
+        } else {
+            Err(Error::Unknown)
+        }
+    }
+    fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
+        self.enclose(b, None)
+    }
+    fn bounds_with(&self, b: Aabb, budget: &mut Budget, stop: &Stop) -> Result<Interval, Error> {
+        completed(self.enclose(b, Some((budget, stop))), stop)
+    }
+}
+
+impl Evaluator<'_> {
+    fn metered(
+        &self,
+        p: Vec3,
+        gradients: bool,
+        scratch: &mut Scratch,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Value, Error> {
+        completed(
+            self.evaluate(
+                p,
+                gradients,
+                scratch,
+                &|| stop.is_set(),
+                Some((budget, stop)),
+            ),
+            stop,
+        )
+    }
+}
+
+// Never publish a value or numerical uncertainty from a cancelled provider.
+fn completed<T>(result: Result<T, Error>, stop: &Stop) -> Result<T, Error> {
+    if matches!(result, Ok(_) | Err(Error::Unsupported | Error::Unknown)) && stop.is_set() {
+        return Err(Error::Cancelled);
+    }
+    result
 }
 
 #[cfg(test)]

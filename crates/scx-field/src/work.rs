@@ -7,6 +7,12 @@ use scx_num::{
     error::ErrorKind,
 };
 
+/// Poll cancellation before charging a deterministic amount of field work.
+pub fn charge(budget: &mut Budget, stop: &Stop, units: u64) -> Result<(), Error> {
+    stop.check().map_err(|_| Error::Cancelled)?;
+    budget.charge(units).map_err(|_| Error::Limit)
+}
+
 /// Instructions per point. Count a shared instruction once per coordinate frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SampleWork(NonZeroU32);
@@ -58,6 +64,22 @@ impl From<Error> for BatchError {
     }
 }
 
+impl Error {
+    /// Actionable kernel classification. Unknown retains numerical uncertainty.
+    #[must_use]
+    pub const fn kind(self) -> ErrorKind {
+        match self {
+            Error::Invalid | Error::Missing | Error::Refused => ErrorKind::Refused,
+            Error::Limit => ErrorKind::Exhausted,
+            Error::Cancelled => ErrorKind::Cancelled,
+            Error::Defect => ErrorKind::Defect,
+            Error::Unknown | Error::Unsupported => ErrorKind::Unsupported,
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
 impl BatchError {
     /// Kernel failure classification. The variant retains the specific cause.
     #[must_use]
@@ -65,9 +87,7 @@ impl BatchError {
         match self {
             Self::Cancelled(e) => e.kind(),
             Self::Exhausted(e) => e.kind(),
-            Self::Field(Error::Invalid | Error::Missing) => ErrorKind::Refused,
-            Self::Field(Error::Limit) => ErrorKind::Exhausted,
-            Self::Field(Error::Unknown | Error::Unsupported) => ErrorKind::Unsupported,
+            Self::Field(e) => e.kind(),
         }
     }
 }
@@ -77,14 +97,23 @@ impl fmt::Display for BatchError {
         match self {
             Self::Cancelled(e) => e.fmt(f),
             Self::Exhausted(e) => e.fmt(f),
-            Self::Field(e) => f.write_str(match e {
-                Error::Invalid => "invalid field sampling input",
-                Error::Unsupported => "the field does not support this sampling operation",
-                Error::Unknown => "the field sample is numerically undecided",
-                Error::Limit => "field sampling exceeded a resource limit",
-                Error::Missing => "field sampling requires a missing asset or revision",
-            }),
+            Self::Field(e) => e.fmt(f),
         }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Error::Refused => "the kernel refused the field query",
+            Error::Defect => "the kernel detected a defect during the field query",
+            Error::Cancelled => "the field query was cancelled",
+            Error::Invalid => "invalid field sampling input",
+            Error::Unsupported => "the field does not support this sampling operation",
+            Error::Unknown => "the field sample is numerically undecided",
+            Error::Limit => "field sampling exceeded a resource limit",
+            Error::Missing => "field sampling requires a missing asset or revision",
+        })
     }
 }
 
@@ -93,7 +122,7 @@ impl std::error::Error for BatchError {
         match self {
             Self::Cancelled(e) => Some(e),
             Self::Exhausted(e) => Some(e),
-            Self::Field(_) => None,
+            Self::Field(e) => Some(e),
         }
     }
 }

@@ -113,13 +113,40 @@ impl Field for Sphere {
     fn metric(&self) -> Metric {
         Metric::SignedDistance
     }
+    fn sample_with(
+        &self,
+        p: Vec3,
+        budget: &mut crate::Budget,
+        stop: &crate::Stop,
+    ) -> Result<f64, Error> {
+        crate::charge(budget, stop, 1)?;
+        self.sample(p)
+    }
     fn sample(&self, p: Vec3) -> Result<f64, Error> {
         self.check_radius()?;
         scalar(mag(diff(p, self.center)?) - self.radius)
     }
+    fn gradient_with(
+        &self,
+        p: Vec3,
+        budget: &mut crate::Budget,
+        stop: &crate::Stop,
+    ) -> Result<Vec3, Error> {
+        crate::charge(budget, stop, 1)?;
+        self.gradient(p)
+    }
     fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
         self.check_radius()?;
         unit(diff(p, self.center)?)
+    }
+    fn bounds_with(
+        &self,
+        b: Aabb,
+        budget: &mut crate::Budget,
+        stop: &crate::Stop,
+    ) -> Result<Interval, Error> {
+        crate::charge(budget, stop, 1)?;
+        self.bounds(b)
     }
     fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
         self.check_radius()?;
@@ -142,10 +169,28 @@ impl Field for BoxField {
     fn metric(&self) -> Metric {
         Metric::SignedDistance
     }
+    fn sample_with(
+        &self,
+        p: Vec3,
+        budget: &mut crate::Budget,
+        stop: &crate::Stop,
+    ) -> Result<f64, Error> {
+        crate::charge(budget, stop, 1)?;
+        self.sample(p)
+    }
     fn sample(&self, p: Vec3) -> Result<f64, Error> {
         self.check_half()?;
         let q = delta(diff(p, self.center)?.map(f64::abs), self.half);
         scalar(mag(q.map(|x| x.max(0.))) + largest(q).min(0.))
+    }
+    fn gradient_with(
+        &self,
+        p: Vec3,
+        budget: &mut crate::Budget,
+        stop: &crate::Stop,
+    ) -> Result<Vec3, Error> {
+        crate::charge(budget, stop, 1)?;
+        self.gradient(p)
     }
     fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
         self.check_half()?;
@@ -169,6 +214,15 @@ impl Field for BoxField {
             }
         }
         Ok(g)
+    }
+    fn bounds_with(
+        &self,
+        b: Aabb,
+        budget: &mut crate::Budget,
+        stop: &crate::Stop,
+    ) -> Result<Interval, Error> {
+        crate::charge(budget, stop, 1)?;
+        self.bounds(b)
     }
     fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
         self.check_half()?;
