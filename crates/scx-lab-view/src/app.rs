@@ -113,10 +113,7 @@ struct Remote {
 
 /// A connection's end: the server, and its cases or why there are none.
 #[cfg(not(target_arch = "wasm32"))]
-type Connected = (
-    String,
-    Result<(Vec<crate::Offered>, crate::PointsText), String>,
-);
+type Connected = (String, Result<crate::server::Listing, String>);
 
 /// The viewer.
 #[allow(clippy::struct_excessive_bools)] // independent switches of the view
@@ -211,6 +208,11 @@ pub struct App {
     reporting: Option<(crate::report::Capture, String)>,
     report_note: String,
     statuses: Option<Result<Vec<crate::report::Status>, String>>,
+    /// The case browser (PF6131): open with its state, its cards (made on opening) and the
+    /// preview pictures, kept while the program runs.
+    picker: Option<crate::picker::Picker>,
+    cards: Vec<crate::picker::Card>,
+    previews: crate::picker::Previews,
 }
 
 /// The mode the viewer opens in when the address names none: Sample, the quicker arm
@@ -330,6 +332,9 @@ impl App {
             reporting: None,
             report_note: String::new(),
             statuses: None,
+            picker: None,
+            cards: Vec::new(),
+            previews: crate::picker::Previews::default(),
         };
         let (case, point, mode) = crate::link::read();
         let opens = crate::link::opens(&app.list, case.as_deref());
@@ -878,6 +883,46 @@ impl App {
     }
 
     /// The Report window, while a report is open.
+    /// Opens the case browser on the case shown, its cards made from the cases offered now.
+    fn open_picker(&mut self) {
+        self.cards = crate::picker::cards(&self.list, &self.test_points_text);
+        let current = self.missing.is_none().then_some(self.case);
+        self.picker = Some(crate::picker::Picker::on(current));
+    }
+
+    /// The case browser, where open: a card chosen opens its case as the case list did (the
+    /// case shown chosen again changes nothing); closed, the case is unchanged.
+    fn picker_window(&mut self, ctx: &egui::Context) {
+        let Some(state) = &mut self.picker else {
+            return;
+        };
+        // the cases offered changed under the open browser (a server's list came): new cards
+        if self.cards.len() != self.list.len()
+            || self.cards.iter().zip(&self.list).any(|(c, l)| c.name != l.0)
+        {
+            self.cards = crate::picker::cards(&self.list, &self.test_points_text);
+        }
+        let current = self.missing.is_none().then_some(self.case);
+        match crate::picker::ui(
+            ctx,
+            state,
+            &self.cards,
+            &self.list,
+            current,
+            &mut self.previews,
+        ) {
+            crate::picker::Outcome::Open => {}
+            crate::picker::Outcome::Closed => self.picker = None,
+            crate::picker::Outcome::Chosen(i) => {
+                self.picker = None;
+                if i != self.case || self.missing.is_some() {
+                    self.choose(i);
+                    self.edit(false);
+                }
+            }
+        }
+    }
+
     fn report_window(&mut self, ctx: &egui::Context) {
         let Some((capture, description)) = &mut self.reporting else {
             return;
@@ -1262,7 +1307,8 @@ impl App {
             Ok((root, got)) => {
                 self.remote.connecting = None;
                 match got {
-                    Ok((list, points)) => {
+                    Ok((list, points, previews)) => {
+                        self.previews.add_files(previews);
                         crate::server::set_connected(Some(root.clone()));
                         self.remote.connected = Some(root);
                         self.comparable.clone_from(&list);
@@ -1343,24 +1389,22 @@ impl App {
         });
         #[cfg(not(target_arch = "wasm32"))]
         self.server_box(ui);
-        let mut choose = None;
-        egui::ComboBox::from_label("case")
-            .selected_text(if self.missing.is_some() {
-                "(not available)"
-            } else {
-                self.list.get(self.case).map_or("", |c| &*c.0)
-            })
-            .show_ui(ui, |ui| {
-                for (i, (name, _)) in self.list.iter().enumerate() {
-                    if ui.selectable_label(i == self.case, &**name).clicked() {
-                        choose = Some(i);
-                    }
-                }
-            });
-        if let Some(i) = choose.filter(|i| *i != self.case || self.missing.is_some()) {
-            self.choose(i);
-            self.edit(false);
-        }
+        // the case browser (PF6131) opens from the case's button
+        let shown = if self.missing.is_some() {
+            "(not available)"
+        } else {
+            self.list.get(self.case).map_or("", |c| &*c.0)
+        };
+        ui.horizontal(|ui| {
+            ui.label("case");
+            if ui
+                .button(format!("{shown}  \u{25BE}"))
+                .on_hover_text("browse the cases: previews, descriptions and test points")
+                .clicked()
+            {
+                self.open_picker();
+            }
+        });
         if let Some(name) = &self.missing {
             ui.colored_label(Color32::LIGHT_RED, crate::link::missing_text(name));
             ui.label(RichText::new("pick a case above").small());
@@ -2840,6 +2884,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.right(ui));
         let ctx = ui.ctx().clone();
         self.report_window(&ctx);
+        self.picker_window(&ctx);
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui));
     }
 }

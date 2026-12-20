@@ -3,7 +3,8 @@
 //! `crates/scx-lab/cases/published.txt` (the list the lab server publishes and compares), in
 //! its order. A case file not named there is never built in. Each named file must be a
 //! regular file (never a link) of at most 1 MiB, its name plain and at most 64 long, at most
-//! 64 cases.
+//! 64 cases. With `SCX_LAB_PREVIEWS` naming a folder, each case's preview picture there
+//! (PF6131: `NAME.MARK.png`, drawn by `lab-preview` at publish) is built in beside it.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -71,6 +72,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     out.push_str("];\n");
+    // each case's preview picture (PF6131), where the build is given a folder of them
+    // (`SCX_LAB_PREVIEWS`, set by the publish after `lab-preview` drew them): NAME.MARK.png,
+    // MARK the mark of the bundled script (so a picture of another script is never built in),
+    // a regular file of at most 256 KiB
+    println!("cargo::rerun-if-env-changed=SCX_LAB_PREVIEWS");
+    out.push_str(
+        "/// The bundled cases' preview pictures (PNG): case name, script mark and file.\n",
+    );
+    out.push_str("pub const PREVIEWS: &[(&str, &str, &[u8])] = &[\n");
+    if let Some(folder) = env::var_os("SCX_LAB_PREVIEWS").filter(|f| !f.is_empty()) {
+        let folder = PathBuf::from(folder);
+        for (name, path) in &cases {
+            let mark = script_mark(&fs::read_to_string(path)?);
+            let file = folder.join(format!("{name}.{mark}.png"));
+            println!("cargo::rerun-if-changed={}", file.display());
+            let Ok(meta) = fs::symlink_metadata(&file) else {
+                continue;
+            };
+            if meta.file_type().is_file() && meta.len() <= 1 << 18 {
+                writeln!(
+                    out,
+                    "    ({name:?}, {mark:?}, include_bytes!({:?})),",
+                    fs::canonicalize(&file)?.display().to_string()
+                )?;
+            }
+        }
+    }
+    out.push_str("];\n");
     fs::write(PathBuf::from(env::var("OUT_DIR")?).join("cases.rs"), out)?;
     Ok(())
+}
+
+/// The mark of a case script (`scx_lab_view::pin::script_mark`, the same sum): FNV-1a 64 of
+/// its bytes, carriage returns left out, as 16 hex digits.
+fn script_mark(source: &str) -> String {
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    for b in source.bytes().filter(|b| *b != b'\r') {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    format!("{h:016x}")
 }
