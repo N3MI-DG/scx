@@ -77,7 +77,13 @@ impl fmt::Display for BatchError {
         match self {
             Self::Cancelled(e) => e.fmt(f),
             Self::Exhausted(e) => e.fmt(f),
-            Self::Field(e) => write!(f, "field sampling failed ({e:?})"),
+            Self::Field(e) => f.write_str(match e {
+                Error::Invalid => "invalid field sampling input",
+                Error::Unsupported => "the field does not support this sampling operation",
+                Error::Unknown => "the field sample is numerically undecided",
+                Error::Limit => "field sampling exceeded a resource limit",
+                Error::Missing => "field sampling requires a missing asset or revision",
+            }),
         }
     }
 }
