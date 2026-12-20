@@ -2,6 +2,7 @@
 # out, and compared, by the lab server (only these files, at the revision published). One
 # name per line, the file being NAME.rhai beside this list; a case not named here stays local.
 box_sphere_cap
+hole_rim_over_round
 sphere_box_fillet
 two_cylinders
 post_cross_cut_seam

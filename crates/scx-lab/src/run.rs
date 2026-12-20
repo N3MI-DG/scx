@@ -646,7 +646,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 BlendKind::Chamfer => (Size::Chamfer(Chamfer::Equal(mm(*size))), Section::Chord),
             };
             let ask = BlendAsk {
-                edges,
+                edges: edges.clone(),
                 size,
                 section,
             };
@@ -659,7 +659,8 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                     not_made!(i, e, named)
                 })?
                 .done;
-            let tags = carry(&done.changes.faces, &m.tags, &[], &Origins);
+            let mut tags = carry(&done.changes.faces, &m.tags, &[], &Origins);
+            joined_origins(&m.body, &m.tags, &edges, &done.body, &mut tags);
             let (owed, warnings) = debt_of(&done.report.warnings);
             Ok(Made {
                 owed,
@@ -671,6 +672,77 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
         }
         None => Err(lab_refusal(i, "lab_no_node")),
     }
+}
+
+/// The faces of `body` next to each face, across its edges.
+fn neighbours(body: &Brep) -> BTreeMap<FaceId, BTreeSet<FaceId>> {
+    let mut out: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+    for e in body.edges() {
+        let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        for &a in &faces {
+            for &b in &faces {
+                if a != b {
+                    out.entry(a).or_default().insert(b);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The origins of a face a blend made (PF5977): the faces it joins. A face of the result
+/// that carries no origin (a round's, a chamfer's) takes, for each blended edge of `input`,
+/// the origins of that edge's two faces where it lies next to a face carrying each (the two
+/// faces the edge's blend joins, kept or cut back); next to no such pair, those of each pair
+/// one of whose faces it lies next to (a round that took the whole of a face). A corner patch
+/// between blends only, next to no face of a pair, keeps none. The pin's side applies the same rule, so both pick alike: a later
+/// `between` reaches the edges a blend face carries on (a hole's rim over an earlier round).
+fn joined_origins(
+    input: &Brep,
+    input_tags: &BTreeMap<FaceId, Tags>,
+    blended: &[EdgeId],
+    out: &Brep,
+    tags: &mut BTreeMap<FaceId, Tags>,
+) {
+    let mut pairs: Vec<(&Tags, &Tags)> = Vec::new();
+    for &e in blended {
+        let Some(edge) = input.edge(e) else { continue };
+        let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        if let [a, b] = faces.as_slice()
+            && let (Some(ta), Some(tb)) = (input_tags.get(a), input_tags.get(b))
+        {
+            pairs.push((ta, tb));
+        }
+    }
+    let next = neighbours(out);
+    let mut made = Vec::new();
+    for f in out.faces() {
+        let id = f.id();
+        if tags.get(&id).is_some_and(|t| !t.is_empty()) {
+            continue;
+        }
+        let near: Vec<&Tags> = next
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|n| tags.get(n))
+            .collect();
+        let both = pairs
+            .iter()
+            .any(|(ta, tb)| near.contains(ta) && near.contains(tb));
+        let mut joined = Tags::new();
+        for (ta, tb) in &pairs {
+            let (na, nb) = (near.contains(ta), near.contains(tb));
+            if (na && nb) || (!both && (na || nb)) {
+                joined.extend(ta.iter().copied());
+                joined.extend(tb.iter().copied());
+            }
+        }
+        if !joined.is_empty() {
+            made.push((id, joined));
+        }
+    }
+    tags.extend(made);
 }
 
 /// A surface's kind, as reports and the viewer's colours name it.

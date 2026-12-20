@@ -489,6 +489,7 @@ fn build(
                 BlendKind::Round => Blend::Round,
                 BlendKind::Chamfer => Blend::Chamfer,
             };
+            let pairs = blended_pairs(&m, &record, &order, &edges).map_err(|e| pin_error(i, &e))?;
             ops::blend_ordered(
                 &m,
                 &order,
@@ -500,10 +501,113 @@ fn build(
                 BlendOptions::default(),
             )
             .map_err(|e| pin_error(i, &e))?;
+            joined_origins(&m, &pairs).map_err(|e| pin_error(i, &e))?;
             Ok(m)
         }
         None => Err(lab_refusal(i, "lab_no_node")),
     }
+}
+
+/// For each record face, the faces next to it across its edges.
+fn neighbours(record: &Record) -> Vec<BTreeSet<usize>> {
+    let mut faces_of: Vec<Vec<usize>> = vec![Vec::new(); record.edges.len()];
+    for (f, face) in record.faces.iter().enumerate() {
+        for l in &face.loops {
+            if let Loop::Edges { edges } = l {
+                for e in edges {
+                    if let Some(list) = faces_of.get_mut(e.edge as usize) {
+                        list.push(f);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = vec![BTreeSet::new(); record.faces.len()];
+    for faces in &faces_of {
+        for &a in faces {
+            for &b in faces {
+                if a != b
+                    && let Some(n) = out.get_mut(a)
+                {
+                    n.insert(b);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The origins of the two faces of each of the record edges `edges` of `body` (`record` and
+/// `order` its record now), where both carry some: what a blend of those edges joins.
+fn blended_pairs(
+    body: &Body,
+    record: &Record,
+    order: &Order,
+    edges: &[usize],
+) -> ops::Result<Vec<(Origins, Origins)>> {
+    let carried = body.carried::<Origins>(order)?;
+    let mut faces_of: Vec<Vec<usize>> = vec![Vec::new(); record.edges.len()];
+    for (f, face) in record.faces.iter().enumerate() {
+        for l in &face.loops {
+            if let Loop::Edges { edges } = l {
+                for e in edges {
+                    if let Some(list) = faces_of.get_mut(e.edge as usize) {
+                        list.push(f);
+                    }
+                }
+            }
+        }
+    }
+    let of = |f: usize| carried.faces.get(f).and_then(Option::as_ref).cloned();
+    Ok(edges
+        .iter()
+        .filter_map(|&e| match faces_of.get(e).map(Vec::as_slice) {
+            Some(&[a, b]) => Some((of(a)?, of(b)?)),
+            _ => None,
+        })
+        .collect())
+}
+
+/// The origins of the faces a blend made on `body` (PF5977), by the rule scx's side applies
+/// (`scx_lab::run`'s `joined_origins`): a face carrying no origin takes, for each blended edge
+/// (`pairs`, from [`blended_pairs`] before the blend), the origins of that edge's two faces
+/// where it lies next to a face carrying each, else those of each pair one of whose faces it
+/// lies next to.
+fn joined_origins(body: &Body, pairs: &[(Origins, Origins)]) -> ops::Result<()> {
+    let (record, order) = body.to_record()?;
+    let carried = body.carried::<Origins>(&order)?;
+    let next = neighbours(&record);
+    let of = |f: usize| carried.faces.get(f).and_then(Option::as_ref);
+    let mut made = Vec::new();
+    for f in 0..record.faces.len() {
+        if of(f).is_some_and(|o| !o.0.is_empty()) {
+            continue;
+        }
+        let near: Vec<&Origins> = next
+            .get(f)
+            .into_iter()
+            .flatten()
+            .filter_map(|&n| of(n))
+            .collect();
+        let both = pairs
+            .iter()
+            .any(|(a, b)| near.contains(&a) && near.contains(&b));
+        let mut joined = BTreeSet::new();
+        for (a, b) in pairs {
+            let (na, nb) = (near.contains(&a), near.contains(&b));
+            if (na && nb) || (!both && (na || nb)) {
+                joined.extend(a.0.iter().copied());
+                joined.extend(b.0.iter().copied());
+            }
+        }
+        if !joined.is_empty() {
+            made.push((Carrier::Face(f), Origins(joined)));
+        }
+    }
+    if made.is_empty() {
+        return Ok(());
+    }
+    body.attach(&order, made)
 }
 
 /// The nodes the pin must build: the shown one and every expectation's, with their operands.
