@@ -171,3 +171,47 @@ fn ridge_mitre_of_half_unit_rounds_is_decided() {
 const PIN_R1: f64 = 524.833_942_424_818;
 /// The pin's volume of the radius 0.5 rounds.
 const PIN_R05: f64 = 527.447_628_046;
+
+/// The two upright rounds meet along a crease. The rounding of the top
+/// makes two tori whose crease closes to a single tangent plane at its
+/// upper end. The first band's dropped run went past the ball there.
+#[test]
+fn the_crease_of_two_rim_rounds_is_decided_at_its_tangent_end() {
+    let block = with_cx(|cx| scx_make::block(&Frame::WORLD, [mm(20.0); 3], cx))
+        .unwrap()
+        .body;
+    let round = |body: &Brep, edges: Vec<EdgeId>, r| {
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        with_cx(|cx| blend(body, &[ask], cx)).unwrap().done.body
+    };
+    let uprights: Vec<_> = block
+        .edges()
+        .filter(|e| {
+            let (p, q) = (e.start().point(), e.end().point());
+            p.y.abs() < 1e-8 && q.y.abs() < 1e-8 && (p.z - q.z).abs() > 19.0
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(uprights.len(), 2);
+    let walls = round(&block, uprights, 14.0);
+    let top = walls
+        .edges()
+        .filter(|e| {
+            (e.start().point().z - 20.0).abs() < 1e-8 && (e.end().point().z - 20.0).abs() < 1e-8
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let result = round(&walls, top, 4.7);
+    let checked = with_cx(|cx| scx_check::check(&result, cx, Scope::Full)).unwrap();
+    assert_eq!(checked.class, Class::Solid);
+    assert!(
+        checked.is_clean(),
+        "{:?} {:?}",
+        checked.list,
+        checked.undecided
+    );
+}

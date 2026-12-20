@@ -219,8 +219,8 @@
 //! tubes drop a run at each end where another edge comes in, and at a smooth joint the run's
 //! asks meet the faces along it; so there finer counts up to [`MAX_FINER`] are tried while a
 //! run reaches past the ball its corner sizes where the faces' meeting sizes it
-//! (`corner::ball_size`), and the finest proved is taken. At a crease the faces part at first
-//! order and the run's asks find them apart anyway, as "Runs within the ball" has it; so too
+//! (`corner::ball_size`), and the finest proved is taken. At an ordinary crease the faces part
+//! at first order and the run's asks find them apart (see "Runs the corner covers"); so too
 //! where they part within the rim's least ball (rig 16806's walls, left at their first count).
 //! Decided from the sides, not after a refusal. One slanted side beside a provable side
 //! band (row `PF2564`: 11429's upright round, its pcurve on the revolved face 0.149 mm off
@@ -242,10 +242,10 @@
 //! **Runs within the ball** (row `PF1983`). A dropped run is left to the asks, and the corner
 //! ball's hole takes it out only where the ball reaches past it; beyond it the asks meet the
 //! faces along the joint, where they touch (a flared loft's offset side plane against its
-//! round's offset net, dropping 9.4 mm at eight pieces where a ball reads to 0.26 mm). That
-//! is a smooth joint's alone: there the faces part at second order and stay within the
-//! allowance of each other on into the ball, while at a crease they part at first order and
-//! the run's asks are apart (grading a notched draft rim's creases only spent its budget). So
+//! round's offset net, dropping 9.4 mm at eight pieces where a ball reads to 0.26 mm).
+//! At a smooth joint the faces part at second order and stay within the allowance of each
+//! other on into the ball. A crease usually parts at first order, but can close to one
+//! tangent plane at an end (see "Runs the corner covers"). So
 //! at a smooth joint, where a proved band's run reaches past half the farthest a ball at that
 //! end can be read (`corner::widest`: the nearest other edge, and the radius past which a face
 //! may stop being a graph over the ball's plane; half, row `PF2945`, because the ball is sized
@@ -270,7 +270,7 @@
 //! band first proved is, as where the ball cannot be read at all. Sizing chosen from the
 //! geometry before anything is asked, not after a refusal.
 //!
-//! **Runs the corner covers** (row `PF5267`). At a crease the faces part at first order, and
+//! **Runs the corner covers** (row `PF5267`). A crease usually parts at first order, and
 //! a dropped run's asks find them apart only once they have parted by more than the
 //! allowance; a run reaching far past the corner's ball leaves the asks to meet the faces
 //! along the joint near the vertex, where the intersector may refuse them (the bottom loop of
@@ -303,9 +303,16 @@
 //! it, and the full-width boxes of the larger ones ran into the rib, which leaves the vertex
 //! at a shallow angle; so a graded cut whose full-width tubes are not proved is proved once
 //! more with narrow tubes ("Narrow tubes" in the `tube` module doc), a proof search over a
-//! stated sizing. The notched draft rims' creases, whose grading spent their budget for
-//! nothing ("Runs within the ball"), were graded at every crease end; here only a run no count
-//! brought within is. The crease's graded proof is optional, like the finer counts: both its
+//! stated sizing.
+//!
+//! Even within half the widest ball, a crease can close to a common tangent plane at one
+//! end. Two upright rounds meeting under a rounded lid leave just such a crease between the
+//! rim's tori. At that end the meeting can call for a smaller ball (`corner::ball_size`).
+//! Grade toward it where the run reaches past half its radius. Where the meeting does not
+//! size a ball past the rim minimum, leave the run alone: grading every crease end spent
+//! the notched draft rims' budget for nothing.
+//!
+//! The crease's graded proof is optional, like the finer counts: both its
 //! widths together are charged to what is left of the edge's share, capped by what is left of
 //! the pair's budget, skipped where nothing is left, and the finest band the counts proved is
 //! kept where they run out; nothing is tried again after an exhaustion or a refusal. A smooth
@@ -1821,10 +1828,8 @@ fn band_of(
             // graded (module doc, "Runs within the ball"): its pieces cut finer toward the end, the
             // finest by the power of two from the run's reach over the ball's ([`levels`]). Only
             // where a tube dropped a run. At a crease the counts above bring a run within half the
-            // widest ball first ("Runs the corner covers"), so a crease's run is graded only where
-            // no count up to [`MAX_PIECES`] did (row `PF5823`: the coil groove's flanks, whose run
-            // at a foot corner stays one even piece long, 0.29 mm at 512 pieces, beside a ball cut
-            // to 0.0172 by a near edge). `widest` is read there alone.
+            // widest ball first ("Runs the corner covers"). Grade where no count did (row
+            // `PF5823`), or where the meeting calls for a smaller ball at a crease end.
             // perf: row PF1983: one more proof of the band, on its first proved count plus the
             // graded pieces (about `2m + 2` per end), and `corner::widest` read at an end a run
             // drops at; row PF5823: so too at a crease whose run no count brought within.
@@ -1858,7 +1863,15 @@ fn band_of(
                 // perf: row PF2945: one more proof of the band, on the graded cut, at an end
                 // whose run lies between half the widest ball and the whole of it.
                 if d <= 0.5 * widest.r {
-                    return None;
+                    if smooth {
+                        return None;
+                    }
+                    // At a crease closing to a common tangent plane the meeting can call
+                    // for a smaller ball than the widest one the faces admit. Grade toward
+                    // that ball as on a floored joint, keeping the crease proof and share.
+                    // perf: one ball size per dropped crease end within the widest ball.
+                    let w = super::corner::ball_size(body, faces, surfaces, bounds, v, allowed)?;
+                    return Some((k, levels(d, w, n, k, 0).filter(|&m| m > 0)?, w));
                 }
                 // perf: row PF2295: at an end where a round vanishes the run is graded up to
                 // [`VANISH_LEVELS`] finer, and the asks left there are tried on: the elbow halves'
