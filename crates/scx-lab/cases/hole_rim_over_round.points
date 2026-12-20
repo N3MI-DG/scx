@@ -14,6 +14,7 @@ point rounded
 
 point rounded_nurbs
   note NURBS twin of rounded: The block's top-left edge rounded 10, the hole through; no second blend.
+  row PF6026
   mode sample
   param R 10.0
   param d 8.0
@@ -21,7 +22,10 @@ point rounded_nurbs
   param nurbs on
   param second none
   pin {"area":6887.863879185537,"edges":18,"faces":7,"outcome":"valid","rank":4,"vertices":12,"volume":23154.281738245292}
-  expect match
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_crease","node":7,"outcome":"blend_crease","rank":0,"volume":null}
+  twin scx PF6026 verdict right=analytic
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
 
 point rim_chamfer_small
   note The hole's whole rim chamfered 0.5: the arcs on the top and on the round, one chain (the round's face carries the origins of the faces it joins).

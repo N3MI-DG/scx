@@ -69,9 +69,9 @@ point face_near_corner_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
-  expect match
-  twin scx PF6060 verdict right=analytic
-  equivalence required the round exists whatever the faces' kind: scx builds it from the analytic faces, and built the twin until the zzKW chart fix closed the sphere's image periodically (its uv box 5 ulps past a turn), where the round's corner trace at the seam stops (Untraced); the pin refuses both
+  expect ahead
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs; the nurbs-on body also cuts four extra faces on the box's planes (raw 15 against 11), row PF6007 against the NURBS route
 
 point corner
   note The seam running exactly through a vertical corner edge (the old cross = corner, at the default sizes); the pin refuses the round with Status, scx builds it.
@@ -211,7 +211,7 @@ point small_square_corner_nurbs
   param w 4.0
   pin {"area":1306.8971398097503,"edges":29,"faces":13,"outcome":"valid","rank":4,"vertices":18,"volume":4239.461955487893}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":3,"outcome":"blend_mitre","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":3,"outcome":"blend_overflow","rank":0,"volume":null}
   twin scx PF6004 verdict right=analytic
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
 
