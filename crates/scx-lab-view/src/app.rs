@@ -866,6 +866,20 @@ impl App {
                     }
                     released |= r.drag_stopped();
                 }
+                // an off/on choice is a checkbox: the NURBS switch (`nurbs`, PF5895), a
+                // case's own (`fillet_top`)
+                (Range::Choice(options), Value::Text(s)) if is_switch(options) => {
+                    let mut on = s == "on";
+                    let label = if p.name == scx_lab::case::NURBS {
+                        "nurbs: inputs of the final operation as NURBS"
+                    } else {
+                        p.name.as_str()
+                    };
+                    if ui.checkbox(&mut on, label).changed() {
+                        *s = if on { "on" } else { "off" }.to_string();
+                        changed = true;
+                    }
+                }
                 (Range::Choice(options), Value::Text(s)) => {
                     egui::ComboBox::from_label(&p.name)
                         .selected_text(s.as_str())
@@ -1769,6 +1783,15 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
     if let Some((a, err)) = r.area {
         ui.label(format!("area {a:.9} (+/- {err:.1e})"));
     }
+    if let Some(c) = &r.nurbs {
+        let words = crate::pin::nurbs_text(Some(&c.json())).unwrap_or_default();
+        let line = format!("NURBS inputs of node {}: {words}", c.node);
+        if c.exact() {
+            ui.label(line);
+        } else {
+            ui.colored_label(Color32::LIGHT_RED, line);
+        }
+    }
     ui.separator();
     list(ui, &format!("{} findings", check_name(scope)), &r.findings);
     if r.undecided > 0 {
@@ -1778,6 +1801,11 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
     list(ui, "other warnings", &r.warnings);
     list(ui, "unmet expectations", &r.unmet);
     ui.label(RichText::new(format!("work {}", r.work)).small());
+}
+
+/// Whether a choice is an off/on switch, drawn as a checkbox.
+fn is_switch(options: &[String]) -> bool {
+    matches!(options, [a, b] if a == "off" && b == "on")
 }
 
 /// The values of `shown` that differ from the current point `now`, as `name=value (now x)`:

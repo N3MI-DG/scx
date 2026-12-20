@@ -128,10 +128,10 @@ mod tests {
         show(box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), s, s, s));";
 
     const FILE: &str = "points 1\npin 6b3886e7c2\n\
-        \npoint big\n  note a big one\n  mode prove\n  param k b\n  param s 3.0\n\
+        \npoint big\n  note a big one\n  mode prove\n  param k b\n  param nurbs off\n  param s 3.0\n\
         \x20 pin {\"outcome\":\"valid\",\"rank\":4,\"volume\":27.0,\"area\":54.0,\"faces\":6,\"edges\":12,\"vertices\":8}\n\
         \x20 expect match\n\
-        \npoint small\n  note a small one\n  row PF5896\n  mode sample\n  param k a\n  param s 1.0\n\
+        \npoint small\n  note a small one\n  row PF5896\n  mode sample\n  param k a\n  param nurbs off\n  param s 1.0\n\
         \x20 pin {\"outcome\":\"valid\",\"rank\":4,\"volume\":1.0,\"area\":6.0,\"faces\":6,\"edges\":12,\"vertices\":8}\n\
         \x20 expect known\n\
         \x20 scx {\"outcome\":\"blend_trim\",\"rank\":0,\"node\":1,\"kind\":\"refused\",\"name\":\"blend_trim\"}\n";

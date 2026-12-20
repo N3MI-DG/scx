@@ -114,6 +114,8 @@ fn cube(name: &str, s: f64, pin: Answer, expect: Expect) -> TestPoint {
     let values: Point = [
         ("s".to_string(), Value::Num(s)),
         ("k".to_string(), Value::Text("a".to_string())),
+        // the standard switch (PF5895) every case has
+        ("nurbs".to_string(), Value::Text("off".to_string())),
     ]
     .into();
     TestPoint {

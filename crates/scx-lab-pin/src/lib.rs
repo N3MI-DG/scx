@@ -430,6 +430,9 @@ fn pin_json(p: &PinRun) -> Json {
     if let Some([f, e, v]) = p.counts {
         j = j.with("faces", f).with("edges", e).with("vertices", v);
     }
+    if let Some(c) = &p.nurbs {
+        j = j.with("nurbs", c.json());
+    }
     j
 }
 

@@ -47,9 +47,13 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::case::{BlendKind, Case, Node, Op, Place, Value};
+use crate::case::{BlendKind, Case, Edges, Node, Op, Place, Value};
 use crate::json::Json;
+use crate::nurbs::{Conversion, Converted};
 use crate::pin::{Allowance, Verdict, compare};
+
+/// The warning a run names where the NURBS switch's conversion was not exact ([`crate::nurbs`]).
+pub const NURBS_INEXACT: &str = "nurbs_inexact";
 
 /// The relative accuracy volumes and areas are integrated to.
 const VOLUME_ACCURACY: f64 = 1e-10;
@@ -148,6 +152,10 @@ pub struct ModeReport {
     pub unmet: Vec<String>,
     /// The work the operations and checks charged.
     pub work: u64,
+    /// What the NURBS switch converted before the final operation (PF5895): `None` with the
+    /// switch off, or no final operation. A conversion that is not exact also names the
+    /// warning `nurbs_inexact`.
+    pub nurbs: Option<Conversion>,
 }
 
 /// How the later modes run at a point compare with the first (module docs).
@@ -261,6 +269,9 @@ fn mode_json(m: &ModeReport) -> Json {
         .with("volume_error", m.volume.map(|v| v.1))
         .with("area", m.area.map(|a| a.0))
         .with("area_error", m.area.map(|a| a.1));
+    if let Some(c) = &m.nurbs {
+        j = j.with("nurbs", c.json());
+    }
     if let Some([f, e, v]) = m.counts {
         j = j.with("faces", f).with("edges", e).with("vertices", v);
     }
@@ -445,19 +456,42 @@ fn joint(made: &Made, a: &Tags, b: &Tags) -> Vec<EdgeId> {
 
 type Built = Vec<Option<Result<Made, NotMade>>>;
 
+/// The edges of `made` bounding a plane face descended from a primitive of `of` that lies in
+/// the plane through `point` square to `normal` ([`crate::case::same_plane`]), in id order.
+fn in_plane(made: &Made, of: &Tags, point: [f64; 3], normal: [f64; 3]) -> Vec<EdgeId> {
+    let on = |f: FaceId| {
+        made.tags.get(&f).is_some_and(|t| !t.is_disjoint(of))
+            && made.body.face(f).is_some_and(|face| match face.surface() {
+                Surface::Plane(p) => crate::case::same_plane(
+                    p.frame().origin().to_array(),
+                    p.frame().z().as_vec().to_array(),
+                    point,
+                    normal,
+                ),
+                _ => false,
+            })
+    };
+    made.body
+        .edges()
+        .filter(|e| e.fins().any(|f| on(f.face)))
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
 /// The edges the blend node `i` takes from its input `m`: those between faces descended from
-/// the two shapes `from` names ([`joint`]), refused where the two overlap or none is found.
-fn blend_edges(
-    case: &Case,
-    i: usize,
-    m: &Made,
-    from: (usize, usize),
-) -> Result<Vec<EdgeId>, NotMade> {
-    let (a, b) = (case.primitives(from.0), case.primitives(from.1));
-    if !a.is_disjoint(&b) {
-        return Err(lab_refusal(i, "lab_between_overlaps"));
-    }
-    let edges = joint(m, &a, &b);
+/// the two shapes `from` names ([`joint`]), refused where the two overlap, or those of the
+/// faces in a plane ([`in_plane`]); refused where none is found.
+fn blend_edges(case: &Case, i: usize, m: &Made, from: Edges) -> Result<Vec<EdgeId>, NotMade> {
+    let edges = match from {
+        Edges::Between(a, b) => {
+            let (a, b) = (case.primitives(a), case.primitives(b));
+            if !a.is_disjoint(&b) {
+                return Err(lab_refusal(i, "lab_between_overlaps"));
+            }
+            joint(m, &a, &b)
+        }
+        Edges::InPlane { of, point, normal } => in_plane(m, &case.primitives(of), point, normal),
+    };
     if edges.is_empty() {
         return Err(lab_refusal(i, "lab_no_edges"));
     }
@@ -465,12 +499,15 @@ fn blend_edges(
 }
 
 /// The blend node `node`'s input body under `mode` and the edges of it the blend takes, by
-/// the build's own selection: what the viewer highlights when the blend is not made.
+/// the build's own selection: what the viewer highlights when the blend is not made. With the
+/// NURBS switch on and `node` the final operation, the input is converted as the build
+/// converts it.
 ///
 /// # Errors
 ///
-/// The input not made, the selection refused (`lab_between_overlaps`, `lab_no_edges`), or
-/// `lab_not_a_blend` for a node that is not a blend.
+/// The input not made, the selection refused (`lab_between_overlaps`, `lab_no_edges`),
+/// `lab_nurbs_unconverted` for a conversion that fails, or `lab_not_a_blend` for a node that
+/// is not a blend.
 pub fn blend_targets(case: &Case, node: usize, mode: Mode) -> Result<(Brep, Vec<EdgeId>), NotMade> {
     let Some(Node::Blend { body, from, .. }) = case.nodes.get(node) else {
         return Err(lab_refusal(node, "lab_not_a_blend"));
@@ -478,14 +515,60 @@ pub fn blend_targets(case: &Case, node: usize, mode: Mode) -> Result<(Brep, Vec<
     let mut input = case.clone();
     input.show = Some(*body);
     input.expects.clear();
-    let mut built = build_all(&input, mode, &mut Scratch::new(), &Stop::new());
-    let m = match built.get_mut(*body).and_then(Option::take) {
+    // the input as built, converted below where the build converts it
+    input.point.insert(
+        crate::case::NURBS.to_string(),
+        Value::Text("off".to_string()),
+    );
+    let (mut built, _) = build_all(&input, mode, &mut Scratch::new(), &Stop::new());
+    let mut m = match built.get_mut(*body).and_then(Option::take) {
         Some(Ok(m)) => m,
         Some(Err(e)) => return Err(e),
         None => return Err(lab_refusal(*body, "lab_operand_unbuilt")),
     };
+    if case.nurbs() && case.final_operation().is_some_and(|(n, _)| n == node) {
+        m = to_nurbs(&m, *body)
+            .map_err(|_| lab_refusal(node, "lab_nurbs_unconverted"))?
+            .0;
+    }
     let edges = blend_edges(case, node, &m, *from)?;
     Ok((m.body, edges))
+}
+
+/// The final operation's inputs as the NURBS switch hands them to it ([`Case::final_operation`],
+/// [`crate::nurbs`]): each input's node, its body converted under `mode` and the conversion's
+/// report, whether the switch is on or not. Empty where the case has no final operation.
+///
+/// # Errors
+///
+/// The first input not made, or `lab_nurbs_unconverted` (at the final node) for a conversion
+/// that fails.
+pub fn final_inputs(case: &Case, mode: Mode) -> Result<Vec<(usize, Brep, Converted)>, NotMade> {
+    let Some((node, inputs)) = case.final_operation() else {
+        return Ok(Vec::new());
+    };
+    let mut plain = case.clone();
+    plain.expects.clear();
+    plain.point.insert(
+        crate::case::NURBS.to_string(),
+        Value::Text("off".to_string()),
+    );
+    // the inputs alone: the final operation itself is not built
+    plain.show = None;
+    plain.nodes.truncate(node);
+    let mut out = Vec::new();
+    for j in inputs {
+        plain.show = Some(j);
+        let (mut built, _) = build_all(&plain, mode, &mut Scratch::new(), &Stop::new());
+        let m = match built.get_mut(j).and_then(Option::take) {
+            Some(Ok(m)) => m,
+            Some(Err(e)) => return Err(e),
+            None => return Err(lab_refusal(j, "lab_operand_unbuilt")),
+        };
+        let (twin, c) = to_nurbs(&m, j).map_err(|_| lab_refusal(node, "lab_nurbs_unconverted"))?;
+        out.push((j, twin.body, c));
+    }
+    Ok(out)
 }
 
 fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, NotMade> {
@@ -646,21 +729,140 @@ fn needed(case: &Case) -> BTreeSet<usize> {
     out
 }
 
+/// `m`'s body converted to its NURBS form by scx's own conversion ([`scx_bodyq::nurbs_twin`],
+/// [`crate::nurbs`]): the twin keeps every id, so the faces' origins still hold.
+///
+/// # Errors
+///
+/// The twin's refusal, by its text.
+fn to_nurbs(m: &Made, node: usize) -> Result<(Made, Converted), String> {
+    let twin = scx_bodyq::nurbs_twin(&m.body, &[]).map_err(|e| e.to_string())?;
+    let mut c = Converted {
+        node,
+        faces: twin.body.faces().len(),
+        exact: twin.rewritten.len(),
+        edges: twin.body.edges().len(),
+        ..Converted::default()
+    };
+    for (f, why) in &twin.kept {
+        match why {
+            scx_bodyq::Kept::Nurbs => c.already += 1,
+            scx_bodyq::Kept::Asked => c.inexact.push((f.to_string(), "kept".to_string())),
+            scx_bodyq::Kept::Inexact => c.inexact.push((
+                f.to_string(),
+                "kept: a procedural surface with no exact NURBS net".to_string(),
+            )),
+            scx_bodyq::Kept::NoBox => c.inexact.push((
+                f.to_string(),
+                "kept: the face has no bounded uv box".to_string(),
+            )),
+            scx_bodyq::Kept::PastTurn => c.inexact.push((
+                f.to_string(),
+                "kept: the face's uv box runs past one turn".to_string(),
+            )),
+        }
+    }
+    // scx's twin rewrites surfaces only: the edges keep their curves
+    c.curves_left = twin
+        .body
+        .edges()
+        .filter(|e| {
+            !matches!(
+                &e.geometry().shape,
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Nurbs(_),
+                    ..
+                } | scx_brep::EdgeShape::Collapsed
+            )
+        })
+        .count();
+    let made = Made {
+        body: twin.body,
+        tags: m.tags.clone(),
+        owed: m.owed.clone(),
+        warnings: m.warnings.clone(),
+    };
+    Ok((made, c))
+}
+
 /// Every node `case` needs, built under `mode` in one context, the work polling `stop` (a
-/// stopped node is not made).
-fn build_all(case: &Case, mode: Mode, scratch: &mut Scratch, stop: &Stop) -> Built {
+/// stopped node is not made). With the NURBS switch on ([`Case::nurbs`]) the final
+/// operation's inputs are converted just before it ([`to_nurbs`]) and the conversion
+/// reported; the inputs' own nodes keep their bodies as built (their expectations are judged
+/// on them).
+fn build_all(
+    case: &Case,
+    mode: Mode,
+    scratch: &mut Scratch,
+    stop: &Stop,
+) -> (Built, Option<Conversion>) {
     let doc = scx_brep::Document::default();
     let settings = Settings::new().with_proofs(mode.proofs());
     let need = needed(case);
+    let last = case.nurbs().then(|| case.final_operation()).flatten();
+    let mut conversion = None;
     let mut built: Built = Vec::new();
     for i in 0..case.nodes.len() {
         let r = need.contains(&i).then(|| {
             let mut cx = Cx::new(&doc, &settings, scratch, stop, &NoTrace);
-            build(case, i, &built, &mut cx)
+            match &last {
+                Some((n, inputs)) if *n == i => {
+                    let (r, c) = build_converted(case, i, inputs, &mut built, &mut cx);
+                    conversion = Some(c);
+                    r
+                }
+                _ => build(case, i, &built, &mut cx),
+            }
         });
         built.push(r);
     }
-    built
+    (built, conversion)
+}
+
+/// The final operation `i` built on its `inputs` converted to NURBS ([`to_nurbs`]), the
+/// inputs' own bodies put back after; a conversion that fails leaves the operation not made
+/// (`lab_nurbs_unconverted`).
+fn build_converted(
+    case: &Case,
+    i: usize,
+    inputs: &[usize],
+    built: &mut Built,
+    cx: &mut Cx<'_>,
+) -> (Result<Made, NotMade>, Conversion) {
+    let mut c = Conversion {
+        node: i,
+        ..Conversion::default()
+    };
+    let mut kept = Vec::new();
+    for &j in inputs {
+        let Some(Some(Ok(m))) = built.get(j) else {
+            // an input not made: the operation reports it as it would without the switch
+            continue;
+        };
+        match to_nurbs(m, j) {
+            Ok((twin, report)) => {
+                c.inputs.push(report);
+                if let Some(slot) = built.get_mut(j) {
+                    kept.push((j, slot.replace(Ok(twin))));
+                }
+            }
+            Err(e) => {
+                c.error = Some(format!("node {j}: {e}"));
+                break;
+            }
+        }
+    }
+    let r = if c.error.is_some() {
+        Err(lab_refusal(i, "lab_nurbs_unconverted"))
+    } else {
+        build(case, i, built, cx)
+    };
+    for (j, own) in kept {
+        if let Some(slot) = built.get_mut(j) {
+            *slot = own;
+        }
+    }
+    (r, c)
 }
 
 /// The shown shape's body built under `mode`: what a pinned case records and compares.
@@ -681,7 +883,7 @@ pub fn shown_body(case: &Case, mode: Mode) -> Result<Brep, NotMade> {
 /// The first shape not made (a stopped build: the node it stopped in).
 pub fn shown_body_until(case: &Case, mode: Mode, stop: &Stop) -> Result<Brep, NotMade> {
     let shown = case.shown().ok_or_else(|| lab_refusal(0, "lab_no_shape"))?;
-    let mut built = build_all(case, mode, &mut Scratch::new(), stop);
+    let (mut built, _) = build_all(case, mode, &mut Scratch::new(), stop);
     if let Some(Some(Err(e))) = built.iter().find(|b| matches!(b, Some(Err(_)))) {
         return Err(e.clone());
     }
@@ -751,7 +953,7 @@ pub fn run_mode_timed(
 ) -> (ModeReport, Option<Brep>, Timing) {
     let t0 = clock();
     let mut scratch = Scratch::new();
-    let built = build_all(case, mode, &mut scratch, stop);
+    let (built, conversion) = build_all(case, mode, &mut scratch, stop);
     let t1 = clock();
     let mut t2 = t1;
     let doc = scx_brep::Document::default();
@@ -802,7 +1004,16 @@ pub fn run_mode_timed(
             .collect(),
         unmet: Vec::new(),
         work: 0,
+        nurbs: None,
     };
+    if let Some(c) = conversion {
+        if !c.exact() {
+            report.warnings.push(NURBS_INEXACT.to_string());
+            report.warnings.sort();
+            report.warnings.dedup();
+        }
+        report.nurbs = Some(c);
+    }
     let mut checked: BTreeMap<usize, (Vec<String>, usize)> = BTreeMap::new();
     let mut check = |j: usize, scratch: &mut Scratch| -> Option<(Vec<String>, usize)> {
         if let Some(c) = checked.get(&j) {
@@ -984,6 +1195,7 @@ mod tests {
             warnings: warnings.iter().map(|s| (*s).to_string()).collect(),
             unmet: Vec::new(),
             work: 0,
+            nurbs: None,
         }
     }
 

@@ -45,6 +45,39 @@ pub struct Numbers {
     pub counts: Option<[usize; 3]>,
     /// Faces by surface kind.
     pub surfaces: BTreeMap<String, usize>,
+    /// What the NURBS switch converted (PF5895), in words ([`nurbs_text`]); `None` with the
+    /// switch off.
+    pub nurbs: Option<String>,
+}
+
+/// A side's NURBS conversion (`nurbs` in its JSON, [`scx_lab::nurbs`]) in words: `exact`, or
+/// how many faces were not converted exactly and why, the curves left, any error.
+#[must_use]
+pub fn nurbs_text(j: Option<&Json>) -> Option<String> {
+    let j = j.filter(|j| !matches!(j, Json::Null))?;
+    if let Some(e) = text(j.get("error")) {
+        return Some(format!("not converted: {e}"));
+    }
+    let inputs = j.get("inputs").map_or(&[][..], Json::items);
+    let mut inexact: Vec<String> = Vec::new();
+    let mut curves = 0;
+    for i in inputs {
+        curves += i.get("curves_left").and_then(Json::count).unwrap_or(0);
+        for f in i.get("inexact").map_or(&[][..], Json::items) {
+            inexact.push(format!(
+                "node {} face {}: {}",
+                i.get("node").and_then(Json::count).unwrap_or(0),
+                text(f.get("face")).unwrap_or_default(),
+                text(f.get("why")).unwrap_or_default()
+            ));
+        }
+    }
+    let faces = if inexact.is_empty() {
+        "every face exact".to_string()
+    } else {
+        format!("{} faces not exact ({})", inexact.len(), inexact.join("; "))
+    };
+    Some(format!("{faces}; {curves} curves not NURBS"))
 }
 
 /// The comparison at one point: both sides' numbers, how they stand, the edges that differ,
@@ -148,6 +181,7 @@ fn scx_numbers(j: &Json, valid: Option<bool>) -> Numbers {
         errors: Vec::new(),
         counts: counts(j),
         surfaces: surfaces(j.get("surfaces")),
+        nurbs: nurbs_text(j.get("nurbs")),
     }
 }
 
@@ -178,6 +212,7 @@ fn pin_numbers(j: &Json, valid: Option<bool>) -> Numbers {
         errors,
         counts: counts(j),
         surfaces: surfaces(j.get("surfaces")),
+        nurbs: nurbs_text(j.get("nurbs")),
     }
 }
 
@@ -508,6 +543,15 @@ pub fn rows(s: &Side) -> Vec<Row> {
         pin: kinds(&b.surfaces),
         differs: a.surfaces != b.surfaces,
     });
+    if a.nurbs.is_some() || b.nurbs.is_some() {
+        let words = |n: &Numbers| n.nurbs.clone().unwrap_or_else(|| "-".to_string());
+        out.push(Row {
+            what: "NURBS inputs",
+            scx: words(a),
+            pin: words(b),
+            differs: a.nurbs != b.nurbs,
+        });
+    }
     if !a.errors.is_empty() || !b.errors.is_empty() {
         out.push(Row {
             what: "errors",

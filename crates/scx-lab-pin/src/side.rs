@@ -11,7 +11,8 @@
 //! | `sphere(frame, r)` | `make_sphere([0; 3], r)` then the frame |
 //! | `box(frame, size)` | `make_box([0; 3], size)` then the frame |
 //! | `union` / `subtract` / `intersect` | `boolean::boolean` (an empty result is not made, `Empty`) |
-//! | `round` / `chamfer` of `between(a, b)` | `blend_ordered`, `Blend::Round` / `Blend::Chamfer`, one size, `Corners::Filled`, default options |
+//! | `round` / `chamfer` of `between(a, b)` or `in_plane(a, point, normal)` | `blend_ordered`, `Blend::Round` / `Blend::Chamfer`, one size, `Corners::Filled`, default options |
+//! | the NURBS switch (`nurbs` = `on`, PF5895) | `SmApiTurnToNurbs` (`solidcore::topology::api_files::turn_to_nurbs`) on each input of the final operation, just before it |
 //!
 //! The frame is scx's own ([`scx_lab::run::frame`]): the matrix's rows are its x, y and z axes and
 //! its origin, so both kernels place a primitive alike, seam included (both put a cylinder's and
@@ -24,6 +25,18 @@
 //! same refusals as on scx: overlapping sides (`lab_between_overlaps`) and no edge
 //! (`lab_no_edges`).
 //!
+//! `in_plane` picks the record edges of the record's plane faces (`Plane`, `PlaneThrough`)
+//! descended from its shape that lie in its plane ([`scx_lab::case::same_plane`], as on scx).
+//!
+//! **The NURBS switch** converts with the pin's own `turn_to_nurbs`, which rewrites surfaces
+//! and edge curves in place (face and edge numbers, and so the origins, kept). What it does to
+//! each face is read from the record before and after ([`scx_lab::nurbs`]): a plane, cylinder,
+//! cone, sphere or torus becomes its exact NURBS form; a ball patch, blend, sweep or placed
+//! revolution takes the NURBS net the pin holds for it, which is its fitted approximation,
+//! listed as inexact; a face still not NURBS after it is listed as left. A curve that is not a
+//! line, circle, ellipse or B-spline before (an intersection curve, a polyline) is approximated
+//! and counted in `curves_left`.
+//!
 //! The shown shape is then checked by the pin's own validity check (`Body::check`, every test),
 //! measured (`Body::volume`), counted, its faces counted by surface kind (the record's), and its
 //! record written as an `SCBREP05` file and read into scx ([`scx_import_sc::read`], then
@@ -35,7 +48,8 @@ use std::sync::Once;
 
 use scx_brep::Brep;
 use scx_brep::op::PlainCx;
-use scx_lab::case::{BlendKind, Case, Node, Op, Place};
+use scx_lab::case::{BlendKind, Case, Edges, Node, Op, Place, same_plane};
+use scx_lab::nurbs::{Conversion, Converted};
 use scx_lab::run::{NotMade, Outcome};
 use solidcore_ops as ops;
 use solidcore_ops::Order;
@@ -44,7 +58,7 @@ use solidcore_ops::boolean::BooleanOp;
 use solidcore_ops::check::CheckLevel;
 use solidcore_ops::provenance::{Carrier, FIRST_ID, Provenance};
 use solidcore_ops::{Body, make_box, make_cylinder, make_sphere};
-use solidcore_record::brep::{Brep as Record, Loop, Surface};
+use solidcore_record::brep::{Brep as Record, Curve, Loop, Surface};
 use solidcore_record::native::{Runtime, Saved, encode};
 
 /// The relative accuracy the pin's volume and area are integrated to (the lab's scx ones').
@@ -93,6 +107,8 @@ pub struct PinRun {
     pub read: Option<Read>,
     /// How long each part of the pin's run took.
     pub timing: PinTiming,
+    /// What the NURBS switch converted before the final operation (`None` with it off).
+    pub nurbs: Option<Conversion>,
 }
 
 /// How long each part of the pin's run took, in the seconds of [`run`]'s clock (`--timing`,
@@ -247,16 +263,168 @@ fn joint(
         .collect())
 }
 
+/// The record edges of `body` bounding a plane face descended from `of` that lies in the plane
+/// through `point` square to `normal` ([`same_plane`]).
+fn in_plane(
+    body: &Body,
+    record: &Record,
+    order: &Order,
+    of: &BTreeSet<usize>,
+    point: [f64; 3],
+    normal: [f64; 3],
+) -> ops::Result<Vec<usize>> {
+    let carried = body.carried::<Origins>(order)?;
+    let mut out = BTreeSet::new();
+    for (f, face) in record.faces.iter().enumerate() {
+        let from = carried
+            .faces
+            .get(f)
+            .and_then(Option::as_ref)
+            .is_some_and(|o| !o.0.is_disjoint(of));
+        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let plane = match &face.surface {
+            Surface::Plane {
+                origin,
+                u_axis,
+                v_axis,
+            } => Some((*origin, cross(*u_axis, *v_axis))),
+            Surface::PlaneThrough {
+                origin,
+                u_point,
+                v_point,
+            } => Some((
+                *origin,
+                cross(sub(*u_point, *origin), sub(*v_point, *origin)),
+            )),
+            _ => None,
+        };
+        if !from || !plane.is_some_and(|(o, n)| same_plane(o, n, point, normal)) {
+            continue;
+        }
+        for l in &face.loops {
+            if let Loop::Edges { edges } = l {
+                out.extend(edges.iter().map(|e| e.edge as usize));
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// What the pin's conversion does to a record face of this surface (module docs): `None` for
+/// an exact form, else why not.
+fn face_form(s: &Surface) -> Option<&'static str> {
+    match s {
+        Surface::Plane { .. }
+        | Surface::PlaneThrough { .. }
+        | Surface::Cylinder { .. }
+        | Surface::Cone { .. }
+        | Surface::Sphere { .. }
+        | Surface::Torus { .. }
+        | Surface::Spline { .. }
+        | Surface::RationalSpline { .. } => None,
+        Surface::BallPatch { .. } => Some("approximated: the ball patch's NURBS net"),
+        Surface::Blend { .. } => Some("approximated: the blend's fitted NURBS net"),
+        Surface::Sweep { .. } => Some("approximated: the sweep's fitted NURBS net"),
+        Surface::PlacedRevolution { .. } => Some("approximated: the revolution's NURBS net"),
+    }
+}
+
+/// Whether the pin's conversion gives this curve its exact NURBS form.
+const fn curve_exact(c: &Curve) -> bool {
+    matches!(
+        c,
+        Curve::Line { .. }
+            | Curve::Circle { .. }
+            | Curve::Ellipse { .. }
+            | Curve::Spline { .. }
+            | Curve::RationalSpline { .. }
+    )
+}
+
+/// `body` converted in place by the pin's `turn_to_nurbs` and what it did ([`Converted`]),
+/// from its record before and after.
+fn to_nurbs(body: &Body, node: usize) -> Result<Converted, String> {
+    let name = |e: &ops::Error| variant_name(&format!("{e:?}"));
+    let (before, _) = body.to_record().map_err(|e| name(&e))?;
+    ops::session::with_body("SmApiTurnToNurbs", body, |k, b| {
+        solidcore::topology::api_files::turn_to_nurbs(k, Some(b))
+    })
+    .map_err(|e| name(&e))?;
+    let (after, _) = body.to_record().map_err(|e| name(&e))?;
+    let mut c = Converted {
+        node,
+        faces: after.faces.len(),
+        edges: after.edges.len(),
+        ..Converted::default()
+    };
+    for (f, face) in after.faces.iter().enumerate() {
+        let was = before.faces.get(f).map(|b| &b.surface);
+        if surface_kind(&face.surface) != "nurbs" {
+            c.inexact
+                .push((f.to_string(), "left in its own form".to_string()));
+        } else if let Some(why) = was.and_then(face_form) {
+            c.inexact.push((f.to_string(), why.to_string()));
+        } else if was.is_some_and(|s| surface_kind(s) == "nurbs") {
+            c.already += 1;
+        } else {
+            c.exact += 1;
+        }
+    }
+    c.curves_left = before
+        .edges
+        .iter()
+        .filter(|e| !curve_exact(&e.curve))
+        .count();
+    Ok(c)
+}
+
 type Built = Vec<Option<Result<Body, NotMade>>>;
 
-fn build(case: &Case, i: usize, built: &Built) -> Result<Body, NotMade> {
+/// Node `i` built; with the NURBS switch on and `i` the final operation, its inputs (copies)
+/// converted first and the conversion written to `conversion` (a failed one: the node is not
+/// made, `lab_nurbs_unconverted`).
+fn build(
+    case: &Case,
+    i: usize,
+    built: &Built,
+    conversion: &mut Option<Conversion>,
+) -> Result<Body, NotMade> {
+    let convert = case.nurbs() && case.final_operation().is_some_and(|(n, _)| n == i);
+    if convert {
+        *conversion = Some(Conversion {
+            node: i,
+            ..Conversion::default()
+        });
+    }
     // each use takes a copy, so a shape used twice is the same shape both times
-    let get = |j: usize| -> Result<Body, NotMade> {
-        match built.get(j) {
-            Some(Some(Ok(b))) => b.copy().map_err(|e| pin_error(i, &e)),
-            Some(Some(Err(e))) => Err(e.clone()),
-            _ => Err(lab_refusal(i, "lab_operand_unbuilt")),
+    let mut get = |j: usize| -> Result<Body, NotMade> {
+        let b = match built.get(j) {
+            Some(Some(Ok(b))) => b.copy().map_err(|e| pin_error(i, &e))?,
+            Some(Some(Err(e))) => return Err(e.clone()),
+            _ => return Err(lab_refusal(i, "lab_operand_unbuilt")),
+        };
+        if convert {
+            let Some(c) = conversion.as_mut() else {
+                return Err(lab_refusal(i, "lab_nurbs_unconverted"));
+            };
+            match to_nurbs(&b, j) {
+                // one report per input, however many times it is used
+                Ok(r) if !c.inputs.iter().any(|x| x.node == j) => c.inputs.push(r),
+                Ok(_) => {}
+                Err(e) => {
+                    c.error = Some(format!("node {j}: {e}"));
+                    return Err(lab_refusal(i, "lab_nurbs_unconverted"));
+                }
+            }
         }
+        Ok(b)
     };
     match case.nodes.get(i) {
         Some(Node::Cylinder { at, radius, height }) => {
@@ -281,13 +449,26 @@ fn build(case: &Case, i: usize, built: &Built) -> Result<Body, NotMade> {
             kind,
             size,
         }) => {
-            let m = get(*body)?;
-            let (a, b) = (case.primitives(from.0), case.primitives(from.1));
-            if !a.is_disjoint(&b) {
+            if let Edges::Between(a, b) = from
+                && !case.primitives(*a).is_disjoint(&case.primitives(*b))
+            {
                 return Err(lab_refusal(i, "lab_between_overlaps"));
             }
+            let m = get(*body)?;
             let (record, order) = m.to_record().map_err(|e| pin_error(i, &e))?;
-            let edges = joint(&m, &record, &order, &a, &b).map_err(|e| pin_error(i, &e))?;
+            let edges = match *from {
+                Edges::Between(a, b) => joint(
+                    &m,
+                    &record,
+                    &order,
+                    &case.primitives(a),
+                    &case.primitives(b),
+                ),
+                Edges::InPlane { of, point, normal } => {
+                    in_plane(&m, &record, &order, &case.primitives(of), point, normal)
+                }
+            }
+            .map_err(|e| pin_error(i, &e))?;
             if edges.is_empty() {
                 return Err(lab_refusal(i, "lab_no_edges"));
             }
@@ -401,8 +582,11 @@ pub fn run(case: &Case, clock: &dyn Fn() -> f64) -> PinRun {
     fixes();
     let need = needed(case);
     let mut built: Built = Vec::new();
+    let mut nurbs = None;
     for i in 0..case.nodes.len() {
-        let r = need.contains(&i).then(|| build(case, i, &built));
+        let r = need
+            .contains(&i)
+            .then(|| build(case, i, &built, &mut nurbs));
         built.push(r);
     }
     let mut out = PinRun {
@@ -433,6 +617,7 @@ pub fn run(case: &Case, clock: &dyn Fn() -> f64) -> PinRun {
             build: clock() - start,
             ..PinTiming::default()
         },
+        nurbs,
     };
     if let Some(n) = &out.not_made {
         out.outcome = Outcome {
