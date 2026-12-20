@@ -1,27 +1,29 @@
 // Written for solidcorex. Apache-2.0.
 //! Reporting a case-lab problem from the viewer (PF5894). The Report action captures the
-//! current case as it stands (its name and script mark, every parameter's value, the mode and
-//! check scope, both kernels' outcomes and the build's release), adds Brett's description
-//! and which parameters matter, and posts it to the lab server (`POST /api/v1/report`), which
-//! keeps one file per report for the triage tool (coord/lab-reports.py) and answers its id.
+//! current case as it stands: its name and script mark, every parameter's value (the NURBS
+//! switch and a case's own choices among them), the mode and check scope, every viewer
+//! setting that changes what is built or seen ([`Settings`]: solidcore beside, its view and
+//! scx's check of it, faces, edges, what the faces show, normals, the test point, an edited
+//! script, the picks, the camera), both kernels' outcomes, the release and scx commit.
+//! Brett adds a description (what he saw, and how the values bear on it, in his words) and
+//! sends it to the lab server (`POST /api/v1/report`), which keeps one file per report for
+//! the triage tool (coord/lab-reports.py) and answers its id. Every value is always sent:
+//! nothing is chosen per report (Brett 12-20; the per-parameter "matters" ticks and range
+//! notes are gone, and the server still reads the `matter` list of reports sent before).
 //! `GET /api/v1/reports` gives each report's status (new, grouped under a row, fixed in a
 //! commit, or answered), which the window lists.
 //!
 //! The capture is taken when the window opens and kept as it was: an edit made while the
 //! description is written does not change what is reported.
 
-use std::collections::BTreeMap;
-
 use scx_lab::json::Json;
 use scx_lab::run::{ModeReport, Scope, point_json};
-use scx_lab::{Mode, Point};
+use scx_lab::{Mode, Point, Value};
 
 use crate::pin::{Numbers, Side};
 
 /// The longest description taken (the server's bound too).
 pub const DESCRIPTION_MOST: usize = 8000;
-/// The longest range note of one parameter (the server's bound too).
-pub const NOTE_MOST: usize = 200;
 /// The largest report sent (the server refuses a larger body).
 pub const REPORT_MOST: usize = 256 << 10;
 
@@ -30,7 +32,8 @@ pub const REPORT_MOST: usize = 256 << 10;
 pub struct Capture {
     /// The case's name.
     pub case: String,
-    /// The mark of its script ([`crate::pin::script_mark`]).
+    /// The mark of its script ([`crate::pin::script_mark`]): the edited script's where one
+    /// runs.
     pub mark: String,
     /// Every parameter's value (defaults written out).
     pub point: Point,
@@ -38,6 +41,8 @@ pub struct Capture {
     pub mode: Mode,
     /// The scope scx's own report was checked at, where it was checked.
     pub scope: Option<Scope>,
+    /// The viewer's settings.
+    pub settings: Settings,
     /// scx's own report of this edit (`ModeReport` JSON), where there is one.
     pub scx: Option<Json>,
     /// Why scx's check did not run, or why the script refused the point.
@@ -49,26 +54,160 @@ pub struct Capture {
     pub timings: Vec<(String, f64)>,
 }
 
-/// Which parameters matter to the report, and how far (a free note: "fails from 2.5 up").
-#[derive(Debug, Clone, Default)]
-pub struct Draft {
-    /// What is wrong, in Brett's words.
-    pub description: String,
-    /// Per parameter: whether it matters, and its range note.
-    pub matter: BTreeMap<String, (bool, String)>,
+/// The viewer's settings that change what is built or seen, beside the parameters and the
+/// mode: each sent under the label the viewer gives it ([`Settings::json`]).
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // independent switches of the view, as the viewer's
+pub struct Settings {
+    /// "test point": the test point picked, `None` for values set by hand ("custom").
+    pub test_point: Option<String>,
+    /// "edited script": the script run where it is an edited one, not the case's as offered.
+    pub edited_script: Option<String>,
+    /// "solidcore beside".
+    pub beside: bool,
+    /// "solidcore view": its source's label ([`crate::source::PinSource::label`]).
+    pub pin_view: String,
+    /// "scx check of the solidcore body".
+    pub pin_check: bool,
+    /// "faces" and "edges": whether each is drawn.
+    pub faces: bool,
+    /// See [`Settings::faces`].
+    pub edges: bool,
+    /// "faces show": the display mode's label ([`crate::display::DisplayMode::label`]).
+    pub faces_show: String,
+    /// "normals".
+    pub normals: bool,
+    /// "picked": what the details say of the pick on scx's view, where there is one.
+    pub picked: Option<Vec<String>>,
+    /// "picked on solidcore": the same on the solidcore view.
+    pub pin_picked: Option<Vec<String>>,
+    /// "camera": the point looked at, the eye's distance, its turn about z and rise toward z
+    /// (radians).
+    pub camera: crate::camera::Camera,
+    /// "drawing": whether the views are drawn by the GPU ("gpu") or not ("cpu").
+    pub gpu: bool,
 }
 
-impl Draft {
-    /// An empty draft for the parameters of `point`, none marked.
-    #[must_use]
-    pub fn for_point(point: &Point) -> Self {
+impl Default for Settings {
+    /// The viewer as it opens: solidcore beside, its full view, faces and edges drawn by
+    /// surface kind, nothing picked.
+    fn default() -> Self {
         Self {
-            description: String::new(),
-            matter: point
-                .keys()
-                .map(|k| (k.clone(), (false, String::new())))
-                .collect(),
+            test_point: None,
+            edited_script: None,
+            beside: true,
+            pin_view: crate::source::PinSource::default().label().to_string(),
+            pin_check: false,
+            faces: true,
+            edges: true,
+            faces_show: crate::display::View::default().mode.label().to_string(),
+            normals: false,
+            picked: None,
+            pin_picked: None,
+            camera: crate::camera::Camera::framing([0.0; 3], 10.0),
+            gpu: true,
         }
+    }
+}
+
+/// `on` as the report writes a switch.
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+impl Settings {
+    /// The settings as the report carries them: every one, under the viewer's label.
+    #[must_use]
+    pub fn json(&self) -> Json {
+        let lines = |l: &Option<Vec<String>>| l.clone().map_or(Json::Null, Json::from);
+        let c = &self.camera;
+        Json::obj()
+            .with("test point", self.test_point.as_deref().unwrap_or("custom"))
+            .with(
+                "edited script",
+                self.edited_script.clone().map_or(Json::Null, Json::from),
+            )
+            .with("solidcore beside", on_off(self.beside))
+            .with("solidcore view", self.pin_view.as_str())
+            .with("scx check of the solidcore body", on_off(self.pin_check))
+            .with("faces", on_off(self.faces))
+            .with("edges", on_off(self.edges))
+            .with("faces show", self.faces_show.as_str())
+            .with("normals", on_off(self.normals))
+            .with("picked", lines(&self.picked))
+            .with("picked on solidcore", lines(&self.pin_picked))
+            .with(
+                "camera",
+                Json::obj()
+                    .with("target", c.target.to_vec())
+                    .with("distance", c.distance)
+                    .with("yaw", c.yaw)
+                    .with("pitch", c.pitch),
+            )
+            .with("drawing", if self.gpu { "gpu" } else { "cpu" })
+    }
+
+    /// The settings as the window lists them before Send, in the viewer's order: the same
+    /// labels as [`Settings::json`], each value in words (an edited script by its length, a
+    /// pick by its details, the camera rounded).
+    #[must_use]
+    pub fn lines(&self) -> Vec<(&'static str, String)> {
+        let picked = |l: &Option<Vec<String>>| {
+            l.as_ref()
+                .map_or_else(|| "none".to_string(), |l| l.join("; "))
+        };
+        let c = &self.camera;
+        vec![
+            (
+                "test point",
+                self.test_point
+                    .clone()
+                    .unwrap_or_else(|| "custom".to_string()),
+            ),
+            (
+                "edited script",
+                self.edited_script.as_ref().map_or_else(
+                    || "none".to_string(),
+                    |s| format!("{} lines (sent whole)", s.lines().count()),
+                ),
+            ),
+            ("faces", on_off(self.faces).to_string()),
+            ("edges", on_off(self.edges).to_string()),
+            ("solidcore beside", on_off(self.beside).to_string()),
+            ("solidcore view", self.pin_view.clone()),
+            (
+                "scx check of the solidcore body",
+                on_off(self.pin_check).to_string(),
+            ),
+            ("faces show", self.faces_show.clone()),
+            ("normals", on_off(self.normals).to_string()),
+            ("picked", picked(&self.picked)),
+            ("picked on solidcore", picked(&self.pin_picked)),
+            (
+                "camera",
+                format!(
+                    "target ({:.3}, {:.3}, {:.3}), distance {:.3}, yaw {:.3}, pitch {:.3}",
+                    c.target[0], c.target[1], c.target[2], c.distance, c.yaw, c.pitch
+                ),
+            ),
+            ("drawing", if self.gpu { "gpu" } else { "cpu" }.to_string()),
+        ]
+    }
+}
+
+/// The scx commit a release was built from: the hex after its number (`r12-0123abcd`), or
+/// `None` for a build not given one ("dev").
+#[must_use]
+pub fn release_sha(release: &str) -> Option<&str> {
+    let (_, sha) = release.split_once('-')?;
+    (!sha.is_empty() && sha.bytes().all(|b| b.is_ascii_hexdigit())).then_some(sha)
+}
+
+/// A parameter's value as the viewer shows it.
+fn value_text(v: &Value) -> String {
+    match v {
+        Value::Num(x) => x.to_string(),
+        Value::Text(t) => t.clone(),
     }
 }
 
@@ -127,14 +266,16 @@ pub fn comparison_json(side: Result<Option<&Side>, &str>) -> Json {
     }
 }
 
-/// The capture of the case `name` (script `source`) at `point` under `mode`, with scx's own
-/// report (and its scope), why it is missing, the comparison and the stage timings.
+/// The capture of the case `name` (script `source`) at `point` under `mode` with the viewer's
+/// `settings`, scx's own report (and its scope), why it is missing, the comparison and the
+/// stage timings.
 #[must_use]
 pub fn capture(
     name: &str,
     source: &str,
     point: &Point,
     mode: Mode,
+    settings: Settings,
     scx: Option<(Scope, &ModeReport)>,
     scx_failed: Option<String>,
     comparison: Json,
@@ -146,6 +287,7 @@ pub fn capture(
         point: point.clone(),
         mode,
         scope: scx.map(|(s, _)| s),
+        settings,
         scx: scx.map(|(_, r)| r.json()),
         scx_failed,
         comparison,
@@ -160,20 +302,10 @@ fn scope_name(s: Scope) -> &'static str {
     }
 }
 
-/// The report's body: the capture, the draft (description cut to [`DESCRIPTION_MOST`],
-/// notes to [`NOTE_MOST`]), the release and where it was sent from.
+/// The report's body: the capture (every parameter and setting), the description (trimmed,
+/// cut to [`DESCRIPTION_MOST`]), the release, the scx commit and where it was sent from.
 #[must_use]
-pub fn body(c: &Capture, d: &Draft) -> Json {
-    let matter: Vec<Json> = d
-        .matter
-        .iter()
-        .filter(|(k, (on, _))| *on && c.point.contains_key(*k))
-        .map(|(k, (_, note))| {
-            Json::obj()
-                .with("name", k.as_str())
-                .with("range", cut(note.trim(), NOTE_MOST))
-        })
-        .collect();
+pub fn body(c: &Capture, description: &str) -> Json {
     Json::obj()
         .with("api", crate::server::API)
         .with("kind", "lab-report")
@@ -195,6 +327,13 @@ pub fn body(c: &Capture, d: &Draft) -> Json {
             "scope",
             c.scope.map_or(Json::Null, |s| scope_name(s).into()),
         )
+        .with(
+            "settings",
+            c.settings.json().with(
+                "scx sha",
+                release_sha(crate::app::RELEASE).map_or(Json::Null, Json::from),
+            ),
+        )
         .with("scx", c.scx.clone().unwrap_or(Json::Null))
         .with(
             "scx_failed",
@@ -210,8 +349,60 @@ pub fn body(c: &Capture, d: &Draft) -> Json {
                     .collect(),
             ),
         )
-        .with("description", cut(d.description.trim(), DESCRIPTION_MOST))
-        .with("matter", matter)
+        .with("description", cut(description.trim(), DESCRIPTION_MOST))
+}
+
+/// What a report of `c` sends, as the window lists it before Send: one line per value
+/// (each parameter as `name = value`, each setting under its label), then the outcomes.
+#[must_use]
+pub fn summary(c: &Capture) -> Vec<String> {
+    let mut out = vec![
+        format!("case {} (script {})", c.case, c.mark),
+        format!(
+            "release {}, scx {}",
+            crate::app::RELEASE,
+            release_sha(crate::app::RELEASE).unwrap_or("(a dev build: no commit)")
+        ),
+        format!("mode = {}", c.mode.name()),
+        format!(
+            "check = {}",
+            c.scope.map_or("not checked", |s| match s {
+                Scope::Full => "Full check",
+                _ => "Feature check",
+            })
+        ),
+    ];
+    out.extend(
+        c.point
+            .iter()
+            .map(|(k, v)| format!("{k} = {}", value_text(v))),
+    );
+    out.extend(
+        c.settings
+            .lines()
+            .into_iter()
+            .map(|(k, v)| format!("{k} = {v}")),
+    );
+    let side = |key: &str| match c.comparison.get(key) {
+        Some(n) => {
+            let t = |k: &str| n.get(k).and_then(Json::text).unwrap_or("");
+            format!("{} {}", t("outcome"), t("not_made"))
+                .trim()
+                .to_string()
+        }
+        None => c
+            .comparison
+            .get("error")
+            .and_then(Json::text)
+            .unwrap_or("no comparison")
+            .to_string(),
+    };
+    out.push(format!("scx: {}", side("scx")));
+    out.push(format!("solidcore: {}", side("pin")));
+    if let Some(s) = c.comparison.get("standing").and_then(Json::text) {
+        out.push(format!("standing: {s}"));
+    }
+    out
 }
 
 /// `s` cut to at most `most` bytes, at a character's end.
@@ -452,20 +643,37 @@ async fn web(path: &str, body: Option<String>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_lab::Value;
 
     fn a_capture() -> Capture {
         let point: Point = [
             ("w".to_string(), Value::Num(6.0)),
             ("cross".to_string(), Value::Text("corner".to_string())),
+            (
+                scx_lab::case::NURBS.to_string(),
+                Value::Text("on".to_string()),
+            ),
         ]
         .into_iter()
         .collect();
+        let settings = Settings {
+            test_point: Some("w_high".to_string()),
+            edited_script: Some("let w = 2;\n".to_string()),
+            beside: false,
+            pin_view: crate::source::PinSource::ScxMesher.label().to_string(),
+            pin_check: true,
+            faces: false,
+            faces_show: crate::display::DisplayMode::Zebra.label().to_string(),
+            normals: true,
+            picked: Some(vec!["face f3".to_string(), "plane".to_string()]),
+            gpu: false,
+            ..Settings::default()
+        };
         capture(
             "sphere_box_fillet",
             "let w = 1;\n",
             &point,
             Mode::Sample,
+            settings,
             None,
             Some("Feature check did not run: x".to_string()),
             comparison_json(Err("solidcore beside is off")),
@@ -474,18 +682,10 @@ mod tests {
     }
 
     #[test]
-    fn a_report_carries_the_case_values_outcomes_and_only_the_marked_parameters() {
+    fn a_report_carries_every_parameter_every_setting_and_the_outcomes() {
         let c = a_capture();
-        let mut d = Draft::for_point(&c.point);
-        d.description = format!("  {}  ", "é".repeat(DESCRIPTION_MOST));
-        if let Some(m) = d.matter.get_mut("w") {
-            *m = (true, "from 5 up".to_string());
-        }
-        // a note on an unmarked parameter is not sent
-        if let Some(m) = d.matter.get_mut("cross") {
-            m.1 = "ignored".to_string();
-        }
-        let j = Json::parse(&body(&c, &d).line()).unwrap_or(Json::Null);
+        let description = format!("  {}  ", "é".repeat(DESCRIPTION_MOST));
+        let j = Json::parse(&body(&c, &description).line()).unwrap_or(Json::Null);
         let text = |k: &str| j.get(k).and_then(Json::text).map(str::to_string);
         assert_eq!(text("kind").as_deref(), Some("lab-report"));
         assert_eq!(text("case").as_deref(), Some("sphere_box_fillet"));
@@ -493,9 +693,73 @@ mod tests {
         assert_eq!(text("mode").as_deref(), Some("sample"));
         assert_eq!(j.get("scope"), Some(&Json::Null));
         assert_eq!(text("release").as_deref(), Some(crate::app::RELEASE));
+        // every parameter, the NURBS switch among them, whatever its value
+        let params = j.get("params");
+        let param = |k: &str| params.and_then(|p| p.get(k));
+        assert_eq!(param("w").and_then(Json::num), Some(6.0));
+        assert_eq!(param("cross").and_then(Json::text), Some("corner"));
+        assert_eq!(param("nurbs").and_then(Json::text), Some("on"));
+        assert!(matches!(params, Some(Json::Obj(m)) if m.len() == c.point.len()));
+        // every setting under the viewer's label, set ones and defaults alike
+        let set = |k: &str| j.get("settings").and_then(|s| s.get(k)).cloned();
+        let word = |k: &str| set(k).and_then(|v| v.text().map(str::to_string));
+        assert_eq!(word("test point").as_deref(), Some("w_high"));
+        assert_eq!(word("edited script").as_deref(), Some("let w = 2;\n"));
+        assert_eq!(word("solidcore beside").as_deref(), Some("off"));
         assert_eq!(
-            j.get("params").and_then(|p| p.get("w")).and_then(Json::num),
-            Some(6.0)
+            word("solidcore view").as_deref(),
+            Some("solidcore geometry, scx mesher")
+        );
+        assert_eq!(
+            word("scx check of the solidcore body").as_deref(),
+            Some("on")
+        );
+        assert_eq!(word("faces").as_deref(), Some("off"));
+        assert_eq!(word("edges").as_deref(), Some("on"));
+        assert_eq!(word("faces show").as_deref(), Some("zebra stripes"));
+        assert_eq!(word("normals").as_deref(), Some("on"));
+        assert_eq!(word("drawing").as_deref(), Some("cpu"));
+        assert_eq!(
+            set("picked"),
+            Some(Json::from(vec!["face f3".to_string(), "plane".to_string()]))
+        );
+        assert_eq!(set("picked on solidcore"), Some(Json::Null));
+        let camera = set("camera");
+        assert_eq!(
+            camera
+                .as_ref()
+                .and_then(|c| c.get("distance"))
+                .and_then(Json::num),
+            Some(c.settings.camera.distance)
+        );
+        assert_eq!(
+            set("scx sha"),
+            Some(release_sha(crate::app::RELEASE).map_or(Json::Null, Json::from))
+        );
+        let Some(Json::Obj(all)) = j.get("settings") else {
+            unreachable!("the settings are an object")
+        };
+        let labels = [
+            "test point",
+            "edited script",
+            "solidcore beside",
+            "solidcore view",
+            "scx check of the solidcore body",
+            "faces",
+            "edges",
+            "faces show",
+            "normals",
+            "picked",
+            "picked on solidcore",
+            "camera",
+            "drawing",
+            "scx sha",
+        ];
+        assert_eq!(all.len(), labels.len(), "{:?}", all.keys());
+        assert!(
+            labels.iter().all(|l| all.contains_key(*l)),
+            "{:?}",
+            all.keys()
         );
         assert_eq!(
             j.get("comparison")
@@ -507,16 +771,7 @@ mod tests {
         let desc = text("description").unwrap_or_default();
         assert!(desc.len() <= DESCRIPTION_MOST && desc.len() >= DESCRIPTION_MOST - 1);
         assert!(desc.chars().all(|ch| ch == 'é'));
-        let matter = j.get("matter").map_or(&[][..], Json::items);
-        assert_eq!(matter.len(), 1);
-        assert_eq!(
-            matter
-                .first()
-                .and_then(|m| m.get("range"))
-                .and_then(Json::text),
-            Some("from 5 up")
-        );
-        // only the keys the server takes (lab-view-server.py REPORT_KEYS)
+        // only the keys the server takes (lab-view-server.py REPORT_KEYS); no `matter`
         let Json::Obj(m) = &j else {
             unreachable!("a report is an object")
         };
@@ -531,18 +786,66 @@ mod tests {
             "params",
             "mode",
             "scope",
+            "settings",
             "scx",
             "scx_failed",
             "comparison",
             "timings",
             "description",
-            "matter",
         ];
         assert!(
             m.keys().all(|k| known.contains(&k.as_str())),
             "{:?}",
             m.keys()
         );
+    }
+
+    #[test]
+    fn the_summary_lists_every_value_sent() {
+        let c = a_capture();
+        let lines = summary(&c);
+        for want in [
+            "mode = sample",
+            "check = not checked",
+            "w = 6",
+            "cross = corner",
+            "nurbs = on",
+            "test point = w_high",
+            "edited script = 1 lines (sent whole)",
+            "solidcore beside = off",
+            "solidcore view = solidcore geometry, scx mesher",
+            "scx check of the solidcore body = on",
+            "faces = off",
+            "edges = on",
+            "faces show = zebra stripes",
+            "normals = on",
+            "picked = face f3; plane",
+            "picked on solidcore = none",
+            "drawing = cpu",
+            "solidcore: solidcore beside is off",
+        ] {
+            assert!(lines.iter().any(|l| l == want), "{want} not in {lines:?}");
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("camera = target (0.000, 0.000, 0.000), distance "))
+        );
+        // the window lists every setting the report sends, under the same label
+        let Json::Obj(sent) = c.settings.json() else {
+            unreachable!("the settings are an object")
+        };
+        let listed: Vec<&str> = c.settings.lines().iter().map(|(k, _)| *k).collect();
+        assert_eq!(listed.len(), sent.len());
+        assert!(listed.iter().all(|k| sent.contains_key(*k)), "{listed:?}");
+    }
+
+    #[test]
+    fn a_release_names_its_commit() {
+        assert_eq!(release_sha("r12-0123abcd"), Some("0123abcd"));
+        assert_eq!(release_sha("dev"), None);
+        assert_eq!(release_sha("r12-"), None);
+        assert_eq!(release_sha("r12-xyz"), None);
     }
 
     #[test]
