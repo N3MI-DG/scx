@@ -1119,8 +1119,7 @@ diff!(
     e2_point_tol,
     recorded,
     pin_defect = crate::pin_defects::e2_point_tol,
-    |a: R, p: P, t: f64| m::e2(a).map(
-    |e| {
+    |a: R, p: P, t: f64| m::e2(a).map(|e| {
         let p = m::p2(p);
         (
             (
@@ -1130,8 +1129,8 @@ diff!(
             ),
             (e.point_boundaries(p, t), e.inversion(p, t)),
         )
-    }
-));
+    })
+);
 holds!(e2_classify_point, e2_classify_point_law, |a: R,
                                                   p: P,
                                                   t: f64,
