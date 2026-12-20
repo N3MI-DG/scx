@@ -96,7 +96,16 @@ impl Build<'_> {
             let Some(own) = self.ops.of(l.side).edge(l.edge) else {
                 continue;
             };
-            let beside: Vec<_> = own.fins().map(|x| (l.side, x.face)).collect();
+            // Both lying and fold leave each face's cuts sorted. Read the
+            // adjacent lists once and test membership before searching
+            // the sections, which span both operands.
+            let beside: Vec<_> = own
+                .fins()
+                .filter_map(|x| self.cut.get(&(l.side, x.face)))
+                .collect();
+            if beside.is_empty() {
+                continue;
+            }
             let on = (l.side.other(), l.face);
             // The crossing sections of the face that also cut a face beside the piece's own
             // edge, with their ends. A tangent one is a contact along its line, which the
@@ -107,6 +116,9 @@ impl Build<'_> {
                 .into_iter()
                 .flatten()
                 .filter_map(|&s| {
+                    if !beside.iter().any(|c| c.binary_search(&s).is_ok()) {
+                        return None;
+                    }
                     let i = self.sections.iter().position(|&x| x == s)?;
                     // A section already folded is a lying piece now.
                     if s == p.edge
@@ -115,10 +127,7 @@ impl Build<'_> {
                     {
                         return None;
                     }
-                    let cuts_own = beside
-                        .iter()
-                        .any(|k| self.cut.get(k).is_some_and(|c| c.contains(&s)));
-                    cuts_own.then_some((s, self.geometry(s)?.ends))
+                    Some((s, self.geometry(s)?.ends))
                 })
                 .collect();
             let Some(chain) = self.chain(&found, ends) else {
