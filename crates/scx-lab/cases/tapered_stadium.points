@@ -6,7 +6,9 @@ point design
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
@@ -19,7 +21,9 @@ point flush
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 0.0
@@ -32,7 +36,9 @@ point tall
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 20.0
@@ -45,7 +51,9 @@ point design_offset
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 7.461253125413648e-5
   param rise 10.0
@@ -58,7 +66,9 @@ point offset_1e_6
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 1e-6
   param rise 10.0
@@ -72,7 +82,9 @@ point offset_1e_5
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 1e-5
   param rise 10.0
@@ -87,7 +99,9 @@ point offset_1e_3
   mode sample
   param blend none
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.001
   param rise 10.0
@@ -101,7 +115,9 @@ point above
   mode sample
   param blend none
   param cones above
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
@@ -114,7 +130,9 @@ point round
   mode sample
   param blend round
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
@@ -127,7 +145,9 @@ point chamfer
   mode sample
   param blend chamfer
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
@@ -140,10 +160,59 @@ point round_flush
   mode sample
   param blend round
   param cones through
+  param construction merged
   param draft 5.0
+  param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 0.0
   param size 1.0
   pin {"area":2887.3161547229142,"edges":25,"faces":12,"outcome":"valid","rank":4,"vertices":15,"volume":8592.008161965026}
   expect match
+
+point design_fillet1
+  note PF5990: the source design whole, Fillet1 r 3 on the y=-R wall's top edge. Both kernels 9 faces at SolidCraft's pin volume 13320.657255; SolidCraft's own body has 11 faces.
+  mode sample
+  param blend none
+  param cones through
+  param construction merged
+  param draft 5.0
+  param fillet1 on
+  param nurbs off
+  param offset 7.461253125413648e-5
+  param rise 10.0
+  param size 1.0
+  pin {"area":3905.7387633470353,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":13320.657255457549}
+  expect match
+
+point fillet1_exact
+  note Fillet1 with exact tangent lines: both kernels 9 faces, the same volume.
+  mode sample
+  param blend none
+  param cones through
+  param construction merged
+  param draft 5.0
+  param fillet1 on
+  param nurbs off
+  param offset 0.0
+  param rise 10.0
+  param size 1.0
+  pin {"area":3905.7387718380937,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":13320.657255497279}
+  expect match
+
+point pieces
+  note PF5990: Extrude2's three profiles tapered each on its own (the waist's arcs bound it from outside, so their walls lean away from the cones). Closed form 12920.64 (offset 0). scx's taper of the waist's cusp corners makes crossing faces (invalid, 12808.86); the pin refuses (DraftCornerRefused). SolidCraft merges the profiles (13358.568705, 8 faces), so the design is construction merged.
+  row PF5990
+  mode sample
+  param blend none
+  param cones through
+  param construction pieces
+  param draft 5.0
+  param fillet1 none
+  param nurbs off
+  param offset 7.461253125413648e-5
+  param rise 10.0
+  param size 1.0
+  pin {"area":null,"kind":"pin","name":"DraftCornerRefused","node":0,"outcome":"DraftCornerRefused","rank":0,"volume":null}
+  expect known
+  scx {"area":5080.556582799961,"edges":26,"faces":12,"outcome":"invalid","rank":1,"vertices":16,"volume":12808.861219740184}

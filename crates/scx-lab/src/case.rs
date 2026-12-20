@@ -168,6 +168,16 @@ pub enum Edges {
         /// The plane's normal (any length but zero).
         normal: [f64; 3],
     },
+    /// `meeting(of, point_a, normal_a, point_b, normal_b)` (PF5990): the edges between a
+    /// planar face of `of`'s descendants in plane `a` and one in plane `b`, each plane as
+    /// [`Edges::InPlane`] matches it: a box's one top edge, say, or one side wall's top edge
+    /// of a drafted extrusion.
+    Meeting {
+        /// The shape whose descendants' faces are matched.
+        of: usize,
+        /// The two planes, each a point of it and its normal.
+        planes: [([f64; 3], [f64; 3]); 2],
+    },
 }
 
 impl Edges {
@@ -176,7 +186,7 @@ impl Edges {
     pub fn shapes(&self) -> Vec<usize> {
         match *self {
             Self::Between(a, b) => vec![a, b],
-            Self::InPlane { of, .. } => vec![of],
+            Self::InPlane { of, .. } | Self::Meeting { of, .. } => vec![of],
         }
     }
 }

@@ -488,6 +488,16 @@ fn build(
                 Edges::InPlane { of, point, normal } => {
                     in_plane(&m, &record, &order, &case.primitives(of), point, normal)
                 }
+                Edges::Meeting {
+                    of,
+                    planes: [(pa, na), (pb, nb)],
+                } => {
+                    let of = case.primitives(of);
+                    in_plane(&m, &record, &order, &of, pb, nb).and_then(|b| {
+                        in_plane(&m, &record, &order, &of, pa, na)
+                            .map(|a| a.into_iter().filter(|e| b.contains(e)).collect())
+                    })
+                }
             }
             .map_err(|e| pin_error(i, &e))?;
             if edges.is_empty() {

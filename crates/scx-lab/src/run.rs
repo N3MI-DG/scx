@@ -501,6 +501,17 @@ fn blend_edges(case: &Case, i: usize, m: &Made, from: Edges) -> Result<Vec<EdgeI
             joint(m, &a, &b)
         }
         Edges::InPlane { of, point, normal } => in_plane(m, &case.primitives(of), point, normal),
+        Edges::Meeting {
+            of,
+            planes: [(pa, na), (pb, nb)],
+        } => {
+            let of = case.primitives(of);
+            let b = in_plane(m, &of, pb, nb);
+            in_plane(m, &of, pa, na)
+                .into_iter()
+                .filter(|e| b.contains(e))
+                .collect()
+        }
     };
     if edges.is_empty() {
         return Err(lab_refusal(i, "lab_no_edges"));
