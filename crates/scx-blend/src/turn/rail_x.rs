@@ -39,8 +39,15 @@ const AGREE: f64 = 1e-12;
 /// that touches all three of `faces` (the shared support and the two rounds' other faces),
 /// solved by Newton in the ball's centre from the ball over `near` on the shared support's
 /// side toward `toward` (the side point: the rounds stand over the support on its side).
-/// `None` where a face's foot is undecided, the three faces' normals at their feet run
-/// together (no one ball) or the solve does not settle within [`STEPS`].
+/// Each distance is signed, toward the side of its face the rounds' balls stand on, the side
+/// of `inside[k]` (a point inside a round's ball): the pin solves on the rounds' own offset
+/// surfaces (`rail_rail_intersect` on the two solvers' equations), which lie on that side
+/// only. An unsigned distance also holds the ball mirrored in a side face, which touches the
+/// three surfaces on the wrong side of it (rows PF6005, PF6006: in a V groove's tip on a
+/// sphere, the ball inside the groove, not the one both rim rounds hold).
+/// `None` where a face's foot or normal is undecided, `inside[k]` lies on its face, the three
+/// faces' normals at their feet run together (no one ball) or the solve does not settle
+/// within [`STEPS`].
 ///
 /// # Errors
 ///
@@ -50,8 +57,8 @@ pub(super) fn ball_foot(
     body: &Brep,
     faces: [FaceId; 3],
     r: f64,
-    near: Point3,
-    toward: Point3,
+    (near, toward): (Point3, Point3),
+    inside: [Point3; 3],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point3>, CornerError> {
@@ -61,6 +68,21 @@ pub(super) fn ball_foot(
     };
     let s = [surface(f0)?, surface(f1)?, surface(f2)?];
     let [support, _, _] = s;
+    // the side of each face the balls stand on
+    let mut side = [1.0_f64; 3];
+    for ((surface, m), slot) in s.iter().zip(inside).zip(side.iter_mut()) {
+        let Some((q, uv)) = foot(surface, m, None, budget, stop)? else {
+            return Ok(None);
+        };
+        let Some(n) = surface.normal(uv, [Approach::Above; 2]) else {
+            return Ok(None);
+        };
+        let h = n.as_vec().dot(m - q);
+        if h == 0.0 || !h.is_finite() {
+            return Ok(None);
+        }
+        *slot = h.signum();
+    }
     let mut at: [Option<Point2>; 3] = [None; 3];
     // the ball over `near`, on the side of the support `toward` stands
     let Some((p, uv)) = foot(support, near, None, budget, stop)? else {
@@ -76,8 +98,10 @@ pub(super) fn ball_foot(
         let mut g = [Vec3::new(0.0, 0.0, 0.0); 3];
         let mut f = [0.0; 3];
         let mut on_support = p;
-        let slots = g.iter_mut().zip(f.iter_mut());
-        for (k, ((surface, hint), (gk, fk))) in s.iter().zip(at.iter_mut()).zip(slots).enumerate() {
+        let slots = g.iter_mut().zip(f.iter_mut()).zip(side);
+        for (k, ((surface, hint), ((gk, fk), sign))) in
+            s.iter().zip(at.iter_mut()).zip(slots).enumerate()
+        {
             let Some((q, uv)) = foot(surface, c, *hint, budget, stop)? else {
                 return Ok(None);
             };
@@ -85,13 +109,13 @@ pub(super) fn ball_foot(
             if k == 0 {
                 on_support = q;
             }
-            let d = c - q;
-            let len = d.length();
-            if !(len > 0.0) {
+            let Some(n) = surface.normal(uv, [Approach::Above; 2]) else {
                 return Ok(None);
-            }
-            *gk = d * (1.0 / len);
-            *fk = len - r;
+            };
+            // the face's normal turned to the balls' side: the distance signed along it
+            let n = n.as_vec() * sign;
+            *gk = n;
+            *fk = n.dot(c - q) - r;
         }
         let size = r + (c - Point3::new(0.0, 0.0, 0.0)).length();
         if f.iter().all(|x| x.abs() <= AGREE * size) {

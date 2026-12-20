@@ -1247,7 +1247,21 @@ pub(crate) fn net_mitre(
         // on A's shared row, which the nets cross nearly tangent past A's piece, so its end
         // there stands off the crossing along the split (by 2.7e-4 mm at 3 degrees)
         let split = a0.face != b0.face;
-        traced_or_marched(&nets, pin && (leaning || split), reach, res, budget, stop)?
+        // rows PF6005, PF6006: two rounds that both touch the shared support along their rails
+        // meet tangentially where those cross, an end the intersector meets as a valley of
+        // the two nets (a sphere's two rim rounds at a groove's tip) and does not trace: on
+        // the pin's route, the pin's march between the side point and its X (the one ball
+        // both hold, [`rail_x`]), as the kept round of a stepped mitre reads its crossing off
+        // the rails (row PF3781). Chosen from the faces up front.
+        let touching = touches_support(fa) && touches_support(fb);
+        traced_or_marched(
+            &nets,
+            pin && (leaning || split || touching),
+            reach,
+            res,
+            budget,
+            stop,
+        )?
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
@@ -2421,10 +2435,28 @@ fn rail_x(
         return Ok(None);
     };
     let faces = [a0.face, a1.face, b1.face];
+    // a point inside each round's ball at the guess's station: its two rails' midpoint, on
+    // the side of both its supports the ball stands on
+    let chord = |[r0, r1]: [&FaceRail; 2], near: Point3, budget: &mut Budget| {
+        let (t, _) = rail_foot(r0, near, budget, stop)?;
+        Ok::<_, CornerError>(r0.curve.point(t) + (r1.curve.point(t) - r0.curve.point(t)) * 0.5)
+    };
     let solve = |near: Point3, budget: &mut Budget| -> Result<Option<Point3>, CornerError> {
         let (t, _) = rail_foot(a1, near, budget, stop)?;
         let toward = a1.curve.point(t);
-        rail_x::ball_foot(n.body, faces, r, near, toward, budget, stop)
+        let (in_a, in_b) = (
+            chord([a0, a1], near, budget)?,
+            chord([b0, b1], near, budget)?,
+        );
+        rail_x::ball_foot(
+            n.body,
+            faces,
+            r,
+            (near, toward),
+            [in_a, in_a, in_b],
+            budget,
+            stop,
+        )
     };
     let Some(one) = solve(g.first, budget)? else {
         return Ok(None);
