@@ -123,13 +123,14 @@ pub(super) fn meets_near_sides_only(
     } else {
         0.0
     };
-    // perf: the exact heights are read only where the rough ones leave a side whose far rows
-    // may all lie on one side of the plane (row PF3162): one interval height a control first.
+    // perf: ask for exact heights only when a single side or an
+    // eligible pair of sides survives the interval test (row PF3162).
+    // For a pair the end column may dip through the plane.
     let rough = rough_heights(at, n);
-    if !SIDES
-        .into_iter()
-        .any(|side| far_rows_may_clear(n, rough.as_deref(), side))
-    {
+    if !SIDES.into_iter().any(|side| {
+        far_rows_may_clear(n, rough.as_deref(), side)
+            || (pad == 0.0 && rows_may_clear(n, rough.as_deref(), side, 2, true))
+    }) {
         return false;
     }
     let Some(heights) = heights(at, n) else {
@@ -522,19 +523,33 @@ fn rough_heights((o, z): (Point3, Vec3), n: &NurbsSurface<3>) -> Option<Vec<Ivl>
 /// control's bound not above 0 and gives no reach. True where the rough heights are missing,
 /// so the exact ones decide.
 fn far_rows_may_clear(n: &NurbsSurface<3>, rough: Option<&[Ivl]>, side: Side) -> bool {
+    rows_may_clear(n, rough, side, n.knot_vector(side.axis).degree(), false)
+}
+
+// A corner may exempt one common end column across all far rows.
+// This only admits candidates. Exact heights and both trim tests
+// still have to prove them.
+fn rows_may_clear(
+    n: &NurbsSurface<3>,
+    rough: Option<&[Ivl]>,
+    side: Side,
+    first: usize,
+    corner: bool,
+) -> bool {
     let Some(rough) = rough else {
         return true;
     };
     let Side { way, axis, high } = side;
-    let p = n.knot_vector(axis).degree();
+    let mut exempt = None;
     let cols = n.points().ncols();
     let (count, across) = match axis {
         ParamAxis::U => (n.points().nrows(), cols),
         ParamAxis::V => (cols, n.points().nrows()),
     };
-    for k in p..count {
+    for k in first..count {
         let k = if high { count - 1 - k } else { k };
         for j in 0..across {
+            let column = j;
             let (i, j) = match axis {
                 ParamAxis::U => (k, j),
                 ParamAxis::V => (j, k),
@@ -544,7 +559,13 @@ fn far_rows_may_clear(n: &NurbsSurface<3>, rough: Option<&[Ivl]>, side: Side) ->
             };
             let top = if way > 0.0 { x.hi } else { -x.lo };
             if top <= 0.0 {
-                return false;
+                if !corner
+                    || (column != 0 && column + 1 != across)
+                    || exempt.is_some_and(|c| c != column)
+                {
+                    return false;
+                }
+                exempt = Some(column);
             }
         }
     }
@@ -935,7 +956,7 @@ mod tests {
 
     #[test]
     fn tangent_patch_with_a_second_rim_needs_both_boundary_strips() {
-        let patch = |dip: f64, reverse: bool| {
+        let patch = |dip: f64, reverse: bool, mixed: bool| {
             let k = || KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
             let mut pts = Vec::new();
             for i in 0..4 {
@@ -944,6 +965,7 @@ mod tests {
                     let v = if reverse { 3 - j } else { j };
                     let z = match (u, v) {
                         (0 | 1, 0) => 3.,
+                        (0, 1) | (2, 0) if mixed => 3. + dip,
                         (0 | 1, _) | (_, 0) => 3. - dip,
                         _ => 4.,
                     };
@@ -955,7 +977,33 @@ mod tests {
             ))
         };
         for reverse in [false, true] {
-            let s = patch(f64::EPSILON * 2., reverse);
+            // The dip is large enough for interval arithmetic alone
+            // to rule out every single side, yet small enough for
+            // the two reach bounds together.
+            let deep = patch(1e-10, reverse, true);
+            let Surface::Nurbs(net) = &deep else {
+                unreachable!()
+            };
+            let Surface::Plane(plane) = floor() else {
+                unreachable!()
+            };
+            let rough = rough_heights(at(&plane), net);
+            assert!(
+                !SIDES
+                    .into_iter()
+                    .any(|side| far_rows_may_clear(net, rough.as_deref(), side))
+            );
+            assert!(meets(&deep, &floor()));
+            assert!(meets(&floor(), &deep));
+            assert!(!meets_near_sides_only(
+                &deep,
+                &floor(),
+                [unit(), unit()],
+                [1e-12, 0.0],
+                ALLOWED,
+                |_, _, _| true
+            ));
+            let s = patch(f64::EPSILON * 2., reverse, false);
             assert!(meets(&s, &floor()));
             assert!(meets(&floor(), &s));
             for axis in [ParamAxis::U, ParamAxis::V] {
@@ -973,7 +1021,7 @@ mod tests {
                     }
                 ));
             }
-            assert!(!meets(&patch(0.1, reverse), &floor()));
+            assert!(!meets(&patch(0.1, reverse, false), &floor()));
         }
     }
 
