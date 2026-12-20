@@ -13,12 +13,14 @@
 // 5621.646616, pin 5622.228417 (chamfer law; to rule).
 // Expected: the pin as reference for the chamfer (no closed form derived).
 
+// The default is a point scx builds (the viewer draws each published case at its defaults); the
+// design point is gated beside it.
 describe("torus_groove_rim", "A torus groove round a rounded-corner block; its rim chamfered or rounded across plane/cylinder corners");
 
 let rc    = param("rc", 11.0, #{ min: 10.2, max: 14.0, unit: "mm" });
 let s     = param("s", 1.0, #{ min: 0.25, max: 1.5, unit: "mm" });
 let rims  = choice("rims", "both", ["both", "flat_faces"]);
-let blend = choice("blend", "chamfer", ["none", "chamfer", "round"]);
+let blend = choice("blend", "round", ["none", "chamfer", "round"]);
 
 let cube = box(frame([-10.0, -10.0, -10.0], [0.0, 0.0, 1.0]), 20.0, 20.0, 20.0);
 let cyl  = cylinder(frame([0.0, 0.0, -11.0], [0.0, 0.0, 1.0]), rc, 22.0);
@@ -38,6 +40,6 @@ if blend != "none" {
 sweep("grid", #{ rc: [10.5, 11.0, 11.5, 13.0], s: [0.5, 1.0, 1.5], blend: ["chamfer", "round"] });
 
 gate(#{ blend: "none" });
+gate(#{ blend: "chamfer" });
 gate(#{ });
-gate(#{ blend: "round" });
-gate(#{ rims: "flat_faces" });
+gate(#{ rims: "flat_faces", blend: "chamfer" });

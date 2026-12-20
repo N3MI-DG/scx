@@ -16,7 +16,7 @@ point unblended
   expect match
 
 point roll_past
-  note The default: the top rim rounded 22 over a wall of 20, rolling past the bottom rim (roll_past). The pin builds; scx refuses (blend_unrolled).
+  note The design: the top rim rounded 22 over a wall of 20, rolling past the bottom rim (roll_past). The pin builds; scx refuses (blend_unrolled).
   row PF5931
   mode sample
   param R 50.0

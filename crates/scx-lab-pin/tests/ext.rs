@@ -99,7 +99,10 @@ fn box_sphere_cap_all_edges_agree() {
 /// scx-lab's tests/ext.rs (r 22 over a wall of 20 on a disc of radius 50).
 #[test]
 fn disc_rim_overflow_plain_disc_on_both() {
-    let s = case("disc_rim_overflow", &[("b", Value::Num(0.0))]);
+    let s = case(
+        "disc_rim_overflow",
+        &[("b", Value::Num(0.0)), ("overflow", text("roll_past"))],
+    );
     let (a, b) = volumes(&s);
     assert!((a - 127_674.838_506).abs() <= 1e-5, "{a}");
     assert!((b - 127_674.838_506).abs() <= 1e-5, "{b}");

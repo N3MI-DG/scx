@@ -10,13 +10,17 @@
 // (one corner, r 1: 7566.045733 mm3, 12 faces). At r 0.5 both build but differ by 0.024 mm3 (scx (gate 1093)
 // 7583.893408 in 5.6 s, the pin 7583.869055 in 0.3 s). The curves alone (no upright edge) are refused
 // by both (scx (gate 1093) blend_mitre, the pin 'too large').
+// The box's upright edges alone (edges uprights, the default: a point both build valid) round to
+// the same body on both, 7596.117233 mm3 at r 1, the faces split differently.
 // Expected: the pin as reference.
 
+// The default is a point scx builds (the viewer draws each published case at its defaults); the
+// design point is gated beside it.
 describe("torus_box_corner", "A torus with a box cut from its middle; the box corners' upright edges and cut curves rounded together");
 
 let half  = param("half", 16.0, #{ min: 15.0, max: 17.5, unit: "mm" });
 let r     = param("r", 1.0, #{ min: 0.25, max: 1.5, unit: "mm" });
-let edges = choice("edges", "corner", ["curves", "corner"]);
+let edges = choice("edges", "uprights", ["none", "uprights", "curves", "corner"]);
 
 const L = 40.0;
 let ring = torus(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 20.0, 5.0);
@@ -27,16 +31,23 @@ let body = subtract(ring, hole);
 expect(body, #{ check: "clean" });
 show(body);
 
-let out = if edges == "curves" {
-    round(body, between(ring, hole), r)
-} else {
-    round(body, [between(ring, hole), between(bx, by)], r)
-};
-expect(out, #{ check: "clean" });
-show(out);
+if edges != "none" {
+    let out = if edges == "curves" {
+        round(body, between(ring, hole), r)
+    } else if edges == "uprights" {
+        round(body, between(bx, by), r)
+    } else {
+        round(body, [between(ring, hole), between(bx, by)], r)
+    };
+    expect(out, #{ check: "clean" });
+    show(out);
+}
 
 sweep("grid", #{ half: [15.5, 16.0, 17.0], r: [0.5, 1.0], edges: ["curves", "corner"] });
 
-gate(#{ edges: "curves", r: 0.5 });
+gate(#{ edges: "none" });
 gate(#{ });
-gate(#{ r: 0.5 });
+gate(#{ edges: "uprights", r: 0.5 });
+gate(#{ edges: "curves", r: 0.5 });
+gate(#{ edges: "corner" });
+gate(#{ edges: "corner", r: 0.5 });

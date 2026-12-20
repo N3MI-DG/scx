@@ -13,6 +13,8 @@
 // The disc is a tall cylinder cut by a box, so the top face comes from the box: between(cyl, top)
 // is the top rim alone (the bottom rim is the cylinder's own edge).
 
+// The default is a point scx builds (the viewer draws each published case at its defaults); the
+// design point is gated beside it.
 describe("disc_rim_overflow", "Disc's top rim rounded past its thickness (overflow), with a through bite on the rim");
 
 let R    = param("R", 50.0, #{ min: 20.0, max: 80.0, unit: "mm" });
@@ -20,7 +22,7 @@ let h    = param("h", 20.0, #{ min: 5.0, max: 40.0, unit: "mm" });
 let b    = param("b", 10.0, #{ min: 0.0, max: 20.0, unit: "mm" });      // 0: no bite
 let at   = param("at", -8.34, #{ min: -180.0, max: 180.0, unit: "deg" });
 let r    = param("r", 22.0, #{ min: 0.5, max: 40.0, unit: "mm" });
-let overflow = choice("overflow", "roll_past", ["roll_past", "keep_edges"]);
+let overflow = choice("overflow", "keep_edges", ["roll_past", "keep_edges"]);
 let blend = choice("blend", "round", ["none", "round", "chamfer"]);
 
 let cyl = cylinder(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), R, 2.0 * h);
@@ -52,8 +54,8 @@ sweep("grid", #{
 sweep("thin", #{ h: [5.0, 10.0], r: [4.0, 6.0, 12.0, 20.0], b: [0.0, 10.0] });
 
 gate(#{ blend: "none" });
-gate(#{ });                                         // the design: r 22, bite 10 at -8.34, roll past
-gate(#{ overflow: "keep_edges" });
-gate(#{ b: 0.0 });
+gate(#{ overflow: "roll_past" });                   // the design: r 22, bite 10 at -8.34, roll past
+gate(#{ });
+gate(#{ b: 0.0, overflow: "roll_past" });
 gate(#{ r: 30.0, overflow: "keep_edges" });
-gate(#{ r: 5.0 });
+gate(#{ r: 5.0, overflow: "roll_past" });

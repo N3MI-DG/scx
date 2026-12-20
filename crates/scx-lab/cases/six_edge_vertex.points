@@ -14,7 +14,7 @@ point unblended
   expect match
 
 point all_rounded
-  note The default's all six edges at the vertex rounded 3: the pin builds; scx refuses (geom_rib_needs_general).
+  note The design's all six edges at the vertex rounded 3: the pin builds; scx refuses (geom_rib_needs_general).
   row PF5933
   mode sample
   param H 20.0

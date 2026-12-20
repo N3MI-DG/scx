@@ -2,7 +2,7 @@ points 1
 pin 64e7045992
 
 point junction
-  note The default: the junction edges rounded 3; the same body, scx's faces split differently.
+  note The design: the junction edges rounded 3; the same body, scx's faces split differently.
   mode sample
   param edges junction
   param nurbs off

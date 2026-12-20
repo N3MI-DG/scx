@@ -12,12 +12,14 @@
 // +x face's junction, as in sphere_box_fillet's face_mid.
 // Expected: the pin as reference (no closed form): r 3, all: 4682.994158 mm3, 27 faces.
 
+// The default is a point scx builds (the viewer draws each published case at its defaults); the
+// design point is gated beside it.
 describe("sphere_box_corner", "Sphere united with a box; the junction loop and the box's upright edges rounded together (mixed 3-round corners)");
 
 let w      = param("w", 10.0, #{ min: 4.0, max: 14.0, unit: "mm" });
 let top    = param("top", 15.0, #{ min: 11.0, max: 20.0, unit: "mm" });
 let r      = param("r", 3.0, #{ min: 0.25, max: 4.0, unit: "mm" });
-let edges  = choice("edges", "both", ["junction", "vertical", "both", "all"]);
+let edges  = choice("edges", "junction", ["junction", "vertical", "both", "all"]);
 
 const R = 10.0;
 const L = 40.0;   // the slabs' extent where the box is not bounded
@@ -49,8 +51,8 @@ show(out);
 sweep("grid", #{ w: [6.0, 10.0, 12.0], r: [1.0, 2.0, 3.0], edges: ["junction", "vertical", "both", "all"] });
 sweep("tall", #{ top: [12.0, 20.0], r: [0.5, 2.0], edges: ["both"] });
 
-gate(#{ edges: "junction" });
 gate(#{ edges: "vertical" });
 gate(#{ });
+gate(#{ edges: "both" });
 gate(#{ edges: "all" });
-gate(#{ w: 6.0, r: 1.0 });
+gate(#{ w: 6.0, r: 1.0, edges: "both" });

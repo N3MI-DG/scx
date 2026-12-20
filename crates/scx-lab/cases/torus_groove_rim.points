@@ -13,7 +13,7 @@ point unblended
   expect match
 
 point rims_chamfer
-  note The default: both rims chamfered 1. The pin builds; scx refuses (blend_corner_solve).
+  note The design: both rims chamfered 1. The pin builds; scx refuses (blend_corner_solve).
   row PF5934
   mode sample
   param blend chamfer
