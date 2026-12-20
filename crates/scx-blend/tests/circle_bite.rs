@@ -526,3 +526,45 @@ fn a_round_the_outline_does_not_decide_rolls_past_under_both_laws() {
         rolls_past_under(BITE, 10.0, 20.020_010_002_5, law);
     }
 }
+
+/// The disc with one bite `r 10` at `(50, 0)` and a separate ball of radius `rb` about `at`,
+/// its seam's frame `x` along `seam`, sitting wholly inside the bite (review 1220zzJG).
+fn disc_and_ball(at: [f64; 3], rb: f64, seam: f64) -> Brep {
+    let disc = part(&[[50.0, 0.0]]);
+    let frame = Frame::new(
+        Point3::new(at[0], at[1], at[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(seam, 0.0, 0.0),
+    )
+    .unwrap();
+    let ball = with_cx(|cx| scx_make::sphere(&frame, mm(rb), cx))
+        .unwrap()
+        .body;
+    with_cx(|cx| boolean(&disc, &ball, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// A ball of its own solid in the bite, clear of the bite's wall and of the round itself
+/// (`sqrt(26² + 12²) > 22 + 5` in the meridian), but inside the region turned whole past the
+/// arc (review 1220zzJG: the region took 14.06034375 mm³ of the `R 5` ball, 11.15080310 of the
+/// `R 4`, with its seam along `+x`). The round may only take the disc's material, so the arc
+/// is not turned whole with a face of another solid in reach: the routed roll refuses, as with
+/// the seam along `-x`, under both laws.
+#[test]
+fn a_ball_of_another_solid_in_the_bite_is_not_cut() {
+    for (at, rb) in [([54.0, 0.0, 10.0], 5.0), ([53.0, 0.0, 10.0], 4.0)] {
+        for seam in [1.0, -1.0] {
+            let body = disc_and_ball(at, rb, seam);
+            let e = top_arc(&body, PI);
+            for law in [EdgeOverflow::RollPast, EdgeOverflow::KeepEdges] {
+                let out = blended(&body, e, 22.0, law);
+                assert!(
+                    matches!(out, Err(InsertError::Unrolled { .. })),
+                    "{at:?} {rb} {seam} {law:?}: {:?}",
+                    out.map(|b| vol(&b))
+                );
+            }
+        }
+    }
+}

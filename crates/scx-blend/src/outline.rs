@@ -41,12 +41,14 @@
 //! wall). An open circular edge is decided as a closed one, in the same section, where its two
 //! end vertices each have one other face and that is one face `g` (the bite's wall, any
 //! surface); the face rolled off is the strip between the edge and its far rim (a coaxial arc
-//! covering the edge's turn) closed on `g` at both ends; and `g`, and every other face with an
-//! edge reaching the region's `(rho, z)` box, is a cut into the solid the kept face, the face
-//! rolled off and the face across bound turned about the axis: a plane or cylinder ruled along
-//! the axis, its edges inside that solid ([`open_arc_clear`]). Material carried on past the
-//! wall (an outward tab joined on where the bite is cut, review 1220zzIW) is not taken: the
-//! region turned whole would cut it clean off. The region is then turned whole, as a closed
+//! covering the edge's turn) closed on `g` at both ends; and `g`, and every other face whose
+//! box (interior and rim) reaches the region's `(rho, z)` box, is a cut into the solid the kept
+//! face, the face rolled off and the face across bound turned about the axis: a face of the
+//! edge's own solid, a plane or cylinder ruled along the axis, its edges inside that solid
+//! ([`open_arc_clear`]). Material carried on past the wall (an outward tab joined on where the
+//! bite is cut, review 1220zzIW) is not taken: the region turned whole would cut it clean off;
+//! nor is a face of another solid in reach (a ball sitting in the bite, review 1220zzJG): the
+//! region would cut it too. The region is then turned whole, as a closed
 //! rim's: past the arc's
 //! ends it is the round continued until `g` cuts it, or until it meets itself where `g` does
 //! not reach across the section (the bite reaches in to `rho = 40`, the round to `rc = 28.09`,
@@ -81,7 +83,7 @@ use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, Line};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
@@ -1311,11 +1313,12 @@ fn rolled(
 /// arcs**): its two ends on one face `g` (`ends`), not the kept face, the face rolled off or
 /// the face across; the face rolled off a strip between the edge and the far rim `far` closed
 /// on `g` at both ends; and every face reaching the `(rho, z)` box of the section region
-/// `P F (arc) Q` turned about the axis (an edge of it not proved clear of the box), and `g`,
-/// a cut into the solid the kept face, the face rolled off and the face across bound turned
-/// about the axis: a plane or cylinder ruled along the axis with every edge inside that solid
-/// (review 1220zzIW: an outward tab, material carried on past the wall, is not taken, since
-/// the region turned whole would cut it off). Rolled past (row `PF5931`, [`rolled`]) the region is
+/// `P F (arc) Q` turned about the axis (its box, interior and rim, not proved clear of it),
+/// and `g`, a cut into the solid the kept face, the face rolled off and the face across bound
+/// turned about the axis: a face of the edge's own solid, a plane or cylinder ruled along the
+/// axis with every edge inside that solid (review 1220zzIW: an outward tab, material carried on
+/// past the wall, is not taken, since the region turned whole would cut it off; review
+/// 1220zzJG: nor a face of another solid, which the region would cut too). Rolled past (row `PF5931`, [`rolled`]) the region is
 /// `P F (arc) X Q` instead, the arc ending at `X` on the face across: `x` is `Some(X)`.
 #[allow(clippy::too_many_arguments)]
 fn open_arc_clear(
@@ -1422,44 +1425,75 @@ fn open_arc_clear(
         Some(Surface::Cylinder(cy)) => Vec3::from(cy.frame().z()).cross(a).length() <= DIR_TOL,
         _ => false,
     };
-    let clear = |x: &scx_brep::Edge| {
-        let Some(bx) = x.bounding_box() else {
-            return false;
-        };
-        let m = bx.mid();
-        let half = (bx.max() - bx.min()).length() / 2.0;
-        let d = m - o;
-        let z = d.dot(a);
-        let rho = (d - a * z).length();
-        z + half < lo.y - tol
-            || z - half > hi.y + tol
-            || rho + half < lo.x - tol
-            || rho - half > hi.x + tol
+    // a face whose whole box, interior and rim, stays off the region's box (review 1220zzJG:
+    // a face's edges may all be clear while its interior reaches in, the sphere whose seam
+    // points away from the axis)
+    let clear = |h: scx_brep::Face<'_>| {
+        h.bounding_box().is_some_and(|bx| {
+            let [r0, r1, z0, z1] = box_reach(&bx, (o, a));
+            z1 < lo.y - tol || z0 > hi.y + tol || r1 < lo.x - tol || r0 > hi.x + tol
+        })
     };
     // the faces the turned region may reach past the arc: `g` and every face but the three
-    // with an edge not proved clear of the region's box; each must be a cut into the solid,
-    // never material carried on past it (an outward tab), so that turning the region whole
-    // takes no more than the plain wall's round would (review 1220zzIW)
+    // not proved clear of the region's box; each must be a cut into the solid of the edge,
+    // never material carried on past it (an outward tab, review 1220zzIW) nor a face of
+    // another solid the region would cut too (review 1220zzJG), so that turning the region
+    // whole takes no more than the plain wall's round would
     let near = [kept, off, onto];
     let mut reached = vec![*g];
-    for x in body.edges() {
-        if clear(&x) {
-            continue;
-        }
-        for h in faces_of(body, x.id()) {
-            if !near.contains(&h) && !reached.contains(&h) {
-                reached.push(h);
-            }
+    for h in body.faces() {
+        if !near.contains(&h.id()) && !reached.contains(&h.id()) && !clear(h) {
+            reached.push(h.id());
         }
     }
-    reached
-        .iter()
-        .all(|h| ruled(*h) && face_edges(body, *h).into_iter().all(within))
+    let own = solid_of(body, kept);
+    own.is_some()
+        && reached.iter().all(|h| {
+            solid_of(body, *h) == own && ruled(*h) && face_edges(body, *h).into_iter().all(within)
+        })
+}
+
+/// The solid region face `h` bounds (the region on its material side).
+fn solid_of(body: &Brep, h: FaceId) -> Option<scx_brep::RegionId> {
+    let face = body.face(h)?;
+    [FaceSide::Front, FaceSide::Back]
+        .into_iter()
+        .map(|side| face.shell(side).region())
+        .find(|r| r.is_solid())
+        .map(scx_brep::Region::id)
+}
+
+/// Where box `bx` reaches in the section about the axis `(o, a)`: `[rho_lo, rho_hi, z_lo,
+/// z_hi]`, each a sure bound (the corners' greatest distance and their extremes along the axis,
+/// exact for a convex box; the least distance from the box's bounding ball).
+fn box_reach(bx: &scx_num::extent3d::Extent3d, (o, a): (Point3, Vec3)) -> [f64; 4] {
+    let (b0, b1) = (bx.min(), bx.max());
+    let radial = |p: Point3| {
+        let d = p - o;
+        let z = d.dot(a);
+        ((d - a * z).length(), z)
+    };
+    let (mut hi, mut zl, mut zh) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
+    for k in 0..8 {
+        let pick = |bit: u32, l: f64, h: f64| if k & bit == 0 { l } else { h };
+        let (rho, z) = radial(Point3::new(
+            pick(1, b0.x, b1.x),
+            pick(2, b0.y, b1.y),
+            pick(4, b0.z, b1.z),
+        ));
+        hi = hi.max(rho);
+        zl = zl.min(z);
+        zh = zh.max(z);
+    }
+    let (mid, _) = radial(bx.mid());
+    let half = (b1 - b0).length() / 2.0;
+    [(mid - half).max(0.0), hi, zl, zh]
 }
 
 /// Where edge `x` reaches in the section about the axis `(o, a)`: its least and greatest
 /// distance from the axis and along it, `[rho_lo, rho_hi, z_lo, z_hi]`, each a sure bound (a
-/// line's, and a circle's square to the axis, exact; any other edge's from its box).
+/// line's exact; a circle's square to the axis within the direction tolerance exact but for
+/// its tilt's excursion, enclosed; any other edge's from its box).
 fn reach(body: &Brep, x: EdgeId, (o, a): (Point3, Vec3)) -> Option<[f64; 4]> {
     let radial = |p: Point3| {
         let d = p - o;
@@ -1508,28 +1542,18 @@ fn reach(body: &Brep, x: EdgeId, (o, a): (Point3, Vec3)) -> Option<[f64; 4]> {
                     }
                 }
             }
-            Some([lo, hi, z.min(z0).min(z1), z.max(z0).max(z1)])
+            // a circle tilted off square by `skew` (within the direction tolerance) leaves its
+            // plane's height and the circle's radial reach by at most `s * skew` between its
+            // ends (review 1220zzJG): enclosed
+            let pad = s * Vec3::from(c.frame().z()).cross(a).length();
+            Some([
+                (lo - pad).max(0.0),
+                hi + pad,
+                z.min(z0).min(z1) - pad,
+                z.max(z0).max(z1) + pad,
+            ])
         }
-        _ => {
-            let bx = ed.bounding_box()?;
-            let (b0, b1) = (bx.min(), bx.max());
-            let (mut hi, mut zl, mut zh) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
-            for k in 0..8 {
-                let pick = |bit: u32, l: f64, h: f64| if k & bit == 0 { l } else { h };
-                let pt = Point3::new(
-                    pick(1, b0.x, b1.x),
-                    pick(2, b0.y, b1.y),
-                    pick(4, b0.z, b1.z),
-                );
-                let (v, z) = radial(pt);
-                hi = hi.max(v.length());
-                zl = zl.min(z);
-                zh = zh.max(z);
-            }
-            let (v, _) = radial(bx.mid());
-            let half = (b1 - b0).length() / 2.0;
-            Some([(v.length() - half).max(0.0), hi, zl, zh])
-        }
+        _ => Some(box_reach(&ed.bounding_box()?, (o, a))),
     }
 }
 
@@ -1719,6 +1743,28 @@ mod tests {
         let lines = [line([-1.0, 0.0], 0.0), line([0.0, 1.0], t)];
         let rims: [&[Point2]; 2] = [&[Point2::new(0.0, 0.0)], &[Point2::new(20.0, t)]];
         assert!(decide(lines, Point2::new(r, t - r), r, rims, 1e-5).is_none());
+    }
+
+    /// The ball of review 1220zzJG, `R 5` about `(54, 0, 10)`: its box reaches `rho` from at
+    /// most 49 (the ball's own nearest) to the far corner, `z` 5 to 15, about the `z` axis.
+    #[test]
+    fn a_box_s_reach_holds_the_ball_inside_it() {
+        let bx = scx_num::extent3d::Extent3d::from_corners(
+            Point3::new(49.0, -5.0, 5.0),
+            Point3::new(59.0, 5.0, 15.0),
+        )
+        .expect("box");
+        let [r0, r1, z0, z1] =
+            box_reach(&bx, (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)));
+        assert!((0.0..=49.0).contains(&r0), "{r0}");
+        assert!(
+            (r1 - (59.0_f64 * 59.0 + 25.0).sqrt()).abs() <= 1e-12,
+            "{r1}"
+        );
+        assert!(
+            (z0 - 5.0).abs() <= 1e-12 && (z1 - 15.0).abs() <= 1e-12,
+            "{z0} {z1}"
+        );
     }
 
     /// A round whose rail stays on the wall passes no rim.

@@ -140684,3 +140684,10 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   rho 60) and is left to the routed roll, which refuses it by name (`Unrolled`, `NotPlane` on the tab's wall), under
   both laws and at both tab positions. Roll-past checks for an open circle before charging or reading the section.
   The no-ball case (user's bite, r 20.0200100025) rolls past under both laws (test added).
+- Review 1220zzJG (t2, area-disc-rollpast-2): a ball of another solid in the bite (R 5 at (54, 0, 10), seam along +x)
+  escaped the edge-box test (every edge clear, its face's interior reaching rho 49), and the region turned whole cut
+  14.06034375 mm³ of it (R 4 at (53, 0, 10): 11.15080310). Reached faces now come from each face's own box
+  (`Face::bounding_box`, interior and rim), and each must bound the kept face's solid region besides being a ruled
+  cut; the ball refuses (`Unrolled`, `NotPlane`) under both laws and both seam directions. A circle within the
+  direction tolerance of square to the axis now has its tilt's excursion (radius times skew) enclosed in `reach`.
+  Forgone: cutting the region from the edge's solid only (the ball kept whole); row asked.
