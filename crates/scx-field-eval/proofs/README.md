@@ -52,3 +52,20 @@ Intervals enclose mathematical values. A long chain of rounded point
 evaluations can differ from the exact result. Use interval queries for
 decisions requiring conservative evidence. Undefined domains, stale data
 and exhausted budgets are never evidence of absence.
+
+## Volume, interference and symbolic cuts
+
+Additional obligations prove that a bisection covers the parent interval,
+box volumes add across a split, and strict interval signs imply the two
+decisive interference outcomes. At budget exhaustion the algorithms must
+account for every unvisited region. Tests exercise that implementation
+condition separately.
+
+The last four implications support `Solid::clearance_lower_bound`.
+For a point in a difference cut, max(stock, gap − distance) ≤ 0 implies
+distance ≥ gap. Another subtraction preserves the guarantee, an
+intersection can take the stronger guarantee and a union needs both
+branches and takes the weaker guarantee. This is a conditional theorem
+about the ideal definition. It cannot establish nonemptiness or that a
+numerical provider computes exact signed distance. Frame changes invalidate
+the inference. No result about a rendered triangle follows from this rule.
