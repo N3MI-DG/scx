@@ -1,7 +1,7 @@
 """Run with WGSL from the preview example on stdin. Requires wgpu-py."""
 from argparse import ArgumentParser
 from array import array
-from math import hypot, isfinite
+from math import cos, hypot, isfinite, sin, sqrt
 from random import Random
 from statistics import median
 from sys import stdin
@@ -86,6 +86,7 @@ def measure(preview, packed, reference, tolerance):
 def main():
     parser = ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--scalar", action="store_true", help="check scalar expressions")
     mode.add_argument("--range", action="store_true", help="check extreme magnitudes")
     mode.add_argument("--bench", action="store_true", help="use CPU benchmark fixture")
     parser.add_argument("--hardware", action="store_true", help="require physical GPU")
@@ -105,6 +106,21 @@ def main():
     print(f"pipeline_ms={(perf_counter() - start) * 1000:.2f}")
     if preview.sample(array("f")):
         raise RuntimeError("unexpected output for empty job")
+    if args.scalar:
+        points = [(0, -1, 0), (1, 1, -0.75), (2, -1, 1), (9, 1, 0)]
+        packed = array("f", (v for p in points for v in (*p, 0)))
+        ref = [min(sqrt(x) / y + sin(z) * cos(z) - abs(-z) + y*y, 2)
+               for x, y, z in points]
+        measure(preview, packed, ref, 2e-5)
+        # A min/max must not mask an undefined intermediate result.
+        for point in [(-1, 1, 0), (1, 0, 0), (1, 1, 4), (1, 1e25, 0), (1e25, 1e-30, 0)]:
+            try:
+                preview.sample(array("f", (*point, 0)))
+            except Unsupported:
+                continue
+            raise RuntimeError(f"unexpected scalar result for {point}")
+        print("Scalar domain guards passed")
+        return
     if args.range:
         positions = [0, 2e-30, 1e25]
         packed = array("f", (v for x in positions for v in (x, 0, 0, 0)))

@@ -6,7 +6,31 @@ use scx_field::{
 };
 fn main() -> Result<(), scx_field::Error> {
     let mode = std::env::args().nth(1);
-    let g = if mode.as_deref() == Some("--range") {
+    let g = if mode.as_deref() == Some("--scalar") {
+        use scx_field::Node::{Abs, Add, Constant, Cos, Div, Mul, Neg, Sin, Sqrt, Sub, X, Y, Z};
+        // min(sqrt(x) / y + sin(z) * cos(z) - abs(-z) + y*y, 2)
+        Graph {
+            nodes: vec![
+                X,
+                Y,
+                Z,
+                Sqrt(0),
+                Div(3, 1),
+                Sin(2),
+                Cos(2),
+                Mul(5, 6),
+                Add(4, 7),
+                Neg(2),
+                Abs(9),
+                Sub(8, 10),
+                Constant(2.0),
+                Mul(1, 1),
+                Add(11, 13),
+                Union(14, 12),
+            ],
+            root: 15,
+        }
+    } else if mode.as_deref() == Some("--range") {
         Graph {
             nodes: vec![Sphere {
                 center: [0.; 3],

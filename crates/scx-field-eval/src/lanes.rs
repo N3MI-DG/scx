@@ -118,7 +118,9 @@ impl Evaluator<'_> {
                     }
                     a
                 }
-                Instruction::External(..) => return Err(Error::Unsupported),
+                Instruction::External(..) | Instruction::Scalar(..) => {
+                    return Err(Error::Unsupported);
+                }
             };
             if !v.into_iter().all(f64::is_finite) {
                 return Err(Error::Unknown);

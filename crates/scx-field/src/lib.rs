@@ -1,11 +1,13 @@
 // Written for solidcorex.
-//! Field graph v1. All lengths are in millimetres. Negative values denote the interior.
+//! Field graph v1 and scalar extensions v2. All lengths are in millimetres. Negative values denote the interior.
 //! Node IDs are indices. Appending nodes preserves earlier IDs. Edges always point
 //! backwards, allowing validation before evaluation without following recursion.
 //! A signed field only promises sign and zero-set semantics unless stated otherwise.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod builder;
+pub use builder::GraphBuilder;
 mod codec;
 mod fixtures;
 pub use fixtures::{BoxField, Sphere};
@@ -104,6 +106,33 @@ pub trait Provider {
 /// A single expression. CSG combines signs and does not in general preserve distance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Node {
+    /// Local X coordinate in mm.
+    X,
+    /// Local Y coordinate in mm.
+    Y,
+    /// Local Z coordinate in mm.
+    Z,
+    /// Finite scalar.
+    Constant(f64),
+    /// Sum.
+    Add(Id, Id),
+    /// Subtraction.
+    Sub(Id, Id),
+    /// Product.
+    Mul(Id, Id),
+    /// Quotient, undefined at zero denominator.
+    Div(Id, Id),
+    /// Negation.
+    Neg(Id),
+    /// Absolute value.
+    Abs(Id),
+    /// Nonnegative square root, undefined for negative inputs.
+    Sqrt(Id),
+    /// Sine of a scalar in radians.
+    Sin(Id),
+    /// Cosine of a scalar in radians.
+    Cos(Id),
+
     /// Ball with positive radius.
     Sphere {
         /// World or parent-local centre.
@@ -172,6 +201,31 @@ fn rotation_ok([a, b, c]: [Vec3; 3]) -> bool {
         && dot(cross, c) > 0.
 }
 
+fn validate_node(node: &Node, i: usize) -> Result<(), Error> {
+    let prior = |id: Id| (id as usize) < i;
+    check(match *node {
+        Node::Sphere { center, radius } => finite(center) && radius.is_finite() && radius > 0.,
+        Node::Box { center, half } => {
+            finite(center) && finite(half) && half.into_iter().all(|x| x > 0.)
+        }
+
+        Node::Rigid {
+            child,
+            rotation,
+            translation,
+        } => prior(child) && finite(translation) && rotation_ok(rotation),
+        Node::External { .. } | Node::X | Node::Y | Node::Z => true,
+        Node::Constant(x) => x.is_finite(),
+        Node::Union(a, b)
+        | Node::Intersection(a, b)
+        | Node::Difference(a, b)
+        | Node::Add(a, b)
+        | Node::Sub(a, b)
+        | Node::Mul(a, b)
+        | Node::Div(a, b) => prior(a) && prior(b),
+        Node::Neg(a) | Node::Abs(a) | Node::Sqrt(a) | Node::Sin(a) | Node::Cos(a) => prior(a),
+    })
+}
 impl Graph {
     /// Validate storage and parameters. External keys resolve only at query time.
     pub fn validate(&self) -> Result<(), Error> {
@@ -180,24 +234,7 @@ impl Graph {
         }
         check((self.root as usize) < self.nodes.len())?;
         for (i, node) in self.nodes.iter().enumerate() {
-            let prior = |id: Id| (id as usize) < i;
-            check(match *node {
-                Node::Sphere { center, radius } => {
-                    finite(center) && radius.is_finite() && radius > 0.
-                }
-                Node::Box { center, half } => {
-                    finite(center) && finite(half) && half.into_iter().all(|x| x > 0.)
-                }
-                Node::Union(a, b) | Node::Intersection(a, b) | Node::Difference(a, b) => {
-                    prior(a) && prior(b)
-                }
-                Node::Rigid {
-                    child,
-                    rotation,
-                    translation,
-                } => prior(child) && finite(translation) && rotation_ok(rotation),
-                Node::External { .. } => true,
-            })?;
+            validate_node(node, i)?;
         }
         Ok(())
     }
@@ -242,7 +279,7 @@ mod tests {
         }
         bytes.push(0);
         assert_eq!(Graph::from_bytes(&bytes), Err(Error::Invalid));
-        assert_eq!(Graph::from_bytes(b"SCXF\x02"), Err(Error::Unsupported));
+        assert_eq!(Graph::from_bytes(b"SCXF\x03"), Err(Error::Unsupported));
         assert_eq!(
             Graph::from_bytes(b"SCXF\x01\xff\xff\xff\xff"),
             Err(Error::Limit)

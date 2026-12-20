@@ -13,7 +13,16 @@ Bind storage buffers at group 0 with the following layout.
 
 Bind exactly N records in each buffer. Skip empty jobs. Dispatch `main` with `ceil(N/64)` workgroups in X and one in Y and Z. Split jobs at device limits. The shader guards partial final groups.
 
-The supported subset consists of spheres, boxes, rigid transforms and CSG union, intersection and difference. Translation follows rotation. The entire graph is checked, including unused nodes. External geometry and nonzero parameters that do not round to a normal f32 return Unsupported. Graphs larger than 256 nodes or with a subtree exceeding 2,048 expanded visits return Limit.
+Supported operations include spheres, boxes, rigid transforms, CSG union,
+intersection and difference, local X/Y/Z, constants, arithmetic, negation,
+absolute value, square root, sine and cosine. Trig arguments are radians.
+The shader rejects negative square roots, zero or subnormal divisors,
+potential scalar overflow and trig arguments outside ±π. It records failure
+per invocation even if a later Boolean would hide the invalid operand.
+Binding 1 stores f32 bits as u32 so a rejected sample can be written as
+0x7fc00000 without computing with NaNs. Reject non-finite outputs and retry
+on CPU. Domain checks apply to rounded f32 inputs only.
+ Translation follows rotation. The entire graph is checked, including unused nodes. External geometry and nonzero parameters that do not round to a normal f32 return Unsupported. Graphs larger than 256 nodes or with a subtree exceeding 2,048 expanded visits return Limit.
 
 Use finite inputs close to the local origin, within f32 arithmetic range. Large translations can erase small features. For example, 100000001 mm rounds to 100000000 mm. Scaling before computing a length protects against overflow and underflow from squaring alone. The coordinate differences, transformed positions and results must still be representable. A CSG sample need not be a Euclidean distance. Route unavailable devices, rejected shaders, external geometry and numerically ambiguous samples to a suitable CPU evaluator. Never base geometry certification on shader samples.
 
@@ -40,6 +49,8 @@ cargo run -q -p scx-field-gpu --example preview |
   python3 -B crates/scx-field-gpu/examples/check.py
 cargo run -q -p scx-field-gpu --example preview -- --bench |
   python3 -B crates/scx-field-gpu/examples/check.py --bench
+cargo run -q -p scx-field-gpu --example preview -- --scalar |
+  python3 -B crates/scx-field-gpu/examples/check.py --scalar
 cargo run -q -p scx-field-gpu --example preview -- --range |
   python3 -B crates/scx-field-gpu/examples/check.py --range
 cargo run --release -p scx-field-eval --example bench
