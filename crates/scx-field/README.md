@@ -48,3 +48,30 @@ evaluator differentiates spatial coordinates and can decline a derivative
 at cusps. Use GraphBuilder for checked Rust authoring or see the
 [local query protocol](../scx-field-eval/PROTOCOL.md) for Python and other
 binary pipe clients.
+
+## Modeling with scalar coordinates
+
+Start with `GraphBuilder::coordinates`. Apply `twist_z` to change the
+query coordinates before constructing a feature. Use `radial` with a
+section formula to make a surface of revolution or `extrude` to add
+axial caps. The `torus`, `smooth_union`, `gyroid` and `shell` helpers
+also expand into ordinary v2 nodes. A failed feature leaves the builder
+unchanged. These helpers preserve the portable format and work within
+each backend's documented numerical and resource limits.
+
+For example, build a periodic sheet inside a stock box.
+
+```rust
+use scx_field::{GraphBuilder, Node};
+let mut g = GraphBuilder::new();
+let xyz = g.coordinates()?;
+let wave = g.gyroid(xyz, 8.)?;
+let sheet = g.shell(wave, 0.15)?;
+let stock = g.push(Node::Box { center: [0.; 3], half: [10.; 3] })?;
+let root = g.intersection(sheet, stock)?;
+let graph = g.finish(root)?;
+```
+
+The 8 mm period is geometric. The band width is dimensionless and does
+not imply a constant wall thickness. Compare the actual wall dimensions
+to manufacturing requirements separately.

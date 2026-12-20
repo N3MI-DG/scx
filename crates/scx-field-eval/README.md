@@ -89,3 +89,30 @@ application. See [PROTOCOL.md](PROTOCOL.md) for a binary point query worker.
 
 See the [machine-checked obligations](proofs/README.md) and the
 [wing batch measurements](PERFORMANCE.md) for assumptions and scope.
+
+![Saved SCXF delta wing, a 40 mm span station and its equivalent zero-twist formula](../../docs/assets/field-wing.png)
+
+For preliminary load screening, see [the panel solver and convergence gates](examples/wing/WING.md).
+For repeated edits from other languages see [the Python sweep](PROTOCOL.md).
+
+## Conservative evidence
+
+Use `volume_enclosure` to bound negative material within a finite box.
+Unknown cells and unvisited regions contribute their full possible volume
+to the upper endpoint. This can be much wider than the difference between
+a sampled estimate and the analytic value. Reproduce the following with
+`cargo run --release -p scx-field-eval --example volume -- /tmp/param-wing.scxf`.
+
+| Wing bounds queries | Lower mm³, rounded down | Upper mm³, rounded up |
+| ---: | ---: | ---: |
+| 10,000 | 21,392 | 94,706 |
+| 100,000 | 42,527 | 64,649 |
+| 1,000,000 | 48,715 | 57,221 |
+
+Use `interference` to check whether two fields overlap in a given domain.
+The result is Separated only when every cell lies strictly outside at least
+one input. Overlap includes a witness with both upper bounds strictly
+negative. Tangencies or exhaustion can produce Indeterminate. Budget
+and cell tolerance control work, without weakening the sign criteria.
+A global conclusion requires a domain covering all possible interference,
+stable providers and conservative enclosures for the mathematical inputs.
