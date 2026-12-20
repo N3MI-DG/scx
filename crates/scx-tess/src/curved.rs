@@ -2942,24 +2942,26 @@ pub(crate) fn refine(
             }
             if in_place || strip {
                 l.passed.extend(l.fresh.drain(..));
-                // With no display cap every child must pass. Allow one more
-                // split than the remaining budget to report exhaustion.
-                let free = usize::try_from(budget.remaining())
-                    .unwrap_or(usize::MAX)
-                    .saturating_add(1);
-                let before = s.uv.len();
                 // A strip starts with just edge samples. Their measured
                 // chord can be zero even when a rung needs refinement.
                 let tol = if strip { s.tol } else { chord.mm() };
-                let done = split_sides(s, &mut tris, &reader, &l.passed, tol, room, free)
-                    .ok_or_else(lost)?;
-                if room.is_none() {
-                    budget.charge((s.uv.len() - before) as u64)?;
-                    if !done.failing.is_empty() {
-                        return Err(defect(TessDefect::Refinement {
-                            face: face_index(id),
-                        }));
-                    }
+                let done = split_sides(
+                    s,
+                    &mut tris,
+                    &reader,
+                    &l.passed,
+                    tol,
+                    SplitWork {
+                        id,
+                        room,
+                        budget,
+                        stop,
+                    },
+                )?;
+                if room.is_none() && !done.failing.is_empty() {
+                    return Err(defect(TessDefect::Refinement {
+                        face: face_index(id),
+                    }));
                 }
                 worst = done.worst;
                 leaning = done.leaning;
@@ -4982,8 +4984,28 @@ const FLAT_ACROSS: f64 = 90.0;
 /// [`split_sides`] makes no such triangle: no area to draw.
 const FLAT_AREA: f64 = 1e-6;
 
-/// The refinement of a capped (sampled) face ([`Capping`], row PF4538): the pin's
-/// `mesher::sag::refine` over the triangulation `tris` of `s`, adding at most `room` points.
+/// A display cap bounds the number of inserted points. Without one,
+/// each turn of the refinement queue spends the caller's budget.
+struct SplitWork<'a> {
+    id: FaceId,
+    room: Option<usize>,
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+}
+
+impl SplitWork<'_> {
+    fn step(&mut self) -> Result<(), TessError> {
+        self.stop.check()?;
+        if self.room.is_none() {
+            self.budget.charge(1)?;
+        }
+        Ok(())
+    }
+}
+
+/// Refine the triangulation `tris` of `s` in place. On an uncapped strip, bisect the longest
+/// inner side until every triangle holds. On a capped face ([`Capping`], row PF4538), follow
+/// the pin's `mesher::sag::refine`, adding at most `room` points as follows.
 ///
 /// Each triangle `reader` fails has the side the pin's test picks split at its `uv` middle
 /// ([`crate::sampled::pin_split`]: the side inside the face whose middle lies farthest from the
@@ -5008,11 +5030,23 @@ fn split_sides(
     reader: &Reader<'_>,
     known: &Passed,
     chord: f64,
-    room: Option<usize>,
-    remaining: usize,
-) -> Option<SplitSides> {
+    mut work: SplitWork<'_>,
+) -> Result<SplitSides, TessError> {
+    let room = work.room;
+    let id = work.id;
+    let lost = || {
+        TessError::Defect(TessDefect::Triangulation {
+            face: face_index(id),
+        })
+    };
     let surface = reader.surface;
-    let shortest = chord * crate::sampled::SHORTEST;
+    // A length limit may be shorter than the sampled chord floor.
+    // The proved reader treats sides within the document zone as points.
+    let shortest = if room.is_some() {
+        chord * crate::sampled::SHORTEST
+    } else {
+        reader.zone
+    };
     let mut segments: std::collections::HashSet<
         (u32, u32),
         BuildHasherDefault<crate::shape::SideHasher>,
@@ -5043,8 +5077,12 @@ fn split_sides(
             .collect();
     let mut sides: HashMap<(u32, u32), Vec<u32>, BuildHasherDefault<crate::shape::SideHasher>> =
         HashMap::default();
+    // Each triangle's reading while it stands, `None` till read.
+    let mut read: Vec<Option<Option<Held>>> = Vec::with_capacity(tris.len());
     for (ti, t) in tris.iter().enumerate() {
-        let ti = u32::try_from(ti).ok()?;
+        work.step()?;
+        read.push(known.get(&turned(*t)).map(|h| Some(*h)));
+        let ti = u32::try_from(ti).map_err(|_| lost())?;
         for [a, b] in turns(*t) {
             sides.entry(side_of(a, b)).or_default().push(ti);
         }
@@ -5052,46 +5090,44 @@ fn split_sides(
     let inner = |sides: &HashMap<(u32, u32), Vec<u32>, _>, e: (u32, u32)| {
         !fans.contains(&e) && sides.get(&e).is_some_and(|v: &Vec<u32>| v.len() == 2)
     };
-    // Each triangle's reading while it stands, `None` till read.
-    let mut read: Vec<Option<Option<Held>>> = tris
-        .iter()
-        .map(|t| known.get(&turned(*t)).map(|h| Some(*h)))
+    let limit = room.map(|n| s.uv.len().saturating_add(n));
+    let mut queue: Vec<u32> = (0..u32::try_from(tris.len()).map_err(|_| lost())?)
+        .rev()
         .collect();
-    let limit = s.uv.len().saturating_add(room.unwrap_or(remaining));
-    let mut queue: Vec<u32> = (0..u32::try_from(tris.len()).ok()?).rev().collect();
     let mut boundary = None;
     let mut capped = false;
     let length = |s: &Points, (a, b): (u32, u32)| {
         Some((*s.at.get(a as usize)? - *s.at.get(b as usize)?).length())
     };
     while let Some(ti) = queue.pop() {
-        if s.uv.len() >= limit {
+        work.step()?;
+        if limit.is_some_and(|n| s.uv.len() >= n) {
             capped = true;
             break;
         }
-        let t = *tris.get(ti as usize)?;
-        let held = if let Some(h) = *read.get(ti as usize)? {
+        let t = *tris.get(ti as usize).ok_or_else(lost)?;
+        let held = if let Some(h) = *read.get(ti as usize).ok_or_else(lost)? {
             h
         } else {
-            let h = match reader.read(s, t, &mut boundary)? {
+            let h = match reader.read(s, t, &mut boundary).ok_or_else(lost)? {
                 Read::Holds(h) => Some(h),
                 // A boundary segment failing alone is not cut here: no point inside mends
                 // it, and the triangle is kept as it is, as the pin keeps it.
                 Read::Cut(_) | Read::Fails => None,
             };
-            *read.get_mut(ti as usize)? = Some(h);
+            *read.get_mut(ti as usize).ok_or_else(lost)? = Some(h);
             h
         };
         if held.is_some() {
             continue;
         }
         // Under a display cap, split only where the pin splits.
-        let (mut c, _) = reader.corners_of(s, t, &mut boundary)?;
+        let (mut c, _) = reader.corners_of(s, t, &mut boundary).ok_or_else(lost)?;
         let ts = turns(t);
         let mut len = [0.0; 3];
         for ((rim, l), [a, b]) in c.rim.iter_mut().zip(len.iter_mut()).zip(ts) {
             *rim = !inner(&sides, side_of(a, b));
-            *l = length(s, (a, b))?;
+            *l = length(s, (a, b)).ok_or_else(lost)?;
         }
         // Without a display cap the reader must accept every triangle. A
         // sampled sag can pass where the proved bound still fails (a
@@ -5113,6 +5149,7 @@ fn split_sides(
             .get(&split)
             .and_then(|on| on.iter().find(|&&o| o != from))
         {
+            work.step()?;
             match tris
                 .get(across as usize)
                 .and_then(|&o| flat_long_side(s, &sides, &fans, o, FLAT_ACROSS, shortest))
@@ -5122,8 +5159,14 @@ fn split_sides(
             }
         }
         let (p, q) = split;
-        let (ua, ub) = (*s.uv.get(p as usize)?, *s.uv.get(q as usize)?);
-        let (pa, pb) = (*s.pole.get(p as usize)?, *s.pole.get(q as usize)?);
+        let (ua, ub) = (
+            *s.uv.get(p as usize).ok_or_else(lost)?,
+            *s.uv.get(q as usize).ok_or_else(lost)?,
+        );
+        let (pa, pb) = (
+            *s.pole.get(p as usize).ok_or_else(lost)?,
+            *s.pole.get(q as usize).ok_or_else(lost)?,
+        );
         // In `u` the end's off a pole, as the pin's `Poles::mean`.
         let y = 0.5 * (ua.y + ub.y);
         let m = match (pa, pb) {
@@ -5141,11 +5184,14 @@ fn split_sides(
         let at_m = surface.point(m);
         let mut flat = false;
         for &o in sides.get(&split).map_or(&[][..], Vec::as_slice) {
-            let ot = *tris.get(o as usize)?;
-            let c = ot.into_iter().find(|&x| x != p && x != q)?;
-            let at_c = *s.at.get(c as usize)?;
+            let ot = *tris.get(o as usize).ok_or_else(lost)?;
+            let c = ot
+                .into_iter()
+                .find(|&x| x != p && x != q)
+                .ok_or_else(lost)?;
+            let at_c = *s.at.get(c as usize).ok_or_else(lost)?;
             for end in [p, q] {
-                let at_e = *s.at.get(end as usize)?;
+                let at_e = *s.at.get(end as usize).ok_or_else(lost)?;
                 let (x, y) = (at_e - at_c, at_m - at_c);
                 let longest = x
                     .length_squared()
@@ -5161,7 +5207,7 @@ fn split_sides(
         if from != ti {
             queue.push(ti);
         }
-        let mi = u32::try_from(s.uv.len()).ok()?;
+        let mi = u32::try_from(s.uv.len()).map_err(|_| lost())?;
         s.push(m, at_m, None, false);
         if segments.remove(&split) {
             cut_at(s, [p, q], mi);
@@ -5181,14 +5227,15 @@ fn split_sides(
         }
         // Each triangle on the side becomes two, in its own winding.
         for o in sides.remove(&split).unwrap_or_default() {
-            let ot = *tris.get(o as usize)?;
+            let ot = *tris.get(o as usize).ok_or_else(lost)?;
             let [a, b, c] = (0..3)
                 .map(|k| rotated(ot, k))
-                .find(|[a, b, _]| side_of(*a, *b) == split)?;
-            let new = u32::try_from(tris.len()).ok()?;
-            *tris.get_mut(o as usize)? = [a, mi, c];
+                .find(|[a, b, _]| side_of(*a, *b) == split)
+                .ok_or_else(lost)?;
+            let new = u32::try_from(tris.len()).map_err(|_| lost())?;
+            *tris.get_mut(o as usize).ok_or_else(lost)? = [a, mi, c];
             tris.push([mi, b, c]);
-            *read.get_mut(o as usize)? = None;
+            *read.get_mut(o as usize).ok_or_else(lost)? = None;
             read.push(None);
             if let Some(on) = sides.get_mut(&side_of(b, c)) {
                 for x in on.iter_mut().filter(|x| **x == o) {
@@ -5207,9 +5254,10 @@ fn split_sides(
     let mut leaning = Vec::new();
     let mut failing = Vec::new();
     for (t, r) in tris.iter().zip(&read) {
+        work.step()?;
         let held = match r {
             Some(h) => *h,
-            None => match reader.read(s, *t, &mut boundary)? {
+            None => match reader.read(s, *t, &mut boundary).ok_or_else(lost)? {
                 Read::Holds(h) => Some(h),
                 Read::Cut(_) | Read::Fails => None,
             },
@@ -5225,7 +5273,7 @@ fn split_sides(
         }
     }
     let capped = capped || !failing.is_empty();
-    Some(SplitSides {
+    Ok(SplitSides {
         worst,
         leaning,
         failing,
@@ -5914,6 +5962,87 @@ mod tests {
         rim.remove(3);
         rim[4] = [0.1, -0.1];
         assert!(ruled_strip(&points(&rim), &surface).is_none());
+    }
+
+    #[test]
+    fn cylinder_strip_respects_short_edges_and_stops_during_splitting() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let body = scx_testkit::bodies::made::cylinder(&Frame::WORLD, mm(1.), mm(5.), &doc)
+            .unwrap()
+            .body;
+        let face = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let surface = face.surface();
+        // Only the diagonal exceeds the requested edge length. In the smaller
+        // patch even that diagonal is shorter than a thousandth of the chord.
+        let run = |width: f64, cancel: bool, budget: &mut Budget| {
+            let mut s = gathered(&[vec![[0., 0.], [width, 0.], [width, width], [0., width]]]);
+            s.tol = 1.;
+            for (p, &uv) in s.at.iter_mut().zip(&s.uv) {
+                *p = surface.point(uv);
+            }
+            let spec = TessSpec::new(mm(1.), doc.resolution())
+                .unwrap()
+                .with_edge_length(mm(width * 1.2))
+                .unwrap();
+            let rules = Rules::of(surface, &spec).unwrap();
+            let stop = Stop::new();
+            let reads = AtomicUsize::new(0);
+            let mut mesh = Mesh {
+                positions: s.at.clone(),
+                ..Mesh::default()
+            };
+            refine(
+                &mut mesh,
+                face,
+                &mut s,
+                &Chart::Scaled(1., 1.),
+                mm(1.),
+                &|c| {
+                    // Both original triangles have been read. Cancel in the queue.
+                    if cancel && reads.fetch_add(1, Ordering::Relaxed) == 2 {
+                        stop.set();
+                    }
+                    rules.bound(surface, c)
+                },
+                &|c, i, j| rules.side_fails(surface, c, i, j),
+                false,
+                rules.zone,
+                None,
+                None,
+                false,
+                budget,
+                &stop,
+            )?;
+            assert_eq!(mesh.triangles.len(), 4);
+            for &t in &mesh.triangles {
+                for [i, j] in turns(t) {
+                    assert!(
+                        mesh.positions[i as usize].distance(mesh.positions[j as usize])
+                            <= width * 1.2
+                    );
+                }
+            }
+            Ok::<_, TessError>(())
+        };
+        assert_eq!(
+            run(0.006, true, &mut Budget::unlimited()),
+            Err(TessError::Cancelled)
+        );
+        let mut budget = Budget::unlimited();
+        run(0.0006, false, &mut budget).unwrap();
+        let used = budget.used();
+        run(0.0006, false, &mut Budget::new(used)).unwrap();
+        let limit = used - 1;
+        assert_eq!(
+            run(0.0006, false, &mut Budget::new(limit)),
+            Err(TessError::Exhausted { limit })
+        );
     }
 
     /// The same rim samples on a unit cylinder at each chord, one run
