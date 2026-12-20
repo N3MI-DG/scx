@@ -602,6 +602,18 @@ impl Region {
         }
         let ip = IP::exact(p);
         let res = Iv::exact(r);
+        if let [s @ Segment::Circle { centre, radius, .. }] = self.outer.segments.as_slice()
+            && self.holes.is_empty()
+        {
+            return match crate::contact::circle_position(ip, s.start(), *centre, *radius, res) {
+                None => Ok(Place::Boundary),
+                Some(Verdict::Yes) => Ok(Place::Inside),
+                Some(Verdict::No) => Ok(Place::Outside),
+                Some(Verdict::Undecided) => Err(PlanarError::Undecided {
+                    in_loop: LoopId::Outer,
+                }),
+            };
+        }
         let all = core::iter::once(&self.outer).chain(&self.holes);
         for l in all {
             for s in &l.segments {

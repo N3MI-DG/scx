@@ -232,3 +232,18 @@ fn arcs_meet_circles_by_the_same_rules() {
         "{touching:?}"
     );
 }
+
+/// At 2^16 the seam rounds to one millimetre from the centre. On
+/// the other side of the circle the boundary band still covers the
+/// whole interval between that distance and the given radius.
+#[test]
+fn a_disc_keeps_the_rounded_seam_in_its_radius_band() {
+    let x = 65_536.0;
+    let rim = circle(x, 0.0, 1.0 + 5e-12, Sense::Reversed);
+    assert_eq!(rim.start(), p(x + 1.0, 0.0));
+    let tol = Resolution::new(Length::from_mm(1e-12)).unwrap();
+    let disc = Region::new(vec![rim], vec![], tol).unwrap();
+    assert_eq!(disc.classify(p(x, 1.0 + 2e-12)), Ok(Place::Boundary));
+    assert_eq!(disc.classify(p(x, 1.0 - 2e-12)), Ok(Place::Inside));
+    assert_eq!(disc.classify(p(x, 1.0 + 7e-12)), Ok(Place::Outside));
+}
