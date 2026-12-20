@@ -86,7 +86,7 @@ fn a_published_case_is_compared_in_process_with_no_server() {
             )
         };
         assert_eq!(marks(got), marks(&expected), "{name}");
-        assert_eq!(rows(&got), rows(&expected), "{name}");
+        assert_eq!(rows(got), rows(&expected), "{name}");
         assert_eq!(got.standing, expected.standing, "{name}");
         assert_eq!(got.check.as_deref(), Some("feature"), "{name}");
         assert!(got.scene.is_ok(), "{name}: {:?}", got.scene.as_ref().err());

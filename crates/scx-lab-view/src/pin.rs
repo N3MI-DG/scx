@@ -1702,7 +1702,8 @@ mod tests {
                 "sample",
                 "--check",
                 "feature",
-                "--bodies"
+                "--bodies",
+                "--body-first"
             ]
         );
         assert_eq!(
