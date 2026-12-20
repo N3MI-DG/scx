@@ -51,6 +51,9 @@ use scx_lab_pin::{
     SideBySide, Standing, check_name, check_named, compare_point_streamed, pin_body_json, points,
 };
 
+/// The command line's options: one flag per switch (`--bodies`, `--scx-check`,
+/// `--body-first`, `--timing`), each said once.
+#[allow(clippy::struct_excessive_bools)]
 struct Options {
     mode: Mode,
     check: Scope,

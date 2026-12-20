@@ -89,7 +89,7 @@ fn a_published_case_is_compared_in_process_with_no_server() {
         assert_eq!(rows(&got), rows(&expected), "{name}");
         assert_eq!(got.standing, expected.standing, "{name}");
         assert_eq!(got.check.as_deref(), Some("feature"), "{name}");
-        assert!(got.scene.is_ok(), "{name}: {:?}", got.scene.err());
+        assert!(got.scene.is_ok(), "{name}: {:?}", got.scene.as_ref().err());
         // the in-process pin runs as the mode does (PF5984): Sample, "Certify geometry" off
         assert_eq!(got.view.certified, Some(false), "{name}");
         // the solidcore view's Full source comes from the in-process route too (PF5920)
