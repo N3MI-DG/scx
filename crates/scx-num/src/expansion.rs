@@ -87,25 +87,31 @@ impl Expansion {
     /// `self + other`, exactly (Shewchuk's linear expansion sum, with zeros dropped).
     #[must_use]
     pub fn add(&self, other: &Expansion) -> Expansion {
-        // Both lists merged by magnitude, smallest first.
-        let mut g = Vec::with_capacity(self.0.len() + other.0.len());
-        let (mut i, mut j) = (self.0.iter().peekable(), other.0.iter().peekable());
-        while let (Some(&&a), Some(&&b)) = (i.peek(), j.peek()) {
-            if a.below(b) {
-                g.push(a);
-                i.next();
-            } else {
-                g.push(b);
-                j.next();
-            }
-        }
-        g.extend(i);
-        g.extend(j);
-        let mut it = g.into_iter();
-        let (Some(g0), Some(g1)) = (it.next(), it.next()) else {
-            return Expansion(self.0.iter().chain(&other.0).copied().collect());
+        self.combine(other, false)
+    }
+
+    fn combine(&self, other: &Expansion, subtract: bool) -> Expansion {
+        // perf: feed the sum in magnitude order without materialising the
+        // merged list. As before, take the right term first at a tie.
+        let mut a = self.0.iter().copied().peekable();
+        // Negation leaves all magnitudes in place.
+        let mut b = other
+            .0
+            .iter()
+            .map(|&t| if subtract { Term { m: -t.m, ..t } } else { t })
+            .peekable();
+        let mut it = core::iter::from_fn(|| match (a.peek(), b.peek()) {
+            (Some(x), Some(y)) if x.below(*y) => a.next(),
+            (_, Some(_)) => b.next(),
+            _ => a.next(),
+        });
+        let Some(g0) = it.next() else {
+            return Expansion::default();
         };
-        let mut h = Vec::new();
+        let Some(g1) = it.next() else {
+            return Expansion(vec![g0]);
+        };
+        let mut h = Vec::with_capacity(self.0.len() + other.0.len());
         let (mut big, mut small) = two_sum(Some(g1), Some(g0));
         for gi in it {
             let (r, h0) = two_sum(Some(gi), small);
@@ -126,7 +132,7 @@ impl Expansion {
     /// `self - other`, exactly.
     #[must_use]
     pub fn sub(&self, other: &Expansion) -> Expansion {
-        self.add(&other.neg())
+        self.combine(other, true)
     }
 
     /// `self * 2^k`, exactly.
@@ -167,10 +173,16 @@ impl Expansion {
     /// `self * other`, exactly.
     #[must_use]
     pub fn mul(&self, other: &Expansion) -> Expansion {
-        other
-            .0
-            .iter()
-            .fold(Expansion::default(), |acc, &b| acc.add(&self.scale(b)))
+        // perf: a single term needs no summation with the empty accumulator.
+        // Longer products still take the full sum, including the first one.
+        other.0.iter().fold(Expansion::default(), |acc, &b| {
+            let part = self.scale(b);
+            if acc.0.is_empty() && part.0.len() <= 1 {
+                part
+            } else {
+                acc.add(&part)
+            }
+        })
     }
 
     /// The sign: `-1`, `0` or `1` (the largest term's, the others being smaller than its
@@ -367,6 +379,24 @@ mod tests {
         assert!(Expansion::of(0.0).mul(&p).0.is_empty());
         assert_eq!(p.sign(), 1);
         assert_eq!(p.neg().sign(), -1);
+    }
+
+    /// With a common leading term on both sides, the smaller terms of
+    /// either operand can be the entire remainder. Exercise the empty
+    /// operand too, including a subtrahend that supplies the only term.
+    #[test]
+    fn subtraction_keeps_the_unpaired_terms() {
+        let zero = Expansion::default();
+        let tiny = Expansion::of(p2(-90));
+        let one = Expansion::of(1.0);
+        let sum = one.add(&tiny);
+        assert_eq!(sum.sub(&one), tiny);
+        assert_eq!(one.sub(&sum), tiny.neg());
+        assert_eq!(zero.sub(&tiny), tiny.neg());
+        assert_eq!(tiny.sub(&zero), tiny);
+        assert_eq!(zero.sub(&zero), zero);
+        assert_eq!(sum.sub(&sum), zero);
+        assert_eq!(sum.mul(&one), sum);
     }
 
     /// Cancellation leaves exactly the small remainder.
