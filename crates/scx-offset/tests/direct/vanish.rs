@@ -268,26 +268,35 @@ fn the_rail_can_run_along_a_cylinder() {
                     .then(|| (f.id(), (corner - p.frame().origin()).dot(n).abs()))
             })
             .unwrap();
-        let plan = direct::prepare(&b, &[id], cx).unwrap();
-        for factor in [-1., 0.5, 1., 1.001, 5.] {
-            let out = plan
-                .apply(Motion::Offset(mm(factor * distance)), cx)
-                .unwrap_or_else(|e| panic!("{sign} {factor} {e:?}"));
-            let v = valid(&out.body, cx);
-            if factor < 1. {
-                assert!(v < volume - 1e-4);
-                assert_eq!(out.body.faces().len(), b.faces().len());
-            } else {
-                assert!((v - volume).abs() < 1e-7);
-                assert_eq!(out.body.faces().len(), stock.faces().len());
-                assert!(
-                    out.body
-                        .edges()
-                        .any(|e| [e.start(), e.end()].iter().all(|v| {
-                            let p = v.point();
-                            (p.x - corner.x).abs() < 1e-8 && (p.y - corner.y).abs() < 1e-8
-                        }))
-                );
+        // A reflection flips both the face side and cylinder sense.
+        // The physical radial normal must still point out of the stock.
+        let mut draft = b.edit();
+        draft
+            .transform(&Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap(), &d)
+            .unwrap();
+        let reflected = draft.finish(&d).unwrap().0;
+        for b in [&b, &reflected] {
+            let plan = direct::prepare(b, &[id], cx).unwrap();
+            for factor in [-1., 0.5, 1., 1.001, 5.] {
+                let out = plan
+                    .apply(Motion::Offset(mm(factor * distance)), cx)
+                    .unwrap_or_else(|e| panic!("{sign} {factor} {e:?}"));
+                let v = valid(&out.body, cx);
+                if factor < 1. {
+                    assert!(v < volume - 1e-4);
+                    assert_eq!(out.body.faces().len(), b.faces().len());
+                } else {
+                    assert!((v - volume).abs() < 1e-7);
+                    assert_eq!(out.body.faces().len(), stock.faces().len());
+                    assert!(
+                        out.body
+                            .edges()
+                            .any(|e| [e.start(), e.end()].iter().all(|v| {
+                                let p = v.point();
+                                (p.x - corner.x).abs() < 1e-8 && (p.y - corner.y).abs() < 1e-8
+                            }))
+                    );
+                }
             }
         }
     }

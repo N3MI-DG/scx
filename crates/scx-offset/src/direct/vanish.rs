@@ -218,7 +218,7 @@ fn axial_meeting(
     }
     let to = u * at + t * d.sqrt().copysign(y);
     let between = |v: Vec3| {
-        let v = v * (sign / r);
+        let v = v * (sign * c.sense().sign() / r);
         let direction = u.cross(v);
         u.cross(n).dot(direction) > eps && n.cross(v).dot(direction) > eps
     };
