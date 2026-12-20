@@ -3,8 +3,9 @@
 //! extruded along its z axis with every wall leaning by one draft angle, as SolidCraft's
 //! extrude with a taper builds it.
 //!
-//! A script makes a profile with `disc(centre, r)` or `stadium(a, b, r)` /
-//! `stadium(a, b, r, offset)` (centres `[x, y]` in the frame's plane) and extrudes it with
+//! A script makes a profile with `disc(centre, r)`, `stadium(a, b, r)` /
+//! `stadium(a, b, r, offset)` (centres `[x, y]` in the frame's plane) or `polygon([[x, y],
+//! ...])` (a rectangle or any simple polygon, either sense) and extrudes it with
 //! `tapered(frame, profile, height, draft)`: `draft` degrees, positive narrowing the section
 //! upward (both kernels sign it so; SolidCraft's taper field writes the same narrowing as a
 //! negative angle). A disc's draft makes a frustum, a cone's wall about the frame's z axis
@@ -40,7 +41,7 @@ use crate::case::Place;
 use crate::run::NotMade;
 
 /// A profile a tapered extrusion takes, in its frame's `x, y` plane.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Profile {
     /// The disc of `radius` about `centre`.
     Disc {
@@ -59,6 +60,9 @@ pub enum Profile {
         /// How far the right-hand line's start lies off the tangent point, along the line.
         offset: f64,
     },
+    /// The polygon through `corners` in order (either sense), closed back to the first: a
+    /// rectangle's four corners, any simple polygon's.
+    Polygon(Vec<[f64; 2]>),
 }
 
 /// One piece of a profile's outline, counter-clockwise.
@@ -97,7 +101,7 @@ pub enum Piece {
 }
 
 /// A tapered extrusion of a profile, a primitive of the recipe.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tapered {
     /// The frame: the profile in its `x, y` plane, extruded along its z axis.
     pub at: Place,
@@ -120,11 +124,37 @@ impl Profile {
     /// outside `[0, radius)`).
     #[must_use]
     pub fn pieces(&self) -> Option<Vec<Piece>> {
-        match *self {
-            Self::Disc { centre, radius } => {
+        match self {
+            Self::Polygon(corners) => {
+                let n = corners.len();
+                let twice_area: f64 = (0..n)
+                    .map(|i| {
+                        let (a, b) = (corners.get(i)?, corners.get((i + 1) % n)?);
+                        Some(a[0] * b[1] - b[0] * a[1])
+                    })
+                    .sum::<Option<f64>>()?;
+                if n < 3 || twice_area == 0.0 || !twice_area.is_finite() {
+                    return None;
+                }
+                // counter-clockwise, as every profile's outline runs
+                let mut ccw = corners.clone();
+                if twice_area < 0.0 {
+                    ccw.reverse();
+                }
+                let pieces: Vec<Piece> = ccw
+                    .iter()
+                    .zip(ccw.iter().cycle().skip(1))
+                    .map(|(&start, &end)| Piece::Line { start, end })
+                    .collect();
+                pieces
+                    .iter()
+                    .all(|p| matches!(p, Piece::Line { start, end } if start != end))
+                    .then_some(pieces)
+            }
+            &Self::Disc { centre, radius } => {
                 (radius > 0.0).then(|| vec![Piece::Circle { centre, radius }])
             }
-            Self::Stadium {
+            &Self::Stadium {
                 ends: [a, b],
                 radius: r,
                 offset,
@@ -260,7 +290,7 @@ fn checked(p: Profile, what: &str) -> Fallible<Profile> {
         Ok(p)
     } else {
         Err(format!(
-            "{what}: makes no region (radius above 0, centres apart, offset in [0, radius))"
+            "{what}: makes no region (radius above 0, centres apart, offset in [0, radius); a polygon of 3 or more distinct corners enclosing area)"
         )
         .into())
     }
@@ -276,6 +306,17 @@ pub(crate) fn register(e: &mut Engine) {
             radius: number(&r, "disc radius")?,
         };
         checked(p, "disc")
+    });
+    e.register_fn("polygon", |corners: Array| -> Fallible<Profile> {
+        let corners = corners
+            .iter()
+            .map(|c| {
+                c.read_lock::<Array>()
+                    .ok_or_else(|| -> Box<EvalAltResult> { "polygon corner: not [x, y]".into() })
+                    .and_then(|a| point(&a, "polygon corner"))
+            })
+            .collect::<Fallible<Vec<_>>>()?;
+        checked(Profile::Polygon(corners), "polygon")
     });
     let stadium = |a: &Array, b: &Array, r: &Dynamic, offset: f64| -> Fallible<Profile> {
         let p = Profile::Stadium {

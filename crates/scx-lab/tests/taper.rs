@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! The tapered extrusion primitive (PF5979): a drafted disc is the frustum and the case
+//! The tapered extrusion primitive (PF5979): a drafted disc is the frustum, a drafted
+//! rectangle the frustum of a pyramid, and the case
 //! `tapered_stadium` the tapered stadium (with its bosses), by their closed-form volumes.
 
 use scx_lab::case::Value;
@@ -114,4 +115,33 @@ fn a_stadium_offset_starts_its_line_on_the_circle() {
         offset: 10.0,
     };
     assert!(none.pieces().is_none());
+}
+
+/// A rectangle drafted along a frame's x axis (either sense of corners): the section
+/// `(a - 2 t z)(b - 2 t z)`, so `V = a b h - t (a + b) h^2 + 4 t^2 h^3 / 3`; 6 planes.
+#[test]
+fn a_drafted_rectangle_along_x_is_the_frustum_of_a_pyramid() {
+    let script = r#"
+        describe("block", "a rectangle drafted");
+        let turn = choice("turn", "ccw", ["ccw", "cw"]);
+        let f = frame([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let corners = [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]];
+        if turn == "cw" { corners.reverse(); }
+        let b = tapered(f, polygon(corners), 2.0, 10.0);
+        expect(b, #{ check: "clean", faces: 6 });
+        show(b);
+    "#;
+    let (a, b, h) = (4.0, 3.0, 2.0);
+    let t = fmath::tan(10.0 * PI / 180.0);
+    let want = a * b * h - t * (a + b) * h * h + 4.0 * t * t * h * h * h / 3.0;
+    for turn in ["ccw", "cw"] {
+        let m = sample(script, &at(&[("turn", Value::Text(turn.into()))]));
+        volume_near(&m, want);
+        assert_eq!(m.surfaces.get("plane"), Some(&6), "{m:?}");
+    }
+    assert!(
+        Profile::Polygon(vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]])
+            .pieces()
+            .is_none()
+    );
 }

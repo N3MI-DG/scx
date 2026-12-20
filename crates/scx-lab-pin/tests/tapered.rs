@@ -69,3 +69,23 @@ fn flush_bosses_the_pin_splits_a_cone_wall() {
     let want = volume(0.0);
     assert!((s.scx.modes[0].volume.unwrap().0 - want).abs() <= 1e-9 * want);
 }
+
+/// A rectangle drafted along x (lab-ext-1's tapered box pieces): both kernels build the same
+/// six planes at the closed-form volume.
+#[test]
+fn a_drafted_rectangle_agrees_on_both_kernels() {
+    let source = r#"
+        describe("block", "a rectangle drafted along x");
+        let f = frame([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let b = tapered(f, polygon([[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]]), 2.0, 10.0);
+        expect(b, #{ check: "clean", faces: 6 });
+        show(b);
+    "#;
+    let s = compare_point(source, &Point::new(), Mode::Sample, Scope::Full, &|| 0.0).unwrap();
+    assert_eq!(s.standing, Standing::Agree, "{}", s.json(false).line());
+    assert_eq!(s.pin.counts, Some([6, 12, 8]));
+    let t = scx_num::fmath::tan(10.0 * core::f64::consts::PI / 180.0);
+    let want = 24.0 - t * 7.0 * 4.0 + 4.0 * t * t * 8.0 / 3.0;
+    let v = s.pin.volume.clone().unwrap().unwrap();
+    assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
+}
