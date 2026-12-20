@@ -1,5 +1,6 @@
 // Written for solidcorex.
 //! Checked append-only graph construction.
+mod modeling;
 use crate::{Error, Graph, Id, NODE_LIMIT, Node, validate_node};
 
 /// Build a field in evaluation order. Reuse returned IDs for shared subexpressions.

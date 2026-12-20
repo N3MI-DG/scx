@@ -7,7 +7,13 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+#[cfg(test)]
+mod conformance;
+mod interference;
 mod lanes;
+pub use interference::{Interference, interference};
+mod measure;
+pub use measure::{VolumeReport, volume_enclosure};
 mod scalar;
 mod study;
 pub use study::Study;
