@@ -1022,6 +1022,9 @@ impl PinRunner {
         mode: Mode,
         scx_check: bool,
     ) {
+        // the page's worker over the wire does not carry scx's check ask
+        #[cfg(target_arch = "wasm32")]
+        let _ = scx_check;
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = self.asks.send((
