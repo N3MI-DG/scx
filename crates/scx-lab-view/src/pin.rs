@@ -702,6 +702,11 @@ pub fn timing_table(scx: &ScxTimes, side: Option<&Side>, wasm: bool) -> TimingTa
         }
         for (k, t) in &s.timing {
             let t = *t;
+            // the stages run only when asked (scx's check of the pin's body, the pin's mesh)
+            // read 0 when not: no time, not a zero one
+            if t == 0.0 && matches!(k.as_str(), "scx_check_of_pin_s" | "pin_mesh_s") {
+                continue;
+            }
             match k.as_str() {
                 "scx_build_s" => cells.push((BUILD, Kernel::ScxCompared, t)),
                 "scx_measure_s" => cells.push((MEASURE, Kernel::ScxCompared, t)),
@@ -1567,8 +1572,9 @@ mod tests {
         );
     }
 
-    /// Missing stages are dashes (`None`), never a shifted cell; a check of unknown scope and
-    /// a stage this viewer does not know go below the table, not into a kernel's column.
+    /// Missing stages are dashes (`None`), never a shifted cell; a stage run only when asked
+    /// and not asked (its 0) is missing, not a zero time; a check of unknown scope and a stage
+    /// this viewer does not know go below the table, not into a kernel's column.
     #[test]
     fn the_timings_table_leaves_missing_stages_empty_and_unknown_ones_below() {
         let scx = ScxTimes {
@@ -1580,6 +1586,8 @@ mod tests {
             &[
                 ("scx_check_s", 0.02),
                 ("pin_check_s", 0.3),
+                ("pin_mesh_s", 0.0),
+                ("scx_check_of_pin_s", 0.0),
                 ("worker_start_s", 0.9),
             ],
             Some(1.0),
@@ -1591,6 +1599,7 @@ mod tests {
         );
         assert_eq!(row(&t, "Full check, own body"), [Some(2.0), Some(0.3)]);
         assert_eq!(row(&t, "Full check, pin's body"), [None, Some(0.3)]);
+        // no display mesh row: the pin's mesh was not asked
         assert_eq!(t.rows.len(), 2);
         assert_eq!(
             t.other,
