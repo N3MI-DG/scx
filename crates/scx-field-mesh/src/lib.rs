@@ -13,7 +13,23 @@
 mod audit;
 mod bounded;
 pub mod embedding;
-pub use bounded::{BoundedMesh, mesh_with_bounds};
+mod error;
+mod work;
+pub use bounded::{BoundedMesh, mesh_with_bounds, mesh_with_bounds_and_budget};
+use work::Work;
+pub use work::{mesh_refined_with_budget, mesh_with_budget};
+
+// At most 30 levels preserve space for the upper grid corner in a u32.
+// Binary refinement cycles through three axes, up to 16 turns per axis.
+const MAX_OCTREE_DEPTH: u32 = 30;
+const MAX_REFINEMENT_DEPTH: usize = 48;
+// In real arithmetic the final crossing bracket spans 2^-20 of its edge.
+const EDGE_BISECTIONS: usize = 20;
+const FIT_ITERATIONS: usize = 32;
+const CENTROID_WEIGHT: f64 = 0.00001;
+// Stay below 1 / (1 + CENTROID_WEIGHT), the inverse Lipschitz bound
+// for the mean tangent-plane gradient plus the centroid penalty.
+const FIT_STEP: f64 = 0.95;
 
 use scx_field::{Aabb, Error, Field, Vec3};
 use std::collections::BTreeMap;
@@ -49,7 +65,7 @@ pub enum MeshError {
     Precision,
     /// Cell or vertex budget exhausted.
     Budget,
-    /// Field provider failed.
+    /// Failed query, exhausted shared work limit or cancellation.
     Field(Error),
     /// A crossing has fewer than four incident cells. Pad the query box or
     /// check whether the field provider incorrectly excluded a crossing.
@@ -62,7 +78,8 @@ struct Ring {
     ids: [Option<u32>; 4],
     positive: bool,
 }
-struct Builder<'a> {
+struct Builder<'a, 'b> {
+    work: &'a mut Work<'b>,
     field: &'a dyn Field,
     settings: Settings,
     result: Mesh,
@@ -101,7 +118,7 @@ fn corner(i: usize, b: Aabb) -> Vec3 {
 
 /// Pass bounds with positive clearance around the whole surface.
 pub fn mesh(field: &dyn Field, bounds: Aabb, settings: Settings) -> Result<Mesh, MeshError> {
-    Ok(extract(field, bounds, settings, false, 0)?.0)
+    Ok(extract(field, bounds, settings, false, 0, &mut Work::Legacy)?.0)
 }
 
 /// As mesh, with a separate budget of interval queries to disprove
@@ -113,7 +130,7 @@ pub fn mesh_refined(
     settings: Settings,
     queries: usize,
 ) -> Result<Mesh, MeshError> {
-    Ok(extract(field, bounds, settings, false, queries)?.0)
+    Ok(extract(field, bounds, settings, false, queries, &mut Work::Legacy)?.0)
 }
 
 fn extract(
@@ -122,7 +139,9 @@ fn extract(
     settings: Settings,
     measure: bool,
     extra: usize,
+    work: &mut Work,
 ) -> Result<(Mesh, Option<f64>), MeshError> {
+    work.poll()?;
     let span = sub(bounds.max, bounds.min);
     if !(settings.tolerance.is_finite()
         && settings.tolerance > 0.0
@@ -134,13 +153,14 @@ fn extract(
     let mut depth = 0;
     let mut diagonal = norm(span);
     while diagonal > settings.tolerance {
-        if depth == 30 {
+        if depth == MAX_OCTREE_DEPTH {
             return Err(MeshError::Precision);
         }
         depth += 1;
         diagonal *= 0.5;
     }
     let mut builder = Builder {
+        work,
         field,
         extra,
         settings,
@@ -150,6 +170,7 @@ fn extract(
     };
     builder.visit(bounds, [0; 3], depth)?;
     for ring in builder.rings.into_values() {
+        builder.work.step()?;
         let [Some(a), Some(b), Some(c), Some(d)] = ring.ids else {
             return Err(MeshError::IncompleteEdge);
         };
@@ -159,16 +180,18 @@ fn extract(
             [[a, c, b], [a, d, c]]
         });
     }
+    builder.work.poll()?;
     Ok((builder.result, builder.reverse))
 }
 
-impl Builder<'_> {
+impl Builder<'_, '_> {
     fn visit(&mut self, b: Aabb, cell: Grid, depth: u32) -> Result<(), MeshError> {
         if self.result.visited_cells >= self.settings.max_cells {
             return Err(MeshError::Budget);
         }
+        self.work.step()?;
         self.result.visited_cells += 1;
-        match self.field.bounds(b) {
+        match self.work.bounds(self.field, b) {
             Ok(range)
                 if range.lo.is_nan()
                     || range.hi.is_nan()
@@ -211,8 +234,8 @@ impl Builder<'_> {
         Ok(())
     }
 
-    fn inside(&self, p: Vec3) -> Result<bool, MeshError> {
-        let d = self.field.sample(p).map_err(MeshError::Field)?;
+    fn inside(&mut self, p: Vec3) -> Result<bool, MeshError> {
+        let d = self.work.sample(self.field, p).map_err(MeshError::Field)?;
         if !d.is_finite() {
             return Err(MeshError::InvalidInput);
         }
@@ -222,7 +245,7 @@ impl Builder<'_> {
     // Cover a leaf by smaller closed boxes. Only discard it if *every*
     // enclosure proves the original sign. This cannot erase a hidden sheet.
     fn excludes(&mut self, b: Aabb, inside: bool, depth: usize) -> Result<bool, MeshError> {
-        if self.extra == 0 || depth == 48 {
+        if self.extra == 0 || depth == MAX_REFINEMENT_DEPTH {
             return Ok(false);
         }
         let i = depth % 3;
@@ -240,8 +263,9 @@ impl Builder<'_> {
             if self.extra == 0 {
                 return Ok(false);
             }
+            self.work.step()?;
             self.extra -= 1;
-            match self.field.bounds(part) {
+            match self.work.bounds(self.field, part) {
                 Ok(r)
                     if r.lo.is_nan()
                         || r.hi.is_nan()
@@ -303,7 +327,8 @@ impl Builder<'_> {
                     ring
                 } else {
                     let (mut a, mut z) = (corner(low, b), corner(high, b));
-                    for _ in 0..20 {
+                    for _ in 0..EDGE_BISECTIONS {
+                        self.work.step()?;
                         let m = mid(a, z);
                         if self.inside(m)? == positive {
                             a = m;
@@ -321,7 +346,7 @@ impl Builder<'_> {
                 hits.push(ring.hit);
             }
         }
-        let point = fit(self.field, b, &hits)?;
+        let point = fit(self.field, b, &hits, self.work)?;
         if let Some(reverse) = &mut self.reverse {
             if !point
                 .into_iter()
@@ -358,7 +383,7 @@ fn disconnected(s: [bool; 8], sign: bool) -> bool {
 // Minimize mean squared distance to tangent planes by projected gradient
 // descent. The average normal outer product has spectral norm <= 1.
 // Regularize toward the crossing centroid in underconstrained directions.
-fn fit(field: &dyn Field, b: Aabb, hits: &[Vec3]) -> Result<Vec3, MeshError> {
+fn fit(field: &dyn Field, b: Aabb, hits: &[Vec3], work: &mut Work) -> Result<Vec3, MeshError> {
     let mut center = *hits.first().ok_or(MeshError::InvalidInput)?;
     for (i, p) in hits.iter().enumerate().skip(1) {
         for (c, a) in center.iter_mut().zip(p) {
@@ -367,7 +392,7 @@ fn fit(field: &dyn Field, b: Aabb, hits: &[Vec3]) -> Result<Vec3, MeshError> {
     }
     let mut planes = Vec::new();
     for &p in hits {
-        match field.gradient(p) {
+        match work.gradient(field, p) {
             Ok(g) => {
                 if !g.into_iter().all(f64::is_finite) {
                     return Err(MeshError::InvalidInput);
@@ -385,9 +410,10 @@ fn fit(field: &dyn Field, b: Aabb, hits: &[Vec3]) -> Result<Vec3, MeshError> {
         return Ok(center);
     }
     let mut x = center;
-    for _ in 0..32 {
+    for _ in 0..FIT_ITERATIONS {
+        work.step()?;
         let previous = x;
-        let mut delta = sub(x, center).map(|v| v * 0.00001);
+        let mut delta = sub(x, center).map(|v| v * CENTROID_WEIGHT);
         for &(p, n) in &planes {
             let d = sub(x, p);
             let e = (d[0] * n[0] + d[1] * n[1] + d[2] * n[2]) / planes.len() as f64;
@@ -396,7 +422,7 @@ fn fit(field: &dyn Field, b: Aabb, hits: &[Vec3]) -> Result<Vec3, MeshError> {
             }
         }
         for (((v, d), a), z) in x.iter_mut().zip(delta).zip(b.min).zip(b.max) {
-            *v = (*v - 0.95 * d).clamp(a, z);
+            *v = (*v - FIT_STEP * d).clamp(a, z);
             if !v.is_finite() {
                 return Err(MeshError::Precision);
             }
@@ -410,3 +436,5 @@ fn fit(field: &dyn Field, b: Aabb, hits: &[Vec3]) -> Result<Vec3, MeshError> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod work_tests;
