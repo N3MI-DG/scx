@@ -627,10 +627,47 @@ pub fn failed_of(text: &str) -> Option<(Option<u64>, String)> {
 /// # Errors
 ///
 /// A body the record cannot write.
+/// A build's identity ([`crate::pin::ScxKey`]) as one line's text, carried unchanged from
+/// the worker that built to the comparison (t2 1220zzLI).
+pub fn key_text(k: &crate::pin::ScxKey) -> String {
+    let mut s = format!("{:x}\t{}\t{}\n", k.source, k.mode.name(), esc(&k.rev));
+    for (name, v) in &k.point {
+        match v {
+            Value::Num(x) => _ = writeln!(s, "n\t{}\t{}", esc(name), num(*x)),
+            Value::Text(t) => _ = writeln!(s, "t\t{}\t{}", esc(name), esc(t)),
+        }
+    }
+    esc(&s)
+}
+
+/// The build identity [`key_text`] wrote.
+pub fn key_of(text: &str) -> Option<crate::pin::ScxKey> {
+    let text = unesc(text);
+    let mut lines = text.split_terminator('\n');
+    let head: Vec<&str> = lines.next()?.split('\t').collect();
+    let [h, mode, rev] = head.as_slice() else {
+        return None;
+    };
+    let mut point = Point::new();
+    for l in lines {
+        match l.split('\t').collect::<Vec<_>>().as_slice() {
+            ["n", k, x] => _ = point.insert(unesc(k), Value::Num(num_of(x)?)),
+            ["t", k, t] => _ = point.insert(unesc(k), Value::Text(unesc(t))),
+            _ => return None,
+        }
+    }
+    Some(crate::pin::ScxKey {
+        source: u64::from_str_radix(h, 16).ok()?,
+        point,
+        mode: Mode::named(mode)?,
+        rev: unesc(rev).into(),
+    })
+}
+
 pub fn pin_text(a: &Ask, scx: &crate::pin::ScxSide) -> Result<String, String> {
     let mut s = tagged("pin", a);
     _ = writeln!(s, "r\t{}", esc(&report_text(a.seq, scx.check, &scx.report)));
-    _ = writeln!(s, "k\t{:x}\t{}", scx.key.source, esc(&scx.key.rev));
+    _ = writeln!(s, "k\t{}", key_text(&scx.key));
     if let Some(record) = scx.body.record()? {
         _ = writeln!(s, "b\t{}", esc(&record));
     }
@@ -645,8 +682,7 @@ pub fn pin_of(text: &str) -> Option<(Ask, crate::pin::ScxSide)> {
         if let Some(r) = l.strip_prefix("r\t") {
             report = Some(report_of(&unesc(r))?);
         } else if let Some(k) = l.strip_prefix("k\t") {
-            let (h, rev) = k.split_once('\t')?;
-            key = Some((u64::from_str_radix(h, 16).ok()?, unesc(rev)));
+            key = Some(key_of(k)?);
         } else if let Some(b) = l.strip_prefix("b\t") {
             body = crate::pin::ScxBody::Record(unesc(b).into());
         } else {
@@ -656,14 +692,9 @@ pub fn pin_of(text: &str) -> Option<(Ask, crate::pin::ScxSide)> {
     }
     let a = ask_tagged("pin", &ask)?;
     let (_, check, report) = report?;
-    let (source, rev) = key?;
-    // the point and mode the side was built at are the ask's (the page asks for its own)
-    let key = crate::pin::ScxKey {
-        source,
-        point: a.point.clone(),
-        mode: report.mode,
-        rev: rev.into(),
-    };
+    // the key as the build gave it: checked against the ask by the comparison, never
+    // refilled from it
+    let key = key?;
     Some((
         a,
         crate::pin::ScxSide {
@@ -684,10 +715,20 @@ pub fn checked_text(
     r: &ModeReport,
     timing: Option<scx_lab::run::Timing>,
     body: Option<&str>,
+    key: Option<&crate::pin::ScxKey>,
 ) -> String {
     let mut s = report_text(seq, scope, r);
+    if let Some(k) = key {
+        _ = writeln!(s, "key\t{}", key_text(k));
+    }
     if let Some(t) = timing {
-        _ = writeln!(s, "timing\t{}\t{}", num(t.measure), num(t.check));
+        _ = writeln!(
+            s,
+            "timing\t{}\t{}\t{}",
+            num(t.measure),
+            num(t.check),
+            num(t.build)
+        );
     }
     if let Some(b) = body {
         _ = writeln!(s, "body\t{}", esc(b));
@@ -699,12 +740,15 @@ pub fn checked_text(
 /// check's seconds and the body's record where it carries them.
 pub fn checked_of(text: &str) -> Option<Checked> {
     let mut rest = String::new();
-    let (mut timing, mut body) = (None, None);
+    let (mut timing, mut body, mut key) = (None, None, None);
     for l in text.split_terminator('\n') {
-        if let Some(t) = l.strip_prefix("timing\t") {
-            let (m, c) = t.split_once('\t')?;
+        if let Some(k) = l.strip_prefix("key\t") {
+            key = Some(key_of(k)?);
+        } else if let Some(t) = l.strip_prefix("timing\t") {
+            let mut f = t.split('\t');
+            let (m, c) = (f.next()?, f.next()?);
             timing = Some(scx_lab::run::Timing {
-                build: 0.0,
+                build: f.next().map_or(Some(0.0), num_of)?,
                 measure: num_of(m)?,
                 check: num_of(c)?,
             });
@@ -722,6 +766,7 @@ pub fn checked_of(text: &str) -> Option<Checked> {
         report,
         timing,
         body,
+        key,
     })
 }
 
@@ -738,6 +783,8 @@ pub struct Checked {
     pub timing: Option<scx_lab::run::Timing>,
     /// The shown body's record.
     pub body: Option<String>,
+    /// The identity of the build the report was made on, as the worker that built it gave it.
+    pub key: Option<crate::pin::ScxKey>,
 }
 
 /// A comparison's answer as a message: the ask's number, then scx-lab-pin's JSON line as it

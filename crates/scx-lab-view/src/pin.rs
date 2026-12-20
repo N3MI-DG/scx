@@ -436,6 +436,137 @@ impl ScxKey {
     }
 }
 
+/// Whether scx's side `scx` is the build of the case `source` at `point` under `mode` as
+/// asked (t2 1220zzLI): its key, captured where it was built and carried unchanged, is the
+/// asked input's under this viewer's revision, and its report is that mode's Feature report.
+/// Checked before any kernel runs.
+///
+/// # Errors
+///
+/// Which part differs.
+pub fn side_fits(source: &str, point: &Point, mode: Mode, scx: &ScxSide) -> Result<(), String> {
+    let want = ScxKey::new(source, point, mode);
+    let k = &scx.key;
+    let why = if k.source != want.source {
+        "case script"
+    } else if k.point != want.point {
+        "parameters"
+    } else if k.mode != want.mode {
+        "mode"
+    } else if k.rev != want.rev {
+        "viewer revision"
+    } else if scx.report.mode != mode {
+        "report's mode"
+    } else if scx.check != scx_lab::run::Scope::Feature {
+        "report's scope"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "scx's side is of another build ({why} differs from the ask)"
+    ))
+}
+
+/// scx's side of one input generation (request number) for the comparison: pending until its
+/// Feature result comes, then ready (a report, the body made or not: a kernel refusal is still
+/// compared) or failed (the script refused, the worker or check failed: nothing to compare).
+#[derive(Debug, Clone)]
+pub enum ScxState<T = ScxSide> {
+    /// Not in yet.
+    Pending,
+    /// The side to compare.
+    Ready(Box<T>),
+    /// Why there is none.
+    Failed(String),
+}
+
+/// What [`PinGate`] has the viewer do with the comparison awaited.
+#[derive(Debug, Clone)]
+pub enum PinStep<T = ScxSide> {
+    /// Run comparison ask `.0` with scx's side `.1`.
+    Compare(u64, Box<T>),
+    /// Answer comparison ask `.0` with why it cannot run (`.1`).
+    Refuse(u64, String),
+}
+
+/// The comparison's wait on scx's side, per input generation (t2 1220zzLI): one result per
+/// generation, pending, ready or failed; a comparison asked (at once or opened later) is
+/// answered from it as soon as it is settled, never left waiting; an edit or a hide drops
+/// what was awaited, and a result for another generation is ignored.
+#[derive(Debug, Clone)]
+pub struct PinGate<T = ScxSide> {
+    seq: u64,
+    scx: ScxState<T>,
+    waits: Option<u64>,
+}
+
+impl<T> Default for PinGate<T> {
+    fn default() -> Self {
+        Self {
+            seq: 0,
+            scx: ScxState::Pending,
+            waits: None,
+        }
+    }
+}
+
+impl<T: Clone> PinGate<T> {
+    /// A new input generation `seq`: its side pending, nothing awaited.
+    pub fn input(&mut self, seq: u64) {
+        self.seq = seq;
+        self.scx = ScxState::Pending;
+        self.waits = None;
+    }
+
+    /// The comparison is hidden: the ask awaited is dropped (the side is kept for a later
+    /// opening).
+    pub fn hide(&mut self) {
+        self.waits = None;
+    }
+
+    /// Comparison ask `ask` for the current generation: what to do at once, if its side is
+    /// settled.
+    pub fn ask(&mut self, ask: u64) -> Option<PinStep<T>> {
+        self.waits = Some(ask);
+        self.step()
+    }
+
+    /// scx's side of generation `seq` settled: what to do for the ask awaited, if any. Another
+    /// generation's is ignored; a settled side is not replaced.
+    pub fn settle(&mut self, seq: u64, side: Result<T, String>) -> Option<PinStep<T>> {
+        if seq != self.seq || !matches!(self.scx, ScxState::Pending) {
+            return None;
+        }
+        self.scx = match side {
+            Ok(s) => ScxState::Ready(Box::new(s)),
+            Err(why) => ScxState::Failed(why),
+        };
+        self.step()
+    }
+
+    /// Whether a comparison ask is awaiting scx's side.
+    #[must_use]
+    pub const fn waiting(&self) -> bool {
+        self.waits.is_some()
+    }
+
+    /// The current generation's side as it stands.
+    #[must_use]
+    pub const fn state(&self) -> &ScxState<T> {
+        &self.scx
+    }
+
+    fn step(&mut self) -> Option<PinStep<T>> {
+        let step = match &self.scx {
+            ScxState::Pending => return None,
+            ScxState::Ready(s) => PinStep::Compare(self.waits?, s.clone()),
+            ScxState::Failed(why) => PinStep::Refuse(self.waits?, format!("no scx side: {why}")),
+        };
+        self.waits = None;
+        Some(step)
+    }
+}
+
 /// scx's shown body as it reaches the comparison.
 #[derive(Debug, Clone)]
 pub enum ScxBody {
@@ -519,10 +650,11 @@ pub fn scx_side(source: &str, point: &Point, mode: Mode) -> Result<ScxSide, Stri
 pub fn local(
     source: &str,
     point: &Point,
+    mode: Mode,
     scx: &ScxSide,
     scx_check: bool,
 ) -> Result<(String, String), String> {
-    local_with(source, point, scx, scx_check, None)
+    local_with(source, point, mode, scx, scx_check, None)
 }
 
 /// [`local`], the pin's side handed to `body` first as its own line (scx-lab-pin's
@@ -536,24 +668,23 @@ pub fn local(
 pub fn local_streamed(
     source: &str,
     point: &Point,
+    mode: Mode,
     scx: &ScxSide,
     scx_check: bool,
     body: &mut dyn FnMut(String),
 ) -> Result<(String, String), String> {
-    local_with(source, point, scx, scx_check, Some(body))
+    local_with(source, point, mode, scx, scx_check, Some(body))
 }
 
 fn local_with(
     source: &str,
     point: &Point,
+    mode: Mode,
     scx: &ScxSide,
     scx_check: bool,
     mut body: Option<&mut dyn FnMut(String)>,
 ) -> Result<(String, String), String> {
-    // one scx result per input: a side built from another input is not compared
-    if scx.key != ScxKey::new(source, point, scx.report.mode) {
-        return Err("scx's side is of another input (case, parameters, mode or build)".into());
-    }
+    side_fits(source, point, mode, scx)?;
     #[cfg(feature = "pin")]
     {
         let clock = crate::clock::now;
@@ -604,7 +735,14 @@ pub fn local_line(
     mode: Mode,
     scx_check: bool,
 ) -> Result<String, String> {
-    local(source, point, &scx_side(source, point, mode)?, scx_check).map(|(line, _)| line)
+    local(
+        source,
+        point,
+        mode,
+        &scx_side(source, point, mode)?,
+        scx_check,
+    )
+    .map(|(line, _)| line)
 }
 
 impl Side {
@@ -953,6 +1091,9 @@ pub struct ScxTimes {
     pub feature_check: Option<f64>,
     /// The Full check (the button's).
     pub full_check: Option<f64>,
+    /// The build the Full check made again, where it could not report on the first one (the
+    /// browser's check worker, t2 1220zzLI Q2): shown apart, under "other".
+    pub full_rebuild: Option<f64>,
 }
 
 /// Seconds as the panel shows them: milliseconds below a second.
@@ -1031,6 +1172,9 @@ pub fn timing_table(scx: &ScxTimes, side: Option<&Side>, wasm: bool) -> TimingTa
         if let Some(t) = t {
             cells.push((stage, Kernel::Scx, t));
         }
+    }
+    if let Some(t) = scx.full_rebuild {
+        other.push(("scx built again for the Full check".to_string(), t));
     }
     if let Some(s) = side {
         if let Some(t) = s.took {
@@ -1139,7 +1283,7 @@ pub struct PinRunner {
 /// A comparison asked natively: the ask's number, the case's script, the point, whether scx's
 /// check of the pin's body is asked (PF5920) and scx's side.
 #[cfg(not(target_arch = "wasm32"))]
-type Ask = (u64, std::sync::Arc<str>, Point, bool, Box<ScxSide>);
+type Ask = (u64, std::sync::Arc<str>, Point, Mode, bool, Box<ScxSide>);
 
 /// Whether this viewer has a solidcore side: the comparison runs where the viewer runs (the
 /// `pin` feature), on any script, edited or not (rows PF5766, PF5962, PF5972).
@@ -1176,7 +1320,7 @@ fn run_native(req: &Ask, give: &dyn Fn(PinDone)) -> PinDone {
         }
     };
     let (answer, took) =
-        crate::clock::timed(|| local_streamed(&req.1, &req.2, &req.4, req.3, &mut first));
+        crate::clock::timed(|| local_streamed(&req.1, &req.2, req.3, &req.5, req.4, &mut first));
     PinDone::compared(seq, computed(answer, Some(took)))
 }
 
@@ -1235,6 +1379,7 @@ impl PinRunner {
         name: &str,
         source: &std::sync::Arc<str>,
         point: &Point,
+        mode: Mode,
         scx: ScxSide,
         scx_check: bool,
     ) {
@@ -1242,17 +1387,22 @@ impl PinRunner {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let _ = name;
-                let _ =
-                    self.asks
-                        .send((seq, source.clone(), point.clone(), scx_check, Box::new(scx)));
+                let _ = self.asks.send((
+                    seq,
+                    source.clone(),
+                    point.clone(),
+                    mode,
+                    scx_check,
+                    Box::new(scx),
+                ));
             }
             #[cfg(all(target_arch = "wasm32", feature = "pin"))]
             {
                 let _ = scx_check;
-                self.ask_worker(seq, name, source, point, &scx);
+                self.ask_worker(seq, name, source, point, mode, &scx);
             }
         } else {
-            let _ = (name, source, point, scx, scx_check);
+            let _ = (name, source, point, mode, scx, scx_check);
             self.give(seq, Got::Compared(Err(NO_PIN.to_string())));
             #[cfg(target_arch = "wasm32")]
             (self.wake)();
@@ -1285,17 +1435,20 @@ impl PinRunner {
         name: &str,
         source: &std::sync::Arc<str>,
         point: &Point,
+        mode: Mode,
         scx: &ScxSide,
     ) {
         let case = crate::CASES
             .iter()
             .position(|(n, _)| *n == name)
             .unwrap_or(usize::MAX);
+        // the ask is the viewer's own input, the side as it was built: the worker checks one
+        // against the other (t2 1220zzLI)
         let ask = crate::wire::Ask {
             seq,
-            scope: scx.check,
+            scope: scx_lab::run::Scope::Feature,
             case,
-            mode: scx.report.mode,
+            mode,
             point: point.clone(),
             source: Some(source.to_string()),
         };
@@ -1485,6 +1638,59 @@ mod tests {
             .1
     }
 
+    /// The comparison's wait on scx's side (t2 1220zzLI), in each order the events come: it
+    /// is answered as soon as the side settles, from the kept result when opened later, never
+    /// left waiting; a failure answers it with why; an edit or a hide drops it; another
+    /// generation's result is ignored.
+    #[test]
+    fn the_comparison_waits_on_its_generations_side_and_is_always_answered() {
+        fn compares(s: Option<PinStep<u32>>) -> Option<(u64, u32)> {
+            match s {
+                Some(PinStep::Compare(a, v)) => Some((a, *v)),
+                _ => None,
+            }
+        }
+        fn refuses(s: Option<PinStep<u32>>) -> Option<u64> {
+            match s {
+                Some(PinStep::Refuse(a, _)) => Some(a),
+                _ => None,
+            }
+        }
+        // asked first, the side after
+        let mut g = PinGate::<u32>::default();
+        g.input(1);
+        assert!(g.ask(10).is_none() && g.waiting());
+        assert_eq!(compares(g.settle(1, Ok(7))), Some((10, 7)));
+        assert!(!g.waiting());
+        // opened later: answered at once from the kept side, again on a re-ask
+        assert_eq!(compares(g.ask(11)), Some((11, 7)));
+        assert_eq!(compares(g.ask(12)), Some((12, 7)));
+        // a settled side is not replaced
+        assert!(g.settle(1, Ok(8)).is_none());
+        assert_eq!(compares(g.ask(13)), Some((13, 7)));
+        // a failure (the script refused, a check failed) answers the wait, and later asks
+        g.input(2);
+        assert!(g.ask(20).is_none());
+        assert_eq!(refuses(g.settle(2, Err("case refused".into()))), Some(20));
+        assert_eq!(refuses(g.ask(21)), Some(21));
+        // the failure first, the ask after
+        g.input(3);
+        assert!(g.settle(3, Err("worker failed".into())).is_none());
+        assert_eq!(refuses(g.ask(30)), Some(30));
+        // an older generation's result is ignored; the edit dropped its wait
+        g.input(4);
+        assert!(g.ask(40).is_none());
+        g.input(5);
+        assert!(!g.waiting());
+        assert!(g.settle(4, Ok(1)).is_none());
+        assert!(matches!(g.state(), ScxState::Pending));
+        // hidden: the wait is dropped, the side is kept for the next opening
+        assert!(g.ask(50).is_none());
+        g.hide();
+        assert!(g.settle(5, Ok(9)).is_none());
+        assert_eq!(compares(g.ask(51)), Some((51, 9)));
+    }
+
     /// Brett 12-20 (lab-one-build-1): a column per kernel, a row per stage, each stage timed
     /// once: scx's from this viewer's one build, the pin's from the comparison; the pin's check
     /// is its Full check of its own body, scx's check of the pin's body scx's of the other's;
@@ -1497,6 +1703,7 @@ mod tests {
             mesh: Some(0.04),
             feature_check: Some(0.25),
             full_check: Some(2.0),
+            full_rebuild: None,
         };
         let side = a_timed_side(
             r#""feature""#,
@@ -1566,6 +1773,18 @@ mod tests {
         assert_eq!(
             timing_table(&ScxTimes::default(), None, true),
             TimingTable::default()
+        );
+
+        // the browser's Full check built again: its cost shown below, not as a stage
+        let scx = ScxTimes {
+            full_check: Some(2.0),
+            full_rebuild: Some(1.5),
+            ..ScxTimes::default()
+        };
+        let t = timing_table(&scx, None, true);
+        assert_eq!(
+            t.other,
+            [("scx built again for the Full check".to_string(), 1.5)]
         );
     }
 

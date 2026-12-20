@@ -17,7 +17,7 @@ use scx_lab_view::CASES;
 use scx_lab_view::job::{Done, Request, Runner, serve, serve_timed_streamed};
 use scx_lab_view::pin::{Got, Pairing, PinRunner, ScxBody, ScxKey, ScxSide, local, local_only};
 use scx_lab_view::wire::{
-    Ask, build_text, checked_of, compared_of, pin_text, shown_of, unstaged, untimed,
+    Ask, build_text, checked_of, compared_of, failed_of, pin_text, shown_of, unstaged, untimed,
 };
 
 /// Polls `runner` until `want` takes one of its results, 15 minutes at most.
@@ -72,19 +72,23 @@ fn native(seq: u64, later: bool) {
         _ => None,
     });
     runner.check(req, Scope::Feature);
-    let (report, body) = until(&mut runner, |d| match d {
+    let (report, body, key) = until(&mut runner, |d| match d {
         Done::Checked {
             seq: s,
             scope: Scope::Feature,
             report,
             body,
+            key,
             ..
-        } if s == seq => Some((report, body)),
+        } if s == seq => Some((report, body, key)),
         Done::Failed { why, .. } => panic!("{name}: {why}"),
         _ => None,
     });
+    // the key as the build captured it: its input's
+    let key = key.expect("the build's identity");
+    assert_eq!(key, ScxKey::new(script, &point, mode), "{name}");
     let side = ScxSide {
-        key: ScxKey::new(script, &point, report.mode),
+        key,
         report: *report,
         check: Scope::Feature,
         body: body.expect("the check's body"),
@@ -94,13 +98,13 @@ fn native(seq: u64, later: bool) {
         std::thread::sleep(Duration::from_millis(500));
     }
     let ask = pairing.ask(seq);
-    pins.ask(ask, name, &script.into(), &point, side, false);
+    pins.ask(ask, name, &script.into(), &point, mode, side, false);
     compared(&pins, &mut pairing, ask).unwrap_or_else(|e| panic!("{name}: {e}"));
 }
 
 /// The browser's flow: the build worker posts the body, then its Feature report and body
 /// record on the same build; the comparing worker gets them and runs only the pin.
-fn browser(seq: u64) {
+fn browser(seq: u64) -> ScxSide {
     let (name, script) = CASES[0];
     let ask = Ask {
         seq,
@@ -118,13 +122,25 @@ fn browser(seq: u64) {
     let c = checked_of(untimed(&answer).1).unwrap_or_else(|| panic!("{name}: {answer:.200}"));
     assert_eq!((c.seq, c.scope), (seq, Scope::Feature));
     let side = ScxSide {
-        key: ScxKey::new(script, &ask.point, c.report.mode),
+        key: c.key.expect("the build worker's identity of its build"),
         report: c.report,
         check: Scope::Feature,
         body: c.body.map_or(ScxBody::Not, |b| ScxBody::Record(b.into())),
     };
     let pin = serve(&pin_text(&ask, &side).unwrap());
     assert!(compared_of(untimed(&pin).1).is_some(), "{name}: {pin:.200}");
+    side
+}
+
+/// A side carried to the comparing worker for another input than its ask's (t2 1220zzLI):
+/// the worker answers the ask's number with why, and runs no kernel.
+fn refused_for(side: &ScxSide, ask: &Ask, what: &str) {
+    let before = builds_made();
+    let answer = serve(&pin_text(ask, side).unwrap());
+    let (seq, why) = failed_of(untimed(&answer).1).unwrap_or_else(|| panic!("{answer:.200}"));
+    assert_eq!(seq, Some(ask.seq), "{why}");
+    assert!(why.contains(what), "{why}");
+    assert_eq!(builds_made(), before, "{why}");
 }
 
 #[test]
@@ -141,16 +157,45 @@ fn scx_builds_each_input_once_with_the_comparison_on() {
         );
     }
     let before = builds_made();
-    browser(3);
+    let side = browser(3);
     assert_eq!(builds_made() - before, 1, "browser");
+    // the browser's side, carried as built, refused for another valid point and another mode
+    let (i, _) = CASES
+        .iter()
+        .enumerate()
+        .find(|(_, (n, _))| *n == "box_sphere_cap")
+        .unwrap();
+    let mut ask = Ask {
+        seq: 4,
+        scope: Scope::Feature,
+        case: 0,
+        mode: Mode::Sample,
+        point: Point::new(),
+        source: None,
+    };
+    ask.mode = Mode::Prove;
+    refused_for(&side, &ask, "mode");
+    let at = |r: f64| Point::from([("R".to_string(), scx_lab::Value::Num(r))]);
+    let side = scx_lab_view::pin::scx_side(CASES[i].1, &at(15.0), Mode::Sample).unwrap();
+    let point = at(16.0);
+    let ask = Ask {
+        seq: 5,
+        scope: Scope::Feature,
+        case: i,
+        mode: Mode::Sample,
+        point,
+        source: None,
+    };
+    refused_for(&side, &ask, "parameters");
     // a side is compared only for its own input: another point's is refused, unbuilt
     let (_, script) = CASES[0];
     let mut point = Point::new();
     point.insert("no_such_parameter".into(), scx_lab::Value::Num(1.0));
     let mut side = scx_lab_view::pin::scx_side(script, &Point::new(), Mode::Sample).unwrap();
     let before = builds_made();
-    assert!(local(script, &point, &side, false).is_err());
+    assert!(local(script, &point, Mode::Sample, &side, false).is_err());
+    assert!(local(script, &Point::new(), Mode::Prove, &side, false).is_err());
     side.key.rev = "another build".into();
-    assert!(local(script, &Point::new(), &side, false).is_err());
+    assert!(local(script, &Point::new(), Mode::Sample, &side, false).is_err());
     assert_eq!(builds_made(), before);
 }

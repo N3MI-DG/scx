@@ -35,7 +35,15 @@ fn a_published_case_is_compared_in_process_with_no_server() {
         let ask = pairing.ask(seq);
         // scx's side as the viewer builds it, once: the comparison runs only the pin
         let scx = scx_side(script, &Point::new(), Mode::Sample).unwrap();
-        runner.ask(ask, name, &(*script).into(), &Point::new(), scx, false);
+        runner.ask(
+            ask,
+            name,
+            &(*script).into(),
+            &Point::new(),
+            Mode::Sample,
+            scx,
+            false,
+        );
         // at most 15 minutes, in 20 ms waits
         let mut waits = 0;
         let mut bodies = 0;
