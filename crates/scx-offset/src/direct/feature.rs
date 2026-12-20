@@ -1,0 +1,341 @@
+// Written for solidcorex. Apache-2.0.
+//! Move the material of a closed pocket or projection in its support.
+//! A tool is bounded by the actual gap closures, not an arbitrary depth.
+use super::{Affine, BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surface, Vec3};
+use crate::OffsetDefect;
+use scx_boolean::BooleanOp;
+use scx_brep::{FaceSide, Origin, Origins, op::Report};
+use scx_num::{frame::Frame, units::Length};
+
+/// The rims at which the selected faces leave the rest of the body must
+/// be complete inner loops on supports invariant under this motion.
+/// A blind feature's planar floor can run with its walls.
+fn bounded(b: &Brep, selected: &[FaceId], v: Vec3) -> Option<Vec<FaceId>> {
+    let mut picked: BTreeSet<_> = selected.iter().copied().collect();
+    let mut rims = 0;
+    for f in b.faces() {
+        if picked.contains(&f.id()) {
+            continue;
+        }
+        for lp in f.loops() {
+            let meets = |e: scx_brep::Edge<'_>| e.fins().any(|fin| picked.contains(&fin.face));
+            if !lp.uses().any(|u| meets(u.edge())) {
+                continue;
+            }
+            let Surface::Plane(p) = f.surface() else {
+                return None;
+            };
+            if p.frame().z().as_vec().dot(v).abs() > 64. * f64::EPSILON * v.length()
+                || !lp.uses().all(|u| meets(u.edge()))
+            {
+                return None;
+            }
+            if lp.record().is_outer(f.surface()) == Some(false) {
+                rims += 1;
+            } else if f.loops().count() == 1 {
+                picked.insert(f.id());
+            } else {
+                return None;
+            }
+        }
+    }
+    (rims > 0).then(|| picked.into_iter().collect())
+}
+
+fn internal_contact(b: &Brep, picked: &[FaceId], delta: Vec3) -> bool {
+    let zone = b.resolution().zone().mm();
+    picked.iter().filter_map(|&id| b.face(id)).any(|wall| {
+        let Surface::Cylinder(c) = wall.surface() else {
+            return false;
+        };
+        let axis = c.frame().z().as_vec();
+        let centre = c.frame().origin() + delta;
+        b.faces().any(|f| {
+            let Surface::Plane(p) = f.surface() else {
+                return false;
+            };
+            let sign = if f.shell(FaceSide::Front).region().is_solid() {
+                -1.
+            } else {
+                1.
+            };
+            let n = p.frame().z().as_vec() * sign;
+            n.dot(axis).abs() <= 64. * f64::EPSILON
+                && ((p.frame().origin() - centre).dot(n) - c.radius().mm()).abs() <= zone
+        })
+    })
+}
+
+pub(super) fn translate(
+    body: &Brep,
+    ids: &[FaceId],
+    v: Vec3,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let Some(picked) = bounded(body, ids, v) else {
+        return through(body, ids, v, cx);
+    };
+    if internal_contact(body, &picked, v) {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    // A translated inner wall wholly clear of the stock needs
+    // only the heal. Use its conservative, tolerance-grown face box.
+    // Never use this for a boss: it would lose detached material.
+    if let [id] = ids
+        && let Some(wall) = body.face(*id)
+        && let Surface::Cylinder(c) = wall.surface()
+        && wall.shell(FaceSide::Front).region().is_solid() == (c.sense().sign() > 0.)
+        && let (Some(a), Some(b)) = (wall.bounding_box(), body.bounding_box())
+        && let Some(moved) = scx_num::extent3d::Extent3d::from_corners(a.min() + v, a.max() + v)
+        && moved.min_distance(&b) > body.resolution().zone().mm()
+    {
+        let healed = scx_local::delete_faces(body, &picked, cx).map_err(OffsetError::Local)?;
+        crate::join::gate(&healed.body, cx)?;
+        return Ok(Some(healed.kind()));
+    }
+    let sep = cx
+        .metered(&mut budget, |cx| {
+            scx_local::separate(body, &scx_local::Feature::extended(picked.clone()), cx)
+        })
+        .map_err(OffsetError::Local)?;
+    let counts = (sep.filled.faces().len(), sep.stood.faces().len());
+    let (piece, op) = match counts {
+        (0, 0) => return Ok(None),
+        (_, 0) => (sep.filled, BooleanOp::Subtract),
+        (0, _) => (sep.stood, BooleanOp::Union),
+        _ => return Ok(None),
+    };
+    let map = Affine::translation(v);
+    let mut draft = piece.edit();
+    draft
+        .transform(&map, cx.doc)
+        .map_err(|e| OffsetError::Defect(OffsetDefect::Transform(e)))?;
+    let (tool, _) = draft
+        .finish(cx.doc)
+        .map_err(|e| OffsetError::Defect(OffsetDefect::Finish(e.cause)))?;
+    let cut = cx
+        .metered(&mut budget, |cx| {
+            crate::shell::solid_boolean(&sep.base.body, &tool, op, cx)
+        })
+        .map_err(OffsetError::Boolean)?;
+    finish(body, &picked, &map, sep.base.kind().then(cut.kind()), cx)
+}
+
+/// Through a curved wall the original piece is too short on one side
+/// and too long on the other. Extend the *surface* across the healed
+/// stock. Certify the wall spans the stock: a second wall behind a
+/// blind hole must not be cut.
+fn through(
+    body: &Brep,
+    ids: &[FaceId],
+    v: Vec3,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let [id] = ids else { return Ok(None) };
+    let Some(wall) = body.face(*id) else {
+        return Ok(None);
+    };
+    let Surface::Cylinder(c) = wall.surface() else {
+        return Ok(None);
+    };
+    let inward = |f: scx_brep::Face<'_>, sign: f64| {
+        f.shell(FaceSide::Front).region().is_solid() == (sign > 0.)
+    };
+    if !inward(wall, c.sense().sign()) || body.lumps().count() != 1 || wall.loops().count() != 1 {
+        return Ok(None);
+    }
+    let rims: Vec<_> = wall
+        .uses()
+        .flat_map(|u| {
+            u.edge()
+                .fins()
+                .filter(|n| n.face != *id)
+                .map(move |n| (n.face, u.edge()))
+        })
+        .collect();
+    let mut budget = cx.budget();
+    let base = cx.metered(&mut budget, |cx| {
+        if open_bore(body, &rims, c.frame().z().as_vec()) {
+            if internal_contact(body, ids, v) {
+                return Ok(None);
+            }
+            return scx_local::delete_faces(body, ids, cx)
+                .map(|d| Some(d.kind()))
+                .map_err(OffsetError::Local);
+        }
+        closed_bore(body, ids, &rims, cx)
+    })?;
+    let Some(base) = base else { return Ok(None) };
+    let Some(bounds) = base.body.bounding_box() else {
+        return Ok(None);
+    };
+    let o = c.frame().origin() + v;
+    let axis = c.frame().z().as_vec();
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in bounds.corners() {
+        let z = (p - o).dot(axis);
+        lo = lo.min(z);
+        hi = hi.max(z);
+    }
+    lo -= c.radius().mm();
+    hi += c.radius().mm();
+    let Some(frame) = Frame::new(o + axis * lo, axis, c.frame().x().as_vec()) else {
+        return Ok(None);
+    };
+    let tool = scx_make::cylinder(&frame, c.radius(), Length::from_mm(hi - lo), cx)
+        .map_err(|e| construction(&e))?;
+    let cut = cx
+        .metered(&mut budget, |cx| {
+            crate::shell::solid_boolean(&base.body, &tool.body, BooleanOp::Subtract, cx)
+        })
+        .map_err(OffsetError::Boolean)?;
+    finish(
+        body,
+        ids,
+        &Affine::translation(v),
+        base.then(cut.kind()),
+        cx,
+    )
+}
+
+/// A new gesture may start on a bore already opened into a notch.
+/// Its remaining cylindrical arc alone does not describe the material
+/// that must be cut if the bore is dragged back into the stock.
+fn open_bore(body: &Brep, rims: &[(FaceId, scx_brep::Edge<'_>)], axis: Vec3) -> bool {
+    let eps = 64. * f64::EPSILON;
+    let mut ends = BTreeSet::new();
+    for f in body.faces() {
+        match f.surface() {
+            Surface::Plane(p) if p.frame().z().as_vec().cross(axis).length() <= eps => {
+                ends.insert(f.id());
+            }
+            Surface::Plane(p) if p.frame().z().as_vec().dot(axis).abs() <= eps => {}
+            Surface::Cylinder(q) if q.frame().z().as_vec().cross(axis).length() <= eps => {}
+            _ => return false,
+        }
+    }
+    ends.len() == 2
+        && ends.iter().all(|id| rims.iter().any(|(n, _)| n == id))
+        && rims.iter().filter(|(id, _)| !ends.contains(id)).count() == 2
+        && rims.iter().all(|(id, _)| {
+            body.face(*id)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        })
+}
+
+fn closed_bore(
+    body: &Brep,
+    ids: &[FaceId],
+    rims: &[(FaceId, scx_brep::Edge<'_>)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let [id] = ids else { return Ok(None) };
+    let inward = |f: scx_brep::Face<'_>, sign: f64| {
+        f.shell(FaceSide::Front).region().is_solid() == (sign > 0.)
+    };
+    let [(a, first), (b, last)] = rims else {
+        return Ok(None);
+    };
+    if a != b
+        || first.id() == last.id()
+        || first.start().id() != first.end().id()
+        || last.start().id() != last.end().id()
+    {
+        return Ok(None);
+    }
+    let Some(host) = body.face(*a) else {
+        return Ok(None);
+    };
+    let base: Done<Moved> = match host.surface() {
+        Surface::Sphere(ball) if body.faces().len() == 2 && !inward(host, ball.sense().sign()) => {
+            // The common support runs through both poles. There is
+            // no inner loop to drop on this chart. Complete that support.
+            let solid = scx_make::sphere(ball.frame(), ball.radius(), cx)
+                .map_err(|e| construction(&e))?
+                .body;
+            let origins: Vec<_> = solid
+                .faces()
+                .map(|g| (g.id(), vec![Origin::Face(*a)]))
+                .collect();
+            let (shape, changes) = crate::regions::transplant(body, &solid, &origins, cx)
+                .map_err(OffsetError::Defect)?;
+            Done::new(shape, changes, Report::empty(0))
+        }
+        surface => {
+            let sense = match surface {
+                Surface::Cylinder(q) => q.sense(),
+                Surface::Cone(q) => q.sense(),
+                _ => return Ok(None),
+            };
+            if inward(host, sense.sign())
+                || body.faces().any(|g| {
+                    g.id() != *id && g.id() != *a && !matches!(g.surface(), Surface::Plane(_))
+                })
+                || body.faces().len() > 4
+            {
+                return Ok(None);
+            }
+            scx_local::delete_faces(body, ids, cx)
+                .map_err(OffsetError::Local)?
+                .kind()
+        }
+    };
+
+    Ok(Some(base))
+}
+
+fn construction(e: &scx_make::MakeError) -> OffsetError {
+    match e {
+        scx_make::MakeError::Stopped(_) => OffsetError::Stopped,
+        scx_make::MakeError::Full(t) => OffsetError::Defect(OffsetDefect::Table(*t)),
+        _ => OffsetError::Defect(OffsetDefect::Geometry),
+    }
+}
+
+fn finish(
+    body: &Brep,
+    picked: &[FaceId],
+    map: &Affine,
+    mut made: Done<Moved>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    if made.body.lumps().next().is_none() {
+        return Ok(None);
+    }
+    crate::join::gate(&made.body, cx)?;
+    // Replace tool-local origins by the original moving faces. A wall
+    // that left the stock has no descendant.
+    let bounds = made.body.bounding_box().ok_or(OffsetError::NoSolid)?;
+    let moved: Vec<_> = picked
+        .iter()
+        .filter_map(|&id| {
+            let (surface, _) = body.face(id)?.surface().transformed(map).ok()?;
+            Some((id, surface))
+        })
+        .collect();
+    for (id, source) in &mut made.changes.faces.created {
+        let Some(face) = made.body.face(*id) else {
+            continue;
+        };
+        if !source
+            .as_slice()
+            .iter()
+            .any(|o| matches!(o, Origin::Operand(..)))
+        {
+            continue;
+        }
+        let mut old: Vec<_> = source
+            .iter()
+            .copied()
+            .filter(|o| !matches!(o, Origin::Operand(..)))
+            .collect();
+        for (g, surface) in &moved {
+            if scx_surface::same_surface(surface, face.surface(), &bounds, cx.doc.resolution()) {
+                old.push(Origin::Face(*g));
+            }
+        }
+        *source = Origins::new(old);
+    }
+    Ok(Some(made))
+}
