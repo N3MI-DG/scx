@@ -1437,37 +1437,71 @@ fn a_short_seam_follows_both_ends_of_an_oblique_cylinder() {
     moved(&m.body, &faces, turn, 5. * PI / scx_num::fmath::cos(angle));
 }
 
-/// After the geometry selects the common turn, a short budget cannot
-/// change how the ends are built. Each record costs one unit.
+/// A turn followed by a zero shift uses ordinary replacement. The
+/// common turn must still fit its budget on planar and curved stock.
 #[test]
-fn the_parallel_ends_charge_each_record_once() {
+fn the_parallel_ends_use_the_replacement_budget() {
     use scx_local::{LocalCause, MoveUnsupported};
+    let check = |b: &Brep, ids: [FaceId; 2], work: u64| {
+        let d = doc();
+        let point = Point3::new(5., 5., 5.);
+        let axis = unit(1., -2., 0.);
+        for angle in [PI / 12., PI / 3.] {
+            let by = Motion::Rotate { point, axis, angle };
+            let general = Motion::TurnThenShift {
+                point,
+                axis,
+                angle,
+                shift: Vec3::new(0., 0., 0.),
+            };
+            let run = |op, limit| move_faces(b, &ids, op, &mut PlainCx::with_budget(limit).cx(&d));
+            assert_eq!(run(general, work).unwrap().report.work, work);
+            assert_eq!(run(by, work).unwrap().report.work, work);
+            assert!(matches!(
+                run(by, work - 1),
+                Err(LocalError::Unsupported(LocalCause::Move(
+                    MoveUnsupported::CarryExhausted | MoveUnsupported::TangencyUndecided { .. }
+                )))
+            ));
+            let mut pc = PlainCx::with_budget(work);
+            let mut cx = pc.cx(&d);
+            cx.stop.set();
+            assert!(matches!(
+                move_faces(b, &ids, by, &mut cx),
+                Err(LocalError::Stopped)
+            ));
+        }
+    };
     let m = cube();
-    let b = &m.body;
+    check(&m.body, [m.faces.bottom, m.faces.top], 16);
+    let m = cylinder();
+    check(&m.body, [m.faces.bottom, m.faces.top], 4);
+    let m = two_holes();
+    check(&m.body, [m.faces.start, m.faces.end], 24);
+}
+
+/// Carrying the end planes must not accept a reversed solid made by
+/// a builder that deferred its orientation check.
+#[test]
+fn turning_parallel_ends_checks_an_unoriented_solid() {
+    let m = cube();
     let ids = [m.faces.bottom, m.faces.top];
     let by = Motion::Rotate {
         point: Point3::new(5., 5., 5.),
         axis: unit(1., -2., 0.),
-        angle: PI / 3.,
+        angle: PI / 6.,
     };
-    let work = b.vertices().len() as u64 + b.edges().len() as u64 + b.faces().len() as u64;
-    let run = |limit, cancel| {
-        let d = doc();
-        let mut p = PlainCx::new();
-        let mut cx = p.cx(&d);
-        let settings = cx.settings.with_budget(limit);
-        cx.settings = &settings;
-        if cancel {
-            cx.stop.set();
-        }
-        move_faces(b, &ids, by, &mut cx)
-    };
+    let mut reversed = m.body.edit();
+    for f in m.body.faces() {
+        reversed.face_mut(f.id()).unwrap().sides.swap(0, 1);
+    }
+    let inside_out = reversed.finish_unoriented(&doc()).unwrap().0;
     assert!(matches!(
-        run(work - 1, false),
-        Err(LocalError::Unsupported(LocalCause::Move(
-            MoveUnsupported::CarryExhausted
+        mv(&inside_out, &ids, by),
+        Err(LocalError::Defect(scx_local::LocalDefect::Finish(
+            scx_brep::FinishCause::Orientation(_)
         )))
     ));
-    assert!(matches!(run(work, true), Err(LocalError::Stopped)));
-    assert_eq!(run(work, false).unwrap().report.work, work);
+    let unchecked = m.body.edit().finish_unoriented(&doc()).unwrap().0;
+    assert!(mv(&unchecked, &ids, by).is_ok());
 }
