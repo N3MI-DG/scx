@@ -235,7 +235,12 @@ impl<'a> Evaluator<'a> {
                     let field = self.leaf(ins)?;
                     let v = field.sample(p)?;
                     let grad = if gradients {
-                        field.gradient(p)
+                        // A Boolean can ignore an unavailable derivative on its
+                        // inactive branch. Hard failures abort before selection.
+                        match field.gradient(p) {
+                            g @ (Ok(_) | Err(Error::Unknown | Error::Unsupported)) => g,
+                            Err(e) => return Err(e),
+                        }
                     } else {
                         Err(Error::Unknown)
                     };
