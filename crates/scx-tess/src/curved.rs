@@ -1449,7 +1449,8 @@ impl Interior {
         lenient: Lenient,
         budget: &mut Budget,
     ) -> Result<Triangulation, CdtError> {
-        // Small repeated patches have their own single-seed shortcut.
+        // perf: the cached build gives the triangulation `Triangulation::new` gives, bit
+        // for bit. Small repeated patches have their own single-seed shortcut.
         if !(513..=self.allowance).contains(&xy.len()) || lenient == Lenient::Yes {
             return Triangulation::new(xy, segments, lenient, budget);
         }

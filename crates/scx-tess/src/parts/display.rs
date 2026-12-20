@@ -259,6 +259,7 @@ impl DisplayCache {
             if !f.same_content(prior) || flipped(f) != flipped(prior) {
                 continue;
             }
+            // perf: a part is kept only when every decision its build made comes out the same.
             // Match decisions, not just the final error. Coarsening can
             // remove an interior point even if every old triangle passes.
             if matches!(f.surface(), Surface::Plane(_)) {

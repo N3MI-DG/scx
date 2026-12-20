@@ -105,6 +105,8 @@ impl InsertionCache {
         let mut reused = 0;
         let mut footprint = 0;
         for (i, seq) in order.chunks(BLOCK).enumerate() {
+            // perf: a replayed block writes exactly what inserting `seq` would: every slot
+            // the walk read, every point it read and the cursor are checked equal first.
             let record = footprint <= 6 * order.len() && budget.used() != u64::MAX;
             if record
                 && let Some(old) = self.blocks.get(i)
