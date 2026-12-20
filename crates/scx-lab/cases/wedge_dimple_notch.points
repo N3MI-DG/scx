@@ -6,6 +6,7 @@ point wedge_only
   mode sample
   param R 10.0
   param blend none
+  param edges all
   param nurbs off
   param r 1.0
   pin {"area":1878.00378554716,"edges":25,"faces":10,"outcome":"valid","rank":4,"vertices":17,"volume":2815.788591268054}
@@ -16,6 +17,7 @@ point round_1
   mode sample
   param R 10.0
   param blend round
+  param edges all
   param nurbs off
   param r 1.0
   pin {"area":1854.980633917491,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2803.706215233544}
@@ -26,6 +28,7 @@ point chamfer_1
   mode sample
   param R 10.0
   param blend chamfer
+  param edges all
   param nurbs off
   param r 1.0
   pin {"area":1858.4125478219737,"edges":33,"faces":14,"outcome":"valid","rank":4,"vertices":21,"volume":2802.727689328398}
@@ -36,7 +39,34 @@ point round_0_5
   mode sample
   param R 10.0
   param blend round
+  param edges all
   param nurbs off
   param r 0.5
   pin {"area":1864.9702860593572,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2812.4545857314456}
   expect match
+
+point curves_round
+  note The design's three break curves only (by face name), rounded 1: PF5936 still reproduces (scx blend_unrolled); the pin builds 2809.601056 mm3, 13 faces.
+  row PF5936
+  mode sample
+  param R 10.0
+  param blend round
+  param edges curves
+  param nurbs off
+  param r 1.0
+  pin {"area":1866.3506582842156,"edges":35,"faces":13,"outcome":"valid","rank":4,"vertices":24,"volume":2809.6010562799324}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point curves_chamfer
+  note The three break curves chamfered 1: scx refuses (blend_unrolled); the pin builds.
+  row PF5936
+  mode sample
+  param R 10.0
+  param blend chamfer
+  param edges curves
+  param nurbs off
+  param r 1.0
+  pin {"area":1868.7821831589495,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":2807.9324068621704}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
