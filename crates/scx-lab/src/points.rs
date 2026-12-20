@@ -194,9 +194,31 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() <= MEASURE_GAP * b.abs()
 }
 
-/// Compares scx's answer with the pin's.
+/// The lab's own refusal of a side (`lab_*`: a selection that found nothing or could not be
+/// read, an operand not built by the lab, ...), not a kernel's answer.
+fn lab_refusal(a: &Answer) -> Option<&str> {
+    a.not_made
+        .as_ref()
+        .map(|(_, _, name)| name.as_str())
+        .filter(|name| name.starts_with("lab_"))
+}
+
+/// Compares scx's answer with the pin's. A side the lab itself refused (`lab_*`) is no
+/// kernel's answer: it matches only the same lab refusal on the other side and never makes
+/// the other side `ahead` (lab-rotate-edges-1).
 #[must_use]
 pub fn agreement(scx: &Answer, pin: &Answer) -> Agreement {
+    match (lab_refusal(scx), lab_refusal(pin)) {
+        (None, None) => {}
+        (Some(a), Some(b)) if a == b => return Agreement::Match,
+        (a, b) => {
+            return Agreement::Differ(format!(
+                "a lab refusal is no kernel answer: scx {}, the pin {}",
+                a.unwrap_or(&scx.outcome),
+                b.unwrap_or(&pin.outcome)
+            ));
+        }
+    }
     match (scx.valid(), pin.valid()) {
         (false, true) => Agreement::Differ(format!(
             "scx: {} (rank {}), the pin made a valid body",
@@ -1554,6 +1576,20 @@ mod tests {
             super::agreement(&refused(3, "x"), &clean(1.0)),
             Agreement::Differ(_)
         ));
+        // the lab's own refusal of a side is no kernel answer: never ahead, matched only by
+        // the same lab refusal
+        assert!(matches!(
+            super::agreement(&clean(1.0), &refused(3, "lab_bend_unread")),
+            Agreement::Differ(_)
+        ));
+        assert!(matches!(
+            super::agreement(&refused(3, "x"), &refused(3, "lab_bend_unread")),
+            Agreement::Differ(_)
+        ));
+        assert_eq!(
+            super::agreement(&refused(3, "lab_no_edges"), &refused(3, "lab_no_edges")),
+            Agreement::Match
+        );
     }
 
     #[test]

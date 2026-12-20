@@ -5243,3 +5243,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 2290.5112081 (stated error 1.2e-8). Its planes and spheres are exact to 1e-10. Each round is 2.18e-8 high. That is the marched rib where two rounds meet: 706 C0 parabola spans, marched to 5e-6, owing RibTangentEnd. The area the stored pcurves enclose, read from the record apart from scx_mass, is 6.0113654554 per round, so scx_mass integrates the stored body to its stated error.
 - Row: none for the pin. scx's cost on this body (the 706-span ribs) is PF6100.
 - Seen: pin 64e7045992.
+
+### `rotated-cubes-outside-rounds-refused`
+
+**solidcore refuses to round the 44 outside edges of two cubes joined with one turned so that its edges cross the other's (CornerUnsupported): at each of the 10 crossings four rounded cube-edge halves meet four unblended inside edges. scx builds them.**
+- Input (the case lab's `two_rotated_boxes`, `edges` convex, lab-rotate-edges-1): two 20 mm cubes on the corner (0, 0, 0), the second turned about its centre by the matrix [[1/2, -1/sqrt2, 1/2], [1/2, 1/sqrt2, 1/2], [-1/sqrt2, 0, 1/sqrt2]], joined (40 faces, 64 edges, 26 vertices, `64000/3 - 8000 sqrt2`); every convex edge (`convex(body)`: the cubes' 24 edges, whole on the join, 480 mm, split into 44 at the crossings) rounded 1.
+- Truth: no closed form. The two cubes rounded apart take off `(480 - 48)(1 - pi/4) + 16 (1 - pi/6)` = 100.330413; the crossings' share is not derived (owed on PF6111). The 10 crossings are of two classes: 8 where the edges' directions meet at |dot| 1/2, each 10 (sqrt2 - 1) from the middles of both edges, and 2 square crossings at the edges' middles; no symmetry equates them, so a local section and removed volume per class, against the intended corner, is owed before scx's body is a reference.
+- solidcore (pin 040be9a512, the lab's pin runner): CornerUnsupported, nurbs off and on.
+- scx: 9915.139950 (104.484885 taken off, 4.154472 more than the cubes apart over the 10 crossings: a mean of 0.415447 each, not a per-crossing value), 220 faces (40 plane, 44 cylinder, 16 sphere, 120 NURBS), Full clean under Sample (owed BandSectionSolve, PointClass, RoomCross); Prove's check leaves 112 undecided (PF6112); the NURBS twin refuses `blend_via_setback` (PF6111).
+- Row: none for the pin's refusal. Evidence: crates/scx-lab/cases/two_rotated_boxes.points `round_convex`.
+- Seen: pin 040be9a512.

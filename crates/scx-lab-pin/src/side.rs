@@ -51,7 +51,7 @@ use std::sync::Once;
 use scx_brep::Brep;
 use scx_brep::op::PlainCx;
 use scx_lab::case::{
-    BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, net_in_plane,
+    Bend, BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, net_in_plane,
     same_plane,
 };
 use scx_lab::nurbs::{Conversion, Converted};
@@ -379,6 +379,46 @@ fn joint(
         .collect())
 }
 
+/// The record edges of `body` bounding a face descended from `of` whose bend is `bend`, read by
+/// the lab's one reading ([`scx_lab::case::bend_of`]) on the record opened into scx ([`open`]),
+/// so the pin's body picks as scx's does. `Ok(Err(name))` names the lab refusal: the record
+/// not opened (`lab_bend_unread`) or an edge's side not proved (`lab_bend_undecided`).
+fn bent(
+    body: &Body,
+    record: &Record,
+    order: &Order,
+    of: &Picked,
+    bend: Bend,
+) -> ops::Result<Result<Vec<usize>, &'static str>> {
+    let carried = body.carried::<Origins>(order)?;
+    let mut candidates = BTreeSet::new();
+    for (f, face) in record.faces.iter().enumerate() {
+        if !picked_face(&carried, f, of) {
+            continue;
+        }
+        for l in &face.loops {
+            if let Loop::Edges { edges } = l {
+                candidates.extend(edges.iter().map(|e| e.edge as usize));
+            }
+        }
+    }
+    let Ok(opened) = open(record.clone()) else {
+        return Ok(Err("lab_bend_unread"));
+    };
+    let mut out = Vec::new();
+    for e in candidates {
+        let Some(&id) = opened.index.edges.get(e) else {
+            return Ok(Err("lab_bend_unread"));
+        };
+        match scx_lab::case::bend_of(&opened.body, id) {
+            Ok(b) if b == Some(bend) => out.push(e),
+            Ok(_) => {}
+            Err(_) => return Ok(Err("lab_bend_undecided")),
+        }
+    }
+    Ok(Ok(out))
+}
+
 /// The record edges of `body` bounding a plane face descended from `of` that lies in the plane
 /// through `point` square to `normal` ([`same_plane`]), or a NURBS face whose net lies in it
 /// ([`net_in_plane`]).
@@ -627,6 +667,13 @@ fn build(
                                 .map(|a| a.into_iter().filter(|e| b.contains(e)).collect())
                         })
                     }
+                    Edges::Bent { of, bend } => {
+                        Ok(
+                            bent(&m, &record, &order, &case.picked(Pick::Shape(of)), bend)
+                                .map_err(|e| pin_error(i, &e))?
+                                .map_err(|name| lab_refusal(i, name))?,
+                        )
+                    }
                 }
                 .map_err(|e| pin_error(i, &e))?;
                 if edges.is_empty() {
@@ -810,6 +857,18 @@ pub fn surface_kind(s: &Surface) -> &'static str {
 /// The pin's body read into scx: its record as the `SCBREP05` file the pin writes, read by
 /// scx's reader and opened exactly.
 fn read(record: Record) -> (Read, Option<OpenedIds>) {
+    match open(record) {
+        Ok(o) => {
+            let ids = OpenedIds::of(&o.index, &o.body);
+            (Read::Opened(o.body), Some(ids))
+        }
+        Err(why) => (Read::Refused(why), None),
+    }
+}
+
+/// The pin's record as the `SCBREP05` file the pin writes, read by scx's reader and opened
+/// exactly; `Err` names the stage that refused it.
+fn open(record: Record) -> Result<scx_import_sc::Opened, String> {
     let saved = Saved {
         solid: record,
         metadata: solidcore_record::brep::envelope::Metadata {
@@ -826,42 +885,17 @@ fn read(record: Record) -> (Read, Option<OpenedIds>) {
             coarse_missing: None,
         },
     };
-    let bytes = match encode(&saved) {
-        Ok(b) => b,
-        Err(e) => {
-            return (
-                Read::Refused(format!("pin_encode_{}", variant_name(&format!("{e:?}")))),
-                None,
-            );
-        }
-    };
-    let file = match scx_import_sc::read(&bytes, &scx_import_sc::Limits::default()) {
-        Ok(f) => f,
-        Err(e) => {
-            return (
-                Read::Refused(format!("scx_read_{}", variant_name(&format!("{e:?}")))),
-                None,
-            );
-        }
-    };
+    let bytes =
+        encode(&saved).map_err(|e| format!("pin_encode_{}", variant_name(&format!("{e:?}"))))?;
+    let file = scx_import_sc::read(&bytes, &scx_import_sc::Limits::default())
+        .map_err(|e| format!("scx_read_{}", variant_name(&format!("{e:?}"))))?;
     let doc = scx_brep::Document::default();
-    match scx_import_sc::open(
+    scx_import_sc::open(
         &file.solid,
         scx_import_sc::Trust::Exact,
         &mut PlainCx::new().cx(&doc),
-    ) {
-        Ok(o) => {
-            let ids = OpenedIds::of(&o.index, &o.body);
-            (Read::Opened(o.body), Some(ids))
-        }
-        Err(e) => (
-            Read::Refused(format!(
-                "scx_open_{}",
-                variant_name(&format!("{:?}", e.cause))
-            )),
-            None,
-        ),
-    }
+    )
+    .map_err(|e| format!("scx_open_{}", variant_name(&format!("{:?}", e.cause))))
 }
 
 /// Builds `case` on the pin and reports on its shown shape, its parts timed by `clock`

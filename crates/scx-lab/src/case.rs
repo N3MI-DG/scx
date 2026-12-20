@@ -336,6 +336,64 @@ pub enum Edges {
         /// The two planes, each a point of it and its normal.
         planes: [([f64; 3], [f64; 3]); 2],
     },
+    /// `convex(of)` / `concave(of)` (lab-rotate-edges-1): every edge of a face descended from a
+    /// primitive of `of` whose two faces meet at less (convex) or more (concave) than 180
+    /// degrees inside the material, read at the edge's middle ([`bend_of`]). Both kernels'
+    /// bodies are read by the one scx reading (the pin's opened into scx), so both pick
+    /// alike, with the NURBS switch on or off.
+    ///
+    /// The contract is the midpoint's bend, not the whole edge's: an edge whose bend changes
+    /// along it (convex at one end, concave at the other) is taken by the side at its curve's
+    /// parameter midpoint, which a reparameterisation can move, or by neither where the
+    /// midpoint is tangent. A case that needs one bend along the whole edge must split such
+    /// edges at the change or refuse them; this selection does neither. Exact for edges of
+    /// constant bend, such as those between plane faces (and their exact NURBS images).
+    Bent {
+        /// The shape whose descendants' faces are matched.
+        of: usize,
+        /// Which side.
+        bend: Bend,
+    },
+}
+
+/// Which side an [`Edges::Bent`] selection takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bend {
+    /// The faces meet at less than 180 degrees inside the material: an outside corner.
+    Convex,
+    /// The faces meet at more than 180 degrees inside the material: an inside corner.
+    Concave,
+}
+
+/// The angle (radians) within which two faces at an edge meet smoothly and the edge has no
+/// bend for [`Edges::Bent`]: half a degree, the pin application's smooth-edge angle (scx's
+/// `scx_surface::sweep_along::SMOOTH_ANGLE`).
+pub const BEND_SMOOTH: f64 = 0.5 * core::f64::consts::PI / 180.0;
+
+/// An edge whose bend [`bend_of`] could not prove.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BendUndecided;
+
+/// The bend of `edge` of `body` at its curve's parameter midpoint only (the
+/// [`Edges::Bent`] contract: a mixed edge is read there) ([`scx_bodyq::convex_mid`] past
+/// [`BEND_SMOOTH`]): `Ok(Some(bend))`, `Ok(None)` for an edge with no bend (tangent faces, or
+/// no two faces bounding material), or `Err` where the side is not proved or not read (the
+/// lab refuses the selection: `lab_bend_undecided`). Shared by the lab's scx and pin builds.
+///
+/// # Errors
+///
+/// The side undecided, or the reading refused or unsupported.
+pub fn bend_of(
+    body: &scx_brep::Brep,
+    edge: scx_brep::EdgeId,
+) -> Result<Option<Bend>, BendUndecided> {
+    use scx_bodyq::Convexity;
+    match scx_bodyq::convex_mid(body, edge, BEND_SMOOTH) {
+        Ok(Convexity::Convex) => Ok(Some(Bend::Convex)),
+        Ok(Convexity::Concave) => Ok(Some(Bend::Concave)),
+        Ok(Convexity::Tangent | Convexity::NoMaterial { .. } | Convexity::NoEnd(_)) => Ok(None),
+        Ok(_) | Err(_) => Err(BendUndecided),
+    }
 }
 
 impl Edges {
@@ -344,7 +402,9 @@ impl Edges {
     pub fn shapes(&self) -> Vec<usize> {
         match *self {
             Self::Between(a, b) => vec![a.node(), b.node()],
-            Self::InPlane { of, .. } | Self::Meeting { of, .. } => vec![of],
+            Self::InPlane { of, .. } | Self::Meeting { of, .. } | Self::Bent { of, .. } => {
+                vec![of]
+            }
         }
     }
 }

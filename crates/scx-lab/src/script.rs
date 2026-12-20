@@ -26,8 +26,13 @@
 //!   in the plane through `point` square to `normal` (PF5895: a box's top edges);
 //! - `meeting(a, point_a, normal_a, point_b, normal_b)`: the edges between a plane face of
 //!   `a`'s descendants in plane `a` and one in plane `b` (PF5990: one wall's top edge);
+//! - `convex(a)`, `concave(a)`: the edges of faces descended from `a` whose faces meet at less
+//!   (convex) or more (concave) than 180 degrees inside the material, read at each edge's
+//!   parameter midpoint only (an edge whose bend changes along it is taken by its midpoint's
+//!   side); tangent edges are neither, and an edge whose side is not proved refuses the blend
+//!   (`lab_bend_undecided`);
 //! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`,
-//!   `in_plane` or `meeting`, or an array of them (one blend of all their edges), and an optional
+//!   `in_plane`, `meeting`, `convex` or `concave`, or an array of them (one blend of all their edges), and an optional
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
 //!   `keep_edges` on both, when not given);
@@ -51,8 +56,8 @@ use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position
 use scx_num::fmath;
 
 use crate::case::{
-    BlendKind, Case, Edges, Expect, FaceName, NURBS, Node, Op, Overflow, Param, Pick, Place, Point,
-    Range, Sweep, Value,
+    Bend, BlendKind, Case, Edges, Expect, FaceName, NURBS, Node, Op, Overflow, Param, Pick, Place,
+    Point, Range, Sweep, Value,
 };
 
 /// The most operations one script run may take.
@@ -66,7 +71,7 @@ pub const MAX_SWEEP_POINTS: usize = 1 << 16;
 #[derive(Debug, Clone, Copy)]
 struct Shape(usize);
 
-/// The edges a blend takes, as a script holds them (`between`, `in_plane`, `meeting`).
+/// The edges a blend takes, as a script holds them (`between`, `in_plane`, `meeting`, `convex`, `concave`).
 #[derive(Debug, Clone, Copy)]
 struct Joint(Edges);
 
@@ -259,14 +264,15 @@ fn point_of(m: &Map) -> Fallible<Point> {
         .collect()
 }
 
-/// The joints a blend's second argument gives: one `between(..)` or `in_plane(..)`, or a non-empty array of them.
+/// The joints a blend's second argument gives: one selection (`between(..)`, `in_plane(..)`,
+/// `meeting(..)`, `convex(..)`, `concave(..)`), or a non-empty array of them.
 fn joints_of(name: &str, d: &Dynamic) -> Fallible<Vec<Edges>> {
     if let Some(j) = d.clone().try_cast::<Joint>() {
         return Ok(vec![j.0]);
     }
     let Some(a) = d.read_lock::<Array>() else {
         return fail(format!(
-            "{name}: the edges are between(..), in_plane(..) or an array of them, not {}",
+            "{name}: the edges are between(..), in_plane(..), meeting(..), convex(..), concave(..) or an array of them, not {}",
             d.type_name()
         ));
     };
@@ -277,7 +283,7 @@ fn joints_of(name: &str, d: &Dynamic) -> Fallible<Vec<Edges>> {
         .map(|x| {
             x.clone().try_cast::<Joint>().map(|j| j.0).ok_or_else(|| {
                 format!(
-                    "{name}: the array holds {}, not between(..) or in_plane(..)",
+                    "{name}: the array holds {}, not a selection such as between(..)",
                     x.type_name()
                 )
                 .into()
@@ -575,6 +581,18 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         Joint(Edges::Between(Pick::Shape(a.0), b))
     })
     .register_fn("between", |a: Pick, b: Pick| Joint(Edges::Between(a, b)));
+    e.register_fn("convex", |of: Shape| {
+        Joint(Edges::Bent {
+            of: of.0,
+            bend: Bend::Convex,
+        })
+    })
+    .register_fn("concave", |of: Shape| {
+        Joint(Edges::Bent {
+            of: of.0,
+            bend: Bend::Concave,
+        })
+    });
     e.register_fn(
         "in_plane",
         |of: Shape, point: Array, normal: Array| -> Fallible<Joint> {
