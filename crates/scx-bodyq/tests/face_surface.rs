@@ -151,10 +151,7 @@ fn a_point_on_a_cylinders_seam_is_its_own_nearest_from_the_middle() {
     let m = cylinder(&Frame::WORLD, mm(10.0), mm(20.0), &doc()).unwrap();
     let f = face_surface(&m.body, m.faces.wall).unwrap();
     let d = f.domain();
-    let middle = Point2::new(
-        0.5 * (d.x_min() + d.x_max()),
-        0.5 * (d.y_min() + d.y_max()),
-    );
+    let middle = Point2::new(0.5 * (d.x_min() + d.x_max()), 0.5 * (d.y_min() + d.y_max()));
     let snap = 1e-5 / 100.0;
     for (rho, angle, bound) in [
         (10.0, 0.0, 1e-9),

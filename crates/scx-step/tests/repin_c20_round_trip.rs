@@ -40,8 +40,20 @@ fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
 
 fn mass(b: &Brep) -> (f64, f64) {
     let acc = RelAccuracy::new(1e-10).unwrap();
-    let v = volume(b, acc, &mut Scratch::default(), &mut Budget::unlimited(), &Stop::new());
-    let a = area(b, acc, &mut Scratch::default(), &mut Budget::unlimited(), &Stop::new());
+    let v = volume(
+        b,
+        acc,
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    let a = area(
+        b,
+        acc,
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
     (v.unwrap().value, a.unwrap().value)
 }
 
@@ -69,23 +81,62 @@ fn a_shelled_revolve_less_a_ball_reads_back_from_step_as_written() {
     // The section 5..25 out and 0..-5 down, turned about z from angle 0 by 3/2 pi: its end
     // cap is the plane x = 0 on the -y side.
     let pts = [(5.0, 0.0), (25.0, 0.0), (25.0, -5.0), (5.0, -5.0)].map(|(x, y)| Point2::new(x, y));
-    let segs = (0..4).map(|i| Segment::line(pts[i], pts[(i + 1) % 4])).collect();
+    let segs = (0..4)
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % 4]))
+        .collect();
     let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
-    let axis = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
-    let ring = run(|cx| revolve(&region, &axis, Turn::Partial { from: 0.0, to: 1.5 * PI }, cx)).unwrap().body;
-    let ball_at = Frame::new(Point3::new(-2.5, 5.0, -2.5), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
-    let ball = run(|cx| sphere(&ball_at, Length::from_mm(10.0), cx)).unwrap().body;
-    let cut = run(|cx| boolean(&ring, &ball, BooleanOp::Subtract, cx)).unwrap().body;
+    let axis = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ring = run(|cx| {
+        revolve(
+            &region,
+            &axis,
+            Turn::Partial {
+                from: 0.0,
+                to: 1.5 * PI,
+            },
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let ball_at = Frame::new(
+        Point3::new(-2.5, 5.0, -2.5),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ball = run(|cx| sphere(&ball_at, Length::from_mm(10.0), cx))
+        .unwrap()
+        .body;
+    let cut = run(|cx| boolean(&ring, &ball, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
     let open = cap_at(&cut, Point3::new(0.0, -15.0, -2.5));
-    let shelled = run(|cx| shell(&cut, &[open], Length::from_mm(-1.0), Join::Extend, cx)).unwrap().body;
+    let shelled = run(|cx| shell(&cut, &[open], Length::from_mm(-1.0), Join::Extend, cx))
+        .unwrap()
+        .body;
     let (v0, a0) = mass(&shelled);
 
-    let text = run(|cx| write_bodies("SolidCraft", &[Body::new("shelled", &shelled)], &WriteOptions::default(), cx))
-        .unwrap()
-        .into_parts()
-        .0
-        .text;
-    let ex = parse(&text).unwrap_or_else(|e| panic!("{}", e.one_line())).exchange;
+    let text = run(|cx| {
+        write_bodies(
+            "SolidCraft",
+            &[Body::new("shelled", &shelled)],
+            &WriteOptions::default(),
+            cx,
+        )
+    })
+    .unwrap()
+    .into_parts()
+    .0
+    .text;
+    let ex = parse(&text)
+        .unwrap_or_else(|e| panic!("{}", e.one_line()))
+        .exchange;
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     let imp = run(|cx| import(&ex, &opts, cx)).unwrap();
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
@@ -97,5 +148,8 @@ fn a_shelled_revolve_less_a_ball_reads_back_from_step_as_written() {
     assert_eq!(full.class, Class::Solid);
     assert_eq!(back.faces().count(), shelled.faces().count());
     let (v1, _) = mass(back);
-    assert!((v1 - v0).abs() <= a0 * 1e-7 + 1e-9 * v0, "{v1} read back for {v0} written");
+    assert!(
+        (v1 - v0).abs() <= a0 * 1e-7 + 1e-9 * v0,
+        "{v1} read back for {v0} written"
+    );
 }

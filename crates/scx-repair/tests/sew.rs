@@ -497,7 +497,11 @@ fn a_lifted_lid_sews_only_within_the_asked_gap() {
                 if joins { 0 } else { 8 },
                 "lift {lift}, gap {gap}"
             );
-            assert_eq!(done.report.skipped.is_empty(), joins, "lift {lift}, gap {gap}");
+            assert_eq!(
+                done.report.skipped.is_empty(),
+                joins,
+                "lift {lift}, gap {gap}"
+            );
         }
     }
 }

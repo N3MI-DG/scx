@@ -1429,7 +1429,10 @@ fn a_tall_wall_leaning_a_third_of_a_degree_is_drafted_and_its_middle_stays_in_it
     for x in [0.0, 500.0, 1000.0] {
         let middle = p(x, 0.0, (2.0 - x * st) / (1.0 + ct));
         assert!(
-            middle.distance_along(d.bisector.point, d.bisector.outward).abs() < 1e-9,
+            middle
+                .distance_along(d.bisector.point, d.bisector.outward)
+                .abs()
+                < 1e-9,
             "{x}: {d:?}"
         );
     }
