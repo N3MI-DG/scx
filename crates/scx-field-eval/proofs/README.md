@@ -72,7 +72,7 @@ the inference. No result about a rendered triangle follows from this rule.
 
 ## Fixed-cost GPU admission
 
-The final three checks model the reservation and group count in
+The three device checks model the reservation and group count in
 `scx-field-gpu/src/queue.wgsl`. For a chunk of up to 65,536 points, a
 positive per-point cost up to 2,048 and any unsigned 32-bit allowance,
 the integer cutoff admits the longest affordable prefix. Its cost fits
@@ -81,3 +81,11 @@ The shader must still guard those lanes. These checks assume the host
 enforces the input caps. They establish arithmetic properties only.
 Device scheduling, queue ordering, memory visibility and cancellation
 require separate tests.
+
+The two host checks model nonempty admission with a u64 saturating counter,
+a positive u32 instruction cost and any u64 initial balance. They verify
+that the unlimited sentinel admits every job, a finite limit admits exactly
+the jobs that fit, and a refusal records through the first unaffordable
+point. This includes already overdrawn budgets. Saturating the product
+before adding it gives the same result as saturating the total because
+both operands are nonnegative.
