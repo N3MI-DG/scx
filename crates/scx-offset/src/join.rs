@@ -982,6 +982,11 @@ fn replaced_on_nets(
     // the faces whose nets are fitted once their creases are met (row PF5792): each one's
     // place in `with`, which holds its implicit offset till then
     let mut asked: Vec<(usize, FaceId, crate::meets::Ask)> = Vec::new();
+    // the faces whose net, the face once replaced, lies past the body's aim (a fit run past its
+    // budget and fitted again, the pin's retry): with its bound, reported as the accuracy the
+    // face is raised to, as the pin raises the face's tolerance (no record of the body
+    // carries a net's distance from its exact offset)
+    let mut refitted: Vec<(FaceId, f64)> = Vec::new();
     for (face, _, along, meet) in made {
         // A stand-in's distance from the exact offset: a net's, a revolution's, proved (row
         // PF2849) or a deferred fit's estimate marked so (rows PF2873, PF4296).
@@ -1017,11 +1022,15 @@ fn replaced_on_nets(
             Meet::Net {
                 net,
                 exact,
+                bound,
                 deferred,
                 owed,
                 ..
             } => {
                 nets = true;
+                if bound > aim {
+                    refitted.push((face, bound));
+                }
                 for o in owed {
                     cx.scratch.owe(o, Some(scx_brep::Entity::Face(face)));
                 }
@@ -1151,6 +1160,7 @@ fn replaced_on_nets(
         let Meet::Net {
             net,
             exact,
+            bound,
             deferred,
             owed,
             ..
@@ -1166,6 +1176,9 @@ fn replaced_on_nets(
             }));
         };
         // noted as a net met with the rest is (above)
+        if bound > aim {
+            refitted.push((face, bound));
+        }
         for o in owed {
             cx.scratch.owe(o, Some(scx_brep::Entity::Face(face)));
         }
@@ -1309,6 +1322,24 @@ fn replaced_on_nets(
             if done.body.edge(e).is_some() {
                 cx.scratch
                     .owe(Owed::CreaseStations, Some(scx_brep::Entity::Edge(e)));
+            }
+        }
+        // each replaced face whose net lies past the body's aim and is still the face
+        let accuracy = |x: f64| scx_num::units::Accuracy::new(Length::from_mm(x));
+        for (face, bound) in refitted {
+            if done.body.face(face).is_some()
+                && let (Some(before), Some(after)) = (accuracy(aim), accuracy(bound))
+            {
+                let entity = scx_brep::Entity::Face(face);
+                done.report.raised.push(scx_brep::op::Raise {
+                    entity,
+                    before,
+                    after,
+                });
+                done.report.warnings.push(scx_brep::op::Warning {
+                    entity,
+                    kind: scx_brep::op::WarningKind::AccuracyRaised,
+                });
             }
         }
     }

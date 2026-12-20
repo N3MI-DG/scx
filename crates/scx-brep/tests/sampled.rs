@@ -212,7 +212,8 @@ const DEFERRED: Basis = Basis::Deferred {
 
 /// Research 99 §5 (fast mode, F1): a Deferred record is listed by `op::deferred` by entity with
 /// its skipped proof, is not a Sampled warning, keys its own content, is carried through a
-/// transform as Deferred, and a retry's Sampled note on it wins (Sampled over Deferred).
+/// transform as Deferred, and a retry's Sampled note never erases it (row PF4462): the edge
+/// keeps its skipped proof and the retry is kept at body level, warned of by the settle.
 #[test]
 fn a_deferred_record_is_listed_apart_from_sampled_and_keeps_its_mark() {
     use scx_brep::op::{Scratch, deferred, settle};
@@ -240,17 +241,23 @@ fn a_deferred_record_is_listed_apart_from_sampled_and_keeps_its_mark() {
     t.transform(&a, &doc()).unwrap();
     let t = t.finish(&doc()).unwrap().0;
     assert_eq!(t.edge(e).unwrap().accuracy().unwrap().basis, DEFERRED);
-    // A retry noted on the deferred edge records it Sampled.
+    // A retry noted on the deferred edge leaves it Deferred; the retry is the body's.
     let mut scratch = Scratch::new();
     let mark = scratch.owed_mark();
     scratch.owe(Owed::PinRetry, Some(Entity::Edge(e)));
     let mut r = s.clone();
-    let _ = settle(&mut r, &mut scratch, mark);
-    assert_eq!(
-        r.edge(e).unwrap().accuracy().unwrap().basis,
-        Basis::Sampled {
-            owed: Owed::PinRetry
-        }
+    let w = settle(&mut r, &mut scratch, mark);
+    assert_eq!(r.edge(e).unwrap().accuracy().unwrap().basis, DEFERRED);
+    let retry = Basis::Sampled {
+        owed: Owed::PinRetry,
+    };
+    assert!(r.noted().contains(&retry), "kept at body level");
+    assert!(
+        w.iter().any(|w| w.kind
+            == WarningKind::Sampled {
+                owed: Owed::PinRetry
+            }),
+        "and warned of: {w:?}"
     );
     // its uses' bounds are still Deferred, so it is still listed by them
     assert!(deferred(&r).contains(&(Entity::Edge(e), Owed::RibTrace)));
@@ -606,4 +613,114 @@ fn the_body_lists_agree_with_the_individual_edges() {
         assert_eq!(deferred(&body), deferrals);
         assert_eq!(decided(&body), decisions);
     }
+}
+
+/// The entities a note on face `f` of `b` may be settled on: its edges and their ends.
+fn holders(b: &Brep, f: scx_brep::FaceId) -> Vec<Entity> {
+    let mut on = Vec::new();
+    for l in b.face(f).unwrap().loops() {
+        for u in l.uses() {
+            let e = u.edge();
+            on.extend([
+                Entity::Edge(e.id()),
+                Entity::Vertex(e.start().id()),
+                Entity::Vertex(e.end().id()),
+            ]);
+        }
+    }
+    on.sort();
+    on.dedup();
+    on
+}
+
+/// Row PF4462 (t2's settlement probes): a retry's Sampled note never erases a skipped proof.
+/// (a) Two faces share an edge, the first of one's loops: a deferral settled on that edge for
+/// the other face, then on the first face a retry and a deferral of its own. (b) On one face a
+/// deferred sweep, a retry, a deferred fit, then a whole-body sampled note. Each obligation is
+/// settled on an entity of its own, among its face's edges and their ends, and listed: the
+/// deferrals by `op::deferred`, the Sampled notes by the warnings or the body's notes.
+#[test]
+fn a_retry_never_erases_a_skipped_proof() {
+    use scx_brep::op::{PlainCx, deferred, settle};
+    let d = doc();
+    let b = built();
+    let listed = |body: &Brep, owed: Owed| -> Vec<Entity> {
+        deferred(body)
+            .into_iter()
+            .chain(
+                sampled_warnings(body)
+                    .into_iter()
+                    .filter_map(|w| match w.kind {
+                        WarningKind::Sampled { owed } => Some((w.entity, owed)),
+                        _ => None,
+                    }),
+            )
+            .filter(|&(_, o)| o == owed)
+            .map(|(e, _)| e)
+            .collect()
+    };
+    // (a) the first face whose first loop starts on an edge shared with another face
+    let (g, s, f) = b
+        .faces()
+        .find_map(|g| {
+            let s = g.loops().next()?.uses().next()?.edge();
+            let f = s.fins().find(|fin| fin.face != g.id())?.face;
+            Some((g.id(), s.id(), f))
+        })
+        .unwrap();
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&d);
+    let mark = cx.scratch.owed_mark();
+    let _ = cx.defer_at(Owed::OffsetFit, Some(Entity::Edge(s)));
+    cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(g)));
+    let _ = cx.defer_at(Owed::OffsetFit, Some(Entity::Face(g)));
+    let mut body = b.clone();
+    let _ = settle(&mut body, cx.scratch, mark);
+    let fits = listed(&body, Owed::OffsetFit);
+    assert_eq!(fits.len(), 2, "both fits owed: {fits:?}");
+    assert!(
+        fits.contains(&Entity::Edge(s)),
+        "f's on the shared edge: {fits:?}"
+    );
+    assert!(holders(&body, f).contains(&Entity::Edge(s)));
+    let retry = listed(&body, Owed::PinRetry);
+    assert_eq!(retry.len(), 1, "{retry:?}");
+    assert!(
+        !fits.contains(&retry[0]),
+        "the retry on an entity of its own"
+    );
+    let on_g = holders(&body, g);
+    assert!(fits.iter().chain(&retry).all(|e| on_g.contains(e)));
+    // (b) a sweep, a retry, a fit, then the whole body's note
+    let mut cx = plain.cx(&d);
+    let mark = cx.scratch.owed_mark();
+    let _ = cx.defer_at(Owed::ThickenSweep, Some(Entity::Face(g)));
+    cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(g)));
+    let _ = cx.defer_at(Owed::OffsetFit, Some(Entity::Face(g)));
+    cx.scratch.owe(Owed::CreaseStations, None);
+    let mut body = b.clone();
+    let w = settle(&mut body, cx.scratch, mark);
+    let sweep = listed(&body, Owed::ThickenSweep);
+    let fit = listed(&body, Owed::OffsetFit);
+    let retry = listed(&body, Owed::PinRetry);
+    assert_eq!((sweep.len(), fit.len(), retry.len()), (1, 1, 1), "{w:?}");
+    let on_g = holders(&body, g);
+    for e in [sweep[0], fit[0], retry[0]] {
+        assert!(on_g.contains(&e), "{e:?} on the face");
+    }
+    assert!(sweep[0] != fit[0] && sweep[0] != retry[0] && fit[0] != retry[0]);
+    // the whole body's note is shown on a record or warned of, and kept at body level
+    assert!(
+        !listed(&body, Owed::CreaseStations).is_empty()
+            || w.iter().any(|w| w.kind
+                == WarningKind::Sampled {
+                    owed: Owed::CreaseStations
+                }),
+        "{w:?}"
+    );
+    assert!(
+        body.noted()
+            .iter()
+            .any(|n| n.owes() == Some(Owed::CreaseStations))
+    );
 }

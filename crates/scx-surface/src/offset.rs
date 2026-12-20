@@ -402,7 +402,7 @@ impl Surface {
                     self,
                     d,
                     ([over, over], &WholeBox),
-                    (aim, Proofs::Prove),
+                    (aim, aim, Proofs::Prove),
                     budget,
                     stop,
                 ),
@@ -411,7 +411,7 @@ impl Surface {
                 self,
                 d,
                 ([over, over], &WholeBox),
-                (aim, Proofs::Prove),
+                (aim, aim, Proofs::Prove),
                 budget,
                 stop,
             ),
@@ -427,7 +427,8 @@ impl Surface {
     /// holds `regular`, proved over the whole of it.
     ///
     /// Under [`Proofs::Defer`] a fitted net is the pin's sampled fit ([`Offset::regular_on`],
-    /// row PF2827); every other kind is the same under both.
+    /// row PF2827); every other kind is the same under both. A net is fitted within `aim`
+    /// whatever its fit costs: [`Surface::offset_regular_within`] with the aim its ceiling.
     ///
     /// # Errors
     ///
@@ -436,9 +437,28 @@ impl Surface {
     pub fn offset_regular_on(
         &self,
         d: Length,
-        [over, regular]: [Extent2d; 2],
+        over_regular: [Extent2d; 2],
         region: &dyn FaceRegion,
         (aim, proofs): (f64, Proofs),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Self, UvMap), OffsetError> {
+        self.offset_regular_within(d, over_regular, region, (aim, aim, proofs), budget, stop)
+    }
+
+    /// [`Surface::offset_regular_on`] for an operation that allows a coarser fit: a net whose
+    /// fit at `aim` runs past its knot budget is fitted again within `coarsest`
+    /// ([`Offset::regular_within`], the pin's retry; `coarsest` = `aim` keeps the aim).
+    ///
+    /// # Errors
+    ///
+    /// As [`Surface::offset_regular_on`].
+    pub fn offset_regular_within(
+        &self,
+        d: Length,
+        [over, regular]: [Extent2d; 2],
+        region: &dyn FaceRegion,
+        (aim, coarsest, proofs): (f64, f64, Proofs),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Self, UvMap), OffsetError> {
@@ -447,7 +467,7 @@ impl Surface {
                 self,
                 d,
                 ([over, regular], region),
-                (aim, proofs),
+                (aim, coarsest, proofs),
                 budget,
                 stop,
             ),
@@ -455,7 +475,7 @@ impl Surface {
                 self,
                 d,
                 ([over, regular], region),
-                (aim, proofs),
+                (aim, coarsest, proofs),
                 budget,
                 stop,
             ),
@@ -501,7 +521,7 @@ fn defined(
     s: &Surface,
     d: Length,
     ([over, regular], region): ([Extent2d; 2], &dyn FaceRegion),
-    aim: (f64, Proofs),
+    aim: (f64, f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Surface, UvMap), OffsetError> {
@@ -519,7 +539,7 @@ fn defined(
     if total == 0.0 {
         return Ok((base.clone(), UvMap::IDENTITY));
     }
-    let made = Offset::regular_on(
+    let made = Offset::regular_within(
         base.clone(),
         Length::from_mm(total),
         over,
