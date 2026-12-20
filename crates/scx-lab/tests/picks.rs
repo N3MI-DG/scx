@@ -43,6 +43,7 @@ fn the_picked_cases_are_published_with_points() {
         "wedge_dimple_notch",
         "groove_tip_in_sphere",
         "hole_tangent_wall",
+        "two_rotated_boxes",
     ] {
         assert!(published.lines().any(|l| l.trim() == name), "{name}");
         assert!(
@@ -114,6 +115,55 @@ fn the_post_cut_round_is_one_face_at_every_seam() {
         let v = m.volume.map_or(f64::NAN, |v| v.0);
         let v0 = *first.get_or_insert(v);
         assert!((v - v0).abs() <= 1e-9 * v0, "{seam}: {v} against {v0}");
+    }
+}
+
+/// The two turned cubes joined (PF5991). At the exact turn the cubes' common part, clipped
+/// exactly (coordinates in Q(sqrt2)), is 8000 sqrt2 - 16000/3, so the join is
+/// 64000/3 - 8000 sqrt2; 40 plane faces, 64 edges, 26 vertices. Turned 1e-3 deg further, 4
+/// crossings miss by 8e-5 mm: 32 faces, 60 edges, 30 vertices, and the volume (second order
+/// in the turn) 10019.624834023 (the same clipping in floating point).
+#[test]
+fn two_rotated_boxes_join_meets_the_clipped_volume() {
+    let exact = 64000.0 / 3.0 - 8000.0 * 2.0_f64.sqrt();
+    for (off, faces, edges, vertices, volume, tol) in [
+        (0.0, 40, 64, 26, exact, 1e-9),
+        (1e-3, 32, 60, 30, 10_019.624_834_023, 5e-9),
+        (-1e-3, 32, 60, 30, 10_019.624_834_023, 5e-9),
+    ] {
+        let m = sample("two_rotated_boxes", &[("off", Value::Num(off))]);
+        assert!(m.not_made.is_none() && m.unmet.is_empty(), "{off}: {m:?}");
+        assert_eq!(m.counts, Some([faces, edges, vertices]), "{off}: {m:?}");
+        assert_eq!(m.surfaces.get("plane"), Some(&faces), "{off}: {m:?}");
+        let v = m.volume.map_or(f64::NAN, |v| v.0);
+        assert!((v - volume).abs() <= tol, "{off}: {v} against {volume}");
+    }
+}
+
+/// The crossing edges rounded 1: the volume is continuous in the turn, off 0 the reference
+/// (the pin refuses every blend). Turning one cube by t rad moves no point more than
+/// 10 sqrt3 t, so the join's volume moves by at most its area (2400) times that; the round's
+/// is held to the same bound. Turned 1e-6 deg and to the typed angle (-2.96e-5) the round is
+/// made (its check refuses `InnerPoles` there, PF5992).
+#[test]
+fn two_rotated_boxes_round_is_continuous_in_the_turn() {
+    let round = |off: f64| {
+        sample(
+            "two_rotated_boxes",
+            &[("blend", text("round")), ("off", Value::Num(off))],
+        )
+    };
+    let m = round(0.0);
+    assert!(m.not_made.is_none() && m.unmet.is_empty(), "{m:?}");
+    let v0 = m.volume.map_or(f64::NAN, |v| v.0);
+    // above the join: the rounds fill the crossing edges' inside corners
+    assert!(v0 > 64000.0 / 3.0 - 8000.0 * 2.0_f64.sqrt(), "{v0}");
+    for off in [1e-6, -2.96e-5] {
+        let m = round(off);
+        assert!(m.not_made.is_none(), "{off}: {m:?}");
+        let v = m.volume.map_or(f64::NAN, |v| v.0);
+        let bound = 2400.0 * 10.0 * 3.0_f64.sqrt() * off.abs() * core::f64::consts::PI / 180.0;
+        assert!((v - v0).abs() <= bound, "{off}: {v} against {v0}");
     }
 }
 
