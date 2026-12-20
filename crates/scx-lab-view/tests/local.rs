@@ -139,8 +139,8 @@ fn the_worker_compares_the_edited_script_it_is_sent() {
         panic!("two bundled cases needed");
     };
     let edited = format!("{other}\n// edited\n");
-    let want = local_line(&edited, &Point::new(), Mode::Sample).unwrap();
-    let bundled_line = local_line(bundled, &Point::new(), Mode::Sample).unwrap();
+    let want = local_line(&edited, &Point::new(), Mode::Sample, false).unwrap();
+    let bundled_line = local_line(bundled, &Point::new(), Mode::Sample, false).unwrap();
     assert_ne!(want, bundled_line, "{bundled_name}");
     for (seq, case) in [(11, 0), (12, usize::MAX)] {
         let ask = Ask {
