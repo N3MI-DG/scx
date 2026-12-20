@@ -237,7 +237,42 @@ pub fn thicken(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Thickened>, OffsetError> {
-    let made = thickened(sheet_body, how, join, cx);
+    // The arguments are checked on the sheet as given, before it is read again.
+    arguments(sheet_body, how, join, *cx.doc)?;
+    // One budget for the whole operation: the reading, the thicken and its gate draw on it.
+    // The operation's own charges are noted on the scratch once, however it ends, for a
+    // caller metering its budget across it ([`Cx::metered`]); the gate's, metered inside,
+    // noted their own.
+    let mut budget = cx.budget();
+    let mut nested = 0;
+    let made = metered_thicken(sheet_body, how, &mut budget, &mut nested, cx);
+    cx.scratch
+        .note_charged(budget.used().saturating_sub(nested));
+    made
+}
+
+/// [`thicken`] of a sheet whose arguments passed, on the operation's `budget`; `nested`
+/// gains the work of the calls metered on it that noted their own.
+fn metered_thicken(
+    sheet_body: &Brep,
+    how: Thicken,
+    budget: &mut Budget,
+    nested: &mut u64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Thickened>, OffsetError> {
+    // The sheet's NURBS faces that are a plane, cone, cylinder or sphere are read as that
+    // surface, every id kept, as the pin's thicken reads its input through
+    // `CopyAndAddAnalytics` (row `PF5878`): a bend that is a rational net of a circular arc
+    // is its cylinder, which collapses whole past its radius and is mated across.
+    let read_as =
+        scx_boolean::with_analytics(sheet_body, cx.doc, cx.settings.proofs, budget, cx.stop)
+            .map_err(|e| match e.kind() {
+                ErrorKind::Cancelled => OffsetError::Stopped,
+                ErrorKind::Exhausted => OffsetError::Exhausted,
+                _ => defect(),
+            })?;
+    let sheet_body = read_as.as_ref().unwrap_or(sheet_body);
+    let made = thickened(sheet_body, how, budget, nested, cx);
     // The pin tests a closed sheet's room before an inward thicken (`thicken_closed`'s
     // `bare_room`, `NoRoom`); here the room is read only on the refusal path, so no thicken
     // that builds pays for it. Argument refusals, a round join, a defect, and running out
@@ -256,7 +291,7 @@ pub fn thicken(
                 ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
             ) =>
         {
-            match no_room(sheet_body, how, cx)? {
+            match no_room(sheet_body, how, budget, cx)? {
                 Some(no_room) => Err(no_room),
                 None => Err(e),
             }
@@ -272,12 +307,12 @@ pub fn thicken(
 fn no_room(
     sheet_body: &Brep,
     how: Thicken,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<OffsetError>, OffsetError> {
-    let mut budget = cx.budget();
     let faces: Vec<FaceId> = sheet_body.faces().map(scx_brep::Face::id).collect();
     // (a side the point does not name keeps the thicken's own refusal)
-    let how = match side_of(sheet_body, &faces, how, &mut budget, cx.stop) {
+    let how = match side_of(sheet_body, &faces, how, budget, cx.stop) {
         Ok(how) => how,
         Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
         Err(_) => return Ok(None),
@@ -289,9 +324,9 @@ fn no_room(
     }
     // The solid the sheet encloses (the pin's `orient_closed_sheet_outward`): a solid region on
     // every face's front where the volume its shell bounds is positive, else on every back.
-    let (on_fronts, solid) = match enclosed(sheet_body, FaceSide::Front, cx, &mut budget)? {
+    let (on_fronts, solid) = match enclosed(sheet_body, FaceSide::Front, cx, budget)? {
         Some(Enclosed::Solid(solid)) => (true, solid),
-        Some(Enclosed::OtherSide) => match enclosed(sheet_body, FaceSide::Back, cx, &mut budget)? {
+        Some(Enclosed::OtherSide) => match enclosed(sheet_body, FaceSide::Back, cx, budget)? {
             Some(Enclosed::Solid(solid)) => (false, solid),
             _ => return Ok(None),
         },
@@ -305,7 +340,7 @@ fn no_room(
     // perf: the room search (closest-point solves from up to 2048 samples) runs only here,
     // on a thicken already refused; measured in the PF4474 slice report.
     Ok(
-        match crate::room::wall_room(&solid, &[], wall, &mut budget, cx.stop)? {
+        match crate::room::wall_room(&solid, &[], wall, budget, cx.stop)? {
             Some(crate::room::WallRoom::NotShown { needs, deepest, .. }) => {
                 Some(OffsetError::NoRoom {
                     wall: Length::from_mm(wall),
@@ -401,12 +436,15 @@ fn side_of(
     }
 }
 
-fn thickened(
+/// The thicken's own refusals of its arguments, read on the sheet as given: a thickness not
+/// finite, below zero or within the zone in all, a sheet of another document, a round join,
+/// a body with a solid region.
+fn arguments(
     sheet_body: &Brep,
     how: Thicken,
     join: Join,
-    cx: &mut Cx<'_>,
-) -> Result<Done<Thickened>, OffsetError> {
+    doc: scx_brep::Document,
+) -> Result<(), OffsetError> {
     let [low, high] = how.span();
     for p in how.parts() {
         if !p.is_finite() || p < 0.0 {
@@ -416,7 +454,7 @@ fn thickened(
     if high - low <= sheet_body.resolution().zone().mm() {
         return Err(OffsetError::Thickness { value: high - low });
     }
-    if sheet_body.resolution() != cx.doc.resolution() {
+    if sheet_body.resolution() != doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
     if join == Join::Round {
@@ -428,16 +466,26 @@ fn thickened(
     if sheet_body.regions().any(scx_brep::Region::is_solid) {
         return Err(OffsetError::NotSheet);
     }
-    let mut budget = cx.budget();
+    Ok(())
+}
+
+/// The thicken of a sheet whose arguments passed ([`arguments`]), drawing on `budget`.
+fn thickened(
+    sheet_body: &Brep,
+    how: Thicken,
+    budget: &mut Budget,
+    nested: &mut u64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Thickened>, OffsetError> {
     let stop = cx.stop;
     let mark = cx.scratch.owed_mark();
-    let mut read = Read::of(sheet_body, how, cx.settings.proofs, &mut budget, stop)?;
+    let mut read = Read::of(sheet_body, how, cx.settings.proofs, budget, stop)?;
     // The decision site PartingSamples: each near-G1 edge read by samples (under Sample) is
     // marked on the result.
     for (e, m) in core::mem::take(&mut read.parted) {
         cx.settle_mark(m, Some(Entity::Edge(e)));
     }
-    let how = read.side(sheet_body, how, &mut budget, stop)?;
+    let how = read.side(sheet_body, how, budget, stop)?;
     let [lo, hi] = how.span();
     // A ruled rim wall's two sides are the rim and its image, the thickness apart all along:
     // within the health check's section tolerance they run together (`SidesOverlap`), so no
@@ -480,7 +528,7 @@ fn thickened(
         let swept = cx
             .fork_bound(
                 BoundSite::ThickenSweep,
-                &mut budget,
+                &mut *budget,
                 |_, b| {
                     Ok::<_, core::convert::Infallible>(Read::sweep(
                         sheet_body,
@@ -517,12 +565,12 @@ fn thickened(
     let mut kept_layer = if kept == 0.0 {
         Layer::own(sheet_body)
     } else {
-        match layer(kept, &mut budget)? {
+        match layer(kept, budget)? {
             Moved::Layer(l) => l,
             Moved::Whole(done) => return Ok(*done),
         }
     };
-    let mut new_layer = match layer(new, &mut budget)? {
+    let mut new_layer = match layer(new, budget)? {
         Moved::Layer(l) => l,
         Moved::Whole(done) => return Ok(*done),
     };
@@ -548,14 +596,7 @@ fn thickened(
         return Err(kept_layer.collapse.refusal());
     }
     if kept != 0.0 {
-        kept_layer.write_over(
-            &mut draft,
-            sheet_body,
-            &read.faces,
-            &read.kinds,
-            cx,
-            &mut budget,
-        )?;
+        kept_layer.write_over(&mut draft, sheet_body, &read.faces, &read.kinds, cx, budget)?;
     }
     let built = build(
         &mut draft,
@@ -564,7 +605,7 @@ fn thickened(
         [&kept_layer, &new_layer],
         [kept, new],
         cx,
-        &mut budget,
+        budget,
     )?;
     // A face fitted under Defer or Sample (row PF4504): its bound is an estimate no record of
     // the body carries, so the face carries the note, as the shell's join's does (row
@@ -617,11 +658,17 @@ fn thickened(
     // zones); the layers and walls themselves are about 3.4e7.
     if !read.single_plane && !read.one_surface {
         let decided = read.decided(&ended, &built, kept != 0.0, cx)?;
-        if decided.is_empty() {
-            gate(&made, cx)?;
-        } else {
-            gate_except(&made, &decided, cx)?;
-        }
+        // On what the operation's budget has left; the gate notes its work itself.
+        let before = budget.used();
+        let gated = cx.metered(budget, |inner| {
+            if decided.is_empty() {
+                gate(&made, inner)
+            } else {
+                gate_except(&made, &decided, inner)
+            }
+        });
+        *nested += budget.used().saturating_sub(before);
+        gated?;
     }
     let mut report = Report::empty(work);
     for r in &raised {
@@ -936,6 +983,71 @@ fn refit_of(made: &Surface, aim: f64) -> Option<LayerFit> {
         },
         _ => None,
     }
+}
+
+/// Whether `face`, on a cylinder, holds nothing on its offset `made` once shrunk: the offset's
+/// radius below `aim / 10` (the pin's `offset_collapses` with `approx_tol_3d / 10`), or one of
+/// its rims no longer representable as an edge. Each edge use's actual trim (its pcurve on the
+/// face over its interval, moved by the offset's [`UvMap`] onto it, sampled at 16 even spans)
+/// is read for every reach a finished edge is held to at the `zone`: its length
+/// (`scx_brep::edge_too_short`), its extent (the widest two samples apart: an edge within the
+/// zone of one point is degenerate) and, for an edge with two vertices, its ends' separation
+/// (vertices within the zone coincide). Any one at or under the zone shrinks the face away:
+/// kept, it would be a solid with degenerate edges and coincident vertices (row `PF5878`: a
+/// quarter rim's ends are `sqrt 2 r` apart, under the zone before its length is). The extent
+/// and length are read whatever the sweep, so a closed rim is held to them alone. A cylinder
+/// that grows, or any other surface, is never shrunk away here.
+fn shrunk_away(
+    face: scx_brep::Face<'_>,
+    made: &crate::surface::SurfaceOffset,
+    (aim, zone): (f64, f64),
+) -> bool {
+    const SPANS: u32 = 16;
+    let (Surface::Cylinder(was), Surface::Cylinder(now)) = (face.surface(), &made.surface) else {
+        return false;
+    };
+    let r = now.radius().mm();
+    if r >= was.radius().mm() {
+        return false;
+    }
+    if r < aim / 10.0 {
+        return true;
+    }
+    for u in face.uses() {
+        let edge = u.edge();
+        let open = u.start().id() != u.end().id();
+        for eu in edge.uses().filter(|eu| eu.face().id() == face.id()) {
+            let UseGeom::Pcurve { curve, interval } = eu.geom() else {
+                continue;
+            };
+            let q: Vec<Point3> = (0..=SPANS)
+                .map(|k| {
+                    let t = interval.min() + interval.length() * f64::from(k) / f64::from(SPANS);
+                    made.surface.point(made.map.apply(curve.point(t)))
+                })
+                .collect();
+            let length: f64 = q
+                .iter()
+                .zip(q.iter().skip(1))
+                .map(|(a, b)| (*b - *a).length())
+                .sum();
+            let extent = q
+                .iter()
+                .flat_map(|a| q.iter().map(move |b| (*b - *a).length()))
+                .fold(0.0_f64, f64::max);
+            let ends = match (q.first(), q.last()) {
+                (Some(a), Some(b)) if open => (*b - *a).length(),
+                _ => f64::INFINITY,
+            };
+            if [length, extent, ends]
+                .iter()
+                .any(|x| x.is_nan() || *x <= zone)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The fit `made` defers where it is taken as it is (its surface the face): a deferred net
@@ -1867,6 +1979,21 @@ impl Read {
                 budget,
                 stop,
             ) {
+                // A cylinder shrunk until it holds no face (the pin's `offset_collapses`
+                // below `aim / 10`, `OffsetGeometryCreation`), or until an edge of the face
+                // on it would be no longer than the zone (an arc of the bend's rim, rows
+                // `PF5878`): the face collapses and its neighbours are mated across it; where
+                // its edges stay, the face is kept. Decided before the layer is built, from
+                // the face's own edges moved onto its offset.
+                Ok(made) if shrunk_away(face, &made, (aim, zone)) => {
+                    let cause = OffsetSurfaceError::Collapses {
+                        part: Part::Radius,
+                        radius: 0.0,
+                        at: along,
+                    };
+                    collapsed.push((f, cause));
+                    continue;
+                }
                 Ok(made) => made,
                 // A face whose offset collapses whole (a bend thickened toward its axis by its
                 // radius or more) has no offset face: its neighbours are mated across it
