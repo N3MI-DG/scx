@@ -69,7 +69,7 @@ fn block() -> Brep {
         .body
 }
 
-fn prism(pts: &[[f64; 2]], z0: f64, z1: f64) -> Brep {
+pub(crate) fn prism(pts: &[[f64; 2]], z0: f64, z1: f64) -> Brep {
     let doc = Document::default();
     let segs = (0..pts.len())
         .map(|i| {

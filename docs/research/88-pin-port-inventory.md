@@ -140691,3 +140691,9 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   cut; the ball refuses (`Unrolled`, `NotPlane`) under both laws and both seam directions. A circle within the
   direction tolerance of square to the axis now has its tilt's excursion (radius times skew) enclosed in `reach`.
   Forgone: cutting the region from the edge's solid only (the ball kept whole); row asked.
+- Review 1220zzKB (t2): the face boxes newly refused a concentric octagonal pocket (R 21, z 15..25) wholly inside
+  the turn: its floor's box corner (21, 21) lies at rho 29.7, past the cutter's rho 28. The box is now only a first
+  bound: a plane face it does not clear is cleared from its rim (over a bounded plane the distance from the axis is
+  convex and the height linear, so their greatest, and the height's least, lie on the rim; each rim edge's sure
+  `reach` grown by the rim's accuracy). Both laws build again at R 21 (the pocketless round less 10 sqrt 2 R^2);
+  R 18 is the control.

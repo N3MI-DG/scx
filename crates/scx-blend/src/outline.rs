@@ -1428,11 +1428,36 @@ fn open_arc_clear(
     // a face whose whole box, interior and rim, stays off the region's box (review 1220zzJG:
     // a face's edges may all be clear while its interior reaches in, the sphere whose seam
     // points away from the axis)
+    let off_box = |[r0, r1, z0, z1]: [f64; 4]| {
+        z1 < lo.y - tol || z0 > hi.y + tol || r1 < lo.x - tol || r0 > hi.x + tol
+    };
+    // the box is a first, conservative bound; a plane face it does not clear is cleared from
+    // its rim (review 1220zzKB: a pocket's octagonal floor, its box corner at rho 29.7 past
+    // the turn, the octagon itself inside rho 21): over a bounded plane the distance from the
+    // axis is convex and the height along it linear, so their greatest (and the height's
+    // least) lie on the rim, bounded by each rim edge's sure reach grown by the rim's
+    // accuracy; the least distance may lie inside and is not read from the rim
+    let rim_clear = |h: scx_brep::Face<'_>| {
+        if !matches!(h.surface(), Surface::Plane(_)) {
+            return false;
+        }
+        let pad = h.rim_accuracy().map_or(0.0, |x| x.length().mm());
+        let edges = face_edges(body, h.id());
+        let (mut r1, mut z0, mut z1) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
+        for x in &edges {
+            let Some([_, er1, ez0, ez1]) = reach(body, *x, (o, a)) else {
+                return false;
+            };
+            (r1, z0, z1) = (r1.max(er1), z0.min(ez0), z1.max(ez1));
+        }
+        // the least distance is not proved: only inside the turn, below or above it count
+        !edges.is_empty()
+            && (r1 + pad < lo.x - tol || z1 + pad < lo.y - tol || z0 - pad > hi.y + tol)
+    };
     let clear = |h: scx_brep::Face<'_>| {
-        h.bounding_box().is_some_and(|bx| {
-            let [r0, r1, z0, z1] = box_reach(&bx, (o, a));
-            z1 < lo.y - tol || z0 > hi.y + tol || r1 < lo.x - tol || r0 > hi.x + tol
-        })
+        h.bounding_box()
+            .is_some_and(|bx| off_box(box_reach(&bx, (o, a))))
+            || rim_clear(h)
     };
     // the faces the turned region may reach past the arc: `g` and every face but the three
     // not proved clear of the region's box; each must be a cut into the solid of the edge,

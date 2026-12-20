@@ -568,3 +568,48 @@ fn a_ball_of_another_solid_in_the_bite_is_not_cut() {
         }
     }
 }
+
+/// The disc less a concentric blind pocket 5 deep (z 15 to 25 cut from the 20 thick disc), a
+/// regular octagon of corner radius `rp`, beside the bite at `(50, 0)` (review 1220zzKB).
+fn pocketed(rp: f64) -> Brep {
+    let pts: Vec<[f64; 2]> = (0..8)
+        .map(|k| {
+            let t = f64::from(k) * PI / 4.0;
+            [rp * fmath::cos(t), rp * fmath::sin(t)]
+        })
+        .collect();
+    let pocket = crate::chamfer_apex::prism(&pts, 15.0, 25.0);
+    with_cx(|cx| boolean(&part(&[[50.0, 0.0]]), &pocket, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// A pocket inside the turn (its octagon within `rho 21`, the cutter from `rho 28` rolled past
+/// and `50 - sqrt(480)` kept) is no face the region reaches, though its floor's box corner
+/// `(21, 21)` lies at `rho 29.7` (review 1220zzKB): the floor is cleared from its rim. Both
+/// laws build the pocketless disc's round less the pocket, `10 sqrt 2 rp²`; `rp 18`, whose
+/// box stays inside the turn, is the control.
+#[test]
+fn a_pocket_inside_the_turn_is_not_reached() {
+    let disc = part(&[[50.0, 0.0]]);
+    for law in [EdgeOverflow::RollPast, EdgeOverflow::KeepEdges] {
+        let plain = vol(&blended(&disc, top_arc(&disc, PI), 22.0, law).unwrap());
+        for rp in [21.0, 18.0] {
+            let body = pocketed(rp);
+            let out = blended(&body, top_arc(&body, PI), 22.0, law)
+                .unwrap_or_else(|e| panic!("{rp} {law:?}: {e:?}"));
+            let want = plain - 10.0 * 2.0_f64.sqrt() * rp * rp;
+            let v = vol(&out);
+            assert!(
+                (v - want).abs() <= 1e-9 * want,
+                "{rp} {law:?}: {v} against {want}"
+            );
+            let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+            assert!(
+                report.class == Class::Solid && report.list.is_empty(),
+                "{rp} {law:?}: {:?}",
+                report.class
+            );
+        }
+    }
+}
