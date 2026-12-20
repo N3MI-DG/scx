@@ -163,7 +163,7 @@ pub(crate) fn offset_over(
         d,
         (over, None),
         Apex::Carried,
-        (aim, Proofs::Prove),
+        (aim, None, Proofs::Prove),
         budget,
         stop,
     )
@@ -199,7 +199,7 @@ pub(crate) fn offset_with(
     d: Length,
     (over, regular): (impl FnOnce() -> Option<Extent2d>, Option<Regular<'_>>),
     apex: Apex,
-    (aim, proofs): (f64, Proofs),
+    (aim, zone, proofs): (f64, Option<f64>, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
@@ -238,9 +238,23 @@ pub(crate) fn offset_with(
             {
                 return Ok(made);
             }
-            defined(surface, d, (over(), regular), (aim, proofs), budget, stop)
+            defined(
+                surface,
+                d,
+                (over(), regular),
+                (aim, zone, proofs),
+                budget,
+                stop,
+            )
         }
-        _ => defined(surface, d, (over(), regular), (aim, proofs), budget, stop),
+        _ => defined(
+            surface,
+            d,
+            (over(), regular),
+            (aim, zone, proofs),
+            budget,
+            stop,
+        ),
     }
 }
 
@@ -497,7 +511,7 @@ fn defined(
     surface: &Surface,
     d: Length,
     (over, regular): (Option<Extent2d>, Option<Regular<'_>>),
-    (aim, proofs): (f64, Proofs),
+    (aim, zone, proofs): (f64, Option<f64>, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
@@ -531,7 +545,14 @@ fn defined(
     if let Some((made, ..)) = revolved(surface, d, (aim, Proofs::Prove), budget, stop)? {
         return Ok(made);
     }
-    fitted(surface, d, (over, regular), (aim, proofs), budget, stop)
+    fitted(
+        surface,
+        d,
+        (over, regular),
+        (aim, zone, proofs),
+        budget,
+        stop,
+    )
 }
 
 /// The fit of [`Definition::Offset`](scx_surface::Definition::Offset) over `over` (clamped to
@@ -540,22 +561,51 @@ fn defined(
 ///
 /// # Errors
 ///
-/// The fit's and the fold check's refusals ([`Surface::offset_regular_on`]).
+/// The fit's and the fold check's refusals ([`Surface::offset_regular_within`]).
 pub(crate) fn fitted(
     surface: &Surface,
     d: Length,
     (over, regular): (Extent2d, Option<Regular<'_>>),
-    (aim, proofs): (f64, Proofs),
+    (aim, zone, proofs): (f64, Option<f64>, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
     let (regular, region) = regular
         .and_then(|r| Some((clamped(r.over, &surface.domain())?, r.region)))
         .unwrap_or((over, &WholeBox));
+    // An operation on a body of tolerance `zone` lets a runaway fit be fitted again at its
+    // floor (the pin's retry, #33805); an explicit ask (no zone) keeps its aim.
+    let coarsest = zone.map_or(aim, |zone| scx_surface::fit_floor(aim, d.mm(), zone));
     let (made, map) = surface
-        .offset_regular_on(d, [over, regular], region, (aim, proofs), budget, stop)
+        .offset_regular_within(
+            d,
+            [over, regular],
+            region,
+            (aim, coarsest, proofs),
+            budget,
+            stop,
+        )
         .map_err(|e| from_surface(e, d.mm()))?;
     Ok(SurfaceOffset::new(made, map, Route::Defined))
+}
+
+/// Whether `offset` is a net base's offset whose net was fitted again at the coarsest aim,
+/// past `aim`, after its fit at `aim` ran past its knot budget (the pin's retry in
+/// `sampled_offset_within` / `certified_offset_within`, #33805, [`scx_surface::fit_floor`]):
+/// the caller notes `Owed::PinRetry` on the face (RD row of PF5835).
+pub(crate) fn refit_coarse(offset: &Surface, aim: f64) -> bool {
+    refit_aim(offset, aim).is_some()
+}
+
+/// The aim a refitted net was fitted to ([`refit_coarse`]), past `aim`; `None` for any other.
+pub(crate) fn refit_aim(offset: &Surface, aim: f64) -> Option<f64> {
+    match offset {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Offset(o) => (o.aim() > aim).then_some(o.aim()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Whether the offset of the net `surface` by `d` is defined over `over` past the face's box

@@ -68,7 +68,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report, record_owed};
+use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind, record_owed};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide, Fin,
     Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
@@ -575,13 +575,35 @@ fn thickened(
             .iter()
             .map(|&(f, o)| built.faces.get(&f).map(|&n| (n, o)).ok_or_else(defect)),
     );
+    let mut raised = Vec::new();
     for at in deferred {
         let (face, fit) = at?;
-        let at = Some(Entity::Face(face));
-        let _ = match fit {
-            LayerFit::Net => cx.defer_at(Owed::OffsetFit, at),
-            LayerFit::Meridian => cx.defer_at(Owed::FitWithin, at),
-        };
+        let entity = Entity::Face(face);
+        let at = Some(entity);
+        match fit {
+            LayerFit::Net => {
+                let _ = cx.defer_at(Owed::OffsetFit, at);
+            }
+            LayerFit::Meridian => {
+                let _ = cx.defer_at(Owed::FitWithin, at);
+            }
+            // the face's net was fitted again (the retry, owed whatever its bound): where its
+            // bound lies past the body's aim its accuracy is reported raised to it
+            LayerFit::Refit { bound } => {
+                cx.scratch.owe(Owed::PinRetry, at);
+                let aim = sheet_body.resolution().approx().mm();
+                let accuracy = |x: f64| Accuracy::new(Length::from_mm(x));
+                if bound > aim
+                    && let (Some(before), Some(after)) = (accuracy(aim), accuracy(bound))
+                {
+                    raised.push(Raise {
+                        entity,
+                        before,
+                        after,
+                    });
+                }
+            }
+        }
     }
     let work = built.work;
     let (mut made, changes) = draft
@@ -602,6 +624,13 @@ fn thickened(
         }
     }
     let mut report = Report::empty(work);
+    for r in &raised {
+        report.warnings.push(Warning {
+            entity: r.entity,
+            kind: WarningKind::AccuracyRaised,
+        });
+    }
+    report.raised = raised;
     // A crease image taken by a sampled method (the pin's span test, `traced_meet`, or the
     // station meet) owes its bound, each by its own kind.
     let owed: BTreeSet<Owed> = [&kept_layer, &new_layer]
@@ -851,34 +880,62 @@ impl Collapse {
     }
 }
 
-/// Which of a layer face's fits was deferred (row PF4504).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which of a layer face's fits was deferred (row PF4504), or fitted again coarser.
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum LayerFit {
     /// The offset's net (`Owed::OffsetFit`).
     Net,
     /// A revolution's meridian (`Owed::FitWithin`).
     Meridian,
+    /// The offset's net, fitted again at the coarsest aim after its fit at the body's ran
+    /// away (the pin's retry, `Owed::PinRetry`, #33805: [`crate::surface::refit_coarse`]):
+    /// the face is its net, within `bound` of the exact offset, past the body's aim, so its
+    /// accuracy is reported raised to it (the pin raises the face's tolerance).
+    Refit {
+        /// The net's bound (certified, or the sampled fit's estimate).
+        bound: f64,
+    },
 }
 
 /// The net of a face's offset `made` and the fit it defers, if one: a net fitted under Defer
 /// or Sample is the face as fitted (the pin's sampled fit), never fitted again to be
 /// certified; else the certified net ([`spline_rim::net_of`]). `None` where none is had.
+///
+/// A net fitted again at the coarsest aim after its fit at `aim` ran away
+/// ([`crate::surface::refit_aim`]) is held to that aim, as the pin raises the face's
+/// tolerance to it; a deferred net is taken only where its fit finished within its aim.
 fn layer_net(
     made: &crate::surface::SurfaceOffset,
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<(Surface, Option<LayerFit>)> {
+    let within = crate::surface::refit_aim(&made.surface, aim).unwrap_or(aim);
     if let Surface::Procedural(p) = &made.surface
         && let scx_surface::Definition::Offset(o) = p.definition()
         && o.proof().deferred().is_some()
     {
-        return Some((
-            Surface::Nurbs(Arc::clone(o.shared_net())),
-            Some(LayerFit::Net),
-        ));
+        return (o.proof().is_deferred_within() && o.bound() <= within).then(|| {
+            (
+                Surface::Nurbs(Arc::clone(o.shared_net())),
+                Some(LayerFit::Net),
+            )
+        });
     }
-    spline_rim::net_of(&made.surface, aim, budget, stop).map(|n| (n, None))
+    spline_rim::net_of(&made.surface, within, budget, stop).map(|n| (n, None))
+}
+
+/// The note of a face whose offset `made` became its net fitted again past `aim`
+/// ([`LayerFit::Refit`]), with the net's bound; `None` for any other.
+fn refit_of(made: &Surface, aim: f64) -> Option<LayerFit> {
+    crate::surface::refit_aim(made, aim)?;
+    match made {
+        Surface::Procedural(p) => match p.definition() {
+            scx_surface::Definition::Offset(o) => Some(LayerFit::Refit { bound: o.bound() }),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The fit `made` defers where it is taken as it is (its surface the face): a deferred net
@@ -1781,9 +1838,17 @@ impl Read {
             // net, as any face's, extended past its sides by their partings below
             let near_only = creases().all(|(e, _)| self.near.contains_key(e));
             if let Some(grown) = grown.filter(|_| !near_only) {
-                let (surface, offset, fit) =
-                    extended_offset(face.surface(), (along, grown), (aim, proofs), budget, stop)
-                        .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
+                let (surface, offset, fit) = extended_offset(
+                    face.surface(),
+                    (along, grown),
+                    (aim, zone, proofs),
+                    budget,
+                    stop,
+                )
+                .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
+                // the retry first: a later Sampled note joined over the deferral would absorb
+                // it (`Brep::owe`), placed after it the deferral takes another edge
+                deferred.extend(refit_of(&offset, aim).map(|k| (f, k)));
                 deferred.extend(fit.map(|k| (f, k)));
                 faces.insert(f, surface);
                 exact.insert(f, offset);
@@ -1798,7 +1863,7 @@ impl Read {
                 Length::from_mm(along),
                 (reach, None),
                 Apex::Carried,
-                (aim, proofs),
+                (aim, Some(zone), proofs),
                 budget,
                 stop,
             ) {
@@ -1834,6 +1899,8 @@ impl Read {
             } else {
                 (made.surface.clone(), deferred_fit(&made))
             };
+            // the retry first, so the deferral keeps an edge of its own (as above)
+            deferred.extend(refit_of(&made.surface, aim).map(|k| (f, k)));
             deferred.extend(fit.map(|k| (f, k)));
             // A face left on a procedural surface (a revolution's offset, `Route::Revolved`):
             // its edges' images are taken as `crate::sheets` takes them on it.
@@ -2705,7 +2772,7 @@ fn crease_meet(
 fn extended_offset(
     surface: &Surface,
     (along, grown): (f64, f64),
-    (aim, proofs): (f64, Proofs),
+    (aim, zone, proofs): (f64, f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<(Surface, Surface, Option<LayerFit>)> {
@@ -2719,7 +2786,7 @@ fn extended_offset(
         Length::from_mm(along),
         (|| Some(ext), None),
         Apex::Carried,
-        (aim, proofs),
+        (aim, Some(zone), proofs),
         budget,
         stop,
     )

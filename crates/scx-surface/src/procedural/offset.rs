@@ -115,7 +115,8 @@ use super::series::{self, Ser, SeriesPoint};
 use crate::Surface;
 use crate::approximate::{
     ApproximateError, Approximation, BoxJet, Ended, NetBound, SurfaceAim, SurfaceFn, approximate,
-    approximate_by_pieces, approximate_deferred, net_bound, net_bound_by_pieces,
+    approximate_budgeted, approximate_by_pieces, approximate_by_pieces_budgeted,
+    approximate_deferred, net_bound, net_bound_by_pieces,
 };
 use crate::error::SurfaceError;
 
@@ -343,7 +344,7 @@ impl Offset {
             base,
             distance,
             ([over, over], &WholeBox),
-            (aim, Proofs::Prove),
+            (aim, aim, Proofs::Prove),
             MAX_FOLD_PIECES,
             budget,
             stop,
@@ -378,6 +379,35 @@ impl Offset {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, ProceduralError> {
+        Self::regular_within(
+            base,
+            distance,
+            over,
+            (regular, region),
+            (aim, aim, proofs),
+            budget,
+            stop,
+        )
+    }
+
+    /// [`Offset::regular_on`] where the operation allows a fit that runs past its knot
+    /// budget at `aim` to be fitted again within `coarsest` (the pin's retry in
+    /// `certified_offset_within` / `sampled_offset_within`, #33805, `Owed::PinRetry` on the
+    /// caller's result; [`fit_floor`]): the offset keeps the aim it was fitted to
+    /// ([`Offset::aim`]). `coarsest` at or below `aim` is [`Offset::regular_on`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Offset::regular_on`].
+    pub fn regular_within(
+        base: Surface,
+        distance: Length,
+        over: Extent2d,
+        (regular, region): (Extent2d, &dyn FaceRegion),
+        (aim, coarsest, proofs): (f64, f64, Proofs),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, ProceduralError> {
         let (a, b) = (over.min(), over.max());
         let (c, e) = (regular.min(), regular.max());
         let regular = Extent2d::from_bounds(a.x.max(c.x), a.y.max(c.y), b.x.min(e.x), b.y.min(e.y))
@@ -386,7 +416,7 @@ impl Offset {
             base,
             distance,
             ([over, regular], region),
-            (aim, proofs),
+            (aim, coarsest, proofs),
             MAX_FOLD_PIECES,
             budget,
             stop,
@@ -526,7 +556,7 @@ impl Offset {
         base: Surface,
         distance: Length,
         ([over, regular], region): ([Extent2d; 2], &dyn FaceRegion),
-        (aim, proofs): (f64, Proofs),
+        (aim, coarsest, proofs): (f64, f64, Proofs),
         cap: usize,
         budget: &mut Budget,
         stop: &Stop,
@@ -572,12 +602,8 @@ impl Offset {
             within: aim,
             degrees: (3, 3),
         };
-        let fit = if proofs.defers() {
-            approximate_deferred(&source, &aimed, budget, stop)
-        } else {
-            source.fit(&aimed, budget, stop)
-        }
-        .map_err(ProceduralError::Fit)?;
+        let (fit, aim) = fit_within(&source, aimed, coarsest, proofs, budget, stop)
+            .map_err(ProceduralError::Fit)?;
         let bound = fit.bound.value();
         if !bound.is_finite() {
             // A cell with no finite enclosure is the definition's, not the fit's: named as
@@ -2223,6 +2249,81 @@ fn joints(base: &Surface, axis: ParamAxis, over: Extent1d) -> (Vec<f64>, Vec<f64
     (joints, kinks)
 }
 
+/// How closely, against the offset distance, a runaway fit is fitted at the coarsest
+/// ([`fit_floor`]): the pin's `OFFSET_FIT_RELATIVE` (`offset_executive/p1.rs`, #33805).
+pub const OFFSET_FIT_RELATIVE: f64 = 1e-4;
+
+/// The most, in body tolerances, [`fit_floor`] fits a runaway net to: the pin's
+/// `OFFSET_FIT_MOST_BODY_TOLERANCES` (#33805), well inside the check's limit on an edge's
+/// tolerance against the body's.
+pub const OFFSET_FIT_MOST_BODY_TOLERANCES: f64 = 250.0;
+
+/// The coarsest aim an operation on a body of tolerance `zone` lets an offset by `distance`
+/// asked within `aim` be fitted again at where its fit at `aim` runs away (the pin's
+/// `offset_fit_tolerance`, #33805): `aim`, but never finer than [`OFFSET_FIT_RELATIVE`] of
+/// the distance, up to [`OFFSET_FIT_MOST_BODY_TOLERANCES`] body tolerances. Only an operation
+/// that opts in passes it as the ceiling of [`Offset::regular_within`]; an explicit ask keeps
+/// its aim (the pin's `certified_offset_surface` passes its tolerance twice).
+#[must_use]
+pub fn fit_floor(aim: f64, distance: f64, zone: f64) -> f64 {
+    let floor = (OFFSET_FIT_RELATIVE * distance.abs()).min(OFFSET_FIT_MOST_BODY_TOLERANCES * zone);
+    if floor.is_finite() && floor > aim {
+        floor
+    } else {
+        aim
+    }
+}
+
+/// The net of `source` within `aimed`, and the aim it is within: under [`Proofs::Defer`] and
+/// [`Proofs::Sample`] by the pin's sampled rule ([`approximate_deferred`], the pin's
+/// `sampled_offset_within`), else certified ([`Source::fit`], `certified_offset_within`).
+/// Where `coarsest` is coarser than the aim, the fit at the aim is budgeted
+/// ([`crate::approximate_budgeted`]: eight knots a base span each way, at least 256), and one
+/// that runs past its budget (a runaway fit: an aim far finer than the surface asks for, as an
+/// imported degree-12 loft's 1.2 mm offset at a file's 1e-7 mm took 866 × 512 spans in the
+/// pin) is fitted again from the start at `coarsest` (#33805). That second fit is the pin's
+/// own, a declared retry (`Owed::PinRetry`, RD row of PF5835): a budgeted fit within its budget
+/// is the unbudgeted one, bit for bit.
+fn fit_within(
+    source: &Source<'_>,
+    aimed: SurfaceAim,
+    coarsest: f64,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Approximation<3>, f64), ApproximateError> {
+    let sampled = proofs.defers();
+    let whole = |aimed: &SurfaceAim, budget: &mut Budget| {
+        if sampled {
+            approximate_deferred(source, aimed, budget, stop)
+        } else {
+            source.fit(aimed, budget, stop)
+        }
+    };
+    if coarsest <= aimed.within {
+        return whole(&aimed, budget).map(|fit| (fit, aimed.within));
+    }
+    let first = if sampled {
+        approximate_budgeted(source, &aimed, true, budget, stop)?
+    } else {
+        source.fit_budgeted(&aimed, budget, stop)?
+    };
+    if let Some(fit) = first {
+        return Ok((fit, aimed.within));
+    }
+    // the pin's retry (`sampled_offset_within` / `certified_offset_within`): a runaway fit
+    // fitted again at the coarsest aim, Owed::PinRetry (the caller owes it where the net is
+    // a face's: `scx_offset::surface::refit_coarse`)
+    // perf: the runaway fit's work up to its budget is spent before the refit (the pin's
+    // cost too); on the 13 x 5 degree-12 loft thickened 1.2 under Sample the whole is 1.6 s
+    // against 2.3 s for the runaway fit run to its end (PF5835)
+    let coarse = SurfaceAim {
+        within: coarsest,
+        ..aimed
+    };
+    whole(&coarse, budget).map(|fit| (fit, coarsest))
+}
+
 /// The definition over the box, for [`approximate`].
 struct Source<'a> {
     def: Def<'a>,
@@ -2320,6 +2421,21 @@ impl<'a> Source<'a> {
             approximate_by_pieces(self, aim, budget, stop)
         } else {
             approximate(self, aim, budget, stop)
+        }
+    }
+
+    /// [`Source::fit`] with [`crate::approximate_budgeted`]'s knot budget: `None` for a fit
+    /// that runs past it.
+    fn fit_budgeted(
+        &self,
+        aim: &SurfaceAim,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Approximation<3>>, ApproximateError> {
+        if self.by_forms() {
+            approximate_by_pieces_budgeted(self, aim, budget, stop)
+        } else {
+            approximate_budgeted(self, aim, false, budget, stop)
         }
     }
 

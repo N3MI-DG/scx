@@ -697,6 +697,54 @@ pub fn approximate_deferred<const D: usize>(
     search(&mut Stated(source), aim, Limits::DEFAULT, budget, stop)
 }
 
+/// [`approximate`] (`deferred`: [`approximate_deferred`]) with a knot budget: `None` where
+/// the search would insert more knots in a direction than [`KNOTS_PER_FIRST_SPAN`] for each of
+/// the source's first spans there, never under [`LEAST_KNOT_BUDGET`] (a runaway fit, an aim
+/// far finer than the surface asks for: the pin's `offset_net` with `budgeted`, #33805). A
+/// fit within its budget is the unbudgeted one, bit for bit.
+///
+/// # Errors
+///
+/// As [`approximate`].
+pub fn approximate_budgeted<const D: usize>(
+    source: &impl SurfaceFn<D>,
+    aim: &SurfaceAim,
+    deferred: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Approximation<D>>, ApproximateError> {
+    let spans = Some(spans_of(source));
+    if deferred {
+        search_budgeted(
+            &mut Stated(source),
+            aim,
+            Limits::DEFAULT,
+            spans,
+            budget,
+            stop,
+        )
+    } else {
+        search_budgeted(
+            &mut Certified::new(source),
+            aim,
+            Limits::DEFAULT,
+            spans,
+            budget,
+            stop,
+        )
+    }
+}
+
+/// The spans of `source` each way, between its distinct [`SurfaceFn::breaks`] (the pin's
+/// breakpoints of the base its knot budget counts).
+fn spans_of<const D: usize>(source: &impl SurfaceFn<D>) -> [usize; 2] {
+    [ParamAxis::U, ParamAxis::V].map(|axis| {
+        let breaks = source.breaks(axis);
+        1 + breaks.windows(2).filter(|w| w.first() != w.last()).count()
+            + usize::from(!breaks.is_empty())
+    })
+}
+
 /// The certified distance of a given net from `source` at the same parameters, the net's
 /// domain the source's.
 pub(crate) struct NetBound {
@@ -740,6 +788,28 @@ pub(crate) fn approximate_by_pieces(
         &mut by_pieces::ByPieces::new(source),
         aim,
         Limits::DEFAULT,
+        budget,
+        stop,
+    )
+}
+
+/// [`approximate_by_pieces`] with [`approximate_budgeted`]'s knot budget (a piece bound is a
+/// [`SurfaceFn`]: its breaks are its spans').
+///
+/// # Errors
+///
+/// As [`approximate`].
+pub(crate) fn approximate_by_pieces_budgeted(
+    source: &impl PieceBound,
+    aim: &SurfaceAim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Approximation<3>>, ApproximateError> {
+    search_budgeted(
+        &mut by_pieces::ByPieces::new(source),
+        aim,
+        Limits::DEFAULT,
+        Some(spans_of(source)),
         budget,
         stop,
     )
@@ -1078,6 +1148,33 @@ fn search<const D: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Approximation<D>, ApproximateError> {
+    search_budgeted(source, aim, limits, None, budget, stop)?.ok_or(ApproximateError::Defect {
+        why: "a search with no knot budget runs to its end",
+    })
+}
+
+/// The most knots a budgeted search ([`approximate_budgeted`]) inserts in a direction for each
+/// of the source's spans there (between its [`SurfaceFn::breaks`]), before it gives up at its aim:
+/// the pin's `RELAX_AFTER_PER_SPAN` (`offset/construction/sheets.rs`, #33805).
+pub const KNOTS_PER_FIRST_SPAN: usize = 8;
+
+/// The least knot budget of a direction, [`KNOTS_PER_FIRST_SPAN`]'s floor: the pin's
+/// `RELAX_AFTER_MIN` (#33805).
+pub const LEAST_KNOT_BUDGET: usize = 256;
+
+/// [`search`]; with `budgeted`, the source's spans each way, `None` where the knots it has
+/// inserted in a direction (past the first fit's breaks, the ends and joints) pass that
+/// direction's budget at the start of a round: [`KNOTS_PER_FIRST_SPAN`] for each span, never
+/// under [`LEAST_KNOT_BUDGET`], as the pin's `offset_net` with `budgeted` gives up (#33805). A
+/// fit within its budget is the unbudgeted one, bit for bit.
+fn search_budgeted<const D: usize>(
+    source: &mut impl Measure<D>,
+    aim: &SurfaceAim,
+    limits: Limits,
+    budgeted: Option<[usize; 2]>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Approximation<D>>, ApproximateError> {
     let within = aim.within;
     if !(within.is_finite() && within > 0.0) {
         return Err(ApproximateError::Aim { within });
@@ -1123,8 +1220,22 @@ fn search<const D: usize>(
     };
     let mut fits = 0_usize;
     let each_past = source.splits_each_past();
+    // the knots each direction may take past its first breaks before a budgeted search gives
+    // up at the aim (the pin's `allowed`)
+    let allowed = budgeted.map(|spans| {
+        spans.map(|n| {
+            n.saturating_mul(KNOTS_PER_FIRST_SPAN)
+                .max(LEAST_KNOT_BUDGET)
+        })
+    });
+    let (first_u, first_v) = (bu.len(), bv.len());
     loop {
         stop.check()?;
+        if allowed.is_some_and(|[au, av]| {
+            bu.len().saturating_sub(first_u) > au || bv.len().saturating_sub(first_v) > av
+        }) {
+            return Ok(None);
+        }
         let ku = KnotVector::new(p, knots_of(&bu, p, &ju, &xu))?;
         let kv = KnotVector::new(q, knots_of(&bv, q, &jv, &xv))?;
         let (Some(gu), Some(gv)) = (greville(&ku), greville(&kv)) else {
@@ -1198,7 +1309,7 @@ fn search<const D: usize>(
             })
         };
         if measured.iter().all(|(_, m)| m.bound.value() <= within) {
-            return done(Ended::Within, &mut measured, budget);
+            return done(Ended::Within, &mut measured, budget).map(Some);
         }
         let at_rounding = measured.iter().any(|(_, m)| {
             m.bound.is_certified()
@@ -1206,7 +1317,7 @@ fn search<const D: usize>(
                 && m.bound.value() <= FLOOR_UNITS * m.width
         });
         if floor.is_some_and(|f| f > within) || at_rounding {
-            return done(Ended::Floor, &mut measured, budget);
+            return done(Ended::Floor, &mut measured, budget).map(Some);
         }
         // The spans' ranks, each the largest share of a cell's lead over its column (u) or row
         // (v); a cell whose lead is not positive gives its rank instead.
@@ -1261,7 +1372,7 @@ fn search<const D: usize>(
         let (nbu, nbv) = loop {
             let (Some(nbu), Some(nbv)) = (halved(&ju, &bu, &ru, cut), halved(&jv, &bv, &rv, cut))
             else {
-                return done(Ended::NoRoom, &mut measured, budget);
+                return done(Ended::NoRoom, &mut measured, budget).map(Some);
             };
             let points = |b: &[f64], p, joints: &[f64], kinks: &[f64]| {
                 knots_of(b, p, joints, kinks).len() - p - 1
@@ -1276,7 +1387,7 @@ fn search<const D: usize>(
             }
             let next = 0.5 * cut + 0.5 * top;
             if cut >= top {
-                return done(Ended::Cap, &mut measured, budget);
+                return done(Ended::Cap, &mut measured, budget).map(Some);
             }
             cut = if next > cut { next.min(top) } else { top };
         };

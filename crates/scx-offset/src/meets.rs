@@ -167,6 +167,8 @@ pub(crate) struct Ask {
     closes: Option<[bool; 2]>,
     /// The implicit offset of `base` over `over`.
     pub(crate) implicit: Surface,
+    /// The body's zone: the join lets a runaway fit be fitted again at its floor (#33805).
+    zone: f64,
 }
 
 /// The nets fitted by [`Ask::fit`], by the thread that fitted them, read by the test that a
@@ -216,7 +218,7 @@ impl Ask {
             &self.base,
             self.along,
             (self.over, Some(regular)),
-            (aim, proofs),
+            (aim, Some(self.zone), proofs),
             budget,
             stop,
         )?;
@@ -238,7 +240,7 @@ fn taken_net(
     made: &crate::surface::SurfaceOffset,
     base: &Surface,
     closes: Option<[bool; 2]>,
-    owed: Vec<Owed>,
+    mut owed: Vec<Owed>,
     (aim, proofs): (f64, Proofs),
 ) -> Meet {
     let Surface::Procedural(p) = &made.surface else {
@@ -254,8 +256,15 @@ fn taken_net(
     } else {
         o.proof().is_certified()
     };
-    if !(taken && o.bound() <= aim) {
+    // A net whose fit at `aim` ran past its knot budget was fitted again at the coarsest aim
+    // (the pin's retry, #33805, [`crate::surface::refit_coarse`]): it is held to that aim, as
+    // the pin raises the face's tolerance to the net's bound, and owes `Owed::PinRetry`.
+    let refit = crate::surface::refit_coarse(&made.surface, aim);
+    if !(taken && o.bound() <= if refit { o.aim() } else { aim }) {
         return Meet::No(NetWhy::Uncertified);
+    }
+    if refit {
+        owed.push(Owed::PinRetry);
     }
     // a torus's fitted net closes where its exact image does (proved on the fitted net's
     // own end rows, as [`meet_surface`] does)
@@ -744,6 +753,7 @@ pub(crate) fn meet_surface(
             owed,
             closes,
             implicit,
+            zone,
         }));
     }
     // The replacement makes the face's edges again: a cone is not held to its old radii.
@@ -757,7 +767,7 @@ pub(crate) fn meet_surface(
         along,
         (reach, regular),
         Apex::Remade,
-        (aim, proofs),
+        (aim, Some(zone), proofs),
         budget,
         stop,
     )?;
