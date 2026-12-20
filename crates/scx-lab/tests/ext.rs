@@ -81,3 +81,41 @@ fn box_sphere_cap_rounded_arcs_match_the_pin() {
     assert!((got - 7895.887372).abs() <= 1e-5, "{got}");
     assert_eq!(faces, 38);
 }
+
+const HOLE_RIM_OVER_ROUND: &str = include_str!("../cases/hole_rim_over_round.rhai");
+
+/// H, `hole_rim_over_round` with no second blend: the block 50 x 50 x 10 less the round of its
+/// top-left edge (radius 10, (1 - pi/4) 10^2 50) less the hole of radius 5 at x = 10: full
+/// height 10 over its half x > 10, the round's height sqrt(10^2 - u^2) over the other (u =
+/// 10 - x), which with u = 5 sin t is the integral of 50 cos^2 t sqrt(100 - 25 sin^2 t).
+#[test]
+fn hole_rim_over_round_unblended_has_its_closed_form() {
+    let (v, faces) = built(HOLE_RIM_OVER_ROUND, &[("second", text("none"))]);
+    let pi = core::f64::consts::PI;
+    let wall = simpson(
+        |t| {
+            let (s, c) = (fmath::sin(t), fmath::cos(t));
+            50.0 * c * c * (100.0 - 25.0 * s * s).sqrt()
+        },
+        0.0,
+        pi / 2.0,
+        2000,
+    );
+    let want = 25000.0 - (1.0 - pi / 4.0) * 5000.0 - (10.0 * pi * 25.0 / 2.0 + wall);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
+    assert_eq!(faces, 7);
+}
+
+/// A round's face carries the origins of the faces it joins (PF5977): the hole's rim on the
+/// round lies between the hole and the box `l` that gave the rounded edge's left face (which
+/// the round took whole), so `between(hole, l)` picks it; and the default chamfer of 8 over
+/// `between(hole, t)`, the whole rim, builds PF5366's truth 21698.958397 mm^3 (a chamfer of
+/// the top arcs alone would stop at the round's tangent line).
+#[test]
+fn a_rounds_face_keeps_the_origins_of_the_faces_it_joins() {
+    let on_round = HOLE_RIM_OVER_ROUND.replace("between(hole, t), d)", "between(hole, l), d)");
+    let (_, faces) = built(&on_round, &[("d", Value::Num(0.5))]);
+    assert_eq!(faces, 10);
+    let (v, _) = built(HOLE_RIM_OVER_ROUND, &[]);
+    assert!((v - 21698.958397).abs() <= 1e-6, "{v}");
+}
