@@ -97,3 +97,39 @@ scalar and 44.6 vectorized batch ns/point in the
 382.1 and 139.4 respectively. These were separate runs during competing
 builds on a shared VM. This reversal warrants a controlled rerun. No
 physical GPU timing, bus transfer cost or hardware crossover was measured.
+
+## Saved wing comparison
+
+`preview --graph` reads SCXF on stdin and emits WGSL on stdout. Test the
+wing example with the Python environment above and an unused output path.
+
+```sh
+cargo build --release --locked -p scx-field-eval --example query -p scx-field-gpu --example preview
+cargo run --release --locked -p scx-field-eval --example wing -- wing.scxf
+bin="${CARGO_TARGET_DIR:-target}/release/examples"
+python3 -B crates/scx-field-gpu/examples/wing.py wing.scxf "$bin/preview" "$bin/query"
+```
+
+On the llvmpipe CPU adapter above, the 315-byte SCXF v2 wing produced the
+following warm timings in microseconds. CPU single-point and batched f64
+queries agreed on all 262,145 positions. The set includes three screening
+probes, nine near-surface probes and deterministic random points across and
+beyond the wing. No sign disagreement occurred outside a 0.0002 field-unit
+ambiguity band. This threshold is specific to this fixture. The wing field
+is not a distance function and the measured errors do not bound surface error.
+
+| Points | Upload | Dispatch | Read | Total | Max field error | Ambiguous |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 124.4 | 252.6 | 136.1 | 389.6 | 9.162e-6 | 9 |
+| 65,536 | 336.9 | 646.3 | 171.4 | 1,317.8 | 2.538e-5 | 13 |
+| 262,145 | 1,085.1 | 2,134.4 | 794.6 | 3,978.4 | 2.797e-5 | 16 |
+
+`Preview.sample(packed, cancelled=callback)` polls before and after chunks
+of at most 65,536 points. A true result raises `CancelledError` without
+returning partial samples. A submitted dispatch runs to completion. The wing
+test cancels after the first chunk and checks the ordered retry against one
+large dispatch. Timings above exclude the separate cancellation test.
+
+The scalar checks also reject subnormal packed inputs, multiplication and
+division underflow from nonzero operands, and overflow hidden by a union.
+Inputs already rounded to zero before packing cannot be recovered.

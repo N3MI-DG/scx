@@ -1,5 +1,6 @@
 """Optional wgpu-py host for scx-field-gpu; no device initialization on import."""
 from array import array
+from concurrent.futures import CancelledError
 from math import isfinite
 
 import wgpu
@@ -29,21 +30,31 @@ class Preview:
             compute={"module": device.create_shader_module(code=shader),
                      "entry_point": "main"})
 
-    def sample(self, packed):
+    def sample(self, packed, *, cancelled=None):
         """Take array('f') xyzw records. Split oversized jobs in input order."""
         if packed.typecode != "f" or packed.itemsize != 4 or len(packed) % 4:
             raise ValueError("expected four f32 values per point")
-        if not all(map(isfinite, packed)):
-            raise Unsupported("non-finite position")
+
+        def poll():
+            if cancelled is not None and cancelled():
+                raise CancelledError()
+
+        poll()
         result = array("f")
-        stride = self.capacity * 4
+        stride = (min(self.capacity, 65536) if cancelled is not None else self.capacity) * 4
         for start in range(0, len(packed), stride):
+            poll()
             batch = self.batch(min(len(packed) - start, stride) // 4)
-            batch.upload(memoryview(packed)[start:start + stride])
+            chunk = memoryview(packed)[start:start + stride]
+            if any(not isfinite(x) or 0 < abs(x) < 2**-126 for x in chunk):
+                raise Unsupported("non-finite or subnormal input")
+            batch.upload(chunk)
             batch.dispatch()
-            result.extend(batch.read())
-        if not all(map(isfinite, result)):
-            raise Unsupported("non-finite preview result")
+            raw = batch.read()
+            poll()
+            if not all(map(isfinite, raw)):
+                raise Unsupported("non-finite preview result")
+            result.extend(raw)
         return result
 
     def batch(self, count):
