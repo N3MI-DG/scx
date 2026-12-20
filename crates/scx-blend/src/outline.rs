@@ -58,15 +58,17 @@
 //!
 //! **Rolled past** (row `PF5931`, beyond the pin for the user's bite, whose roll refuses it
 //! with status 1001 while it builds a bite square to the axes). An open arc rolled past its
-//! wall ([`EdgeOverflow::RollPast`], or kept where the outline decides no ball, [`decide`]) is
+//! wall ([`EdgeOverflow::RollPast`], or kept where the outline takes no ball, [`touch`]: none
+//! decided, or one whose torus would cross the axis, row `PF5959`) is
 //! the closed rim's analytic roll ([`crate::overflow`]) continued until the arc's end face
 //! cuts it: the ball tangent to the kept face and to the face rolled off (a coaxial cylinder)
 //! continued, its arc from its foot `F` on the kept face crossing the face across (a plane
 //! square to the axis) at `X`. The region `P F (arc) X Q`, `Q` the rim rolled past, is turned
 //! whole and taken from the body under the same conditions as a kept open arc's, the box
-//! read over `X` too; a round whose ball's circle crosses the axis (a spindle torus's apple
-//! band, which a turn does not make) is left to the routed path. The round is the ball's
-//! torus, recorded as the rolled blend between the two faces continued.
+//! read over `X` too. A round whose ball's circle crosses the axis (row `PF5959`, the ball's
+//! centre nearer the axis than its radius) is a spindle torus's apple band, turned as the exact
+//! revolution of its arc; a ball centred on the axis is left to the routed path. The round is
+//! the ball's torus, recorded as the rolled blend between the two faces continued.
 //!
 //! **Not taken here** (rolled past, as on main): a round of several edges, a chamfer or a law,
 //! a NURBS face or rim, an open circular edge other than above, an end vertex of more than
@@ -82,8 +84,8 @@
 use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
+use scx_brep::op::{Cx, NotHonoured, Warning, WarningKind};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, Line};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
@@ -708,6 +710,15 @@ pub(crate) fn roll_past(
     if made.is_empty() {
         return Err(refused(CreaseError::NoRound));
     }
+    // asked to keep the far edge, the round rolled past it: the pick is named (row `PF5959`)
+    if opts.edge_overflow == EdgeOverflow::KeepEdges {
+        cx.scratch.note_warning(Warning {
+            entity: Entity::Edge(e),
+            kind: WarningKind::PickNotHonoured {
+                why: NotHonoured::EdgeRolledPast,
+            },
+        });
+    }
     Ok(Some((done, changes, made, Vec::new())))
 }
 
@@ -1151,7 +1162,7 @@ fn touch(
 /// The rolled-past round of radius `r` on the open circular edge `e` (row `PF5931`, module
 /// docs: **Rolled past**): the ball on the faces' continuations, its region `P F (arc) X Q`
 /// turned whole, as an open arc's kept round's is. Under [`EdgeOverflow::KeepEdges`] only a
-/// round the outline does not decide ([`decide`]) rolls past. `None` where it is not one.
+/// round the outline does not take ([`touch`]) rolls past. `None` where it is not one.
 ///
 /// # Errors
 ///
@@ -1191,7 +1202,12 @@ fn rolled(
         return Ok(None);
     };
     let [r0, r1] = &rims;
-    if law == EdgeOverflow::KeepEdges && decide(lines, c2, r, [r0, r1], tol).is_some() {
+    // under KeepEdges, a round the outline takes ([`touch`], the pin's `fillet_outline`
+    // whole: its decided ball, clear of the axis, ...) is kept, not rolled past; every other
+    // rolls past, as the pin's does once its outline gives the round up (row `PF5959`: a
+    // decided ball whose torus would cross the axis rolls past)
+    // perf: the outline's reading is taken a second time here (the keep route read it first)
+    if law == EdgeOverflow::KeepEdges && touch(body, e, r, budget, stop)?.is_some() {
         return Ok(None);
     }
     let Some((pe, [s0, s1], _)) = sides_at(lines, c2, r, [r0, r1], tol) else {
@@ -1266,8 +1282,10 @@ fn rolled(
     if !((x - q).dot(sk.along) > tol && x.x > tol) {
         return Ok(None);
     }
-    // the round a ring or horn torus (a spindle's apple band is not turned here)
-    if !(c2.x - r >= -tol) {
+    // the round a ring, horn or spindle torus (row `PF5959`: a spindle's apple band, the
+    // ball's centre circle nearer the axis than the ball: the arc from F, above C, runs away
+    // from the axis, so stays off it); a centre on the axis (a sphere) is not turned here
+    if !(c2.x > tol) {
         return Ok(None);
     }
     if !open_arc_clear(
