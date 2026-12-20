@@ -66,8 +66,8 @@
 //! The cost is the tangency proofs of the edges between a moved and an unmoved face when one
 //! of the two is curved (none for planes alone), plus the replacement's own work, which
 //! carry lowers. When all the parallel ends of a straight extrusion turn
-//! together, `ends` carries the body along its rulings for one unit
-//! per vertex, edge and face.
+//! together, `ends` uses the same scale as replacement: one section
+//! and one vertex hit per end rim edge.
 
 mod ends;
 
@@ -434,7 +434,7 @@ fn moved_as_given(
         let plan = ends::plan(body, &with, cx);
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
         if let Some(plan) = plan {
-            return plan.apply(body, cx, &mut budget);
+            return plan.apply(body, cx);
         }
     }
     // A rigid motion carries the edges and vertices between the faces it moves (LO3s).

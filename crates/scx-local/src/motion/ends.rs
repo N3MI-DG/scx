@@ -17,7 +17,6 @@ use super::{Affine, Brep, Cx, Done, FaceId, Moved, Point3, Report, Surface, Vec3
 use super::{LocalDefect, LocalError, MoveRefusal, MoveUnsupported, absent};
 use scx_brep::EdgeShape;
 use scx_curve::Curve;
-use scx_num::budget::Budget;
 use std::collections::BTreeMap;
 
 // Angular round-off after rigid placement.
@@ -27,6 +26,7 @@ const ROUND_OFF: f64 = 64. * f64::EPSILON;
 pub(super) struct Turn<'a> {
     aff: Affine,
     planes: BTreeMap<FaceId, &'a Surface>,
+    rim_edges: u64,
 }
 
 /// The common motion along the walls. Leave nearly tangent sections to
@@ -133,6 +133,7 @@ pub(super) fn plan<'a>(
             return None;
         }
     }
+    let mut rim_edges = 0;
     for e in body.edges() {
         cx.stop.check().ok()?;
         if e.fins().len() != 2 || e.accuracy().is_some() {
@@ -171,27 +172,32 @@ pub(super) fn plan<'a>(
                     return None;
                 }
             }
-            1 => {}
+            1 => rim_edges += 1,
             _ => return None,
         }
     }
-    Some(Turn { aff, planes })
+    Some(Turn {
+        aff,
+        planes,
+        rim_edges,
+    })
 }
 
 impl Turn<'_> {
     /// The geometry has already selected this construction. A stopped
     /// operation, a failed curve map or a failed loop is final.
-    pub(super) fn apply(
-        self,
-        body: &Brep,
-        cx: &Cx<'_>,
-        budget: &mut Budget,
-    ) -> Result<Done<Moved>, LocalError> {
-        let Self { aff, planes } = self;
-        let cost =
-            body.vertices().len() as u64 + body.edges().len() as u64 + body.faces().len() as u64;
-        budget
-            .charge(cost)
+    pub(super) fn apply(self, body: &Brep, cx: &Cx<'_>) -> Result<Done<Moved>, LocalError> {
+        let Self {
+            aff,
+            planes,
+            rim_edges,
+        } = self;
+        // Ordinary replacement starts its own budget after the tangency
+        // tests. It meets each rim edge and places its starting vertex.
+        // Shared rulings (including seams) are already known.
+        let work = 2 * rim_edges;
+        cx.budget()
+            .charge(work)
             .map_err(|_| MoveUnsupported::CarryExhausted)?;
         let mut d = body.edit();
         for v in body.vertices() {
@@ -233,11 +239,16 @@ impl Turn<'_> {
             })
             .ok_or_else(|| absent(f.id().into()))?;
         }
-        let (out, changes) = d
-            .finish_sides_carried(cx.doc, &[body])
-            .map_err(|u| LocalDefect::Finish(u.cause))?;
+        // A positive determinant preserves orientation. It cannot
+        // establish the side of a shell whose builder deferred that check.
+        let finished = if body.sides_hold() {
+            d.finish_sides_carried(cx.doc, &[body])
+        } else {
+            d.finish(cx.doc)
+        };
+        let (out, changes) = finished.map_err(|u| LocalDefect::Finish(u.cause))?;
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
-        Ok(Done::new(out, changes, Report::empty(budget.used())))
+        Ok(Done::new(out, changes, Report::empty(work)))
     }
 }
 
