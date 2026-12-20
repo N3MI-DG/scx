@@ -914,7 +914,11 @@ impl App {
         self.server_box(ui);
         let mut choose = None;
         egui::ComboBox::from_label("case")
-            .selected_text(self.list.get(self.case).map_or("", |c| &*c.0))
+            .selected_text(if self.missing.is_some() {
+                "(not available)"
+            } else {
+                self.list.get(self.case).map_or("", |c| &*c.0)
+            })
             .show_ui(ui, |ui| {
                 for (i, (name, _)) in self.list.iter().enumerate() {
                     if ui.selectable_label(i == self.case, &**name).clicked() {
