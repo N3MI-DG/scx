@@ -6,7 +6,10 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-use scx_num::budget::{Budget, Stop};
+use scx_num::{
+    budget::{Budget, Stop},
+    vector3d::Point3,
+};
 mod work;
 pub use work::{BatchError, SampleWork, charge};
 mod builder;
@@ -64,6 +67,21 @@ pub struct Aabb {
 }
 
 impl Aabb {
+    /// Construct a closed query box from ordered kernel corners in millimetres.
+    pub fn from_points(min: Point3, max: Point3) -> Result<Self, Error> {
+        let bounds = Self {
+            min: min.to_array(),
+            max: max.to_array(),
+        };
+        bounds.validate()?;
+        Ok(bounds)
+    }
+    /// Return the lower and upper corners as SCX points.
+    #[must_use]
+    pub fn corners(self) -> [Point3; 2] {
+        [self.min, self.max].map(Point3::from)
+    }
+
     /// Require finite, ordered endpoints on every axis.
     pub fn validate(&self) -> Result<(), Error> {
         check(
@@ -304,6 +322,14 @@ mod tests {
             Graph::from_bytes(b"SCXF\x01\xff\xff\xff\xff"),
             Err(Error::Limit)
         );
+        Ok(())
+    }
+    #[test]
+    fn ordered_kernel_corners() -> Result<(), Error> {
+        let a = Point3::new(0., -1., 0.);
+        let b = Point3::new(1., 2., 0.);
+        assert_eq!(Aabb::from_points(a, b)?.corners(), [a, b]);
+        assert_eq!(Aabb::from_points(b, a), Err(Error::Invalid));
         Ok(())
     }
     #[test]

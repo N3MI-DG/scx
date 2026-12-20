@@ -98,3 +98,12 @@ least equal to the requested gap. The demo checks that this implication
 survives reopening. See [the proof assumptions](../scx-field-eval/proofs/README.md).
 An empty part can also satisfy it. Establish material, frame, correct
 registration, import accuracy and geometric tolerances separately.
+
+### Kernel query types
+
+`BrepSolid::closest` and `closest_with` take a kernel `Point3`. The witness
+retains its source entity, a `Point3` and a `Length`. Inspect `exact` before
+using its distance as a numerical minimum. An upper estimate alone cannot
+establish clearance. For a signed result use `distance_at`, which can return
+`Answer::Undecided`. Box callers can use `Aabb::from_points` and `corners`.
+The prototype field arrays remain available for packed evaluation.
