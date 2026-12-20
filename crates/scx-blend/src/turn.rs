@@ -628,6 +628,32 @@ fn row_crossing(on: &Curve2, v: f64, d: &Extent2d, tx: f64, dom: Extent1d) -> Op
     (on_edge || off(near) <= EFF_ZERO * rows.length()).then_some(near)
 }
 
+/// A branch's end on the shared rails ([`traced_mitre`]): where the branch (its curve, its
+/// pcurve `on_a` on A, from `tx` over `dom`) reaches A's shared row `row` of box `d`
+/// ([`row_crossing`]), and that point's feet on the two shared rails, `(tc, ta, tb)`; `None`
+/// where the row is not reached or the point stands past `reach` from either rail in 3D (a
+/// row reached in parameter alone, by rounding, is not a crossing; row `PF5935`).
+///
+/// # Errors
+///
+/// [`rail_foot`]'s.
+fn crossing_on_rails(
+    (curve, on_a, tx, dom): (&Curve, &Curve2, f64, Extent1d),
+    (row, d): (f64, &Extent2d),
+    rails: [&FaceRail; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64, f64)>, CornerError> {
+    let Some(tc) = row_crossing(on_a, row, d, tx, dom) else {
+        return Ok(None);
+    };
+    let c = curve.point(tc);
+    let (ta, da) = rail_foot(rails[0], c, budget, stop)?;
+    let (tb, db) = rail_foot(rails[1], c, budget, stop)?;
+    Ok((da <= reach && db <= reach).then_some((tc, ta, tb)))
+}
+
 /// Box `d` widened along `u` past its end `k` alone, by [`beyond`]'s share `k8 / 8` of its
 /// `u` span: a net side turn's mitre lies past the large round's run end at the corner (the
 /// pin meets the rounds' whole surfaces, `calc_nx2_vert_fillet_x_fillet`), never past its
@@ -2153,15 +2179,18 @@ fn traced_mitre(
         // the crossing of the shared rails: where the branch reaches A's shared row, toward
         // whichever end lies past it
         let [on_a, _] = &branch.pcurves;
-        let Some(tc) = row_crossing(on_a, n.row_a, &n.d[0], tx, dom) else {
+        let Some((tc, ta, tb)) = crossing_on_rails(
+            (&curve, on_a, tx, dom),
+            (n.row_a, &n.d[0]),
+            [n.rails[0][0], n.rails[1][0]],
+            reach,
+            budget,
+            stop,
+        )?
+        else {
             continue;
         };
         let c = curve.point(tc);
-        let (ta, da) = rail_foot(n.rails[0][0], c, budget, stop)?;
-        let (tb, db) = rail_foot(n.rails[1][0], c, budget, stop)?;
-        if !(da <= reach && db <= reach) {
-            continue;
-        }
         let Some(mut over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0)
         else {
             continue;
@@ -6546,9 +6575,54 @@ mod nearest_meeting_tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Plane, Surface};
 
-    use super::{crossing, first_meeting, kept_branch, nearest_meeting};
+    use super::{crossing, crossing_on_rails, first_meeting, kept_branch, nearest_meeting};
     use crate::FaceRail;
     use crate::corner::CornerError;
+
+    #[test]
+    fn a_branch_end_on_the_row_by_rounding_must_also_meet_both_rails() {
+        // the branch along x from (0, 0, 0) to (1, 0, 0), its pcurve on A from v 0.3 to a
+        // hair short of the row v = 0.7 (in parameter, the row by rounding, row PF5935)
+        let line = |o: [f64; 3], d: [f64; 3]| {
+            Curve::Line(
+                Line::new(Point3::new(o[0], o[1], o[2]), Vec3::new(d[0], d[1], d[2])).unwrap(),
+            )
+        };
+        let branch = line([0.0; 3], [1.0, 0.0, 0.0]);
+        let on_a =
+            Curve2::Line(Line2::new(Point2::new(1.0, 0.3), Vec2::new(1.0, 0.4 - 2.3e-15)).unwrap());
+        let dom = Extent1d::new(0.0, 1.0).unwrap();
+        let d = Extent2d::from_intervals(
+            Extent1d::new(0.0, 4.0).unwrap(),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        );
+        let over = Extent1d::new(-1.0, 1.0).unwrap();
+        // both rails through the end (1, 0, 0): the crossing
+        let a = face_rail(line([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), over);
+        let b = face_rail(line([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), over);
+        let got = crossing_on_rails(
+            (&branch, &on_a, 0.0, dom),
+            (0.7, &d),
+            [&a, &b],
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(got.map(|g| g.0), Some(1.0));
+        // the second rail 0.01 off the end in space: the row qualifies, the end is refused
+        let b = face_rail(line([1.0, 0.01, 0.0], [0.0, 0.0, 1.0]), over);
+        let got = crossing_on_rails(
+            (&branch, &on_a, 0.0, dom),
+            (0.7, &d),
+            [&a, &b],
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(got, None);
+    }
 
     /// A rail on face 0 along `curve` over `over` (its pcurves stand in; unread here).
     fn face_rail(curve: Curve, over: Extent1d) -> FaceRail {

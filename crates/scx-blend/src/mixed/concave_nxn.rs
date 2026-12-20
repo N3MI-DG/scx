@@ -1647,7 +1647,7 @@ fn weights_c1(c: &Crv) -> Result<Crv, MixedStep> {
     let r = algebra::times(&s, c)?;
     // the residual: every break's weight derivative continuous to 1e-9 of its scale
     for (_, rho, scale) in weight_jumps(&r)? {
-        if rho.is_nan() || rho.abs() > 1e-9 * scale {
+        if !(rho.is_finite() && scale.is_finite()) || rho.abs() > 1e-9 * scale {
             return Err(MixedStep::Table);
         }
     }

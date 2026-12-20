@@ -2,7 +2,7 @@ points 1
 pin 040be9a512
 
 point curves
-  note The curved edges rounded 0.5: the same body on both (scx refused blend_mitre before row PF5935: a mitre rib ending 2.3e-15 short of the shared row on one of the mirror-image corners).
+  note The curved edges rounded 0.5: measures match, 15 faces versus 16 (scx refused blend_mitre before row PF5935: a mitre rib ending 2.3e-15 short of the shared row on one of the mirror-image corners).
   row PF5935
   mode sample
   param edges curves
@@ -14,7 +14,7 @@ point curves
 
 point corner_1
   note The corner of three rounds, r 1: both build valid bodies (the crease fixed, row PF5935), but scx's is 1.2 mm3 (1.6e-4) above the pin's: scx's corner fill cuts the upright round at constant height, the pin's follows the rolling ball (7545.051 integrated; edges 0.59 apart).
-  row PF5935
+  row PF6158
   mode sample
   param edges corner
   param half 16.0
@@ -25,7 +25,7 @@ point corner_1
   scx {"area":3784.1697054962065,"edges":63,"faces":27,"outcome":"warned","rank":3,"vertices":36,"volume":7546.250212322601}
 
 point corner_half
-  note The corner, r 0.5: the same body on both (scx's crease fixed, row PF5935).
+  note The corner, r 0.5: measures match, corner setback differs (PF6158); scx's crease fixed (row PF5935).
   row PF5935
   mode sample
   param edges corner
