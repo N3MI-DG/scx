@@ -53,9 +53,11 @@
 //!   (the least `|d|` among the run's piece ends and middles). The surfaces part there by no
 //!   more than the tolerance. Contact: `Tangent`.
 //! - **A run that reaches an end of the window** is a crossing only when `d` at that end is
-//!   clearly (past `w`) on the side opposite the run's other neighbour; otherwise it is
-//!   tangent. This is the #18166 case: a G2 round meets a cylinder along its boundary
-//!   ruling, inside the tolerance over a strip beside it. The answer is that ruling (the
+//!   clearly (past `w`) on the side opposite the run's other neighbour; otherwise it is one
+//!   ruling at its deepest point, a crossing (`Transversal`) where the normals there stand
+//!   past the tangent angle (row `PF5879`: a meet on the window's end ruling, square to the
+//!   other surface), else tangent. This is the #18166 case: a G2 round meets a cylinder
+//!   along its boundary ruling, inside the tolerance over a strip beside it. The answer is that ruling (the
 //!   face's edge), once. The pin marched the strip and dropped the copies afterwards
 //!   (`topology_intersector::duplicate_edge_run`, `curved_strip`); here they are never made.
 //! - **A run of clear pieces within the tolerance that touches no band** (a miss between
@@ -245,9 +247,10 @@ impl Swept {
         }
     }
 
-    /// The surface's normal direction along the ruling at `p` (`S_u x S_v`, unnormalised).
-    fn normal(&self, p: f64) -> Option<Vec3> {
-        let [_, d] = self.profile.derivs::<2>(p, Approach::Above).ok()?;
+    /// The surface's normal direction along the ruling at `p` (`S_u x S_v`, unnormalised),
+    /// the profile's derivative read from `side` (at a knot the two sides differ).
+    fn normal(&self, p: f64, side: Approach) -> Option<Vec3> {
+        let [_, d] = self.profile.derivs::<2>(p, side).ok()?;
         let (g, s) = (vc(d), if self.rising { self.e } else { -self.e });
         Some(match self.sweep {
             ParamAxis::U => s.cross(g),
@@ -427,8 +430,12 @@ pub(super) fn revolution(
     };
     // The meridian is the net's iso line at the start of its turn's knots.
     let start = n.knot_vector(nr.turn).domain().min();
-    let normal = |p: f64| -> Option<Vec3> {
-        Some(Vec3::from(ns.normal(uv(start, p), [Approach::Above; 2])?))
+    let normal = |p: f64, side: Approach| -> Option<Vec3> {
+        let sides = match nr.turn {
+            ParamAxis::U => [Approach::Above, side],
+            ParamAxis::V => [side, Approach::Above],
+        };
+        Some(Vec3::from(ns.normal(uv(start, p), sides)?))
     };
     let rulings = find(&nr.meridian, Vec3::ZERO, &normal, other, [p0, p1], w, tol)?;
     let axes = Axes::new(c.frame(), Sense::Forward);
@@ -490,7 +497,7 @@ pub(super) fn revolution(
         // Along `n_a x n_b`: the turn region has no normal, so the clip keeps the circle's
         // own sense, set here from the normals at the meridian's point.
         let back = contact == Contact::Transversal && {
-            let (nn, no) = (normal(p)?, other.normal(m)?);
+            let (nn, no) = (normal(p, read_side(p, [p0, p1]))?, other.normal(m)?);
             let cross = if nurbs_first {
                 nn.cross(no)
             } else {
@@ -575,7 +582,7 @@ fn meet(
     let rulings = find(
         &sw.profile,
         shift,
-        &|p| sw.normal(p),
+        &|p, side| sw.normal(p, side),
         other,
         [p0, p1],
         w,
@@ -623,7 +630,7 @@ fn meet(
                 continue;
             }
             let back = contact == Contact::Transversal && {
-                let (nn, no) = (sw.normal(p)?, other.normal(at)?);
+                let (nn, no) = (sw.normal(p, read_side(p, [p0, p1]))?, other.normal(at)?);
                 let cross = if nurbs_first {
                     nn.cross(no)
                 } else {
@@ -646,6 +653,17 @@ fn meet(
     Some(Intersection::pieces(curves, points))
 }
 
+/// The side a derivative of the profile is read from at `p` in the window `[p0, p1]`: from
+/// below at the window's high end, from above anywhere else (at its low end, inside it).
+/// Classification and the crossing's orientation read it alike.
+fn read_side(p: f64, [_, p1]: [f64; 2]) -> Approach {
+    if p >= p1 {
+        Approach::Below
+    } else {
+        Approach::Above
+    }
+}
+
 /// The profile parameters and contacts of the rulings where `curve`, moved by `shift` and
 /// over `[p0, p1]`, meets `other` (module docs), every bound widened by `w`; `normal` is the
 /// NURBS surface's normal direction along the ruling at a profile parameter. `None` where
@@ -653,7 +671,7 @@ fn meet(
 fn find(
     curve: &NurbsCurve<3>,
     shift: Vec3,
-    normal: &dyn Fn(f64) -> Option<Vec3>,
+    normal: &dyn Fn(f64, Approach) -> Option<Vec3>,
     other: Other<'_>,
     [p0, p1]: [f64; 2],
     w: f64,
@@ -702,16 +720,18 @@ fn find(
         }
         other.power(&v, m)
     };
+    // Whether the normals at `p` stand within the tangent angle, the profile's read from
+    // inside the window ([`read_side`]: at its high end from below, so a knot there does not
+    // lend the span past the window its derivative). A missing normal, or one whose angle
+    // is not a number (a zero derivative), leaves the contact unresolved (`None`).
+    let tangent_at = |p: f64| -> Option<bool> {
+        let (nn, no) = (normal(p, read_side(p, [p0, p1]))?, other.normal(g(p)?)?);
+        let sine = nn.cross(no).length() / (nn.length() * no.length());
+        sine.is_finite().then_some(sine <= TANGENT_SINE)
+    };
     let crossing = |a: f64, b: f64| -> Option<(f64, Contact)> {
         let p = root(&f, a, b)?;
-        let (nn, no) = (normal(p)?, other.normal(g(p)?)?);
-        let sine = nn.cross(no).length() / (nn.length() * no.length());
-        // (a NaN is no tangent)
-        let tangent = matches!(
-            sine.partial_cmp(&TANGENT_SINE),
-            Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
-        );
-        if !tangent {
+        if !tangent_at(p)? {
             return Some((p, Contact::Transversal));
         }
         for m in PLACING {
@@ -737,7 +757,7 @@ fn find(
     };
     let pieces = cut(curve, p0, p1, &classify)?;
     let pieces = settle(pieces, (p1 - p0) * MIN_SPLIT, &classify)?;
-    rulings(&pieces, [p0, p1], &f, w, &crossing)
+    rulings(&pieces, [p0, p1], &f, w, &crossing, &tangent_at)
 }
 
 /// The window `[p0, p1]` cut at the profile's knots and halved until `classify` decides
@@ -861,6 +881,7 @@ fn rulings(
     f: &dyn Fn(f64) -> Option<f64>,
     w: f64,
     crossing_at: &dyn Fn(f64, f64) -> Option<(f64, Contact)>,
+    tangent_at: &dyn Fn(f64) -> Option<bool>,
 ) -> Option<Vec<(f64, Contact)>> {
     let side = |i: Option<usize>| match i.and_then(|i| pieces.get(i)) {
         Some((_, Class::Clear { positive, .. })) => Some(*positive),
@@ -900,15 +921,30 @@ fn rulings(
         let b = pieces.get(i - 1)?.0[1];
         let (left, right) = (side(start.checked_sub(1)), side(Some(i)));
         let clearly = |v: f64| f(v).filter(|d| d.abs() > w).map(|d| d > 0.0);
-        let crossing = match (left, right) {
-            (Some(l), Some(r)) => (l != r).then_some((a, b)),
-            (Some(l), None) if b == p1 => (clearly(b) == Some(!l)).then_some((a, b)),
-            (None, Some(r)) if a == p0 => (clearly(a) == Some(!r)).then_some((a, b)),
+        let (crossing, at_end) = match (left, right) {
+            (Some(l), Some(r)) => ((l != r).then_some((a, b)), false),
+            (Some(l), None) if b == p1 => ((clearly(b) == Some(!l)).then_some((a, b)), true),
+            (None, Some(r)) if a == p0 => ((clearly(a) == Some(!r)).then_some((a, b)), true),
             _ => return None,
         };
-        out.push(match crossing {
-            Some((a, b)) => crossing_at(a, b)?,
-            None => (deepest(pieces.get(start..i)?, f)?, Contact::Tangent),
+        out.push(if let Some((a, b)) = crossing {
+            crossing_at(a, b)?
+        } else {
+            // The run lies within the band (`|d| <= w` over every piece of it), so each of its
+            // points is a contact within the tolerance; the ruling is placed at the least
+            // `|d|` among the run's samples (`deepest`: the nearest sampled, not a proved
+            // minimum, which the band makes enough), which need not be where `d` changes sign
+            // (a touch has none).
+            let q = deepest(pieces.get(start..i)?, f)?;
+            // A run at the window's end the surfaces cross at with their normals apart (past
+            // the tangent angle, read from inside the window) is a crossing there, on the end
+            // (row `PF5879`: an offset cubic starting square to the floor's offset, met at its
+            // first ruling); one whose normals stand within it is the tangent ruling (#18166).
+            if at_end && !tangent_at(q)? {
+                (q, Contact::Transversal)
+            } else {
+                (q, Contact::Tangent)
+            }
         });
     }
     Some(out)

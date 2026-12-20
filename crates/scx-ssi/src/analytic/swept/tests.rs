@@ -210,6 +210,46 @@ fn a_plane_along_the_sweep_meets_the_profile_along_a_ruling() {
     );
 }
 
+/// Row `PF5879`: a plane `x = -2` along the sweep through the first ruling of the straight
+/// profile along `x` (from `(-2, 0.5)`), square to it there: the profile ends on the plane, so
+/// the run of band pieces reaches the window's end and `d` there is not clearly past the
+/// plane, but the normals stand apart, so it is a crossing on that end ruling, not a tangency.
+/// A plane `y = 0.5` holding the profile (normals parallel) is left to the coincidence route.
+#[test]
+fn a_plane_through_the_profiles_end_square_to_it_crosses_it_there() {
+    let n = swept(
+        &[
+            [-2.0, 0.5, 0.0],
+            [-2.0 / 3.0, 0.5, 0.0],
+            [2.0 / 3.0, 0.5, 0.0],
+            [2.0, 0.5, 0.0],
+        ],
+        None,
+    );
+    let p = Plane::new(Frame::new(Point3::new(-2.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap());
+    let pe = rect(-10.0, -10.0, 10.0, 10.0);
+    let x = plane(
+        &n,
+        &rect(0.0, 0.0, 1.0, 1.0),
+        &p,
+        &pe,
+        TOL,
+        RES,
+        Order::PlaneSecond,
+    )
+    .unwrap();
+    let got = curves(x);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let one = got.first().unwrap();
+    assert_eq!(one.contact, Contact::Transversal);
+    let ([x, y], len) = ruling(one);
+    assert!(
+        (x + 2.0).abs() < 1e-12 && (y - 0.5).abs() < 1e-12,
+        "{x} {y}"
+    );
+    assert!((len - 5.0).abs() < 1e-12, "{len}");
+}
+
 /// Rows that are not translates of the first (the last row turned): no extrusion, the pair
 /// falls through.
 #[test]
@@ -397,5 +437,59 @@ fn a_revolution_nets_parallels_are_cut_to_both_extents() {
             true
         )
         .is_none()
+    );
+}
+
+/// The quadratic profile of two spans `points` (`v` knots 0, 0, 0, 1, 1, 2, 2, 2: a corner at
+/// `v = 1`) swept along `z` over `[0, 5]` as [`swept`], met by the plane `x = 0` over the
+/// window `v` in `[0, 1]` (row `PF5879`): the window ends at the corner, where the profile's
+/// first span meets the plane at `(0, 1)`. One ruling there, all 5 long, of `contact`: the
+/// derivative is read from inside the window, not from the span past the corner.
+fn square_end(points: &[[f64; 2]; 5], contact: Contact) {
+    let mut net = Vec::new();
+    for i in 0..4 {
+        let z = 5.0 * f64::from(i) / 3.0;
+        net.extend(points.iter().map(|p| [p[0], p[1], z]));
+    }
+    let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(4, 5, net).unwrap(), None).unwrap();
+    let p = Plane::new(Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap());
+    let x = plane(
+        &n,
+        &rect(0.0, 0.0, 1.0, 1.0),
+        &p,
+        &rect(-10.0, -10.0, 10.0, 10.0),
+        TOL,
+        RES,
+        Order::PlaneSecond,
+    )
+    .unwrap();
+    let got = curves(x);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let one = got.first().unwrap();
+    assert_eq!(one.contact, contact);
+    let ([x, y], len) = ruling(one);
+    assert!(x.abs() < 1e-9 && (y - 1.0).abs() < 1e-9, "{x} {y}");
+    assert!((len - 5.0).abs() < 1e-12, "{len}");
+}
+
+/// The window's span `x = (1 - v)^2` touches the plane at its end; past the corner the profile
+/// runs square to the plane, which a derivative read from above would take for a crossing.
+#[test]
+fn a_profile_touching_a_plane_at_a_corner_ending_the_window_is_tangent_there() {
+    square_end(
+        &[[1.0, 0.0], [0.0, 0.5], [0.0, 1.0], [0.5, 1.0], [1.0, 1.0]],
+        Contact::Tangent,
+    );
+}
+
+/// The window's span `x = 1 - v` crosses the plane at its end; past the corner the profile runs
+/// along the plane, which a derivative read from above would take for a tangency.
+#[test]
+fn a_profile_crossing_a_plane_at_a_corner_ending_the_window_crosses_it_there() {
+    square_end(
+        &[[1.0, 0.0], [0.5, 0.5], [0.0, 1.0], [0.0, 1.5], [1.0, 2.0]],
+        Contact::Transversal,
     );
 }
