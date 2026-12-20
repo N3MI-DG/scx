@@ -46,3 +46,19 @@ Contention makes these indicative timings unsuitable as regression gates.
 | --- | --- | --- | --- | --- | --- |
 | 0.36 | 1068 | 1353 | 0.010515 | 0.152742 | 1.84–10.22 |
 | 0.18 | 4284 | 5641 | 0.002988 | 0.078394 | 34.97–47.58 |
+
+## Two-way coverage
+
+Use `mesh_with_bounds` for a fresh extraction with both directed bounds.
+It requires a stable exact signed-distance definition, conservative intervals,
+and IEEE binary64 with gradual underflow. The field-to-mesh direction covers
+only the input domain. Every zero inside it must belong to a leaf that escaped
+interval pruning. Unresolved cells cause failure. Each remaining leaf has a
+vertex checked to lie inside its box and the manifold audit requires triangles
+incident on every vertex. The largest outward-rounded leaf diagonal therefore
+bounds the distance to a triangle for all such zeros, even hidden ones in a
+mixed cell. The opposite direction uses whole-triangle interval enclosures
+against the full field. Take the maximum as a Hausdorff upper bound only when
+the entire surface is known to lie in the domain. Neither direction proves
+topological equivalence. The bounds apply at extraction time. Calling
+`BoundedMesh::into_mesh` discards the evidence before allowing edits.
