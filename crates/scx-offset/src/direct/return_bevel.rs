@@ -189,6 +189,7 @@ pub(super) fn restore(
     p: Point3,
     n: Vec3,
     d: f64,
+    request: super::Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let Some(a) = plan(b, id, p, n, d) else {
@@ -215,6 +216,7 @@ pub(super) fn restore(
     };
     let patch = combine(&prism.body, &sphere.body, scx_boolean::BooleanOp::Subtract)?;
     let mut made: Done<Moved> = combine(b, &patch.body, scx_boolean::BooleanOp::Union)?.kind();
+    made.report = patch.report.kind().then(made.report);
     if !a.closes {
         for (g, src) in &mut made.changes.faces.created {
             if src.iter().any(|o| matches!(o, Origin::Operand(..)))
@@ -237,6 +239,7 @@ pub(super) fn restore(
     if made.body.face(id).is_some() {
         return Err(invalid());
     }
+    made = super::support_chart(made, id, request, cx)?;
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     Ok(Some(made))
 }

@@ -281,6 +281,67 @@ fn own(mut made: Done<Moved>) -> Done<Moved> {
     made
 }
 
+// A tool's cap describes the material, but its chart is incidental.
+// For an explicit support, put the surviving pieces back in that
+// chart. Reversing the natural normal also exchanges the shells and
+// reverses every loop, so the material stays on the same side.
+fn support_chart(
+    made: Done<Moved>,
+    id: FaceId,
+    request: Request<'_>,
+    cx: &Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    let Request::Supports([(_, target @ Surface::Plane(plane))]) = request else {
+        return Ok(made);
+    };
+    let kept = made.changes.faces.kept(id);
+    if kept.is_empty() {
+        return Ok(made);
+    }
+    let invalid = || topology(&[id]);
+    let mut draft = made.body.edit();
+    for piece in kept {
+        if cx.stop.is_set() {
+            return Err(OffsetError::Stopped);
+        }
+        let Surface::Plane(old) = made.body.face(piece).ok_or_else(invalid)?.surface() else {
+            return Err(invalid());
+        };
+        let flip = old.frame().z().as_vec().dot(plane.frame().z().as_vec()) < 0.;
+        draft
+            .edit_face(piece, |f| {
+                f.surface = target.clone();
+                f.made_over = None;
+                if flip {
+                    f.sides.swap(0, 1);
+                    for ring in &mut f.loops {
+                        ring.uses.reverse();
+                        for u in &mut ring.uses {
+                            u.sense = u.sense.reversed();
+                        }
+                    }
+                }
+            })
+            .ok_or_else(invalid)?;
+        draft.write_pcurves(piece, cx.doc).map_err(|_| invalid())?;
+    }
+    let (body, changes) = draft.finish(cx.doc).map_err(|_| invalid())?;
+    Ok(made.then(Done::new(body, changes, scx_brep::op::Report::empty(0))))
+}
+
+// Even a small angle can move a distant plane origin by many
+// zones. Compare the candidate translation over the stock before
+// using it to decide which topology event the request reaches.
+fn parallel_target(b: &Brep, source: &Surface, target: &Surface, shift: Vec3) -> bool {
+    let Ok((moved, _)) = source.transformed(&Affine::translation(shift)) else {
+        return false;
+    };
+    b.bounding_box().is_some_and(|bx| {
+        scx_surface::same_surface(&moved, target, &bx, b.resolution())
+            && scx_surface::same_surface(target, &moved, &bx, b.resolution())
+    })
+}
+
 fn topology(faces: &[FaceId]) -> OffsetError {
     OffsetError::Unsupported(crate::OffsetUnsupported::TopologyChanges {
         faces: faces.to_vec(),

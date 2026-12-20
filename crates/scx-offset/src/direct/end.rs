@@ -188,7 +188,12 @@ pub(super) fn recess(
         _ => return Ok(None),
     };
     if d.is_finite() && d > b.resolution().zone().mm() {
-        return super::return_bevel::restore(b, id, p, n, d, cx);
+        if let Some(target) = moved
+            && !super::parallel_target(b, face.surface(), target, n * d)
+        {
+            return Ok(None);
+        }
+        return super::return_bevel::restore(b, id, p, n, d, request, cx);
     }
     if !d.is_finite() || d >= -b.resolution().zone().mm() || crosses(b, face, p, n, d).is_none() {
         return Ok(None);

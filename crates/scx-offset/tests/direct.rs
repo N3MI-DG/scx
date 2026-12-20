@@ -912,6 +912,34 @@ fn an_inward_bevel_opens_round_recesses_on_its_neighbours() {
         // Offset again after accepting the cut. The spherical rim
         // changes ends, leaves the bevel, then meets it again.
         if pieces == 1 {
+            let into = direct::move_faces(&stock, &[id], motion, cx).unwrap();
+            let next = into.changes.faces.kept(id)[0];
+            let Surface::Plane(old) = stock.face(id).unwrap().surface() else {
+                panic!()
+            };
+            let f = old.frame();
+            for sign in [1., -1.] {
+                let turned = Frame::new(
+                    f.origin() + f.x().as_vec() * 2.,
+                    f.z().as_vec() * sign,
+                    f.y().as_vec(),
+                )
+                .unwrap();
+                let target = Surface::Plane(scx_surface::Plane::new(turned));
+                let before = cx.scratch.charged();
+                let out = direct::replace_faces(&into.body, &[(next, target.clone())], cx).unwrap();
+                let spent = cx.scratch.charged() - before;
+                assert!(out.report.work > 0 && out.report.work <= spent);
+                no_tool(&out.changes);
+                let kept = out.changes.faces.kept(next);
+                assert_eq!(kept.len(), 1);
+                assert_eq!(out.body.face(kept[0]).unwrap().surface(), &target);
+                assert!((valid(&out.body, cx) - valid(&stock, cx)).abs() < 1e-6);
+                let mut low = PlainCx::with_budget(1);
+                assert!(
+                    direct::replace_faces(&into.body, &[(next, target)], &mut low.cx(&d)).is_err()
+                );
+            }
             let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.51).unwrap();
             let mirror = Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap();
             for map in [Affine::translation(Vec3::ZERO), turn, mirror] {
