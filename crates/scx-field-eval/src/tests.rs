@@ -248,3 +248,55 @@ fn unsupported_bound_cannot_hide_stale_sibling() -> Result<(), Error> {
     assert_eq!(e.candidate_cells(&[], 0.), Err(Error::Missing));
     Ok(())
 }
+
+#[test]
+fn expression_chain_rule_and_scalar_batches() -> Result<(), Error> {
+    use Node::{Abs, Add, Constant, Cos, Div, Mul, Neg, Sin, Sqrt, Sub, X, Y, Z};
+    // sqrt(x*x) + sin(y) - cos(z) + abs(-x) / 2
+    let g = graph(vec![
+        X,
+        Y,
+        Z,
+        Mul(0, 0),
+        Sqrt(3),
+        Sin(1),
+        Cos(2),
+        Add(4, 5),
+        Sub(7, 6),
+        Neg(0),
+        Abs(9),
+        Constant(2.),
+        Div(10, 11),
+        Add(8, 12),
+    ]);
+    let e = Evaluator::new(&g, None)?;
+    assert!(!e.packed);
+    assert_eq!(e.sample([2., 0., 0.])?, 2.);
+    assert_eq!(e.gradient([2., 0., 0.])?, [1.5, 1., 0.]);
+    assert_eq!(e.gradient([0.; 3]), Err(Error::Unknown));
+    let r = e.bounds(Aabb {
+        min: [-2.; 3],
+        max: [2.; 3],
+    })?;
+    let points: Vec<_> = (-16..=16).map(|i| [f64::from(i) / 8.; 3]).collect();
+    for (&p, v) in points.iter().zip(e.batch(&points)?) {
+        assert_eq!(e.sample(p)?.to_bits(), v.to_bits());
+        assert!(r.lo <= v && v <= r.hi);
+    }
+    Ok(())
+}
+
+#[test]
+fn expression_domain_errors_prevent_pruning() -> Result<(), Error> {
+    let b = Aabb {
+        min: [-1.; 3],
+        max: [1.; 3],
+    };
+    for (node, p) in [(Node::Div(1, 0), [0.; 3]), (Node::Sqrt(0), [-1.; 3])] {
+        let e = Evaluator::new(&graph(vec![Node::X, Node::Constant(1.), node]), None)?;
+        assert_eq!(e.sample(p), Err(Error::Unknown));
+        assert_eq!(e.bounds(b), Err(Error::Unknown));
+        assert_eq!(e.candidate_cells(&[b], 5.)?, [0]);
+    }
+    Ok(())
+}

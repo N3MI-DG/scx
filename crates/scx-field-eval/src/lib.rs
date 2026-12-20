@@ -8,6 +8,11 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod lanes;
+mod scalar;
+mod study;
+pub use study::Study;
+type Slots = BTreeMap<(Id, usize), usize>;
+use scalar::Scalar;
 use scx_field::{Aabb, BoxField, Error, Field, Graph, Id, Interval, Node, Provider, Sphere, Vec3};
 use scx_num::interval::Ivl;
 use std::collections::BTreeMap;
@@ -24,6 +29,7 @@ enum Op {
 }
 
 enum Instruction {
+    Scalar(Scalar, Option<usize>, Option<usize>),
     Sphere(Sphere),
     Block(BoxField),
     External(u64, u64),
@@ -48,9 +54,14 @@ pub struct Evaluator<'a> {
 impl<'a> Evaluator<'a> {
     /// Build a bounded plan without recursing on user-supplied graph depth.
     pub fn new(graph: &Graph, provider: Option<&'a dyn Provider>) -> Result<Self, Error> {
+        Self::compile(graph, provider).map(|(plan, _)| plan)
+    }
+
+    fn compile(graph: &Graph, provider: Option<&'a dyn Provider>) -> Result<(Self, Slots), Error> {
         // A pending instruction points to child keys rather than tape offsets.
         enum Work {
             Visit(Id, usize),
+            Expression(Id, usize, Scalar, Option<Id>, Option<Id>),
             Combine(Id, usize, Op, Id, Id),
             Rotate(Id, usize, Id, usize, Matrix),
         }
@@ -105,8 +116,24 @@ impl<'a> Evaluator<'a> {
                             stack.push(Visit(a, f));
                             continue;
                         }
+                        _ => {
+                            let (op, a, b) = Scalar::parse(*node)?;
+                            stack.push(Work::Expression(id, f, op, a, b));
+                            for child in [b, a].into_iter().flatten() {
+                                stack.push(Visit(child, f));
+                            }
+                            continue;
+                        }
                     };
                     (id, f, instruction)
+                }
+                Work::Expression(id, f, op, a, b) => {
+                    let slot = |key| slots.get(&(key, f)).copied().ok_or(Error::Invalid);
+                    (
+                        id,
+                        f,
+                        Instruction::Scalar(op, a.map(slot).transpose()?, b.map(slot).transpose()?),
+                    )
                 }
                 Combine(id, f, op, a, b) => (
                     id,
@@ -126,14 +153,17 @@ impl<'a> Evaluator<'a> {
             slots.insert((id, frame), tape.len());
             tape.push((frame, instruction));
         }
-        Ok(Self {
-            packed: !tape
-                .iter()
-                .any(|(_, op)| matches!(op, Instruction::External(..))),
-            tape,
-            frames,
-            provider,
-        })
+        Ok((
+            Self {
+                packed: !tape.iter().any(|(_, op)| {
+                    matches!(op, Instruction::External(..) | Instruction::Scalar(..))
+                }),
+                tape,
+                frames,
+                provider,
+            },
+            slots,
+        ))
     }
 
     fn leaf<'b>(&'b self, ins: &'b Instruction) -> Result<&'b dyn Field, Error> {
@@ -179,6 +209,9 @@ impl<'a> Evaluator<'a> {
                 return Err(Error::Limit);
             }
             let result = match *ins {
+                Instruction::Scalar(op, i, j) => {
+                    op.eval(at(&scratch.points, *frame)?, &scratch.values, i, j)?
+                }
                 Instruction::Boolean(op, a, b) => {
                     merge(op, at(&scratch.values, a)?, at(&scratch.values, b)?)
                 }
@@ -352,6 +385,7 @@ impl Field for Evaluator<'_> {
         let mut ranges = Vec::<Interval>::with_capacity(self.tape.len());
         for (frame, ins) in &self.tape {
             let range = match *ins {
+                Instruction::Scalar(op, i, j) => op.range(at(&boxes, *frame)?, &ranges, i, j)?,
                 Instruction::Boolean(op, i, j) => {
                     let a = at(&ranges, i)?;
                     let b = at(&ranges, j)?;

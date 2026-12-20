@@ -26,3 +26,25 @@ All multibyte fields are little endian. The header consists of ASCII SCXF, a sin
 | 7 | External | u64 asset ID, u64 revision |
 
 Readers reject trailing bytes, forward references, malformed parameters and unsupported versions or tags. Keep graph resource limits separate from evaluation budgets. A valid DAG can still require large amounts of work when queried at multiple transforms.
+
+## SCXF v2 scalar expressions
+
+Version byte 2 adds these tags to the v1 layout. Writers use v1 for graphs
+with only the original tags. External keys retain all 64 bits. JavaScript
+writers should use BigInt and explicit little-endian DataView access.
+
+| Tag | Operation | Payload |
+| --- | --- | --- |
+| 8, 9, 10 | local X, Y, Z in mm | none |
+| 11 | finite constant | f64 |
+| 12, 13, 14, 15 | add, subtract, multiply, divide | left and right u32 IDs |
+| 16, 17, 18, 19, 20 | negate, absolute value, square root, sine, cosine | child u32 ID |
+
+Angles are radians. Authors must maintain consistent units. A formula can
+have an arbitrary scale, so its value alone does not give a step distance.
+A divisor of zero, negative radicand or arithmetic overflow yields an
+unknown sample. Do not infer a crossing across a discontinuity. The CPU
+evaluator differentiates spatial coordinates and can decline a derivative
+at cusps. Use GraphBuilder for checked Rust authoring or see the
+[local query protocol](../scx-field-eval/PROTOCOL.md) for Python and other
+binary pipe clients.
