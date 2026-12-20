@@ -1938,7 +1938,7 @@ mod tests {
     fn band_truth(cu: f64, u: f64, v: f64) -> UvSide {
         let du = (u - cu).rem_euclid(TAU);
         let du = du.min(TAU - du);
-        if du.hypot(v - 2.0) < HOLE_R {
+        if fmath::hypot(du, v - 2.0) < HOLE_R {
             UvSide::Outside
         } else {
             UvSide::Inside
@@ -1959,7 +1959,7 @@ mod tests {
         for cu in [0.0, TAU + 1.5, -1.0, 3.0] {
             let f = holed_band(cu);
             assert_eq!(f.is_bounded_region(), Some(true), "cu {cu}");
-            for a in [0.0, 0.7, 1.6, 2.5, 3.14, 4.0, 5.5] {
+            for a in [0.0, 0.7, 1.6, 2.5, 3.1, 4.0, 5.5] {
                 for r in [HOLE_R - eps, HOLE_R + eps, 0.2, 0.9] {
                     let (u, v) = (cu + r * fmath::cos(a), 2.0 + r * fmath::sin(a));
                     for k in [-1.0, 0.0, 1.0] {

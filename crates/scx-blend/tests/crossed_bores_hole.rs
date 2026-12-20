@@ -123,13 +123,13 @@ fn a_point_in_bore_b_is_on_no_face_of_bore_a() {
     let stop = Stop::new();
     let (mut holed, mut held) = (0, 0);
     // The sample lab-nurbs-2 found (put on A's cylinder: it was printed to 4 places), then a
-    // grid of 72 turns by 37 heights.
+    // grid of 72 turns (off the seam at +x, a boundary of the wall's loop) by 37 heights.
     let (sx, sy) = (-1.0415_f64, -5.9089_f64);
-    let s = RA / sx.hypot(sy);
+    let s = RA / fmath::hypot(sx, sy);
     let sample = Point3::new(sx * s, sy * s, -1.6667);
     let grid = (0..72).flat_map(|i| {
         (0..37).map(move |j| {
-            let a = core::f64::consts::TAU * f64::from(i) / 72.0;
+            let a = core::f64::consts::TAU * (f64::from(i) + 0.5) / 72.0;
             Point3::new(
                 RA * fmath::cos(a),
                 RA * fmath::sin(a),
