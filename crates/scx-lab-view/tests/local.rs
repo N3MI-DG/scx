@@ -68,6 +68,7 @@ fn the_workers_comparison_is_the_viewers_line() {
         case: 0,
         mode: Mode::Prove,
         point: Point::new(),
+        source: None,
     };
     let want = local_line(script, &Point::new(), Mode::Prove).unwrap();
     let answer = serve(&pin_text(&ask));
@@ -105,6 +106,7 @@ fn a_comparison_the_worker_cannot_run_fails_with_its_number() {
         case: usize::MAX,
         mode: Mode::Sample,
         point: Point::new(),
+        source: None,
     };
     let answer = serve(&pin_text(&ask));
     assert_eq!(
