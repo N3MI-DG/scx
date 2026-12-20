@@ -5204,4 +5204,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 040be9a512, every upstream fix on, `solidcore_ops::shell` probe): refused `OffsetRefused { why: EdgeVanishes }` at 1.9, 2 + 1e-5 and 2.1; at 30 degrees it builds 1.9 to the truth.
 - scx (PF6018): the truth at 1 and 1.9, Full clean, past 2 mm refused (`NoSolid`), as at 30 degrees.
 - Row: none for the pin (scx right where it builds). Evidence: `shell_walls_cross::a_tube_with_a_slanted_open_top_builds_and_its_crossing_is_refused`.
+
+### `pin-sphere-box-all-edges-volume-moves-with-seam`
+
+**solidcore's round of every edge of a square box standing out of a sphere gives a different volume, or refuses, as the same solid is turned about the vertical axis or the sphere's poles are laid horizontal: the solid and the edges rounded are the same each time, only where the sphere's seam and poles lie changes.**
+- Input (case-lab `sphere_box`, from point `edges_all`): a sphere of radius 10 about the origin united with a 10 x 10 box centred on the vertical axis, from 2 below the junction's lowest point to 5 above the sphere's top (`w 10, d 10, rise 5, sink 2`), and in one blend of radius 3 the junction loop, the box's 4 upright edges and its 4 top edges (`edges all, fillet 3`, the point `edges_all` at angle 0). Varied: the box's turn `angle` about z and the sphere's `poles` (vertical: seam the meridian through +x, the top pole inside the box; horizontal: poles on y, the seam in z = 0, below the junction). The sphere is symmetric about z and the box square, so every variant is the same solid with the same edges picked.
+- Truth: one volume for all of them; not derived yet (open). The variants show at most one of the pin's answers can be right.
+- solidcore (pin 040be9a512, Sample, `scx-lab-pin run`): angle 0 or 90, poles vertical: 4682.994 (29 faces); angle 0, poles horizontal: 4682.790047 (28 faces); angle 30, poles horizontal: 4682.761707 (28 faces); angle 30, poles vertical: `BlendFailed`. The spread is 0.23 mm3, about 5e-5 of the volume.
+- scx: refuses each variant (angle 0/90 or 30 poles vertical: `blend_corner_solve`, row PF5932; poles horizontal at angle 0 or 30: `blend_finish`), so it gives no comparison yet.
+- Row: none for the pin (an invariance failure recorded for when scx builds the point; the absolute volume is owed a derivation). Picture coord/pictures/lab-sphere-box/turned_all.png (angle 30, poles horizontal).
 - Seen: pin 040be9a512.

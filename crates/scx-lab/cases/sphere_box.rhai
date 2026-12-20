@@ -7,6 +7,16 @@
 // junction, mixed 3-round corners) merged into this one (Brett 12-20); each of their test points is
 // a test point here (sphere_box.points).
 //
+// Old links to the two cases do not redirect (the viewer has no case aliases). Their points here:
+//   sphere_box_fillet/P (every P: face_mid, face_near_corner, corner, clear, union_only,
+//     small_square_corner, seam_in_turn_round, face_mid_prove, and each P_nurbs)
+//                                     -> sphere_box/P, the same parameters, edges junction;
+//   sphere_box_corner/junction, vertical, both, all, both_small
+//                                     -> sphere_box/edges_junction, edges_vertical, edges_both,
+//                                        edges_all, edges_both_small: w = d = the old w,
+//                                        rise = the old top - 10, sink 2, fillet = the old r,
+//                                        angle 0, poles vertical.
+//
 // The sphere's seam meeting a blend has caused bugs before. The sphere's poles lie on its frame's z
 // axis and its seam is the meridian through its frame's x axis (+x here). Where the seam meets the
 // junction loop is set by two parameters:
@@ -191,5 +201,6 @@ gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, edges: "vertical" }
 gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, edges: "both" });
 gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, edges: "all" });
 gate(#{ w: 6.0, d: 6.0, rise: 5.0, sink: 2.0, fillet: 1.0, edges: "both" });
-// a turned square box with every edge rounded: the pin builds it with the poles horizontal
+// a turned square box with every edge rounded: the pin builds it with the poles horizontal, its
+// volume moving with the turn and the poles (bug:pin-sphere-box-all-edges-volume-moves-with-seam)
 gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, angle: 30.0, poles: "horizontal", edges: "all" });
