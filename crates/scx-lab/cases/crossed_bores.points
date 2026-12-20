@@ -35,7 +35,7 @@ point rb5_5_round1
   expect match
 
 point equal_round0_5
-  note Equal bores (walls tangent at the crossing), rounded 0.5: scx refuses blend_via_setback (built at g1093, a regression); the pin refuses CornerUnsupported.
+  note Equal bores (walls tangent at the crossing), rounded 0.5: scx builds the rolling ball's 4626.491997 mm3 (its seams through the crossing; refused blend_via_setback before PF5982, a seam placement, not a regression); the pin refuses CornerUnsupported.
   row PF5982
   mode sample
   param blend round
@@ -44,11 +44,11 @@ point equal_round0_5
   param r 0.5
   param rb 6.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect ahead
 
 point equal_round1
-  note Equal bores rounded 1: both refuse.
+  note Equal bores rounded 1: scx builds the rolling ball's 4621.679710 mm3 (PF5982); the pin refuses CornerUnsupported.
+  row PF5982
   mode sample
   param blend round
   param lean 90.0
@@ -56,4 +56,4 @@ point equal_round1
   param r 1.0
   param rb 6.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
+  expect ahead
