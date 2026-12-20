@@ -210,7 +210,20 @@ mod native {
     #[must_use]
     pub fn curl(url: &str, seconds: u32, most: u64) -> std::process::Command {
         let mut curl = std::process::Command::new("curl");
-        curl.args(["-q", "--globoff", "-sS", "--max-time"])
+        // `-q` (no curlrc) only counts as the first argument
+        curl.arg("-q");
+        with_curl_options(curl, url, seconds, most)
+    }
+
+    /// `curl`'s common options, then `-- url`, added to a curl command (after its own,
+    /// `-q` first).
+    fn with_curl_options(
+        mut curl: std::process::Command,
+        url: &str,
+        seconds: u32,
+        most: u64,
+    ) -> std::process::Command {
+        curl.args(["--globoff", "-sS", "--max-time"])
             .arg(seconds.to_string())
             .arg("--max-filesize")
             .arg(most.to_string())
@@ -228,14 +241,52 @@ mod native {
     /// `GET root/api/v1/path`: the body of a 200 answer, of at most [`super::TRANSFER_MOST`]
     /// bytes (read up to one more and refused there, curl stopped).
     fn get(root: &str, path: &str) -> Result<String, String> {
-        use std::io::Read as _;
+        send(root, path, None)
+    }
+
+    /// `root/api/v1/path`, a `POST` of `body` (JSON) where there is one, else a `GET`: the
+    /// body of a 200 answer, of at most [`super::TRANSFER_MOST`] bytes (read up to one more
+    /// and refused there, curl stopped).
+    ///
+    /// # Errors
+    ///
+    /// Where curl fails, the server refuses (its status and reason) or the answer is too big.
+    pub fn send(root: &str, path: &str, body: Option<String>) -> Result<String, String> {
+        use std::io::{Read as _, Write as _};
         use std::process::Stdio;
         let most = super::TRANSFER_MOST;
-        let mut child = curl(&format!("{root}/{}/{path}", super::ROOT), 60, most)
+        let url = format!("{root}/{}/{path}", super::ROOT);
+        // the POST's options ahead of curl's own, which end in `-- url`
+        let mut cmd = if body.is_some() {
+            let mut post = std::process::Command::new("curl");
+            post.args([
+                "-q",
+                "-H",
+                "Content-Type: application/json",
+                "--data-binary",
+                "@-",
+            ]);
+            with_curl_options(post, &url, 60, most)
+        } else {
+            curl(&url, 60, most)
+        };
+        let mut child = cmd
+            .stdin(if body.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("curl did not start: {e}"))?;
+        // the body written from a thread of its own, so a server answering early never
+        // leaves curl and the viewer waiting on each other
+        let writer = child.stdin.take().zip(body).map(|(mut i, b)| {
+            std::thread::spawn(move || {
+                let _ = i.write_all(b.as_bytes());
+            })
+        });
         // curl's errors: the first 64 KiB kept, the rest read and dropped (never a full pipe)
         let err = child.stderr.take().map(|mut e| {
             std::thread::spawn(move || {
@@ -255,6 +306,9 @@ mod native {
             let _ = child.kill();
         }
         let status = child.wait().map_err(|e| format!("curl: {e}"))?;
+        if let Some(w) = writer {
+            let _ = w.join();
+        }
         let err = err.and_then(|t| t.join().ok()).unwrap_or_default();
         if over {
             return Err(format!(
@@ -294,7 +348,7 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{connect, curl, current, default_server, set_connected};
+pub use native::{connect, curl, current, default_server, send, set_connected};
 
 #[cfg(test)]
 mod tests {

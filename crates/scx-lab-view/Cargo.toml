@@ -56,7 +56,7 @@ eframe = { version = "0.37", default-features = false, features = ["wgpu", "defa
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
 # The page's canvas and address (the deep link), and the start of the app's future.
-web-sys = { version = "0.3", features = ["Document", "Window", "Element", "HtmlCanvasElement", "Location", "History", "Storage", "Worker", "MessageEvent", "Event", "Response", "console", "DedicatedWorkerGlobalScope", "WorkerGlobalScope", "Performance"] }
+web-sys = { version = "0.3", features = ["Document", "Window", "Element", "HtmlCanvasElement", "Location", "History", "Storage", "Worker", "MessageEvent", "Event", "Response", "console", "DedicatedWorkerGlobalScope", "WorkerGlobalScope", "Performance", "RequestInit"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 
