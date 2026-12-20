@@ -416,8 +416,12 @@ fn a_pin_thinner_than_the_wall_stays_solid() {
 #[test]
 fn a_wall_with_no_room() {
     // A 30 x 20 x 10 block open at the top holds walls up to 10 (half its least width, and
-    // its height from the bottom alone): 15 does not fit.
+    // its height from the bottom alone): 15 does not fit. The room named is a wall that
+    // builds, two zones short of 10, where the walls meet and the cavity is gone, read from the
+    // walls that move (the open top stays; PF6010, zzJN Q2: it named 10 before, the meeting
+    // wall itself, as a face's collapse no longer does, PF3061), and that wall builds.
     let m = block(30.0, 20.0, 10.0);
+    let zone = m.body.resolution().zone().mm();
     let e = shelled(&m.body, &[m.faces.top], -15.0).unwrap_err();
     let OffsetError::WallTooThin {
         face,
@@ -430,8 +434,14 @@ fn a_wall_with_no_room() {
     };
     assert_eq!(face, None);
     assert_eq!(limit, WallLimit::Room);
-    close(room.mm(), 10.0);
+    close(room.mm(), 10.0 - 2.0 * zone);
     close(asked.mm(), 15.0);
+    let r = room.mm();
+    let built = shelled(&m.body, &[m.faces.top], -r).unwrap();
+    close(
+        vol(&built.body),
+        6000.0 - (30.0 - 2.0 * r) * (20.0 - 2.0 * r) * (10.0 - r),
+    );
     // A cylinder's wall names the wall face and its radius less two zones.
     let c = cylinder(5.0, 30.0);
     let e = shelled(&c.body, &[c.faces.top], -6.0).unwrap_err();
@@ -441,6 +451,9 @@ fn a_wall_with_no_room() {
     assert_eq!(face, Some(c.faces.wall));
     // the radius less two zones: a cavity within the zone of its axis is gone (PF3061)
     close(room.mm(), 5.0 - 2.0 * c.body.resolution().zone().mm());
+    // and that wall builds a cavity (4 zones across)
+    let built = shelled(&c.body, &[c.faces.top], -room.mm()).unwrap();
+    assert!(built.body.faces().count() > c.body.faces().count());
 }
 
 #[test]
@@ -966,8 +979,11 @@ fn a_frustum_whose_cavity_closes_past_its_apex() {
         || shelled(&b, &both, -2.7).unwrap().body,
         84.0 * PI - cone(2.625, 3.5),
     );
-    // Wall 3.5: the moved cone's apex is below the moved base; no cavity, the body.
-    held(|| shelled(&b, &top, -3.5).unwrap().body, 84.0 * PI);
+    // Wall 3.5: the moved cone's apex (y = (24 - 5 d) / 3 = 2.17) is below the moved base
+    // (y = 3.5): the walls cross by far more than the zone, no cavity, so the shell is refused
+    // naming the room (row PF6010; the body came back whole with no warning before).
+    let e = shelled(&b, &top, -3.5).unwrap_err();
+    assert!(matches!(e, OffsetError::NoRoom { .. }), "{e:?}");
 }
 
 #[test]

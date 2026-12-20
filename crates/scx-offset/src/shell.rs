@@ -658,8 +658,11 @@ pub(crate) fn hollow(
         // owner's 12-12 ruling: geometry under the resolution is gone). Each face asked open
         // is named: no geometry opens it (row `PF3129`). With no face open the solid region
         // is named (row `PF3289`): the pin refuses it (`NoRoom`, `shell_wall_room` shows no
-        // cavity; PF1439), and scx no longer does.
-        Err(OffsetError::Collapses { short }) if short < body.resolution().zone().mm() => {
+        // cavity; PF1439), and scx no longer does. The walls overshoot each other by `short`
+        // each, so the cavity's width is `-2 short`: gone while that is under the zone, as on
+        // every route (row PF6010); walls crossing by the zone or more are refused naming the
+        // room ([`wall`]).
+        Err(OffsetError::Collapses { short }) if 2.0 * short < body.resolution().zone().mm() => {
             return Ok(cavity_left_out(
                 body,
                 &opened,
@@ -685,7 +688,11 @@ pub(crate) fn hollow(
             return fell_back(made, cx);
         }
         Err(e) if reshapes(&e) => {
-            let made = match by_regions(
+            // An empty cavity is refused (`NoSolid`): the offset's touch is local, and an
+            // empty section may as well be walls crossing far past the zone, so neither shows
+            // the whole cavity within the zone of gone (zzJN Q1; the band-2 answer is owed
+            // where a certificate reads it, `cavity_gone`).
+            let regions = by_regions(
                 body,
                 &opened,
                 t,
@@ -693,7 +700,8 @@ pub(crate) fn hollow(
                     empty_refuses: false,
                 },
                 cx,
-            )? {
+            )?;
+            let made = match regions {
                 Some(done) => Ok(done),
                 // A boss the wall reaches through holds no cavity (research 80 `OF9`, `thin`);
                 // a body with a concave edge is read as a union of terms of its sides
@@ -752,6 +760,53 @@ pub(crate) fn hollow(
                 }
                 None => Err(wall(e, thickness, body)),
             };
+        }
+        // Walls crossing by the zone or more: refused naming the room, two zones short of the
+        // wall at which they meet, read from the supports that move (zzJN Q2). With no face
+        // open every face moves by the wall, so the inscribed ball shrinks at unit speed and
+        // they meet at `asked - short`; with one open (it stays, slowing the meeting) the
+        // convex reach's programme is solved for that wall ([`crate::reach::meets`]). Where
+        // neither reads it the refusal is named by the room test (`NoRoom`).
+        Err(e @ OffsetError::Collapses { short }) if t < 0.0 => {
+            let at = if opened.is_empty() {
+                Some(-t - short)
+            } else {
+                let mut budget = cx.budget();
+                crate::reach::meets(source, &asks, -t, &mut budget)
+                    .map_err(|_| OffsetError::Exhausted)?
+            };
+            // The room offered holds a cavity: the reach at that wall reads a solid, both its
+            // bounds at or above the zone (zzJX 1); a ball's closed form (`crate::join`'s ball
+            // reach, exact by Sterbenz) needs no programme. Otherwise no number is given.
+            let held = |room: Length| -> Result<bool, OffsetError> {
+                if source
+                    .faces()
+                    .all(|g| matches!(g.surface(), Surface::Sphere(_)))
+                {
+                    return Ok(true);
+                }
+                let scale = room.mm() / -t;
+                let at: Vec<(FaceId, Length)> = asks
+                    .iter()
+                    .map(|&(f, d)| (f, Length::from_mm(d.mm() * scale)))
+                    .collect();
+                let mut budget = cx.budget();
+                Ok(matches!(
+                    crate::reach::convex_reach(source, &at, &mut budget)
+                        .map_err(|_| OffsetError::Exhausted)?,
+                    Some(crate::reach::Reach::Solid { .. })
+                ))
+            };
+            let room = at.map(|at| room(at, body)).filter(|r| r.mm() > 0.0);
+            return Err(match room {
+                Some(room) if held(room)? => OffsetError::WallTooThin {
+                    face: None,
+                    room,
+                    asked: Length::from_mm(-t),
+                    limit: WallLimit::Room,
+                },
+                _ => e,
+            });
         }
         Err(e) => return Err(wall(e, thickness, body)),
     };
@@ -1313,12 +1368,9 @@ pub(crate) const fn collapses(e: &OffsetError) -> bool {
 pub(crate) fn wall(e: OffsetError, thickness: Length, body: &Brep) -> OffsetError {
     let asked = Length::from_mm(thickness.mm().abs());
     match e {
-        OffsetError::Collapses { short } => OffsetError::WallTooThin {
-            face: None,
-            room: Length::from_mm((asked.mm() - short).max(0.0)),
-            asked,
-            limit: WallLimit::Room,
-        },
+        // A collapse's overshoot does not give the wall at which the walls meet where a face
+        // stays (an open one): no numeric room here (zzJN Q2); [`hollow`] names it from the
+        // moved supports, and a refusal without one is named by the room test (`NoRoom`).
         OffsetError::Faces(OffsetFacesError::Face {
             face,
             cause: OffsetSurfaceError::Collapses { part, at, .. },
@@ -1529,10 +1581,12 @@ pub(crate) fn cavity_gone(
         // the cavity's diameter `2 left` under the zone, exact as the rod's (Sterbenz); at or
         // above it the offset builds the cavity's sphere (no band for the ball, shell-review-1);
         // closed, so the solid region is named, as where a ball's walls meet at its centre
-        return (left >= 0.0 && 2.0 * left < zone).then_some(RodCavity::Flat);
+        // (walls crossing by under the zone, `2 left` above `-zone`, are gone too: one band
+        // about the meeting, row PF6010)
+        return (2.0 * left > -zone && 2.0 * left < zone).then_some(RodCavity::Flat);
     }
     let Some((walls, c)) = rod(body, opened) else {
-        return post(body, opened, w);
+        return tube(body, opened, w, zone).or_else(|| post(body, opened, w));
     };
     let face = *walls.first()?;
     let r = c.radius().mm();
@@ -1555,7 +1609,11 @@ pub(crate) fn cavity_gone(
         // One slanted open face: the rounded cavity lies within `r - |t|` of the plane through
         // the axis square to that face (the slab bound of the doc), so a diameter under the
         // zone is gone (row PF3360); anything thicker keeps main's route.
-        return (slanted == 1 && left >= 0.0 && 2.0 * left < zone).then_some(RodCavity::Gone(face));
+        return (slanted == 1
+            && 2.0 * left > -zone
+            && 2.0 * left < zone
+            && !crossed(body, &walls, &c, opened, t, zone))
+        .then_some(RodCavity::Gone(face));
     }
     let square = body
         .faces()
@@ -1567,8 +1625,9 @@ pub(crate) fn cavity_gone(
         None
     };
     // (the cavity's length along the axis, the wall at which the end walls meet)
+    // (walls crossing by under the zone are the meeting's band, gone below: row PF6010)
     if let Some((len, meet)) = ends
-        && (left < 0.0 || len < 0.0)
+        && (2.0 * left <= -zone || len <= -zone)
     {
         return Some(RodCavity::Room {
             face: (r <= meet).then_some(face),
@@ -1577,11 +1636,14 @@ pub(crate) fn cavity_gone(
     }
     // the cavity's diameter `2 left` under the zone (exact: `left` is exact near `|t| = r`,
     // Sterbenz, and doubling is exact); at the zone it stays (the coordinator's 12-12 measure)
-    if left < 0.0 {
+    if 2.0 * left <= -zone {
         return None;
     }
+    // a crossed limiting dimension outranks a near-zero one (zzJN Q2): where the moved ends
+    // miss each other on the axis by the zone or more (slanted ends, unread by [`ends`]) no
+    // cavity stays to be gone, and the general route answers
     if 2.0 * left < zone {
-        return Some(RodCavity::Gone(face));
+        return (!crossed(body, &walls, &c, opened, t, zone)).then_some(RodCavity::Gone(face));
     }
     if let Some((len, _)) = ends
         && len < zone
@@ -1655,6 +1717,91 @@ fn rod(body: &Brep, opened: &BTreeSet<FaceId>) -> Option<(Vec<FaceId>, scx_surfa
     body.edges()
         .all(|e| e.fins().any(|fin| walls.contains(&fin.face)))
         .then_some((walls, c))
+}
+
+/// The tube certificate of [`cavity_gone`] (row PF6010): what the inward shell by a wall of
+/// `w` leaves of a tube's cavity, decided from closed forms before any offset.
+///
+/// **The body.** Faces on two cylinders of one axis (decided exactly), radii `R > r`: the outer
+/// holding the material inside, the inner outside, none of them open; every other face a plane
+/// square to the axis (exactly), one facing each way along it ([`ends`]), every edge an edge of
+/// a cylinder face. Each plane is then bounded by circles of the two cylinders, so the body is
+/// the annulus `r..R` between the two planes.
+///
+/// **The cavity.** Either join's cavity lies in the points at least `w` from every closed face:
+/// the annulus `r + w .. R - w` between the closed planes moved in by `w` (an open plane not
+/// moved), so its full thickness is the lesser of its radial width `(R - r) - 2 w` and its
+/// length along the axis ([`ends`]), read in floats as the rod's length is. Where that is
+/// under the zone either way the walls meet: the cavity is gone ([`RodCavity::Flat`], the 12-12
+/// sub-resolution ruling, rows PF3129, PF6010); where the walls cross by the zone or more no
+/// cavity stays and the wall is refused naming the room of the wall at which they meet
+/// ([`RodCavity::Room`]: half the radial width, or the end walls' meeting where that comes
+/// first); a cavity the zone thick or more is the offset's (`None`). Before this the offset
+/// of walls just crossing built the tube inside out (a `Defect`), and of walls meeting returned
+/// the body with no warning.
+fn tube(body: &Brep, opened: &BTreeSet<FaceId>, w: f64, zone: f64) -> Option<RodCavity> {
+    let mut outer: Option<(&scx_surface::Cylinder, Vec<FaceId>)> = None;
+    let mut inner: Option<(&scx_surface::Cylinder, Vec<FaceId>)> = None;
+    for f in body.faces() {
+        match f.surface() {
+            Surface::Plane(_) => {}
+            Surface::Cylinder(c) if !opened.contains(&f.id()) => {
+                let slot = if held(f, c)? { &mut outer } else { &mut inner };
+                match slot {
+                    Some((first, faces)) => {
+                        if !one_cylinder(first, c) {
+                            return None;
+                        }
+                        faces.push(f.id());
+                    }
+                    None => *slot = Some((c, vec![f.id()])),
+                }
+            }
+            _ => return None,
+        }
+    }
+    let ((oc, of), (ic, inf)) = (outer?, inner?);
+    let (fo, fi) = (oc.frame(), ic.frame());
+    let z = fo.z().as_vec();
+    let zi = fi.z().as_vec();
+    let coaxial =
+        scx_num::predicates::cross_is_zero(Point3::ORIGIN, Point3::new(zi.x, zi.y, zi.z), z)
+            && scx_num::predicates::cross_is_zero(fo.origin(), fi.origin(), z);
+    let (big, small) = (oc.radius().mm(), ic.radius().mm());
+    if !coaxial || small >= big {
+        return None;
+    }
+    let walls: Vec<FaceId> = of.iter().chain(&inf).copied().collect();
+    let square = body
+        .faces()
+        .filter(|g| !walls.contains(&g.id()))
+        .all(|g| match g.surface() {
+            Surface::Plane(p) => {
+                let n = p.frame().z().as_vec();
+                scx_num::predicates::cross_is_zero(Point3::ORIGIN, Point3::new(n.x, n.y, n.z), z)
+            }
+            _ => false,
+        });
+    let bounded = body
+        .edges()
+        .all(|e| e.fins().any(|fin| walls.contains(&fin.face)));
+    if !square || !bounded {
+        return None;
+    }
+    let (len, meet) = ends(body, &walls, oc, opened, w)?;
+    let across = (big - small) - 2.0 * w;
+    let thick = across.min(len);
+    if thick >= zone {
+        return None;
+    }
+    if thick > -zone {
+        return Some(RodCavity::Flat);
+    }
+    let half = 0.5 * (big - small);
+    Some(RodCavity::Room {
+        face: (half <= meet).then(|| of.first().copied()).flatten(),
+        at: half.min(meet),
+    })
 }
 
 /// Whether `a` and `b` are one cylinder: equal radii and one axis, decided exactly.
@@ -1842,6 +1989,20 @@ fn post_on(
     if !gone {
         return None;
     }
+    // The cavity's axial interval (zzJX 2): `B` moves up to `w` and a closed cap down to
+    // `H - w`, so the cavity lies in `w <= zeta <= H - m w` (`m` one with the cap closed, zero
+    // open). Where that interval is crossed by the zone or more no cavity stays to be gone (a
+    // crossed dimension outranks a radius near zero, as the rod's): main's route answers.
+    let e = [
+        iv(ok.x) - iv(ob.x),
+        iv(ok.y) - iv(ob.y),
+        iv(ok.z) - iv(ob.z),
+    ];
+    let height = (e[0] * ax + e[1] * ay + e[2] * az) / len;
+    let ends = if opened.contains(&k) { wi } else { wi + wi };
+    if !(height - ends + iv(zone)).is_positive() {
+        return None;
+    }
     walls.first().map(|&f| RodCavity::Gone(f))
 }
 
@@ -1973,6 +2134,20 @@ fn axial_length(
     Some(hi - lo)
 }
 
+/// Whether the rod's moved end planes miss each other on its axis by the zone or more
+/// ([`axial_length`] at most `-zone`): its ends cross, a limiting dimension past the meeting's
+/// band whatever its radius leaves (zzJN Q2).
+fn crossed(
+    body: &Brep,
+    walls: &[FaceId],
+    c: &scx_surface::Cylinder,
+    opened: &BTreeSet<FaceId>,
+    t: f64,
+    zone: f64,
+) -> bool {
+    axial_length(body, walls, c, opened, t).is_some_and(|len| len <= -zone)
+}
+
 /// What [`cavity_gone`] found of a rod's or a ball's cavity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum RodCavity {
@@ -2039,6 +2214,13 @@ fn cavity_left_out(
 /// solid side is the one the cylinder's normal points away from, where that normal points
 /// away from the axis, or the other way round.
 fn holds_inside(face: scx_brep::Face<'_>, c: &scx_surface::Cylinder) -> bool {
+    held(face, c) == Some(true)
+}
+
+/// Which side of the cylinder `c` the face `face` on it holds its material on: `Some(true)`
+/// inside ([`holds_inside`]), `Some(false)` outside (a bore's wall), `None` where it is solid
+/// on both sides or neither.
+fn held(face: scx_brep::Face<'_>, c: &scx_surface::Cylinder) -> Option<bool> {
     let uv = Point2::new(0.0, 0.0);
     let p = c.point(uv);
     let z = c.frame().z().as_vec();
@@ -2047,9 +2229,9 @@ fn holds_inside(face: scx_brep::Face<'_>, c: &scx_surface::Cylinder) -> bool {
     let out = c.normal(uv).as_vec().dot(radial) > 0.0;
     let solid = |side| face.shell(side).region().is_solid();
     match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-        (false, true) => out,
-        (true, false) => !out,
-        _ => false,
+        (false, true) => Some(out),
+        (true, false) => Some(!out),
+        _ => None,
     }
 }
 

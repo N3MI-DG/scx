@@ -278,7 +278,9 @@ pub(crate) fn by_regions(
         }
         None => (0.0, 0.0),
     };
-    if cavity.is_empty() || (reading.caps.is_some() && lo >= hi - tol) {
+    // (a cavity the zone long between its moved caps stays: under it, `hi - lo < zone`, it is
+    // empty; zzJN Q2, the positive boundary kept)
+    if cavity.is_empty() || (reading.caps.is_some() && hi - lo < tol) {
         if matches!(
             route,
             Route::Sides {
@@ -287,17 +289,11 @@ pub(crate) fn by_regions(
         ) {
             return Ok(None);
         }
-        // With no face open there is no wall left but the cavity's: the body would come back
-        // unhollowed, so the shell is refused, as the pin's room test refuses it (`NoRoom`,
-        // `shell_wall_room` shows no cavity; PF1699). The room is not measured on this route.
-        if opened.is_empty() {
-            return Err(OffsetError::NoSolid);
-        }
-        return Ok(Some(Done::new(
-            body.clone(),
-            Changes::default(),
-            report.kind(),
-        )));
+        // No cavity: the body would come back unhollowed, so the shell is refused, open or
+        // closed, as the pin's room test refuses it (`NoRoom`, `shell_wall_room` shows no
+        // cavity; PF1699, PF6010). The room is not measured on this route: the caller names
+        // the refusal (the walls meeting where the offset found them touching, `crate::shell`).
+        return Err(OffsetError::NoSolid);
     }
     // The sides route proves one piece; the erosion's pieces (a neck closed by the wall)
     // are each taken off.
