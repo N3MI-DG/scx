@@ -492,6 +492,35 @@ impl Runner {
     }
 }
 
+/// Idle build workers started in a row that failed before they were ready, after which no
+/// more idle ones are started (a build asked for still starts its own, its failure answered).
+pub const START_TRIES: u32 = 3;
+
+/// The browser's count of build workers that failed to start (t2 1220zzIZ): a program that
+/// never loads must not start, fail and restart idle workers forever.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Starts {
+    failed: u32,
+}
+
+impl Starts {
+    /// A worker failed before it was ready.
+    pub fn failed(&mut self) {
+        self.failed = self.failed.saturating_add(1);
+    }
+
+    /// A worker is ready: the program loads.
+    pub fn ready(&mut self) {
+        self.failed = 0;
+    }
+
+    /// Whether an idle worker may be started to wait for the next build.
+    #[must_use]
+    pub fn may_warm(&self) -> bool {
+        self.failed < START_TRIES
+    }
+}
+
 /// The browser's half: the build between frames, the check in a Web Worker.
 /// What a build worker's failure does (t2 1218zzFP), `building` the number of the build
 /// awaited and `failure` the failure's number (none: the worker itself failed: it did not
@@ -616,6 +645,9 @@ pub(crate) mod web {
         fn restart(&mut self, wake: &Arc<dyn Fn() + Send + Sync>) {
             self.end();
             self.born = now_ms();
+            // each instance its own inbox: an ended one's late message or failure never
+            // reaches its replacement (t2 1220zzIZ)
+            self.inbox = Arc::new(Mutex::new(Vec::new()));
             self.running = self.start(wake);
         }
 
@@ -624,6 +656,7 @@ pub(crate) mod web {
             // its first message is the compiled program (the loader instantiates it), or
             // nothing, where there is none, and it loads the program itself
             let (to, module) = (worker.clone(), module());
+            let (inbox, w) = (self.inbox.clone(), wake.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 let m = match module {
                     Some(p) => wasm_bindgen_futures::JsFuture::from(p)
@@ -631,7 +664,18 @@ pub(crate) mod web {
                         .unwrap_or(JsValue::NULL),
                     None => JsValue::NULL,
                 };
-                let _ = to.post_message(&m);
+                // a module that cannot be posted: nothing, and the worker loads the program
+                // itself; nothing posted at all: the worker never starts, which is its failure
+                // (t2 1220zzIZ)
+                if to.post_message(&m).is_err() && to.post_message(&JsValue::NULL).is_err() {
+                    if let Ok(mut i) = inbox.lock() {
+                        i.push(failed_text(
+                            None,
+                            "the worker's program could not be handed over",
+                        ));
+                    }
+                    w();
+                }
             });
             let (inbox, w) = (self.inbox.clone(), wake.clone());
             let on =
@@ -742,6 +786,9 @@ pub(crate) mod web {
         busy: Option<(u64, Scope)>,
         /// Results to hand over at the next poll.
         out: Vec<Done>,
+        /// Build workers that failed before they were ready: idle ones are not started
+        /// again past [`super::START_TRIES`] in a row (no restart loop).
+        starts: super::Starts,
     }
 
     impl Web {
@@ -753,6 +800,7 @@ pub(crate) mod web {
                 checker: Worker::new(&wake),
                 busy: None,
                 out: Vec::new(),
+                starts: super::Starts::default(),
                 wake,
             }
         }
@@ -783,7 +831,7 @@ pub(crate) mod web {
 
         /// Keeps a warm worker waiting for the next build.
         fn warm(&mut self) {
-            if self.idle.is_empty() {
+            if self.idle.is_empty() && self.starts.may_warm() {
                 self.idle.push(Worker::new(&self.wake));
             }
         }
@@ -856,6 +904,9 @@ pub(crate) mod web {
                 return;
             };
             let what = super::build_failure(Some(b.req.seq), failure);
+            if failure.is_none() && !b.worker.ready {
+                self.starts.failed();
+            }
             if what.retire {
                 b.worker.end();
             }
@@ -952,8 +1003,20 @@ pub(crate) mod web {
                         .iter()
                         .any(|t| failed_of(t).is_some_and(|f| f.0.is_none()))
                 {
+                    if !w.ready {
+                        self.starts.failed();
+                    }
                     w.end();
                 }
+            }
+            // a worker that loaded: the program loads (a later failure starts afresh)
+            if self
+                .idle
+                .iter()
+                .chain(self.builds.iter().map(|b| &b.worker))
+                .any(|w| w.ready)
+            {
+                self.starts.ready();
             }
             self.idle.retain(|w| w.running.is_some());
             let mut i = self.builds.len();

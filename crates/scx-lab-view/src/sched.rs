@@ -278,9 +278,26 @@ impl Sched {
     }
 }
 
+/// Whether a finished build's body goes on screen (t2 1220zzIZ): one the scheduler shows
+/// ([`Action::Show`]) that is the `current` value's, or an older value's of the `same` case,
+/// script and mode (only the point differs: a drag's interim body). An older body of another
+/// case, script or mode is never shown: it would show the old case under the new one's
+/// labels and view. Its scheduler actions still run (the waiting value starts).
+#[must_use]
+pub fn present(show: bool, current: bool, same: bool) -> bool {
+    show && (current || same)
+}
+
+/// Whether a body put on screen takes the pending view fit (`fit`, after a case is chosen):
+/// only the `current` value's, never an older one's (whose bounds may be another case's).
+#[must_use]
+pub fn takes_fit(fit: bool, current: bool) -> bool {
+    fit && current
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Action, Event, SETTLE, Sched};
+    use super::{Action, Event, Policy, SETTLE, Sched};
 
     fn drag(s: &mut Sched, seq: u64, now: f64) -> Vec<Action> {
         s.on(Event::Changed {
@@ -660,5 +677,171 @@ mod tests {
             [Action::Show(1), Action::Start(2)]
         );
         assert_eq!(s.on(Event::Built { seq: 2 }), [Action::Show(2)]);
+    }
+
+    /// The viewer's side of a finished build, as the app does it: the body on screen and the
+    /// view it frames ((centre, radius) of the body that took the fit).
+    #[derive(Default)]
+    struct Screen {
+        fit: bool,
+        showing: Option<u64>,
+        framed: Option<(f64, f64)>,
+    }
+
+    impl Screen {
+        /// Build `seq` (of `context`, framing `bounds`) finished while `current` is the
+        /// current value of `now`: the scheduler's actions, the body shown or not.
+        fn built(
+            &mut self,
+            s: &mut Sched,
+            seq: u64,
+            current: u64,
+            same: bool,
+            bounds: (f64, f64),
+        ) -> Vec<Action> {
+            let a = s.on(Event::Built { seq });
+            if super::present(a.contains(&Action::Show(seq)), seq == current, same) {
+                if super::takes_fit(self.fit, seq == current) {
+                    self.framed = Some(bounds);
+                    self.fit = false;
+                }
+                self.showing = Some(seq);
+            }
+            a
+        }
+    }
+
+    #[test]
+    fn a_case_chosen_during_a_slow_build_frames_its_own_body_under_either_policy() {
+        // case A (bounds (1000, 1)) builds as value 1; case B (bounds (2000, 2)) is chosen
+        // (value 2, not held, a fit pending), then a slider of B moves (value 3, held)
+        for policy in [Policy::Queue, Policy::Latest] {
+            let mut s = Sched::with(policy);
+            let mut v = Screen::default();
+            let a = s.on(Event::Changed {
+                seq: 1,
+                now: 0.0,
+                held: false,
+            });
+            assert_eq!(a, [Action::Start(1)]);
+            v.fit = true;
+            let a = s.on(Event::Changed {
+                seq: 2,
+                now: 0.1,
+                held: false,
+            });
+            // A finishes: under Queue B starts now; A's body (another case) is never shown and
+            // never takes B's fit
+            let a2 = v.built(&mut s, 1, 2, false, (1000.0, 1.0));
+            match policy {
+                Policy::Queue => {
+                    assert!(a.is_empty(), "{a:?}");
+                    assert_eq!(a2, [Action::Show(1), Action::Start(2)]);
+                }
+                Policy::Latest => {
+                    assert!(a.contains(&Action::Cancel(1)) && a.contains(&Action::Start(2)));
+                    assert!(a2.is_empty(), "{a2:?}");
+                }
+            }
+            assert_eq!(
+                (v.showing, v.framed, v.fit),
+                (None, None, true),
+                "{policy:?}"
+            );
+            // B finishes: shown and framed
+            assert_eq!(
+                v.built(&mut s, 2, 2, true, (2000.0, 2.0)),
+                [Action::Show(2)]
+            );
+            assert_eq!(v.showing, Some(2));
+            assert_eq!(v.framed, Some((2000.0, 2.0)), "{policy:?}");
+            // a slider edit of B: its body shows; the view stays as it is
+            assert_eq!(drag(&mut s, 3, 1.0), [Action::Start(3)]);
+            assert_eq!(
+                v.built(&mut s, 3, 3, true, (2100.0, 2.5)),
+                [Action::Show(3)]
+            );
+            assert_eq!((v.showing, v.framed), (Some(3), Some((2000.0, 2.0))));
+        }
+    }
+
+    #[test]
+    fn an_older_body_of_the_same_case_shows_during_a_drag_without_taking_a_fit() {
+        let mut s = Sched::queued();
+        let mut v = Screen {
+            fit: true,
+            ..Screen::default()
+        };
+        drag(&mut s, 1, 0.0);
+        drag(&mut s, 2, 0.01);
+        assert_eq!(
+            v.built(&mut s, 1, 2, true, (5.0, 1.0)),
+            [Action::Show(1), Action::Start(2)]
+        );
+        assert_eq!((v.showing, v.framed, v.fit), (Some(1), None, true));
+        v.built(&mut s, 2, 2, true, (6.0, 1.0));
+        assert_eq!(
+            (v.showing, v.framed, v.fit),
+            (Some(2), Some((6.0, 1.0)), false)
+        );
+    }
+
+    #[test]
+    fn a_worker_that_fails_to_start_answers_its_build_and_the_waiting_edit_runs() {
+        use crate::job::{START_TRIES, Starts, build_failure};
+        use crate::wire::failed_of;
+        // the loader's own failure message is the worker's unnumbered failure
+        let loader = include_str!("../lab-worker_loader.js");
+        let sent = loader
+            .split('"')
+            .find(|t| t.starts_with("failed"))
+            .expect("the loader sends a failure message")
+            .replace("\\t", "\t")
+            .replace("\\n", "\n");
+        let (n, why) = failed_of(&sent).expect("a failure message the page reads");
+        assert_eq!(n, None);
+        assert!(why.contains("initialization"), "{why}");
+        // value 1's worker fails to start while the edit 2 waits: build 1 is answered as
+        // failed (its body says why), the scheduler moves on, and 2 starts on a healthy worker
+        let mut s = Sched::queued();
+        let mut starts = Starts::default();
+        drag(&mut s, 1, 0.0);
+        drag(&mut s, 2, 0.01);
+        let f = build_failure(Some(1), n);
+        assert!(f.retire);
+        assert_eq!(f.fail, Some(1));
+        starts.failed();
+        assert!(starts.may_warm());
+        assert_eq!(
+            s.on(Event::Built { seq: 1 }),
+            [Action::Show(1), Action::Start(2)]
+        );
+        starts.ready();
+        assert_eq!(s.on(Event::Built { seq: 2 }), [Action::Show(2)]);
+        assert!(s.in_flight().is_empty() && s.waiting().is_none());
+        // a program that never loads: idle workers stop being started after START_TRIES
+        // failures in a row (no restart loop); a ready worker starts the count afresh
+        let mut starts = Starts::default();
+        for _ in 0..START_TRIES {
+            assert!(starts.may_warm());
+            starts.failed();
+        }
+        assert!(!starts.may_warm());
+        starts.ready();
+        assert!(starts.may_warm());
+    }
+
+    #[test]
+    fn an_older_pin_answer_during_a_new_drag_is_not_the_newer_edits_time() {
+        use crate::pin::{Pairing, answered};
+        let mut p = Pairing::default();
+        let old = p.ask(1);
+        // the user drags on to 2 and 3 before the next pin ask; 1's answer comes
+        assert!(p.take(old, Err("one".to_string())));
+        assert!(answered(&p, 1));
+        assert!(!answered(&p, 3), "1's answer is not timed against 3");
+        let new = p.ask(3);
+        assert!(p.take(new, Err("three".to_string())));
+        assert!(answered(&p, 3));
     }
 }

@@ -404,6 +404,12 @@ pub struct Pairing {
     answer: Option<(u64, Result<Box<Side>, String>)>,
 }
 
+/// Whether `pairing`'s answer in hand (a body or why there is none) is request `seq`'s.
+#[must_use]
+pub fn answered(pairing: &Pairing, seq: u64) -> bool {
+    pairing.error(seq).is_some() || pairing.side(seq, Some(seq)).is_some()
+}
+
 impl Pairing {
     /// Asks for the comparison of request `seq`: the ask's number, for the runner. An answer
     /// for another request is dropped.

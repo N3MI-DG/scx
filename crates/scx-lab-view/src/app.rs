@@ -150,8 +150,9 @@ pub struct App {
     /// Which builds run while a parameter is dragged (row PF5901).
     sched: Sched,
     seq: u64,
-    /// The points of the builds running, by request number (to label a shown body).
-    points: Vec<(u64, Point)>,
+    /// The requests of the builds running (to label a shown body, and to tell whether an
+    /// older one is of the case, script and mode now chosen).
+    started: Vec<Request>,
     /// Whether the newest request's body is still to come.
     building: bool,
     built: Option<Shown>,
@@ -276,7 +277,7 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             sched: Sched::queued(),
             seq: 0,
-            points: Vec::new(),
+            started: Vec::new(),
             building: false,
             built: None,
             built_point: None,
@@ -652,12 +653,12 @@ impl App {
                         seq,
                         ..self.request()
                     };
-                    self.points.push((seq, req.point.clone()));
+                    self.started.push(req.clone());
                     self.runner.start(req);
                 }
                 Action::Cancel(seq) => {
                     self.runner.cancel(seq);
-                    self.points.retain(|(s, _)| *s != seq);
+                    self.started.retain(|r| r.seq != seq);
                 }
                 Action::AskPin(seq) if seq == self.seq => self.ask_pin(),
                 Action::Show(_) | Action::AskPin(_) => {}
@@ -703,7 +704,11 @@ impl App {
         if !self.pairing.take(done.seq, done.side) {
             return;
         }
-        self.timed("solidcore");
+        // timed only where the answer is the current request's: an older ask's answer
+        // arriving during a new drag is not the newer edit's time (t2 1220zzIZ)
+        if crate::pin::answered(&self.pairing, self.seq) {
+            self.timed("solidcore");
+        }
         self.pin_pick = None;
         self.mark_scx();
         self.upload();
@@ -950,14 +955,25 @@ impl App {
     fn take(&mut self, done: Done) {
         match done {
             Done::Shown(b) => {
-                let point = self
-                    .points
+                let started = self
+                    .started
                     .iter()
-                    .position(|(s, _)| *s == b.seq)
-                    .map(|i| self.points.swap_remove(i).1);
+                    .position(|r| r.seq == b.seq)
+                    .map(|i| self.started.swap_remove(i));
                 let actions = self.sched.on(Event::Built { seq: b.seq });
-                if actions.contains(&Action::Show(b.seq)) {
-                    self.shown(*b, point);
+                // an older body is shown only where it is of the case, script and mode now
+                // chosen (only the point differs); its Start still runs (t2 1220zzIZ)
+                let now = self.request();
+                let same = started.as_ref().is_some_and(|r| {
+                    r.case == now.case && r.mode == now.mode && r.source == now.source
+                });
+                let present = crate::sched::present(
+                    actions.contains(&Action::Show(b.seq)),
+                    b.seq == self.seq,
+                    same,
+                );
+                if present {
+                    self.shown(*b, started.map(|r| r.point));
                 }
                 // the browser's waiting value starts once the running build is done
                 self.act(actions);
@@ -1009,7 +1025,9 @@ impl App {
                 self.runner.check(req, Scope::Feature);
             }
         }
-        if let (true, Ok(s)) = (self.fit, &b.scene) {
+        // only the current value's body frames a pending fit: an older one (another case's)
+        // never takes it (t2 1220zzIZ)
+        if let (true, Ok(s)) = (crate::sched::takes_fit(self.fit, current), &b.scene) {
             self.camera = Camera::framing(s.centre, s.radius);
             self.fit = false;
         }
