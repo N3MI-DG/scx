@@ -62,3 +62,10 @@ against the full field. Take the maximum as a Hausdorff upper bound only when
 the entire surface is known to lie in the domain. Neither direction proves
 topological equivalence. The bounds apply at extraction time. Calling
 `BoundedMesh::into_mesh` discards the evidence before allowing edits.
+
+For formulas with repeated coordinates, interval dependency may leave many
+uniform-sign cells undecided. `mesh_refined` spends a caller-specified
+additional query budget splitting those cells along successive axes, up to
+48 bisections along each path. It removes an uncertainty only when the
+subcells prove the same strict sign everywhere. Unknown, exhausted and
+non-splittable cases remain visible. This step preserves preview triangles.

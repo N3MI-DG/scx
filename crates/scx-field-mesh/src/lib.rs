@@ -66,6 +66,7 @@ struct Builder<'a> {
     settings: Settings,
     result: Mesh,
     reverse: Option<f64>,
+    extra: usize,
     rings: BTreeMap<(Grid, usize), Ring>,
 }
 
@@ -99,7 +100,19 @@ fn corner(i: usize, b: Aabb) -> Vec3 {
 
 /// Pass bounds with positive clearance around the whole surface.
 pub fn mesh(field: &dyn Field, bounds: Aabb, settings: Settings) -> Result<Mesh, MeshError> {
-    Ok(extract(field, bounds, settings, false)?.0)
+    Ok(extract(field, bounds, settings, false, 0)?.0)
+}
+
+/// As mesh, with a separate budget of interval queries to disprove
+/// hidden surfaces in equal-sign leaves. This changes only uncertainty
+/// reporting. Triangle connectivity and visited octree counts stay fixed.
+pub fn mesh_refined(
+    field: &dyn Field,
+    bounds: Aabb,
+    settings: Settings,
+    queries: usize,
+) -> Result<Mesh, MeshError> {
+    Ok(extract(field, bounds, settings, false, queries)?.0)
 }
 
 fn extract(
@@ -107,6 +120,7 @@ fn extract(
     bounds: Aabb,
     settings: Settings,
     measure: bool,
+    extra: usize,
 ) -> Result<(Mesh, Option<f64>), MeshError> {
     let span = sub(bounds.max, bounds.min);
     if !(settings.tolerance.is_finite()
@@ -127,6 +141,7 @@ fn extract(
     }
     let mut builder = Builder {
         field,
+        extra,
         settings,
         result: Mesh::default(),
         reverse: measure.then_some(0.),
@@ -203,13 +218,60 @@ impl Builder<'_> {
         Ok(d < 0.0)
     }
 
+    // Cover a leaf by smaller closed boxes. Only discard it if *every*
+    // enclosure proves the original sign. This cannot erase a hidden sheet.
+    fn excludes(&mut self, b: Aabb, inside: bool, depth: usize) -> Result<bool, MeshError> {
+        if self.extra == 0 || depth == 48 {
+            return Ok(false);
+        }
+        let i = depth % 3;
+        let mut left = b;
+        let mut right = b;
+        let lo = *b.min.get(i).ok_or(MeshError::InvalidInput)?;
+        let hi = *b.max.get(i).ok_or(MeshError::InvalidInput)?;
+        let m = lo.midpoint(hi);
+        if m <= lo || m >= hi {
+            return Ok(false);
+        }
+        *left.max.get_mut(i).ok_or(MeshError::InvalidInput)? = m;
+        *right.min.get_mut(i).ok_or(MeshError::InvalidInput)? = m;
+        for part in [left, right] {
+            if self.extra == 0 {
+                return Ok(false);
+            }
+            self.extra -= 1;
+            match self.field.bounds(part) {
+                Ok(r)
+                    if r.lo.is_nan()
+                        || r.hi.is_nan()
+                        || r.lo > r.hi
+                        || r.lo == f64::INFINITY
+                        || r.hi == f64::NEG_INFINITY =>
+                {
+                    return Err(MeshError::InvalidInput);
+                }
+                Ok(r) if (inside && r.hi < 0.) || (!inside && r.lo > 0.) => (),
+                Ok(_) => {
+                    if !self.excludes(part, inside, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Err(Error::Unknown | Error::Unsupported) => return Ok(false),
+                Err(e) => return Err(MeshError::Field(e)),
+            }
+        }
+        Ok(true)
+    }
+
     fn leaf(&mut self, b: Aabb, cell: Grid) -> Result<(), MeshError> {
         let mut signs = [false; 8];
         for (i, s) in signs.iter_mut().enumerate() {
             *s = self.inside(corner(i, b))?;
         }
         if signs.iter().all(|s| *s == signs[0]) {
-            self.result.unresolved.push(b);
+            if !self.excludes(b, signs[0], 0)? {
+                self.result.unresolved.push(b);
+            }
             return Ok(());
         }
         if disconnected(signs, true) || disconnected(signs, false) {

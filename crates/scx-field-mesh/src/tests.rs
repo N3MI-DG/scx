@@ -328,3 +328,48 @@ fn diagonal_avoids_squared_overflow_and_underflow() -> Result<(), MeshError> {
     }
     Ok(())
 }
+
+#[test]
+fn interval_refinement_only_discards_proven_empty_leaves() -> Result<(), MeshError> {
+    struct Loose(Sphere);
+    impl Field for Loose {
+        fn sample(&self, p: Vec3) -> Result<f64, Error> {
+            self.0.sample(p)
+        }
+        fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
+            if b.max[0] - b.min[0] > 2. {
+                Ok(Interval { lo: -5., hi: 5. })
+            } else {
+                self.0.bounds(b)
+            }
+        }
+    }
+    let settings = Settings {
+        tolerance: 6.,
+        max_cells: 1,
+    };
+    let outside = Loose(Sphere {
+        center: [3.; 3],
+        radius: 0.1,
+    });
+    let hidden = Loose(Sphere {
+        center: [0.; 3],
+        radius: 0.1,
+    });
+    assert_eq!(
+        mesh_refined(&outside, SPACE, settings, 1)?.unresolved.len(),
+        1
+    );
+    assert!(
+        mesh_refined(&outside, SPACE, settings, 2)?
+            .unresolved
+            .is_empty()
+    );
+    assert_eq!(
+        mesh_refined(&hidden, SPACE, settings, 500)?
+            .unresolved
+            .len(),
+        1
+    );
+    Ok(())
+}
