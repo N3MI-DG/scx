@@ -32,7 +32,20 @@ let sample = field.sample([0., -2.7, -6.])?;
 ```
 
 Import the scx_field::Field trait for sample, gradient, bounds and batch.
-Bind checks the revisions in the graph. Save the source assets and the
+Bind checks only references reachable from the root. Use
+`solid.rebind(&registry, id, old, new)` to advance all reachable instances
+of one asset to a newer registered raw source. This produces a new graph
+and preserves the original and its node IDs. A stale graph never updates
+itself. Recompute derived meshes, samples and clearance evidence after a change.
+
+For an external reference from an arbitrary graph, use
+`solid.offset_in(&registry, mm)` to reject stale or already expanded
+sources. Plain `offset` assumes the fresh raw source returned by
+`insert_brep`. Previously authored keep-out graphs still bind with their
+registry clearance. SCXF encodes offsets as arithmetic, so callers must
+preserve the same asset namespace and binding metadata across sessions.
+
+Save the source assets and the
 registry's binding metadata independently of the graph bytes. A bound
 plan borrows the registry. Drop it before revising a source. The original
 topology remains accessible via registry.brep. Union, intersection and

@@ -4,7 +4,7 @@
 use super::{Aabb, Brep, Error, Interval, NativeSolid, Vec3, cylinder_face, outward_plane, xyz};
 use crate::Cylinder;
 use scx_field::{BoxField, Field};
-use scx_num::eft::two_sum;
+use scx_num::{eft::two_sum, fmath::hypot};
 
 pub(super) enum Primitive {
     Block(BoxField),
@@ -44,6 +44,7 @@ impl Primitive {
         // intersection. Refuse split, perforated or approximate layouts.
         if body.regions().len() != 2
             || body.shells().len() != 2
+            || body.edges().any(|edge| edge.fins().len() != 2)
             || !matches!(
                 (
                     body.faces().len(),
@@ -63,6 +64,17 @@ impl Primitive {
                 return None;
             }
             if let Ok(plane) = outward_plane(body, face.id()) {
+                // Each cap must have a single closed rim, and a block has
+                // four distinct sides per plane. Counts alone also admit
+                // non-canonical seam and pole layouts.
+                if body.faces().len() == 3 {
+                    let edge = face.uses().next()?.edge();
+                    if face.uses().count() != 1 || edge.start().id() != edge.end().id() {
+                        return None;
+                    }
+                } else if face.uses().count() != 4 {
+                    return None;
+                }
                 let n = xyz(plane.outward.to_point());
                 let i = axis(n)?;
                 let slot = if *n.get(i)? > 0. { &mut high } else { &mut low };
@@ -75,7 +87,8 @@ impl Primitive {
                 }
             } else {
                 let c = cylinder_face(body, face.id()).ok()?;
-                if !c.material_toward_axis || wall.replace(c).is_some() {
+                if face.uses().count() != 4 || !c.material_toward_axis || wall.replace(c).is_some()
+                {
                     return None;
                 }
             }
@@ -88,6 +101,22 @@ impl Primitive {
             let i = axis(xyz(c.axis.to_point()))?;
             let (mid, half) = extent(i)?;
             let mut center = swap(xyz(c.axis_point), i);
+            let [x, y, _] = center;
+            let mut ends = [false; 2];
+            for vertex in body.vertices() {
+                let [u, v, z] = swap(xyz(vertex.point()), i);
+                if hypot(u - x, v - y) != c.radius.mm() {
+                    return None;
+                }
+                if z == mid - half {
+                    ends[0] = true;
+                } else if z == mid + half {
+                    ends[1] = true;
+                }
+            }
+            if ends != [true, true] {
+                return None;
+            }
             center[2] = mid;
             return Some(Self::Round(
                 Cylinder::new(center, c.radius.mm(), half).ok()?,
@@ -95,6 +124,24 @@ impl Primitive {
             ));
         }
         let [(x, a), (y, b), (z, c)] = [extent(0)?, extent(1)?, extent(2)?];
+        // A tolerant join can carry the right plane normals while its
+        // corners differ. Verify all eight corners before using the box.
+        let mut corners = 0_u8;
+        for vertex in body.vertices() {
+            let mut index = 0;
+            for ((v, l), h) in xyz(vertex.point()).into_iter().zip(low).zip(high) {
+                index <<= 1;
+                if v == h? {
+                    index |= 1;
+                } else if v != l? {
+                    return None;
+                }
+            }
+            corners |= 1 << index;
+        }
+        if corners != u8::MAX {
+            return None;
+        }
         Some(Self::Block(BoxField {
             center: [x, y, z],
             half: [a, b, c],
