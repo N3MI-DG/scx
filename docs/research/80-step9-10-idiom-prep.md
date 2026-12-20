@@ -18388,3 +18388,17 @@ The pin moves from SolidCraft 64e7045992 to da0f968e06, whose `solidcore/` is th
 **solidcore's tests.** 74 `#[test]` functions added or changed under `solidcore/` (42 added, 32 changed), and 228 in SolidCraft outside it (204 app, 15 mixed, 9 kernel) (coord sc-test-inventory, repin-c20 row, `delta-repin-c20.tsv`).
 
 **scx already has** #35154 (faces pair by `Near` over the reach: scx-bodyq wall.rs), #30631 (a cylinder's nearest point is closed form), #30637 (scx-repair sew pairs within the asked gap), #33292 (scx-surface `fit_pcurve` certifies each span); their tests are ported in repin-c20-2. App-only: #33855 (wording), #33937, #33934 (cad-geom helpers of app features), #32745 (PF6035).
+
+## repin-c21 as built (pin 040be9a512, 12-20)
+
+The pin moves from SolidCraft da0f968e06 to 040be9a512, whose `solidcore/` is the public mirror at 084a268e12 (tree 039b307379). Sixteen first-parent PRs touch `solidcore/` in the range.
+
+**Rows.** PF6072 #34738 (composed trim gap over unequal chain domains), PF6073 #35012 (a ruled extension of a small arc far from the origin), PF6074 #34953 (a mesh touching itself along an edge is refused saying where), PF6075 #34739 (mesher nodes on one pole side), PF6076 #33439 (a cut whose shared line lies a hair off a split face), PF6077 #30485 (a void-sided cone sheet is removed), PF6078 #35435 (a ring round whose rail a seam split is removed), PF6079 #34797 (rebuilt planar faces whose loops touch at a vertex), PF6085 #34804 (a round rolls past a strip its ball cannot touch), PF6086 #35483 (an extension running back through its own face, a sampled grid read), PF6087 #34649 (Surface Match keeps notches and holes), PF6088 (SolidCraft kernel tests of app PRs). Carried from repin-c20: PF6080-PF6084.
+
+**Re-record and cases.** `sync-pin-cases --pin` copies no new case. Re-recording moves every suite's header to the new pin; no recorded answer changes.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 28 bodies changed (8 ported rows turn partial: #34953 repair and attempt, #34797 faceted build, #35012 Local::ruled, #35102 evaluate_geometric, #34738 composed_trim_gap_bound and composed_inputs, #35400 transport; the rest take a note), 35 new rows `unmapped`, 1 newly stale.
+
+**Tests.** 27 `#[test]` functions added or changed under `solidcore/` (24 added, 3 changed), and 161 in SolidCraft outside it (123 app, 7 mixed, 31 kernel) (coord sc-test-inventory, repin-c21 row, `delta-repin-c21.tsv`).
+
+**No port.** #34954 memoises a sphere span's certificate inside the pin's span-image check; scx's surface intersection has no such step to memoise.
