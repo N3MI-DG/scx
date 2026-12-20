@@ -528,6 +528,32 @@ fn bent(made: &Made, of: &Picked, bend: Bend) -> Result<Vec<EdgeId>, crate::case
     Ok(out)
 }
 
+/// The edges of `made` between two faces descended from one loft of `of`'s primitives, at a
+/// corner of its first section ([`crate::loft::Loft::is_seam`]), in id order.
+fn loft_seams(case: &Case, made: &Made, of: usize) -> Vec<EdgeId> {
+    let mut out = BTreeSet::new();
+    for n in case.primitives(of) {
+        let Some(Node::Loft(l)) = case.nodes.get(n) else {
+            continue;
+        };
+        let set = case.picked(Pick::Shape(n));
+        let corners = l.corners();
+        out.extend(
+            made.body
+                .edges()
+                .filter(|e| {
+                    e.fins().all(|f| picked_face(made, f.face, &set))
+                        && l.is_seam(
+                            &corners,
+                            [e.start().point().to_array(), e.end().point().to_array()],
+                        )
+                })
+                .map(scx_brep::Edge::id),
+        );
+    }
+    out.into_iter().collect()
+}
+
 /// The edges the blend node `i` takes from its input `m`, over every selection in `from`, in
 /// id order and once each: those between the faces the two sides of a `between` pick
 /// ([`joint`]), refused where the two overlap, or those of the faces in a plane
@@ -559,6 +585,7 @@ fn blend_edges(case: &Case, i: usize, m: &Made, from: &[Edges]) -> Result<Vec<Ed
             }
             Edges::Bent { of, bend } => bent(m, &case.picked(Pick::Shape(of)), bend)
                 .map_err(|_| lab_refusal(i, "lab_bend_undecided"))?,
+            Edges::LoftSeams { of } => loft_seams(case, m, of),
         };
         if edges.is_empty() {
             return Err(lab_refusal(i, "lab_no_edges"));
@@ -700,6 +727,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             let f = frame(&t.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
             crate::taper::build(t, i, &f, cx).map(|b| Made::new(b, i, &[]))
         }
+        Some(Node::Loft(l)) => crate::loft::build(l, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Boolean {
             op: Op::Imprint,
             a,

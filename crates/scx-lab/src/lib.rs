@@ -25,6 +25,7 @@ pub mod deviation;
 pub mod edges;
 pub mod gap;
 pub mod json;
+pub mod loft;
 pub mod notes;
 pub mod nurbs;
 pub mod pin;

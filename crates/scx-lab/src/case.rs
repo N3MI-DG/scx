@@ -305,6 +305,8 @@ pub enum Node {
     },
     /// A tapered extrusion of a profile ([`crate::taper`]).
     Tapered(crate::taper::Tapered),
+    /// A loft from one profile to another ([`crate::loft`]).
+    Loft(crate::loft::Loft),
 }
 
 /// Which edges of its body a blend takes, chosen by the faces they bound.
@@ -354,6 +356,12 @@ pub enum Edges {
         /// Which side.
         bend: Bend,
     },
+    /// `loft_seams(of)` (PF6126): the edges of `of`'s descendants that a loft of its primitives
+    /// made between two walls at a corner of its first section ([`crate::loft::Loft::is_seam`]).
+    LoftSeams {
+        /// The shape whose lofts' seams are matched.
+        of: usize,
+    },
 }
 
 /// Which side an [`Edges::Bent`] selection takes.
@@ -402,7 +410,10 @@ impl Edges {
     pub fn shapes(&self) -> Vec<usize> {
         match *self {
             Self::Between(a, b) => vec![a.node(), b.node()],
-            Self::InPlane { of, .. } | Self::Meeting { of, .. } | Self::Bent { of, .. } => {
+            Self::InPlane { of, .. }
+            | Self::Meeting { of, .. }
+            | Self::Bent { of, .. }
+            | Self::LoftSeams { of } => {
                 vec![of]
             }
         }
@@ -575,7 +586,8 @@ impl Case {
                     | Node::Sphere { .. }
                     | Node::Torus { .. }
                     | Node::Block { .. }
-                    | Node::Tapered(_),
+                    | Node::Tapered(_)
+                    | Node::Loft(_),
                 ) => {
                     out.insert(n);
                 }
@@ -652,7 +664,8 @@ impl Case {
             | Node::Sphere { .. }
             | Node::Torus { .. }
             | Node::Block { .. }
-            | Node::Tapered(_) => {
+            | Node::Tapered(_)
+            | Node::Loft(_) => {
                 return None;
             }
         };
