@@ -5,7 +5,7 @@ use scx_field::Metric;
 use std::collections::BTreeMap;
 
 impl Mesh {
-    fn triangle(&self, ids: [u32; 3]) -> Result<[Vec3; 3], MeshError> {
+    pub(super) fn triangle(&self, ids: [u32; 3]) -> Result<[Vec3; 3], MeshError> {
         let [Some(a), Some(b), Some(c)] = ids.map(|i| self.vertices.get(i as usize).copied())
         else {
             return Err(MeshError::InvalidInput);
