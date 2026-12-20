@@ -14050,7 +14050,7 @@ solidcore::geom::extent2d::Extent2d::is_contained_by	solidcore-kernel	geom/exten
 solidcore::geom::extent2d::Extent2d::contains_point	solidcore-kernel	geom/extent2d.rs	588	6	num	ported	scx_num::extent2d::Extent2d::contains_point	JUDGED	R8	owner and name match
 solidcore::geom::extent2d::Extent2d::contains_point_dist	solidcore-kernel	geom/extent2d.rs	598	19	num	ported	scx_num::extent2d::Extent2d::contains_point_dist	JUDGED	R8	owner and name match
 solidcore::geom::extent2d::Extent2d::classify_point	solidcore-kernel	geom/extent2d.rs	622	12	num	ported	scx_num::extent2d::Extent2d::classify_point	JUDGED	R8	owner and name match
-solidcore::geom::extent2d::Extent2d::is_point_on_boundary	solidcore-kernel	geom/extent2d.rs	644	22	num	partial	scx_num::extent2d::Extent2d::is_point_on_boundary	JUDGED	R8	owner and name match; changed at pin 64e7045992 (repin-c19): port of the old behaviour, #33809
+solidcore::geom::extent2d::Extent2d::is_point_on_boundary	solidcore-kernel	geom/extent2d.rs	644	22	num	ported	scx_num::extent2d::Extent2d::is_point_on_boundary	JUDGED	R8	owner and name match; changed at pin 64e7045992 (repin-c19): #33809 ported (repin-c19-1: a side counts only within the other axis's span)
 solidcore::geom::extent2d::Extent2d::point_boundaries	solidcore-kernel	geom/extent2d.rs	671	16	num	ported	scx_num::extent2d::Extent2d::point_boundaries	JUDGED	R8	owner and name match
 solidcore::geom::extent2d::Extent2d::contains_periodic_point	solidcore-kernel	geom/extent2d.rs	693	18	num	ported	scx_num::extent2d::Extent2d::contains_periodic_point	JUDGED	R8	owner and name match
 solidcore::geom::extent2d::Extent2d::evaluate	solidcore-kernel	geom/extent2d.rs	715	6	num	ported	scx_num::extent2d::Extent2d::evaluate	JUDGED	R8	owner and name match
