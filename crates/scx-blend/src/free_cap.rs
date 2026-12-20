@@ -194,8 +194,31 @@ fn on_step(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, others: &[EdgeId]) 
     // away from the rail. The other spoke splits its edge and the
     // missing span extends the wall on its own plane.
     let extended = !others.iter().any(|&y| runs_on(y));
+    // Only extend the free end of a straight landing rail. At
+    // the opposite end the selected upright must turn the bend
+    // from concave to convex. A tangent chain continuing up a
+    // rounded step keeps its existing end treatment (PF4890).
+    let meets_upright = || {
+        let Some(rail) = body.edge(e) else {
+            return false;
+        };
+        let other = if rail.start().id() == v {
+            rail.end()
+        } else {
+            rail.start()
+        };
+        plan.corner(other.id()).is_some_and(|c| {
+            matches!(
+                c.kind(),
+                CornerKind::Mixed | CornerKind::Meet { bend: None }
+            ) && c.blended().iter().any(|&edge| {
+                corner::plane_round(body, edge) && plan_bend(plan, edge) == Some(Bend::Convex)
+            })
+        })
+    };
     if extended
         && (plan_bend(plan, e) != Some(Bend::Concave)
+            || !meets_upright()
             || !corner::plane_round(body, e)
             || !others
                 .iter()
@@ -210,7 +233,11 @@ fn on_step(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, others: &[EdgeId]) 
         plan,
         v,
         e,
-        corner::Next::Chained,
+        if extended {
+            corner::Next::Landing
+        } else {
+            corner::Next::Chained
+        },
         corner::CapOn::End(EndPlane { face: end, out }),
     )?;
     if extended {
