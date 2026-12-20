@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Exact support recognition for a limited family of validated closed solids.
 //! No fitting, angular thresholds or inference from tessellation.
-use super::{Aabb, Brep, Error, Interval, NativeSolid, Vec3, cylinder_face, outward_plane, xyz};
+use super::{Aabb, Brep, Error, Interval, NativeSolid, Vec3, cylinder_face, outward_plane};
 use crate::Cylinder;
 use scx_field::{BoxField, Field};
 use scx_num::{eft::two_sum, fmath::hypot};
@@ -75,12 +75,12 @@ impl Primitive {
                 } else if face.uses().count() != 4 {
                     return None;
                 }
-                let n = xyz(plane.outward.to_point());
+                let n = plane.outward.to_point().to_array();
                 let i = axis(n)?;
                 let slot = if *n.get(i)? > 0. { &mut high } else { &mut low };
                 if slot
                     .get_mut(i)?
-                    .replace(*xyz(plane.point).get(i)?)
+                    .replace(*plane.point.to_array().get(i)?)
                     .is_some()
                 {
                     return None;
@@ -98,13 +98,13 @@ impl Primitive {
             if body.faces().len() != 3 {
                 return None;
             }
-            let i = axis(xyz(c.axis.to_point()))?;
+            let i = axis(c.axis.to_point().to_array())?;
             let (mid, half) = extent(i)?;
-            let mut center = swap(xyz(c.axis_point), i);
+            let mut center = swap(c.axis_point.to_array(), i);
             let [x, y, _] = center;
             let mut ends = [false; 2];
             for vertex in body.vertices() {
-                let [u, v, z] = swap(xyz(vertex.point()), i);
+                let [u, v, z] = swap(vertex.point().to_array(), i);
                 if hypot(u - x, v - y) != c.radius.mm() {
                     return None;
                 }
@@ -129,7 +129,7 @@ impl Primitive {
         let mut corners = 0_u8;
         for vertex in body.vertices() {
             let mut index = 0;
-            for ((v, l), h) in xyz(vertex.point()).into_iter().zip(low).zip(high) {
+            for ((v, l), h) in vertex.point().to_array().into_iter().zip(low).zip(high) {
                 index <<= 1;
                 if v == h? {
                     index |= 1;

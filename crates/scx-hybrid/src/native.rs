@@ -25,9 +25,9 @@ pub struct Witness {
     /// Original B-rep entity, meaningful only within this snapshot.
     pub member: Entity,
     /// Boundary point in millimetres.
-    pub point: Vec3,
+    pub point: Point3,
     /// Unsigned distance in millimetres.
-    pub distance: f64,
+    pub distance: Length,
     /// Whether this is the global minimum according to the numerical query.
     /// If false, only an upper estimate is available. Neither case is a
     /// floating-point error certificate.
@@ -57,10 +57,6 @@ fn kernel_error(kind: ErrorKind) -> Error {
     }
 }
 
-fn xyz(p: Point3) -> Vec3 {
-    [p.x, p.y, p.z]
-}
-
 impl BrepSolid {
     /// Accept a validated closed solid, including one read by `scx-step`.
     /// Reject unbounded solids, sheets, wires and standalone points. Recheck
@@ -85,11 +81,7 @@ impl BrepSolid {
             .finish(&doc)
             .map_err(|e| kernel_error(e.kind()))?;
         let bx = body.bounding_box().ok_or(Error::Unsupported)?;
-        let bounds = Aabb {
-            min: xyz(bx.min()),
-            max: xyz(bx.max()),
-        };
-        bounds.validate().map_err(|_| Error::Unknown)?;
+        let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
         Ok(Self {
             primitive: Primitive::recognize(&body),
@@ -113,25 +105,23 @@ impl BrepSolid {
     }
 
     /// Find a boundary witness even if the global minimum is uncertain.
-    pub fn closest(&self, p: Vec3) -> Result<Witness, Error> {
+    pub fn closest(&self, p: Point3) -> Result<Witness, Error> {
         self.closest_with(p, &mut Budget::new(self.query_budget), &Stop::new())
     }
 
     /// As [`Self::closest`], with caller-managed cancellation and work.
     pub fn closest_with(
         &self,
-        p: Vec3,
+        p: Point3,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Witness, Error> {
-        point(p)?;
+        point(p.to_array())?;
         // The kernel canonicalizes the face list before inversion. Account
         // for each candidate even when analytic inversion needs no iterations.
         for _ in &self.faces {
             scx_field::charge(budget, stop, 1)?;
         }
-        let [x, y, z] = p;
-        let p = Point3::new(x, y, z);
         let hit = closest_to_point(&self.body, &self.faces, &[], p, budget, stop)
             .map_err(query_error)?
             .ok_or(Error::Unknown)?;
@@ -141,11 +131,11 @@ impl BrepSolid {
         }
         Ok(Witness {
             member: hit.member,
-            point: xyz(hit.point),
-            distance,
+            point: hit.point,
+            distance: hit.distance,
             exact: hit.exact
                 || self.primitive.as_ref().is_some_and(|shape| {
-                    shape.matches_projection(xyz(p), xyz(hit.point), distance)
+                    shape.matches_projection(p.to_array(), hit.point.to_array(), distance)
                 })
                 || self.boundary_minima_checked(p, budget, stop)?,
         })
@@ -198,7 +188,7 @@ impl BrepSolid {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Answer<Length>, Error> {
-        match self.query(xyz(p), budget, stop) {
+        match self.query(p.to_array(), budget, stop) {
             Ok(d) => Ok(Answer::Value(Length::from_mm(d))),
             Err(Error::Unknown) => Ok(Answer::Undecided { node: None }),
             Err(e) => Err(e),
@@ -219,14 +209,14 @@ impl BrepSolid {
                 return shape.sample(p);
             }
         }
-        let hit = self.closest_with(p, budget, stop)?;
-        let d = hit.distance;
+        let point = Point3::from(p);
+        let hit = self.closest_with(point, budget, stop)?;
+        let d = hit.distance.mm();
         if !hit.exact {
             return Err(Error::Unknown);
         }
-        let [x, y, z] = p;
         scx_field::charge(budget, stop, 1)?;
-        match classify_point(&self.body, Point3::new(x, y, z), budget, stop).map_err(query_error)? {
+        match classify_point(&self.body, point, budget, stop).map_err(query_error)? {
             PointClass::On(_) if d == 0.0 => Ok(0.0),
             PointClass::In(r) if d > 0.0 => {
                 let region = self.body.region(r).ok_or(Error::Defect)?;

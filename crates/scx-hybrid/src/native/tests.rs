@@ -36,9 +36,9 @@ fn native_cylinder_signed_samples_and_clearance() -> Result<(), Error> {
     }
     // On this cap the kernel's global query alone reports only an upper
     // estimate. The wall's axial extent excludes any nearer interior minimum.
-    let hit = src.closest([0., 2., 8.])?;
+    let hit = src.closest(Point3::new(0., 2., 8.))?;
     assert!(hit.exact);
-    assert_eq!(hit.point, [0., 2., 7.]);
+    assert_eq!(hit.point, Point3::new(0., 2., 7.));
     let mut registry = Registry::new();
     registry.insert(1, 1, src, 0.25)?;
     assert!(registry.resolve(1, 1)?.sample([0., 3.25, 3.])?.abs() < 1e-12);
@@ -121,9 +121,9 @@ fn upper_estimate_from_conical_wall_has_no_signed_distance() -> Result<(), Error
     .map_err(|_| Error::Invalid)?;
     let src = BrepSolid::new(made.body, 100_000)?;
     let p = [0., 1., 8.];
-    let hit = src.closest(p)?;
+    let hit = src.closest(Point3::from(p))?;
     assert!(!hit.exact);
-    assert!((hit.distance - 1.).abs() < 1e-12);
+    assert!((hit.distance.mm() - 1.).abs() < 1e-12);
     assert_eq!(src.signed_distance(p), Err(Error::Unknown));
     Ok(())
 }
@@ -139,7 +139,7 @@ fn refuse_uncertain_or_cancelled_samples() -> Result<(), Error> {
     let stop = Stop::new();
     stop.set();
     assert_eq!(
-        src.closest_with(p, &mut Budget::unlimited(), &stop),
+        src.closest_with(Point3::from(p), &mut Budget::unlimited(), &stop),
         Err(Error::Cancelled)
     );
     assert_eq!(src.signed_distance([f64::NAN; 3]), Err(Error::Invalid));
@@ -216,9 +216,9 @@ fn native_seam_and_mixed_difference() -> Result<(), Error> {
     use scx_field::{Field, Graph, Node};
     use scx_field_eval::Evaluator;
     let cyl = motor(&Frame::WORLD, 3.)?;
-    let seam = cyl.closest([4., 0., 2.])?;
+    let seam = cyl.closest(Point3::new(4., 0., 2.))?;
     assert!(seam.exact);
-    assert_eq!(seam.point, [3., 0., 2.]);
+    assert_eq!(seam.point, Point3::new(3., 0., 2.));
     let mut refs = Registry::new();
     refs.insert(1, 1, cyl, 0.25)?;
     let cut = Graph {
