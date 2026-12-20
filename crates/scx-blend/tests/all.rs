@@ -84,6 +84,7 @@ mod crease_strip_fit;
 mod creased_arm;
 mod creased_island;
 mod creased_side_edges;
+mod crossed_bores;
 mod crossed_bores_hole;
 mod crossing_passes;
 mod crowded_ball;

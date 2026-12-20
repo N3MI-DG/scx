@@ -36,6 +36,7 @@ use std::collections::BTreeMap;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, SplitError, VertexId};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
@@ -301,21 +302,30 @@ pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertErro
 }
 
 /// Where rounds run to zero at one vertex ([`zero_ends`]), two that share a face must keep
-/// their rails apart on it: their cones from the vertex, in the plane of the two edges'
-/// tangents there, are proved to have no direction in common. Rails that cross would need a
-/// corner between the two rounds, however narrow.
+/// their rails apart on it: proved to meet nowhere but within the resolution of a vertex
+/// where both vanish ([`rails_apart`]). Rails that cross would need a corner between the two
+/// rounds, however narrow.
 ///
 /// # Errors
 ///
-/// [`InsertError::ViaSetback`] of [`SetbackWhy::RailsNotApart`] where the cones are not
-/// proved apart.
+/// [`InsertError::ViaSetback`] of [`SetbackWhy::RailsNotApart`] where the rails are not
+/// proved apart; [`InsertError::Exhausted`] or [`InsertError::Stopped`] where the reading
+/// runs out of `budget` or is stopped ([`spans_apart`]).
 pub(crate) fn apart_at_zeros(
     body: &Brep,
     plan: &Plan,
     all: &[Vec<BlendFace>],
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), InsertError> {
+    let kind = CornerKind::End(EndKind::Vanishes);
+    let vanishing: Vec<VertexId> = plan
+        .corners()
+        .iter()
+        .filter(|c| c.kind() == kind)
+        .map(crate::plan::Corner::vertex)
+        .collect();
     for c in plan.corners() {
-        let kind = CornerKind::End(EndKind::Vanishes);
         if c.kind() != kind || c.blended().len() < 2 {
             continue;
         }
@@ -326,71 +336,386 @@ pub(crate) fn apart_at_zeros(
                 .any(|e| matches!(e, FaceEnd::Corner { vertex } if *vertex == v))
         };
         let faces: Vec<&BlendFace> = all.iter().flatten().filter(ends_here).collect();
-        let apart = faces.iter().enumerate().all(|(i, f)| {
-            faces
-                .iter()
-                .skip(i + 1)
-                .all(|g| rails_apart(body, v, f, g) == Some(true))
-        });
-        if !apart {
-            return Err(not_apart(v));
+        for (i, f) in faces.iter().enumerate() {
+            for g in faces.iter().skip(i + 1) {
+                if rails_apart(body, v, &vanishing, f, g, budget, stop)? != Some(true) {
+                    return Err(not_apart(v));
+                }
+            }
         }
     }
     Ok(())
 }
 
-/// Whether the rails of `f` and `g` on each face they share leave `v` in cones with no
-/// direction in common; `None` where that is not read.
+/// Whether the rails of `f` and `g` on each face they share meet nowhere but at `v` (and at
+/// another vanishing corner both faces end at); `None` where that is not read.
 ///
-/// The cones are measured in the plane of the two edges' tangents at `v`. Where the edges run
-/// straight on through each other (a mitre's joint split where its faces are tangent, row
-/// PF1255) there is no such plane: each shared face is curved there, and a rail's hull
-/// projected on its tangent plane folds back over the apex once the rail turns round the
-/// face. The cones are then read in the face's parameter plane ([`uv_cone`]), the edges
-/// half a turn apart there too.
-fn rails_apart(body: &Brep, v: VertexId, f: &BlendFace, g: &BlendFace) -> Option<bool> {
-    let p = body.vertex(v)?.point();
+/// The rails are read span by span ([`spans_apart`]): two spans are apart where their
+/// certified boxes are, or where a plane through `v`, or through another vertex the two
+/// edges end at, is proved to hold them on its two sides. A rail that runs on round its face
+/// past the reach of one plane (two equal bores' crossing ellipses, each round's rail from one
+/// crossing to the other, row PF5982) is so read near each of its ends and boxed apart between
+/// them. Where the edges run straight on through each other (a mitre's joint split where its
+/// faces are tangent, row PF1255) there is no such plane: each shared face is curved there,
+/// and a rail's hull projected on its tangent plane folds back over the apex once the rail
+/// turns round the face. The cones are then read in the face's parameter plane
+/// ([`uv_cone`]), the edges half a turn apart there too.
+fn rails_apart(
+    body: &Brep,
+    v: VertexId,
+    vanishing: &[VertexId],
+    f: &BlendFace,
+    g: &BlendFace,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
+    let Some(p) = body.vertex(v).map(scx_brep::Vertex::point) else {
+        return Ok(None);
+    };
     let least = body.resolution().approx().mm();
-    let (a, b) = (leaving(body, f.edge(), v)?, leaving(body, g.edge(), v)?);
-    let plane = match a.cross(b).normalized() {
-        Some(n) => Some((n.as_vec(), fmath::atan2(a.cross(b).length(), a.dot(b)))),
-        None if a.dot(b) < 0.0 => None,
-        None => return None,
+    let (Some(a), Some(b)) = (leaving(body, f.edge(), v), leaving(body, g.edge(), v)) else {
+        return Ok(None);
     };
-    // the least and greatest angle of a rail's hull from `x`, turning about `m`
-    let cone = |rail: &FaceRail, x: Vec3, m: Vec3| -> Option<[f64; 2]> {
-        let ends = [rail.over().min(), rail.over().max()];
-        let hull: Vec<Point3> = match rail.curve() {
-            Curve::Line(_) => ends.map(|t| rail.curve().point(t)).to_vec(),
-            Curve::Nurbs(n) => n.points().iter().map(|&q| Point3::from_array(q)).collect(),
-            _ => return None,
+    // each face's end at a vertex, by its index ([`BlendFace::ends`]), where it ends there
+    let end_at = |x: &BlendFace, w: VertexId| {
+        x.ends()
+            .iter()
+            .position(|e| matches!(e, FaceEnd::Corner { vertex } if *vertex == w))
+    };
+    let Some(here) = Apex::new(p, a, b, end_at(f, v).zip(end_at(g, v))) else {
+        // no plane: the edges run straight on through each other, read on the faces' charts
+        let Some(core::cmp::Ordering::Less) = a.dot(b).partial_cmp(&0.0) else {
+            return Ok(None);
         };
-        let y = m.cross(x);
-        Some(widest(
-            hull.iter()
-                .map(|&q| q - p)
-                .filter(|d| d.length() > least)
-                .map(|d| fmath::atan2(d.dot(y), d.dot(x))),
-        ))
+        for r in f.rails() {
+            for s in g.rails().iter().filter(|s| s.face() == r.face()) {
+                let (Some(cr), Some(cs)) =
+                    (uv_cone(body, r, a, 1.0, p), uv_cone(body, s, b, -1.0, p))
+                else {
+                    return Ok(None);
+                };
+                if !cones_apart(cr, cs, core::f64::consts::PI) {
+                    return Ok(Some(false));
+                }
+            }
+        }
+        return Ok(Some(true));
     };
+    // the other vertex both edges end at, where their rails may close in again: a contact
+    // there is let pass only where both faces end there and it is a vanishing corner
+    let ends = |e: EdgeId| body.edge(e).map(|x| [x.start().id(), x.end().id()]);
+    let (Some(fe), Some(ge)) = (ends(f.edge()), ends(g.edge())) else {
+        return Ok(None);
+    };
+    let mut apexes = vec![here];
+    for w in fe.into_iter().filter(|&w| w != v && ge.contains(&w)) {
+        let (Some(a), Some(b), Some(at)) = (
+            leaving(body, f.edge(), w),
+            leaving(body, g.edge(), w),
+            body.vertex(w).map(scx_brep::Vertex::point),
+        ) else {
+            continue;
+        };
+        let meet = end_at(f, w)
+            .zip(end_at(g, w))
+            .filter(|_| vanishing.contains(&w));
+        if let Some(there) = Apex::new(at, a, b, meet) {
+            apexes.push(there);
+        }
+    }
     for r in f.rails() {
         for s in g.rails().iter().filter(|s| s.face() == r.face()) {
-            let ([a0, a1], [b0, b1], between) = match plane {
-                Some((n, between)) => (cone(r, a, n)?, cone(s, b, -n)?, between),
-                None => (
-                    uv_cone(body, r, a, 1.0, p)?,
-                    uv_cone(body, s, b, -1.0, p)?,
-                    core::f64::consts::PI,
-                ),
-            };
-            let inner = a1 + b1 < between - ANGLE_SLACK;
-            let outer = -a0 - b0 < core::f64::consts::TAU - between - ANGLE_SLACK;
-            if !(inner && outer) {
-                return Some(false);
+            let rails = [r, s].map(|x| Rail {
+                curve: x.curve(),
+                over: [x.over().min(), x.over().max()],
+            });
+            if !spans_apart(rails, &apexes, least, budget, stop)? {
+                return Ok(Some(false));
             }
         }
     }
-    Some(true)
+    Ok(Some(true))
+}
+
+/// A rail as [`spans_apart`] reads it: its 3-D curve and the run of parameters it spans.
+#[derive(Clone, Copy)]
+struct Rail<'a> {
+    curve: &'a Curve,
+    over: [f64; 2],
+}
+
+/// A vertex two rounds' edges end at, as their rails are read from it: its point, the two
+/// edges' unit directions leaving it, the unit normal of the plane they span, the angle
+/// between them, and, where both rounds vanish there, the index of each rail's end at it
+/// (`[first, second]`, as [`BlendFace::ends`] indexes them): only there may the rails touch.
+struct Apex {
+    at: Point3,
+    a: Vec3,
+    b: Vec3,
+    n: Vec3,
+    between: f64,
+    meet: Option<(usize, usize)>,
+}
+
+impl Apex {
+    /// `None` where the two directions span no plane.
+    fn new(at: Point3, a: Vec3, b: Vec3, meet: Option<(usize, usize)>) -> Option<Self> {
+        let n = a.cross(b).normalized()?.as_vec();
+        Some(Self {
+            at,
+            a: a.normalized()?.as_vec(),
+            b: b.normalized()?.as_vec(),
+            n,
+            between: fmath::atan2(a.cross(b).length(), a.dot(b)),
+            meet,
+        })
+    }
+}
+
+/// Whether two cones from one apex, each the least and greatest angle from its own edge's
+/// direction (turning toward the other's), have no direction in common, the edges `between`
+/// apart.
+fn cones_apart([a0, a1]: [f64; 2], [b0, b1]: [f64; 2], between: f64) -> bool {
+    let inner = a1 + b1 < between - ANGLE_SLACK;
+    let outer = -a0 - b0 < core::f64::consts::TAU - between - ANGLE_SLACK;
+    inner && outer
+}
+
+/// One span of a rail as [`spans_apart`] reads it: its parameters, its certified box, and its
+/// derivative's enclosure.
+struct Span {
+    t: [f64; 2],
+    point: Point3<Ivl>,
+    d: Vec3<Ivl>,
+}
+
+/// Whether the rails `[r, s]` on one face meet nowhere but within `least` of an apex where
+/// both vanish: every pair of their spans ([`each_span`]) has certified boxes apart, or is held
+/// on the two sides of a plane through an apex ([`sides`]). A pair that is neither is not
+/// read apart, so rails that cross anywhere else are never passed. Each span's box and
+/// derivative are enclosed once.
+///
+/// The work is charged to the operation's `budget`, the `stop` polled at each charge: a unit
+/// a span sought and enclosed (the first before the rail is read at all), a unit a plane
+/// test, and a unit at the first of each [`BOX_BLOCK`] box comparisons (the pair walk is the
+/// product of the rails' spans).
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] where the budget runs out, [`InsertError::Stopped`] where the
+/// stop is set.
+fn spans_apart(
+    [r, s]: [Rail<'_>; 2],
+    apexes: &[Apex],
+    least: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let mut pay = |n: u64| -> Result<(), InsertError> {
+        stop.check()?;
+        budget.charge(n)?;
+        Ok(())
+    };
+    let mut read = |x: Rail<'_>| -> Result<Vec<Span>, InsertError> {
+        let mut out = Vec::new();
+        each_span(x.curve, x.over, &mut || pay(1), &mut |t| {
+            out.push(Span {
+                t,
+                point: x.curve.enclose_over(t[0], t[1]),
+                d: x.curve.enclose_jet_over(t[0], t[1]).d[0],
+            });
+        })?;
+        Ok(out)
+    };
+    let (rs, ss) = (read(r)?, read(s)?);
+    let off = |p: Ivl, q: Ivl| p.hi < q.lo || q.hi < p.lo;
+    let mut boxes = 0;
+    for x in &rs {
+        for y in &ss {
+            if boxes == 0 {
+                pay(1)?;
+            }
+            boxes = (boxes + 1) % BOX_BLOCK;
+            let (p, q) = (x.point, y.point);
+            if off(p.x, q.x) || off(p.y, q.y) || off(p.z, q.z) {
+                continue;
+            }
+            let mut held = false;
+            for ap in apexes {
+                pay(1)?;
+                if sides(ap, [r, s], [x, y], least) {
+                    held = true;
+                    break;
+                }
+            }
+            if !held {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Box comparisons of [`spans_apart`]'s pair walk charged as one unit of work: each is six
+/// float comparisons, far under a unit's evaluation.
+const BOX_BLOCK: u32 = 64;
+
+/// Each of a curve's spans over `[t0, t1]` in turn, to `visit` once `pay` has taken its
+/// unit: a NURBS curve's knot spans, any other curve whole. Each span's end is sought by
+/// bisection, the first knot past its start, so a short trim of a long knot vector reads
+/// a few knots a span, none before the first charge, and nothing is gathered ahead.
+///
+/// # Errors
+///
+/// `pay`'s, as soon as it refuses.
+fn each_span<E>(
+    curve: &Curve,
+    [t0, t1]: [f64; 2],
+    pay: &mut impl FnMut() -> Result<(), E>,
+    visit: &mut impl FnMut([f64; 2]),
+) -> Result<(), E> {
+    let mut lo = t0;
+    loop {
+        pay()?;
+        let knots: &[f64] = if let Curve::Nurbs(n) = curve {
+            n.knots()
+        } else {
+            &[]
+        };
+        let next = knots.get(knots.partition_point(|&k| k <= lo)).copied();
+        let hi = next.filter(|&k| k < t1).unwrap_or(t1);
+        visit([lo, hi]);
+        // each span ends past its start, so the walk ends at `t1`
+        if hi.partial_cmp(&t1) != Some(core::cmp::Ordering::Less) {
+            return Ok(());
+        }
+        lo = hi;
+    }
+}
+
+/// Whether a plane through the apex, containing its normal, is proved to hold span `x` of
+/// rail `r` on one side and span `y` of rail `s` on the other, but for points within `least`
+/// of the apex where both rails end there and both rounds vanish ([`Apex::meet`]).
+///
+/// The plane is proposed from the spans' directions in rounded arithmetic ([`span_angles`]):
+/// a line between the two cones of directions in the plane of the edges, the bisector of the
+/// room the cones leave. The sides are then proved by outward interval products against that
+/// plane's normal `w`: a span not ending at the apex by its box, `w . (box - apex)` above 0;
+/// a span ending there by its derivative, as a chord from the end `e` is a mean of it, so
+/// `w . (q - apex) >= w . (e - apex) + t min(w . d)` for `t` the parameters from the end:
+/// with the end on the right side so is the span, else the points on the wrong side lie
+/// within `|e - apex| + max|d| (-w . (e - apex)) / min(w . d)` of the apex, which must be
+/// within `least`. A common point of the spans is on the wrong side
+/// of one of them, so it lies there too.
+fn sides(ap: &Apex, [r, s]: [Rail<'_>; 2], [x, y]: [&Span; 2], least: f64) -> bool {
+    let y_axis = ap.n.cross(ap.a);
+    let end = |rail: Rail<'_>, span: &Span, k: Option<usize>| -> Option<f64> {
+        match k? {
+            0 if span.t[0] == rail.over[0] => Some(1.0),
+            1 if span.t[1] == rail.over[1] => Some(-1.0),
+            _ => None,
+        }
+    };
+    let (er, es) = (
+        end(r, x, ap.meet.map(|m| m.0)),
+        end(s, y, ap.meet.map(|m| m.1)),
+    );
+    // each span's angles from its own edge, s's then turned on by the angle between them, so
+    // neither cone is cut at a half-turn from its edge
+    let (Some(cr), Some(cs)) = (
+        span_angles(x, er, ap.at, ap.a, y_axis),
+        span_angles(y, es, ap.at, ap.b, ap.n.cross(ap.b))
+            .map(|[l, h]| [l + ap.between, h + ap.between]),
+    ) else {
+        return false;
+    };
+    // r's directions below the line at `theta` (within a half-turn), s's above
+    let lo = cr[1].max(cs[1] - core::f64::consts::PI);
+    let hi = (cr[0] + core::f64::consts::PI).min(cs[0]);
+    if lo.partial_cmp(&hi) != Some(core::cmp::Ordering::Less) {
+        return false;
+    }
+    let theta = 0.5 * (lo + hi);
+    let w = ap.a * fmath::sin(theta) - y_axis * fmath::cos(theta);
+    let reach = |rail: Rail<'_>, span: &Span, sign: Option<f64>, k: f64| -> Option<f64> {
+        let dot = |v: Vec3<Ivl>| {
+            v.x.times_point(k * w.x) + v.y.times_point(k * w.y) + v.z.times_point(k * w.z)
+        };
+        let from = |q: Point3<Ivl>| {
+            Vec3::new(
+                q.x - Ivl::from(ap.at.x),
+                q.y - Ivl::from(ap.at.y),
+                q.z - Ivl::from(ap.at.z),
+            )
+        };
+        let Some(sign) = sign else {
+            return (dot(from(span.point)).lo > 0.0).then_some(0.0);
+        };
+        let d = Vec3::new(
+            span.d.x.times_point(sign),
+            span.d.y.times_point(sign),
+            span.d.z.times_point(sign),
+        );
+        let rise = dot(d).lo;
+        if rise.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return None;
+        }
+        let t = if sign > 0.0 {
+            rail.over[0]
+        } else {
+            rail.over[1]
+        };
+        let e = from(rail.curve.enclose_over(t, t));
+        // the end itself on the right side: every point of the span is
+        if dot(e).lo > 0.0 {
+            return Some(0.0);
+        }
+        let short = -dot(e).lo;
+        // the reach in outward arithmetic, its upper end; none where it is not finite
+        let size =
+            |v: Vec3<Ivl>| Ivl::from(v.x.mag()) + Ivl::from(v.y.mag()) + Ivl::from(v.z.mag());
+        let reach = size(e) + size(d) * Ivl::from(short) / Ivl::from(rise);
+        reach.hi.is_finite().then_some(reach.hi)
+    };
+    match (reach(r, x, er, 1.0), reach(s, y, es, -1.0)) {
+        (Some(a), Some(b)) => a.max(b) <= least,
+        _ => false,
+    }
+}
+
+/// The least and greatest angle, from `x` turning toward `y` (axes of the edges' plane), of the directions of `span`'s points from `apex` in rounded arithmetic, to propose a
+/// plane ([`sides`]); `None` where those directions are not held within a half-turn. A span
+/// ending at the apex (`end`, the sign that turns its derivative away from the end) is read by
+/// its derivative, every chord from that end being a mean of it; any other by its box's
+/// corners.
+fn span_angles(span: &Span, end: Option<f64>, apex: Point3, x: Vec3, y: Vec3) -> Option<[f64; 2]> {
+    let [bx, by, bz] = match end {
+        Some(sign) => [span.d.x, span.d.y, span.d.z].map(|c| c.times_point(sign)),
+        None => [
+            span.point.x - Ivl::from(apex.x),
+            span.point.y - Ivl::from(apex.y),
+            span.point.z - Ivl::from(apex.z),
+        ],
+    };
+    let mut angles = Vec::with_capacity(8);
+    for px in [bx.lo, bx.hi] {
+        for py in [by.lo, by.hi] {
+            for pz in [bz.lo, bz.hi] {
+                let d = Vec3::new(px, py, pz);
+                let (u, w) = (d.dot(x), d.dot(y));
+                if fmath::hypot(u, w).partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+                    return None;
+                }
+                angles.push(fmath::atan2(w, u));
+            }
+        }
+    }
+    let [first, last] = angles
+        .iter()
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |[l, h], &t| {
+            [t.min(l), t.max(h)]
+        });
+    (last - first < core::f64::consts::PI).then_some([first, last])
 }
 
 /// The least and greatest of `angles`, and 0 (the edge's own direction).
@@ -644,6 +969,201 @@ fn chain(body: &Brep, edges: &[EdgeId], from: VertexId) -> Result<Vec<Link>, (Ed
 #[cfg(test)]
 mod tests {
     use super::place;
+
+    use std::sync::Arc;
+
+    use scx_curve::{Curve, Line};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::{Apex, Rail, each_span, spans_apart};
+    use crate::InsertError;
+
+    /// The default resolution's `least`, in mm.
+    const LEAST: f64 = 5e-6;
+
+    fn apart(r: &Curve, s: &Curve, ap: &Apex) -> bool {
+        paid(r, s, ap, &mut Budget::unlimited(), &Stop::default()).unwrap()
+    }
+
+    fn paid(
+        r: &Curve,
+        s: &Curve,
+        ap: &Apex,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        let rail = |c| Rail {
+            curve: c,
+            over: [0.0, 1.0],
+        };
+        spans_apart(
+            [rail(r), rail(s)],
+            core::slice::from_ref(ap),
+            LEAST,
+            budget,
+            stop,
+        )
+    }
+
+    fn line(from: [f64; 3], to: [f64; 3]) -> Curve {
+        let p = |c: [f64; 3]| Point3::new(c[0], c[1], c[2]);
+        Curve::Line(Line::through(p(from), p(to)).unwrap())
+    }
+
+    /// The degree-one NURBS from `from` to `to` over [0, 1], with a knot at each of `inner`.
+    fn polyline(from: [f64; 3], to: [f64; 3], inner: &[f64]) -> Curve {
+        let mut knots = vec![0.0, 0.0];
+        knots.extend_from_slice(inner);
+        knots.extend([1.0, 1.0]);
+        let at = |t: f64| -> [f64; 3] { core::array::from_fn(|i| from[i] + t * (to[i] - from[i])) };
+        let mut pts = vec![from];
+        pts.extend(inner.iter().map(|&t| at(t)));
+        pts.push(to);
+        let k = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+    }
+
+    fn unit(x: f64, y: f64, z: f64) -> Vec3 {
+        Vec3::new(x, y, z).normalized().unwrap().as_vec()
+    }
+
+    /// t2's first probe (review of row PF5982): two rails start 2^-18 mm from the apex, inside
+    /// its `least`, and leave along the edges' bisector's two sides so nearly parallel that
+    /// they cross at (1/32, 1/32, 0), over 4,400 resolutions out. A chord's derivative cone
+    /// from the rail's own end says nothing of the chord from the apex: they are not apart,
+    /// as lines, as one-span and as split degree-one NURBS, read from either parameter end.
+    #[test]
+    fn rails_that_start_near_the_apex_and_cross_beyond_it_are_not_apart() {
+        let (d, h) = (
+            scx_num::fmath::powi(2.0, -18),
+            scx_num::fmath::powi(2.0, -13),
+        );
+        let (r0, r1) = ([0.0, d, 0.0], [1.0, d + 1.0 - h, 0.0]);
+        let (s0, s1) = ([d, 0.0, 0.0], [d + 1.0 - h, 1.0, 0.0]);
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let starts = Apex::new(o, x, y, Some((0, 0))).unwrap();
+        let ends = Apex::new(o, x, y, Some((1, 1))).unwrap();
+        for knots in [&[][..], &[0.5][..]] {
+            let (r, s) = (polyline(r0, r1, knots), polyline(s0, s1, knots));
+            assert!(!apart(&r, &s, &starts), "nurbs {knots:?} from the start");
+            let (r, s) = (polyline(r1, r0, knots), polyline(s1, s0, knots));
+            assert!(!apart(&r, &s, &ends), "nurbs {knots:?} from the end");
+        }
+        assert!(!apart(&line(r0, r1), &line(s0, s1), &starts));
+        assert!(!apart(&line(r1, r0), &line(s1, s0), &ends));
+    }
+
+    /// t2's second probe: both rails the same line from the apex, along the normal of the
+    /// edges' plane. Projected on that plane each is a rounding error from the apex, so no
+    /// angle of it is known: the very same line is never apart from itself.
+    #[test]
+    fn one_line_along_the_planes_normal_is_not_apart_from_itself() {
+        let (a, b) = (unit(1.0, 6.0, 4.0), unit(0.0, 1.0, 1.0));
+        let ap = Apex::new(Point3::new(0.0, 0.0, 0.0), a, b, Some((0, 0))).unwrap();
+        let l = line([0.0; 3], [2.0, -1.0, 1.0]);
+        assert!(!apart(&l, &l, &ap));
+    }
+
+    /// The pair walk's work is charged to the operation's budget (review of row PF5982): a set
+    /// stop ends it before any span is read; a limit that pays for reading both rails' 17
+    /// spans runs out inside the walk, where the spans near the apex need plane tests; given
+    /// enough, the answer is the one an unlimited budget gives.
+    #[test]
+    fn the_span_walk_is_charged_and_stopped() {
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let ap = Apex::new(Point3::new(0.0, 0.0, 0.0), x, y, Some((0, 0))).unwrap();
+        let knots: Vec<f64> = (1..17).map(|i| f64::from(i) / 17.0).collect();
+        let r = polyline([0.0; 3], [1.0, 0.3, 0.0], &knots);
+        let s = polyline([0.0; 3], [0.3, 1.0, 0.0], &knots);
+        let stop = Stop::default();
+        stop.set();
+        let got = paid(&r, &s, &ap, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+        let mut all = Budget::unlimited();
+        assert!(paid(&r, &s, &ap, &mut all, &Stop::default()).unwrap());
+        assert!(all.used() > 34, "{}", all.used());
+        let mut tight = Budget::new(35);
+        let got = paid(&r, &s, &ap, &mut tight, &Stop::default());
+        assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
+        let mut enough = Budget::new(all.used());
+        assert!(paid(&r, &s, &ap, &mut enough, &Stop::default()).unwrap());
+    }
+
+    /// The rail's spans are sought one at a time, each after its charge (review of row
+    /// PF5982): a set stop or an empty budget reads none; a trim three spans long of a
+    /// 65,536-span knot vector reads three, and the walk of two such trims costs a unit a span
+    /// and one for its box comparisons.
+    #[test]
+    fn spans_are_read_only_as_paid() {
+        let n = 65_536_u32;
+        let knots: Vec<f64> = (1..n).map(|i| f64::from(i) / f64::from(n)).collect();
+        let long = polyline([0.0; 3], [1.0, 0.3, 0.0], &knots);
+        let other = polyline([0.0; 3], [0.3, 1.0, 0.0], &knots);
+        let trim = [0.5, 0.5 + 3.0 / f64::from(n)];
+        let mut seen = Vec::new();
+        let stop = Stop::default();
+        stop.set();
+        let got = each_span(&long, trim, &mut || stop.check(), &mut |t| {
+            seen.push(t);
+        });
+        assert!(got.is_err() && seen.is_empty(), "{seen:?}");
+        let mut none = Budget::new(0);
+        let got = each_span(&long, trim, &mut || none.charge(1), &mut |t| {
+            seen.push(t);
+        });
+        assert!(got.is_err() && seen.is_empty(), "{seen:?}");
+        let mut paid_for = Budget::unlimited();
+        each_span(&long, trim, &mut || paid_for.charge(1), &mut |t| {
+            seen.push(t);
+        })
+        .unwrap();
+        let at = |i: u32| 0.5 + f64::from(i) / f64::from(n);
+        assert_eq!(seen, [[at(0), at(1)], [at(1), at(2)], [at(2), at(3)]]);
+        assert_eq!(paid_for.used(), 3);
+        let rail = |c| Rail {
+            curve: c,
+            over: trim,
+        };
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let ap = Apex::new(Point3::new(0.0, 0.0, 0.0), x, y, None).unwrap();
+        let mut low = Budget::new(7);
+        let apart = spans_apart(
+            [rail(&long), rail(&other)],
+            core::slice::from_ref(&ap),
+            LEAST,
+            &mut low,
+            &Stop::default(),
+        );
+        assert!(apart.unwrap());
+        assert_eq!(low.used(), 7);
+    }
+
+    /// The control: rails from the apex itself, each leaving near its own edge, are apart
+    /// from either end and split, but not where the rounds are not both known to vanish
+    /// there; a rail started off the apex by more than its `least`, crossing the other just
+    /// beyond it, is not apart.
+    #[test]
+    fn rails_leaving_the_apex_apart_are_apart_only_where_both_vanish() {
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let starts = Apex::new(o, x, y, Some((0, 0))).unwrap();
+        let ends = Apex::new(o, x, y, Some((1, 1))).unwrap();
+        let (r1, s1) = ([1.0, 0.3, 0.0], [0.3, 1.0, 0.0]);
+        for knots in [&[][..], &[0.25, 0.5][..]] {
+            let (r, s) = (polyline([0.0; 3], r1, knots), polyline([0.0; 3], s1, knots));
+            assert!(apart(&r, &s, &starts), "nurbs {knots:?} from the start");
+            let none = Apex::new(o, x, y, None).unwrap();
+            assert!(!apart(&r, &s, &none), "nurbs {knots:?}, no vanishing end");
+            let (r, s) = (polyline(r1, [0.0; 3], knots), polyline(s1, [0.0; 3], knots));
+            assert!(apart(&r, &s, &ends), "nurbs {knots:?} from the end");
+        }
+        // started 1e-5 off the apex on s's side, r crosses s about 1.1e-5 out
+        let off = [0.0, 1e-5, 0.0];
+        assert!(!apart(&line(off, r1), &line([0.0; 3], s1), &starts));
+    }
 
     /// The pin's `chain_law_map` test: 56 shares 1, 1/2, ... are each above zero, but their
     /// running sum rounds to the total before the last two, so some edge's shares have no

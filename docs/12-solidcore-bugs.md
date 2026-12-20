@@ -5151,4 +5151,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 64e7045992, lab-tapered-1/-2): DraftCornerRefused at the waist (node 0).
 - scx (PF5996): 2424.850979364753 within 1e-9, 6 faces, Full clean; joined to the frusta 12920.640115, Full clean. Before PF5996 scx returned an invalid body (FacesCross, LoopsCross; 2313.07, and 12808.86 with the frusta): at a cusp the moved line and circle meet on both sides of it and the branch was read from rounding.
 - Row: none for the pin's refusal (scx right). Evidence: scx-taper `tests/extrude.rs` `a_waists_cusp_corners_taper_inward_to_its_section`, `the_stadium_as_three_tapered_regions_joins_to_its_closed_form`, `a_waists_cusp_corners_drafted_outward_round_or_refuse` (outward the carriers part at once: Extend refuses CornerParts at the cusp, as the pin's own horn tip; Round builds `A0 + P0 d + pi d^2`).
+
+### `equal-bores-crossing-rounds-refused`
+
+**solidcore refuses to round the edges where two equal crossing bores meet (CornerUnsupported): at the bores' tangent points the meeting curves are two ellipses crossing, and the four rounds there vanish together. The rounds are well defined and meet only at the crossing; scx builds them.**
+- Input (row PF5982, the case lab's `crossed_bores`, Brett's pick F; a SolidCraft user case reduced to plain values): the cube 20 about the origin less a bore of radius 6 along z and one of radius 6 along y, both through the centre; the four edges between the bores' walls rounded 0.5 (also 1).
+- Truth: no closed form. Base body `9152 - 1440 pi` (cube less both bores plus their common part `16 r^3 / 3`), 4628.106579. First-order estimate of the round's loss, the plane round's section `r^2 (tan(b/2) - b/2)` integrated along both ellipses (`b` the angle between the walls' normals, 0 at the crossings): 1.622445 at r 0.5, so 4626.484133, with the curvature terms bounded by 0.3605 (scx-blend `tests/crossed_bores.rs`).
+- solidcore (pin 64e7045992, the lab's pin runner, lab-picks-1's points file): CornerUnsupported at the round, r 0.5 and r 1.
+- scx: 4626.492013 at r 0.5 (0.0079 from the first-order estimate, inside its bound), 14 faces, Full clean under Sample (Solid, 0 findings, 0 undecided); the same bores with their seams away from the crossings give 4626.492012 (17 faces). r 1 builds too (4621.679729). Before PF5982 scx refused it where both bores' seams pass through a crossing (the lab's frames), `blend_via_setback` (rails not proved apart): see the row; the same body seamed elsewhere built.
+- Row: none for the pin's refusal (scx right). Evidence: scx-blend `tests/crossed_bores.rs` `equal_bores_rounded_half_builds`.
 - Seen: pin 64e7045992.
