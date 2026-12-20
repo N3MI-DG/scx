@@ -1391,7 +1391,10 @@ pub(crate) mod tests {
                     let (first, second) = sphere_forms(r, u, v);
                     let (mean, gap) = principal_mean_and_gap(first, second).unwrap();
                     assert_eq!(gap, 0.0, "r {r} at ({u}, {v})");
-                    assert!((mean * r + 1.0).abs() <= 1e-12, "r {r} at ({u}, {v}): {mean}");
+                    assert!(
+                        (mean * r + 1.0).abs() <= 1e-12,
+                        "r {r} at ({u}, {v}): {mean}"
+                    );
                 }
             }
         }

@@ -126,11 +126,9 @@ pub fn principal_curvatures(
     };
     let (a, b, d) = (bend(e1, e1), bend(e1, e2), bend(e2, e2));
     // the values from the forms (one value at an umbilic, #35102); -II, so the mean turns
-    let (mean, r) = scx_surface::principal_mean_and_gap(
-        [e, ff, g],
-        [suu.dot(n), suv.dot(n), svv.dot(n)],
-    )
-    .ok_or(singular)?;
+    let (mean, r) =
+        scx_surface::principal_mean_and_gap([e, ff, g], [suu.dot(n), suv.dot(n), svv.dot(n)])
+            .ok_or(singular)?;
     let mean = -mean;
     let (k1, k2) = (mean + r, mean - r);
     let (s, c) = sin_cos(0.5 * atan2(2.0 * b, a - d));

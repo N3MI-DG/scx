@@ -158,6 +158,9 @@ fn a_gap_far_past_the_tolerance_is_told_past_without_searching_its_width() {
     assert_eq!(past.exceeds(TOL), Some(true), "{past:?}");
     assert!(past.lower() <= peak + 1e-12, "{past:?}");
     let (full, slow) = ask(Aim::Width(W));
-    assert!(full.lower() <= peak + 1e-12 && peak <= full.upper() + 1e-12, "{full:?}");
+    assert!(
+        full.lower() <= peak + 1e-12 && peak <= full.upper() + 1e-12,
+        "{full:?}"
+    );
     assert!(quick < slow, "against {quick} vs width {slow}");
 }

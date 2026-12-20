@@ -328,7 +328,11 @@ fn a_sphere_reads_one_principal_curvature_at_every_point() {
                 let p = [r * cos(v) * cos(u), r * cos(v) * sin(u), r * sin(v)];
                 let got = principal(&m.body, m.faces.face, p);
                 assert_eq!(got.k1, got.k2, "r {r} at ({u}, {v})");
-                assert!((got.k1 * r - 1.0).abs() <= 1e-12, "r {r} at ({u}, {v}): {}", got.k1);
+                assert!(
+                    (got.k1 * r - 1.0).abs() <= 1e-12,
+                    "r {r} at ({u}, {v}): {}",
+                    got.k1
+                );
             }
         }
     }

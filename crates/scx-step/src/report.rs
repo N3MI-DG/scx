@@ -170,7 +170,9 @@ impl core::fmt::Display for ImportWarning {
                 if let Some(r) = representation {
                     write!(f, "representation #{r}: ")?;
                 }
-                let shown = prefix.as_ref().map_or_else(|| "that is not a name".to_owned(), |p| format!(".{p}."));
+                let shown = prefix
+                    .as_ref()
+                    .map_or_else(|| "that is not a name".to_owned(), |p| format!(".{p}."));
                 write!(
                     f,
                     "length unit #{unit} has the SI prefix {shown}, which STEP does not define, so it is read as no prefix ({mm} mm per unit)"
