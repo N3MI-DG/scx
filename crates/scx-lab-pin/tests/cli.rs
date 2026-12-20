@@ -87,3 +87,43 @@ fn timing_is_a_line_of_its_own_after_the_unchanged_point() {
         assert!(s.is_some_and(|s| s >= 0.0 && s.is_finite()), "{k}: {t:?}");
     }
 }
+
+/// `--body-first` (lab-pin-early-1): the pin's side alone comes first, a line of its own with
+/// the pin's record and mesh, then the point's line, the same as `--bodies` gives but for the
+/// pin's record and mesh, which it leaves out (`pin_body: "apart"`).
+#[test]
+fn body_first_puts_the_pins_side_on_a_line_before_the_point() {
+    use scx_lab::json::Json;
+    let (code, plain, err) = exit(&["run", "--bodies"]);
+    assert_eq!(code, Some(0), "stderr: {err}");
+    let (code, first, err) = exit(&["run", "--bodies", "--body-first"]);
+    assert_eq!(code, Some(0), "stderr: {err}");
+    let plain = Json::parse(String::from_utf8(plain).unwrap().trim()).unwrap();
+    let first = String::from_utf8(first).unwrap();
+    let lines: Vec<&str> = first.lines().collect();
+    assert_eq!(lines.len(), 2, "{first}");
+    let body = Json::parse(lines[0]).unwrap();
+    let point = Json::parse(lines[1]).unwrap();
+    assert_eq!(
+        body.get("stage").and_then(Json::text),
+        Some("pin_body"),
+        "{}",
+        lines[0]
+    );
+    // the pin's numbers and bodies are the point's own
+    assert_eq!(body.get("pin"), plain.get("pin"));
+    let bodies = plain.get("bodies").unwrap();
+    for k in ["pin", "pin_mesh"] {
+        let b = body.get("bodies").and_then(|b| b.get(k));
+        assert!(b.is_some_and(|b| *b != Json::Null), "{k}");
+        assert_eq!(b, bodies.get(k), "{k}");
+    }
+    // the point's line: the same but for the pin's records, sent apart
+    assert_eq!(point.get("pin_body").and_then(Json::text), Some("apart"));
+    let point_bodies = point.get("bodies").unwrap();
+    assert_eq!(point_bodies.get("scx"), bodies.get("scx"));
+    assert!(point_bodies.get("pin").is_none() && point_bodies.get("pin_mesh").is_none());
+    for k in ["scx", "pin", "valid", "diff", "pin_vs_scx", "sources"] {
+        assert_eq!(point.get(k), plain.get(k), "{k}");
+    }
+}

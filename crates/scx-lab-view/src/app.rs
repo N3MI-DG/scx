@@ -13,7 +13,7 @@ use scx_lab::{Mode, Point, Value, load};
 use crate::camera::Camera;
 use crate::display::{self, DisplayMode, View};
 use crate::job::{Done, Request, Runner, Shown};
-use crate::pin::{Pairing, PinDone, PinRunner, Side};
+use crate::pin::{Got, Pairing, PinDone, PinRunner, Side};
 use crate::points::{self, Points};
 use crate::render::{self, Geometry};
 use crate::scene::Scene;
@@ -711,17 +711,33 @@ impl App {
     }
 
     fn take_pin(&mut self, done: PinDone) {
-        if !self.pairing.take(done.seq, done.side) {
+        let body = matches!(done.got, Got::Body(_));
+        if !self.pairing.take_got(done.seq, done.got) {
             return;
         }
         // timed only where the answer is the current request's: an older ask's answer
         // arriving during a new drag is not the newer edit's time (t2 1220zzIZ)
-        if crate::pin::answered(&self.pairing, self.seq) {
+        if body {
+            // the pin's body ahead of its comparison: drawn at once (lab-pin-early-1)
+            if self.pairing.body(self.seq).is_some() {
+                self.timed("solidcore body");
+            }
+        } else if crate::pin::answered(&self.pairing, self.seq) {
             self.timed("solidcore");
         }
         self.pin_pick = None;
         self.mark_scx();
         self.upload();
+    }
+
+    /// What the solidcore side is doing while its answer is awaited: running, or, its body in
+    /// and drawn, comparing (lab-pin-early-1).
+    fn pin_running(&self) -> String {
+        if self.pairing.body(self.seq).is_some() {
+            "solidcore body in; comparing...".to_string()
+        } else {
+            "solidcore running...".to_string()
+        }
     }
 
     /// The colour map's one scale for both views (PF5922): the larger of the two bodies' own,
@@ -735,12 +751,19 @@ impl App {
         display::shared_scale(self.view.mode, &bends)
     }
 
+    /// What the solidcore view draws: the comparison's body, marked, once shown; before it,
+    /// the pin's body alone as soon as it is in (lab-pin-early-1).
+    fn pin_drawn(&self) -> Option<(&Result<Scene, String>, &crate::source::PinView)> {
+        self.pairing
+            .drawn(self.seq, self.built.as_ref().map(|b| b.seq))
+    }
+
     /// The solidcore view's drawn scene: the chosen source's (PF5920).
     fn pin_scene(&self) -> Option<&Scene> {
-        let s = self.side()?;
+        let (scene, view) = self.pin_drawn()?;
         match self.pin_source {
-            PinSource::Full => s.view.full.as_ref().ok(),
-            PinSource::ScxMesher => s.scene.as_ref().ok(),
+            PinSource::Full => view.full.as_ref().ok(),
+            PinSource::ScxMesher => scene.as_ref().ok(),
         }
     }
 
@@ -875,8 +898,8 @@ impl App {
     /// The vertices a pick on the solidcore view indexes: those of the pin's body as read
     /// into scx (the pin's own mesh carries none), whichever source is drawn.
     fn pin_verts(&self) -> &[crate::scene::VertexInfo] {
-        self.side()
-            .and_then(|s| s.scene.as_ref().ok())
+        self.pin_drawn()
+            .and_then(|(s, _)| s.as_ref().ok())
             .map_or(&[], |s| &s.verts)
     }
 
@@ -885,10 +908,10 @@ impl App {
     /// the pin's body read into scx says of the entity of the same id (its surface's or
     /// curve's parameters); where the pin exposes less, what it has.
     fn pin_details(&self, pick: Pick) -> Vec<String> {
-        let (Some(side), Some(drawn)) = (self.side(), self.pin_scene()) else {
+        let (Some((scene, view)), Some(drawn)) = (self.pin_drawn(), self.pin_scene()) else {
             return Vec::new();
         };
-        let read = side.scene.as_ref().ok();
+        let read = scene.as_ref().ok();
         let verts = self.pin_verts();
         let same = |id: &str, face: bool| -> Vec<String> {
             let Some(r) = read else { return Vec::new() };
@@ -906,7 +929,7 @@ impl App {
                 let Some(f) = drawn.faces.get(i) else {
                     return Vec::new();
                 };
-                let mut out = crate::source::face_lines(&side.view, &f.id);
+                let mut out = crate::source::face_lines(view, &f.id);
                 let read = same(&f.id, true);
                 if !read.is_empty() {
                     out.push("read into scx:".to_string());
@@ -1704,8 +1727,10 @@ impl App {
     /// The solidcore view's source, the face picked on it and scx's check of the pin's body
     /// beside the pin's (PF5920, PF5921).
     fn pin_view_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(s) = self.side() else { return };
-        let v = &s.view;
+        // from the pin's body as soon as it is drawn; scx's check comes with the comparison
+        let Some((_, v)) = self.pin_drawn() else {
+            return;
+        };
         ui.separator();
         ui.label(RichText::new(format!("solidcore view: {}", self.pin_source.label())).strong());
         ui.label(RichText::new(v.certify_line()).small());
@@ -1759,7 +1784,7 @@ impl App {
                         .clone()
                         .unwrap_or_else(|| "not run".to_string());
                     ui.label(if self.pairing.waiting() {
-                        "running...".to_string()
+                        "comparing...".to_string()
                     } else {
                         format!("none: {why}")
                     });
@@ -1787,12 +1812,22 @@ impl App {
     fn beside_table(&self, ui: &mut egui::Ui) {
         ui.label(RichText::new("scx beside solidcore (the pin)").strong());
         if self.pairing.waiting() {
-            ui.label(RichText::new("solidcore running...").italics());
+            ui.label(RichText::new(self.pin_running()).italics());
         }
         if let Some(e) = self.pairing.error(self.seq) {
             ui.colored_label(Color32::LIGHT_RED, format!("no solidcore side: {e}"));
         }
-        let Some(s) = self.side() else { return };
+        let Some(s) = self.side() else {
+            // the pin's own numbers while the comparison runs (lab-pin-early-1)
+            if let Some(b) = self.pairing.body(self.seq) {
+                ui.label(format!("pin: {}", b.pin.outcome.0));
+                if let Some(n) = &b.pin.not_made {
+                    ui.colored_label(Color32::LIGHT_RED, format!("not made: {n}"));
+                }
+                ui.label(RichText::new("comparing...").italics());
+            }
+            return;
+        };
         let differ = Color32::from_rgb(200, 60, 0);
         // the scope with the standing, so it stays in sight above a long table (zzHG)
         ui.label(format!(
@@ -2220,19 +2255,22 @@ impl App {
             lines.push(("local only (edited script)".to_string(), grey));
         }
         if self.pairing.waiting() {
-            lines.push(("solidcore running...".to_string(), grey));
+            lines.push((self.pin_running(), grey));
         }
         if let Some(e) = self.pairing.error(self.seq) {
             lines.push((e.to_string(), red));
         }
+        // the pin's body ahead of its comparison: its outcome, and any refusal, at once
+        if let (None, Some(b)) = (self.side(), self.pairing.body(self.seq)) {
+            let (name, rank) = &b.pin.outcome;
+            lines.push((format!("pin: {name}"), pin_colour(*rank)));
+            if let Some(n) = &b.pin.not_made {
+                lines.push((format!("not made: {n}"), red));
+            }
+        }
         if let Some(s) = self.side() {
             let (name, rank) = &s.pin.outcome;
-            let colour = match rank {
-                4 => rank_colour(4),
-                0 => rank_colour(0),
-                _ => rank_colour(1),
-            };
-            lines.push((format!("pin: {name}"), colour));
+            lines.push((format!("pin: {name}"), pin_colour(*rank)));
             if let Some(n) = &s.pin.not_made {
                 lines.push((format!("not made: {n}"), red));
             }
@@ -2513,6 +2551,14 @@ fn backed(painter: &egui::Painter, placed: Vec<(egui::Pos2, Arc<egui::Galley>)>)
 }
 
 /// The colour of an outcome rank: 4 clean to 0 not made.
+/// The pin's outcome's colour: valid, not made, or invalid (ranks 4, 0, 1).
+fn pin_colour(rank: u8) -> Color32 {
+    match rank {
+        4 | 0 => rank_colour(rank),
+        _ => rank_colour(1),
+    }
+}
+
 fn rank_colour(rank: u8) -> Color32 {
     match rank {
         4 => Color32::from_rgb(40, 150, 60),

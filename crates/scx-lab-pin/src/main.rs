@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! scx-lab-pin run CASE.rhai [k=v ...] [--mode M] [--check C] [--bodies] [--scx-check]
-//!                    [--timing]                               one point, one JSON line
+//!                    [--body-first] [--timing]                one point, one JSON line
 //!                                                             (and its timing line)
 //! scx-lab-pin sweep CASE.rhai [--sweep NAME] [--mode M]       every grid point, JSON Lines,
 //!                                                             then a summary line
@@ -21,7 +21,11 @@
 //! asks none at any level). `--bodies` adds both bodies' text
 //! records and the pin's own display mesh of its body with its faces' kinds and areas, for a
 //! viewer's solidcore view (PF5920); `--scx-check` (run only) adds scx's Full check of the
-//! pin's body read into scx, finding by finding beside the pin's check; `--timing` (run only) prints a second line, `{"timing":{...}}`, the
+//! pin's body read into scx, finding by finding beside the pin's check; `--body-first` (run
+//! only, with `--bodies`) prints the pin's side alone first, as soon as the pin has built
+//! (`scx_lab_pin::pin_body_json`, flushed at once), and leaves the pin's record and mesh out of
+//! the point's line that follows: a viewer draws the solidcore view while scx's side and the
+//! comparison are still running (lab-pin-early-1); `--timing` (run only) prints a second line, `{"timing":{...}}`, the
 //! wall seconds of each part (scx's build, measures and check, the pin's build, check,
 //! measures and record, the bodies' comparison) and of the whole run from the program's
 //! start (`total_s`, the point's line written): the point's line is the same with or without
@@ -41,15 +45,22 @@ use scx_lab::case::Value;
 use scx_lab::json::Json;
 use scx_lab::run::Scope;
 use scx_lab::{Mode, Point, sweep};
+use scx_lab_pin::side::PinRun;
 use scx_lab_pin::view::Asks;
-use scx_lab_pin::{SideBySide, Standing, check_name, check_named, compare_point_asked, points};
+use scx_lab_pin::{
+    SideBySide, Standing, check_name, check_named, compare_point_streamed, pin_body_json, points,
+};
 
+/// The command line's options: one flag per switch (`--bodies`, `--scx-check`,
+/// `--body-first`, `--timing`), each said once.
+#[allow(clippy::struct_excessive_bools)]
 struct Options {
     mode: Mode,
     check: Scope,
     sweep: Option<String>,
     bodies: bool,
     scx_check: bool,
+    body_first: bool,
     timing: bool,
     point: Point,
 }
@@ -73,6 +84,7 @@ fn options(cmd: &str, args: &[String]) -> Result<Options, String> {
         sweep: None,
         bodies: false,
         scx_check: false,
+        body_first: false,
         timing: false,
         point: Point::new(),
     };
@@ -101,6 +113,11 @@ fn options(cmd: &str, args: &[String]) -> Result<Options, String> {
             "--scx-check" if o.scx_check => return Err("--scx-check given twice".to_string()),
             "--scx-check" if cmd == "run" => o.scx_check = true,
             "--scx-check" => return Err(format!("{cmd}: --scx-check is run's alone")),
+            "--body-first" if o.body_first => {
+                return Err("--body-first given twice".to_string());
+            }
+            "--body-first" if cmd == "run" => o.body_first = true,
+            "--body-first" => return Err(format!("{cmd}: --body-first is run's alone")),
             "--timing" if o.timing => return Err("--timing given twice".to_string()),
             "--timing" if cmd == "run" => o.timing = true,
             "--timing" => return Err(format!("{cmd}: --timing is run's alone")),
@@ -120,6 +137,9 @@ fn options(cmd: &str, args: &[String]) -> Result<Options, String> {
                 ));
             }
         }
+    }
+    if o.body_first && !o.bodies {
+        return Err("--body-first: with --bodies (the pin's body goes first)".to_string());
     }
     Ok(o)
 }
@@ -163,14 +183,29 @@ fn each_point(
     Ok(n)
 }
 
-/// Prints one point and counts it; with `--timing`, its timing line after it.
+/// Prints one point and counts it; with `--timing`, its timing line after it. With
+/// `--body-first` the pin's records went before it ([`pin_first`]).
 fn emit(s: &SideBySide, o: &Options, counts: &mut BTreeMap<&'static str, usize>) {
-    println!("{}", s.json(o.bodies).line());
+    let line = if o.body_first {
+        s.json_after_pin_body()
+    } else {
+        s.json(o.bodies)
+    };
+    println!("{}", line.line());
     if o.timing {
         let t = s.timing_json().with("total_s", wall());
         println!("{}", Json::obj().with("timing", t).line());
     }
     *counts.entry(s.standing.name()).or_default() += 1;
+}
+
+/// `--body-first`'s first line: the pin's side alone, flushed at once (stdout is a pipe to the
+/// viewer, which draws from it while the comparison runs).
+fn pin_first(pin: &PinRun, asks: Asks) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{}", pin_body_json(pin, asks).line());
+    let _ = out.flush();
 }
 
 /// Wall seconds since the program started (first read at its start): the comparison's clock
@@ -279,14 +314,19 @@ fn main_() -> Result<bool, String> {
     if args.first().map(String::as_str) == Some("points") {
         return points_cmd(args.get(1..).unwrap_or(&[]));
     }
-    let usage = "usage: scx-lab-pin run|sweep|gate CASE.rhai [k=v ...] [--mode prove|sample] [--check full|feature] [--sweep NAME] [--bodies] [--scx-check] [--timing]";
+    let usage = "usage: scx-lab-pin run|sweep|gate CASE.rhai [k=v ...] [--mode prove|sample] [--check full|feature] [--sweep NAME] [--bodies] [--scx-check] [--body-first] [--timing]";
     let (cmd, rest) = args.split_first().ok_or(usage)?;
     let (file, rest) = rest.split_first().ok_or(usage)?;
     let source = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let o = options(cmd, rest)?;
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     each_point(cmd, &source, &o, |p| {
-        let s = compare_point_asked(&source, p, o.mode, o.check, o.asks(), &wall)
+        let mut first = |pin: &PinRun| {
+            if o.body_first {
+                pin_first(pin, o.asks());
+            }
+        };
+        let s = compare_point_streamed(&source, p, o.mode, o.check, o.asks(), &wall, &mut first)
             .map_err(|e| e.to_string())?;
         emit(&s, &o, &mut counts);
         Ok(())
@@ -399,6 +439,12 @@ mod tests {
         assert!(options("run", &args(&["--timing"])).is_ok_and(|o| o.timing));
         assert!(options("run", &args(&["--timing", "--timing"])).is_err());
         assert!(options("sweep", &args(&["--timing"])).is_err());
+        // --body-first: run's alone, once, with the bodies it puts first
+        let body_first = |a: &[&str]| options("run", &args(a)).map(|o| o.body_first);
+        assert_eq!(body_first(&["--bodies", "--body-first"]), Ok(true));
+        assert!(body_first(&["--body-first"]).is_err());
+        assert!(body_first(&["--bodies", "--body-first", "--body-first"]).is_err());
+        assert!(options("sweep", &args(&["--bodies", "--body-first"])).is_err());
         // run alone takes it: a sweep or gate checks Full, its pass never resting on Feature
         for c in ["full", "feature"] {
             assert!(options("sweep", &args(&["--check", c])).is_err(), "{c}");

@@ -13,23 +13,29 @@ use std::time::Duration;
 use scx_lab::run::Scope;
 use scx_lab::{Mode, Point};
 use scx_lab_view::CASES;
-use scx_lab_view::job::{serve, serve_timed};
-use scx_lab_view::pin::{PinRunner, Source, local_line, rows, side_of, source, timing_of};
-use scx_lab_view::wire::{Ask, compared_of, pin_text, untimed};
+use scx_lab_view::job::{serve, serve_timed, serve_timed_streamed};
+use scx_lab_view::pin::{
+    Got, Pairing, PinRunner, Source, body_of, local_line, rows, side_of, source, timing_of,
+};
+use scx_lab_view::wire::{Ask, compared_of, pin_body_of, pin_text, untimed};
 
 /// Natively the viewer computes the solidcore side itself: no server is asked (none is
-/// running here), and the answer is the comparison of the published case, with its time.
+/// running here), and the answer is the comparison of the published case, with its time. The
+/// pin's body comes first, before the comparison (lab-pin-early-1), and the comparison shown
+/// draws it, its edges marked.
 #[test]
 fn a_published_case_is_compared_in_process_with_no_server() {
     if std::env::var_os("SCX_LAB_PIN").is_none() {
         assert_eq!(source(), Some(Source::Here));
     }
     let runner = PinRunner::new(|| {});
+    let mut pairing = Pairing::default();
     for (i, (name, script)) in CASES.iter().enumerate() {
         let seq = i as u64 + 1;
         let want = local_line(script, &Point::new(), Mode::Sample, false).unwrap();
+        let ask = pairing.ask(seq);
         runner.ask(
-            seq,
+            ask,
             name,
             &(*script).into(),
             &Point::new(),
@@ -38,21 +44,52 @@ fn a_published_case_is_compared_in_process_with_no_server() {
         );
         // at most 15 minutes, in 20 ms waits
         let mut waits = 0;
-        let done = loop {
-            if let Some(d) = runner.poll().pop() {
-                break d;
+        let mut bodies = 0;
+        'answer: loop {
+            for d in runner.poll() {
+                assert_eq!(d.seq, ask, "{name}");
+                match d.got {
+                    Got::Body(_) => {
+                        bodies += 1;
+                        assert!(pairing.waiting(), "{name}: the body after the comparison");
+                        assert!(pairing.take_got(d.seq, d.got), "{name}");
+                    }
+                    Got::Compared(_) => {
+                        assert!(pairing.take_got(d.seq, d.got), "{name}");
+                        break 'answer;
+                    }
+                }
             }
             waits += 1;
             assert!(waits < 45_000, "{name}: no answer");
             std::thread::sleep(Duration::from_millis(20));
-        };
-        assert_eq!(done.seq, seq);
-        let got = done.side.unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        assert_eq!(bodies, 1, "{name}: one pin body, before the comparison");
+        let body = pairing.body(seq).unwrap();
+        let got = pairing
+            .side(seq, Some(seq))
+            .unwrap_or_else(|| panic!("{name}: {:?}", pairing.error(seq)));
+        assert!(got.body_apart, "{name}");
+        // the body drawn early is the comparison's, its outcome the pin's
+        assert_eq!(body.pin.outcome, got.pin.outcome, "{name}");
+        assert_eq!(
+            body.scene.as_ref().map(|s| s.faces.len()).ok(),
+            got.scene.as_ref().map(|s| s.faces.len()).ok(),
+            "{name}"
+        );
         let expected = side_of(&want).unwrap();
-        assert_eq!(rows(&got), rows(&expected), "{name}");
+        // the same marks as the comparison carrying the body
+        let marks = |s: &scx_lab_view::pin::Side| {
+            s.scene.as_ref().map_or_else(
+                |_| Vec::new(),
+                |s| s.edges.iter().map(|e| (e.differs, e.unresolved)).collect(),
+            )
+        };
+        assert_eq!(marks(got), marks(&expected), "{name}");
+        assert_eq!(rows(got), rows(&expected), "{name}");
         assert_eq!(got.standing, expected.standing, "{name}");
         assert_eq!(got.check.as_deref(), Some("feature"), "{name}");
-        assert!(got.scene.is_ok(), "{name}: {:?}", got.scene.err());
+        assert!(got.scene.is_ok(), "{name}: {:?}", got.scene.as_ref().err());
         // the in-process pin runs as the mode does (PF5984): Sample, "Certify geometry" off
         assert_eq!(got.view.certified, Some(false), "{name}");
         // the solidcore view's Full source comes from the in-process route too (PF5920)
@@ -111,6 +148,25 @@ fn the_workers_comparison_is_the_viewers_line() {
     assert!(took.is_some_and(|t| t > 0.0), "{name}");
     let (_, line, _) = compared_of(rest).unwrap();
     assert_eq!(line, want, "{name}");
+    // the page's worker posts the pin's body first, timed, then the comparison without it
+    // (lab-pin-early-1)
+    let mut early = Vec::new();
+    let timed = serve_timed_streamed(&pin_text(&ask), &mut |m| early.push(m));
+    assert_eq!(early.len(), 1, "{name}");
+    let (body_took, body) = untimed(&early[0]);
+    let (seq, body) = pin_body_of(body).unwrap_or_else(|| panic!("{name}: {:.200}", early[0]));
+    assert_eq!(seq, 7);
+    let body = body_of(body).unwrap();
+    assert!(body.scene.is_ok() && body.view.full.is_ok(), "{name}");
+    let (took, rest) = untimed(&timed);
+    assert!(
+        body_took.zip(took).is_some_and(|(b, t)| 0.0 < b && b <= t),
+        "{name}"
+    );
+    let (_, line, _) = compared_of(rest).unwrap();
+    let apart = side_of(line).unwrap();
+    assert!(apart.body_apart && !line.contains("pin_mesh"), "{name}");
+    assert_eq!(rows(&apart), rows(&side_of(&want).unwrap()), "{name}");
 }
 
 /// A comparison ask for a case the worker does not have, or a script it refuses, is answered

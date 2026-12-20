@@ -72,7 +72,14 @@
 //! bodies      only when asked: {scx, pin, pin_mesh}: scx-record's text records (the ids the
 //!             diff names) and the pin's own display mesh ([`view::PinMesh::json`], its
 //!             triangles' faces by record position)
+//! //! pin_body    "apart" in the line after a pin body line (`--body-first`): `bodies` then
+//!             holds scx's record alone, the pin's having gone first
 //! ```
+//!
+//! With `--body-first` the point's line is preceded by the pin's side alone
+//! ([`pin_body_json`]: `{"stage": "pin_body", pin, sources, bodies: {pin, pin_mesh}}`), written
+//! as soon as the pin has built (the pin runs first): a viewer draws the solidcore view from it
+//! while scx's side and the comparison, nearly all of the time, are still to come.
 
 pub mod points;
 pub mod side;
@@ -300,14 +307,33 @@ pub fn compare_case_asked(
     asks: Asks,
     clock: &dyn Fn() -> f64,
 ) -> SideBySide {
+    compare_case_streamed(case, mode, check, asks, clock, &mut |_| {})
+}
+
+/// [`compare_case_asked`], the pin's side handed to `pin_done` as soon as it is in: the pin
+/// runs first, and its body, numbers and mesh ([`pin_body_json`]) go to a viewer before scx's
+/// side is built and checked and the two compared, so the solidcore view draws at once rather
+/// than after the comparison (lab-pin-early-1, Brett 12-20: the comparison takes seconds where
+/// the pin's own run takes a fraction of one). The result is the same as
+/// [`compare_case_asked`]'s: the two kernels' runs share nothing.
+#[must_use]
+pub fn compare_case_streamed(
+    case: &Case,
+    mode: Mode,
+    check: Scope,
+    asks: Asks,
+    clock: &dyn Fn() -> f64,
+    pin_done: &mut dyn FnMut(&PinRun),
+) -> SideBySide {
+    // the pin runs as the mode does (PF5984): certified for Prove, "Certify geometry" off for Sample
+    let pin = side::run_asked(case, asks, mode == Mode::Prove, clock);
+    pin_done(&pin);
+    let pin_time = pin.timing;
     let (report, scx_body, scx_time) = run::run_mode_timed(case, mode, check, &Stop::new(), clock);
     let scx_side = Made {
         made: report.outcome.rank > 0,
         valid: scx_shown_valid(&report),
     };
-    // the pin runs as the mode does (PF5984): certified for Prove, "Certify geometry" off for Sample
-    let pin = side::run_asked(case, asks, mode == Mode::Prove, clock);
-    let pin_time = pin.timing;
     let pin_side = Made {
         made: pin.outcome.rank > 0,
         valid: pin.validity.as_ref().is_some_and(|v| v.failures == 0),
@@ -392,6 +418,30 @@ pub fn compare_point(
     clock: &dyn Fn() -> f64,
 ) -> Result<SideBySide, scx_lab::ScriptError> {
     compare_point_asked(source, point, mode, check, Asks::NONE, clock)
+}
+
+/// [`compare_case_streamed`] of `source` at `point`.
+///
+/// # Errors
+///
+/// The script's, at that point (nothing is handed to `pin_done`).
+pub fn compare_point_streamed(
+    source: &str,
+    point: &scx_lab::Point,
+    mode: Mode,
+    check: Scope,
+    asks: Asks,
+    clock: &dyn Fn() -> f64,
+    pin_done: &mut dyn FnMut(&PinRun),
+) -> Result<SideBySide, scx_lab::ScriptError> {
+    Ok(compare_case_streamed(
+        &scx_lab::load(source, point)?,
+        mode,
+        check,
+        asks,
+        clock,
+        pin_done,
+    ))
 }
 
 /// [`compare_case_asked`] of `source` at `point`.
@@ -611,6 +661,18 @@ impl SideBySide {
     /// `bodies`.
     #[must_use]
     pub fn json(&self, bodies: bool) -> Json {
+        self.json_with(if bodies { Records::All } else { Records::None })
+    }
+
+    /// [`SideBySide::json`] with the bodies, for a viewer that was handed the pin's side first
+    /// ([`pin_body_json`], `--body-first`): scx's record alone under `bodies`, the pin's record
+    /// and mesh left out (`pin_body: "apart"`), as the viewer already has them.
+    #[must_use]
+    pub fn json_after_pin_body(&self) -> Json {
+        self.json_with(Records::PinApart)
+    }
+
+    fn json_with(&self, records: Records) -> Json {
         let scx = self
             .scx
             .json()
@@ -647,7 +709,7 @@ impl SideBySide {
                 (self.pin.outcome.rank > 0)
                     .then(|| self.pin.validity.as_ref().is_some_and(|v| v.failures == 0)),
             );
-        let mut j = Json::obj()
+        let j = Json::obj()
             .with("case", self.scx.case.name.as_str())
             .with("params", point_json(&self.scx.case.point))
             .with("mode", mode)
@@ -677,28 +739,65 @@ impl SideBySide {
                 "scx_check_of_pin",
                 self.scx_check.as_ref().map(CheckAgreement::json),
             );
-        if bodies {
-            let text = |b: Option<&Brep>| {
-                b.map(|b| scx_record::write_text(b).unwrap_or_else(|e| format!("unwritten: {e:?}")))
-            };
-            let pin = match &self.pin.read {
-                Some(Read::Opened(b)) => Some(b),
-                _ => None,
-            };
-            let pin_mesh = match &self.pin.mesh {
-                Some(Ok(m)) => m.json(),
-                _ => Json::Null,
-            };
-            j = j.with(
+        match records {
+            Records::None => j,
+            Records::All => j.with(
                 "bodies",
-                Json::obj()
-                    .with("scx", text(self.scx_body.as_ref()))
-                    .with("pin", text(pin))
-                    .with("pin_mesh", pin_mesh),
-            );
+                pin_bodies(&self.pin).with("scx", record_text(self.scx_body.as_ref())),
+            ),
+            Records::PinApart => j.with("pin_body", "apart").with(
+                "bodies",
+                Json::obj().with("scx", record_text(self.scx_body.as_ref())),
+            ),
         }
-        j
     }
+}
+
+/// Which bodies' records a point's line carries.
+#[derive(Clone, Copy)]
+enum Records {
+    /// None (no `bodies`).
+    None,
+    /// Both bodies' records and the pin's mesh (`--bodies`).
+    All,
+    /// scx's record alone: the pin's were handed on first ([`pin_body_json`]).
+    PinApart,
+}
+
+/// A body's scx-record text record.
+fn record_text(b: Option<&Brep>) -> Option<String> {
+    b.map(|b| scx_record::write_text(b).unwrap_or_else(|e| format!("unwritten: {e:?}")))
+}
+
+/// The pin's body read into scx, as its record, and the pin's own display mesh: `bodies`'s
+/// `pin` and `pin_mesh`.
+fn pin_bodies(p: &PinRun) -> Json {
+    let pin = match &p.read {
+        Some(Read::Opened(b)) => Some(b),
+        _ => None,
+    };
+    let pin_mesh = match &p.mesh {
+        Some(Ok(m)) => m.json(),
+        _ => Json::Null,
+    };
+    Json::obj()
+        .with("pin", record_text(pin))
+        .with("pin_mesh", pin_mesh)
+}
+
+/// The pin's side of a point alone, as [`compare_case_streamed`] hands it on before scx's side
+/// and the comparison (`--body-first`'s first line): `{"stage": "pin_body", pin, sources,
+/// bodies: {pin, pin_mesh}}`, `pin` and `bodies` as in the point's line, `sources` as far as
+/// known before scx's check of the pin's body has run (`available: false`). A viewer draws the solidcore
+/// view from it, and its numbers and any refusal, at once; the point's line follows
+/// ([`SideBySide::json_after_pin_body`]).
+#[must_use]
+pub fn pin_body_json(pin: &PinRun, asks: Asks) -> Json {
+    Json::obj()
+        .with("stage", "pin_body")
+        .with("pin", pin_json(pin))
+        .with("sources", sources_json(pin, asks, None))
+        .with("bodies", pin_bodies(pin))
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 //! shown body, another runs its check, and with the `pin` feature a third compares the case
 //! with the pinned solidcore (PF5889), so the page stays live while any of them runs. The page
 //! terminates the checker or the comparer to cancel stale work. Each answer carries the
-//! seconds its work took on the worker's clock (`serve_timed`). Natively both run on threads instead, and
+//! seconds its work took on the worker's clock (`serve_timed_streamed`; a comparison posts the pin's body first). Natively both run on threads instead, and
 //! this program does nothing.
 
 #[cfg(target_arch = "wasm32")]
@@ -14,10 +14,14 @@ fn main() {
     let scope: web_sys::DedicatedWorkerGlobalScope = web_sys::js_sys::global().unchecked_into();
     let reply = scope.clone();
     let on = Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
-        // every message is answered, a report or why there is none
+        // every message is answered, a report or why there is none; a comparison posts the
+        // pin's body first, as soon as it is in (lab-pin-early-1)
+        let mut early = |m: String| {
+            let _ = reply.post_message(&JsValue::from_str(&m));
+        };
         let out = e.data().as_string().map_or_else(
             || scx_lab_view::wire::failed_text(None, "the ask was not text"),
-            |m| scx_lab_view::job::serve_timed(&m),
+            |m| scx_lab_view::job::serve_timed_streamed(&m, &mut early),
         );
         let _ = reply.post_message(&JsValue::from_str(&out));
     });

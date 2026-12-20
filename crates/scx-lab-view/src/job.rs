@@ -112,11 +112,30 @@ fn script(edited: Option<&str>, case: usize) -> Option<&str> {
 /// the ask cannot be read or its case is refused (the page never waits on work that will not
 /// run).
 pub fn serve(message: &str) -> String {
+    serve_with(message, None)
+}
+
+/// [`serve`], where a comparison hands the pin's body on first: `early` gets it as its own
+/// message ([`crate::wire::pin_body_text`]) as soon as the pin has built, and the comparison
+/// that ends the answer leaves the pin's record and mesh out (lab-pin-early-1: the page
+/// draws the solidcore view while the comparison runs). Other asks hand nothing on.
+pub fn serve_streamed(message: &str, early: &mut dyn FnMut(String)) -> String {
+    serve_with(message, Some(early))
+}
+
+fn serve_with(message: &str, early: Option<&mut dyn FnMut(String)>) -> String {
     if let Some(a) = crate::wire::pin_of(message) {
         let Some(source) = script(a.source.as_deref(), a.case) else {
             return crate::wire::failed_text(Some(a.seq), "no such case");
         };
-        return match crate::pin::local(source, &a.point, a.mode, false) {
+        let compared = match early {
+            Some(early) => {
+                let mut body = |line: String| early(crate::wire::pin_body_text(a.seq, &line));
+                crate::pin::local_streamed(source, &a.point, a.mode, false, &mut body)
+            }
+            None => crate::pin::local(source, &a.point, a.mode, false),
+        };
+        return match compared {
             Ok((line, timing)) => crate::wire::compared_text(a.seq, &line, &timing),
             Err(e) => crate::wire::failed_text(Some(a.seq), &e),
         };
@@ -150,9 +169,20 @@ pub fn serve(message: &str) -> String {
 }
 
 /// [`serve`]'s answer with the seconds it took on the worker's clock
-/// ([`crate::wire::timed_text`]): what the `lab-worker` program posts back.
+/// ([`crate::wire::timed_text`]).
 pub fn serve_timed(message: &str) -> String {
     let (answer, took) = crate::clock::timed(|| serve(message));
+    crate::wire::timed_text(took, &answer)
+}
+
+/// [`serve_streamed`], each message timed from the ask's start ([`crate::wire::timed_text`]):
+/// what the `lab-worker` program posts back, the pin's body (posted through `early` at once)
+/// and then the answer.
+pub fn serve_timed_streamed(message: &str, early: &mut dyn FnMut(String)) -> String {
+    let start = crate::clock::now();
+    let mut timed_early =
+        |m: String| early(crate::wire::timed_text(crate::clock::now() - start, &m));
+    let (answer, took) = crate::clock::timed(|| serve_streamed(message, &mut timed_early));
     crate::wire::timed_text(took, &answer)
 }
 
