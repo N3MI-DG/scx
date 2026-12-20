@@ -302,25 +302,43 @@ pub fn timing_of(line: &str) -> Vec<(String, f64)> {
 /// feature: scx-lab-pin's library, which links the pin): the same JSON line
 /// `scx-lab-pin run CASE <`[`arguments`]`>` prints, scx's side checked at Feature with both
 /// bodies' records, and its timing line (`--timing`'s, without the program's total), each
-/// part timed by [`crate::clock`]. Built without the feature it says so.
+/// part timed by [`crate::clock`]. The pin's own mesh is always computed (the solidcore view's
+/// Full source, PF5920); `scx_check` also asks scx's check of the pin's body (a worker over the
+/// wire does not carry it: `false`). Built without the feature it says so.
 ///
 /// # Errors
 ///
 /// The script's refusal at that point (as the program's exit 2), or no `pin` feature.
-pub fn local(source: &str, point: &Point, mode: Mode) -> Result<(String, String), String> {
+pub fn local(
+    source: &str,
+    point: &Point,
+    mode: Mode,
+    scx_check: bool,
+) -> Result<(String, String), String> {
     #[cfg(feature = "pin")]
     {
         let clock = crate::clock::now;
-        scx_lab_pin::compare_point(source, point, mode, scx_lab::run::Scope::Feature, &clock)
-            .map(|s| {
-                let timing = Json::obj().with("timing", s.timing_json()).line();
-                (s.json(true).line(), timing)
-            })
-            .map_err(|e| e.to_string())
+        let asks = scx_lab_pin::view::Asks {
+            pin_mesh: true,
+            scx_check,
+        };
+        scx_lab_pin::compare_point_asked(
+            source,
+            point,
+            mode,
+            scx_lab::run::Scope::Feature,
+            asks,
+            &clock,
+        )
+        .map(|s| {
+            let timing = Json::obj().with("timing", s.timing_json()).line();
+            (s.json(true).line(), timing)
+        })
+        .map_err(|e| e.to_string())
     }
     #[cfg(not(feature = "pin"))]
     {
-        let _ = (source, point, mode);
+        let _ = (source, point, mode, scx_check);
         Err("this viewer was built without the pin feature".to_string())
     }
 }
@@ -331,8 +349,13 @@ pub fn local(source: &str, point: &Point, mode: Mode) -> Result<(String, String)
 /// # Errors
 ///
 /// As [`local`].
-pub fn local_line(source: &str, point: &Point, mode: Mode) -> Result<String, String> {
-    local(source, point, mode).map(|(line, _)| line)
+pub fn local_line(
+    source: &str,
+    point: &Point,
+    mode: Mode,
+    scx_check: bool,
+) -> Result<String, String> {
+    local(source, point, mode, scx_check).map(|(line, _)| line)
 }
 
 impl Side {
@@ -805,7 +828,7 @@ fn run_native(
         // takes only the newest)
         #[cfg(feature = "pin")]
         Source::Here => {
-            let (answer, took) = crate::clock::timed(|| local(&req.2, &req.3, req.4));
+            let (answer, took) = crate::clock::timed(|| local(&req.2, &req.3, req.4, req.5));
             let side = computed(answer, Some(took));
             Ok((PinDone { seq: req.0, side }, None))
         }

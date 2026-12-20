@@ -116,7 +116,7 @@ pub fn serve(message: &str) -> String {
         let Some(source) = script(a.source.as_deref(), a.case) else {
             return crate::wire::failed_text(Some(a.seq), "no such case");
         };
-        return match crate::pin::local(source, &a.point, a.mode) {
+        return match crate::pin::local(source, &a.point, a.mode, false) {
             Ok((line, timing)) => crate::wire::compared_text(a.seq, &line, &timing),
             Err(e) => crate::wire::failed_text(Some(a.seq), &e),
         };
