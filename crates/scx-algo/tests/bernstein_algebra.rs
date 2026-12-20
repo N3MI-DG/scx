@@ -82,6 +82,10 @@ fn products_are_the_per_coefficient_products_bit_for_bit() {
         (1, 1, 2, 1),
         (2, 4, 3, 2),
         (4, 3, 1, 4),
+        (2, 0, 4, 0),
+        (0, 4, 0, 2),
+        (0, 0, 8, 0),
+        (0, 8, 0, 0),
     ] {
         let (a, b) = (rng.poly(p, q), rng.poly(r, s));
         same_bits(&a.mul(&b).unwrap(), &reference_mul(&a, &b));
@@ -103,6 +107,8 @@ fn squares_are_the_per_coefficient_products_bit_for_bit() {
         (5, 1),
         (3, 6),
         (7, 7),
+        (4, 0),
+        (0, 4),
     ] {
         let a = rng.poly(p, q);
         same_bits(&a.mul(&a).unwrap(), &reference_mul(&a, &a));
