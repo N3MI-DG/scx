@@ -13,14 +13,15 @@
 //! seams elsewhere built (the round of each quarter arc). The rails are now read span by
 //! span, from both crossings and boxed apart between them.
 //!
-//! The volume is checked against an independent first-order estimate: the cube less both
-//! bores plus their common part (`16 r³ / 3` for equal bores, a quadrature otherwise), less
-//! the integral along the meeting curves of the plane round's section `r² (tan(β/2) - β/2)`
-//! (`β` the angle between the walls' normals). The section's offset from the edge is at most
-//! its setback `r tan(β/2)`, so the edge's curvature `κ` and the walls' (at most `2 / 6`)
-//! move the true loss from that integral by at most the integral of
-//! `r² (tan(β/2) - β/2) · r tan(β/2) · (κ + 2/6)`: the bound asserted. The two seam
-//! placements must also agree with each other to the bodies' own accuracy.
+//! The equal bores' volume is checked against an independent reference: the ideal rolling
+//! ball's, by the flux of `(x, 0, 0)` through the circular sections between the contacts
+//! ([`rolling_ball_volume`]). The near-equal bores' only against a first-order estimate, a
+//! scale check without a remainder proof: the cube less both bores plus their common part (a
+//! quadrature), less the integral along the meeting curves of the plane round's section
+//! `r² (tan(β/2) - β/2)` (`β` the angle between the walls' normals), held to the integral of
+//! that section times `r tan(β/2) (κ + 2/6)` (`κ` the edge's curvature, `2/6` the walls'), the
+//! first-order size of curvature's effect. The two seam placements must also agree with each
+//! other to the bodies' own accuracy.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -149,6 +150,45 @@ fn bored_volume(rb: f64) -> f64 {
     side * side * side - PI * (RA * RA + rb * rb) * side + common
 }
 
+/// The equal bores rounded by an ideal rolling ball of radius `r`, independent of any
+/// surface fit. In the quadrant `y, z >= 0` the ball's centre is `C (cos φ, sin φ, sin φ)`,
+/// `C = 6 + r`, `0 <= φ <= π`; with `s = sin φ / √2`, `D = √(1 - s²)` and `u = (y + z) / √2`,
+/// the section between the contacts is `x = cos φ (C - r cos θ / D)`,
+/// `u = √2 C sin φ - r s cos θ / D`, `|θ| <= asin s`. The quadrant's loss is the flux of
+/// `(x, 0, 0)` through it, `∫∫ x ∂u/∂φ r cos θ`, less `4 r 6² / 3` for the two cylinder strips
+/// it replaces; the θ integral is closed (`∫ cos^k θ` for `k` 1 to 3), φ by Simpson's rule on
+/// 4,096 panels (8,192 agree to 2e-12). Four quadrants come off `9152 - 1440 π`.
+fn rolling_ball_volume(r: f64) -> f64 {
+    let c = RA + r;
+    let rt2 = 2.0_f64.sqrt();
+    let f = |p: f64| {
+        let s = fmath::sin(p) / rt2;
+        let d = (1.0 - s * s).sqrt();
+        let a = fmath::asin(s);
+        let (c1, c2, c3) = (2.0 * s, a + s * d, 2.0 * (s - s * s * s / 3.0));
+        let k = fmath::cos(p);
+        r * k
+            * k
+            * (rt2 * c * c * c1 - c * r * (1.0 / (rt2 * d * d * d) + rt2 / d) * c2
+                + r * r / (rt2 * d * d * d * d) * c3)
+    };
+    let n = 4096;
+    let h = PI / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|i| f(f64::from(i) * h) * if i % 2 == 1 { 4.0 } else { 2.0 })
+        .sum();
+    let flux = (f(0.0) + f(PI) + inner) * h / 3.0;
+    9152.0 - 1440.0 * PI - 4.0 * (flux - 4.0 * r * RA * RA / 3.0)
+}
+
+/// The rolling ball's volume matches t2's independent quadrature (review of row PF5982):
+/// 4626.491997435 at `r = 0.5`, 4621.679709647 at `r = 1`.
+#[test]
+fn the_rolling_ball_reference_holds() {
+    assert!((rolling_ball_volume(0.5) - 4_626.491_997_435).abs() < 1e-8);
+    assert!((rolling_ball_volume(1.0) - 4_621.679_709_647).abs() < 1e-8);
+}
+
 /// The first-order loss of rounding the meeting curves by `r`, and the bound on its error
 /// (module doc), by the midpoint rule along each curve at `(6 cos φ, 6 sin φ, ±z(φ))`,
 /// `z² = rb² - 36 cos² φ`.
@@ -220,7 +260,7 @@ fn rounded(rb: f64, r: f64, through: bool, proofs: Proofs) -> Brep {
 /// first-order estimate and against the round of the same bores seamed elsewhere. (Under
 /// Prove it builds too, to the same volume, but Full leaves the wall pairs at the crossings
 /// undecided, as it does for the 5.9 bores on main: a check gap, not this row's.)
-fn rounds_to_estimate(rb: f64, r: f64) {
+fn rounds_to_estimate(rb: f64, r: f64, exact: Option<f64>) {
     let base = bored_volume(rb);
     let (loss, bound) = round_loss(rb, r);
     let want = base - loss;
@@ -235,6 +275,13 @@ fn rounds_to_estimate(rb: f64, r: f64) {
         (got - want).abs() <= bound,
         "rb {rb} r {r} {proofs:?}: {got}, not {want} within {bound}"
     );
+    if let Some(want) = exact {
+        let room = reach(&b);
+        assert!(
+            (got - want).abs() <= room,
+            "rb {rb} r {r} {proofs:?}: {got}, not the rolling ball's {want} within {room}"
+        );
+    }
     let other = rounded(rb, r, false, proofs);
     let room = reach(&b) + reach(&other);
     assert!(
@@ -256,11 +303,11 @@ fn the_crossed_bores_volume_holds() {
 /// The user's case: equal bores, round 0.5, the four rounds vanishing at each crossing.
 #[test]
 fn equal_bores_rounded_half_builds() {
-    rounds_to_estimate(6.0, 0.5);
+    rounds_to_estimate(6.0, 0.5, Some(rolling_ball_volume(0.5)));
 }
 
 /// The neighbour: the y bore 5.9, its meeting curves two closed loops apart.
 #[test]
 fn near_equal_bores_rounded_half_builds() {
-    rounds_to_estimate(5.9, 0.5);
+    rounds_to_estimate(5.9, 0.5, None);
 }

@@ -11245,7 +11245,7 @@ fn once_routed(
     if let Some(refused) = lunes {
         return Err(refused);
     }
-    crate::law_split::apart_at_zeros(body, plan, &all)?;
+    crate::law_split::apart_at_zeros(body, plan, &all, cx.stop)?;
     // corners after every chain's rails (04, BL8c Q3): each solved from all its rounds
     let tol = tolerance.mm();
     let mut bound = 0.0_f64;
