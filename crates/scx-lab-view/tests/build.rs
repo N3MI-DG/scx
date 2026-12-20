@@ -221,8 +221,8 @@ fn a_named_face_with_no_mesh_or_edge_with_no_segment_is_not_counted() {
 fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     use scx_lab::case::Node;
     use scx_lab_view::job::{TOOL_TINT, failed_inputs};
-    let case = load(source("sphere_box"), &Point::new())
-        .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let case =
+        load(source("sphere_box"), &Point::new()).unwrap_or_else(|e| unreachable!("{}", e.message));
     let node = |want: fn(&Node) -> bool| {
         case.nodes
             .iter()

@@ -144,10 +144,7 @@ mod tests {
         p.insert("angle".into(), Value::Num(315.0));
         p.insert("fillet".into(), Value::Num(0.5));
         let f = fragment("sphere_box", &p, Mode::Sample, View::default());
-        assert_eq!(
-            f,
-            "#case=sphere_box&angle=315.0&fillet=0.5&mode=sample"
-        );
+        assert_eq!(f, "#case=sphere_box&angle=315.0&fillet=0.5&mode=sample");
         let (case, point, mode) = parse(&f);
         assert_eq!(case.as_deref(), Some("sphere_box"));
         assert_eq!(mode.as_deref(), Some("sample"));
@@ -192,12 +189,7 @@ mod tests {
 
     #[test]
     fn a_link_names_the_case_shown_and_a_copys_name_reads_back() {
-        let f = fragment(
-            "sphere_box_2",
-            &Point::new(),
-            Mode::Prove,
-            View::default(),
-        );
+        let f = fragment("sphere_box_2", &Point::new(), Mode::Prove, View::default());
         assert_eq!(f, "#case=sphere_box_2&mode=prove");
         let (case, point, mode) = parse(&f);
         assert_eq!(case.as_deref(), Some("sphere_box_2"));
