@@ -217,8 +217,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             let prefix = ex
                 .get(unit)
                 .and_then(|e| e.record("SI_UNIT"))
-                .and_then(<[scx_p21::Param]>::first)
-                .and_then(scx_p21::Param::as_enum)
+                .and_then(<[Param]>::first)
+                .and_then(Param::as_enum)
                 .map(str::to_owned);
             warnings.push(ImportWarning::UnknownPrefix {
                 representation,

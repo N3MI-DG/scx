@@ -1398,9 +1398,8 @@ pub(crate) mod tests {
                 }
             }
         }
-        let s = Surface::from(
-            crate::Sphere::new(Frame::WORLD, Length::from_mm(4.0), Sense::Forward).unwrap(),
-        );
+        let s =
+            Surface::from(Sphere::new(Frame::WORLD, Length::from_mm(4.0), Sense::Forward).unwrap());
         for (u, v) in [(0.3, 0.2), (0.7, 0.7), (0.95, 0.45)] {
             let [k1, k2] = s
                 .principal_curvatures(Point2::new(u, v), [Approach::Above; 2])
