@@ -81,7 +81,9 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
-use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line, Line2};
+use scx_curve::{
+    AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, INNER_POLE_ZONE, Line, Line2,
+};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
@@ -94,6 +96,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -2821,6 +2824,89 @@ fn leaves_at(spine: &Spine, own: f64, [a, b]: [f64; 2], turns: &[f64]) -> f64 {
     } else {
         0.5 * (a + b)
     }
+}
+
+/// The kernel's effective zero of a length at `p` ([`EFF_ZERO`] scaled as the curve shape
+/// check scales it): points closer are one point.
+fn zero_at(p: Point3) -> f64 {
+    EFF_ZERO * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()))
+}
+
+/// Whether parameter `x` lies past `curve`'s bounded domain by less than the inner-pole zone
+/// along it ([`INNER_POLE_ZONE`]): a NURBS run on that little ends in a span the curve check
+/// reads as an inner pole, so a writer never writes one next to a vertex.
+fn short_run_on(curve: &Curve, x: f64) -> bool {
+    let ParamDomain::Bounded(d) = curve.domain() else {
+        return false;
+    };
+    let (end, side) = if x < d.min() {
+        (d.min(), Approach::Above)
+    } else if x > d.max() {
+        (d.max(), Approach::Below)
+    } else {
+        return false;
+    };
+    (x - end).abs() * curve.jet::<1>(end, side).d[0].length() < INNER_POLE_ZONE
+}
+
+/// `curve`, run on past a bounded domain to reach parameter `x`: a NURBS continued as its
+/// end piece; `None` where another bounded curve's domain does not hold `x`.
+fn curve_reaching(curve: &Curve, x: f64) -> Option<Curve> {
+    match (curve.domain(), curve) {
+        (ParamDomain::Bounded(d), _) if d.min() <= x && x <= d.max() => Some(curve.clone()),
+        (ParamDomain::Bounded(d), Curve::Nurbs(n)) => {
+            let to = Extent1d::new(d.min().min(x), d.max().max(x))?;
+            n.extended(to).ok().map(|n| Curve::Nurbs(Arc::new(n)))
+        }
+        (ParamDomain::Bounded(_), _) => None,
+        _ => Some(curve.clone()),
+    }
+}
+
+/// [`curve_reaching`] for a pcurve.
+fn curve2_reaching(curve: &Curve2, x: f64) -> Option<Curve2> {
+    match (curve.domain(), curve) {
+        (ParamDomain::Bounded(d), _) if d.min() <= x && x <= d.max() => Some(curve.clone()),
+        (ParamDomain::Bounded(d), Curve2::Nurbs(n)) => {
+            let to = Extent1d::new(d.min().min(x), d.max().max(x))?;
+            n.extended(to).ok().map(|n| Curve2::Nurbs(Arc::new(n)))
+        }
+        (ParamDomain::Bounded(_), _) => None,
+        _ => Some(curve.clone()),
+    }
+}
+
+/// Newton steps for two pcurves' crossing ([`pcurves_meet`]): from starts within a reach of
+/// the crossing the step converges quadratically, to rounding in a handful; the steps stop
+/// where the residual no longer falls.
+const MEET_STEPS: usize = 32;
+
+/// Where pcurves `a` and `b` on one surface cross, from parameters `start`: Newton's method on
+/// `a(s) - b(t) = 0`, run until the residual no longer falls (rounding). `None` where the
+/// two run parallel there or the steps leave the residual where it started.
+fn pcurves_meet([a, b]: [&Curve2; 2], start: [f64; 2]) -> Option<(f64, f64)> {
+    let [mut s, mut t] = start;
+    let residual = |s: f64, t: f64| a.point(s) - b.point(t);
+    let mut r = residual(s, t);
+    let first = r.length();
+    for _ in 0..MEET_STEPS {
+        let da = a.jet::<1>(s, Approach::Above).d[0];
+        let db = b.jet::<1>(t, Approach::Above).d[0];
+        // [da, -db] (ds, dt) = -r
+        let det = db.x * da.y - da.x * db.y;
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let ds = (r.x * db.y - db.x * r.y) / det;
+        let dt = (r.x * da.y - da.x * r.y) / det;
+        let (ns, nt) = (s + ds, t + dt);
+        let nr = residual(ns, nt);
+        if !(nr.length() < r.length()) {
+            break;
+        }
+        (s, t, r) = (ns, nt, nr);
+    }
+    (r.length() < first || first == 0.0).then_some((s, t))
 }
 
 /// Checks that each rail of `run` at spine parameter `t` (the open end `v`'s section) lies
@@ -6158,10 +6244,8 @@ impl Ctx<'_> {
                     vertex,
                     rib: self.round_section(&surface, t, budget)?,
                 },
-                EndAt::Cut(vertex, f) => FaceEnd::Cut {
-                    vertex,
-                    face: f,
-                    rib: self.round_cut(
+                EndAt::Cut(vertex, f) => {
+                    let rib = self.round_cut(
                         &surface,
                         round_box(&surface, &rails).as_ref(),
                         &rails,
@@ -6169,8 +6253,13 @@ impl Ctx<'_> {
                         Some(vertex),
                         f,
                         budget,
-                    )?,
-                },
+                    )?;
+                    FaceEnd::Cut {
+                        vertex,
+                        face: f,
+                        rib: self.rails_meet_rib(&mut rails, end, rib),
+                    }
+                }
                 EndAt::Cuts(vertex, chain) => {
                     let (cuts, chain) = self.round_cuts(
                         &surface,
@@ -8349,6 +8438,109 @@ impl Ctx<'_> {
         }
     }
 
+    /// Row PF5970: each rail's end at `end` and the matching end of `rib`, the cut of the
+    /// round by an end face, moved to where the two meet on the round: the rail's pcurve
+    /// there (on a net, an iso row of the net) crosses the rib's, so the rail, the rib and
+    /// the vertex they share are one point by construction (nets and exact rounds alike).
+    /// The cut is solved through the rails' ends ([`Self::round_cut`]), each rib end the foot
+    /// of a rail's end on the cut, and a rail on a net is its row, which stands off its
+    /// support by the net's bound: where the end face meets the rail at a shallow angle the
+    /// cut passes the row's end that far off and the foot lies along it (`case_32`'s groove
+    /// tip, d 0.2: 3.65e-6, where the end face's boundary then doubles back on itself).
+    ///
+    /// A fitted curve runs on past its last knot to the meeting. Ends already one point (to
+    /// the effective zero) are left as they are, and so are a rail and rib that do not meet
+    /// within the rib's reach of the rail's end (each end moved by at most that along its
+    /// curve), past a bounded domain that cannot be run on (a curve other than a NURBS) or
+    /// only by less than the inner-pole zone ([`short_run_on`]), or past either's other end.
+    fn rails_meet_rib(&self, rails: &mut [FaceRail; 2], end: usize, mut rib: Rib) -> Rib {
+        let reach = self.rib_reach();
+        for rail in rails.iter_mut() {
+            let (t0, p) = (
+                if end == 0 {
+                    rail.over.min()
+                } else {
+                    rail.over.max()
+                },
+                rail.end_point(end),
+            );
+            let near = [rib.over.min(), rib.over.max()].map(|s| (rib.curve.point(s) - p).length());
+            let near_min = near[0] <= near[1];
+            // ends one point already are left as they are
+            if near[0].min(near[1]) <= zero_at(p) {
+                continue;
+            }
+            let s0 = if near_min {
+                rib.over.min()
+            } else {
+                rib.over.max()
+            };
+            let Some((t, s)) = pcurves_meet([&rail.on_blend, &rib.on_blend], [t0, s0]) else {
+                continue;
+            };
+            // the ends move by at most the reach along their curves (to first order): never a
+            // turn on round a closed curve, where the point alone comes back
+            let along = |c: &Curve, from: f64, to: f64| {
+                (to - from).abs() * c.jet::<1>(from, Approach::Above).d[0].length()
+            };
+            if !((rail.curve.point(t) - p).length() <= reach
+                && along(&rail.curve, t0, t) <= reach
+                && along(&rib.curve, s0, s) <= reach)
+            {
+                continue;
+            }
+            if short_run_on(&rail.curve, t) || short_run_on(&rib.curve, s) {
+                continue;
+            }
+            // the meeting may lie past a fitted curve's last knot by as much as the gap it
+            // closes: a NURBS runs on as its end piece ([`Ctx::crossed`], row `PT11h`)
+            let (
+                Some(rail_curve),
+                Some(rail_blend),
+                Some(rail_support),
+                Some(rib_curve),
+                Some(rib_blend),
+            ) = (
+                curve_reaching(&rail.curve, t),
+                curve2_reaching(&rail.on_blend, t),
+                curve2_reaching(&rail.on_support, t),
+                curve_reaching(&rib.curve, s),
+                curve2_reaching(&rib.on_blend, s),
+            )
+            else {
+                continue;
+            };
+            let rib_face = match &rib.on_face {
+                Some(c) => match curve2_reaching(c, s) {
+                    Some(c) => Some(c),
+                    None => continue,
+                },
+                None => None,
+            };
+            let over = if end == 0 {
+                Extent1d::new(t, rail.over.max())
+            } else {
+                Extent1d::new(rail.over.min(), t)
+            };
+            let ribs = if near_min {
+                Extent1d::new(s, rib.over.max())
+            } else {
+                Extent1d::new(rib.over.min(), s)
+            };
+            let (Some(over), Some(ribs)) = (
+                over.filter(|x| x.length() > 0.0),
+                ribs.filter(|x| x.length() > 0.0),
+            ) else {
+                continue;
+            };
+            (rail.curve, rail.on_blend, rail.on_support) = (rail_curve, rail_blend, rail_support);
+            (rib.curve, rib.on_blend, rib.on_face) = (rib_curve, rib_blend, rib_face);
+            rail.over = over;
+            rib.over = ribs;
+        }
+        rib
+    }
+
     /// How far a rib's end may lie from a rail's end.
     fn rib_reach(&self) -> f64 {
         crate::insert::vertex_reach(self.tol, self.run.bound())
@@ -9850,6 +10042,7 @@ impl Ctx<'_> {
                         let re = own_part(re);
                         self.round_cut(&net, Some(&re), &rails, end, Some(vertex), f, budget)?
                     };
+                    let rib = self.rails_meet_rib(&mut rails, end, rib);
                     FaceEnd::Cut {
                         vertex,
                         face: f,
@@ -12019,20 +12212,40 @@ impl scx_brep::Located for GeomError {
 #[cfg(test)]
 mod tests {
     use super::{
-        Off, Projected, in_face_box, leaves_at, nearest_run, padded, padded_in_period, projected,
-        to_feet, within_reach,
+        Off, Projected, in_face_box, leaves_at, nearest_run, padded, padded_in_period,
+        pcurves_meet, projected, to_feet, within_reach,
     };
-    use scx_curve::{Circle, Curve, Line};
+    use scx_curve::{Circle, Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
+    use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Cylinder, Surface};
 
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
+
+    /// Row PF5970: a rail's pcurve on the round (the row `v = 1`) and a cut's crossing it at
+    /// one degree, the shallow meeting at `case_32`'s groove tip, meet at their one common point
+    /// from starts a tenth of a unit off it along either, both parameters to rounding: the
+    /// rail's end and the cut's are then one point by construction. Two parallel pcurves
+    /// never meet.
+    #[test]
+    fn a_rail_and_a_cut_crossing_it_at_a_shallow_angle_meet_at_their_common_point() {
+        let row = Curve2::Line(Line2::new(Point2::new(0.0, 1.0), Vec2::new(1.0, 0.0)).unwrap());
+        // through (3, 1), its parameter 0 there, rising 0.017455 (one degree) a unit along
+        let cut =
+            Curve2::Line(Line2::new(Point2::new(3.0, 1.0), Vec2::new(1.0, 0.017455)).unwrap());
+        let (t, u) = pcurves_meet([&row, &cut], [3.1, -0.1]).unwrap();
+        assert!((t - 3.0).abs() <= 1e-12, "{t}");
+        assert!(u.abs() <= 1e-12, "{u}");
+        assert!((row.point(t) - cut.point(u)).length() <= 1e-12);
+        let beside = Curve2::Line(Line2::new(Point2::new(0.0, 2.0), Vec2::new(1.0, 0.0)).unwrap());
+        assert_eq!(pcurves_meet([&row, &beside], [0.0, 0.0]), None);
+    }
 
     /// A point just past an edge's end, within reach of it, is on the edge (the BL33 rule,
     /// row PF3169: its foot is the nearer end's); one beyond reach, or past the other end, is
@@ -12380,8 +12593,8 @@ mod tests {
     #[test]
     fn a_rails_nodes_a_hair_apart_are_one() {
         use super::RailBreak;
-        let place = |t: f64| super::Point2::new(t, 0.0);
-        let same = |p: super::Point2, q: super::Point2| (p - q).length() <= 1e-5;
+        let place = |t: f64| Point2::new(t, 0.0);
+        let same = |p: Point2, q: Point2| (p - q).length() <= 1e-5;
         let over = Extent1d::new(0.0, 10.0).unwrap();
         let knots = [
             -1.0,
