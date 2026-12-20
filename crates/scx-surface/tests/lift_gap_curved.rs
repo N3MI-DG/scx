@@ -130,3 +130,34 @@ fn a_bump_far_from_the_origin_is_held_by_its_outward_rounded_bracket() {
         );
     }
 }
+
+/// Pin #34740 (`bound_before_past_over_returns_exceeds_without_bisecting`): a gap asked only
+/// whether it passes the tolerance ([`Aim::Against`]) ends as soon as the bracket's lower end
+/// is past it. A bump a hundred times the tolerance is told past it, the bracket holds the peak,
+/// and the answer costs less work than the same gap searched to a width.
+#[test]
+fn a_gap_far_past_the_tolerance_is_told_past_without_searching_its_width() {
+    let peak = 100.0 * TOL;
+    let pcurve = Curve2::Line(Line2::new(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0)).unwrap());
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let ask = |aim: Aim| {
+        let mut budget = Budget::new(50_000_000);
+        let b = pcurve_edge_gap(
+            &strip(0.0),
+            &pcurve,
+            &edge(peak, 0.0),
+            &over,
+            aim,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        (b, budget.used())
+    };
+    let (past, quick) = ask(Aim::Against(TOL));
+    assert_eq!(past.exceeds(TOL), Some(true), "{past:?}");
+    assert!(past.lower() <= peak + 1e-12, "{past:?}");
+    let (full, slow) = ask(Aim::Width(W));
+    assert!(full.lower() <= peak + 1e-12 && peak <= full.upper() + 1e-12, "{full:?}");
+    assert!(quick < slow, "against {quick} vs width {slow}");
+}
