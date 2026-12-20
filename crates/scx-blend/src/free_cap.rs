@@ -190,7 +190,17 @@ fn on_step(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, others: &[EdgeId]) 
                     .any(|h| h.id() != y && is_line(h, tol) && h.fins().any(|f| coplanar(f.face)))
         })
     };
-    if !others.iter().any(|&y| runs_on(y)) {
+    // At a concave ledge a wall edge can end at the vertex, pointing
+    // away from the rail. The other spoke splits its edge and the
+    // missing span extends the wall on its own plane.
+    let extended = !others.iter().any(|&y| runs_on(y));
+    if extended
+        && (plan_bend(plan, e) != Some(Bend::Concave)
+            || !corner::plane_round(body, e)
+            || !others
+                .iter()
+                .all(|&id| body.edge(id).is_some_and(|g| is_line(g, tol))))
+    {
         return None;
     }
     let along = -leaving(body, e, v)?;
@@ -203,6 +213,11 @@ fn on_step(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, others: &[EdgeId]) 
         corner::Next::Chained,
         corner::CapOn::End(EndPlane { face: end, out }),
     )?;
+    if extended {
+        let span = cap.spokes.iter().any(|s| s.kind == SpokeKind::Lean);
+        let split = cap.spokes.iter().any(|s| s.kind == SpokeKind::Split);
+        return (span && split && proved(body, e, &cap)).then_some(cap);
+    }
     let mut chained = cap.spokes.iter().filter_map(|s| match s.kind {
         SpokeKind::Chain { on, .. } => Some((s.face, on)),
         _ => None,

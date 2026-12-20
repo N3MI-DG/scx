@@ -465,7 +465,6 @@ fn roll(
 pub(super) struct Plan {
     corner: Corner,
     line: EdgeId,
-    landing: Option<Shoulder>,
     radius: f64,
     cap: FaceId,
 }
@@ -483,24 +482,14 @@ pub(super) fn plan(b: &Brep, direct: &[EdgeId], rims: &mut [Rim], ask: &BlendAsk
     if rims.iter().any(|rim| rim.arcs.len() != 1) {
         return None;
     }
-    let landing = match direct {
-        [id] if *id == line => None,
-        _ if rims.len() == 1 => {
-            let arc = one(primary.arcs.get(&line)?.iter().copied())?;
-            Some(shoulder(b, direct, line, arc, cap)?)
-        }
-        _ => return None,
-    };
+    if direct != [line] {
+        return None;
+    }
     let r = radius.mm();
     if !(r.is_finite() && r > b.resolution().zone().mm()) {
         return None;
     }
     let c = read(b, line, rims, r)?;
-    if let Some(s) = &landing
-        && (c.inner || !s.rails.iter().all(|id| c.runs.contains_key(id)))
-    {
-        return None;
-    }
     // A second rim can be interrupted beyond the selected pair.
     // Keep both full proofs in that case, so a partially rounded
     // end still goes through the ordinary construction.
@@ -518,7 +507,6 @@ pub(super) fn plan(b: &Brep, direct: &[EdgeId], rims: &mut [Rim], ask: &BlendAsk
     Some(Plan {
         corner: c,
         line,
-        landing,
         radius: r,
         cap,
     })
@@ -536,7 +524,6 @@ pub(super) fn over(
     let Plan {
         corner: c,
         line,
-        landing,
         radius: r,
         cap,
     } = plan;
@@ -639,166 +626,5 @@ pub(super) fn over(
     };
     cx.stop.check()?;
     let done = Done::new(body, changes, Report::empty(budget.used()));
-    let upper = Blended::new(done, made, Vec::new());
-    match landing {
-        Some(s) => s.finish(upper, ask, opts, cx, budget),
-        None => Ok(upper),
-    }
-}
-
-pub(super) struct Shoulder {
-    line: EdgeId,
-    arc: EdgeId,
-    rails: [EdgeId; 2],
-    cap: FaceId,
-}
-
-// A convex upright runs from the mitre down to two selected concave
-// rails on the same transverse plane. One rail alone must never
-// pull its neighbour into the request.
-pub(super) fn shoulder(
-    b: &Brep,
-    direct: &[EdgeId],
-    line: EdgeId,
-    arc: EdgeId,
-    cap: FaceId,
-) -> Option<Shoulder> {
-    if direct.len() != 3
-        || !direct.contains(&line)
-        || scx_bodyq::convex_mid(b, line, 1e-6).ok()? != scx_bodyq::Convexity::Convex
-    {
-        return None;
-    }
-    let rails: [EdgeId; 2] = direct
-        .iter()
-        .copied()
-        .filter(|id| *id != line)
-        .collect::<Vec<_>>()
-        .try_into()
-        .ok()?;
-    let upright = b.edge(line)?;
-    let tips = b.edge(arc)?.ends();
-    let v = one(upright.ends().into_iter().filter(|v| !tips.contains(v)))?;
-    if b.vertex(v)?.edges().count() != 3
-        || !rails.iter().all(|&id| {
-            b.edge(id).is_some_and(|e| e.ends().contains(&v))
-                && matches!(
-                    scx_bodyq::convex_mid(b, id, 1e-6),
-                    Ok(scx_bodyq::Convexity::Concave)
-                )
-        })
-    {
-        return None;
-    }
-    let [a, z] = rails;
-    let floor = one(super::across(b, a)?
-        .intersection(&super::across(b, z)?)
-        .copied())?;
-    let Surface::Plane(plane) = b.face(floor)?.surface() else {
-        return None;
-    };
-    let axis = (upright.end().point() - upright.start().point())
-        .normalized()?
-        .as_vec();
-    if axis.cross(*plane.frame().z()).length() > 64. * f64::EPSILON {
-        return None;
-    }
-    Some(Shoulder {
-        line,
-        arc,
-        rails,
-        cap,
-    })
-}
-
-impl Shoulder {
-    // At or below the rim radius the original top stays in place.
-    pub(super) fn standing(
-        self,
-        b: &Brep,
-        ask: &BlendAsk,
-        opts: &BlendOptions,
-        cx: &mut Cx<'_>,
-    ) -> Result<Blended, InsertError> {
-        let mut budget = cx.budget();
-        let upper = roll(
-            b,
-            &[BlendAsk {
-                edges: vec![self.line, self.arc],
-                ..ask.clone()
-            }],
-            opts,
-            cx,
-            &mut budget,
-        )?;
-        self.finish(upper, ask, opts, cx, &mut budget)
-    }
-
-    fn finish(
-        self,
-        upper: Blended,
-        ask: &BlendAsk,
-        opts: &BlendOptions,
-        cx: &mut Cx<'_>,
-        budget: &mut Budget,
-    ) -> Result<Blended, InsertError> {
-        let Blended {
-            done,
-            mut made,
-            fills,
-        } = upper;
-        let lost = || InsertError::RimTopology { face: self.cap };
-        if !fills.is_empty() {
-            return Err(lost());
-        }
-        let line = self.line;
-        let corner =
-            one(made.iter().filter(|m| m.edge == line).map(|m| m.face)).ok_or_else(lost)?;
-        let [a, z] = self
-            .rails
-            .map(|old| one(done.changes.edges.kept(old).into_iter()));
-        let rails = [a.ok_or_else(lost)?, z.ok_or_else(lost)?];
-        // Connect both rails through the new foot of the upright.
-        let foot = one(done
-            .body
-            .face(corner)
-            .ok_or_else(lost)?
-            .uses()
-            .map(scx_brep::Use::edge)
-            .filter(|e| {
-                rails.iter().all(|&id| {
-                    done.body
-                        .edge(id)
-                        .is_some_and(|g| g.ends().iter().any(|v| e.ends().contains(v)))
-                })
-            }))
-        .ok_or_else(lost)?
-        .id();
-        let mut lower = roll(
-            &done.body,
-            &[BlendAsk {
-                edges: vec![rails[0], rails[1], foot],
-                ..ask.clone()
-            }],
-            opts,
-            cx,
-            budget,
-        )?;
-        for m in &mut made {
-            m.face = one(lower.done.changes.faces.kept(m.face).into_iter()).ok_or_else(lost)?;
-        }
-        for m in &mut lower.made {
-            if m.edge == foot {
-                m.edge = line;
-            } else if let Some((_, old)) = rails
-                .into_iter()
-                .zip(self.rails)
-                .find(|(now, _)| *now == m.edge)
-            {
-                m.edge = old;
-            }
-        }
-        made.extend(lower.made);
-        Ok(Blended::new(done.then(lower.done), made, lower.fills))
-    }
+    Ok(Blended::new(done, made, Vec::new()))
 }

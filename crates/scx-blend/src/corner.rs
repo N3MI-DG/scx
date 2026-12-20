@@ -4470,7 +4470,14 @@ pub(crate) fn cap_by(
                 None if bends_off(nc, nt, nside, m) => SpokeKind::Lean,
                 None => return None,
             }
-        } else if lean > LEAN {
+        // At a step the end wall may run straight away from the foot.
+        // Its continuation to the foot is a new spoke, like a lean.
+        } else if lean > LEAN
+            || (next_rule == Next::Chained
+                && line
+                && tau.dot(w) < 0.0
+                && tau.cross(w).length() <= tol)
+        {
             SpokeKind::Lean
         } else {
             return None;

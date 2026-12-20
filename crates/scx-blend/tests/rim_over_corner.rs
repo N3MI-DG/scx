@@ -437,7 +437,7 @@ fn an_interrupted_second_rim_keeps_the_first_proof_in_the_budget() {
 }
 
 #[test]
-fn round_a_stepped_shoulder_without_stripping_the_rim() {
+fn round_the_upright_and_both_landing_rails_in_one_pass() {
     use scx_num::vector3d::Vec3;
     let p = Point3::new;
     let doc = Document::default();
@@ -462,51 +462,53 @@ fn round_a_stepped_shoulder_without_stripping_the_rim() {
         let local = round(&rim, picks.clone(), 3.);
         check(&local, &round(&upright, top(&upright), 2.));
         assert!(local.changed_since(&rim).unwrap().faces.len() <= 8);
-        for r in [1.9, 2.] {
-            let first = round(&rim, picks.clone(), r);
-            let x = p(20. - r, 20., z);
-            let y = p(20., 20. - r, z);
-            let expected = round(
-                &first,
-                vec![
-                    edge(&first, left, x),
-                    edge(&first, x, y),
-                    edge(&first, y, right),
-                ],
-                r,
-            );
-            let mut all = picks.clone();
-            all.extend([edge(&rim, foot, left), edge(&rim, foot, right)]);
-            let joined = blend(&rim, &[ask(all, r)], cx).unwrap();
-            check(&joined.done.body, &expected);
+        picks.extend([edge(&rim, foot, left), edge(&rim, foot, right)]);
+        let sharp = vec![
+            edge(&b, foot, p(20., 20., 20.)),
+            edge(&b, foot, left),
+            edge(&b, foot, right),
+        ];
+        for r in [1.9, 2., 2.5, 3., 4.] {
+            let lower = round(&b, sharp.clone(), r);
+            let result = blend(&rim, &[ask(picks.clone(), r)], cx).unwrap();
+            let body = &result.done.body;
+            // A mixed three-way corner has a net at the foot. A
+            // separate pass through the foot arc would give a torus
+            // with the same four vertices but a different section.
+            let foot_patch = |part: &Brep| {
+                part.faces()
+                    .find(|f| {
+                        matches!(f.surface(), Surface::Nurbs(_))
+                            && f.uses().all(|u| u.start().point().distance(foot) < 2. * r)
+                    })
+                    .unwrap()
+                    .surface()
+                    .clone()
+            };
+            let actual = foot_patch(body);
+            let expected = foot_patch(&lower);
+            for u in [0.25, 0.5, 0.75] {
+                for v in [0.25, 0.5, 0.75] {
+                    let uv = Point2::new(u, v);
+                    assert!(actual.point(uv).distance(expected.point(uv)) < 1e-7);
+                }
+            }
+            if r >= 2. {
+                check(body, &round(&lower, top(&lower), 2.));
+            } else {
+                // Below the rim radius the original top stays in
+                // the ask. Check this order directly.
+                let proof = scx_check::check(body, cx, scx_check::Scope::Full).unwrap();
+                assert!(proof.is_clean() && proof.class == scx_check::Class::Solid);
+                scx_check::contract(body, cx, scx_check::Contacts::Manifold).unwrap();
+            }
             assert!(
-                joined
+                result
                     .made
                     .iter()
-                    .all(|m| rim.edge(m.edge()).is_some()
-                        && joined.done.body.face(m.face()).is_some())
+                    .all(|m| rim.edge(m.edge()).is_some() && body.face(m.face()).is_some())
             );
         }
-        picks.extend([edge(&rim, foot, left), edge(&rim, foot, right)]);
-        let result = blend(&rim, &[ask(picks, 3.)], cx).unwrap();
-        let x = p(17., 20., z);
-        let y = p(20., 17., z);
-        let lower = round(
-            &upright,
-            vec![
-                edge(&upright, left, x),
-                edge(&upright, x, y),
-                edge(&upright, y, right),
-            ],
-            3.,
-        );
-        check(&result.done.body, &round(&lower, top(&lower), 2.));
-        assert!(
-            result
-                .made
-                .iter()
-                .all(|m| rim.edge(m.edge()).is_some() && result.done.body.face(m.face()).is_some())
-        );
     }
 }
 

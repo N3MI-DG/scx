@@ -38,12 +38,7 @@ fn one<T: Copy>(mut it: impl Iterator<Item = T>) -> Option<T> {
     it.next().is_none().then_some(x)
 }
 
-enum Pick {
-    Rims(Vec<EdgeId>, Vec<Rim>),
-    Standing(local::Shoulder),
-}
-
-fn read(b: &Brep, ask: &BlendAsk) -> Option<Pick> {
+fn read(b: &Brep, ask: &BlendAsk) -> Option<(Vec<EdgeId>, Vec<Rim>)> {
     let (Size::Radius(big), Section::Circle) = (&ask.size, ask.section) else {
         return None;
     };
@@ -73,7 +68,6 @@ fn read(b: &Brep, ask: &BlendAsk) -> Option<Pick> {
     // keeping the source arcs and the radius local to that end.
     let mut rims = BTreeMap::<FaceId, Rim>::new();
     let mut retained = BTreeSet::new();
-    let single = curved.len() == 1;
     for arc in curved {
         let line = one(b
             .edge(arc)?
@@ -108,9 +102,6 @@ fn read(b: &Brep, ask: &BlendAsk) -> Option<Pick> {
                 Ok(scx_bodyq::Convexity::Concave)
             )
         {
-            if single && let Some(s) = local::shoulder(b, &direct, line, arc, cap) {
-                return Some(Pick::Standing(s));
-            }
             retained.insert(cap);
             direct.push(arc);
             continue;
@@ -132,7 +123,7 @@ fn read(b: &Brep, ask: &BlendAsk) -> Option<Pick> {
     if rims.is_empty() || rims.keys().any(|id| retained.contains(id)) {
         return None;
     }
-    Some(Pick::Rims(direct, rims.into_values().collect()))
+    Some((direct, rims.into_values().collect()))
 }
 
 // A horn at an inside corner has a point for its second rail.
@@ -302,10 +293,8 @@ pub(super) fn over(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    let (direct, mut rims) = match read(b, ask) {
-        None => return Ok(None),
-        Some(Pick::Standing(s)) => return s.standing(b, ask, opts, cx).map(Some),
-        Some(Pick::Rims(direct, rims)) => (direct, rims),
+    let Some((direct, mut rims)) = read(b, ask) else {
+        return Ok(None);
     };
     let mut budget = cx.budget();
     let plan = local::plan(b, &direct, &mut rims, ask);
