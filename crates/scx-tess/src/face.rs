@@ -316,7 +316,13 @@ pub(crate) fn plan_run(
     let mut keep = vec![false; body.face_slots()];
     let grids = Grids::of_quality(body, spec, quality, proofs);
     let mut jobs = Vec::with_capacity(body.faces().len());
+    let mut prepare = cache
+        .as_deref_mut()
+        .map(|c| c.plan_grids(body, spec, &grids));
     for face in body.faces() {
+        if let Some(plan) = &mut prepare {
+            plan(face);
+        }
         let guided = guides
             .binary_search_by_key(&face.id(), FaceGuides::face)
             .ok()
@@ -339,6 +345,7 @@ pub(crate) fn plan_run(
             }),
         }
     }
+    drop(prepare);
     let kept = |keep: &[bool], f: FaceId| keep.get(f.index()).copied().unwrap_or(false);
     let wired = wire_levels_for(
         body,
@@ -1296,6 +1303,7 @@ fn mesh_face(
     stop: &Stop,
 ) -> Result<(), TessError> {
     points.flat_areas = None;
+    points.structured = None;
     match work {
         Work::Plane(plane, fill) => {
             let from = mesh.triangles.len();
