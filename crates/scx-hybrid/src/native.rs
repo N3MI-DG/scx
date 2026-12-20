@@ -5,13 +5,17 @@ mod primitive;
 use crate::{NativeSolid, finite, point};
 use primitive::Primitive;
 use scx_bodyq::{
-    BodyqError, PointClass, classify_point, closest_to_point, cylinder_face, face_uv, outward_plane,
+    BodyqError, BodyqRefusal, PointClass, classify_point, closest_to_point, cylinder_face, face_uv,
+    outward_plane,
 };
 use scx_brep::{Brep, Document, Entity, Face, FaceId, FaceSide, UvSide};
 use scx_field::{Aabb, Error, Interval, Vec3};
+use scx_field_eval::Answer;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath::hypot;
 use scx_num::interval::{Ivl, norm3_upper};
+use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
 /// Boundary witness in the source's local frame. Ties select one member in
@@ -40,10 +44,16 @@ pub struct BrepSolid {
 }
 
 fn query_error(err: BodyqError) -> Error {
-    match err {
-        BodyqError::Exhausted { .. } | BodyqError::Cancelled => Error::Limit,
-        BodyqError::Unsupported(_) => Error::Unsupported,
-        _ => Error::Unknown,
+    kernel_error(err.kind())
+}
+
+fn kernel_error(kind: ErrorKind) -> Error {
+    match kind {
+        ErrorKind::Exhausted => Error::Limit,
+        ErrorKind::Cancelled => Error::Cancelled,
+        ErrorKind::Refused => Error::Refused,
+        ErrorKind::Defect => Error::Defect,
+        ErrorKind::Unsupported => Error::Unsupported,
     }
 }
 
@@ -70,7 +80,10 @@ impl BrepSolid {
             return Err(Error::Unsupported);
         }
         let doc = Document::with_resolution(body.resolution());
-        let (body, _) = body.into_draft().finish(&doc).map_err(|_| Error::Unknown)?;
+        let (body, _) = body
+            .into_draft()
+            .finish(&doc)
+            .map_err(|e| kernel_error(e.kind()))?;
         let bx = body.bounding_box().ok_or(Error::Unsupported)?;
         let bounds = Aabb {
             min: xyz(bx.min()),
@@ -112,8 +125,10 @@ impl BrepSolid {
         stop: &Stop,
     ) -> Result<Witness, Error> {
         point(p)?;
-        if stop.is_set() || budget.remaining() == 0 {
-            return Err(Error::Limit);
+        // The kernel canonicalizes the face list before inversion. Account
+        // for each candidate even when analytic inversion needs no iterations.
+        for _ in &self.faces {
+            scx_field::charge(budget, stop, 1)?;
         }
         let [x, y, z] = p;
         let p = Point3::new(x, y, z);
@@ -148,9 +163,7 @@ impl BrepSolid {
         stop: &Stop,
     ) -> Result<bool, Error> {
         for face in self.body.faces() {
-            if stop.is_set() {
-                return Err(Error::Limit);
-            }
+            scx_field::charge(budget, stop, 1)?;
             let id = face.id();
             let foot = face_uv(&self.body, id, p, budget, stop).map_err(query_error)?;
             match foot.side {
@@ -158,11 +171,15 @@ impl BrepSolid {
                 Some(UvSide::Outside) if face.uses().next().is_some() => (),
                 _ => return Ok(false),
             }
-            if outward_plane(&self.body, id).is_ok() {
-                continue;
+            match outward_plane(&self.body, id) {
+                Ok(_) => continue,
+                Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => (),
+                Err(e) => return Err(query_error(e)),
             }
-            if cylinder_face(&self.body, id).is_err() {
-                return Ok(false);
+            match cylinder_face(&self.body, id) {
+                Ok(_) => (),
+                Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => return Ok(false),
+                Err(e) => return Err(query_error(e)),
             }
             let uv = face.uv_box().ok_or(Error::Unknown)?;
             let zone = self.body.resolution().zone().mm();
@@ -173,6 +190,21 @@ impl BrepSolid {
         Ok(true)
     }
 
+    /// Signed distance in the body's local frame. An uncertain nearest
+    /// point or ambiguous classification returns an undecided answer.
+    pub fn distance_at(
+        &self,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Answer<Length>, Error> {
+        match self.query(xyz(p), budget, stop) {
+            Ok(d) => Ok(Answer::Value(Length::from_mm(d))),
+            Err(Error::Unknown) => Ok(Answer::Undecided { node: None }),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Signed point estimate with a shared budget. Upper estimates and the
     /// kernel's nonzero coincidence band never determine a signed result.
     pub fn query(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
@@ -180,10 +212,7 @@ impl BrepSolid {
         // distance and the entire point interval clears the coincidence band.
         if let Some(shape) = &self.primitive {
             point(p)?;
-            if stop.is_set() {
-                return Err(Error::Limit);
-            }
-            budget.charge(1).map_err(|_| Error::Limit)?;
+            scx_field::charge(budget, stop, 1)?;
             let range = shape.bounds(Aabb { min: p, max: p })?;
             let zone = self.body.resolution().zone().mm();
             if range.lo > zone || range.hi < -zone {
@@ -196,10 +225,11 @@ impl BrepSolid {
             return Err(Error::Unknown);
         }
         let [x, y, z] = p;
+        scx_field::charge(budget, stop, 1)?;
         match classify_point(&self.body, Point3::new(x, y, z), budget, stop).map_err(query_error)? {
             PointClass::On(_) if d == 0.0 => Ok(0.0),
             PointClass::In(r) if d > 0.0 => {
-                let region = self.body.region(r).ok_or(Error::Unknown)?;
+                let region = self.body.region(r).ok_or(Error::Defect)?;
                 Ok(if region.is_solid() { -d } else { d })
             }
             _ => Err(Error::Unknown),
@@ -215,11 +245,35 @@ impl NativeSolid for BrepSolid {
         self.query(p, &mut Budget::new(self.query_budget), &Stop::new())
     }
 
+    fn signed_distance_with(
+        &self,
+        p: Vec3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, Error> {
+        self.query(p, budget, stop)
+    }
+
     fn normal(&self, p: Vec3) -> Result<Vec3, Error> {
+        self.normal_with(p, &mut Budget::new(self.query_budget), &Stop::new())
+    }
+
+    fn normal_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
         point(p)?;
+        stop.check().map_err(|_| Error::Cancelled)?;
         let shape = self.primitive.as_ref().ok_or(Error::Unsupported)?;
-        self.signed_distance(p)?;
+        self.query(p, budget, stop)?;
         shape.gradient(p)
+    }
+
+    fn distance_range_with(
+        &self,
+        cell: Aabb,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Interval, Error> {
+        scx_field::charge(budget, stop, 1)?;
+        self.distance_range(cell)
     }
 
     fn distance_range(&self, cell: Aabb) -> Result<Interval, Error> {

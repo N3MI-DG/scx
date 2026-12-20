@@ -5,6 +5,7 @@ use crate::{Registry, native::BrepSolid};
 use scx_field::{Aabb, Error, Graph, Id, NODE_LIMIT, Node, Provider, Vec3};
 use scx_field_eval::Evaluator;
 use scx_field_mesh::{Mesh, MeshError, Settings};
+use scx_num::budget::{Budget, Stop};
 
 /// A negative-inside material definition. Boolean operations compose the
 /// definitions without altering topology or sampling a display mesh.
@@ -159,6 +160,22 @@ impl Solid {
         scx_field_mesh::mesh(&plan, domain, settings)
     }
 
+    /// Bind once and share work between meshing, field traversal and native
+    /// queries. As for the standalone evaluator, plan compilation is separate.
+    pub fn preview_with_budget(
+        &self,
+        registry: &Registry,
+        domain: Aabb,
+        settings: Settings,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Mesh, MeshError> {
+        stop.check()
+            .map_err(|_| MeshError::Field(Error::Cancelled))?;
+        let plan = self.bind(registry).map_err(MeshError::Field)?;
+        scx_field_mesh::mesh_with_budget(&plan, domain, settings, budget, stop)
+    }
+
     fn append(&mut self, node: Node) -> Result<Id, Error> {
         if self.0.nodes.len() >= NODE_LIMIT {
             return Err(Error::Limit);
@@ -168,7 +185,7 @@ impl Solid {
         Ok(id)
     }
 
-    /// Rigid local-to-parent placement, row-major, translation in mm.
+    /// Rigid placement using row-major R through Rᵀ(p − t), with t in mm.
     pub fn placed(mut self, rotation: [Vec3; 3], translation: Vec3) -> Result<Self, Error> {
         self.0.root = self.append(Node::Rigid {
             child: self.0.root,
