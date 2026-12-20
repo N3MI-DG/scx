@@ -193,11 +193,13 @@ fn theta_of(rho: f64, d: f64, b: f64) -> f64 {
 }
 
 /// `2 pi ∫ rho h` over the disc where `h` is `20` inside `rc` and the ball's arc
-/// `zc + sqrt(r² - (rho - rc)²)` for `u` past it: `20 rc²/2 + ∫_0^u (w + rc)(zc + sqrt(r² - w²)) dw`.
+/// `zc + sqrt(r² - (rho - rc)²)` for `u` past it:
+/// `20 rc²/2 + ∫_0^u (w + rc)(zc + sqrt(r² - w²)) dw`.
 fn disc_part(rc: f64, zc: f64, r: f64, u: f64) -> f64 {
     let q = (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r)) / 2.0;
     let s = (r * r - u * u).sqrt();
-    2.0 * PI * (10.0 * rc * rc + zc * (u * u / 2.0 + rc * u) + (r * r * r - s * s * s) / 3.0 + rc * q)
+    2.0 * PI
+        * (10.0 * rc * rc + zc * (u * u / 2.0 + rc * u) + (r * r * r - s * s * s) / 3.0 + rc * q)
 }
 
 /// The part's volume after the round `r` keeping the bottom rim (module docs), derived
@@ -389,7 +391,10 @@ fn rolls_past(at: [f64; 2], b: f64, r: f64) {
             _ => None,
         })
         .unwrap();
-    assert!((torus.major().mm() - (50.0 - r)).abs() <= 1e-9, "{at:?} b {b} r {r}");
+    assert!(
+        (torus.major().mm() - (50.0 - r)).abs() <= 1e-9,
+        "{at:?} b {b} r {r}"
+    );
     assert!((torus.minor().mm() - r).abs() <= 1e-9, "{at:?} b {b} r {r}");
 }
 
@@ -421,8 +426,8 @@ fn rounds_rolled_past_the_wall_build_at_the_derived_volume() {
     }
 }
 
-/// Bites of other sizes (the peer's `b2`, `b5`, `b20`): the round reaches in front of a small bite and
-/// past a big one's inner wall alike.
+/// Bites of other sizes (the peer's `b2`, `b5`, `b20`): the round reaches in front of a small
+/// bite and past a big one's inner wall alike.
 #[test]
 fn rolled_past_rounds_with_other_bites_build() {
     for b in [2.0, 5.0, 20.0] {
