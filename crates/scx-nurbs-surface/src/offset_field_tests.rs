@@ -1,0 +1,366 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's `nurbs/offset_field_tests.rs`, ported: a field made on a surface gives back its
+//! moved net exactly, follows the surface onto another net and another box, keeps each locked
+//! side to its order and no more, refuses held points, a rational surface on another net and
+//! bad parts, and moves a rational net's points with their weights.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use super::*;
+
+/// A wing-like panel: a bicubic sheet, 7 x 7 points, swept along y (span) with an
+/// airfoil-like camber across x (chord) that thins and twists toward the tip, on non-uniform
+/// knots each way (the pin's `wing`).
+fn wing() -> NurbsSurface<3> {
+    let (rows, cols) = (7_u32, 7_u32);
+    let mut pts = Vec::new();
+    for i in 0..rows {
+        let chord = f64::from(i) / f64::from(rows - 1);
+        for j in 0..cols {
+            let span = f64::from(j) / f64::from(cols - 1);
+            let scale = 1.0 - 0.45 * span;
+            let camber = 0.12 * scx_num::fmath::sin(core::f64::consts::PI * chord) * scale;
+            let twist = 0.08 * span * (chord - 0.3);
+            pts.push([
+                100.0 * chord * scale + 20.0 * span,
+                300.0 * span,
+                100.0 * (camber + twist),
+            ]);
+        }
+    }
+    let u = vec![0.0, 0.0, 0.0, 0.0, 0.2, 0.45, 0.7, 1.0, 1.0, 1.0, 1.0];
+    let v = vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.5, 0.8, 1.0, 1.0, 1.0, 1.0];
+    NurbsSurface::new(
+        KnotVector::new(3, u).unwrap(),
+        KnotVector::new(3, v).unwrap(),
+        Net::new(7, 7, pts).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+const ABOVE: [Approach; 2] = [Approach::Above; 2];
+
+fn at(s: &NurbsSurface<3>, u: f64, v: f64) -> [f64; 3] {
+    s.point([u, v], ABOVE).unwrap()
+}
+
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+fn len(a: [f64; 3]) -> f64 {
+    dist(a, [0.0; 3])
+}
+
+/// The partial `S^(k, l)` at `(u, v)`, `k, l <= 2`.
+fn partial(s: &NurbsSurface<3>, u: f64, v: f64, k: usize, l: usize) -> [f64; 3] {
+    s.jet::<4>([u, v], ABOVE).unwrap().get(k, l).unwrap()
+}
+
+fn grid() -> impl Iterator<Item = (f64, f64)> {
+    (0..=10_u32).flat_map(|a| (0..=10_u32).map(move |b| (f64::from(a) / 10.0, f64::from(b) / 10.0)))
+}
+
+/// A displacement of the free points: a bump of up to 6 mm, mostly along z (the pin's `bump`).
+fn bump(s: &NurbsSurface<3>, locks: Locks) -> Vec<(Index, [f64; 3])> {
+    let dims = (s.points().nrows(), s.points().ncols());
+    let mut moves = Vec::new();
+    for i in 0..dims.0 {
+        for j in 0..dims.1 {
+            if !locks.holds((i, j), dims) {
+                let k = [0.0, 1.0, 2.0, 3.0, 4.0][(i * 7 + j * 3) % 5];
+                moves.push(((i, j), [0.4 * k, -0.3, 6.0 - k]));
+            }
+        }
+    }
+    moves
+}
+
+#[test]
+fn a_field_made_on_a_surface_gives_back_its_moved_net_exactly() {
+    let s = wing();
+    let moves = [((3, 2), [0.0, 0.0, 5.0]), ((2, 1), [1.0, -2.0, 0.5])];
+    let field = OffsetField::from_moves(&s, &moves, Locks::default()).unwrap();
+    assert!(field.on_net(&s));
+    let out = field.apply(&s).unwrap();
+    for a in AXES {
+        assert_eq!(out.knots(a), s.knots(a), "no knot or degree is added");
+    }
+    for i in 0..7 {
+        for j in 0..7 {
+            let (a, b) = (
+                s.points().get(i, j).unwrap(),
+                out.points().get(i, j).unwrap(),
+            );
+            let by = moves
+                .iter()
+                .filter(|(p, _)| *p == (i, j))
+                .fold([0.0; 3], |acc, (_, d)| {
+                    [acc[0] + d[0], acc[1] + d[1], acc[2] + d[2]]
+                });
+            for k in 0..3 {
+                assert!((b[k] - a[k] - by[k]).abs() < 1e-12, "({i}, {j}) axis {k}");
+            }
+        }
+    }
+}
+
+/// The field follows the surface when the surface's own net changes upstream: applied to the
+/// surface refined and raised (another net, the same shape) and to the surface moved and on
+/// another box, the result is still `S(u, v) + D(u, v)` at every point.
+#[test]
+fn a_field_follows_the_surface_after_its_net_changes_upstream() {
+    let s = wing();
+    let held = Locks::all(Lock::G0);
+    let field = OffsetField::from_moves(&s, &bump(&s, held), held).unwrap();
+    let displaced = field.apply(&s).unwrap();
+    // the same shape on another net: extra knots along u, one degree higher in v
+    let other = s
+        .insert_knot(ParamAxis::U, 0.33, 1)
+        .unwrap()
+        .insert_knot(ParamAxis::U, 0.8, 1)
+        .unwrap()
+        .elevate(ParamAxis::V, 1)
+        .unwrap();
+    assert!(!field.on_net(&other));
+    let again = field.apply(&other).unwrap();
+    for (u, v) in grid() {
+        assert!(
+            dist(at(&again, u, v), at(&displaced, u, v)) < 1e-9,
+            "({u}, {v})"
+        );
+    }
+    // a changed shape upstream (a point of the surface moved) on another box, [2, 7] by
+    // [-1, 3]: the field is added in that box's own normalised parameters
+    let mut net = s.points().clone();
+    net.row_mut(4).unwrap()[3][2] += 9.0;
+    let onto = |a: ParamAxis, [lo, hi]: [f64; 2]| {
+        let k = s.knot_vector(a);
+        KnotVector::new(
+            k.degree(),
+            k.knots().iter().map(|t| lo + t * (hi - lo)).collect(),
+        )
+        .unwrap()
+    };
+    let moved = NurbsSurface::new(
+        onto(ParamAxis::U, [2.0, 7.0]),
+        onto(ParamAxis::V, [-1.0, 3.0]),
+        net,
+        None,
+    )
+    .unwrap();
+    let alone = field.surface_over([0.0, 1.0], [0.0, 1.0]).unwrap();
+    let out = field.apply(&moved).unwrap();
+    for (a, b) in grid() {
+        let (u, v) = (2.0 + 5.0 * a, -1.0 + 4.0 * b);
+        let (m, d) = (at(&moved, u, v), at(&alone, a, b));
+        let expected = [m[0] + d[0], m[1] + d[1], m[2] + d[2]];
+        assert!(dist(at(&out, u, v), expected) < 1e-9, "({a}, {b})");
+    }
+}
+
+/// Locked sides keep the surface's boundary curves and its continuity with the faces beyond
+/// them: with every side held to G2, every partial to order 2 each way is the surface's along
+/// all four sides, while the inside moved.
+#[test]
+fn a_wing_edited_with_g2_locked_sides_keeps_its_border_continuity() {
+    let s = wing();
+    let locks = Locks::all(Lock::G2);
+    let out = OffsetField::from_moves(&s, &bump(&s, locks), locks)
+        .unwrap()
+        .apply(&s)
+        .unwrap();
+    assert!(
+        dist(at(&out, 0.5, 0.5), at(&s, 0.5, 0.5)) > 1.0,
+        "the inside moved"
+    );
+    for t in (0..=20_u32).map(|k| f64::from(k) / 20.0) {
+        for (u, v) in [(0.0, t), (1.0, t), (t, 0.0), (t, 1.0)] {
+            for k in 0..=2 {
+                for l in 0..=2 {
+                    let (a, b) = (partial(&s, u, v, k, l), partial(&out, u, v, k, l));
+                    assert!(
+                        dist(a, b) < 1e-9 * (1.0 + len(a)),
+                        "d{k}{l} at ({u}, {v}): {a:?} vs {b:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A G1 lock keeps the boundary and its tangents but lets curvature across it change; a G0
+/// lock keeps only the boundary.
+#[test]
+fn each_lock_keeps_its_own_order_and_no_more() {
+    let s = wing();
+    for (lock, kept) in [(Lock::G0, 0), (Lock::G1, 1)] {
+        let locks = Locks {
+            u_min: lock,
+            ..Locks::default()
+        };
+        let out = OffsetField::from_moves(&s, &bump(&s, locks), locks)
+            .unwrap()
+            .apply(&s)
+            .unwrap();
+        let mut changed_next = false;
+        for v in (0..=20_u32).map(|k| f64::from(k) / 20.0) {
+            for k in 0..=kept {
+                let (a, b) = (partial(&s, 0.0, v, k, 0), partial(&out, 0.0, v, k, 0));
+                assert!(
+                    dist(a, b) < 1e-9 * (1.0 + len(a)),
+                    "{lock:?}: d{k}0 at v = {v}"
+                );
+            }
+            let (a, b) = (
+                partial(&s, 0.0, v, kept + 1, 0),
+                partial(&out, 0.0, v, kept + 1, 0),
+            );
+            changed_next |= dist(a, b) > 1e-6;
+        }
+        assert!(changed_next, "{lock:?} holds only its own order");
+    }
+}
+
+#[test]
+fn moves_of_held_points_rational_surfaces_and_bad_input_are_refused() {
+    let s = wing();
+    let locks = Locks::all(Lock::G1);
+    let up = [0.0, 0.0, 1.0];
+    for p in [
+        (0, 2),
+        (1, 2),
+        (6, 2),
+        (5, 2),
+        (3, 0),
+        (3, 1),
+        (3, 6),
+        (3, 5),
+    ] {
+        assert_eq!(
+            OffsetField::from_moves(&s, &[(p, up)], locks),
+            Err(FieldError::Held {
+                row: p.0,
+                column: p.1
+            }),
+            "{p:?} is held"
+        );
+    }
+    assert!(OffsetField::from_moves(&s, &[((3, 3), up)], locks).is_ok());
+    let past = OffsetField::from_moves(&s, &[((7, 0), up)], Locks::default());
+    assert_eq!(past, Err(FieldError::OutsideNet { row: 7, column: 0 }));
+    assert!(past.unwrap_err().to_string().contains("outside the net"));
+    assert_eq!(
+        OffsetField::from_moves(&s, &[((3, 2), [f64::NAN, 0.0, 1.0])], Locks::default()),
+        Err(FieldError::NotFinite)
+    );
+    // a rational surface takes a field only on the net it was made on: here the wing with unit
+    // weights refined once along u, so its counts differ
+    let ones = Net::new(7, 7, vec![1.0; 49]).unwrap();
+    let rational = NurbsSurface::new(
+        s.knot_vector(ParamAxis::U).clone(),
+        s.knot_vector(ParamAxis::V).clone(),
+        s.points().clone(),
+        Some(ones),
+    )
+    .unwrap();
+    let refined = rational.insert_knot(ParamAxis::U, 0.6, 1).unwrap();
+    let field = OffsetField::from_moves(&rational, &[((3, 2), up)], Locks::default()).unwrap();
+    assert_eq!(
+        field.apply(&refined),
+        Err(FieldError::OtherNet),
+        "another net"
+    );
+    // parts that are not a net on their knots
+    let field = OffsetField::from_moves(&s, &[((3, 2), up)], Locks::default()).unwrap();
+    let parts = |drop_knot: bool, count: [usize; 2]| {
+        let mut u = field.knots(ParamAxis::U).to_vec();
+        if drop_knot {
+            u.pop();
+        }
+        OffsetField::new(
+            field.degrees(),
+            [u, field.knots(ParamAxis::V).to_vec()],
+            count,
+            field.vectors().points(),
+        )
+    };
+    assert_eq!(
+        parts(false, [7, 7]).as_ref(),
+        Ok(&field),
+        "its own parts make it again"
+    );
+    assert_eq!(parts(true, [7, 7]), Err(FieldError::Shape), "a knot short");
+    assert_eq!(
+        parts(false, [7, 6]),
+        Err(FieldError::Shape),
+        "a count that is not its vectors'"
+    );
+    assert!(
+        OffsetField::from_moves(&s, &[], Locks::default())
+            .unwrap()
+            .is_zero()
+    );
+}
+
+/// A quarter of a cylinder of radius 10 and height 20 on its exact rational form (degree 2
+/// round, 1 along the axis). Its top row moved out from the axis by half the radius is exactly
+/// a quarter of a cone's rim of radius 15: each control point moved, its weight kept, so the
+/// rim is still a circle; the bottom row is where it was, and the sides read back: the rim and
+/// the two straight sides moved.
+#[test]
+fn a_rational_net_takes_its_points_moved_with_their_weights() {
+    let (r, h, k) = (10.0, 20.0, 1.5);
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let round = [(r, 0.0, 1.0), (r, r, w), (0.0, r, 1.0)];
+    let pts: Vec<[f64; 3]> = round
+        .iter()
+        .flat_map(|&(x, y, _)| [[x, y, 0.0], [x, y, h]])
+        .collect();
+    let weights: Vec<f64> = round.iter().flat_map(|&(_, _, wt)| [wt, wt]).collect();
+    let s = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, pts).unwrap(),
+        Some(Net::new(3, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let moves: Vec<(Index, [f64; 3])> = round
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, y, _))| ((i, 1), [(k - 1.0) * x, (k - 1.0) * y, 0.0]))
+        .collect();
+    let field = OffsetField::from_moves(
+        &s,
+        &moves,
+        Locks {
+            v_min: Lock::G0,
+            ..Locks::default()
+        },
+    )
+    .unwrap();
+    assert!(field.on_net(&s));
+    let edited = field.apply(&s).unwrap();
+    assert!(edited.is_rational());
+    let r2 = |p: [f64; 3]| p[0] * p[0] + p[1] * p[1];
+    for i in 0..=20_u32 {
+        let u = f64::from(i) / 20.0;
+        let (bottom, top) = (at(&edited, u, 0.0), at(&edited, u, 1.0));
+        assert!(
+            (r2(bottom) - r * r).abs() < 1e-10 && bottom[2].abs() < 1e-12,
+            "{bottom:?}"
+        );
+        assert!(
+            (r2(top) - k * k * r * r).abs() < 1e-10 && (top[2] - h).abs() < 1e-12,
+            "{top:?}"
+        );
+        let was = at(&s, u, 1.0);
+        assert!(
+            (top[0] - k * was[0]).abs() < 1e-12 && (top[1] - k * was[1]).abs() < 1e-12,
+            "the rim scaled about the axis"
+        );
+    }
+    // the two straight sides lean out with the rim; the bottom stays
+    assert_eq!(moved_sides(&s, &edited).unwrap(), [true, true, false, true]);
+}
