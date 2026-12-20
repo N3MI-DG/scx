@@ -141109,3 +141109,13 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   tol of the far end), progress (0.25h < step <= 2h), `Marched.gap` (now the span readings' largest), the owed
   reason, budget charges and stop semantics. The strip check (`Strip::holds`) now reads the pcurve at each
   span's quarters as well as the states.
+- Measured (one host, release scx-lab example probe, Sample; Prove within 10 %): box_sphere_cap default build 0.080 ->
+  0.025 s, volume 0.23 -> 0.011 s, area 0.18 -> 0.009 s. The pin on the same host (scx-lab-pin --timing): build 1.1 s,
+  both measures 0.033-0.043 s. Area 2290.5112081035 -> 2290.5112080131 (truth 2290.511207580: 5.2e-7 -> 4.3e-7 high),
+  volume 7895.88737189 unchanged to 1e-10. At `FIT` 0.1 the area is 6.0e-6 high (fails the 1e-6 test); at 0.001,
+  6.3e-8 high, volume and area 0.017 / 0.013 s. The area test stays at 1e-6 (2.3x over the measured error).
+- Census (branch CI 1): churn as expected, and NOT clean: new refusals of tangent-end and run-on ribs (handoff note
+  area-measure-cost-2). Not mergeable as is.
+- sampled: the site is unchanged (`rib_march::between`, Owed RibTrace / RibTangentEnd, ScxRetry where the Close route
+  retries), Sample and Prove the same march. retries: none added; the RD53/PF4046 closes now run only on `Land::Close`.
+  slow-downs: three corrections per step instead of one (far fewer steps).
