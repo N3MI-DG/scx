@@ -1,17 +1,18 @@
 // Written for solidcorex. Apache-2.0.
-//! Move a rounded end without healing and rolling it again.
+//! Translate parallel ends and their rims without healing and rolling again.
 //!
 //! Find two transverse cuts in a region containing only straight rulings.
 //! Below the first cut nothing moves. Above the second, translate rigidly.
 //! In between, stretch along the rulings by a positive factor. This is a
-//! homeomorphism of space. No other boundary may enter this band.
+//! homeomorphism within the swept region. Other features may stand
+//! above the cut if they are completely outside that region.
 
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface, Vec3};
 use crate::OffsetDefect;
 use scx_brep::{EdgeId, EdgeShape, FaceSide, op::Report};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, Recognised};
-use scx_num::extent1d::Extent1d;
+use scx_num::{extent1d::Extent1d, extent3d::Extent3d};
 use std::collections::BTreeMap;
 
 const ANGLE: f64 = 64. * f64::EPSILON;
@@ -19,6 +20,7 @@ const ANGLE: f64 = 64. * f64::EPSILON;
 struct Band {
     moving: BTreeSet<FaceId>,
     walls: BTreeSet<FaceId>,
+    vertices: BTreeSet<scx_brep::VertexId>,
     trims: BTreeMap<EdgeId, Extent1d>,
     delta: Vec3,
 }
@@ -38,9 +40,14 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
     let mut vertices = BTreeSet::new();
     let mut walls = BTreeSet::new();
     let mut low = f64::INFINITY;
+    let mut sweep: Option<Extent3d> = None;
     for &id in &moving {
         let f = b.face(id)?;
-        for p in f.bounding_box()?.corners() {
+        let bx = f.bounding_box()?;
+        let end = Extent3d::hull(bx.corners().map(|p| p + delta))?;
+        let swept = bx.union(end);
+        sweep = Some(sweep.map_or(swept, |prev| prev.union(swept)));
+        for p in bx.corners() {
             low = low.min(p.to_vec().dot(n));
         }
         for u in f.uses() {
@@ -52,20 +59,23 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
     }
     let cut = low + distance.min(0.) - zone;
     let mut trims = BTreeMap::new();
-    for f in b.faces() {
-        if moving.contains(&f.id()) {
-            continue;
-        }
-        if !walls.contains(&f.id()) {
-            if f.bounding_box()?
+    // Only the swept cap and the strips ending at its boundary
+    // change. Their complete travel lies in the hull above. Unboxed
+    // faces remain candidates and cannot be silently skipped.
+    let sweep = sweep?.expanded(zone)?;
+    for f in b.faces_meeting(sweep) {
+        if !moving.contains(&f.id())
+            && !walls.contains(&f.id())
+            && f.bounding_box()?
                 .corners()
                 .iter()
                 .any(|p| p.to_vec().dot(n) >= cut)
-            {
-                return None;
-            }
-            continue;
+        {
+            return None;
         }
+    }
+    for &id in &walls {
+        let f = b.face(id)?;
         if !wall(f.surface(), n) {
             return None;
         }
@@ -116,9 +126,25 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
     (!trims.is_empty()).then_some(Band {
         moving,
         walls,
+        vertices,
         trims,
         delta,
     })
+}
+
+fn outward(f: scx_brep::Face<'_>) -> Option<Vec3> {
+    let Surface::Plane(p) = f.surface() else {
+        return None;
+    };
+    let n = p.frame().z().as_vec();
+    match (
+        f.shell(FaceSide::Front).region().is_solid(),
+        f.shell(FaceSide::Back).region().is_solid(),
+    ) {
+        (false, true) => Some(n),
+        (true, false) => Some(-n),
+        _ => None,
+    }
 }
 
 pub(super) fn slide(
@@ -128,22 +154,16 @@ pub(super) fn slide(
     chamfers: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let [id] = ids else { return Ok(None) };
+    let [id, rest @ ..] = ids else {
+        return Ok(None);
+    };
     let Some(f) = b.face(*id) else {
         return Ok(None);
     };
     let Surface::Plane(p) = f.surface() else {
         return Ok(None);
     };
-    let side = match (
-        f.shell(FaceSide::Front).region().is_solid(),
-        f.shell(FaceSide::Back).region().is_solid(),
-    ) {
-        (false, true) => 1.,
-        (true, false) => -1.,
-        _ => return Ok(None),
-    };
-    let n = p.frame().z().as_vec() * side;
+    let Some(n) = outward(f) else { return Ok(None) };
     let distance = match request {
         Request::Motion(Motion::Offset(d)) => d.mm(),
         Request::Motion(Motion::Translate(v)) if v.cross(n).length() <= ANGLE * v.length() => {
@@ -162,46 +182,59 @@ pub(super) fn slide(
     {
         return Ok(None);
     }
-    let mut moving = BTreeSet::from([*id]);
-    let near = f
-        .uses()
-        .flat_map(|u| u.edge().fins().map(|a| a.face))
-        .collect::<BTreeSet<_>>();
-    for &other in &near {
-        if moving.contains(&other) {
-            continue;
-        }
-        let Some(g) = b.face(other) else {
+    // A group of parallel caps can share one translation and a single
+    // collision proof. Mixed directions need the general local operator.
+    if rest
+        .iter()
+        .any(|&other| b.face(other).and_then(outward) != Some(n))
+    {
+        return Ok(None);
+    }
+    let mut moving = ids.iter().copied().collect::<BTreeSet<_>>();
+    for id in ids {
+        let Some(f) = b.face(*id) else {
             return Ok(None);
         };
-        if wall(g.surface(), n) {
-            continue;
-        }
-        if chamfers.contains(&other) {
-            moving.insert(other);
-            continue;
-        }
-        let Recognised::Found(chain) =
-            scx_local::blend::identify(b, other, cx).map_err(OffsetError::Local)?
-        else {
-            return Ok(None);
-        };
-        if matches!(chain.how(), Identified::Sampled) {
-            return Ok(None);
-        }
-        for ((&member, rails), r) in chain
-            .faces()
-            .iter()
-            .zip(chain.supports())
-            .zip(chain.circles())
-        {
-            if !near.contains(&member) || !rails.contains(id) || r.is_none() {
+        let near = f
+            .uses()
+            .flat_map(|u| u.edge().fins().map(|a| a.face))
+            .collect::<BTreeSet<_>>();
+        for &other in &near {
+            if moving.contains(&other) {
+                continue;
+            }
+            let Some(g) = b.face(other) else {
+                return Ok(None);
+            };
+            if wall(g.surface(), n) {
+                continue;
+            }
+            if chamfers.contains(&other) {
+                moving.insert(other);
+                continue;
+            }
+            let Recognised::Found(chain) =
+                scx_local::blend::identify(b, other, cx).map_err(OffsetError::Local)?
+            else {
+                return Ok(None);
+            };
+            if matches!(chain.how(), Identified::Sampled) {
                 return Ok(None);
             }
-            moving.insert(member);
+            for ((&member, rails), r) in chain
+                .faces()
+                .iter()
+                .zip(chain.supports())
+                .zip(chain.circles())
+            {
+                if !near.contains(&member) || !rails.contains(id) || r.is_none() {
+                    return Ok(None);
+                }
+                moving.insert(member);
+            }
         }
     }
-    if moving.len() == 1 {
+    if moving.len() == 1 && matches!(request, Request::Supports(_)) {
         return Ok(None);
     }
     let Some(plan) = band(b, moving, n, distance) else {
@@ -236,16 +269,34 @@ impl Band {
                 return Err(OffsetError::Stopped);
             }
             let f = b.face(id).ok_or_else(absent)?;
-            let paths = f
-                .record()
-                .loops
-                .iter()
-                .map(|lp| lp.uses.iter().map(|u| (u.edge, u.sense)).collect())
-                .collect::<Vec<_>>();
+            // On a plane independent loops have no period to align.
+            // Keep every hole whose boundary did not move. Cylindrical
+            // loops must still be placed together across the seam.
+            let mut changed = Vec::new();
+            let mut paths = Vec::new();
+            for (index, lp) in f.record().loops.iter().enumerate() {
+                if matches!(f.surface(), Surface::Plane(_))
+                    && !lp.uses.iter().any(|u| {
+                        b.edge(u.edge)
+                            .is_some_and(|e| e.ends().iter().any(|v| self.vertices.contains(v)))
+                    })
+                {
+                    continue;
+                }
+                changed.push(index);
+                paths.push(lp.uses.iter().map(|u| (u.edge, u.sense)).collect());
+            }
             let loops = d
                 .exact_loops(f.surface(), &paths, cx.doc)
                 .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
-            d.edit_face(id, |r| r.loops = loops).ok_or_else(absent)?;
+            d.edit_face(id, |r| {
+                for (i, lp) in changed.into_iter().zip(loops) {
+                    *r.loops.get_mut(i)? = lp;
+                }
+                Some(())
+            })
+            .flatten()
+            .ok_or_else(absent)?;
         }
         let finished = if b.sides_hold() {
             d.finish_sides_carried(cx.doc, &[b])

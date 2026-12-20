@@ -830,6 +830,21 @@ fn the_turned_end_shares_one_budget_with_its_crossing_check() {
     let done = run(&mut counter).unwrap();
     let used = counter.charged();
     assert_eq!(used, done.report.work);
+    // A clip charges individual checks. An interrupted attempt must
+    // retain those checks in the caller's budget, too.
+    for limit in [1, 2] {
+        let mut pc = PlainCx::with_budget(limit);
+        assert!(matches!(
+            run(&mut pc),
+            Err(scx_offset::OffsetError::Local(
+                scx_local::LocalError::Unsupported(scx_local::LocalCause::Move(
+                    scx_local::MoveUnsupported::ClipBudget { .. }
+                ))
+            ))
+        ));
+        // Budget::charge records the final check that exhausted the limit.
+        assert_eq!(pc.charged(), limit + 1);
+    }
     let prep = direct::prepare(&b, &[lid], &mut counter.cx(&d)).unwrap();
     let sample = prep
         .apply(motion, &mut PlainCx::with_budget(used).cx(&d))
@@ -2175,4 +2190,68 @@ fn a_rounded_cap_can_slide_along_through_bores() {
     assert!(moved.changes.faces.created.is_empty());
     assert_eq!(moved.changes.faces.kept(cap), vec![cap]);
     assert!(direct::move_faces(&rounded, &[cap], Motion::Offset(mm(-21.)), cx).is_err());
+}
+
+#[test]
+fn a_taller_remote_boss_does_not_force_a_rim_rebuild() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let mut base = scx_make::block(&frame(0., 0., 0.), [mm(60.), mm(25.), mm(5.)], cx)
+        .unwrap()
+        .body;
+    for (x, h) in [(4., 16.), (34., 24.)] {
+        let boss = scx_make::block(&frame(x, 5., 4.), [mm(12.), mm(12.), mm(h)], cx).unwrap();
+        base = scx_boolean::boolean(&base, &boss.body, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+    }
+    let edges = base
+        .edges()
+        .filter(|e| {
+            (e.start().point().z - 20.).abs() < 1e-8 && (e.end().point().z - 20.).abs() < 1e-8
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let b = scx_blend::blend(
+        &base,
+        &[BlendAsk {
+            edges,
+            size: Size::Radius(mm(2.)),
+            section: Section::Circle,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let cap = b.faces().find(|f| matches!(f.surface(), Surface::Plane(p) if (p.frame().origin().z - 20.).abs() < 1e-8 && p.frame().z().as_vec().z.abs() > 0.99999)).unwrap().id();
+    let other = b.faces().find(|f| matches!(f.surface(), Surface::Plane(p) if (p.frame().origin().z - 28.).abs() < 1e-8 && p.frame().z().as_vec().z.abs() > 0.99999)).unwrap().id();
+    let volume = valid(&b, cx);
+    for dz in [-2., 3.] {
+        let moved = direct::move_faces(&b, &[cap], Motion::Offset(mm(dz)), cx)
+            .unwrap()
+            .body;
+        assert_eq!(moved.changed_since(&b).unwrap().faces.len(), 9);
+        assert!((valid(&moved, cx) - volume - dz * 144.).abs() < 1e-6);
+        for f in b
+            .faces()
+            .filter(|f| f.bounding_box().unwrap().x_min() > 30.)
+        {
+            assert!(std::ptr::eq(
+                f.record(),
+                moved.face(f.id()).unwrap().record()
+            ));
+        }
+        for selection in [&[other][..], &[cap, other], &[other, cap]] {
+            let both = direct::move_faces(&b, selection, Motion::Translate(Vec3::Z * dz), cx)
+                .unwrap()
+                .body;
+            assert_eq!(
+                both.changed_since(&b).unwrap().faces.len(),
+                if selection.len() == 1 { 5 } else { 14 }
+            );
+            assert!((valid(&both, cx) - volume - dz * 144. * selection.len() as f64).abs() < 1e-6);
+        }
+    }
 }

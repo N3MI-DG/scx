@@ -119,10 +119,9 @@ pub(super) fn trim(
     let mut budget = cx.budget();
     if other.is_none() {
         let before = budget.used();
-        let clipped =
-            scx_local::clip_end(b, id, target, cx, &mut budget).map_err(OffsetError::Local)?;
+        let clipped = scx_local::clip_end(b, id, target, cx, &mut budget);
         cx.scratch.note_charged(budget.used() - before);
-        if let Some(done) = clipped {
+        if let Some(done) = clipped.map_err(OffsetError::Local)? {
             cx.metered(&mut budget, |cx| crate::join::gate(&done.body, cx))?;
             return Ok(Some(done));
         }
