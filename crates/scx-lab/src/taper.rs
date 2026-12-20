@@ -136,7 +136,10 @@ impl Profile {
                 let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
                 let n = [-u[1], u[0]];
                 let at = |c: [f64; 2], along: f64, across: f64| {
-                    [c[0] + along * u[0] + across * n[0], c[1] + along * u[1] + across * n[1]]
+                    [
+                        c[0] + along * u[0] + across * n[0],
+                        c[1] + along * u[1] + across * n[1],
+                    ]
                 };
                 // the right-hand line's start: on circle a, `offset` along the line
                 let across = if offset == 0.0 {
@@ -256,7 +259,10 @@ fn checked(p: Profile, what: &str) -> Fallible<Profile> {
     if p.pieces().is_some() {
         Ok(p)
     } else {
-        Err(format!("{what}: makes no region (radius above 0, centres apart, offset in [0, radius))").into())
+        Err(format!(
+            "{what}: makes no region (radius above 0, centres apart, offset in [0, radius))"
+        )
+        .into())
     }
 }
 

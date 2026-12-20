@@ -1,0 +1,117 @@
+// Written for solidcorex. Apache-2.0.
+//! The tapered extrusion primitive (PF5979): a drafted disc is the frustum and the case
+//! `tapered_stadium` the tapered stadium (with its bosses), by their closed-form volumes.
+
+use scx_lab::case::Value;
+use scx_lab::run::{Mode, ModeReport, run};
+use scx_lab::taper::{Piece, Profile};
+use scx_lab::{Point, load};
+use scx_num::fmath;
+
+const CASE: &str = include_str!("../cases/tapered_stadium.rhai");
+const PI: f64 = core::f64::consts::PI;
+
+fn at(pairs: &[(&str, Value)]) -> Point {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect()
+}
+
+/// `source` at `point` under Sample: the shown body's report.
+fn sample(source: &str, point: &Point) -> ModeReport {
+    let case = load(source, point).unwrap_or_default();
+    let r = run(&case, &[Mode::Sample]);
+    r.modes.into_iter().next().unwrap_or_else(|| unreachable!())
+}
+
+/// A frustum of a cone, base radius `r0`, top `r1`, height `h`.
+fn frustum(r0: f64, r1: f64, h: f64) -> f64 {
+    PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1)
+}
+
+fn volume_near(m: &ModeReport, want: f64) {
+    assert!(m.not_made.is_none() && m.unmet.is_empty(), "{m:?}");
+    let v = m.volume.map_or(f64::NAN, |(v, _)| v);
+    // the lab integrates to 1e-10 relative
+    assert!(
+        (v - want).abs() <= 1e-8 * want,
+        "volume {v}, closed form {want}: {m:?}"
+    );
+}
+
+#[test]
+fn a_drafted_disc_is_the_frustum() {
+    let script = r#"
+        describe("frustum", "a disc drafted");
+        let d = param("draft", 5.0, #{ min: 0.0, max: 30.0, unit: "deg" });
+        let f = frame([1.0, 2.0, 3.0], [0.0, 1.0, 1.0]);
+        let c = tapered(f, disc([0.5, -0.5], 4.0), 6.0, d);
+        expect(c, #{ check: "clean", faces: 3 });
+        show(c);
+    "#;
+    for draft in [5.0, 20.0] {
+        let m = sample(script, &at(&[("draft", Value::Num(draft))]));
+        let r1 = 4.0 - 6.0 * fmath::tan(draft * PI / 180.0);
+        volume_near(&m, frustum(4.0, r1, 6.0));
+        assert_eq!(m.surfaces.get("cone"), Some(&1), "{m:?}");
+        assert_eq!(m.surfaces.get("plane"), Some(&2), "{m:?}");
+    }
+}
+
+#[test]
+fn the_tapered_stadium_and_its_bosses_have_their_closed_form_volumes() {
+    let (r0, l, h) = (10.0, 30.0, 10.0);
+    let t = fmath::tan(5.0 * PI / 180.0);
+    let r1 = r0 - h * t;
+    // the section at height z is a disc of radius rho and a 2 rho x L rectangle
+    let stadium = frustum(r0, r1, h) + l * h * (r0 + r1);
+    let boss = |rise: f64| frustum(r1, r1 - rise * t, rise);
+    for (rise, cones) in [
+        (0.0, "through"),
+        (10.0, "through"),
+        (10.0, "above"),
+        (20.0, "above"),
+    ] {
+        let m = sample(
+            CASE,
+            &at(&[
+                ("rise", Value::Num(rise)),
+                ("cones", Value::Text(cones.into())),
+            ]),
+        );
+        volume_near(&m, stadium + 2.0 * boss(rise));
+    }
+}
+
+#[test]
+fn a_stadium_offset_starts_its_line_on_the_circle() {
+    let p = Profile::Stadium {
+        ends: [[0.0, 0.0], [30.0, 0.0]],
+        radius: 10.0,
+        offset: 1e-3,
+    };
+    let pieces = p.pieces().unwrap_or_default();
+    assert_eq!(pieces.len(), 4);
+    let Some(&Piece::Line { start, end }) = pieces.first() else {
+        unreachable!("{pieces:?}")
+    };
+    assert_eq!(end, [30.0, -10.0]);
+    assert_eq!(start[0], 1e-3);
+    assert!(
+        (fmath::hypot(start[0], start[1]) - 10.0).abs() < 1e-14,
+        "{start:?}"
+    );
+    // the arc about a closes the loop at the line's start, more than half way round
+    let Some(&Piece::Arc { end, from, to, .. }) = pieces.last() else {
+        unreachable!("{pieces:?}")
+    };
+    assert_eq!(end, start);
+    assert!(to - from > PI && to - from < PI + 1e-3, "{from} {to}");
+    let none = Profile::Stadium {
+        ends: [[0.0, 0.0], [30.0, 0.0]],
+        radius: 10.0,
+        offset: 10.0,
+    };
+    assert!(none.pieces().is_none());
+}

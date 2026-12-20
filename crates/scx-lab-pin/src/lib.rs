@@ -76,6 +76,7 @@
 
 pub mod points;
 pub mod side;
+pub mod taper;
 pub mod view;
 
 use scx_brep::Brep;

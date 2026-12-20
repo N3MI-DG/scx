@@ -452,6 +452,7 @@ fn build(
         }
         Some(Node::Sphere { at, radius }) => primitive(i, at, || make_sphere([0.0; 3], *radius)),
         Some(Node::Block { at, size }) => primitive(i, at, || make_box([0.0; 3], *size)),
+        Some(Node::Tapered(t)) => primitive(i, &t.at, || crate::taper::make(t)),
         Some(Node::Boolean { op, a, b }) => {
             let (a, b) = (get(*a)?, get(*b)?);
             let op = match op {

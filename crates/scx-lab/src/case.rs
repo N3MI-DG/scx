@@ -362,7 +362,9 @@ impl Case {
             Node::Boolean { a, b, .. } if a == b => vec![*a],
             Node::Boolean { a, b, .. } => vec![*a, *b],
             Node::Blend { body, .. } => vec![*body],
-            Node::Cylinder { .. } | Node::Sphere { .. } | Node::Block { .. } => return None,
+            Node::Cylinder { .. } | Node::Sphere { .. } | Node::Block { .. } | Node::Tapered(_) => {
+                return None;
+            }
         };
         Some((n, inputs))
     }

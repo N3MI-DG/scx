@@ -1,0 +1,71 @@
+// Written for solidcorex. Apache-2.0.
+//! `tapered_stadium` (PF5979) built on scx and on the pin side by side: the lab's tapered
+//! extrusion maps onto the pin's drafted `extrude`, and both kernels build the design with
+//! no sliver; flush bosses the pin splits a cone wall. Recorded on the pin 64e7045992 (12-20).
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use scx_lab::case::Value;
+use scx_lab::run::Scope;
+use scx_lab::{Mode, Point};
+use scx_lab_pin::{SideBySide, Standing, compare_point};
+
+fn case(at: &[(&str, Value)]) -> SideBySide {
+    let path = format!(
+        "{}/../scx-lab/cases/tapered_stadium.rhai",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let source = std::fs::read_to_string(path).unwrap();
+    let point: Point = at
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect();
+    compare_point(&source, &point, Mode::Sample, Scope::Full, &|| 0.0).unwrap()
+}
+
+/// The closed form: the tapered stadium (h 10) and two boss frustums `rise` above it.
+fn volume(rise: f64) -> f64 {
+    let pi = core::f64::consts::PI;
+    let t = scx_num::fmath::tan(5.0 * pi / 180.0);
+    let (r0, l, h) = (10.0, 30.0, 10.0);
+    let r1 = r0 - h * t;
+    let fr = |a: f64, b: f64, h: f64| pi * h / 3.0 * (a * a + a * b + b * b);
+    fr(r0, r1, h) + l * h * (r0 + r1) + 2.0 * fr(r1, r1 - rise * t, rise)
+}
+
+/// The design (bosses 10 past the top): both kernels build the same 8 faces, 6 planes and 2
+/// cones (each side wall one plane tangent to both cones), at the closed-form volume.
+#[test]
+fn the_design_has_no_sliver_on_either_kernel() {
+    let s = case(&[("rise", Value::Num(10.0))]);
+    assert_eq!(s.standing, Standing::Agree, "{}", s.json(false).line());
+    assert_eq!(s.pin.counts, Some([8, 18, 12]));
+    assert_eq!(s.scx.modes[0].counts, Some([8, 18, 12]));
+    assert_eq!(s.pin.surfaces, s.scx.modes[0].surfaces);
+    assert_eq!(s.pin.surfaces.get("cone"), Some(&2));
+    let want = volume(10.0);
+    for v in [
+        s.scx.modes[0].volume.unwrap().0,
+        s.pin.volume.clone().unwrap().unwrap(),
+    ] {
+        assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
+    }
+}
+
+/// Flush bosses: the same solid as the stadium alone. scx gives its 6 faces; the pin keeps
+/// one cone wall in two (3 cones, 7 faces), the same shape split.
+#[test]
+fn flush_bosses_the_pin_splits_a_cone_wall() {
+    let s = case(&[("rise", Value::Num(0.0))]);
+    assert_eq!(
+        s.standing,
+        Standing::SameShapeSplit,
+        "{}",
+        s.json(false).line()
+    );
+    assert_eq!(s.scx.modes[0].counts.map(|c| c[0]), Some(6));
+    assert_eq!(s.pin.counts.map(|c| c[0]), Some(7));
+    assert_eq!(s.pin.surfaces.get("cone"), Some(&3));
+    let want = volume(0.0);
+    assert!((s.scx.modes[0].volume.unwrap().0 - want).abs() <= 1e-9 * want);
+}
