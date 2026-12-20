@@ -81,9 +81,11 @@ def measure(preview, packed, reference, tolerance):
                 for x, y in zip(raw, reference, strict=True))
     if wrong:
         raise RuntimeError(f"{wrong} sign errors outside ambiguity band")
-    print(f"n={n} max_error_mm={max(errors):.4g} ambiguous={near} "
-          f"upload_us={timing(upload):.1f} dispatch_us={timing(dispatch):.1f} "
-          f"read_us={timing(batch.read):.1f} total_us={timing(run):.1f}")
+    metrics = dict(n=n, max_error_mm=max(errors), ambiguous=near,
+                   upload_us=timing(upload), dispatch_us=timing(dispatch),
+                   read_us=timing(batch.read), total_us=timing(run))
+    print(" ".join(f"{key}={value:.6g}" for key, value in metrics.items()))
+    return metrics
 
 
 def main():

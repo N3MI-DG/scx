@@ -29,7 +29,7 @@ fn main() -> Result<(), BatchError> {
         root: 2,
     };
     let eval = Evaluator::new(&graph, None)?;
-    for n in [1, 256, 65536] {
+    for n in [1, 64, 256, 1024, 4096, 8192, 16384, 32768, 65536] {
         let points: Vec<_> = (0..n)
             .map(|i| {
                 [

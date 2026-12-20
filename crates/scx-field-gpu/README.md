@@ -195,3 +195,31 @@ large dispatch. Timings above exclude the separate cancellation test.
 The scalar checks also reject subnormal packed inputs, multiplication and
 division underflow from nonzero operands, and overflow hidden by a union.
 Inputs already rounded to zero before packing cannot be recovered.
+
+### Same-machine hardware crossover
+
+Build the two release examples and run the comparison on a machine with a
+graphics driver accessible to wgpu. A CUDA-only container may lack Vulkan
+or OpenGL access even when the GPU is visible to nvidia-smi.
+
+```sh
+cargo build --release --locked -p scx-field-eval --example bench -p scx-field-gpu --example preview
+python3 -B crates/scx-field-gpu/examples/crossover.py target/release/examples results.json
+```
+
+The default selects a reported discrete GPU first, then an integrated GPU.
+It fails before measuring if neither is exposed. Confirm the adapter and
+driver in the report. Use `--diagnostic` to exercise the suite on software
+without publishing a crossover. The output path must be new.
+
+The harness measures the same box-minus-sphere fixture on one machine at
+nine sizes from 1 through 65,536 points. It verifies the queue cutoff,
+cancellation, order and field error before reporting. CPU job times are
+medians of five runs using the Rust benchmark's per-point averages. GPU
+times use 11 warm repetitions per measurement. Total time includes upload,
+dispatch and synchronous readback with preallocated buffers. Each phase is
+timed separately with synchronization, so summing the phases overstates
+cost. Input preparation, compilation and correctness checks are outside
+the timed loop. CPU times include output allocation. A first faster sample
+size indicates one observed win, with no interpolation or claim that all
+larger sizes win. A null means no measured win.
