@@ -61,6 +61,28 @@ fn a_drafted_disc_is_the_frustum() {
 }
 
 #[test]
+fn a_disc_broken_in_two_arcs_drafted_is_the_frustum_in_two_cone_faces() {
+    // PF6036: SolidCraft sweeps a boss's circle as the two arcs the sketch's lines break it
+    // into, so its cone is two faces; the same frustum
+    let script = r#"
+        describe("frustum", "a disc in two arcs drafted");
+        let c = tapered(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), disc([30.0, 0.0], 10.0, [-90.0, 90.0]), 20.0, 5.0);
+        expect(c, #{ check: "clean", faces: 4 });
+        show(c);
+    "#;
+    let m = sample(script, &Point::new());
+    let r1 = 10.0 - 20.0 * fmath::tan(5.0 * PI / 180.0);
+    volume_near(&m, frustum(10.0, r1, 20.0));
+    assert_eq!(m.surfaces.get("cone"), Some(&2), "{m:?}");
+    assert_eq!(m.surfaces.get("plane"), Some(&2), "{m:?}");
+    // the breaks in order and less than a turn apart; else no profile
+    for bad in ["[90.0, -90.0]", "[0.0, 360.0]"] {
+        let s = script.replace("[-90.0, 90.0]", bad);
+        assert!(load(&s, &Point::new()).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn the_tapered_stadium_and_its_bosses_have_their_closed_form_volumes() {
     let (r0, l, h) = (10.0, 30.0, 10.0);
     let t = fmath::tan(5.0 * PI / 180.0);

@@ -146,3 +146,35 @@ fn fillet1_on_split_cones_adds_one_face_on_both_kernels() {
         assert!((v - 13_320.657_255).abs() <= 1e-6, "{v}");
     }
 }
+
+/// PF6036: the bosses' discs in two arcs, as SolidCraft sweeps them (`discs` = `halves`), so
+/// each cone is two faces and the round's end vertex has the split edge running up the cone:
+/// the input SolidCraft's Fillet1 meets. scx trims the round by each cone and grows the cone
+/// piece over what the round bares (10 + 1 faces, no NURBS); the pin builds that bared
+/// triangle of each cone as a spline face of its own (2 more, docs/12
+/// fillet-end-patches-over-a-split-cone): the patch Brett sees. The same solid on both.
+#[test]
+fn fillet1_on_halved_cones_the_pin_adds_an_end_patch_scx_none() {
+    let input = case(&[
+        ("rise", Value::Num(10.0)),
+        ("discs", Value::Text("halves".into())),
+    ]);
+    let out = case(&[
+        ("rise", Value::Num(10.0)),
+        ("discs", Value::Text("halves".into())),
+        ("fillet1", Value::Text("on".into())),
+    ]);
+    let line = out.json(false).line();
+    assert_eq!(input.scx.modes[0].counts.map(|c| c[0]), Some(10));
+    assert_eq!(input.pin.counts.map(|c| c[0]), Some(10));
+    assert_eq!(out.scx.modes[0].counts.map(|c| c[0]), Some(11), "{line}");
+    assert_eq!(out.scx.modes[0].surfaces.get("nurbs"), None, "{line}");
+    assert_eq!(out.pin.counts.map(|c| c[0]), Some(13), "{line}");
+    assert_eq!(out.pin.surfaces.get("nurbs"), Some(&2), "{line}");
+    for v in [
+        out.scx.modes[0].volume.unwrap().0,
+        out.pin.volume.clone().unwrap().unwrap(),
+    ] {
+        assert!((v - 13_320.657_255).abs() <= 1e-6, "{v}");
+    }
+}

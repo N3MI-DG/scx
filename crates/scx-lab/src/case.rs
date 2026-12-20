@@ -315,8 +315,9 @@ pub enum Edges {
     Between(Pick, Pick),
     /// `in_plane(of, point, normal)` (PF5895): every edge of a planar face descended from a
     /// primitive of `of` that lies in the plane through `point` square to `normal` (either
-    /// side): a box's top face's edges, say. Only plane faces are matched; a face whose plane
-    /// was rewritten as a NURBS surface is not.
+    /// side): a box's top face's edges, say. Plane faces are matched, and a NURBS face whose
+    /// control points all lie in the plane ([`net_in_plane`]): the NURBS switch's image of a
+    /// plane face, so a selection takes the same edges with the switch on (PF6036).
     InPlane {
         /// The shape whose descendants' faces are matched.
         of: usize,
@@ -355,6 +356,24 @@ impl Edges {
 /// plane is a script's own choice of a different plane, so any gap far above the roundings and
 /// far below a modelled offset does: 1e-9.
 pub const IN_PLANE: f64 = 1e-9;
+
+/// Whether every control point of a NURBS net (`points`, non-empty) lies in the plane through
+/// `point` square to `normal`, each within [`IN_PLANE`] of the larger of 1 mm and its distance
+/// from the origin: the net's surface then lies in that plane (it is within the net's convex
+/// hull), as the NURBS image of a plane face does. Shared by the lab's scx and pin builds.
+#[must_use]
+pub fn net_in_plane(points: &[[f64; 3]], point: [f64; 3], normal: [f64; 3]) -> bool {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let lm = dot(normal, normal).sqrt();
+    if points.is_empty() || lm.is_nan() || lm <= 0.0 {
+        return false;
+    }
+    points.iter().all(|&q| {
+        let gap = [q[0] - point[0], q[1] - point[1], q[2] - point[2]];
+        let scale = dot(q, q).sqrt().max(dot(point, point).sqrt()).max(1.0);
+        (dot(gap, normal) / lm).abs() <= IN_PLANE * scale
+    })
+}
 
 /// Whether the plane through `origin` with normal `n` is the plane through `point` with normal
 /// `normal` ([`IN_PLANE`]), either side. Shared by the lab's scx and pin builds, so both pick
@@ -583,7 +602,24 @@ impl Case {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sweep, Value};
+    use super::{Sweep, Value, net_in_plane};
+
+    #[test]
+    fn a_net_in_the_plane_is_matched_and_one_off_it_is_not() {
+        // the plane through (0, -10, 0) leaning in by 5 deg (a drafted side wall), its net
+        // the four corners of a patch of it (PF6036: the NURBS switch's image of the wall)
+        let t = scx_num::fmath::tan(5f64.to_radians());
+        let n = [0.0, -1.0, t];
+        let on = |x: f64, z: f64| [x, -10.0 + z * t, z];
+        let net = [on(0.0, 0.0), on(30.0, 0.0), on(0.0, 10.0), on(30.0, 10.0)];
+        assert!(net_in_plane(&net, [0.0, -10.0, 0.0], n));
+        assert!(net_in_plane(&net, [30.0, -10.0, 0.0], [0.0, 2.0, -2.0 * t]));
+        let mut off = net;
+        off[3][1] += 1e-6;
+        assert!(!net_in_plane(&off, [0.0, -10.0, 0.0], n));
+        assert!(!net_in_plane(&[], [0.0, -10.0, 0.0], n));
+        assert!(!net_in_plane(&net, [0.0, -10.0, 0.0], [0.0; 3]));
+    }
     use std::collections::BTreeMap;
 
     #[test]

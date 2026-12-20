@@ -51,7 +51,8 @@ use std::sync::Once;
 use scx_brep::Brep;
 use scx_brep::op::PlainCx;
 use scx_lab::case::{
-    BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, same_plane,
+    BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, net_in_plane,
+    same_plane,
 };
 use scx_lab::nurbs::{Conversion, Converted};
 use scx_lab::run::{NotMade, Outcome};
@@ -379,7 +380,8 @@ fn joint(
 }
 
 /// The record edges of `body` bounding a plane face descended from `of` that lies in the plane
-/// through `point` square to `normal` ([`same_plane`]).
+/// through `point` square to `normal` ([`same_plane`]), or a NURBS face whose net lies in it
+/// ([`net_in_plane`]).
 fn in_plane(
     body: &Body,
     record: &Record,
@@ -416,7 +418,18 @@ fn in_plane(
             )),
             _ => None,
         };
-        if !from || !plane.is_some_and(|(o, n)| same_plane(o, n, point, normal)) {
+        // the NURBS switch's image of a plane face: its net in the plane
+        let net = match &face.surface {
+            Surface::Spline { points, .. } => Some(points.iter().flatten().copied().collect()),
+            Surface::RationalSpline { homogeneous, .. } => homogeneous
+                .iter()
+                .flatten()
+                .map(|h| (h[3] != 0.0).then(|| [h[0] / h[3], h[1] / h[3], h[2] / h[3]]))
+                .collect::<Option<Vec<[f64; 3]>>>(),
+            _ => None,
+        };
+        let flat = net.is_some_and(|n: Vec<[f64; 3]>| net_in_plane(&n, point, normal));
+        if !from || !(flat || plane.is_some_and(|(o, n)| same_plane(o, n, point, normal))) {
             continue;
         }
         for l in &face.loops {
