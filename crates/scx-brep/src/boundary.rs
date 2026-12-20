@@ -190,7 +190,7 @@ struct Node {
 pub(crate) struct Seed {
     /// The bits of the centre the area parts are about.
     c: Option<u64>,
-    /// By loop of the edited face.
+    /// By loop of the edited face. Trailing forgotten loops can be omitted.
     loops: Vec<Option<Kept>>,
 }
 
@@ -261,6 +261,7 @@ impl Seed {
     ) -> Option<Self> {
         // perf: a cut takes the seed before editing the face. Every
         // loop is then at its own index, without searching for a match.
+        // The caller must preserve those indices and forget each edited loop.
         let loops: Vec<_> = if core::ptr::eq(was, rec) {
             (0..rec.loops.len()).map(take).collect()
         } else {
@@ -276,10 +277,17 @@ impl Seed {
     }
 
     /// Invalidate a loop without disturbing the indices of its neighbours.
-    pub(crate) fn forget(&mut self, index: usize) {
+    /// Whether any loop remains to seed a later edit.
+    pub(crate) fn forget(&mut self, index: usize) -> bool {
         if let Some(entry) = self.loops.get_mut(index) {
             *entry = None;
         }
+        // perf: trim the empty tail instead of scanning all loops after
+        // every cut. Each slot is popped at most once across the cuts.
+        while self.loops.last().is_some_and(Option::is_none) {
+            self.loops.pop();
+        }
+        !self.loops.is_empty()
     }
 
     /// Loop `lp`'s part of the surface box, where it was kept.
@@ -1674,6 +1682,24 @@ mod tests {
         // No loop kept: no seed.
         let other = face(plane(), vec![wider, hole(0.0, 0.0)]);
         assert!(Seed::of_boundary(&new, &got, None, &other).is_none());
+    }
+
+    #[test]
+    fn cutting_the_last_kept_loop_drops_the_seed() {
+        use crate::cells::FaceCell;
+        let outer = polygon(&[(-3.0, -3.0), (3.0, -3.0), (3.0, 3.0), (-3.0, 3.0)]);
+        let old = face(plane(), vec![outer, hole(1.0, 1.0), hole(-1.0, -1.0)]);
+        let _ = Boundary::of(&old);
+        for [first, second, last] in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let mut cells = old.cells.clone().before_split(&old);
+            cells.forget_loop(first);
+            cells.forget_loop(first);
+            cells.forget_loop(second);
+            assert!(cells.can_seed());
+            cells.forget_loop(last);
+            assert!(!cells.can_seed());
+            assert!(cells.is_empty());
+        }
     }
 
     #[test]

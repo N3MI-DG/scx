@@ -131,8 +131,10 @@ impl FaceCells {
 
     /// The loop at this index has changed in place.
     pub(crate) fn forget_loop(&mut self, index: usize) {
-        if let Some(seed) = &mut self.seed {
-            seed.forget(index);
+        if let Some(seed) = &mut self.seed
+            && !seed.forget(index)
+        {
+            self.seed = None;
         }
     }
 
