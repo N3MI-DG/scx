@@ -5121,3 +5121,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx on the same record: 11 faces (4 cone, 1 cylinder, 6 plane), check clean, volume 13320.657255. The round is one `Cylinder` trimmed by the cones, and the bared cone joins the existing pieces. On the lab's bodies: 9 faces unsplit, 12 + 1 split. No end patches anywhere.
 - Row: none for scx (scx right). Evidence: a local probe on the pin's record of SolidCraft's input (a user design, so it is not in the repository), and scx-lab case `tapered_stadium` points `design_fillet1` and `split_fillet1`. Coord pictures `PF5990/fillet1.png` and `PF5990/split_fillet1.png`. The peer's `T_design_faces_pin.json`, `T_input_to_fillet1_pin.snapshot.json` and `T_design_with_fillet1_pin.png`.
 - Seen: SolidCraft 0.68.0; pin 64e7045992.
+
+### `equal-bores-crossing-rounds-refused`
+
+**solidcore refuses to round the edges where two equal crossing bores meet (CornerUnsupported): at the bores' tangent points the meeting curves are two ellipses crossing, and the four rounds there vanish together. The rounds are well defined and meet only at the crossing; scx builds them.**
+- Input (row PF5982, the case lab's `crossed_bores`, Brett's pick F; a SolidCraft user case reduced to plain values): the cube 20 about the origin less a bore of radius 6 along z and one of radius 6 along y, both through the centre; the four edges between the bores' walls rounded 0.5 (also 1).
+- Truth: no closed form. Base body `9152 - 1440 pi` (cube less both bores plus their common part `16 r^3 / 3`), 4628.106579. First-order estimate of the round's loss, the plane round's section `r^2 (tan(b/2) - b/2)` integrated along both ellipses (`b` the angle between the walls' normals, 0 at the crossings): 1.622445 at r 0.5, so 4626.484133, with the curvature terms bounded by 0.3605 (scx-blend `tests/crossed_bores.rs`).
+- solidcore (pin 64e7045992, the lab's pin runner, lab-picks-1's points file): CornerUnsupported at the round, r 0.5 and r 1.
+- scx: 4626.492013 at r 0.5 (0.0079 from the first-order estimate, inside its bound), 14 faces, Full clean under Sample (Solid, 0 findings, 0 undecided); the same bores with their seams away from the crossings give 4626.492012 (17 faces). r 1 builds too (4621.679729). Before PF5982 scx refused it where both bores' seams pass through a crossing (the lab's frames), `blend_via_setback` (rails not proved apart): see the row; the same body seamed elsewhere built.
+- Row: none for the pin's refusal (scx right). Evidence: scx-blend `tests/crossed_bores.rs` `equal_bores_rounded_half_builds`.
+- Seen: pin 64e7045992.
