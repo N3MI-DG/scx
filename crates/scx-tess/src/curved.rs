@@ -2028,9 +2028,8 @@ pub(crate) fn curved_face(
     let scale = scale(rules, lo, hi).ok_or_else(lost)?;
 
     lattice(rules, surface, lo, hi, scale, s);
-    // A cylinder needs no inner points where its boundary bounds its triangles' angle spans
-    // (a strip between two rims): elsewhere (a slanted rim, a cut) its rows, if the first
-    // triangulation fails.
+    // A cylinder strip is split in place. Other walls with no initial
+    // rows take them if the boundary triangulation fails.
     let rows = |s: &mut Points| cylinder_rows(rules, surface, lo, hi, scale, s);
     let fallback: Option<&dyn Fn(&mut Points)> = match rules.kind {
         Kind::Ruled { r0, slope, .. }
@@ -2456,8 +2455,10 @@ pub(crate) struct Over {
 /// A face's triangulation kept from round to round of [`refine`] while a round only adds its
 /// centroids (row PF2823) or halves crease sides (PF2902): the triangulation itself, the
 /// triangles read so far that passed with their readings, and the points placed.
+#[derive(Default)]
 struct Live {
-    cdt: Triangulation,
+    /// Absent for a strip, whose sides are split in place.
+    cdt: Option<Triangulation>,
     /// Triangles that passed the bound, each turned to start at its least corner ([`turned`]),
     /// with its reading.
     passed: Passed,
@@ -2473,13 +2474,13 @@ struct Live {
 /// Join the two runs of a cylindrical wall in increasing u. Delaunay
 /// can put all three corners on one sloping rim and span many chord
 /// steps. Between the two runs a triangle need only span one step.
-/// Try this only where we would otherwise lay a lattice. The boundary
-/// has already been triangulated. The same boundary with every triangle
-/// positive in the chart covers it once. Every chord is checked as usual.
-fn ruled_strip(s: &Points, reader: &Reader<'_>) -> Option<(Vec<[u32; 3]>, f64)> {
+/// Each end joins the two extreme u values by one segment. No chord
+/// reading enters the choice of triangulation.
+fn ruled_strip(s: &Points, surface: &Surface) -> Option<Vec<[u32; 3]>> {
     let n = s.uv.len();
-    if !matches!(reader.surface, Surface::Cylinder(_))
+    if !matches!(surface, Surface::Cylinder(_))
         || n < 4
+        || s.pole.contains(&true)
         || s.rings.as_slice() != [(0, n)]
         || s.order.len() != n
         || s.segments.len() != n
@@ -2498,62 +2499,61 @@ fn ruled_strip(s: &Points, reader: &Reader<'_>) -> Option<(Vec<[u32; 3]>, f64)> 
     {
         return None;
     }
-    let at = |i: usize| s.uv.get(i % n).copied();
-    // perf: join the rims once, starting at the leftmost side. From its
-    // lower end walk forward, from its upper end walk backward.
+    let at = |i: usize| s.xy.get(i % n).copied();
+    // Two copies of a seam may differ in u but share a mesh point.
+    let mut ids = s.mesh.iter().copied().collect::<Option<Vec<_>>>()?;
+    ids.sort_unstable();
+    if ids.windows(2).any(|w| matches!(w, [p, q] if p == q)) {
+        return None;
+    }
+    // Each end must be a single side, its two corners farther out
+    // than both neighbours. Separate edge samples need not give
+    // exactly the same u on a ruling. The walks check the whole runs.
     let mut left = None;
+    let mut right = None;
     for i in 0..n {
         let p = at(i)?;
         let q = at(i + 1)?;
-        if p.y <= q.y {
-            continue;
+        let before = at(i + n - 1)?.x;
+        let after = at(i + 2)?.x;
+        if p.y > q.y && p.x.max(q.x) < before.min(after) {
+            left = Some(i);
         }
-        if left.is_none_or(|(u, _)| p.x.max(q.x) < u) {
-            left = Some((p.x.max(q.x), i));
+        if p.y < q.y && p.x.min(q.x) > before.max(after) {
+            right = Some(i);
         }
     }
-    let (_, start) = left?;
+    let start = left?;
+    let end = start + (right? + n - start) % n;
     let mut a = start + 1;
     let mut b = start + n;
+    if a >= end || b <= end + 1 {
+        return None;
+    }
     let mut result = Vec::with_capacity(n - 2);
-    let mut worst = 0_f64;
-    let mut boundary = None;
     while a + 1 < b {
         let lower = at(a)?;
         let upper = at(b)?;
-        let f = at(a + 1)?;
-        let g = at(b - 1)?;
-        let lo = lower.x < f.x;
-        let hi = upper.x < g.x;
         let (i, j) = (a % n, b % n);
-        let k = if lo && (!hi || f.x <= g.x) {
+        let k = if b == end + 1 || (a < end && at(a + 1)?.x <= at(b - 1)?.x) {
             a += 1;
+            if at(a)?.x <= lower.x {
+                return None;
+            }
             a % n
-        } else if hi {
-            b -= 1;
-            b % n
         } else {
-            return None;
+            b -= 1;
+            if at(b)?.x <= upper.x {
+                return None;
+            }
+            b % n
         };
         if !scx_num::predicates::orient2d(lower, at(k)?, upper).is_gt() {
             return None;
         }
-        // Two copies of a seam may differ in u but share a mesh point.
-        let (p, q, r) = (s.mesh.get(i)?, s.mesh.get(k)?, s.mesh.get(j)?);
-        if p == q || q == r || r == p {
-            return None;
-        }
-        let t = [i as u32, k as u32, j as u32];
-        let Read::Holds(h) = reader.read(s, t, &mut boundary)? else {
-            return None;
-        };
-        if h.leans {
-            return None;
-        }
-        worst = worst.max(h.sag);
-        result.push(t);
+        result.push([i as u32, k as u32, j as u32]);
     }
-    Some((result, worst))
+    Some(result)
 }
 
 /// Triangulates the gathered points `s` in the plane `chart`, adding the centroid
@@ -2694,7 +2694,10 @@ pub(crate) fn refine(
         loop {
             stop.check()?;
             s.keep_surface_points();
-            let held = live.as_ref().map_or(0, |l| l.cdt.len());
+            let held = live
+                .as_ref()
+                .and_then(|l| l.cdt.as_ref())
+                .map_or(0, Triangulation::len);
             if live.is_none() {
                 s.xy.clear();
             }
@@ -2710,22 +2713,25 @@ pub(crate) fn refine(
                     needed: s.xy.len() as f64,
                 }));
             }
-            let l = match live.as_mut() {
-                Some(l) => {
-                    l.cdt
-                        .insert(s.xy.get(held..).unwrap_or_default(), budget)
-                        .map_err(failed)?;
-                    l
-                }
-                None => live.insert(Live {
-                    cdt: s.initial(budget).map_err(failed)?,
-                    passed: Passed::default(),
-                    placed: None,
-                    fresh: Vec::new(),
-                    boundary: None,
-                }),
+            // perf: join a cylinder's two monotone rims before triangulating.
+            // A sloping rim can give Delaunay a long chord on the rim alone.
+            // Keep the strip even where a rung needs splitting.
+            let l = live.get_or_insert_default();
+            tris = if let Some(cdt) = l.cdt.as_mut() {
+                cdt.insert(s.xy.get(held..).unwrap_or_default(), budget)
+                    .map_err(failed)?;
+                cdt.triangles().map_err(failed)?
+            } else if let Some(strip) = ruled_strip(s, surface) {
+                fallback = None;
+                budget.charge(strip.len() as u64)?;
+                strip
+            } else {
+                l.cdt
+                    .insert(s.initial(budget).map_err(failed)?)
+                    .triangles()
+                    .map_err(failed)?
             };
-            tris = l.cdt.triangles().map_err(failed)?;
+            let strip = l.cdt.is_none();
             let mut added = Vec::new();
             worst = 0.0;
             leaning.clear();
@@ -2760,6 +2766,10 @@ pub(crate) fn refine(
                     }
                     Read::Cut(k) => cuts.extend(k),
                     Read::Fails => {
+                        if strip {
+                            failing.push(*t);
+                            continue;
+                        }
                         if cap.is_some() {
                             failing.push(*t);
                         }
@@ -2849,7 +2859,8 @@ pub(crate) fn refine(
                 halve.sort_unstable();
                 halve.dedup();
                 let first = s.uv.len();
-                if l.cdt.len() != first {
+                let cdt = l.cdt.as_mut().ok_or_else(lost)?;
+                if cdt.len() != first {
                     return Err(lost());
                 }
                 split(s, &halve, surface).ok_or_else(lost)?;
@@ -2860,7 +2871,7 @@ pub(crate) fn refine(
                 for (&side, at) in halve.iter().zip(s.uv.get(first..).unwrap_or_default()) {
                     let xy = chart.xy(*at);
                     s.xy.push(xy);
-                    l.cdt.split(side, xy, budget).map_err(failed)?;
+                    cdt.split(side, xy, budget).map_err(failed)?;
                 }
                 halve.clear();
                 l.passed.extend(l.fresh.drain(..));
@@ -2890,7 +2901,7 @@ pub(crate) fn refine(
                 }
                 continue;
             }
-            if added.is_empty() {
+            if added.is_empty() && (!strip || failing.is_empty() || capped) {
                 if s.apart.is_empty() || !split_apart(s, &tris, surface).ok_or_else(lost)? {
                     break;
                 }
@@ -2906,16 +2917,6 @@ pub(crate) fn refine(
             // The first triangulation failing where a lattice was left out: lay it, once,
             // in place of the centroids.
             if let Some(lay) = fallback.take() {
-                if round == 0
-                    && !rims
-                    && cap.is_none()
-                    && let Some((strip, span)) = ruled_strip(s, &reader)
-                {
-                    tris = strip;
-                    worst = span;
-                    leaning.clear();
-                    break;
-                }
                 lay(s);
                 live = None;
                 round += 1;
@@ -2939,12 +2940,27 @@ pub(crate) fn refine(
                 live = None;
                 continue;
             }
-            if let Some(room) = room
-                && in_place
-            {
+            if in_place || strip {
                 l.passed.extend(l.fresh.drain(..));
-                let done = split_sides(s, &mut tris, &reader, &l.passed, chord.mm(), room)
+                // With no display cap every child must pass. Allow one more
+                // split than the remaining budget to report exhaustion.
+                let free = usize::try_from(budget.remaining())
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(1);
+                let before = s.uv.len();
+                // A strip starts with just edge samples. Their measured
+                // chord can be zero even when a rung needs refinement.
+                let tol = if strip { s.tol } else { chord.mm() };
+                let done = split_sides(s, &mut tris, &reader, &l.passed, tol, room, free)
                     .ok_or_else(lost)?;
+                if room.is_none() {
+                    budget.charge((s.uv.len() - before) as u64)?;
+                    if !done.failing.is_empty() {
+                        return Err(defect(TessDefect::Refinement {
+                            face: face_index(id),
+                        }));
+                    }
+                }
                 worst = done.worst;
                 leaning = done.leaning;
                 failing = done.failing;
@@ -4992,7 +5008,8 @@ fn split_sides(
     reader: &Reader<'_>,
     known: &Passed,
     chord: f64,
-    room: usize,
+    room: Option<usize>,
+    remaining: usize,
 ) -> Option<SplitSides> {
     let surface = reader.surface;
     let shortest = chord * crate::sampled::SHORTEST;
@@ -5040,7 +5057,7 @@ fn split_sides(
         .iter()
         .map(|t| known.get(&turned(*t)).map(|h| Some(*h)))
         .collect();
-    let limit = s.uv.len().saturating_add(room);
+    let limit = s.uv.len().saturating_add(room.unwrap_or(remaining));
     let mut queue: Vec<u32> = (0..u32::try_from(tris.len()).ok()?).rev().collect();
     let mut boundary = None;
     let mut capped = false;
@@ -5068,8 +5085,7 @@ fn split_sides(
         if held.is_some() {
             continue;
         }
-        // The side the pin's test splits (its `sag_of` and centroid), none where it keeps the
-        // triangle: no more is split than the pin splits.
+        // Under a display cap, split only where the pin splits.
         let (mut c, _) = reader.corners_of(s, t, &mut boundary)?;
         let ts = turns(t);
         let mut len = [0.0; 3];
@@ -5077,9 +5093,17 @@ fn split_sides(
             *rim = !inner(&sides, side_of(a, b));
             *l = length(s, (a, b))?;
         }
-        let split = crate::sampled::pin_split(surface, &c, chord, len)
-            .and_then(|k| ts.get(k))
-            .map(|&[a, b]| side_of(a, b));
+        // Without a display cap the reader must accept every triangle. A
+        // sampled sag can pass where the proved bound still fails (a
+        // rung across the thread in a bore). Bisect the longest inner
+        // side in that case, as in the other longest-side refinement.
+        let split = if room.is_none() {
+            longest_inner(&c).filter(|&k| len.get(k).is_some_and(|&l| l > shortest))
+        } else {
+            crate::sampled::pin_split(surface, &c, chord, len)
+        }
+        .and_then(|k| ts.get(k))
+        .map(|&[a, b]| side_of(a, b));
         let Some(mut split) = split else { continue };
         if let Some(long) = flat_long_side(s, &sides, &fans, t, FLAT_ALONE, shortest) {
             split = long;
@@ -5855,51 +5879,143 @@ mod tests {
         s
     }
 
-    /// Two rims of a unit cylinder, one on the plane z = 4 + y.
-    /// A triangle joining distant points of the top rim misses the chord
-    /// but joining the rims one step at a time holds it without a lattice.
     #[test]
-    fn sloping_cylinder_strip_holds_the_chord_with_boundary_points_alone() {
+    fn cylinder_strip_needs_two_runs_and_distinct_mesh_points() {
         let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
             .unwrap()
             .into();
+        let mut rim = vec![
+            [0., 0.],
+            [0.2, 0.],
+            [0.4, 0.],
+            [0.4, 1.],
+            [0.1, 1.],
+            [0., 1.],
+        ];
+        let points = |rim: &[[f64; 2]]| {
+            let mut s = gathered(&[rim.to_vec()]);
+            s.xy.clone_from(&s.uv);
+            s
+        };
+        for _ in 0..rim.len() {
+            rim.rotate_left(1);
+            let mut s = points(&rim);
+            assert_eq!(ruled_strip(&s, &surface).unwrap().len(), 4);
+            s.mesh[3] = s.mesh[0];
+            assert!(ruled_strip(&s, &surface).is_none());
+        }
+        let mut s = points(&rim);
+        s.order.swap(0, 1);
+        assert!(ruled_strip(&s, &surface).is_none());
+        rim.insert(3, [0.4, 0.5]);
+        assert!(ruled_strip(&points(&rim), &surface).is_none());
+        rim[3] = [0.5, 0.5];
+        assert!(ruled_strip(&points(&rim), &surface).is_none());
+        rim.remove(3);
+        rim[4] = [0.1, -0.1];
+        assert!(ruled_strip(&points(&rim), &surface).is_none());
+    }
+
+    /// The same rim samples on a unit cylinder at each chord, one run
+    /// rising with the turn. At the middle setting only some rungs fail.
+    #[test]
+    fn cylinder_strip_splits_the_rungs_that_miss_the_chord() {
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let body = scx_testkit::bodies::made::cylinder(&Frame::WORLD, mm(1.), mm(5.), &doc)
+            .unwrap()
+            .body;
+        let face = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let surface = face.surface();
         let mut rim: Vec<_> = (0..=8).map(|i| [f64::from(i) * 0.2, 0.]).collect();
         rim.extend((0..=8).rev().map(|i| {
             let u = f64::from(i) * 0.2;
             [u, 4. + sin(u)]
         }));
-        let mut s = gathered(&[rim]);
-        for (p, &uv) in s.at.iter_mut().zip(&s.uv) {
-            *p = surface.point(uv);
-        }
-        s.keep_surface_points();
-        let join = |chord| {
-            let spec =
-                TessSpec::new(Length::from_mm(chord), scx_num::units::Resolution::DEFAULT).unwrap();
-            let rules = Rules::of(&surface, &spec).unwrap();
+        for (chord, sampled) in [
+            (0.01, true),
+            (0.005, true),
+            (0.004, true),
+            (0.01, false),
+            (0.004, false),
+        ] {
+            let mut s = gathered(std::slice::from_ref(&rim));
+            s.tol = chord;
+            s.cut_folds = true;
+            s.xy.clone_from(&s.uv);
+            for (p, &uv) in s.at.iter_mut().zip(&s.uv) {
+                *p = surface.point(uv);
+            }
+            let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
+            let rules = Rules::of(surface, &spec).unwrap();
+            let sides = crate::sampled::Sides::default();
+            let folded = OnceLock::new();
+            let bound = |c: &Corners| match rules.bound(surface, c) {
+                None if sampled => sampled_bound(&rules, surface, c, &sides, &folded),
+                h => h,
+            };
             let reader = Reader {
-                bound: &|c| rules.bound(&surface, c),
-                side: &|c, i, j| rules.side_fails(&surface, c, i, j),
-                rims: false,
+                bound: &bound,
+                side: &|c, i, j| !sampled && rules.side_fails(surface, c, i, j),
+                rims: sampled,
                 zone: rules.zone,
                 size: 0.,
-                surface: &surface,
+                surface,
             };
-            let initial = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
-            assert!(
-                initial
-                    .iter()
-                    .any(|&t| matches!(reader.read(&s, t, &mut None), Some(Read::Fails)))
-            );
-            ruled_strip(&s, &reader)
-        };
-        let (tris, sag) = join(0.01).unwrap();
-        assert_eq!(tris.len(), s.uv.len() - 2);
-        let (whole, area) = closed(&s, &tris);
-        assert!(whole && area > 0.);
-        assert!(sag <= 0.01);
-        // Even a single step sags by 1 - cos(0.1), more than 0.004.
-        assert!(join(0.004).is_none());
+            let strip = ruled_strip(&s, surface).unwrap();
+            let misses = strip
+                .iter()
+                .filter(|&&t| matches!(reader.read(&s, t, &mut None), Some(Read::Fails)))
+                .count();
+            let mut mesh = Mesh {
+                positions: s.at.clone(),
+                ..Mesh::default()
+            };
+            let cap = Capping {
+                most: 1000,
+                measure: &|_| None,
+            };
+            refine(
+                &mut mesh,
+                face,
+                &mut s,
+                &Chart::Scaled(1., 1.),
+                mm(chord),
+                &bound,
+                reader.side,
+                sampled,
+                rules.zone,
+                Some(&|_| panic!("a strip never lays the lattice")),
+                sampled.then_some(&cap),
+                false,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            if sampled {
+                assert!(s.over.is_some_and(|o| !o.capped && o.sag <= chord));
+            } else if chord == 0.004 {
+                // In the proved mesh a rim segment that misses by itself
+                // asks for a shared edge cut, never a lattice.
+                assert!(!s.splits.is_empty());
+                assert_eq!(mesh.triangles, strip);
+                continue;
+            }
+            assert_eq!(&mesh.positions[..rim.len()], &s.at[..rim.len()]);
+            if chord == 0.01 {
+                assert_eq!(misses, 0);
+                assert_eq!(mesh.triangles, strip);
+            } else {
+                assert!(misses > 0);
+                if chord == 0.005 {
+                    assert!(misses < strip.len());
+                }
+                assert!(mesh.triangles.len() > strip.len());
+            }
+        }
     }
 
     /// The pin's `closed_boundary`: every boundary segment the side of one triangle for each
