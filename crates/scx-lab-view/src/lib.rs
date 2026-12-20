@@ -9,6 +9,7 @@
 //! It runs in the browser (wasm, built with trunk) and natively, on eframe with wgpu, the
 //! window stack SolidCraft uses. Nothing depends on it (layers.txt `[lab]`).
 
+pub mod about;
 pub mod app;
 pub mod camera;
 pub mod clock;

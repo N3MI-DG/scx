@@ -2359,6 +2359,7 @@ dependencies = [
  "scx-lab-pin",
  "scx-num",
  "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-record",
  "scx-surface",
  "scx-tess",

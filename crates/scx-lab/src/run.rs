@@ -964,13 +964,29 @@ pub fn shown_body(case: &Case, mode: Mode) -> Result<Brep, NotMade> {
 ///
 /// The first shape not made (a stopped build: the node it stopped in).
 pub fn shown_body_until(case: &Case, mode: Mode, stop: &Stop) -> Result<Brep, NotMade> {
+    shown_made_until(case, mode, stop).map(|(body, _)| body)
+}
+
+/// [`shown_body_until`] with each face's origins: the case's primitives (node indices) it
+/// descends from, as blend selections read them (a piece keeps its parent's, a merge takes
+/// all); a face made by an operation (a blend's) has none. The viewer's details name them
+/// (row PF5985).
+///
+/// # Errors
+///
+/// As [`shown_body_until`].
+pub fn shown_made_until(
+    case: &Case,
+    mode: Mode,
+    stop: &Stop,
+) -> Result<(Brep, BTreeMap<FaceId, BTreeSet<usize>>), NotMade> {
     let shown = case.shown().ok_or_else(|| lab_refusal(0, "lab_no_shape"))?;
     let (mut built, _) = build_all(case, mode, &mut Scratch::new(), stop);
     if let Some(Some(Err(e))) = built.iter().find(|b| matches!(b, Some(Err(_)))) {
         return Err(e.clone());
     }
     match built.get_mut(shown).and_then(Option::take) {
-        Some(Ok(m)) => Ok(m.body),
+        Some(Ok(m)) => Ok((m.body, m.tags)),
         Some(Err(e)) => Err(e),
         None => Err(lab_refusal(shown, "lab_operand_unbuilt")),
     }

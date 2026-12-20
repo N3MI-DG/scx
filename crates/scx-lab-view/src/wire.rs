@@ -12,7 +12,7 @@ use scx_lab::nurbs::{Conversion, Converted};
 use scx_lab::run::{ModeReport, NotMade, Outcome, Scope};
 use scx_lab::{Mode, Point, Value};
 
-use crate::scene::{EdgeInfo, FaceInfo, Scene, VertexMark};
+use crate::scene::{EdgeInfo, FaceInfo, Scene, VertexInfo, VertexMark};
 
 /// A check asked of the worker: the request's number, the scope, the case (by its index in
 /// [`crate::CASES`]), the mode and the point.
@@ -340,6 +340,16 @@ fn kind_of(s: &str) -> &'static str {
         .unwrap_or("other")
 }
 
+/// The details' lines, written joined by newlines and escaped (none: empty).
+fn lines_of(s: &str) -> Vec<String> {
+    let s = unesc(s);
+    if s.is_empty() {
+        Vec::new()
+    } else {
+        s.split('\n').map(str::to_string).collect()
+    }
+}
+
 fn nums(xs: impl IntoIterator<Item = f64>) -> String {
     xs.into_iter().map(num).collect::<Vec<_>>().join(" ")
 }
@@ -447,23 +457,25 @@ pub fn shown_text(
             for f in &sc.faces {
                 _ = writeln!(
                     s,
-                    "face\t{}\t{}\t{}\t{}",
+                    "face\t{}\t{}\t{}\t{}\t{}",
                     esc(&f.id),
                     f.kind,
                     rgb(f.tint),
-                    u8::from(f.named)
+                    u8::from(f.named),
+                    esc(&f.about.join("\n"))
                 );
             }
             for e in &sc.edges {
                 _ = writeln!(
                     s,
-                    "edge\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "edge\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     esc(&e.id),
                     e.kind,
                     u8::from(e.target),
                     u8::from(e.differs),
                     u8::from(e.named),
-                    nums(e.points.iter().flatten().copied())
+                    nums(e.points.iter().flatten().copied()),
+                    esc(&e.about.join("\n"))
                 );
             }
             for u in &sc.unmeshed {
@@ -471,6 +483,15 @@ pub fn shown_text(
             }
             for v in &sc.vertices {
                 _ = writeln!(s, "vertex\t{}\t{}", esc(&v.id), nums(v.at));
+            }
+            for v in &sc.verts {
+                _ = writeln!(
+                    s,
+                    "vert\t{}\t{}\t{}",
+                    esc(&v.id),
+                    nums(v.at),
+                    esc(&v.about.join("\n"))
+                );
             }
         }
     }
@@ -539,20 +560,29 @@ pub fn shown_of(text: &str) -> Option<ShownWire> {
                     .map(|t| [[t[0], t[1]], [t[2], t[3]]])
                     .collect();
             }
-            ["face", id, kind, tint, named] => sc.faces.push(FaceInfo {
+            ["face", id, kind, tint, named, about] => sc.faces.push(FaceInfo {
                 id: unesc(id),
                 kind: kind_of(kind),
                 tint: rgb_of(tint),
                 named: *named == "1",
+                about: lines_of(about),
             }),
-            ["edge", id, kind, target, differs, named, points] => sc.edges.push(EdgeInfo {
+            ["edge", id, kind, target, differs, named, points, about] => {
+                sc.edges.push(EdgeInfo {
+                    id: unesc(id),
+                    kind: kind_of(kind),
+                    points: triples(&nums_of(points)?)?,
+                    target: *target == "1",
+                    differs: *differs == "1",
+                    unresolved: false,
+                    named: *named == "1",
+                    about: lines_of(about),
+                });
+            }
+            ["vert", id, at, about] => sc.verts.push(VertexInfo {
                 id: unesc(id),
-                kind: kind_of(kind),
-                points: triples(&nums_of(points)?)?,
-                target: *target == "1",
-                differs: *differs == "1",
-                unresolved: false,
-                named: *named == "1",
+                at: <[f64; 3]>::try_from(nums_of(at)?.as_slice()).ok()?,
+                about: lines_of(about),
             }),
             ["unmeshed", u] => sc.unmeshed.push(unesc(u)),
             ["vertex", id, at] => sc.vertices.push(VertexMark {

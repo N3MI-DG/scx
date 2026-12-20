@@ -33,6 +33,8 @@ scx-num = { path = "../scx-num" }
 scx-brep = { path = "../scx-brep" }
 scx-surface = { path = "../scx-surface" }
 scx-nurbs = { path = "../scx-nurbs" }
+# A NURBS surface's degrees and knots in the hover details (PF5985).
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-curve = { path = "../scx-curve" }
 scx-tess = { path = "../scx-tess" }
 # The pin's body, read from the comparison's record of it (PF5730's JSON `bodies.pin`).
