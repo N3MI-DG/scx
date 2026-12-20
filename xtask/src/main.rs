@@ -650,6 +650,8 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                         Some(Role::Library(_)),
                     )
                     | (Role::Lab | Role::LabPin, Some(Role::Lab)) => true,
+                    // The lab's viewer computes the comparison in-process (PF5889).
+                    (Role::LabPin, Some(Role::LabPin)) => name == "scx-lab-view",
                     (
                         Role::Library(_) | Role::Difftest | Role::Bench | Role::Lab | Role::LabPin,
                         Some(Role::Testkit),
@@ -2061,6 +2063,33 @@ mod tests {
         assert!(e.contains("x may not depend on z\n"), "{e}");
         assert!(e.contains("x may not depend on solidcore"), "{e}");
         assert!(e.contains("z is a lab crate: its manifest must say"), "{e}");
+    }
+
+    /// The lab's viewer alone may depend on the lab-pin crate (PF5889: it computes the
+    /// comparison in-process); another lab-pin crate may not.
+    #[test]
+    fn the_viewer_alone_depends_on_the_lab_pin_crate() {
+        let l = parse_layers(&format!(
+            "{LAYERS}[lab]\nx\n[lab-pin]\nz\nscx-lab-view\nw\n[lab-external]\nrhai\n"
+        ))
+        .unwrap();
+        let base = [
+            ("a", &[][..]),
+            ("b", &["a"][..]),
+            ("d", &[][..]),
+            ("k", &[][..]),
+            ("m", &[][..]),
+            ("t", &[][..]),
+            ("x", &["b"][..]),
+            ("z", &["x", "solidcore"][..]),
+        ];
+        let mut good = base.to_vec();
+        good.extend([("scx-lab-view", &["z", "x"][..]), ("w", &[][..])]);
+        assert_eq!(check_layers(&l, &crates(&good)), "");
+        let mut bad = base.to_vec();
+        bad.extend([("scx-lab-view", &[][..]), ("w", &["z"][..])]);
+        let e = check_layers(&l, &crates(&bad));
+        assert!(e.contains("w may not depend on z\n"), "{e}");
     }
 
     #[test]
