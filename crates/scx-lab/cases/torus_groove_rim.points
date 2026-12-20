@@ -13,8 +13,8 @@ point unblended
   expect match
 
 point rims_chamfer
-  note The design: both rims chamfered 1. scx once refused (blend_corner_solve); by r18 it builds 37 faces like the pin, Full check clean (warned: sampled sites owed), but 0.83 mm3 (1.5e-4) below the pin's volume. Which volume is right is not checked yet: unverified under PF5934.
-  row PF5934
+  note The design: both rims chamfered 1. truth=5566.97985 tol=2e-4 (D59 held at every station, the arcs mitred; derived, PF5934). scx takes one station at each flat arc's geometric middle (2.64 over), the pin at its edge's parametric middle with the chord on the cylinder (3.47 over): docs/12 equal-chamfer-distance-held-at-one-station.
+  row PF1992
   mode sample
   param blend chamfer
   param nurbs off
@@ -38,8 +38,8 @@ point rims_round
   expect match
 
 point flat_faces_chamfer
-  note Only the rims on the flat faces chamfered 1: both build 29 faces, the pin 1.16 mm3 above.
-  row PF5934
+  note Only the arcs on the flat faces chamfered 1. truth=5589.15429 tol=3e-5 (D59 held at every station; derived, PF5934). scx one station at the geometric middle (0.036 over), the pin at its edge's parametric middle (1.20 over): docs/12 equal-chamfer-distance-held-at-one-station.
+  row PF1992
   mode sample
   param blend chamfer
   param nurbs off

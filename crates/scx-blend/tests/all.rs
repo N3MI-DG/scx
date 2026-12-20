@@ -137,6 +137,7 @@ mod gable_rim_turn;
 mod geom;
 mod grazing;
 mod groove_overflow;
+mod groove_waist_rim_chamfer;
 mod hair_off_end;
 mod hell_chamfer;
 mod hell_rim_chamfer;
