@@ -2923,6 +2923,7 @@ pub(crate) fn refine(
             };
             let strip = l.cdt.is_none();
             let mut added = Vec::new();
+            let mut crease_sides = None;
             worst = 0.0;
             leaning.clear();
             failing.clear();
@@ -2978,16 +2979,26 @@ pub(crate) fn refine(
                         if cap.is_some() && inner_sides_short(&c, chord.mm()) {
                             continue;
                         }
-                        // A triangle folded over a crease's side that stands on a chord
-                        // sagging more than its third corner is from the chord: its centroid
-                        // would only close in on the chord, so the side is halved (PF2880).
-                        // Only then: a fold whose third corner is farther (a triangle too big
-                        // for its bend, PF2901) is not mended by halving, which only fans it
-                        // into folded halves, twice as many each round; it takes its centroid.
+                        // A fold against a crease needs the chord split (PF2880). The same
+                        // obstruction can persist on a forward-facing patch after a centroid
+                        // round: more centroids approach the chord without changing it.
+                        // Only split when the sag exceeds the opposite corner's distance
+                        // from the chord. Farther away, splitting can multiply folds (PF2901).
                         let mut held = false;
-                        if !s.creases.is_empty() && faces_away(&c, surface) {
+                        if !s.creases.is_empty()
+                            && ((round > 0 && cap.is_none()) || faces_away(&c, surface))
+                        {
+                            let sides = crease_sides.get_or_insert_with(|| {
+                                let mut sides: Vec<_> = s
+                                    .creases
+                                    .iter()
+                                    .map(|&[a, b]| [a.min(b), a.max(b)])
+                                    .collect();
+                                sides.sort_unstable();
+                                sides
+                            });
                             for ((p, q), r) in [((t0, t1), 2), ((t1, t2), 0), ((t2, t0), 1)] {
-                                if s.creases.iter().any(|k| *k == [p, q] || *k == [q, p])
+                                if sides.binary_search(&[p.min(q), p.max(q)]).is_ok()
                                     && sags_past(s, surface, [p, q], c.at.get(r).copied())
                                         .ok_or_else(lost)?
                                 {
