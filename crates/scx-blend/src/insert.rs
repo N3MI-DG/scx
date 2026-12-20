@@ -5853,7 +5853,14 @@ fn corners_fit(
                 }
             }
             if let Some((limit, site)) = bound {
-                least.offer(a.edge, *own, limit, *accuracy, site, crate::fit::Bound::Open);
+                least.offer(
+                    a.edge,
+                    *own,
+                    limit,
+                    *accuracy,
+                    site,
+                    crate::fit::Bound::Open,
+                );
             }
         }
         Ok(least.refusal())

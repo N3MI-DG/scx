@@ -1034,10 +1034,7 @@ pub(crate) fn largest_size_on_its_faces(
     }
     .filter(|_| {
         rolled.is_none_or(|r| !r.rolls())
-            && ball
-                .surfaces
-                .iter()
-                .all(|s| matches!(s, Surface::Plane(_)))
+            && ball.surfaces.iter().all(|s| matches!(s, Surface::Plane(_)))
     })
     .map(|(_, direction)| direction);
     let mut faces_at: Vec<(f64, bool)> = Vec::new();

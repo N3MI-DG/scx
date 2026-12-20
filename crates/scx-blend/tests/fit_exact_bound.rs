@@ -155,5 +155,9 @@ fn a_lip_over_a_step_rounded_past_its_top_face_names_the_face_used_up() {
     let built = round(&b, &top, named).unwrap_or_else(|e| panic!("at {named}: {e:?}"));
     sound("over the step", &built);
     let want = 100.0 * (40.0 * 15.0 + 10.0 * 5.0) - 2.0 * K * 100.0 * 100.0;
-    assert!((vol(&built) - want).abs() < 1e-6, "{} vs {want}", vol(&built));
+    assert!(
+        (vol(&built) - want).abs() < 1e-6,
+        "{} vs {want}",
+        vol(&built)
+    );
 }
