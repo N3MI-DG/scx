@@ -67,10 +67,18 @@ fn plan(b: &Brep, id: FaceId, target: &Surface) -> Option<(scx_num::vector3d::Ve
     // Projection to the old plane followed by the signed distance
     // along a ruling is affine. Its maximum over the box is at a corner.
     let mut lift = 0_f64;
+    let mut minimum = f64::INFINITY;
     for x in b.bounding_box()?.corners() {
         let y = x - dir * ((x - p).dot(n) / before);
-        h = h.max((x - bottom.frame().origin()).dot(dir));
+        let height = (x - bottom.frame().origin()).dot(dir);
+        h = h.max(height);
+        minimum = minimum.min(height + (new.frame().origin() - x).dot(m) / cos);
         lift = lift.max((new.frame().origin() - y).dot(m) / cos);
+    }
+    // The target height above the fixed end is affine along the
+    // projected stock box. Ordinary edits clear of the base stay local.
+    if minimum > b.resolution().zone().mm() || m.cross(dir).length() <= eps {
+        return None;
     }
     let step = lift + h;
     if !step.is_finite() || step * eps > b.resolution().zone().mm() {
@@ -89,16 +97,23 @@ pub(super) fn trim(
         return Ok(None);
     };
     let mut budget = cx.budget();
-    let raised = cx
-        .metered(&mut budget, |cx| {
-            scx_local::move_faces(b, &[id], Motion::Translate(lift), cx)
-        })
-        .map_err(OffsetError::Local)?;
-    let cut = cx
-        .metered(&mut budget, |cx| {
+    let raised = super::stage(
+        cx,
+        &mut budget,
+        |cx| {
+            scx_local::move_faces(b, &[id], Motion::Translate(lift), cx).map_err(OffsetError::Local)
+        },
+        |d| Some(&d.report),
+    )?;
+    let cut = super::stage(
+        cx,
+        &mut budget,
+        |cx| {
             scx_boolean::split(&raised.body, &scx_boolean::Tool::Surface(target), cx)
-        })
-        .map_err(OffsetError::Boolean)?;
+                .map_err(OffsetError::Boolean)
+        },
+        |s| Some(&s.done.report),
+    )?;
     let keep = if behind { &cut.back } else { &cut.front };
     if keep.is_empty() {
         return Err(OffsetError::NoSolid);
@@ -129,8 +144,8 @@ pub(super) fn trim(
         }
     }
     if !found || made.body.face(id).is_some() {
-        return Ok(None);
+        return Err(super::topology(&[id]));
     }
-    crate::join::gate(&made.body, cx)?;
+    cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     Ok(Some(made))
 }

@@ -12,10 +12,13 @@
 //!
 //! The extra routes are deliberately bounded. A tilted end needs a
 //! straight extrusion with a planar base and planar or cylindrical walls.
-//! A translated feature needs complete rims on invariant planes, or two
-//! closed rims of a through bore on a single curved support. An open
-//! cylindrical notch can close again on a straight extrusion. Other edits
-//! retain the local operator's decision.
+//! Every side must meet both ends. An extra shelf or a boss rules this
+//! out. A translating pocket or boss must have complete inner rims on
+//! invariant planes. A bore on a curved support needs two closed rims
+//! on one sphere (two faces in all), cylinder or cone (at most four
+//! faces, all others planar). A cylindrical notch can close again on
+//! an extrusion with just two end planes and two planar neighbours of
+//! the notch between them. Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
 //! Use `done.changes.faces.kept(old)` to follow an old face through an
@@ -28,7 +31,7 @@ use scx_brep::{
     Brep, FaceId,
     op::{Cx, Done},
 };
-use scx_local::{LocalError, LocalRefusal, Motion, Moved, ReplaceRefusal};
+use scx_local::{LocalRefusal, Motion, Moved, ReplaceRefusal};
 use scx_num::{math::Affine, vector3d::Vec3};
 use scx_surface::Surface;
 
@@ -76,6 +79,26 @@ enum Request<'a> {
     Supports(&'a [(FaceId, Surface)]),
 }
 
+/// Some constructors charge scratch, others return their spend in
+/// the report. Account for the part of the report not already charged
+/// before handing the remaining allowance to the next stage.
+pub(crate) fn stage<T, K>(
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+    op: impl FnOnce(&mut Cx<'_>) -> Result<T, OffsetError>,
+    report: impl FnOnce(&T) -> Option<&scx_brep::op::Report<K>>,
+) -> Result<T, OffsetError> {
+    let before = budget.used();
+    let out = cx.metered(budget, op)?;
+    // Borrow the full report. The caller retains the step for Done::then,
+    // including its warnings, skipped items and accuracy raises.
+    let work = report(&out).map_or(0, |r| r.work);
+    let extra = work.saturating_sub(budget.used() - before);
+    cx.scratch.note_charged(extra);
+    budget.charge(extra).map_err(|_| OffsetError::Exhausted)?;
+    Ok(out)
+}
+
 fn edit(
     body: &Brep,
     faces: &[FaceId],
@@ -85,10 +108,14 @@ fn edit(
     validate(body, faces, cx)?;
     let mark = cx.scratch.owed_mark();
     let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, faces, request, cx);
-    let mut made = match crate::blends::prepare_turn(body, faces, &[], cx)? {
-        Some(turn) => turn.once(body, cx, step)?,
-        None => step(body, cx)?,
-    };
+    let mut budget = cx.budget();
+    let turn = cx.metered(&mut budget, |cx| {
+        crate::blends::prepare_turn(body, faces, &[], cx)
+    })?;
+    let mut made = cx.metered(&mut budget, |cx| match turn {
+        Some(turn) => turn.once(body, cx, step),
+        None => step(body, cx),
+    })?;
     made.settle(cx.scratch, mark);
     Ok(made)
 }
@@ -190,62 +217,68 @@ fn bare(
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
-    let mut budget = cx.budget();
-    let local = cx.metered(&mut budget, |cx| match request {
-        Request::Motion(by) => scx_local::move_faces(body, faces, by, cx),
-        Request::Supports(with) => scx_local::replace_faces(body, with, cx).map(Done::kind),
-    });
-    let err = match local {
-        Ok(done) => return Ok(done),
-        Err(
-            e @ (LocalError::Unsupported(scx_local::LocalCause::Replace(
-                scx_local::ReplaceUnsupported::ClosedTraced { .. },
-            ))
-            | LocalError::Refused(LocalRefusal::Replace(
-                ReplaceRefusal::GapDoesNotClose { .. } | ReplaceRefusal::LoopsCross { .. },
-            ))),
-        ) => e,
-        Err(e) => return Err(OffsetError::Local(e)),
+    // Choose from the input surfaces. Never retry a refused construction.
+    let mut shift = match request {
+        Request::Motion(Motion::Translate(v)) => Some(v),
+        _ => None,
     };
-    let other = cx.metered(&mut budget, |cx| {
-        if let [id] = faces
-            && let Some(s) = body.face(*id).map(scx_brep::Face::surface)
+    if let [id] = faces
+        && let Some(s) = body.face(*id).map(scx_brep::Face::surface)
+    {
+        let target = match request {
+            Request::Supports([(_, new)]) => {
+                if let (Surface::Cylinder(a), Surface::Cylinder(b)) = (s, new)
+                    && a.radius() == b.radius()
+                    && a.frame().z() == b.frame().z()
+                    && a.sense() == b.sense()
+                {
+                    shift = Some(b.frame().origin() - a.frame().origin());
+                }
+                Some(new.clone())
+            }
+            Request::Motion(by) if matches!(s, Surface::Plane(_)) => {
+                rigid(by).and_then(|m| s.transformed(&m).ok().map(|v| v.0))
+            }
+            _ => None,
+        };
+        if let Some(new @ Surface::Plane(_)) = target.as_ref()
+            && let Some(made) = end::trim(body, *id, new, cx)?
         {
-            let mut delta = None;
-            let target = match request {
-                Request::Supports([(_, new)]) => {
-                    if let (Surface::Cylinder(a), Surface::Cylinder(b)) = (s, new)
-                        && a.radius() == b.radius()
-                        && a.frame().z() == b.frame().z()
-                        && a.sense() == b.sense()
-                    {
-                        delta = Some(b.frame().origin() - a.frame().origin());
-                    }
-                    Some(new.clone())
-                }
-                Request::Motion(by) => {
-                    if let Motion::Translate(v) = by {
-                        delta = Some(v);
-                    }
-                    rigid(by).and_then(|m| s.transformed(&m).ok().map(|v| v.0))
-                }
-                Request::Supports(_) => None,
-            };
-            if let Some(new @ Surface::Plane(_)) = target.as_ref()
-                && matches!(s, Surface::Plane(_))
-                && let Some(out) = end::trim(body, *id, new, cx)?
-            {
-                return Ok(Some(out));
-            }
-            if let Some(v) = delta {
-                return feature::translate(body, faces, v, cx);
-            }
-        } else if let Request::Motion(Motion::Translate(v)) = request {
-            return feature::translate(body, faces, v, cx);
+            return Ok(own(made));
         }
-        Ok(None)
-    })?;
-    other.ok_or(OffsetError::Local(err))
+    }
+    if let Some(v) = shift
+        && v.is_finite()
+        && v.length() > 0.
+        && let Some(made) = feature::translate(body, faces, v, cx)?
+    {
+        return Ok(own(made));
+    }
+    stage(
+        cx,
+        &mut cx.budget(),
+        |cx| {
+            match request {
+                Request::Motion(by) => scx_local::move_faces(body, faces, by, cx),
+                Request::Supports(with) => scx_local::replace_faces(body, with, cx).map(Done::kind),
+            }
+            .map_err(OffsetError::Local)
+        },
+        |d| Some(&d.report),
+    )
+}
+
+/// Replacement faces already name their original supports. The tool
+/// is private, including at the new rims.
+fn own(mut made: Done<Moved>) -> Done<Moved> {
+    made.changes = crate::shell::one_operand(made.changes);
+    made
+}
+
+fn topology(faces: &[FaceId]) -> OffsetError {
+    OffsetError::Unsupported(crate::OffsetUnsupported::TopologyChanges {
+        faces: faces.to_vec(),
+    })
 }
 
 fn rigid(m: Motion) -> Option<Affine> {

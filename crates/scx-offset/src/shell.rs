@@ -1206,7 +1206,7 @@ pub(crate) fn operands_as(mut changes: Changes, as_own: impl Fn(Entity) -> Vec<O
 /// back) may leave origins naming those bodies' entities as an operand's; the caller has
 /// none of those bodies, so such an entity is new to it (`Free`). [`by_boolean`] names its
 /// cavity's entities for what they stand for first ([`own_lineage`]).
-fn one_operand(changes: Changes) -> Changes {
+pub(crate) fn one_operand(changes: Changes) -> Changes {
     operands_as(changes, |_| vec![Origin::Free])
 }
 

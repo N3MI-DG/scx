@@ -75,8 +75,39 @@ pub(super) fn translate(
     let Some(picked) = bounded(body, ids, v) else {
         return through(body, ids, v, cx);
     };
+    // Keep an isolated bore's identities on an interior move. On a
+    // prismatic stock every lateral plane must clear the whole disk.
+    // Other openings or shelves leave this decision to separation.
+    if let [id] = picked.as_slice()
+        && let Some(wall) = body.face(*id)
+        && let Surface::Cylinder(c) = wall.surface()
+        && wall.shell(FaceSide::Front).region().is_solid() == (c.sense().sign() > 0.)
+    {
+        let axis = c.frame().z().as_vec();
+        let centre = c.frame().origin() + v;
+        let clear = body.faces().filter(|f| f.id() != *id).all(|f| {
+            let Surface::Plane(p) = f.surface() else {
+                return false;
+            };
+            let n = p.frame().z().as_vec();
+            if n.cross(axis).length() <= 64. * f64::EPSILON {
+                return f.uses().any(|u| u.edge().fins().any(|a| a.face == *id));
+            }
+            let sign = if f.shell(FaceSide::Front).region().is_solid() {
+                -1.
+            } else {
+                1.
+            };
+            n.dot(axis).abs() <= 64. * f64::EPSILON
+                && (p.frame().origin() - centre).dot(n) * sign
+                    > c.radius().mm() + body.resolution().zone().mm()
+        });
+        if clear {
+            return Ok(None);
+        }
+    }
     if internal_contact(body, &picked, v) {
-        return Ok(None);
+        return Err(super::topology(ids));
     }
     let mut budget = cx.budget();
     // A translated inner wall wholly clear of the stock needs
@@ -90,21 +121,30 @@ pub(super) fn translate(
         && let Some(moved) = scx_num::extent3d::Extent3d::from_corners(a.min() + v, a.max() + v)
         && moved.min_distance(&b) > body.resolution().zone().mm()
     {
-        let healed = scx_local::delete_faces(body, &picked, cx).map_err(OffsetError::Local)?;
-        crate::join::gate(&healed.body, cx)?;
+        let healed = super::stage(
+            cx,
+            &mut budget,
+            |cx| scx_local::delete_faces(body, &picked, cx).map_err(OffsetError::Local),
+            |d| Some(&d.report),
+        )?;
+        cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
         return Ok(Some(healed.kind()));
     }
-    let sep = cx
-        .metered(&mut budget, |cx| {
+    let sep = super::stage(
+        cx,
+        &mut budget,
+        |cx| {
             scx_local::separate(body, &scx_local::Feature::extended(picked.clone()), cx)
-        })
-        .map_err(OffsetError::Local)?;
+                .map_err(OffsetError::Local)
+        },
+        |s| Some(&s.base.report),
+    )?;
     let counts = (sep.filled.faces().len(), sep.stood.faces().len());
     let (piece, op) = match counts {
-        (0, 0) => return Ok(None),
+        (0, 0) => return Err(super::topology(ids)),
         (_, 0) => (sep.filled, BooleanOp::Subtract),
         (0, _) => (sep.stood, BooleanOp::Union),
-        _ => return Ok(None),
+        _ => return Err(super::topology(ids)),
     };
     let map = Affine::translation(v);
     let mut draft = piece.edit();
@@ -114,12 +154,17 @@ pub(super) fn translate(
     let (tool, _) = draft
         .finish(cx.doc)
         .map_err(|e| OffsetError::Defect(OffsetDefect::Finish(e.cause)))?;
-    let cut = cx
-        .metered(&mut budget, |cx| {
-            crate::shell::solid_boolean(&sep.base.body, &tool, op, cx)
-        })
-        .map_err(OffsetError::Boolean)?;
-    finish(body, &picked, &map, sep.base.kind().then(cut.kind()), cx)
+    let cut = super::stage(
+        cx,
+        &mut budget,
+        |cx| {
+            crate::shell::solid_boolean(&sep.base.body, &tool, op, cx).map_err(OffsetError::Boolean)
+        },
+        |d| Some(&d.report),
+    )?;
+    cx.metered(&mut budget, |cx| {
+        finish(body, &picked, &map, sep.base.kind().then(cut.kind()), cx)
+    })
 }
 
 /// Through a curved wall the original piece is too short on one side
@@ -155,21 +200,24 @@ fn through(
         })
         .collect();
     let mut budget = cx.budget();
-    let base = cx.metered(&mut budget, |cx| {
-        if open_bore(body, &rims, c.frame().z().as_vec()) {
-            if internal_contact(body, ids, v) {
-                return Ok(None);
+    let base = super::stage(
+        cx,
+        &mut budget,
+        |cx| {
+            if open_bore(body, &rims, c.frame().z().as_vec()) {
+                if internal_contact(body, ids, v) {
+                    return Err(super::topology(ids));
+                }
+                return scx_local::delete_faces(body, ids, cx)
+                    .map(|d| Some(d.kind()))
+                    .map_err(OffsetError::Local);
             }
-            return scx_local::delete_faces(body, ids, cx)
-                .map(|d| Some(d.kind()))
-                .map_err(OffsetError::Local);
-        }
-        closed_bore(body, ids, &rims, cx)
-    })?;
+            closed_bore(body, ids, &rims, cx)
+        },
+        |base| base.as_ref().map(|d| &d.report),
+    )?;
     let Some(base) = base else { return Ok(None) };
-    let Some(bounds) = base.body.bounding_box() else {
-        return Ok(None);
-    };
+    let bounds = base.body.bounding_box().ok_or(OffsetError::NoSolid)?;
     let o = c.frame().origin() + v;
     let axis = c.frame().z().as_vec();
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -180,23 +228,31 @@ fn through(
     }
     lo -= c.radius().mm();
     hi += c.radius().mm();
-    let Some(frame) = Frame::new(o + axis * lo, axis, c.frame().x().as_vec()) else {
-        return Ok(None);
-    };
-    let tool = scx_make::cylinder(&frame, c.radius(), Length::from_mm(hi - lo), cx)
-        .map_err(|e| construction(&e))?;
-    let cut = cx
+    let frame = Frame::new(o + axis * lo, axis, c.frame().x().as_vec())
+        .ok_or_else(|| super::topology(ids))?;
+    let tool = cx
         .metered(&mut budget, |cx| {
-            crate::shell::solid_boolean(&base.body, &tool.body, BooleanOp::Subtract, cx)
+            scx_make::cylinder(&frame, c.radius(), Length::from_mm(hi - lo), cx)
         })
-        .map_err(OffsetError::Boolean)?;
-    finish(
-        body,
-        ids,
-        &Affine::translation(v),
-        base.then(cut.kind()),
+        .map_err(|e| construction(&e))?;
+    let cut = super::stage(
         cx,
-    )
+        &mut budget,
+        |cx| {
+            crate::shell::solid_boolean(&base.body, &tool.body, BooleanOp::Subtract, cx)
+                .map_err(OffsetError::Boolean)
+        },
+        |d| Some(&d.report),
+    )?;
+    cx.metered(&mut budget, |cx| {
+        finish(
+            body,
+            ids,
+            &Affine::translation(v),
+            base.then(cut.kind()),
+            cx,
+        )
+    })
 }
 
 /// A new gesture may start on a bore already opened into a notch.
@@ -301,7 +357,7 @@ fn finish(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     if made.body.lumps().next().is_none() {
-        return Ok(None);
+        return Err(OffsetError::NoSolid);
     }
     crate::join::gate(&made.body, cx)?;
     // Replace tool-local origins by the original moving faces. A wall

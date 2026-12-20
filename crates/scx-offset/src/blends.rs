@@ -1476,6 +1476,7 @@ fn rebuild<K>(
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
+    let mut budget = cx.budget();
     let gone: Vec<FaceId> = carried.iter().map(|c| c.face).collect();
     // sampled: a NURBS round is carried only as read at samples ([`sampled`]): its ribs
     // between them are not shown to be the round put back (Owed::FilletRibs; the pin's
@@ -1491,7 +1492,7 @@ fn rebuild<K>(
         body: mut moved,
         mut changes,
         mut report,
-    } = match step(&removed.body, cx)? {
+    } = match cx.metered(&mut budget, |cx| step(&removed.body, cx))? {
         None => removed,
         Some(done) => removed.then(done),
     };
@@ -1647,7 +1648,7 @@ fn rebuild<K>(
         });
     }
     let mut out = if blend_asks.is_empty() {
-        gate(&moved, cx)?;
+        cx.metered(&mut budget, |cx| gate(&moved, cx))?;
         Done::new(moved, changes, report)
     } else {
         // the reblend rolls past a face's far edge, as the pin's session nobody asks to keep
@@ -1656,8 +1657,14 @@ fn rebuild<K>(
             edge_overflow: scx_blend::EdgeOverflow::RollPast,
             ..scx_blend::BlendOptions::default()
         };
-        let made =
-            scx_blend::blend_with(&moved, &blend_asks, &opts, cx).map_err(OffsetError::Reblend)?;
+        let made = crate::direct::stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_blend::blend_with(&moved, &blend_asks, &opts, cx).map_err(OffsetError::Reblend)
+            },
+            |m| Some(&m.done.report),
+        )?;
         for m in &made.made {
             if asks_sampled.get(m.ask()) == Some(&true) {
                 cx.scratch
@@ -1665,7 +1672,7 @@ fn rebuild<K>(
             }
         }
         let done = made.done;
-        gate(&done.body, cx)?;
+        cx.metered(&mut budget, |cx| gate(&done.body, cx))?;
         let new: Vec<FaceId> = done.changes.faces.created.iter().map(|(f, _)| *f).collect();
         let mut out = Done::new(moved, changes, report).then(done.kind());
         restore(body, carried, &new, &mut out);

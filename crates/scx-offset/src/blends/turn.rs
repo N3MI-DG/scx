@@ -4,7 +4,6 @@ use super::{
     AskSize, BlendWhy, Brep, Carried, Cx, Done, EdgeShape, FaceId, Length, Moves, OffsetError,
     Picks, Section, Surface, found, rebuild, unsupported,
 };
-use scx_brep::{Edge, Face, FaceSide};
 use scx_curve::Curve;
 
 /// A fixed selection during a drag. The original body stays borrowed by
@@ -23,7 +22,10 @@ pub(crate) fn prepare_turn(
 ) -> Result<Option<Turn>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     let asks: Vec<_> = faces.iter().map(|&id| (id, Length::ZERO)).collect();
-    let mut carried = found(body, &asks, Moves::Turned, Picks::Not, cx)?;
+    let mut budget = cx.budget();
+    let mut carried = cx.metered(&mut budget, |cx| {
+        found(body, &asks, Moves::Turned, Picks::Not, cx)
+    })?;
     for &id in chamfers {
         if faces.contains(&id) || carried.iter().any(|c| c.face == id) {
             return Err(unsupported(id, BlendWhy::Supports));
@@ -34,9 +36,13 @@ pub(crate) fn prepare_turn(
         return Ok(None);
     }
     let gone: Vec<_> = carried.iter().map(|c| c.face).collect();
-    let mut sharp = scx_local::delete_faces(body, &gone, cx)
-        .map_err(OffsetError::Local)?
-        .kind();
+    let mut sharp = crate::direct::stage(
+        cx,
+        &mut budget,
+        |cx| scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local),
+        |d| Some(&d.report),
+    )?
+    .kind();
     sharp.settle(cx.scratch, mark);
     Ok(Some(Turn { carried, sharp }))
 }
@@ -77,30 +83,13 @@ fn apply_turn(
             let Some(face) = out.body.face(id) else {
                 continue;
             };
-            if let (Section::Circle, AskSize::Radius(r), Surface::Cylinder(q)) =
-                (&c.section, &c.size, face.surface())
-                && (r.mm() - q.radius().mm()).abs() > body.resolution().zone().mm()
-            {
-                return Err(unsupported(c.face, BlendWhy::Size));
-            }
             for support in c.supports {
                 let peers = out.changes.faces.kept(support);
-                let mut rail = false;
-                for u in face.uses() {
-                    let edge = u.edge();
-                    if let Some(peer) = edge
+                if !face.uses().any(|u| {
+                    u.edge()
                         .fins()
-                        .find(|n| n.face != id && peers.contains(&n.face))
-                    {
-                        if c.section == Section::Circle
-                            && !tangent(&out.body, face, edge, peer.face, cx)?
-                        {
-                            return Err(unsupported(c.face, BlendWhy::NotExact));
-                        }
-                        rail = true;
-                    }
-                }
-                if !rail {
+                        .any(|n| n.face != id && peers.contains(&n.face))
+                }) {
                     return Err(unsupported(c.face, BlendWhy::Supports));
                 }
             }
@@ -111,53 +100,6 @@ fn apply_turn(
         }
     }
     Ok(out)
-}
-
-fn side(f: Face<'_>) -> f64 {
-    if f.shell(FaceSide::Front).region().is_solid() {
-        -1.
-    } else {
-        1.
-    }
-}
-
-/// On a straight rail the radial vector before normalising is affine.
-/// At both ends it must equal the signed plane normal times the radius,
-/// hence everywhere in between. Comparing vectors also resolves angles
-/// so small that their cosine rounds to one.
-fn tangent(
-    body: &Brep,
-    round: Face<'_>,
-    edge: Edge<'_>,
-    peer: FaceId,
-    cx: &mut Cx<'_>,
-) -> Result<bool, OffsetError> {
-    let Some(support) = body.face(peer) else {
-        return Ok(false);
-    };
-    if let (
-        Surface::Cylinder(c),
-        Surface::Plane(p),
-        EdgeShape::Curve {
-            curve: Curve::Line(_),
-            ..
-        },
-    ) = (round.surface(), support.surface(), edge.shape())
-    {
-        let n = p.frame().z().as_vec() * (side(support) * side(round) * c.sense().sign());
-        let z = c.frame().z().as_vec();
-        let r = c.radius().mm();
-        let tol = body
-            .resolution()
-            .zone()
-            .mm()
-            .min(scx_local::TANGENT_ANGLE * r);
-        return Ok([edge.start(), edge.end()].iter().all(|v| {
-            let d = v.point() - c.frame().origin();
-            (d - z * d.dot(z) - n * r).length() <= tol
-        }));
-    }
-    crate::standing::tangent(body, edge.id(), cx)
 }
 
 /// A flat face has no intrinsic chamfer tag. When named, read a pair
