@@ -6,6 +6,7 @@ point square_union
   mode sample
   param blend none
   param lean 90.0
+  param nurbs off
   param rb 0.5
   param size 0.1
   pin {"area":50.444952944844665,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":20.445730417644807}
@@ -16,6 +17,7 @@ point square_round
   mode sample
   param blend round
   param lean 90.0
+  param nurbs off
   param rb 0.5
   param size 0.1
   pin {"area":50.37215324560008,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.449686478031754}
@@ -26,6 +28,7 @@ point lean60_chamfer
   mode sample
   param blend chamfer
   param lean 60.0
+  param nurbs off
   param rb 0.5
   param size 0.1
   pin {"area":50.26430385811486,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.454172089518654}
@@ -36,6 +39,7 @@ point lean15_round
   mode sample
   param blend round
   param lean 15.0
+  param nurbs off
   param rb 0.5
   param size 0.05
   pin {"area":53.08845086408209,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":21.14751262725276}
@@ -47,6 +51,7 @@ point tangent_walls_round
   mode sample
   param blend round
   param lean 90.0
+  param nurbs off
   param rb 1.0
   param size 0.1
   pin {"area":57.871634535977876,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":7,"volume":25.613043910894}

@@ -328,3 +328,55 @@ fn a_real_difference_at_the_corner_still_differs() {
     let shape = s.shape.as_ref().unwrap().as_ref().unwrap();
     assert!(!shape.same(), "{}", shape.json().line());
 }
+
+/// PF5895: the NURBS switch on both kernels. The sphere and the box, united with both inputs
+/// converted first (scx: `nurbs_twin`; the pin: `turn_to_nurbs`): each side reports the
+/// conversion of both inputs, every face exact, and the union's volume is the one built from
+/// the analytic inputs.
+#[test]
+fn the_nurbs_switch_converts_the_final_operations_inputs_on_both_kernels() {
+    let off = case("sphere_box_fillet", &[("blend", text("none"))]);
+    let on = case(
+        "sphere_box_fillet",
+        &[("blend", text("none")), ("nurbs", text("on"))],
+    );
+    let pin = on.pin.nurbs.as_ref().unwrap();
+    assert_eq!((pin.node, pin.inputs.len()), (2, 2), "{pin:?}");
+    assert!(pin.exact(), "{pin:?}");
+    let scx = on.scx.modes[0].nurbs.as_ref().unwrap();
+    assert_eq!((scx.node, scx.inputs.len()), (2, 2), "{scx:?}");
+    assert!(scx.exact(), "{scx:?}");
+    assert!(off.pin.nurbs.is_none() && off.scx.modes[0].nurbs.is_none());
+    let pin_volume = |s: &SideBySide| s.pin.volume.clone().unwrap().unwrap();
+    let scx_volume = |s: &SideBySide| s.scx.modes[0].volume.unwrap().0;
+    let v = pin_volume(&off);
+    assert!(
+        (pin_volume(&on) - v).abs() <= 1e-6 * v,
+        "pin {} vs {v}",
+        pin_volume(&on)
+    );
+    assert!(
+        (scx_volume(&on) - v).abs() <= 1e-6 * v,
+        "scx {} vs {v}",
+        scx_volume(&on)
+    );
+    let j = on.json(false);
+    for side in ["scx", "pin"] {
+        assert!(j.get(side).and_then(|s| s.get("nurbs")).is_some(), "{side}");
+    }
+}
+
+/// PF5895: `fillet_top` picks the box's four top edges by plane on the pin as on scx.
+#[test]
+fn fillet_top_is_picked_by_plane_on_the_pin() {
+    let s = case(
+        "sphere_box_fillet",
+        &[("blend", text("none")), ("fillet_top", text("on"))],
+    );
+    assert!(s.pin.not_made.is_none(), "{}", s.json(false).line());
+    assert!(
+        s.scx.modes[0].not_made.is_none(),
+        "{}",
+        s.json(false).line()
+    );
+}

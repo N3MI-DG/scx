@@ -8,9 +8,12 @@ point face_mid
   param blend round
   param d 4.0
   param fillet 1.0
+  param fillet_top off
+  param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
+  param top_fillet 0.5
   param w 6.0
   pin {"area":1320.6980562880838,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297904}
   expect match
@@ -22,9 +25,12 @@ point face_near_corner
   param blend round
   param d 4.0
   param fillet 1.0
+  param fillet_top off
+  param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
+  param top_fillet 0.5
   param w 6.0
   pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
@@ -36,9 +42,12 @@ point corner
   param blend round
   param d 4.0
   param fillet 1.0
+  param fillet_top off
+  param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
+  param top_fillet 0.5
   param w 6.0
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect ahead
@@ -50,9 +59,12 @@ point clear
   param blend round
   param d 4.0
   param fillet 1.0
+  param fillet_top off
+  param nurbs off
   param poles horizontal
   param rise 3.0
   param sink 1.0
+  param top_fillet 0.5
   param w 6.0
   pin {"area":1320.698115498088,"edges":33,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":4268.327969297904}
   expect match
@@ -64,9 +76,12 @@ point union_only
   param blend none
   param d 4.0
   param fillet 1.0
+  param fillet_top off
+  param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
+  param top_fillet 0.5
   param w 6.0
   pin {"area":1324.626779597456,"edges":16,"faces":6,"outcome":"valid","rank":4,"vertices":12,"volume":4266.075681594872}
   expect match
@@ -78,9 +93,12 @@ point small_square_corner
   param blend round
   param d 4.0
   param fillet 0.5
+  param fillet_top off
+  param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
+  param top_fillet 0.5
   param w 4.0
   pin {"area":1306.8971395972137,"edges":29,"faces":13,"outcome":"valid","rank":4,"vertices":18,"volume":4239.461955509205}
   expect match
@@ -93,9 +111,12 @@ point seam_in_turn_round
   param blend round
   param d 2.0
   param fillet 1.5
+  param fillet_top off
+  param nurbs off
   param poles vertical
   param rise 0.5
   param sink 1.0
+  param top_fillet 0.5
   param w 2.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -108,9 +129,12 @@ point face_mid_prove
   param blend round
   param d 4.0
   param fillet 1.0
+  param fillet_top off
+  param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
+  param top_fillet 0.5
   param w 6.0
   pin {"area":1320.6980562880838,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297904}
   expect match

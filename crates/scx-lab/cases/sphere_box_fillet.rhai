@@ -20,6 +20,10 @@
 // `w` along its own x, `d` along its own y, its top `rise` above the sphere's top, its bottom
 // `sink` below the lowest point of the junction (the sphere's height under the box's corners),
 // so the bottom face lies wholly inside the sphere.
+//
+// `fillet_top` (PF5895) also rounds the box's four top edges, radius `top_fillet`, on the box
+// alone before the union: the junction loop then meets the box's sides as before, and with the
+// top rounds dipping below the sphere (`top_fillet` > `rise`) it crosses their cylinders too.
 
 describe("sphere_box_fillet", "Box standing out of a sphere's top, united, junction loop filleted; the sphere's seam crossing the loop at chosen places");
 
@@ -31,6 +35,8 @@ let angle  = param("angle", 0.0, #{ min: 0.0, max: 359.0, unit: "deg" });
 let poles  = choice("poles", "vertical", ["vertical", "horizontal"]);
 let blend  = choice("blend", "round", ["none", "round"]);
 let fillet = param("fillet", 1.0, #{ min: 0.1, max: 3.0, unit: "mm" });
+let fillet_top = choice("fillet_top", "off", ["off", "on"]);
+let top_fillet = param("top_fillet", 0.5, #{ min: 0.1, max: 3.0, unit: "mm" });
 
 const R = 10.0;
 
@@ -58,6 +64,13 @@ let top = R + rise;
 let ox = -0.5 * w * c + 0.5 * d * sn;
 let oy = -0.5 * w * sn - 0.5 * d * c;
 let b = box(frame([ox, oy, bottom], [0.0, 0.0, 1.0], [c, sn, 0.0]), w, d, top - bottom);
+if fillet_top == "on" {
+    // a round as wide as the box's narrower side would leave no flat top
+    if 2.0 * top_fillet >= (if w < d { w } else { d }) {
+        throw `the top fillet ${top_fillet} is half the box's narrower side or more`;
+    }
+    b = round(b, in_plane(b, [0.0, 0.0, top], [0.0, 0.0, 1.0]), top_fillet);
+}
 
 let body = union(s, b);
 expect(body, #{ check: "clean" });
@@ -98,3 +111,5 @@ gate(#{ angle: 329.03624346792645 });
 gate(#{ angle: 326.30993247402023 });
 gate(#{ poles: "horizontal" });
 gate(#{ w: 4.0, d: 4.0, angle: 315.0, fillet: 0.5 });
+gate(#{ fillet_top: "on" });
+gate(#{ nurbs: "on" });

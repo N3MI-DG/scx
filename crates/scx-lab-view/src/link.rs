@@ -117,6 +117,17 @@ mod tests {
         );
     }
 
+    /// The NURBS switch (PF5895) is a standard parameter, so its link key is `nurbs=on`.
+    #[test]
+    fn the_nurbs_switch_is_in_the_link_as_a_parameter() {
+        let mut p = Point::new();
+        p.insert(scx_lab::case::NURBS.into(), Value::Text("on".into()));
+        let f = fragment("two_cylinders", &p, Mode::Prove, View::default());
+        assert_eq!(f, "#case=two_cylinders&nurbs=on&mode=prove");
+        let (_, point, _) = parse(&f);
+        assert_eq!(point, [("nurbs".into(), "on".into())]);
+    }
+
     #[test]
     fn the_display_view_is_in_the_link_and_is_not_a_parameter() {
         let mut p = Point::new();

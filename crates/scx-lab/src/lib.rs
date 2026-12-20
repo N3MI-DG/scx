@@ -13,6 +13,7 @@
 //!   parameter space, each with the pin's recorded answer and what scx is expected to do) and
 //!   judges scx at each (PF5896).
 //! - [`sweep`] runs a declared grid, records pins and rebuilds them.
+//! - [`nurbs`] reports the NURBS switch's conversions (PF5895).
 //! - [`json`] writes the results: keys sorted, floats shortest, no clock.
 //!
 //! Nothing in the kernel depends on this crate (layers.txt `[lab]`); it is its own workspace.
@@ -23,6 +24,7 @@ pub mod case;
 pub mod edges;
 pub mod gap;
 pub mod json;
+pub mod nurbs;
 pub mod pin;
 pub mod points;
 pub mod run;

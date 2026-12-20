@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 
 use scx_brep::{EdgeId, Entity, FaceId, RegionId, ShellId, VertexId};
+use scx_lab::nurbs::{Conversion, Converted};
 use scx_lab::run::{ModeReport, NotMade, Outcome, Scope};
 use scx_lab::{Mode, Point, Value};
 
@@ -191,6 +192,25 @@ pub fn report_text(seq: u64, scope: Scope, r: &ModeReport) -> String {
             _ = writeln!(s, "{tag}\t{}", esc(x));
         }
     }
+    // the NURBS switch's conversion (PF5895): its node and error, then each input and its
+    // faces not converted exactly
+    if let Some(c) = &r.nurbs {
+        let error = c
+            .error
+            .as_deref()
+            .map_or_else(|| "-".to_string(), |e| format!("+{}", esc(e)));
+        _ = writeln!(s, "nurbs\t{}\t{error}", c.node);
+        for i in &c.inputs {
+            _ = writeln!(
+                s,
+                "nurbs_input\t{}\t{}\t{}\t{}\t{}\t{}",
+                i.node, i.faces, i.exact, i.already, i.edges, i.curves_left
+            );
+            for (f, why) in &i.inexact {
+                _ = writeln!(s, "nurbs_inexact\t{}\t{}", esc(f), esc(why));
+            }
+        }
+    }
     s
 }
 
@@ -219,6 +239,7 @@ pub fn report_of(text: &str) -> Option<(u64, Scope, ModeReport)> {
         warnings: Vec::new(),
         unmet: Vec::new(),
         work: 0,
+        nurbs: None,
     };
     for l in lines {
         let f: Vec<&str> = l.split('\t').collect();
@@ -251,6 +272,40 @@ pub fn report_of(text: &str) -> Option<(u64, Scope, ModeReport)> {
             ["owed", x] => r.owed.push(unesc(x)),
             ["warning", x] => r.warnings.push(unesc(x)),
             ["unmet", x] => r.unmet.push(unesc(x)),
+            ["nurbs", node, error] => {
+                r.nurbs = Some(Conversion {
+                    node: node.parse().ok()?,
+                    inputs: Vec::new(),
+                    error: error.strip_prefix('+').map(unesc),
+                });
+            }
+            [
+                "nurbs_input",
+                node,
+                faces,
+                exact,
+                already,
+                edges,
+                curves_left,
+            ] => {
+                r.nurbs.as_mut()?.inputs.push(Converted {
+                    node: node.parse().ok()?,
+                    faces: faces.parse().ok()?,
+                    exact: exact.parse().ok()?,
+                    already: already.parse().ok()?,
+                    inexact: Vec::new(),
+                    edges: edges.parse().ok()?,
+                    curves_left: curves_left.parse().ok()?,
+                });
+            }
+            ["nurbs_inexact", face, why] => {
+                r.nurbs
+                    .as_mut()?
+                    .inputs
+                    .last_mut()?
+                    .inexact
+                    .push((unesc(face), unesc(why)));
+            }
             _ => return None,
         }
     }
@@ -632,6 +687,19 @@ mod tests {
             warnings: Vec::new(),
             unmet: vec!["3: 5 faces, expected 6".into()],
             work: 7066,
+            nurbs: Some(Conversion {
+                node: 3,
+                inputs: vec![Converted {
+                    node: 2,
+                    faces: 7,
+                    exact: 5,
+                    already: 1,
+                    inexact: vec![("4".into(), "kept: a\tsweep".into())],
+                    edges: 15,
+                    curves_left: 15,
+                }],
+                error: Some("-node 2: x".into()),
+            }),
         };
         let back = report_of(&report_text(9, Scope::Full, &r));
         assert_eq!(back, Some((9, Scope::Full, r)));
