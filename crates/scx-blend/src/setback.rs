@@ -576,13 +576,13 @@ pub(crate) fn hole(
         let (j, _) = *order.get((k + 1) % n).ok_or(bad_loop)?;
         let si = sets.get(i).ok_or(bad_loop)?;
         let sj = sets.get(j).ok_or(bad_loop)?;
-        let ai = away(body, si.edge, v).ok_or(HoleError::NoCentre { edge: si.edge })?;
+        let (base, ai, _) = crate::corner::foot_away(body, si.edge, v)
+            .ok_or(HoleError::NoCentre { edge: si.edge })?;
         let aj = away(body, sj.edge, v).ok_or(HoleError::NoCentre { edge: sj.edge })?;
         let p_prev = end_on(si, prev_face).ok_or(bad_loop)?;
         let p_next = end_on(si, next_face).ok_or(bad_loop)?;
         // on the edge's line, as the setbacks' rail ends (row PF5999)
-        let foot = crate::corner::along_line(body, si.edge, v, si.chosen.mm())
-            .ok_or(HoleError::NoCentre { edge: si.edge })?;
+        let foot = base + ai * si.chosen.mm();
         let ends = [p_prev, p_next];
         let faces = [prev_face, next_face];
         out.sections.push(if is_chord(si.edge) {
@@ -1003,10 +1003,10 @@ fn turn_hole(
     let mut axes = Vec::with_capacity(chain.len());
     let mut sections = Vec::with_capacity(chain.len());
     for (s, faces) in &chain {
-        let a = away(body, s.edge, v).ok_or(HoleError::NoCentre { edge: s.edge })?;
-        let ends = [end(s, faces[0])?, end(s, faces[1])?];
-        let foot = crate::corner::along_line(body, s.edge, v, s.chosen.mm())
+        let (base, a, _) = crate::corner::foot_away(body, s.edge, v)
             .ok_or(HoleError::NoCentre { edge: s.edge })?;
+        let ends = [end(s, faces[0])?, end(s, faces[1])?];
+        let foot = base + a * s.chosen.mm();
         sections.push(section(s.edge, a, foot, ends, *faces)?);
         axes.push(a);
     }
@@ -1020,9 +1020,8 @@ fn turn_hole(
                   (sa, aa, fa): (&EdgeSetback, Vec3, FaceId)|
      -> Result<Spring, HoleError> {
         let not_taken = HoleError::SharpEdge { edge: sharp };
-        let c = away(body, sharp, v).ok_or(not_taken)?;
         // C's own line through the vertex's foot on it, which the faces hold (row PF5999)
-        let at = crate::corner::along_line(body, sharp, v, 0.0).ok_or(not_taken)?;
+        let (at, c, _) = crate::corner::foot_away(body, sharp, v).ok_or(not_taken)?;
         // where round R's rail on face f, P + a t, meets C, at + c u: with w = P - at and
         // k = a.c, u = (w.c - k w.a) / (1 - k²); the rail end is past it (t < 0)
         let meet = |p: Point3, a: Vec3, face: FaceId| -> Result<(f64, Point3), HoleError> {
