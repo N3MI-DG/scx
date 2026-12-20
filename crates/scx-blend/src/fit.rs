@@ -1021,6 +1021,26 @@ pub(crate) fn largest_size_on_its_faces(
     let mut found: Option<(f64, FitSite)> = None;
     // the least size at a boundary point not shown to bound or not (row PF5557)
     let mut unresolved = f64::INFINITY;
+    // row PF6138: each face's least size, and whether the face is used up at it
+    // ([`Bound::UsedUp`]). Proved only where the ball rolls unrolled between two planes about
+    // a straight edge: its size through a point is then the same at every point of a line
+    // parallel to the edge (the ball's section moves along the edge unchanged), so a face whose
+    // every edge sized is such a line, each of one size within the edge's accuracy, is reached
+    // along its whole far boundary at once at that size
+    let accuracy = crate::chain::accuracy(body, blended);
+    let along = match blended.shape() {
+        EdgeShape::Curve { curve, interval } => crate::flat::line_of(curve, *interval, accuracy),
+        _ => None,
+    }
+    .filter(|_| {
+        rolled.is_none_or(|r| !r.rolls())
+            && ball
+                .surfaces
+                .iter()
+                .all(|s| matches!(s, Surface::Plane(_)))
+    })
+    .map(|(_, direction)| direction);
+    let mut faces_at: Vec<(f64, bool)> = Vec::new();
     for (rail, &face) in ball.faces.iter().enumerate() {
         if only.is_some_and(|o| o != face) {
             continue;
@@ -1028,6 +1048,10 @@ pub(crate) fn largest_size_on_its_faces(
         let Some(f) = body.face(face) else {
             continue;
         };
+        // this face's edges sized: their least sizes, and whether each is a line parallel to
+        // the blended edge (within its accuracy over the edge's length)
+        let mut on_face: Vec<f64> = Vec::new();
+        let mut parallel = along.is_some();
         // the edges the rail rolled over, and the rail's ends: the blended edge's and theirs
         let mut over: Vec<EdgeId> = Vec::new();
         let mut rail_ends: Vec<VertexId> = ends.to_vec();
@@ -1115,6 +1139,13 @@ pub(crate) fn largest_size_on_its_faces(
                 }
             };
             let (least, s) = least_along(&mut size_at, budget)?;
+            on_face.push(least);
+            parallel = parallel
+                && along.is_some_and(|d| {
+                    crate::flat::line_of(curve, *interval, accuracy).is_some_and(|(_, u)| {
+                        u.cross(d).length() * at(0.0).distance(at(1.0)) <= accuracy
+                    })
+                });
             if least.is_finite() && found.is_none_or(|(f, _)| least < f) {
                 let site = FitSite {
                     face,
@@ -1123,13 +1154,27 @@ pub(crate) fn largest_size_on_its_faces(
                 found = Some((least, site));
             }
         }
+        let face_least = on_face.iter().copied().fold(f64::INFINITY, f64::min);
+        if face_least.is_finite() {
+            let used_up = parallel && on_face.iter().all(|l| *l - face_least <= accuracy);
+            faces_at.push((face_least, used_up));
+        }
     }
     // an unresolved point below the least bound shown could be the bound: the size is
     // withheld (row PF5557)
     Ok(match found {
         Some((least, _)) if unresolved < least => Some(Sized::Withheld(unresolved)),
         None if unresolved.is_finite() => Some(Sized::Withheld(unresolved)),
-        Some((least, site)) => Some(Sized::Fit(least, site)),
+        Some((least, site)) => {
+            // used up where every face bounding at the least (within the edge's accuracy) is
+            // used up there: one face reached at a point is enough to leave the bound open
+            let used_up = faces_at
+                .iter()
+                .filter(|(at, _)| *at <= least + accuracy)
+                .all(|(_, used_up)| *used_up);
+            let bound = if used_up { Bound::UsedUp } else { Bound::Open };
+            Some(Sized::Fit(least, site, bound))
+        }
         None => None,
     })
 }
@@ -1137,12 +1182,26 @@ pub(crate) fn largest_size_on_its_faces(
 /// A fit on a blend's faces ([`largest_size_on_its_faces`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Sized {
-    /// The least size shown to bound, and where.
-    Fit(f64, FitSite),
+    /// The least size shown to bound, where, and whether the bound itself builds.
+    Fit(f64, FitSite, Bound),
     /// A boundary point not shown to bound or not (its ball not shown to touch, or the
     /// blend's section there not found) lies below every bound shown: the size is not named.
     /// The least such point's size: no bound lies below it.
     Withheld(f64),
+}
+
+/// Whether a blend at its bound on its faces ([`Sized::Fit`]) still has every face it rolls on
+/// (row `PF6138`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// At the bound a rail reaches its face's boundary at a point and leaves a piece of the face
+    /// pinched there: the bound is open, and the size named is a margin under it (the pin's fit
+    /// margin, [`crate::plan::FIT_MARGIN`]).
+    Open,
+    /// At the bound every rail that reaches its face's boundary runs along the whole of it: the
+    /// face is used up exactly (its far edges are where the rail lies) and the blend at the
+    /// bound is the one just under it with that face gone, so the bound is named itself.
+    UsedUp,
 }
 
 /// The edges of face `f` that continue a side edge at a rail's end (an edge of `f` other than

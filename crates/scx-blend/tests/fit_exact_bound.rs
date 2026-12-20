@@ -1,14 +1,42 @@
 // Written for solidcorex. Apache-2.0.
-//! Row `PF6138`: a too-large refusal names the bound itself where the bound builds.
+//! Row `PF6138`: a round too large for a face it uses up exactly is refused naming the bound
+//! itself, which builds; a bound reached at a point stays open and is named a margin under it.
+//!
+//! The faces' fit (`fit::largest_size_on_its_faces`, the pin's) is the least size at which a
+//! rail reaches its face's boundary. Where the ball rolls between two planes about a straight
+//! edge and the face's every edge sized is a line parallel to it at one distance, the rail at
+//! that size lies along the face's whole far boundary at once: the face is used up and the
+//! blend is the one just under the bound with that face gone (`fit::Bound::UsedUp`). Where the
+//! rail reaches the boundary at a point, a piece of the face would be pinched there: the bound
+//! is open and the size named is the pin's fit margin under it (`plan::FIT_MARGIN`, 1000 zones,
+//! 0.01 mm here).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_brep::Brep;
+use core::f64::consts::PI;
 
-use crate::sc::{block, cut, edges_at, round, vol};
+use scx_blend::fit_search::{FIT_CANDIDATES, FitRefusal, candidate_under, largest_that_fits};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, NamedFit, Size, blend_with};
+use scx_brep::{Brep, EdgeId};
+use scx_surface::blend::Section;
+
+use crate::sc::{
+    block, cut, edges_at, extrude_xy, mm, polygon, refused, round, sound, union, vol, with_cx,
+};
+
+/// The size a too-large refusal names.
+fn fits(e: &InsertError) -> f64 {
+    match e {
+        InsertError::TooLarge { fits, .. } => *fits,
+        other => panic!("not refused as too large: {other:?}"),
+    }
+}
+
+/// The removal of a convex round of a right-angled edge, per mm and radius squared.
+const K: f64 = 1.0 - PI / 4.0;
 
 /// Brett's `cylinder_out_of_nowhere` block: 100 x 40 x 40, less a notch y 0..10, z 20..40
-/// along its whole length, leaving a lip y 0..10, z 0..20 at the front.
+/// along its whole length, leaving a lip y 0..10, z 0..20 at the front (volume 140000).
 fn lip_block() -> Brep {
     cut(
         &block([0.0; 3], [100.0, 40.0, 40.0]),
@@ -16,20 +44,114 @@ fn lip_block() -> Brep {
     )
 }
 
+/// The design's Fillet1: the lip's two outer edges, (y 0, z 0) and (y 0, z 20).
+fn lip_edges(b: &Brep) -> Vec<EdgeId> {
+    edges_at(b, &[[50.0, 0.0, 0.0], [50.0, 0.0, 20.0]])
+}
+
+/// `cylinder_out_of_nowhere`'s Fillet1 past the lip: the lip's top face is 10 wide, so a
+/// round of its top edge uses it up at 10 (min(t, h/2), the half-round nose). Every size past
+/// it was refused naming 9.99 (the bound less the fit margin), though 10 builds; it now names
+/// 10, which builds Full-clean with the nose's closed-form volume (each round removes
+/// `k r^2` per mm over the 100 mm), and a hair past 10 is refused naming 10 again.
 #[test]
-fn probe_lip_fit() {
+fn a_lip_rounded_past_its_top_face_names_the_face_used_up() {
     let b = lip_block();
-    let lip = edges_at(&b, &[[50.0, 0.0, 0.0], [50.0, 0.0, 20.0]]);
-    for r in [10.001, 10.5] {
-        match round(&b, &lip, r) {
-            Ok(x) => eprintln!("PROBE {r}: built {}", vol(&x)),
-            Err(e) => eprintln!("PROBE {r}: {e:?}"),
-        }
+    assert!((vol(&b) - 140_000.0).abs() < 1e-6, "{}", vol(&b));
+    let lip = lip_edges(&b);
+    for r in [10.001, 10.01, 10.5, 12.0] {
+        let named = fits(&refused(round(&b, &lip, r)));
+        assert!((named - 10.0).abs() < 1e-9, "r {r}: names {named}");
     }
-    for r in [10.0, 9.99] {
-        match round(&b, &lip, r) {
-            Ok(x) => eprintln!("PROBE {r}: built {}", vol(&x)),
-            Err(e) => eprintln!("PROBE {r}: {e:?}"),
-        }
+    let named = fits(&refused(round(&b, &lip, 10.5)));
+    let nose = round(&b, &lip, named).unwrap_or_else(|e| panic!("at {named}: {e:?}"));
+    sound("nose", &nose);
+    let want = 140_000.0 - 2.0 * K * 100.0 * 100.0;
+    assert!((vol(&nose) - want).abs() < 1e-6, "{} vs {want}", vol(&nose));
+}
+
+/// The drag limit SolidCraft caps a fillet's drag at is the size the refusal names
+/// (`PreviewState::note_fit`), and its "reduce to fit" the search over built sizes
+/// (`fit_search::largest_that_fits`, the refusal's size leading): both stop at 10 on the lip,
+/// the face used up, not at 9.99; the search's next grid size up, 10.01, is refused. The pin's
+/// next candidate under a bound (`candidate_under`) has none to offer under a bound the refusal
+/// names itself.
+#[test]
+fn the_lip_s_drag_limit_is_its_top_face_used_up() {
+    let b = lip_block();
+    let lip = lip_edges(&b);
+    let asked = 10.5;
+    let named = fits(&refused(round(&b, &lip, asked)));
+    assert_eq!(candidate_under(named, asked, named), None, "{named}");
+    let opts = BlendOptions {
+        named_fit: NamedFit::Estimated,
+        ..BlendOptions::default()
+    };
+    let ask = |r: f64| BlendAsk {
+        edges: lip.clone(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let search = largest_that_fits(
+        asked,
+        Some(named),
+        FIT_CANDIDATES,
+        |r| with_cx(|cx| blend_with(&b, &[ask(r)], &opts, cx)).map(|m| m.done.body),
+        FitRefusal::of,
+    )
+    .unwrap();
+    let (r, nose) = search.found.unwrap();
+    assert!((r - 10.0).abs() < 1e-9, "{r} in {} tries", search.tried);
+    sound("reduced", &nose);
+    let past = with_cx(|cx| blend_with(&b, &[ask(10.01)], &opts, cx));
+    assert!(
+        (fits(&past.unwrap_err()) - 10.0).abs() < 1e-9,
+        "past the drag limit"
+    );
+}
+
+/// The same lip with the notch's wall bent in to a ridge at x = 50 (10 from the front there,
+/// 15 at the ends): the round of the lip's top edge reaches the wall's ridge vertex at 10, a
+/// point, leaving the top face pinched there. The bound is open: every size past it is still
+/// refused naming the fit margin under it, 9.99, which builds.
+#[test]
+fn a_lip_whose_top_face_narrows_to_a_point_names_the_open_bound_less_the_margin() {
+    let notch = extrude_xy(
+        polygon(&[
+            [-1.0, -1.0],
+            [101.0, -1.0],
+            [101.0, 15.1],
+            [50.0, 10.0],
+            [-1.0, 15.1],
+        ]),
+        vec![],
+        20.0,
+        41.0,
+    );
+    let b = cut(&block([0.0; 3], [100.0, 40.0, 40.0]), &notch);
+    let top = edges_at(&b, &[[25.0, 0.0, 20.0]]);
+    for r in [10.5, 12.0] {
+        let named = fits(&refused(round(&b, &top, r)));
+        assert!((named - 9.99).abs() < 1e-9, "r {r}: names {named}");
     }
+    let built = round(&b, &top, 9.99).unwrap_or_else(|e| panic!("at 9.99: {e:?}"));
+    sound("under the ridge", &built);
+}
+
+/// The lip on a lower step: past the lip's top face (10 wide, z 20) the part drops to z 15 at
+/// y 10, a convex far edge. A round of the lip's top edge uses the face up at 10, the round
+/// then meeting the step's wall at that edge at a right angle; it is named, and builds.
+#[test]
+fn a_lip_over_a_step_rounded_past_its_top_face_names_the_face_used_up() {
+    let b = union(
+        &block([0.0; 3], [100.0, 40.0, 15.0]),
+        &block([0.0; 3], [100.0, 10.0, 20.0]),
+    );
+    let top = edges_at(&b, &[[50.0, 0.0, 20.0]]);
+    let named = fits(&refused(round(&b, &top, 10.5)));
+    assert!((named - 10.0).abs() < 1e-9, "names {named}");
+    let built = round(&b, &top, named).unwrap_or_else(|e| panic!("at {named}: {e:?}"));
+    sound("over the step", &built);
+    let want = 100.0 * (40.0 * 15.0 + 10.0 * 5.0) - K * 100.0 * 100.0;
+    assert!((vol(&built) - want).abs() < 1e-6, "{} vs {want}", vol(&built));
 }
