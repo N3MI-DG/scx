@@ -400,8 +400,8 @@ point edges_both
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point edges_both_nurbs
-  note NURBS twin of edges_both: The 10 mm square box's junction and vertical edges rounded 3 (was sphere_box_corner both): one convex and two concave rounds at one corner: the pin builds; scx refuses the analytic input (blend_corner_solve) but builds these NURBS images, smaller than the pin's body with fewer faces (see the equivalence line).
-  row PF5932
+  note NURBS twin of edges_both: The 10 mm square box's junction and vertical edges rounded 3 (was sphere_box_corner both): one convex and two concave rounds at one corner: the pin builds; scx refuses the analytic input (blend_corner_solve) but builds these NURBS images, smaller than the pin's body with fewer faces (row PF6099: 6.04 mm3 under the pin, missing faces).
+  row PF6099
   mode sample
   param angle 0.0
   param blend round
@@ -418,7 +418,7 @@ point edges_both_nurbs
   pin {"area":1472.2945662479053,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.168747236049}
   expect known
   scx {"area":1472.0460074292985,"edges":45,"faces":19,"outcome":"warned","rank":3,"vertices":27,"volume":4736.127721199544}
-  twin scx PF5932 verdict right=undecided
+  twin scx PF6099 verdict right=undecided
   equivalence required the shape exists on either input: the pin builds the same body both ways; scx refuses the analytic input (blend_corner_solve, PF5932) and builds the NURBS images 6.04 mm3 under the pin with 19 faces against 21, so neither scx side is right yet
 
 point edges_all
@@ -442,8 +442,8 @@ point edges_all
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point edges_all_nurbs
-  note NURBS twin of edges_all: Every edge of the 10 mm square box rounded 3, the top edges in the same blend (was sphere_box_corner all): the pin builds; scx refuses the analytic input (blend_corner_solve) but builds these NURBS images, smaller than the pin's body with fewer faces (see the equivalence line).
-  row PF5932
+  note NURBS twin of edges_all: Every edge of the 10 mm square box rounded 3, the top edges in the same blend (was sphere_box_corner all): the pin builds; scx refuses the analytic input (blend_corner_solve) but builds these NURBS images, smaller than the pin's body with fewer faces (row PF6099: 6.04 mm3 under the pin, missing faces).
+  row PF6099
   mode sample
   param angle 0.0
   param blend round
@@ -460,7 +460,7 @@ point edges_all_nurbs
   pin {"area":1423.4186591793468,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.991748865919}
   expect known
   scx {"area":1423.1673873487655,"edges":57,"faces":27,"outcome":"warned","rank":3,"vertices":31,"volume":4676.948236549783}
-  twin scx PF5932 verdict right=undecided
+  twin scx PF6099 verdict right=undecided
   equivalence required the shape exists on either input: the pin builds the same body both ways; scx refuses the analytic input (blend_corner_solve, PF5932) and builds the NURBS images 6.04 mm3 under the pin with 27 faces against 29, so neither scx side is right yet
 
 point edges_both_small
@@ -484,7 +484,7 @@ point edges_both_small
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point edges_both_small_nurbs
-  note NURBS twin of edges_both_small: Junction and vertical edges, fillet 1 on a 6 mm square box (was sphere_box_corner both_small): the pin builds; scx refuses the analytic input (blend_corner_solve) but builds these NURBS images, smaller than the pin's body with fewer faces (see the equivalence line).
+  note NURBS twin of edges_both_small: Junction and vertical edges, fillet 1 on a 6 mm square box (was sphere_box_corner both_small): the pin builds; scx refuses the analytic input (blend_corner_solve) but builds these NURBS images, smaller than the pin's body with fewer faces (row PF6099: 0.0157 mm3 under the pin, inside the lab measure gap, missing faces).
   mode sample
   param angle 0.0
   param blend round
