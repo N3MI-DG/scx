@@ -211,7 +211,8 @@ pub fn arcs_pieces(
             (sides.get((i + n - 1) % n)?, sides.get(i)?);
         let chord = fmath::atan2(u0[0] * u1[1] - u0[1] * u1[0], u0[0] * u1[0] + u0[1] * u1[1]);
         let at = chord + e0 + e1;
-        if !(at.abs() < turn / 2.0) {
+        // (the corners and sags are finite, so `at` is)
+        if at.abs() >= turn / 2.0 {
             return None;
         }
     }

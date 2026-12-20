@@ -334,17 +334,18 @@ pub fn node_label(case: &Case, i: usize) -> String {
         }
         Some(Node::Loft(l)) => {
             let [a, b] = &l.profiles;
-            let mut what = format!("loft {} to {}", profile_about(a), profile_about(b));
-            if !l.is_free() {
-                what.push_str(&format!(
+            let ends = if l.is_free() {
+                String::new()
+            } else {
+                format!(
                     ", leave {} / {}, strength {} / {}",
                     num(l.leave[0]),
                     num(l.leave[1]),
                     num(l.strength[0]),
                     num(l.strength[1])
-                ));
-            }
-            what
+                )
+            };
+            format!("loft {} to {}{ends}", profile_about(a), profile_about(b))
         }
         None => "unknown".to_string(),
     };
