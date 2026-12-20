@@ -1,9 +1,10 @@
 // Written for solidcorex.
 //! WGSL point sampling for preview. Results are estimates, never certificates.
-//! Host applications own device selection, dispatch and fallback. See README.md.
+//! Host applications own device selection and dispatch. See README.md.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
-use scx_field::{Error, Graph, Node, Vec3};
+use scx_field::{Error, Graph, Node, SampleWork, Vec3};
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 // Each node emits a function. Bound both the number of functions and the cost
@@ -33,8 +34,14 @@ fn vec3([x, y, z]: Vec3) -> Result<String, Error> {
 }
 
 /// Produces a standalone shader with a single compute entry point, main.
-/// Unsupported operations and excessive expansion require a host fallback.
+/// Returns an error before dispatch for unsupported graphs.
 pub fn compile(graph: &Graph) -> Result<String, Error> {
+    compile_with_work(graph).map(|(source, _)| source)
+}
+
+/// Return WGSL and the logical work per point for host-side batch admission.
+/// Raw shader invocations have no access to the caller's budget.
+pub fn compile_with_work(graph: &Graph) -> Result<(String, SampleWork), Error> {
     if graph.nodes.len() > MAX_NODES {
         return Err(Error::Limit);
     }
@@ -145,7 +152,45 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
         graph.root
     )
     .map_err(|_| Error::Limit)?;
-    Ok(out)
+    let work = sample_work(graph)?;
+    out.insert_str(0, &format!("// scx-work-per-point: {}\n", work.units()));
+    Ok((out, work))
+}
+
+// Run after the expansion check, so this walk visits at most MAX_VISITS
+// entries, even with a DAG of deeply nested instances. The CPU tape
+// shares a node within one frame and starts a new frame at each placement.
+fn sample_work(graph: &Graph) -> Result<SampleWork, Error> {
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![(graph.root, 0)];
+    while let Some((id, frame)) = stack.pop() {
+        if !seen.insert((id, frame)) {
+            continue;
+        }
+        match *graph.nodes.get(id as usize).ok_or(Error::Invalid)? {
+            Node::Rigid { child, .. } => stack.push((child, seen.len())),
+            Node::Add(a, b)
+            | Node::Sub(a, b)
+            | Node::Mul(a, b)
+            | Node::Div(a, b)
+            | Node::Union(a, b)
+            | Node::Intersection(a, b)
+            | Node::Difference(a, b) => {
+                stack.extend([(a, frame), (b, frame)]);
+            }
+            Node::Neg(a) | Node::Abs(a) | Node::Sqrt(a) | Node::Sin(a) | Node::Cos(a) => {
+                stack.push((a, frame));
+            }
+            Node::X
+            | Node::Y
+            | Node::Z
+            | Node::Sphere { .. }
+            | Node::Box { .. }
+            | Node::Constant(_) => {}
+            Node::External { .. } => return Err(Error::Unsupported),
+        }
+    }
+    SampleWork::new(u32::try_from(seen.len()).map_err(|_| Error::Limit)?)
 }
 
 #[cfg(test)]
@@ -170,6 +215,31 @@ mod tests {
         assert!(s.contains("arrayLength(&samples)"));
         Ok(())
     }
+    #[test]
+    fn charge_reachable_nodes_once_per_frame() -> Result<(), Error> {
+        let instance = |x| Node::Rigid {
+            child: 1,
+            rotation: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            translation: [x, 0., 0.],
+        };
+        let (shader, work) = compile_with_work(&Graph {
+            nodes: vec![
+                Node::X,
+                Node::Mul(0, 0),
+                instance(0.),
+                instance(2.),
+                Node::Add(2, 2),
+                Node::Add(4, 3),
+                Node::Y,
+            ],
+            root: 5,
+        })?;
+        // Two adds, two placements, two copies each of X and Mul.
+        assert_eq!(work.units(), 8);
+        assert!(shader.starts_with("// scx-work-per-point: 8\n"));
+        Ok(())
+    }
+
     #[test]
     fn extreme_normal_radii_use_scaled_norms() -> Result<(), Error> {
         for radius in [1e-30, 1e25] {

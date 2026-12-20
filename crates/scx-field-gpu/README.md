@@ -1,6 +1,6 @@
 # SCX field preview on WebGPU
 
-`scx_field_gpu::compile(&graph)` emits a WGSL compute shader for a validated graph. The Rust library depends only on scx-field. Device initialization, dispatch and CPU fallback are host responsibilities.
+`scx_field_gpu::compile(&graph)` emits a WGSL compute shader for a validated graph. The Rust library depends only on scx-field. Select GPU f32 preview before submitting the job. The host owns device initialization and dispatch. Failures go back to the application without an automatic retry.
 
 ## Host contract
 
@@ -20,21 +20,41 @@ The shader rejects negative square roots, zero or subnormal divisors,
 potential scalar overflow and trig arguments outside ±π. It records failure
 per invocation even if a later Boolean would hide the invalid operand.
 Binding 1 stores f32 bits as u32 so a rejected sample can be written as
-0x7fc00000 without computing with NaNs. Reject non-finite outputs and retry
-on CPU. Domain checks apply to rounded f32 inputs only.
- Translation follows rotation. The entire graph is checked, including unused nodes. External geometry and nonzero parameters that do not round to a normal f32 return Unsupported. Graphs larger than 256 nodes or with a subtree exceeding 2,048 expanded visits return Limit.
+0x7fc00000 without computing with NaNs. Reject non-finite outputs. Domain checks apply to rounded f32 inputs only.
+Translation follows rotation. The entire graph is checked, including unused nodes. External geometry and nonzero parameters that do not round to a normal f32 return Unsupported. Graphs larger than 256 nodes or with a subtree exceeding 2,048 expanded visits return Limit.
 
-Use finite inputs close to the local origin, within f32 arithmetic range. Large translations can erase small features. For example, 100000001 mm rounds to 100000000 mm. Scaling before computing a length protects against overflow and underflow from squaring alone. The coordinate differences, transformed positions and results must still be representable. A CSG sample need not be a Euclidean distance. Route unavailable devices, rejected shaders, external geometry and numerically ambiguous samples to a suitable CPU evaluator. Never base geometry certification on shader samples.
+Use finite inputs close to the local origin, within f32 arithmetic range. Large translations can erase small features. For example, 100000001 mm rounds to 100000000 mm. Scaling before computing a length protects against overflow and underflow from squaring alone. The coordinate differences, transformed positions and results must still be representable. A CSG sample need not be a Euclidean distance. Report unavailable devices, rejected shaders and unsupported geometry as failures. Keep ambiguous signs undecided. Never base geometry certification on shader samples.
+
+## Work and cancellation
+
+Rust hosts can use `scx_field_gpu::compile_with_work(&graph)` to obtain
+`(wgsl, work)`. Call `work.admit(point_count, &mut budget, &stop)` once
+before allocating job buffers. Each reachable node costs one unit per
+point per coordinate frame. A shared subexpression in one frame counts
+once, even when WGSL inlines it multiple times. Padding lanes cost zero.
+This logical count matches the CPU tape. It does not predict runtime or
+provide a numerical error bound.
+
+Admission checks cancellation first. If there is insufficient work left,
+charge through the first point that exceeds the limit and fail before any
+dispatch. A job that passes admission retains the full charge on later
+failure or cancellation. Poll the stop flag around bounded dispatches and
+discard the whole result if cancelled. No shader atomics are required.
 
 ## Optional host
 
 `examples/host.py` uses wgpu-py without pulling graphics dependencies into Rust.
-Construct `Preview(device, shader)` once, then call `sample` with packed
-`array("f")` records. It splits oversized batches, preserves order and skips
-empty jobs. Catch `Unsupported`, `wgpu.GPUError` and device acquisition errors
-to route failed jobs to a CPU evaluator. An unsupported graph must fall back
-before constructing the pipeline. Finite f32 results can still suffer severe
-cancellation. Recheck uncertain signs on CPU with an appropriate error model.
+Construct `Preview(device, shader)` once with unmodified output from the
+trusted SCX compiler. The first WGSL comment carries the logical work per
+point. The host cannot verify the cost of arbitrary shader source.
+Pass the same mutable `Budget(limit)` to successive
+`preview.sample(packed, budget=budget, cancelled=callback)` calls. Packed
+input is an `array("f")` of xyzw records. The host preserves order and
+skips empty jobs. Omitting the budget disables accounting. The low-level
+`batch` API is for timing individual device operations without admission.
+
+`Exhausted`, `CancelledError`, `Unsupported` and device errors propagate to
+the caller. Finite f32 results can still suffer severe cancellation.
 
 ## Reproduction
 
@@ -45,6 +65,7 @@ Use the same environment for all commands.
 
 ```sh
 set -o pipefail
+python3 -B crates/scx-field-gpu/examples/test_host.py
 cargo run -q -p scx-field-gpu --example preview |
   python3 -B crates/scx-field-gpu/examples/check.py
 cargo run -q -p scx-field-gpu --example preview -- --bench |

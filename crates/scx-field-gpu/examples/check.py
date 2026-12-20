@@ -10,7 +10,7 @@ from time import perf_counter
 import wgpu
 from wgpu.utils import get_default_device
 
-from host import Preview, Unsupported
+from host import Budget, Preview, Unsupported
 
 
 def expected(x, y, z):
@@ -40,7 +40,10 @@ def measure(preview, packed, reference, tolerance):
     capacity = preview.capacity
     if n == 1025:
         preview.capacity = min(capacity, 513)
-    checked = preview.sample(packed)
+    budget = Budget(n * preview.work_per_point)
+    checked = preview.sample(packed, budget=budget)
+    if budget.used != budget.limit:
+        raise RuntimeError("incorrect charge for split preview")
     preview.capacity = capacity
     batch = preview.batch(n)
     queue = preview.device.queue
@@ -150,4 +153,4 @@ if __name__ == "__main__":
     try:
         main()
     except (Unsupported, wgpu.GPUError, RuntimeError) as error:
-        raise SystemExit(f"Preview check failed; use CPU evaluation. {error}") from error
+        raise SystemExit(f"Preview check failed. {error}") from error

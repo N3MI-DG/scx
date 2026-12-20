@@ -2,18 +2,50 @@
 from array import array
 from concurrent.futures import CancelledError
 from math import isfinite
+from re import fullmatch
 
 import wgpu
 
 
 class Unsupported(Exception):
-    """Route this workload to the CPU evaluator."""
+    """The selected f32 preview backend cannot evaluate this job."""
+
+
+class Exhausted(Exception):
+    """The next point would exceed the caller's work limit."""
+
+
+_U64_MAX = (1 << 64) - 1
+
+
+class Budget:
+    """A mutable scx-num style work counter shared by successive jobs."""
+
+    def __init__(self, limit):
+        if type(limit) is not int or not 0 <= limit <= _U64_MAX:
+            raise ValueError("expected a u64 work limit")
+        self.limit = limit
+        self.used = 0
+
+    def _admit(self, count, units):
+        if not count:
+            return
+        # Record through the first refused point, independent of chunk size.
+        if self.limit != _U64_MAX:
+            count = min(count, max(0, self.limit - self.used) // units + 1)
+        self.used = min(_U64_MAX, self.used + count * units)
+        if self.used > self.limit:
+            raise Exhausted(f"work limit of {self.limit} units exceeded")
 
 
 class Preview:
     """Compile once and reuse across batches. Results are always estimates."""
 
     def __init__(self, device, shader):
+        header = fullmatch(r"// scx-work-per-point: ([1-9][0-9]{0,3})", shader.partition("\n")[0])
+        if not header or int(header[1]) > 2048:
+            raise Unsupported("expected WGSL with SCX work metadata")
+        self.work_per_point = int(header[1])
         self.device = device
         limits = device.limits
         if (limits["max-compute-workgroup-size-x"] < 64
@@ -30,7 +62,7 @@ class Preview:
             compute={"module": device.create_shader_module(code=shader),
                      "entry_point": "main"})
 
-    def sample(self, packed, *, cancelled=None):
+    def sample(self, packed, *, budget=None, cancelled=None):
         """Take array('f') xyzw records. Split oversized jobs in input order."""
         if packed.typecode != "f" or packed.itemsize != 4 or len(packed) % 4:
             raise ValueError("expected four f32 values per point")
@@ -40,8 +72,10 @@ class Preview:
                 raise CancelledError()
 
         poll()
+        if budget is not None:
+            budget._admit(len(packed) // 4, self.work_per_point)
         result = array("f")
-        stride = (min(self.capacity, 65536) if cancelled is not None else self.capacity) * 4
+        stride = min(self.capacity, 65536) * 4
         for start in range(0, len(packed), stride):
             poll()
             batch = self.batch(min(len(packed) - start, stride) // 4)
@@ -49,12 +83,14 @@ class Preview:
             if any(not isfinite(x) or 0 < abs(x) < 2**-126 for x in chunk):
                 raise Unsupported("non-finite or subnormal input")
             batch.upload(chunk)
+            poll()
             batch.dispatch()
             raw = batch.read()
             poll()
             if not all(map(isfinite, raw)):
                 raise Unsupported("non-finite preview result")
             result.extend(raw)
+        poll()
         return result
 
     def batch(self, count):

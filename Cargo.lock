@@ -471,6 +471,7 @@ name = "scx-field-gpu"
 version = "0.1.0"
 dependencies = [
  "scx-field",
+ "scx-field-eval",
 ]
 
 [[package]]
