@@ -1,3 +1,4 @@
+// Written for solidcorex.
 //! WGSL point sampling for preview. Results are estimates, never certificates.
 //! Host applications own device selection, dispatch and fallback. See README.md.
 #![forbid(unsafe_code)]
@@ -37,7 +38,16 @@ pub fn compile(graph: &Graph) -> Result<String, Error> {
         return Err(Error::Limit);
     }
     graph.validate()?;
-    let mut out = String::new();
+    // Squaring normal f32 values directly can underflow or overflow.
+    let mut out = String::from(
+        "fn scaled_length(v: vec3<f32>) -> f32 {
+    let a = abs(v);
+    let scale = max(a.x, max(a.y, a.z));
+    if (scale == 0.0) { return 0.0; }
+    return scale * length(v / scale);
+}
+",
+    );
     let mut costs = Vec::<usize>::new();
     for (id, node) in graph.nodes.iter().enumerate() {
         let read = |key: &u32| costs.get(*key as usize).copied().ok_or(Error::Invalid);
@@ -45,7 +55,7 @@ pub fn compile(graph: &Graph) -> Result<String, Error> {
             Node::Sphere { center, radius } => (
                 1,
                 format!(
-                    "return length(p - {}) - {};",
+                    "return scaled_length(p - {}) - {};",
                     vec3(*center)?,
                     scalar(*radius)?
                 ),
@@ -54,7 +64,7 @@ pub fn compile(graph: &Graph) -> Result<String, Error> {
                 1,
                 format!(
                     "let q = abs(p - {}) - {};
-    return length(max(q, vec3<f32>(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);",
+    return scaled_length(max(q, vec3<f32>(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);",
                     vec3(*center)?,
                     vec3(*half)?
                 ),
@@ -139,6 +149,18 @@ mod tests {
         assert!(s.contains("max(field_0(p), -field_1(p))"));
         assert!(s.contains("arrayLength(&points)"));
         assert!(s.contains("arrayLength(&samples)"));
+        Ok(())
+    }
+    #[test]
+    fn extreme_normal_radii_use_scaled_norms() -> Result<(), Error> {
+        for radius in [1e-30, 1e25] {
+            let shader = compile(&Graph {
+                nodes: vec![sphere(radius)],
+                root: 0,
+            })?;
+            assert!(shader.contains("return scaled_length(p -"));
+            assert!(shader.contains("length(v / scale)"));
+        }
         Ok(())
     }
     #[test]

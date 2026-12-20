@@ -15,16 +15,74 @@ Bind exactly N records in each buffer. Skip empty jobs. Dispatch `main` with `ce
 
 The supported subset consists of spheres, boxes, rigid transforms and CSG union, intersection and difference. Translation follows rotation. The entire graph is checked, including unused nodes. External geometry and nonzero parameters that do not round to a normal f32 return Unsupported. Graphs larger than 256 nodes or with a subtree exceeding 2,048 expanded visits return Limit.
 
-Use finite inputs close to the local origin, within f32 arithmetic range. Large translations can erase small features. A CSG sample need not be a Euclidean distance. Route unavailable devices, rejected shaders, external geometry and numerically ambiguous samples to a suitable CPU evaluator. Never base geometry certification on shader samples.
+Use finite inputs close to the local origin, within f32 arithmetic range. Large translations can erase small features. For example, 100000001 mm rounds to 100000000 mm. Scaling before computing a length protects against overflow and underflow from squaring alone. The coordinate differences, transformed positions and results must still be representable. A CSG sample need not be a Euclidean distance. Route unavailable devices, rejected shaders, external geometry and numerically ambiguous samples to a suitable CPU evaluator. Never base geometry certification on shader samples.
+
+## Optional host
+
+`examples/host.py` uses wgpu-py without pulling graphics dependencies into Rust.
+Construct `Preview(device, shader)` once, then call `sample` with packed
+`array("f")` records. It splits oversized batches, preserves order and skips
+empty jobs. Catch `Unsupported`, `wgpu.GPUError` and device acquisition errors
+to route failed jobs to a CPU evaluator. An unsupported graph must fall back
+before constructing the pipeline. Finite f32 results can still suffer severe
+cancellation. Recheck uncertain signs on CPU with an appropriate error model.
 
 ## Reproduction
 
-From the SCX workspace root, run `cargo test -p scx-field-gpu` without any graphics hardware. For an optional adapter check in a Python environment with wgpu 0.33.0 installed, run
+From the workspace root, test code generation without a device with
+`cargo test -p scx-field-gpu` and check layering with `cargo xtask layers`.
+For device tests install `wgpu==0.33.0` in a Python 3.12 virtual environment.
+Use the same environment for all commands.
 
 ```sh
-cargo run -q -p scx-field-gpu --example preview | python3 crates/scx-field-gpu/examples/check.py
+set -o pipefail
+cargo run -q -p scx-field-gpu --example preview |
+  python3 -B crates/scx-field-gpu/examples/check.py
+cargo run -q -p scx-field-gpu --example preview -- --bench |
+  python3 -B crates/scx-field-gpu/examples/check.py --bench
+cargo run -q -p scx-field-gpu --example preview -- --range |
+  python3 -B crates/scx-field-gpu/examples/check.py --range
+cargo run --release -p scx-field-eval --example bench
 ```
 
-The harness checks a rotated box joined to a sphere, minus a spherical void, intersected with an outer sphere. It compares output against an independent world-space reference, including the error from packing positions as f32. Its 0.000002 mm ambiguity band is specific to this small test. The script reports whole-call time including pipeline creation, transfer and readback. The first run can include driver startup. Verify the printed adapter before interpreting timings.
+Append `--hardware` to any Python command to reject a software or unknown
+adapter. A skipped hardware comparison does not establish a GPU crossover.
 
-Software verification on Mesa llvmpipe OpenGL used 32,769 points with maximum observed deviation 0.000000563 mm. This leaves hardware throughput and CPU/GPU crossover unmeasured.
+The first fixture covers every node type in the supported subset, including a
+rotated box, boundary points and nearby samples that round onto the boundary.
+The 1,025-point case also verifies forced splitting. The second fixture uses
+the CPU benchmark's box minus sphere and identical grid. Both compare f32
+samples against independent binary64 world-space formulas including input
+packing error. The ambiguity bands of 2e-6 and 1e-5 mm respectively are
+empirical regression thresholds for these fixtures only. The range check uses
+a sphere of radius 1e-30 and samples at 0, 2e-30 and 1e25 mm.
+
+Times are host wall-clock medians of eleven warm runs. Total measures a
+single upload, dispatch, synchronization and readback with prepacked inputs
+and reusable device buffers. It excludes adapter setup, shader compilation,
+packing and validation. Isolated phases include separate synchronization,
+so adding them does not predict total time. Readback includes staging.
+Compare total microseconds multiplied by 1,000 and divided by point count
+against Rust ns/point. The Rust batch path also allocates its output.
+
+## Software run
+
+Only Mesa 25.0.7 llvmpipe (LLVM 19.1.7, OpenGL, CPU) was exposed on this
+Xeon Platinum 8573C VM. The rotated fixture's 32,769 points had maximum
+error 7.216e-7 mm, six ambiguous signs and no sign errors outside the band.
+The extreme norm check passed.
+
+Box minus sphere, wgpu-py 0.33.0, times in microseconds per job.
+
+| Points | Upload | Dispatch | Read | Total | Max error mm | Ambiguous |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1625.3 | 351.8 | 345.1 | 470.3 | 8.499e-7 | 0 |
+| 256 | 152.2 | 273.1 | 296.8 | 578.8 | 2.131e-6 | 0 |
+| 65,536 | 4178.4 | 1018.5 | 466.3 | 6164.7 | 2.288e-6 | 3,220 |
+
+At 256 points the software path took 2,261 ns/point compared with 400.6
+scalar and 44.6 vectorized batch ns/point in the
+[CPU run](../scx-field-eval/README.md). At 65,536 those figures were 94.1,
+382.1 and 139.4 respectively. These were separate runs during competing
+builds on a shared VM. This reversal warrants a controlled rerun. No
+physical GPU timing, bus transfer cost or hardware crossover was measured.
