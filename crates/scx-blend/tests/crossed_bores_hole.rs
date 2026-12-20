@@ -98,7 +98,7 @@ fn crossed_bores() -> Brep {
                 rs.sort_by(f64::total_cmp);
                 rs == [RB, RA]
             })
-            .map(|e| e.id())
+            .map(scx_brep::Edge::id)
             .collect();
         assert_eq!(edges.len(), 2, "one meeting curve at each of B's ends");
         let asks = [BlendAsk {
@@ -157,22 +157,19 @@ fn a_point_in_bore_b_is_on_no_face_of_bore_a() {
                 f.contains_uv(inv.foot().at).unwrap()
             })
             .collect();
-        match truth {
-            UvSide::Outside => {
-                holed += 1;
-                assert!(
-                    sides.iter().all(|&s| s == UvSide::Outside),
-                    "{p:?} in bore B: {sides:?}"
-                );
-            }
-            _ => {
-                held += 1;
-                assert_eq!(
-                    sides.iter().filter(|&&s| s == UvSide::Inside).count(),
-                    1,
-                    "{p:?} on A's wall: {sides:?}"
-                );
-            }
+        if truth == UvSide::Outside {
+            holed += 1;
+            assert!(
+                sides.iter().all(|&s| s == UvSide::Outside),
+                "{p:?} in bore B: {sides:?}"
+            );
+        } else {
+            held += 1;
+            assert_eq!(
+                sides.iter().filter(|&&s| s == UvSide::Inside).count(),
+                1,
+                "{p:?} on A's wall: {sides:?}"
+            );
         }
     }
     assert!(holed > 50 && held > 500, "{holed} in B, {held} on the wall");
