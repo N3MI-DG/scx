@@ -173,3 +173,16 @@ point clear_chamfer_0_5
   param walls back
   pin {"area":4948.203443405527,"edges":23,"faces":11,"outcome":"valid","rank":4,"vertices":15,"volume":15603.243027790388}
   expect match
+
+point chamfer_1
+  note The rim touching the wall, chamfered 1 (closed form 15592.314392).
+  mode sample
+  param a 5.0
+  param blend chamfer
+  param gap 0.0
+  param nurbs off
+  param s 1.0
+  param side_gap 0.0
+  param walls back
+  pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":5,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
+  expect ahead

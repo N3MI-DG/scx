@@ -81,6 +81,7 @@ sweep("corner", #{ walls: ["back+side", "back+sides"], gap: [0.0, 0.5], s: [1.0,
 // the viewer (`scx-lab record`).
 gate(#{ gap: 0.0, s: 2.0, blend: "none" });
 gate(#{});
+gate(#{ gap: 0.0, s: 1.0 });
 gate(#{ gap: 0.0, s: 2.0 });
 gate(#{ gap: 0.0, s: 2.0, blend: "round" });
 gate(#{ gap: 0.0, s: 4.0 });

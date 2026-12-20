@@ -97,6 +97,26 @@ fn the_picked_cases_default_points() {
     );
 }
 
+/// PF5460: the post's seam ending on the cut's curved edge once split that edge's round in
+/// two. At every seam the curve's round is one face (the one procedural face; the straight
+/// edge across the top is rounded by a cylinder), the body has 6 faces, and its volume is
+/// the same.
+#[test]
+fn the_post_cut_round_is_one_face_at_every_seam() {
+    let mut first = None;
+    for k in 0..8_i32 {
+        let seam = 45.0 * f64::from(k);
+        let m = sample("post_cross_cut_seam", &[("seam", Value::Num(seam))]);
+        assert!(m.not_made.is_none() && m.unmet.is_empty(), "{seam}: {m:?}");
+        assert_eq!(m.counts.map(|c| c[0]), Some(6), "{seam}: {m:?}");
+        assert_eq!(m.surfaces.get("procedural"), Some(&1), "{seam}: {m:?}");
+        assert_eq!(m.surfaces.get("cylinder"), Some(&3), "{seam}: {m:?}");
+        let v = m.volume.map_or(f64::NAN, |v| v.0);
+        let v0 = *first.get_or_insert(v);
+        assert!((v - v0).abs() <= 1e-9 * v0, "{seam}: {v} against {v0}");
+    }
+}
+
 /// Gauss-Legendre nodes and weights on [-1, 1] (Newton on the Legendre polynomial).
 fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
     let nf = n as f64;
@@ -203,6 +223,7 @@ fn hole_tangent_wall_meets_the_closed_form() {
     let n = |x: f64| Value::Num(x);
     // (walls, gap, side_gap, s, round, faces)
     let cases = [
+        ("back", 0.0, 0.0, 1.0, false, 11),
         ("back", 0.0, 0.0, 2.0, false, 11),
         ("back", 0.0, 0.0, 2.0, true, 11),
         ("back", 0.0, 0.0, 4.0, false, 11),
