@@ -8,10 +8,44 @@ Pass the validated finished body from the modeller or STEP reader to `native::Br
 
 - `body()` retains the original B-rep topology. `closest()` reports a boundary witness and its entity. An inexact witness gives an upper estimate only. Multiple points can minimize distance, so a selected witness does not guarantee a unique gradient.
 - `signed_distance()` requires a global numerical minimum and an unambiguous region. A point in the coincidence band with nonzero distance returns `Unknown`. For a capped cylinder, a surface foot beyond the wall's full axial extent excludes any interior wall minimum. The already searched trim edges suffice there. Other unresolved curved faces still return `Unknown`.
-- `distance_range()` uses the accuracy-expanded B-rep box independently of point queries. Each supporting halfspace bounds signed distance below. The farthest box separation bounds it above. Directed interval arithmetic permits exterior pruning even if inversion fails. Bounds can straddle zero throughout a cavity or the interior. No numerical closest point is used as a certificate.
+- Axis-aligned blocks and capped cylinders with verified support and topology use resolution-padded analytic ranges. Other bodies use the accuracy-expanded B-rep box independently of point queries. Each supporting halfspace bounds signed distance below. The farthest box separation bounds it above. Directed interval arithmetic permits exterior pruning even if inversion fails. Bounds can straddle zero throughout a cavity or the interior. No numerical closest point is used as a certificate.
 
 Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
 
 ## Checks
 
 Run `cargo test -p scx-hybrid` and `cargo xtask layers`. The native cylinder tests check rotated placement, revision replacement, clearance, upper estimates, cancellation and box enclosures. The inscribed-prism test compares a native cylinder with a 16-sided approximation at a facet midpoint and propagates the sagitta. It covers that measurement only.
+
+## Composing solids in Rust
+
+Use `Solid::from_graph` for a formula or primitive and
+`Registry::insert_brep` for native geometry. For example, with a validated
+`BrepSolid` in mm and an authored stock graph in the same frame,
+
+```rust
+let motor = registry.insert_brep(26, 1, imported)?;
+let saddle = Solid::from_graph(stock)?.difference(motor.offset(0.25)?)?;
+let bytes = saddle.graph().to_bytes()?;
+let restored = Solid::reopen(&bytes)?;
+let field = restored.bind(&registry)?;
+let sample = field.sample([0., -2.7, -6.])?;
+```
+
+Import the scx_field::Field trait for sample, gradient, bounds and batch.
+Bind checks the revisions in the graph. Save the source assets and the
+registry's binding metadata independently of the graph bytes. A bound
+plan borrows the registry. Drop it before revising a source. The original
+topology remains accessible via registry.brep. Union, intersection and
+difference compose signed fields and create no new faces or trim curves.
+Use ray::Ray::isolate for conservative crossing candidates on a finite
+segment. Unresolved candidates cannot establish visibility or clearance.
+
+For the [wing sweep](../scx-field-eval/README.md), generate an optional
+display mesh from the winning graph in a padded domain. Use fresh paths.
+
+```sh
+cargo run -p scx-field-eval --example wing -- /tmp/wing.scxf
+cargo run -p scx-hybrid --example preview_obj -- /tmp/wing.scxf /tmp/wing.obj -5.13 -85.1 -11 112.07 85.1 11 2
+```
+
+The OBJ contains derived triangles only. The graph remains authoritative.
