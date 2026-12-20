@@ -13,17 +13,24 @@
 //!   [options])` a string: the point's value, else the default;
 //! - `frame(origin, z)` and `frame(origin, z, x)`, each an array of three numbers;
 //! - `cylinder(frame, radius, height)`, `sphere(frame, radius)` (poles on the frame's z, seam
-//!   through its x), `box(frame, sx, sy, sz)`;
+//!   through its x), `torus(frame, major, minor)` (about the frame's z, seams through its x),
+//!   `box(frame, sx, sy, sz)`;
 //! - `union(a, b)`, `subtract(a, b)`, `intersect(a, b)`, `imprint(a, b)` (`b`'s sections cut into
 //!   `a`'s faces, nothing added or removed);
 //! - `between(a, b)`: the edges between faces descended from `a` and faces descended from
-//!   `b`, chosen by origin when the blend runs, never by index;
+//!   `b`, chosen by origin when the blend runs, never by index; either side may be
+//!   `face(primitive, name)`, the faces descended from one named face of a box (`"-x"`,
+//!   `"+x"`, `"-y"`, `"+y"`, `"-z"`, `"+z"`: its outward normal in the box's frame) or a
+//!   cylinder (`"-z"`, `"+z"`, `"side"`);
 //! - `in_plane(a, point, normal)`: the edges of the plane faces descended from `a` that lie
 //!   in the plane through `point` square to `normal` (PF5895: a box's top edges);
 //! - `meeting(a, point_a, normal_a, point_b, normal_b)`: the edges between a plane face of
 //!   `a`'s descendants in plane `a` and one in plane `b` (PF5990: one wall's top edge);
 //! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`,
-//!   `in_plane` or `meeting`;
+//!   `in_plane` or `meeting`, or an array of them (one blend of all their edges), and an optional
+//!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
+//!   larger than a face beside its edge does at that face's far edge; each kernel's default,
+//!   `keep_edges` on both, when not given);
 //! - `expect(shape, #{check: "clean", faces, edges, vertices})`, `show(shape)`;
 //! - `sweep(name, #{param: [values]})`, `steps(lo, hi, n)`, `gate(#{param: value})`;
 //! - `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sqrt`, `hypot`, `sin_deg`,
@@ -44,7 +51,8 @@ use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position
 use scx_num::fmath;
 
 use crate::case::{
-    BlendKind, Case, Edges, Expect, NURBS, Node, Op, Param, Place, Point, Range, Sweep, Value,
+    BlendKind, Case, Edges, Expect, FaceName, NURBS, Node, Op, Overflow, Param, Pick, Place, Point,
+    Range, Sweep, Value,
 };
 
 /// The most operations one script run may take.
@@ -251,6 +259,83 @@ fn point_of(m: &Map) -> Fallible<Point> {
         .collect()
 }
 
+/// The joints a blend's second argument gives: one `between(..)` or `in_plane(..)`, or a non-empty array of them.
+fn joints_of(name: &str, d: &Dynamic) -> Fallible<Vec<Edges>> {
+    if let Some(j) = d.clone().try_cast::<Joint>() {
+        return Ok(vec![j.0]);
+    }
+    let Some(a) = d.read_lock::<Array>() else {
+        return fail(format!(
+            "{name}: the edges are between(..), in_plane(..) or an array of them, not {}",
+            d.type_name()
+        ));
+    };
+    if a.is_empty() {
+        return fail(format!("{name}: an empty array of joints"));
+    }
+    a.iter()
+        .map(|x| {
+            x.clone().try_cast::<Joint>().map(|j| j.0).ok_or_else(|| {
+                format!(
+                    "{name}: the array holds {}, not between(..) or in_plane(..)",
+                    x.type_name()
+                )
+                .into()
+            })
+        })
+        .collect()
+}
+
+/// The overflow law a blend's options map asks for, if any.
+fn overflow_of(name: &str, m: &Map) -> Fallible<Option<Overflow>> {
+    let mut out = None;
+    for (k, v) in m {
+        match k.as_str() {
+            "overflow" => {
+                let law = v.to_string();
+                out = Some(Overflow::named(&law).ok_or_else(|| {
+                    format!("{name} overflow: {law} is not \"keep_edges\" or \"roll_past\"")
+                })?);
+            }
+            other => return fail(format!("{name} options: no key {other}")),
+        }
+    }
+    Ok(out)
+}
+
+/// Declares a blend node: `round` or `chamfer` of `body` over the joints given, with the
+/// options map's overflow law if one is given.
+fn blend(
+    state: &Rc<Mutex<State>>,
+    name: &str,
+    kind: BlendKind,
+    body: Shape,
+    joints: &Dynamic,
+    size: &Dynamic,
+    opts: Option<&Map>,
+) -> Fallible<Shape> {
+    let joints = joints_of(name, joints)?;
+    let overflow = match opts {
+        Some(m) => overflow_of(name, m)?,
+        None => None,
+    };
+    let size = finite(num(size, "blend size")?, "blend size")?;
+    let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let body = st.known(body)?;
+    for j in &joints {
+        for n in j.shapes() {
+            st.known(Shape(n))?;
+        }
+    }
+    Ok(st.push(Node::Blend {
+        body,
+        from: joints,
+        kind,
+        size,
+        overflow,
+    }))
+}
+
 #[allow(clippy::too_many_lines)]
 fn engine(state: &Rc<Mutex<State>>) -> Engine {
     let mut e = Engine::new_raw();
@@ -273,6 +358,7 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
     e.on_debug(|_, _, _| {});
     e.register_type_with_name::<Shape>("Shape")
         .register_type_with_name::<Joint>("Joint")
+        .register_type_with_name::<Pick>("Face")
         .register_type_with_name::<Place>("Frame");
     crate::taper::register(&mut e);
 
@@ -402,6 +488,18 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
     );
     let s = Rc::clone(state);
     e.register_fn(
+        "torus",
+        move |at: Place, major: Dynamic, minor: Dynamic| -> Fallible<Shape> {
+            let node = Node::Torus {
+                at,
+                major: finite(num(&major, "major radius")?, "major radius")?,
+                minor: finite(num(&minor, "minor radius")?, "minor radius")?,
+            };
+            Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
         "box",
         move |at: Place, x: Dynamic, y: Dynamic, z: Dynamic| -> Fallible<Shape> {
             let size = [
@@ -444,9 +542,39 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(st.push(Node::Boolean { op, a, b }))
         });
     }
+    let s = Rc::clone(state);
+    e.register_fn(
+        "face",
+        move |shape: Shape, name: ImmutableString| -> Fallible<Pick> {
+            let st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let node = st.known(shape)?;
+            let names = st.case.face_names(node);
+            match FaceName::named(&name) {
+                Some(f) if names.contains(&f) => Ok(Pick::Face(node, f)),
+                _ if names.is_empty() => fail(format!(
+                    "face: shape {node} is not a box or a cylinder (no named faces)"
+                )),
+                _ => fail(format!(
+                    "face: shape {node} has no face {name:?} (it has {})",
+                    names
+                        .iter()
+                        .map(|f| f.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+            }
+        },
+    );
     e.register_fn("between", |a: Shape, b: Shape| {
-        Joint(Edges::Between(a.0, b.0))
-    });
+        Joint(Edges::Between(Pick::Shape(a.0), Pick::Shape(b.0)))
+    })
+    .register_fn("between", |a: Pick, b: Shape| {
+        Joint(Edges::Between(a, Pick::Shape(b.0)))
+    })
+    .register_fn("between", |a: Shape, b: Pick| {
+        Joint(Edges::Between(Pick::Shape(a.0), b))
+    })
+    .register_fn("between", |a: Pick, b: Pick| Joint(Edges::Between(a, b)));
     e.register_fn(
         "in_plane",
         |of: Shape, point: Array, normal: Array| -> Fallible<Joint> {
@@ -482,20 +610,15 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         let s = Rc::clone(state);
         e.register_fn(
             name,
-            move |body: Shape, joint: Joint, size: Dynamic| -> Fallible<Shape> {
-                let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
-                let body = st.known(body)?;
-                for n in joint.0.shapes() {
-                    st.known(Shape(n))?;
-                }
-                let from = joint.0;
-                let size = finite(num(&size, "blend size")?, "blend size")?;
-                Ok(st.push(Node::Blend {
-                    body,
-                    from,
-                    kind,
-                    size,
-                }))
+            move |body: Shape, edges: Dynamic, size: Dynamic| -> Fallible<Shape> {
+                blend(&s, name, kind, body, &edges, &size, None)
+            },
+        );
+        let s = Rc::clone(state);
+        e.register_fn(
+            name,
+            move |body: Shape, edges: Dynamic, size: Dynamic, opts: Map| -> Fallible<Shape> {
+                blend(&s, name, kind, body, &edges, &size, Some(&opts))
             },
         );
     }

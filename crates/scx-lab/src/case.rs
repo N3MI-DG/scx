@@ -102,6 +102,148 @@ pub enum BlendKind {
     Chamfer,
 }
 
+/// A primitive's face, named by its outward normal in the primitive's frame (a box's six,
+/// a cylinder's two caps), or a cylinder's round wall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FaceName {
+    /// The face whose outward normal is the frame's `-x`.
+    MinusX,
+    /// `+x`.
+    PlusX,
+    /// `-y`.
+    MinusY,
+    /// `+y`.
+    PlusY,
+    /// `-z` (a box's or a cylinder's bottom).
+    MinusZ,
+    /// `+z` (a box's or a cylinder's top).
+    PlusZ,
+    /// A cylinder's round wall.
+    Side,
+}
+
+impl FaceName {
+    /// Every name, in order.
+    pub const ALL: [Self; 7] = [
+        Self::MinusX,
+        Self::PlusX,
+        Self::MinusY,
+        Self::PlusY,
+        Self::MinusZ,
+        Self::PlusZ,
+        Self::Side,
+    ];
+
+    /// The name a script writes.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MinusX => "-x",
+            Self::PlusX => "+x",
+            Self::MinusY => "-y",
+            Self::PlusY => "+y",
+            Self::MinusZ => "-z",
+            Self::PlusZ => "+z",
+            Self::Side => "side",
+        }
+    }
+
+    /// The face a script names.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// The face of a primitive whose outward normal is `n`, given in the primitive's frame: a
+    /// coordinate axis within `1e-9`, else `None`.
+    #[must_use]
+    pub fn of_normal(n: [f64; 3]) -> Option<Self> {
+        const TOL: f64 = 1e-9;
+        let axis = |i: usize| {
+            n.iter().enumerate().all(|(j, c)| {
+                if j == i {
+                    (c.abs() - 1.0).abs() <= TOL
+                } else {
+                    c.abs() <= TOL
+                }
+            })
+        };
+        let pick = |i: usize, minus: Self, plus: Self| {
+            axis(i).then(|| {
+                if n.get(i).is_some_and(|c| *c < 0.0) {
+                    minus
+                } else {
+                    plus
+                }
+            })
+        };
+        pick(0, Self::MinusX, Self::PlusX)
+            .or_else(|| pick(1, Self::MinusY, Self::PlusY))
+            .or_else(|| pick(2, Self::MinusZ, Self::PlusZ))
+    }
+}
+
+/// Where a face comes from: a primitive (its node) and which of its faces, where the
+/// primitive names its faces (a box, a cylinder); a sphere's or a torus's one face has no name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Origin {
+    /// The primitive's node.
+    pub node: usize,
+    /// Which of its faces.
+    pub face: Option<FaceName>,
+}
+
+/// One side of an [`Edges::Between`]: every face descended from a shape's primitives, or the faces
+/// descended from one named face of a primitive (`face(shape, "-x")`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    /// The faces descended from any primitive of this shape.
+    Shape(usize),
+    /// The faces descended from this face of the primitive at this node.
+    Face(usize, FaceName),
+}
+
+impl Pick {
+    /// The shape it names.
+    #[must_use]
+    pub const fn node(self) -> usize {
+        match self {
+            Self::Shape(n) | Self::Face(n, _) => n,
+        }
+    }
+}
+
+/// What a round larger than a face beside its edge does at that face's far edge
+/// (`#{ overflow: "keep_edges" | "roll_past" }`): scx's `scx_blend::EdgeOverflow`, the pin's
+/// `solidcore_ops::blend::EdgeOverflow`, the same two laws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overflow {
+    /// The ball stays tangent to the other face and passes through the far edge, which stays.
+    KeepEdges,
+    /// The round rolls on past the far edge on the face continued and is trimmed at its
+    /// crease with the face beyond, swallowing the edge.
+    RollPast,
+}
+
+impl Overflow {
+    /// The name a script writes.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::KeepEdges => "keep_edges",
+            Self::RollPast => "roll_past",
+        }
+    }
+
+    /// The law a script names.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::KeepEdges, Self::RollPast]
+            .into_iter()
+            .find(|o| o.name() == name)
+    }
+}
+
 /// One shape of the recipe. Operands are earlier nodes, by index.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
@@ -122,6 +264,16 @@ pub enum Node {
         /// Its radius.
         radius: f64,
     },
+    /// A ring torus about the place's z axis: its tube of radius `minor` circles the axis at
+    /// `major` in the place's `z = 0` plane.
+    Torus {
+        /// Its placement.
+        at: Place,
+        /// The radius of the tube's centre circle.
+        major: f64,
+        /// The tube's radius.
+        minor: f64,
+    },
     /// The box `[0, size]` in the place's coordinates.
     Block {
         /// Its placement.
@@ -138,16 +290,18 @@ pub enum Node {
         /// The tool.
         b: usize,
     },
-    /// A blend of `body`'s edges chosen by origin ([`Edges`]).
+    /// One blend of `body`'s edges chosen by origin: those each selection picks ([`Edges`]).
     Blend {
         /// The body blended.
         body: usize,
-        /// Which of its edges are blended.
-        from: Edges,
+        /// Which of its edges are blended: one selection or more.
+        from: Vec<Edges>,
         /// Round or chamfer.
         kind: BlendKind,
         /// The radius or chamfer distance.
         size: f64,
+        /// The overflow law asked, else each kernel's default (both keep the edges).
+        overflow: Option<Overflow>,
     },
     /// A tapered extrusion of a profile ([`crate::taper`]).
     Tapered(crate::taper::Tapered),
@@ -156,9 +310,9 @@ pub enum Node {
 /// Which edges of its body a blend takes, chosen by the faces they bound.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Edges {
-    /// `between(a, b)`: those between a face descended from a primitive of `a` and a face
-    /// descended from a primitive of `b`.
-    Between(usize, usize),
+    /// `between(a, b)`: those between a face side `a` picks and a face side `b` picks
+    /// ([`Pick`]: a shape's primitives' faces, or one named face of a primitive).
+    Between(Pick, Pick),
     /// `in_plane(of, point, normal)` (PF5895): every edge of a planar face descended from a
     /// primitive of `of` that lies in the plane through `point` square to `normal` (either
     /// side): a box's top face's edges, say. Only plane faces are matched; a face whose plane
@@ -188,7 +342,7 @@ impl Edges {
     #[must_use]
     pub fn shapes(&self) -> Vec<usize> {
         match *self {
-            Self::Between(a, b) => vec![a, b],
+            Self::Between(a, b) => vec![a.node(), b.node()],
             Self::InPlane { of, .. } | Self::Meeting { of, .. } => vec![of],
         }
     }
@@ -325,7 +479,7 @@ pub struct Case {
 }
 
 impl Case {
-    /// The primitives (cylinders, spheres and boxes) in `node`'s tree.
+    /// The primitives (cylinders, spheres, tori and boxes) in `node`'s tree.
     #[must_use]
     pub fn primitives(&self, node: usize) -> BTreeSet<usize> {
         let mut out = BTreeSet::new();
@@ -340,6 +494,7 @@ impl Case {
                 Some(
                     Node::Cylinder { .. }
                     | Node::Sphere { .. }
+                    | Node::Torus { .. }
                     | Node::Block { .. }
                     | Node::Tapered(_),
                 ) => {
@@ -351,6 +506,45 @@ impl Case {
             }
         }
         out
+    }
+
+    /// The face names the primitive at `node` gives its faces: a box's six, a cylinder's two
+    /// caps and wall; none for a sphere, a torus or a shape that is not a primitive.
+    #[must_use]
+    pub fn face_names(&self, node: usize) -> &'static [FaceName] {
+        use FaceName::{MinusX, MinusY, MinusZ, PlusX, PlusY, PlusZ, Side};
+        match self.nodes.get(node) {
+            Some(Node::Block { .. }) => &[MinusX, PlusX, MinusY, PlusY, MinusZ, PlusZ],
+            Some(Node::Cylinder { .. }) => &[MinusZ, PlusZ, Side],
+            _ => &[],
+        }
+    }
+
+    /// What a side of a joint picks: each primitive's node with the face it picks (`None`:
+    /// all its faces).
+    #[must_use]
+    pub fn picked(&self, p: Pick) -> BTreeSet<(usize, Option<FaceName>)> {
+        match p {
+            Pick::Shape(n) => self.primitives(n).into_iter().map(|m| (m, None)).collect(),
+            Pick::Face(n, f) => BTreeSet::from([(n, Some(f))]),
+        }
+    }
+
+    /// Whether a face of origin `o` is picked by `picked` (from [`Case::picked`]).
+    #[must_use]
+    pub fn picks(picked: &BTreeSet<(usize, Option<FaceName>)>, o: Origin) -> bool {
+        picked.contains(&(o.node, None)) || (o.face.is_some() && picked.contains(&(o.node, o.face)))
+    }
+
+    /// Whether the two sides `a` and `b` can pick the same face: then which side a face stands
+    /// for is not defined (`lab_between_overlaps`).
+    #[must_use]
+    pub fn overlaps(&self, a: Pick, b: Pick) -> bool {
+        let (a, b) = (self.picked(a), self.picked(b));
+        a.iter().any(|&(n, fa)| {
+            b.iter()
+                .any(|&(m, fb)| n == m && (fa.is_none() || fb.is_none() || fa == fb))
+        })
     }
 
     /// The shape a report describes: the one shown, else the last.
@@ -375,7 +569,11 @@ impl Case {
             Node::Boolean { a, b, .. } if a == b => vec![*a],
             Node::Boolean { a, b, .. } => vec![*a, *b],
             Node::Blend { body, .. } => vec![*body],
-            Node::Cylinder { .. } | Node::Sphere { .. } | Node::Block { .. } | Node::Tapered(_) => {
+            Node::Cylinder { .. }
+            | Node::Sphere { .. }
+            | Node::Torus { .. }
+            | Node::Block { .. }
+            | Node::Tapered(_) => {
                 return None;
             }
         };

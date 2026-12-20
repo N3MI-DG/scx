@@ -119,3 +119,115 @@ fn a_rounds_face_keeps_the_origins_of_the_faces_it_joins() {
     let (v, _) = built(HOLE_RIM_OVER_ROUND, &[]);
     assert!((v - 21698.958397).abs() <= 1e-6, "{v}");
 }
+
+/// E4, `torus(frame, R, r)`: a ring torus, volume 2 pi^2 R r^2 and one face.
+#[test]
+fn a_torus_has_its_closed_form_volume() {
+    let src = r#"
+        describe("t", "a torus");
+        let t = torus(frame([1.0, 2.0, 3.0], [0.0, 1.0, 1.0]), 20.0, 5.0);
+        show(t);
+    "#;
+    let (v, faces) = built(src, &[]);
+    let pi = core::f64::consts::PI;
+    let want = 2.0 * pi * pi * 20.0 * 25.0;
+    assert!((v - want).abs() <= 1e-8 * want, "{v} {want}");
+    assert_eq!(faces, 1);
+}
+
+/// A block a x b x c with `n` of its edges along y (length b) rounded r: each round takes
+/// (1 - pi/4) r^2 b away.
+fn rounded_block(edges: &str, n: f64) -> (f64, f64) {
+    let src = format!(
+        r#"
+        describe("b", "a block's edges by face name");
+        let b = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 10.0, 6.0, 4.0);
+        show(round(b, {edges}, 1.5));
+    "#
+    );
+    let (v, _) = built(&src, &[]);
+    let pi = core::f64::consts::PI;
+    (v, 10.0 * 6.0 * 4.0 - n * (1.0 - pi / 4.0) * 1.5 * 1.5 * 6.0)
+}
+
+/// E1, `face(box, name)`: the edge between a block's +x and +z faces alone, rounded.
+#[test]
+fn one_edge_picked_by_its_two_faces_names() {
+    let (v, want) = rounded_block(r#"between(face(b, "+x"), face(b, "+z"))"#, 1.0);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
+}
+
+/// E2, an array of selections: two opposite edges along y in one round.
+#[test]
+fn two_edges_in_one_blend() {
+    let (v, want) = rounded_block(
+        r#"[between(face(b, "+x"), face(b, "+z")), between(face(b, "-x"), face(b, "-z"))]"#,
+        2.0,
+    );
+    assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
+}
+
+/// A face name the primitive does not have, a sphere's face by name, an empty array and an
+/// unknown options key are the script's mistakes.
+#[test]
+fn bad_picks_and_options_are_refused() {
+    let base = r#"
+        describe("x", "refusals");
+        let b = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);
+        let s = sphere(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 0.5);
+    "#;
+    for (tail, says) in [
+        (r#"face(b, "side");"#, "no face"),
+        (r#"face(s, "+x");"#, "not a box or a cylinder"),
+        ("round(b, [], 0.1);", "empty array"),
+        (
+            r#"round(b, between(b, s), 0.1, #{ over: "x" });"#,
+            "no key over",
+        ),
+        (
+            r#"round(b, between(b, s), 0.1, #{ overflow: "x" });"#,
+            "is not",
+        ),
+    ] {
+        let e = load(&format!("{base}{tail}"), &Point::new()).err();
+        assert!(
+            e.as_ref().is_some_and(|e| e.message.contains(says)),
+            "{tail}: {e:?}"
+        );
+    }
+}
+
+/// The volume of a disc of radius `big_r` and thickness `h` whose top rim is rounded `r`
+/// past its thickness: the round's section is the arc of radius `r` centred at
+/// `(big_r - c, h - r)`, `c = r` rolling past (cut off by the bottom), `c = sqrt(r^2 - (r -
+/// h)^2)` keeping the bottom rim (the arc through `(big_r, 0)`). Integrated in closed form:
+/// with `k = big_r - c`, `u = z - (h - r)` and `s = sqrt(r^2 - u^2)`, `pi (k + s)^2`
+/// integrates to `pi (k^2 u + k (u s + r^2 asin(u / r)) + r^2 u - u^3 / 3)`.
+fn overflowed_disc(big_r: f64, h: f64, r: f64, keep: bool) -> f64 {
+    let pi = core::f64::consts::PI;
+    let c = if keep {
+        (r * r - (r - h) * (r - h)).sqrt()
+    } else {
+        r
+    };
+    let k = big_r - c;
+    let prim = |u: f64| {
+        let s = (r * r - u * u).max(0.0).sqrt();
+        pi * (k * k * u + k * (u * s + r * r * fmath::asin((u / r).clamp(-1.0, 1.0))) + r * r * u
+            - u * u * u / 3.0)
+    };
+    // u runs from the bottom (z = 0) to the top (z = h, u = r)
+    prim(r) - prim(r - h)
+}
+
+/// E3, `#{ overflow: .. }`: A, `disc_rim_overflow` with no bite (b 0): the top rim of the disc
+/// (radius 50, wall 20) rounded 22 under each law, against its closed form.
+#[test]
+fn the_overflow_laws_have_their_closed_forms() {
+    const DISC: &str = include_str!("../cases/disc_rim_overflow.rhai");
+    for (law, keep) in [("roll_past", false), ("keep_edges", true)] {
+        let (v, _) = built(DISC, &[("b", Value::Num(0.0)), ("overflow", text(law))]);
+        let want = overflowed_disc(50.0, 20.0, 22.0, keep);
+        assert!((v - want).abs() <= 1e-9 * want, "{law}: {v} {want}");
+    }
+}

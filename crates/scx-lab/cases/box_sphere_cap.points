@@ -6,6 +6,7 @@ point unblended
   mode sample
   param R 15.0
   param blend none
+  param edges arcs
   param nurbs off
   param s 1.0
   pin {"area":2301.894935702376,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":7900.721557356079}
@@ -16,6 +17,7 @@ point arcs_round
   mode sample
   param R 15.0
   param blend round
+  param edges arcs
   param nurbs off
   param s 1.0
   pin {"area":2290.511554296246,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7895.887371888502}
@@ -26,6 +28,7 @@ point arcs_chamfer
   mode sample
   param R 15.0
   param blend chamfer
+  param edges arcs
   param nurbs off
   param s 1.0
   pin {"area":2245.8745923479,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7838.932004104233}
@@ -36,6 +39,7 @@ point small_ball
   mode sample
   param R 14.5
   param blend round
+  param edges arcs
   param nurbs off
   param s 1.0
   pin {"area":2231.1599096663335,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7807.12943292662}
@@ -46,7 +50,30 @@ point chamfer_too_big
   mode sample
   param R 15.0
   param blend chamfer
+  param edges arcs
   param nurbs off
   param s 2.0
   pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
+  expect match
+
+point all_round
+  note All 36 edges (the arcs and the cube's own edges, by face name) rounded 1: the same body, 74 faces.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges all
+  param nurbs off
+  param s 1.0
+  pin {"area":2236.0013155476254,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7867.6117807664605}
+  expect match
+
+point all_chamfer
+  note All 36 edges chamfered 1: both build 50 faces, scx 0.008 mm3 above the pin (as for the arcs alone).
+  mode sample
+  param R 15.0
+  param blend chamfer
+  param edges all
+  param nurbs off
+  param s 1.0
+  pin {"area":2189.805582717026,"edges":144,"faces":50,"outcome":"valid","rank":4,"vertices":96,"volume":7784.989665133231}
   expect match

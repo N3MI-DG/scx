@@ -1,0 +1,82 @@
+points 1
+pin 64e7045992
+
+point unblended
+  note The block with its notch, no blend.
+  mode sample
+  param H 20.0
+  param blend round
+  param edges none
+  param h 10.0
+  param nurbs off
+  param r 3.0
+  pin {"area":1800.0,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":17,"volume":4000.0}
+  expect match
+
+point all_rounded
+  note The default's all six edges at the vertex rounded 3: the pin builds; scx refuses (geom_rib_needs_general).
+  row PF5933
+  mode sample
+  param H 20.0
+  param blend round
+  param edges all
+  param h 10.0
+  param nurbs off
+  param r 3.0
+  pin {"area":1734.144487340566,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":3999.999999998615}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":7,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
+
+point concave
+  note The three concave edges rounded: scx builds, the pin refuses (CornerUnsupported).
+  row PF5933
+  mode sample
+  param H 20.0
+  param blend round
+  param edges concave
+  param h 10.0
+  param nurbs off
+  param r 3.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect ahead
+
+point convex
+  note The three convex edges rounded: scx builds (its check differs), the pin refuses (CornerUnsupported).
+  row PF5933
+  mode sample
+  param H 20.0
+  param blend round
+  param edges convex
+  param h 10.0
+  param nurbs off
+  param r 3.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":1754.9336143134642,"edges":48,"faces":20,"outcome":"differs","rank":2,"vertices":30,"volume":3998.068583470577}
+
+point all_chamfered
+  note All six chamfered 1: both refuse.
+  row PF5933
+  mode sample
+  param H 20.0
+  param blend chamfer
+  param edges all
+  param h 10.0
+  param nurbs off
+  param r 1.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+
+point tall
+  note h 15, all six rounded: the pin builds, scx refuses (geom_rib_needs_general).
+  row PF5933
+  mode sample
+  param H 20.0
+  param blend round
+  param edges all
+  param h 15.0
+  param nurbs off
+  param r 3.0
+  pin {"area":1934.144487340806,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":5019.314165285118}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":7,"outcome":"geom_rib_needs_general","rank":0,"volume":null}

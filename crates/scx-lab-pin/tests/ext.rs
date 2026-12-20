@@ -78,3 +78,78 @@ fn hole_rim_over_round_whole_rim_on_both() {
     assert!((a - 21698.958397).abs() <= 1e-6, "{a}");
     assert!((b - 21705.536770).abs() <= 1e-5, "{b}");
 }
+
+/// G, all 36 edges (E1 face names, E2 one blend over several selections) rounded 1: the
+/// same 74 faces on both.
+#[test]
+fn box_sphere_cap_all_edges_agree() {
+    let s = case("box_sphere_cap", &[("edges", text("all"))]);
+    assert_eq!(
+        s.pin.counts.map(|c| c[0]),
+        Some(74),
+        "{}",
+        s.json(false).line()
+    );
+    assert_eq!(s.scx.modes[0].counts.map(|c| c[0]), Some(74));
+    let (a, b) = volumes(&s);
+    assert!((a - b).abs() <= 1e-9 * b, "{a} {b}");
+}
+
+/// A, `disc_rim_overflow` with no bite (b 0), rolling past: both build the closed form of
+/// scx-lab's tests/ext.rs (r 22 over a wall of 20 on a disc of radius 50).
+#[test]
+fn disc_rim_overflow_plain_disc_on_both() {
+    let s = case("disc_rim_overflow", &[("b", Value::Num(0.0))]);
+    let (a, b) = volumes(&s);
+    assert!((a - 127_674.838_506).abs() <= 1e-5, "{a}");
+    assert!((b - 127_674.838_506).abs() <= 1e-5, "{b}");
+}
+
+/// B, `sphere_box_corner` with the vertical edges rounded: both build the same body.
+#[test]
+fn sphere_box_corner_vertical_edges_agree() {
+    let s = case("sphere_box_corner", &[("edges", text("vertical"))]);
+    let (a, b) = volumes(&s);
+    assert!((a - b).abs() <= 1e-9 * b, "{a} {b}");
+}
+
+/// C, `six_edge_vertex` unblended is 4000 mm^3 on both; with its three concave edges
+/// rounded (picked by face name) scx builds and the pin refuses (`CornerUnsupported`, PF5933).
+#[test]
+fn six_edge_vertex_on_both() {
+    let s = case("six_edge_vertex", &[("edges", text("none"))]);
+    let (a, b) = volumes(&s);
+    assert!(
+        (a - 4000.0).abs() <= 1e-9 && (b - 4000.0).abs() <= 1e-9,
+        "{a} {b}"
+    );
+    let s = case("six_edge_vertex", &[("edges", text("concave"))]);
+    assert_eq!(s.standing, Standing::ScxOnly, "{}", s.json(false).line());
+}
+
+/// M, `torus_groove_rim` with both rims rounded 1: both build 37 faces, within 1e-8.
+#[test]
+fn torus_groove_rim_rounds_agree() {
+    let s = case("torus_groove_rim", &[("blend", text("round"))]);
+    assert_eq!(
+        s.pin.counts.map(|c| c[0]),
+        Some(37),
+        "{}",
+        s.json(false).line()
+    );
+    assert_eq!(s.scx.modes[0].counts.map(|c| c[0]), Some(37));
+    let (a, b) = volumes(&s);
+    assert!((a - b).abs() <= 1e-8 * b, "{a} {b}");
+}
+
+/// N, `torus_box_corner`, the corner of three rounds of 0.5 on a torus: the pin builds a valid
+/// body; scx's fails its check (PF5935).
+#[test]
+fn torus_box_corner_on_both() {
+    let s = case(
+        "torus_box_corner",
+        &[("edges", text("corner")), ("r", Value::Num(0.5))],
+    );
+    assert_eq!(s.pin.outcome.name, "valid", "{}", s.json(false).line());
+    assert_eq!(s.standing, Standing::Validity);
+}
