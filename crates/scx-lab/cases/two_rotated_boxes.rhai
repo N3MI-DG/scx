@@ -29,6 +29,7 @@ describe("two_rotated_boxes", "Two cubes, one turned by two composed 45 degree t
 let off   = param("off", 0.0, #{ min: -0.001, max: 0.001, unit: "deg" });
 let s     = param("s", 1.0, #{ min: 0.25, max: 2.0, unit: "mm" });
 let blend = choice("blend", "none", ["none", "round", "chamfer"]);
+let edges = choice("edges", "concave", ["concave", "convex", "both"]);
 
 let r = sqrt(0.5);
 // the axis, normalised
@@ -71,7 +72,16 @@ if off * off <= 1e-8 {
 show(body);
 
 if blend != "none" {
-    let out = if blend == "round" { round(body, between(a, b), s) } else { chamfer(body, between(a, b), s) };
+    // concave: the crossing edges, between the two cubes' faces; convex: the cubes' own
+    // edges; both: every edge
+    let sel = if edges == "concave" {
+        between(a, b)
+    } else if edges == "convex" {
+        convex(body)
+    } else {
+        [convex(body), concave(body)]
+    };
+    let out = if blend == "round" { round(body, sel, s) } else { chamfer(body, sel, s) };
     expect(out, #{ check: "clean" });
     show(out);
 }

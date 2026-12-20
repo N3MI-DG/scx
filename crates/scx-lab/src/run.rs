@@ -51,7 +51,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::case::{
-    BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, Value,
+    Bend, BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, Value,
 };
 use crate::json::Json;
 use crate::nurbs::{Conversion, Converted};
@@ -513,10 +513,26 @@ fn in_plane(made: &Made, of: &Picked, point: [f64; 3], normal: [f64; 3]) -> Vec<
         .collect()
 }
 
+/// The edges of `made` bounding a face descended from a primitive of `of` whose bend
+/// ([`crate::case::bend_of`]) is `bend`, in id order; `Err` where an edge's bend is not proved.
+fn bent(made: &Made, of: &Picked, bend: Bend) -> Result<Vec<EdgeId>, crate::case::BendUndecided> {
+    let mut out = Vec::new();
+    for e in made.body.edges() {
+        if !e.fins().any(|f| picked_face(made, f.face, of)) {
+            continue;
+        }
+        if crate::case::bend_of(&made.body, e.id())? == Some(bend) {
+            out.push(e.id());
+        }
+    }
+    Ok(out)
+}
+
 /// The edges the blend node `i` takes from its input `m`, over every selection in `from`, in
 /// id order and once each: those between the faces the two sides of a `between` pick
 /// ([`joint`]), refused where the two overlap, or those of the faces in a plane
-/// ([`in_plane`]); refused where a selection finds none.
+/// ([`in_plane`]), or those of one bend ([`bent`]), refused where one is not proved; refused
+/// where a selection finds none.
 fn blend_edges(case: &Case, i: usize, m: &Made, from: &[Edges]) -> Result<Vec<EdgeId>, NotMade> {
     let mut all = BTreeSet::new();
     for &sel in from {
@@ -541,6 +557,8 @@ fn blend_edges(case: &Case, i: usize, m: &Made, from: &[Edges]) -> Result<Vec<Ed
                     .filter(|e| b.contains(e))
                     .collect()
             }
+            Edges::Bent { of, bend } => bent(m, &case.picked(Pick::Shape(of)), bend)
+                .map_err(|_| lab_refusal(i, "lab_bend_undecided"))?,
         };
         if edges.is_empty() {
             return Err(lab_refusal(i, "lab_no_edges"));
@@ -557,7 +575,8 @@ fn blend_edges(case: &Case, i: usize, m: &Made, from: &[Edges]) -> Result<Vec<Ed
 ///
 /// # Errors
 ///
-/// The input not made, the selection refused (`lab_between_overlaps`, `lab_no_edges`),
+/// The input not made, the selection refused (`lab_between_overlaps`, `lab_no_edges`,
+/// `lab_bend_undecided`),
 /// `lab_nurbs_unconverted` for a conversion that fails, or `lab_not_a_blend` for a node that
 /// is not a blend.
 pub fn blend_targets(case: &Case, node: usize, mode: Mode) -> Result<(Brep, Vec<EdgeId>), NotMade> {
