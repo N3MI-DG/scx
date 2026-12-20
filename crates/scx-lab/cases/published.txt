@@ -11,3 +11,4 @@ wedge_dimple_notch
 groove_tip_in_sphere
 hole_tangent_wall
 two_rotated_boxes
+tapered_stadium

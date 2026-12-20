@@ -195,3 +195,27 @@ fn a_vertex_hidden_behind_the_body_is_not_picked() {
         .unwrap_or_else(|| unreachable!("no vertex picked"));
     assert_eq!(s.verts.get(i).map(|v| v.at), Some([0.0, 0.0, 0.0]));
 }
+
+/// A tapered extrusion's faces name it by its profile, height and draft (PF5979).
+#[test]
+fn a_tapered_stadiums_faces_name_the_tapered_extrusion() {
+    let b = show(&Request {
+        seq: 1,
+        case: usize::MAX,
+        source: r#"
+describe("tapered", "A tapered stadium");
+let base = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+show(tapered(base, stadium([0.0, 0.0], [30.0, 0.0], 10.0), 10.0, 5.0));
+"#
+        .into(),
+        point: Point::new(),
+        mode: Mode::Sample,
+    });
+    assert!(b.failed.is_none(), "{:?}", b.failed);
+    let s = b.scene.unwrap_or_else(|e| unreachable!("no scene: {e}"));
+    let want = "from node 0 (tapered stadium r 10, l 30, h 10, draft 5)";
+    for i in 0..s.faces.len() {
+        let d = details(&s, &s.verts, Pick::Face(i));
+        assert!(has(&d, want), "{d:?}");
+    }
+}

@@ -1,0 +1,63 @@
+// Written for solidcorex. Apache-2.0.
+//! The lab's tapered extrusion (PF5979, [`scx_lab::taper`]) on the pin: the profile's pieces
+//! ([`Profile::pieces`], the same points scx gets) as `solidcore_ops::sweep::Curve`s in the
+//! `x, y` plane, extruded along z by `solidcore_ops::sweep::extrude` with the draft in radians
+//! (positive inward, as the lab signs it), `DraftCorner::Curvature` (scx's `Corner::Extend`)
+//! and both caps; the caller places it by the frame.
+
+use scx_lab::taper::{Piece, Profile, Tapered};
+use solidcore_ops as ops;
+use solidcore_ops::Body;
+use solidcore_ops::sweep::{Curve, DraftCorner};
+
+/// The pin's curves of `profile`, `None` where [`Profile::pieces`] makes none.
+fn curves(profile: &Profile) -> Option<Vec<Curve>> {
+    let p3 = |p: [f64; 2]| [p[0], p[1], 0.0];
+    let arc = |centre: [f64; 2], radius: f64, start: f64, end: f64| Curve::Arc {
+        center: p3(centre),
+        axis: [0.0, 0.0, 1.0],
+        reference: [1.0, 0.0, 0.0],
+        radius,
+        start,
+        end,
+    };
+    Some(
+        profile
+            .pieces()?
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Line { start, end } => Curve::Line {
+                    start: p3(start),
+                    end: p3(end),
+                },
+                Piece::Arc {
+                    centre,
+                    radius,
+                    from,
+                    to,
+                    ..
+                } => arc(centre, radius, from, to),
+                Piece::Circle { centre, radius } => {
+                    arc(centre, radius, 0.0, 2.0 * core::f64::consts::PI)
+                }
+            })
+            .collect(),
+    )
+}
+
+/// `t` built on the pin in its own frame (the caller transforms it).
+///
+/// # Errors
+///
+/// [`ops::Error::Argument`] for a profile that makes no region; the pin's extrude's error.
+pub fn make(t: &Tapered) -> ops::Result<Body> {
+    let profile = curves(&t.profile).ok_or(ops::Error::Argument)?;
+    ops::sweep::extrude(
+        &profile,
+        [0.0, 0.0, 1.0],
+        t.height,
+        t.draft.to_radians(),
+        DraftCorner::Curvature,
+        true,
+    )
+}
