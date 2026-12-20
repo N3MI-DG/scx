@@ -13,8 +13,8 @@
 // 5621.646616, pin 5622.228417 (chamfer law; to rule).
 // Expected: the pin as reference for the chamfer (no closed form derived).
 
-// The default is a point scx builds (the viewer draws each published case at its defaults); the
-// design point is gated beside it.
+// The default is a point both kernels build (the viewer draws and compares each published case at
+// its defaults); the design point is gated beside it.
 describe("torus_groove_rim", "A torus groove round a rounded-corner block; its rim chamfered or rounded across plane/cylinder corners");
 
 let rc    = param("rc", 11.0, #{ min: 10.2, max: 14.0, unit: "mm" });

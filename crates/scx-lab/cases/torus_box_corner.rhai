@@ -14,8 +14,8 @@
 // the same body on both, 7596.117233 mm3 at r 1, the faces split differently.
 // Expected: the pin as reference.
 
-// The default is a point scx builds (the viewer draws each published case at its defaults); the
-// design point is gated beside it.
+// The default is a point both kernels build (the viewer draws and compares each published case at
+// its defaults); the design point is gated beside it.
 describe("torus_box_corner", "A torus with a box cut from its middle; the box corners' upright edges and cut curves rounded together");
 
 let half  = param("half", 16.0, #{ min: 15.0, max: 17.5, unit: "mm" });

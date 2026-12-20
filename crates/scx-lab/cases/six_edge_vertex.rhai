@@ -20,8 +20,8 @@
 // differ from 4000 by the same amount with opposite signs (scx: +-6.213970 at r 1). Otherwise
 // (h != H/2, or tapered) the pin as reference.
 
-// The default is a point scx builds (the viewer draws each published case at its defaults); the
-// design point is gated beside it.
+// The default is a point both kernels build (the viewer draws and compares each published case at
+// its defaults); the design point is gated beside it.
 describe("six_edge_vertex", "Tower with two wings: three concave and three convex edges meet at one vertex; round some or all of them, the pieces tapered or not");
 
 let h     = param("h", 10.0, #{ min: 5.0, max: 15.0, unit: "mm" });
@@ -30,7 +30,7 @@ let r     = param("r", 3.0, #{ min: 0.25, max: 4.9, unit: "mm" });
 let tt    = param("taper_tower", 0.0, #{ min: -10.0, max: 10.0, unit: "deg" });
 let twx   = param("taper_wing_x", 0.0, #{ min: -10.0, max: 10.0, unit: "deg" });
 let twy   = param("taper_wing_y", 0.0, #{ min: -10.0, max: 10.0, unit: "deg" });
-let edges = choice("edges", "concave", ["none", "concave", "convex", "all"]);
+let edges = choice("edges", "none", ["none", "concave", "convex", "all"]);
 let blend = choice("blend", "round", ["round", "chamfer"]);
 
 // The half-space on the material side of a piece's wall: the wall passes through c + half o (c the
@@ -95,9 +95,9 @@ sweep("grid", #{ r: [1.0, 3.0, 4.9], edges: ["concave", "convex", "all"], blend:
 sweep("lopsided", #{ h: [7.0, 15.0], r: [1.0, 3.0], edges: ["all"] });
 sweep("tapers", #{ taper_tower: [-5.0, 0.0, 5.0], taper_wing_x: [-5.0, 0.0, 5.0], taper_wing_y: [-5.0, 0.0, 5.0], edges: ["all"] });
 
-gate(#{ edges: "none" });
-gate(#{ edges: "all" });
 gate(#{ });
+gate(#{ edges: "all" });
+gate(#{ edges: "concave" });
 gate(#{ edges: "convex" });
 gate(#{ blend: "chamfer", r: 1.0, edges: "all" });
 gate(#{ h: 15.0, edges: "all" });
