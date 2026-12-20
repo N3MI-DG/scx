@@ -255,3 +255,22 @@ fn native_seam_and_mixed_difference() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[test]
+fn tilted_wall_is_never_snapped_to_an_axis() -> Result<(), Error> {
+    let frame = Frame::new(
+        Point3::new(0., 0., 0.),
+        Axis::new(1e-7, 0., 1.),
+        Axis::new(0., 1., 0.),
+    )
+    .ok_or(Error::Invalid)?;
+    let src = motor(&frame, 3.)?;
+    assert!(src.primitive.is_none());
+    assert_eq!(src.normal([4., 0., 2.]), Err(Error::Unsupported));
+    let range = src.distance_range(Aabb {
+        min: [-1., -1., 1.],
+        max: [1., 1., 2.],
+    })?;
+    assert!(range.lo < 0. && range.hi > 0.);
+    Ok(())
+}
