@@ -649,3 +649,64 @@ fn a_held_chamfers_net_decided_certified_is_refused_and_a_sampled_one_edits_samp
     let off = rows_off_feet(&edited);
     assert!(off <= tol, "rows {off} off the feet, over {tol}");
 }
+
+/// The round of radius `r` on the toilet's rim, keeping the refusal.
+fn rim_round(r: f64) -> Result<Brep, scx_blend::InsertError> {
+    let (b, rim) = toilet();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(
+        &b,
+        &[BlendAsk {
+            edges: rim,
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }],
+        &BlendOptions::default(),
+        &mut cx,
+    )
+    .map(|done| done.done.body)
+}
+
+/// The case lab's `hole_rim_over_round` at its defaults, the rim rounded 2.3 (row
+/// hole-rim-range-1): the ball rolls between the hole's wall and the top, then the round.
+/// At `y = 25` its centre is `(5 - r, 25, sqrt(75 - 30 r))` (`r` from the wall, `10 - r` from
+/// the round's axis), so two-point contact holds to 2.5, but the regular envelope folds first:
+/// at the leftmost station the centre curve's radius of curvature is `b h / a` (`b = 5 + r`,
+/// `a = 10 - r`, `h = sqrt(75 - 30 r)`), which equals `r` at about 2.3036; at 2.3 it is
+/// 2.322, so 2.3 is the largest of the sweep's sizes the envelope reaches unfolded. Truth: the
+/// divergence theorem with `F = (0, y - 25, 0)` (divergence one), the end planes giving the
+/// unholed rounded block and only the hole's wall and the round's face giving the correction,
+/// each section of the face the arc between the two contact normals about the ball's centre,
+/// Gauss at 24 / 48 / 96 nodes a direction: 23062.731629476 (the same at `r` 0 and 2 gives
+/// 23154.281738245 and 23092.689126413). An independent rolling-ball section integral in radial
+/// planes of the hole agrees to 2e-3 (23062.730680 / .731637 / .733803 at 12 / 16 / 20 nodes).
+#[test]
+fn the_toilet_rim_round_of_2_3_is_built_at_its_truth() {
+    let made = rim_round(2.3).unwrap();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert!(report.undecided.is_empty(), "{:?}", report.undecided);
+    let v = vol(&made);
+    assert!((v - TRUTH_ROUND_2_3).abs() < 1e-5, "{v} {TRUTH_ROUND_2_3}");
+    assert_eq!(made.faces().count(), 10);
+}
+
+const TRUTH_ROUND_2_3: f64 = 23_062.731_629_476;
+
+/// Past 2.5 no ball of the size touches both the wall and the round at `y = 25` (its centre's
+/// height there would be `sqrt(75 - 30 r)`, not real): the round is refused as asked, not left
+/// unsupported.
+#[test]
+fn the_toilet_rim_round_past_its_room_is_refused() {
+    let got = rim_round(2.6);
+    let Err(e) = got else {
+        panic!("built");
+    };
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused, "{e:?}");
+}
