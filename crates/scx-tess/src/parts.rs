@@ -80,6 +80,7 @@ impl At {
 /// its edges are cut (`splits`, `stations`), and the face's own notes the closure reads.
 #[derive(Clone, Debug)]
 struct Notes {
+    flat_areas: Option<crate::face::FlatAreas>,
     spacing: Option<crate::sampled::Spacing>,
     /// Charge to replay when crossing a display request boundary.
     work: u64,
@@ -98,6 +99,7 @@ struct Notes {
 impl Notes {
     fn of(at: At, points: &Points, made: Result<(), TessError>) -> Option<Self> {
         Some(Self {
+            flat_areas: points.flat_areas,
             spacing: points.spacing,
             work: 0,
             splits: tail(&points.splits, at.splits)?,

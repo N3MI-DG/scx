@@ -76,6 +76,7 @@ pub(crate) fn wire_for(
         stations,
         refused,
         Proofs::Prove,
+        None,
         budget,
         stop,
     )
@@ -118,6 +119,7 @@ pub(crate) fn wire_levels_for(
     stations: &[Vec<f64>],
     mut refused: Option<&mut Vec<RefusedEdge>>,
     relax: Proofs,
+    mut cache: Option<&mut crate::DisplayCache>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Leveled, TessError> {
@@ -134,8 +136,21 @@ pub(crate) fn wire_levels_for(
     }
     let all: Vec<_> = body.edges().collect();
     let mut sampled: Vec<Result<EdgeSamples, TessError>> = Vec::with_capacity(all.len());
-    for &e in &all {
-        match sample_edge_for(e, spec, meshed, Some(grids), grids.edges(), budget, stop) {
+    if let Some(c) = cache.as_deref_mut() {
+        c.start_wire(body, spec);
+    }
+    for (rank, &e) in all.iter().enumerate() {
+        let previous = cache.as_deref_mut().map(|c| (c, rank));
+        match sample_edge_for(
+            e,
+            spec,
+            meshed,
+            Some(grids),
+            grids.edges(),
+            previous,
+            budget,
+            stop,
+        ) {
             Err(e) if e.ends_run() || refused.is_none() => return Err(e),
             s => sampled.push(s),
         }
@@ -365,6 +380,7 @@ mod sampled {
                         meshed,
                         Some(grids),
                         grids.edges(),
+                        None,
                         budget,
                         stop,
                     ) {

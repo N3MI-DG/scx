@@ -316,7 +316,7 @@ pub(crate) fn plan_run(
     uv: Capture,
     quality: Quality,
     proofs: Proofs,
-    cache: Option<&mut crate::DisplayCache>,
+    mut cache: Option<&mut crate::DisplayCache>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
@@ -356,6 +356,7 @@ pub(crate) fn plan_run(
         stations,
         Some(&mut stats.unsampled_edges),
         proofs,
+        cache.as_deref_mut(),
         budget,
         stop,
     )?;
@@ -1302,6 +1303,7 @@ fn mesh_face(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), TessError> {
+    points.flat_areas = None;
     match work {
         Work::Plane(plane, fill) => {
             let from = mesh.triangles.len();
@@ -1329,6 +1331,7 @@ fn mesh_face(
                     &mut points.corners,
                     points.lenient,
                     (*fill, spec.chord().mm()),
+                    &mut points.flat_areas,
                     budget,
                 )?;
             }
@@ -2389,6 +2392,22 @@ fn flat_least_area(chord: f64) -> f64 {
     }
 }
 
+/// A flat display fill reads the chord only through the lower area
+/// limit. A new limit must still reject all skipped areas and accept
+/// every admitted area. The strict comparison matters at equality.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FlatAreas {
+    skipped: f64,
+    admitted: f64,
+}
+
+impl FlatAreas {
+    pub(crate) fn accepts(self, chord: f64) -> bool {
+        let least = flat_least_area(chord);
+        self.skipped < least && least <= self.admitted
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plane_face(
     mesh: &mut Mesh,
@@ -2400,6 +2419,7 @@ fn plane_face(
     captured: &mut Option<Vec<TriCorners>>,
     lenient: Lenient,
     (fill, tol): (PlaneFill, f64),
+    areas: &mut Option<FlatAreas>,
     budget: &mut Budget,
 ) -> Result<(), TessError> {
     let id = face.id();
@@ -2414,7 +2434,18 @@ fn plane_face(
                 least_area: flat_least_area(tol),
                 most: s.ring.len(),
             };
-            t.refine_kept(&rule, budget)?;
+            let mut range = FlatAreas {
+                skipped: f64::NEG_INFINITY,
+                admitted: f64::INFINITY,
+            };
+            t.refine_kept_observing(&rule, budget, |area| {
+                if area < rule.least_area {
+                    range.skipped = range.skipped.max(area);
+                } else {
+                    range.admitted = range.admitted.min(area);
+                }
+            })?;
+            *areas = Some(range);
         }
         let tris = t.triangles()?;
         Ok((tris, t))

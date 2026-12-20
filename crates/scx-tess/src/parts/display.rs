@@ -6,19 +6,20 @@ use super::{Part, Parts};
 use crate::curved::{Lines, Points, Rules};
 use crate::face::flipped;
 use crate::{EdgePolyline, Mesh, TessSpec};
-use scx_brep::Brep;
+use scx_brep::{Brep, Edge};
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 use std::sync::Arc;
 
 /// Optional cache for [`crate::display_mesh_cached`]. A clone shares
 /// one immutable snapshot. Updating either copy leaves the other alone.
-/// Only successful first-round plane and cylinder parts are retained.
+/// Only successful first-round parts with no pending repairs are retained.
 /// Requests with a minimum angle or a size field always run from scratch.
 #[derive(Clone, Debug, Default)]
 pub struct DisplayCache {
     last: Option<Arc<Snapshot>>,
     reused: usize,
+    reused_edges: usize,
 }
 
 #[derive(Debug)]
@@ -32,7 +33,74 @@ struct Snapshot {
     parts: Vec<Option<Part>>,
 }
 
+impl Snapshot {
+    // Deletion changes dense ranks, but surviving ids can still match.
+    fn rank(&self, hint: usize, id: usize) -> Option<usize> {
+        if self.edges.get(hint).is_some_and(|e| e.edge.index() == id) {
+            Some(hint)
+        } else {
+            self.edges
+                .binary_search_by_key(&id, |e| e.edge.index())
+                .ok()
+        }
+    }
+}
+
+fn bits(p: Point3) -> [u64; 3] {
+    p.to_array().map(f64::to_bits)
+}
+
 impl DisplayCache {
+    /// Edges whose interior points were read from the previous wire.
+    #[must_use]
+    pub const fn reused_edges(&self) -> usize {
+        self.reused_edges
+    }
+
+    pub(crate) fn start_wire(&mut self, body: &Brep, spec: &TessSpec) {
+        self.reused_edges = 0;
+        if spec.min_angle().is_some()
+            || spec.size_field().is_some()
+            || self
+                .last
+                .as_ref()
+                .is_some_and(|old| old.body.resolution() != body.resolution())
+        {
+            self.last = None;
+        }
+    }
+
+    // The new incident faces and body size may ask different spacing.
+    // Always plan and charge it. Only replay evaluation of the same
+    // curve at exactly the same parameters, before trimming at the ends.
+    pub(crate) fn edge_points(
+        &mut self,
+        e: Edge<'_>,
+        hint: usize,
+        params: &[f64],
+    ) -> Option<Vec<Point3>> {
+        let old = self.last.as_ref()?;
+        let j = old.rank(hint, e.id().index())?;
+        let prior = old.params.get(j)?;
+        if prior.len() != params.len()
+            || !e.same_content(old.body.edge(e.id())?)
+            || !prior
+                .iter()
+                .zip(params)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        {
+            return None;
+        }
+        // Wire assembly writes each edge's interior in one contiguous run.
+        let [_, first, .., _] = old.edges.get(j)?.points.as_slice() else {
+            return None;
+        };
+        let start = *first as usize;
+        let points = old.positions.get(start..start.checked_add(params.len())?)?;
+        self.reused_edges += 1;
+        Some(points.to_vec())
+    }
+
     /// Number of faces put back in the last call's first round, before
     /// checking how they meet. An edge cut may require another round.
     #[must_use]
@@ -51,23 +119,23 @@ impl DisplayCache {
     ) {
         self.reused = 0;
         let Some(old) = self.last.take() else { return };
-        if old.spec != *spec || old.body.resolution() != body.resolution() {
-            return;
-        }
+        let changed_spec = old.spec != *spec;
         // A changed edge can shift the indices of every later sample.
         // Match a whole line at once, including its curve parameters.
         // A common point must keep one image and the numbering must
         // preserve order, as it does between rounds in Parts::keep.
-        let mut stable = vec![false; body.edge_slots()];
+        let mut stable = vec![None; body.edge_slots()];
         let mut moved = vec![None; old.positions.len()];
         for (i, line) in mesh.edges.iter().enumerate() {
-            let Some(before) = old.edges.get(i) else {
+            let Some(j) = old.rank(i, line.edge.index()) else {
                 continue;
             };
-            if before.edge != line.edge
-                || before.chord != line.chord
+            let Some(before) = old.edges.get(j) else {
+                continue;
+            };
+            if before.chord != line.chord
                 || before.points.len() != line.points.len()
-                || old.params.get(i) != lines.params.get(i)
+                || old.params.get(j) != lines.params.get(i)
             {
                 continue;
             }
@@ -76,9 +144,7 @@ impl DisplayCache {
                 old.positions
                     .get(x as usize)
                     .zip(mesh.positions.get(y as usize))
-                    .is_some_and(|(a, b)| {
-                        a.to_array().map(f64::to_bits) == b.to_array().map(f64::to_bits)
-                    })
+                    .is_some_and(|(a, b)| bits(*a) == bits(*b))
             }) {
                 continue;
             }
@@ -87,19 +153,18 @@ impl DisplayCache {
                     return;
                 };
                 if slot.replace(y).is_some_and(|was| was != y) {
-                    return;
+                    // A split vertex has no single image. Only faces
+                    // touching it must be remeshed.
+                    *slot = Some(u32::MAX);
                 }
             }
             if let Some(s) = stable.get_mut(line.edge.index()) {
-                *s = true;
+                *s = Some(j);
             }
         }
-        let mut prev = None;
-        for &idx in moved.iter().flatten() {
-            if prev.replace(idx).is_some_and(|p| p >= idx) {
-                return;
-            }
-        }
+        let ordered =
+            !moved.contains(&Some(u32::MAX)) && moved.iter().flatten().is_sorted_by(|a, b| a < b);
+        let mut boundary = Vec::new();
         let Ok(wire) = u32::try_from(mesh.positions.len()) else {
             return;
         };
@@ -115,13 +180,26 @@ impl DisplayCache {
             if !f.same_content(prior) || flipped(f) != flipped(prior) {
                 continue;
             }
+            // Planar interiors only read the area cutoff when the
+            // boundary is unchanged. Other surfaces also read the spec
+            // in their charts and refinement rules.
+            if changed_spec
+                && !(matches!(f.surface(), Surface::Plane(_))
+                    && part
+                        .notes
+                        .flat_areas
+                        .is_some_and(|range| range.accepts(spec.chord().mm())))
+            {
+                continue;
+            }
             // The body extent can change even on a bore drag. A cylinder
             // has constant bend, so one cap covers its entire chart. A
             // different spacing needs the same structured split decisions.
             // Other lattices also read the spacing in their chart scale.
-            if let Surface::Cylinder(_) = f.surface()
-                && old.most != most
-            {
+            if old.most != most && !matches!(f.surface(), Surface::Plane(_)) {
+                if !matches!(f.surface(), Surface::Cylinder(_)) {
+                    continue;
+                }
                 let Some(rules) = Rules::of(f.surface(), spec) else {
                     continue;
                 };
@@ -137,13 +215,21 @@ impl DisplayCache {
                     continue;
                 }
             }
+            boundary.clear();
             if f.uses().zip(prior.uses()).all(|(a, b)| {
                 let e = a.edge();
-                e.id() == b.edge().id()
-                    && stable.get(e.id().index()) == Some(&true)
-                    && e.same_content(b.edge())
+                let Some(&Some(j)) = stable.get(e.id().index()) else {
+                    return false;
+                };
+                if !ordered && let Some(line) = old.edges.get(j) {
+                    boundary.extend_from_slice(&line.points);
+                }
+                e.id() == b.edge().id() && e.same_content(b.edge())
             }) && let Some(slot) = parts.kept.get_mut(i)
             {
+                if !ordered && !ordered_on(&mut boundary, &moved) {
+                    continue;
+                }
                 let mut part = part.clone();
                 let from = part.from;
                 if !part.renumber(|idx| {
@@ -191,10 +277,7 @@ impl DisplayCache {
             {
                 continue;
             }
-            if let Some(face) = body.face(m.face)
-                && matches!(face.surface(), Surface::Plane(_) | Surface::Cylinder(_))
-                && let Some(slot) = saved.get_mut(m.face.index())
-            {
+            if let Some(slot) = saved.get_mut(m.face.index()) {
                 *slot = Part::of(m.clone(), mesh, points);
             }
         }
@@ -210,6 +293,19 @@ impl DisplayCache {
     }
 }
 
+// Numbering on other faces cannot affect this face's tie breaks.
+fn ordered_on(boundary: &mut Vec<u32>, moved: &[Option<u32>]) -> bool {
+    boundary.sort_unstable();
+    boundary.dedup();
+    let mut prev = None;
+    boundary.iter().all(|&x| {
+        let Some(&Some(y)) = moved.get(x as usize) else {
+            return false;
+        };
+        y != u32::MAX && prev.replace(y).is_none_or(|p| p < y)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -220,6 +316,81 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_testkit::bodies::made::{block, cylinder};
+
+    #[test]
+    fn vertex_conflicts_only_affect_their_own_boundaries() {
+        let map = [Some(1), Some(0), Some(2), Some(u32::MAX), Some(4), Some(4)];
+        assert!(ordered_on(&mut vec![4, 2, 1, 2], &map));
+        assert!(!ordered_on(&mut vec![1, 0], &map));
+        assert!(!ordered_on(&mut vec![2, 3], &map));
+        assert!(!ordered_on(&mut vec![4, 5], &map));
+    }
+
+    #[test]
+    fn renumbering_two_vertices_keeps_distant_faces() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let spec = TessSpec::new(mm(0.01), doc.resolution()).unwrap();
+        let body = block(&Frame::WORLD, [mm(10.); 3], &doc).unwrap().body;
+        let mut edit = body.edit();
+        let edge = body.edges().next().unwrap();
+        let [a, b] = edge.ends();
+        edit.vertex_mut(a).unwrap().point = edge.end().point();
+        edit.vertex_mut(b).unwrap().point = edge.start().point();
+        for e in body.edges() {
+            edit.edge_mut(e.id()).unwrap().ends = e.ends().map(|v| {
+                if v == a {
+                    b
+                } else if v == b {
+                    a
+                } else {
+                    v
+                }
+            });
+        }
+        let (after, _) = edit.finish(&doc).unwrap();
+        let mut cache = DisplayCache::default();
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        display_mesh_cached(&body, &spec, &mut cache, &mut budget, &stop).unwrap();
+        let got = display_mesh_cached(&after, &spec, &mut cache, &mut budget, &stop).unwrap();
+        assert_eq!(
+            got,
+            display_mesh(&after, &spec, &mut budget, &stop).unwrap()
+        );
+        assert!((1..body.faces().len()).contains(&cache.reused_faces()));
+    }
+
+    #[test]
+    fn curved_parts_and_wires_match_fresh_displays() {
+        use scx_testkit::bodies::made::{cone, sphere, torus};
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let spec = TessSpec::new(mm(0.05), doc.resolution()).unwrap();
+        let stop = Stop::new();
+        let mut cache = DisplayCache::default();
+        for body in [
+            sphere(&Frame::WORLD, mm(3.), &doc).unwrap().body,
+            torus(&Frame::WORLD, mm(6.), mm(2.), &doc).unwrap().body,
+            cone(&Frame::WORLD, [mm(5.), mm(3.)], mm(6.), &doc)
+                .unwrap()
+                .body,
+        ] {
+            let mut fresh = Budget::unlimited();
+            let expected = display_mesh(&body, &spec, &mut fresh, &stop).unwrap();
+            for repeated in [false, true] {
+                let mut budget = Budget::new(fresh.used());
+                let got =
+                    display_mesh_cached(&body, &spec, &mut cache, &mut budget, &stop).unwrap();
+                assert_eq!(got, expected);
+                assert_eq!(budget.used(), fresh.used());
+                if repeated {
+                    assert_eq!(cache.reused_faces(), body.faces().len());
+                    assert!(cache.reused_edges() > 0);
+                }
+            }
+        }
+    }
 
     #[test]
     fn cached_first_round_matches_a_fresh_display() {
@@ -241,6 +412,9 @@ mod tests {
         let b = shaft(8.);
         assert_eq!(check(&mut cache, &b, &spec), 1);
         assert_eq!(check(&mut fork, &a, &spec), 3);
+        let adjusted = TessSpec::new(mm(0.010001), doc.resolution()).unwrap();
+        assert_eq!(check(&mut cache, &b, &adjusted), 2);
+        assert!(cache.reused_edges() >= 2);
         let finer = TessSpec::new(mm(0.005), doc.resolution()).unwrap();
         assert_eq!(check(&mut cache, &b, &finer), 0);
         let other = block(&Frame::WORLD, [mm(10.); 3], &doc).unwrap().body;
@@ -255,6 +429,42 @@ mod tests {
                 .is_err()
         );
         assert_eq!(check(&mut cache, &other, &finer), 6);
+    }
+
+    #[test]
+    fn changing_chord_preserves_only_equivalent_flat_fills() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let mut cache = DisplayCache::default();
+        let stop = Stop::new();
+        let b = block(&Frame::WORLD, [mm(10.), mm(2.), mm(1.)], &doc)
+            .unwrap()
+            .body;
+        for (i, chord) in [0.01, 0.02, 0.001, 0.1, 0.01].into_iter().enumerate() {
+            let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
+            let mut fresh = Budget::unlimited();
+            let want = display_mesh(&b, &spec, &mut fresh, &stop).unwrap();
+            let mut exact = Budget::new(fresh.used());
+            let got = display_mesh_cached(&b, &spec, &mut cache, &mut exact, &stop).unwrap();
+            assert_eq!(got, want);
+            assert_eq!(fresh.used(), exact.used());
+            if i != 0 {
+                assert_eq!(cache.reused_faces(), 6);
+            }
+        }
+        // The chord threshold sweeps over every original triangle.
+        let small = block(&Frame::WORLD, [mm(1.), mm(0.01), mm(0.005)], &doc)
+            .unwrap()
+            .body;
+        let mut cache = DisplayCache::default();
+        for chord in [0.01, 1000., 0.01] {
+            let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
+            let mut work = Budget::unlimited();
+            let want = display_mesh(&small, &spec, &mut work, &stop).unwrap();
+            let got = display_mesh_cached(&small, &spec, &mut cache, &mut work, &stop).unwrap();
+            assert_eq!(got, want);
+            assert_eq!(cache.reused_faces(), 0);
+        }
     }
 
     #[test]
@@ -318,13 +528,14 @@ mod tests {
                     assert_eq!(budget.used(), fresh.used());
                     if repeated || drag > 0. {
                         assert!(cache.reused_faces() >= 24);
+                        assert!(cache.reused_edges() >= 48);
                     }
                 }
             }
             let body = plate(102.895, 2.);
             let mut full = Budget::unlimited();
             display_mesh(&body, spec, &mut full, &stop).unwrap();
-            for limit in [full.used() * 9 / 10, full.used() - 1] {
+            for limit in [0, 1, full.used() * 9 / 10, full.used() - 1] {
                 let mut fresh = Budget::new(limit);
                 let mut warm = Budget::new(limit);
                 let expected = display_mesh(&body, spec, &mut fresh, &stop).unwrap_err();
