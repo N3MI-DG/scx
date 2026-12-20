@@ -239,3 +239,114 @@ fn a_single_inside_corner_keeps_the_other_turn() {
         }
     }
 }
+
+/// The two cap arcs of a picked upright belong to different rims.
+/// Rebuilding only one either blocks a larger radius or leaves a ledge.
+#[test]
+fn round_between_two_rims_keeps_each_cap_and_its_arc() {
+    let b = channel();
+    let p = Point3::new;
+    let d = Document::default();
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..Default::default()
+    };
+    let roll = |b: &Brep, asks: &[BlendAsk]| {
+        blend_with(b, asks, &opts, &mut PlainCx::new().cx(&d)).unwrap()
+    };
+    for bottom in [2., 1.] {
+        let rims = |b: &Brep| {
+            let lower = b
+                .edges()
+                .filter(|e| e.start().point().z.abs() < 1e-6 && e.end().point().z.abs() < 1e-6)
+                .map(scx_brep::Edge::id)
+                .collect();
+            roll(b, &[ask(top(b), 2.), ask(lower, bottom)]).done.body
+        };
+        let rim = rims(&b);
+        for mask in [1, 2, 3] {
+            let mut raw = Vec::new();
+            let mut picks = Vec::new();
+            for (bit, x, y, sign) in [(1, 0., 0., 1.), (2, 24., 24., -1.)] {
+                if bit & mask == 0 {
+                    continue;
+                }
+                let low = p(x, y, bottom);
+                let high = p(x, y, 18.);
+                raw.push(edge(&b, p(x, y, 0.), p(x, y, 20.)));
+                picks.extend([
+                    edge(&rim, high, p(x + sign * 2., y + sign * 2., 20.)),
+                    edge(&rim, low, high),
+                    edge(&rim, low, p(x + sign * bottom, y + sign * bottom, 0.)),
+                ]);
+            }
+            let sharp = roll(&b, &[ask(raw, 6.)]).done.body;
+            let made = roll(&rim, &[ask(picks.clone(), 6.)]);
+            check(&made.done.body, &rims(&sharp));
+            for id in picks {
+                assert!(
+                    made.made
+                        .iter()
+                        .any(|m| m.edge() == id && made.done.body.face(m.face()).is_some()),
+                    "missing {id:?}"
+                );
+            }
+            for (bit, sign) in [(1, -1.), (2, 1.)] {
+                for (z, r) in [(18., 2.), (bottom, bottom)] {
+                    let count = made
+                        .done
+                        .body
+                        .faces()
+                        .filter(|f| {
+                            matches!(f.surface(),
+                        Surface::Torus(t) if (t.frame().origin().z-z).abs()<1e-7
+                            && (t.major().mm()-6.-sign*r).abs()<1e-7
+                            && (t.minor().mm()-r).abs()<1e-7)
+                        })
+                        .count();
+                    assert_eq!(count, usize::from(mask & bit != 0));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn between_unequal_radii_the_larger_rim_stays_in_the_first_pass() {
+    let b = scx_make::block(
+        &Frame::WORLD,
+        [mm(20.); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let low = |b: &Brep| {
+        b.edges()
+            .filter(|e| e.start().point().z.abs() < 1e-7 && e.end().point().z.abs() < 1e-7)
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    let upper = round(&b, top(&b), 2.);
+    let both = round(&upper, low(&upper), 1.);
+    let p = Point3::new;
+    let a = p(0., 0., 18.);
+    let c = p(0., 0., 1.);
+    let high = p(2., 2., 20.);
+    for r in [1.5, 2.] {
+        let first = round(
+            &upper,
+            vec![edge(&upper, p(0., 0., 0.), a), edge(&upper, a, high)],
+            r,
+        );
+        let got = round(
+            &both,
+            vec![
+                edge(&both, c, a),
+                edge(&both, a, high),
+                edge(&both, c, p(1., 1., 0.)),
+            ],
+            r,
+        );
+        check(&got, &round(&first, low(&first), 1.));
+    }
+}
