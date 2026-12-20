@@ -1,0 +1,159 @@
+// Written for solidcorex. Apache-2.0.
+//! Identify complete loss of a planar patch under parallel motion.
+//! Each vertex follows its incident stationary line. Two consecutive
+//! vertices meet when the length along their common edge reaches zero.
+//! Only a whole patch reducing to a single ridge or apex is removed.
+//! A corner lost from a larger surviving polygon is a different event.
+
+use super::{Brep, FaceId, Motion, Request, Surface, Vec3};
+use crate::thin::outward_plane;
+use scx_brep::{Edge, EdgeShape};
+use scx_curve::Curve;
+use scx_num::vector3d::Point3;
+
+fn straight(edge: Edge<'_>) -> bool {
+    matches!(
+        edge.shape(),
+        EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        }
+    )
+}
+
+fn distance(request: Request<'_>, id: FaceId, p: Point3, n: Vec3) -> Option<f64> {
+    match request {
+        Request::Motion(Motion::Offset(d)) => Some(d.mm()),
+        Request::Motion(Motion::Translate(v)) => Some(v.dot(n)),
+        Request::Supports(with) => {
+            let (_, Surface::Plane(q)) = with.iter().find(|(i, _)| *i == id)? else {
+                return None;
+            };
+            (q.frame().z().as_vec().cross(n).length() <= 64. * f64::EPSILON)
+                .then(|| (q.frame().origin() - p).dot(n))
+        }
+        Request::Motion(_) => None,
+    }
+}
+
+fn closes(b: &Brep, id: FaceId, ids: &[FaceId], request: Request<'_>) -> Option<bool> {
+    let f = b.face(id)?;
+    let (p, n) = outward_plane(f)?;
+    let d = distance(request, id, p, n)?;
+    let zone = b.resolution().zone().mm();
+    if !d.is_finite() || d.abs() <= zone || f.loops().len() != 1 {
+        return None;
+    }
+    if let Some(at) = rail_meeting(b, id, ids, p, n) {
+        return Some(
+            at.is_finite() && at * d > 0. && at.abs() > zone && d.abs() + zone >= at.abs(),
+        );
+    }
+    let moves = n * d.signum();
+    let mut ring = Vec::new();
+    for u in f.uses() {
+        let edge = u.edge();
+        let other = edge.fins().find(|a| a.face != id)?.face;
+        if !straight(edge)
+            || edge.fins().len() != 2
+            || ids.contains(&other)
+            || !matches!(b.face(other)?.surface(), Surface::Plane(_))
+        {
+            return None;
+        }
+        let v = u.start();
+        let mut spokes = v.edges().filter(|e| e.fins().all(|fin| fin.face != id));
+        let spoke = spokes.next()?;
+        if spokes.next().is_some() || !straight(spoke) || spoke.fins().len() != 2 {
+            return None;
+        }
+        let far = if spoke.start().id() == v.id() {
+            spoke.end()
+        } else {
+            spoke.start()
+        };
+        let r = far.point() - v.point();
+        let speed = r.dot(moves);
+        // Only extension can heal this patch. Shortening a spoke can
+        // remove another face before the proposed event.
+        if speed >= -zone {
+            return None;
+        }
+        ring.push((v.point(), r / speed));
+    }
+    let mut first = f64::INFINITY;
+    for (&(a, x), &(b, y)) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        let along = b - a;
+        let rate = along.dot(x - y);
+        if rate > 0. {
+            first = first.min(along.dot(along) / rate);
+        }
+    }
+    if !first.is_finite() || first <= zone || d.abs() + zone < first {
+        return None;
+    }
+    let mut destinations = ring.iter().map(|&(q, v)| q + v * first);
+    let a = destinations.next()?;
+    let Some(b) = destinations.find(|q| (*q - a).length() > zone) else {
+        return Some(true);
+    };
+    Some(destinations.all(|q| (q - a).length() <= zone || (q - b).length() <= zone))
+}
+
+pub(super) fn all(body: &Brep, faces: &[FaceId], request: Request<'_>) -> bool {
+    !faces.is_empty()
+        && faces
+            .iter()
+            .all(|&id| closes(body, id, faces, request) == Some(true))
+}
+
+/// A cylindrical end can give the bevel a curved boundary and curved
+/// spokes. Its two planar rails still meet on a straight line. Intersect
+/// the supports in a section normal to that line. The ordinary deletion
+/// must then certify the finite ends on the trimmed neighbouring faces.
+fn rail_meeting(b: &Brep, id: FaceId, ids: &[FaceId], p: Point3, n: Vec3) -> Option<f64> {
+    let f = b.face(id)?;
+    let edges = f.loops().next()?.uses();
+    if edges.len() != 4 {
+        return None;
+    }
+    let mut rails = [None; 4];
+    let mut curved = false;
+    for (rail, u) in rails.iter_mut().zip(edges) {
+        let edge = u.edge();
+        let other = edge.fins().find(|a| a.face != id)?.face;
+        if edge.fins().len() != 2 || ids.contains(&other) {
+            return None;
+        }
+        let face = b.face(other)?;
+        match face.surface() {
+            Surface::Plane(_) if straight(edge) => *rail = outward_plane(face),
+            Surface::Cylinder(_) => {
+                curved = true;
+            }
+            _ => return None,
+        }
+    }
+    if !curved {
+        return None;
+    }
+    let [a, b, c, d] = rails;
+    let ((x, u), (y, v)) = match (a, b, c, d) {
+        (Some(a), _, Some(c), _) => (a, c),
+        (_, Some(b), _, Some(d)) => (b, d),
+        _ => return None,
+    };
+    let along = u.cross(v);
+    let vv = along.dot(along);
+    let eps = 128. * f64::EPSILON;
+    if vv <= eps || along.dot(n).abs() > eps * vv.sqrt() {
+        return None;
+    }
+    // The moving plane must separate the two supports as a bevel.
+    let alpha = n.cross(v).dot(along) / vv;
+    let beta = u.cross(n).dot(along) / vv;
+    if alpha <= eps || beta <= eps {
+        return None;
+    }
+    Some(alpha * (x - p).dot(u) + beta * (y - p).dot(v))
+}

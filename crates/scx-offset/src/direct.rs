@@ -18,7 +18,10 @@
 //! on one sphere (two faces in all), cylinder or cone (at most four
 //! faces, all others planar). A cylindrical notch can close again on
 //! an extrusion with just two end planes and two planar neighbours of
-//! the notch between them. Other inputs go to the local operator.
+//! the notch between them.
+//! A planar patch whose stationary sides meet in one ridge or
+//! apex is healed when the parallel motion reaches that event.
+//! Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
 //! Use `done.changes.faces.kept(old)` to follow an old face through an
@@ -39,6 +42,7 @@ use crate::OffsetError;
 
 mod end;
 mod feature;
+mod vanish;
 
 /// Move a selection as one operation, preserving the sizes of recognised
 /// adjacent rounds. Use the same input for each sample of a drag.
@@ -218,6 +222,17 @@ fn bare(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     // Choose from the input surfaces. Never retry a refused construction.
+    if vanish::all(body, faces, request) {
+        let mut budget = cx.budget();
+        let made = stage(
+            cx,
+            &mut budget,
+            |cx| scx_local::delete_faces(body, faces, cx).map_err(OffsetError::Local),
+            |d| Some(&d.report),
+        )?;
+        cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+        return Ok(made.kind());
+    }
     let mut shift = match request {
         Request::Motion(Motion::Translate(v)) => Some(v),
         _ => None,

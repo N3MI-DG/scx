@@ -831,3 +831,5 @@ fn the_turned_end_shares_one_budget_with_its_crossing_check() {
     );
     assert!(run(&mut PlainCx::with_budget(used - 1)).is_err());
 }
+
+mod vanish;

@@ -10,9 +10,10 @@
 //!   is a hole of it (a boss's foot, a pocket's or hole's rim): the loop is taken off and the
 //!   neighbour's own surface covers the gap. No geometry is computed, so the neighbour may be
 //!   any surface.
-//! - **Collapse.** The piece has one cycle running over three or four distinct analytic or
-//!   NURBS neighbours, with one spoke edge (not on `G`) at each junction between two runs. Three
-//!   neighbours meet at one point: the junctions merge there and the spokes extend to it.
+//! - **Collapse.** One cycle runs over distinct neighbours with a single
+//!   spoke outside the gap at each junction. Three analytic or NURBS
+//!   neighbours, or more planes around a truncated apex, can meet in
+//!   a point. The junctions merge there and the spokes extend to it.
 //!   Four neighbours close to an edge: for each pair of opposite neighbours `(n_t, n_t+2)`
 //!   the two junction pairs move to where the spokes meet the opposite face, and the new
 //!   edge is the closed-form intersection of the pair through both points. Exactly one
@@ -5018,6 +5019,69 @@ fn unbounded(body: &Brep, c: &[Bound]) -> Result<bool, LocalError> {
     Ok(on_axis(cyl.frame(), circle.frame()).is_some())
 }
 
+/// A polygon truncating an apex has one straight spoke per vertex.
+/// All spokes must extend to the same point. Use the first spoke and
+/// the next nonincident plane for the input test, just as in `meet_point`.
+/// In particular, do not choose a diagonal on a square truncation.
+fn planar_apex(body: &Brep, faces: &[FaceId], runs: &[Run], tol: f64) -> Option<()> {
+    let [id] = faces else { return None };
+    let cap = body.face(*id)?;
+    if cap.loops().len() != 1 || !matches!(cap.surface(), Surface::Plane(_)) {
+        return None;
+    }
+    let ray = |r: &Run| {
+        let v = body.vertex(r.junction)?;
+        let mut edges = v.edges().filter(|e| e.fins().all(|f| f.face != *id));
+        let e = edges.next()?;
+        if edges.next().is_some()
+            || e.fins().len() != 2
+            || !matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            )
+        {
+            return None;
+        }
+        let other = if e.start().id() == v.id() {
+            e.end()
+        } else {
+            e.start()
+        };
+        Some((
+            v.point(),
+            (v.point() - other.point()).normalized()?.as_vec(),
+        ))
+    };
+    let (a, t) = ray(runs.first()?)?;
+    let Surface::Plane(plane) = body.face(runs.get(2)?.face)?.surface() else {
+        return None;
+    };
+    let n = plane.frame().z().as_vec();
+    let den = n.dot(t);
+    if den.abs() <= 128. * f64::EPSILON {
+        return None;
+    }
+    let tip = a + t * ((plane.frame().origin() - a).dot(n) / den);
+    let mut seen = BTreeSet::new();
+    for r in runs {
+        if r.bounds.len() != 1
+            || !seen.insert(r.face)
+            || !matches!(body.face(r.face)?.surface(), Surface::Plane(_))
+        {
+            return None;
+        }
+        let (p, v) = ray(r)?;
+        let to = tip - p;
+        if !to.is_finite() || to.dot(v) <= tol || to.cross(v).length() > tol {
+            return None;
+        }
+    }
+    Some(())
+}
+
 /// Plans a collapse of the one cycle `c` (module docs).
 fn collapse(
     work: &mut Work<'_, '_>,
@@ -5057,7 +5121,8 @@ fn collapse(
                 .face(r.face)
                 .is_some_and(|f| is_analytic(f.surface()))
         });
-    if k != 3 && k != 4 && !stack {
+    let apex = k >= 4 && !stack && planar_apex(work.body, faces, &runs, work.tol).is_some();
+    if k != 3 && k != 4 && !stack && !apex {
         return Err(DeleteUnsupported::NeighbourCount {
             faces: faces.to_vec(),
             count: k,
@@ -5074,7 +5139,7 @@ fn collapse(
     // perf: a stack cycle (six runs or more read as a stack, PF3200) copies the plan and the
     // continued surfaces once before its attempt; no other cycle does.
     let before = stack.then(|| (plan.clone(), work.wide.clone()));
-    let closed = collapse_runs(work, faces, (runs, stack), given, plan);
+    let closed = collapse_runs(work, faces, (runs, stack, apex), given, plan);
     match closed {
         Err(
             LocalError::Stopped
@@ -5103,7 +5168,7 @@ fn collapse(
 fn collapse_runs(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
-    (runs, stack): (Vec<Run>, bool),
+    (runs, stack, apex): (Vec<Run>, bool, bool),
     given: (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
 ) -> Result<Extent3d, LocalError> {
@@ -5248,7 +5313,7 @@ fn collapse_runs(
         }
     }
 
-    // The candidates: one point for three runs, each opposite pair for four.
+    // One point for three runs or a common apex, opposite pairs for a ridge.
     let mut found: Vec<Candidate> = Vec::new();
     if stack {
         // Each stacked face is one surface with itself, and the caps are apart across the
@@ -5294,7 +5359,7 @@ fn collapse_runs(
             }
             .into());
         }
-    } else if k == 3 {
+    } else if k == 3 || apex {
         if let Some(cand) = meet_point(work, &runs, &spokes, &corners, &prior)? {
             found.push(cand);
         }
