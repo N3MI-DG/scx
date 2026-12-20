@@ -29,12 +29,20 @@
 //           walls lean away from the cones) and both discs 10 high.
 //   fillet1 none / on: the design's Fillet1, r 3 on the right-hand (y = -R) side wall's top
 //           edge (`meeting` the wall's plane and the top's), on the unblended body.
+//   side    the long side wall(s) Fillet1 rounds: `right` (y = -R, the design's), `left`
+//           (y = +R, its mirror) or `both` (PF6036: Brett saw the end patch on either side).
 //   split   none / cones: each boss's cone cut in two along its generators at +-90 deg from the
 //           top's level up (`imprint` of a block over the middle), the input SolidCraft's
 //           Fillet1 meets: its join keeps the cone's Extrude1 piece (the inner half above the
 //           top) apart from the rest, so the fillet's end vertex has a smooth split edge
 //           running up the cone (PF5990). The same solid, 10 faces (both kernels' imprints
 //           also cut each piece at the cone's seam, and the pin each cap: scx 12, pin 14).
+//   discs   whole / halves: each boss's disc one whole circle (its seam at angle 0, the cone
+//           one face) or, as SolidCraft sweeps it, two arcs broken where the stadium's lines
+//           meet the circle (-90 and 90 deg; circle a's -90 at the right-hand line's start, so
+//           off by `offset`), so each boss's cone is two half-cone faces. The
+//           union keeps the inner half's piece above the stadium's top apart from the rest:
+//           the input SolidCraft's Fillet1 meets (PF6036).
 //   blend   none / round / chamfer of the stadium top's outline (`in_plane`): the side
 //           walls' top edges and the arcs where the top meets the bosses, round each boss and
 //           back out; `size` the radius or distance. (Chosen by plane: by origin (`between`)
@@ -57,6 +65,8 @@ let size   = param("size", 1.0, #{ min: 0.1, max: 3.0, unit: "mm" });
 let construction = choice("construction", "merged", ["merged", "pieces"]);
 let fillet1 = choice("fillet1", "none", ["none", "on"]);
 let split = choice("split", "none", ["none", "cones"]);
+let side = choice("side", "right", ["right", "left", "both"]);
+let discs = choice("discs", "whole", ["whole", "halves"]);
 
 const R = 10.0;
 const L = 30.0;
@@ -80,9 +90,13 @@ let stadium = if construction == "merged" {
     union(union(w, a), b)
 };
 
+// circle a's break: the right-hand line's start, `offset` along the line off the tangent point
+let a_at = -90.0 + asin(offset / R) * 180.0 / pi();
+let disc_a = if discs == "whole" { disc([0.0, 0.0], R) } else { disc([0.0, 0.0], R, [a_at, 90.0]) };
+let disc_b = if discs == "whole" { disc([L, 0.0], R) } else { disc([L, 0.0], R, [-90.0, 90.0]) };
 let body = if rise == 0.0 || cones == "through" {
-    let a = tapered(base, disc([0.0, 0.0], R), H + rise, draft);
-    let b = tapered(base, disc([L, 0.0], R), H + rise, draft);
+    let a = tapered(base, disc_a, H + rise, draft);
+    let b = tapered(base, disc_b, H + rise, draft);
     union(union(a, b), stadium)
 } else {
     // the boss frustums from the stadium's top, their base the stadium's end circle there
@@ -93,7 +107,9 @@ let body = if rise == 0.0 || cones == "through" {
     union(stadium, union(a, b))
 };
 // No sliver: the gate on the unblended body.
-expect(body, #{ check: "clean", faces: if rise == 0.0 { 6 } else { 8 } });
+// (with discs = halves and rise > 0 each cone stays two faces: the outer half, and the inner
+// half's piece above the top, 10)
+expect(body, #{ check: "clean", faces: if rise == 0.0 { 6 } else if discs == "halves" { 10 } else { 8 } });
 show(body);
 
 if split == "cones" {
@@ -111,11 +127,20 @@ if split == "cones" {
 }
 
 if fillet1 == "on" {
-    // the y = -R wall: through (L, -R, 0), leaning in by the draft
+    // the y = -R wall: through (L, -R, 0), leaning in by the draft; the y = +R wall its mirror
     let t = tan(draft * pi() / 180.0);
-    let edge = meeting(body, [L, -R, 0.0], [0.0, -1.0, t], [0.0, 0.0, H], up);
-    let out = round(body, edge, 3.0);
-    expect(out, #{ check: "clean" });
+    let right = meeting(body, [L, -R, 0.0], [0.0, -1.0, t], [0.0, 0.0, H], up);
+    let left = meeting(body, [L, R, 0.0], [0.0, 1.0, t], [0.0, 0.0, H], up);
+    let edges = if side == "right" { [right] } else if side == "left" { [left] } else { [right, left] };
+    let out = round(body, edges, 3.0);
+    // the round adds one face per side and nothing else: each end is trimmed by its cone, and
+    // the cone face the round bares below the top grows over it (PF6036: no end patch)
+    if split == "none" {
+        let n = (if discs == "halves" { 10 } else { 8 }) + (if side == "both" { 2 } else { 1 });
+        expect(out, #{ check: "clean", faces: n });
+    } else {
+        expect(out, #{ check: "clean" });
+    }
     show(out);
 }
 
@@ -143,3 +168,5 @@ gate(#{ rise: 0.0, blend: "round", size: 1.0 });
 gate(#{ rise: 10.0, offset: 0.00007461253125413648, fillet1: "on" });
 gate(#{ rise: 10.0, offset: 0.00007461253125413648, construction: "pieces" });
 gate(#{ rise: 10.0, split: "cones", fillet1: "on" });
+gate(#{ rise: 10.0, offset: 0.00007461253125413648, discs: "halves", fillet1: "on" });
+gate(#{ rise: 10.0, discs: "halves", fillet1: "on", side: "both" });
