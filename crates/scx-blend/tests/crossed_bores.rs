@@ -189,7 +189,7 @@ fn the_rolling_ball_reference_holds() {
     assert!((rolling_ball_volume(1.0) - 4_621.679_709_647).abs() < 1e-8);
 }
 
-/// The first-order loss of rounding the meeting curves by `r`, and the bound on its error
+/// The first-order loss of rounding the meeting curves by `r`, and its scale check's room
 /// (module doc), by the midpoint rule along each curve at `(6 cos φ, 6 sin φ, ±z(φ))`,
 /// `z² = rb² - 36 cos² φ`.
 fn round_loss(rb: f64, r: f64) -> (f64, f64) {

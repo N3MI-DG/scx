@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, SplitError, VertexId};
 use scx_curve::Curve;
-use scx_num::budget::{Stop, Stopped};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
@@ -308,12 +308,14 @@ pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertErro
 ///
 /// # Errors
 ///
-/// [`InsertError::ViaSetback`] of [`SetbackWhy::RailsNotApart`] where the cones are not
-/// proved apart.
+/// [`InsertError::ViaSetback`] of [`SetbackWhy::RailsNotApart`] where the rails are not
+/// proved apart; [`InsertError::Exhausted`] or [`InsertError::Stopped`] where the reading
+/// runs out of `budget` or is stopped ([`spans_apart`]).
 pub(crate) fn apart_at_zeros(
     body: &Brep,
     plan: &Plan,
     all: &[Vec<BlendFace>],
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), InsertError> {
     let kind = CornerKind::End(EndKind::Vanishes);
@@ -336,7 +338,7 @@ pub(crate) fn apart_at_zeros(
         let faces: Vec<&BlendFace> = all.iter().flatten().filter(ends_here).collect();
         for (i, f) in faces.iter().enumerate() {
             for g in faces.iter().skip(i + 1) {
-                if rails_apart(body, v, &vanishing, f, g, stop)? != Some(true) {
+                if rails_apart(body, v, &vanishing, f, g, budget, stop)? != Some(true) {
                     return Err(not_apart(v));
                 }
             }
@@ -364,8 +366,9 @@ fn rails_apart(
     vanishing: &[VertexId],
     f: &BlendFace,
     g: &BlendFace,
+    budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<bool>, Stopped> {
+) -> Result<Option<bool>, InsertError> {
     let Some(p) = body.vertex(v).map(scx_brep::Vertex::point) else {
         return Ok(None);
     };
@@ -426,7 +429,7 @@ fn rails_apart(
                 curve: x.curve(),
                 over: [x.over().min(), x.over().max()],
             });
-            if !spans_apart(rails, &apexes, least, stop)? {
+            if !spans_apart(rails, &apexes, least, budget, stop)? {
                 return Ok(Some(false));
             }
         }
@@ -490,40 +493,73 @@ struct Span {
 /// both vanish: every pair of their spans ([`spans`]) has certified boxes apart, or is held
 /// on the two sides of a plane through an apex ([`sides`]). A pair that is neither is not
 /// read apart, so rails that cross anywhere else are never passed. Each span's box and
-/// derivative are enclosed once; `stop` is polled once a row.
+/// derivative are enclosed once.
+///
+/// The work is charged to the operation's `budget`, the `stop` polled at each charge: a unit
+/// a span enclosed, a unit a plane test, and a unit for each [`BOX_BLOCK`] box comparisons
+/// (the pair walk is the product of the rails' spans).
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] where the budget runs out, [`InsertError::Stopped`] where the
+/// stop is set.
 fn spans_apart(
     [r, s]: [Rail<'_>; 2],
     apexes: &[Apex],
     least: f64,
+    budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, Stopped> {
-    let read = |x: Rail<'_>| -> Vec<Span> {
-        spans(x.curve, x.over)
-            .into_iter()
-            .map(|t| Span {
+) -> Result<bool, InsertError> {
+    let mut pay = |n: u64| -> Result<(), InsertError> {
+        stop.check()?;
+        budget.charge(n)?;
+        Ok(())
+    };
+    let mut read = |x: Rail<'_>| -> Result<Vec<Span>, InsertError> {
+        let mut out = Vec::new();
+        for t in spans(x.curve, x.over) {
+            pay(1)?;
+            out.push(Span {
                 t,
                 point: x.curve.enclose_over(t[0], t[1]),
                 d: x.curve.enclose_jet_over(t[0], t[1]).d[0],
-            })
-            .collect()
+            });
+        }
+        Ok(out)
     };
-    let (rs, ss) = (read(r), read(s));
+    let (rs, ss) = (read(r)?, read(s)?);
     let off = |p: Ivl, q: Ivl| p.hi < q.lo || q.hi < p.lo;
+    let mut boxes = 0;
     for x in &rs {
-        stop.check()?;
-        let apart = ss.iter().all(|y| {
+        for y in &ss {
+            boxes += 1;
+            if boxes == BOX_BLOCK {
+                pay(1)?;
+                boxes = 0;
+            }
             let (p, q) = (x.point, y.point);
-            off(p.x, q.x)
-                || off(p.y, q.y)
-                || off(p.z, q.z)
-                || apexes.iter().any(|ap| sides(ap, [r, s], [x, y], least))
-        });
-        if !apart {
-            return Ok(false);
+            if off(p.x, q.x) || off(p.y, q.y) || off(p.z, q.z) {
+                continue;
+            }
+            let mut held = false;
+            for ap in apexes {
+                pay(1)?;
+                if sides(ap, [r, s], [x, y], least) {
+                    held = true;
+                    break;
+                }
+            }
+            if !held {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
 }
+
+/// Box comparisons of [`spans_apart`]'s pair walk charged as one unit of work: each is six
+/// float comparisons, far under a unit's evaluation.
+const BOX_BLOCK: u32 = 64;
 
 /// A curve's spans over `[t0, t1]`: a NURBS curve's knot spans, any other curve whole.
 fn spans(curve: &Curve, [t0, t1]: [f64; 2]) -> Vec<[f64; 2]> {
@@ -617,9 +653,11 @@ fn sides(ap: &Apex, [r, s]: [Rail<'_>; 2], [x, y]: [&Span; 2], least: f64) -> bo
             return Some(0.0);
         }
         let short = -dot(e).lo;
-        let size = |v: Vec3<Ivl>| v.x.mag() + v.y.mag() + v.z.mag();
-        // rounded up by far more than the few roundings above
-        Some((size(e) + size(d) * short / rise) * (1.0 + 1e-9))
+        // the reach in outward arithmetic, its upper end; none where it is not finite
+        let size =
+            |v: Vec3<Ivl>| Ivl::from(v.x.mag()) + Ivl::from(v.y.mag()) + Ivl::from(v.z.mag());
+        let reach = size(e) + size(d) * Ivl::from(short) / Ivl::from(rise);
+        reach.hi.is_finite().then_some(reach.hi)
     };
     match (reach(r, x, er, 1.0), reach(s, y, es, -1.0)) {
         (Some(a), Some(b)) => a.max(b) <= least,
@@ -917,16 +955,27 @@ mod tests {
     use std::sync::Arc;
 
     use scx_curve::{Curve, Line};
-    use scx_num::budget::Stop;
+    use scx_num::budget::{Budget, Stop};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::{Apex, Rail, spans_apart};
+    use crate::InsertError;
 
     /// The default resolution's `least`, in mm.
     const LEAST: f64 = 5e-6;
 
     fn apart(r: &Curve, s: &Curve, ap: &Apex) -> bool {
+        paid(r, s, ap, &mut Budget::unlimited(), &Stop::default()).unwrap()
+    }
+
+    fn paid(
+        r: &Curve,
+        s: &Curve,
+        ap: &Apex,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
         let rail = |c| Rail {
             curve: c,
             over: [0.0, 1.0],
@@ -935,9 +984,9 @@ mod tests {
             [rail(r), rail(s)],
             core::slice::from_ref(ap),
             LEAST,
-            &Stop::default(),
+            budget,
+            stop,
         )
-        .unwrap()
     }
 
     fn line(from: [f64; 3], to: [f64; 3]) -> Curve {
@@ -998,6 +1047,31 @@ mod tests {
         let ap = Apex::new(Point3::new(0.0, 0.0, 0.0), a, b, Some((0, 0))).unwrap();
         let l = line([0.0; 3], [2.0, -1.0, 1.0]);
         assert!(!apart(&l, &l, &ap));
+    }
+
+    /// The pair walk's work is charged to the operation's budget (review of row PF5982): a set
+    /// stop ends it before any span is read; a limit that pays for reading both rails' 17
+    /// spans runs out inside the walk, where the spans near the apex need plane tests; given
+    /// enough, the answer is the one an unlimited budget gives.
+    #[test]
+    fn the_span_walk_is_charged_and_stopped() {
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let ap = Apex::new(Point3::new(0.0, 0.0, 0.0), x, y, Some((0, 0))).unwrap();
+        let knots: Vec<f64> = (1..17).map(|i| f64::from(i) / 17.0).collect();
+        let r = polyline([0.0; 3], [1.0, 0.3, 0.0], &knots);
+        let s = polyline([0.0; 3], [0.3, 1.0, 0.0], &knots);
+        let stop = Stop::default();
+        stop.set();
+        let got = paid(&r, &s, &ap, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+        let mut all = Budget::unlimited();
+        assert!(paid(&r, &s, &ap, &mut all, &Stop::default()).unwrap());
+        assert!(all.used() > 34, "{}", all.used());
+        let mut tight = Budget::new(35);
+        let got = paid(&r, &s, &ap, &mut tight, &Stop::default());
+        assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
+        let mut enough = Budget::new(all.used());
+        assert!(paid(&r, &s, &ap, &mut enough, &Stop::default()).unwrap());
     }
 
     /// The control: rails from the apex itself, each leaving near its own edge, are apart
