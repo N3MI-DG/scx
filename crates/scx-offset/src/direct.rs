@@ -39,6 +39,7 @@ use crate::OffsetError;
 
 mod end;
 mod feature;
+mod return_bevel;
 
 /// Move a selection as one operation, preserving the sizes of recognised
 /// adjacent rounds. Use the same input for each sample of a drag.

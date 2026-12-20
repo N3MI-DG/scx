@@ -909,6 +909,53 @@ fn an_inward_bevel_opens_round_recesses_on_its_neighbours() {
         let motion = Motion::Offset(mm(delta));
         let advanced = direct::move_faces(&plain, &[lid], motion, cx).unwrap().body;
         let expected = valid(&subtract(&advanced, cx), cx);
+        // Offset again after accepting the cut. The spherical rim
+        // changes ends, leaves the bevel, then meets it again.
+        if pieces == 1 {
+            let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.51).unwrap();
+            let mirror = Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap();
+            for map in [Affine::translation(Vec3::ZERO), turn, mirror] {
+                let mut draft = stock.edit();
+                draft.transform(&map, &d).unwrap();
+                let mut body = draft.finish(&d).unwrap().0;
+                let mut pick = id;
+                let mut prev = 0.;
+                for x in [-0.5, -0.65, -0.5, 0., -0.95, 0.9] {
+                    let out = direct::move_faces(&body, &[pick], Motion::Offset(mm(x - prev)), cx)
+                        .unwrap();
+                    let reference = if x > 0. {
+                        subtract(&b, cx)
+                    } else if x == 0. {
+                        stock.clone()
+                    } else {
+                        let advanced =
+                            direct::move_faces(&plain, &[lid], Motion::Offset(mm(x)), cx).unwrap();
+                        subtract(&advanced.body, cx)
+                    };
+                    assert!((valid(&out.body, cx) - valid(&reference, cx)).abs() < 1e-6);
+                    no_tool(&out.changes);
+                    let kept = out.changes.faces.kept(pick);
+                    if x > 0. {
+                        assert!(kept.is_empty());
+                    } else {
+                        assert_eq!(kept.len(), 1);
+                        pick = kept[0];
+                        let normal = map.apply_vec(Vec3::new(1., 1., 0.));
+                        for u in out.body.face(pick).unwrap().uses() {
+                            assert!(
+                                ((u.start().point() - Point3::ORIGIN).dot(normal)
+                                    - 21.25
+                                    - x * 2f64.sqrt())
+                                .abs()
+                                    < 1e-7
+                            );
+                        }
+                    }
+                    body = out.body;
+                    prev = x;
+                }
+            }
+        }
         let v = Vec3::new(1., 1., 0.) * (delta / 2f64.sqrt());
         let target = stock
             .face(id)

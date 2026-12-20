@@ -187,6 +187,9 @@ pub(super) fn recess(
         }
         _ => return Ok(None),
     };
+    if d.is_finite() && d > b.resolution().zone().mm() {
+        return super::return_bevel::restore(b, id, p, n, d, cx);
+    }
     if !d.is_finite() || d >= -b.resolution().zone().mm() || crosses(b, face, p, n, d).is_none() {
         return Ok(None);
     }
@@ -217,9 +220,18 @@ fn crosses(
     d: f64,
 ) -> Option<()> {
     let zone = b.resolution().zone().mm();
+    let mut pockets = BTreeSet::new();
     let mut walls = BTreeSet::new();
     for u in face.uses() {
         let w = u.edge().fins().find(|f| f.face != face.id())?.face;
+        let g = b.face(w)?;
+        if let Surface::Sphere(s) = g.surface() {
+            if g.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.) {
+                return None;
+            }
+            pockets.insert(w);
+            continue;
+        }
         // A split of the picked plane is a separate patch. A
         // section through both would move an unselected face.
         let (_, wall) = crate::thin::outward_plane(b.face(w)?)?;
@@ -228,7 +240,7 @@ fn crosses(
         }
         walls.insert(w);
     }
-    let mut pockets = BTreeSet::new();
+
     for &w in &walls {
         for u in b.face(w)?.uses() {
             let scx_brep::EdgeShape::Curve {
