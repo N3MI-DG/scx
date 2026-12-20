@@ -36,6 +36,9 @@ pub struct Resolved {
     /// The context lists several different uncertainties, so [`Uncertainty::Stated`] is the
     /// largest.
     pub several_uncertainties: bool,
+    /// The context's length unit `#id` names an SI prefix STEP does not define, read as no
+    /// prefix ([`scx_p21::units::Context::unknown_prefix`]).
+    pub unknown_prefix: Option<u64>,
 }
 
 /// Resolve the context `context` (`None`: the representation names none). `assume` supplies
@@ -58,6 +61,7 @@ pub fn resolve(
         assumed,
         uncertainty: u.largest.map_or(Uncertainty::Absent, Uncertainty::Stated),
         several_uncertainties: u.several,
+        unknown_prefix: c.unknown_prefix,
     })
 }
 

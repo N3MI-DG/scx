@@ -213,6 +213,20 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         if context.several_uncertainties {
             warnings.push(ImportWarning::SeveralUncertainties { representation });
         }
+        if let Some(unit) = context.unknown_prefix {
+            let prefix = ex
+                .get(unit)
+                .and_then(|e| e.record("SI_UNIT"))
+                .and_then(<[scx_p21::Param]>::first)
+                .and_then(scx_p21::Param::as_enum)
+                .map(str::to_owned);
+            warnings.push(ImportWarning::UnknownPrefix {
+                representation,
+                unit,
+                prefix,
+                mm: context.units.len,
+            });
+        }
         Ok::<_, StepError>(context)
     };
     // One body's plan into `bodies` (a surface model's closed shells beside open ones each a

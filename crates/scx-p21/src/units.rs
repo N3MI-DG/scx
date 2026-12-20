@@ -172,6 +172,10 @@ pub struct Context {
     /// Each `UNCERTAINTY_MEASURE_WITH_UNIT` the context lists with a readable value: the value
     /// and the factor of its unit (`None` when it names none that reads).
     pub distances: Vec<(f64, Option<f64>)>,
+    /// The last length unit the context lists whose `SI_UNIT` names a prefix STEP does not
+    /// define (read as no prefix, as the pin reads it; the pin's `units::length_unit_note`,
+    /// #34933, says so, and so does the importer's warning).
+    pub unknown_prefix: Option<u64>,
 }
 
 impl Context {
@@ -230,25 +234,39 @@ fn size(f: f64) -> bool {
 
 /// The factor of an SI prefix (`$` or an unknown prefix: 1).
 fn si_prefix(p: Option<&Param>) -> f64 {
-    match p.and_then(Param::as_enum) {
-        Some("EXA") => 1e18,
-        Some("PETA") => 1e15,
-        Some("TERA") => 1e12,
-        Some("GIGA") => 1e9,
-        Some("MEGA") => 1e6,
-        Some("KILO") => 1e3,
-        Some("HECTO") => 1e2,
-        Some("DECA") => 1e1,
-        Some("DECI") => 1e-1,
-        Some("CENTI") => 1e-2,
-        Some("MILLI") => 1e-3,
-        Some("MICRO") => 1e-6,
-        Some("NANO") => 1e-9,
-        Some("PICO") => 1e-12,
-        Some("FEMTO") => 1e-15,
-        Some("ATTO") => 1e-18,
-        _ => 1.0,
-    }
+    p.and_then(prefix_factor).unwrap_or(1.0)
+}
+
+/// Whether unit `#id`'s `SI_UNIT` names a prefix (not `$`) that STEP does not define: one
+/// [`si_prefix`] reads as none.
+fn unknown_prefix(ex: &Exchange, id: u64) -> bool {
+    ex.get(id)
+        .and_then(|e| e.record("SI_UNIT"))
+        .and_then(<[Param]>::first)
+        .is_some_and(|p| !matches!(p, Param::Unset) && prefix_factor(p).is_none())
+}
+
+/// The factor of an SI prefix STEP defines; `None` for any other parameter.
+fn prefix_factor(p: &Param) -> Option<f64> {
+    Some(match p.as_enum()? {
+        "EXA" => 1e18,
+        "PETA" => 1e15,
+        "TERA" => 1e12,
+        "GIGA" => 1e9,
+        "MEGA" => 1e6,
+        "KILO" => 1e3,
+        "HECTO" => 1e2,
+        "DECA" => 1e1,
+        "DECI" => 1e-1,
+        "CENTI" => 1e-2,
+        "MILLI" => 1e-3,
+        "MICRO" => 1e-6,
+        "NANO" => 1e-9,
+        "PICO" => 1e-12,
+        "FEMTO" => 1e-15,
+        "ATTO" => 1e-18,
+        _ => return None,
+    })
 }
 
 /// What a unit measures.
@@ -389,6 +407,9 @@ pub fn context(ex: &Exchange, id: u64) -> Context {
         .and_then(Param::as_list)
     {
         for uid in units.iter().filter_map(Param::as_ref_id) {
+            if ex.get(uid).is_some_and(|u| u.has("LENGTH_UNIT")) {
+                c.unknown_prefix = unknown_prefix(ex, uid).then_some(uid);
+            }
             match unit_factor(ex, uid) {
                 Some((UnitKind::Length, f)) if size(f) => c.length.name(f),
                 Some((UnitKind::Angle, f)) if size(f) => c.angle.name(f),
