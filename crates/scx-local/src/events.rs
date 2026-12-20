@@ -36,7 +36,9 @@
 //! Proofs: every event is decided by exact signs, by certified enclosures, or is labelled
 //! [`Decision::Ambiguous`] (counted as an event): nothing is sampled.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use scx_brep::{Brep, EdgeId, Face, FaceId, FaceSide, VertexId};
 use scx_num::budget::Stop;
@@ -438,7 +440,7 @@ impl PlaneTrack {
         if holds_zero(d) {
             return None;
         }
-        Some(self.numerator.clone().map(|w| w.at(basis, t) / d))
+        Some(self.numerator.each_ref().map(|w| w.at(basis, t) / d))
     }
 }
 
@@ -652,9 +654,10 @@ fn classify_planar(
     let zone = body.resolution().zone().mm();
     let moved: BTreeSet<FaceId> = faces.iter().copied().collect();
     let face = |f: FaceId| body.face(f).ok_or(LocalRefusal::NoFace(f));
-    let mut planes: BTreeMap<FaceId, Option<PlaneWave>> = BTreeMap::new();
+    // perf: a face contributes the same exact plane to each incident vertex and edge.
+    let mut planes: BTreeMap<FaceId, Option<Rc<PlaneWave>>> = BTreeMap::new();
     let mut plane_wave =
-        |f: FaceId, report: &mut LocalEvents| -> Result<Option<PlaneWave>, LocalError> {
+        |f: FaceId, report: &mut LocalEvents| -> Result<Option<Rc<PlaneWave>>, LocalError> {
             if let Some(p) = planes.get(&f) {
                 return Ok(p.clone());
             }
@@ -668,6 +671,7 @@ fn classify_planar(
                 Some((n, q)) if moved.contains(&f) => Some(PlaneWave::moved(n, q, &path)),
                 Some((n, q)) => Some(PlaneWave::fixed(n, q)),
             };
+            let wave = wave.map(Rc::new);
             planes.insert(f, wave.clone());
             Ok(wave)
         };
@@ -746,28 +750,31 @@ fn classify_planar(
             continue;
         };
         let (v1, v2) = (view.start().id(), view.end().id());
-        let end = |v: VertexId| -> Option<(WVec, Wave, bool)> {
+        // perf: share the exact coefficients of a moving vertex across its incident edges.
+        let end = |v: VertexId| -> Option<(Cow<'_, PlaneTrack>, bool)> {
             match paths.get(&v) {
-                Some(VertexPath::Moving { track, all_moved }) => Some((
-                    track.numerator.clone(),
-                    track.denominator.clone(),
-                    *all_moved,
-                )),
+                Some(VertexPath::Moving { track, all_moved }) => {
+                    Some((Cow::Borrowed(track.as_ref()), *all_moved))
+                }
                 Some(VertexPath::Unknown) => None,
                 None => {
                     let p = body.vertex(v)?.point();
                     Some((
-                        constant_vec(p.to_vec()),
-                        Wave::constant(Expansion::of(1.0)),
+                        Cow::Owned(PlaneTrack {
+                            numerator: constant_vec(p.to_vec()),
+                            denominator: Wave::constant(Expansion::of(1.0)),
+                        }),
                         false,
                     ))
                 }
             }
         };
-        let (Some((x1, d1, rigid1)), Some((x2, d2, rigid2))) = (end(v1), end(v2)) else {
+        let (Some((a, rigid1)), Some((b, rigid2))) = (end(v1), end(v2)) else {
             unmeasured.insert(e);
             continue;
         };
+        let (x1, d1) = (&a.numerator, &a.denominator);
+        let (x2, d2) = (&b.numerator, &b.denominator);
         let sides = edge_faces(body, e);
         let [g1, g2] = sides[..] else {
             unmeasured.insert(e);
@@ -785,7 +792,7 @@ fn classify_planar(
         let dir = cross(&p1.normal, &p2.normal);
         let length = dir
             .as_ref()
-            .and_then(|dir| Some(dot(&x1, dir)?.mul(&d2)?.sub(&dot(&x2, dir)?.mul(&d1)?)));
+            .and_then(|dir| Some(dot(x1, dir)?.mul(d2)?.sub(&dot(x2, dir)?.mul(d1)?)));
         let (Some(dir), Some(length)) = (dir, length) else {
             report
                 .unclassified
@@ -797,7 +804,7 @@ fn classify_planar(
         for (at, decided) in sign_changes(&length, path.basis) {
             // a zero where an end leaves for infinity is not a length's zero: that vertex is
             // reported as degenerate
-            if [&d1, &d2].iter().any(|d| holds_zero(d.at(path.basis, at))) {
+            if [d1, d2].iter().any(|d| holds_zero(d.at(path.basis, at))) {
                 continue;
             }
             report.events.push(LocalEvent {
@@ -813,7 +820,7 @@ fn classify_planar(
             let tol = vertex_accuracy(body, v1)
                 .max(vertex_accuracy(body, v2))
                 .max(zone);
-            if ends_within(&length, &dir, [&d1, &d2], path.basis, tol) {
+            if ends_within(&length, &dir, [d1, d2], path.basis, tol) {
                 report.events.push(LocalEvent {
                     kind: EventKind::EdgeVanishes { edge: e },
                     at: Ivl::from(1.0),
@@ -979,7 +986,7 @@ fn on_plane(points: &[[Ivl; 3]], n: Vec3, q: Vec3, tol: f64) -> bool {
 /// Whether the moved plane's normal at the end of the move points the way of `n`, certified.
 fn facing_same_way(moved: &PlaneWave, n: Vec3, basis: Basis) -> bool {
     let end = Ivl::from(1.0);
-    let [x, y, z] = moved.normal.clone().map(|w| w.at(basis, end));
+    let [x, y, z] = moved.normal.each_ref().map(|w| w.at(basis, end));
     let along = x * Ivl::from(n.x) + y * Ivl::from(n.y) + z * Ivl::from(n.z);
     along.lo > 0.0
 }
@@ -1185,7 +1192,7 @@ fn coplanar(moved: &PlaneWave, n: Vec3, q: Vec3, basis: Basis) -> Vec<(Ivl, Deci
 /// within `tol` of zero; never where a denominator's enclosure holds zero.
 fn ends_within(length: &Wave, dir: &WVec, ds: [&Wave; 2], basis: Basis, tol: f64) -> bool {
     let end = Ivl::from(1.0);
-    let [dx, dy, dz] = dir.clone().map(|w| w.at(basis, end));
+    let [dx, dy, dz] = dir.each_ref().map(|w| w.at(basis, end));
     let across = (dx * dx + dy * dy + dz * dz).sqrt();
     let scale = ds[0].at(basis, end) * ds[1].at(basis, end) * across;
     if holds_zero(scale) {
