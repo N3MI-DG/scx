@@ -5359,13 +5359,22 @@ impl std::error::Error for SetbackError {
 /// The unit direction of line edge `e` away from its end `v`, and its faces: a line, or a
 /// NURBS curve proved to lie on one ([`crate::flat::line_of`], row `PT12`).
 fn away(body: &Brep, e: EdgeId, v: VertexId) -> Result<(Vec3, [FaceId; 2]), SetbackError> {
+    away_at(body, e, v).map(|(_, dir, faces)| (dir, faces))
+}
+
+/// [`away`], with `v`'s foot on the edge's line ([`foot_away`]).
+fn away_at(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+) -> Result<(Point3, Vec3, [FaceId; 2]), SetbackError> {
     let bad = SetbackError::NotLine { edge: e };
-    let (dir, edge) = line_away(body, e, v).ok_or(bad)?;
+    let (foot, dir, edge) = foot_away(body, e, v).ok_or(bad)?;
     let fins: Vec<_> = edge.fins().collect();
     let [f0, f1] = fins.as_slice() else {
         return Err(bad);
     };
-    Ok((dir, [f0.face, f1.face]))
+    Ok((foot, dir, [f0.face, f1.face]))
 }
 
 /// The unit direction of line edge `e` away from its end `v`, and the edge: a line, or a
@@ -5375,19 +5384,35 @@ fn away(body: &Brep, e: EdgeId, v: VertexId) -> Result<(Vec3, [FaceId; 2]), Setb
 /// (one an intersection placed off the line within its accuracy) tilts off the faces' line
 /// (row PF2044).
 pub(crate) fn line_away(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, scx_brep::Edge<'_>)> {
+    foot_away(body, e, v).map(|(_, dir, edge)| (dir, edge))
+}
+
+/// [`line_away`], with `v`'s foot on the edge's own line: the point `d` along the edge from
+/// `v` is `foot + dir * d`. A tolerant vertex lies off the line within its accuracy (a join
+/// that merged two crossings missing each other by less than its resolution leaves one
+/// vertex up to that far from each edge, row `PF5999`); the round's surface is about the
+/// line, so its sections and rail ends stand on the line, not on the vertex. One
+/// [`crate::flat::line_of`] read, which for a NURBS edge scans its control points.
+pub(crate) fn foot_away(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+) -> Option<(Point3, Vec3, scx_brep::Edge<'_>)> {
     let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    let (_, dir) = crate::flat::line_of(curve, *interval, body.resolution().approx().mm())?;
+    let (o, dir) = crate::flat::line_of(curve, *interval, body.resolution().approx().mm())?;
     let [a, b] = edge.ends();
     let to = if a == v { b } else { a };
-    let chord = body.vertex(to)?.point() - body.vertex(v)?.point();
+    let at = body.vertex(v)?.point();
+    let chord = body.vertex(to)?.point() - at;
     let along = dir.dot(chord);
     if !(along.abs() > 0.0) {
         return None;
     }
-    Some((if along > 0.0 { dir } else { dir * -1.0 }, edge))
+    let dir = if along > 0.0 { dir } else { dir * -1.0 };
+    Some((o + dir * (at - o).dot(dir), dir, edge))
 }
 
 /// The edge of `face` other than `e` that ends at `v`.
@@ -5429,13 +5454,13 @@ pub fn setbacks(
     }
     let v = corner.vertex();
     let blended = corner.blended();
-    let at = body
-        .vertex(v)
-        .map(scx_brep::Vertex::point)
-        .ok_or(SetbackError::NoVertex { vertex: v })?;
+    if body.vertex(v).is_none() {
+        return Err(SetbackError::NoVertex { vertex: v });
+    }
     let mut out = Vec::with_capacity(blended.len());
     for &e in blended {
         let Clearing {
+            foot: base,
             along: a,
             faces,
             rails: mine,
@@ -5473,7 +5498,8 @@ pub fn setbacks(
                 default_within(e, default, largest, r, least)?
             }
         };
-        let foot = at + a * chosen;
+        // on the edge's line, which the round's surface is about (row PF5999)
+        let foot = base + a * chosen;
         let [p0, p1] = [0, 1].map(|k| {
             let [al, be] = mine.line.get(k).copied().unwrap_or([0.0; 2]);
             foot + into.get(k).copied().unwrap_or(a) * (al + be * chosen)
@@ -5621,6 +5647,8 @@ impl std::error::Error for LeastSetbackError {
 
 /// Round `e` at its end `v`, cleared of the edges beside it ([`clearing`]).
 struct Clearing {
+    /// `v`'s foot on `e`'s line, where its setbacks are measured from ([`foot_away`]).
+    foot: Point3,
     /// The unit direction of `e` away from `v`.
     along: Vec3,
     /// Its faces, in fin order.
@@ -5657,7 +5685,7 @@ fn clearing(
     // each edge's rails at `v`: per face (fin order), the rail's distance from the edge
     // `x` along it as `alpha + beta x`, and the round's radius at `v`; zero for a sharp edge
     let rails = |e: EdgeId| rails_at(body, plan, asks, blended, e, v);
-    let (a, faces) = away(body, e, v)?;
+    let (fe, a, faces) = away_at(body, e, v)?;
     let mine = rails(e)?;
     let mut least = 0.0_f64;
     let mut into = [Vec3::new(0.0, 0.0, 0.0); 2];
@@ -5669,7 +5697,7 @@ fn clearing(
             return Err(SetbackError::NotPlanar { face });
         }
         let j = beside(body, face, e, v)?;
-        let (b, _) = away(body, j, v)?;
+        let (fj, b, _) = away_at(body, j, v)?;
         let cos = a.dot(b);
         let sin = a.cross(b).length();
         if !(sin > 1e-9) {
@@ -5677,11 +5705,16 @@ fn clearing(
         }
         // the rail of `e` meets the rail of `j` on this face where
         // `x sin - rho_e(x) cos = rho_j(y)`, `y = x cos + rho_e(x) sin` along `j`:
-        // linear in `x`, the constant rails' `(rho_j + rho_e cos) / sin`
+        // linear in `x`, the constant rails' `(rho_j + rho_e cos) / sin`; `x` from `v`'s
+        // foot on `e`'s line and `y` from its foot on `j`'s, which a tolerant vertex parts
+        // (row PF5999): `e`'s foot off `j`'s by `d` adds `d . b` to `y` and `d . n` to the
+        // left side, `n = (a - b cos) / sin` the face's direction square to `j` toward `e`
         let theirs = rails(j)?;
         let [aj, bj] = theirs.on(face).ok_or(SetbackError::FaceCorner { face })?;
+        let d = fe - fj;
+        let n = (a - b * cos) * (1.0 / sin);
         let slope = sin - bi * cos - bj * cos - bj * bi * sin;
-        let reach = aj + ai * cos + bj * ai * sin;
+        let reach = aj + ai * cos + bj * ai * sin + bj * d.dot(b) - d.dot(n);
         if !(slope > 1e-12) {
             return Err(SetbackError::NeverClears { edge: e, beside: j });
         }
@@ -5690,6 +5723,7 @@ fn clearing(
         *slot = into_face(body, face, e, v)?;
     }
     Ok(Clearing {
+        foot: fe,
         along: a,
         faces,
         rails: mine,

@@ -17,8 +17,9 @@
 // 0). The blended volume is continuous in `off`, the off 0 value its reference (the pin
 // refuses every blend here: the corners where 4 rounds meet). scx: the round builds at off 0
 // (180 faces, PF5995); at |off| 1e-6 to 2.96e-5 it is built but its check refuses InnerPoles
-// on the 4 near-miss edges (PF5992); at 1e-4 it is refused (blend_corner_solve) and at 1e-3
-// (blend_unrolled).
+// on the 4 near-miss edges (PF5992); at 1e-4 it builds (PF5999: the join merges each near-miss
+// pair into one vertex off the edges' lines, and the setback sections stand on the lines); at
+// 1e-3 it is refused (blend_unrolled, PF6000).
 // Known: PF5992 (a near-miss crossing, off -2.96e-5: the blend built but the check refuses
 // InnerPoles), PF5993 (the inside chamfer: both kernels refuse), PF5994 (all 64 edges: both
 // refuse; not expressible in the lab yet), PF5995 (180 faces for 20 rounds).
