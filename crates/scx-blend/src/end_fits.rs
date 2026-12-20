@@ -75,6 +75,7 @@ const WORK: u64 = 2048;
 pub(crate) fn overflow(
     body: &Brep,
     plan: &Plan,
+    rolls: &crate::overflow::OverflowPlan,
     faces: &[Vec<BlendFace>],
     reach: f64,
     res: Resolution,
@@ -112,9 +113,18 @@ pub(crate) fn overflow(
                         continue;
                     };
                     // most end faces have no edge near the rib and one loop: nothing to ask
-                    let Some((along, near)) = beside(face, blend, rib, reach) else {
+                    let Some((along, mut near)) = beside(face, blend, rib, reach) else {
                         continue;
                     };
+                    // A rail rolled onto the next face can pass within the zone of the
+                    // old strip's end. Like a support edge, the strip side this end
+                    // gives up cannot cross the new loop: the trim takes it out.
+                    if !rolls.rolls().is_empty() {
+                        near.retain(|e| {
+                            !e.ends().contains(&vertex)
+                                || !rolls.consumes_side(blend.edge(), id, e.id())
+                        });
+                    }
                     if near.is_empty() && face.loops().len() < 2 {
                         continue;
                     }
