@@ -304,7 +304,15 @@ pub(crate) fn nurbs_normal(
 /// fundamental form `[E, F, G]` and the second `[L, M, N]`: the eigenvalues of the shape operator
 /// `I^-1 II`, their half gap read off its entries, not as `sqrt(H^2 - K)`, which cancels to
 /// `sqrt(eps)` at an umbilic. `None` for degenerate partials.
-fn principal_mean_and_gap([e, f, g]: [f64; 3], [l, m, n]: [f64; 3]) -> Option<(f64, f64)> {
+///
+/// A half gap within the rounding of the entries is zero (the pin's #35102, at scx's own
+/// rounding): each entry is two products, a difference and a division by the shared `det`, so
+/// within 4 ulps of the largest entry; at an umbilic the half difference is then within 4 ulps
+/// and the cross term within the square of that, and the half gap within `sqrt 2 * 4 < 6` ulps.
+/// So a sphere reads one curvature at every point, and any split larger than its rounding
+/// (a spheroid's `1e-7`) is kept.
+#[must_use]
+pub fn principal_mean_and_gap([e, f, g]: [f64; 3], [l, m, n]: [f64; 3]) -> Option<(f64, f64)> {
     let det = e * g - f * f;
     if !(det.is_finite() && det > 0.0) {
         return None;
@@ -312,7 +320,9 @@ fn principal_mean_and_gap([e, f, g]: [f64; 3], [l, m, n]: [f64; 3]) -> Option<(f
     let (sa, sb) = ((g * l - f * m) / det, (g * m - f * n) / det);
     let (sc, sd) = ((e * m - f * l) / det, (e * n - f * m) / det);
     let half = 0.5 * (sa - sd);
-    Some((0.5 * (sa + sd), (half * half + sb * sc).max(0.0).sqrt()))
+    let gap = (half * half + sb * sc).max(0.0).sqrt();
+    let rounding = 6.0 * f64::EPSILON * sa.abs().max(sb.abs()).max(sc.abs()).max(sd.abs());
+    Some((0.5 * (sa + sd), if gap <= rounding { 0.0 } else { gap }))
 }
 
 /// A surface's normal curvature along a direction ([`Surface::normal_curvature`]).
@@ -1349,5 +1359,66 @@ pub(crate) mod tests {
         let above = s.normal(at, [Approach::Above, Approach::Above]).unwrap();
         assert_eq!(below.as_vec().to_array(), [0.0, 0.0, 1.0]);
         assert_eq!(above.as_vec().to_array(), [-1.0, 0.0, 0.0]);
+    }
+
+    /// The forms of the sphere `S(u, v) = r (cos v cos u, cos v sin u, sin v)` at `(u, v)`,
+    /// about its outward normal: `[E, F, G]` and `[L, M, N]` from its partials.
+    fn sphere_forms(r: f64, u: f64, v: f64) -> ([f64; 3], [f64; 3]) {
+        use scx_num::fmath::{cos, sin};
+        let (su, cu, sv, cv) = (sin(u), cos(u), sin(v), cos(v));
+        let pu = Vec3::new(-r * cv * su, r * cv * cu, 0.0);
+        let pv = Vec3::new(-r * sv * cu, -r * sv * su, r * cv);
+        let puu = Vec3::new(-r * cv * cu, -r * cv * su, 0.0);
+        let puv = Vec3::new(r * sv * su, -r * sv * cu, 0.0);
+        let pvv = Vec3::new(-r * cv * cu, -r * cv * su, -r * sv);
+        let n = pu.cross(pv).normalized().unwrap().as_vec();
+        (
+            [pu.dot(pu), pu.dot(pv), pv.dot(pv)],
+            [puu.dot(n), puv.dot(n), pvv.dot(n)],
+        )
+    }
+
+    /// Pin #35102 (`a_sphere_reads_one_principal_curvature_at_every_point`): every point of a
+    /// sphere is an umbilic, so both principal curvatures are `-1 / r` about the outward normal,
+    /// one value, within its rounding (1e-12 relative).
+    #[test]
+    fn a_sphere_reads_one_principal_curvature_at_every_point() {
+        for r in [4.0_f64, 1.0, 0.3, 7.25, 250.0] {
+            for i in 0..24 {
+                for j in 0..24 {
+                    let u = -3.0 + 0.25 * f64::from(i);
+                    let v = -1.4 + 2.8 * f64::from(j) / 23.0;
+                    let (first, second) = sphere_forms(r, u, v);
+                    let (mean, gap) = principal_mean_and_gap(first, second).unwrap();
+                    assert_eq!(gap, 0.0, "r {r} at ({u}, {v})");
+                    assert!((mean * r + 1.0).abs() <= 1e-12, "r {r} at ({u}, {v}): {mean}");
+                }
+            }
+        }
+        let s = Surface::from(
+            crate::Sphere::new(Frame::WORLD, Length::from_mm(4.0), Sense::Forward).unwrap(),
+        );
+        for (u, v) in [(0.3, 0.2), (0.7, 0.7), (0.95, 0.45)] {
+            let [k1, k2] = s
+                .principal_curvatures(Point2::new(u, v), [Approach::Above; 2])
+                .unwrap();
+            assert_eq!(k1, k2, "({u}, {v})");
+            assert!((k1.abs() * 4.0 - 1.0).abs() <= 1e-12, "({u}, {v}): {k1}");
+        }
+    }
+
+    /// Pin #35102 (`a_near_umbilic_keeps_its_two_principal_curvatures`): a surface whose
+    /// curvatures are `-1` and `-(1 - s)` keeps the split `s` (1e-6, 2e-7).
+    #[test]
+    fn a_near_umbilic_keeps_its_two_principal_curvatures() {
+        for s in [1e-6_f64, 2e-7] {
+            let c = 1.0 / (1.0 - s).sqrt();
+            // S_u = Y, S_v = c Z, S_uu = S_vv = -X, S_uv = 0; normal X
+            let (mean, gap) = principal_mean_and_gap([1.0, 0.0, c * c], [-1.0, 0.0, -1.0]).unwrap();
+            let (k1, k2) = (mean + gap, mean - gap);
+            assert!(((k1 - k2) - s).abs() <= 0.05 * s, "{s}: split {}", k1 - k2);
+            assert!((k2 + 1.0).abs() <= 0.05 * s, "{s}: {k2}");
+            assert!((k1 + 1.0 - s).abs() <= 0.05 * s, "{s}: {k1}");
+        }
     }
 }

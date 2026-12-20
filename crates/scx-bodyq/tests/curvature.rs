@@ -312,3 +312,24 @@ fn a_torus_is_a_saddle_inside_and_convex_outside() {
     near(outer.k2, 1.0 / (big + small), 1e-12);
     near(outer.d1.y, 0.0, 1e-12);
 }
+
+/// Pin #35102: every point of a sphere is an umbilic, so its two principal curvatures read one
+/// value, `1 / r` convex positive against the outward normal, at every point off the poles
+/// (radii 0.3 to 250, latitudes to 80 degrees), within its rounding (1e-12 relative).
+#[test]
+fn a_sphere_reads_one_principal_curvature_at_every_point() {
+    use scx_num::fmath::{cos, sin};
+    for r in [4.0_f64, 1.0, 0.3, 7.25, 250.0] {
+        let m = sphere(&Frame::WORLD, mm(r), &doc()).unwrap();
+        for i in 0..12 {
+            for j in 0..9 {
+                let u = -3.0 + 0.5 * f64::from(i);
+                let v = -1.4 + 2.8 * f64::from(j) / 8.0;
+                let p = [r * cos(v) * cos(u), r * cos(v) * sin(u), r * sin(v)];
+                let got = principal(&m.body, m.faces.face, p);
+                assert_eq!(got.k1, got.k2, "r {r} at ({u}, {v})");
+                assert!((got.k1 * r - 1.0).abs() <= 1e-12, "r {r} at ({u}, {v}): {}", got.k1);
+            }
+        }
+    }
+}

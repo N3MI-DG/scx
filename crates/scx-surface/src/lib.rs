@@ -269,7 +269,7 @@ pub use sphere::Sphere;
 pub use spindle::{SpindlePart, SpindleView, TorusPart};
 pub use spline_circle::{SplineCircle, spline_circle};
 pub use stall::Stall;
-pub use surface::{IsoU, NormalBend, Surface, SurfaceJets};
+pub use surface::{IsoU, NormalBend, Surface, SurfaceJets, principal_mean_and_gap};
 pub use swept_quadric::{Swept, SweptCurve, SweptError, extruded, parameter_of, revolved};
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use torus::Torus;
