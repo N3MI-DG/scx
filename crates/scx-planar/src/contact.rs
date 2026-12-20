@@ -116,7 +116,7 @@ impl Shape {
                     u,
                     w: u,
                     uw: u.cross(u),
-                    r: Iv::exact(radius).hull(u.norm2().sqrt()),
+                    r: circle_band(radius, u),
                     full: true,
                 })
             }
@@ -218,6 +218,32 @@ impl ArcG {
             self.u.perp()
         }
     }
+}
+
+/// The stored radius and the distance to the seam can differ by rounding.
+fn circle_band(radius: f64, to_seam: IP) -> Iv {
+    Iv::exact(radius).hull(to_seam.norm2().sqrt())
+}
+
+/// A whole circle's seam is both ends and every direction is inside
+/// its angular range. Reuse the squared distance for the winding test.
+pub(crate) fn circle_position(
+    p: IP,
+    seam: Point2,
+    centre: Point2,
+    radius: f64,
+    res: Iv,
+) -> Option<Verdict> {
+    let c = IP::exact(centre);
+    let at = IP::exact(seam);
+    let band = circle_band(radius, at.sub(c));
+    let d2 = p.sub(c).norm2();
+    if greater(p.sub(at).norm2(), res.sq()) != Verdict::Yes
+        || radial_far(d2, band, res) != Verdict::Yes
+    {
+        return None;
+    }
+    Some(greater(Iv::exact(radius).sq(), d2))
 }
 
 /// Whether the point `p` is proved more than `res` from the segment.
