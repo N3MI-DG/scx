@@ -1629,12 +1629,26 @@ impl Build<'_> {
     /// the joint lies off that generator by the offset (PF5937, the tapered stadium). Each
     /// line-circle joint takes this route, whatever its angle.
     ///
-    /// A parabola whose focal is not above `EFF_ZERO` (`Parabola::new`'s floor: an offset
-    /// below about 2e-5 mm on a radius of 10 at 5 degrees) is written as its chord, which
-    /// is the same curve within `(s1 - s0)^2 / (4 |s1 + s0|)` (the parabola's sagitta over
-    /// the joint's `s` range, measured square to the chord): refused when that is above the
-    /// tolerance (it is far below it for any focal at that floor and a seam of any length
-    /// a model holds).
+    /// The representation is chosen up front, from the numbers, before anything is written:
+    ///
+    /// - the parabola, where its focal is above `EFF_ZERO` (`Parabola::new`'s floor) and it
+    ///   is well conditioned: its stored frame sits at the vertex, `|V|` from the origin, and
+    ///   evaluating `V + F t^2 x + 2 F t y` at the ends (and rounding `t`) is off by at most
+    ///   `4 eps (|V| + 3 F t^2 + 4 F |t|)`, which with the ends' own rounding must be within
+    ///   the zone. A vertex far out (a tiny draft puts it at `R / (2 tan)`, 3.8e11 mm at
+    ///   1.5e-10 degrees on a radius of 20) loses the ends' heights to cancellation;
+    /// - else the chord through the two joints, where the joint stays on one branch (`s0`
+    ///   and `s1` of one sign, so the arc between them is one branch of the parabola) and
+    ///   the chord's distance from that arc, square to it in the wall's plane,
+    ///   `(s1 - s0)^2 / (4 hypot(s1 + s0, 4 F))`, plus the ends' rounding, is within the
+    ///   zone: the same curve at the body's resolution, however far the vertex;
+    /// - else [`TaperUnsupported::Seam`]: the seam's closed form is beyond the precision of
+    ///   either form. Non-finite numbers are refused the same way, before the choice.
+    ///
+    /// The ends' rounding is taken as `16 eps` of the largest coordinate in play (the joints,
+    /// the centre's foot). A miss beyond the conditioning bound once the form is chosen is a
+    /// construction inconsistency ([`TaperDefect::SeamMissing`]), kept apart from the
+    /// precision refusal.
     fn line_circle_seam(
         &mut self,
         [line, circle]: [&PlanPiece; 2],
@@ -1671,38 +1685,53 @@ impl Build<'_> {
         let s = [along.dot(pts[0] - o), along.dot(pts[1] - o)];
         let wl = w.length();
         let focal = big_b.abs() / (4.0 * wl);
-        if !focal.is_finite() || focal <= EFF_ZERO {
-            let ds = s[1] - s[0];
-            let sag = if ds == 0.0 {
-                0.0
-            } else {
-                ds * ds / (4.0 * (s[1] + s[0]).abs())
-            };
-            if sag.is_nan() || sag > self.tol {
-                return Err(missing());
-            }
-            return self.w.line(ends[0], ends[1]);
+        let precision = || TaperError::Unsupported(TaperUnsupported::Seam { between });
+        let ([s0, s1], [p0, p1]) = (s, pts);
+        let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+        if ![a0, big_a, big_b, s0, s1, wl, focal]
+            .iter()
+            .all(|v| v.is_finite())
+            || !finite(o)
+            || !finite(p0)
+            || !finite(p1)
+        {
+            return Err(precision());
         }
-        let axis = w * (big_b.signum() / wl);
+        let mag = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+        let ends_err = 16.0 * f64::EPSILON * mag(o).max(mag(p0)).max(mag(p1));
+        // the parabola, its stored vertex and each end's parameter (from its height, not its
+        // `s`: along the needle `h` moves with `s^2 / B`)
         let vertex = o - w * (big_a / big_b);
-        let frame = Frame::new(vertex, axis.cross(along), axis).ok_or(Defect::PlaneFrame)?;
-        let curve = Curve::Parabola(
-            Parabola::new(frame, Length::from_mm(focal), Sense::Forward).map_err(|_| missing())?,
-        );
-        // Each end's parameter from its height, not its `s`: along the needle `h` moves
-        // with `s^2 / B`, so `s` read off the vertex holds its height to `B`'s rounding
-        // only, while `s` from `h` misses the vertex by about the rounding of `A`.
         let param = |sk: f64, pk: Point3| {
             let hk = w.dot(pk - o) / (wl * wl);
             sk.signum() * (big_a + big_b * hk).max(0.0).sqrt() / (2.0 * focal)
         };
-        let ([s0, s1], [p0, p1]) = (s, pts);
         let (tb, tt) = (param(s0, p0), param(s1, p1));
-        if (curve.point(tb) - p0).length() > self.tol || (curve.point(tt) - p1).length() > self.tol
-        {
-            return Err(missing());
+        let eval_err = |tk: f64| {
+            4.0 * f64::EPSILON
+                * (2.0 * mag(vertex) + 3.0 * focal * tk * tk + 4.0 * focal * tk.abs())
+        };
+        let parabola_err = eval_err(tb).max(eval_err(tt)) + ends_err;
+        let conditioned = focal > EFF_ZERO && parabola_err.is_finite() && parabola_err <= self.tol;
+        if !conditioned {
+            let same_branch = s0 * s1 > 0.0;
+            let sag = (s1 - s0) * (s1 - s0) / (4.0 * fmath::hypot(s1 + s0, 4.0 * focal));
+            if same_branch && sag.is_finite() && sag + 2.0 * ends_err <= self.tol {
+                return self.w.line(ends[0], ends[1]);
+            }
+            return Err(precision());
         }
-        if tb == tt {
+        let axis = w * (big_b.signum() / wl);
+        let frame = Frame::new(vertex, axis.cross(along), axis).ok_or_else(precision)?;
+        let curve = Curve::Parabola(
+            Parabola::new(frame, Length::from_mm(focal), Sense::Forward)
+                .map_err(|_| precision())?,
+        );
+        let miss = self.tol + parabola_err;
+        if (curve.point(tb) - p0).length() > miss
+            || (curve.point(tt) - p1).length() > miss
+            || tb == tt
+        {
             return Err(missing());
         }
         let interval = Extent1d::new(tb.min(tt), tb.max(tt)).ok_or(Defect::Interval)?;
