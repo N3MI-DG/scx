@@ -1416,6 +1416,36 @@ fn both_ends_turn_together_on_every_wall_of_a_bored_plate() {
     }
 }
 
+/// A turn around a remote pivot can also be given as a turn
+/// around the origin followed by a translation. Both descriptions
+/// carry the shared walls once and put each end in the same place.
+#[test]
+fn the_shift_in_a_turn_carries_both_parallel_ends() {
+    let m = two_holes();
+    let ids = [m.faces.start, m.faces.end];
+    let point = Point3::new(20., 15., 4.);
+    let axis = unit(1., -2., 0.);
+    let angle = PI / 3.;
+    let turn = Motion::Rotate { point, axis, angle };
+    let map = Affine::rotation(point, axis.as_vec(), angle).unwrap();
+    let by = Motion::TurnThenShift {
+        point: Point3::ORIGIN,
+        axis,
+        angle,
+        shift: map.apply(Point3::ORIGIN) - Point3::ORIGIN,
+    };
+    let expected = mv(&m.body, &ids, turn).unwrap();
+    let got = moved(&m.body, &ids, by, 16. * (1200. - 18. * PI));
+    let reverse = mv(&m.body, &[ids[1], ids[0]], by).unwrap();
+    assert!(reverse.body.same_content(&got.body));
+    assert_eq!(reverse.changes, got.changes);
+    assert_eq!(got.report.work, expected.report.work);
+    for v in expected.body.vertices() {
+        let q = got.body.vertex(v.id()).unwrap().point();
+        assert!(q.distance(v.point()) < 1e-8);
+    }
+}
+
 /// The seam is a short line between points with large coordinates.
 /// Take the cylinder's axis for the direction in which it extends.
 #[test]
