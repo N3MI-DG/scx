@@ -34,8 +34,8 @@ use core::f64::consts::PI;
 
 use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, CornerAt, CornerChoice, CornerPickWhy, FillError, InsertError,
-    PlanError, SetBack, SetbackStyleWhy, Size, TraceError, TurnChoice, blend_with,
+    BlendAsk, BlendOptions, Blended, CornerAt, CornerChoice, CornerPickWhy, EdgeTurn, FillError,
+    InsertError, PlanError, SetBack, SetbackStyleWhy, Size, TraceError, TurnChoice, blend_with,
 };
 use scx_bodyq::{ContinuityTolerances, Limit, Order, continuity, seam_stations};
 use scx_boolean::{BooleanOp, boolean};
@@ -1352,4 +1352,100 @@ fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
         }
     }
     assert_eq!(joins_at_rails, 2);
+}
+
+// ---- the reblend's corner (row `PF5961`) ----
+
+/// The 20 mm block's corner at the origin as SolidCraft reblends it (row `PF5961`): r 4 on the
+/// x and y edges there (one ask, group 0), then r 3 on the upright (group 1), every turn
+/// `MitreFirst`; `corner` the blend's style, `picks` the user's picks.
+fn reblend(
+    corner: CornerChoice,
+    picks: &[(Point3, CornerChoice)],
+) -> (Brep, Result<Blended, InsertError>) {
+    let body = block([0.0; 3], [20.0; 3]);
+    let o = p(0.0, 0.0, 0.0);
+    let x = edge(&body, o, p(20.0, 0.0, 0.0));
+    let y = edge(&body, o, p(0.0, 20.0, 0.0));
+    let z = edge(&body, o, p(0.0, 0.0, 20.0));
+    let asks = vec![
+        BlendAsk {
+            edges: vec![x, y],
+            size: Size::Radius(mm(4.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![z],
+            size: Size::Radius(mm(3.0)),
+            section: Section::Circle,
+        },
+    ];
+    let opts = BlendOptions {
+        turn: TurnChoice::MitreFirst,
+        edge_turns: vec![
+            EdgeTurn::new(x, TurnChoice::MitreFirst, 0),
+            EdgeTurn::new(y, TurnChoice::MitreFirst, 0),
+            EdgeTurn::new(z, TurnChoice::MitreFirst, 1),
+        ],
+        corner,
+        corner_at: picks
+            .iter()
+            .map(|&(at, corner)| CornerAt {
+                vertex: vertex(&body, at),
+                corner,
+            })
+            .collect(),
+        ..BlendOptions::default()
+    };
+    let made = with_cx(|cx| blend_with(&body, &asks, &opts, cx));
+    (body, made)
+}
+
+/// An Auto pick at the corner holds through the passes that take it apart (row `PF5961`,
+/// Brett D85, D90): the corner of r 4, r 4 and r 3 is built in the saddle passes, the r 3
+/// upright first and the r 4 pair with the arc it leaves second; the second pass's corners at
+/// the arc's ends are the user's corner at the origin, so they take its Auto, not the blend's
+/// rolling ball (which refused `rolling_ball_unequal_radii` at the arc's end at (3, 0, 0)).
+/// The body is the one the blend-wide Auto builds, ten faces, in which Full finds no defect
+/// and leaves one surface intersection undecided (`SsiRefused`, between the r 3 upright and
+/// the second pass's r 4 round near the corner, as on Auto's body before); its volume lies
+/// below the block's and above the block less the three straight rounds' sections
+/// ((1 - pi/4) r^2 along each 20 mm edge, the corner counted three times).
+#[test]
+fn an_auto_pick_holds_through_the_saddle_passes() {
+    let o = p(0.0, 0.0, 0.0);
+    let (_, picked) = reblend(CornerChoice::RollingBall, &[(o, CornerChoice::Auto)]);
+    let picked = picked.unwrap();
+    let (_, auto) = reblend(CornerChoice::Auto, &[]);
+    let auto = auto.unwrap();
+    let got = vol(&picked.done.body);
+    assert_eq!(got.to_bits(), vol(&auto.done.body).to_bits());
+    full_no_findings(&picked.done.body, 1, "auto picked under the rolling ball");
+    assert_eq!(picked.done.body.faces().count(), 10);
+    let straight = (1.0 - PI / 4.0) * (16.0 * 20.0 * 2.0 + 9.0 * 20.0);
+    assert!(got < 8000.0 && got > 8000.0 - straight, "{got}");
+}
+
+/// The rolling ball asked of the whole blend with no pick refuses that corner by name, at the
+/// vertex of the body as given (the origin), not at a vertex a pass made; so does the rolling
+/// ball picked there under Auto (row `PF5961`).
+#[test]
+fn the_rolling_ball_refuses_the_reblends_corner_at_the_given_vertex() {
+    let o = p(0.0, 0.0, 0.0);
+    for (corner, picks) in [
+        (CornerChoice::RollingBall, vec![]),
+        (CornerChoice::Auto, vec![(o, CornerChoice::RollingBall)]),
+    ] {
+        let (body, made) = reblend(corner, &picks);
+        match made {
+            Err(InsertError::Fill {
+                vertex: at,
+                cause: FillError::RollingBall { why, .. },
+            }) => {
+                assert_eq!(at, vertex(&body, o), "{corner:?} {picks:?}");
+                assert_eq!(why, RollingBallWhy::UnequalRadii);
+            }
+            other => panic!("{corner:?} {picks:?}: {other:?}"),
+        }
+    }
 }

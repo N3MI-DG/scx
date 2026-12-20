@@ -489,7 +489,8 @@ fn joint(made: &Made, a: &Picked, b: &Picked) -> Vec<EdgeId> {
 type Built = Vec<Option<Result<Made, NotMade>>>;
 
 /// The edges of `made` bounding a plane face descended from a primitive of `of` that lies in
-/// the plane through `point` square to `normal` ([`crate::case::same_plane`]), in id order.
+/// the plane through `point` square to `normal` ([`crate::case::same_plane`]), or a NURBS
+/// face whose net lies in it ([`crate::case::net_in_plane`]), in id order.
 fn in_plane(made: &Made, of: &Picked, point: [f64; 3], normal: [f64; 3]) -> Vec<EdgeId> {
     let on = |f: FaceId| {
         picked_face(made, f, of)
@@ -500,6 +501,8 @@ fn in_plane(made: &Made, of: &Picked, point: [f64; 3], normal: [f64; 3]) -> Vec<
                     point,
                     normal,
                 ),
+                // the NURBS switch's image of a plane face
+                Surface::Nurbs(n) => crate::case::net_in_plane(n.points().points(), point, normal),
                 _ => false,
             })
     };

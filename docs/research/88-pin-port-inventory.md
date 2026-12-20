@@ -140894,3 +140894,47 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
     arc reaching `pi / 2`: `t . x` at or under -1, the upright frame held to `x` refused `Law`), and
     `..._parallel` (line 5000 then a unit arc of 1.3, which reaches 1.300000000000182: the bound is at or under
     its `t . y`).
+## PF5961 as built (12-20, area-reblend-corner-1): an Auto pick holds through the saddle passes
+
+- Cause: SolidCraft's reblend of the 20 mm block's corner (r 4 on the x and y edges, r 3 on the upright, MitreFirst
+  turns) under a blend-wide `RollingBall` with `corner_at` = Auto at the origin was refused
+  `rolling_ball_unequal_radii` at a vertex not in the body as given (VertexId(10) in SolidCraft, (3, 0, 0)). The
+  origin's Auto is resolved on the body as given and routes the corner to the saddle passes (`saddle_first`, row
+  PF2160, the pin's `mixed_saddle_passes`): the r 3 upright first, then the r 4 pair with the tangent arc it left.
+  The second pass's `blend_once` checks the explicit styles again (`corner_styles_checked`) on its own corners, the
+  arc's ends, which no pick names, so the blend's own RollingBall applied there and refused.
+- Fix (`Inherited`, r2 after t2 1220zzJP): only explicit picks (`BlendOptions::corner_at`, carried ones included)
+  are carried into a later pass, each to every vertex the earlier pass made of its vertex (`EntityChanges::kept`:
+  the vertex kept, its split pieces, a vertex created at it, a merge survivor that absorbed it; plus a survivor
+  whose `taken` names it). A vertex with no pick among its sources takes the blend's own style; one choice among
+  them (one pick, several agreeing, `Auto` or a pick equal to the blend's own alike) is carried as an explicit
+  `CornerAt`, so it stays explicit in the passes after. Picks of different styles made one vertex (r3, t2
+  1220zzKE) are a pending dispute: every choice is carried with its source, refused nowhere at the pass that made
+  it, carried on through later passes as single choices are, refused once where it reaches a corner a pass plans
+  (`disputes_checked`; r4, t2 1220zzKO: right after `across_seams`, before
+  `swept_short` reads a corner's style to drop leaves, in `checked_plan`, the plan steps of `blend_metered`): `InsertError::CornerPick
+  { why: CornerPickWhy::Disputed { corner, other, other_corner } }` (`blend_corner_pick_disputed`); dropped where
+  its lineage ends at no corner. Each pass's `Inherited::as_given` maps the refusal back, choice by choice, to the
+  vertices picked on the body as given; the location report names both. `overflow_first`'s `as_main` and
+  `full_round_in_turns`' catch-all pass a `CornerPick` refusal through instead of replacing it. Applied at
+  `saddle_first`, `overflow_first`, `full_round_in_turns`; decided up front from the lineage, nothing retried.
+  The pin has no corner style (beyond-pin feature, D65, D66, D85, D90); its route for this corner is the same saddle
+  passes, which scx's Auto builds.
+- Tests (corner_style): `an_auto_pick_holds_through_the_saddle_passes` (RollingBall + Auto pick builds Auto's body
+  to the bit: 10 faces, Full no defect with one undecided SSI as on Auto's body, volume between the block's and the
+  block less the three straight sections); `the_rolling_ball_refuses_the_reblends_corner_at_the_given_vertex`
+  (blend-wide RollingBall with no pick, and RollingBall picked under Auto, refuse `UnequalRadii` at the origin's
+  vertex of the body as given).
+- Unit tests (insert.rs): `a_pick_reaches_the_vertex_made_of_it_whatever_the_order`,
+  `agreeing_picks_and_a_pick_equal_to_the_blends_carry`, `disputed_picks_at_a_corner_are_refused_naming_both`,
+  `a_pick_carries_to_the_second_generation_and_a_dispute_names_the_given_vertices`,
+  `a_dispute_at_a_vertex_no_corner_reads_is_carried_to_the_corner_it_reaches` (t2 KE's two-step merge, alone and
+  with an unpicked vertex, against the one-step merge), `a_dispute_whose_lineage_ends_unused_is_dropped`,
+  `a_dispute_at_a_planned_corner_is_refused_before_the_leaves_read_a_style` (t2 KO's boss-notch plan, mitre turn,
+  corner 8 made of picks 1000 and 1001 in both assignments, two units past the plan and unlimited: Disputed naming
+  both; under r3's order Setback, Auto ran out first),
+  `merges_and_splits_keep_the_pick` (synthetic lineage; no end-to-end blend with disputed picks was found).
+- sampled: none. retries: none. slow-downs: none (one pass over the picks and the vertex changes per later pass).
+- Not audited (PF6023): the other internal passes (`carry_swallowed`, `on_edited` and the roll-over passes, `flattened`,
+  `touching_faces::first`) still hand their pass the options unchanged; a pick at a corner one of them takes apart
+  is untested.

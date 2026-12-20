@@ -7,11 +7,13 @@ point design
   param blend none
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
+  param side right
   param size 1.0
   param split none
   pin {"area":3929.0608690051695,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568704976571}
@@ -23,11 +25,13 @@ point flush
   param blend none
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 0.0
+  param side right
   param size 1.0
   param split none
   pin {"area":2928.6793867743763,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":8612.288449276672}
@@ -39,11 +43,13 @@ point tall
   param blend none
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 20.0
+  param side right
   param size 1.0
   param split none
   pin {"area":4828.699530182949,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":17197.806683123796}
@@ -55,11 +61,13 @@ point design_offset
   param blend none
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 7.461253125413648e-5
   param rise 10.0
+  param side right
   param size 1.0
   param split none
   pin {"area":3929.0608695083693,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":13358.568704934818}
@@ -71,11 +79,13 @@ point offset_1e_6
   param blend none
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 1e-6
   param rise 10.0
+  param side right
   param size 1.0
   param split none
   pin {"area":3929.0608630734637,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568704976562}
@@ -88,11 +98,13 @@ point offset_1e_5
   param blend none
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 1e-5
   param rise 10.0
+  param side right
   param size 1.0
   param split none
   pin {"area":3929.0608690050854,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568704975822}
@@ -106,11 +118,13 @@ point offset_1e_3
   param blend none
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 0.001
   param rise 10.0
+  param side right
   param size 1.0
   param split none
   pin {"area":3929.060867493699,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568697476649}
@@ -123,11 +137,13 @@ point above
   param blend none
   param cones above
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
+  param side right
   param size 1.0
   param split none
   pin {"area":3929.0608690054996,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568704980547}
@@ -139,11 +155,13 @@ point round
   param blend round
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
+  param side right
   param size 1.0
   param split none
   pin {"area":3896.8645611036313,"edges":36,"faces":17,"outcome":"valid","rank":4,"vertices":21,"volume":13356.633237920096}
@@ -155,11 +173,13 @@ point chamfer
   param blend chamfer
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 10.0
+  param side right
   param size 1.0
   param split none
   pin {"area":3885.74804082008,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":13351.368511981109}
@@ -171,11 +191,13 @@ point round_flush
   param blend round
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 0.0
   param rise 0.0
+  param side right
   param size 1.0
   param split none
   pin {"area":2887.3161547229142,"edges":25,"faces":12,"outcome":"valid","rank":4,"vertices":15,"volume":8592.008161965026}
@@ -187,11 +209,13 @@ point design_fillet1
   param blend none
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 on
   param nurbs off
   param offset 7.461253125413648e-5
   param rise 10.0
+  param side right
   param size 1.0
   param split none
   pin {"area":3905.7387633470353,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":13320.657255457549}
@@ -203,11 +227,13 @@ point fillet1_exact
   param blend none
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 on
   param nurbs off
   param offset 0.0
   param rise 10.0
+  param side right
   param size 1.0
   param split none
   pin {"area":3905.7387718380937,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":13320.657255497279}
@@ -220,11 +246,13 @@ point pieces
   param blend none
   param cones through
   param construction pieces
+  param discs whole
   param draft 5.0
   param fillet1 none
   param nurbs off
   param offset 7.461253125413648e-5
   param rise 10.0
+  param side right
   param size 1.0
   param split none
   pin {"area":null,"kind":"pin","name":"DraftCornerRefused","node":0,"outcome":"DraftCornerRefused","rank":0,"volume":null}
@@ -237,12 +265,50 @@ point split_fillet1
   param blend none
   param cones through
   param construction merged
+  param discs whole
   param draft 5.0
   param fillet1 on
   param nurbs off
   param offset 0.0
   param rise 10.0
+  param side right
   param size 1.0
   param split cones
   pin {"area":3905.7387718381187,"edges":32,"faces":15,"outcome":"valid","rank":4,"vertices":19,"volume":13320.657255497279}
+  expect match
+
+point halves_fillet1_both
+  note PF6036: halves, Fillet1 on both long side walls (offset 0): scx 12 faces, the pin 16 (a spline patch at each of the 4 ends; docs/12 fillet-end-patches-over-a-split-cone).
+  mode sample
+  param blend none
+  param cones through
+  param construction merged
+  param discs halves
+  param draft 5.0
+  param fillet1 on
+  param nurbs off
+  param offset 0.0
+  param rise 10.0
+  param side both
+  param size 1.0
+  param split none
+  pin {"area":3882.4165954917794,"edges":34,"faces":16,"outcome":"valid","rank":4,"vertices":20,"volume":13282.74580602292}
+  expect match
+
+point halves_fillet1
+  note PF6036: discs in two arcs as SolidCraft sweeps them (each cone two faces), then Fillet1: SolidCraft's Fillet1 input. scx 11 faces, the round trimmed by each cone; the pin 13: a spline face (7.57 mm2) at each end where the round bares the cone, the patch Brett sees (docs/12 fillet-end-patches-over-a-split-cone). Same volume.
+  mode sample
+  param blend none
+  param cones through
+  param construction merged
+  param discs halves
+  param draft 5.0
+  param fillet1 on
+  param nurbs off
+  param offset 7.461253125413648e-5
+  param rise 10.0
+  param side right
+  param size 1.0
+  param split none
+  pin {"area":3905.7387240461326,"edges":27,"faces":13,"outcome":"valid","rank":4,"vertices":16,"volume":13320.657255463677}
   expect match

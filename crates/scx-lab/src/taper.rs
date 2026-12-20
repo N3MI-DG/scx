@@ -3,7 +3,8 @@
 //! extruded along its z axis with every wall leaning by one draft angle, as SolidCraft's
 //! extrude with a taper builds it.
 //!
-//! A script makes a profile with `disc(centre, r)`, `stadium(a, b, r)` /
+//! A script makes a profile with `disc(centre, r)` / `disc(centre, r, [a, b])` (the circle in
+//! two arcs broken at `a` and `b` degrees, `a < b < a + 360`, PF6036), `stadium(a, b, r)` /
 //! `stadium(a, b, r, offset)`, `waist(a, b, r[, offset])` (the stadium without its discs,
 //! PF5990) (centres `[x, y]` in the frame's plane) or `polygon([[x, y],
 //! ...])` (a rectangle or any simple polygon, either sense) and extrudes it with
@@ -50,6 +51,10 @@ pub enum Profile {
         centre: [f64; 2],
         /// The radius.
         radius: f64,
+        /// `None`: one whole circle, its seam at angle 0. `Some([a, b])`: the circle in two
+        /// arcs, broken at angles `a` and `b` (radians from the x axis, `a < b < a + 2 pi`), as
+        /// SolidCraft sweeps a disc whose circle the sketch's other curves break (PF6036).
+        breaks: Option<[f64; 2]>,
     },
     /// Two circles of `radius` about `ends` joined by their outer tangent lines, the
     /// right-hand line's start moved `offset` along circle `ends[0]` (module docs).
@@ -167,8 +172,39 @@ impl Profile {
                     .all(|p| matches!(p, Piece::Line { start, end } if start != end))
                     .then_some(pieces)
             }
-            &Self::Disc { centre, radius } => {
-                (radius > 0.0).then(|| vec![Piece::Circle { centre, radius }])
+            &Self::Disc {
+                centre,
+                radius,
+                breaks,
+            } => {
+                if radius.is_nan() || radius <= 0.0 {
+                    return None;
+                }
+                let Some([a, b]) = breaks else {
+                    return Some(vec![Piece::Circle { centre, radius }]);
+                };
+                let turn = 2.0 * core::f64::consts::PI;
+                if !(a.is_finite() && b.is_finite() && a < b && b < a + turn) {
+                    return None;
+                }
+                let on = |t: f64| {
+                    [
+                        centre[0] + radius * fmath::cos(t),
+                        centre[1] + radius * fmath::sin(t),
+                    ]
+                };
+                // the break points computed once each, so the two arcs meet to the bit
+                let (p, q) = (on(a), on(b));
+                let arc = |from: f64, to: f64, start: [f64; 2], end: [f64; 2]| Piece::Arc {
+                    centre,
+                    radius,
+                    start,
+                    end,
+                    from,
+                    to,
+                    clockwise: false,
+                };
+                Some(vec![arc(a, b, p, q), arc(b, a + turn, q, p)])
             }
             &(Self::Stadium {
                 ends: [a, b],
@@ -349,9 +385,22 @@ pub(crate) fn register(e: &mut Engine) {
         let p = Profile::Disc {
             centre: point(&c, "disc centre")?,
             radius: number(&r, "disc radius")?,
+            breaks: None,
         };
         checked(p, "disc")
     });
+    e.register_fn(
+        "disc",
+        |c: Array, r: Dynamic, at: Array| -> Fallible<Profile> {
+            let [a, b] = point(&at, "disc break angles")?;
+            let p = Profile::Disc {
+                centre: point(&c, "disc centre")?,
+                radius: number(&r, "disc radius")?,
+                breaks: Some([a.to_radians(), b.to_radians()]),
+            };
+            checked(p, "disc")
+        },
+    );
     e.register_fn("polygon", |corners: Array| -> Fallible<Profile> {
         let corners = corners
             .iter()
