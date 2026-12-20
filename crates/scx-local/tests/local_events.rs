@@ -233,6 +233,38 @@ fn a_box_top_moved_past_the_bottom_makes_its_side_edges_vanish() {
     assert_eq!(r.events.len(), 8, "{r:?}");
 }
 
+/// A plate and its two square holes share twelve walls between the lids.
+/// Moving one lid closes all twelve at once. Moving both keeps their distance.
+#[test]
+fn the_two_lids_share_the_walls_of_the_holes() {
+    let mut b = tall_box();
+    for x in [1.0, 6.0] {
+        b = subtract(&b, &block([x, 4.0, -1.0], [2.0, 2.0, 17.0]));
+    }
+    let top = face_at(&b, [5.0, 5.0, 15.0]);
+    let bottom = face_at(&b, [5.0, 5.0, 0.0]);
+    let mut walls: Vec<_> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| *f != top && *f != bottom)
+        .collect();
+    walls.sort();
+    assert_eq!(walls.len(), 12);
+    let by = lift(-20.0);
+    let one = events(&b, &[top], by);
+    assert!(one.unclassified.is_empty(), "{one:?}");
+    let verticals = vertical_edges(&b);
+    assert_eq!(one.events.len(), verticals.len() + walls.len());
+    assert_vanish_at(&one, &verticals, 0.75);
+    assert_eq!(closing_to_edges(&one), walls);
+    let both = events(&b, &[top, bottom], by);
+    assert_eq!(both, events(&b, &[bottom, top], by));
+    assert!(
+        both.events.is_empty() && both.unclassified.is_empty(),
+        "{both:?}"
+    );
+}
+
 #[test]
 fn a_box_top_moved_less_than_its_height_has_no_event() {
     let (_, r) = box_top_moved(-10.0);
