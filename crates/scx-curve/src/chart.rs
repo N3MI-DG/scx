@@ -490,7 +490,7 @@ impl OnChart {
             return undefined_jet();
         }
         if self.shift == ParamShift::NONE {
-            return self.chart_jet(t, curve_jet(t), side);
+            return self.chart_jet(t, curve_jet(t), side, None);
         }
         let l = T::lift;
         let k = l(self.shift.stretch());
@@ -501,7 +501,7 @@ impl OnChart {
             *d = *d * scale;
             scale = scale * k;
         }
-        self.chart_jet(at, c, side)
+        self.chart_jet(at, c, side, None)
     }
 
     /// The 3-D curve's parameters over the pcurve's `[a, b]`: `[a, b]` itself unshifted,
@@ -526,7 +526,8 @@ impl OnChart {
             point: self.curve.enclose_over(ta, tb),
             d: [],
         });
-        self.chart_jet::<Ivl, 0>(ts, c, Approach::Above).point
+        self.chart_jet::<Ivl, 0>(ts, c, Approach::Above, self.line_local(ts))
+            .point
     }
 
     /// An enclosure of the uv and its first derivative over `[a, b]`, `a < b`, as
@@ -542,7 +543,26 @@ impl OnChart {
                 *d = *d * k;
             }
         }
-        self.chart_jet(ts, c, Approach::Above)
+        self.chart_jet(ts, c, Approach::Above, self.line_local(ts))
+    }
+
+    /// A straight 3-D curve's coordinates in the chart's frame over the curve's parameters
+    /// `ts`, each affine in the parameter: the image of the segment itself. The box of the
+    /// segment ([`Curve::enclose_over`]) spans its whole slant in every coordinate, and an
+    /// angle read from it spans every direction the box meets: a line 1e-4 from a cylinder's
+    /// ruling across a 2 mm part took its angle a whole millimetre either side of the
+    /// ruling, so no halving the area sign is allowed decides a loop that thin (PF6091).
+    /// `None` for any other curve.
+    fn line_local(&self, ts: Ivl) -> Option<[Ivl; 3]> {
+        let Curve::Line(line) = &self.curve else {
+            return None;
+        };
+        let (f, o, l) = (self.chart.local(), self.chart.frame.origin(), Ivl::from);
+        let (p, d) = (line.origin(), line.direction());
+        let from = Vec3::new(l(p.x) - l(o.x), l(p.y) - l(o.y), l(p.z) - l(o.z));
+        let along = d.map(l);
+        let at = |v: Vec3<Ivl>, a: Vec3| v.x * l(a.x) + v.y * l(a.y) + v.z * l(a.z);
+        Some([f.x, f.y, f.z].map(|a| at(from, a) + at(along, a) * ts))
     }
 
     /// The uv and its first `D` derivatives at `t` from the 3-D curve's jet `c` at `t`, its
@@ -555,6 +575,7 @@ impl OnChart {
         t: T,
         c: CurveJet<D, T>,
         side: Approach,
+        local: Option<[T; 3]>,
     ) -> CurveJet2<D, T> {
         let n = D + 1;
         if n > TERMS {
@@ -568,9 +589,7 @@ impl OnChart {
         let mut z = [zero; TERMS];
         let at = |v: Vec3<T>, a: Vec3| v.x * l(a.x) + v.y * l(a.y) + v.z * l(a.z);
         let p0 = c.point.to_vec();
-        x[0] = at(p0, f.x);
-        y[0] = at(p0, f.y);
-        z[0] = at(p0, f.z);
+        [x[0], y[0], z[0]] = local.unwrap_or_else(|| [at(p0, f.x), at(p0, f.y), at(p0, f.z)]);
         let mut fact = 1.0;
         for (k, d) in c.d.iter().enumerate() {
             fact *= (k + 1) as f64;
@@ -1310,6 +1329,45 @@ pub(crate) mod tests {
             }
         }
         assert!(n >= 600);
+    }
+
+    #[test]
+    fn a_line_beside_a_ruling_is_enclosed_beside_it() {
+        // PF6091: a line in the tangent plane of a cylinder of radius 4, 1.3e-4 off the
+        // ruling at one end and 5e-5 at the other, slanted 9 mm along the axis (the slot side
+        // of a slot tangent to a bore). Its u stays within 1.3e-4 of the ruling; the box of a
+        // 2.3 mm part of it spans the slant in every coordinate, and the angle read from
+        // that box spanned a whole millimetre of arc either side.
+        let f = frame();
+        let ch = chart(ChartKind::Cylinder { radius: mm(4.0) }, Sense::Forward);
+        let (p, q) = (at(&f, 4.0, 1.3e-4, 0.0), at(&f, 4.0, 5e-5, 9.0));
+        let line = Curve::Line(Line::through(p, q).unwrap());
+        let oc = OnChart::new(
+            line,
+            ch,
+            Extent1d::new(0.0, 1.0).unwrap(),
+            [ch.inverse(p), ch.inverse(q)],
+        )
+        .unwrap();
+        for k in 0..4 {
+            let (a, b) = (0.25 * f64::from(k), 0.25 * f64::from(k + 1));
+            let got = oc.enclose_over(a, b);
+            for i in 0..=8 {
+                let uv = oc.point(a + (b - a) * f64::from(i) / 8.0);
+                assert!(
+                    got.x.lo <= uv.x && uv.x <= got.x.hi,
+                    "{k} {i}: {uv:?} outside {got:?}"
+                );
+                assert!(
+                    got.y.lo <= uv.y && uv.y <= got.y.hi,
+                    "{k} {i}: {uv:?} outside {got:?}"
+                );
+            }
+            // The true u runs 2e-5 over a quarter; its box, under twice that (it was 2 mm).
+            assert!(got.x.hi - got.x.lo < 4e-5, "{k}: {got:?}");
+            let jet = oc.enclose_jet_over(a, b);
+            assert!(jet.point.x.hi - jet.point.x.lo < 4e-5, "{k}: {jet:?}");
+        }
     }
 
     #[test]
