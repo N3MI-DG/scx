@@ -50,7 +50,7 @@ point seam_180
   expect match
 
 point chamfer_1
-  note The cut's edges chamfered 1: scx refuses blend_corner_solve; the pin builds.
+  note The cut's edges chamfered 1: scx builds 4348.689498 mm3 at every seam (PF5981); the pin builds 4335.947164 here, its volume following the seam from 0 to 75 degrees (docs/12 chamfer-wedge-at-link-middle).
   row PF5981
   mode sample
   param blend chamfer
@@ -61,4 +61,16 @@ point chamfer_1
   param seam 0.0
   pin {"area":1654.2470284827577,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4335.947164352464}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  scx {"area":1661.0468405820536,"edges":12,"faces":6,"outcome":"warned","rank":3,"vertices":8,"volume":4348.689497965782}
+
+point chamfer_1_seam_180
+  note The cut edges chamfered 1 with the seam at 180 degrees, off the cut: both build, scx 3.4e-3 mm3 above the pin (docs/12 chamfer-section-chord-setback).
+  mode sample
+  param blend chamfer
+  param nurbs off
+  param off 10.0
+  param r 1.0
+  param rc 10.0
+  param seam 180.0
+  pin {"area":1661.0432545445271,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4348.686125992961}
+  expect match

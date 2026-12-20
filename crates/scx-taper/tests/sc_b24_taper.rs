@@ -706,19 +706,18 @@ fn extrude_sheet_tapered_refuses_bad_input() {
         (s * s - PI * rho * rho + 4.0 * if rho > half { seg } else { 0.0 }).max(0.0)
     };
     let z0 = 6.0 / (2.0 * t);
-    match sc(&ring, &at([0.0; 3]), [0.0, 10.0], -30.0) {
-        // SolidCraft refuses it, and so does scx today, naming the event (PF3216).
-        Err(e) => assert!(
-            matches!(e, TaperError::Refused(_) | TaperError::Unsupported(_)),
-            "{e:?}"
-        ),
-        Ok(m) => {
-            sound("ring", &m.body);
-            let zc = corner_meets(t);
-            let want = simpson(area, 0.0, z0, 2000) + simpson(area, z0, zc, 2000);
-            near("ring", vol(&m.body), want, 1e-9);
-        }
-    }
+    // SolidCraft refuses it, and scx did, naming the event (PF3216). Since PF5996 it builds:
+    // past the touch each corner piece is two lines and an arc meeting the lines at cusps,
+    // whose moved corners now take the branch inside the horn, and the hole's wall is
+    // seamed at a touch point, so its bands join into one face. The corner pieces close to
+    // apexes at `zc`, below the end.
+    let m = sc(&ring, &at([0.0; 3]), [0.0, 10.0], -30.0).unwrap();
+    sound("ring", &m.body);
+    let zc = corner_meets(t);
+    // a numerical reference (Simpson), compared relative; the segments integrated
+    // analytically give 1037.989864094752
+    let want = simpson(area, 0.0, z0, 2000) + simpson(area, z0, zc, 2000);
+    near("ring", vol(&m.body), want, 1e-9);
 }
 
 /// Where the disc of radius `4 + z t` about the square's centre reaches the square's corners,

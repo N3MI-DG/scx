@@ -94,7 +94,7 @@ fn patch(
 ) -> Result<Made<CoonsFaces>, PatchError> {
     let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
-    let work = looped(sides, zone, ArcForm::Exact)?;
+    let work = looped(sides, zone, ArcForm::Exact, false)?;
     let [s0, s1, s2, s3] = work.as_slice() else {
         return Err(defect("four sides"));
     };

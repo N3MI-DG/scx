@@ -34,6 +34,19 @@ use scx_num::vector2d::Point2;
 
 const NONE: u32 = u32::MAX;
 
+/// Permanent vertex ids for the three enclosing corners. The bound
+/// on input length reserves these ids. NONE names a missing triangle,
+/// never a missing vertex.
+const OUTER: [u32; 3] = [u32::MAX - 2, u32::MAX - 1, u32::MAX];
+
+/// Store the enclosing corners first, followed by input points in
+/// index order. Adding three modulo 2^32 puts OUTER at slots 0..3;
+/// every input index shifts by three without wrapping. An insert
+/// then appends without renumbering corners in the existing triangles.
+const fn slot(v: u32) -> usize {
+    v.wrapping_add(3) as usize
+}
+
 /// The Hilbert curve's cells per side.
 const SIDE: u32 = 1 << 16;
 
@@ -270,11 +283,7 @@ impl Triangulation {
         lenient: Lenient,
         budget: &mut Budget,
     ) -> Result<Self, CdtError> {
-        if points.len() >= (NONE - 3) as usize {
-            return Err(CdtError::TooLarge {
-                points: points.len(),
-            });
-        }
+        check_size(points.len())?;
         if let Some(point) = (0..)
             .zip(points)
             .find_map(|(i, q): (u32, &Point2)| (!(q.x.is_finite() && q.y.is_finite())).then_some(i))
@@ -290,7 +299,7 @@ impl Triangulation {
         let mut t = Cdt::new(points)?;
         // Insertion along a Hilbert curve over the points' box, so each walk is short; ties
         // on the curve in `(x, y)` order, which puts equal points side by side.
-        let pts = t.p.get(..t.n as usize).ok_or(CdtError::Lost)?;
+        let pts = t.p.get(3..).ok_or(CdtError::Lost)?;
         let order = hilbert_order(pts);
         for w in order.windows(2) {
             if let [i, j] = *w
@@ -377,11 +386,9 @@ impl Triangulation {
     pub fn insert(&mut self, points: &[Point2], budget: &mut Budget) -> Result<(), CdtError> {
         let n = self.t.n;
         let total = n as usize + points.len();
-        if total >= (NONE - 3) as usize {
-            return Err(CdtError::TooLarge { points: total });
-        }
+        check_size(total)?;
         let k = u32::try_from(points.len()).map_err(|_| CdtError::TooLarge { points: total })?;
-        let [s0, s1, s2] = [n, n + 1, n + 2].map(|v| self.t.pt(v));
+        let [s0, s1, s2] = OUTER.map(|v| self.t.pt(v));
         let (s0, s1, s2) = (s0?, s1?, s2?);
         for (i, q) in (n..).zip(points) {
             if !(q.x.is_finite() && q.y.is_finite()) {
@@ -396,12 +403,7 @@ impl Triangulation {
             }
         }
         self.t.grow(points)?;
-        let order = hilbert_order(
-            self.t
-                .p
-                .get(n as usize..(n + k) as usize)
-                .ok_or(CdtError::Lost)?,
-        );
+        let order = hilbert_order(self.t.p.get(slot(n)..slot(n + k)).ok_or(CdtError::Lost)?);
         let mut todo = Vec::new();
         for i in order {
             budget.charge(1)?;
@@ -446,7 +448,7 @@ impl Triangulation {
     /// The points held, those given to `new` then each insert's, in index order.
     #[must_use]
     pub fn points(&self) -> &[Point2] {
-        self.t.p.get(..self.t.n as usize).unwrap_or_default()
+        self.t.p.get(3..).unwrap_or_default()
     }
 
     /// Delaunay refinement of the region's triangles to the smallest angle `rule` asks, every
@@ -483,6 +485,7 @@ impl Triangulation {
             .zip(&inner)
             .filter_map(|(t, &i): (u32, &bool)| i.then_some(t))
             .collect();
+        let mut todo = Vec::new();
         let mut added = 0usize;
         while added < rule.most
             && let Some(t) = queue.pop_front()
@@ -505,22 +508,41 @@ impl Triangulation {
             if d2(centre, pa).partial_cmp(&(limit * shortest)) != Some(Ordering::Greater) {
                 continue;
             }
-            if !self.t.takes(t, centre, &inner)? {
+            let Some(found) = self.t.takes(t, centre, &inner, &mut todo)? else {
                 continue;
+            };
+            // A strictly interior point has a unique containing triangle.
+            // On a side either neighbour can be reached first. Keep the
+            // original walk there so the split and flip order stay fixed.
+            if let Found::Inside(hit) = found {
+                self.t.last = hit;
             }
             let q = self.t.n;
-            self.insert(&[centre], budget)?;
+            // A circumcentre is finite and `takes` has checked it against
+            // the enclosing triangle. One point needs no Hilbert order.
+            // Reuse the emptied cavity stack for the insertion's flips.
+            check_size(q as usize + 1)?;
+            self.t.grow(&[centre])?;
+            budget.charge(1)?;
+            self.t.insert(q, &mut todo, budget)?;
             added += 1;
             inner.resize(self.t.tris.len(), false);
-            for r in self.t.fan(q)? {
+            self.t.visit_fan(q, |r| {
                 if let Some(slot) = inner.get_mut(r.t as usize) {
                     *slot = true;
                 }
                 queue.push_back(r.t);
-            }
+            })?;
         }
         Ok(added)
     }
+}
+
+fn check_size(total: usize) -> Result<(), CdtError> {
+    if total >= (NONE - 3) as usize {
+        return Err(CdtError::TooLarge { points: total });
+    }
+    Ok(())
 }
 
 /// What [`Triangulation::refine_kept`] aims for and how far it may go.
@@ -618,12 +640,12 @@ fn hilbert_keys(p: &[Point2]) -> Vec<u32> {
 #[derive(Clone)]
 struct Cdt {
     p: Vec<Point2>,
-    /// The number of input points; the enclosing triangle's corners follow them.
+    /// The number of input points, excluding the enclosing triangle.
     n: u32,
     tris: Vec<Tri>,
     /// A triangle at each point, once inserted.
     at: Vec<u32>,
-    /// The last triangle made, where a walk starts.
+    /// Where a walk starts: the last triangle made or a known interior hit.
     last: u32,
 }
 
@@ -663,21 +685,20 @@ impl Cdt {
         // Every point lies within `span` of the centre on each axis, so inside the triangle
         // `x, y >= -m`, `x + y <= 2m` about it with room to spare.
         let m = if span > 0.0 { 4.0 * span } else { 1.0 };
-        // `-0.0` as `0.0`, so equal points sort together.
-        let mut p: Vec<Point2> = points
-            .iter()
-            .map(|q| Point2::new(q.x + 0.0, q.y + 0.0))
-            .collect();
+        let mut p = Vec::with_capacity(points.len() + 3);
         p.push(Point2::new(cx - m, cy - m));
         p.push(Point2::new(cx + 3.0 * m, cy - m));
         p.push(Point2::new(cx - m, cy + 3.0 * m));
-        let mut at = vec![NONE; points.len()];
-        at.extend([0, 0, 0]);
+        // `-0.0` as `0.0`, so equal points sort together.
+        p.extend(points.iter().map(|q| Point2::new(q.x + 0.0, q.y + 0.0)));
+        let mut at = Vec::with_capacity(p.len());
+        at.extend([0; 3]);
+        at.resize(p.len(), NONE);
         Ok(Self {
             p,
             n,
             tris: vec![Tri {
-                v: [n, n + 1, n + 2],
+                v: OUTER,
                 n: [NONE; 3],
                 c: [0; 3],
             }],
@@ -686,35 +707,18 @@ impl Cdt {
         })
     }
 
-    /// Takes `points` in after the input points, before the enclosing triangle's corners,
-    /// which move up by as many: the new points are input points not yet inserted.
+    /// Append the new points, not yet inserted.
     fn grow(&mut self, points: &[Point2]) -> Result<(), CdtError> {
         let k = u32::try_from(points.len()).map_err(|_| CdtError::Lost)?;
-        let n = self.n;
-        if k == 0 {
-            return Ok(());
-        }
-        for tri in &mut self.tris {
-            for v in &mut tri.v {
-                if *v >= n {
-                    *v += k;
-                }
-            }
-        }
-        let at = n as usize;
-        // `-0.0` as `0.0`, as in `new`.
-        self.p.splice(
-            at..at,
-            points.iter().map(|q| Point2::new(q.x + 0.0, q.y + 0.0)),
-        );
-        self.at
-            .splice(at..at, core::iter::repeat_n(NONE, points.len()));
-        self.n = n + k;
+        self.p
+            .extend(points.iter().map(|q| Point2::new(q.x + 0.0, q.y + 0.0)));
+        self.n += k;
+        self.at.resize(self.p.len(), NONE);
         Ok(())
     }
 
     fn pt(&self, v: u32) -> Result<Point2, CdtError> {
-        self.p.get(v as usize).copied().ok_or(CdtError::Lost)
+        self.p.get(slot(v)).copied().ok_or(CdtError::Lost)
     }
 
     fn tri(&self, t: u32) -> Result<Tri, CdtError> {
@@ -751,7 +755,7 @@ impl Cdt {
     fn set(&mut self, t: u32, tri: Tri) -> Result<(), CdtError> {
         *self.tri_mut(t)? = tri;
         for v in tri.v {
-            *self.at.get_mut(v as usize).ok_or(CdtError::Lost)? = t;
+            *self.at.get_mut(slot(v)).ok_or(CdtError::Lost)? = t;
         }
         self.last = t;
         Ok(())
@@ -984,7 +988,7 @@ impl Cdt {
     /// The triangles round `v`, counter-clockwise from the one `at` holds: a full turn for
     /// an inserted point.
     fn visit_fan(&self, v: u32, mut visit: impl FnMut(Round)) -> Result<(), CdtError> {
-        let start = *self.at.get(v as usize).ok_or(CdtError::Lost)?;
+        let start = *self.at.get(slot(v)).ok_or(CdtError::Lost)?;
         let mut t = start;
         for _ in 0..=self.tris.len() {
             let tri = self.tri(t)?;
@@ -1241,33 +1245,40 @@ impl Cdt {
         Ok(out)
     }
 
-    /// Whether the circumcentre `q` of triangle `from` may go in ([`Triangulation::refine_kept`]):
+    /// The location of triangle `from`'s circumcentre `q` when it may go in ([`Triangulation::refine_kept`]):
     /// seen from `from` ([`Cdt::sees`]), strictly inside a triangle of the region (`inner`) or on
     /// a side of it that is no segment, at no point, and inside the diametral circle of no
     /// segment its insertion's cavity reaches (the triangles whose circumcircle holds it,
     /// walked across sides that are no segment).
-    fn takes(&self, from: u32, q: Point2, inner: &[bool]) -> Result<bool, CdtError> {
+    fn takes(
+        &self,
+        from: u32,
+        q: Point2,
+        inner: &[bool],
+        todo: &mut Vec<(u32, usize)>,
+    ) -> Result<Option<Found>, CdtError> {
         let is_inner = |t: u32| inner.get(t as usize).copied().unwrap_or(false);
         // Past the enclosing triangle (a sliver's circumcentre far out) is outside the region,
         // and the walk would leave the triangulation.
-        let n = self.n;
-        let corners = [self.pt(n)?, self.pt(n + 1)?, self.pt(n + 2)?];
-        let [s0, s1, s2] = corners;
+        let [s0, s1, s2] = OUTER.map(|v| self.pt(v));
+        let (s0, s1, s2) = (s0?, s1?, s2?);
         if [(s0, s1), (s1, s2), (s2, s0)]
             .iter()
             .any(|&(a, b)| orient2d(a, b, q) != Ordering::Greater)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(seen) = self.sees(from, q)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        let mut todo: Vec<(u32, usize)> = Vec::new();
+        // A rejected centre can leave sides on the stack.
+        todo.clear();
         // perf: the walk starts where `sees` ended, whose closure holds `q`.
-        match self.locate_from(seen, q)? {
+        let found = self.locate_from(seen, q)?;
+        match found {
             Found::Inside(t) => {
                 if !is_inner(t) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 todo.extend([(t, 0), (t, 1), (t, 2)]);
             }
@@ -1275,11 +1286,11 @@ impl Cdt {
                 let tri = self.tri(t)?.turned(k);
                 let [u, ..] = tri.n;
                 if !is_inner(t) || tri.c[0] > 0 || u == NONE {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 for v in tri.v {
                     if self.pt(v)? == q {
-                        return Ok(false);
+                        return Ok(None);
                     }
                 }
                 let (_, j) = self.facing(t, u)?;
@@ -1301,7 +1312,7 @@ impl Cdt {
             } = self.tri(t)?.turned(k);
             if m > 0 || u == NONE {
                 if encroaches(self.pt(b)?, self.pt(c)?, q) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 continue;
             }
@@ -1312,7 +1323,7 @@ impl Cdt {
                 todo.extend([(u, (j + 1) % 3), (u, (j + 2) % 3)]);
             }
         }
-        Ok(true)
+        Ok(Some(found))
     }
 
     /// The triangle whose closure holds `q`, if `q` is seen from triangle `t`: in it, or
@@ -1378,7 +1389,7 @@ impl Cdt {
     fn parity(&self, lenient: Lenient) -> Result<Vec<u8>, CdtError> {
         const UNSEEN: u8 = 2;
         let mut side = vec![UNSEEN; self.tris.len()];
-        let start = *self.at.get(self.n as usize).ok_or(CdtError::Lost)?;
+        let start = *self.at.first().ok_or(CdtError::Lost)?;
         *side.get_mut(start as usize).ok_or(CdtError::Lost)? = 0;
         let mut stack = vec![start];
         while let Some(t) = stack.pop() {
@@ -1925,7 +1936,8 @@ mod tests {
             least_area: 1e-12,
             most: pts.len(),
         };
-        let added = t.refine_kept(&rule, &mut Budget::unlimited()).unwrap();
+        let mut budget = Budget::unlimited();
+        let added = t.refine_kept(&rule, &mut budget).unwrap();
         assert!(added > 0 && added <= pts.len(), "{added}");
         pts = t.points().to_vec();
         assert_eq!(pts.len(), 56 + added);
@@ -1942,13 +1954,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            again.refine_kept(&rule, &mut Budget::unlimited()).unwrap(),
+            again
+                .refine_kept(&rule, &mut Budget::new(budget.used()))
+                .unwrap(),
             added
         );
         assert_eq!(again.triangles().unwrap(), tris);
         // A lenient triangulation, or none asked, adds nothing.
         let mut none =
             Triangulation::new(&pts[..56], &segs, Lenient::No, &mut Budget::unlimited()).unwrap();
+        assert!(matches!(
+            none.clone()
+                .refine_kept(&rule, &mut Budget::new(budget.used() - 1)),
+            Err(CdtError::Exhausted(_))
+        ));
+        // Walking from the previous insertion must give the same split
+        // order as reusing the location in the fill.
+        let mut replay = none.clone();
+        for q in &pts[56..] {
+            replay
+                .insert(core::slice::from_ref(q), &mut Budget::unlimited())
+                .unwrap();
+        }
+        assert_eq!(replay.triangles().unwrap(), tris);
         let zero = Refine { most: 0, ..rule };
         assert_eq!(
             none.refine_kept(&zero, &mut Budget::unlimited()).unwrap(),
@@ -2095,6 +2123,43 @@ mod tests {
         }
     }
 
+    /// Appending centres leaves the three enclosing vertices where
+    /// they were, with the original input still a prefix of the output.
+    #[test]
+    fn the_enclosing_corners_keep_their_ids_through_refinement() {
+        let (points, segments) = rings(&[vec![p(0., 0.), p(12., 0.), p(12., 8.), p(0., 8.)]]);
+        let mut budget = Budget::unlimited();
+        let mut live = Triangulation::new(&points, &segments, Lenient::No, &mut budget).unwrap();
+        let corners = |t: &Cdt| {
+            let mut ids: Vec<_> = t
+                .tris
+                .iter()
+                .flat_map(|tri| tri.v)
+                .filter(|&v| v >= t.n)
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            ids.into_iter()
+                .map(|v| (v, t.pt(v).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let outer = corners(&live.t);
+        assert_eq!(outer.len(), 3);
+        let mut expected = points.clone();
+        for batch in [&[p(6., 4.)][..], &[p(3., 1.), p(9., 6.)], &[]] {
+            live.insert(batch, &mut budget).unwrap();
+            expected.extend_from_slice(batch);
+            assert_eq!(live.points(), expected);
+            assert_eq!(corners(&live.t), outer);
+            check(
+                &expected,
+                &segments,
+                &live.triangles().unwrap(),
+                2 * expected.len() - 6,
+            );
+        }
+    }
+
     /// PF2823: an insert costs one unit a point and one a flip, not the points held.
     #[test]
     fn an_insert_costs_its_own_points_and_flips() {
@@ -2174,7 +2239,7 @@ mod tests {
                         && o2 != o3
                 })
             };
-            let [s0, s1, s2] = [cdt.n, cdt.n + 1, cdt.n + 2].map(|v| cdt.pt(v).unwrap());
+            let [s0, s1, s2] = OUTER.map(|v| cdt.pt(v).unwrap());
             for t in 0..cdt.tris.len() as u32 {
                 let tri = cdt.tri(t).unwrap();
                 if tri.v.iter().any(|&v| v >= cdt.n) {

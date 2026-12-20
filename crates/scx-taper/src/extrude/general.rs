@@ -1007,7 +1007,7 @@ impl Build<'_> {
                 self.place
                     .at(scx_planar::circle_point(*centre, *seam, rho, 0.0), h),
             )?;
-            let (f, (bottom, upper)) = self.whole_circle(&p, &[t], None)?;
+            let (f, (bottom, upper)) = self.whole_circle(&p, &[t], [None, None])?;
             return Ok((vec![f], bottom, upper, Vec::new()));
         }
         let mut base = Vec::with_capacity(n);

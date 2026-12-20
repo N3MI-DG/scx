@@ -3,7 +3,8 @@
 //! the solid read in one meridian half-plane.
 //!
 //! Every face of the sheet a plane across one axis, a cylinder, cone, sphere or torus about
-//! it, the sheet turned a whole turn: its meridian is a chain of lines and arcs in the
+//! it, the sheet turned a whole turn (every edge in a meridian plane a shared seam, none a
+//! free boundary; a sector is not read): its meridian is a chain of lines and arcs in the
 //! half-plane `(ρ, z)`, and the thickened sheet, every point `p + s·n` for `p` on the
 //! sheet, `n` its up normal and `s` in the thickness span `[lo, hi]`, is that half-plane's
 //! region of every such point turned about the axis. The normal at a point of a face of
@@ -36,15 +37,19 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, Entity, FaceId, Origin};
 use scx_curve::Curve;
 use scx_make::{Turn, Wall, revolve};
+use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{atan2, cos, hypot, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_planar::RegionBooleanError;
 use scx_planar::{Region, RegionOp, Segment};
 use scx_surface::Surface;
 
+use crate::error::OffsetError;
 use crate::regions::transplant;
 use crate::thicken::Thickened;
 
@@ -72,24 +77,67 @@ enum Piece {
 }
 
 /// The thickened sheet `body` over the span `[lo, hi]` along its up side (its faces'
-/// natural normals, which face one way), when the sheet is of revolution (module docs); `None` when
-/// the route does not read it.
+/// natural normals, which face one way), when the sheet is of revolution (module docs);
+/// `Ok(None)` when the route does not read it. Its planar union draws on the operation's
+/// `budget`, and the revolve is metered on what is left ([`Cx::metered`]), its work added
+/// to `nested` (it notes its own), whether it builds or not.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] where the union or the revolve
+/// runs out or is stopped.
 pub(crate) fn revolved(
     body: &Brep,
     [lo, hi]: [f64; 2],
+    budget: &mut Budget,
+    nested: &mut u64,
     cx: &mut Cx<'_>,
-) -> Option<Done<Thickened>> {
+) -> Result<Option<Done<Thickened>>, OffsetError> {
+    let Some((o, a)) = axis(body) else {
+        return Ok(None);
+    };
+    // A whole turn only: a sheet with a free boundary in a meridian plane is a sector, which
+    // a whole revolve of its meridian would overfill (row `PF5878`).
+    if !whole_turn(body, o, a) {
+        return Ok(None);
+    }
+    match meridian_solid(body, (o, a), [lo, hi], budget, nested, cx) {
+        Ok(made) => Ok(made),
+        Err(Spent::Exhausted) => Err(OffsetError::Exhausted),
+        Err(Spent::Stopped) => Err(OffsetError::Stopped),
+    }
+}
+
+/// Why the meridian route stopped short of an answer.
+enum Spent {
+    Exhausted,
+    Stopped,
+}
+
+/// [`revolved`] of a sheet about the axis through `o` along `a` that turns a whole turn.
+fn meridian_solid(
+    body: &Brep,
+    (o, a): (Point3, Vec3),
+    [lo, hi]: [f64; 2],
+    budget: &mut Budget,
+    nested: &mut u64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Thickened>>, Spent> {
     let res = body.resolution();
     let tol = res.zone().mm();
-    let (o, a) = axis(body)?;
     // The meridian half-plane: x outward, y along the axis.
     let any = if a.x.abs() < 0.9 {
         Vec3::new(1.0, 0.0, 0.0)
     } else {
         Vec3::new(0.0, 1.0, 0.0)
     };
-    let hint = (any - a * any.dot(a)).normalized()?.as_vec();
-    let frame = Frame::new(o, hint.cross(a), hint)?;
+    let Some(hint) = (any - a * any.dot(a)).normalized() else {
+        return Ok(None);
+    };
+    let hint = hint.as_vec();
+    let Some(frame) = Frame::new(o, hint.cross(a), hint) else {
+        return Ok(None);
+    };
     let y = frame.y().as_vec();
     let flat = |p: Point3| {
         let v = p - o;
@@ -98,22 +146,35 @@ pub(crate) fn revolved(
     };
     let mut pieces: Vec<(FaceId, Piece)> = Vec::new();
     for f in body.faces() {
-        pieces.push((f.id(), piece(f, o, y, &flat, tol)?));
+        let Some(p) = piece(f, o, y, &flat, tol) else {
+            return Ok(None);
+        };
+        pieces.push((f.id(), p));
     }
     let mut strips: Vec<Region> = Vec::new();
     for (_, p) in &pieces {
-        strips.extend(strip(*p, lo, hi, res)?);
+        let Some(s) = strip(*p, lo, hi, res) else {
+            return Ok(None);
+        };
+        strips.extend(s);
     }
-    let mut budget = cx.budget();
     let refs: Vec<&Region> = strips.iter().collect();
-    let union = scx_planar::boolean(&refs, &[], RegionOp::Union, res, &mut budget, cx.stop).ok()?;
+    let before = budget.used();
+    let union = match scx_planar::boolean(&refs, &[], RegionOp::Union, res, budget, cx.stop) {
+        Ok(union) => union,
+        Err(RegionBooleanError::Exhausted(_)) => return Err(Spent::Exhausted),
+        Err(RegionBooleanError::Stopped) => return Err(Spent::Stopped),
+        Err(_) => return Ok(None),
+    };
+    // the report's work: the union's, as before (row `PF5878` keeps the measure)
+    let work = budget.used().saturating_sub(before);
     let made: Vec<&Region> = union
         .iter()
         .map(|p| &p.region)
         .filter(|r| r.area().abs() > tol * tol)
         .collect();
     let [region] = made.as_slice() else {
-        return None;
+        return Ok(None);
     };
     // On the axis's side only: a strip past the axis would turn through itself.
     let left = core::iter::once(region.outer())
@@ -121,9 +182,21 @@ pub(crate) fn revolved(
         .flat_map(scx_planar::Loop::segments)
         .any(|s| s.start().x < -tol || s.end().x < -tol);
     if left {
-        return None;
+        return Ok(None);
     }
-    let turned = revolve(region, &frame, Turn::Full, cx).ok()?;
+    let start = budget.used();
+    let turned = cx.metered(budget, |inner| revolve(region, &frame, Turn::Full, inner));
+    *nested += budget.used().saturating_sub(start);
+    let turned = match turned {
+        Ok(turned) => turned,
+        Err(e) => {
+            return match e.kind() {
+                ErrorKind::Exhausted => Err(Spent::Exhausted),
+                ErrorKind::Cancelled => Err(Spent::Stopped),
+                _ => Ok(None),
+            };
+        }
+    };
     let mut origins: Vec<(FaceId, Vec<Origin>)> = Vec::new();
     let loops = core::iter::once(region.outer()).chain(region.holes());
     for (lp, walls) in loops.zip(&turned.faces.walls) {
@@ -140,8 +213,37 @@ pub(crate) fn revolved(
     }
     // Unchanged by PF1947's typed transplant: a defect here still reads as `None`, as before
     // (this route's own `Option`, thicken's caller; not widened in this slice).
-    let (brep, changes) = transplant(body, &turned.body, &origins, cx).ok()?;
-    Some(Done::new(brep, changes, Report::empty(budget.used())))
+    let Ok((brep, changes)) = transplant(body, &turned.body, &origins, cx) else {
+        return Ok(None);
+    };
+    Ok(Some(Done::new(brep, changes, Report::empty(work))))
+}
+
+/// Whether the sheet `body`, every face and edge about the axis through `o` along `a`
+/// ([`about`]), turns a whole turn: every edge that is not a circle about the axis or a
+/// pole (a line or arc in a meridian plane) is a shared seam, used twice (by one face
+/// closing on itself or by two faces), never a free boundary. A sector of a revolution
+/// has its meridian edges free and turns less than a whole turn, so its meridian region
+/// turned whole would fill the rest of the turn too (t2 1220zzJD: a 45 degree cylinder
+/// sector thickened toward its axis came out as the whole tube, eight times its volume).
+fn whole_turn(body: &Brep, o: Point3, a: Vec3) -> bool {
+    let tol = body.resolution().zone().mm();
+    let off = |p: Point3| {
+        let v = p - o;
+        (v - a * v.dot(a)).length()
+    };
+    let parallel = |v: Vec3| v.cross(a).length() <= PARALLEL * v.length().max(1.0);
+    body.edges().all(|e| {
+        let about_axis = match e.shape() {
+            EdgeShape::Collapsed => true,
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => parallel(c.frame().z().as_vec()) && off(c.frame().origin()) <= tol,
+            EdgeShape::Curve { .. } => false,
+        };
+        about_axis || e.fins().len() >= 2
+    })
 }
 
 /// The common axis of the faces: a cylinder's, cone's or torus's, else a sphere's centre

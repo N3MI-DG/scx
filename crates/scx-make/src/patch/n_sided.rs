@@ -321,7 +321,7 @@ fn build(
         return Err(PatchError::Refused(PatchRefusal::Count { given: n }));
     }
     let zone = doc.resolution().zone().mm();
-    let work = looped(sides, zone, ArcForm::Exact)?;
+    let work = looped(sides, zone, ArcForm::Exact, true)?;
     // a cone has no normal at its apex: a side beside one is held off it
     if let Some(nbs) = neighbours {
         for (j, (side, nb)) in work.iter().zip(nbs).enumerate() {

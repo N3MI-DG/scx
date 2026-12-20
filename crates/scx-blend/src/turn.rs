@@ -5286,6 +5286,106 @@ fn first_of(hits: Vec<CurveSurfaceHit>, from: f64) -> Option<Meeting> {
 /// point, and whether it is the only meeting.
 type Meeting = (f64, Point3, bool);
 
+/// The rail's meeting with `cut` over `over` nearest the point `at` in space, as the pin's
+/// `rail_crossing_nearest` (`fillet_geom/p4.rs`) ranks a rail's crossings by their distance
+/// to the corner's vertex (row `PF5981`): [`nearest_of`] of the isolated meetings. `None`
+/// where it meets none, or runs along it.
+///
+/// # Errors
+///
+/// [`CornerError::Contenders`] where two distinct meetings are as near `at` as each other
+/// within `zone`, and the intersector's refusals ([`meeting_refused`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn nearest_meeting(
+    curve: &Curve,
+    over: Extent1d,
+    at: Point3,
+    cut: (&Surface, Extent2d),
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Nearest>, CornerError> {
+    let hits = scx_surface::intersect_curve(curve, &over, cut.0, &cut.1, res, budget, stop)
+        .map_err(meeting_refused)?;
+    nearest_of(hits, at, res.zone().mm())
+}
+
+/// Of a rail's meetings `hits` with a face, the one nearest the point `at` in space and every
+/// other distinct one (more than `zone` from it), its rivals; `None` where there is none
+/// or the rail runs along the face. Unlike [`first_of`] (the first along the rail from an
+/// end), the rank is the pin's: on a curved rail the two differ (a circle of radius 10 from
+/// `(10, 0, 0)` meets a plane at 60 and 340 degrees: 60 is first along it, 340 nearest).
+///
+/// # Errors
+///
+/// [`CornerError::Contenders`] where the nearest rival is no more than `zone` farther from `at`.
+fn nearest_of(
+    hits: Vec<CurveSurfaceHit>,
+    at: Point3,
+    zone: f64,
+) -> Result<Option<Nearest>, CornerError> {
+    let mut points = Vec::with_capacity(hits.len());
+    for h in hits {
+        let CurveSurfaceHit::Point { t, point, .. } = h else {
+            return Ok(None);
+        };
+        points.push((t, point, (point - at).length()));
+    }
+    points.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let Some(&(t, point, d)) = points.first() else {
+        return Ok(None);
+    };
+    // sorted, so the first rival is the nearest `at`
+    let rivals: Vec<(Point3, f64)> = points
+        .iter()
+        .filter(|o| (o.1 - point).length() > zone)
+        .map(|o| (o.1, o.2))
+        .collect();
+    if let Some(&(_, e)) = rivals.first()
+        && !(e - d > zone)
+    {
+        return Err(CornerError::Contenders { margin: e - d });
+    }
+    Ok(Some(Nearest {
+        t,
+        point,
+        rivals: rivals.into_iter().map(|r| r.0).collect(),
+    }))
+}
+
+/// Whether the rails' crossing `c`, refined from the chosen meeting `p`, stays on it (row
+/// `PF5981`): nearer `p` than every one of its `rivals` by more than `zone`. The rival nearest
+/// `c` may be any of them, not the one nearest the vertex (a rail meeting a face at -4, 0 and
+/// 4 along x, the 0 chosen, refined to 4).
+///
+/// # Errors
+///
+/// [`CornerError::Strayed`] where it is not, with the signed margin
+/// `min |c - rival| - |c - p|`.
+fn kept_branch(c: Point3, p: Point3, rivals: &[Point3], zone: f64) -> Result<(), CornerError> {
+    let own = (c - p).length();
+    let margin = rivals
+        .iter()
+        .map(|r| (c - *r).length() - own)
+        .fold(f64::INFINITY, f64::min);
+    if rivals.is_empty() || margin > zone {
+        Ok(())
+    } else {
+        Err(CornerError::Strayed { margin })
+    }
+}
+
+/// A rail's meeting nearest a point in space ([`nearest_meeting`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Nearest {
+    /// The rail's parameter there.
+    pub(crate) t: f64,
+    /// The meeting.
+    pub(crate) point: Point3,
+    /// The other distinct meetings, nearest the point first.
+    pub(crate) rivals: Vec<Point3>,
+}
+
 /// A rail's meeting with a face, as [`first_meeting`] asks it: the rail's curve, its run, the
 /// end it is read from, the face's surface and box.
 type MeetAsk<'a> = (
@@ -5317,8 +5417,11 @@ type MeetAsk<'a> = (
 ///
 /// Where the two share their curved support and their side rails reach the sharp edge apart
 /// (row `PF962`, the pin's `FilletXSideFace` end), the solve is the same but for `p`: the
-/// rails on the shared face cross there once, within the zone (two crossings, or none, are
-/// refused), and both end at `p`, so the net ends on the seam alone ([`FaceEnd::Rounded`]).
+/// rails on the shared face cross there, at the meeting nearest the corner (the pin's
+/// `rail_crossing_nearest`; a net run round two corners meets the other's rail at each, row
+/// `PF5981`), nearest the vertex in space as the pin ranks them (two as near are refused), within
+/// the zone, and both end at `p`, so the net ends on the
+/// seam alone ([`FaceEnd::Rounded`]). The face beside the net there may be analytic or a net.
 /// Where the kept face is a round (row `PF3781`, F21's corners), it touches the shared support
 /// along its rail, so `p` is the rails' crossing read off the rails alone ([`crossing`]), as
 /// [`marched_mitre`] reads it, not proved once by the intersector; a kept net whose run ran out
@@ -5328,13 +5431,13 @@ type MeetAsk<'a> = (
 /// # Errors
 ///
 /// [`CornerError::Apart`] where either rail of the net misses the analytic chamfer (within
-/// the trace, for the one run on), meets it more than once on a shared support, the analytic
-/// one's rail does not reach `p`, or its cut by a
+/// the trace, for the one run on), the analytic one's rail does not reach `p`, or its cut by a
 /// plane side face has no closed form through its two ends; [`CornerError::SplitEndOffSupport`]
 /// where an end of the cut lies off a curved side face; [`CornerError::Trace`] where a march
 /// finds no seam or cut; [`CornerError::Faces`], [`CornerError::NotNet`], [`CornerError::Shape`],
-/// [`CornerError::Trim`], [`CornerError::Pcurve`], [`CornerError::Exhausted`] and
-/// [`CornerError::Stopped`].
+/// [`CornerError::Trim`], [`CornerError::Pcurve`], [`CornerError::Contenders`] (no clear
+/// nearest meeting), [`CornerError::Strayed`] (the refined crossing favours another),
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stepped_mitre(
     body: &Brep,
@@ -5377,21 +5480,23 @@ pub(crate) fn stepped_mitre(
         )
     };
     let chamfer = (&kept.0, kept.1);
-    let (_, net_box) = net_of(fn_)?;
-    // the net's rail run on, over the rest of its net's run
     let from = end(&n_one, at_n.2);
     let low = e_one.curve.point(end(&e_one, at_e.2));
-    let far = if at_n.2 == 0 {
-        net_box.x_min()
-    } else {
-        net_box.x_max()
-    };
-    // on a support they share (row `PF962`) the two rails cross on it, over the net rail's
-    // run; else the net's rail runs on past its own support's edge
+    // on a support they share (row `PF962`) the two rails cross on it, over the other rail's
+    // run, so the other face may be analytic (row `PF5981`: a plane chamfer across a post's
+    // top beside the deeper chamfer net round its wall, both on the cut's cylinder; the pin's
+    // `calc_rail_limited_fillet_pair` meets the two whatever they are); else the other is a
+    // net whose rail runs on past its own support's edge, over the rest of its net's run
     let shared = e_one.face == n_one.face;
     let past = if shared {
         n_one.over
     } else {
+        let (_, net_box) = net_of(fn_)?;
+        let far = if at_n.2 == 0 {
+            net_box.x_min()
+        } else {
+            net_box.x_max()
+        };
         Extent1d::new(from.min(far), from.max(far))
             .filter(|o| o.length() > 0.0)
             .ok_or_else(|| apart(n_one.curve.point(from), low))?
@@ -5402,16 +5507,23 @@ pub(crate) fn stepped_mitre(
     // alone from the vertex's foot, as [`marched_mitre`] reads it, the route chosen from the
     // kept face up front
     let rails_only = shared && touches_support(fe);
-    let (tp, p) = if rails_only {
-        let at = body.vertex(v).ok_or(CornerError::Faces)?.point();
-        (from, at)
-    } else {
-        let (tp, p, once) = first_meeting(&n_one.curve, past, from, chamfer, res, budget, stop)?
+    let corner = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let (tp, p, rivals) = if rails_only {
+        (from, corner, Vec::new())
+    } else if shared {
+        // the meeting nearest the vertex in space, however many there are, as the pin's
+        // `rail_crossing_nearest` ranks them (row PF5981: a chamfer net run round a post's wall
+        // meets the top's chamfer rail once at each of its two corners); two as near as each
+        // other are refused, and it is proved the rails' crossing below, within the zone
+        let n = nearest_meeting(&n_one.curve, past, corner, chamfer, res, budget, stop)?
             .ok_or_else(|| apart(n_one.curve.point(from), low))?;
-        if shared && !once {
-            return Err(apart(n_one.curve.point(from), low));
-        }
-        (tp, p)
+        (n.t, n.point, n.rivals)
+    } else {
+        // off a shared support the net's rail run on past its own support's edge meets the
+        // analytic chamfer first from its corner end
+        let (tp, p, _) = first_meeting(&n_one.curve, past, from, chamfer, res, budget, stop)?
+            .ok_or_else(|| apart(n_one.curve.point(from), low))?;
+        (tp, p, Vec::new())
     };
     // row PF2811: on the shared support `p` is where the two rails cross, read off the rails
     // themselves: the net's rail meets the other face there tangentially (the face touches
@@ -5423,6 +5535,9 @@ pub(crate) fn stepped_mitre(
         if !(gap <= res.zone().mm()) {
             return Err(CornerError::Apart { gap });
         }
+        // the refined crossing stays on the meeting chosen (row PF5981): nearer it than every
+        // other, else the refinement has moved to another's; refused, not solved again
+        kept_branch(c, p, &rivals, res.zone().mm())?;
         (rail_foot(&n_one, c, budget, stop)?.0, c)
     } else {
         (tp, p)
@@ -6392,6 +6507,220 @@ mod tee_tests {
         );
         assert!(
             matches!(got, Err(CornerError::TeeRuns { runs: 0 })),
+            "{got:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod nearest_meeting_tests {
+    //! Row `PF5981`'s rank of a rail's meetings on a shared support, the pin's
+    //! `rail_crossing_nearest`: nearest the corner in space, not first along the rail. A rail
+    //! round a cylinder of radius 10, from `(10, 0, 0)` to 350 degrees, meets the plane
+    //! `z = cos(t - 20) - cos 40` (the other rail's, on the same cylinder) at 60 and 340
+    //! degrees: 60 is 10.472 along it and 10 away, 340 is 59.341 along it and 3.473 away.
+
+    //!
+    //! Review 1220zzJT's three meetings: a cubic rail along x meets the plane `y = z` at
+    //! x = -4, 0 and 4 (or 5), 0 nearest the corner `(0, -1, 0)`; the other rail is the x axis
+    //! from 3.99 (or 4.99), so the rails' crossing refined from 0 lands on 4 (or 5). That
+    //! crossing favours another meeting, refused either way round the rail.
+
+    use std::sync::Arc;
+
+    use scx_brep::FaceId;
+    use scx_curve::{Circle, Curve, Curve2, Line, Line2};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Length, Resolution};
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Plane, Surface};
+
+    use super::{crossing, first_meeting, kept_branch, nearest_meeting};
+    use crate::FaceRail;
+    use crate::corner::CornerError;
+
+    /// A rail on face 0 along `curve` over `over` (its pcurves stand in; unread here).
+    fn face_rail(curve: Curve, over: Extent1d) -> FaceRail {
+        let line2 = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        FaceRail {
+            face: FaceId::from_raw(0),
+            curve,
+            over,
+            on_blend: Curve2::Line(line2),
+            on_support: Curve2::Line(line2),
+            closed_form: false,
+            bound: None,
+            pole: false,
+        }
+    }
+
+    /// The cubic Bezier rail with x running -8 to 8 and y's controls `ys` (z 0), reversed
+    /// where asked.
+    fn cubic(ys: [f64; 4], reversed: bool) -> FaceRail {
+        let xs = [-8.0, -8.0 / 3.0, 8.0 / 3.0, 8.0];
+        let mut points: Vec<[f64; 3]> = (0..4).map(|i| [xs[i], ys[i], 0.0]).collect();
+        if reversed {
+            points.reverse();
+        }
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        face_rail(curve, Extent1d::new(0.0, 1.0).unwrap())
+    }
+
+    /// The selection and refinement of `stepped_mitre`'s shared support, on the cubic with
+    /// y's controls `ys` against the plane `y = z`, the other rail the x axis from `from`:
+    /// the chosen meeting, its rivals, and the guard's answer at the refined crossing.
+    fn three(ys: [f64; 4], reversed: bool, from: f64) -> (Point3, Result<(), CornerError>) {
+        let rail = cubic(ys, reversed);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, -1.0), Vec3::X).unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        let bounds = Extent2d::from_bounds(-9.0, -1.0, 60.0, 1.0).unwrap();
+        let x_axis = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let other = face_rail(x_axis, Extent1d::new(from, 40.0).unwrap());
+        let (res, stop) = (Resolution::DEFAULT, Stop::new());
+        let mut budget = Budget::unlimited();
+        let corner = Point3::new(0.0, -1.0, 0.0);
+        let n = nearest_meeting(
+            &rail.curve,
+            rail.over,
+            corner,
+            (&plane, bounds),
+            res,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(near(n.point, Point3::ORIGIN), "{:?}", n.point);
+        assert_eq!(n.rivals.len(), 2, "{:?}", n.rivals);
+        let (c, gap) = crossing(&rail, &other, n.point, &mut budget, &stop).unwrap();
+        assert!(gap <= res.zone().mm(), "{gap}");
+        (c, kept_branch(c, n.point, &n.rivals, res.zone().mm()))
+    }
+
+    /// y = 3/32 x (x^2 - 16): meetings at x = -4, 0, 4.
+    const SYMMETRIC: [f64; 4] = [-36.0, 52.0, -52.0, 36.0];
+    /// y = x (x + 4) (x - 5) / 10: meetings at x = -4, 0, 5.
+    const SKEW: [f64; 4] = [-41.6, 176.0 / 3.0, -54.4, 28.8];
+
+    /// Refined from 0 to the meeting at 4 (or 5), the crossing favours that rival by its
+    /// whole distance: refused either way round the rail, whichever rival is nearest the
+    /// corner.
+    #[test]
+    fn a_crossing_refined_onto_another_meeting_is_refused_either_way_round() {
+        for (ys, from, x) in [(SYMMETRIC, 3.99, 4.0), (SKEW, 4.99, 5.0)] {
+            for reversed in [false, true] {
+                let (c, kept) = three(ys, reversed, from);
+                assert!(near(c, Point3::new(x, 0.0, 0.0)), "{c:?}");
+                let Err(CornerError::Strayed { margin }) = kept else {
+                    panic!("x {x} reversed {reversed}: {kept:?}");
+                };
+                assert!(
+                    (margin + x).abs() <= 1e-6,
+                    "x {x} reversed {reversed}: {margin}"
+                );
+            }
+        }
+    }
+
+    /// With the other rail through 0, the crossing stays on the meeting chosen, either way.
+    #[test]
+    fn a_crossing_on_the_meeting_chosen_is_kept_either_way_round() {
+        for ys in [SYMMETRIC, SKEW] {
+            for reversed in [false, true] {
+                let (c, kept) = three(ys, reversed, -8.0);
+                assert!(near(c, Point3::ORIGIN), "{c:?}");
+                assert!(kept.is_ok(), "reversed {reversed}: {kept:?}");
+            }
+        }
+    }
+
+    fn deg(a: f64) -> f64 {
+        a.to_radians()
+    }
+
+    /// The circle of radius 10 about z, its parameter turning about `axis` (+z or -z).
+    fn rail(axis: Vec3) -> Curve {
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), axis, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap())
+    }
+
+    /// The plane `z = (x cos 20 + y sin 20) / 10 - cos 40`, with its box.
+    fn cut() -> (Surface, Extent2d) {
+        let (c, s) = (fmath::cos(deg(20.0)), fmath::sin(deg(20.0)));
+        let n = Vec3::new(-0.1 * c, -0.1 * s, 1.0);
+        let x = Vec3::new(c, s, 0.1);
+        let frame = Frame::new(Point3::new(0.0, 0.0, -fmath::cos(deg(40.0))), n, x).unwrap();
+        let bounds = Extent2d::from_bounds(-30.0, -30.0, 30.0, 30.0).unwrap();
+        (Surface::Plane(Plane::new(frame)), bounds)
+    }
+
+    fn at(a: f64) -> Point3 {
+        Point3::new(10.0 * fmath::cos(deg(a)), 10.0 * fmath::sin(deg(a)), 0.0)
+    }
+
+    fn near(p: Point3, q: Point3) -> bool {
+        (p - q).length() <= 1e-7
+    }
+
+    /// Either way round the rail, the meeting kept is the one at 340 degrees, nearest the
+    /// rail's start `(10, 0, 0)`, where the first along the rail is the one at 60.
+    #[test]
+    fn the_nearest_in_space_is_kept_either_way_round() {
+        let (plane, bounds) = cut();
+        let start = at(0.0);
+        // forward: the parameter is the angle, from 0 to 350
+        let fwd = rail(Vec3::Z);
+        let over = Extent1d::new(0.0, deg(350.0)).unwrap();
+        // reversed: the parameter is minus the angle, the same arc from 10 to 360
+        let rev = rail(-Vec3::Z);
+        let back = Extent1d::new(deg(10.0), deg(360.0)).unwrap();
+        for (curve, over, from) in [(&fwd, over, 0.0), (&rev, back, deg(360.0))] {
+            let mut budget = Budget::unlimited();
+            let stop = Stop::new();
+            let res = Resolution::DEFAULT;
+            let cut = (&plane, bounds);
+            let n = nearest_meeting(curve, over, start, cut, res, &mut budget, &stop)
+                .unwrap()
+                .unwrap();
+            assert!(near(n.point, at(340.0)), "{:?}", n.point);
+            assert!(((n.point - start).length() - 3.473).abs() <= 1e-3);
+            assert!(
+                n.rivals.len() == 1 && near(n.rivals[0], at(60.0)),
+                "{:?}",
+                n.rivals
+            );
+            // the first along the rail from that end is the other
+            let (_, first, once) = first_meeting(curve, over, from, cut, res, &mut budget, &stop)
+                .unwrap()
+                .unwrap();
+            assert!(near(first, at(60.0)) && !once, "{first:?}");
+        }
+    }
+
+    /// From the point at 20 degrees the two meetings are as near as each other: refused.
+    #[test]
+    fn two_meetings_as_near_are_refused() {
+        let (plane, bounds) = cut();
+        let over = Extent1d::new(0.0, deg(350.0)).unwrap();
+        let got = nearest_meeting(
+            &rail(Vec3::Z),
+            over,
+            at(20.0),
+            (&plane, bounds),
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!(
+            matches!(got, Err(CornerError::Contenders { .. })),
             "{got:?}"
         );
     }

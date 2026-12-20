@@ -120,7 +120,9 @@ use scx_surface::SurfaceError;
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
 use crate::error::MakeError;
-use crate::nurbs_form::{FormFault, ellipse_form, exact_form, held_piece, skin_form};
+use crate::nurbs_form::{
+    FormFault, ellipse_form, exact_form, held_piece, skin_form, without_end_slivers,
+};
 
 pub use join::G1_ANGLE;
 
@@ -1018,10 +1020,23 @@ pub enum ArcForm<'a> {
 
 /// `sides` as forms (circles' arcs in `arcs`), turned to run round one loop, put in
 /// standard form on `[0, 1]` and met at their corners (module docs).
-fn looped(sides: &[PatchSide], zone: f64, arcs: ArcForm<'_>) -> Result<Vec<Side>, PatchError> {
+/// With `sections`, a circle side's exact form has an end span that is a sliver taken into the
+/// span beside it ([`without_end_slivers`], the n-sided patch's: row `PF5992`).
+fn looped(
+    sides: &[PatchSide],
+    zone: f64,
+    arcs: ArcForm<'_>,
+    sections: bool,
+) -> Result<Vec<Side>, PatchError> {
     let mut forms = Vec::with_capacity(sides.len());
     for (k, s) in sides.iter().enumerate() {
-        forms.push(form_of(k, s, zone, true, arcs)?);
+        let form = form_of(k, s, zone, true, arcs)?;
+        forms.push(match (&s.curve, arcs) {
+            (Curve::Circle(c), ArcForm::Exact) if sections => {
+                without_end_slivers(form, c, s.interval)
+            }
+            _ => form,
+        });
     }
     let gap = |join, d: f64| {
         PatchError::Refused(PatchRefusal::Gap {
