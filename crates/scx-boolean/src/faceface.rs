@@ -5300,6 +5300,12 @@ fn stage(
     out.dips.extend(more);
     let more = vertex_dips(ops, &found.points, &out);
     out.dips.extend(more);
+    // PF6068: a circle crossing a line in its own plane under the resolution, the lens a
+    // tangent point stands for.
+    let unites = found.pinch.is_some_and(crate::mouth::Pinch::unites);
+    let more =
+        crate::plane_lens::plane_lenses(ops, &mut found.points, &out.dips, unites, budget, stop)?;
+    out.dips.extend(more);
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
     out.feet.extend(found.ranged.iter().copied());
@@ -5814,7 +5820,7 @@ fn corner_leaves(ops: Operands<'_>, side: Side, v: VertexId, face: FaceId) -> bo
 
 /// The outward unit normal of the plane face `fc` (on `p`): toward the side whose shell is not
 /// solid. `None` where both sides or neither are solid (a sheet, a face inside a solid).
-fn outward(fc: Face<'_>, p: &scx_surface::Plane) -> Option<Vec3> {
+pub(crate) fn outward(fc: Face<'_>, p: &scx_surface::Plane) -> Option<Vec3> {
     let n = p.frame().z().as_vec();
     let front = fc.shell(FaceSide::Front).region().is_solid();
     let back = fc.shell(FaceSide::Back).region().is_solid();

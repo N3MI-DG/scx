@@ -1123,3 +1123,103 @@ fn a_lens_past_the_capture_distance_is_removed_from_a_subtraction_and_an_interse
         }
     }
 }
+
+/// [`rim_on_edge`]'s pair with the cylinder moved `d` towards the box (`d` < 0 away from it):
+/// its cap rim crosses the box's top edge line twice where `d` > 0, the cap lying on the top
+/// over the lens between them, `d` wide.
+fn rim_near_edge(d: f64) -> (Brep, Brep) {
+    let (bx, _) = rim_on_edge(0.0);
+    let cyl = cylinder(
+        &Frame::new(
+            Point3::new(10.0, 22.5 + d, 30.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        Length::from_mm(2.5),
+        Length::from_mm(5.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    (bx, cyl)
+}
+
+/// PF6068 (pr-land-voki-43's block and the cylinder r 1 standing on its top, tangent to the
+/// edge line): the cylinder of [`rim_on_edge`] moved `d` along y, the union's truth from the
+/// construction. The solids meet in the top's plane only, so every union holds both volumes
+/// whole, `500 + pi 2.5^2 5`. Moved towards the box by `d` under the resolution the cap lies on
+/// the top over a lens `d` deep, its chord `2 (2 r d)^(1/2)` long (`4.5e-3` at 1e-6): a strip of
+/// shared face thinner than the resolution, gone by the 12-12 point-touch rulings, so the
+/// union is the exact touch's, two solids sharing the vertex at the rim's nearest point (the
+/// pin's 9 / 17 / 11 at every `d` here), the lens named and recorded with an area at least
+/// its closed form. Main built that body without naming the lens, its vertex holding half the
+/// lens's depth, and the Full check found the cap on the top beside the vertex
+/// (`ShellsTouch`). Exactly tangent, or moved away, nothing is removed (a gap's record is
+/// PF4010's). Moved past the resolution (`1e-4`) the lens is a face contact and the union one
+/// solid, Full clean. The other operations lose nothing of zero volume: the box, and nothing.
+#[test]
+fn a_cylinder_whose_cap_rim_crosses_a_boxs_top_edge_under_the_resolution_unites_at_one_vertex() {
+    let want = 500.0 + PI * 2.5 * 2.5 * 5.0;
+    for d in [0.0, -1e-9, -1e-6, 1e-12, 1e-9, 1e-7, 1e-6, 5e-6, 1e-4] {
+        let (bx, cyl) = rim_near_edge(d);
+        for (x, y, order) in [(&bx, &cyl, "box first"), (&cyl, &bx, "cylinder first")] {
+            let tag = format!("d {d:e} {order}");
+            let done = boolean(
+                x,
+                y,
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let b = &done.body;
+            let v = volume(b);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
+            let r = scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full)
+                .unwrap();
+            assert!(r.undecided.is_empty(), "{tag}: {r:?}");
+            if d >= 1e-4 {
+                assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "{tag}");
+                assert!(r.list.is_empty(), "{tag}: {r:?}");
+                assert!(done.report.warnings.is_empty(), "{tag}");
+                continue;
+            }
+            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
+            assert_eq!(b.faces().len(), 9, "{tag}");
+            assert!(
+                matches!(
+                    r.list[..],
+                    [scx_check::Finding::VertexNotManifold { pieces: 2, .. }]
+                ),
+                "{tag}: {r:?}"
+            );
+            // Every lens here is past the made bodies' own accuracies (about 1e-14 at this
+            // size), so gone.
+            if d > 0.0 {
+                assert!(crate::x::removed_named(&done) > 0, "{tag}");
+                assert_eq!(b.removed().len(), 1, "{tag}");
+                let h = 2.5 - d;
+                let lens = 2.5 * 2.5 * fmath::acos(h / 2.5) - h * (2.5 * 2.5 - h * h).sqrt();
+                assert!(b.removed()[0].area >= lens, "{tag}: {:?}", b.removed());
+            } else {
+                assert!(done.report.warnings.is_empty(), "{tag}");
+                assert!(b.removed().is_empty(), "{tag}");
+            }
+        }
+        for (op, faces, vol) in [
+            (BooleanOp::Subtract, 6, 500.0),
+            (BooleanOp::Intersect, 0, 0.0),
+        ] {
+            let tag = format!("d {d:e} {op:?}");
+            let done = boolean(&bx, &cyl, op, &mut PlainCx::new().cx(&Document::default()))
+                .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            assert_eq!(done.body.faces().len(), faces, "{tag}");
+            assert!((volume(&done.body) - vol).abs() <= 1e-12 * 500.0, "{tag}");
+            assert_eq!(crate::x::removed_named(&done), 0, "{tag}");
+            full_clean(&done.body, &tag);
+        }
+    }
+}
