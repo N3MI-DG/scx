@@ -140,7 +140,7 @@ fn refuse_uncertain_or_cancelled_samples() -> Result<(), Error> {
     stop.set();
     assert_eq!(
         src.closest_with(p, &mut Budget::unlimited(), &stop),
-        Err(Error::Limit)
+        Err(Error::Cancelled)
     );
     assert_eq!(src.signed_distance([f64::NAN; 3]), Err(Error::Invalid));
     let offset = src.body().resolution().zone().mm() * 0.25;
@@ -274,3 +274,5 @@ fn tilted_wall_is_never_snapped_to_an_axis() -> Result<(), Error> {
     assert!(range.lo < 0. && range.hi > 0.);
     Ok(())
 }
+
+mod work;

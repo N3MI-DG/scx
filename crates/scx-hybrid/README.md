@@ -12,6 +12,30 @@ Pass the validated finished body from the modeller or STEP reader to `native::Br
 
 Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
 
+## Shared work and cancellation
+
+For direct native queries, `BrepSolid::distance_at` takes an SCX `Point3`
+and returns a signed `Length` or an explicit undecided answer.
+Pass the same `&mut Budget` and `&Stop` to a bound field's `sample_with`,
+`gradient_with`, `bounds_with` or `batch_with_budget`. Evaluation charges
+the tape and the provider separately. An analytic provider query or
+distance enclosure costs one extra unit. A native search charges each
+candidate face, each face visited during minimum verification and the
+classification step, plus the work charged by SCX's own solvers. A query
+near the coincidence band can spend both analytic and search work.
+A metered derivative rechecks the signed sample with the same budget.
+Only standalone unmetered calls use the default query limit supplied
+to `BrepSolid::new`. Third-party adapters must explicitly support metered
+queries or they return `Unsupported`.
+
+`Registry::inside_keepout_with`, `Solid::preview_with_budget` and
+`Ray::isolate_with_budget` share these limits through field evaluation.
+A ray charges one extra traversal unit per enclosure including endpoint
+checks. Compilation and binding are separate from evaluation charges.
+Cancellation, exhausted work, refusal and kernel defects remain distinct
+from an undecided numerical result. A failed batch, preview or ray query
+returns no partial result.
+
 ## Checks
 
 Run `cargo test -p scx-hybrid` and `cargo xtask layers`. The native cylinder tests check rotated placement, revision replacement, clearance, upper estimates, cancellation and box enclosures. The inscribed-prism test compares a native cylinder with a 16-sided approximation at a facet midpoint and propagates the sagitta. It covers that measurement only.

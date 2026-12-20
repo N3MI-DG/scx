@@ -8,6 +8,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use scx_field::{Aabb, Error, Field, Interval, Provider, Vec3};
+use scx_num::budget::{Budget, Stop};
 use scx_num::{fmath::hypot, vector2d::Vec2};
 use std::collections::BTreeMap;
 
@@ -21,6 +22,32 @@ pub trait NativeSolid {
     }
     /// Signed distance at a local point. Only available for exact source geometry.
     fn signed_distance(&self, point: Vec3) -> Result<f64, Error>;
+    /// Query using the caller's remaining search work. Implementors must
+    /// explicitly support accounting before a metered plan can call them.
+    fn signed_distance_with(
+        &self,
+        _p: Vec3,
+        _budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, Error> {
+        stop.check().map_err(|_| Error::Cancelled)?;
+        Err(Error::Unsupported)
+    }
+    /// Enclose distances using the same work counter as evaluation.
+    fn distance_range_with(
+        &self,
+        _b: Aabb,
+        _budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Interval, Error> {
+        stop.check().map_err(|_| Error::Cancelled)?;
+        Err(Error::Unsupported)
+    }
+    /// Compute the derivative without starting a separate search budget.
+    fn normal_with(&self, _p: Vec3, _budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
+        stop.check().map_err(|_| Error::Cancelled)?;
+        Err(Error::Unsupported)
+    }
     /// Enclose signed distances across the entire closed cell.
     fn distance_range(&self, _cell: Aabb) -> Result<Interval, Error> {
         Err(Error::Unsupported)
@@ -60,13 +87,33 @@ impl Field for Envelope {
     }
     fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
         point(p)?;
-        let n = self.source.normal(p)?;
-        point(n).map_err(|_| Error::Unknown)?;
-        Ok(n)
+        checked_normal(self.source.normal(p)?)
     }
     fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
         b.validate()?;
-        let d = self.source.distance_range(b)?;
+        self.expand(self.source.distance_range(b)?)
+    }
+    fn sample_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+        point(p)?;
+        finite(self.source.signed_distance_with(p, budget, stop)? - self.clearance)
+    }
+    fn gradient_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
+        point(p)?;
+        checked_normal(self.source.normal_with(p, budget, stop)?)
+    }
+    fn bounds_with(&self, b: Aabb, budget: &mut Budget, stop: &Stop) -> Result<Interval, Error> {
+        b.validate()?;
+        self.expand(self.source.distance_range_with(b, budget, stop)?)
+    }
+}
+
+fn checked_normal(n: Vec3) -> Result<Vec3, Error> {
+    point(n).map_err(|_| Error::Unknown)?;
+    Ok(n)
+}
+
+impl Envelope {
+    fn expand(&self, d: Interval) -> Result<Interval, Error> {
         if !d.lo.is_finite() || !d.hi.is_finite() || d.lo > d.hi {
             return Err(Error::Unknown);
         }
@@ -97,6 +144,26 @@ impl Registry {
         let interval = self
             .resolve(id, revision)?
             .bounds(Aabb { min: p, max: p })?;
+        Self::classify(interval)
+    }
+
+    /// Classify with caller-owned work and cancellation. Stale revisions
+    /// fail before calling the geometry provider.
+    pub fn inside_keepout_with(
+        &self,
+        id: u64,
+        revision: u64,
+        p: Vec3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Error> {
+        let interval =
+            self.resolve(id, revision)?
+                .bounds_with(Aabb { min: p, max: p }, budget, stop)?;
+        Self::classify(interval)
+    }
+
+    fn classify(interval: Interval) -> Result<bool, Error> {
         if interval.hi < 0.0 {
             Ok(true)
         } else if interval.lo > 0.0 {
@@ -205,6 +272,28 @@ fn unit(x: f64, y: f64) -> Result<Vec2, Error> {
 }
 
 impl NativeSolid for Cylinder {
+    fn signed_distance_with(
+        &self,
+        p: Vec3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, Error> {
+        scx_field::charge(budget, stop, 1)?;
+        self.signed_distance(p)
+    }
+    fn distance_range_with(
+        &self,
+        b: Aabb,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Interval, Error> {
+        scx_field::charge(budget, stop, 1)?;
+        self.distance_range(b)
+    }
+    fn normal_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
+        scx_field::charge(budget, stop, 1)?;
+        self.normal(p)
+    }
     fn signed_distance(&self, p: Vec3) -> Result<f64, Error> {
         let [x, y, z] = self.local(p)?;
         let side = finite(hypot(x, y) - self.radius)?;

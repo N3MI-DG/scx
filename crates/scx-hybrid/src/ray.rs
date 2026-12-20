@@ -4,6 +4,7 @@
 //! signed-distance assumption is used. Opposite signs imply existence of a
 //! zero only when the caller knows that the field is continuous.
 use scx_field::{Aabb, Error, Field, Interval, Vec3};
+use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 
 /// Points are origin + t * direction. Direction need not be normalized.
@@ -37,7 +38,11 @@ pub struct Candidate {
 }
 
 impl Ray {
-    fn enclosure(self, field: &dyn Field, t: Interval) -> Result<Interval, Error> {
+    fn enclosure(
+        self,
+        bounds: &mut impl FnMut(Aabb) -> Result<Interval, Error>,
+        t: Interval,
+    ) -> Result<Interval, Error> {
         let mut b = Aabb {
             min: [0.; 3],
             max: [0.; 3],
@@ -55,7 +60,7 @@ impl Ray {
             *lo = x.lo;
             *hi = x.hi;
         }
-        match field.bounds(b) {
+        match bounds(b) {
             Ok(v) if v.lo <= v.hi && v.lo < f64::INFINITY && v.hi > f64::NEG_INFINITY => Ok(v),
             Ok(_) => Err(Error::Invalid),
             Err(Error::Unknown) => Ok(Interval {
@@ -82,7 +87,38 @@ impl Ray {
         field: &dyn Field,
         range: Interval,
         tolerance: f64,
+        max_nodes: usize,
+    ) -> Result<Vec<Candidate>, Error> {
+        self.search(range, tolerance, max_nodes, |b| field.bounds(b))
+    }
+
+    /// Charge one traversal unit per enclosure, including both endpoints
+    /// of each candidate, plus the field's own charges. Any interruption
+    /// discards all candidates.
+    pub fn isolate_with_budget(
+        self,
+        field: &dyn Field,
+        range: Interval,
+        tolerance: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Candidate>, Error> {
+        self.search(range, tolerance, usize::MAX, |b| {
+            scx_field::charge(budget, stop, 1)?;
+            let result = field.bounds_with(b, budget, stop);
+            if matches!(result, Ok(_) | Err(Error::Unknown)) {
+                stop.check().map_err(|_| Error::Cancelled)?;
+            }
+            result
+        })
+    }
+
+    fn search(
+        self,
+        range: Interval,
+        tolerance: f64,
         mut max_nodes: usize,
+        mut bounds: impl FnMut(Aabb) -> Result<Interval, Error>,
     ) -> Result<Vec<Candidate>, Error> {
         if !(self
             .origin
@@ -102,7 +138,7 @@ impl Ray {
         let mut out: Vec<Candidate> = Vec::new();
         while let Some(t) = stack.pop() {
             max_nodes = max_nodes.checked_sub(1).ok_or(Error::Limit)?;
-            let v = self.enclosure(field, t)?;
+            let v = self.enclosure(&mut bounds, t)?;
             if v.lo > 0. || v.hi < 0. {
                 continue;
             }
@@ -121,7 +157,7 @@ impl Ray {
                 });
             }
         }
-        let endpoint = |x| self.enclosure(field, Interval { lo: x, hi: x });
+        let mut endpoint = |x| self.enclosure(&mut bounds, Interval { lo: x, hi: x });
         for c in &mut out {
             let a = endpoint(c.range.lo)?;
             let b = endpoint(c.range.hi)?;
