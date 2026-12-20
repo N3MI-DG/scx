@@ -141035,3 +141035,27 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   walls to 1e-9). Lab points offset_1e_5 and offset_1e_3 adopted (known -> match).
 - sampled: none. retries: none. slow-downs: none measured (a closed form replaces one SSI section per
   line-circle joint).
+
+## PF6138 as built (12-20)
+
+- Case: Brett's `cylinder_out_of_nowhere` (block 100 x 40 x 40, notch y 0..10, z 20..40), Fillet1 on the lip's two
+  outer edges past 10: refused naming 9.99 (the faces' fit, `fit::largest_size_on_its_faces`, less the pin's fit
+  margin, `plan::FIT_MARGIN`, #24528), though 10 (min(t, h/2), the half-round nose) builds on both kernels.
+- scx: `fit::Sized::Fit` carries a `fit::Bound`. `UsedUp` where, at the least size, every face bounding there is
+  reached along its whole far boundary at once: the ball rolls unrolled between two planes about a straight edge (its
+  size through a point is then the same at every point of a line parallel to the edge) and every edge of the face
+  sized is such a parallel line of one size within the edge's accuracy. Decided from the geometry, no trial build.
+  `insert.rs::LeastFit::offer` names a used-up bound itself and an open one (reached at a point) less the margin, as
+  before; the other `offer` sites (rolled ends, reaching fit, corners) stay open. `fit_search::candidate_under`
+  is unchanged: a refusal naming its bound leaves no candidate under it (`None`, tested).
+- Bounds that moved (each named size builds, tested): the lip 9.99 -> 10; L bracket inside bend 34.99 -> 35
+  (`edge_contact`, `sc_sides`); stepped bar's floor 2.99 -> 3 (`rails_off_faces`); window chamfer 2.99 -> 3
+  (`sc_blend_fit`); L sheet round and chamfer 9.99 -> 10 (`sheet_l_fit`); strip before a rim 1.99 -> 2
+  (`tangent_rollover`); top before a tangent round 6.99 -> 7 (`tangent_round_fit`).
+- Pin: unchanged (names the bound less its margin): docs/12 `pin-fit-named-under-a-used-up-face`.
+- tests: `tests/fit_exact_bound.rs` (lip names 10 and builds at the closed form; the drag limit and the search
+  over built sizes stop at 10; open-bound control, a far wall with a ridge, names 9.99; a lip over a lower step,
+  a convex far edge, names 10 and builds).
+- sampled: none. retries: none. slow-downs: one more `line_within` per edge sized on a planar ball's faces (not
+  measured: no build or search added). splits: none (one law: a bound is named less the margin unless it is
+  shown used up). forgone: none.
