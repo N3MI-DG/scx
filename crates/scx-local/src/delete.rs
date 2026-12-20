@@ -6865,7 +6865,16 @@ fn fuse_pair(
     let prior = placed(plan);
     let moved = runs.iter().any(|r| prior.contains_key(&r.junction))
         || carried.iter().any(|x| prior.contains_key(&x.vertex));
-    if moved || spokes.iter().any(|(e, _)| plan.spokes.contains_key(e)) {
+    // A neighbouring collapse may have extended the other end of a
+    // straight spoke. shared_ok checked which end it took. This fuse
+    // keeps its own junction and adds a new edge there, leaving the
+    // spoke's interval alone. A changed curve or turn is still refused.
+    let conflict = spokes.iter().any(|(e, curve)| {
+        plan.spokes
+            .get(e)
+            .is_some_and(|(prior, _)| !matches!(curve, Curve::Line(_)) || prior != curve)
+    });
+    if moved || conflict {
         return Err(DeleteUnsupported::Interacting {
             face: *nth(faces, 0)?,
         }
