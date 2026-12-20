@@ -105,7 +105,8 @@ impl InsertionCache {
         let mut reused = 0;
         let mut footprint = 0;
         for (i, seq) in order.chunks(BLOCK).enumerate() {
-            if footprint <= 6 * order.len()
+            let record = footprint <= 6 * order.len() && budget.used() != u64::MAX;
+            if record
                 && let Some(old) = self.blocks.get(i)
                 && old.apply(t, seq, &same, budget)?
             {
@@ -116,7 +117,7 @@ impl InsertionCache {
             }
             // Bound storage even if the insertion walk visits nearly the
             // entire mesh every time. Never discard work already charged.
-            if footprint > 6 * order.len() {
+            if !record {
                 for &q in seq {
                     budget.charge(1)?;
                     t.insert(q, &mut todo, budget)?;
@@ -129,6 +130,12 @@ impl InsertionCache {
             for &q in seq {
                 budget.charge(1)?;
                 t.insert_recording(q, &mut todo, budget, &mut writer)?;
+            }
+            // An unlimited counter can saturate midway through a block.
+            // Retain the exact prefix only. The truncated difference
+            // would undercharge a later run with a finite budget.
+            if budget.used() == u64::MAX {
+                continue;
             }
             let mut changed = Vec::new();
             for &(id, tri) in &writer.before {

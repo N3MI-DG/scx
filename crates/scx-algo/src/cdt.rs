@@ -1955,6 +1955,27 @@ mod tests {
     }
 
     #[test]
+    fn saturated_charges_do_not_discount_the_next_insertion_walk() {
+        let mut rng = Rng::new(0x219);
+        let (pts, segs) = rings(&[star(&mut rng, 80, p(0., 0.), 6.)]);
+        let mut work = Budget::unlimited();
+        let fresh = Triangulation::new(&pts, &segs, Lenient::No, &mut work).unwrap();
+        for left in [0, 3, 60] {
+            let mut cache = InsertionCache::default();
+            let mut saturated = Budget::unlimited();
+            saturated.record(u64::MAX - left);
+            Triangulation::new_cached(&pts, &segs, Lenient::No, &mut saturated, &mut cache)
+                .unwrap();
+            assert_eq!(saturated.used(), u64::MAX);
+            let mut exact = Budget::new(work.used());
+            let got = Triangulation::new_cached(&pts, &segs, Lenient::No, &mut exact, &mut cache)
+                .unwrap();
+            assert_eq!(fresh.t.tris, got.t.tris);
+            assert_eq!(work.used(), exact.used());
+        }
+    }
+
+    #[test]
     fn replay_preserves_anchors_and_failing_charges_across_edits() {
         let mut rng = Rng::new(0x1713);
         let outer = star(&mut rng, 40, p(3., -2.), 6.);
