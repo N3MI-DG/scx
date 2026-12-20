@@ -142,6 +142,7 @@ fn volume(b: &Brep, about: Point3) -> f64 {
     .volume
 }
 
+/// `got` within `rel` of `want`, relative (to `|want|`, at least 1).
 fn close(got: f64, want: f64, rel: f64) {
     assert!(
         (got - want).abs() <= rel * want.abs().max(1.0),
@@ -320,8 +321,9 @@ fn half_disc() -> Region {
     )
 }
 
-/// `∫_0^h f(z) dz` by Gauss-Legendre on 64 panels of 5 points: exact to rounding for
-/// these smooth integrands.
+/// `∫_0^h f(z) dz` by Gauss-Legendre on 64 panels of 5 points: a numerical reference,
+/// not a closed form. Where a test's section has an analytic integral, the reference is
+/// checked against that value (t2's, 1220zzJC, 60-digit arithmetic) as well.
 fn integral(h: f64, f: impl Fn(f64) -> f64) -> f64 {
     let x = [0.0, 0.538_469_310_105_683_1, 0.906_179_845_938_664_0];
     let w = [
@@ -934,7 +936,8 @@ fn waist(r: f64, l: f64) -> Region {
 /// `l × 2w` less the two discs' parts in it, each `∫_{-w}^{w} sqrt(rho^2 - y^2) dy = w q +
 /// rho^2 asin(w / rho)`, with `q = sqrt(rho^2 - w^2) = sqrt(4 r t z)` (the cusp moved to `x = q`
 /// off each centre). With `z = s^2` the integrand is smooth in `s` (`asin(w / rho) = π/2 -
-/// atan(q / w)`, `q = 2 s sqrt(r t)`), so [`integral`] is exact to rounding over `s`.
+/// atan(q / w)`, `q = 2 s sqrt(r t)`), so [`integral`] over `s` is an accurate numerical reference (checked
+/// against the analytic value, 2424.850979364753 at 5° over 10).
 fn waist_volume(r: f64, l: f64, h: f64, t: f64) -> f64 {
     let area = |s: f64| {
         let z = s * s;
@@ -1001,6 +1004,7 @@ fn a_waists_cusp_corners_drafted_outward_round_or_refuse() {
     let t = fmath::tan(deg.abs().to_radians());
     let (a0, p0) = (2.0 * r * l - PI * r * r, 2.0 * l + 2.0 * PI * r);
     let want = a0 * h + p0 * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0;
+    close(want, 3403.742608461960, 1e-12);
     close(volume(&b, Point3::new(15.0, 0.0, 5.0)), want, 1e-9);
 }
 
@@ -1032,7 +1036,8 @@ fn the_stadium_as_three_tapered_regions_joins_to_its_closed_form() {
     let rho = r - high * t;
     let frustum = PI * high / 3.0 * (r * r + r * rho + rho * rho);
     let want = waist_volume(r, l, h, t) + 2.0 * frustum;
-    close(want, 12920.640114777258, 1e-12);
+    // the analytic value: 12920.640114777256
+    close(want, 12920.640114777256, 1e-12);
     close(volume(&body, Point3::new(15.0, 0.0, 5.0)), want, 1e-9);
 }
 
@@ -1042,8 +1047,8 @@ fn the_stadium_as_three_tapered_regions_joins_to_its_closed_form() {
 /// apexes at `zc` (where `sqrt 2 (10 - z t) = 4 + z t`). The hole's wall is one face whatever
 /// the circle's seam: seamed off the touch points it is seamed again at the first of them, so
 /// its seam runs from rim to rim. Volume by the section, `(20 - 2zt)^2 - π ρ^2` and past `z0`
-/// plus the four segments of the disc beyond the sides (an independent Simpson sum gives
-/// 1037.98986409475).
+/// plus the four segments of the disc beyond the sides: a numerical reference, checked
+/// against the segments integrated analytically (1037.989864094752).
 #[test]
 fn a_round_hole_grown_to_touch_its_square_parts_it_at_cusps_wherever_its_seam() {
     let sq = polygon(&[p(0.0, 0.0), p(20.0, 0.0), p(20.0, 20.0), p(0.0, 20.0)]);
@@ -1061,7 +1066,7 @@ fn a_round_hole_grown_to_touch_its_square_parts_it_at_cusps_wherever_its_seam() 
     let zc = (10.0 * 2f64.sqrt() - 4.0) / ((2f64.sqrt() + 1.0) * t);
     // past `z0` the segments grow as `(z - z0)^(3/2)`: with `z = z0 + u^2` the sum is smooth
     let want = integral(z0, area) + integral((zc - z0).sqrt(), |u| area(z0 + u * u) * 2.0 * u);
-    close(want, 1037.98986409475, 1e-11);
+    close(want, 1037.989864094752, 1e-12);
     for deg in [0.0, 10.0, 45.0, 200.0] {
         let hole = vec![seamed_circle(p(10.0, 10.0), 4.0, deg, Sense::Reversed)];
         let r = region(sq.clone(), vec![hole]);
@@ -1070,5 +1075,109 @@ fn a_round_hole_grown_to_touch_its_square_parts_it_at_cusps_wherever_its_seam() 
         assert_eq!(counts(&b), (6, 22, 17), "{deg}");
         assert!(f.ends.is_empty(), "{deg}");
         close(volume(&b, Point3::new(10.0, 10.0, 3.0)), want, 1e-9);
+    }
+}
+
+/// `∫_a^b f`, with `z = a + u^2` taking out a `(z - a)^(1/2)` or `^(3/2)` start.
+fn integral_from(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    integral((b - a).sqrt(), |u| f(a + u * u) * 2.0 * u)
+}
+
+/// The section of a `w × h` rectangle with its corner at the origin cut off by legs `clip`,
+/// less a disc of radius 4 at its centre, at height `z` of a 30° inward taper, and its
+/// volume up to `top`: the sides move in by `d = z tan 30°`, the cut corner's legs shrink
+/// to `clip - (2 - √2) d`, the disc grows to `4 + d`, and once it passes a side
+/// (`4 + d > w/2 - d` or `h/2 - d`) the circular segments beyond the side are added back,
+/// two per pair of sides, until it reaches the corners (`(4 + d)^2 = (w/2 - d)^2 +
+/// (h/2 - d)^2`) and the section is gone. Integrated in pieces between those heights, each
+/// started with `z = a + u^2`.
+fn clipped_ring_volume(w: f64, h: f64, clip: f64, top: f64) -> f64 {
+    let t = fmath::tan(30f64.to_radians());
+    let s2 = 2f64.sqrt();
+    let area = |z: f64| {
+        let d = z * t;
+        let (hx, hy, rho) = (0.5 * w - d, 0.5 * h - d, 4.0 + d);
+        let seg = |half: f64| {
+            if rho > half {
+                rho * rho * fmath::acos(half / rho) - half * (rho * rho - half * half).sqrt()
+            } else {
+                0.0
+            }
+        };
+        let leg = (clip - (2.0 - s2) * d).max(0.0);
+        (w - 2.0 * d) * (h - 2.0 * d) - 0.5 * leg * leg - PI * rho * rho
+            + 2.0 * seg(hx)
+            + 2.0 * seg(hy)
+    };
+    // the corners reached: d^2 - 2 (w/2 + h/2 + 4) d + (w/2)^2 + (h/2)^2 - 16 = 0
+    let (a, b) = (0.5 * w, 0.5 * h);
+    let k = a + b + 4.0;
+    let end = (k - (k * k - (a * a + b * b - 16.0)).sqrt()) / t;
+    let stop = top.min(end);
+    let mut at = vec![
+        0.0,
+        clip / ((2.0 - s2) * t),
+        (b - 4.0) / (2.0 * t),
+        (a - 4.0) / (2.0 * t),
+    ];
+    at.retain(|&z| z < stop);
+    at.sort_by(f64::total_cmp);
+    at.dedup();
+    at.push(stop);
+    at.windows(2).map(|p| integral_from(p[0], p[1], area)).sum()
+}
+
+/// PF5996 round 2 (t2's 1220zzJC item 2): the hole grows whole past an earlier event (the
+/// cut corner of the 22 × 20 rectangle vanishes at z = 1/((2 - √2) tan 30°) = 2.957) and
+/// only then meets the long sides (z = 3/tan 30° = 5.196), parting into arcs. Its bands
+/// join into one face, so its seam is planned for all of them at the first vertex of the
+/// later event, carried down through the earlier one: the solid builds Full clean, its
+/// volume the section integral, at any seam given, for a cut corner of 1 or 1.5 and up to
+/// 5.5 or 10 (where the section is gone at the corners). Controls: below the contact (5),
+/// the rectangle uncut, and the cut 20 × 20 square, where the hole meets all four sides
+/// at once and the +X seam is a contact.
+#[test]
+fn a_round_hole_parted_after_an_earlier_event_is_seamed_where_it_parts() {
+    // t2's values, from the circular segments integrated analytically
+    close(
+        clipped_ring_volume(22.0, 20.0, 1.0, 5.5),
+        1206.175341197497,
+        1e-12,
+    );
+    close(
+        clipped_ring_volume(22.0, 20.0, 1.0, 10.0),
+        1244.597051042682,
+        1e-12,
+    );
+    let cut = |w: f64, h: f64, clip: f64| {
+        if clip > 0.0 {
+            polygon(&[p(clip, 0.0), p(w, 0.0), p(w, h), p(0.0, h), p(0.0, clip)])
+        } else {
+            polygon(&[p(0.0, 0.0), p(w, 0.0), p(w, h), p(0.0, h)])
+        }
+    };
+    // faces: the walls (the cut corner's too), the start and each end; at 5.5 the
+    // section is two pieces, each with its end; at 10 it is gone at the corners, no end
+    let cases = [
+        (22.0, 20.0, 1.0, 5.5, (9, 33, 25)),
+        (22.0, 20.0, 1.0, 10.0, (7, 37, 31)),
+        (22.0, 20.0, 1.5, 10.0, (7, 37, 31)),
+        (22.0, 20.0, 1.0, 5.0, (8, 22, 16)),
+        (22.0, 20.0, 0.0, 10.0, (6, 30, 25)),
+        (20.0, 20.0, 1.0, 10.0, (7, 29, 23)),
+    ];
+    for (w, h, clip, top, n) in cases {
+        let want = clipped_ring_volume(w, h, clip, top);
+        for deg in [0.0, 10.0, 45.0, 90.0, 200.0] {
+            let centre = p(0.5 * w, 0.5 * h);
+            let hole = vec![seamed_circle(centre, 4.0, deg, Sense::Reversed)];
+            let r = region(cut(w, h, clip), vec![hole]);
+            let (b, f) = built(&r, &plain(), [0.0, top], 30.0, Corner::Extend);
+            let at = format!("{w} x {h} cut {clip} to {top}, seam {deg}");
+            full_clean(&b);
+            assert_eq!(counts(&b), n, "{at}");
+            assert_eq!(f.walls.get(1).map(Vec::len), Some(1), "{at}");
+            close(volume(&b, Point3::new(centre.x, centre.y, 2.0)), want, 1e-9);
+        }
     }
 }

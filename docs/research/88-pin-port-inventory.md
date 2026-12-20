@@ -140678,3 +140678,24 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   `extrude_sheet_tapered_refuses_bad_input` now asserts the ring builds (its closed form, unchanged).
 - sampled: none. retries: none. slow-downs: none (a sign read at each cusp; a scan of the event's vertices per whole
   circle under an event).
+
+## PF5996 round 2 (12-20): a whole circle parted after an earlier event (taper-cusp-2)
+
+- Case (t2, 1220zzJC item 2): the 22 x 20 rectangle with a corner cut by legs 1 and a clockwise radius-4 hole at
+  its centre, Extend, 30 degrees inward over 10. The cut corner vanishes at z 2.957 (an event the hole passes
+  whole), and only at z 5.196 does the hole meet the long sides and part into arcs. Round 1 seamed the circle at
+  the first event vertex on it only in a stage from the span's start to an event; here that stage's event has
+  none, and above it the section is rebuilt seamed at +X, so the seam of the joined hole face ended inside it:
+  `Defect(Build(Pcurve(Winds)))` at every input seam (0, 10, 45, 90, 200 degrees).
+- Fix: the seams of whole circles are planned once from the route, before anything is written (`whole_seams`):
+  from the stage a whole circle first appears in, its chain of whole bands is followed up through each event it
+  passes whole (by the stages' sources) to the first event with vertices on it; every band of the chain is seamed
+  at the first of those vertices from its own seam in its sense, and the event below each later band registers
+  that seam as its vertex. A circle never parted keeps its own seam. `whole_seam` now applies only to pieces that
+  are whole circles given (round-corner and arc pieces keep angle 0, as before PF5996).
+- Tests: scx-taper `extrude` `a_round_hole_parted_after_an_earlier_event_is_seamed_where_it_parts` (t2's case at
+  5.5 and 10, a cut of 1.5, below the contact at 5, the rectangle uncut and the cut 20 x 20 square; five seams
+  each; Full clean, counts, volume against the section integral, which matches t2's analytic 1206.175341197497 and
+  1244.597051042682 to 1e-12).
+- sampled: none. retries: none. slow-downs: none measured (one pass over the stages' whole circles before the
+  build, a scan of the child regions' segments per event a circle passes).

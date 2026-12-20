@@ -714,6 +714,8 @@ fn extrude_sheet_tapered_refuses_bad_input() {
     let m = sc(&ring, &at([0.0; 3]), [0.0, 10.0], -30.0).unwrap();
     sound("ring", &m.body);
     let zc = corner_meets(t);
+    // a numerical reference (Simpson), compared relative; the segments integrated
+    // analytically give 1037.989864094752
     let want = simpson(area, 0.0, z0, 2000) + simpson(area, z0, zc, 2000);
     near("ring", vol(&m.body), want, 1e-9);
 }
