@@ -140779,20 +140779,30 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   PF2160, the pin's `mixed_saddle_passes`): the r 3 upright first, then the r 4 pair with the tangent arc it left.
   The second pass's `blend_once` checks the explicit styles again (`corner_styles_checked`) on its own corners, the
   arc's ends, which no pick names, so the blend's own RollingBall applied there and refused.
-- Fix (`styles_inherited`): a later pass of one blend gets, for each vertex the earlier pass created at a vertex of
-  its body (the pass's `Changes`, `Origin::Vertex`: the saddle arc's ends both have the origin's vertex as their only
-  vertex origin), a `CornerAt` with that vertex's style where it differs from the blend's own; a vertex made at
-  vertices of different styles takes the blend's own. Applied at the three passes that hand a second pass a body
-  the first made: `saddle_first`, `overflow_first`, `full_round_in_turns`. Decided up front from the lineage;
-  nothing is tried and retried. With no pick, or picks equal to the blend's style, no entry is added and nothing
-  changes. The pin has no corner style (beyond-pin feature, D65, D66, D85, D90); its route for this corner is the
-  same saddle passes, which scx's Auto builds.
+- Fix (`Inherited`, r2 after t2 1220zzJP): only explicit picks (`BlendOptions::corner_at`, carried ones included)
+  are carried into a later pass, each to every vertex the earlier pass made of its vertex (`EntityChanges::kept`:
+  the vertex kept, its split pieces, a vertex created at it, a merge survivor that absorbed it; plus a survivor
+  whose `taken` names it). A vertex with no pick among its sources takes the blend's own style; one choice among
+  them (one pick, several agreeing, `Auto` or a pick equal to the blend's own alike) is carried as an explicit
+  `CornerAt`, so it stays explicit in the passes after. Picks of different styles reaching one vertex where two or
+  more of the pass's asked edges end are refused once: `InsertError::CornerPick { why:
+  CornerPickWhy::Disputed { corner, other, other_corner } }` (`blend_corner_pick_disputed`); where they meet at a
+  vertex no corner of the pass reads they are left alone. The refusal is mapped back through each pass
+  (`Inherited::as_given`) to the vertices picked on the body as given. `overflow_first`'s `as_main` and
+  `full_round_in_turns`' catch-all pass a `CornerPick` refusal through instead of replacing it. Applied at
+  `saddle_first`, `overflow_first`, `full_round_in_turns`; decided up front from the lineage, nothing retried.
+  The pin has no corner style (beyond-pin feature, D65, D66, D85, D90); its route for this corner is the same saddle
+  passes, which scx's Auto builds.
 - Tests (corner_style): `an_auto_pick_holds_through_the_saddle_passes` (RollingBall + Auto pick builds Auto's body
   to the bit: 10 faces, Full no defect with one undecided SSI as on Auto's body, volume between the block's and the
   block less the three straight sections); `the_rolling_ball_refuses_the_reblends_corner_at_the_given_vertex`
   (blend-wide RollingBall with no pick, and RollingBall picked under Auto, refuse `UnequalRadii` at the origin's
   vertex of the body as given).
-- sampled: none. retries: none. slow-downs: none (a few `CornerAt` entries per saddle corner).
-- Not audited: the other internal passes (`carry_swallowed`, `on_edited` and the roll-over passes, `flattened`,
+- Unit tests (insert.rs): `a_pick_reaches_the_vertex_made_of_it_whatever_the_order`,
+  `agreeing_picks_and_a_pick_equal_to_the_blends_carry`, `disputed_picks_at_a_corner_are_refused_naming_both`,
+  `a_pick_carries_to_the_second_generation_and_a_dispute_names_the_given_vertices`,
+  `merges_and_splits_keep_the_pick` (synthetic lineage; no end-to-end blend with disputed picks was found).
+- sampled: none. retries: none. slow-downs: none (one pass over the picks and the vertex changes per later pass).
+- Not audited (PF6023): the other internal passes (`carry_swallowed`, `on_edited` and the roll-over passes, `flattened`,
   `touching_faces::first`) still hand their pass the options unchanged; a pick at a corner one of them takes apart
   is untested.
