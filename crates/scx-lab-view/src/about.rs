@@ -285,7 +285,11 @@ fn profile_about(p: &Profile) -> String {
             "{} arcs{}{}{}",
             corners.len(),
             if *split { ", split" } else { "" },
-            if *start > 0 { format!(", from side {start}") } else { String::new() },
+            if *start > 0 {
+                format!(", from side {start}")
+            } else {
+                String::new()
+            },
             if *cw { ", clockwise" } else { "" }
         ),
     }

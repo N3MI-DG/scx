@@ -60,11 +60,17 @@ fn an_arc_side_is_the_circle_through_its_corners_and_its_dip() {
     else {
         unreachable!("{p:?}")
     };
-    assert!((radius - 26.0).abs() <= 1e-12 && near(centre, [0.0, -34.0]), "{p:?}");
+    assert!(
+        (radius - 26.0).abs() <= 1e-12 && near(centre, [0.0, -34.0]),
+        "{p:?}"
+    );
     assert!(near(start, [-10.0, -10.0]) && near(end, [10.0, -10.0]) && clockwise);
     // the middle of the arc is the dip, 2 in from the chord
     let mid = (from + to) / 2.0;
-    let m = [centre[0] + radius * fmath::cos(mid), centre[1] + radius * fmath::sin(mid)];
+    let m = [
+        centre[0] + radius * fmath::cos(mid),
+        centre[1] + radius * fmath::sin(mid),
+    ];
     assert!(near(m, [0.0, -8.0]), "{m:?}");
     // the pieces run end to start round the loop
     for (a, b) in p.iter().zip(p.iter().cycle().skip(1)) {

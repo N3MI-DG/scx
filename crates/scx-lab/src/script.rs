@@ -166,7 +166,9 @@ fn loft_of(
         };
         let a = d
             .read_lock::<Array>()
-            .ok_or_else(|| -> Box<EvalAltResult> { format!("loft {key}: not [first, last]").into() })?;
+            .ok_or_else(|| -> Box<EvalAltResult> {
+                format!("loft {key}: not [first, last]").into()
+            })?;
         let one = |d: &Dynamic| {
             if d.is_unit() {
                 Ok(default)
@@ -683,7 +685,9 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             }))
         },
     );
-    e.register_fn("loft_seams", |of: Shape| Joint(Edges::LoftSeams { of: of.0 }));
+    e.register_fn("loft_seams", |of: Shape| {
+        Joint(Edges::LoftSeams { of: of.0 })
+    });
     e.register_fn(
         "meeting",
         |of: Shape, pa: Array, na: Array, pb: Array, nb: Array| -> Fallible<Joint> {

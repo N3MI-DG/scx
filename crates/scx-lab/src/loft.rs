@@ -85,9 +85,8 @@ impl Loft {
                 let dot = ta[0] * tb[0] + ta[1] * tb[1];
                 let corner = sin.abs() > SMOOTH || dot < 0.0;
                 let p = match *a {
-                    crate::taper::Piece::Line { end, .. } | crate::taper::Piece::Arc { end, .. } => {
-                        end
-                    }
+                    crate::taper::Piece::Line { end, .. }
+                    | crate::taper::Piece::Arc { end, .. } => end,
                     crate::taper::Piece::Circle { .. } => return None,
                 };
                 corner.then(|| f.to_world(Point3::new(p[0], p[1], 0.0)).to_array())
