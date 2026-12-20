@@ -307,6 +307,7 @@ mod roll_over_narrow;
 mod rolling_ball_saddle;
 mod roof_cap;
 mod round_end_near_tangent;
+mod round_end_on_slant_face;
 mod round_end_on_tangent_edge;
 mod round_end_wall_in_two_faces;
 mod round_fades;

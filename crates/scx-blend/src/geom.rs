@@ -81,9 +81,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
-use scx_curve::{
-    AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, INNER_POLE_ZONE, Line, Line2,
-};
+use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
@@ -2832,48 +2830,47 @@ fn zero_at(p: Point3) -> f64 {
     EFF_ZERO * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()))
 }
 
-/// Whether parameter `x` lies past `curve`'s bounded domain by less than the inner-pole zone
-/// along it ([`INNER_POLE_ZONE`]): a NURBS run on that little ends in a span the curve check
-/// reads as an inner pole, so a writer never writes one next to a vertex.
-fn short_run_on(curve: &Curve, x: f64) -> bool {
-    let ParamDomain::Bounded(d) = curve.domain() else {
-        return false;
-    };
-    let (end, side) = if x < d.min() {
-        (d.min(), Approach::Above)
-    } else if x > d.max() {
-        (d.max(), Approach::Below)
-    } else {
-        return false;
-    };
-    (x - end).abs() * curve.jet::<1>(end, side).d[0].length() < INNER_POLE_ZONE
+/// One end of a rail or a cut for [`ends_meet`]: its curve, its pcurve on the blend, its
+/// pcurves on the faces it bounds, and the end's parameter.
+struct Leg<'a> {
+    curve: &'a Curve,
+    on_blend: &'a Curve2,
+    lifts: &'a [&'a Curve2],
+    from: f64,
 }
 
-/// `curve`, run on past a bounded domain to reach parameter `x`: a NURBS continued as its
-/// end piece; `None` where another bounded curve's domain does not hold `x`.
-fn curve_reaching(curve: &Curve, x: f64) -> Option<Curve> {
-    match (curve.domain(), curve) {
-        (ParamDomain::Bounded(d), _) if d.min() <= x && x <= d.max() => Some(curve.clone()),
-        (ParamDomain::Bounded(d), Curve::Nurbs(n)) => {
-            let to = Extent1d::new(d.min().min(x), d.max().max(x))?;
-            n.extended(to).ok().map(|n| Curve::Nurbs(Arc::new(n)))
-        }
-        (ParamDomain::Bounded(_), _) => None,
-        _ => Some(curve.clone()),
-    }
-}
+/// Pieces a certified length takes for an end's travel ([`ends_meet`]): a reach's run of a
+/// curve settles in a few; where it does not, the end stays.
+const TRAVEL_PIECES: usize = 64;
 
-/// [`curve_reaching`] for a pcurve.
-fn curve2_reaching(curve: &Curve2, x: f64) -> Option<Curve2> {
-    match (curve.domain(), curve) {
-        (ParamDomain::Bounded(d), _) if d.min() <= x && x <= d.max() => Some(curve.clone()),
-        (ParamDomain::Bounded(d), Curve2::Nurbs(n)) => {
-            let to = Extent1d::new(d.min().min(x), d.max().max(x))?;
-            n.extended(to).ok().map(|n| Curve2::Nurbs(Arc::new(n)))
+/// Where a rail's end and a cut's end meet on the blend (row PF5970): the crossing of their
+/// pcurves there, resolved to the chart's effective zero ([`pcurves_meet`]), taken only
+/// where it lies on each curve and each of its pcurves as they stand (in a bounded domain:
+/// a meeting past one would carry the curves past their fit's evidence), each end's run to
+/// it is certified no longer than `reach` along its curve, and the two curves' points there
+/// are within `gap`. `None` otherwise: the ends then stay as they are, and nothing claims
+/// they meet.
+fn ends_meet(rail: &Leg<'_>, rib: &Leg<'_>, reach: f64, gap: f64) -> Option<(f64, f64)> {
+    let (t, s) = pcurves_meet([rail.on_blend, rib.on_blend], [rail.from, rib.from])?;
+    for (leg, x) in [(rail, t), (rib, s)] {
+        let on = |d: ParamDomain| d.holds(x);
+        if !(on(leg.curve.domain())
+            && on(leg.on_blend.domain())
+            && leg.lifts.iter().all(|c| on(c.domain())))
+        {
+            return None;
         }
-        (ParamDomain::Bounded(_), _) => None,
-        _ => Some(curve.clone()),
+        let run = Extent1d::new(leg.from.min(x), leg.from.max(x))?;
+        if run.length() > 0.0
+            && !matches!(
+                leg.curve.length_at_most(run, reach, TRAVEL_PIECES),
+                Ok(Some(true))
+            )
+        {
+            return None;
+        }
     }
+    ((rail.curve.point(t) - rib.curve.point(s)).length() <= gap).then_some((t, s))
 }
 
 /// Newton steps for two pcurves' crossing ([`pcurves_meet`]): from starts within a reach of
@@ -2882,13 +2879,13 @@ fn curve2_reaching(curve: &Curve2, x: f64) -> Option<Curve2> {
 const MEET_STEPS: usize = 32;
 
 /// Where pcurves `a` and `b` on one surface cross, from parameters `start`: Newton's method on
-/// `a(s) - b(t) = 0`, run until the residual no longer falls (rounding). `None` where the
-/// two run parallel there or the steps leave the residual where it started.
+/// `a(s) - b(t) = 0`, run until the residual no longer falls (rounding). `None` unless the
+/// residual it ends at is within the chart's effective zero there: a residual that fell but
+/// stays wider is no crossing (the two may never meet), nor are parallel pcurves.
 fn pcurves_meet([a, b]: [&Curve2; 2], start: [f64; 2]) -> Option<(f64, f64)> {
     let [mut s, mut t] = start;
     let residual = |s: f64, t: f64| a.point(s) - b.point(t);
     let mut r = residual(s, t);
-    let first = r.length();
     for _ in 0..MEET_STEPS {
         let da = a.jet::<1>(s, Approach::Above).d[0];
         let db = b.jet::<1>(t, Approach::Above).d[0];
@@ -2906,7 +2903,8 @@ fn pcurves_meet([a, b]: [&Curve2; 2], start: [f64; 2]) -> Option<(f64, f64)> {
         }
         (s, t, r) = (ns, nt, nr);
     }
-    (r.length() < first || first == 0.0).then_some((s, t))
+    let at = a.point(s);
+    (r.length() <= EFF_ZERO * (1.0 + at.x.abs().max(at.y.abs()))).then_some((s, t))
 }
 
 /// Checks that each rail of `run` at spine parameter `t` (the open end `v`'s section) lies
@@ -6257,7 +6255,7 @@ impl Ctx<'_> {
                     FaceEnd::Cut {
                         vertex,
                         face: f,
-                        rib: self.rails_meet_rib(&mut rails, end, rib),
+                        rib: self.rails_meet_rib(&mut rails, end, rib, budget)?,
                     }
                 }
                 EndAt::Cuts(vertex, chain) => {
@@ -8448,84 +8446,87 @@ impl Ctx<'_> {
     /// cut passes the row's end that far off and the foot lies along it (`case_32`'s groove
     /// tip, d 0.2: 3.65e-6, where the end face's boundary then doubles back on itself).
     ///
-    /// A fitted curve runs on past its last knot to the meeting. Ends already one point (to
-    /// the effective zero) are left as they are, and so are a rail and rib that do not meet
-    /// within the rib's reach of the rail's end (each end moved by at most that along its
-    /// curve), past a bounded domain that cannot be run on (a curve other than a NURBS) or
-    /// only by less than the inner-pole zone ([`short_run_on`]), or past either's other end.
-    fn rails_meet_rib(&self, rails: &mut [FaceRail; 2], end: usize, mut rib: Rib) -> Rib {
+    /// Each rail takes the cut's end nearer its own, fixed before either moves, one end to
+    /// each (else nothing moves). The meeting is taken only as [`ends_meet`] proves it: a
+    /// crossing resolved to the chart's zero, on every curve and pcurve as it stands (no
+    /// curve is run on past its domain, so no fit is used past its evidence), each end's run
+    /// to it certified within the rib's reach along its curve, and the two curves' points
+    /// there within the effective zero plus the rail's and the cut's recorded bounds off the
+    /// blend. Ends already one point (to the effective zero) are left as they are, as are
+    /// ends not so proved and a meeting past either's other end: those keep the gap they
+    /// were built with (within the vertex reach insert reads), and nothing claims they meet.
+    /// A rail run past its support pcurve's span is dropped onto its support again over the
+    /// new span, its certified gap recorded ([`projected`]); one that does not drop within
+    /// its bound keeps its end.
+    ///
+    /// # Errors
+    ///
+    /// [`GeomError::Exhausted`] and [`GeomError::Stopped`] from that drop.
+    fn rails_meet_rib(
+        &self,
+        rails: &mut [FaceRail; 2],
+        end: usize,
+        mut rib: Rib,
+        budget: &mut Budget,
+    ) -> Result<Rib, GeomError> {
         let reach = self.rib_reach();
-        for rail in rails.iter_mut() {
-            let (t0, p) = (
-                if end == 0 {
-                    rail.over.min()
-                } else {
-                    rail.over.max()
-                },
-                rail.end_point(end),
-            );
-            let near = [rib.over.min(), rib.over.max()].map(|s| (rib.curve.point(s) - p).length());
-            let near_min = near[0] <= near[1];
-            // ends one point already are left as they are
-            if near[0].min(near[1]) <= zero_at(p) {
-                continue;
-            }
-            let s0 = if near_min {
-                rib.over.min()
+        // each rail's end of the cut, fixed from the cut as traced before either moves: the
+        // nearer to it, one end to each rail
+        let ends = [rib.over.min(), rib.over.max()];
+        let picks = rails.each_ref().map(|r| {
+            let p = r.end_point(end);
+            let near = ends.map(|s| (rib.curve.point(s) - p).length());
+            near[1] < near[0]
+        });
+        if picks[0] == picks[1] {
+            return Ok(rib);
+        }
+        // the cut's curve stands off the blend by its recorded bound, as the rail's does
+        let rib_off = rib
+            .stands
+            .map_or(0.0, Length::mm)
+            .max(rib.sampled.as_ref().map_or(0.0, |r| r.acc.length().mm()));
+        for (rail, at_max) in rails.iter_mut().zip(picks) {
+            let t0 = if end == 0 {
+                rail.over.min()
             } else {
-                rib.over.max()
+                rail.over.max()
             };
-            let Some((t, s)) = pcurves_meet([&rail.on_blend, &rib.on_blend], [t0, s0]) else {
-                continue;
-            };
-            // the ends move by at most the reach along their curves (to first order): never a
-            // turn on round a closed curve, where the point alone comes back
-            let along = |c: &Curve, from: f64, to: f64| {
-                (to - from).abs() * c.jet::<1>(from, Approach::Above).d[0].length()
-            };
-            if !((rail.curve.point(t) - p).length() <= reach
-                && along(&rail.curve, t0, t) <= reach
-                && along(&rib.curve, s0, s) <= reach)
-            {
+            let p = rail.end_point(end);
+            let s0 = if at_max { ends[1] } else { ends[0] };
+            // ends one point already are left as they are
+            if (rib.curve.point(s0) - p).length() <= zero_at(p) {
                 continue;
             }
-            if short_run_on(&rail.curve, t) || short_run_on(&rib.curve, s) {
-                continue;
-            }
-            // the meeting may lie past a fitted curve's last knot by as much as the gap it
-            // closes: a NURBS runs on as its end piece ([`Ctx::crossed`], row `PT11h`)
-            let (
-                Some(rail_curve),
-                Some(rail_blend),
-                Some(rail_support),
-                Some(rib_curve),
-                Some(rib_blend),
-            ) = (
-                curve_reaching(&rail.curve, t),
-                curve2_reaching(&rail.on_blend, t),
-                curve2_reaching(&rail.on_support, t),
-                curve_reaching(&rib.curve, s),
-                curve2_reaching(&rib.on_blend, s),
-            )
-            else {
-                continue;
-            };
-            let rib_face = match &rib.on_face {
-                Some(c) => match curve2_reaching(c, s) {
-                    Some(c) => Some(c),
-                    None => continue,
+            let gap = zero_at(p) + rail.bound.unwrap_or(0.0) + rib_off;
+            let rib_lifts: Vec<&Curve2> = rib.on_face.iter().collect();
+            let Some((t, s)) = ends_meet(
+                &Leg {
+                    curve: &rail.curve,
+                    on_blend: &rail.on_blend,
+                    lifts: &[],
+                    from: t0,
                 },
-                None => None,
+                &Leg {
+                    curve: &rib.curve,
+                    on_blend: &rib.on_blend,
+                    lifts: &rib_lifts,
+                    from: s0,
+                },
+                reach,
+                gap,
+            ) else {
+                continue;
             };
             let over = if end == 0 {
                 Extent1d::new(t, rail.over.max())
             } else {
                 Extent1d::new(rail.over.min(), t)
             };
-            let ribs = if near_min {
-                Extent1d::new(s, rib.over.max())
-            } else {
+            let ribs = if at_max {
                 Extent1d::new(rib.over.min(), s)
+            } else {
+                Extent1d::new(s, rib.over.max())
             };
             let (Some(over), Some(ribs)) = (
                 over.filter(|x| x.length() > 0.0),
@@ -8533,12 +8534,37 @@ impl Ctx<'_> {
             ) else {
                 continue;
             };
-            (rail.curve, rail.on_blend, rail.on_support) = (rail_curve, rail_blend, rail_support);
-            (rib.curve, rib.on_blend, rib.on_face) = (rib_curve, rib_blend, rib_face);
+            // a fitted pcurve on the support spans the rail as it was: where the rail now runs
+            // past it, the rail is dropped onto its support again over its new span, its
+            // certified gap recorded (as a piece's rail is, row PF5338 s4d); a rail that does
+            // not drop within its bound keeps its end
+            let lift = if rail.pole || rail.on_support.domain().holds(t) {
+                None
+            } else {
+                let Some(support) = self.body.face(rail.face).map(scx_brep::Face::surface) else {
+                    continue;
+                };
+                let first = rail.bound.unwrap_or(self.tol).max(self.tol);
+                let ask = Projected {
+                    res: self.res,
+                    tol: self.tol,
+                    reach: first + self.tol,
+                };
+                match projected(&rail.curve, support, over, ask, budget, self.stop) {
+                    Ok((pc, gap)) => Some((pc, gap.max(rail.bound.unwrap_or(0.0)))),
+                    Err(Off::Gap(_)) => continue,
+                    Err(Off::Exhausted(e)) => return Err(GeomError::Exhausted(e)),
+                    Err(Off::Stopped) => return Err(GeomError::Stopped),
+                }
+            };
+            if let Some((pc, bound)) = lift {
+                rail.on_support = pc;
+                rail.bound = Some(bound);
+            }
             rail.over = over;
             rib.over = ribs;
         }
-        rib
+        Ok(rib)
     }
 
     /// How far a rib's end may lie from a rail's end.
@@ -10042,7 +10068,7 @@ impl Ctx<'_> {
                         let re = own_part(re);
                         self.round_cut(&net, Some(&re), &rails, end, Some(vertex), f, budget)?
                     };
-                    let rib = self.rails_meet_rib(&mut rails, end, rib);
+                    let rib = self.rails_meet_rib(&mut rails, end, rib, budget)?;
                     FaceEnd::Cut {
                         vertex,
                         face: f,
@@ -12212,8 +12238,8 @@ impl scx_brep::Located for GeomError {
 #[cfg(test)]
 mod tests {
     use super::{
-        Off, Projected, in_face_box, leaves_at, nearest_run, padded, padded_in_period,
-        pcurves_meet, projected, to_feet, within_reach,
+        Leg, Off, Projected, ends_meet, in_face_box, leaves_at, nearest_run, padded,
+        padded_in_period, pcurves_meet, projected, to_feet, within_reach,
     };
     use scx_curve::{Circle, Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
@@ -12245,6 +12271,141 @@ mod tests {
         assert!((row.point(t) - cut.point(u)).length() <= 1e-12);
         let beside = Curve2::Line(Line2::new(Point2::new(0.0, 2.0), Vec2::new(1.0, 0.0)).unwrap());
         assert_eq!(pcurves_meet([&row, &beside], [0.0, 0.0]), None);
+    }
+
+    /// A one-span clamped polynomial over `[0, to]` with control points `points` in the plane
+    /// z = 0, as a curve and as its pcurve on that plane's identity chart.
+    fn planar_span(points: &[[f64; 2]], to: f64) -> (Curve, Curve2) {
+        let n = points.len() - 1;
+        let knots = || KnotVector::new(n, [vec![0.0; n + 1], vec![to; n + 1]].concat()).unwrap();
+        let space = points.iter().map(|p| [p[0], p[1], 0.0]).collect();
+        (
+            Curve::Nurbs(std::sync::Arc::new(
+                NurbsCurve::new(knots(), space, None).unwrap(),
+            )),
+            Curve2::Nurbs(std::sync::Arc::new(
+                NurbsCurve::new(knots(), points.to_vec(), None).unwrap(),
+            )),
+        )
+    }
+
+    /// The end of `c` at parameter `from`, on no face but the plane.
+    fn leg(c: &(Curve, Curve2), from: f64) -> Leg<'_> {
+        Leg {
+            curve: &c.0,
+            on_blend: &c.1,
+            lifts: &[],
+            from,
+        }
+    }
+
+    /// t2's probes' rail: `A(t) = (t, 0)` over `[0, 1]`.
+    fn probe_rail() -> (Curve, Curve2) {
+        planar_span(&[[0.0, 0.0], [1.0, 0.0]], 1.0)
+    }
+
+    /// t2's probes' reach (mm) and scale `k`.
+    const PROBE_REACH: f64 = 2e-5;
+    const K: f64 = 4e-6;
+
+    /// Row PF5970: a rail and a cut crossing it at one degree, as curves on the plane, meet
+    /// where [`ends_meet`] says, each end's run there within reach.
+    #[test]
+    fn a_rail_and_a_cut_crossing_within_reach_meet_on_both_curves() {
+        let row = (
+            Curve::Line(Line::new(Point3::new(0.0, 1.0, 0.0), Vec3::X).unwrap()),
+            Curve2::Line(Line2::new(Point2::new(0.0, 1.0), Vec2::new(1.0, 0.0)).unwrap()),
+        );
+        let cut = (
+            Curve::Line(
+                Line::new(Point3::new(3.0, 1.0, 0.0), Vec3::new(1.0, 0.017455, 0.0)).unwrap(),
+            ),
+            Curve2::Line(Line2::new(Point2::new(3.0, 1.0), Vec2::new(1.0, 0.017455)).unwrap()),
+        );
+        let (t, u) = ends_meet(&leg(&row, 3.1), &leg(&cut, -0.1), 0.2, 1e-12).unwrap();
+        assert!((t - 3.0).abs() <= 1e-12 && u.abs() <= 1e-12, "{t} {u}");
+        // the same crossing past a reach of either end's run is not taken
+        assert_eq!(
+            ends_meet(&leg(&row, 3.1), &leg(&cut, -0.1), 0.05, 1e-12),
+            None
+        );
+    }
+
+    /// t2's probe 1 (review 1220zzJO Q1): the quadratic `B(u) = k (2.5 + u, (u - 1)^2 +
+    /// 0.25)` over `[0, 2]` stays at least `k / 4 = 1e-6` above the rail and never meets it.
+    /// Newton's residual falls from both starts to 1.085e-6 and stalls there: no crossing,
+    /// so neither end moves (the method this replaced took the fall as a meeting).
+    #[test]
+    fn a_cut_that_never_reaches_the_rail_is_no_meeting() {
+        let rib = planar_span(
+            &[
+                [2.5 * K, 1.25 * K],
+                [3.5 * K, -0.75 * K],
+                [4.5 * K, 1.25 * K],
+            ],
+            2.0,
+        );
+        let rail = probe_rail();
+        assert_eq!(pcurves_meet([&rail.1, &rib.1], [0.0, 0.0]), None);
+        assert_eq!(
+            ends_meet(&leg(&rail, 0.0), &leg(&rib, 0.0), PROBE_REACH, 1e-12),
+            None
+        );
+    }
+
+    /// t2's probe 2 (review 1220zzJO Q1): the cubic `B(u) = (k (1 + u) + 0.001 u^2 (1 - u),
+    /// k (1 - u))` over `[0, 2]` crosses the rail at `u = 1`, `t = 2k`, resolved, but runs
+    /// out and back on the way: `B(0.5)` alone is 1.27e-4 from `B(0)`, six reaches, though
+    /// its first-order run is 5.66e-6. The certified length refuses it; a reach wider than
+    /// the run takes it.
+    #[test]
+    fn a_meeting_past_a_reachs_run_along_the_cut_is_refused() {
+        let (c0, c1, c2, c3) = ([K, K], [2.0 * K, -2.0 * K], [0.004, 0.0], [-0.008, 0.0]);
+        let at =
+            |f: [f64; 4]| [0, 1].map(|i| f[0] * c0[i] + f[1] * c1[i] + f[2] * c2[i] + f[3] * c3[i]);
+        // the monomial form in v = u / 2 to Bezier points
+        let rib = planar_span(
+            &[
+                at([1.0, 0.0, 0.0, 0.0]),
+                at([1.0, 1.0 / 3.0, 0.0, 0.0]),
+                at([1.0, 2.0 / 3.0, 1.0 / 3.0, 0.0]),
+                at([1.0, 1.0, 1.0, 1.0]),
+            ],
+            2.0,
+        );
+        assert!((rib.1.point(1.0) - Point2::new(2.0 * K, 0.0)).length() <= 1e-18);
+        let rail = probe_rail();
+        let (t, u) = pcurves_meet([&rail.1, &rib.1], [0.0, 0.0]).unwrap();
+        assert!(
+            (t - 2.0 * K).abs() <= 1e-15 && (u - 1.0).abs() <= 1e-9,
+            "{t} {u}"
+        );
+        assert!((rib.1.point(0.5) - rib.1.point(0.0)).length() > 6.0 * PROBE_REACH);
+        assert_eq!(
+            ends_meet(&leg(&rail, 0.0), &leg(&rib, 0.0), PROBE_REACH, 1e-12),
+            None
+        );
+        assert!(ends_meet(&leg(&rail, 0.0), &leg(&rib, 0.0), 1e-2, 1e-12).is_some());
+    }
+
+    /// t2's probe 3 (review 1220zzJO Q3): a clamped quadratic over `[0, 1]` with x controls
+    /// (-2.15, -0.75, 0) e-6 crosses a rail at x = 0.85e-6 only on its continuation, at
+    /// `u = 2`, where the added span's controls (0, 0.75, 0.85) e-6 all lie within the
+    /// inner-pole zone of its start. No curve is run on past its domain: the crossing is
+    /// resolved but not taken.
+    #[test]
+    fn a_meeting_past_the_cuts_domain_is_not_taken() {
+        let rib = planar_span(&[[-2.15e-6, 0.0], [-0.75e-6, 0.0], [0.0, 0.0]], 1.0);
+        let rail = planar_span(&[[0.85e-6, -1.0], [0.85e-6, 1.0]], 1.0);
+        let (t, u) = pcurves_meet([&rail.1, &rib.1], [0.5, 1.0]).unwrap();
+        assert!(
+            (t - 0.5).abs() <= 1e-12 && (u - 2.0).abs() <= 1e-6,
+            "{t} {u}"
+        );
+        assert_eq!(
+            ends_meet(&leg(&rail, 0.5), &leg(&rib, 1.0), PROBE_REACH, 1e-12),
+            None
+        );
     }
 
     /// A point just past an edge's end, within reach of it, is on the edge (the BL33 rule,
