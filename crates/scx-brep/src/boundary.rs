@@ -425,7 +425,7 @@ impl Boundary {
         &self,
         rec: &FaceRecord,
         p: Point2,
-        mut kept: Option<&mut Enclosed>,
+        kept: Option<&mut Enclosed>,
     ) -> Option<UvSide> {
         let tree = self.tree.as_ref().filter(|_| self.decided)?;
         if !(p.x.is_finite() && p.y.is_finite()) {
@@ -448,33 +448,12 @@ impl Boundary {
         };
         let us = lifts(dom.u, p.x, hull.min().x, hull.max().x)?;
         let vs = lifts(dom.v, p.y, hull.min().y, hull.max().y)?;
-        // The face holds the point if one lift of it is in the region (`w_in` 1), or if no
-        // lift is in a hole (`w_in` 0).
-        let (hit, miss) = if tree.w_in == 1 {
-            (UvSide::Inside, UvSide::Outside)
-        } else {
-            (UvSide::Outside, UvSide::Inside)
-        };
-        let mut budget = BUDGET;
-        let (mut near, mut unknown) = (false, false);
-        for &u in &us {
-            for &v in &vs {
-                match tree.side_at(rec, (u, v), &mut budget, kept.as_deref_mut()) {
-                    Some(s) if s == hit => return Some(hit),
-                    Some(UvSide::Near) => near = true,
-                    Some(_) => {}
-                    None => unknown = true,
-                }
-            }
-        }
-        if near {
-            Some(UvSide::Near)
-        } else if unknown {
-            None
-        } else if edge {
-            Some(UvSide::Near)
-        } else {
-            Some(miss)
+        match tree.winding_of_lifts(rec, &us, &vs, kept) {
+            Step::Near => Some(UvSide::Near),
+            Step::Undecided => None,
+            Step::Count(w) if w != tree.w_in => Some(UvSide::Outside),
+            Step::Count(_) if edge => Some(UvSide::Near),
+            Step::Count(_) => Some(UvSide::Inside),
         }
     }
 }
@@ -494,7 +473,7 @@ impl Boundary {
         &self,
         rec: &FaceRecord,
         cell: Extent2d,
-        mut kept: Option<&mut Enclosed>,
+        kept: Option<&mut Enclosed>,
     ) -> Option<UvSide> {
         let tree = self.tree.as_ref().filter(|_| self.decided)?;
         let (lo, hi) = (cell.min(), cell.max());
@@ -515,29 +494,11 @@ impl Boundary {
         };
         let us = lifts_over(dom.u, lo.x, hi.x, hull.min().x, hull.max().x)?;
         let vs = lifts_over(dom.v, lo.y, hi.y, hull.min().y, hull.max().y)?;
-        let (hit, miss) = if tree.w_in == 1 {
-            (UvSide::Inside, UvSide::Outside)
-        } else {
-            (UvSide::Outside, UvSide::Inside)
-        };
-        let mut budget = BUDGET;
-        let (mut near, mut unknown) = (false, false);
-        for &u in &us {
-            for &v in &vs {
-                match tree.side_at(rec, (u, v), &mut budget, kept.as_deref_mut()) {
-                    Some(s) if s == hit => return Some(hit),
-                    Some(UvSide::Near) => near = true,
-                    Some(_) => {}
-                    None => unknown = true,
-                }
-            }
-        }
-        if near || edge {
-            Some(UvSide::Near)
-        } else if unknown {
-            None
-        } else {
-            Some(miss)
+        match tree.winding_of_lifts(rec, &us, &vs, kept) {
+            Step::Count(w) if w != tree.w_in => Some(UvSide::Outside),
+            Step::Undecided if !edge => None,
+            Step::Count(_) if !edge => Some(UvSide::Inside),
+            _ => Some(UvSide::Near),
         }
     }
 }
@@ -822,31 +783,76 @@ impl Tree {
         Some(self.pieces.get(next as usize)?.start)
     }
 
-    /// Where the lifted point `q` lies, trying the rays in turn ([`rot`]).
-    fn side_at(
+    /// The winding number of the chains about the lifted point `q`, trying the rays in turn
+    /// ([`rot`]): [`Step::Count`] once a ray decides it, [`Step::Near`] when a piece meets
+    /// `q` at the finest halving, [`Step::Undecided`] when no ray decides it.
+    fn winding_at(
         &self,
         rec: &FaceRecord,
         q: (Ivl, Ivl),
         budget: &mut u32,
         mut kept: Option<&mut Enclosed>,
-    ) -> Option<UvSide> {
+    ) -> Step {
         'rays: for r in 0..RAYS {
             let q = rot(r, q);
             let mut w = 0;
             for run in &self.runs {
                 match self.walk(rec, run, run.root, r, q, budget, kept.as_deref_mut()) {
                     Step::Count(c) => w += c,
-                    Step::Near => return Some(UvSide::Near),
+                    Step::Near => return Step::Near,
                     Step::Undecided => continue 'rays,
                 }
             }
-            return Some(if w == self.w_in {
-                UvSide::Inside
-            } else {
-                UvSide::Outside
-            });
+            return Step::Count(w);
         }
-        None
+        Step::Undecided
+    }
+
+    /// The winding number of the chains about the point whose lifts are `us` x `vs`: the
+    /// sum of the winding numbers about every lift ([`Step::Count`]), [`Step::Near`] where a
+    /// piece meets a lift, [`Step::Undecided`] where no ray decides a lift.
+    ///
+    /// The loops are drawn once each in uv, a hole wherever its pcurves were charted: a hole
+    /// across a cylinder's seam may lie a period away from the outer loop, partly or wholly
+    /// (row `PF6009`: bore B's rounded hole in bore A's wall, drawn past the outer loop's
+    /// window). On the closed surface a loop's region is the union of its lifts, so the
+    /// winding number about a point of the surface is the sum over the point's lifts of the
+    /// winding numbers in the plane; one lift alone counts the outer loop and misses the hole
+    /// drawn a period over.
+    fn winding_of_lifts(
+        &self,
+        rec: &FaceRecord,
+        us: &[Ivl],
+        vs: &[Ivl],
+        mut kept: Option<&mut Enclosed>,
+    ) -> Step {
+        let mut budget = BUDGET;
+        let (mut w, mut near, mut unknown) = (0, false, false);
+        // perf: a lift wholly off the hull of every piece's box is outside every loop, its
+        // winding number 0 (the same answer the rays give, without walking them).
+        let off = |x: Ivl, lo: f64, hi: f64| x.hi < lo || x.lo > hi;
+        let hull = self.hull;
+        for &u in us {
+            for &v in vs {
+                if hull
+                    .is_some_and(|h| off(u, h.min().x, h.max().x) || off(v, h.min().y, h.max().y))
+                {
+                    continue;
+                }
+                match self.winding_at(rec, (u, v), &mut budget, kept.as_deref_mut()) {
+                    Step::Count(c) => w += c,
+                    Step::Near => near = true,
+                    Step::Undecided => unknown = true,
+                }
+            }
+        }
+        if near {
+            Step::Near
+        } else if unknown {
+            Step::Undecided
+        } else {
+            Step::Count(w)
+        }
     }
 
     /// The crossings of ray `r` from `q` by the pieces under `node`.
@@ -1896,6 +1902,91 @@ mod tests {
         assert_eq!(side(&f, 1.0, 2.0), Some(UvSide::Near));
         // The seam is inside the band: one lift is on the boundary, another within.
         assert_eq!(side(&f, 0.0, 1.0), Some(UvSide::Near));
+    }
+
+    /// The circle of radius `r` about `(cu, cv)`, run clockwise: a hole.
+    fn hole(cu: f64, cv: f64, r: f64) -> LoopRecord {
+        let frame = Frame2::new(Point2::new(cu, cv), Vec2::new(1.0, 0.0)).unwrap();
+        let c = Circle2::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+        LoopRecord::new(vec![EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Reversed,
+            UseGeom::Pcurve {
+                curve: Curve2::Circle(c),
+                interval: Extent1d::new(0.0, TAU).unwrap(),
+            },
+        )])
+    }
+
+    /// A band once round the unit cylinder, `0 <= v <= 4`, its seam at `u = 0`, with a hole
+    /// of radius `R` about `(cu, 2)` drawn where its centre is: the truth for a point of the
+    /// cylinder is the closed form, in the hole when its nearest lift lies within `R` of the
+    /// centre.
+    fn holed_band(cu: f64) -> FaceRecord {
+        let cyl = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let outer = polygon(&[(0.0, 0.0), (TAU, 0.0), (TAU, 4.0), (0.0, 4.0)]);
+        face(Surface::Cylinder(cyl), vec![outer, hole(cu, 2.0, HOLE_R)])
+    }
+
+    const HOLE_R: f64 = 0.5;
+
+    /// The closed-form side of `(u, v)` against [`holed_band`]`(cu)`: in the hole when a lift
+    /// of `u` lies within [`HOLE_R`] of the centre.
+    fn band_truth(cu: f64, u: f64, v: f64) -> UvSide {
+        let du = (u - cu).rem_euclid(TAU);
+        let du = du.min(TAU - du);
+        if du.hypot(v - 2.0) < HOLE_R {
+            UvSide::Outside
+        } else {
+            UvSide::Inside
+        }
+    }
+
+    /// Row `PF6009`: a hole across the seam of a cylinder's band, its circle drawn about the
+    /// seam's `u = 0` side, half of it outside the band's window `0..2 pi` (as bore B's
+    /// rounded hole in bore A's wall in `crossed_bores` rb 4). A point just inside the hole
+    /// on the far side of the seam (`u` near `2 pi`) is out of the face: its lift a period
+    /// down is in the hole; main answered `Inside` from the lift in the band alone. Each
+    /// point, just inside and just outside the hole's rim on both sides of the seam and at
+    /// every lift, is checked against the closed form; the same for the hole drawn a whole
+    /// period over (wholly outside the band's window) and for one away from the seam.
+    #[test]
+    fn a_hole_across_the_seam_is_out_of_the_face_on_both_sides() {
+        let eps = 1e-6;
+        for cu in [0.0, TAU + 1.5, -1.0, 3.0] {
+            let f = holed_band(cu);
+            assert_eq!(f.is_bounded_region(), Some(true), "cu {cu}");
+            for a in [0.0, 0.7, 1.6, 2.5, 3.14, 4.0, 5.5] {
+                for r in [HOLE_R - eps, HOLE_R + eps, 0.2, 0.9] {
+                    let (u, v) = (cu + r * fmath::cos(a), 2.0 + r * fmath::sin(a));
+                    for k in [-1.0, 0.0, 1.0] {
+                        let u = u + k * TAU;
+                        let want = band_truth(cu, u, v);
+                        assert_eq!(side(&f, u, v), Some(want), "cu {cu} at ({u}, {v})");
+                    }
+                }
+            }
+        }
+        // The crossed_bores sample's place on the band: just past the seam, in the hole.
+        let f = holed_band(0.0);
+        assert_eq!(side(&f, TAU - 0.2, 2.1), Some(UvSide::Outside));
+        assert_eq!(side(&f, 0.2, 2.1), Some(UvSide::Outside));
+        assert_eq!(side(&f, TAU - 0.7, 2.0), Some(UvSide::Inside));
+    }
+
+    /// Row `PF6009`, for cells: a cell in the seam-crossing hole's far half is proved out of
+    /// the face, one clear of it in, and one across its rim near.
+    #[test]
+    fn a_cell_in_a_hole_across_the_seam_is_outside() {
+        let f = holed_band(0.0);
+        let b = Boundary::build(&f);
+        let cell = |u0: f64, v0: f64, u1: f64, v1: f64| {
+            b.side_cell(&f, Extent2d::from_bounds(u0, v0, u1, v1).unwrap())
+        };
+        assert_eq!(cell(TAU - 0.2, 1.9, TAU - 0.1, 2.1), Some(UvSide::Outside));
+        assert_eq!(cell(0.1, 1.9, 0.2, 2.1), Some(UvSide::Outside));
+        assert_eq!(cell(TAU - 1.0, 1.9, TAU - 0.8, 2.1), Some(UvSide::Inside));
+        assert_eq!(cell(TAU - 0.6, 1.9, TAU - 0.4, 2.1), Some(UvSide::Near));
     }
 
     /// Row `PF970`: a band winding ten turns round a cylinder, as a thread's face on its
