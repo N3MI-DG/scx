@@ -3,11 +3,12 @@
 //! bore A (radius 6, along z) and bore B (radius 4, along y) through its centre, the edges
 //! where the bores meet rounded r 1. Bore A's wall keeps bore B's rounded holes; a point of
 //! A's cylinder inside bore B (`x^2 + z^2 < 16`) is air, so no face of the result holds it.
-//! Main answered `Inside` for the face of A's wall at 6 of 473 sampled points, the hole's
-//! loop drawn a period away from the wall's outer loop in uv. Every point of A's cylinder
-//! on a grid is checked against the closed form: out of every face inside bore B, in A's
-//! wall clear of the holes and their rounds (`x^2 + z^2 > (4 + 3)^2`, past where the round's foot lies
-//! ), away from the cube's faces.
+//! Main answered `Inside` for the face of A's wall at 6 of 473 sampled points: the wall's
+//! outer loop runs over `u` in `-2 pi 6..0` and both holes' loops are drawn a period over,
+//! in `0..2 pi 6`, so the lift inside the outer loop missed the hole. Every point of A's
+//! cylinder on a grid is checked against the closed form: out of every face inside bore B,
+//! in A's wall clear of the holes and their rounds (`x^2 + z^2 > (4 + 3)^2`, past the
+//! round's foot), away from the cube's faces.
 
 #![allow(
     clippy::unwrap_used,
@@ -121,8 +122,11 @@ fn a_point_in_bore_b_is_on_no_face_of_bore_a() {
     assert!(!walls.is_empty(), "bore A's wall");
     let stop = Stop::new();
     let (mut holed, mut held) = (0, 0);
-    // The sample lab-nurbs-2 found, then a grid of 72 turns by 37 heights.
-    let sample = Point3::new(-1.0415, -5.9089, -1.6667);
+    // The sample lab-nurbs-2 found (put on A's cylinder: it was printed to 4 places), then a
+    // grid of 72 turns by 37 heights.
+    let (sx, sy) = (-1.0415_f64, -5.9089_f64);
+    let s = RA / sx.hypot(sy);
+    let sample = Point3::new(sx * s, sy * s, -1.6667);
     let grid = (0..72).flat_map(|i| {
         (0..37).map(move |j| {
             let a = core::f64::consts::TAU * f64::from(i) / 72.0;
