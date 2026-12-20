@@ -8,6 +8,7 @@ use scx_num::{
 use scx_tess::{TessSpec, tessellate};
 
 mod mount;
+mod native;
 use scx_field::{Aabb, Graph};
 use scx_field_eval::Evaluator;
 use scx_field_mesh::Settings;
@@ -29,6 +30,7 @@ fn main() {
     );
     assert_eq!(result.built.len(), 1);
     let part = result.built.pop().unwrap();
+    assert_eq!(part.entity, native::CASE);
     assert_eq!(part.kind, scx_step::SolidOrSheet::Solid);
     assert!(part.findings.is_proved(), "{:?}", part.findings);
     let spec = TessSpec::new(Length::from_mm(0.03), Resolution::DEFAULT).unwrap();
@@ -53,15 +55,16 @@ fn main() {
         (0.25..=1.).contains(&gap),
         "expected clearance between 0.25 and 1 mm"
     );
-    let graph = mount::mount(radius, gap);
+    let graph = mount::mount(radius, gap).unwrap();
     fs::write("target/saddle.field", graph.to_bytes().unwrap()).unwrap();
     let reopened = Graph::from_bytes(&fs::read("target/saddle.field").unwrap()).unwrap();
     assert_eq!(graph, reopened);
     let refs = mount::bind(radius, gap).unwrap();
     let field = Evaluator::new(&reopened, Some(&refs)).unwrap();
-    let evidence = mount::check_samples(&source, &field, radius, gap);
-    assert_eq!(evidence, Ok(45), "insufficient clearance evidence");
-    println!("Sampled interface check at {gap} mm: {evidence:?}");
+    native::check(source, &field, radius, gap).expect("native STEP and field checks");
+    println!(
+        "45 interface samples and direct native point, box and revision checks passed at {gap} mm"
+    );
     // Asymmetric Z and off-grid Y margins keep stock planes off octree vertices.
     let bounds = Aabb {
         min: [-9.4, mount::Y - 3.17, -6.7],

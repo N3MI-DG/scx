@@ -11,17 +11,30 @@ cargo test --locked
 The script fetches the pinned motor with curl and verifies SHA-256 before use. Open
 `target/motor.html` in a WebGL 2 browser. Drag, zoom, pick either component, or
 hide one to inspect the other. Run `./run.sh 0.5` to widen the clearance to 0.5 mm.
-Each run replaces the generated previews and graph under `target/`.
+Each run replaces the generated previews and graphs under `target/`.
 
 The part frame is the shared coordinate system, in mm. We import the single STEP
 solid in its **own frame**, without applying its assembly placement. The cylindrical
 case spans Y = −12.7 to 7.3. Its largest cylindrical face provides the radius.
-The saddle spans Y = −5.7 to 0.3 and cuts out an analytic envelope around this
-case. Two 1.7 mm through holes on 14 mm centres run along Z. These measurements
+The saddle spans Y = −5.7 to 0.3. Two 1.7 mm through holes on 14 mm centres run along Z. These measurements
 apply only to the pinned fixture. Reusing the example for another motor requires
 new bindings and a new contract.
 
-SCX serializes the graph to `target/saddle.field`, reads it back and resolves
+## Two query paths
+
+The direct path registers the imported B-rep as an external field and subtracts
+the motor offset by the requested clearance from the drilled stock. It reopens
+`target/native-saddle.field` with the original STEP binding (entity 26, revision 1).
+The host must supply the pinned STEP snapshot and the two bore references.
+The graph stores the offset and revision, so it can be queried without replaying
+the authoring operations. Point checks cover both sides of the 1 mm diameter shaft and the clearance surface,
+the stock exterior and a through hole. Box queries enclose the sampled crossing
+and check a retained region below the motor. Replacing the STEP binding with
+revision 2 must reject old point and box queries. A rebuilt graph uses the new
+revision and a 0.1 mm larger clearance.
+
+The faster display path cuts the analytic cylinder envelope around the case.
+SCX serializes this graph to `target/saddle.field`, reads it back and resolves
 the three revisioned references. Changing the radius invalidates the old reference.
 Separately, 45 points on the analytic saddle are compared with native STEP signed
 distances within 0.0000001 mm. This threshold checks numerical agreement at those

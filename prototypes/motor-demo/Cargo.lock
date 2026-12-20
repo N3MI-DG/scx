@@ -160,6 +160,8 @@ dependencies = [
  "scx-bodyq",
  "scx-brep",
  "scx-field",
+ "scx-field-eval",
+ "scx-field-mesh",
  "scx-num",
 ]
 
