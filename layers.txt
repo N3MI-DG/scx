@@ -1,6 +1,10 @@
 # Written for solidcorex. The libraries, bottom to top: a crate may depend (normal, build or
 # dev) only on crates listed above it. Checked by `cargo xtask layers`.
 scx-num
+scx-field
+scx-field-eval
+scx-field-mesh
+scx-field-gpu
 scx-cadir-model
 scx-profile
 scx-nurbs
@@ -29,6 +33,7 @@ scx-stitch
 scx-boolean
 scx-hlr
 scx-make
+scx-hybrid
 scx-deform
 scx-repair
 scx-local
@@ -86,6 +91,10 @@ scx-drawing
 # scx-forms-model from scx-forms (PF2556).
 [base]
 scx-num
+scx-field
+scx-field-eval
+scx-field-mesh
+scx-field-gpu
 scx-profile
 scx-nurbs
 scx-nurbs-surface
