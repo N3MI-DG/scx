@@ -951,6 +951,117 @@ impl Span {
 
 // ---- what the queries measure ---------------------------------------------------------------
 
+// On a circular edge each coordinate is a + b cos(t) + c sin(t).
+// Keep the harmonics together until subtracting the two normals. This
+// also works when the frames agree only to rounding: no axis is snapped.
+type Wave = [Ivl; 3];
+
+fn wave_length([a, b, c]: Wave, [d, e, f]: Wave) -> Option<Ivl> {
+    // sin² = 1 - cos². Enclose the linear and mixed terms separately.
+    let two = Ivl::from(2.);
+    let unit = Ivl::new(-1., 1.);
+    let constant = a * a + d * d + c * c + f * f;
+    let linear = two * ((a * b + d * e) * unit + (a * c + d * f) * unit + (b * c + e * f) * unit);
+    let quadratic = (b * b + e * e - c * c - f * f) * Ivl::new(0., 1.);
+    (constant + linear + quadratic).root()
+}
+
+// On a parallel, the radial distance is (nearly) constant. On a
+// meridian, the radial direction is (nearly) constant instead: where
+// x stays strictly on one side of zero, rho = |x| sqrt(1+(y/x)^2).
+fn radial_wave(x: Wave, y: Wave, t: Ivl) -> Option<(Wave, Wave, Wave)> {
+    let (s, c) = t.sin_cos();
+    let value = |[a, b, d]: Wave| a + b * c + d * s;
+    let (u, v) = (value(x), value(y));
+    let zero = Ivl::from(0.);
+    let one = Ivl::from(1.);
+    let ray = |x: Wave, a: Ivl, b: Ivl| {
+        let slope = b * a.inv()?;
+        // This only chooses the narrower representation. The
+        // interval proof below still uses the entire slope range.
+        if slope.mag() > 1e-4 {
+            return None;
+        }
+        let norm = (one + slope * slope).root()? * Ivl::from(if a.lo > 0. { 1. } else { -1. });
+        let inv = norm.inv()?;
+        Some((
+            [inv, zero, zero],
+            [slope * inv, zero, zero],
+            x.map(|k| k * norm),
+        ))
+    };
+    if let Some(q) = ray(x, u, v) {
+        return Some(q);
+    }
+    if let Some((a, b, r)) = ray(y, v, u) {
+        return Some((b, a, r));
+    }
+    let rho = wave_length(x, y)?;
+    let inv = rho.inv()?;
+    Some((x.map(|k| k * inv), y.map(|k| k * inv), [rho, zero, zero]))
+}
+
+fn circle_normal(field: &Field, p: [Vec3<Ivl>; 3], t: Ivl) -> Option<[Vec3<Ivl>; 3]> {
+    let [o, b, c] = p;
+    let d = [o - lift(field.o), b, c];
+    let (x, y, z) = (
+        lift::<Ivl>(field.x),
+        lift::<Ivl>(field.y),
+        lift::<Ivl>(field.z),
+    );
+    let sign = Ivl::from(field.sign);
+    if matches!(field.shape, Shape::Plane) {
+        let zero = lift::<Ivl>(Vec3::new(0., 0., 0.));
+        return Some([z * sign, zero, zero]);
+    }
+    let project = |axis| d.map(|w| w.dot(axis));
+    let (a, b, mut r) = radial_wave(project(x), project(y), t)?;
+    let zip = |[i, j, k]: Wave, [l, m, n]: Wave| [(i, l), (j, m), (k, n)];
+    let unit = zip(a, b).map(|(i, j)| x * i + y * j);
+    match field.shape {
+        Shape::Cylinder { .. } => Some(unit.map(|q| q * sign)),
+        Shape::Torus { major, .. } => {
+            // As in Field::foot: radial component (rho-major), axial h.
+            let h = project(z);
+            r[0] = r[0] - Ivl::from(major);
+            let scale = wave_length(r, h)?.inv()? * sign;
+            let [u, v, w] = unit;
+            let [i, j, k] = h;
+            let [l, m, n] = r;
+            // Each product has a constant factor: for a meridian the
+            // unit direction, for a parallel the radial distance.
+            Some([
+                (u * l + z * i) * scale,
+                (u * m + v * l + z * j) * scale,
+                (u * n + w * l + z * k) * scale,
+            ])
+        }
+        _ => None,
+    }
+}
+
+fn circle_angle(edge: &Edge<'_>, fields: &[Field; 2]) -> Option<[Ivl; 2]> {
+    let Curve::Circle(c) = edge.curve else {
+        return None;
+    };
+    let frame = c.frame();
+    let o = frame.origin() - scx_num::vector3d::Point3::ORIGIN;
+    let r = Ivl::from(c.radius().mm());
+    let p = [
+        lift(o),
+        lift(*frame.x()) * r,
+        lift(*frame.y()) * (r * Ivl::from(c.sense().sign())),
+    ];
+    let t = Ivl::new(edge.lo, edge.hi);
+    let [a, b] = fields;
+    let [i, j, k] = circle_normal(a, p, t)?;
+    let [l, m, n] = circle_normal(b, p, t)?;
+    let (s, c) = t.sin_cos();
+    let d = (i - l) + (j - m) * c + (k - n) * s;
+    let sum = (i + l) + (j + m) * c + (k + n) * s;
+    Some([d.dot(d), sum.dot(sum)])
+}
+
 /// The two faces' oriented normals at the curve's point `p`.
 pub(crate) fn normals<T: Num>(f: &[Field; 2], p: Vec3<T>) -> Option<[Vec3<T>; 2]> {
     let [a, b] = f;
@@ -1285,6 +1396,21 @@ impl Claim {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Proof, BodyqError> {
+        // perf: a circle shared with a torus is first bounded over the whole arc at once
+        // ([`circle_angle`]); only a proved hold returns here, the same answer the pieces would
+        // prove, and anything else goes on to them with one unit charged.
+        if matches!(self, Self::Angle(..))
+            && matches!(edge.curve, Curve::Circle(_))
+            && f.iter().any(|g| matches!(g.shape, Shape::Torus { .. }))
+        {
+            stop.check()?;
+            budget.charge(1)?;
+            if let Some(q) = circle_angle(edge, f)
+                && matches!(self.judge(q), AtPoint::Holds)
+            {
+                return Ok(Proof::Holds(self.bracket(q)));
+            }
+        }
         prove(
             &edge.pieces(),
             budget,
@@ -1869,6 +1995,37 @@ mod tests {
         };
         assert!(matches!(weighted, Proof::Holds(h) if h.lo == hull.lo && h.hi == hull.hi));
         assert_eq!(plain_cost, weighted_cost);
+    }
+
+    #[test]
+    fn almost_coaxial_circles_and_meridians_keep_their_angular_bound() {
+        let mm = Length::from_mm;
+        let (circle, fields) = rim([1e-14, 0., 3.]);
+        let tight = angle_claim(1e-8).unwrap();
+        let check = |c: &Curve, f: [Field; 2]| {
+            let edge = Edge::across(c, 0., core::f64::consts::TAU, Faces::Two(Box::new(f)));
+            let q = circle_angle(&edge, &f).unwrap();
+            assert!(matches!(tight.judge(q), AtPoint::Holds));
+            let mut work = Budget::unlimited();
+            let proof = tight.along(&edge, &f, &mut work, &Stop::new()).unwrap();
+            assert!(matches!(proof, Proof::Holds(b) if b.hi<1e-8));
+            assert_eq!(work.used(), 1);
+        };
+        check(&circle, fields);
+        let frame =
+            Frame::new(scx_num::vector3d::Point3::new(5., 0., 3.), Vec3::Y, Vec3::X).unwrap();
+        let side = Surface::Cylinder(Cylinder::new(frame, mm(1.), Sense::Forward).unwrap());
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let meridian = Curve::Circle(scx_curve::Circle::new(frame, mm(1.), sense).unwrap());
+            check(&meridian, [Field::natural(&side).unwrap(), fields[1]]);
+        }
+        // A displacement along the circle's x axis is invisible at
+        // parameter zero. It must not be accepted over the whole turn.
+        let (_, bad) = rim([1e-4, 0., 3.]);
+        assert!(matches!(decide(&circle, &bad).1, Proof::Fails(..)));
+        let mut reversed = fields;
+        reversed[1].sign *= -1.;
+        assert!(matches!(decide(&circle, &reversed).1, Proof::Fails(..)));
     }
 
     #[test]
