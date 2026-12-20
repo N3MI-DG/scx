@@ -106,13 +106,14 @@ fn script(edited: Option<&str>, case: usize) -> Option<&str> {
 
 /// A worker's answer to a message (the `lab-worker` program's whole work): for a build ask,
 /// the shown body built and meshed ([`show`], as [`crate::wire::shown_text`]); for a check
-/// ask, the report of the check; for a comparison ask (the `pin` feature), the comparison's
-/// JSON line and timing line ([`crate::pin::local`], as [`crate::wire::compared_text`]); or a failure
-/// message where the ask cannot be read or its case is refused (the page never waits on work
-/// that will not run).
+/// ask, the report of the check; for a comparison ask (the `pin` feature), the comparison of
+/// the script it carries (else the bundled case's, row PF5972) as its JSON line and timing
+/// line ([`crate::pin::local`], as [`crate::wire::compared_text`]); or a failure message where
+/// the ask cannot be read or its case is refused (the page never waits on work that will not
+/// run).
 pub fn serve(message: &str) -> String {
     if let Some(a) = crate::wire::pin_of(message) {
-        let Some((_, source)) = crate::CASES.get(a.case) else {
+        let Some(source) = script(a.source.as_deref(), a.case) else {
             return crate::wire::failed_text(Some(a.seq), "no such case");
         };
         return match crate::pin::local(source, &a.point, a.mode) {

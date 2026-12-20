@@ -946,8 +946,7 @@ impl PinRunner {
         }
         #[cfg(all(target_arch = "wasm32", feature = "pin"))]
         {
-            let _ = source;
-            self.ask_worker(seq, name, point, mode);
+            self.ask_worker(seq, name, source, point, mode);
         }
         #[cfg(all(target_arch = "wasm32", not(feature = "pin")))]
         {
@@ -980,15 +979,22 @@ impl PinRunner {
         }
     }
 
-    /// Posts the comparison to the comparing worker (the bundled case of that name, as the
-    /// worker has the bundled cases only); a comparison still running is ended with its worker.
+    /// Posts the comparison of the script `source` to the comparing worker, which runs the script
+    /// sent, edited or not (row PF5972; the case's index kept for a bundled name, unused while a
+    /// script is sent); a comparison still running is ended with its worker.
     #[cfg(all(target_arch = "wasm32", feature = "pin"))]
-    fn ask_worker(&self, seq: u64, name: &str, point: &Point, mode: Mode) {
-        let Some(case) = crate::CASES.iter().position(|(n, _)| *n == name) else {
-            self.give(seq, Err(format!("{name} is not a bundled case")));
-            (self.wake)();
-            return;
-        };
+    fn ask_worker(
+        &self,
+        seq: u64,
+        name: &str,
+        source: &std::sync::Arc<str>,
+        point: &Point,
+        mode: Mode,
+    ) {
+        let case = crate::CASES
+            .iter()
+            .position(|(n, _)| *n == name)
+            .unwrap_or(usize::MAX);
         let Ok(mut w) = self.worker.lock() else {
             return;
         };
@@ -1003,7 +1009,7 @@ impl PinRunner {
             case,
             mode,
             point: point.clone(),
-            source: None,
+            source: Some(source.to_string()),
         };
         match worker.send(crate::wire::pin_text(&ask), &self.wake) {
             Ok(()) => *busy = Some(seq),
