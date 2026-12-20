@@ -341,6 +341,13 @@ pub enum Edges {
     /// degrees inside the material, read at the edge's middle ([`bend_of`]). Both kernels'
     /// bodies are read by the one scx reading (the pin's opened into scx), so both pick
     /// alike, with the NURBS switch on or off.
+    ///
+    /// The contract is the midpoint's bend, not the whole edge's: an edge whose bend changes
+    /// along it (convex at one end, concave at the other) is taken by the side at its curve's
+    /// parameter midpoint, which a reparameterisation can move, or by neither where the
+    /// midpoint is tangent. A case that needs one bend along the whole edge must split such
+    /// edges at the change or refuse them; this selection does neither. Exact for edges of
+    /// constant bend, such as those between plane faces (and their exact NURBS images).
     Bent {
         /// The shape whose descendants' faces are matched.
         of: usize,
@@ -367,7 +374,8 @@ pub const BEND_SMOOTH: f64 = 0.5 * core::f64::consts::PI / 180.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BendUndecided;
 
-/// The bend of `edge` of `body` at its middle ([`scx_bodyq::convex_mid`] past
+/// The bend of `edge` of `body` at its curve's parameter midpoint only (the
+/// [`Edges::Bent`] contract: a mixed edge is read there) ([`scx_bodyq::convex_mid`] past
 /// [`BEND_SMOOTH`]): `Ok(Some(bend))`, `Ok(None)` for an edge with no bend (tangent faces, or
 /// no two faces bounding material), or `Err` where the side is not proved or not read (the
 /// lab refuses the selection: `lab_bend_undecided`). Shared by the lab's scx and pin builds.

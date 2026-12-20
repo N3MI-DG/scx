@@ -27,7 +27,10 @@
 // Convex, at off 0, s 1: scx's round builds, nurbs off (220 faces: 40 planes, 44 cylinders,
 // 16 spheres at the cubes' corners, 120 NURBS patches at the crossings; volume 9915.13995, so
 // 104.485 taken off against 100.330 for the two cubes rounded apart, 48 edges' ends at corners:
-// 0.415 more at each of the 10 crossings, not derived); NURBS on it refuses
+// 4.155 more over the 10 crossings, a mean of 0.415 each, of two classes: 8 where the edges'
+// directions meet at |dot| 1/2, 10 (sqrt2 - 1) from each edge's middle, and 2 square
+// crossings at the edges' middles; neither class's share is derived, a local section check per
+// class is owed on PF6111); NURBS on it refuses
 // blend_via_setback; its chamfer refuses blend_corner; the pin refuses both
 // (CornerUnsupported). Both, at off 0, s 1: scx refuses the round (trace_undecided, NURBS on
 // blend_via_setback) and the chamfer (blend_corner); the pin refuses them (NotSolidBecause,

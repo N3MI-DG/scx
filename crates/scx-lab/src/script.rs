@@ -28,7 +28,8 @@
 //!   `a`'s descendants in plane `a` and one in plane `b` (PF5990: one wall's top edge);
 //! - `convex(a)`, `concave(a)`: the edges of faces descended from `a` whose faces meet at less
 //!   (convex) or more (concave) than 180 degrees inside the material, read at each edge's
-//!   middle; tangent edges are neither, and an edge whose side is not proved refuses the blend
+//!   parameter midpoint only (an edge whose bend changes along it is taken by its midpoint's
+//!   side); tangent edges are neither, and an edge whose side is not proved refuses the blend
 //!   (`lab_bend_undecided`);
 //! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`,
 //!   `in_plane`, `meeting`, `convex` or `concave`, or an array of them (one blend of all their edges), and an optional

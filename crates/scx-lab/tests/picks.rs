@@ -189,7 +189,9 @@ fn two_rotated_boxes_round_is_continuous_in_the_turn() {
 /// between the two cubes' faces is an inside corner, and no cube edge is: each is the
 /// cube's own 90 degree outside corner or a part of one); `convex` the other 44; `both` all
 /// 64. The same in Prove and Sample, and with the NURBS switch on (the selection reads the
-/// converted body). The convex round: bug:rotated-cubes-outside-rounds-refused.
+/// converted body). Turned 1e-3 deg (60 edges) the two still part the join's edges and
+/// `concave(body)` is still `between(a, b)`. The convex round:
+/// bug:rotated-cubes-outside-rounds-refused.
 #[test]
 fn two_rotated_boxes_edges_choice_takes_concave_convex_or_all() {
     let path = format!(
@@ -235,19 +237,38 @@ fn two_rotated_boxes_edges_choice_takes_concave_convex_or_all() {
             );
         }
     }
-    // concave(body) is between(a, b) here
-    let case = load(
-        &source.replace(
-            "between(a, b)\n    } else if",
-            "concave(body)\n    } else if",
-        ),
-        &at(&[("blend", text("round")), ("edges", text("concave"))]),
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(
-        blend_targets(&case, 3, Mode::Sample).map(|(_, t)| t),
-        Ok(took("concave", "off", Mode::Sample))
+    // concave(body) is between(a, b) here, at the exact turn and turned 1e-3 deg (the crossings
+    // apart: 32 faces, 60 edges), where convex and concave still part the join's edges
+    let by_bend = source.replace(
+        "between(a, b)\n    } else if",
+        "concave(body)\n    } else if",
     );
+    assert_ne!(by_bend, source, "the concave branch was not replaced");
+    for off in [0.0, 1e-3] {
+        let edges_of = |src: &str, edges: &str| {
+            let case = load(
+                src,
+                &at(&[
+                    ("blend", text("round")),
+                    ("edges", text(edges)),
+                    ("off", Value::Num(off)),
+                ]),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            blend_targets(&case, 3, Mode::Sample)
+                .map(|(body, t)| (body.edges().count(), t))
+                .unwrap_or_else(|x| panic!("{off}: {x:?}"))
+        };
+        let (count, between) = edges_of(&source, "concave");
+        let (_, concave) = edges_of(&by_bend, "concave");
+        let (_, convex) = edges_of(&source, "convex");
+        let (_, both) = edges_of(&source, "both");
+        assert_eq!(concave, between, "{off}");
+        assert_eq!(count, if off == 0.0 { 64 } else { 60 }, "{off}");
+        assert_eq!(concave.len() + convex.len(), count, "{off}");
+        assert!(concave.iter().all(|e| !convex.contains(e)), "{off}");
+        assert_eq!(both.len(), count, "{off}");
+    }
 }
 
 /// Gauss-Legendre nodes and weights on [-1, 1] (Newton on the Legendre polynomial).
