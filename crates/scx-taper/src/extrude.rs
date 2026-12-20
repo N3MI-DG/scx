@@ -497,7 +497,9 @@ fn whole_circle_piece(st: &Stage, at: PlanRef) -> Option<&PlanPiece> {
 /// of that face, so all of them are seamed at the first vertex of that event on the
 /// circle from its own seam in its sense, the vertex the arcs above start from. A seam
 /// anywhere else would end inside the joined face and leave it a loop round the cone. A
-/// circle never parted keeps its own seam. Circles not given here keep their own.
+/// circle never parted keeps its own seam, unless its chain ends in a stage at the span's
+/// end (only a cap, its circle seamed afresh): then the chain takes the cap's seam, so the
+/// last band's top rim is the cap's whole edge. Circles not given here keep their own.
 fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, SegmentRef), UnitVec2> {
     let mut out = BTreeMap::new();
     for (si, st) in stages.iter().enumerate() {
@@ -518,6 +520,7 @@ fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, Segme
             let mut chain = vec![(si, root.source)];
             let mut cur = (si, PlanRef { ring, piece: 0 }, root);
             let mut parted = None;
+            let mut capped = None;
             loop {
                 let (s, at, piece) = cur;
                 let Some(sc) = stages.get(s) else { break };
@@ -561,6 +564,19 @@ fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, Segme
                 // passed whole: on to the child stage's piece on that circle
                 let Some((ci, src)) = next else { break };
                 let Some(child) = stages.get(ci) else { break };
+                if child.off.is_none() {
+                    // a stage at the span's end, only its cap: the cap's rim is the child's
+                    // circle as given (seamed afresh), so the whole chain takes its seam
+                    capped = core::iter::once(child.region.outer())
+                        .chain(child.region.holes())
+                        .nth(loop_index(src.in_loop))
+                        .and_then(|l| l.segments().get(src.segment))
+                        .and_then(|seg| match *seg {
+                            Segment::Circle { seam, .. } => Some(seam),
+                            _ => None,
+                        });
+                    break;
+                }
                 let Some(found) = child.off.as_ref().and_then(|(_, pl)| {
                     (0..pl.len()).find_map(|r| {
                         let at = PlanRef { ring: r, piece: 0 };
@@ -588,6 +604,7 @@ fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, Segme
                     let q = ends.iter().min_by(|x, y| turn(x).total_cmp(&turn(y)))?;
                     scx_num::vector2d::Vec2::new(q.x - c.x, q.y - c.y).normalized()
                 })
+                .or(capped)
                 .unwrap_or(own);
             for k in chain {
                 out.insert(k, seam);

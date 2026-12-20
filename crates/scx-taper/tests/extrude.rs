@@ -1083,15 +1083,15 @@ fn integral_from(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
     integral((b - a).sqrt(), |u| f(a + u * u) * 2.0 * u)
 }
 
-/// The section of a `w × h` rectangle with its corner at the origin cut off by legs `clip`,
-/// less a disc of radius 4 at its centre, at height `z` of a 30° inward taper, and its
+/// The section of a `w × h` rectangle with its corner at the origin cut off by legs
+/// `clips[0]` and the opposite corner by legs `clips[1]` (0: not cut), less a disc of radius 4 at its centre, at height `z` of a 30° inward taper, and its
 /// volume up to `top`: the sides move in by `d = z tan 30°`, the cut corner's legs shrink
 /// to `clip - (2 - √2) d`, the disc grows to `4 + d`, and once it passes a side
 /// (`4 + d > w/2 - d` or `h/2 - d`) the circular segments beyond the side are added back,
 /// two per pair of sides, until it reaches the corners (`(4 + d)^2 = (w/2 - d)^2 +
 /// (h/2 - d)^2`) and the section is gone. Integrated in pieces between those heights, each
 /// started with `z = a + u^2`.
-fn clipped_ring_volume(w: f64, h: f64, clip: f64, top: f64) -> f64 {
+fn clipped_ring_volume(w: f64, h: f64, clips: [f64; 2], top: f64) -> f64 {
     let t = fmath::tan(30f64.to_radians());
     let s2 = 2f64.sqrt();
     let area = |z: f64| {
@@ -1104,22 +1104,22 @@ fn clipped_ring_volume(w: f64, h: f64, clip: f64, top: f64) -> f64 {
                 0.0
             }
         };
-        let leg = (clip - (2.0 - s2) * d).max(0.0);
-        (w - 2.0 * d) * (h - 2.0 * d) - 0.5 * leg * leg - PI * rho * rho
-            + 2.0 * seg(hx)
-            + 2.0 * seg(hy)
+        let cut: f64 = clips
+            .iter()
+            .map(|c| {
+                let leg = (c - (2.0 - s2) * d).max(0.0);
+                0.5 * leg * leg
+            })
+            .sum();
+        (w - 2.0 * d) * (h - 2.0 * d) - cut - PI * rho * rho + 2.0 * seg(hx) + 2.0 * seg(hy)
     };
     // the corners reached: d^2 - 2 (w/2 + h/2 + 4) d + (w/2)^2 + (h/2)^2 - 16 = 0
     let (a, b) = (0.5 * w, 0.5 * h);
     let k = a + b + 4.0;
     let end = (k - (k * k - (a * a + b * b - 16.0)).sqrt()) / t;
     let stop = top.min(end);
-    let mut at = vec![
-        0.0,
-        clip / ((2.0 - s2) * t),
-        (b - 4.0) / (2.0 * t),
-        (a - 4.0) / (2.0 * t),
-    ];
+    let mut at = vec![0.0, (b - 4.0) / (2.0 * t), (a - 4.0) / (2.0 * t)];
+    at.extend(clips.iter().map(|c| c / ((2.0 - s2) * t)));
     at.retain(|&z| z < stop);
     at.sort_by(f64::total_cmp);
     at.dedup();
@@ -1140,12 +1140,12 @@ fn clipped_ring_volume(w: f64, h: f64, clip: f64, top: f64) -> f64 {
 fn a_round_hole_parted_after_an_earlier_event_is_seamed_where_it_parts() {
     // t2's values, from the circular segments integrated analytically
     close(
-        clipped_ring_volume(22.0, 20.0, 1.0, 5.5),
+        clipped_ring_volume(22.0, 20.0, [1.0, 0.0], 5.5),
         1206.175341197497,
         1e-12,
     );
     close(
-        clipped_ring_volume(22.0, 20.0, 1.0, 10.0),
+        clipped_ring_volume(22.0, 20.0, [1.0, 0.0], 10.0),
         1244.597051042682,
         1e-12,
     );
@@ -1167,7 +1167,7 @@ fn a_round_hole_parted_after_an_earlier_event_is_seamed_where_it_parts() {
         (20.0, 20.0, 1.0, 10.0, (7, 29, 23)),
     ];
     for (w, h, clip, top, n) in cases {
-        let want = clipped_ring_volume(w, h, clip, top);
+        let want = clipped_ring_volume(w, h, [clip, 0.0], top);
         for deg in [0.0, 10.0, 45.0, 90.0, 200.0] {
             let centre = p(0.5 * w, 0.5 * h);
             let hole = vec![seamed_circle(centre, 4.0, deg, Sense::Reversed)];
@@ -1178,6 +1178,60 @@ fn a_round_hole_parted_after_an_earlier_event_is_seamed_where_it_parts() {
             assert_eq!(counts(&b), n, "{at}");
             assert_eq!(f.walls.get(1).map(Vec::len), Some(1), "{at}");
             close(volume(&b, Point3::new(centre.x, centre.y, 2.0)), want, 1e-9);
+        }
+    }
+}
+
+/// PF5996 round 2 (t2's 1220zzJW): the span ends at the cut corner's event itself,
+/// `z = 1/((2 - √2) tan 30°)`, where the hole is still whole. The stage there is only a
+/// cap, its circle seamed afresh (+X); the hole's wall below is seamed where the cap is, so
+/// the wall's top rim and the cap's are the same whole edge at any seam given. With a
+/// second corner cut (legs 0.5, opposite) one event precedes the end; and the span ending
+/// a hair either side of the event. Full clean, one hole wall, volume by the section.
+#[test]
+fn a_round_hole_whole_at_the_span_end_event_is_seamed_as_its_cap() {
+    let t = fmath::tan(30f64.to_radians());
+    let at_event = 1.0 / ((2.0 - 2f64.sqrt()) * t);
+    close(at_event, 2.956795678960467, 1e-14);
+    close(
+        clipped_ring_volume(22.0, 20.0, [1.0, 0.0], at_event),
+        878.9107395201715,
+        1e-12,
+    );
+    let one = polygon(&[
+        p(1.0, 0.0),
+        p(22.0, 0.0),
+        p(22.0, 20.0),
+        p(0.0, 20.0),
+        p(0.0, 1.0),
+    ]);
+    let two = polygon(&[
+        p(1.0, 0.0),
+        p(22.0, 0.0),
+        p(22.0, 19.5),
+        p(21.5, 20.0),
+        p(0.0, 20.0),
+        p(0.0, 1.0),
+    ]);
+    for (outer, clips) in [(one, [1.0, 0.0]), (two, [1.0, 0.5])] {
+        for top in [at_event, at_event - 2e-6, at_event + 2e-6] {
+            let want = clipped_ring_volume(22.0, 20.0, clips, top);
+            for deg in [0.0, 10.0, 45.0, 90.0, 200.0, 270.0] {
+                let hole = vec![seamed_circle(p(11.0, 10.0), 4.0, deg, Sense::Reversed)];
+                let r = region(outer.clone(), vec![hole]);
+                let (b, f) = built(&r, &plain(), [0.0, top], 30.0, Corner::Extend);
+                let at = format!("cuts {clips:?} to {top}, seam {deg}");
+                full_clean(&b);
+                if clips[1] == 0.0 && top == at_event {
+                    assert_eq!(counts(&b), (8, 17, 11), "{at}");
+                }
+                assert_eq!(f.walls.get(1).map(Vec::len), Some(1), "{at}");
+                // an end within the resolution of the event is taken at the event: the
+                // volume differs from the section integral to `top` by that slab, at most
+                // 2e-6 x the section there (about 205 mm²), 5e-7 relative
+                let rel = if top == at_event { 1e-9 } else { 1e-6 };
+                close(volume(&b, Point3::new(11.0, 10.0, 1.0)), want, rel);
+            }
         }
     }
 }
