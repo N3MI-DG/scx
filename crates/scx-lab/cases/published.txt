@@ -7,3 +7,4 @@ post_cross_cut_seam
 crossed_bores
 wedge_dimple_notch
 groove_tip_in_sphere
+hole_tangent_wall
