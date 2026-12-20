@@ -1,9 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! Replace a chain between two mitred rims. The eight straight runs
-//! ending on the chain delimit the edit, independent of the length or
-//! complexity of the rest of the profile. Use the ordinary ball roller
-//! on an isolated wedge of the same two planes, then sew just its three
-//! new faces into the original draft at the eight tangent points.
+//! Replace a chain ending on one or two mitred rims. Six or eight
+//! straight runs delimit the edit, independent of the rest of the profile.
+//! Roll an isolated wedge of the same two planes, then sew its corner
+//! and rim transitions into the original draft at their tangent points.
 
 use super::{
     BTreeMap, BTreeSet, BlendAsk, BlendOptions, Blended, Brep, Curve, Cx, EdgeId, EdgeShape,
@@ -39,7 +38,7 @@ fn pair(a: EdgeId, b: EdgeId) -> [EdgeId; 2] {
     [a.min(b), a.max(b)]
 }
 
-fn read(b: &Brep, line: EdgeId, rims: &[Rim; 2], radius: f64) -> Option<Corner> {
+fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
     let zone = b.resolution().zone().mm();
     let sides = super::across(b, line)?;
     if sides.len() != 2
@@ -71,11 +70,18 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim; 2], radius: f64) -> Option<Corner> 
             .into_iter()
             .filter(|v| e.ends().contains(v)))?);
     }
+    if let [tip] = tips.as_slice() {
+        let other = one(e.ends().into_iter().filter(|v| v != tip))?;
+        tips.push(other);
+    }
     let [a, z]: [VertexId; 2] = tips.try_into().ok()?;
     let p = b.vertex(a)?.point();
     let q = b.vertex(z)?.point();
     let axis = (q - p).normalized()?.as_vec();
-    let ends = [p - axis * rims[0].small.mm(), q + axis * rims[1].small.mm()];
+    let ends = [
+        p - axis * rims.first()?.small.mm(),
+        q + axis * rims.get(1).map_or(0., |r| r.small.mm()),
+    ];
     for (rim, end) in rims.iter().zip(ends) {
         let Surface::Plane(plane) = b.face(rim.cap)?.surface() else {
             return None;
@@ -94,7 +100,7 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim; 2], radius: f64) -> Option<Corner> 
     for id in &chain {
         ids.extend(b.edge(*id)?.ends());
     }
-    if ids.len() != 4 {
+    if ids.len() != chain.len() + 1 {
         return None;
     }
     for &v in &ids {
@@ -126,7 +132,7 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim; 2], radius: f64) -> Option<Corner> 
             }
         }
     }
-    if runs.len() != 8 || borders.len() != 8 {
+    if runs.len() != 2 * ids.len() || borders.len() != runs.len() {
         return None;
     }
     let mut neighbours = BTreeMap::new();
@@ -138,6 +144,14 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim; 2], radius: f64) -> Option<Corner> 
             return None;
         }
         let face = b.face(f)?;
+        if rims.len() == 1 && runs.get(i) == Some(&z) && runs.get(j) == Some(&z) {
+            let Surface::Plane(floor) = face.surface() else {
+                return None;
+            };
+            if axis.cross(floor.frame().z().as_vec()).length() > 64. * f64::EPSILON {
+                return None;
+            }
+        }
         if !matches!(face.surface(), Surface::Plane(_) | Surface::Cylinder(_)) {
             return None;
         }
@@ -186,10 +200,24 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim; 2], radius: f64) -> Option<Corner> 
         let tangent = origin + (b.vertex(other)?.point() - origin) * (travel / length);
         bounds = bounds.union(scx_num::extent3d::Extent3d::spanning(origin, tangent)?);
     }
-    for f in b.faces() {
+    for f in b.faces_meeting(bounds.expanded(zone)?) {
         if !neighbours.values().any(|id| *id == f.id())
             && bounds.min_distance(&f.bounding_box()?) <= zone
         {
+            // A re-entrant planar face can wrap around the whole
+            // corner without entering the edit box. Reject it only
+            // if its trimmed region might reach the expanded box.
+            if let Surface::Plane(plane) = f.surface() {
+                let frame = plane.frame();
+                let uv = bounds.expanded(zone)?.corners().map(|p| {
+                    let d = p - frame.origin();
+                    Point2::new(d.dot(*frame.x()), d.dot(*frame.y()))
+                });
+                let cell = scx_num::extent2d::Extent2d::hull(uv)?.expanded(zone)?;
+                if f.side_of_cell(cell) == Some(scx_brep::UvSide::Outside) {
+                    continue;
+                }
+            }
             return None;
         }
     }
@@ -340,7 +368,20 @@ fn sew(
         let f = b.face(id)?;
         let mut paths = Vec::new();
         let mut inserted = false;
-        for lp in &f.record().loops {
+        // Periodic charts place all loops together. On a plane,
+        // rewrite only the contacting loop, keeping other trims
+        // and any recorded bounds exactly as supplied.
+        let mut changed = Vec::new();
+        for (index, lp) in f.record().loops.iter().enumerate() {
+            if matches!(f.surface(), Surface::Plane(_))
+                && !lp
+                    .uses
+                    .iter()
+                    .any(|u| u.edge == x || u.edge == y || c.chain.contains(&u.edge))
+            {
+                continue;
+            }
+            changed.push(index);
             let mut path = Vec::new();
             for u in &lp.uses {
                 if c.chain.contains(&u.edge) {
@@ -376,7 +417,12 @@ fn sew(
             return None;
         }
         let loops = d.exact_loops(f.surface(), &paths, cx.doc).ok()?;
-        d.edit_face(id, |r| r.loops = loops)?;
+        d.edit_face(id, |r| {
+            for (index, lp) in changed.into_iter().zip(loops) {
+                *r.loops.get_mut(index)? = lp;
+            }
+            Some(())
+        })??;
     }
     for &id in &c.chain {
         d.remove_edge(id)?;
@@ -416,30 +462,88 @@ fn roll(
     Ok(result)
 }
 
+pub(super) struct Plan {
+    corner: Corner,
+    line: EdgeId,
+    landing: Option<Shoulder>,
+    radius: f64,
+    cap: FaceId,
+}
+
+/// Narrow the recognition request only after proving that we can
+/// splice at every boundary of this corner. No unrelated rim or
+/// inside loop needs to be a round for that splice.
+pub(super) fn plan(b: &Brep, direct: &[EdgeId], rims: &mut [Rim], ask: &BlendAsk) -> Option<Plan> {
+    let primary = rims.first()?;
+    let cap = primary.cap;
+    let Size::Radius(radius) = &ask.size else {
+        return None;
+    };
+    let line = one(primary.arcs.keys().copied())?;
+    if rims.iter().any(|rim| rim.arcs.len() != 1) {
+        return None;
+    }
+    let landing = match direct {
+        [id] if *id == line => None,
+        _ if rims.len() == 1 => {
+            let arc = one(primary.arcs.get(&line)?.iter().copied())?;
+            Some(shoulder(b, direct, line, arc, cap)?)
+        }
+        _ => return None,
+    };
+    let r = radius.mm();
+    if !(r.is_finite() && r > b.resolution().zone().mm()) {
+        return None;
+    }
+    let c = read(b, line, rims, r)?;
+    if let Some(s) = &landing
+        && (c.inner || !s.rails.iter().all(|id| c.runs.contains_key(id)))
+    {
+        return None;
+    }
+    // A second rim can be interrupted beyond the selected pair.
+    // Keep both full proofs in that case, so a partially rounded
+    // end still goes through the ordinary construction.
+    if let [rim] = rims {
+        let arc = one(rim.arcs.get(&line)?.iter().copied())?;
+        let pair = super::across(b, arc)?;
+        if pair.len() != 2
+            || !pair.is_subset(&rim.faces)
+            || !pair.iter().all(|id| c.neighbours.values().any(|f| f == id))
+        {
+            return None;
+        }
+        rim.faces = pair;
+    }
+    Some(Plan {
+        corner: c,
+        line,
+        landing,
+        radius: r,
+        cap,
+    })
+}
+
 pub(super) fn over(
     b: &Brep,
-    direct: &[EdgeId],
+    plan: Plan,
     rims: &[Rim],
     ask: &BlendAsk,
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Option<Blended>, InsertError> {
-    let ([line], Ok(rims), Size::Radius(radius)) = (direct, <&[Rim; 2]>::try_from(rims), &ask.size)
-    else {
-        return Ok(None);
-    };
-    let r = radius.mm();
-    if !(r.is_finite() && r > b.resolution().zone().mm()) {
-        return Ok(None);
-    }
-    let Some(c) = read(b, *line, rims, r) else {
-        return Ok(None);
-    };
+) -> Result<Blended, InsertError> {
+    let Plan {
+        corner: c,
+        line,
+        landing,
+        radius: r,
+        cap,
+    } = plan;
     // The topology has selected a route. Never retry a failed operation
     // on a larger portion of the body.
-    let lost = || InsertError::RimTopology { face: rims[0].cap };
-    let size = r.max(rims[0].small.mm()).max(rims[1].small.mm());
+    let lost = || InsertError::RimTopology { face: cap };
+    let size = rims.iter().fold(r, |n, rim| n.max(rim.small.mm()));
     let Some(local) = cx.metered(budget, |cx| wedge(&c, size, cx)) else {
         cx.stop.check()?;
         return Err(lost());
@@ -469,7 +573,7 @@ pub(super) fn over(
         return Err(lost());
     };
     let mut vertical = wall.clone();
-    vertical.edge = *line;
+    vertical.edge = line;
     let support = &first.done.body;
     let Some(f) = support.face(wall.face) else {
         return Err(lost());
@@ -500,7 +604,7 @@ pub(super) fn over(
             })
             .map(scx_brep::Edge::id)
             .collect::<Vec<_>>();
-        let Some(&old) = rim.arcs.get(line).and_then(|v| v.first()) else {
+        let Some(&old) = rim.arcs.get(&line).and_then(|v| v.first()) else {
             return Err(lost());
         };
         source.insert(arc.id(), old);
@@ -526,7 +630,7 @@ pub(super) fn over(
             made.push(m);
         }
     }
-    if made.len() != 3 {
+    if made.len() != 1 + rims.len() {
         return Err(lost());
     }
     cx.stop.check()?;
@@ -534,9 +638,167 @@ pub(super) fn over(
         return Err(lost());
     };
     cx.stop.check()?;
-    Ok(Some(Blended::new(
-        Done::new(body, changes, Report::empty(budget.used())),
-        made,
-        Vec::new(),
-    )))
+    let done = Done::new(body, changes, Report::empty(budget.used()));
+    let upper = Blended::new(done, made, Vec::new());
+    match landing {
+        Some(s) => s.finish(upper, ask, opts, cx, budget),
+        None => Ok(upper),
+    }
+}
+
+pub(super) struct Shoulder {
+    line: EdgeId,
+    arc: EdgeId,
+    rails: [EdgeId; 2],
+    cap: FaceId,
+}
+
+// A convex upright runs from the mitre down to two selected concave
+// rails on the same transverse plane. One rail alone must never
+// pull its neighbour into the request.
+pub(super) fn shoulder(
+    b: &Brep,
+    direct: &[EdgeId],
+    line: EdgeId,
+    arc: EdgeId,
+    cap: FaceId,
+) -> Option<Shoulder> {
+    if direct.len() != 3
+        || !direct.contains(&line)
+        || scx_bodyq::convex_mid(b, line, 1e-6).ok()? != scx_bodyq::Convexity::Convex
+    {
+        return None;
+    }
+    let rails: [EdgeId; 2] = direct
+        .iter()
+        .copied()
+        .filter(|id| *id != line)
+        .collect::<Vec<_>>()
+        .try_into()
+        .ok()?;
+    let upright = b.edge(line)?;
+    let tips = b.edge(arc)?.ends();
+    let v = one(upright.ends().into_iter().filter(|v| !tips.contains(v)))?;
+    if b.vertex(v)?.edges().count() != 3
+        || !rails.iter().all(|&id| {
+            b.edge(id).is_some_and(|e| e.ends().contains(&v))
+                && matches!(
+                    scx_bodyq::convex_mid(b, id, 1e-6),
+                    Ok(scx_bodyq::Convexity::Concave)
+                )
+        })
+    {
+        return None;
+    }
+    let [a, z] = rails;
+    let floor = one(super::across(b, a)?
+        .intersection(&super::across(b, z)?)
+        .copied())?;
+    let Surface::Plane(plane) = b.face(floor)?.surface() else {
+        return None;
+    };
+    let axis = (upright.end().point() - upright.start().point())
+        .normalized()?
+        .as_vec();
+    if axis.cross(*plane.frame().z()).length() > 64. * f64::EPSILON {
+        return None;
+    }
+    Some(Shoulder {
+        line,
+        arc,
+        rails,
+        cap,
+    })
+}
+
+impl Shoulder {
+    // At or below the rim radius the original top stays in place.
+    pub(super) fn standing(
+        self,
+        b: &Brep,
+        ask: &BlendAsk,
+        opts: &BlendOptions,
+        cx: &mut Cx<'_>,
+    ) -> Result<Blended, InsertError> {
+        let mut budget = cx.budget();
+        let upper = roll(
+            b,
+            &[BlendAsk {
+                edges: vec![self.line, self.arc],
+                ..ask.clone()
+            }],
+            opts,
+            cx,
+            &mut budget,
+        )?;
+        self.finish(upper, ask, opts, cx, &mut budget)
+    }
+
+    fn finish(
+        self,
+        upper: Blended,
+        ask: &BlendAsk,
+        opts: &BlendOptions,
+        cx: &mut Cx<'_>,
+        budget: &mut Budget,
+    ) -> Result<Blended, InsertError> {
+        let Blended {
+            done,
+            mut made,
+            fills,
+        } = upper;
+        let lost = || InsertError::RimTopology { face: self.cap };
+        if !fills.is_empty() {
+            return Err(lost());
+        }
+        let line = self.line;
+        let corner =
+            one(made.iter().filter(|m| m.edge == line).map(|m| m.face)).ok_or_else(lost)?;
+        let [a, z] = self
+            .rails
+            .map(|old| one(done.changes.edges.kept(old).into_iter()));
+        let rails = [a.ok_or_else(lost)?, z.ok_or_else(lost)?];
+        // Connect both rails through the new foot of the upright.
+        let foot = one(done
+            .body
+            .face(corner)
+            .ok_or_else(lost)?
+            .uses()
+            .map(scx_brep::Use::edge)
+            .filter(|e| {
+                rails.iter().all(|&id| {
+                    done.body
+                        .edge(id)
+                        .is_some_and(|g| g.ends().iter().any(|v| e.ends().contains(v)))
+                })
+            }))
+        .ok_or_else(lost)?
+        .id();
+        let mut lower = roll(
+            &done.body,
+            &[BlendAsk {
+                edges: vec![rails[0], rails[1], foot],
+                ..ask.clone()
+            }],
+            opts,
+            cx,
+            budget,
+        )?;
+        for m in &mut made {
+            m.face = one(lower.done.changes.faces.kept(m.face).into_iter()).ok_or_else(lost)?;
+        }
+        for m in &mut lower.made {
+            if m.edge == foot {
+                m.edge = line;
+            } else if let Some((_, old)) = rails
+                .into_iter()
+                .zip(self.rails)
+                .find(|(now, _)| *now == m.edge)
+            {
+                m.edge = old;
+            }
+        }
+        made.extend(lower.made);
+        Ok(Blended::new(done.then(lower.done), made, lower.fills))
+    }
 }

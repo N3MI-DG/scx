@@ -495,6 +495,27 @@ pub(crate) fn end_plane(
     }
     let out = -leaving(body, e, v)?;
     let taus = [leaving(body, sides[0], v)?, leaving(body, sides[1], v)?];
+    // At a flush overhang the underside continues the landing's
+    // plane with the opposite normal. Cutting on both planes would
+    // run the section along the shared seam. Close on the transverse
+    // wall instead, extending its boundary up to the round.
+    if middle.len() == 1 && bend == Bend::Concave && sharp == [true, true] {
+        let first = (f0, normals[0], taus[0], outward(body, s0)?);
+        let second = (f1, normals[1], taus[1], outward(body, s1)?);
+        for ((face, n, tau, landing), (under, back, along, wall)) in
+            [(first, second), (second, first)]
+        {
+            if (n - out).length() < 64. * f64::EPSILON
+                && (along - out).length() < 64. * f64::EPSILON
+                && (back + landing).length() < 64. * f64::EPSILON
+                && (tau - wall).length() < 64. * f64::EPSILON
+                && matches!(body.face(under)?.surface(), Surface::Plane(_))
+                && matches!(body.face(face)?.surface(), Surface::Plane(_))
+            {
+                return Some(EndPlane { face, out });
+            }
+        }
+    }
     if same != [false, false] {
         return cliff_and_same((middle, ends, normals), (same, sharp), out, taus);
     }

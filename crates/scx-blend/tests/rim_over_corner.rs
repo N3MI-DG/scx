@@ -435,3 +435,128 @@ fn an_interrupted_second_rim_keeps_the_first_proof_in_the_budget() {
         Err(scx_blend::InsertError::Exhausted(_))
     ));
 }
+
+#[test]
+fn round_a_stepped_shoulder_without_stripping_the_rim() {
+    use scx_num::vector3d::Vec3;
+    let p = Point3::new;
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let upper = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    for z in [5., 0.] {
+        let frame = Frame::new(p(5., 6., z - 20.), Vec3::Z, Vec3::X).unwrap();
+        let base = scx_make::block(&frame, [mm(20.); 3], cx).unwrap().body;
+        let b = scx_boolean::boolean(&base, &upper, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let rim = round(&b, top(&b), 2.);
+        let foot = p(20., 20., z);
+        let tip = p(20., 20., 18.);
+        let left = p(5., 20., z);
+        let right = p(20., 6., z);
+        let mut picks = vec![edge(&rim, foot, tip), edge(&rim, tip, p(18., 18., 20.))];
+        let upright = round(&b, vec![edge(&b, foot, p(20., 20., 20.))], 3.);
+        let local = round(&rim, picks.clone(), 3.);
+        check(&local, &round(&upright, top(&upright), 2.));
+        assert!(local.changed_since(&rim).unwrap().faces.len() <= 8);
+        for r in [1.9, 2.] {
+            let first = round(&rim, picks.clone(), r);
+            let x = p(20. - r, 20., z);
+            let y = p(20., 20. - r, z);
+            let expected = round(
+                &first,
+                vec![
+                    edge(&first, left, x),
+                    edge(&first, x, y),
+                    edge(&first, y, right),
+                ],
+                r,
+            );
+            let mut all = picks.clone();
+            all.extend([edge(&rim, foot, left), edge(&rim, foot, right)]);
+            let joined = blend(&rim, &[ask(all, r)], cx).unwrap();
+            check(&joined.done.body, &expected);
+            assert!(
+                joined
+                    .made
+                    .iter()
+                    .all(|m| rim.edge(m.edge()).is_some()
+                        && joined.done.body.face(m.face()).is_some())
+            );
+        }
+        picks.extend([edge(&rim, foot, left), edge(&rim, foot, right)]);
+        let result = blend(&rim, &[ask(picks, 3.)], cx).unwrap();
+        let x = p(17., 20., z);
+        let y = p(20., 17., z);
+        let lower = round(
+            &upright,
+            vec![
+                edge(&upright, left, x),
+                edge(&upright, x, y),
+                edge(&upright, y, right),
+            ],
+            3.,
+        );
+        check(&result.done.body, &round(&lower, top(&lower), 2.));
+        assert!(
+            result
+                .made
+                .iter()
+                .all(|m| rim.edge(m.edge()).is_some() && result.done.body.face(m.face()).is_some())
+        );
+    }
+}
+
+#[test]
+fn a_local_corner_preserves_the_other_loops_of_a_perforated_cap() {
+    use scx_num::frame::Sense;
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let point = Point2::new;
+    let outline = [
+        point(0., 0.),
+        point(72., 0.),
+        point(72., 72.),
+        point(0., 72.),
+    ];
+    let outer = outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let holes = (0..100)
+        .map(|i| {
+            let p = point(9. + 6. * f64::from(i % 10), 9. + 6. * f64::from(i / 10));
+            vec![Segment::circle(p, 1., Sense::Reversed)]
+        })
+        .collect();
+    let region = Region::new(outer, holes, d.resolution()).unwrap();
+    let b = extrude(&region, &Frame::WORLD, Span::new(mm(0.), mm(20.)), cx)
+        .unwrap()
+        .body;
+    let outer = |b: &Brep| {
+        top(b)
+            .into_iter()
+            .filter(|&id| {
+                let e = b.edge(id).unwrap();
+                e.start().point().distance(e.end().point()) > 1e-6
+            })
+            .collect()
+    };
+    let rim = round(&b, outer(&b), 2.);
+    let p = Point3::new;
+    let a = p(0., 0., 0.);
+    let z = p(0., 0., 18.);
+    let result = round(
+        &rim,
+        vec![edge(&rim, a, z), edge(&rim, z, p(2., 2., 20.))],
+        4.,
+    );
+    let sharp = round(&b, vec![edge(&b, a, p(0., 0., 20.))], 4.);
+    check(&result, &round(&sharp, outer(&sharp), 2.));
+    assert_eq!(result.changed_since(&rim).unwrap().faces.len(), 8);
+}
