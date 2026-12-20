@@ -1,27 +1,26 @@
 points 1
-pin 64e7045992
+pin 040be9a512
 
 point curves
-  note The curved edges rounded 0.5. The pin builds; scx refuses (blend_mitre).
+  note The curved edges rounded 0.5: the same body on both (scx refused blend_mitre before row PF5935: a mitre rib ending 2.3e-15 short of the shared row on one of the mirror-image corners).
   row PF5935
   mode sample
   param edges curves
   param half 16.0
   param nurbs off
   param r 0.5
-  pin {"area":3842.711482992825,"edges":37,"faces":16,"outcome":"valid","rank":4,"vertices":21,"volume":7578.000836822421}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+  pin {"area":3842.711482491844,"edges":37,"faces":16,"outcome":"valid","rank":4,"vertices":21,"volume":7578.00083682244}
+  expect match
 
 point corner_1
-  note The corner of three rounds, r 1: both build valid bodies (the crease fixed, row PF5935), but scx's is 1.2 mm3 (1.6e-4) above the pin's, the corner fills set back differently (edges 0.59 apart).
+  note The corner of three rounds, r 1: both build valid bodies (the crease fixed, row PF5935), but scx's is 1.2 mm3 (1.6e-4) above the pin's: scx's corner fill cuts the upright round at constant height, the pin's follows the rolling ball (7545.051 integrated; edges 0.59 apart).
   row PF5935
   mode sample
   param edges corner
   param half 16.0
   param nurbs off
   param r 1.0
-  pin {"area":3784.1322795635824,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7545.050634169997}
+  pin {"area":3784.1322795635824,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7545.0506341699975}
   expect known
   scx {"area":3784.1697054962065,"edges":63,"faces":27,"outcome":"warned","rank":3,"vertices":36,"volume":7546.250212322601}
 
@@ -33,7 +32,7 @@ point corner_half
   param half 16.0
   param nurbs off
   param r 0.5
-  pin {"area":3836.2197397942914,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7579.967353435823}
+  pin {"area":3836.2197397942914,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7579.967353435822}
   expect match
 
 point unblended

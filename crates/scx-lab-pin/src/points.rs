@@ -41,14 +41,20 @@ pub fn answer_of_pin(p: &PinRun) -> Answer {
     }
 }
 
-/// The pin's answer for the case `source` at `values`.
+/// The pin's answer for the case `source` at `values` under `mode`: "Certify geometry" on for
+/// Prove, off for Sample, as the lab's run compares them (PF5984, [`side::run_asked`]).
 ///
 /// # Errors
 ///
 /// The script's, at those values.
-pub fn pin_answer(source: &str, values: &Point) -> Result<Answer, String> {
+pub fn pin_answer(source: &str, values: &Point, mode: Mode) -> Result<Answer, String> {
     let case = scx_lab::load(source, values).map_err(|e| e.to_string())?;
-    Ok(answer_of_pin(&side::run(&case, &|| 0.0)))
+    Ok(answer_of_pin(&pin_run(&case, mode)))
+}
+
+/// The pin's run of `case` under `mode` ([`pin_answer`]).
+fn pin_run(case: &scx_lab::Case, mode: Mode) -> PinRun {
+    side::run_asked(case, crate::view::Asks::NONE, mode == Mode::Prove, &|| 0.0)
 }
 
 /// `file` with every point's pin answer rebuilt on the pin, and the file's pin commit `sha`.
@@ -70,7 +76,7 @@ pub fn refresh(
     let mut runs = std::collections::BTreeMap::new();
     for p in &mut out.points {
         let (answer, reach, body) =
-            pin_with_reach(source, &p.values).map_err(|e| format!("{}: {e}", p.name))?;
+            pin_with_reach(source, &p.values, p.mode).map_err(|e| format!("{}: {e}", p.name))?;
         lines.push(format!(
             "{} {}",
             p.name,
@@ -127,7 +133,7 @@ pub fn add(
         return Err(format!("point {name} is already in the file"));
     }
     let case = scx_lab::load(source, values).map_err(|e| e.to_string())?;
-    let pin = pin_answer(source, &case.point)?;
+    let pin = pin_answer(source, &case.point, mode)?;
     let p = new_point(
         source, name, note, row, signature, mode, values, &pin, known,
     )?;
@@ -191,9 +197,10 @@ impl TwinRun {
 fn pin_with_reach(
     source: &str,
     values: &Point,
+    mode: Mode,
 ) -> Result<(Answer, f64, Option<scx_brep::Brep>), String> {
     let case = scx_lab::load(source, values).map_err(|e| e.to_string())?;
-    let run = side::run(&case, &|| 0.0);
+    let run = pin_run(&case, mode);
     let body = match &run.read {
         Some(side::Read::Opened(b)) => Some(b.clone()),
         _ => None,
@@ -218,8 +225,8 @@ pub fn twin_run(source: &str, p: &TestPoint) -> Result<TwinRun, String> {
     let reach = b0.as_ref().map_or(0.0, scx_lab::pin::resolution)
         + b1.as_ref().map_or(0.0, scx_lab::pin::resolution);
     let scx_gate = twin_compare((&s0, b0.as_ref()), (&s1, b1.as_ref()), reach);
-    let (p0, r0, q0) = pin_with_reach(source, &p.values)?;
-    let (p1, r1, q1) = pin_with_reach(source, &values)?;
+    let (p0, r0, q0) = pin_with_reach(source, &p.values, p.mode)?;
+    let (p1, r1, q1) = pin_with_reach(source, &values, p.mode)?;
     // the pin's bodies as read into scx, compared by scx's sampling
     let pin_gate = twin_compare((&p0, q0.as_ref()), (&p1, q1.as_ref()), r0 + r1);
     let agreement = agreement(&s1, &p1);

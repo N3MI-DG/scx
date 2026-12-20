@@ -43,6 +43,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::EFF_ZERO;
 use scx_num::trig::Trig;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -606,22 +607,25 @@ fn reach_row(on: &Curve2, v: f64, from: f64, to: f64) -> Option<f64> {
 }
 
 /// Where a branch from parameter `tx` (over `dom`) reaches row `v` of net box `d` on its
-/// pcurve `on`: the bisection toward whichever end lies past the row ([`reach_row`]); or,
-/// where the row is an edge of `d` (a net not widened past that rail, [`toward_end`]), the
-/// branch's end on that edge, since a branch of the box cannot pass it. The caller proves the
-/// end on both shared rails in 3D.
+/// pcurve `on`: the bisection toward whichever end lies past the row ([`reach_row`]); or the
+/// branch's end nearer the row where the row is an edge of `d` (a net not widened past that
+/// rail, [`toward_end`]), since a branch of the box cannot pass it, or where that end lies on
+/// the row to rounding ([`EFF_ZERO`] of the box's rows). The second is the branch ending at
+/// the rails' crossing itself, where the two nets touch and the intersector's branches meet
+/// (row `PF5935`: the torus less a box, all sixteen cut curves rounded 0.5, where the end
+/// stood `2.3e-15` short of the row on one of the four mirror-image corners). The caller
+/// proves the end on both shared rails in 3D.
 fn row_crossing(on: &Curve2, v: f64, d: &Extent2d, tx: f64, dom: Extent1d) -> Option<f64> {
     let ends = [dom.min(), dom.max()];
     if let Some(t) = ends.into_iter().find_map(|end| reach_row(on, v, tx, end)) {
         return Some(t);
     }
     let rows = d.y_interval();
-    if v != rows.min() && v != rows.max() {
-        return None;
-    }
     let off = |t: f64| (on.point(t).y - v).abs();
     let [a, b] = ends;
-    Some(if off(a) <= off(b) { a } else { b })
+    let near = if off(a) <= off(b) { a } else { b };
+    let on_edge = v == rows.min() || v == rows.max();
+    (on_edge || off(near) <= EFF_ZERO * rows.length()).then_some(near)
 }
 
 /// Box `d` widened along `u` past its end `k` alone, by [`beyond`]'s share `k8 / 8` of its
@@ -7002,6 +7006,14 @@ mod side_turn_tests {
         let t = row_crossing(&on, 0.15, &d, 0.0, dom).unwrap();
         assert!((t - 0.5).abs() < 1e-9, "{t}");
         assert_eq!(row_crossing(&on, 0.5, &d, 0.0, dom), None);
+        // a row inside the box that the branch's end meets to rounding, short of it (row
+        // PF5935): that end; a hair further off, not
+        let short =
+            Curve2::Line(Line2::new(Point2::new(1.0, 0.3), Vec2::new(1.0, 0.4 - 2.3e-15)).unwrap());
+        assert_eq!(row_crossing(&short, 0.7, &d, 0.0, dom), Some(1.0));
+        let shorter =
+            Curve2::Line(Line2::new(Point2::new(1.0, 0.3), Vec2::new(1.0, 0.4 - 1e-9)).unwrap());
+        assert_eq!(row_crossing(&shorter, 0.7, &d, 0.0, dom), None);
     }
 
     #[test]

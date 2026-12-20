@@ -88,3 +88,45 @@ fn a_torus_box_corner_rounded_half_has_no_crease() {
 fn a_torus_box_corner_rounded_one_has_no_crease() {
     corner(1.0, 7_566.045_733);
 }
+
+/// All sixteen cut curves rounded 0.5, Sample (case lab `torus_box_corner` point `curves`):
+/// before row `PF5935` the mitre at `(-16, 16, -3.37)` was refused as untraced, its rib's end
+/// on the shared row `2.3e-15` short of it where the mirror-image corners' reach it. Now
+/// Full-check clean, a solid of 15 faces, the volume the pin's (7578.000837) within 1e-6 and
+/// the rolling ball's (7578.02, integrated) within 1e-5.
+#[test]
+fn a_torus_box_with_all_cut_curves_rounded_builds() {
+    let b = body();
+    let (a, z) = (13.508_954_444_559_343, 4.910_748_522_530_022);
+    let mut pts = Vec::new();
+    for s in [-1.0, 1.0] {
+        for sz in [-1.0, 1.0] {
+            for t in [-a, a] {
+                pts.push([16.0 * s, t, z * sz]);
+                pts.push([t, 16.0 * s, z * sz]);
+            }
+        }
+    }
+    let edges = edges_at(&b, &pts);
+    assert_eq!(edges.len(), 16);
+    let done = with_proofs(Proofs::Sample, |cx| {
+        scx_blend::blend_with(
+            &b,
+            &[scx_blend::BlendAsk {
+                edges,
+                size: scx_blend::Size::Radius(mm(0.5)),
+                section: scx_surface::blend::Section::Circle,
+            }],
+            &scx_blend::BlendOptions::default(),
+            cx,
+        )
+    })
+    .unwrap();
+    let body = done.done.body;
+    let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.class, Class::Solid);
+    assert_eq!(body.faces().count(), 15);
+    let (v, pin) = (vol(&body), 7_578.000_837);
+    assert!((v - pin).abs() < 1e-6 * pin, "{v} against the pin's {pin}");
+}

@@ -1587,32 +1587,19 @@ fn homogeneous(sides: [&Crv; 4], fields: &[Crv]) -> Result<Srf, MixedStep> {
 /// 1)`, zero by `s`'s turn. `s` is 1 at the ends, so the corners keep their homogeneous points,
 /// and changes neither the curve nor its parameter; a side with no jump is returned as it is.
 ///
+/// `s` cancels the weight's jumps only; the spatial part of the homogeneous derivative's jump
+/// is `w` times the jump of the spatial derivative, nil only where the curve's speed is
+/// continuous at the break (a common tangent direction alone leaves a speed jump), as the net
+/// rounds' sections are (two arcs of one circle, one parameter).
+///
 /// # Errors
 ///
-/// [`MixedStep::Table`] for a curve with a weight not positive at a break, or an `s` not
-/// positive at one.
+/// [`MixedStep::Table`] for a curve with a weight not positive at a break, an `s` not finite
+/// or not positive at one (a singular solve), or a product whose weight's derivative still
+/// jumps at a break past `1e-9` of its scale.
 fn weights_c1(c: &Crv) -> Result<Crv, MixedStep> {
-    let d = algebra::deriv(c)?;
-    // each interior break's jump of the weight's derivative over the weight: (t_k, rho_k)
-    let mut jumps = Vec::new();
-    for k in 1..c.seg.len() {
-        let (Some(&t), Some(left), Some(right), Some(at)) = (
-            c.brk.get(k),
-            d.seg.get(k - 1).and_then(|b| b.last()),
-            d.seg.get(k).and_then(|b| b.first()),
-            c.seg.get(k).and_then(|b| b.first()),
-        ) else {
-            return Err(MixedStep::Table);
-        };
-        if at[3] <= 0.0 {
-            return Err(MixedStep::Table);
-        }
-        let rho = (right[3] - left[3]) / at[3];
-        if rho != 0.0 {
-            jumps.push((t, rho));
-        }
-    }
-    if jumps.is_empty() {
+    let jumps = weight_jumps(c)?;
+    if jumps.iter().all(|&(_, rho, _)| rho == 0.0) {
         return Ok(c.clone());
     }
     let (Some(&t0), Some(&t1)) = (c.brk.first(), c.brk.last()) else {
@@ -1627,7 +1614,7 @@ fn weights_c1(c: &Crv) -> Result<Crv, MixedStep> {
             [a + ja * past, b + jb * past]
         })
     };
-    for &(t, rho) in &jumps {
+    for &(t, rho, _) in jumps.iter().filter(|j| j.1 != 0.0) {
         let [a, b] = at(t, &turns);
         turns.push((t, [-a * rho, -b * rho]));
     }
@@ -1645,17 +1632,57 @@ fn weights_c1(c: &Crv) -> Result<Crv, MixedStep> {
         brk: c.brk.clone(),
         seg: Vec::with_capacity(c.seg.len()),
     };
+    // s at the two ends exactly 1, so the adjacent sides' homogeneous corners agree
+    let value = |t: f64| if t == t0 || t == t1 { 1.0 } else { value(t) };
     for w in c.brk.windows(2) {
         let &[lo, hi] = w else {
             return Err(MixedStep::Table);
         };
         let (slo, shi) = (value(lo), value(hi));
-        if !(slo > 0.0 && shi > 0.0) {
+        if !(slo.is_finite() && shi.is_finite() && slo > 0.0 && shi > 0.0) {
             return Err(MixedStep::Table);
         }
         s.seg.push(vec![[slo, 0.0, 0.0, 0.0], [shi, 0.0, 0.0, 0.0]]);
     }
-    algebra::times(&s, c)
+    let r = algebra::times(&s, c)?;
+    // the residual: every break's weight derivative continuous to 1e-9 of its scale
+    for (_, rho, scale) in weight_jumps(&r)? {
+        if rho.is_nan() || rho.abs() > 1e-9 * scale {
+            return Err(MixedStep::Table);
+        }
+    }
+    Ok(r)
+}
+
+/// Each interior break `t_k` of `c` with the jump of the weight's derivative there over the
+/// weight, `rho_k`, and that ratio's scale, `(|w'(t_k-)| + |w'(t_k+)|) / w(t_k)` plus one over
+/// the shorter adjacent span ([`weights_c1`]).
+///
+/// # Errors
+///
+/// [`MixedStep::Table`] for a weight not positive (or not finite) at a break.
+fn weight_jumps(c: &Crv) -> Result<Vec<(f64, f64, f64)>, MixedStep> {
+    let d = algebra::deriv(c)?;
+    let mut jumps = Vec::new();
+    for k in 1..c.seg.len() {
+        let (Some(&t), Some(&lo), Some(&hi), Some(left), Some(right), Some(at)) = (
+            c.brk.get(k),
+            c.brk.get(k - 1),
+            c.brk.get(k + 1),
+            d.seg.get(k - 1).and_then(|b| b.last()),
+            d.seg.get(k).and_then(|b| b.first()),
+            c.seg.get(k).and_then(|b| b.first()),
+        ) else {
+            return Err(MixedStep::Table);
+        };
+        if !(at[3] > 0.0 && at[3].is_finite()) {
+            return Err(MixedStep::Table);
+        }
+        let rho = (right[3] - left[3]) / at[3];
+        let scale = (left[3].abs() + right[3].abs()) / at[3] + 1.0 / (t - lo).min(hi - t);
+        jumps.push((t, rho, scale));
+    }
+    Ok(jumps)
 }
 
 /// The Euclidean derivative of a rational curve or surface at the homogeneous point `h`
@@ -2880,6 +2907,90 @@ impl scx_brep::Located for ConcaveNxNStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The unit circle about `z` from angle 0 in `n` quarters, each its own rational quadratic
+    /// (weights 1, `sqrt 2 / 2`, 1) over `[k, k + 1]`: C1 in space, the weight's derivative
+    /// jumping `-4 (1 - sqrt 2 / 2)` at each join (row `PF5935`).
+    fn quarters(n: usize) -> Crv {
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let at = |k: usize| [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][k % 4];
+        let mut q = Crv::default();
+        for k in 0..n {
+            let ((x0, y0), (x2, y2)) = (at(k), at(k + 1));
+            q.brk.push(k as f64);
+            q.seg.push(vec![
+                [x0, y0, 0.0, 1.0],
+                [c * (x0 + x2), c * (y0 + y2), 0.0, c],
+                [x2, y2, 0.0, 1.0],
+            ]);
+        }
+        q.brk.push(n as f64);
+        q
+    }
+
+    /// The four components of `c`'s homogeneous derivative either side of each break.
+    fn sides_of_breaks(c: &Crv) -> Vec<(algebra::V4, algebra::V4)> {
+        let d = algebra::deriv(c).unwrap();
+        (1..c.seg.len())
+            .map(|k| (*d.seg[k - 1].last().unwrap(), d.seg[k][0]))
+            .collect()
+    }
+
+    #[test]
+    fn a_side_of_arcs_normalised_apart_is_made_c1_homogeneously_as_the_same_curve() {
+        for n in [2, 3] {
+            let q = quarters(n);
+            // the input jumps in its weight's derivative, along the point
+            for (l, r) in sides_of_breaks(&q) {
+                assert!(
+                    (r[3] - l[3] + 4.0 * (1.0 - core::f64::consts::FRAC_1_SQRT_2)).abs() < 1e-12
+                );
+            }
+            let c1 = weights_c1(&q).unwrap();
+            // all four one-sided components agree at every break
+            for (l, r) in sides_of_breaks(&c1) {
+                for i in 0..4 {
+                    assert!((l[i] - r[i]).abs() < 1e-12, "{n}: {l:?} {r:?}");
+                }
+            }
+            // the same curve by the same parameter, the ends' homogeneous points exactly kept
+            for j in 0..=40 {
+                let t = n as f64 * f64::from(j) / 40.0;
+                let (a, b) = (
+                    algebra::project(algebra::eval(&q, t).unwrap()),
+                    algebra::project(algebra::eval(&c1, t).unwrap()),
+                );
+                assert!((a - b).length() < 1e-14, "{n} {t}: {a:?} {b:?}");
+            }
+            for t in [0.0, n as f64] {
+                assert_eq!(
+                    algebra::eval(&c1, t).unwrap(),
+                    algebra::eval(&q, t).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_side_with_no_weight_jump_is_kept_as_it_is() {
+        // a polynomial side in two pieces (weights 1), C1 at the join: returned unchanged
+        let line = Crv {
+            brk: vec![0.0, 1.0, 2.0],
+            seg: vec![
+                vec![
+                    [0.0, 0.0, 0.0, 1.0],
+                    [1.0, 0.5, 0.0, 1.0],
+                    [2.0, 0.0, 0.0, 1.0],
+                ],
+                vec![
+                    [2.0, 0.0, 0.0, 1.0],
+                    [3.0, -0.5, 0.0, 1.0],
+                    [4.0, 0.0, 0.0, 1.0],
+                ],
+            ],
+        };
+        assert_eq!(weights_c1(&line).unwrap(), line);
+    }
 
     /// A field along the quarter of the unit cylinder about `z` from `u = 0` to `u = pi / 2`
     /// (over `[0, 1]`), from `(0, 1, 1)` to `(-1, 0, 1)`, each tangent to the cylinder at its
