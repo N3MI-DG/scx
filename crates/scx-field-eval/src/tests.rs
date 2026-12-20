@@ -1,3 +1,4 @@
+// Written for solidcorex.
 use super::*;
 fn sphere() -> Node {
     Node::Sphere {
@@ -134,5 +135,116 @@ fn bound_difference_across_rigid_motion() -> Result<(), Error> {
             assert!(range.lo <= v && v <= range.hi);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn packet_and_tail_match_scalar_bits() -> Result<(), Error> {
+    let g = graph(vec![
+        sphere(),
+        Node::Box {
+            center: [1., 0., -2.],
+            half: [1., 2., 3.],
+        },
+        Node::Rigid {
+            child: 1,
+            rotation: [[0.6, -0.8, 0.], [0.8, 0.6, 0.], [0., 0., 1.]],
+            translation: [2., -1., 0.],
+        },
+        Node::Difference(0, 2),
+        Node::Union(1, 3),
+        Node::Intersection(0, 4),
+    ]);
+    let e = Evaluator::new(&g, None)?;
+    let mut points = vec![
+        [0.; 3],
+        [2., 0., 0.],
+        [1., 0., -2.],
+        [1e200, -1e200, 0.],
+        [1e-290; 3],
+    ];
+    points.extend((-200..200).map(|i| {
+        let t = f64::from(i) / 29.;
+        [t, t / 7., -t / 3.]
+    }));
+    for (&p, v) in points.iter().zip(e.batch(&points)?) {
+        assert_eq!(e.sample(p)?.to_bits(), v.to_bits());
+    }
+    assert_eq!(e.batch_cancellable(&points, || true), Err(Error::Limit));
+    Ok(())
+}
+
+#[test]
+fn packet_failure_preserves_first_error() -> Result<(), Error> {
+    let e = Evaluator::new(&graph(vec![sphere()]), None)?;
+    let mut points = [[0.; 3]; 8];
+    points[1] = [f64::MAX; 3];
+    points[2] = [f64::NAN; 3];
+    assert_eq!(e.batch(&points), Err(Error::Unknown));
+    points.swap(1, 2);
+    assert_eq!(e.batch(&points), Err(Error::Invalid));
+    Ok(())
+}
+
+#[test]
+fn prune_only_strictly_disjoint_ranges() -> Result<(), Error> {
+    let e = Evaluator::new(&graph(vec![sphere()]), None)?;
+    let cells = [
+        Aabb {
+            min: [-1.; 3],
+            max: [1.; 3],
+        },
+        Aabb {
+            min: [2., 0., 0.],
+            max: [3.; 3],
+        },
+        Aabb {
+            min: [4.; 3],
+            max: [5.; 3],
+        },
+        Aabb {
+            min: [-5.; 3],
+            max: [5.; 3],
+        },
+        Aabb {
+            min: [1e200; 3],
+            max: [f64::MAX; 3],
+        },
+    ];
+    assert_eq!(e.candidate_cells(&cells, 0.)?, [1, 3, 4]);
+    assert_eq!(e.candidate_cells(&cells, -1.)?, [0, 3, 4]);
+    assert_eq!(e.candidate_cells(&cells, f64::NAN), Err(Error::Invalid));
+    Ok(())
+}
+
+#[test]
+fn unsupported_bound_cannot_hide_stale_sibling() -> Result<(), Error> {
+    struct Assets;
+    impl Field for Assets {
+        fn sample(&self, _: Vec3) -> Result<f64, Error> {
+            Err(Error::Unknown)
+        }
+    }
+    impl Provider for Assets {
+        fn resolve(&self, _: u64, revision: u64) -> Result<&dyn Field, Error> {
+            if revision == 1 {
+                Ok(self)
+            } else {
+                Err(Error::Missing)
+            }
+        }
+    }
+    let g = graph(vec![
+        Node::External { id: 4, revision: 1 },
+        Node::External { id: 4, revision: 2 },
+        Node::Union(0, 1),
+    ]);
+    let e = Evaluator::new(&g, Some(&Assets))?;
+    let b = Aabb {
+        min: [0.; 3],
+        max: [1.; 3],
+    };
+    assert_eq!(e.candidate_cells(&[b], 0.), Err(Error::Missing));
+    assert_eq!(e.candidate_cells(&[], 0.), Err(Error::Missing));
     Ok(())
 }
