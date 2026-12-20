@@ -202,7 +202,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`distance-to-skew-box-assumes-square`](#distance-to-skew-box-assumes-square): the distance from a point to a skewed box is wrong.
 - [`axis-of-two-close-boxes-lost`](#axis-of-two-close-boxes-lost): the axis between two nearby boxes is always +z when they are close.
 - [`perspective-box-called-disjoint`](#perspective-box-called-disjoint): a box seen in perspective is said to be off-screen when it is not.
-- [`point-outside-box-called-inside`](#point-outside-box-called-inside): a point outside a 2-D box on one axis is accepted if it is on the edge of the other.
+- [`point-outside-box-called-inside`](#point-outside-box-called-inside): a 2-D box's inversion accepts a point its containment test refuses, where the tolerance is as large as the coordinates.
 - [`box-sentinels-lose-far-coordinates`](#box-sentinels-lose-far-coordinates): boxes and domains beyond a built-in "large number" are wrong.
 - [`fin-top-round-refused-between-sizes-it-builds`](#fin-top-round-refused-between-sizes-it-builds): a fin top's round on a tube is refused as too large at 0.93, naming 0.8577 as the largest that fits, though 0.9 and 0.95 build to the closed form.
 - [`band-cut-foreign-sections`](#band-cut-foreign-sections): the check that a blend would cut the part in pieces refuses a chamfer from ball sections far off its edge, on its faces' extensions.
@@ -2106,14 +2106,14 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 
 ### `point-outside-box-called-inside`
 
-**A point outside a 2-D box on one axis is accepted if it is on the edge of the other.**
+**A 2-D box's inversion accepts a point its containment test refuses, where the tolerance is as large as the coordinates.**
 
-- Input: a point beyond the box in x, with y on the box's boundary.
-- Truth: outside.
-- solidcore: inside to tolerance, and mapped into the domain.
-- scx: outside.
-- Evidence: `pin_defects::e2_point_tol`, `e2_point_map_to_domain`; research 83 §10.
-- Seen: current pin.
+- Input: a point beyond the box in x, with y on the box's boundary; since #33809, a tolerance of 1e20 or more (a box of no width at -5e-324 or -2.5, the point at 1e20 or 1e300), or a box of no width at 1e20 with a point inside it to tolerance.
+- Truth: inversion takes exactly the points the containment test takes.
+- solidcore: up to pin 6b3886e7c2, any point on a side's line was on the boundary and was clamped in. #33809 (pin 64e7045992) counts a side only within the other axis's span, which fixes ordinary tolerances; at tolerances as large as the coordinates the boundary test and the containment test still part, and inversion follows the boundary test (or refuses the box of no width at 1e20).
+- scx: inversion snaps only a coordinate outside by at most the tolerance and refuses what containment refuses; `Extent2d::is_point_on_boundary` follows #33809.
+- Evidence: `pin_defects::e2_point_tol` (the disagreeing inputs); scx-num `extent_truth.rs` `a_point_on_a_sides_line_past_the_side_is_not_on_the_boundary`; research 83 §10.
+- Seen: pin 64e7045992 and earlier (narrowed at #33809).
 
 ### `box-sentinels-lose-far-coordinates`
 
