@@ -5953,6 +5953,20 @@ pub enum CornerError {
         /// The gap, in mm.
         gap: f64,
     },
+    /// On a support two faces share, a rail meets the other face at two distinct places as
+    /// near the corner as each other (row `PF5981`): no clear winner at the vertex. The margin
+    /// by which the nearer is nearer, at most the zone.
+    Contenders {
+        /// The margin, in mm (0 to the zone).
+        margin: f64,
+    },
+    /// On a support two faces share, the rails' crossing refined from the meeting chosen
+    /// nearest the corner favours another meeting (row `PF5981`): the signed margin
+    /// `min |c - rival| - |c - chosen|`, at most the zone (negative where it is nearer a rival).
+    Strayed {
+        /// The signed margin, in mm.
+        margin: f64,
+    },
     /// The ball's feet are not inside one open hemisphere.
     Wide,
     /// A rib or ball has no closed-form curve or surface.
@@ -6047,6 +6061,16 @@ impl fmt::Display for CornerError {
                 "the rounds turn by a sine of {sine:e}: their meet may drift {drift:e} mm along them"
             ),
             Self::Apart { gap } => write!(f, "two rail ends are {gap} mm apart"),
+            Self::Contenders { margin } => write!(
+                f,
+                "no clear winner at the vertex: a rail meets the face at two places whose distances \
+                 from the corner differ by {margin} mm"
+            ),
+            Self::Strayed { margin } => write!(
+                f,
+                "the refined crossing favours another meeting: its signed margin for the one \
+                 chosen is {margin} mm"
+            ),
             Self::Wide => write!(f, "the ball's feet span a hemisphere"),
             Self::Shape => write!(f, "a rib or ball has no closed form"),
             Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c}"),
@@ -8633,6 +8657,8 @@ impl scx_brep::Located for CornerError {
             | Self::AxesApart { .. }
             | Self::NearStraight { .. }
             | Self::Apart { .. }
+            | Self::Contenders { .. }
+            | Self::Strayed { .. }
             | Self::Wide
             | Self::Shape
             | Self::Pcurve(..)

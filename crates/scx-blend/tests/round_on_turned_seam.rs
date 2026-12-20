@@ -14,10 +14,15 @@
 //! - The top rim, which the moved seam now splits at `(-10, 0, 20)` as any cylinder's seam
 //!   splits its rim, is picked as one tangent chain of its two arcs and rounds (radius 1)
 //!   as on the post made with its seam at -x, Full clean.
+//! - The cut's two edges, the curve and the straight edge across the top, chamfered 1 (row
+//!   PF5981, the case lab's `post_cross_cut_seam` at `chamfer_1`): the curve's chamfer is a net
+//!   run round both top corners, the top's a plane, and both lie on the cut's cylinder, so
+//!   at each corner the top chamfer's rail on it meets the net twice, once at each corner.
+//!   The corner takes the meeting nearest it, as the pin does.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, Blended, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, Size, blend};
 use scx_bodyq::{ChainAngles, pick_at, tangent_edge_chain};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -135,6 +140,15 @@ fn round(body: &Brep, edges: Vec<EdgeId>, r: f64, proofs: Proofs) -> Blended {
     with(proofs, |cx| blend(body, &[ask], cx)).unwrap()
 }
 
+fn chamfer(body: &Brep, edges: Vec<EdgeId>, d: f64, proofs: Proofs) -> Blended {
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    with(proofs, |cx| blend(body, &[ask], cx)).unwrap()
+}
+
 /// A point of the cut's curve on the post's wall at `x` (in `(0, 10)`), on the side `y`
 /// takes: `y = +-sqrt(100 - x^2)`, `z = 15 - sqrt(20 x - x^2)` (the lower branch).
 fn on_curve(x: f64, side: f64) -> Point3 {
@@ -193,6 +207,58 @@ fn the_top_rim_split_by_the_moved_seam_rounds_as_one_chain() {
         assert!(
             (rounded[0] - rounded[1]).abs() <= 1e-6 * rounded[0],
             "{proofs:?}: {rounded:?}"
+        );
+    }
+}
+
+/// The pin's volume of the post's cut edges chamfered 1 with its seam at 180 degrees, off the
+/// cut (pin 64e7045992, `scx-lab-pin run post_cross_cut_seam.rhai blend=chamfer r=1
+/// seam=180`). With the seam at 0, on the cut's curve, the pin builds 4335.947164 instead, and
+/// its volume moves with the seam from there to 75 degrees (docs/12
+/// `chamfer-wedge-at-link-middle`); scx's is the same at every seam.
+const PIN_CHAMFER_1: f64 = 4_348.686_125_992_961;
+
+#[test]
+fn the_cut_edges_chamfer_at_both_top_corners() {
+    let x = 10.0 - 75f64.sqrt();
+    let mut built = Vec::new();
+    for proofs in PROOFS {
+        // either side of the seam on the curve's middle, and at 60 degrees, away from the
+        // mirror plane
+        for seam in [-1.0, 1.0, 60.0] {
+            let body = cut_post(seam, proofs);
+            let mut edges = chain_at(&body, on_curve(3.039, -1.0));
+            edges.extend(chain_at(&body, Point3::new(x, 0.0, 20.0)));
+            assert_eq!(
+                edges.len(),
+                2,
+                "{proofs:?} seam {seam}: the curve and the top line"
+            );
+            let done = chamfer(&body, edges, 1.0, proofs);
+            let b = &done.done.body;
+            full_clean(b, proofs, "chamfer");
+            // the post's bottom and wall, the cut, the top and the two chamfers (as the lab's
+            // point records)
+            assert_eq!(b.faces().count(), 6, "{proofs:?} seam {seam}");
+            built.push((proofs, seam, vol(b)));
+        }
+    }
+    let v0 = built[0].2;
+    for &(proofs, seam, v) in &built {
+        assert!(
+            (v - v0).abs() <= 1e-6 * v0,
+            "{proofs:?} seam {seam}: {v} against {v0}"
+        );
+        // scx measures a chamfer's distances along its faces' sections (ruling D59), the pin
+        // as the straight line (docs/12 `chamfer-section-chord-setback`): on the cut's cylinder
+        // (radius 10) the top chamfer's foot is 1 of arc round scx and 20 asin(0.05) =
+        // 1.000417 round the pin's, its section 1.8e-4 mm2 smaller, 3.56e-3 mm3 over the
+        // top's whole 19.82 mm and a little less over the part the corners leave (the wall's
+        // chamfer is read on straight sections by both)
+        let gap = v - PIN_CHAMFER_1;
+        assert!(
+            (3.0e-3..=3.56e-3).contains(&gap),
+            "{proofs:?} seam {seam}: {v}, {gap} above the pin's"
         );
     }
 }
