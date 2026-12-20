@@ -241,6 +241,11 @@ fn bare(
             }
             _ => None,
         };
+        if matches!(s, Surface::Plane(_))
+            && let Some(made) = end::recess(body, *id, request, target.as_ref(), cx)?
+        {
+            return Ok(own(made));
+        }
         if let Some(new @ Surface::Plane(_)) = target.as_ref()
             && let Some(made) = end::trim(body, *id, new, cx)?
         {

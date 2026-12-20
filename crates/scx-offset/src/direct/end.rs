@@ -105,6 +105,17 @@ pub(super) fn trim(
         },
         |d| Some(&d.report),
     )?;
+    section(raised, id, target, behind, cx, budget)
+}
+
+fn section(
+    raised: Done<Moved>,
+    id: FaceId,
+    target: &Surface,
+    behind: bool,
+    cx: &mut Cx<'_>,
+    mut budget: scx_num::budget::Budget,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     let cut = super::stage(
         cx,
         &mut budget,
@@ -148,4 +159,125 @@ pub(super) fn trim(
     }
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     Ok(Some(made))
+}
+
+/// An inward plane can run into a new rim on a neighbouring wall.
+/// Extending only the old rails would then leave a self-crossing
+/// loop. Split only if the moving face supports the whole cap and
+/// unrelated features stay clear of its sweep.
+pub(super) fn recess(
+    b: &Brep,
+    id: FaceId,
+    request: super::Request<'_>,
+    moved: Option<&Surface>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let Some(face) = b.face(id) else {
+        return Ok(None);
+    };
+    let Some((p, n)) = crate::thin::outward_plane(face) else {
+        return Ok(None);
+    };
+    let d = match (request, moved) {
+        (super::Request::Motion(Motion::Offset(d)), _) => d.mm(),
+        (_, Some(Surface::Plane(t)))
+            if t.frame().z().as_vec().cross(n).length() <= 64. * f64::EPSILON =>
+        {
+            (t.frame().origin() - p).dot(n)
+        }
+        _ => return Ok(None),
+    };
+    if !d.is_finite() || d >= -b.resolution().zone().mm() || crosses(b, face, p, n, d).is_none() {
+        return Ok(None);
+    }
+    let target = face
+        .surface()
+        .transformed(&scx_num::math::Affine::translation(n * d))
+        .map_err(|_| super::topology(&[id]))?
+        .0;
+    let behind = face.shell(FaceSide::Back).region().is_solid();
+    let stock = Done::new(b.clone(), scx_brep::Changes::default(), Report::empty(0));
+    section(stock, id, &target, behind, cx, cx.budget())
+}
+
+fn crosses(
+    b: &Brep,
+    face: scx_brep::Face<'_>,
+    p: scx_num::vector3d::Point3,
+    n: scx_num::vector3d::Vec3,
+    d: f64,
+) -> Option<()> {
+    let zone = b.resolution().zone().mm();
+    let mut walls = BTreeSet::new();
+    for u in face.uses() {
+        let w = u.edge().fins().find(|f| f.face != face.id())?.face;
+        if !matches!(b.face(w)?.surface(), Surface::Plane(_)) {
+            return None;
+        }
+        walls.insert(w);
+    }
+    let mut pockets = BTreeSet::new();
+    for &w in &walls {
+        for u in b.face(w)?.uses() {
+            let scx_brep::EdgeShape::Curve {
+                curve: curve @ (scx_curve::Curve::Circle(_) | scx_curve::Curve::Ellipse(_)),
+                interval,
+            } = u.edge().shape()
+            else {
+                continue;
+            };
+            let (lo, hi) = scx_curve::circle_gap::distance_range(curve, *interval, p, n)?;
+            if lo >= d - zone || hi <= d + zone {
+                continue;
+            }
+            let f = b.face(u.edge().fins().find(|f| f.face != w)?.face)?;
+            let sign = match f.surface() {
+                Surface::Sphere(s) => s.sense().sign(),
+                Surface::Cylinder(s) => s.sense().sign(),
+                _ => return None,
+            };
+            if f.shell(FaceSide::Front).region().is_solid() != (sign > 0.) {
+                return None;
+            }
+            pockets.insert(f.id());
+        }
+    }
+    if pockets.is_empty() || b.lumps().count() != 1 {
+        return None;
+    }
+    // Linear height on a plane peaks on its boundary. The interior
+    // of an inward-facing round wall cannot support the solid.
+    for f in b.faces() {
+        if pockets.contains(&f.id()) {
+            // A seam belongs to the recess itself. Every other
+            // boundary must also be checked from a planar neighbour.
+            if f.uses()
+                .flat_map(|u| u.edge().fins())
+                .any(|fin| fin.face != f.id() && pockets.contains(&fin.face))
+            {
+                return None;
+            }
+            continue;
+        }
+        let local = f.id() == face.id() || walls.contains(&f.id());
+        if !local
+            && f.bounding_box()
+                .is_some_and(|bx| bx.span_along(p, n)[1] < d - zone)
+        {
+            continue;
+        }
+        if !matches!(f.surface(), Surface::Plane(_)) {
+            return None;
+        }
+        for u in f.uses() {
+            let scx_brep::EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                return None;
+            };
+            let (_, hi) = scx_curve::circle_gap::distance_range(curve, *interval, p, n)?;
+            if hi > zone || (!local && hi >= d - zone) {
+                return None;
+            }
+        }
+    }
+    Some(())
 }
