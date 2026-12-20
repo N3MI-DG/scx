@@ -461,6 +461,14 @@ fn moves_groups_and_backfilled_rows() {
     let log = parse_log(
         "commit 1111111\tscx-lab: names (PF8)\ncrates/scx-lab/src/case.rs\ncrates/scx-lab/src/script.rs\ncrates/scx-lab-view/src/app.rs\n",
     );
+    let mut new_log = log.clone();
+    new_log[0].subject.push_str(" and PF7");
+    let e = entry(Some(&old2), &new, &new_log);
+    assert!(
+        e.rows.iter().any(|l| l.starts_with("named [PF7] (open)")),
+        "{:?}",
+        e.rows
+    );
     let e = entry(Some(&old2), &new, &log);
     assert_eq!(
         e.cases,

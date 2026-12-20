@@ -1063,6 +1063,15 @@ fn rows(old: Option<&Snapshot>, new: &Snapshot, log: &[Commit], out: &mut Vec<St
                 };
                 Some(format!("{verb} [{id}] ({}){title}{as_of}", r.status))
             }
+            // a row the publish's commits name, its status unchanged: what it worked on
+            Some(_) if in_log.contains(id) => {
+                let verb = if as_of.is_empty() {
+                    "worked on"
+                } else {
+                    "named"
+                };
+                Some(format!("{verb} [{id}] ({}){title}{as_of}", r.status))
+            }
             Some(_) | None => None,
         };
         out.extend(line);
