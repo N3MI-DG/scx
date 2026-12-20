@@ -268,7 +268,9 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
 /// Cancelling is real: natively each build runs on a thread of its own with its own [`Stop`],
 /// which the kernel's own checks poll (the build ends early, its result dropped); in the
 /// browser each build runs in a Web Worker of its own, terminated when cancelled (a fresh one
-/// started at once in its place, so a warm worker waits for the next build).
+/// started at once in its place, so a warm worker waits for the next build). The browser's
+/// scheduler never cancels a running build ([`crate::sched::Policy::Queue`], row PF5960); a
+/// worker is still ended where it fails.
 pub struct Runner {
     #[cfg(not(target_arch = "wasm32"))]
     native: Native,
@@ -542,9 +544,41 @@ pub(crate) mod web {
             .map_or(0.0, |p| p.now())
     }
 
-    /// The workers' script (trunk's loader for the `lab-worker` program): one instance builds,
-    /// another checks, a third compares with the pin ([`crate::pin`], with the `pin` feature).
+    /// The workers' script (`lab-worker_loader.js`, the `lab-worker` program's loader): one
+    /// instance builds, another checks, a third compares with the pin ([`crate::pin`], with
+    /// the `pin` feature).
     const WORKER: &str = "./lab-worker_loader.js";
+    /// The workers' program.
+    const PROGRAM: &str = "./lab-worker_bg.wasm";
+
+    /// The page's property holding the compiled program.
+    const MODULE_KEY: &str = "scxLabWorkerModule";
+
+    /// The workers' program, fetched and compiled once on the page and handed to every worker
+    /// (row PF5960): a worker then starts in milliseconds rather than fetching and compiling
+    /// the program (tens of MB) itself. Kept on the page (its window's property), the one
+    /// place the page's workers all start from. None where the page cannot fetch (each worker
+    /// then loads the program itself).
+    fn module() -> Option<web_sys::js_sys::Promise> {
+        use web_sys::js_sys::{Promise, Reflect, WebAssembly};
+        let w = web_sys::window()?;
+        let key = JsValue::from_str(MODULE_KEY);
+        if let Ok(p) = Reflect::get(&w, &key).and_then(wasm_bindgen::JsCast::dyn_into::<Promise>) {
+            return Some(p);
+        }
+        let t = now_ms();
+        let p = WebAssembly::compile_streaming(&w.fetch_with_str(PROGRAM));
+        Reflect::set(&w, &key, &p).ok()?;
+        let timed = p.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let ok = wasm_bindgen_futures::JsFuture::from(timed).await.is_ok();
+            web_sys::console::log_1(&JsValue::from_str(&format!(
+                "lab-timing worker_module={:.3} ok={ok}",
+                (now_ms() - t) / 1e3
+            )));
+        });
+        Some(p)
+    }
 
     /// A running worker and its message and error handlers (kept alive as long as the
     /// worker).
@@ -587,6 +621,18 @@ pub(crate) mod web {
 
         fn start(&self, wake: &Arc<dyn Fn() + Send + Sync>) -> Option<Running> {
             let worker = web_sys::Worker::new(WORKER).ok()?;
+            // its first message is the compiled program (the loader instantiates it), or
+            // nothing, where there is none, and it loads the program itself
+            let (to, module) = (worker.clone(), module());
+            wasm_bindgen_futures::spawn_local(async move {
+                let m = match module {
+                    Some(p) => wasm_bindgen_futures::JsFuture::from(p)
+                        .await
+                        .unwrap_or(JsValue::NULL),
+                    None => JsValue::NULL,
+                };
+                let _ = to.post_message(&m);
+            });
             let (inbox, w) = (self.inbox.clone(), wake.clone());
             let on =
                 Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {

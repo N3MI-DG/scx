@@ -269,7 +269,12 @@ impl App {
             point: Point::new(),
             mode: START_MODE,
             runner: Runner::new(move || ctx.request_repaint()),
+            // natively a build is cancelled by its flag (row PF5901); in the browser a running
+            // build's worker is never terminated, the newest value waiting (row PF5960)
+            #[cfg(not(target_arch = "wasm32"))]
             sched: Sched::new(),
+            #[cfg(target_arch = "wasm32")]
+            sched: Sched::queued(),
             seq: 0,
             points: Vec::new(),
             building: false,
@@ -950,13 +955,12 @@ impl App {
                     .iter()
                     .position(|(s, _)| *s == b.seq)
                     .map(|i| self.points.swap_remove(i).1);
-                let show = self
-                    .sched
-                    .on(Event::Built { seq: b.seq })
-                    .contains(&Action::Show(b.seq));
-                if show {
+                let actions = self.sched.on(Event::Built { seq: b.seq });
+                if actions.contains(&Action::Show(b.seq)) {
                     self.shown(*b, point);
                 }
+                // the browser's waiting value starts once the running build is done
+                self.act(actions);
             }
             Done::Checked {
                 seq,
@@ -1017,6 +1021,13 @@ impl App {
         self.built_point = point.filter(|_| !current);
         if current {
             self.timed("body");
+        } else {
+            // an older value's body while a drag goes on (row PF5960): how live the drag is
+            log(&format!(
+                "lab-timing seq={} older_body={}",
+                self.seq,
+                self.built.as_ref().map_or(0, |b| b.seq)
+            ));
         }
         self.mark_scx();
         self.upload();
