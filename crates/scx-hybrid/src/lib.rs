@@ -1,11 +1,14 @@
+// Written for solidcorex.
 //! Revisioned solid adapters for external field nodes.
 //!
 //! The host keeps the B-rep, resolves model units to mm and applies assembly
 //! placement via a Rigid graph node. Native queries operate in that local frame.
 //! A new source, units, tolerance or clearance requires a fresh revision.
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use scx_field::{Aabb, Error, Field, Interval, Provider, Vec3};
+use scx_num::{fmath::hypot, vector2d::Vec2};
 use std::collections::BTreeMap;
 
 /// A closed solid snapshot. Distance must be Euclidean in mm and negative inside.
@@ -174,8 +177,8 @@ impl Cylinder {
     // Evaluate the two extrema with directed padding on every arithmetic step.
     fn bound(&self, [x, y, z]: Vec3, up: bool) -> Result<f64, Error> {
         let round = |v: f64| if up { v.next_up() } else { v.next_down() };
-        let norm =
-            |a: f64, b: f64| round(round(round(a * a) + round(b * b)).max(0.0).sqrt()).max(0.0);
+        // scx_num::fmath::hypot rounds once, including at subnormal scale.
+        let norm = |a: f64, b: f64| round(hypot(a, b)).max(0.0);
         let side = round(norm(x, y) - self.radius);
         let cap = round(z - self.half_height);
         finite(round(
@@ -184,22 +187,25 @@ impl Cylinder {
     }
 }
 
-// Avoid platform-dependent libm behaviour and overflow in x*x + y*y.
-fn length2(x: f64, y: f64) -> f64 {
+// Scale before normalization so a nonzero subnormal vector still supplies
+// a direction, without dividing by its rounded subnormal length.
+fn unit(x: f64, y: f64) -> Result<Vec2, Error> {
     let scale = x.abs().max(y.abs());
     if scale == 0.0 {
-        return 0.0;
+        return Err(Error::Unknown);
     }
-    let ratio = x.abs().min(y.abs()) / scale;
-    scale * (1.0 + ratio * ratio).sqrt()
+    Ok(Vec2::new(x / scale, y / scale)
+        .normalized()
+        .ok_or(Error::Unknown)?
+        .as_vec())
 }
 
 impl NativeSolid for Cylinder {
     fn signed_distance(&self, p: Vec3) -> Result<f64, Error> {
         let [x, y, z] = self.local(p)?;
-        let side = finite(length2(x, y) - self.radius)?;
+        let side = finite(hypot(x, y) - self.radius)?;
         let cap = z.abs() - self.half_height;
-        finite(length2(side.max(0.0), cap.max(0.0)) + side.max(cap).min(0.0))
+        finite(hypot(side.max(0.0), cap.max(0.0)) + side.max(cap).min(0.0))
     }
     fn distance_range(&self, b: Aabb) -> Result<Interval, Error> {
         b.validate()?;
@@ -219,7 +225,7 @@ impl NativeSolid for Cylinder {
     }
     fn normal(&self, p: Vec3) -> Result<Vec3, Error> {
         let [x, y, z] = self.local(p)?;
-        let rho = finite(length2(x, y))?;
+        let rho = finite(hypot(x, y))?;
         let a = rho - self.radius;
         let b = z.abs() - self.half_height;
         if a <= 0.0 && b > a {
@@ -232,11 +238,12 @@ impl NativeSolid for Cylinder {
         if rho == 0.0 || (a == b && b <= 0.0) {
             return Err(Error::Unknown);
         }
+        let radial = unit(x, y)?;
         if b <= 0.0 {
-            return Ok([x / rho, y / rho, 0.0]);
+            return Ok([radial.x, radial.y, 0.0]);
         }
-        let d = finite(length2(a, b))?;
-        Ok([x / rho * (a / d), y / rho * (a / d), z.signum() * (b / d)])
+        let rim = unit(a, b)?;
+        Ok([radial.x * rim.x, radial.y * rim.x, z.signum() * rim.y])
     }
 }
 

@@ -1,9 +1,17 @@
 # scx-hybrid
 
-This standalone prototype for SCX #171 binds a graph's stable external ID and revision to a closed solid. The host owns geometry and unit conversion. Query in local millimetres and apply assembly transforms with a field graph rigid node. Replace registrations with strictly increasing revisions whenever the geometry, tolerance, units or clearance changes.
+Bind a graph's external ID and revision to a closed solid. The registry owns an immutable snapshot. Supply geometry in local millimetres and place it with a graph rigid node. Replace the registration with a strictly increasing revision whenever the geometry, tolerance, unit conversion or clearance changes. The registry rejects stale revisions and holds no cross-revision distance cache.
 
-The analytic cylinder is a reference backend. The native::BrepSolid adapter supports signed point queries on validated closed SCX solids. It returns uncertainty for ambiguous witnesses and does not yet implement cell bounds. For signed distance, find the nearest point on the trimmed solid boundary and classify against the closed solid. Open sheets, unverified orientation and ambiguous containment must never silently classify as empty. Approximate sources can implement distance_range with a conservative error interval and return Unknown for exact point queries.
+## Native queries
 
-A positive clearance expands the keep-out. Registry::inside_keepout uses a conservative query at the requested point, returning Unknown for exact contact or ambiguous signs. The field value alone is a numerical estimate. A negative value at one point demonstrates an intrusion, while sparse positive samples cannot establish global clearance.
+Pass the validated finished body from the modeller or STEP reader to `native::BrepSolid::new`. The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 
-Run `cargo test -p scx-hybrid`. The prism regression compares an analytic cylinder with a 16-sided inscribed prism at one facet midpoint. This checks a geometric error bound at that point and does not implement a general triangle mesh distance query.
+- `body()` retains the original B-rep topology. `closest()` reports a boundary witness and its entity. An inexact witness gives an upper estimate only. Multiple points can minimize distance, so a selected witness does not guarantee a unique gradient.
+- `signed_distance()` requires a global numerical minimum and an unambiguous region. A point in the coincidence band with nonzero distance returns `Unknown`. For a capped cylinder, a surface foot beyond the wall's full axial extent excludes any interior wall minimum. The already searched trim edges suffice there. Other unresolved curved faces still return `Unknown`.
+- `distance_range()` uses the accuracy-expanded B-rep box independently of point queries. Each supporting halfspace bounds signed distance below. The farthest box separation bounds it above. Directed interval arithmetic permits exterior pruning even if inversion fails. Bounds can straddle zero throughout a cavity or the interior. No numerical closest point is used as a certificate.
+
+Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
+
+## Checks
+
+Run `cargo test -p scx-hybrid` and `cargo xtask layers`. The native cylinder tests check rotated placement, revision replacement, clearance, upper estimates, cancellation and box enclosures. The inscribed-prism test compares a native cylinder with a 16-sided approximation at a facet midpoint and propagates the sagitta. It covers that measurement only.
