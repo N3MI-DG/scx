@@ -231,3 +231,45 @@ fn the_overflow_laws_have_their_closed_forms() {
         assert!((v - want).abs() <= 1e-9 * want, "{law}: {v} {want}");
     }
 }
+
+const SIX_EDGE_VERTEX: &str = include_str!("../cases/six_edge_vertex.rhai");
+
+/// C, `six_edge_vertex` unblended with its pieces tapered: 100 h plus each piece, a rectangle
+/// a x b shrinking k = tan(taper) on every side over length L, a b L - k (a + b) L^2 +
+/// 4 k^2 L^3 / 3 (tower 10 x 10 over H - h = 10, wings 10 x h over 10).
+#[test]
+fn six_edge_vertex_tapered_pieces_have_their_closed_form() {
+    let piece = |a: f64, b: f64, l: f64, deg: f64| {
+        let k = fmath::tan(deg.to_radians());
+        a * b * l - k * (a + b) * l * l + 4.0 * k * k * l * l * l / 3.0
+    };
+    for (t, wx, wy) in [(0.0, 0.0, 0.0), (5.0, 5.0, 5.0), (5.0, -5.0, 5.0)] {
+        let (v, _) = built(
+            SIX_EDGE_VERTEX,
+            &[
+                ("edges", text("none")),
+                ("taper_tower", Value::Num(t)),
+                ("taper_wing_x", Value::Num(wx)),
+                ("taper_wing_y", Value::Num(wy)),
+            ],
+        );
+        let want = 1000.0
+            + piece(10.0, 10.0, 10.0, t)
+            + piece(10.0, 10.0, 10.0, wx)
+            + piece(10.0, 10.0, 10.0, wy);
+        assert!((v - want).abs() <= 1e-9 * want, "{t} {wx} {wy}: {v} {want}");
+    }
+}
+
+/// C untapered, H = 2h: the solid near the vertex is the point reflection of its complement,
+/// so the concave edges' rounds add what the convex edges' remove: their volumes sum to 8000.
+#[test]
+fn six_edge_vertex_concave_and_convex_rounds_balance() {
+    let (concave, _) = built(SIX_EDGE_VERTEX, &[("edges", text("concave"))]);
+    let (convex, _) = built(SIX_EDGE_VERTEX, &[("edges", text("convex"))]);
+    assert!(
+        (concave + convex - 8000.0).abs() <= 1e-8,
+        "{concave} {convex}"
+    );
+    assert!(concave > 4000.0, "{concave}");
+}
