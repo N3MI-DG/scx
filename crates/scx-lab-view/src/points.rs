@@ -134,7 +134,7 @@ pub fn truth_lines(p: &TestPoint, scx: Option<&Answer>) -> Option<Vec<String>> {
         out.push(right.words().to_string());
         if matches!(right, TruthRight::Pin | TruthRight::Both) {
             out.push(format!(
-                "the pin reaches the truth: retire docs/12 {}",
+                "the pin reaches the truth: review docs/12 {} (every case it names) before retiring it",
                 t.bug
             ));
         }

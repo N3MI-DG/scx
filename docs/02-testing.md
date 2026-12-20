@@ -571,7 +571,8 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 answer and what scx must do there: `match` the pin, be `ahead` of it (the pin refuses or is
 invalid), build a derived `truth` the pin misses (`expect truth V tol T bug SLUG`: the volume from
 a derivation written in the point's note, the pin's miss in docs/12; the pin's distance is
-reported, never failed, and its reaching V is reported so the entry can be retired; PF6093), or a
+reported, never failed, and its reaching V is reported so the entry is reviewed (one volume does not retire an entry
+that names other cases); PF6093), or a
 `known` failure owned by a row. CI's lab job checks them all; `scx-lab points adopt` records a
 fixed known failure as `match` or `ahead` and never rewrites a truth's V or T.
 

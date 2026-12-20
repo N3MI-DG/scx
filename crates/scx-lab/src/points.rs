@@ -45,7 +45,8 @@
 //! resolution), SLUG the docs/12 entry of the pin's miss. The derivation (its method, script
 //! and figures) is written in the point's note. It holds only while scx's valid body is within
 //! T of V; the pin's distance from V is reported and never fails the point, and the pin
-//! reaching V is reported as the time to retire the docs/12 entry. `scx-lab points adopt`
+//! reaching V is reported as the time to review the docs/12 entry (one volume does not
+//! retire an entry that names other cases). `scx-lab points adopt`
 //! never rewrites V or T: a known point becomes a truth point by hand, from a derivation. The writer ([`PointFile::to_text`]) is canonical: parsing
 //! its text gives the file back and writing that gives the text back.
 
@@ -279,7 +280,7 @@ pub enum Expect {
     /// Both may build but the pin is wrong (a docs/12 entry), and scx builds a derived truth
     /// (PF6093): scx's valid body must be within the truth's allowance of its volume. The
     /// pin's miss is reported, never failed; the pin reaching the truth is reported too, so
-    /// the docs/12 entry can be retired.
+    /// the docs/12 entry is due for review.
     Truth(Truth),
 }
 
@@ -408,7 +409,7 @@ impl Truth {
     }
 
     /// The comparison in one line: the truth, each kernel's distance from it, who is right,
-    /// and, where the pin reaches it, that the docs/12 entry can be retired.
+    /// and, where the pin reaches it, that the docs/12 entry is due for review.
     #[must_use]
     pub fn report(&self, scx: &Answer, pin: &Answer) -> String {
         let right = self.right(scx, pin);
@@ -425,7 +426,7 @@ impl Truth {
             use std::fmt::Write as _;
             let _ = write!(
                 s,
-                "; the pin reaches the truth now: retire docs/12 {}",
+                "; the pin reaches the truth now: review docs/12 {} (every case it names) before retiring it",
                 self.bug
             );
         }
@@ -1413,7 +1414,7 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
 
 /// What a point's check reports besides its status: for a truth point (PF6093), the truth,
 /// each kernel's distance from it and who is right (the pin reaching it is reported here,
-/// never failed, so its docs/12 entry can be retired).
+/// never failed, so its docs/12 entry is due for review).
 #[must_use]
 pub fn remark(p: &TestPoint, answer: &Answer) -> Option<String> {
     match &p.expect {
@@ -2058,13 +2059,15 @@ mod tests {
             ..clean(21698.958397)
         };
         assert!(matches!(judge(&p, &invalid), Status::Regressed(_)));
-        // the pin reaching the truth is reported, not failed: time to retire the entry
+        // the pin reaching the truth is reported, not failed: time to review the entry
         let fixed_pin = point(clean(21698.9584), truth(21698.958085, 1e-3));
         assert_eq!(judge(&fixed_pin, &at), Status::Holds);
         let r = remark(&fixed_pin, &at).unwrap_or_default();
         assert!(r.contains("both are right"), "{r}");
         assert!(
-            r.contains("retire docs/12 chamfer-held-at-feet-short-on-a-round"),
+            r.contains(
+                "review docs/12 chamfer-held-at-feet-short-on-a-round (every case it names)"
+            ),
             "{r}"
         );
         // who is right, each way

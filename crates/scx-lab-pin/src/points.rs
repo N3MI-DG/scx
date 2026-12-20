@@ -6,20 +6,21 @@
 //! `scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA` rebuilds each point on the
 //! pinned solidcore and rewrites its pin answer and the file's pin commit (after a repin),
 //! saying for each `truth` point (PF6093) how far the pin's new answer is from the truth, and
-//! when it reaches it, that its docs/12 entry can be retired;
+//! when it reaches it, that its docs/12 entry is due for review;
 //! `scx-lab-pin points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx]
 //! [--signature S] [--mode M] --pin SHA` appends a point at the values (the rest at their
 //! defaults), its expectation what scx does against the pin's answer;
 //! `scx-lab-pin points twins CASE.rhai FILE.points [--write] [--owners FILE]` builds the NURBS
 //! twin (PF5997: the same values, `nurbs` on) of every point that has none on both kernels,
 //! prints each kernel's twin gate ([`scx_lab::points::twin_compare`]) and, with `--write`, adds
-//! the twins after their points, every mismatch owned by a row from the owners file.
+//! the twins after their points, every mismatch owned by a row from the owners file. A `truth`
+//! point's twin is never written: it waits for review ([`truth_twin_held`]).
 
 use scx_lab::Point;
 use scx_lab::json::Json;
 use scx_lab::points::{
     Agreement, Answer, Equivalence, Expect, Kernel, PointFile, Right, TWIN_SUFFIX, TestPoint,
-    TwinDiff, TwinKnown, agreement, diff_dims, diff_text, new_point, scx_run, twin_base,
+    Truth, TwinDiff, TwinKnown, agreement, diff_dims, diff_text, new_point, scx_run, twin_base,
     twin_compare, twin_stands, twin_values,
 };
 use scx_lab::run::Mode;
@@ -116,7 +117,7 @@ pub fn refresh(
 }
 
 /// A truth point's line at refresh (PF6093): the pin's new answer against the truth, and the
-/// time to retire its docs/12 entry once it reaches it (reported, never failed). `None` for a
+/// time to review its docs/12 entry once it reaches it (reported, never failed). `None` for a
 /// point of another expectation.
 #[must_use]
 pub fn truth_line(p: &TestPoint, pin: &Answer) -> Option<String> {
@@ -128,7 +129,10 @@ pub fn truth_line(p: &TestPoint, pin: &Answer) -> Option<String> {
         p.name,
         t.standing(pin),
         if t.reaches(pin) {
-            format!(": it reaches the truth now; retire docs/12 {}", t.bug)
+            format!(
+                ": it reaches the truth now; review docs/12 {} (every case it names) before retiring it",
+                t.bug
+            )
         } else {
             format!(" (docs/12 {} stands)", t.bug)
         }
@@ -310,13 +314,28 @@ pub fn parse_owners(text: &str) -> Result<Owners, String> {
     Ok(out)
 }
 
+/// Why the twin `name` of a truth point is not written (PF6093 review 1220zzLS): whether the
+/// truth applies at the twin is a question for its derivation, not for a run. A volume that
+/// happens to agree cannot show the twin is the same solid, and a twin written as `known`
+/// against the pin would lose the truth's figure, so that a later scx at the pin's volume
+/// would be adopted as a fix. The twin is left to be written by hand (`expect truth ...` once
+/// its truth is derived or shown to be the base's).
+#[must_use]
+pub fn truth_twin_held(name: &str, truth: &Truth, scx: &Answer) -> String {
+    format!(
+        "{name}: not written: the twin of a truth point waits for review (scx there {}; write \
+         its expectation by hand, `expect truth V tol T bug SLUG` once its truth is derived)",
+        truth.standing(scx)
+    )
+}
+
 /// The twin point `t` records, its mismatches owned by `owners`: its expectation scx's
 /// answer at the twin against the pin's (a difference a known failure of its `expect`
 /// owner), and a `twin` line per kernel whose gate fails.
 ///
 /// # Errors
 ///
-/// A mismatch with no owner.
+/// A mismatch with no owner, or a truth point's twin ([`truth_twin_held`]).
 pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<TestPoint, String> {
     let owner = |what: &str| owners.get(&(t.name.clone(), what.to_string())).cloned();
     let no_owner = |what: &str, w: &str| {
@@ -325,23 +344,14 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
             t.name, t.name
         )
     };
+    if let Expect::Truth(truth) = &base.expect {
+        return Err(truth_twin_held(&t.name, truth, &t.scx[1]));
+    }
     let row = owner("expect");
-    let expect = match (&base.expect, &t.agreement) {
-        // the twin is the same solid: the same derived truth, where scx builds it there too
-        (Expect::Truth(truth), _) if truth.reaches(&t.scx[1]) => base.expect.clone(),
-        // scx off the truth at the twin is its failure, whatever the pin does there
-        (Expect::Truth(truth), _) => {
-            if row.is_none() {
-                return Err(no_owner(
-                    "expect",
-                    &format!("scx {} at the twin", truth.standing(&t.scx[1])),
-                ));
-            }
-            Expect::Known(t.scx[1].clone())
-        }
-        (_, Agreement::Match) => Expect::Match,
-        (_, Agreement::Ahead) => Expect::Ahead,
-        (_, Agreement::Differ(w)) => {
+    let expect = match &t.agreement {
+        Agreement::Match => Expect::Match,
+        Agreement::Ahead => Expect::Ahead,
+        Agreement::Differ(w) => {
             if row.is_none() {
                 return Err(no_owner("expect", w));
             }
@@ -404,7 +414,8 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
 
 /// `file` with the NURBS twin of every point whose switch is off and whose twin is not in the
 /// file yet, each placed after its point; with `write` false nothing is added. Returns the
-/// file and each twin's run.
+/// file, each written twin's run (each twin's, not writing), and why each truth point's twin
+/// was not written ([`truth_twin_held`]).
 ///
 /// # Errors
 ///
@@ -414,9 +425,10 @@ pub fn twins(
     file: &PointFile,
     owners: &Owners,
     write: bool,
-) -> Result<(PointFile, Vec<TwinRun>), String> {
+) -> Result<(PointFile, Vec<TwinRun>, Vec<String>), String> {
     let mut out = file.clone();
     let mut runs = Vec::new();
+    let mut held = Vec::new();
     for p in &file.points {
         let Some(values) = twin_values(&p.values) else {
             continue;
@@ -429,6 +441,10 @@ pub fn twins(
             continue;
         }
         let t = twin_run(source, p)?;
+        if let (true, Expect::Truth(truth)) = (write, &p.expect) {
+            held.push(truth_twin_held(&t.name, truth, &t.scx[1]));
+            continue;
+        }
         if write {
             let point = twin_point(p, &t, owners)?;
             if out.get(&point.name).is_some() {
@@ -443,7 +459,7 @@ pub fn twins(
         }
         runs.push(t);
     }
-    Ok((out, runs))
+    Ok((out, runs, held))
 }
 
 #[cfg(test)]
@@ -452,6 +468,7 @@ mod tests {
     use scx_lab::Point;
     use scx_lab::case::Value;
     use scx_lab::points::{Agreement, Answer, Expect, TestPoint, Truth};
+    use scx_lab::points::{Checked, PointFile, Status, adopt, judge};
     use scx_lab::run::Mode;
 
     fn clean(volume: f64) -> Answer {
@@ -512,7 +529,7 @@ mod tests {
         );
         let at = truth_line(&p, &clean(22845.32)).unwrap_or_default();
         assert!(
-            at.contains("reaches the truth now; retire docs/12 chamfer-held"),
+            at.contains("reaches the truth now; review docs/12 chamfer-held"),
             "{at}"
         );
         let other = TestPoint {
@@ -523,24 +540,84 @@ mod tests {
     }
 
     #[test]
-    fn a_truth_points_twin_keeps_the_truth_only_where_scx_builds_it_there() {
+    fn a_truth_points_twin_is_never_written_whatever_scx_builds_there() {
         let base = truth_point();
-        let owners = Owners::new();
-        // scx at the truth at the twin too: the same truth, whatever the pin does
-        let t = twin_point(&base, &twin(22845.32005), &owners);
-        assert_eq!(t.map(|p| p.expect), Ok(base.expect.clone()));
-        // scx off it at the twin: a failure that needs its row
-        let r = twin_point(&base, &twin(22850.0), &owners);
-        assert!(r.is_err_and(|e| e.contains("give its owner")));
         let mut owners = Owners::new();
         owners.insert(
             ("rim_nurbs".to_string(), "expect".to_string()),
             "PF6093".to_string(),
         );
-        let k = twin_point(&base, &twin(22850.0), &owners);
-        assert_eq!(
-            k.map(|p| (p.expect, p.row)),
-            Ok((Expect::Known(clean(22850.0)), Some("PF6093".to_string())))
+        // at the truth, at the pin, off both, refused: a run cannot say the truth applies
+        let refused = Answer {
+            outcome: "refused".to_string(),
+            rank: 1,
+            volume: None,
+            area: None,
+            counts: None,
+            ..clean(0.0)
+        };
+        let mut twins = vec![
+            twin(22845.32005),
+            twin(22859.578987),
+            twin(22850.0),
+            twin(0.0),
+        ];
+        twins[3].scx[1] = refused;
+        for t in &twins {
+            for o in [&Owners::new(), &owners] {
+                let r = twin_point(&base, t, o);
+                assert!(
+                    r.as_ref()
+                        .is_err_and(|e| e.contains("rim_nurbs: not written")
+                            && e.contains("waits for review")),
+                    "{r:?}"
+                );
+            }
+        }
+    }
+
+    /// Review 1220zzLS's transitions, for a twin written by hand: truth V 1000, tol 0.001,
+    /// the pin valid at 1020. scx reaching the pin's 1020 later is not a fix (a twin written
+    /// `known` against the pin would have adopted it as `match`), and scx reaching 1000 holds.
+    /// An explained difference (another extension at the twin) carries its own truth.
+    #[test]
+    fn a_hand_written_truth_twin_is_judged_by_its_truth_never_by_the_pin() {
+        let mut t = truth_point();
+        t.name = "rim_nurbs".to_string();
+        t.pin = clean(1020.0);
+        t.expect = Expect::Truth(Truth {
+            volume: 1000.0,
+            tol: 0.001,
+            bug: "a-slug".to_string(),
+        });
+        let at_pin = clean(1020.0);
+        assert!(
+            matches!(judge(&t, &at_pin), Status::Regressed(ref w) if w.starts_with("scx left the truth")),
+            "{:?}",
+            judge(&t, &at_pin)
         );
+        assert_eq!(judge(&t, &clean(1000.0004)), Status::Holds);
+        let file = PointFile {
+            pin_commit: "64e7045992".to_string(),
+            points: vec![t.clone()],
+        };
+        for a in [at_pin, clean(1000.0004)] {
+            let checked = vec![Checked {
+                name: t.name.clone(),
+                status: judge(&t, &a),
+                answer: Some(a),
+                remark: None,
+            }];
+            assert_eq!(adopt(&file, &checked).points[0].expect, t.expect);
+        }
+        // explained: the twin's own derived truth, 1005; the base's 1000 is a miss there
+        let mut e = t.clone();
+        e.expect = Expect::Truth(Truth {
+            volume: 1005.0,
+            tol: 0.001,
+            bug: "a-slug".to_string(),
+        });
+        assert_eq!(judge(&e, &clean(1005.0)), Status::Holds);
+        assert!(matches!(judge(&e, &clean(1000.0)), Status::Regressed(_)));
     }
 }
