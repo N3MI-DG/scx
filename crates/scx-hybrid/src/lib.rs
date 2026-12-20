@@ -15,6 +15,10 @@ use std::collections::BTreeMap;
 /// Return Unsupported for open solids and Unknown when a sign cannot be resolved.
 /// Approximate sources must include their geometric error in the enclosure.
 pub trait NativeSolid {
+    /// Native topology if this snapshot retains a kernel body.
+    fn as_brep(&self) -> Option<&native::BrepSolid> {
+        None
+    }
     /// Signed distance at a local point. Only available for exact source geometry.
     fn signed_distance(&self, point: Vec3) -> Result<f64, Error>;
     /// Enclose signed distances across the entire closed cell.
@@ -247,6 +251,9 @@ impl NativeSolid for Cylinder {
     }
 }
 
+mod solid;
+pub use solid::Solid;
 pub mod native;
+pub mod ray;
 #[cfg(test)]
 mod tests;

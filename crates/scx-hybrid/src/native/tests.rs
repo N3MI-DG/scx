@@ -78,7 +78,7 @@ fn cell_bounds_enclose_interior_and_exterior() -> Result<(), Error> {
         min: corner,
         max: corner,
     })?;
-    assert!(diagonal.lo > 4.99 && diagonal.lo <= 5.01);
+    assert!(diagonal.lo > 4.99 && diagonal.lo <= oracle.signed_distance(corner)?);
     for x in -6..=6 {
         for z in -3..=9 {
             let (x, z) = (f64::from(x), f64::from(z));
@@ -186,5 +186,72 @@ fn tightening_resolution_rechecks_coincidence() -> Result<(), Error> {
     refs.insert(3, 2, fine, 0.)?;
     assert!(matches!(refs.resolve(3, 1), Err(Error::Missing)));
     assert!(refs.resolve(3, 2)?.sample(p)? > 0.);
+    Ok(())
+}
+
+#[test]
+fn prune_cylinder_and_block_and_reject_derivative_ties() -> Result<(), Error> {
+    let cyl = motor(&Frame::WORLD, 3.)?;
+    let range = |src: &BrepSolid, min, max| src.distance_range(Aabb { min, max });
+    assert!(range(&cyl, [-1., -1., 2.], [1., 1., 4.])?.hi < -1.);
+    assert!(range(&cyl, [2.5, 2.5, 2.], [3., 3., 4.])?.lo > 0.5);
+    assert_eq!(cyl.normal([4., 0., 2.])?, [1., 0., 0.]);
+    assert_eq!(cyl.normal([0., 0., 3.5]), Err(Error::Unknown));
+    let block = scx_make::block(
+        &Frame::WORLD,
+        [Length::from_mm(4.); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let block = BrepSolid::new(block.body, 100_000)?;
+    assert!(range(&block, [1.; 3], [3.; 3])?.hi < -0.99);
+    assert_eq!(block.normal([1., 2., 2.])?, [-1., 0., 0.]);
+    assert_eq!(block.normal([2.; 3]), Err(Error::Unknown));
+    assert_eq!(block.signed_distance([7., 8., 2.])?, 5.);
+    Ok(())
+}
+
+#[test]
+fn native_seam_and_mixed_difference() -> Result<(), Error> {
+    use scx_field::{Field, Graph, Node};
+    use scx_field_eval::Evaluator;
+    let cyl = motor(&Frame::WORLD, 3.)?;
+    let seam = cyl.closest([4., 0., 2.])?;
+    assert!(seam.exact);
+    assert_eq!(seam.point, [3., 0., 2.]);
+    let mut refs = Registry::new();
+    refs.insert(1, 1, cyl, 0.25)?;
+    let cut = Graph {
+        nodes: vec![
+            Node::External { id: 1, revision: 1 },
+            Node::Sphere {
+                center: [0., 0., 3.5],
+                radius: 1.,
+            },
+            Node::Difference(0, 1),
+        ],
+        root: 2,
+    };
+    let field = Evaluator::new(&cut, Some(&refs))?;
+    assert_eq!(field.sample([4., 0., 2.])?, 0.75);
+    assert_eq!(field.gradient([4., 0., 2.])?, [1., 0., 0.]);
+    assert!(
+        field
+            .bounds(Aabb {
+                min: [1.5, -0.1, 3.],
+                max: [2., 0.1, 4.]
+            })?
+            .hi
+            < 0.
+    );
+    assert!(
+        field
+            .bounds(Aabb {
+                min: [-0.1, -0.1, 3.4],
+                max: [0.1, 0.1, 3.6]
+            })?
+            .lo
+            > 0.
+    );
     Ok(())
 }

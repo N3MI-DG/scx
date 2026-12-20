@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Queries on finished SCX geometry. Point samples use the kernel's floating
 //! point inversions. Cell bounds use only conservative geometric enclosures.
+mod primitive;
 use crate::{NativeSolid, finite, point};
+use primitive::Primitive;
 use scx_bodyq::{
     BodyqError, PointClass, classify_point, closest_to_point, cylinder_face, face_uv, outward_plane,
 };
@@ -34,6 +36,7 @@ pub struct BrepSolid {
     faces: Vec<FaceId>,
     query_budget: u64,
     bounds: Aabb,
+    primitive: Option<Primitive>,
 }
 
 fn query_error(err: BodyqError) -> Error {
@@ -76,6 +79,7 @@ impl BrepSolid {
         bounds.validate().map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
         Ok(Self {
+            primitive: Primitive::recognize(&body),
             body,
             faces,
             query_budget,
@@ -124,7 +128,11 @@ impl BrepSolid {
             member: hit.member,
             point: xyz(hit.point),
             distance,
-            exact: hit.exact || self.boundary_minima_checked(p, budget, stop)?,
+            exact: hit.exact
+                || self.primitive.as_ref().is_some_and(|shape| {
+                    shape.matches_projection(xyz(p), xyz(hit.point), distance)
+                })
+                || self.boundary_minima_checked(p, budget, stop)?,
         })
     }
 
@@ -168,6 +176,20 @@ impl BrepSolid {
     /// Signed point estimate with a shared budget. Upper estimates and the
     /// kernel's nonzero coincidence band never determine a signed result.
     pub fn query(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+        // Skip global inversion only when native supports give an analytic
+        // distance and the entire point interval clears the coincidence band.
+        if let Some(shape) = &self.primitive {
+            point(p)?;
+            if stop.is_set() {
+                return Err(Error::Limit);
+            }
+            budget.charge(1).map_err(|_| Error::Limit)?;
+            let range = shape.bounds(Aabb { min: p, max: p })?;
+            let zone = self.body.resolution().zone().mm();
+            if range.lo > zone || range.hi < -zone {
+                return shape.sample(p);
+            }
+        }
         let hit = self.closest_with(p, budget, stop)?;
         let d = hit.distance;
         if !hit.exact {
@@ -186,12 +208,30 @@ impl BrepSolid {
 }
 
 impl NativeSolid for BrepSolid {
+    fn as_brep(&self) -> Option<&Self> {
+        Some(self)
+    }
     fn signed_distance(&self, p: Vec3) -> Result<f64, Error> {
         self.query(p, &mut Budget::new(self.query_budget), &Stop::new())
     }
 
+    fn normal(&self, p: Vec3) -> Result<Vec3, Error> {
+        point(p)?;
+        let shape = self.primitive.as_ref().ok_or(Error::Unsupported)?;
+        self.signed_distance(p)?;
+        shape.gradient(p)
+    }
+
     fn distance_range(&self, cell: Aabb) -> Result<Interval, Error> {
         cell.validate()?;
+        if let Some(shape) = &self.primitive {
+            let range = shape.bounds(cell)?;
+            let zone = self.body.resolution().zone().mm();
+            return Ok(Interval {
+                lo: finite((range.lo - zone).next_down())?,
+                hi: finite((range.hi + zone).next_up())?,
+            });
+        }
         // The solid lies inside each box halfspace. Signed distance is
         // monotone under inclusion, so each plane provides a lower bound,
         // including for interior points. Any boundary point is in the box,
