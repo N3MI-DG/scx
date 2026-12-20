@@ -807,6 +807,14 @@ impl OverflowPlan {
         self.rolls.iter().any(|r| r.off == face && r.removes_off())
     }
 
+    /// The side that this roll consumes on its end face, not an edge that stays
+    /// on the end after the trim. An open end's side stays.
+    pub(crate) fn consumes_side(&self, edge: EdgeId, face: FaceId, side: EdgeId) -> bool {
+        self.rolls
+            .iter()
+            .any(|r| r.edge == edge && r.ends.contains(&(face, side)))
+    }
+
     /// Whether a roll removes `edge` with the face it rolled off.
     pub(crate) fn removes(&self, edge: EdgeId) -> bool {
         self.rolls
