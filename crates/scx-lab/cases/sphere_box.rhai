@@ -191,4 +191,5 @@ gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, edges: "vertical" }
 gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, edges: "both" });
 gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, edges: "all" });
 gate(#{ w: 6.0, d: 6.0, rise: 5.0, sink: 2.0, fillet: 1.0, edges: "both" });
-gate(#{ angle: 30.0, edges: "all" });
+// a turned square box with every edge rounded: the pin builds it with the poles horizontal
+gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, angle: 30.0, poles: "horizontal", edges: "all" });
