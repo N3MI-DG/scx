@@ -449,6 +449,7 @@ mod two_distance_conic;
 mod two_distance_rim;
 mod two_end_faces;
 mod two_pillars;
+mod two_rotated_boxes;
 mod u_rim_roll_on;
 mod unequal_join_chain;
 mod unequal_turn;

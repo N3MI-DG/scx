@@ -319,7 +319,7 @@ fn iso_within(
     let stop = cx.stop;
     let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
-    let work = looped(sides, zone, spec.arcs)?;
+    let work = looped(sides, zone, spec.arcs, false)?;
     let n = work.len();
     // The layout, from the loop alone (the pin's `loop_sides`): a corner where side k starts
     // is a turn of more than the corner turn.
