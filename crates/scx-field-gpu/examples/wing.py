@@ -60,8 +60,8 @@ def main():
     if not (ref[0] < 0 and ref[1] < 0 and ref[2] > 0):
         raise RuntimeError("unexpected wing fixture")
     packed = array("f", (v for p in points for v in (*p, 0)))
-    # A preflight poll, a poll before submission and one after first readback.
-    cancel = iter((False, False, True))
+    # A preflight poll, polls before upload and submission and one after first readback.
+    cancel = iter((False, False, False, True))
     try:
         preview.sample(packed, cancelled=lambda: next(cancel))
     except CancelledError:
@@ -71,7 +71,10 @@ def main():
     for n in (256, 65536, len(points)):
         measure(preview, packed[:4*n], ref[:n], 2e-4)
     ordered = preview.sample(packed, cancelled=lambda: False)
-    if ordered != preview.sample(packed):
+    full = preview.batch(len(points))
+    full.upload(packed)
+    full.dispatch()
+    if ordered != full.read():
         raise RuntimeError("chunking changed preview results")
     print("Cancellation and ordered retry passed")
 

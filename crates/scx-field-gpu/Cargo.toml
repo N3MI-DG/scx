@@ -10,5 +10,8 @@ description = "Device-independent WGSL generation for SCX field samples"
 [dependencies]
 scx-field = { path = "../scx-field" }
 
+[dev-dependencies]
+scx-field-eval = { path = "../scx-field-eval" }
+
 [lints]
 workspace = true
