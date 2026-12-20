@@ -34,13 +34,17 @@
 //! A lying piece carries no contact, so it seeds nothing: the components on either side of
 //! it are classified by a point (BQ2's first question, §14.29).
 
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{
     Along, BodyqError, BodyqUnsupported, PointClass, classify_point, classify_point_sampled,
     sides_along,
 };
-use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, UvSide};
+use scx_brep::{
+    Brep, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, UvSide, VertexId,
+};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Licence;
@@ -276,7 +280,7 @@ fn classify_pieces(
     // Where the operands meet: an edge with fins of both, a cut, or an edge
     // of a piece on the other operand (it lies on the other operand too: the max rule's one
     // place, even where stage 4 left it no cut, as for a lying curve dropped as a touch).
-    let mut met = BTreeSet::new();
+    let mut met = Met::new(&m.points);
     let mut set = Joins::new(owner.keys().copied());
     for e in m.draft.edges() {
         // A collapsed edge (a pole) is one point: faces using it meet there and nowhere
@@ -293,7 +297,7 @@ fn classify_pieces(
         let mixed =
             cuts.contains(&e.id()) || sides.any(|s| s != first) || ons.any(|o| Some(o) != on_first);
         if mixed {
-            met.insert(e.id());
+            met.edges.insert(e.id());
             continue;
         }
         // A collapsed edge (a sphere's pole) is a point: the pieces round it meet there
@@ -886,6 +890,41 @@ fn copies(
     out
 }
 
+/// Where the operands meet, for the edge-middle tests of every component.
+/// One vertex may stand for several merged points. Keep the point order in
+/// the imprint, borrowing it here when the ids are already in order.
+pub(crate) struct Met<'a> {
+    edges: BTreeSet<EdgeId>,
+    points: &'a [VertexId],
+    ordered: OnceCell<Cow<'a, [VertexId]>>,
+}
+
+impl<'a> Met<'a> {
+    pub(crate) fn new(points: &'a [VertexId]) -> Self {
+        Self {
+            edges: BTreeSet::new(),
+            points,
+            ordered: OnceCell::new(),
+        }
+    }
+
+    fn merged(&self, v: VertexId) -> bool {
+        // Only a component that tries an edge middle needs the index.
+        // Leave short lists in place, even when they are not ordered.
+        if self.points.len() <= 16 {
+            return self.points.contains(&v);
+        }
+        let vertices = self.ordered.get_or_init(|| {
+            let mut ids = Cow::Borrowed(self.points);
+            if !self.points.is_sorted() {
+                ids.to_mut().sort_unstable();
+            }
+            ids
+        });
+        vertices.binary_search(&v).is_ok()
+    }
+}
+
 /// The class of a component of `side` with `faces`, by [`classify_point`] against the
 /// other operand, with the face of the other it lies on where [`lies_on`] placed it.
 fn by_point(
@@ -893,7 +932,7 @@ fn by_point(
     m: &Imprint,
     side: Side,
     faces: &[FaceId],
-    met: &BTreeSet<EdgeId>,
+    met: &Met<'_>,
     read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -920,7 +959,7 @@ pub(crate) fn check_seed(
     m: &Imprint,
     side: Side,
     faces: &[FaceId],
-    met: &BTreeSet<EdgeId>,
+    met: &Met<'_>,
     seed: Class,
     read: Reading<'_, '_>,
     budget: &mut Budget,
@@ -950,7 +989,7 @@ fn point_class(
     m: &Imprint,
     side: Side,
     faces: &[FaceId],
-    met: &BTreeSet<EdgeId>,
+    met: &Met<'_>,
     read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1486,7 +1525,7 @@ fn by_middles(
     m: &Imprint,
     side: Side,
     faces: &[FaceId],
-    met: &BTreeSet<EdgeId>,
+    met: &Met<'_>,
     read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1504,7 +1543,7 @@ fn by_middles(
                 return Ok(between_merged);
             }
             let e = u.record().edge;
-            if met.contains(&e) {
+            if met.edges.contains(&e) {
                 continue;
             }
             let Some(edge) = m.draft.edge(e) else {
@@ -1513,8 +1552,8 @@ fn by_middles(
             let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
                 continue;
             };
-            // perf: one look through the merged points per end of each edge tried.
-            let between = edge.ends().iter().all(|v| m.points.contains(v));
+            // perf: a binary search per end, sharing the vertex order across components.
+            let between = edge.ends().iter().all(|&v| met.merged(v));
             if between && between_merged.is_some() {
                 continue;
             }
