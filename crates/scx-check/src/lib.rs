@@ -257,14 +257,6 @@ fn solid_volume(body: &Brep, shells: &BTreeMap<ShellId, SignedVolume>) -> Ivl {
         })
 }
 
-/// First vertex whose incident corners form disconnected fans, in ID order.
-/// This is the vertex-link test from the manifold contract alone. A finite
-/// Boolean cut can pinch a vertex even when all faces and loops are clean.
-#[must_use]
-pub fn pinched_vertex(body: &Brep) -> Option<scx_brep::VertexId> {
-    structure::pinched(body).first().map(|p| p.vertex)
-}
-
 /// Proves `body` keeps the contract (see the crate doc) and returns it as [`Proved`];
 /// `contacts` says whether an edge of more than two fins may pass.
 ///

@@ -346,9 +346,9 @@ fn read_prism(
         if !moves && notches.contains(&wall) != (hits != 0) {
             return None;
         }
-        // Once a disk clears any supporting half-space it is outside
+        // Once a disk clears a supporting half-space to resolution it is outside
         // the convex blank, even across the extension of a bevel.
-        if moves && g <= -r + rounding {
+        if moves && g <= -r + zone + rounding {
             outside.insert(wall);
         } else if hits > 1 {
             return None;

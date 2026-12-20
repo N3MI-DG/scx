@@ -1319,7 +1319,7 @@ fn the_contact_band_of_a_bore_survives_compaction() {
                 let moved = direct::move_faces(stock, &[id], Motion::Translate(v), cx);
                 let changed = direct::replace_faces(stock, &[(id, s)], cx);
                 for result in [moved, changed] {
-                    if gap.abs() <= zone && (sign < 0. || gap < 0.) {
+                    if gap.abs() <= zone && sign < 0. {
                         assert!(result.is_err(), "travel {travel} sign {sign} gap {gap}");
                         continue;
                     }
@@ -1327,7 +1327,7 @@ fn the_contact_band_of_a_bore_survives_compaction() {
                     valid(&out.body, cx);
                     assert_eq!(
                         out.changes.faces.kept(id).is_empty(),
-                        sign > 0. && gap >= 0.
+                        sign > 0. && gap >= -zone
                     );
                 }
             }
@@ -1672,6 +1672,58 @@ fn a_bore_moves_across_both_stepped_ends() {
         };
         let f = id(&b);
         if partial {
+            let half_move = |dx: f64, cx: &mut Cx<'_>| {
+                let by = Motion::Translate(Vec3::X * (dx * 0.5));
+                let half = direct::move_faces(&b, &[f], by, cx)?.body.compact().0;
+                direct::move_faces(&half, &[id(&half)], by, cx)
+            };
+            // An existing opening has two separate rulings while
+            // there is overlap. The Boolean tangent would have four fins.
+            for dx in [-0.9999999, -1., -1.0000001] {
+                let v = Vec3::X * dx;
+                let plane = b
+                    .face(f)
+                    .unwrap()
+                    .surface()
+                    .transformed(&Affine::translation(v))
+                    .unwrap()
+                    .0;
+                for out in [
+                    direct::move_faces(&b, &[f], Motion::Translate(v), cx),
+                    direct::replace_faces(&b, &[(f, plane)], cx),
+                    half_move(dx, cx),
+                ] {
+                    if dx <= -1. {
+                        assert!(out.is_err());
+                        continue;
+                    }
+                    let out = out.unwrap();
+                    assert_eq!(out.body.faces().len(), 15);
+                    assert!((valid(&out.body, cx) - 10253.409785283).abs() < 1e-7);
+                    let wall = out.body.face(id(&out.body)).unwrap();
+                    assert!(
+                        wall.uses()
+                            .any(|u| (u.start().point().z + 10.).abs() < 1e-8)
+                    );
+                }
+            }
+            // The same supports are tangent at x=-3, but at this
+            // shorter depth the contact is outside the actual trims.
+            let shallow = |x, cx: &mut Cx<'_>| {
+                let tool = scx_make::cylinder(&frame(x, 0., 0.), mm(4.), mm(30.), cx).unwrap();
+                boolean(&stock, &tool.body, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            };
+            let blind = shallow(0., cx);
+            let restored = direct::move_faces(
+                &blind,
+                &[id(&blind)],
+                Motion::Translate(Vec3::X * (-7.)),
+                cx,
+            )
+            .unwrap();
+            assert!((valid(&restored.body, cx) - valid(&shallow(-7., cx), cx)).abs() < 1e-7);
             for gap in [-1e-3, -1e-7, 0., 1e-7, 1e-3] {
                 let v = Vec3::X * (-7. + gap);
                 let plane = b
@@ -1684,6 +1736,7 @@ fn a_bore_moves_across_both_stepped_ends() {
                 for out in [
                     direct::move_faces(&b, &[f], Motion::Translate(v), cx),
                     direct::replace_faces(&b, &[(f, plane)], cx),
+                    half_move(-7. + gap, cx),
                 ] {
                     if gap.abs() < 1e-6 {
                         assert!(
@@ -2300,6 +2353,46 @@ fn a_taller_remote_boss_does_not_force_a_rim_rebuild() {
                 if selection.len() == 1 { 5 } else { 14 }
             );
             assert!((valid(&both, cx) - volume - dz * 144. * selection.len() as f64).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn a_vanishing_external_cut_removes_the_bore_from_the_history() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let stock = cube(cx);
+    let zone = d.resolution().zone().mm();
+    for x in [6., 8., 11., 12.9] {
+        let b = bore(&stock, x, cx).compact().0;
+        let f = wall(&b);
+        for overlap in [-1e-7, 0., 1e-7, zone, zone * 1.1] {
+            let v = Vec3::X * (13. - x - overlap);
+            let surface = b
+                .face(f)
+                .unwrap()
+                .surface()
+                .transformed(&Affine::translation(v))
+                .unwrap()
+                .0;
+            for out in [
+                direct::move_faces(&b, &[f], Motion::Translate(v), cx),
+                direct::replace_faces(&b, &[(f, surface)], cx),
+            ] {
+                let out = out.unwrap_or_else(|e| panic!("{x} {overlap} {e:?}"));
+                let vol = valid(&out.body, cx);
+                no_tool(&out.changes);
+                if overlap <= zone {
+                    assert!(out.changes.faces.kept(f).is_empty());
+                    assert!(out.changes.faces.removed.contains(&f));
+                    assert_eq!(out.body.faces().len(), 6);
+                    assert!((vol - 8000.).abs() < 1e-7);
+                } else {
+                    assert!(!out.changes.faces.kept(f).is_empty());
+                    assert!(vol < 8000.);
+                }
+            }
         }
     }
 }

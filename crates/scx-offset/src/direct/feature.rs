@@ -268,12 +268,11 @@ pub(super) fn translate(
     let cut = super::stage(
         cx,
         &mut budget,
-        |cx| {
-            crate::shell::solid_boolean(&sep.base.body, &tool, op, cx).map_err(OffsetError::Boolean)
-        },
+        |cx| scx_boolean::boolean(&sep.base.body, &tool, op, cx).map_err(OffsetError::Boolean),
         |d| Some(&d.report),
     )?;
     cx.metered(&mut budget, |cx| {
+        contact::accept(&sep.base.body, &cut.body, &cut.changes, &picked, cx)?;
         finish(body, &picked, &map, sep.base.kind().then(cut.kind()), cx)
     })
 }
@@ -326,6 +325,11 @@ fn through(
                 return Ok(Some(base.kind()));
             }
             if let Some(plug) = stepped::read(body, c, &rims) {
+                if plug.closing_overlap(v, body.resolution().zone().mm()) {
+                    // Keep the existing two intersection lines. A new
+                    // Boolean would merge them into a four-fin tangent.
+                    return Ok(None);
+                }
                 // Translating the cylindrical support along its own
                 // axis leaves it unchanged. Keep both depths in the
                 // original axial frame even during a free drag.
@@ -364,12 +368,13 @@ fn through(
         cx,
         &mut budget,
         |cx| {
-            crate::shell::solid_boolean(&base.body, &tool.body, BooleanOp::Subtract, cx)
+            scx_boolean::boolean(&base.body, &tool.body, BooleanOp::Subtract, cx)
                 .map_err(OffsetError::Boolean)
         },
         |d| Some(&d.report),
     )?;
     cx.metered(&mut budget, |cx| {
+        contact::accept(&base.body, &cut.body, &cut.changes, ids, cx)?;
         finish(
             body,
             ids,
@@ -484,13 +489,6 @@ fn finish(
     if made.body.lumps().next().is_none() {
         return Err(OffsetError::NoSolid);
     }
-    // A tangent cut can join two disjoint fans at a single point.
-    // Test the actual trimmed result, not the infinite support cylinders.
-    if scx_check::pinched_vertex(&made.body).is_some()
-        || made.body.edges().any(|e| e.fins().len() > 2)
-    {
-        return Err(super::topology(picked));
-    }
     crate::join::gate(&made.body, cx)?;
     // Replace tool-local origins by the original moving faces. A wall
     // that left the stock has no descendant.
@@ -528,6 +526,7 @@ fn finish(
     Ok(Some(made))
 }
 
+mod contact;
 mod section;
 mod stepped;
 fn heal(

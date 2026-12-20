@@ -291,6 +291,30 @@ impl Plug<'_> {
         }
     }
 
+    /// One parallel riser in a layer means two existing intersection
+    /// rulings, possibly on different faces of the same cylinder. They
+    /// still bound a connected opening for a small positive overlap.
+    pub(super) fn closing_overlap(&self, v: super::Vec3, zone: f64) -> bool {
+        let axis = self.bore.frame().z().as_vec();
+        let centre = self.bore.frame().origin();
+        self.layers.iter().any(|layer| {
+            let [side] = layer.sides.as_slice() else {
+                return false;
+            };
+            let Surface::Cylinder(q) = side.surface() else {
+                return false;
+            };
+            let radius = q.radius().mm() + self.bore.radius().mm();
+            let delta = q.frame().origin() - centre;
+            let gap = radius - (delta - v).cross(axis).length();
+            let err = EPS * (delta.length() + v.length() + radius);
+            inward(*side, q)
+                && gap > err
+                && gap <= zone
+                && delta.cross(axis).length() < radius - err
+        })
+    }
+
     pub(super) fn fill(&self, b: &Brep, cx: &mut Cx<'_>) -> Result<Done<Moved>, OffsetError> {
         let mut budget = cx.budget();
         let mut plug: Option<Brep> = None;
