@@ -20,6 +20,8 @@ pub struct DisplayCache {
     last: Option<Arc<Snapshot>>,
     reused: usize,
     reused_edges: usize,
+    grids: Arc<std::collections::BTreeMap<scx_brep::FaceId, crate::grid::SampleGrid>>,
+    reused_grids: usize,
 }
 
 #[derive(Debug)]
@@ -55,6 +57,44 @@ impl DisplayCache {
     #[must_use]
     pub const fn reused_edges(&self) -> usize {
         self.reused_edges
+    }
+
+    /// Sampled spline grids whose lattice and chart were retained.
+    /// Their final triangles may still require refinement.
+    #[must_use]
+    pub const fn reused_grids(&self) -> usize {
+        self.reused_grids
+    }
+
+    // Prime the cells on the normal face walk, before edges ask for
+    // their sizes. No extra traversal for bodies without splines.
+    pub(crate) fn plan_grids<'a>(
+        &'a mut self,
+        body: &Brep,
+        spec: &'a TessSpec,
+        grids: &'a crate::grid::Grids,
+    ) -> impl FnMut(scx_brep::Face<'_>) + 'a {
+        self.reused_grids = 0;
+        let old = std::mem::take(&mut self.grids);
+        let eligible = spec.min_angle().is_none() && spec.size_field().is_none();
+        let prior = self
+            .last
+            .as_ref()
+            .filter(|s| s.body.resolution() == body.resolution());
+        let (kept, next) = (&mut self.reused_grids, &mut self.grids);
+        move |f| {
+            if !eligible || !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+                return;
+            }
+            let prev = prior
+                .and_then(|s| s.body.face(f.id()))
+                .filter(|before| f.same_content(*before))
+                .and_then(|_| old.get(&f.id()));
+            if let Some((grid, reused)) = grids.prepare(f, spec, prev) {
+                *kept += usize::from(reused);
+                Arc::make_mut(next).insert(f.id(), grid);
+            }
+        }
     }
 
     pub(crate) fn start_wire(&mut self, body: &Brep, spec: &TessSpec) {
@@ -180,37 +220,34 @@ impl DisplayCache {
             if !f.same_content(prior) || flipped(f) != flipped(prior) {
                 continue;
             }
-            // Planar interiors only read the area cutoff when the
-            // boundary is unchanged. Other surfaces also read the spec
-            // in their charts and refinement rules.
-            if changed_spec
-                && !(matches!(f.surface(), Surface::Plane(_))
-                    && part
-                        .notes
-                        .flat_areas
-                        .is_some_and(|range| range.accepts(spec.chord().mm())))
-            {
-                continue;
-            }
-            // The body extent can change even on a bore drag. A cylinder
-            // has constant bend, so one cap covers its entire chart. A
-            // different spacing needs the same structured split decisions.
-            // Other lattices also read the spacing in their chart scale.
-            if old.most != most && !matches!(f.surface(), Surface::Plane(_)) {
-                if !matches!(f.surface(), Surface::Cylinder(_)) {
-                    continue;
-                }
-                let Some(rules) = Rules::of(f.surface(), spec) else {
-                    continue;
-                };
-                let step = |limit| rules.clone().with_most(limit).spacing([0.0; 2]);
-                let now = step(most);
-                if step(old.most) != now
+            // Match decisions, not just the final error. Coarsening can
+            // remove an interior point even if every old triangle passes.
+            if matches!(f.surface(), Surface::Plane(_)) {
+                if changed_spec
                     && !part
                         .notes
-                        .spacing
-                        .zip(now)
-                        .is_some_and(|(span, e)| span.accepts(e))
+                        .flat_areas
+                        .is_some_and(|range| range.accepts(spec.chord().mm()))
+                {
+                    continue;
+                }
+            } else if changed_spec || old.most != most {
+                let unchanged_limits = !changed_spec
+                    && matches!(f.surface(), Surface::Cylinder(_))
+                    && Rules::of(f.surface(), spec).is_some_and(|rules| {
+                        let step = |limit| rules.clone().with_most(limit).spacing([0.0; 2]);
+                        step(old.most) == step(most)
+                    });
+                if !unchanged_limits
+                    && ((changed_spec
+                        && (old.spec.angle().is_some()
+                            || spec.angle().is_some()
+                            || old.spec.edge_length() != spec.edge_length()))
+                        || !part
+                            .notes
+                            .structured
+                            .as_ref()
+                            .is_some_and(|grid| grid.accepts(f.surface(), spec, most)))
                 {
                     continue;
                 }
@@ -393,6 +430,45 @@ mod tests {
     }
 
     #[test]
+    fn curved_thresholds_match_fresh_displays_in_both_directions() {
+        use scx_testkit::bodies::made::{cone, sphere, torus};
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let stop = Stop::new();
+        for body in [
+            sphere(&Frame::WORLD, mm(3.), &doc).unwrap().body,
+            torus(&Frame::WORLD, mm(6.), mm(2.), &doc).unwrap().body,
+            cone(&Frame::WORLD, [mm(5.), mm(3.)], mm(6.), &doc)
+                .unwrap()
+                .body,
+            cylinder(&Frame::WORLD, mm(3.), mm(0.25), &doc)
+                .unwrap()
+                .body,
+            cylinder(&Frame::WORLD, mm(3.), mm(18.), &doc).unwrap().body,
+        ] {
+            let mut cache = DisplayCache::default();
+            let chords = [0.05, 0.050001, 0.049, 0.03, 0.030001, 0.04, 0.08];
+            for chord in chords.into_iter().chain(chords.into_iter().rev()) {
+                let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
+                let mut fresh = Budget::unlimited();
+                let expected = display_mesh(&body, &spec, &mut fresh, &stop).unwrap();
+                let mut budget = Budget::new(fresh.used());
+                let got =
+                    display_mesh_cached(&body, &spec, &mut cache, &mut budget, &stop).unwrap();
+                assert_eq!(got, expected);
+                assert_eq!(budget.used(), fresh.used());
+                if chord == 0.050001
+                    && body
+                        .faces()
+                        .any(|f| matches!(f.surface(), Surface::Torus(_)))
+                {
+                    assert_eq!(cache.reused_faces(), body.faces().len());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cached_first_round_matches_a_fresh_display() {
         let doc = Document::default();
         let mm = Length::from_mm;
@@ -413,10 +489,16 @@ mod tests {
         assert_eq!(check(&mut cache, &b, &spec), 1);
         assert_eq!(check(&mut fork, &a, &spec), 3);
         let adjusted = TessSpec::new(mm(0.010001), doc.resolution()).unwrap();
-        assert_eq!(check(&mut cache, &b, &adjusted), 2);
+        assert_eq!(check(&mut cache, &b, &adjusted), 3);
         assert!(cache.reused_edges() >= 2);
         let finer = TessSpec::new(mm(0.005), doc.resolution()).unwrap();
         assert_eq!(check(&mut cache, &b, &finer), 0);
+        let thin = shaft(0.25);
+        let mut walls = DisplayCache::default();
+        assert_eq!(check(&mut walls, &thin, &spec), 0);
+        assert_eq!(check(&mut walls, &thin, &adjusted), 3);
+        assert_eq!(check(&mut walls, &thin, &spec), 3);
+        assert_eq!(check(&mut walls, &thin, &finer), 0);
         let other = block(&Frame::WORLD, [mm(10.); 3], &doc).unwrap().body;
         assert_eq!(check(&mut cache, &other, &finer), 0);
         let shaped = spec.clone().with_min_angle(0.35).unwrap();

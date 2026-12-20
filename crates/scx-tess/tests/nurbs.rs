@@ -110,6 +110,31 @@ fn mesh_of(body: &Brep, spec: &TessSpec) -> Result<Mesh, TessError> {
 }
 
 #[test]
+fn unchanged_net_replays_only_equivalent_divisions() {
+    use scx_tess::{DisplayCache, display_mesh, display_mesh_cached};
+    let (b, _) = bumped();
+    let mut cache = DisplayCache::default();
+    let stop = Stop::new();
+    for (chord, kept) in [(0.01, 0), (0.01000001, 1), (0.001, 0), (0.01, 0), (0.01, 1)] {
+        let s = spec(chord);
+        let mut fresh = Budget::unlimited();
+        let full = display_mesh(&b, &s, &mut fresh, &stop).unwrap();
+        let mut budget = Budget::new(fresh.used());
+        let got = display_mesh_cached(&b, &s, &mut cache, &mut budget, &stop).unwrap();
+        assert_eq!(got, full);
+        assert_eq!(budget.used(), fresh.used());
+        assert_eq!(cache.reused_grids(), kept);
+    }
+    // Same ids, trimming rectangle and chord, but a different control net.
+    let (other, _) = bumped_with(&V, &[0., 0.9, 0.3, 0.6, 0.]);
+    let s = spec(0.01);
+    let full = display_mesh(&other, &s, &mut Budget::unlimited(), &stop).unwrap();
+    let got = display_mesh_cached(&other, &s, &mut cache, &mut Budget::unlimited(), &stop).unwrap();
+    assert_eq!(got, full);
+    assert_eq!(cache.reused_grids(), 0);
+}
+
+#[test]
 fn a_nurbs_top_meshes_closed_within_the_chord() {
     let (body, top) = bumped();
     let acc = RelAccuracy::new(1e-10).unwrap();

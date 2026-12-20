@@ -227,7 +227,7 @@ pub(crate) struct Grid {
     /// A sampled grid's lattice lines along `u` and along `v`, each direction divided on its
     /// own by the sag in space ([`crate::sampled::Reads::divide`], the pin's `mesher::uv::divide`):
     /// its lattice is their crossings ([`Grid::lattice`]). `None` for a proved grid.
-    lines: Option<Box<Laid>>,
+    lines: Option<Arc<Laid>>,
     /// While the grid is built ([`Grid::on`]), the reads of a pole's grown boxes, each span
     /// once a row ([`reach`], PF2626); `None` after, but kept by a grid whose cells are
     /// bounded when asked.
@@ -235,6 +235,21 @@ pub(crate) struct Grid {
     /// What a cell not yet bounded is bounded from ([`Cells::OnAsk`]); `None` once every cell
     /// is.
     asked: Option<Box<Asked>>,
+}
+
+/// Geometry-only reads and the last division of one sampled net.
+/// Creases, edge bounds and final triangle tests are always re-evaluated.
+#[derive(Clone, Debug)]
+pub(crate) struct SampleGrid {
+    lo: Point2,
+    hi: Point2,
+    scale: (f64, f64),
+    flat: bool,
+    bends: crate::sampled::Bends,
+    cuts: Option<crate::sampled::Spacing>,
+    unbounded: bool,
+    lines: Option<Arc<Laid>>,
+    thinned: Option<RefineCap>,
 }
 
 /// A sampled lattice's lines ([`crate::sampled::Reads::divide`]) and the plane it is triangulated
@@ -1684,6 +1699,24 @@ impl Grids {
         refine_cap(self.edges, self.quality == Quality::Sampled)
     }
 
+    pub(crate) fn prepare(
+        &self,
+        face: Face<'_>,
+        spec: &TessSpec,
+        previous: Option<&SampleGrid>,
+    ) -> Option<(SampleGrid, bool)> {
+        if self.quality != Quality::Sampled {
+            return None;
+        }
+        let mut next = None;
+        self.faces.get(face.id().index())?.get_or_init(|| {
+            let (grid, data, reused) = Grid::sampled(face, spec, self.most, self.edges, previous)?;
+            next = Some((data, reused));
+            Some(Box::new(grid))
+        });
+        next
+    }
+
     /// [`Grid::of`] `face`, of the body, under the one spec these are asked with ([`Grid::sampled`]
     /// for sampled grids).
     pub(crate) fn of(&self, face: Face<'_>, spec: &TessSpec) -> Option<&Grid> {
@@ -1692,7 +1725,9 @@ impl Grids {
             .get_or_init(|| {
                 match self.quality {
                     Quality::Proved => Grid::of(face, spec, self.cells),
-                    Quality::Sampled => Grid::sampled(face, spec, self.most, self.edges),
+                    Quality::Sampled => {
+                        Grid::sampled(face, spec, self.most, self.edges, None).map(|(g, _, _)| g)
+                    }
                 }
                 .map(Box::new)
             })
@@ -1754,12 +1789,13 @@ impl Grid {
     /// the net, only those the surface folds across ([`folds`], row PF4450). Its lattice side is capped by the pin's size for its bends
     /// ([`crate::sampled::side_cap`], `most` the body's longest side), but for a flat net. `None`
     /// for a kind with no net or a box of no area.
-    pub(crate) fn sampled(
+    fn sampled(
         face: Face<'_>,
         spec: &TessSpec,
         most: f64,
         mode: Proofs,
-    ) -> Option<Self> {
+        previous: Option<&SampleGrid>,
+    ) -> Option<(Self, SampleGrid, bool)> {
         let surface = face.surface();
         let net = match surface {
             Surface::Nurbs(n) => &**n,
@@ -1769,19 +1805,25 @@ impl Grid {
         let (lo, hi) = face_box(face)?;
         let (lo, hi) = within(net, lo, hi)?;
         let chord = spec.chord().mm();
-        let us = cuts(net, ParamAxis::U, lo.x, hi.x);
-        let vs = cuts(net, ParamAxis::V, lo.y, hi.y);
-        let scale = scale(surface, lo, hi, (us.len() - 1, vs.len() - 1))?;
+        let previous = previous.filter(|old| old.lo == lo && old.hi == hi);
+        let (scale, flat, b) = if let Some(old) = previous {
+            (old.scale, old.flat, old.bends)
+        } else {
+            let us = cuts(net, ParamAxis::U, lo.x, hi.x);
+            let vs = cuts(net, ParamAxis::V, lo.y, hi.y);
+            let scale = scale(surface, lo, hi, (us.len() - 1, vs.len() - 1))?;
+            let flat = crate::sampled::flat(surface);
+            let b = if flat {
+                crate::sampled::Bends::ZERO
+            } else {
+                crate::sampled::bends(surface, lo, hi, scale)
+            };
+            (scale, flat, b)
+        };
         // A C0 knot line whose hinge is small is no crease, as for a proved grid; its hinge
         // is in the sag measured. Of the rest, only the folds stay (PF4450, the pin's route).
         let (creases, _, _) = creases_of(net, lo, hi, Some(MERGE * chord));
         let creases = folds(net, creases, lo, hi, spec.angle());
-        let flat = crate::sampled::flat(surface);
-        let b = if flat {
-            crate::sampled::Bends::ZERO
-        } else {
-            crate::sampled::bends(surface, lo, hi, scale)
-        };
         let bend = Bend {
             m: b.m,
             turn: b.turn,
@@ -1805,14 +1847,39 @@ impl Grid {
         // perf: the lines are read on every sampled face, flat or not, and cost reads even
         // where the mesh is the old even lattice's: 4542's fluted wall +0.06G, 4431's
         // tapered text +0.08G, 003's thread +0.04G under Sample (71 bodies: 2.81G -> 2.24G).
-        let mut ru = crate::sampled::Reads::new(surface, ParamAxis::U, (lo.y, hi.y));
-        let mut rv = crate::sampled::Reads::new(surface, ParamAxis::V, (lo.x, hi.x));
-        let mut lines = [
-            ru.divide((lo.x, hi.x), &limits),
-            rv.divide((lo.y, hi.y), &limits),
-        ];
-        let [us_, vs_] = &mut lines;
-        let thinned = crate::sampled::thin(us_, vs_);
+        let keep = previous.filter(|old| {
+            limits.angle.is_none()
+                && old.cuts.is_some_and(|cuts| {
+                    (limits.longest.is_infinite() || cuts.accepts(limits.longest))
+                        && cuts.accepts_chord(chord)
+                })
+                && old.unbounded == limits.longest.is_infinite()
+        });
+        let data = if let Some(old) = keep {
+            old.clone()
+        } else {
+            let mut ru = crate::sampled::Reads::new(surface, ParamAxis::U, (lo.y, hi.y));
+            let mut rv = crate::sampled::Reads::new(surface, ParamAxis::V, (lo.x, hi.x));
+            let mut lines = [
+                ru.divide((lo.x, hi.x), &limits),
+                rv.divide((lo.y, hi.y), &limits),
+            ];
+            let [us_, vs_] = &mut lines;
+            let thinned = crate::sampled::thin(us_, vs_);
+            let mut cuts = ru.spacing;
+            cuts.combine(rv.spacing);
+            SampleGrid {
+                lo,
+                hi,
+                scale,
+                flat,
+                bends: b,
+                thinned,
+                cuts: limits.angle.is_none().then_some(cuts),
+                unbounded: limits.longest.is_infinite(),
+                lines: Laid::of([&mut ru, &mut rv], lines, scale).map(Arc::new),
+            }
+        };
         let mut grid = Self {
             chord,
             zone: spec.resolution().zone().mm(),
@@ -1839,16 +1906,16 @@ impl Grid {
             own: None,
             sampled: true,
             cap,
-            thinned,
+            thinned: data.thinned,
             mode,
             reach: Memo::none(),
             asked: None,
-            lines: Laid::of([&mut ru, &mut rv], lines, scale).map(Box::new),
+            lines: data.lines.clone(),
         };
         let widths = [((hi.x - lo.x) * scale.0, (hi.y - lo.y) * scale.1)];
         let aspect = grid.aspect_of(&[bend], &[f64::INFINITY], &widths, 1);
         grid.set_aspect(aspect);
-        Some(grid)
+        Some((grid, data, keep.is_some()))
     }
 
     /// The display fold's decision site ([`Grids::folds`], row PF4501) for this grid's face:

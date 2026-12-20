@@ -154,7 +154,10 @@ pub fn display_mesh(
 /// As [`display_mesh`], with an optional previous display in `cache`.
 /// Reuses first-round parts only when the surface, orientation, trimming
 /// geometry, edge samples and refinement decisions still agree. A flat
-/// fill may survive a change of chord if every area comparison is unchanged.
+/// fill or structured curved face may survive a change of chord when its
+/// comparison thresholds and chart reproduce the same triangulation.
+/// Unchanged spline domains can also retain curvature and lattice data
+/// when their boundaries or requested quality require a new triangulation.
 /// Reuses interior edge points when the curve and sample parameters agree.
 /// Edge planning, trimming, meeting checks and repairs run on the new body.
 /// The budget includes the same first-round charges as a fresh display.
@@ -460,16 +463,13 @@ pub(crate) fn divide(
     Reads::new(surface, axis, across).divide(range, lines)
 }
 
-/// Bounds on the size tests made when dividing a structured chart.
-/// Any spacing with the same answers gives exactly the same cuts,
-/// including their order on reaching the line cap.
+/// Limits preserving all observed comparisons, including failed ones.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Spacing {
-    passed: f64,
-    failed: f64,
+pub(crate) struct Limits {
+    pub(crate) passed: f64,
+    pub(crate) failed: f64,
 }
-
-impl Default for Spacing {
+impl Default for Limits {
     fn default() -> Self {
         Self {
             passed: 0.,
@@ -477,20 +477,47 @@ impl Default for Spacing {
         }
     }
 }
-
-impl Spacing {
-    pub(crate) fn accepts(self, spacing: f64) -> bool {
-        let limit = spacing * (1.0 + 1e-9);
+impl Limits {
+    pub(crate) fn test(&mut self, value: f64, limit: f64) -> bool {
+        if value <= limit {
+            self.passed = self.passed.max(value);
+            true
+        } else {
+            self.failed = self.failed.min(value);
+            false
+        }
+    }
+    pub(crate) fn accepts(self, limit: f64) -> bool {
         self.passed <= limit && limit < self.failed
     }
-
-    pub(crate) fn combine(&mut self, other: Self) {
+    fn combine(&mut self, other: Self) {
         self.passed = self.passed.max(other.passed);
         self.failed = self.failed.min(other.failed);
     }
+}
 
+/// All comparisons in structured division without an angle constraint.
+/// The same decisions also reproduce the order at the line cap.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Spacing {
+    length: Limits,
+    sag: Limits,
+    span: Limits,
+}
+impl Spacing {
+    pub(crate) fn accepts(self, spacing: f64) -> bool {
+        self.length.accepts(spacing * (1.0 + 1e-9))
+    }
+    pub(crate) fn accepts_chord(self, chord: f64) -> bool {
+        self.sag.accepts(chord) && self.span.accepts(POINT * chord)
+    }
+    pub(crate) fn combine(&mut self, other: Self) {
+        self.length.combine(other.length);
+        self.sag.combine(other.sag);
+        self.span.combine(other.span);
+    }
     pub(crate) const fn longest(self) -> f64 {
-        self.passed
+        self.length.passed
     }
 }
 
@@ -562,11 +589,14 @@ impl<'a> Reads<'a> {
         for k in 0..ACROSS as usize {
             let (pa, pb) = (self.at(a, k), self.at(b, k));
             let length = pa.distance(pb);
-            if length > lines.longest * (1.0 + 1e-9) {
-                self.spacing.failed = self.spacing.failed.min(length);
+            if !length.is_nan()
+                && !self
+                    .spacing
+                    .length
+                    .test(length, lines.longest * (1.0 + 1e-9))
+            {
                 return false;
             }
-            self.spacing.passed = self.spacing.passed.max(length);
             let pm = self.at(a + (b - a) * 0.5, k);
             let sag = [
                 self.at(a + (b - a) * 0.25, k),
@@ -577,11 +607,13 @@ impl<'a> Reads<'a> {
             .map(|q| to_segment(q, pa, pb))
             .fold(0.0, f64::max);
             // A sag that does not evaluate fails, as one past the chord.
-            if sag.is_nan() || sag > lines.chord {
+            if !self.spacing.sag.test(sag, lines.chord) {
                 return false;
             }
             // The two half chords of an arc turning θ differ by θ/2; a closed iso-line's by π.
-            if pa.distance(pm).max(pm.distance(pb)) > POINT * lines.chord
+            let span = pa.distance(pm).max(pm.distance(pb));
+            if !span.is_nan()
+                && !self.spacing.span.test(span, POINT * lines.chord)
                 && 2.0 * (pm - pa).angle_between(pb - pm).unwrap_or(0.0) > QUARTER_TURN
             {
                 return false;
