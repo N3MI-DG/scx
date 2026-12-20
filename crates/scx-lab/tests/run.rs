@@ -160,7 +160,7 @@ fn a_blends_targets_are_its_input_and_the_edges_it_takes() {
     use scx_lab::case::Node;
     use scx_lab::run::{blend_targets, surface_kind};
     let case = load(
-        include_str!("../cases/sphere_box_fillet.rhai"),
+        include_str!("../cases/sphere_box.rhai"),
         &Point::new(),
     )
     .unwrap_or_else(|e| unreachable!("{}", e.message));
@@ -266,7 +266,7 @@ fn a_stopped_build_is_not_made() {
     use scx_lab::run::{shown_body, shown_body_until};
     use scx_num::budget::Stop;
     let case = load(
-        include_str!("../cases/sphere_box_fillet.rhai"),
+        include_str!("../cases/sphere_box.rhai"),
         &Point::new(),
     )
     .unwrap_or_else(|e| unreachable!("{}", e.message));

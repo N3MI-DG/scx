@@ -108,10 +108,21 @@ fn disc_rim_overflow_plain_disc_on_both() {
     assert!((b - 127_674.838_506).abs() <= 1e-5, "{b}");
 }
 
-/// B, `sphere_box_corner` with the vertical edges rounded: both build the same body.
+/// B, `sphere_box` with the square box's vertical edges rounded (the old `sphere_box_corner`
+/// at `edges` vertical): both build the same body.
 #[test]
-fn sphere_box_corner_vertical_edges_agree() {
-    let s = case("sphere_box_corner", &[("edges", text("vertical"))]);
+fn sphere_box_vertical_edges_agree() {
+    let s = case(
+        "sphere_box",
+        &[
+            ("w", Value::Num(10.0)),
+            ("d", Value::Num(10.0)),
+            ("rise", Value::Num(5.0)),
+            ("sink", Value::Num(2.0)),
+            ("fillet", Value::Num(3.0)),
+            ("edges", text("vertical")),
+        ],
+    );
     let (a, b) = volumes(&s);
     assert!((a - b).abs() <= 1e-9 * b, "{a} {b}");
 }

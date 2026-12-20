@@ -7,6 +7,7 @@ point face_mid
   param angle 0.0
   param blend round
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs off
@@ -24,6 +25,7 @@ point face_mid_nurbs
   param angle 0.0
   param blend round
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs on
@@ -43,6 +45,7 @@ point face_near_corner
   param angle 329.03624346792645
   param blend round
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs off
@@ -60,6 +63,7 @@ point face_near_corner_nurbs
   param angle 329.03624346792645
   param blend round
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs on
@@ -79,6 +83,7 @@ point corner
   param angle 326.30993247402023
   param blend round
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs off
@@ -96,6 +101,7 @@ point corner_nurbs
   param angle 326.30993247402023
   param blend round
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs on
@@ -115,6 +121,7 @@ point clear
   param angle 0.0
   param blend round
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs off
@@ -132,6 +139,7 @@ point clear_nurbs
   param angle 0.0
   param blend round
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs on
@@ -149,6 +157,7 @@ point union_only
   param angle 0.0
   param blend none
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs off
@@ -166,6 +175,7 @@ point union_only_nurbs
   param angle 0.0
   param blend none
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs on
@@ -183,6 +193,7 @@ point small_square_corner
   param angle 315.0
   param blend round
   param d 4.0
+  param edges junction
   param fillet 0.5
   param fillet_top off
   param nurbs off
@@ -201,6 +212,7 @@ point small_square_corner_nurbs
   param angle 315.0
   param blend round
   param d 4.0
+  param edges junction
   param fillet 0.5
   param fillet_top off
   param nurbs on
@@ -222,6 +234,7 @@ point seam_in_turn_round
   param angle 0.0
   param blend round
   param d 2.0
+  param edges junction
   param fillet 1.5
   param fillet_top off
   param nurbs off
@@ -240,6 +253,7 @@ point seam_in_turn_round_nurbs
   param angle 0.0
   param blend round
   param d 2.0
+  param edges junction
   param fillet 1.5
   param fillet_top off
   param nurbs on
@@ -257,6 +271,7 @@ point face_mid_prove
   param angle 0.0
   param blend round
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs off
@@ -274,6 +289,7 @@ point face_mid_prove_nurbs
   param angle 0.0
   param blend round
   param d 4.0
+  param edges junction
   param fillet 1.0
   param fillet_top off
   param nurbs on
@@ -286,3 +302,99 @@ point face_mid_prove_nurbs
   expect match
   twin scx PF6041 patches right=both
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs; the nurbs-on body also cuts four extra faces on the box's planes (raw 15 against 11), row PF6007 against the NURBS route
+
+point edges_junction
+  note The design: the junction edges rounded 3; the same body, scx's faces split differently.
+  mode sample
+  param angle 0.0
+  param blend round
+  param d 10.0
+  param edges junction
+  param fillet 3.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":1511.8727556908073,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":4793.775608071412}
+  expect match
+
+point edges_vertical
+  note The vertical edges rounded 3: the same body.
+  mode sample
+  param angle 0.0
+  param blend round
+  param d 10.0
+  param edges vertical
+  param fillet 3.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":1478.8041151560083,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4722.6755510824605}
+  expect match
+
+point edges_both
+  note One convex and two concave rounds at one corner: the pin builds, scx refuses (blend_corner_solve).
+  row PF5932
+  mode sample
+  param angle 0.0
+  param blend round
+  param d 10.0
+  param edges both
+  param fillet 3.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":1472.2947695218108,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.168749516237}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":7,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point edges_all
+  note Every edge: the pin builds, scx refuses (blend_corner_solve).
+  row PF5932
+  mode sample
+  param angle 0.0
+  param blend round
+  param d 10.0
+  param edges all
+  param fillet 3.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":1423.418659324607,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.991751148777}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":7,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point edges_both_small
+  note Both, r 1 on a narrower box: the pin builds, scx refuses (blend_corner_solve).
+  row PF5932
+  mode sample
+  param angle 0.0
+  param blend round
+  param d 6.0
+  param edges both
+  param fillet 1.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1376.3839777776816,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933625462837}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":7,"outcome":"blend_corner_solve","rank":0,"volume":null}

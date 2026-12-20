@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The deep link: the page's address carries the case, its parameters and the mode
-//! (`#case=sphere_box_fillet&angle=315.0&fillet=0.5&mode=sample`), so a view can be shared.
+//! (`#case=sphere_box&angle=315.0&fillet=0.5&mode=sample`), so a view can be shared.
 //! Natively there is no address: nothing is read or written.
 
 use crate::display::View;
@@ -143,13 +143,13 @@ mod tests {
         let mut p = Point::new();
         p.insert("angle".into(), Value::Num(315.0));
         p.insert("fillet".into(), Value::Num(0.5));
-        let f = fragment("sphere_box_fillet", &p, Mode::Sample, View::default());
+        let f = fragment("sphere_box", &p, Mode::Sample, View::default());
         assert_eq!(
             f,
-            "#case=sphere_box_fillet&angle=315.0&fillet=0.5&mode=sample"
+            "#case=sphere_box&angle=315.0&fillet=0.5&mode=sample"
         );
         let (case, point, mode) = parse(&f);
-        assert_eq!(case.as_deref(), Some("sphere_box_fillet"));
+        assert_eq!(case.as_deref(), Some("sphere_box"));
         assert_eq!(mode.as_deref(), Some("sample"));
         assert_eq!(
             point,
@@ -193,14 +193,14 @@ mod tests {
     #[test]
     fn a_link_names_the_case_shown_and_a_copys_name_reads_back() {
         let f = fragment(
-            "sphere_box_fillet_2",
+            "sphere_box_2",
             &Point::new(),
             Mode::Prove,
             View::default(),
         );
-        assert_eq!(f, "#case=sphere_box_fillet_2&mode=prove");
+        assert_eq!(f, "#case=sphere_box_2&mode=prove");
         let (case, point, mode) = parse(&f);
-        assert_eq!(case.as_deref(), Some("sphere_box_fillet_2"));
+        assert_eq!(case.as_deref(), Some("sphere_box_2"));
         assert!(point.is_empty());
         assert_eq!(mode.as_deref(), Some("prove"));
         // a fragment with no case, or an empty one, names none

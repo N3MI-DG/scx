@@ -5,8 +5,7 @@ box_sphere_cap
 disc_rim_overflow
 hole_rim_over_round
 six_edge_vertex
-sphere_box_corner
-sphere_box_fillet
+sphere_box
 torus_box_corner
 torus_groove_rim
 two_cylinders

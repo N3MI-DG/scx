@@ -9,7 +9,7 @@ use scx_lab::{Mode, Point, Value, load};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 
-const SPHERE_BOX: &str = include_str!("../cases/sphere_box_fillet.rhai");
+const SPHERE_BOX: &str = include_str!("../cases/sphere_box.rhai");
 const TWO_CYLINDERS: &str = include_str!("../cases/two_cylinders.rhai");
 
 fn at(pairs: &[(&str, &str)]) -> Point {

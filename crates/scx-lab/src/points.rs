@@ -61,7 +61,7 @@ const MOST_NOTE: usize = 400;
 /// two agree on a volume to 1.6e-7 of it at the worst and on an area to 3.5e-5 (a small
 /// square box's corner round), most points to 1e-9; the allowance is three times the worst
 /// and still fails a missing or wrong blend, which moves a volume by 5e-4 of it
-/// (`sphere_box_fillet` with and without its round). Counts are not compared: the pin splits
+/// (`sphere_box` with and without its round). Counts are not compared: the pin splits
 /// edges and faces its own way (13 faces against scx's 11 on the same body), a difference the
 /// bodies' comparison (`scx-lab-pin run`) reports; they are recorded for information.
 pub const MEASURE_GAP: f64 = 1e-4;
