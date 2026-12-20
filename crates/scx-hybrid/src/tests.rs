@@ -1,3 +1,4 @@
+// Written for solidcorex.
 use super::*;
 
 #[test]
@@ -84,10 +85,22 @@ fn inscribed_prism_can_misclassify_near_clearance() -> Result<(), Error> {
     // is r cos(pi/n). The geometric discrepancy is the sagitta.
     let mut reg = Registry::new();
     reg.insert(1, 1, Cylinder::new([0.; 3], 10., 20.)?, 0.25)?;
-    let p = [10.21, 0., 0.];
+    let p = [0., 10.21, 0.];
+    let frame = scx_num::frame::Frame::WORLD;
+    let made = scx_make::cylinder(
+        &frame,
+        scx_num::units::Length::from_mm(10.),
+        scx_num::units::Length::from_mm(40.),
+        &mut scx_brep::op::PlainCx::new().cx(&scx_brep::Document::default()),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let native = native::BrepSolid::new(made.body, 100_000)?;
+    // Translate from the centered fixture into the B-rep's base frame.
+    let actual = native.signed_distance([p[0], p[1], p[2] + 20.])? - 0.25;
     let d = reg.resolve(1, 1)?.sample(p)?;
     let apothem = 10. * (0.5 + 0.25 * (2.0 + 2.0f64.sqrt()).sqrt()).sqrt();
-    let mesh = p[0] - apothem - 0.25;
+    assert!((d - actual).abs() < 1e-12);
+    let mesh = p[1] - apothem - 0.25;
     let error = 10. - apothem;
     assert!(d < 0. && mesh > 0.);
     assert!(mesh - error <= 0. && mesh + error >= 0.);
@@ -125,5 +138,16 @@ fn open_source_cannot_be_used_for_occupancy() -> Result<(), Error> {
     reg.insert(2, 1, Sheet, 0.0)?;
     assert_eq!(reg.resolve(2, 1)?.sample([0.; 3]), Err(Error::Unsupported));
     assert_eq!(reg.insert(2, 2, Sheet, -1.), Err(Error::Invalid));
+    Ok(())
+}
+
+#[test]
+fn subnormal_radial_direction_is_still_unit_length() -> Result<(), Error> {
+    let tiny = f64::from_bits(1);
+    let cylinder = Cylinder::new([0.; 3], 1., 3.)?;
+    let [x, y, z] = cylinder.normal([tiny, tiny, 0.])?;
+    assert_eq!(x, y);
+    assert_eq!(z, 0.);
+    assert!((hypot(x, y) - 1.).abs() <= f64::EPSILON);
     Ok(())
 }
