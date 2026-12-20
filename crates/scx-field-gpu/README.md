@@ -21,7 +21,7 @@ potential scalar overflow and trig arguments outside ±π. It records failure
 per invocation even if a later Boolean would hide the invalid operand.
 Binding 1 stores f32 bits as u32 so a rejected sample can be written as
 0x7fc00000 without computing with NaNs. Reject non-finite outputs. Domain checks apply to rounded f32 inputs only.
-Translation follows rotation. The entire graph is checked, including unused nodes. External geometry and nonzero parameters that do not round to a normal f32 return Unsupported. Graphs larger than 256 nodes or with a subtree exceeding 2,048 expanded visits return Limit.
+Queries use the rounded transpose pullback Rᵀ(p − t). The entire graph is checked, including unused nodes. External geometry and nonzero parameters that do not round to a normal f32 return Unsupported. Graphs larger than 256 nodes or with a subtree exceeding 2,048 expanded visits return Limit.
 
 Use finite inputs close to the local origin, within f32 arithmetic range. Large translations can erase small features. For example, 100000001 mm rounds to 100000000 mm. Scaling before computing a length protects against overflow and underflow from squaring alone. The coordinate differences, transformed positions and results must still be representable. A CSG sample need not be a Euclidean distance. Report unavailable devices, rejected shaders and unsupported geometry as failures. Keep ambiguous signs undecided. Never base geometry certification on shader samples.
 
@@ -39,7 +39,44 @@ Admission checks cancellation first. If there is insufficient work left,
 charge through the first point that exceeds the limit and fail before any
 dispatch. A job that passes admission retains the full charge on later
 failure or cancellation. Poll the stop flag around bounded dispatches and
-discard the whole result if cancelled. No shader atomics are required.
+discard the whole result if cancelled. Direct dispatch needs no atomics.
+
+### Optional indirect dispatch
+
+Select `QueuedPreview(device, shader)` from `examples/indirect.py` to use
+the same `sample` interface with a one-entry device queue. The host fills
+one contiguous range at a time, checks cancellation before uploading and
+submitting it, then waits for readback before submitting the next range.
+The default upper bound is 65,536 points. A host can lower `capacity`
+based on measured latency. This bounds outstanding work to one chunk,
+with no wall-clock guarantee. The reservation and evaluation passes share
+one submission. No workgroup waits on a sibling.
+
+1. Dispatch `reserve` with one invocation. Binding 2 is a fresh zeroed
+   256-byte storage buffer. The first four u32 words hold input count,
+   available units, cutoff and spent units. The atomic stop word at byte
+   offset 128 is separate from the counters. Binding 3 is a 12-byte
+   storage and indirect buffer for the next dispatch's X, Y and Z counts.
+2. The reservation computes `min(count, available / work_per_point)`.
+   Dividing first ensures the product of cutoff and cost fits u32.
+   The compiler and chunk caps bound a full reservation to 2²⁷ units.
+   This is a local check against the host's existing u64 reservation.
+   Only the host debits the caller's budget.
+3. End the pass and use the indirect buffer for `queued`, binding points,
+   samples and reservation at 0, 1 and 2. Workgroup k owns indices
+   [64k, 64k + 64) clipped to the cutoff, regardless of scheduling.
+   Zero groups means no work. Each group reads the stop word once.
+   Value 1 requests cancellation and 2 signals a shader domain failure.
+   Host writes via `request_stop` are ordered on the queue and cannot
+   interrupt an already submitted dispatch.
+4. Read the stop word, check the reservation against the host calculation
+   and read only the completed prefix. Low-level `batch(n, available=...)`
+   allows deliberate short reservations for diagnostics. Public `sample`
+   still requires a complete result and discards any stopped job.
+
+These two paths both use portable WebGPU. Device checks on Mesa llvmpipe
+cover direct and indirect execution only. Native wgpu-hal mapped control,
+variable-cost queue scans and physical GPU latency remain untested.
 
 ## Optional host
 
@@ -67,6 +104,10 @@ Use the same environment for all commands.
 set -o pipefail
 python3 -B crates/scx-field-gpu/examples/test_host.py
 cargo run -q -p scx-field-gpu --example preview |
+  python3 -B crates/scx-field-gpu/examples/check_queue.py
+cargo run -q -p scx-field-gpu --example preview -- --scalar |
+  python3 -B crates/scx-field-gpu/examples/check.py --scalar --queued
+cargo run -q -p scx-field-gpu --example preview |
   python3 -B crates/scx-field-gpu/examples/check.py
 cargo run -q -p scx-field-gpu --example preview -- --bench |
   python3 -B crates/scx-field-gpu/examples/check.py --bench
@@ -77,7 +118,7 @@ cargo run -q -p scx-field-gpu --example preview -- --range |
 cargo run --release -p scx-field-eval --example bench
 ```
 
-Append `--hardware` to any Python command to reject a software or unknown
+Append `--hardware` to a `check.py` command to reject a software or unknown
 adapter. A skipped hardware comparison does not establish a GPU crossover.
 
 The first fixture covers every node type in the supported subset, including a
@@ -128,7 +169,7 @@ wing example with the Python environment above and an unused output path.
 cargo build --release --locked -p scx-field-eval --example query -p scx-field-gpu --example preview
 cargo run --release --locked -p scx-field-eval --example wing -- wing.scxf
 bin="${CARGO_TARGET_DIR:-target}/release/examples"
-python3 -B crates/scx-field-gpu/examples/wing.py wing.scxf "$bin/preview" "$bin/query"
+python3 -B crates/scx-field-gpu/examples/wing.py wing.scxf "$bin/preview" "$bin/query" --queued
 ```
 
 On the llvmpipe CPU adapter above, the 315-byte SCXF v2 wing produced the

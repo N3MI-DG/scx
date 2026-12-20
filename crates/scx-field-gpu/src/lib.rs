@@ -33,7 +33,7 @@ fn vec3([x, y, z]: Vec3) -> Result<String, Error> {
     ))
 }
 
-/// Produces a standalone shader with a single compute entry point, main.
+/// Produces a standalone shader with direct and queued compute entry points.
 /// Returns an error before dispatch for unsupported graphs.
 pub fn compile(graph: &Graph) -> Result<String, Error> {
     compile_with_work(graph).map(|(source, _)| source)
@@ -116,7 +116,7 @@ pub fn compile_with_work(graph: &Graph) -> Result<(String, SampleWork), Error> {
                 translation,
             } => {
                 // WGSL matrix constructors take columns. Feeding the three
-                // local-to-world rows directly forms the inverse rotation.
+                // stored rows directly forms the transpose pullback.
                 (
                     1 + read(child)?,
                     format!(
@@ -142,18 +142,22 @@ pub fn compile_with_work(graph: &Graph) -> Result<(String, SampleWork), Error> {
         out,
         "@group(0) @binding(0) var<storage, read> points: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read_write> samples: array<u32>;
-@compute @workgroup_size({WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
-    let i = gid.x;
+fn evaluate_point(i: u32) {{
     if (i >= arrayLength(&points) || i >= arrayLength(&samples)) {{ return; }}
     let value = field_{}(points[i].xyz);
     samples[i] = select(bitcast<u32>(value), 0x7fc00000u, invalid_sample);
+}}
+@compute @workgroup_size({WORKGROUP_SIZE})
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    evaluate_point(gid.x);
 }}",
         graph.root
     )
     .map_err(|_| Error::Limit)?;
     let work = sample_work(graph)?;
     out.insert_str(0, &format!("// scx-work-per-point: {}\n", work.units()));
+    writeln!(out, "const work_per_point: u32 = {}u;", work.units()).map_err(|_| Error::Limit)?;
+    out.push_str(include_str!("queue.wgsl"));
     Ok((out, work))
 }
 
@@ -213,6 +217,9 @@ mod tests {
         assert!(s.contains("max(field_0(p), -field_1(p))"));
         assert!(s.contains("arrayLength(&points)"));
         assert!(s.contains("arrayLength(&samples)"));
+        assert!(s.contains("const work_per_point: u32 = 3u;"));
+        assert!(s.contains("fn reserve()"));
+        assert!(s.contains("fn queued("));
         Ok(())
     }
     #[test]

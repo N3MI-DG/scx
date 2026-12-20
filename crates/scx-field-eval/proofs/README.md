@@ -69,3 +69,15 @@ branches and takes the weaker guarantee. This is a conditional theorem
 about the ideal definition. It cannot establish nonemptiness or that a
 numerical provider computes exact signed distance. Frame changes invalidate
 the inference. No result about a rendered triangle follows from this rule.
+
+## Fixed-cost GPU admission
+
+The final three checks model the reservation and group count in
+`scx-field-gpu/src/queue.wgsl`. For a chunk of up to 65,536 points, a
+positive per-point cost up to 2,048 and any unsigned 32-bit allowance,
+the integer cutoff admits the longest affordable prefix. Its cost fits
+in 32 bits. Groups of 64 cover the prefix with fewer than 64 extra lanes.
+The shader must still guard those lanes. These checks assume the host
+enforces the input caps. They establish arithmetic properties only.
+Device scheduling, queue ordering, memory visibility and cancellation
+require separate tests.

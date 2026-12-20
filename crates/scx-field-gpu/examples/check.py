@@ -93,6 +93,7 @@ def main():
     mode.add_argument("--range", action="store_true", help="check extreme magnitudes")
     mode.add_argument("--bench", action="store_true", help="use CPU benchmark fixture")
     parser.add_argument("--hardware", action="store_true", help="require physical GPU")
+    parser.add_argument("--queued", action="store_true", help="use indirect dispatch")
     args = parser.parse_args()
     shader = stdin.read()
     if not shader:
@@ -105,7 +106,11 @@ def main():
             raise Unsupported("no physical GPU selected")
         print("Physical GPU benchmark skipped; these timings are diagnostic only.")
     start = perf_counter()
-    preview = Preview(device, shader)
+    if args.queued:
+        from indirect import QueuedPreview
+        preview = QueuedPreview(device, shader)
+    else:
+        preview = Preview(device, shader)
     print(f"pipeline_ms={(perf_counter() - start) * 1000:.2f}")
     if preview.sample(array("f")):
         raise RuntimeError("unexpected output for empty job")

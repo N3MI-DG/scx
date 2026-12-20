@@ -57,9 +57,12 @@ class Preview:
                             limits["max-compute-workgroups-per-dimension"] * 64)
         if not self.capacity:
             raise Unsupported("no dispatch capacity")
-        self.pipeline = device.create_compute_pipeline(
+        self._compile(device.create_shader_module(code=shader))
+
+    def _compile(self, shader):
+        self.pipeline = self.device.create_compute_pipeline(
             layout="auto",
-            compute={"module": device.create_shader_module(code=shader),
+            compute={"module": shader,
                      "entry_point": "main"})
 
     def sample(self, packed, *, budget=None, cancelled=None):
@@ -87,6 +90,8 @@ class Preview:
             batch.dispatch()
             raw = batch.read()
             poll()
+            if len(raw) != len(chunk) // 4:
+                raise Exhausted("incomplete device reservation")
             if not all(map(isfinite, raw)):
                 raise Unsupported("non-finite preview result")
             result.extend(raw)
@@ -111,7 +116,11 @@ class Batch:
             size=count * 16, usage=usage.STORAGE | usage.COPY_DST)
         self.samples = device.create_buffer(
             size=count * 4, usage=usage.STORAGE | usage.COPY_SRC)
-        self.group = device.create_bind_group(
+        self._bind()
+
+    def _bind(self):
+        preview = self.preview
+        self.group = preview.device.create_bind_group(
             layout=preview.pipeline.get_bind_group_layout(0),
             entries=[{"binding": i, "resource": {"buffer": buf}}
                      for i, buf in enumerate((self.points, self.samples))])

@@ -1,6 +1,6 @@
 """Negate each obligation. Accept only UNSAT, never timeout or unknown."""
 from z3 import (And, Or, Not, If, Abs, SolverFor, Float64, BitVecs, BitVecVal,
-                fpBVToFP, fpIsInf, fpIsNaN, fpIsZero, fpLT, Reals, unsat)
+                fpBVToFP, fpIsInf, fpIsNaN, fpIsZero, fpLT, Ints, Reals, unsat)
 
 
 def prove(name, assumptions, claim, logic="QF_NRA"):
@@ -88,3 +88,20 @@ implied = [Or(x>0,distance>=a), Or(y>0,distance>=b)]
 prove("clearance union", implied+[lower(x,y)<=0], distance>=lower(a,b))
 prove("clearance intersection", implied+[upper(x,y)<=0], distance>=upper(a,b))
 prove("clearance retained after cut", implied+[upper(x,-y)<=0], distance>=a)
+
+# queue.wgsl reserves a contiguous prefix of one chunk. Division precedes
+# multiplication. Model u32 values as integers and prove intermediate ranges.
+count, available, units = Ints("count available units")
+chunk = [0 <= count, count <= 65536, 0 <= available, available < 2**32,
+         1 <= units, units <= 2048]
+cutoff = If(count <= available / units, count, available / units)
+spent = cutoff * units
+prove("chunk affordability and u32 safety", chunk,
+      And(0 <= cutoff, cutoff <= count, 0 <= spent, spent <= available,
+          spent <= 2**27), "QF_NIA")
+prove("maximal affordable prefix", chunk,
+      Or(cutoff == count, (cutoff + 1) * units > available), "QF_NIA")
+n = Ints("n")[0]
+groups = n / 64 + If(n % 64 == 0, 0, 1)
+prove("dispatch coverage and tail", [0 <= n, n <= 65536],
+      And(groups <= 1024, n <= 64 * groups, 64 * groups < n + 64), "QF_LIA")
