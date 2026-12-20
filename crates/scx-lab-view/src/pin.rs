@@ -797,19 +797,26 @@ fn computed(
     })
 }
 
-/// Whether the solidcore side is computed here rather than by a server: natively with
-/// `SCX_LAB_PIN` ([`Source::Program`]). Only then is an edited script compared (row PF5766):
-/// the server compares its own copies of the published cases only, and is never handed an
-/// arbitrary script. (Row PF5889's in-process solidcore joins here when it lands.)
+/// Whether the solidcore side is computed where this viewer runs rather than by a server:
+/// natively with `SCX_LAB_PIN` ([`Source::Program`]) or the in-process pin ([`Source::Here`]),
+/// in the browser with the `pin` feature (the comparing worker, row PF5972). Only then is an
+/// edited script, a new one or a copy `NAME_2` (row PF5962) compared, as its own script: a
+/// server compares its own copies of the published cases only and is never handed an arbitrary
+/// script (row PF5766).
 #[must_use]
 pub fn local_only() -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        matches!(source(), Some(Source::Program(_)))
+        match source() {
+            Some(Source::Program(_)) => true,
+            #[cfg(feature = "pin")]
+            Some(Source::Here) => true,
+            _ => false,
+        }
     }
     #[cfg(target_arch = "wasm32")]
     {
-        false
+        cfg!(feature = "pin")
     }
 }
 

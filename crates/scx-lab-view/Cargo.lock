@@ -2319,6 +2319,7 @@ version = "0.1.0"
 dependencies = [
  "rhai",
  "scx-blend",
+ "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-check",
@@ -2335,6 +2336,7 @@ name = "scx-lab-pin"
 version = "0.1.0"
 dependencies = [
  "scx-brep",
+ "scx-check",
  "scx-import-sc",
  "scx-lab",
  "scx-num",
@@ -2342,6 +2344,7 @@ dependencies = [
  "solidcore",
  "solidcore-ops",
  "solidcore-record",
+ "solidcore-tess",
 ]
 
 [[package]]
@@ -2894,6 +2897,22 @@ version = "1.0.1"
 dependencies = [
  "cad-geom",
  "solidcore-kernel",
+]
+
+[[package]]
+name = "solidcore-tess"
+version = "0.1.0"
+dependencies = [
+ "cad-geom",
+ "cad-mesh",
+ "rayon",
+ "serde",
+ "solidcore",
+ "solidcore-convert",
+ "solidcore-par",
+ "solidcore-record",
+ "spade",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

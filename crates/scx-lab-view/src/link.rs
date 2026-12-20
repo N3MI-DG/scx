@@ -44,6 +44,48 @@ pub fn fragment(case: &str, point: &Point, mode: Mode, view: View) -> String {
     s
 }
 
+/// What a link's case name opens in the list of cases this viewer has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opens {
+    /// The link names no case: the viewer's first.
+    First,
+    /// The case at this place in the list.
+    Case(usize),
+    /// A case this viewer does not have, such as someone else's local copy: none is opened
+    /// (never the built-in case it was made from).
+    Missing(String),
+}
+
+/// What the case a link names opens in `list`.
+#[must_use]
+pub fn opens(list: &[crate::Offered], named: Option<&str>) -> Opens {
+    match named {
+        None | Some("") => Opens::First,
+        Some(n) => list
+            .iter()
+            .position(|(c, _)| **c == *n)
+            .map_or_else(|| Opens::Missing(n.to_string()), Opens::Case),
+    }
+}
+
+/// What the viewer says of a linked case it does not have. The name is the link's, so it is
+/// cut to the longest case name and shown only in the characters a case name has.
+#[must_use]
+pub fn missing_text(name: &str) -> String {
+    let shown: String = name
+        .chars()
+        .take(64)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect();
+    format!("{shown} is a local edit, not available here")
+}
+
 /// The display view the page's address names (PF5922).
 pub fn read_view() -> View {
     #[cfg(target_arch = "wasm32")]
@@ -91,7 +133,8 @@ pub fn write(case: &str, point: &Point, mode: Mode, view: View) {
 
 #[cfg(test)]
 mod tests {
-    use super::{fragment, parse};
+    use super::{Opens, fragment, missing_text, opens, parse};
+    use crate::Offered;
     use crate::display::{DisplayMode, View};
     use scx_lab::{Mode, Point, Value};
 
@@ -141,5 +184,49 @@ mod tests {
         assert_eq!(View::of_fragment(&f), v);
         let (_, point, _) = parse(&f);
         assert_eq!(point, [("fillet".into(), "0.5".into())]);
+    }
+
+    fn cases(names: &[&str]) -> Vec<Offered> {
+        names.iter().map(|n| ((*n).into(), "// s".into())).collect()
+    }
+
+    #[test]
+    fn a_link_names_the_case_shown_and_a_copys_name_reads_back() {
+        let f = fragment(
+            "sphere_box_fillet_2",
+            &Point::new(),
+            Mode::Prove,
+            View::default(),
+        );
+        assert_eq!(f, "#case=sphere_box_fillet_2&mode=prove");
+        let (case, point, mode) = parse(&f);
+        assert_eq!(case.as_deref(), Some("sphere_box_fillet_2"));
+        assert!(point.is_empty());
+        assert_eq!(mode.as_deref(), Some("prove"));
+        // a fragment with no case, or an empty one, names none
+        assert_eq!(parse("#mode=prove").0, None);
+        assert_eq!(parse("").0, None);
+    }
+
+    #[test]
+    fn a_link_opens_its_case_and_never_quietly_the_first() {
+        let l = cases(&["a", "a_2", "b"]);
+        assert_eq!(opens(&l, Some("a_2")), Opens::Case(1));
+        assert_eq!(opens(&l, None), Opens::First);
+        assert_eq!(opens(&l, Some("")), Opens::First);
+        // someone else's local copy: said so, not the case it was copied from
+        assert_eq!(opens(&l, Some("a_3")), Opens::Missing("a_3".into()));
+        assert_eq!(opens(&[], Some("a")), Opens::Missing("a".into()));
+    }
+
+    #[test]
+    fn the_message_for_a_missing_case_is_plain_and_the_name_is_made_safe() {
+        assert_eq!(
+            missing_text("sphere_2"),
+            "sphere_2 is a local edit, not available here"
+        );
+        let t = missing_text("a b/<script>");
+        assert!(t.starts_with("a?b??script?"), "{t}");
+        assert!(missing_text(&"x".repeat(500)).len() < 120);
     }
 }
