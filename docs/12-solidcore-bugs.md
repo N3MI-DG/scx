@@ -316,6 +316,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
 - [`open-arc-round-past-its-wall-status-1001`](#open-arc-round-past-its-wall-status-1001): a round on an open circular arc, bigger than the wall below it, is refused where the round run whole and cut by the arc's end faces is a valid solid.
+- [`lone-sector-thickened-toward-its-axis-refused`](#lone-sector-thickened-toward-its-axis-refused): a lone cylinder sector thickened toward its axis by nearly its radius is refused, though its sector solid is well defined.
 
 ## Wrong solids
 
@@ -5142,3 +5143,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: twisted, 7 faces both ways: the halves' faces on one shared net merge across their Join (row PF2489). Untwisted, the cut edge gives 8 faces (two exact cylinders are not merged: `made_merge` merges planes only), the opposite of the pin; open in row PF5929. The pin's merge of exact rounds is not "every bare vertex": it keeps a cylinder rim's chamfer cut at two bare vertices in three faces (scx-blend `split_invariance`), so its seam reading has to be ported first.
 - Row: PF5929 (the one-face rule, open for exact rounds). Evidence: scx-blend `tests/notch_wall_rim.rs` `a_twisted_edge_cut_in_two_rounds_as_one_face`; pin probe `split_edges_at` then `blend`.
 - Seen: pin 6b3886e7c2.
+
+### `lone-sector-thickened-toward-its-axis-refused`
+
+**A lone cylinder sector thickened toward its axis to within about 2e-5 of it is refused, where its sector solid is well defined and representable.**
+- Input: the cylinder sector of radius 2 about z, angle `pi / 4` (or `pi / 2`), 8 long (`extrude_sheet` of the arc), thickened by `-t` (toward the axis), `t` = 1.999985 (and 1.999989, 1.999993).
+- Truth: the sector of the ring between radii `2 - t` and 2, `4 theta (4 - (2 - t)^2)`: 12.566370614 at `pi / 4` by 1.999985 (its inner rim's ends 1.15e-5 apart, wider than the zone).
+- solidcore (pin 64e7045992, every upstream fix on, kernel-solidcore `thicken` probe): the truth by 1, 1.9 and 1.9999 (inner radius 1e-4); refused by 1.99998 (inner radius 2e-5, twice the zone) and at all three above ("a classification found 0 nearest points on the face's surface", or a relate failure between the inner edges); thickened by `+t` (away) it builds the outer sector.
+- scx (PF5878): by 1.999985 the truth, 6 faces, Full clean; by 1.999989 and 1.999993 (the inner rim's ends within the zone, 8.42e-6 and 9.90e-6 apart) refused by name (`Collapses`): the inner face shrinks away with no neighbour to mate across, and the meridian route takes only a sheet turning a whole turn.
+- Row: none for the pin (scx right where it builds). Evidence: scx-offset `tests/thicken_past_bend.rs` `a_cylinder_sector_thickened_to_nearly_its_axis_keeps_its_angle`.
+- Seen: pin 64e7045992.

@@ -218,11 +218,14 @@ enum Moved {
 ///   the sheet;
 /// - [`OffsetError::Faces`] for a face whose offset collapses (a cylinder, sphere or tube
 ///   thickened past its radius, a cone past its apex), unless the sheet is one of
-///   revolution whose thickened meridian is one region off the axis (built from that) or the
+///   revolution turning a whole turn whose thickened meridian is one region off the axis
+///   (built from that), or the
 ///   face is a strip between two neighbours with open ends, mated across (module docs, row
 ///   `PF5727`), and
 ///   for a NURBS face whose offset is proved to fold on the face ([`Part::Fold`](crate::Part::Fold),
-///   the pin's fold test, row `PF2686`);
+///   the pin's fold test, row `PF2686`),
+///   and for a shrunk sphere or tube, or a cylinder's closed rim not proved within the zone,
+///   where a rim of the face would be no edge (row `PF5878`);
 /// - [`OffsetError::Unsupported`]: [`SheetWhy`] for a sheet not built, [`Join::Round`],
 ///   [`OffsetUnsupported::TopologyChanges`] where the thickened faces cross, an edge of the
 ///   offset turns back, or a spline sheet is not proved clear of itself (it folds, it meets
@@ -553,24 +556,26 @@ fn thickened(
     // Under Defer and Sample each layer's face fits are the pin's sampled fit, owed (row
     // PF4504); under Prove they are certified.
     let proofs = cx.settings.proofs;
-    let mut layer = |d: f64, budget: &mut Budget| match read
+    let mut layer = |d: f64, budget: &mut Budget, nested: &mut u64| match read
         .layer(sheet_body, d, proofs, budget, stop)
     {
         Ok(l) => Ok(Moved::Layer(l)),
-        Err(e @ OffsetError::Faces(_)) => crate::thick_section::revolved(sheet_body, [lo, hi], cx)
-            .map(|done| Moved::Whole(Box::new(done)))
-            .ok_or(e),
+        Err(e @ OffsetError::Faces(_)) => {
+            crate::thick_section::revolved(sheet_body, [lo, hi], budget, nested, cx)?
+                .map(|done| Moved::Whole(Box::new(done)))
+                .ok_or(e)
+        }
         Err(e) => Err(e),
     };
     let mut kept_layer = if kept == 0.0 {
         Layer::own(sheet_body)
     } else {
-        match layer(kept, budget)? {
+        match layer(kept, budget, nested)? {
             Moved::Layer(l) => l,
             Moved::Whole(done) => return Ok(*done),
         }
     };
-    let mut new_layer = match layer(new, budget)? {
+    let mut new_layer = match layer(new, budget, nested)? {
         Moved::Layer(l) => l,
         Moved::Whole(done) => return Ok(*done),
     };
@@ -985,46 +990,95 @@ fn refit_of(made: &Surface, aim: f64) -> Option<LayerFit> {
     }
 }
 
-/// Whether `face`, on a cylinder, holds nothing on its offset `made` once shrunk: the offset's
-/// radius below `aim / 10` (the pin's `offset_collapses` with `approx_tol_3d / 10`), or one of
-/// its rims no longer representable as an edge. Each edge use's actual trim (its pcurve on the
-/// face over its interval, moved by the offset's [`UvMap`] onto it, sampled at 16 even spans)
-/// is read for every reach a finished edge is held to at the `zone`: its length
-/// (`scx_brep::edge_too_short`), its extent (the widest two samples apart: an edge within the
-/// zone of one point is degenerate) and, for an edge with two vertices, its ends' separation
-/// (vertices within the zone coincide). Any one at or under the zone shrinks the face away:
-/// kept, it would be a solid with degenerate edges and coincident vertices (row `PF5878`: a
-/// quarter rim's ends are `sqrt 2 r` apart, under the zone before its length is). The extent
-/// and length are read whatever the sweep, so a closed rim is held to them alone. A cylinder
-/// that grows, or any other surface, is never shrunk away here.
+/// What becomes of a face whose offset shrinks ([`shrunk_away`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shrunk {
+    /// Every rim of the face stays an edge: the face is kept.
+    Kept,
+    /// A face that holds nothing once shrunk (below `aim / 10`, or a cylinder whose rim is no
+    /// edge): the face collapses and its neighbours are mated across it, or the sheet is
+    /// read in its meridian.
+    Away,
+    /// A rim of the face would be no edge (its ends, or the whole of a closed rim, within the
+    /// zone), or a closed rim is read within the zone by its samples but not proved so: the
+    /// face is neither kept nor deleted, and its offset is the refusal (row `PF5878`).
+    Unbuilt,
+}
+
+/// What becomes of `face` on its offset `made` once shrunk: a cylinder whose radius falls,
+/// a sphere whose radius falls or a torus whose tube does. Below `aim / 10` it holds nothing
+/// (the pin's `offset_collapses` with `approx_tol_3d / 10`). Else each edge use's
+/// actual trim (its pcurve on the face over its interval, moved by the offset's [`UvMap`]
+/// onto it) is read against the `zone` a finished edge is held to:
+///
+/// - an open use (two vertices): its ends' separation, exact (vertices within the zone
+///   coincide). The sampled chord sum and widest pair (16 even spans) are no smaller, so the
+///   ends decide alone (row `PF5878`: a quarter rim's ends are `sqrt 2 r` apart, under the
+///   zone before its length is);
+/// - a closed use (a pole, a point by design, is no rim): its sampled chord sum and widest pair, which only bound the trim from
+///   below. Where one is within the zone, a cylinder's rim is shown wholly within it by the
+///   analytic span of its trim (every point on the radius, its heights within the
+///   pcurve's [`scx_curve::Curve2::extent_over`] moved onto the offset): then the face is
+///   away, else unbuilt.
+///
+/// Any open use within the zone sends a cylinder away (it is mated across). A sphere or torus
+/// whose rim fails the zone is unbuilt, never deleted: mating across a shrunk sphere or tube
+/// is not built (`Read::mated` reads cylinders' strips). Any of the three below `aim / 10`
+/// holds nothing (each kind's `offset_collapses` in the pin): away, as a whole collapse (a
+/// hemisphere thickened to its centre is read in its meridian). A surface that grows, or any
+/// other, is kept here.
 fn shrunk_away(
     face: scx_brep::Face<'_>,
     made: &crate::surface::SurfaceOffset,
     (aim, zone): (f64, f64),
-) -> bool {
+) -> Shrunk {
     const SPANS: u32 = 16;
-    let (Surface::Cylinder(was), Surface::Cylinder(now)) = (face.surface(), &made.surface) else {
-        return false;
+    // the offset's least size (a cylinder's or sphere's radius, a torus's tube), whether it is
+    // a cylinder (deleted where it holds nothing)
+    let (now, cylinder) = match (face.surface(), &made.surface) {
+        (Surface::Cylinder(was), Surface::Cylinder(now)) if now.radius() < was.radius() => {
+            (now.radius().mm(), true)
+        }
+        (Surface::Sphere(was), Surface::Sphere(now)) if now.radius() < was.radius() => {
+            (now.radius().mm(), false)
+        }
+        (Surface::Torus(was), Surface::Torus(now)) if now.minor() < was.minor() => {
+            (now.minor().mm(), false)
+        }
+        _ => return Shrunk::Kept,
     };
-    let r = now.radius().mm();
-    if r >= was.radius().mm() {
-        return false;
+    if now < aim / 10.0 {
+        return Shrunk::Away;
     }
-    if r < aim / 10.0 {
-        return true;
-    }
+    let failed = if cylinder {
+        Shrunk::Away
+    } else {
+        Shrunk::Unbuilt
+    };
     for u in face.uses() {
         let edge = u.edge();
+        // a pole (a sphere's) is a point by design, no rim
+        if matches!(edge.shape(), EdgeShape::Collapsed) {
+            continue;
+        }
         let open = u.start().id() != u.end().id();
         for eu in edge.uses().filter(|eu| eu.face().id() == face.id()) {
             let UseGeom::Pcurve { curve, interval } = eu.geom() else {
                 continue;
             };
+            let at = |t: f64| made.surface.point(made.map.apply(curve.point(t)));
+            if open {
+                let ends = (at(interval.max()) - at(interval.min())).length();
+                if ends.is_nan() {
+                    return Shrunk::Unbuilt;
+                }
+                if ends <= zone {
+                    return failed;
+                }
+                continue;
+            }
             let q: Vec<Point3> = (0..=SPANS)
-                .map(|k| {
-                    let t = interval.min() + interval.length() * f64::from(k) / f64::from(SPANS);
-                    made.surface.point(made.map.apply(curve.point(t)))
-                })
+                .map(|k| at(interval.min() + interval.length() * f64::from(k) / f64::from(SPANS)))
                 .collect();
             let length: f64 = q
                 .iter()
@@ -1035,19 +1089,47 @@ fn shrunk_away(
                 .iter()
                 .flat_map(|a| q.iter().map(move |b| (*b - *a).length()))
                 .fold(0.0_f64, f64::max);
-            let ends = match (q.first(), q.last()) {
-                (Some(a), Some(b)) if open => (*b - *a).length(),
-                _ => f64::INFINITY,
-            };
-            if [length, extent, ends]
-                .iter()
-                .any(|x| x.is_nan() || *x <= zone)
-            {
-                return true;
+            if length.is_nan() || extent.is_nan() {
+                return Shrunk::Unbuilt;
             }
+            if length.min(extent) > zone {
+                continue;
+            }
+            // Within the zone by samples only: a cylinder's whole trim is within its diameter
+            // across and its heights' span along, so it is within the zone where that span is
+            // within the height `room` the diameter leaves (its box read to a quarter of it).
+            let room = zone * zone - 4.0 * now * now;
+            let within = cylinder
+                && room > 0.0
+                && height_span(curve, *interval, made.map, room.sqrt() / 4.0)
+                    .is_some_and(|h| h <= room.sqrt());
+            return if within {
+                Shrunk::Away
+            } else {
+                Shrunk::Unbuilt
+            };
         }
     }
-    false
+    Shrunk::Kept
+}
+
+/// The span of heights (`v`, in length on a cylinder) the pcurve `curve` reaches over
+/// `interval` once moved by `map`: its uv box ([`scx_curve::Curve2::extent_over`], each side
+/// within `tol` of the extreme, widened by `tol`) mapped corner by corner. `None` where the
+/// box is not had.
+fn height_span(curve: &scx_curve::Curve2, interval: Extent1d, map: UvMap, tol: f64) -> Option<f64> {
+    let b = curve.extent_over(interval.min(), interval.max(), tol)?;
+    let (lo, hi) = (b.min(), b.max());
+    let vs = [
+        (lo.x - tol, lo.y - tol),
+        (lo.x - tol, hi.y + tol),
+        (hi.x + tol, lo.y - tol),
+        (hi.x + tol, hi.y + tol),
+    ]
+    .map(|(u, v)| map.apply(scx_num::vector2d::Point2::new(u, v)).y);
+    let span = vs.iter().fold(f64::NEG_INFINITY, |m, &v| m.max(v))
+        - vs.iter().fold(f64::INFINITY, |m, &v| m.min(v));
+    span.is_finite().then_some(span)
 }
 
 /// The fit `made` defers where it is taken as it is (its surface the face): a deferred net
@@ -1985,16 +2067,32 @@ impl Read {
                 // `PF5878`): the face collapses and its neighbours are mated across it; where
                 // its edges stay, the face is kept. Decided before the layer is built, from
                 // the face's own edges moved onto its offset.
-                Ok(made) if shrunk_away(face, &made, (aim, zone)) => {
-                    let cause = OffsetSurfaceError::Collapses {
-                        part: Part::Radius,
-                        radius: 0.0,
-                        at: along,
-                    };
-                    collapsed.push((f, cause));
-                    continue;
-                }
-                Ok(made) => made,
+                Ok(made) => match shrunk_away(face, &made, (aim, zone)) {
+                    Shrunk::Kept => made,
+                    Shrunk::Away => {
+                        let part = match face.surface() {
+                            Surface::Torus(_) => Part::Tube,
+                            _ => Part::Radius,
+                        };
+                        let cause = OffsetSurfaceError::Collapses {
+                            part,
+                            radius: 0.0,
+                            at: along,
+                        };
+                        collapsed.push((f, cause));
+                        continue;
+                    }
+                    // A rim that is no edge on a face that cannot be deleted (a shrunk sphere
+                    // or tube), or a closed rim not proved within the zone: the offset's
+                    // topology changes (an edge's ends meet), refused before anything is
+                    // built. Not a collapse: the face keeps its size, so the meridian route
+                    // (which reads only a collapse) does not take it (row `PF5878`).
+                    Shrunk::Unbuilt => {
+                        return Err(OffsetError::Unsupported(
+                            OffsetUnsupported::TopologyChanges { faces: vec![f] },
+                        ));
+                    }
+                },
                 // A face whose offset collapses whole (a bend thickened toward its axis by its
                 // radius or more) has no offset face: its neighbours are mated across it
                 // (`Read::mated`, row `PF5727`), as the pin's executive puts it in
