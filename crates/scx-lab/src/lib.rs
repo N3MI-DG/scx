@@ -17,6 +17,7 @@
 //! the pin files are read by the page, not the library).
 
 pub mod case;
+pub mod edges;
 pub mod gap;
 pub mod json;
 pub mod pin;
