@@ -15,6 +15,19 @@
 //! scx-lab points check CASE.rhai FILE.points       every test point of a case on scx, judged (PF5896)
 //! scx-lab points adopt CASE.rhai FILE.points       rewrite the points of known failures that now
 //!                                                  match the pin, so the fix is recorded
+//! scx-lab notes snapshot DIR --release N --sha SHA --date D [--results RDIR] [--rows FILE]
+//!                                                  [--rows-checked D]
+//!                                                  a publish's snapshot of the cases DIR publishes
+//!                                                  (published.txt, NAME.rhai, NAME.points), one
+//!                                                  JSON line; RDIR/CASE/POINT.json the points'
+//!                                                  `scx-lab-pin run` lines; FILE the tracked rows,
+//!                                                  `PFnnnn<TAB>status<TAB>title`
+//! scx-lab notes points SNAPSHOT                    the test points to run, `CASE<TAB>POINT<TAB>MODE<TAB>k=v ...`
+//! scx-lab notes rows SNAPSHOT                      the rows the test points name, one a line
+//! scx-lab notes entry NEW [--old OLD] [--log LOG]  a release's notes (HTML section) against the
+//!                                                  release before; LOG `git log --no-merges
+//!                                                  --name-only --format='commit %h%x09%s'`
+//! scx-lab notes page DIR                           the release-notes page from DIR/rN.html
 //! ```
 //!
 //! `M` is prove, sample or both (both). No clock: a report gives the work charged, the
@@ -183,6 +196,97 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
     }
 }
 
+/// `notes snapshot|points|rows|entry|page ...` (the release notes, [`scx_lab::notes`]).
+fn notes_cmd(rest: &[String]) -> Result<(), String> {
+    use scx_lab::notes::{Snapshot, entry, page, parse_log};
+    let usage = "usage: scx-lab notes snapshot DIR --release N --sha SHA --date D [--results RDIR] [--rows FILE] [--rows-checked D] | points SNAPSHOT | rows SNAPSHOT | entry NEW [--old OLD] [--log LOG] | page DIR";
+    let read = |f: &str| std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"));
+    let snap = |f: &str| read(f).and_then(|t| Snapshot::parse(&t).map_err(|e| format!("{f}: {e}")));
+    let (sub, rest) = rest.split_first().ok_or(usage)?;
+    let (target, flags) = rest.split_first().ok_or(usage)?;
+    let mut opts = std::collections::BTreeMap::new();
+    let mut it = flags.iter();
+    while let Some(k) = it.next() {
+        let v = it.next().ok_or_else(|| format!("{k}: a value"))?;
+        opts.insert(k.as_str(), v.as_str());
+    }
+    let known: &[&str] = match sub.as_str() {
+        "snapshot" => &[
+            "--release",
+            "--sha",
+            "--date",
+            "--results",
+            "--rows",
+            "--rows-checked",
+        ],
+        "entry" => &["--old", "--log"],
+        _ => &[],
+    };
+    if let Some(k) = opts.keys().find(|k| !known.contains(k)) {
+        return Err(format!("{sub}: unknown option {k}; {usage}"));
+    }
+    match sub.as_str() {
+        "snapshot" => {
+            let need = |k: &str| opts.get(k).copied().ok_or_else(|| format!("snapshot: {k}"));
+            let mut s = Snapshot {
+                release: need("--release")?
+                    .parse()
+                    .map_err(|_| "--release: a number")?,
+                sha: need("--sha")?.to_string(),
+                date: need("--date")?.to_string(),
+                cases: Snapshot::read_cases(Path::new(target))?,
+                rows_checked: opts.get("--rows-checked").map(|d| (*d).to_string()),
+                ..Snapshot::default()
+            };
+            if let Some(d) = opts.get("--results") {
+                s.attach_results(Path::new(d));
+            }
+            if let Some(f) = opts.get("--rows") {
+                s.read_rows(&read(f)?);
+            }
+            println!("{}", s.json().line());
+        }
+        "points" => {
+            for l in snap(target)?.point_lines() {
+                println!("{l}");
+            }
+        }
+        "rows" => {
+            for r in snap(target)?.point_rows() {
+                println!("{r}");
+            }
+        }
+        "entry" => {
+            let new = snap(target)?;
+            let old = opts.get("--old").map(|f| snap(f)).transpose()?;
+            let log = opts
+                .get("--log")
+                .map(|f| read(f))
+                .transpose()?
+                .unwrap_or_default();
+            print!("{}", entry(old.as_ref(), &new, &parse_log(&log)).html());
+        }
+        "page" => {
+            let mut entries = Vec::new();
+            let dir = std::fs::read_dir(target).map_err(|e| format!("{target}: {e}"))?;
+            for f in dir.flatten() {
+                let name = f.file_name().to_string_lossy().into_owned();
+                let Some(n) = name
+                    .strip_prefix('r')
+                    .and_then(|n| n.strip_suffix(".html"))
+                    .and_then(|n| n.parse::<u64>().ok())
+                else {
+                    continue;
+                };
+                entries.push((n, read(&f.path().to_string_lossy())?));
+            }
+            print!("{}", page(&entries));
+        }
+        _ => return Err(usage.to_string()),
+    }
+    Ok(())
+}
+
 fn main_() -> Result<bool, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = "usage: scx-lab params|run|sweep|gate|record CASE.rhai [k=v ...] [options] | compare FILE.pin | compare-all [DIR]";
@@ -207,6 +311,7 @@ fn main_() -> Result<bool, String> {
             return Ok(all);
         }
         "points" => return points_cmd(rest),
+        "notes" => return notes_cmd(rest).map(|()| true),
         _ => {}
     }
     let (file, rest) = rest.split_first().ok_or(usage)?;

@@ -216,6 +216,16 @@ pub const START_MODE: Mode = Mode::Sample;
 /// or "dev" for a build that was not given one.
 pub const RELEASE: &str = release_or_dev(option_env!("SCX_LAB_RELEASE"));
 
+/// The release notes' page, written into the published site by each publish
+/// (coord/lab-view-serve.sh, from `scx-lab notes`).
+pub const NOTES_PAGE: &str = "release-notes.html";
+
+/// The release notes' page on the lab server `root`.
+#[must_use]
+pub fn notes_url_on(root: &str) -> String {
+    format!("{}/{NOTES_PAGE}", root.trim_end_matches('/'))
+}
+
 /// `env` when the build named a release, else "dev".
 pub const fn release_or_dev(env: Option<&'static str>) -> &'static str {
     match env {
@@ -1189,10 +1199,32 @@ impl App {
         ui.separator();
     }
 
+    /// The release notes' page (lab-notes-1): beside the page in the browser; natively, on the
+    /// server connected to (none when not connected).
+    fn notes_url(&self) -> Option<String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            Some(NOTES_PAGE.to_string())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.remote
+                .connected
+                .as_ref()
+                .map(|root| notes_url_on(root))
+        }
+    }
+
     fn left(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("scx case lab");
             ui.label(RichText::new(RELEASE).weak().monospace());
+            if let Some(url) = self.notes_url() {
+                ui.add(
+                    egui::Hyperlink::from_label_and_url("what's new", url).open_in_new_tab(true),
+                )
+                .on_hover_text("the release notes: what changed from one publish to the next");
+            }
         });
         #[cfg(not(target_arch = "wasm32"))]
         self.server_box(ui);
@@ -2718,6 +2750,19 @@ fn statuses(ui: &mut egui::Ui, l: Option<&Result<Vec<crate::report::Status>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The release notes' link, natively: the page on the server connected to.
+    #[test]
+    fn the_release_notes_sit_beside_the_page_on_the_server() {
+        assert_eq!(
+            notes_url_on("https://lab.example:8444/"),
+            "https://lab.example:8444/release-notes.html"
+        );
+        assert_eq!(
+            notes_url_on("https://lab.example"),
+            "https://lab.example/release-notes.html"
+        );
+    }
 
     /// The viewer opens in Sample mode unless the address names a mode (Brett 12-19).
     /// The release label holds the build's `SCX_LAB_RELEASE`, or "dev" when unset.
