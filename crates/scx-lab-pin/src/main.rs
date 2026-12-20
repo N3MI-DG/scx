@@ -42,9 +42,7 @@ use scx_lab::json::Json;
 use scx_lab::run::Scope;
 use scx_lab::{Mode, Point, sweep};
 use scx_lab_pin::view::Asks;
-use scx_lab_pin::{
-    SideBySide, Standing, check_name, check_named, compare_point, compare_point_asked, points,
-};
+use scx_lab_pin::{SideBySide, Standing, check_name, check_named, compare_point_asked, points};
 
 struct Options {
     mode: Mode,
