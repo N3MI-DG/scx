@@ -149,6 +149,7 @@ mod sheet_operands;
 mod shifted_corner;
 mod sliver;
 mod slot_skew;
+mod slot_tangent_to_bores;
 mod small_parts;
 mod sphere_box_meshes;
 mod sphere_run_on;
