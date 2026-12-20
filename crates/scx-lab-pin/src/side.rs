@@ -687,6 +687,8 @@ fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
     let Some(Some(Ok(body))) = case.shown().and_then(|s| built.get(s)) else {
         return out;
     };
+    // read first: the check and the measures may prove what the build left unproved
+    out.unchecked = body.unchecked_faces().unwrap_or_default();
     let at = clock();
     let mut report = String::new();
     match body.check(CheckLevel::All) {
@@ -711,7 +713,6 @@ fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
     );
     out.counts = body.counts().ok();
     out.tolerance = body.tolerance().ok();
-    out.unchecked = body.unchecked_faces().unwrap_or_default();
     out.timing.measure = clock() - at;
     let at = clock();
     match body.to_record() {
