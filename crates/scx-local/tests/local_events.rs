@@ -253,7 +253,9 @@ fn the_two_lids_share_the_walls_of_the_holes() {
     let by = lift(-20.0);
     let one = events(&b, &[top], by);
     assert!(one.unclassified.is_empty(), "{one:?}");
-    assert_vanish_at(&one, &vertical_edges(&b), 0.75);
+    let verticals = vertical_edges(&b);
+    assert_eq!(one.events.len(), verticals.len() + walls.len());
+    assert_vanish_at(&one, &verticals, 0.75);
     assert_eq!(closing_to_edges(&one), walls);
     let both = events(&b, &[top, bottom], by);
     assert_eq!(both, events(&b, &[bottom, top], by));
