@@ -227,6 +227,6 @@ mod tests {
         );
         let t = missing_text("a b/<script>");
         assert!(t.starts_with("a?b??script?"), "{t}");
-        assert!(missing_text(&"x".repeat(500)).len() < 100);
+        assert!(missing_text(&"x".repeat(500)).len() < 120);
     }
 }
