@@ -620,31 +620,147 @@ pub fn seconds(t: f64) -> String {
     }
 }
 
-/// The details panel's timings, each kernel's in-process (PF5889): scx's own stages, then the
-/// comparison as a whole where it ran here ([`Side::took`]), then the comparison's stages as
-/// its JSON gives them ([`Side::timing`], row PF5877's keys: `pin_build_s` reads "pin build").
+/// Which kernel a timing column holds (PF5889): the viewer's own scx, and the comparison's
+/// two kernels, which run together in one scx-lab-pin (this viewer's process natively, its
+/// worker in the browser, or a separate program or server where the viewer has no pin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kernel {
+    /// scx in this viewer: the shown body's build, mesh and checks.
+    Viewer,
+    /// scx inside the comparison (scx-lab-pin).
+    ScxCompared,
+    /// The pin (solidcore) inside the comparison (scx-lab-pin).
+    Pin,
+}
+
+/// The timings table (Brett 12-20): a row per stage, a column per kernel, so the kernels'
+/// times for one stage read across; what is not one kernel's stage (the comparison's round
+/// trip, its own work) in `other`, below it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TimingTable {
+    /// The columns with at least one time, in order, each with its heading.
+    pub columns: Vec<(Kernel, String)>,
+    /// Each stage some kernel timed: its name and one cell per column, `None` where that
+    /// kernel has no time for it (drawn as a dash).
+    pub rows: Vec<(String, Vec<Option<f64>>)>,
+    /// Times that belong to no kernel's stage: the comparison's whole round trip, the pin's
+    /// record read into scx, the bodies' comparison, and any stage this viewer does not know.
+    pub other: Vec<(String, f64)>,
+}
+
+/// The heading of `k`'s column: where it ran, so that times from the browser's wasm and from
+/// a native process are not read as like for like. `wasm`: this viewer runs in the browser;
+/// `here`: the comparison ran in this viewer (its worker in the browser, its process
+/// natively), not in a separate program or on a server (always native there).
 #[must_use]
-pub fn timing_rows(scx: &ScxTimes, side: Option<&Side>) -> Vec<(String, String)> {
-    let mut rows = Vec::new();
-    for (what, t) in [
-        ("scx build and mesh", scx.build),
-        ("scx Feature check", scx.feature_check),
-        ("scx Full check", scx.full_check),
+pub fn column_heading(k: Kernel, wasm: bool, here: bool) -> String {
+    let at = match (here, wasm) {
+        (true, true) => "browser, wasm",
+        (true, false) => "native, here",
+        (false, _) => "native, separate process",
+    };
+    match k {
+        Kernel::Viewer if wasm => "scx (browser, wasm)".to_string(),
+        Kernel::Viewer => "scx (viewer, native)".to_string(),
+        Kernel::ScxCompared => format!("scx (comparison, {at})"),
+        Kernel::Pin => format!("pin (comparison, {at})"),
+    }
+}
+
+/// The details panel's timings (PF5889, laid out per kernel 12-20): scx's own stages in this
+/// viewer ([`ScxTimes`]) and the comparison's stages as its JSON gives them ([`Side::timing`],
+/// row PF5877's keys), each in its kernel's column. scx's check inside the comparison goes on
+/// the row of the scope it ran at ([`Side::check`]); the pin's check (its `CheckLevel::All`)
+/// on the Full rows: its own body's and the pin's body's (the same body, so the same time),
+/// where scx's Full check of the pin's body (asked: `scx_check_of_pin_s`) stands beside it.
+/// `wasm`: this viewer runs in the browser (its column says so).
+#[must_use]
+pub fn timing_table(scx: &ScxTimes, side: Option<&Side>, wasm: bool) -> TimingTable {
+    const BUILD: &str = "build (nodes)";
+    const BUILD_MESH: &str = "build and display mesh";
+    const MEASURE: &str = "measure (volume, area, counts)";
+    const MESH: &str = "display mesh";
+    const FEATURE: &str = "Feature check";
+    const FULL: &str = "Full check, own body";
+    const FULL_PIN: &str = "Full check, pin's body";
+    const ORDER: [&str; 7] = [BUILD, BUILD_MESH, MEASURE, MESH, FEATURE, FULL, FULL_PIN];
+    const KERNELS: [Kernel; 3] = [Kernel::Viewer, Kernel::ScxCompared, Kernel::Pin];
+    let mut cells: Vec<(&str, Kernel, f64)> = Vec::new();
+    let mut other = Vec::new();
+    for (stage, t) in [
+        (BUILD_MESH, scx.build),
+        (FEATURE, scx.feature_check),
+        (FULL, scx.full_check),
     ] {
         if let Some(t) = t {
-            rows.push((what.to_string(), seconds(t)));
+            cells.push((stage, Kernel::Viewer, t));
         }
     }
     if let Some(s) = side {
         if let Some(t) = s.took {
-            rows.push(("comparison, whole (here)".to_string(), seconds(t)));
+            other.push(("comparison, whole (here)".to_string(), t));
         }
         for (k, t) in &s.timing {
-            let what = k.strip_suffix("_s").unwrap_or(k).replace('_', " ");
-            rows.push((format!("comparison: {what}"), seconds(*t)));
+            let t = *t;
+            // the stages run only when asked (scx's check of the pin's body, the pin's mesh)
+            // read 0 when not: no time, not a zero one
+            if t == 0.0 && matches!(k.as_str(), "scx_check_of_pin_s" | "pin_mesh_s") {
+                continue;
+            }
+            match k.as_str() {
+                "scx_build_s" => cells.push((BUILD, Kernel::ScxCompared, t)),
+                "scx_measure_s" => cells.push((MEASURE, Kernel::ScxCompared, t)),
+                "scx_check_s" => match s.check.as_deref() {
+                    Some("feature") => cells.push((FEATURE, Kernel::ScxCompared, t)),
+                    Some("full") => cells.push((FULL, Kernel::ScxCompared, t)),
+                    _ => other.push(("scx check (scope unknown)".to_string(), t)),
+                },
+                "scx_check_of_pin_s" => cells.push((FULL_PIN, Kernel::ScxCompared, t)),
+                "pin_build_s" => cells.push((BUILD, Kernel::Pin, t)),
+                "pin_measure_s" => cells.push((MEASURE, Kernel::Pin, t)),
+                "pin_mesh_s" => cells.push((MESH, Kernel::Pin, t)),
+                "pin_check_s" => {
+                    cells.push((FULL, Kernel::Pin, t));
+                    cells.push((FULL_PIN, Kernel::Pin, t));
+                }
+                "pin_record_s" => other.push(("pin's record read into scx".to_string(), t)),
+                "compare_s" => other.push(("bodies compared".to_string(), t)),
+                _ => {
+                    let what = k.strip_suffix("_s").unwrap_or(k).replace('_', " ");
+                    other.push((format!("comparison: {what}"), t));
+                }
+            }
         }
     }
-    rows
+    let here = side.is_some_and(|s| s.took.is_some());
+    let kernels: Vec<Kernel> = KERNELS
+        .into_iter()
+        .filter(|k| cells.iter().any(|c| c.1 == *k))
+        .collect();
+    let rows = ORDER
+        .into_iter()
+        .filter(|stage| cells.iter().any(|c| c.0 == *stage))
+        .map(|stage| {
+            let row = kernels
+                .iter()
+                .map(|k| {
+                    cells
+                        .iter()
+                        .find(|c| c.0 == stage && c.1 == *k)
+                        .map(|c| c.2)
+                })
+                .collect();
+            (stage.to_string(), row)
+        })
+        .collect();
+    TimingTable {
+        columns: kernels
+            .into_iter()
+            .map(|k| (k, column_heading(k, wasm, here)))
+            .collect(),
+        rows,
+        other,
+    }
 }
 
 /// The arguments `scx-lab-pin run CASE k=v.. --mode M --check feature --bodies` takes after the
@@ -1315,6 +1431,184 @@ mod tests {
             Some("the lab server: 409 superseded by a newer request")
         );
         assert!(http_answer("\n000").is_err_and(|e| e.contains("did not answer")));
+    }
+
+    /// The comparison's side with `check` its scope and `timing` its stages; `took` set where
+    /// it ran in this viewer.
+    fn a_timed_side(check: &str, timing: &[(&str, f64)], took: Option<f64>) -> Side {
+        let line = format!(
+            r#"{{"pin":{{"outcome":"valid","rank":4}},"scx":{{"outcome":"clean","rank":4}},"valid":{{"check":{check},"pin":true,"scx":true}},"pin_vs_scx":"agree","diff":null}}"#
+        );
+        let mut s = side_of(&line).expect("reads");
+        s.timing = timing.iter().map(|(k, t)| ((*k).to_string(), *t)).collect();
+        s.took = took;
+        s
+    }
+
+    fn headings(t: &TimingTable) -> Vec<&str> {
+        t.columns.iter().map(|(_, h)| h.as_str()).collect()
+    }
+
+    fn row<'a>(t: &'a TimingTable, stage: &str) -> &'a [Option<f64>] {
+        &t.rows
+            .iter()
+            .find(|(s, _)| s == stage)
+            .unwrap_or_else(|| panic!("a row {stage}"))
+            .1
+    }
+
+    /// Brett 12-20: both kernels' stages read across one row each, a column per kernel; the
+    /// pin's check sits on both Full rows (its own body is the pin's body), scx's check in the
+    /// comparison on its scope's row, and what is no kernel's stage below.
+    #[test]
+    fn the_timings_table_has_a_column_per_kernel_and_a_row_per_stage() {
+        let scx = ScxTimes {
+            build: Some(0.5),
+            feature_check: Some(0.25),
+            full_check: Some(2.0),
+        };
+        let side = a_timed_side(
+            r#""feature""#,
+            &[
+                ("scx_build_s", 0.1),
+                ("scx_measure_s", 0.01),
+                ("scx_check_s", 0.02),
+                ("pin_build_s", 0.2),
+                ("pin_check_s", 0.3),
+                ("pin_measure_s", 0.03),
+                ("pin_record_s", 0.04),
+                ("compare_s", 0.05),
+                ("pin_mesh_s", 0.06),
+                ("scx_check_of_pin_s", 0.7),
+            ],
+            Some(1.5),
+        );
+        let t = timing_table(&scx, Some(&side), true);
+        assert_eq!(
+            headings(&t),
+            [
+                "scx (browser, wasm)",
+                "scx (comparison, browser, wasm)",
+                "pin (comparison, browser, wasm)"
+            ]
+        );
+        let stages: Vec<&str> = t.rows.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(
+            stages,
+            [
+                "build (nodes)",
+                "build and display mesh",
+                "measure (volume, area, counts)",
+                "display mesh",
+                "Feature check",
+                "Full check, own body",
+                "Full check, pin's body"
+            ]
+        );
+        assert_eq!(row(&t, "build (nodes)"), [None, Some(0.1), Some(0.2)]);
+        assert_eq!(row(&t, "build and display mesh"), [Some(0.5), None, None]);
+        assert_eq!(
+            row(&t, "measure (volume, area, counts)"),
+            [None, Some(0.01), Some(0.03)]
+        );
+        assert_eq!(row(&t, "display mesh"), [None, None, Some(0.06)]);
+        assert_eq!(row(&t, "Feature check"), [Some(0.25), Some(0.02), None]);
+        assert_eq!(
+            row(&t, "Full check, own body"),
+            [Some(2.0), None, Some(0.3)]
+        );
+        assert_eq!(
+            row(&t, "Full check, pin's body"),
+            [None, Some(0.7), Some(0.3)]
+        );
+        assert_eq!(
+            t.other,
+            [
+                ("comparison, whole (here)".to_string(), 1.5),
+                ("pin's record read into scx".to_string(), 0.04),
+                ("bodies compared".to_string(), 0.05),
+            ]
+        );
+    }
+
+    /// One side alone: the comparison off shows only the viewer's column; a comparison with
+    /// none of the viewer's times yet shows only its two, and one run apart (a program or a
+    /// server, no `took`) says it ran natively there.
+    #[test]
+    fn the_timings_table_shows_only_the_kernels_that_ran() {
+        let scx = ScxTimes {
+            build: Some(0.5),
+            ..ScxTimes::default()
+        };
+        let t = timing_table(&scx, None, false);
+        assert_eq!(headings(&t), ["scx (viewer, native)"]);
+        assert_eq!(
+            t.rows,
+            [("build and display mesh".to_string(), vec![Some(0.5)])]
+        );
+        assert!(t.other.is_empty());
+
+        let side = a_timed_side(
+            r#""full""#,
+            &[("scx_check_s", 0.02), ("pin_build_s", 0.2)],
+            None,
+        );
+        let t = timing_table(&ScxTimes::default(), Some(&side), true);
+        assert_eq!(
+            headings(&t),
+            [
+                "scx (comparison, native, separate process)",
+                "pin (comparison, native, separate process)"
+            ]
+        );
+        assert_eq!(row(&t, "build (nodes)"), [None, Some(0.2)]);
+        // a Full-scope comparison's scx check sits on the Full row
+        assert_eq!(row(&t, "Full check, own body"), [Some(0.02), None]);
+        assert!(t.other.is_empty());
+
+        assert_eq!(
+            timing_table(&ScxTimes::default(), None, true),
+            TimingTable::default()
+        );
+    }
+
+    /// Missing stages are dashes (`None`), never a shifted cell; a stage run only when asked
+    /// and not asked (its 0) is missing, not a zero time; a check of unknown scope and a stage
+    /// this viewer does not know go below the table, not into a kernel's column.
+    #[test]
+    fn the_timings_table_leaves_missing_stages_empty_and_unknown_ones_below() {
+        let scx = ScxTimes {
+            full_check: Some(2.0),
+            ..ScxTimes::default()
+        };
+        let side = a_timed_side(
+            "null",
+            &[
+                ("scx_check_s", 0.02),
+                ("pin_check_s", 0.3),
+                ("pin_mesh_s", 0.0),
+                ("scx_check_of_pin_s", 0.0),
+                ("worker_start_s", 0.9),
+            ],
+            Some(1.0),
+        );
+        let t = timing_table(&scx, Some(&side), false);
+        assert_eq!(
+            headings(&t),
+            ["scx (viewer, native)", "pin (comparison, native, here)"]
+        );
+        assert_eq!(row(&t, "Full check, own body"), [Some(2.0), Some(0.3)]);
+        assert_eq!(row(&t, "Full check, pin's body"), [None, Some(0.3)]);
+        // no display mesh row: the pin's mesh was not asked
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!(
+            t.other,
+            [
+                ("comparison, whole (here)".to_string(), 1.0),
+                ("scx check (scope unknown)".to_string(), 0.02),
+                ("comparison: worker start".to_string(), 0.9),
+            ]
+        );
     }
 
     fn a_side() -> Box<Side> {

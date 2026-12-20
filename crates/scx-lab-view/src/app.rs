@@ -1811,25 +1811,53 @@ impl App {
         );
     }
 
-    /// Each kernel's time for the request shown, measured where the work ran (PF5889).
+    /// Each kernel's time for the request shown, measured where the work ran (PF5889): a
+    /// row per stage, a column per kernel ([`crate::pin::timing_table`]), a dash where a kernel
+    /// has no time for a stage; the times of no kernel's stage below it.
     fn timing_table(&self, ui: &mut egui::Ui) {
-        let rows = crate::pin::timing_rows(&self.scx_times, self.side());
-        if rows.is_empty() {
+        let t =
+            crate::pin::timing_table(&self.scx_times, self.side(), cfg!(target_arch = "wasm32"));
+        if t.rows.is_empty() && t.other.is_empty() {
             return;
         }
         egui::CollapsingHeader::new(RichText::new("timings (in-process)").strong())
             .default_open(true)
             .show(ui, |ui| {
-                egui::Grid::new("timings")
-                    .striped(true)
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        for (what, t) in rows {
-                            ui.label(what);
-                            ui.label(t);
+                if !t.rows.is_empty() {
+                    egui::Grid::new("timings")
+                        .striped(true)
+                        .num_columns(t.columns.len() + 1)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("stage").strong());
+                            for (_, heading) in &t.columns {
+                                ui.label(RichText::new(heading).strong());
+                            }
                             ui.end_row();
-                        }
-                    });
+                            for (what, cells) in &t.rows {
+                                ui.label(what);
+                                for c in cells {
+                                    ui.label(c.map_or_else(
+                                        || "\u{2014}".to_string(),
+                                        crate::pin::seconds,
+                                    ));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                }
+                if !t.other.is_empty() {
+                    ui.label(RichText::new("other").small().strong());
+                    egui::Grid::new("timings-other")
+                        .striped(true)
+                        .num_columns(2)
+                        .show(ui, |ui| {
+                            for (what, s) in &t.other {
+                                ui.label(what);
+                                ui.label(crate::pin::seconds(*s));
+                                ui.end_row();
+                            }
+                        });
+                }
             });
         ui.separator();
     }
