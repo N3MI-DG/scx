@@ -17,10 +17,11 @@ use std::f64::consts::PI;
 use scx_num::budget::{Stop, Stopped};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::Curve;
-use crate::proximity::{Reparam, TangentCone, angle, hull_points};
+use crate::proximity::{Reparam, TangentCone, angle, hull_points, mid_and_rounding};
 
 /// How many reaches long a piece is when it is no longer halved.
 pub(crate) const LEAF: f64 = 64.0;
@@ -57,6 +58,10 @@ struct Piece {
 impl Piece {
     fn of(curve: &Curve, over: (f64, f64)) -> Option<Self> {
         let (hull, rounding) = hull_points(curve, over.0, over.1)?;
+        Self::from_hull(over, hull, rounding)
+    }
+
+    fn from_hull(over: (f64, f64), hull: Vec<Point3>, rounding: f64) -> Option<Self> {
         let first = *hull.first()?;
         let size = hull
             .iter()
@@ -120,14 +125,29 @@ impl Piece {
 pub(crate) struct Pieces<'a> {
     curve: &'a Curve,
     all: Vec<(Piece, Option<usize>)>,
+    // Only on a line, indexed like all. Each end's own rounding is
+    // needed when the other end falls away after a split.
+    line_rounding: Vec<[f64; 2]>,
 }
 
 impl<'a> Pieces<'a> {
     pub(crate) fn of(curve: &'a Curve, over: Extent1d) -> Option<Self> {
-        let whole = Piece::of(curve, (over.min(), over.max()))?;
+        let span = (over.min(), over.max());
+        let mut line_rounding = Vec::new();
+        let whole = if let Curve::Line(line) = curve
+            && span.0 < span.1
+        {
+            let at = |t| mid_and_rounding(line.point_over(Ivl::from(t)));
+            let [(p, x), (q, y)] = [at(span.0)?, at(span.1)?];
+            line_rounding.push([x, y]);
+            Piece::from_hull(span, vec![p, q], x.max(y))?
+        } else {
+            Piece::of(curve, span)?
+        };
         Some(Self {
             curve,
             all: vec![(whole, None)],
+            line_rounding,
         })
     }
 
@@ -140,7 +160,26 @@ impl<'a> Pieces<'a> {
         if let Some(k) = *halved {
             return Some([k, k + 1]);
         }
-        let halves = piece.halves(self.curve)?;
+        // perf: on a line, only the midpoint needs enclosing. Preserve
+        // the same hull and pad as two independent calls to Piece::of.
+        let halves = if let Curve::Line(line) = self.curve {
+            let (a, b) = piece.over;
+            let mid = 0.5 * (a + b);
+            if !(a < mid && mid < b) {
+                return None;
+            }
+            let [p, q] = piece.ends()?;
+            let [x, y] = *self.line_rounding.get(i)?;
+            let (m, z) = mid_and_rounding(line.point_over(Ivl::from(mid)))?;
+            let halves = [
+                Piece::from_hull((a, mid), vec![p, m], x.max(z))?,
+                Piece::from_hull((mid, b), vec![m, q], z.max(y))?,
+            ];
+            self.line_rounding.extend([[x, z], [z, y]]);
+            halves
+        } else {
+            piece.halves(self.curve)?
+        };
         let k = self.all.len();
         self.all.extend(halves.map(|h| (h, None)));
         self.all.get_mut(i)?.1 = Some(k);
@@ -622,6 +661,33 @@ mod tests {
 
     fn segment(p: Point3, q: Point3) -> Curve {
         Curve::Line(Line::new(p, q - p).unwrap())
+    }
+
+    /// Each half needs its own pad, even when its far end rounded less
+    /// than the point left behind. Compare with fresh hulls at every cut.
+    #[test]
+    fn line_halves_keep_their_own_rounding() {
+        let line = segment(Point3::new(0.1, -0.003, 4.1), Point3::new(-1.3, 5.7, 0.125));
+        let over = Extent1d::new(-3.4, 8.2).unwrap();
+        let mut pieces = Pieces::of(&line, over).unwrap();
+        let mut row = vec![0];
+        for _ in 0..8 {
+            let mut next = Vec::new();
+            for p in row {
+                for child in pieces.halves(p).unwrap() {
+                    let half = pieces.get(child).unwrap();
+                    let (a, b) = half.over;
+                    let (points, rounding) = super::hull_points(&line, a, b).unwrap();
+                    let far = points
+                        .iter()
+                        .fold(0.0_f64, |m, p| m.max(p.to_vec().length()));
+                    assert_eq!(half.hull, points);
+                    assert_eq!(half.pad, 2.0 * rounding + super::gamma(8) * far);
+                    next.push(child);
+                }
+            }
+            row = next;
+        }
     }
 
     /// The search's own answer over `[0, 1]`, without the up-front refusal.
