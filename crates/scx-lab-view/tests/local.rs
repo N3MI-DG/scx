@@ -27,8 +27,15 @@ fn a_published_case_is_compared_in_process_with_no_server() {
     let runner = PinRunner::new(|| {});
     for (i, (name, script)) in CASES.iter().enumerate() {
         let seq = i as u64 + 1;
-        let want = local_line(script, &Point::new(), Mode::Sample).unwrap();
-        runner.ask(seq, name, &(*script).into(), &Point::new(), Mode::Sample);
+        let want = local_line(script, &Point::new(), Mode::Sample, false).unwrap();
+        runner.ask(
+            seq,
+            name,
+            &(*script).into(),
+            &Point::new(),
+            Mode::Sample,
+            false,
+        );
         // at most 15 minutes, in 20 ms waits
         let mut waits = 0;
         let done = loop {
@@ -46,6 +53,12 @@ fn a_published_case_is_compared_in_process_with_no_server() {
         assert_eq!(got.standing, expected.standing, "{name}");
         assert_eq!(got.check.as_deref(), Some("feature"), "{name}");
         assert!(got.scene.is_ok(), "{name}: {:?}", got.scene.err());
+        // the solidcore view's Full source comes from the in-process route too (PF5920)
+        assert!(
+            got.view.full.is_ok(),
+            "{name}: {:?}",
+            got.view.full.as_ref().err()
+        );
         assert!(got.took.is_some_and(|t| t > 0.0), "{name}: no time");
         assert!(
             got.timing
@@ -70,7 +83,7 @@ fn the_workers_comparison_is_the_viewers_line() {
         point: Point::new(),
         source: None,
     };
-    let want = local_line(script, &Point::new(), Mode::Prove).unwrap();
+    let want = local_line(script, &Point::new(), Mode::Prove, false).unwrap();
     let answer = serve(&pin_text(&ask));
     let (seq, line, timing) =
         compared_of(&answer).unwrap_or_else(|| panic!("{name}: {answer:.200}"));
@@ -113,7 +126,7 @@ fn a_comparison_the_worker_cannot_run_fails_with_its_number() {
         scx_lab_view::wire::failed_of(&answer),
         Some((Some(3), "no such case".to_string()))
     );
-    assert!(local_line("not a script (", &Point::new(), Mode::Sample).is_err());
+    assert!(local_line("not a script (", &Point::new(), Mode::Sample, false).is_err());
 }
 
 /// Row PF5972: the worker compares the script the ask carries, not the bundled case of its
@@ -126,8 +139,8 @@ fn the_worker_compares_the_edited_script_it_is_sent() {
         panic!("two bundled cases needed");
     };
     let edited = format!("{other}\n// edited\n");
-    let want = local_line(&edited, &Point::new(), Mode::Sample).unwrap();
-    let bundled_line = local_line(bundled, &Point::new(), Mode::Sample).unwrap();
+    let want = local_line(&edited, &Point::new(), Mode::Sample, false).unwrap();
+    let bundled_line = local_line(bundled, &Point::new(), Mode::Sample, false).unwrap();
     assert_ne!(want, bundled_line, "{bundled_name}");
     for (seq, case) in [(11, 0), (12, usize::MAX)] {
         let ask = Ask {

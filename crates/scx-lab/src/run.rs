@@ -86,7 +86,9 @@ impl Mode {
         Self::BOTH.into_iter().find(|m| m.name() == name)
     }
 
-    const fn proofs(self) -> Proofs {
+    /// The proof mode its operations and checks run under.
+    #[must_use]
+    pub const fn proofs(self) -> Proofs {
         match self {
             Self::Prove => Proofs::Prove,
             Self::Sample => Proofs::Sample,

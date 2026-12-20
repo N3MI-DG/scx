@@ -264,8 +264,11 @@ fn each_part_is_timed_by_the_callers_clock_and_never_reaches_the_point() {
                 check: 1.0,
                 measure: 1.0,
                 record: 1.0,
+                // the pin's mesh and scx's check of its body are not asked here
+                mesh: 0.0,
             },
             compare: 1.0,
+            scx_check_of_pin: 0.0,
         }
     );
     assert_eq!(still.timing, Timing::default());

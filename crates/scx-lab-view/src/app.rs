@@ -18,6 +18,7 @@ use crate::points::{self, Points};
 use crate::render::{self, Geometry};
 use crate::scene::Scene;
 use crate::sched::{Action, Event, Sched};
+use crate::source::PinSource;
 
 /// The surface kinds in the legend's order, with their colours (sRGB).
 pub const KINDS: [(&str, [u8; 3]); 8] = [
@@ -121,6 +122,12 @@ pub struct App {
     beside: bool,
     pairing: Pairing,
     pin_geometry: Arc<Geometry>,
+    /// The solidcore view's source (PF5920: the pin's own mesh by default), whether scx's
+    /// check of the pin's body is set beside the pin's, and the face or edge picked on it
+    /// (PF5921).
+    pin_source: PinSource,
+    pin_check: bool,
+    pin_pick: Option<Pick>,
     /// The last geometry generation handed out (both views draw from one count).
     generations: u64,
     /// The frame's time (egui's, seconds), when the newest request was asked, and how long
@@ -217,6 +224,9 @@ impl App {
             beside: true,
             pairing: Pairing::default(),
             pin_geometry: Arc::new(Geometry::default()),
+            pin_source: PinSource::default(),
+            pin_check: false,
+            pin_pick: None,
             generations: 0,
             now: 0.0,
             asked: 0.0,
@@ -546,7 +556,8 @@ impl App {
                 .take(ask, Err(crate::pin::NOT_FOR_EDITED.to_string()));
             return;
         }
-        self.pins.ask(ask, &name, &source, &self.point, self.mode);
+        self.pins
+            .ask(ask, &name, &source, &self.point, self.mode, self.pin_check);
     }
 
     /// The comparison to show: the newest request's, once its body is on screen too.
@@ -570,6 +581,7 @@ impl App {
             return;
         }
         self.timed("solidcore");
+        self.pin_pick = None;
         self.mark_scx();
         self.upload();
     }
@@ -577,13 +589,21 @@ impl App {
     /// The colour map's one scale for both views (PF5922): the larger of the two bodies' own,
     /// so the same colour means the same curvature on either side.
     fn shared_scale(&self) -> f64 {
-        let pin = self.side().and_then(|s| s.scene.as_ref().ok());
-        let bends: Vec<&display::Bend> = [self.scene(), pin]
+        let bends: Vec<&display::Bend> = [self.scene(), self.pin_scene()]
             .into_iter()
             .flatten()
             .map(|s| &s.bend)
             .collect();
         display::shared_scale(self.view.mode, &bends)
+    }
+
+    /// The solidcore view's drawn scene: the chosen source's (PF5920).
+    fn pin_scene(&self) -> Option<&Scene> {
+        let s = self.side()?;
+        match self.pin_source {
+            PinSource::Full => s.view.full.as_ref().ok(),
+            PinSource::ScxMesher => s.scene.as_ref().ok(),
+        }
     }
 
     fn scene(&self) -> Option<&Scene> {
@@ -619,8 +639,22 @@ impl App {
         );
         g.generation = self.generations;
         self.geometry = Arc::new(g);
-        let pin = self.side().and_then(|s| s.scene.as_ref().ok());
-        let mut g = geometry(pin, None, self.faces, self.edges, self.view, scale);
+        // what only one check found is marked while scx's check is shown beside the pin's
+        let pin = self.pin_scene().map(|scene| {
+            let mut scene = scene.clone();
+            if let Some(s) = self.side() {
+                s.view.mark(&mut scene, self.pin_check);
+            }
+            scene
+        });
+        let mut g = geometry(
+            pin.as_ref(),
+            self.pin_pick,
+            self.faces,
+            self.edges,
+            self.view,
+            scale,
+        );
         g.generation = self.generations + 1;
         self.pin_geometry = Arc::new(g);
     }
@@ -923,6 +957,9 @@ impl App {
                 self.upload();
             }
         }
+        if self.beside {
+            self.source_choice(ui);
+        }
         if ui
             .add_enabled(self.full_askable(), egui::Button::new("Full check"))
             .on_hover_text("check the face pairs too (slow); each edit checks everything else")
@@ -1132,6 +1169,7 @@ impl App {
             }
             if self.beside {
                 self.beside_table(ui);
+                self.pin_view_panel(ui);
                 ui.separator();
             }
             self.timing_table(ui);
@@ -1208,6 +1246,123 @@ impl App {
                 self.upload();
             }
         });
+    }
+
+    /// The solidcore view's source and scx's check toggle (PF5920).
+    fn source_choice(&mut self, ui: &mut egui::Ui) {
+        let was = self.pin_source;
+        egui::ComboBox::from_label("solidcore view")
+            .selected_text(self.pin_source.label())
+            .show_ui(ui, |ui| {
+                for s in PinSource::ALL {
+                    ui.selectable_value(&mut self.pin_source, s, s.label());
+                }
+            });
+        if self.pin_source != was {
+            self.pin_pick = None;
+            self.upload();
+        }
+        if ui
+            .checkbox(&mut self.pin_check, "scx check of the solidcore body")
+            .on_hover_text(
+                "scx's Full check of the pin's body read into scx, beside the pin's own check; \
+                 what only one check finds is marked on the solidcore view",
+            )
+            .changed()
+        {
+            if self.pin_check && self.side().is_some_and(|s| s.view.check.is_none()) {
+                self.ask_pin();
+            }
+            self.upload();
+        }
+    }
+
+    /// The solidcore view's source, the face picked on it and scx's check of the pin's body
+    /// beside the pin's (PF5920, PF5921).
+    fn pin_view_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = self.side() else { return };
+        let v = &s.view;
+        ui.separator();
+        ui.label(RichText::new(format!("solidcore view: {}", self.pin_source.label())).strong());
+        if let Some(p) = v
+            .sources
+            .get(usize::from(self.pin_source == PinSource::ScxMesher))
+        {
+            ui.label(RichText::new(format!("geometry: {}", p.geometry)).small());
+            ui.label(RichText::new(format!("mesh: {}", p.mesh)).small());
+            ui.label(RichText::new(format!("check: {}", p.check)).small());
+            if let Some(why) = p.why.as_ref().filter(|_| !p.available) {
+                ui.colored_label(Color32::LIGHT_RED, format!("not shown: {why}"));
+            }
+        }
+        let mut pick = None;
+        ui.label(RichText::new("picked on solidcore").strong());
+        let scene = self.pin_scene();
+        match (self.pin_pick, scene) {
+            (Some(Pick::Face(i)), Some(sc)) => {
+                if let Some(f) = sc.faces.get(i) {
+                    for l in crate::source::face_lines(v, &f.id) {
+                        ui.label(l);
+                    }
+                }
+            }
+            (Some(Pick::Edge(i)), Some(sc)) => {
+                if let Some(e) = sc.edges.get(i) {
+                    ui.label(format!("edge {} - {}", e.id, e.kind));
+                }
+            }
+            _ => {
+                ui.label("nothing (click the solidcore view)");
+            }
+        }
+        if let Some(sc) = scene {
+            egui::CollapsingHeader::new(format!("solidcore faces ({})", sc.faces.len()))
+                .id_salt("pin faces")
+                .show(ui, |ui| {
+                    for (i, f) in sc.faces.iter().enumerate() {
+                        let on = self.pin_pick == Some(Pick::Face(i));
+                        if ui
+                            .selectable_label(on, format!("{} {}", f.id, f.kind))
+                            .clicked()
+                        {
+                            pick = Some(Pick::Face(i));
+                        }
+                    }
+                });
+        }
+        if self.pin_check {
+            ui.separator();
+            ui.label(RichText::new("scx check of the solidcore body").strong());
+            match &v.check {
+                None => {
+                    let why = v
+                        .check_source
+                        .why
+                        .clone()
+                        .unwrap_or_else(|| "not run".to_string());
+                    ui.label(if self.pairing.waiting() {
+                        "running...".to_string()
+                    } else {
+                        format!("none: {why}")
+                    });
+                }
+                Some(c) => {
+                    for l in crate::source::check_lines(c) {
+                        let colour = if l.1 {
+                            let [r, g, b] = crate::source::ONE_SIDE;
+                            Color32::from_rgb(r, g, b)
+                        } else {
+                            ui.visuals().text_color()
+                        };
+                        ui.colored_label(colour, l.0);
+                    }
+                }
+            }
+        }
+        if let Some(p) = pick {
+            self.pin_pick = Some(p);
+            self.upload();
+        }
     }
 
     /// The two kernels' numbers side by side, a differing row marked.
@@ -1363,29 +1518,18 @@ impl App {
             && rect.contains(at)
             && let Some(s) = self.scene()
         {
-            let to_view = |p: egui::Pos2| {
-                [
-                    f64::from((p.x - rect.left()) / rect.width()) * 2.0 - 1.0,
-                    1.0 - f64::from((p.y - rect.top()) / rect.height()) * 2.0,
-                ]
-            };
-            let v = to_view(at);
-            let to_pixels = |q: [f64; 2]| {
-                [
-                    (q[0] + 1.0) / 2.0 * f64::from(rect.width()),
-                    (1.0 - q[1]) / 2.0 * f64::from(rect.height()),
-                ]
-            };
-            let px = to_pixels(v);
-            let edge = self
-                .edges
-                .then(|| s.pick_edge(px, 6.0, |p| eye.project(p).map(to_pixels)))
-                .flatten();
-            let (o, dir) = eye.ray(v[0], v[1]);
-            let pick = edge
-                .map(Pick::Edge)
-                .or_else(|| s.pick_face(o, dir).map(|(f, _)| Pick::Face(f)));
-            self.pick = pick;
+            self.pick = pick_at(s, &eye, rect, at, self.edges);
+            self.upload();
+        }
+        // a click on the solidcore view picks on the mesh it draws, whichever source (PF5921)
+        if response.clicked()
+            && let (Some(at), Some(r)) = (response.interact_pointer_pos(), pin_rect)
+            && r.contains(at)
+        {
+            let eye = self.camera.eye(f64::from(r.width() / r.height().max(1.0)));
+            self.pin_pick = self
+                .pin_scene()
+                .and_then(|s| pick_at(s, &eye, r, at, self.edges));
             self.upload();
         }
         ui.painter()
@@ -1502,7 +1646,7 @@ impl App {
         let grey = Color32::from_rgb(60, 60, 70);
         let red = Color32::from_rgb(200, 40, 40);
         let mut lines = vec![(
-            "solidcore (the pin)".to_string(),
+            format!("solidcore (the pin): {}", self.pin_source.label()),
             Color32::from_rgb(20, 20, 26),
         )];
         if !self.comparable() && crate::pin::local_only() {
@@ -1525,13 +1669,55 @@ impl App {
             if let Some(n) = &s.pin.not_made {
                 lines.push((format!("not made: {n}"), red));
             }
-            if let Err(e) = &s.scene {
+            let shown = match self.pin_source {
+                PinSource::Full => s.view.full.as_ref().err(),
+                PinSource::ScxMesher => s.scene.as_ref().err(),
+            };
+            if let Some(e) = shown {
                 lines.push((e.clone(), grey));
+            }
+            if self.pin_check
+                && let Some(c) = &s.view.check
+            {
+                let agree = match c.verdicts_agree {
+                    Some(true) => "agree",
+                    Some(false) => "DISAGREE",
+                    None => "not both run",
+                };
+                lines.push((format!("scx check of this body: verdicts {agree}"), grey));
             }
             lines.push((format!("standing: {} ({})", s.standing, s.scope()), grey));
         }
         lines
     }
+}
+
+/// What a click at `at` in the view `rect` (seen by `eye`) picks on `scene`: an edge within
+/// 6 pixels where edges are drawn, else the nearest face under the pointer.
+fn pick_at(
+    scene: &Scene,
+    eye: &crate::camera::Eye,
+    rect: egui::Rect,
+    at: egui::Pos2,
+    edges: bool,
+) -> Option<Pick> {
+    let v = [
+        f64::from((at.x - rect.left()) / rect.width()) * 2.0 - 1.0,
+        1.0 - f64::from((at.y - rect.top()) / rect.height()) * 2.0,
+    ];
+    let to_pixels = |q: [f64; 2]| {
+        [
+            (q[0] + 1.0) / 2.0 * f64::from(rect.width()),
+            (1.0 - q[1]) / 2.0 * f64::from(rect.height()),
+        ]
+    };
+    let px = to_pixels(v);
+    let edge = edges
+        .then(|| scene.pick_edge(px, 6.0, |p| eye.project(p).map(to_pixels)))
+        .flatten();
+    let (o, dir) = eye.ray(v[0], v[1]);
+    edge.map(Pick::Edge)
+        .or_else(|| scene.pick_face(o, dir).map(|(f, _)| Pick::Face(f)))
 }
 
 /// The vertex data for `scene` (none: nothing drawn), `pick` highlighted; faces and edges as

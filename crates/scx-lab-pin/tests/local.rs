@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use scx_lab::run::{Mode, Scope};
-use scx_lab_pin::compare_point;
+use scx_lab_pin::compare_point_asked;
+use scx_lab_pin::view::Asks;
 
 #[test]
 fn the_librarys_comparison_is_the_programs_line() {
@@ -33,11 +34,16 @@ fn the_librarys_comparison_is_the_programs_line() {
                 .unwrap();
             assert!(matches!(out.status.code(), Some(0 | 1)), "{name}: {out:?}");
             let program = String::from_utf8(out.stdout).unwrap();
-            let here = compare_point(
+            let here = compare_point_asked(
                 &source,
                 &scx_lab::Point::new(),
                 mode,
                 Scope::Feature,
+                // `--bodies` asks the pin's own mesh too (PF5920)
+                Asks {
+                    pin_mesh: true,
+                    scx_check: false,
+                },
                 &|| 0.0,
             )
             .unwrap()
