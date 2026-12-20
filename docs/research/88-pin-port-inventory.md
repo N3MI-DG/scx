@@ -141078,3 +141078,34 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - sampled: none. retries: none. slow-downs: six exact sums per strip face sized on a planar ball's faces (not
   measured: no build or search added). splits: none (one law: a bound is named less the margin unless it is
   shown used up). forgone: none.
+
+## PF6100 slice 2 as built (12-20): marched ribs are cubics
+
+- Pin: `srf_srf_intersection` / `sm_TwoPntsIntersection` (the march behind `calc_nx2_vert_fillet_x_fillet`'s
+  mitre) fits a cubic through its marched points at the approximation tolerance. scx's `rib_march::between`
+  emitted a degree-1 polyline instead (each step's pcurves a parabola), its steps held by the chord's sag and a
+  0.9 degree turn; toward a tangent end the sag was held to a tenth of the tolerance, so `box_sphere_cap`'s mitres
+  came out 706 spans each, and every outer Gauss-Kronrod piece of the round's area and volume ran per span.
+- scx now (one implementation, `rib_march::between` for every caller): each step is a cubic Hermite span on the
+  chord-length parameter, the curve's end rates the unit tangents `n_A x n_B` and each pcurve's the surface's
+  parameter rates along them (`Rate`), so curve and both pcurves share one strictly increasing parameter with
+  end derivatives scaled by each knot interval. A step is kept where the span's readings at the middle and at
+  `y^2 = 1/5` (the odd residual `(1-y^2)^2 y` is nothing halfway) stand within `FIT` x tol of the cut (a point
+  corrected across the span's tangent) and each lifted pcurve within it of the curve (`Pair::span`,
+  `span_largest`). `FIT` = `TANGENT_SAG`^2 = 0.01. The rib is the C1 cubic through the states
+  (`cubic_rib`: double knots where both sides' rates are one, triple where a close's straight piece follows).
+- ALGORITHM DIFFERS FROM THE PIN: the pin fits its cubic through its marched points at the approximation
+  tolerance; scx builds Hermite spans from corrected states and their exact rates, adaptively, to a budget a
+  hundredth of the tolerance. The pin's cubic is what makes its area 1.36e-5 high per round
+  (docs/12 `pin-round-area-high-on-box-sphere-cap`).
+- Tangent ends, chosen up front from the geometry (`Land`): where the two surfaces' second forms differ there,
+  the cut's branches leave along the null directions of `II_A - II_B` (`touch_direction`), and the last span
+  lands on the end along the branch nearer the approach (`Land::Touch`), with no close and no retry. Where they
+  osculate or the end is isolated (no direction), the march closes by its chord as before (`Land::Close`; RD53,
+  PF4046 and the arc rescue are unchanged there and only there). On the box_sphere_cap mitre the direction is
+  the common normal across (1, -1, 0) (the test oracle, review 1220zzLL).
+- Retired: `CHORD_COS` (the polyline's corners) and the step's 0.9 degree `TURN` (now `CLOSE_TURN`, the step's
+  bound before PF2117); `TURN` still governs a close's pieces and `pass_over`. Kept: heading, landing (within
+  tol of the far end), progress (0.25h < step <= 2h), `Marched.gap` (now the span readings' largest), the owed
+  reason, budget charges and stop semantics. The strip check (`Strip::holds`) now reads the pcurve at each
+  span's quarters as well as the states.
