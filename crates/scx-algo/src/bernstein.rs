@@ -477,6 +477,27 @@ impl Bernstein2 {
         if du > bound || dv > bound {
             return Err(invalid(Invalid::Unrepresentable));
         }
+        if dv == 0 || du == 0 {
+            // A polynomial in just one direction (e.g. the weights of a
+            // section's fourth derivative). The other binomials are all
+            // one. Convolve the coefficients in the tensor product's
+            // order without building either scaled table.
+            let (a, b) = (binomials(self.du + self.dv), binomials(other.du + other.dv));
+            let mut out = vec![0.0; du + dv + 1];
+            for (i, (&x, &bi)) in self.c.iter().zip(a).enumerate() {
+                let Some(dst) = out.get_mut(i..) else {
+                    continue;
+                };
+                let x = x * bi;
+                for ((slot, &y), &bj) in dst.iter_mut().zip(&other.c).zip(b) {
+                    *slot += x * (y * bj);
+                }
+            }
+            for (slot, &bi) in out.iter_mut().zip(binomials(du + dv)) {
+                *slot /= bi;
+            }
+            return Self::new_within(du, dv, out, bound);
+        }
         if let Some(a) = self.bicubic() {
             // a square's factors are one: scaled once
             let b = if core::ptr::eq(self, other) {
