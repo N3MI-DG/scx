@@ -1272,7 +1272,7 @@ fn records_near_in(
     boxes: [Option<Extent3d>; 2],
     zone: f64,
 ) -> Option<Accuracy> {
-    let [(a, ra), (b, rb)] = faces;
+    let [(_, ra), (_, rb)] = faces;
     let overlap = match (boxes[0], boxes[1]) {
         // Boxes apart: no point of either rim is near the other face.
         (Some(x), Some(y)) => Some(x.intersect(y)?),
@@ -1292,35 +1292,25 @@ fn records_near_in(
             worst = Some(r);
         }
     };
-    for f in [a, b] {
-        for u in f.uses() {
-            let e = u.edge();
-            // An edge met twice gives the same record: the largest is kept either way.
-            if let Some(r) = e.accuracy()
-                && near(e.bounding_box())
-            {
-                take(r.acc);
+    for (_, rim) in faces {
+        for record in &rim.records {
+            if !near(record.bx) {
+                continue;
             }
-            for v in [e.start(), e.end()] {
-                let Some(r) = v.accuracy() else {
-                    continue;
-                };
-                if !near(v.bounding_box()) || !vertices.insert(v.id()) {
-                    continue;
-                }
+            if let Some((id, point)) = record.vertex {
                 // A vertex where the faces only touch: its record is held there,
                 // in its own ball (`kept`, and a crossing piece within it, "Shared corners"),
                 // not over the whole pair (PF3522, PF3367).
-                if touching
-                    .get_or_init(|| TouchCorners::of([ra, rb]))
-                    .contains(v.id())
+                if !vertices.insert(id)
+                    || touching
+                        .get_or_init(|| TouchCorners::of([ra, rb]))
+                        .contains(id)
+                    || !vertex_near(id, point, faces, record.acc, zone)
                 {
                     continue;
                 }
-                if vertex_near(v, faces, r.acc, zone) {
-                    take(r.acc);
-                }
             }
+            take(record.acc);
         }
     }
     worst
@@ -1359,11 +1349,24 @@ impl TouchCorners {
     }
 }
 
+/// A recorded edge or vertex and its box grown by its accuracy and the
+/// resolution. The point of a vertex is needed for the other face's test.
+struct RimRecord {
+    acc: Accuracy,
+    bx: Option<Extent3d>,
+    vertex: Option<(VertexId, Point3)>,
+}
+
 /// A face's rim as an index: each edge its uses run along, with its two ends, and each end
 /// with the edges that end there. Read once per face and kept for its pairs (row PF4464: the
 /// pair's shared and touching vertices, read from both faces' uses for every pair, scanned a
 /// face of thousands of uses once per pair).
 struct Rim {
+    /// The face accuracy from its uses and their edges, the same for every pair.
+    accuracy: Option<Accuracy>,
+    /// Only edges and vertices with records. The test against a pair's
+    /// overlap and its two surfaces stays with that pair.
+    records: Vec<RimRecord>,
     edges: BTreeMap<EdgeId, [VertexId; 2]>,
     at: BTreeMap<VertexId, Vec<EdgeId>>,
 }
@@ -1372,18 +1375,46 @@ impl Rim {
     fn of(face: Face<'_>) -> Self {
         let mut edges = BTreeMap::new();
         let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+        let mut records = Vec::new();
         for u in face.uses() {
             let e = u.edge();
             if edges.insert(e.id(), e.ends()).is_some() {
                 continue;
             }
+            // perf: a plate's cap meets every bore. Keep each recorded
+            // entity and its grown box once across all those pairs.
+            if let Some(r) = e.accuracy() {
+                records.push(RimRecord {
+                    acc: r.acc,
+                    bx: e.bounding_box(),
+                    vertex: None,
+                });
+            }
+            let mut end = |v: scx_brep::Vertex<'_>| {
+                let edges = at.entry(v.id()).or_default();
+                if edges.is_empty()
+                    && let Some(r) = v.accuracy()
+                {
+                    records.push(RimRecord {
+                        acc: r.acc,
+                        bx: v.bounding_box(),
+                        vertex: Some((v.id(), v.point())),
+                    });
+                }
+                edges.push(e.id());
+            };
+            end(e.start());
             let [s, t] = e.ends();
-            at.entry(s).or_default().push(e.id());
             if t != s {
-                at.entry(t).or_default().push(e.id());
+                end(e.end());
             }
         }
-        Self { edges, at }
+        Self {
+            edges,
+            at,
+            accuracy: face.accuracy(),
+            records,
+        }
     }
 
     /// Whether `v` ends an edge of the rim.
@@ -1392,10 +1423,11 @@ impl Rim {
     }
 }
 
-/// Whether the vertex `v` of one face's rim, recorded `acc`, may reach the pair: where it may
+/// Whether the vertex `id` of one face's rim, recorded `acc`, may reach the pair: where it may
 /// lie within `acc` and `zone` of the surface of the face whose rim it is not on.
 fn vertex_near(
-    v: scx_brep::Vertex<'_>,
+    id: VertexId,
+    point: Point3,
     faces: [(Face<'_>, &Rim); 2],
     acc: Accuracy,
     zone: f64,
@@ -1403,7 +1435,7 @@ fn vertex_near(
     let reach = acc.length().mm() + zone;
     faces
         .into_iter()
-        .all(|(f, rim)| rim.has(v.id()) || within_surface(f, v.point(), reach, zone))
+        .all(|(f, rim)| rim.has(id) || within_surface(f, point, reach, zone))
 }
 
 /// Whether `p` may lie within `reach` of `face`'s surface over the face's uv box: `false`
@@ -1594,7 +1626,9 @@ fn pair<'n, 'b: 'n>(
     // Each face's accuracy joined with the records of the rim edges and vertices near where
     // the two may meet ([`records_near_in`]): the pair may cross by such an entity's miss.
     let near = records_near_in(rimmed, [box_a, box_b], body.resolution().zone().mm());
-    let accs = [a, b].map(|f| match (f.accuracy(), near) {
+    // perf: Face::accuracy reads every use. The face is unchanged
+    // across pairs, only the records near this meeting vary.
+    let accs = rimmed.map(|(_, rim)| match (rim.accuracy, near) {
         (Some(x), Some(n)) => {
             if n > x {
                 n
@@ -6679,6 +6713,30 @@ mod tests {
             close(got, 3e-3),
             "the shared edge's end reaches the pair: {got:?}"
         );
+        // A pcurve bound counts for its face even with no edge or vertex
+        // records to look up. An edge that holds it takes it off the face.
+        for held in [false, true] {
+            let mut d = block.edit();
+            let Some(f) = d.face_mut(ia) else {
+                panic!("face")
+            };
+            f.loops[0].uses[0].bound = measured(1e-3);
+            if held {
+                let Some(e) = d.edge_mut(shared) else {
+                    panic!("edge")
+                };
+                e.accuracy = measured(2e-3);
+            }
+            let Ok((b, _)) = d.finish(&doc) else {
+                panic!("finish")
+            };
+            let Some(f) = b.face(ia) else { panic!("face") };
+            let rim = Rim::of(f);
+            assert_eq!(rim.records.len(), usize::from(held));
+            assert_eq!(rim.accuracy, f.accuracy());
+            assert_eq!(rim.accuracy.is_some(), !held);
+            assert_eq!(near(&b).0.is_some(), held);
+        }
     }
 
     /// SD47 (module doc, "Asks apart"): two parallel planes `d` apart are apart at any
