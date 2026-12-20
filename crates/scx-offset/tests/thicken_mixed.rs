@@ -19,7 +19,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, SheetWhy, Thicken, thicken};
+use scx_offset::{Join, OffsetError, Thicken, thicken};
 use scx_stitch::{Want, stitch};
 use scx_surface::{Plane, Surface};
 
@@ -158,16 +158,86 @@ fn roof_of_a_plane_and_a_spline_thickened_inward_has_its_volume() {
     inward_holds(&plane_and_spline_roof());
 }
 
-/// Thickened over the ridge, the offsets meet past the faces' nets, which are not extended
-/// yet: the crease is refused (the pin extends them, `shell_options`' extended convex edges).
+/// Thickened over the ridge, the offsets meet past the faces: both flat patches are read as
+/// their planes (the pin's thicken reads its input through `CopyAndAddAnalytics`, row
+/// `PF5878`), their edges as their lines, and the planes' offsets are extended to their meet:
+/// the closed-form volume with the kite added, as the pin builds it (73.210678118655, the
+/// two-spline roof thickened by -0.5).
+fn outward_holds(sheet: &Brep) {
+    let d = 0.5;
+    let b = thick(sheet, toward(100.0, d)).unwrap();
+    sound(&b);
+    let (got, want) = (vol(&b), roof_volume(d, true));
+    assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+}
+
 #[test]
-fn roof_of_two_spline_surfaces_thickened_outward_is_refused_at_its_crease() {
-    let e = thick(&roof(), toward(100.0, 0.5)).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Crease { .. }))
-        ),
-        "{e:?}"
-    );
+fn roof_of_two_spline_surfaces_thickened_outward_has_its_volume() {
+    outward_holds(&roof());
+}
+
+#[test]
+fn roof_of_a_plane_and_a_spline_thickened_outward_has_its_volume() {
+    outward_holds(&plane_and_spline_roof());
+}
+
+/// Row `PF5878`: a flat bilinear patch whose `u` knots are `[a, a, a + 1, a + 1]` is read as
+/// its plane before a thicken. Its edges are degree-1 NURBS curves: near the origin all four
+/// are written as their lines, but at `a` = 1e11 and 1e12 a line read back to the parameter's
+/// zero loses the ends' digits, so the two along `u` keep their curves (the two along `v`, on
+/// `[0, 1]`, are still lines). The body read is clean under the Full check either way.
+#[test]
+fn a_flat_patch_far_along_its_knots_keeps_the_edges_its_lines_cannot_hold() {
+    for (a, lines) in [(0.0, 4), (1e11, 2), (1e12, 2)] {
+        let s = NurbsSurface::new(
+            KnotVector::new(1, vec![a, a, a + 1.0, a + 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(
+                2,
+                2,
+                vec![
+                    [0.1, 0.0, 0.0],
+                    [0.1, 8.0, 0.0],
+                    [1.1, 0.0, 0.0],
+                    [1.1, 8.0, 0.0],
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let doc = Document::default();
+        let sheet = scx_make::nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let read = scx_boolean::with_analytics(
+            &sheet,
+            &doc,
+            scx_brep::op::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("at {a}: {e:?}"))
+        .unwrap_or_else(|| panic!("at {a}: not read"));
+        assert!(
+            read.faces()
+                .all(|f| matches!(f.surface(), Surface::Plane(_))),
+            "at {a}"
+        );
+        let line_edges = read
+            .edges()
+            .filter(|e| {
+                matches!(
+                    e.shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Line(_),
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(line_edges, lines, "at {a}");
+        let report = scx_check::check(&read, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(report.is_clean(), "at {a}: {report:?}");
+    }
 }
