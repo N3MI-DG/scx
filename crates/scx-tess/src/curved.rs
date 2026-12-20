@@ -694,13 +694,20 @@ impl Rules {
 /// wide along a rim whose edge's chords sag over a millimetre at a coarse chord, each chord off
 /// the strip. On a ball (PF2317): a side from a point near the pole to the seam, whose straight
 /// line in `uv` bows toward the pole on the ball, so every point refining puts beside it lies
-/// across its chord. A triangle at a pole is left to the rounds.
+/// across its chord. At a pole (PF6108): a side along an edge from the pole's vertex is asked
+/// as any other, as where a round vanishes between its two rails (equal crossed bores, rounded:
+/// the rail's chord from the point sags more than the face is wide beside it, so every
+/// centroid lands ever nearer the chord, folded, till the rounds run out); a side along the
+/// pole's line, or a triangle whose third corner is on the pole (its `uv` there names no point
+/// of its own), is left to the rounds.
 pub(crate) fn side_folds(surface: &Surface, c: &Corners, i: usize, j: usize) -> bool {
     let k = 3 - i - j;
     let (Some(&a), Some(&b), Some(&w)) = (c.at.get(i), c.at.get(j), c.uv.get(k)) else {
         return false;
     };
-    if c.pole.contains(&true) {
+    if c.pole.get(k).copied().unwrap_or(true)
+        || (c.pole.get(i).copied().unwrap_or(true) && c.pole.get(j).copied().unwrap_or(true))
+    {
         return false;
     }
     let (Some(&ua), Some(&ub), Some(&far)) = (c.uv.get(i), c.uv.get(j), c.at.get(k)) else {
