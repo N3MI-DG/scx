@@ -20,6 +20,7 @@ pub mod link;
 pub mod pin;
 pub mod points;
 pub mod render;
+pub mod report;
 pub mod scene;
 pub mod sched;
 pub mod server;

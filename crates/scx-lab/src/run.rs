@@ -250,6 +250,14 @@ pub fn point_json(point: &crate::case::Point) -> Json {
     )
 }
 
+impl ModeReport {
+    /// The mode's report as one stable JSON object (as in [`PointReport::json`]'s `modes`).
+    #[must_use]
+    pub fn json(&self) -> Json {
+        mode_json(self)
+    }
+}
+
 fn mode_json(m: &ModeReport) -> Json {
     let surfaces = m
         .surfaces

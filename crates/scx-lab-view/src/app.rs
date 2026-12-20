@@ -149,6 +149,12 @@ pub struct App {
     view: View,
     pick: Option<Pick>,
     gpu: bool,
+    /// The Report action (PF5894): its courier, the open report (the capture as it was when
+    /// the window opened, and the draft), what the last send said, the statuses listed.
+    courier: crate::report::Courier,
+    reporting: Option<(crate::report::Capture, crate::report::Draft)>,
+    report_note: String,
+    statuses: Option<Result<Vec<crate::report::Status>, String>>,
 }
 
 /// The mode the viewer opens in when the address names none: Sample, the quicker arm
@@ -243,6 +249,13 @@ impl App {
             view: crate::link::read_view(),
             pick: None,
             gpu,
+            courier: {
+                let ctx = cc.egui_ctx.clone();
+                crate::report::Courier::new(move || ctx.request_repaint())
+            },
+            reporting: None,
+            report_note: String::new(),
+            statuses: None,
         };
         let (case, point, mode) = crate::link::read();
         let opens = crate::link::opens(&app.list, case.as_deref());
@@ -661,6 +674,104 @@ impl App {
         }
     }
 
+    /// Opens the Report window on the current case as it stands now.
+    fn open_report(&mut self) {
+        let (name, source) = self
+            .list
+            .get(self.case)
+            .cloned()
+            .unwrap_or_else(|| ("".into(), "".into()));
+        let scx_failed = self
+            .check_failed
+            .as_ref()
+            .map(|(s, why)| format!("{} did not run: {why}", check_name(*s)))
+            .or_else(|| {
+                self.built
+                    .as_ref()
+                    .filter(|b| b.seq == self.seq)
+                    .and_then(|b| b.case.as_ref().err())
+                    .map(|e| format!("the script refused the point: {e}"))
+            });
+        let comparison = if !self.beside {
+            crate::report::comparison_json(Err("solidcore beside is off"))
+        } else if let Some(e) = self.pairing.error(self.seq) {
+            crate::report::comparison_json(Err(e))
+        } else {
+            crate::report::comparison_json(Ok(self.side()))
+        };
+        let capture = crate::report::capture(
+            &name,
+            &source,
+            &self.point,
+            self.mode,
+            self.report.as_ref().map(|(s, r)| (*s, &**r)),
+            scx_failed,
+            comparison,
+            &self.timings,
+        );
+        let draft = crate::report::Draft::for_point(&self.point);
+        self.reporting = Some((capture, draft));
+        self.report_note.clear();
+        self.courier.list();
+    }
+
+    /// The Report window, while a report is open.
+    fn report_window(&mut self, ctx: &egui::Context) {
+        let Some((capture, draft)) = &mut self.reporting else {
+            return;
+        };
+        let mut open = true;
+        let mut send = false;
+        let mut refresh = false;
+        egui::Window::new("Report a problem")
+            .open(&mut open)
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                report_form(ui, capture, draft);
+                ui.horizontal(|ui| {
+                    send = ui
+                        .add_enabled(
+                            !draft.description.trim().is_empty(),
+                            egui::Button::new("Send report"),
+                        )
+                        .on_hover_text("to the lab server's report inbox, for triage")
+                        .clicked();
+                    ui.label(RichText::new(&self.report_note).small());
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Reports").strong());
+                    refresh = ui.small_button("Refresh").clicked();
+                });
+                statuses(ui, self.statuses.as_ref());
+            });
+        if send {
+            let body = crate::report::body(capture, draft).line();
+            self.report_note = "sending...".to_string();
+            self.courier.send(body);
+        }
+        if refresh {
+            self.courier.list();
+        }
+        if !open {
+            self.reporting = None;
+        }
+    }
+
+    fn take_errand(&mut self, e: crate::report::Errand) {
+        match e {
+            crate::report::Errand::Sent(Ok(id)) => {
+                self.report_note = format!("sent: report {id}");
+                if let Some((_, d)) = &mut self.reporting {
+                    d.description.clear();
+                }
+                self.courier.list();
+            }
+            crate::report::Errand::Sent(Err(e)) => self.report_note = format!("not sent: {e}"),
+            crate::report::Errand::Listed(l) => self.statuses = Some(l),
+        }
+    }
+
     fn scene(&self) -> Option<&Scene> {
         self.built.as_ref().and_then(|b| b.scene.as_ref().ok())
     }
@@ -1056,6 +1167,13 @@ impl App {
         }
         if (f, e) != (self.faces, self.edges) {
             self.upload();
+        }
+        if ui
+            .button("Report...")
+            .on_hover_text("report a problem with this case as it stands: the values, both kernels' outcomes and your description")
+            .clicked()
+        {
+            self.open_report();
         }
         if ui.button("fit view").clicked()
             && let Some(s) = self.scene()
@@ -2122,6 +2240,9 @@ impl eframe::App for App {
         for done in self.pins.poll() {
             self.take_pin(done);
         }
+        for e in self.courier.poll() {
+            self.take_errand(e);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_connect();
         egui::Panel::left("case")
@@ -2149,7 +2270,108 @@ impl eframe::App for App {
             .default_size(340.0)
             .min_size(320.0)
             .show(ui, |ui| self.right(ui));
+        let ctx = ui.ctx().clone();
+        self.report_window(&ctx);
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui));
+    }
+}
+
+/// The Report window's form: what was captured (read-only), the description and which
+/// parameters matter.
+fn report_form(ui: &mut egui::Ui, c: &crate::report::Capture, d: &mut crate::report::Draft) {
+    ui.label(format!(
+        "{} (script {}), {}, {}, release {}",
+        c.case,
+        c.mark,
+        c.mode.name(),
+        c.scope.map_or("not checked", check_name),
+        RELEASE
+    ));
+    let side = |key: &str| {
+        let n = c.comparison.get(key);
+        let t = |k: &str| {
+            n.and_then(|n| n.get(k))
+                .and_then(scx_lab::json::Json::text)
+                .unwrap_or("")
+                .to_string()
+        };
+        match n {
+            Some(_) => format!("{} {}", t("outcome"), t("not_made")),
+            None => c
+                .comparison
+                .get("error")
+                .and_then(scx_lab::json::Json::text)
+                .unwrap_or("no comparison")
+                .to_string(),
+        }
+    };
+    ui.label(format!("scx: {}", side("scx")));
+    ui.label(format!("solidcore: {}", side("pin")));
+    if let Some(s) = c
+        .comparison
+        .get("standing")
+        .and_then(scx_lab::json::Json::text)
+    {
+        ui.label(format!("standing: {s}"));
+    }
+    if let Some(f) = &c.scx_failed {
+        ui.colored_label(Color32::LIGHT_RED, f);
+    }
+    ui.label(RichText::new("What is wrong?").strong());
+    ui.add(
+        egui::TextEdit::multiline(&mut d.description)
+            .hint_text("what you expected and what you see")
+            .char_limit(crate::report::DESCRIPTION_MOST)
+            .desired_rows(4)
+            .desired_width(f32::INFINITY),
+    );
+    ui.label(RichText::new("Parameters that matter (optional range note)").strong());
+    egui::Grid::new("matter").num_columns(2).show(ui, |ui| {
+        for (k, (on, note)) in &mut d.matter {
+            let v = c.point.get(k).map_or_else(String::new, |v| match v {
+                Value::Num(x) => x.to_string(),
+                Value::Text(t) => t.clone(),
+            });
+            ui.checkbox(on, format!("{k} = {v}"));
+            ui.add_enabled(
+                *on,
+                egui::TextEdit::singleline(note)
+                    .hint_text("e.g. fails from 2.5 up")
+                    .char_limit(crate::report::NOTE_MOST)
+                    .desired_width(200.0),
+            );
+            ui.end_row();
+        }
+    });
+}
+
+/// The reports' statuses as the server listed them.
+fn statuses(ui: &mut egui::Ui, l: Option<&Result<Vec<crate::report::Status>, String>>) {
+    match l {
+        None => {
+            ui.label(RichText::new("asking...").italics());
+        }
+        Some(Err(e)) => {
+            ui.colored_label(Color32::LIGHT_RED, e);
+        }
+        Some(Ok(l)) if l.is_empty() => {
+            ui.label("none yet");
+        }
+        Some(Ok(l)) => {
+            egui::ScrollArea::vertical()
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("reports").striped(true).show(ui, |ui| {
+                        for r in l {
+                            ui.label(RichText::new(&r.id).monospace().small())
+                                .on_hover_text(&r.summary);
+                            ui.label(&r.case);
+                            ui.label(r.line());
+                            ui.end_row();
+                        }
+                    });
+                });
+        }
     }
 }
 
