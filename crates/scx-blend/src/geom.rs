@@ -2848,22 +2848,28 @@ fn span_within(inner: Extent1d, outer: Extent1d) -> bool {
 #[derive(Debug, Clone)]
 enum Lift {
     /// The lift and its bound stand: the span lies within the one they were proved over, or
-    /// the lift is exact (a closed form with no gap, or a pole).
+    /// the rail is a pole (its curve and pcurves constant).
     Kept,
-    /// The rail dropped onto its support again over the new span: the pcurve and its
-    /// certified gap, at least the old bound (the drop may reach `max(old, tol) + tol`, so
-    /// the new bound can exceed the old).
-    Dropped(Curve2, f64),
+    /// The rail lifted again over the new span: the pcurve, its bound, and whether it is
+    /// [`pcurve_of`]'s closed form over that span (bound zero, as the rail's producers
+    /// record it) or else a projection with its certified gap, at least the old bound (the
+    /// drop may reach `max(old, tol) + tol`, so the new bound can exceed the old).
+    Dropped(Curve2, f64, bool),
     /// The drop is not proved within that reach: the rail keeps its span.
     Unproved,
 }
 
-/// Row PF5970 (t2 review 1220zzJZ): the evidence for `rail`'s lift onto `support` over its
-/// span changed to `over`. A rail's recorded bound is proved over its span as it was, not
-/// over its pcurve's domain (a projected line's runs on without end), so a span within the
-/// old one keeps it, an exact lift keeps its identity over any span, and any other growth
-/// drops the rail again over the new span ([`projected`], as a piece's rail is in row
-/// PF5338 s4d) with the resolution and tolerance `ask`.
+/// Row PF5970 (t2 reviews 1220zzJZ, 1220zzKJ): the evidence for `rail`'s lift onto
+/// `support` over its span changed to `over`. A rail's lift and bound are proved over its
+/// span as it was, not over its pcurve's domain (a projected line runs on without end),
+/// and a closed form is too: [`pcurve_of`] promises agreement within the resolution over
+/// the span it was given only, so a line leaning off the support by less than that over a
+/// short span is a closed form there and not past it. So a span within the old one keeps
+/// the lift, a pole keeps it over any span, and any other growth lifts the rail again over
+/// the whole new span with the resolution and tolerance `ask`, in its producers' order: a
+/// closed form's rail by [`pcurve_of`] over the new span, and where that does not hold
+/// (or the rail was not a closed form) by projection ([`projected`], as a piece's rail is
+/// in row PF5338 s4d). Where neither is proved the lift is [`Lift::Unproved`].
 ///
 /// # Errors
 ///
@@ -2876,9 +2882,13 @@ fn lift_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Lift, GeomError> {
-    let exact = rail.pole || (rail.closed_form && rail.bound.is_none_or(|b| b <= 0.0));
-    if exact || span_within(over, rail.over) {
+    if rail.pole || span_within(over, rail.over) {
         return Ok(Lift::Kept);
+    }
+    if rail.closed_form
+        && let Ok(pc) = pcurve_of(&rail.curve, support, over, res)
+    {
+        return Ok(Lift::Dropped(pc, 0.0, true));
     }
     let old = rail.bound.unwrap_or(0.0);
     let ask = Projected {
@@ -2887,7 +2897,7 @@ fn lift_over(
         reach: old.max(tol) + tol,
     };
     match projected(&rail.curve, support, over, ask, budget, stop) {
-        Ok((pc, gap)) => Ok(Lift::Dropped(pc, gap.max(old))),
+        Ok((pc, gap)) => Ok(Lift::Dropped(pc, gap.max(old), false)),
         Err(Off::Gap(_)) => Ok(Lift::Unproved),
         Err(Off::Exhausted(e)) => Err(GeomError::Exhausted(e)),
         Err(Off::Stopped) => Err(GeomError::Stopped),
@@ -8609,8 +8619,9 @@ impl Ctx<'_> {
             let ask = (self.res, self.tol);
             match lift_over(rail, over, support, ask, budget, self.stop)? {
                 Lift::Kept => {}
-                Lift::Dropped(pc, bound) => {
+                Lift::Dropped(pc, bound, closed) => {
                     rail.on_support = pc;
+                    rail.closed_form = closed;
                     rail.bound = Some(bound);
                 }
                 Lift::Unproved => continue,
@@ -12293,7 +12304,8 @@ impl scx_brep::Located for GeomError {
 mod tests {
     use super::{
         FaceRail, Leg, Lift, Off, Projected, ends_meet, in_face_box, leaves_at, lift_over,
-        nearest_run, padded, padded_in_period, pcurves_meet, projected, to_feet, within_reach,
+        nearest_run, padded, padded_in_period, pcurve_of, pcurves_meet, projected, to_feet,
+        within_reach,
     };
     use scx_curve::{Circle, Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
@@ -12450,8 +12462,15 @@ mod tests {
     /// old bound covers: its line pcurve holds every `t`, but the bound was proved over the
     /// old span only. Dropped again over the grown span the gap is past the drop's reach
     /// (`max(6e-6, tol) + tol`): the drop is unproved and the rail keeps its end, at either
-    /// end of its span. A span within the old keeps its lift, as does an exact lift grown;
-    /// a rail that drops within reach over the grown span records the new gap.
+    /// end of its span. A span within the old keeps its lift; a rail that drops within reach
+    /// over the grown span records the new gap.
+    ///
+    /// t2's short trim (review 1220zzKJ): the same rail over `[-8e-6, 8e-6]` leans at most
+    /// 4.8e-6 off the plane there, within the resolution, so the producer's [`pcurve_of`]
+    /// gives it the closed form `(0.8t, 0)`, recorded closed form with bound zero. Grown to
+    /// `x` at either end the closed form no longer holds (1.47e-5 off), nor does the drop:
+    /// the rail keeps its end. A line that lies in the plane is a closed form over any
+    /// span and is lifted again as one.
     #[test]
     fn a_rail_grown_past_its_proved_span_drops_again_or_keeps_its_end() {
         let x = 2.45e-5;
@@ -12459,8 +12478,8 @@ mod tests {
         let rail_curve = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(0.8, 0.0, 0.6)).unwrap());
         let rail_blend =
             Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
-        let foot = (1e-5 - x) / 2.0;
-        for sign in [1.0, -1.0] {
+        for (half, sign) in [(1e-5, 1.0), (1e-5, -1.0), (8e-6, 1.0), (8e-6, -1.0)] {
+            let foot = (half - x) / 2.0;
             let (a, b) = if sign > 0.0 {
                 (foot, 0.1)
             } else {
@@ -12482,7 +12501,7 @@ mod tests {
                 curve: &rail_curve,
                 on_blend: &rail_blend,
                 lifts: &[],
-                from: 1e-5,
+                from: half,
             };
             let (t, s) = ends_meet(&rail, &leg(&cut, from), 2.5e-5, 1e-12).unwrap();
             assert!(
@@ -12506,6 +12525,15 @@ mod tests {
             bound,
             pole: false,
         };
+        // the producers' read of a rail's lift over its span: the closed form where it holds
+        let produced = |curve: Curve, over: Extent1d| {
+            let pc = pcurve_of(&curve, &plane, over, Resolution::DEFAULT).unwrap();
+            FaceRail {
+                over,
+                on_support: pc,
+                ..rail(curve, true, Some(0.0))
+            }
+        };
         let lift = |r: &FaceRail, over: Extent1d| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             lift_over(
@@ -12522,12 +12550,20 @@ mod tests {
         assert!(matches!(lift(&leaning, span(-1e-5, x)), Lift::Unproved));
         assert!(matches!(lift(&leaning, span(-x, 1e-5)), Lift::Unproved));
         assert!(matches!(lift(&leaning, span(-1e-5, 5e-6)), Lift::Kept));
-        let exact = rail(rail_curve.clone(), true, None);
-        assert!(matches!(lift(&exact, span(-1e-5, x)), Lift::Kept));
+        let short = produced(rail_curve.clone(), span(-8e-6, 8e-6));
+        assert!(matches!(lift(&short, span(-8e-6, x)), Lift::Unproved));
+        assert!(matches!(lift(&short, span(-x, 8e-6)), Lift::Unproved));
+        assert!(matches!(lift(&short, span(-8e-6, 4e-6)), Lift::Kept));
+        let flat = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let flat = produced(flat, span(-1e-5, 1e-5));
+        let Lift::Dropped(pc, bound, true) = lift(&flat, span(-1e-5, x)) else {
+            panic!("a line in the plane is a closed form over the grown span");
+        };
+        assert!(bound <= 0.0 && pc.domain().holds(x));
         // 2e-6 above its support all along: dropped again over the grown span, its gap
         let level = Curve::Line(Line::new(Point3::new(0.0, 0.0, 2e-6), Vec3::X).unwrap());
         let level = rail(level, false, Some(2e-6));
-        let Lift::Dropped(pc, bound) = lift(&level, span(-1e-5, x)) else {
+        let Lift::Dropped(pc, bound, false) = lift(&level, span(-1e-5, x)) else {
             panic!("the level rail drops within reach");
         };
         assert!((2e-6..=7e-6).contains(&bound), "{bound}");
