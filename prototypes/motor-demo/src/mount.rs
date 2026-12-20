@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Millimetres in the motor part frame. The saddle cups the lower semicircle.
-use scx_field::{Error, Field, Graph, Node, Vec3};
+use scx_field::{Error, Field, Graph, GraphBuilder, Node, Vec3};
 use scx_field_eval::Evaluator;
 use scx_hybrid::{Cylinder, NativeSolid, Registry};
 
@@ -12,41 +12,45 @@ fn motor_key(gap: f64) -> u64 {
 }
 const REVISION: u64 = 1;
 
-pub fn mount(radius: f64, gap: f64) -> Graph {
-    use Node::*;
-    Graph {
-        nodes: vec![
-            Box {
-                center: [0., Y, -3.25],
-                half: [9., 3., 3.25],
-            },
-            External {
-                id: motor_key(gap),
-                revision: radius.to_bits(),
-            },
-            Rigid {
-                child: 1,
-                rotation: [[1., 0., 0.], [0., 0., 1.], [0., -1., 0.]],
-                translation: [0., Y, 0.],
-            },
-            Difference(0, 2),
-            External {
-                id: 100,
-                revision: REVISION,
-            },
-            External {
-                id: 101,
-                revision: REVISION,
-            },
-            Union(4, 5),
-            Difference(3, 6),
-        ],
-        root: 7,
+pub fn mount(radius: f64, gap: f64) -> Result<Graph, Error> {
+    drilled_stock(Some(Node::External {
+        id: motor_key(gap),
+        revision: radius.to_bits(),
+    }))
+}
+
+// The preview cuts the analytic envelope before drilling, preserving the v1
+// graph bytes. Native subtraction starts from the already drilled stock.
+pub fn drilled_stock(proxy: Option<Node>) -> Result<Graph, Error> {
+    let mut g = GraphBuilder::new();
+    let mut stock = g.push(Node::Box {
+        center: [0., Y, -3.25],
+        half: [9., 3., 3.25],
+    })?;
+    if let Some(proxy) = proxy {
+        let child = g.push(proxy)?;
+        let case = g.push(Node::Rigid {
+            child,
+            rotation: [[1., 0., 0.], [0., 0., 1.], [0., -1., 0.]],
+            translation: [0., Y, 0.],
+        })?;
+        stock = g.push(Node::Difference(stock, case))?;
     }
+    let left = g.push(Node::External {
+        id: 100,
+        revision: REVISION,
+    })?;
+    let right = g.push(Node::External {
+        id: 101,
+        revision: REVISION,
+    })?;
+    let bores = g.push(Node::Union(left, right))?;
+    let root = g.push(Node::Difference(stock, bores))?;
+    g.finish(root)
 }
 
 pub fn bind(radius: f64, gap: f64) -> Result<Registry, Error> {
-    let mut refs = Registry::new();
+    let mut refs = holes()?;
     // Local Z maps to motor Y. Use the cylindrical case in the saddle span.
     refs.insert(
         motor_key(gap),
@@ -54,6 +58,11 @@ pub fn bind(radius: f64, gap: f64) -> Result<Registry, Error> {
         Cylinder::new([0.; 3], radius, 10.)?,
         gap,
     )?;
+    Ok(refs)
+}
+
+pub fn holes() -> Result<Registry, Error> {
+    let mut refs = Registry::new();
     for (id, x) in [(100, -7.), (101, 7.)] {
         refs.insert(id, REVISION, Cylinder::new([x, Y, -3.25], 0.85, 5.)?, 0.)?;
     }
@@ -115,7 +124,7 @@ mod tests {
     use super::*;
     #[test]
     fn reopen_resize_and_reject_stale_binding() -> Result<(), Error> {
-        let graph = Graph::from_bytes(&mount(4.25, 0.25).to_bytes()?)?;
+        let graph = Graph::from_bytes(&mount(4.25, 0.25)?.to_bytes()?)?;
         let refs = bind(4.25, 0.25)?;
         let first = Evaluator::new(&graph, Some(&refs))?;
         let p = [0., Y, -4.6];
@@ -125,7 +134,7 @@ mod tests {
             assert_eq!(old, Err(Error::Missing));
         }
         let wider = bind(4.25, 0.5)?;
-        assert!(Evaluator::new(&mount(4.25, 0.5), Some(&wider))?.sample(p)? > 0.);
+        assert!(Evaluator::new(&mount(4.25, 0.5)?, Some(&wider))?.sample(p)? > 0.);
         check_revision(&graph, refs, 4.25, 0.25)
     }
 }
