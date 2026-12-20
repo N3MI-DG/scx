@@ -81,7 +81,7 @@ impl At {
 #[derive(Clone, Debug)]
 struct Notes {
     flat_areas: Option<crate::face::FlatAreas>,
-    spacing: Option<crate::sampled::Spacing>,
+    structured: Option<Box<crate::curved::Structured>>,
     /// Charge to replay when crossing a display request boundary.
     work: u64,
     splits: Vec<Split>,
@@ -100,7 +100,7 @@ impl Notes {
     fn of(at: At, points: &Points, made: Result<(), TessError>) -> Option<Self> {
         Some(Self {
             flat_areas: points.flat_areas,
-            spacing: points.spacing,
+            structured: points.structured.map(Box::new),
             work: 0,
             splits: tail(&points.splits, at.splits)?,
             stations: tail(&points.stations, at.stations)?,

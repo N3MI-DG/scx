@@ -39,6 +39,7 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use scx_brep::{EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::arcs::Arcs;
@@ -247,7 +248,7 @@ impl Rules {
     /// display mesh the pin's size of the face's sharpest bend ([`crate::sampled::cap_at`]):
     /// a cylinder's, sphere's or torus's tightest radius, a cone's smallest circle over `ys`
     /// (its normal turning `1 / (rho slant)` per mm there, an apex none). Spaces the lattice
-    /// only; triangles are held to the edge length alone ([`Rules::bound`]).
+    /// only; triangles are held to the edge length alone ([`Rules::bound_at`]).
     pub(crate) fn spacing(&self, ys: [f64; 2]) -> Option<f64> {
         let cap = self.display_cap(ys);
         match (self.edge, cap) {
@@ -446,7 +447,16 @@ impl Rules {
 
     /// The bound on triangle `t`'s distance from the surface, or `None` when it fails a
     /// test and needs a point inside.
+    #[cfg(test)]
     fn bound(&self, surface: &Surface, t: &Corners) -> Option<Held> {
+        self.bound_at(surface, t, &|sag| sag <= self.chord * (1.0 + SLACK))
+    }
+    fn bound_at(
+        &self,
+        surface: &Surface,
+        t: &Corners,
+        holds: &impl Fn(f64) -> bool,
+    ) -> Option<Held> {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
         let g = middle(t.uv, t.pole);
@@ -522,7 +532,7 @@ impl Rules {
                 // On a cylinder every corner is at one radius: the middle is the least. Elsewhere
                 // the meets are read only for a triangle the middle does not hold.
                 let at_mid = slanted(worst(mid), slant);
-                if slope == 0.0 || at_mid <= self.chord * (1.0 + SLACK) {
+                if slope == 0.0 || holds(at_mid) {
                     at_mid
                 } else {
                     slanted(
@@ -550,7 +560,7 @@ impl Rules {
                     // A horn torus: no one radius of curvature bounds it.
                     let r2 = enclosing_squared(sides, n.length_squared());
                     let sag = pinched_sag(self, t, [centre, tube, rho], v, r2)?;
-                    return (sag <= self.chord * (1.0 + SLACK)).then(|| held(sag));
+                    return holds(sag).then(|| held(sag));
                 }
                 let r2 = enclosing_squared(sides, n.length_squared());
                 if r2.is_nan() || r2 >= rho * rho {
@@ -559,7 +569,7 @@ impl Rules {
                 r2 / (rho + sqrt(rho * rho - r2))
             }
         };
-        (sag <= self.chord * (1.0 + SLACK)).then(|| held(sag))
+        holds(sag).then(|| held(sag))
     }
 
     /// Whether the side from corner `i` to corner `j` of the triangle `c` alone breaks a bound
@@ -1363,12 +1373,65 @@ struct Seed {
     held: Option<(u64, Triangulation)>,
 }
 
+/// With an unchanged boundary, these are the remaining decisions of
+/// a structured display. Record both accepted and rejected refinements.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Structured {
+    lo: Point2,
+    hi: Point2,
+    rho: f64,
+    chart: (f64, f64),
+    spacing: crate::sampled::Spacing,
+    tests: crate::sampled::Limits,
+}
+
+impl Structured {
+    pub(crate) fn accepts(&self, surface: &Surface, spec: &TessSpec, most: f64) -> bool {
+        let Some(rules) = Rules::of(surface, spec) else {
+            return false;
+        };
+        let rules = rules.with_most(most);
+        let Some(step) = rules.spacing([self.lo.y, self.hi.y]) else {
+            return false;
+        };
+        self.spacing.accepts(step)
+            && self.spacing.accepts_chord(rules.chord)
+            && self.tests.accepts(rules.chord * (1.0 + SLACK))
+            && scale(&rules, self.lo, self.hi).is_some_and(|chart| {
+                display_scale(&rules, chart, self.rho, Some(self.spacing)) == self.chart
+            })
+    }
+}
+
+fn display_scale(
+    rules: &Rules,
+    chart: (f64, f64),
+    rho: f64,
+    spacing: Option<crate::sampled::Spacing>,
+) -> (f64, f64) {
+    if let Kind::Ruled { slope: 0.0, .. } = rules.kind
+        && let Some(spacing) = spacing
+    {
+        // Use the step of a whole number of columns around the cylinder.
+        // The chord still governs every cut and triangle test. A tiny
+        // change within one column count must not continuously shear the
+        // chart and flip diagonals of otherwise identical rectangles.
+        let columns = (TAU / rules.ruled_step(rho)).ceil();
+        let step = (TAU / columns) * rho;
+        let ratio = (SIDE * spacing.longest() / step).max(1.0);
+        (chart.0, 1.0 / ratio)
+    } else {
+        chart
+    }
+}
+
 /// One face's points, kept from face to face.
 #[derive(Default)]
 pub(crate) struct Points {
     /// Area thresholds that reproduce a flat display's refinement walk.
     pub(crate) flat_areas: Option<crate::face::FlatAreas>,
-    /// Size decisions of a structured cylinder, independent of the body extent.
+    pub(crate) structured: Option<Structured>,
+    /// Size decisions of the structured lattice.
     pub(crate) spacing: Option<crate::sampled::Spacing>,
     /// One starting triangulation kept across faces, never its refinements.
     seed: Option<Box<Seed>>,
@@ -2019,8 +2082,11 @@ pub(crate) fn curved_face(
     // step: read from the loops' sample points before the poles are cut.
     let rho_max = widest(rules, v_range(face));
     let pole_step = rules.pole_step(rho_max);
-    let pole_steps =
-        |a: Point2, b: Point2| (rules.u.angle(b.x) - rules.u.angle(a.x)).abs() / pole_step;
+    let pole_read = OnceLock::new();
+    let pole_steps = |a: Point2, b: Point2| {
+        pole_read.get_or_init(|| ());
+        (rules.u.angle(b.x) - rules.u.angle(a.x)).abs() / pole_step
+    };
     let chord = gather(mesh, lines, face, s, &pole_steps)?;
 
     // The box, and the scale that makes `uv` about isometric at its centre.
@@ -2036,13 +2102,7 @@ pub(crate) fn curved_face(
     // A structured cylinder already has its rows. Scale its chart by the
     // longest accepted interval, not the body's continuously moving cap.
     // Otherwise an unchanged rectangle can get a different Delaunay order.
-    let scale = if let Some(spacing) = s.spacing {
-        let rho = rho_max;
-        let ratio = (SIDE * spacing.longest() / (rules.ruled_step(rho) * rho)).max(1.0);
-        (chart.0, 1.0 / ratio)
-    } else {
-        chart
-    };
+    let scale = display_scale(rules, chart, rho_max, s.spacing);
     // A cylinder strip is split in place. Other walls with no initial
     // rows take them if the boundary triangulation fails.
     let rows = |s: &mut Points| cylinder_rows(rules, surface, lo, hi, scale, s);
@@ -2068,10 +2128,26 @@ pub(crate) fn curved_face(
     // Whether a triangle facing away was held by its sag ([`sampled_bound`], the Sample arm of
     // the display fold's decision site), in any reading of the face.
     let folded = OnceLock::new();
+    // Refinement shares a read-only callback. Record only extrema, with
+    // no locks or allocations in the per-triangle path. Sag is nonnegative.
+    let passed = AtomicU64::new(0);
+    let failed = AtomicU64::new(f64::INFINITY.to_bits());
+    let track = s.spacing.is_some() && pole_read.get().is_none();
+    let holds = |sag: f64| {
+        let held = sag <= rules.chord * (1.0 + SLACK);
+        if track && sag > 0. {
+            if held && sag.to_bits() > passed.load(Ordering::Relaxed) {
+                passed.fetch_max(sag.to_bits(), Ordering::Relaxed);
+            } else if !held && sag.to_bits() < failed.load(Ordering::Relaxed) {
+                failed.fetch_min(sag.to_bits(), Ordering::Relaxed);
+            }
+        }
+        held
+    };
     let held = |c: &Corners| {
-        let proved = rules.bound(surface, c);
+        let proved = rules.bound_at(surface, c, &holds);
         if sampled && proved.is_none() {
-            sampled_bound(rules, surface, c, &sides, &folded)
+            sampled_bound(rules, surface, c, &sides, &folded, &holds)
         } else {
             proved
         }
@@ -2124,6 +2200,21 @@ pub(crate) fn curved_face(
     if let Some(o) = s.over.as_mut() {
         o.basis = rules.cap_basis.as_deref().copied();
     }
+    if pole_read.get().is_none()
+        && let Some(spacing) = s.spacing
+    {
+        s.structured = Some(Structured {
+            lo,
+            hi,
+            rho: rho_max,
+            chart: scale,
+            spacing,
+            tests: crate::sampled::Limits {
+                passed: f64::from_bits(passed.into_inner()),
+                failed: f64::from_bits(failed.into_inner()),
+            },
+        });
+    }
     s.folded |= folded.get().is_some();
     Ok(())
 }
@@ -2146,6 +2237,7 @@ fn sampled_bound(
     t: &Corners,
     sides: &crate::sampled::Sides,
     folded: &OnceLock<()>,
+    within: &impl Fn(f64) -> bool,
 ) -> Option<Held> {
     let [a, b, c] = t.at;
     if let Some(e) = rules.edge {
@@ -2184,7 +2276,7 @@ fn sampled_bound(
         &crate::sampled::SIDE_AT,
     )?;
     let seen = |x: f64| x / crate::sampled::SEEN;
-    let holds = seen(sag.bend) <= rules.chord * (1.0 + SLACK);
+    let holds = within(seen(sag.bend));
     if holds && facing_away {
         folded.get_or_init(|| ());
     }
@@ -4727,9 +4819,7 @@ fn structured(
         };
         spacing.combine(reads.spacing);
     }
-    if matches!(surface, Surface::Cylinder(_)) {
-        s.spacing = Some(spacing);
-    }
+    s.spacing = Some(spacing);
     let [us, vs] = &mut lines;
     // perf: thinned only past the pin's grid cap (150 000 crossings), as the pin's division.
     let _ = crate::sampled::thin(us, vs);
@@ -6110,7 +6200,7 @@ mod tests {
 
     #[test]
     fn cylinder_strip_respects_short_edges_and_stops_during_splitting() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::AtomicUsize;
 
         let mm = Length::from_mm;
         let doc = scx_brep::Document::default();
@@ -6227,7 +6317,9 @@ mod tests {
             let sides = crate::sampled::Sides::default();
             let folded = OnceLock::new();
             let bound = |c: &Corners| match rules.bound(surface, c) {
-                None if sampled => sampled_bound(&rules, surface, c, &sides, &folded),
+                None if sampled => sampled_bound(&rules, surface, c, &sides, &folded, &|sag| {
+                    sag <= rules.chord * (1.0 + SLACK)
+                }),
                 h => h,
             };
             let reader = Reader {
