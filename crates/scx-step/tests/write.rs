@@ -732,6 +732,8 @@ fn an_assembly_places_each_child_where_its_frame_says() {
     let parts = [
         Part {
             name: "Root",
+            part_number: "",
+            revision: "",
             bodies: vec![],
             children: vec![
                 Child {
@@ -749,6 +751,8 @@ fn an_assembly_places_each_child_where_its_frame_says() {
         },
         Part {
             name: "Brick",
+            part_number: "",
+            revision: "",
             bodies: vec![Body::new("Brick", &unit)],
             children: vec![],
             pmi: Default::default(),
@@ -797,6 +801,8 @@ fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
     let parts = [
         Part {
             name: "Root",
+            part_number: "",
+            revision: "",
             bodies: vec![Body::new("Air", &unit), Body::new("Steel", &unit)],
             children: vec![Child {
                 part: 1,
@@ -807,6 +813,8 @@ fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
         },
         Part {
             name: "Insert",
+            part_number: "",
+            revision: "",
             bodies: vec![Body::new("Magnet", &unit)],
             children: vec![],
             pmi: Default::default(),
@@ -853,6 +861,8 @@ fn the_files_that_cannot_be_written_are_typed_errors() {
     fn part<'a>(unit: &'a Brep, children: Vec<Child<'a>>) -> Part<'a> {
         Part {
             name: "P",
+            part_number: "",
+            revision: "",
             bodies: vec![Body::new("B", unit)],
             children,
             pmi: Default::default(),

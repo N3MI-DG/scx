@@ -55,6 +55,10 @@ pub struct Part {
     pub name: String,
     /// The definition's description.
     pub description: String,
+    /// The `PRODUCT`'s id, its part number as the file gives it (empty: none).
+    pub part_number: String,
+    /// The `PRODUCT_DEFINITION_FORMATION`'s id, its revision as the file gives it (empty: none).
+    pub revision: String,
 }
 
 /// The assembly occurrence that places an [`Instance`] in its parent.
@@ -382,10 +386,8 @@ fn missing(entity: u64) -> StepError {
 /// sub-assembly's own name there. Any other name, a placeholder such as `(unnamed)` included,
 /// is the product's as the file gives it, and so is a number when no representation is named.
 fn part(ps: &ProductStructure, d: &Definition) -> Part {
-    let name = ps
-        .products
-        .get(d.product)
-        .map_or_else(String::new, |p| p.name.clone());
+    let product = ps.products.get(d.product);
+    let name = product.map_or_else(String::new, |p| p.name.clone());
     let name = if bare_number(&name) {
         d.shapes
             .iter()
@@ -401,6 +403,8 @@ fn part(ps: &ProductStructure, d: &Definition) -> Part {
         id: d.id.clone(),
         name,
         description: d.description.clone(),
+        part_number: product.map_or_else(String::new, |p| p.id.clone()),
+        revision: d.revision.clone(),
     }
 }
 

@@ -308,6 +308,8 @@ fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
         .collect();
     let part = Part {
         name: "Part",
+        part_number: "",
+        revision: "",
         bodies,
         children: Vec::new(),
         pmi,
@@ -1796,6 +1798,8 @@ fn each_part_reads_back_its_own_dimensioning_standard() {
     };
     let mut parts = vec![Part {
         name: "Root",
+        part_number: "",
+        revision: "",
         bodies: vec![],
         children: (1..=standards.len())
             .map(|part| Child {
@@ -1809,6 +1813,8 @@ fn each_part_reads_back_its_own_dimensioning_standard() {
     for (k, &standard) in standards.iter().enumerate() {
         parts.push(Part {
             name: ["A", "B", "C", "D"][k],
+            part_number: "",
+            revision: "",
             bodies: vec![Body::new("Block", &b)],
             children: vec![],
             pmi: pmi(standard),
@@ -1915,6 +1921,8 @@ fn the_pmi_validation_counts_are_the_files_own() {
     let (bodies, pmi) = every_kind();
     let part = Part {
         name: "Part",
+        part_number: "",
+        revision: "",
         bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
         children: Vec::new(),
         pmi: pmi.clone(),
@@ -2010,6 +2018,8 @@ fn a_written_files_counts_check_against_what_the_reader_found() {
     let (bodies, pmi) = every_kind();
     let part = |pmi: Pmi<On>| Part {
         name: "Part",
+        part_number: "",
+        revision: "",
         bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
         children: Vec::new(),
         pmi,
@@ -2169,6 +2179,8 @@ fn each_element_states_the_area_and_length_it_affects_and_its_datum_references()
     let (bodies, pmi) = every_kind();
     let part = |pmi: Pmi<On>| Part {
         name: "Part",
+        part_number: "",
+        revision: "",
         bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
         children: Vec::new(),
         pmi,
@@ -2474,6 +2486,8 @@ fn a_composite_tolerance_is_frames_related_by_composite_relationships() {
     };
     let part = Part {
         name: "Part",
+        part_number: "",
+        revision: "",
         bodies: vec![Body::new("Body", &b)],
         children: Vec::new(),
         pmi: pmi.clone(),
@@ -2716,6 +2730,8 @@ fn an_estimate_past_the_accuracy_asked_is_listed_and_the_elements_other_figures_
     let (bodies, pmi) = every_kind();
     let part = Part {
         name: "Part",
+        part_number: "",
+        revision: "",
         bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
         children: Vec::new(),
         pmi: pmi.clone(),
@@ -2795,6 +2811,8 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
     };
     let one_part = |name, pmi| Part {
         name,
+        part_number: "",
+        revision: "",
         bodies: vec![Body::new("Body", &b)],
         children: Vec::new(),
         pmi,
@@ -2829,6 +2847,8 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
     };
     let root = Part {
         name: "Root",
+        part_number: "",
+        revision: "",
         bodies: vec![],
         children: (1..=2)
             .map(|part| Child {
@@ -3008,6 +3028,8 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
     };
     let part = Part {
         name: "Part",
+        part_number: "",
+        revision: "",
         bodies: vec![Body::new("Body", &b)],
         children: Vec::new(),
         pmi: pmi.clone(),

@@ -2526,6 +2526,8 @@ fn assembly_names_colours_round_trip() {
     let parts = [
         Part {
             name: "Root Ä",
+            part_number: "",
+            revision: "",
             bodies: vec![Body {
                 colour: Some(&red),
                 ..Body::new("Base", &bx)
@@ -2546,6 +2548,8 @@ fn assembly_names_colours_round_trip() {
         },
         Part {
             name: "Pin",
+            part_number: "",
+            revision: "",
             bodies: vec![Body::new("Shaft", &pin)],
             children: vec![],
             pmi: Default::default(),
@@ -2596,6 +2600,8 @@ fn assembly_names_colours_round_trip() {
     );
     let own = [Part {
         name: "A",
+        part_number: "",
+        revision: "",
         bodies: vec![Body::new("B", &bx)],
         children: vec![Child {
             part: 0,
@@ -2940,6 +2946,8 @@ mod dimensions {
     fn export(b: &Brep, dimensions: Vec<Dimension<On>>) -> Result<Written, WriteError> {
         let part = Part {
             name: "Part",
+            part_number: "",
+            revision: "",
             bodies: vec![Body::new("Block", b)],
             children: Vec::new(),
             pmi: Pmi {

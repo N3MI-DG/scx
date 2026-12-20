@@ -172,6 +172,7 @@ fn a_part() {
                 id: "design".into(),
                 description: String::new(),
                 formation: 53,
+                revision: String::new(),
                 product: 0,
                 shapes: vec![1],
             }],
