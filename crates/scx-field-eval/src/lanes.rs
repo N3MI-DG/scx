@@ -40,11 +40,17 @@ impl Evaluator<'_> {
             for chunk in chunks {
                 match self.packet(chunk.map(&xyz), &mut lanes, cancel) {
                     Ok(v) => out.extend(v),
-                    Err(Error::Limit) => return Err(Error::Limit),
+                    Err(
+                        e @ (Error::Limit
+                        | Error::Cancelled
+                        | Error::Defect
+                        | Error::Refused
+                        | Error::Missing),
+                    ) => return Err(e),
                     // A later invalid input must never mask an earlier overflow.
                     Err(_) => {
                         for &p in chunk {
-                            out.push(self.evaluate(xyz(p), false, &mut scalar, cancel)?.v);
+                            out.push(self.evaluate(xyz(p), false, &mut scalar, cancel, None)?.v);
                         }
                     }
                 }
@@ -52,7 +58,7 @@ impl Evaluator<'_> {
             remaining = tail;
         }
         for &p in remaining {
-            out.push(self.evaluate(xyz(p), false, &mut scalar, cancel)?.v);
+            out.push(self.evaluate(xyz(p), false, &mut scalar, cancel, None)?.v);
         }
         Ok(out)
     }
@@ -71,7 +77,7 @@ impl Evaluator<'_> {
         scratch.points.push(points);
         for (i, f) in self.frames.iter().enumerate() {
             if i % 32 == 0 && cancel() {
-                return Err(Error::Limit);
+                return Err(Error::Cancelled);
             }
             let [a, b, c] = f.translation;
             let cols = transpose(f.rotation);
@@ -84,9 +90,9 @@ impl Evaluator<'_> {
             }
             scratch.points.push(q);
         }
-        for (i, (frame, ins)) in self.tape.iter().enumerate() {
+        for (i, (frame, ins, _)) in self.tape.iter().enumerate() {
             if i % 32 == 0 && cancel() {
-                return Err(Error::Limit);
+                return Err(Error::Cancelled);
             }
             let v = match *ins {
                 Instruction::Sphere(s) => {

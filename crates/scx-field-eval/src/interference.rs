@@ -1,6 +1,11 @@
 // Written for solidcorex.
 //! Interference evidence for two closed negative-inside solids in a box.
+use super::measure::Traversal;
 use scx_field::{Aabb, Error, Field, Interval};
+use scx_num::{
+    budget::{Budget, Stop},
+    units::Length,
+};
 
 /// Results assume stable geometry and conservative interval providers.
 /// Saving evidence across edits requires tracking both input revisions.
@@ -29,10 +34,13 @@ pub enum Interference {
     },
 }
 
-fn range(field: &dyn Field, b: Aabb) -> Result<Option<Interval>, Error> {
-    match field.bounds(b) {
-        Ok(r) if r.lo <= r.hi && r.lo != f64::INFINITY && r.hi != f64::NEG_INFINITY => Ok(Some(r)),
-        Ok(_) => Err(Error::Invalid),
+fn range(
+    traversal: &mut Traversal<'_>,
+    field: &dyn Field,
+    b: Aabb,
+) -> Result<Option<Interval>, Error> {
+    match traversal.bounds(field, b) {
+        Ok(r) => Ok(Some(r)),
         Err(Error::Unknown | Error::Unsupported) => Ok(None),
         Err(e) => Err(e),
     }
@@ -50,6 +58,40 @@ pub fn interference(
     tolerance: f64,
     budget: usize,
 ) -> Result<Interference, Error> {
+    search(a, b, domain, tolerance, budget, Traversal::Unmetered)
+}
+
+/// Version of [`interference`] with shared execution limits. A cell costs one
+/// unit plus both providers' enclosure work in argument order. The geometric
+/// cap `max_cells` can yield indeterminate evidence. Cancellation and shared
+/// budget exhaustion abort the search.
+pub fn interference_with_budget(
+    a: &dyn Field,
+    b: &dyn Field,
+    domain: Aabb,
+    tolerance: Length,
+    max_cells: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Interference, Error> {
+    search(
+        a,
+        b,
+        domain,
+        tolerance.mm(),
+        max_cells,
+        Traversal::Metered(budget, stop),
+    )
+}
+
+fn search(
+    a: &dyn Field,
+    b: &dyn Field,
+    domain: Aabb,
+    tolerance: f64,
+    budget: usize,
+    mut traversal: Traversal<'_>,
+) -> Result<Interference, Error> {
     domain.validate()?;
     if !(tolerance > 0. && tolerance.is_finite()) || budget == 0 {
         return Err(Error::Invalid);
@@ -64,9 +106,10 @@ pub fn interference(
                 witness: cell,
             });
         }
+        traversal.visit()?;
         cells += 1;
-        let first = range(a, cell)?;
-        let second = range(b, cell)?;
+        let first = range(&mut traversal, a, cell)?;
+        let second = range(&mut traversal, b, cell)?;
         if [first, second].into_iter().flatten().any(|r| r.lo > 0.) {
             continue;
         }
@@ -109,6 +152,55 @@ pub fn interference(
 mod tests {
     use super::*;
     use scx_field::{Sphere, Vec3};
+    #[test]
+    fn both_providers_share_the_cell_budget() -> Result<(), Error> {
+        struct Fault(Option<Error>);
+        impl Field for Fault {
+            fn sample(&self, _: Vec3) -> Result<f64, Error> {
+                Err(Error::Unsupported)
+            }
+            fn bounds_with(&self, _: Aabb, _: &mut Budget, stop: &Stop) -> Result<Interval, Error> {
+                if let Some(e) = self.0 {
+                    return Err(e);
+                }
+                stop.set();
+                Ok(Interval { lo: 2., hi: 3. })
+            }
+        }
+        let domain = Aabb {
+            min: [2.; 3],
+            max: [3.; 3],
+        };
+        let ball = Sphere {
+            center: [0.; 3],
+            radius: 1.,
+        };
+        let stop = Stop::new();
+        let run = |b: &dyn Field, work: &mut Budget| {
+            interference_with_budget(&ball, b, domain, Length::from_mm(0.1), 1, work, &stop)
+        };
+        let mut work = Budget::new(3);
+        assert_eq!(run(&ball, &mut work)?, Interference::Separated { cells: 1 });
+        assert_eq!(work.used(), 3);
+        let mut short = Budget::new(2);
+        assert_eq!(run(&ball, &mut short), Err(Error::Limit));
+        assert_eq!(short.used(), 3);
+
+        // Even a positive first range cannot hide hard failures or a stop
+        // observed when the second enclosure returns.
+        for error in [Error::Defect, Error::Refused, Error::Missing] {
+            assert_eq!(
+                run(&Fault(Some(error)), &mut Budget::unlimited()),
+                Err(error)
+            );
+        }
+        assert_eq!(
+            run(&Fault(None), &mut Budget::unlimited()),
+            Err(Error::Cancelled)
+        );
+        Ok(())
+    }
+
     #[test]
     fn gap_tangency_overlap_and_budget() -> Result<(), Error> {
         let domain = Aabb {

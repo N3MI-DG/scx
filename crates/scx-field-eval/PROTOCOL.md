@@ -26,7 +26,7 @@ endian. This framing is independent of the graph version.
 | Failure | One nonzero u32 status with no samples |
 
 Status 1 means invalid input, 2 unsupported operation, 3 unknown result,
-4 resource limit and 5 missing binding. Reject the entire batch on failure.
+4 resource limit, 5 missing binding, 6 cancelled, 7 kernel defect and 8 refused. Reject the entire batch on failure.
 The next request can still be sent. Read exactly the stated payload lengths
 since pipe reads can be partial. JavaScript clients can use little-endian
 `DataView` methods and should keep SCXF asset IDs and revisions as BigInt.

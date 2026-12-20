@@ -3,14 +3,52 @@
 //! Subdivision planes have zero volume. Sum disjoint interiors with
 //! outward rounding. Unclassified cells contribute [0, their full volume].
 use super::{Aabb, Error, Field, Interval, Ivl};
+use scx_num::{
+    budget::{Budget, Stop},
+    units::Length,
+};
 use std::collections::VecDeque;
+
+/// A spatial search charges its traversal and the provider against one total.
+/// The compatibility path still works with providers without metered queries.
+pub(super) enum Traversal<'a> {
+    Unmetered,
+    Metered(&'a mut Budget, &'a Stop),
+}
+
+impl Traversal<'_> {
+    pub(super) fn visit(&mut self) -> Result<(), Error> {
+        if let Self::Metered(budget, stop) = self {
+            scx_field::charge(budget, stop, 1)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn bounds(&mut self, field: &dyn Field, cell: Aabb) -> Result<Interval, Error> {
+        let result = match self {
+            Self::Unmetered => field.bounds(cell),
+            Self::Metered(budget, stop) => {
+                let r = field.bounds_with(cell, budget, stop);
+                if matches!(r, Ok(_) | Err(Error::Unknown | Error::Unsupported)) {
+                    stop.check().map_err(|_| Error::Cancelled)?;
+                }
+                r
+            }
+        }?;
+        if result.lo <= result.hi && result.lo != f64::INFINITY && result.hi != f64::NEG_INFINITY {
+            Ok(result)
+        } else {
+            Err(Error::Invalid)
+        }
+    }
+}
 
 /// Conditional on the provider enclosing the whole real field in each cell.
 #[derive(Clone, Copy, Debug)]
 pub struct VolumeReport {
     /// Lower and upper volume bounds within the supplied box, in cubic mm.
     pub volume: Interval,
-    /// Number of calls to `Field::bounds`.
+    /// Number of provider enclosure queries.
     pub queries: usize,
     /// Remaining boxes including possible boundary, undefined and budget cases.
     pub unresolved: usize,
@@ -40,6 +78,37 @@ pub fn volume_enclosure(
     tolerance: f64,
     budget: usize,
 ) -> Result<VolumeReport, Error> {
+    enclose(field, domain, tolerance, budget, Traversal::Unmetered)
+}
+
+/// Version of [`volume_enclosure`] with shared execution limits. Reaching
+/// `max_queries` leaves unqueried cells unresolved. Each cell, including one
+/// counted only toward the upper bound, costs one unit plus any provider work.
+/// Cancellation or exhaustion of the shared budget aborts the entire report.
+pub fn volume_enclosure_with_budget(
+    field: &dyn Field,
+    domain: Aabb,
+    tolerance: Length,
+    max_queries: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<VolumeReport, Error> {
+    enclose(
+        field,
+        domain,
+        tolerance.mm(),
+        max_queries,
+        Traversal::Metered(budget, stop),
+    )
+}
+
+fn enclose(
+    field: &dyn Field,
+    domain: Aabb,
+    tolerance: f64,
+    budget: usize,
+    mut traversal: Traversal<'_>,
+) -> Result<VolumeReport, Error> {
     domain.validate()?;
     if !tolerance.is_finite() || tolerance <= 0. || budget == 0 {
         return Err(Error::Invalid);
@@ -49,18 +118,10 @@ pub fn volume_enclosure(
     let mut queries = 0;
     let mut unresolved = 0;
     while let Some(cell) = cells.pop_front() {
+        traversal.visit()?;
         if queries < budget {
             queries += 1;
-            match field.bounds(cell) {
-                Ok(r)
-                    if r.lo.is_nan()
-                        || r.hi.is_nan()
-                        || r.lo > r.hi
-                        || r.lo == f64::INFINITY
-                        || r.hi == f64::NEG_INFINITY =>
-                {
-                    return Err(Error::Invalid);
-                }
+            match traversal.bounds(field, cell) {
                 Ok(r) if r.lo >= 0. => continue,
                 Ok(r) if r.hi < 0. => {
                     sum = sum.add_ulp(size(cell)?);
@@ -110,6 +171,36 @@ pub fn volume_enclosure(
 mod tests {
     use super::*;
     use scx_field::{BoxField, Sphere, Vec3};
+    #[test]
+    fn query_cap_retains_tail_but_shared_limit_aborts() -> Result<(), Error> {
+        let cube = Aabb {
+            min: [-2.; 3],
+            max: [2.; 3],
+        };
+        let ball = Sphere {
+            center: [0.; 3],
+            radius: 1.,
+        };
+        let stop = Stop::new();
+        let run = |work: &mut Budget| {
+            volume_enclosure_with_budget(&ball, cube, Length::from_mm(0.1), 1, work, &stop)
+        };
+        // Root traversal, one sphere query and two children counted in full.
+        let mut work = Budget::new(4);
+        let report = run(&mut work)?;
+        assert_eq!(work.used(), 4);
+        assert_eq!(report.queries, 1);
+        assert_eq!(report.unresolved, 2);
+        assert_eq!(report.volume, volume_enclosure(&ball, cube, 0.1, 1)?.volume);
+        let mut short = Budget::new(3);
+        assert!(matches!(run(&mut short), Err(Error::Limit)));
+        assert_eq!(short.used(), 4);
+        stop.set();
+        assert!(matches!(run(&mut work), Err(Error::Cancelled)));
+        assert_eq!(work.used(), 4);
+        Ok(())
+    }
+
     #[test]
     fn enclose_and_refine() -> Result<(), Error> {
         let cube = Aabb {

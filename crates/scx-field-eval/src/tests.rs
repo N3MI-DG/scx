@@ -33,7 +33,7 @@ fn subtraction_order_and_nonsmooth_gradients() -> Result<(), Error> {
     assert_eq!(e.gradient(ps[0]), Ok([-1., 0., 0.]));
     assert_eq!(e.gradient(ps[2]), Err(Error::Unknown));
     assert_eq!(e.gradient(ps[3]), Ok([1., 0., 0.]));
-    assert_eq!(e.batch_cancellable(&ps, || true), Err(Error::Limit));
+    assert_eq!(e.batch_cancellable(&ps, || true), Err(Error::Cancelled));
     assert_eq!(e.sample([f64::NAN; 3]), Err(Error::Invalid));
     Ok(())
 }
@@ -170,7 +170,7 @@ fn packet_and_tail_match_scalar_bits() -> Result<(), Error> {
     for (&p, v) in points.iter().zip(e.batch(&points)?) {
         assert_eq!(e.sample(p)?.to_bits(), v.to_bits());
     }
-    assert_eq!(e.batch_cancellable(&points, || true), Err(Error::Limit));
+    assert_eq!(e.batch_cancellable(&points, || true), Err(Error::Cancelled));
     Ok(())
 }
 
@@ -244,6 +244,10 @@ fn unsupported_bound_cannot_hide_stale_sibling() -> Result<(), Error> {
         min: [0.; 3],
         max: [1.; 3],
     };
+    assert_eq!(
+        e.bounds_with(b, &mut Budget::new(3), &Stop::new()),
+        Err(Error::Missing)
+    );
     assert_eq!(e.candidate_cells(&[b], 0.), Err(Error::Missing));
     assert_eq!(e.candidate_cells(&[], 0.), Err(Error::Missing));
     Ok(())
@@ -356,7 +360,14 @@ fn provider_gradient_failures_survive_union_selection_and_ties() -> Result<(), E
         Node::External { id: 7, revision: 1 },
         Node::Union(0, 1),
     ]);
-    for error in [Error::Limit, Error::Missing, Error::Invalid] {
+    for error in [
+        Error::Limit,
+        Error::Missing,
+        Error::Invalid,
+        Error::Cancelled,
+        Error::Defect,
+        Error::Refused,
+    ] {
         let asset = Asset(error);
         let e = Evaluator::new(&g, Some(&asset))?;
         assert_eq!(e.sample([3., 0., 0.]), Ok(2.));
@@ -371,5 +382,28 @@ fn provider_gradient_failures_survive_union_selection_and_ties() -> Result<(), E
         assert_eq!(e.gradient([3., 0., 0.]), Err(Error::Unknown));
         assert_eq!(e.gradient([4., 0., 0.]), Err(error));
     }
+    Ok(())
+}
+
+#[test]
+fn rigid_queries_use_the_stored_transpose_even_at_roundoff() -> Result<(), Error> {
+    // In a nearly orthonormal frame, inversion and transpose can still give
+    // visibly different results far from the origin. The inverse gives x=0.
+    let residual = 4. * f64::EPSILON;
+    let g = graph(vec![
+        Node::X,
+        Node::Rigid {
+            child: 0,
+            rotation: [[1., 0., 0.], [residual, 1., 0.], [0., 0., 1.]],
+            translation: [3., 0., 0.],
+        },
+    ]);
+    let eval = Evaluator::new(&g, None)?;
+    let p = [3., 1. / residual, 0.];
+    assert_eq!(eval.sample(p)?, 1.);
+    assert_eq!(eval.batch(&[p; 9])?, [1.; 9]);
+    assert_eq!(eval.gradient(p)?, [1., residual, 0.]);
+    let range = eval.bounds(Aabb { min: p, max: p })?;
+    assert!(range.lo > 0. && range.lo <= 1. && range.hi >= 1.);
     Ok(())
 }

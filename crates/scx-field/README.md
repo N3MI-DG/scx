@@ -8,11 +8,13 @@ Run `cargo test -p scx-field` from the SCX workspace.
 
 - Coordinates are millimetres. Negative samples are interior, positive samples exterior. Only a signed-distance field gives distance magnitude by definition. The pointwise Boolean operators preserve sign semantics but can introduce degenerate zero sets. A zero alone does not prove a regular boundary or watertight solid.
 - `Field::bounds` returns an enclosure over a closed box. Unknown bounds cannot exclude geometry. Fixture enclosures assume IEEE binary64 with gradual underflow, correctly rounded square root and ordinary nearest rounding. Overflows produce uncertainty. These are reference implementations without independent formal verification.
-- A rigid node maps a local point to its parent with row-major rotation times column vector plus translation. Graph validation checks orthonormality to 1e-12 with positive determinant. This checks input plausibility only. Consumers computing certified distances must account for residual transform errors.
+- A rigid node evaluates `child(Rᵀ(p − t))` at parent point `p`. The stored row-major matrix `R` and translation `t` define that expression. The gradient in the parent frame is `R` times the local gradient. Bounds enclose the same transpose pullback.
+- The columns of `R` give the local axes in parent coordinates. Validation uses `scx_num::affine_fit::proper_axes` with the kernel frame tolerance `δ = 8 × f64::EPSILON`. Squared lengths must be within δ of one, pairwise dot products within δ of zero and the determinant at least 1 − δ. Validation preserves the stored coefficients. For exactly orthogonal `R`, the pullback inverts the placement `q ↦ Rq + t`. Rounding can break this identity, so a validated placement alone cannot certify distance preservation.
 - An external node refers to one asset and revision. The application binds the graph to its asset namespace. The resolver is responsible for checking identity, availability and revision. A graph round trip preserves the reference alone.
 
 ## Prototype wire format
 
+SCXF v1 and v2 are prototype encodings with no stability guarantee.
 All multibyte fields are little endian. The header consists of ASCII SCXF, a single version byte 1, a u32 node count (1–65536) and u32 root index. Append records in graph order. Each record has a one-byte tag followed by its payload, without padding. IDs are zero-based u32 indices pointing to earlier records. A vector is three f64 components in X,Y,Z order.
 
 | Tag | Operation | Payload in order |
