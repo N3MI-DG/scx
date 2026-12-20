@@ -1030,7 +1030,7 @@ pub(crate) fn largest_size_on_its_faces(
     let accuracy = crate::chain::accuracy(body, blended);
     let along = match blended.shape() {
         EdgeShape::Curve { curve, interval } => crate::flat::line_of(curve, *interval, accuracy),
-        _ => None,
+        EdgeShape::Collapsed => None,
     }
     .filter(|_| {
         rolled.is_none_or(|r| !r.rolls())
