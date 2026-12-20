@@ -120,6 +120,7 @@ mod error_kinds;
 mod extrusion_round;
 mod far_box;
 mod far_crown;
+mod fit_exact_bound;
 mod fin_top_round;
 mod flat_nut_groove_rounds;
 mod foot_past_top;
