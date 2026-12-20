@@ -268,7 +268,9 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
 /// Cancelling is real: natively each build runs on a thread of its own with its own [`Stop`],
 /// which the kernel's own checks poll (the build ends early, its result dropped); in the
 /// browser each build runs in a Web Worker of its own, terminated when cancelled (a fresh one
-/// started at once in its place, so a warm worker waits for the next build).
+/// started at once in its place, so a warm worker waits for the next build). The browser's
+/// scheduler never cancels a running build ([`crate::sched::Policy::Queue`], row PF5960); a
+/// worker is still ended where it fails.
 pub struct Runner {
     #[cfg(not(target_arch = "wasm32"))]
     native: Native,
@@ -490,6 +492,158 @@ impl Runner {
     }
 }
 
+/// Idle build workers started in a row that failed before they were ready, after which no
+/// more idle ones are started (a build asked for still starts its own, its failure answered).
+pub const START_TRIES: u32 = 3;
+
+/// Idle build workers kept warm (loading a worker's program takes about a second): one for
+/// the next build, one more while a drag's first and latest builds both run.
+pub const WARM: usize = 2;
+
+/// The count of build worker instances that failed to start in a row (t2 1220zzIZ,
+/// 1220zzJH): a program that never loads must not start, fail and restart idle workers
+/// forever. Only a new instance's first `ready` resets it, never a worker that stays ready.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Starts {
+    failed: u32,
+}
+
+impl Starts {
+    /// An instance failed before it was ready, or could not be made at all.
+    fn failed(&mut self) {
+        self.failed = self.failed.saturating_add(1);
+    }
+
+    /// A new instance became ready: the program loads.
+    fn loaded(&mut self) {
+        self.failed = 0;
+    }
+
+    /// Whether an idle instance may be started to wait for the next build.
+    fn may_warm(self) -> bool {
+        self.failed < START_TRIES
+    }
+}
+
+/// A build worker as [`Spares`] sees it: the browser's Web Worker (a scripted one in tests).
+pub trait Spare {
+    /// Whether an instance is running (a constructor that failed leaves none).
+    fn running(&self) -> bool;
+    /// Whether the running instance has said it is ready.
+    fn ready(&self) -> bool;
+    /// Whether the instance became ready since the last call: true once per instance.
+    fn fresh(&mut self) -> bool;
+    /// An idle instance's messages taken in: whether it failed itself.
+    fn failed_itself(&mut self) -> bool;
+    /// Ends the instance.
+    fn end(&mut self);
+    /// Starts a new instance in place of the running one.
+    fn restart(&mut self);
+}
+
+/// The browser's idle build workers and their start failures. Idle (spare) instances, the
+/// first one and each replacement, stop being started after [`START_TRIES`] failures in a
+/// row: a failed bootstrap or a constructor that gives no worker counts once each, and only a
+/// new instance's first `ready` starts the count afresh. A build asked for always gets a
+/// worker of its own, past the limit too, and its failure is answered by the caller.
+pub struct Spares<W> {
+    idle: Vec<W>,
+    starts: Starts,
+    make: Box<dyn Fn() -> W>,
+}
+
+impl<W: Spare> Spares<W> {
+    /// The pool, `make` starting a new instance, with its first spare started.
+    pub fn new(make: impl Fn() -> W + 'static) -> Self {
+        let mut s = Self {
+            idle: Vec::new(),
+            starts: Starts::default(),
+            make: Box::new(make),
+        };
+        s.warm();
+        s
+    }
+
+    /// Keeps a spare waiting for the next build, unless the limit is reached.
+    pub fn warm(&mut self) {
+        if self.idle.is_empty() && self.starts.may_warm() {
+            let w = (self.make)();
+            if w.running() {
+                self.idle.push(w);
+            } else {
+                self.starts.failed();
+            }
+        }
+    }
+
+    /// A worker for a build asked for: a ready spare first, any spare next, a new one if
+    /// none (past the limit too: the build's failure is answered, [`Self::failed`]).
+    pub fn take(&mut self) -> W {
+        let i = self.idle.iter().position(Spare::ready).unwrap_or(0);
+        if i < self.idle.len() {
+            self.idle.swap_remove(i)
+        } else {
+            (self.make)()
+        }
+    }
+
+    /// Hands a worker back: a spare, or ended when enough are idle.
+    pub fn rest(&mut self, mut w: W) {
+        if self.idle.len() < WARM && w.running() {
+            self.idle.push(w);
+        } else {
+            w.end();
+        }
+    }
+
+    /// A cancelled build's worker, whose ask was posted and cannot be taken back: a new
+    /// instance in its place as a spare (unless enough are idle or the limit is reached).
+    pub fn replace(&mut self, mut w: W) {
+        if self.idle.len() < WARM && self.starts.may_warm() {
+            w.restart();
+            if !w.running() {
+                self.starts.failed();
+            }
+        } else {
+            w.end();
+        }
+        self.rest(w);
+    }
+
+    /// A build's worker failed before it was ready.
+    pub fn failed(&mut self) {
+        self.starts.failed();
+    }
+
+    /// Once per poll, after the builds' messages are taken in: the spares' messages taken in
+    /// (one that failed itself is ended), each new instance's first `ready`, spares' or
+    /// `building`'s, counted, and a spare started if none is idle.
+    pub fn poll<'a>(&mut self, building: impl IntoIterator<Item = &'a mut W>)
+    where
+        W: 'a,
+    {
+        for w in &mut self.idle {
+            let failed = w.failed_itself();
+            if w.fresh() {
+                self.starts.loaded();
+            }
+            if failed {
+                if !w.ready() {
+                    self.starts.failed();
+                }
+                w.end();
+            }
+        }
+        self.idle.retain(Spare::running);
+        for w in building {
+            if w.fresh() {
+                self.starts.loaded();
+            }
+        }
+        self.warm();
+    }
+}
+
 /// The browser's half: the build between frames, the check in a Web Worker.
 /// What a build worker's failure does (t2 1218zzFP), `building` the number of the build
 /// awaited and `failure` the failure's number (none: the worker itself failed: it did not
@@ -542,9 +696,41 @@ pub(crate) mod web {
             .map_or(0.0, |p| p.now())
     }
 
-    /// The workers' script (trunk's loader for the `lab-worker` program): one instance builds,
-    /// another checks, a third compares with the pin ([`crate::pin`], with the `pin` feature).
+    /// The workers' script (`lab-worker_loader.js`, the `lab-worker` program's loader): one
+    /// instance builds, another checks, a third compares with the pin ([`crate::pin`], with
+    /// the `pin` feature).
     const WORKER: &str = "./lab-worker_loader.js";
+    /// The workers' program.
+    const PROGRAM: &str = "./lab-worker_bg.wasm";
+
+    /// The page's property holding the compiled program.
+    const MODULE_KEY: &str = "scxLabWorkerModule";
+
+    /// The workers' program, fetched and compiled once on the page and handed to every worker
+    /// (row PF5960): a worker then starts in milliseconds rather than fetching and compiling
+    /// the program (tens of MB) itself. Kept on the page (its window's property), the one
+    /// place the page's workers all start from. None where the page cannot fetch (each worker
+    /// then loads the program itself).
+    fn module() -> Option<web_sys::js_sys::Promise> {
+        use web_sys::js_sys::{Promise, Reflect, WebAssembly};
+        let w = web_sys::window()?;
+        let key = JsValue::from_str(MODULE_KEY);
+        if let Ok(p) = Reflect::get(&w, &key).and_then(wasm_bindgen::JsCast::dyn_into::<Promise>) {
+            return Some(p);
+        }
+        let t = now_ms();
+        let p = WebAssembly::compile_streaming(&w.fetch_with_str(PROGRAM));
+        Reflect::set(&w, &key, &p).ok()?;
+        let timed = p.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let ok = wasm_bindgen_futures::JsFuture::from(timed).await.is_ok();
+            web_sys::console::log_1(&JsValue::from_str(&format!(
+                "lab-timing worker_module={:.3} ok={ok}",
+                (now_ms() - t) / 1e3
+            )));
+        });
+        Some(p)
+    }
 
     /// A running worker and its message and error handlers (kept alive as long as the
     /// worker).
@@ -561,8 +747,11 @@ pub(crate) mod web {
         /// When the running worker was started (the page's clock, ms).
         born: f64,
         ready: bool,
+        /// The instance became ready since [`super::Spare::fresh`] was last asked.
+        fresh: bool,
         pub(crate) outbox: Option<String>,
         inbox: Arc<Mutex<Vec<String>>>,
+        wake: Arc<dyn Fn() + Send + Sync>,
     }
 
     impl Worker {
@@ -571,8 +760,10 @@ pub(crate) mod web {
                 running: None,
                 born: 0.0,
                 ready: false,
+                fresh: false,
                 outbox: None,
                 inbox: Arc::new(Mutex::new(Vec::new())),
+                wake: wake.clone(),
             };
             w.restart(wake);
             w
@@ -582,11 +773,38 @@ pub(crate) mod web {
         fn restart(&mut self, wake: &Arc<dyn Fn() + Send + Sync>) {
             self.end();
             self.born = now_ms();
+            // each instance its own inbox: an ended one's late message or failure never
+            // reaches its replacement (t2 1220zzIZ)
+            self.inbox = Arc::new(Mutex::new(Vec::new()));
             self.running = self.start(wake);
         }
 
         fn start(&self, wake: &Arc<dyn Fn() + Send + Sync>) -> Option<Running> {
             let worker = web_sys::Worker::new(WORKER).ok()?;
+            // its first message is the compiled program (the loader instantiates it), or
+            // nothing, where there is none, and it loads the program itself
+            let (to, module) = (worker.clone(), module());
+            let (inbox, w) = (self.inbox.clone(), wake.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let m = match module {
+                    Some(p) => wasm_bindgen_futures::JsFuture::from(p)
+                        .await
+                        .unwrap_or(JsValue::NULL),
+                    None => JsValue::NULL,
+                };
+                // a module that cannot be posted: nothing, and the worker loads the program
+                // itself; nothing posted at all: the worker never starts, which is its failure
+                // (t2 1220zzIZ)
+                if to.post_message(&m).is_err() && to.post_message(&JsValue::NULL).is_err() {
+                    if let Ok(mut i) = inbox.lock() {
+                        i.push(failed_text(
+                            None,
+                            "the worker's program could not be handed over",
+                        ));
+                    }
+                    w();
+                }
+            });
             let (inbox, w) = (self.inbox.clone(), wake.clone());
             let on =
                 Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
@@ -662,12 +880,44 @@ pub(crate) mod web {
                         (now_ms() - self.born) / 1e3
                     )));
                     self.ready = true;
+                    self.fresh = true;
                     posted = self.flush();
                 } else {
                     out.push(t);
                 }
             }
             (out, posted)
+        }
+    }
+
+    impl super::Spare for Worker {
+        fn running(&self) -> bool {
+            self.running.is_some()
+        }
+
+        fn ready(&self) -> bool {
+            self.ready
+        }
+
+        fn fresh(&mut self) -> bool {
+            std::mem::take(&mut self.fresh)
+        }
+
+        fn failed_itself(&mut self) -> bool {
+            let (got, posted) = self.take();
+            posted.is_err()
+                || got
+                    .iter()
+                    .any(|t| failed_of(t).is_some_and(|f| f.0.is_none()))
+        }
+
+        fn end(&mut self) {
+            Self::end(self);
+        }
+
+        fn restart(&mut self) {
+            let wake = self.wake.clone();
+            Self::restart(self, &wake);
         }
     }
 
@@ -679,17 +929,13 @@ pub(crate) mod web {
         worker: Worker,
     }
 
-    /// Idle build workers kept warm (loading a worker's program takes about a second): one
-    /// for the next build, one more while a drag's first and latest builds both run.
-    const WARM: usize = 2;
-
     pub(super) struct Web {
         wake: Arc<dyn Fn() + Send + Sync>,
         /// The builds running (at most a drag's first and latest, [`crate::sched`]), each in
         /// its own worker: a cancelled one's worker is terminated (row PF5901).
         builds: Vec<Build>,
-        /// Idle build workers, loading or ready.
-        idle: Vec<Worker>,
+        /// Idle build workers, loading or ready, and their start failures.
+        spares: super::Spares<Worker>,
         /// The check worker: a newer edit ends it while it checks (a check takes seconds).
         checker: Worker,
         /// The request and scope whose check the checker is running (posted) or will run.
@@ -703,7 +949,10 @@ pub(crate) mod web {
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
             Self {
                 builds: Vec::new(),
-                idle: vec![Worker::new(&wake)],
+                spares: super::Spares::new({
+                    let wake = wake.clone();
+                    move || Worker::new(&wake)
+                }),
                 checker: Worker::new(&wake),
                 busy: None,
                 out: Vec::new(),
@@ -725,32 +974,6 @@ pub(crate) mod web {
             }
         }
 
-        /// An idle worker for a build, a ready one first; a new one if none is idle.
-        fn worker(&mut self) -> Worker {
-            let i = self.idle.iter().position(|w| w.ready).unwrap_or(0);
-            if i < self.idle.len() {
-                self.idle.swap_remove(i)
-            } else {
-                Worker::new(&self.wake)
-            }
-        }
-
-        /// Keeps a warm worker waiting for the next build.
-        fn warm(&mut self) {
-            if self.idle.is_empty() {
-                self.idle.push(Worker::new(&self.wake));
-            }
-        }
-
-        /// Hands a worker back: idle, or ended when enough are idle.
-        fn rest(&mut self, mut w: Worker) {
-            if self.idle.len() < WARM && w.running.is_some() {
-                self.idle.push(w);
-            } else {
-                w.end();
-            }
-        }
-
         pub(super) fn start(&mut self, req: Request) {
             match load(&req.source, &req.point) {
                 Err(e) => {
@@ -768,14 +991,14 @@ pub(crate) mod web {
                 }
                 Ok(case) => {
                     let m = build_text(&Self::ask_of(req.clone(), Scope::Feature));
-                    let mut worker = self.worker();
+                    let mut worker = self.spares.take();
                     let sent = worker.send(m, &self.wake);
                     self.builds.push(Build { req, case, worker });
                     if let Err(why) = sent {
                         let i = self.builds.len() - 1;
                         self.build_fault(i, None, why);
                     }
-                    self.warm();
+                    self.spares.warm();
                 }
             }
             (self.wake)();
@@ -791,9 +1014,10 @@ pub(crate) mod web {
             let t = now_ms();
             let mut w = self.builds.swap_remove(i).worker;
             if w.outbox.take().is_none() {
-                w.restart(&self.wake);
+                self.spares.replace(w);
+            } else {
+                self.spares.rest(w);
             }
-            self.rest(w);
             web_sys::console::log_1(&JsValue::from_str(&format!(
                 "lab-timing build_cancel={:.3}",
                 (now_ms() - t) / 1e3
@@ -810,6 +1034,9 @@ pub(crate) mod web {
                 return;
             };
             let what = super::build_failure(Some(b.req.seq), failure);
+            if failure.is_none() && !b.worker.ready {
+                self.spares.failed();
+            }
             if what.retire {
                 b.worker.end();
             }
@@ -824,7 +1051,7 @@ pub(crate) mod web {
                 failed: None,
                 took: None,
             })));
-            self.rest(b.worker);
+            self.spares.rest(b.worker);
         }
 
         /// Ends a running check: a worker cannot be interrupted, so it is terminated and the
@@ -890,7 +1117,7 @@ pub(crate) mod web {
                         failed,
                         took,
                     })));
-                    self.rest(b.worker);
+                    self.spares.rest(b.worker);
                     return false;
                 }
             }
@@ -898,24 +1125,15 @@ pub(crate) mod web {
         }
 
         pub(super) fn poll(&mut self) -> Vec<Done> {
-            // idle workers: `ready` taken in; one that failed itself is ended
-            for w in &mut self.idle {
-                let (got, posted) = w.take();
-                if posted.is_err()
-                    || got
-                        .iter()
-                        .any(|t| failed_of(t).is_some_and(|f| f.0.is_none()))
-                {
-                    w.end();
-                }
-            }
-            self.idle.retain(|w| w.running.is_some());
             let mut i = self.builds.len();
             while i > 0 {
                 i -= 1;
                 self.poll_build(i);
             }
-            self.warm();
+            // spares' messages taken in, new instances' first `ready` counted, a spare kept
+            // (no restart loop past the limit, t2 1220zzJH)
+            self.spares
+                .poll(self.builds.iter_mut().map(|b| &mut b.worker));
             let (checked, posted) = self.checker.take();
             if let Err(why) = posted {
                 self.checker.end();
@@ -949,5 +1167,213 @@ pub(crate) mod web {
             }
             std::mem::take(&mut self.out)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The browser's spare build workers driven through [`Spares::poll`] with scripted
+    //! workers (t2 1220zzJH): each new instance fails to load, cannot be made, or loads.
+    use std::sync::{Arc, Mutex, MutexGuard};
+
+    use super::{START_TRIES, Spare, Spares};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Fate {
+        /// The constructor gives no worker.
+        NoWorker,
+        /// The worker's unnumbered failure arrives before it is ready.
+        FailsLoading,
+        /// The worker says it is ready.
+        Loads,
+    }
+
+    /// What the next instances do, and how many were made.
+    struct Script {
+        fate: Fate,
+        made: u32,
+    }
+
+    struct Mock {
+        running: bool,
+        ready: bool,
+        fresh: bool,
+        pending: Option<Fate>,
+        script: Arc<Mutex<Script>>,
+    }
+
+    impl Mock {
+        fn new(script: &Arc<Mutex<Script>>) -> Self {
+            let fate = {
+                let mut s = lock(script);
+                s.made += 1;
+                s.fate
+            };
+            Self {
+                running: fate != Fate::NoWorker,
+                ready: false,
+                fresh: false,
+                pending: (fate != Fate::NoWorker).then_some(fate),
+                script: script.clone(),
+            }
+        }
+    }
+
+    impl Spare for Mock {
+        fn running(&self) -> bool {
+            self.running
+        }
+
+        fn ready(&self) -> bool {
+            self.ready
+        }
+
+        fn fresh(&mut self) -> bool {
+            std::mem::take(&mut self.fresh)
+        }
+
+        fn failed_itself(&mut self) -> bool {
+            match self.pending.take() {
+                Some(Fate::FailsLoading) => true,
+                Some(Fate::Loads) => {
+                    self.ready = true;
+                    self.fresh = true;
+                    false
+                }
+                _ => false,
+            }
+        }
+
+        fn end(&mut self) {
+            self.running = false;
+            self.ready = false;
+            self.pending = None;
+        }
+
+        fn restart(&mut self) {
+            *self = Self::new(&self.script);
+        }
+    }
+
+    fn pool(fate: Fate) -> (Arc<Mutex<Script>>, Spares<Mock>) {
+        let script = Arc::new(Mutex::new(Script { fate, made: 0 }));
+        let make = {
+            let script = script.clone();
+            move || Mock::new(&script)
+        };
+        (script, Spares::new(make))
+    }
+
+    /// One `Web::poll`: the build's messages taken in (its `ready` among them), then the
+    /// spares'.
+    fn poll(spares: &mut Spares<Mock>, building: Option<&mut Mock>) {
+        match building {
+            Some(b) => {
+                b.failed_itself();
+                spares.poll(Some(b));
+            }
+            None => spares.poll(None),
+        }
+    }
+
+    fn lock(script: &Arc<Mutex<Script>>) -> MutexGuard<'_, Script> {
+        script.lock().expect("the script's lock")
+    }
+
+    fn made(script: &Arc<Mutex<Script>>) -> u32 {
+        lock(script).made
+    }
+
+    #[test]
+    fn spares_that_never_load_stop_at_the_limit() {
+        for fate in [Fate::FailsLoading, Fate::NoWorker] {
+            let (script, mut spares) = pool(fate);
+            for _ in 0..12 {
+                poll(&mut spares, None);
+            }
+            assert_eq!(made(&script), START_TRIES, "{fate:?}");
+            assert_eq!(spares.starts.failed, START_TRIES, "{fate:?}");
+            assert!(spares.idle.is_empty(), "{fate:?}");
+        }
+    }
+
+    #[test]
+    fn spares_that_fail_while_a_ready_build_runs_stop_at_the_limit() {
+        // t2's reproduction: A is ready and builds a slow case for all 12 polls; each spare
+        // fails before it is ready. A's `ready` counts once, when it first came, so it does
+        // not reset the count at every poll
+        for fate in [Fate::FailsLoading, Fate::NoWorker] {
+            let (script, mut spares) = pool(Fate::Loads);
+            poll(&mut spares, None);
+            let mut a = spares.take();
+            assert!(a.ready());
+            lock(&script).fate = fate;
+            spares.warm();
+            for _ in 0..12 {
+                poll(&mut spares, Some(&mut a));
+            }
+            assert_eq!(made(&script), 1 + START_TRIES, "{fate:?}");
+            assert_eq!(spares.starts.failed, START_TRIES, "{fate:?}");
+            assert!(spares.idle.is_empty() && a.ready(), "{fate:?}");
+        }
+    }
+
+    #[test]
+    fn a_build_asked_for_past_the_limit_starts_and_its_load_restarts_the_spares() {
+        let (script, mut spares) = pool(Fate::NoWorker);
+        for _ in 0..12 {
+            poll(&mut spares, None);
+        }
+        assert_eq!(made(&script), START_TRIES);
+        // a build asked for still gets a worker of its own; one that cannot start is answered
+        // as failed by the page (Web::build_fault), and the spares stay stopped
+        let w = spares.take();
+        assert_eq!(made(&script), START_TRIES + 1);
+        assert!(!w.running());
+        spares.failed();
+        poll(&mut spares, None);
+        assert_eq!(made(&script), START_TRIES + 1);
+        // a later build's worker loads: the count starts afresh and a spare is started again
+        lock(&script).fate = Fate::Loads;
+        let mut w = spares.take();
+        assert_eq!(made(&script), START_TRIES + 2);
+        poll(&mut spares, Some(&mut w));
+        assert_eq!(spares.starts.failed, 0);
+        assert_eq!(made(&script), START_TRIES + 3);
+        assert_eq!(spares.idle.len(), 1);
+        poll(&mut spares, Some(&mut w));
+        assert!(spares.idle[0].ready() && w.ready());
+        assert_eq!(made(&script), START_TRIES + 3);
+    }
+
+    #[test]
+    fn a_cancelled_builds_replacement_spares_stop_at_the_limit() {
+        let (script, mut spares) = pool(Fate::Loads);
+        poll(&mut spares, None);
+        let a = spares.take();
+        // the cancelled build's posted ask cannot be taken back: a new instance in its place,
+        // and each one that fails counts
+        lock(&script).fate = Fate::FailsLoading;
+        spares.replace(a);
+        assert_eq!(made(&script), 2);
+        for _ in 0..12 {
+            poll(&mut spares, None);
+        }
+        assert_eq!(made(&script), 1 + START_TRIES);
+        assert_eq!(spares.starts.failed, START_TRIES);
+        // past the limit a cancelled build's worker is ended, not replaced
+        let b = Mock::new(&script);
+        let before = made(&script);
+        spares.replace(b);
+        assert_eq!(made(&script), before);
+        assert!(spares.idle.is_empty());
+        // a replacement whose constructor gives no worker counts too
+        let (script, mut spares) = pool(Fate::Loads);
+        poll(&mut spares, None);
+        let a = spares.take();
+        lock(&script).fate = Fate::NoWorker;
+        spares.replace(a);
+        assert_eq!(spares.starts.failed, 1);
+        assert!(spares.idle.is_empty());
     }
 }
