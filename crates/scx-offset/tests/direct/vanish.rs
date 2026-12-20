@@ -216,3 +216,79 @@ fn polygonal_caps_converge_without_a_diagonal() {
         }
     }
 }
+
+#[test]
+fn the_rail_can_run_along_a_cylinder() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let slab = scx_make::block(&frame(-11., -11.5, -9.5), [mm(22.), mm(23.), mm(19.)], cx)
+        .unwrap()
+        .body;
+    let post = scx_make::cylinder(&frame(-1., 1., -8.1), mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&slab, &post, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let volume = valid(&stock, cx);
+    for sign in [-1., 1.] {
+        let edge = stock
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()].iter().all(|v| {
+                    let p = v.point();
+                    (p.y - 11.5).abs() < 1e-8 && sign * (p.x + 1.) > 0.
+                })
+            })
+            .unwrap();
+        let corner = edge.start().point();
+        let b = scx_blend::blend(
+            &stock,
+            &[BlendAsk {
+                edges: vec![edge.id()],
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
+                section: Section::Chord,
+            }],
+            cx,
+        )
+        .unwrap()
+        .done
+        .body
+        .compact()
+        .0;
+        let (id, distance) = b
+            .faces()
+            .find_map(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return None;
+                };
+                let n = p.frame().z().as_vec();
+                (n.x.abs() > 0.1 && n.y.abs() > 0.1)
+                    .then(|| (f.id(), (corner - p.frame().origin()).dot(n).abs()))
+            })
+            .unwrap();
+        let plan = direct::prepare(&b, &[id], cx).unwrap();
+        for factor in [-1., 0.5, 1., 1.001, 5.] {
+            let out = plan
+                .apply(Motion::Offset(mm(factor * distance)), cx)
+                .unwrap_or_else(|e| panic!("{sign} {factor} {e:?}"));
+            let v = valid(&out.body, cx);
+            if factor < 1. {
+                assert!(v < volume - 1e-4);
+                assert_eq!(out.body.faces().len(), b.faces().len());
+            } else {
+                assert!((v - volume).abs() < 1e-7);
+                assert_eq!(out.body.faces().len(), stock.faces().len());
+                assert!(
+                    out.body
+                        .edges()
+                        .any(|e| [e.start(), e.end()].iter().all(|v| {
+                            let p = v.point();
+                            (p.x - corner.x).abs() < 1e-8 && (p.y - corner.y).abs() < 1e-8
+                        }))
+                );
+            }
+        }
+    }
+}

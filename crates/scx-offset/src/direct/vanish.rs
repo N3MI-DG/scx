@@ -119,7 +119,8 @@ fn rail_meeting(b: &Brep, id: FaceId, ids: &[FaceId], p: Point3, n: Vec3) -> Opt
     }
     let mut rails = [None; 4];
     let mut curved = false;
-    for (rail, u) in rails.iter_mut().zip(edges) {
+    let mut generator = None;
+    for (i, (rail, u)) in rails.iter_mut().zip(edges).enumerate() {
         let edge = u.edge();
         let other = edge.fins().find(|a| a.face != id)?.face;
         if edge.fins().len() != 2 || ids.contains(&other) {
@@ -128,7 +129,11 @@ fn rail_meeting(b: &Brep, id: FaceId, ids: &[FaceId], p: Point3, n: Vec3) -> Opt
         let face = b.face(other)?;
         match face.surface() {
             Surface::Plane(_) if straight(edge) => *rail = outward_plane(face),
-            Surface::Cylinder(_) => {
+            Surface::Cylinder(c) => {
+                let axis = c.frame().z().as_vec();
+                if straight(edge) && axis.dot(n).abs() <= 128. * f64::EPSILON {
+                    generator = Some((face, edge.start().point(), i));
+                }
                 curved = true;
             }
             _ => return None,
@@ -136,6 +141,13 @@ fn rail_meeting(b: &Brep, id: FaceId, ids: &[FaceId], p: Point3, n: Vec3) -> Opt
     }
     if !curved {
         return None;
+    }
+    if let Some((wall, q, i)) = generator {
+        rails.rotate_left(i);
+        let [None, Some((_, a)), Some(opposite), Some((_, b))] = rails else {
+            return None;
+        };
+        return axial_meeting(wall, q, n, opposite, [a, b]);
     }
     let [a, b, c, d] = rails;
     let ((x, u), (y, v)) = match (a, b, c, d) {
@@ -156,4 +168,56 @@ fn rail_meeting(b: &Brep, id: FaceId, ids: &[FaceId], p: Point3, n: Vec3) -> Opt
         return None;
     }
     Some(alpha * (x - p).dot(u) + beta * (y - p).dot(v))
+}
+
+/// A bevel running along the generator of a cylinder meets a plane
+/// parallel to its axis. In a normal section the sharp corner is one
+/// of two line-circle intersections. Keep the branch of the original
+/// rail and require the moving normal between both support normals
+/// throughout the sweep. The transverse caps stay fixed.
+fn axial_meeting(
+    wall: scx_brep::Face<'_>,
+    q: Point3,
+    n: Vec3,
+    (x, u): (Point3, Vec3),
+    ends: [Vec3; 2],
+) -> Option<f64> {
+    use scx_brep::FaceSide;
+    let Surface::Cylinder(c) = wall.surface() else {
+        return None;
+    };
+    let axis = c.frame().z().as_vec();
+    let origin = c.frame().origin();
+    let eps = 128. * f64::EPSILON;
+    if u.dot(axis).abs() > eps || ends.iter().any(|e| e.cross(axis).length() > eps) {
+        return None;
+    }
+    let solid = |side| wall.shell(side).region().is_solid();
+    let sign = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => 1.,
+        (true, false) => -1.,
+        _ => return None,
+    };
+    let t = axis.cross(u);
+    let at = (x - origin).dot(u);
+    let r = c.radius().mm();
+    let d = (r - at.abs()) * (r + at.abs());
+    if d <= eps * r * r {
+        return None;
+    }
+    let from = q - origin;
+    let y = from.dot(t);
+    if y.abs() <= eps * r {
+        return None;
+    }
+    let to = u * at + t * d.sqrt().copysign(y);
+    let between = |v: Vec3| {
+        let v = v * (sign / r);
+        let direction = u.cross(v);
+        u.cross(n).dot(direction) > eps && n.cross(v).dot(direction) > eps
+    };
+    if !between(from - axis * from.dot(axis)) || !between(to) {
+        return None;
+    }
+    Some((to - from).dot(n))
 }
