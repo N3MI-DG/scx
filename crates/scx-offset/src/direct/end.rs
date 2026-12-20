@@ -187,15 +187,20 @@ pub(super) fn recess(
         }
         _ => return Ok(None),
     };
-    if d.is_finite() && d > b.resolution().zone().mm() {
-        if let Some(target) = moved
-            && !super::parallel_target(b, face.surface(), target, n * d)
-        {
-            return Ok(None);
-        }
+    if !d.is_finite() || d.abs() <= b.resolution().zone().mm() {
+        return Ok(None);
+    }
+    // Both the clearance test and the section must use the same
+    // plane. A tiny tilt about a distant origin can change the cut.
+    if let Some(target) = moved
+        && !super::parallel_target(b, face.surface(), target, n * d)
+    {
+        return Ok(None);
+    }
+    if d > 0. {
         return super::return_bevel::restore(b, id, p, n, d, request, cx);
     }
-    if !d.is_finite() || d >= -b.resolution().zone().mm() || crosses(b, face, p, n, d).is_none() {
+    if crosses(b, face, p, n, d).is_none() {
         return Ok(None);
     }
     let translated;
@@ -309,4 +314,58 @@ fn crosses(
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{
+        frame::Frame,
+        units::Length,
+        vector3d::{Point3, Vec3},
+    };
+
+    #[test]
+    fn an_inward_section_must_match_the_clearance_plane() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let b = scx_make::block(&Frame::WORLD, [Length::from_mm(10.); 3], cx)
+            .unwrap()
+            .body;
+        let centre = Point3::new(5., 5., 10.);
+        let frame = Frame::new(centre, Vec3::Z, Vec3::X).unwrap();
+        let tool = scx_make::sphere(&frame, Length::from_mm(2.), cx)
+            .unwrap()
+            .body;
+        let body = scx_boolean::boolean(&b, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let id = body
+            .faces()
+            .find(|f| crate::thin::outward_plane(*f).is_some_and(|(_, n)| n.z > 0.99))
+            .unwrap()
+            .id();
+        for tilt in [0., 1e-14] {
+            let frame = Frame::new(
+                centre - Vec3::Z * 0.5 - Vec3::X * if tilt > 0. { 1e14 } else { 2. },
+                Vec3::Z + Vec3::X * tilt,
+                Vec3::Y,
+            )
+            .unwrap();
+            let target = Surface::Plane(scx_surface::Plane::new(frame));
+            let with = [(id, target.clone())];
+            let out = recess(
+                &body,
+                id,
+                super::super::Request::Supports(&with),
+                Some(&target),
+                cx,
+            )
+            .unwrap();
+            assert_eq!(out.is_some(), tilt == 0.);
+        }
+    }
 }
