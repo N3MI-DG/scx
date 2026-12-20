@@ -5,6 +5,7 @@
 //! per coordinate frame, since different instances can ask about different points.
 //! Bounds describe field values, not necessarily Euclidean distance.
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod lanes;
 use scx_field::{Aabb, BoxField, Error, Field, Graph, Id, Interval, Node, Provider, Sphere, Vec3};

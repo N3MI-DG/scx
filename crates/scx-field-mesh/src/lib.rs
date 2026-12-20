@@ -8,6 +8,7 @@
 //! Equal-sign leaves whose bounds include zero and disconnected sign patterns
 //! are reported. Additional subcell crossings can still escape detection.
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod audit;
 mod bounded;
