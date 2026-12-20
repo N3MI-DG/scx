@@ -1396,6 +1396,9 @@ impl Claim {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Proof, BodyqError> {
+        // perf: a circle shared with a torus is first bounded over the whole arc at once
+        // ([`circle_angle`]); only a proved hold returns here, the same answer the pieces would
+        // prove, and anything else goes on to them with one unit charged.
         if matches!(self, Self::Angle(..))
             && matches!(edge.curve, Curve::Circle(_))
             && f.iter().any(|g| matches!(g.shape, Shape::Torus { .. }))
