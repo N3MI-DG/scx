@@ -189,7 +189,7 @@ fn two_rotated_boxes_round_is_continuous_in_the_turn() {
 /// between the two cubes' faces is an inside corner, and no cube edge is: each is the
 /// cube's own 90 degree outside corner or a part of one); `convex` the other 44; `both` all
 /// 64. The same in Prove and Sample, and with the NURBS switch on (the selection reads the
-/// converted body).
+/// converted body). The convex round: bug:rotated-cubes-outside-rounds-refused.
 #[test]
 fn two_rotated_boxes_edges_choice_takes_concave_convex_or_all() {
     let path = format!("{}/cases/two_rotated_boxes.rhai", env!("CARGO_MANIFEST_DIR"));

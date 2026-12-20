@@ -237,3 +237,99 @@ point chamfer_1_nurbs
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect match
+
+point chamfer_convex
+  note The 44 convex edges chamfered 1: both refuse (scx blend_corner, the pin CornerUnsupported); expected to build.
+  row PF5993
+  mode sample
+  param blend chamfer
+  param edges convex
+  param nurbs off
+  param off 0.0
+  param s 1.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_corner","node":3,"outcome":"blend_corner","rank":0,"volume":null}
+
+point chamfer_convex_nurbs
+  note NURBS twin of chamfer_convex: The 44 convex edges chamfered 1: both refuse (scx blend_corner, the pin CornerUnsupported); expected to build.
+  mode sample
+  param blend chamfer
+  param edges convex
+  param nurbs on
+  param off 0.0
+  param s 1.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+
+point round_both
+  note All 64 edges rounded 1: both refuse (scx trace_undecided, the pin NotSolidBecause); expected to build.
+  row PF5994
+  mode sample
+  param blend round
+  param edges both
+  param nurbs off
+  param off 0.0
+  param s 1.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":3,"outcome":"trace_undecided","rank":0,"volume":null}
+
+point round_both_nurbs
+  note NURBS twin of round_both: All 64 edges rounded 1: both refuse (scx trace_undecided, the pin NotSolidBecause); expected to build.
+  mode sample
+  param blend round
+  param edges both
+  param nurbs on
+  param off 0.0
+  param s 1.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect match
+
+point chamfer_both
+  note All 64 edges chamfered 1: both refuse (scx blend_corner, the pin BlendFailed); expected to build.
+  row PF5994
+  mode sample
+  param blend chamfer
+  param edges both
+  param nurbs off
+  param off 0.0
+  param s 1.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_corner","node":3,"outcome":"blend_corner","rank":0,"volume":null}
+
+point chamfer_both_nurbs
+  note NURBS twin of chamfer_both: All 64 edges chamfered 1: both refuse (scx blend_corner, the pin BlendFailed); expected to build.
+  mode sample
+  param blend chamfer
+  param edges both
+  param nurbs on
+  param off 0.0
+  param s 1.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+
+point round_convex
+  note The cubes' own 44 convex edges rounded 1 at the exact turn: scx builds (220 faces: 40 planes, 44 cylinders, 16 corner spheres, 120 NURBS patches at the 10 crossings); the pin refuses CornerUnsupported.
+  mode sample
+  param blend round
+  param edges convex
+  param nurbs off
+  param off 0.0
+  param s 1.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect ahead
+
+point round_convex_nurbs
+  note NURBS twin of round_convex: The cubes' own 44 convex edges rounded 1 at the exact turn: scx builds (220 faces: 40 planes, 44 cylinders, 16 corner spheres, 120 NURBS patches at the 10 crossings); the pin refuses CornerUnsupported.
+  mode sample
+  param blend round
+  param edges convex
+  param nurbs on
+  param off 0.0
+  param s 1.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF6111 verdict right=analytic
+  equivalence required the shape exists on either input: scx builds it from the analytic faces, so a refusal of the NURBS images is no answer
