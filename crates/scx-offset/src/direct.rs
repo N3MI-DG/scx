@@ -39,6 +39,7 @@ use crate::OffsetError;
 
 mod end;
 mod feature;
+mod step_bevel;
 
 /// Move a selection as one operation, preserving the sizes of recognised
 /// adjacent rounds. Use the same input for each sample of a drag.
@@ -241,6 +242,9 @@ fn bare(
             }
             _ => None,
         };
+        if let Some(made) = step_bevel::travel(body, *id, request, target.as_ref(), cx)? {
+            return Ok(own(made));
+        }
         if let Some(new @ Surface::Plane(_)) = target.as_ref()
             && let Some(made) = end::trim(body, *id, new, cx)?
         {

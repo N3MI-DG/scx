@@ -914,5 +914,154 @@ fn the_two_ends_of_a_ruling_extend_the_same_branch() {
         let back =
             direct::move_faces(&out.body, &[wall.id()], Motion::Offset(mm(-by)), cx).unwrap();
         assert!((valid(&back.body, cx) - before).abs() < 1e-7);
+        let restored = back.body.face(bevel(&back.body)).unwrap();
+        let original = cut.face(id).unwrap();
+        assert_eq!(restored.uses().count(), original.uses().count());
+        for u in original.uses() {
+            let at = u.start().point();
+            assert!(
+                restored
+                    .uses()
+                    .any(|v| (v.start().point() - at).length() < 1e-7)
+            );
+        }
+    }
+}
+
+/// The bevel runs off the flat side of a step and continues on its
+/// perpendicular return. Both rails must retrace the same path.
+#[test]
+fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let b = scx_make::block(
+        &frame(-11.5, -11.375, -9.25),
+        [mm(23.), mm(22.75), mm(18.5)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let post = scx_make::cylinder(&frame(-11., 3., -1.5), mm(7.), mm(13.), cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&b, &post, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let edge = stock
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                (p.x + 11.5).abs() < 1e-8 && p.y > 9.9 && p.y < 10.
+            })
+        })
+        .unwrap();
+    let cut = scx_blend::blend(
+        &stock,
+        &[BlendAsk {
+            edges: vec![edge.id()],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body
+    .compact()
+    .0;
+    let bevel = |b: &Brep| {
+        b.faces()
+            .find(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return false;
+                };
+                let n = p.frame().z().as_vec();
+                n.x.abs() > 0.1 && n.y.abs() > 0.1
+            })
+            .unwrap()
+            .id()
+    };
+    let id = bevel(&cut);
+
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.51).unwrap();
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap();
+    let hit = 0.2571546823684345;
+    for map in [Affine::translation(Vec3::ZERO), turn, mirror] {
+        let mut draft = cut.edit();
+        draft.transform(&map, &d).unwrap();
+        let solid = draft.finish(&d).unwrap().0;
+        let before = valid(&solid, cx);
+        let Surface::Plane(pl) = solid.face(id).unwrap().surface() else {
+            panic!()
+        };
+        let n = map.apply_vec(Vec3::new(-0.7560295290462419, 0.654537509398902, 0.));
+        for (by, want) in [
+            (hit, 10788.987927373824),
+            (0.5, 10794.901414851553),
+            (1. / 2f64.sqrt(), 10800.399156445415),
+            (0.9, 10806.025451145437),
+        ] {
+            let out = direct::move_faces(&solid, &[id], Motion::Offset(mm(by)), cx).unwrap();
+            assert!((valid(&out.body, cx) - want).abs() < 1e-6);
+            no_tool(&out.changes);
+            let kept = out.changes.faces.kept(id);
+            let &[new] = kept.as_slice() else { panic!() };
+            let face = out.body.face(new).unwrap();
+            assert_eq!(face.uses().count(), 4);
+            for u in face.uses() {
+                assert!(((u.start().point() - pl.frame().origin()).dot(n) - by).abs() < 1e-7);
+            }
+            let back =
+                direct::move_faces(&out.body, &[new], Motion::Translate(n * -by), cx).unwrap();
+            assert!((valid(&back.body, cx) - before).abs() < 1e-6);
+            no_tool(&back.changes);
+            assert_eq!(back.body.faces().len(), solid.faces().len());
+            for v in back.body.vertices() {
+                if !solid
+                    .vertices()
+                    .any(|w| (w.point() - v.point()).length() < 1e-7)
+                {
+                    assert_eq!(v.edges().count(), 2);
+                    assert!(v.edges().all(|e| matches!(
+                        e.shape(),
+                        scx_brep::EdgeShape::Curve {
+                            curve: scx_curve::Curve::Circle(_),
+                            ..
+                        }
+                    )));
+                }
+            }
+            for v in solid.vertices() {
+                assert!(
+                    back.body
+                        .vertices()
+                        .any(|w| (w.point() - v.point()).length() < 1e-7)
+                );
+            }
+        }
+    }
+
+    // Commit at the event and repeatedly pick the surviving bevel.
+    // The return crosses the split of a circular edge left at the old foot.
+    for steps in [
+        [hit, 0.5, 0.9, 0.4, 0.2, 0.],
+        [0.9, 0.5, hit, 0.25, 0.1, 0.],
+    ] {
+        let mut body = cut.clone();
+        let mut picked = id;
+        let mut old = 0.;
+        for by in steps {
+            let out =
+                direct::move_faces(&body, &[picked], Motion::Offset(mm(by - old)), cx).unwrap();
+            valid(&out.body, cx);
+            let kept = out.changes.faces.kept(picked);
+            assert_eq!(kept.len(), 1);
+            picked = kept[0];
+            body = out.body;
+            old = by;
+        }
+        assert!((valid(&body, cx) - valid(&cut, cx)).abs() < 1e-6);
     }
 }
