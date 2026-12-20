@@ -27,6 +27,7 @@ pub mod pin;
 pub mod points;
 pub mod run;
 pub mod script;
+pub mod split;
 pub mod sweep;
 
 pub use case::{Case, Point, Value};

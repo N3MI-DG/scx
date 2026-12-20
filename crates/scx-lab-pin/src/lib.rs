@@ -53,6 +53,11 @@
 //! edges       "proved" (the proved pairing covers both bodies) | "unpaired" (an edge with no
 //!             partner even counting undecided matches) | "unresolved" (paired only through
 //!             matches not proved) | null (no comparison)
+//! shape       null unless the diff fails otherwise than by kinds alone: the bodies compared by
+//!             the geometry their faces cover ([`scx_lab::split`]: faces joined across split
+//!             edges into patches, creases cut where the other body's corners lie on them):
+//!             {verdict, faces, patches, splits, creases, pieces: [scx, pin opened], proved,
+//!             lone_patches, work}, or {"error": ...}
 //! volume_gap  |scx volume - pin volume| where both are measured
 //! pin_vs_scx  the standing ([`Standing::name`])
 //! bodies      only when asked: {scx, pin}, each scx-record's text record (the ids the diff names)
@@ -66,6 +71,7 @@ use scx_lab::case::Case;
 use scx_lab::json::Json;
 use scx_lab::pin::{Allowance, Comparison, Verdict, compare};
 use scx_lab::run::{self, Agreement, Mode, ModeReport, PointReport, Scope, point_json};
+use scx_lab::split::{Shape, compare_shape};
 use scx_num::budget::Stop;
 
 use crate::side::{PinRun, Read};
@@ -92,6 +98,12 @@ pub enum Standing {
     /// most often the pin's blend face, which its record carries with a NURBS form that scx
     /// reads as a NURBS surface.
     KindsDiffer,
+    /// The face lists differ but the shapes are the same (row PF5926): faces joined across
+    /// split edges (seams, poles, cuts between faces on one surface) agree, and every crease
+    /// of each body, cut where the other's corners lie on it, is paired with one of the
+    /// other's by proved matches ([`scx_lab::split`]). Most often the pin's sphere or blend
+    /// cut where a seam crosses it.
+    SameShapeSplit,
     /// The comparison fails otherwise: an edge proved apart, an edge with no partner, counts
     /// that differ, or kinds that differ with an edge paired only through a match not proved.
     BodiesDiffer,
@@ -117,11 +129,14 @@ pub enum Bodies<'a> {
     Failed,
     /// The pin's body did not read into scx.
     PinUnread,
+    /// The face lists compared and failed, and the shapes compared the same
+    /// ([`scx_lab::split::Shape::same`]).
+    SameShape(&'a Comparison, &'a Shape),
 }
 
 impl Standing {
     /// Every standing, in order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Agree,
         Self::Neither,
         Self::ScxOnly,
@@ -129,6 +144,7 @@ impl Standing {
         Self::Validity,
         Self::PinUnread,
         Self::KindsDiffer,
+        Self::SameShapeSplit,
         Self::BodiesDiffer,
         Self::BodiesUndecided,
     ];
@@ -144,6 +160,7 @@ impl Standing {
             Self::Validity => "validity",
             Self::PinUnread => "pin_unread",
             Self::KindsDiffer => "kinds_differ",
+            Self::SameShapeSplit => "same_shape_split",
             Self::BodiesDiffer => "bodies_differ",
             Self::BodiesUndecided => "bodies_undecided",
         }
@@ -165,6 +182,10 @@ impl Standing {
         match bodies {
             Bodies::PinUnread => Self::PinUnread,
             Bodies::Failed => Self::BodiesUndecided,
+            Bodies::SameShape(c, shape) => match Self::of(scx, pin, Bodies::Compared(c)) {
+                Self::BodiesDiffer if shape.same() => Self::SameShapeSplit,
+                other => other,
+            },
             Bodies::Compared(c) => match c.verdict {
                 Verdict::Holds => Self::Agree,
                 Verdict::Inconclusive => Self::BodiesUndecided,
@@ -209,6 +230,9 @@ pub struct SideBySide {
     /// scx's shown body compared with the pin's opened one (scx's recorded, the pin's
     /// current), where both are there.
     pub diff: Option<Result<Comparison, String>>,
+    /// The bodies compared by the shape their faces cover, where the diff failed otherwise
+    /// than by kinds alone ([`Standing::SameShapeSplit`]).
+    pub shape: Option<Result<Shape, String>>,
     /// Where the two stand.
     pub standing: Standing,
     /// How long each part took, in the seconds of the caller's clock.
@@ -261,11 +285,21 @@ pub fn compare_case(case: &Case, mode: Mode, check: Scope, clock: &dyn Fn() -> f
         )),
         _ => None,
     };
+    // the face lists failed otherwise than by kinds: compare the shapes they cover (PF5926)
+    let shape = match (&diff, &scx_body, &pin.read) {
+        (Some(Ok(c)), Some(s), Some(Read::Opened(p)))
+            if Standing::of(scx_side, pin_side, Bodies::Compared(c)) == Standing::BodiesDiffer =>
+        {
+            Some(compare_shape(s, p, Allowance::NONE).map_err(|e| e.0))
+        }
+        _ => None,
+    };
     let compare_time = clock() - at;
-    let bodies = match &diff {
-        Some(Ok(c)) => Bodies::Compared(c),
-        Some(Err(_)) => Bodies::Failed,
-        None => Bodies::PinUnread,
+    let bodies = match (&diff, &shape) {
+        (Some(Ok(c)), Some(Ok(sh))) => Bodies::SameShape(c, sh),
+        (Some(Ok(c)), _) => Bodies::Compared(c),
+        (Some(Err(_)), _) => Bodies::Failed,
+        (None, _) => Bodies::PinUnread,
     };
     let standing = Standing::of(scx_side, pin_side, bodies);
     // one mode run: its outcome agrees with itself and there is no second body
@@ -283,6 +317,7 @@ pub fn compare_case(case: &Case, mode: Mode, check: Scope, clock: &dyn Fn() -> f
         check,
         pin,
         diff,
+        shape,
         standing,
         timing: Timing {
             scx: scx_time,
@@ -472,6 +507,13 @@ impl SideBySide {
             .with("diff", diff)
             .with("diff_bodies", "scx_shown_vs_pin_opened")
             .with(
+                "shape",
+                self.shape.as_ref().map(|d| match d {
+                    Ok(sh) => sh.json(),
+                    Err(e) => Json::obj().with("error", e.as_str()),
+                }),
+            )
+            .with(
                 "edges",
                 self.diff.as_ref().and_then(|d| d.as_ref().ok()).map(edges),
             )
@@ -501,6 +543,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use scx_lab::pin::{Allowance, Comparison, EdgeDiff, Verdict};
+
+    use scx_lab::split::{Layout, Shape};
 
     use super::{Bodies, Made, Standing, edges};
 
@@ -633,6 +677,60 @@ mod tests {
         assert_eq!(
             Standing::of(VALID, VALID, Bodies::Compared(&counts)),
             Standing::BodiesDiffer
+        );
+    }
+
+    fn shape(verdict: Verdict) -> Shape {
+        let layout = |faces, patches, splits, creases| Layout {
+            faces,
+            patches,
+            splits,
+            creases,
+        };
+        Shape {
+            verdict,
+            layouts: [layout(11, 11, 1, 28), layout(13, 11, 3, 28)],
+            pieces: [30, 30],
+            proved: if verdict == Verdict::Holds { 30 } else { 0 },
+            lone_patches: [0, 0],
+            unpaired: [Vec::new(), Vec::new()],
+            work: 0,
+        }
+    }
+
+    #[test]
+    fn same_shape_split_only_where_the_lists_differ_and_the_shapes_hold() {
+        // PF5926: the lists differ (counts), the shapes hold: same_shape_split
+        let lists = comparison(
+            Verdict::Fails,
+            [[11, 29, 19], [13, 33, 21]],
+            ["plane"; 2],
+            2,
+            0,
+        );
+        let same = shape(Verdict::Holds);
+        assert_eq!(
+            Standing::of(VALID, VALID, Bodies::SameShape(&lists, &same)),
+            Standing::SameShapeSplit
+        );
+        // a shape that differs or is undecided leaves the lists' standing
+        for v in [Verdict::Fails, Verdict::Inconclusive] {
+            let other = shape(v);
+            assert_eq!(
+                Standing::of(VALID, VALID, Bodies::SameShape(&lists, &other)),
+                Standing::BodiesDiffer
+            );
+        }
+        // what was made and the checks still come first
+        assert_eq!(
+            Standing::of(INVALID, VALID, Bodies::SameShape(&lists, &same)),
+            Standing::Validity
+        );
+        // lists that hold are agreement whatever the shape
+        let holds = comparison(Verdict::Holds, [[1, 2, 3]; 2], ["plane"; 2], 0, 2);
+        assert_eq!(
+            Standing::of(VALID, VALID, Bodies::SameShape(&holds, &same)),
+            Standing::Agree
         );
     }
 }
