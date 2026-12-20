@@ -5131,3 +5131,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 7747.771785937 (-2.6e-8), 26 faces, Full; the check finds nothing (its only undecided items are procedural SSI it refuses).
 - Row: none (scx right). Evidence: scx-blend `tests/notch_cap_outline.rs` `twisted_notch_bottoms_hold_their_screw_section`.
 - Seen: pin a04dce878a.
+
+### `split-edge-round-two-faces`
+
+**Differs on purpose. solidcore rounds a spline edge that is cut in two by a vertex, with both halves asked, as two faces, where the whole edge's round is one. A box's straight edge cut the same way gives one face.**
+- Input (row PF5929): a square of side 10 about the z axis, swept from z 0 to 10 with a 60 degree twist. The side edge from the corner (-5, -5) is cut at z 5, and both halves are rounded r 1.
+- Truth: the cut adds no geometry. The two halves' rounds are one surface on the same two supports, and the volume is the whole edge's.
+- solidcore (pin 6b3886e7c2, every fix on, `blend` of the two halves): 8 faces, V 996.597931507. The whole edge gives 7 faces and the same volume. Untwisted, it gives 7 faces both ways (V 997.853981634, the closed form 1000 - (1 - pi/4) x 10). Its post-process (`boolean/merge/p1.rs` 1083-1106, `is_topological_without_growth`) merges distinct faces by surface coverage after its seam checks, and two distinct nonplanar spline faces fail the eligibility test in `may_cover` (`topology/edge.rs` 2099-2101), so the twisted halves stay two faces.
+- scx: twisted, 7 faces both ways: the halves' faces on one shared net merge across their Join (row PF2489). Untwisted, the cut edge gives 8 faces (two exact cylinders are not merged: `made_merge` merges planes only), the opposite of the pin; open in row PF5929. The pin's merge of exact rounds is not "every bare vertex": it keeps a cylinder rim's chamfer cut at two bare vertices in three faces (scx-blend `split_invariance`), so its seam reading has to be ported first.
+- Row: PF5929 (the one-face rule, open for exact rounds). Evidence: scx-blend `tests/notch_wall_rim.rs` `a_twisted_edge_cut_in_two_rounds_as_one_face`; pin probe `split_edges_at` then `blend`.
+- Seen: pin 6b3886e7c2.
