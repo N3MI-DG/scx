@@ -140659,3 +140659,50 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - Test change (derivation, agreed with SolidCraft): the pin's ± 1e-6 in its two C1-loft tests was its observed accuracy at the file's 1e-7, not a design limit. The kernel halves expect each net within its certified bound of its exact offset, the two nets 1.0 apart within the sum of their bounds, and the thickened skin within the first net's bound plus its own (the body's aim, or its raised accuracy after a retry); every bound is read from the bodies or their nets.
 - Measured (an optimized test build, the 13 × 5 degree-12 loft thickened 1.2 inward, Sample): the inner net 519 → 245 knots round the section, 2.3 → 1.6 s, Solid; pin at its zone 1e-5: a 241 × 40 net.
 - Follow-up: `offset_sheets` always certifies and fits strictly (about 67 s on the 24 × 5 C1 loft, both modes); the pin samples `certified_offset_surface` when the kernel is uncertified.
+
+
+## PF5996 as built (12-20): drafted cusp corners (taper-cusp-1)
+
+- Case: SolidCraft's tapered stadium drawn as three regions (lab-tapered-1's `pieces`): the waist (the stadium less
+  both discs) has four cusp corners, each line leaving its arc tangentially with the horn between them. scx's taper
+  made crossing walls (FacesCross, LoopsCross; waist 2313.07 against 2424.851, joined 12808.86 against 12920.640);
+  the pin refuses (DraftCornerRefused; docs/12 `draft-refused-at-cusp-corners`). No pin route to port.
+- Cause: `scx_planar` offset `meet_kind` reads the branch of a line/circle (or circle/circle) meet from the joint's
+  side of the chord midpoint; at a cusp the carriers touch there, both branches start at the joint and the side
+  was rounding. Fix: at a cusp the branch is read from the corner (the wedge between the pieces lies along the
+  outgoing tangent `t`; overlapping pieces move the tip along `t`, parting ones along `-t`). Up-front from the
+  geometry; nothing retried.
+- Exposed by it (the corner pieces past an event now build): a hole grown until it touches the walls round it
+  (`sc_b24_taper` ring, 30 degrees) was refused at the touch by the same wrong branch. Its whole circle's top rim
+  is now cut at the event's vertices (`top_circle`), and a whole circle in the first stage under an event is seamed
+  at the first event vertex on it (`whole_seam`), so its bands join into one face whose seam runs rim to rim
+  (seamed elsewhere, the seam ended inside the joined face: a loop round the cone, `Pcurve(Winds)`). The ring
+  builds 1037.98986409475, Full clean, for any seam; SolidCraft and scx before refused it.
+- Tests: scx-taper `extrude` `a_waists_cusp_corners_taper_inward_to_its_section` (0.5, 5, 20 degrees and
+  undrafted, against the section integral), `a_waists_cusp_corners_drafted_outward_round_or_refuse`,
+  `the_stadium_as_three_tapered_regions_joins_to_its_closed_form`,
+  `a_round_hole_grown_to_touch_its_square_parts_it_at_cusps_wherever_its_seam`; `sc_b24_taper`
+  `extrude_sheet_tapered_refuses_bad_input` now asserts the ring builds (its closed form, unchanged).
+- sampled: none. retries: none. slow-downs: none (a sign read at each cusp; a scan of the event's vertices per whole
+  circle under an event).
+
+## PF5996 round 2 (12-20): a whole circle parted after an earlier event (taper-cusp-2)
+
+- Case (t2, 1220zzJC item 2): the 22 x 20 rectangle with a corner cut by legs 1 and a clockwise radius-4 hole at
+  its centre, Extend, 30 degrees inward over 10. The cut corner vanishes at z 2.957 (an event the hole passes
+  whole), and only at z 5.196 does the hole meet the long sides and part into arcs. Round 1 seamed the circle at
+  the first event vertex on it only in a stage from the span's start to an event; here that stage's event has
+  none, and above it the section is rebuilt seamed at +X, so the seam of the joined hole face ended inside it:
+  `Defect(Build(Pcurve(Winds)))` at every input seam (0, 10, 45, 90, 200 degrees).
+- Fix: the seams of whole circles are planned once from the route, before anything is written (`whole_seams`):
+  from the stage a whole circle first appears in, its chain of whole bands is followed up through each event it
+  passes whole (by the stages' sources) to the first event with vertices on it; every band of the chain is seamed
+  at the first of those vertices from its own seam in its sense, and the event below each later band registers
+  that seam as its vertex. A circle never parted keeps its own seam. `whole_seam` now applies only to pieces that
+  are whole circles given (round-corner and arc pieces keep angle 0, as before PF5996).
+- Tests: scx-taper `extrude` `a_round_hole_parted_after_an_earlier_event_is_seamed_where_it_parts` (t2's case at
+  5.5 and 10, a cut of 1.5, below the contact at 5, the rectangle uncut and the cut 20 x 20 square; five seams
+  each; Full clean, counts, volume against the section integral, which matches t2's analytic 1206.175341197497 and
+  1244.597051042682 to 1e-12).
+- sampled: none. retries: none. slow-downs: none measured (one pass over the stages' whole circles before the
+  build, a scan of the child regions' segments per event a circle passes).
