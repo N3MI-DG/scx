@@ -348,3 +348,52 @@ fn the_end_of_a_bevel_can_retract_into_a_notch() {
         }
     }
 }
+
+#[test]
+fn closing_a_bevel_preserves_an_oblique_sphere_trim() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let b = scx_make::block(&frame(-11., -12., -10.25), [mm(22.), mm(24.), mm(20.5)], cx)
+        .unwrap()
+        .body;
+    let (s, c) = scx_num::fmath::sin_cos(0.04);
+    let frame = Frame::new(
+        Point3::new(6., 5., 8.),
+        Vec3::new(-s, 0., c),
+        Vec3::new(c, 0., s),
+    )
+    .unwrap();
+    let ball = scx_make::sphere(&frame, mm(7.), cx).unwrap().body;
+    let stock = scx_boolean::boolean(&b, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let volume = valid(&stock, cx);
+    let edge = stock
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                (p.z - 10.25).abs() < 1e-8 && (p.x + 11.).abs() < 1e-8
+            })
+        })
+        .unwrap();
+    let cut = scx_blend::blend(
+        &stock,
+        &[BlendAsk {
+            edges: vec![edge.id()],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body
+    .compact()
+    .0;
+    let id = cut.faces().find(sloped).unwrap().id();
+    let out = direct::move_faces(&cut, &[id], Motion::Offset(mm(0.9)), cx).unwrap();
+    assert!((valid(&out.body, cx) - volume).abs() < 1e-6);
+    assert_eq!(out.body.faces().len(), stock.faces().len());
+}

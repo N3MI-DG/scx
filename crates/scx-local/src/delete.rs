@@ -8828,7 +8828,7 @@ fn apply(
         touched.insert(f);
     }
     // A face on a NURBS surface, or with a NURBS edge, has pcurves with no closed form: they
-    // are fitted (FT6), as the face replacement's are. Every other face's are exact.
+    // are fitted (FT6), as the face replacement's are. Analytic faces try exact trims first.
     let mut raised = Vec::new();
     for &f in &touched {
         pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
@@ -8912,7 +8912,7 @@ fn apply(
     Ok((made, changes, raised, turned))
 }
 
-/// Writes face `f`'s pcurves: fitted where [`fitted`] says, else exact.
+/// Writes face `f`'s pcurves, preferring exact analytic trims.
 fn pcurves(
     draft: &mut Draft,
     f: FaceId,
@@ -8955,9 +8955,24 @@ fn pcurves(
             })?;
         raised.extend(fit.into_iter().filter_map(|u| u.raise));
     } else {
-        draft
-            .write_pcurves(f, cx.doc)
-            .map_err(LocalDefect::Pcurves)?;
+        // A retained analytic edge need not have an exact pcurve on its
+        // support (e.g. an oblique circle on a sphere). Require a proved
+        // fit within the existing tolerance, even in sampling mode.
+        match draft.write_pcurves(f, cx.doc) {
+            Ok(()) => {}
+            Err(e @ scx_brep::PcurveWriteError::NeedsFit { .. }) => {
+                let fit = draft
+                    .write_pcurves_fitting(f, cx.doc, Proofs::Prove, budget, cx.stop)
+                    .map_err(|e| match cx.stop.check() {
+                        Err(_) => LocalError::Stopped,
+                        Ok(()) => LocalError::from(LocalDefect::Pcurves(e)),
+                    })?;
+                if !fit.iter().all(|u| u.proved && u.raise.is_none()) {
+                    return Err(LocalDefect::Pcurves(e).into());
+                }
+            }
+            Err(e) => return Err(LocalDefect::Pcurves(e).into()),
+        }
     }
     Ok(())
 }
