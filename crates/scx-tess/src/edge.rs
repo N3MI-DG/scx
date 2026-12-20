@@ -189,7 +189,16 @@ pub fn sample_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
-    sample_edge_for(edge, spec, |_| true, None, Proofs::Prove, budget, stop)
+    sample_edge_for(
+        edge,
+        spec,
+        |_| true,
+        None,
+        Proofs::Prove,
+        None,
+        budget,
+        stop,
+    )
 }
 
 /// The samples of `edge`'s curve alone that hold `spec`: the chord, the angle and the edge
@@ -229,7 +238,7 @@ pub fn sample_edge_curve(
 ) -> Result<EdgeSamples, TessError> {
     // The pin samples a free curve's points (`curve_points`): the curve is bisected as the pin
     // does where `proofs` takes the edge chord's bound site (`samples`).
-    sample_edge_for(edge, spec, |_| false, None, proofs, budget, stop)
+    sample_edge_for(edge, spec, |_| false, None, proofs, None, budget, stop)
 }
 
 /// The samples of a free curve, one that bounds no face and is no edge of a body (a wire, a
@@ -341,6 +350,7 @@ impl<'b> EdgeSampler<'b> {
             |_| true,
             Some(&self.grids),
             Proofs::Prove,
+            None,
             budget,
             stop,
         )
@@ -359,6 +369,7 @@ pub(crate) fn sample_edge_for(
     meshed: impl Fn(FaceId) -> bool,
     grids: Option<&Grids>,
     edges: Proofs,
+    previous: Option<(&mut crate::DisplayCache, usize)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
@@ -490,7 +501,11 @@ pub(crate) fn sample_edge_for(
     };
 
     let (lo, hi) = (interval.min(), interval.max());
-    let mut out = samples(curve, lo, hi, &need, budget).map_err(|e| e.on_edge(edge_index(id)))?;
+    let mut out = samples_with(curve, lo, hi, &need, budget, |params| {
+        let (cache, rank) = previous?;
+        cache.edge_points(edge, rank, params)
+    })
+    .map_err(|e| e.on_edge(edge_index(id)))?;
     if let (Some(a), Some(b)) = (out.points.first(), out.points.last()) {
         let zone = spec.resolution().zone().mm();
         let (a, b) = (*a, *b);
@@ -747,6 +762,17 @@ fn samples(
     need: &Need,
     budget: &mut Budget,
 ) -> Result<EdgeSamples, CurveSampleError> {
+    samples_with(curve, lo, hi, need, budget, |_| None)
+}
+
+fn samples_with(
+    curve: &Curve,
+    lo: f64,
+    hi: f64,
+    need: &Need,
+    budget: &mut Budget,
+    previous: impl FnOnce(&[f64]) -> Option<Vec<Point3>>,
+) -> Result<EdgeSamples, CurveSampleError> {
     // The edge chord's bound site (PF3519, PF3773, PF4335): the closed forms and the NURBS
     // enclosures prove the chord, or, where the mode takes the site, the pin's sampling
     // measures it (`solidcore_tess::mesher::edges::sample_edge_sized`): a line divided evenly
@@ -835,7 +861,11 @@ fn samples(
             params.push(p.lo + (p.hi - p.lo) * (i as f64 / n));
         }
     }
-    let points = params.iter().map(|&t| curve.point(t)).collect();
+    let points = if params.is_empty() {
+        Vec::new()
+    } else {
+        previous(&params).unwrap_or_else(|| params.iter().map(|&t| curve.point(t)).collect())
+    };
     Ok(EdgeSamples {
         params,
         points,

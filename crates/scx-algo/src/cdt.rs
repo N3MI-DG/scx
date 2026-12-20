@@ -471,6 +471,22 @@ impl Triangulation {
     /// refined: nothing is added); [`CdtError::Exhausted`] when the budget runs out;
     /// [`CdtError::Lost`] for a bug.
     pub fn refine_kept(&mut self, rule: &Refine, budget: &mut Budget) -> Result<usize, CdtError> {
+        self.refine_kept_observing(rule, budget, |_| {})
+    }
+
+    /// Like [`Self::refine_kept`], reporting each area tested against
+    /// [`Refine::least_area`], including triangles later replaced.
+    /// Repeating the same comparisons preserves the full refinement walk.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::refine_kept`].
+    pub fn refine_kept_observing(
+        &mut self,
+        rule: &Refine,
+        budget: &mut Budget,
+        mut observe: impl FnMut(f64),
+    ) -> Result<usize, CdtError> {
         if self.lenient == Lenient::Yes || rule.most == 0 {
             return Ok(0);
         }
@@ -500,6 +516,7 @@ impl Triangulation {
                 continue;
             };
             let area = 0.5 * ((pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)).abs();
+            observe(area);
             if area < rule.least_area {
                 continue;
             }
