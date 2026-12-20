@@ -935,12 +935,15 @@ fn delete_groups(
     let mut at = body.clone();
     let mut changes: Option<scx_brep::Changes> = None;
     let (mut raised, mut work, mut turned) = (Vec::new(), 0, false);
+    let mut budget = cx.budget();
     for g in groups {
         // a face of a later group is untouched by the earlier ones, its id kept
         if g.iter().any(|&f| at.face(f).is_none()) {
             return Err(LocalDefect::Boundary.into());
         }
-        let (done, t) = delete_facing(&at, g, reach, strict, rebuild, facing, cx)?;
+        let (done, t) = cx.metered(&mut budget, |cx| {
+            delete_facing(&at, g, reach, strict, rebuild, facing, cx)
+        })?;
         turned |= t;
         work += done.report.work;
         raised.extend(done.report.raised);
