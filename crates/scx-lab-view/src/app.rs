@@ -72,6 +72,14 @@ pub struct App {
     /// The cases offered, by name: the bundled ones (natively with a cases folder's), or
     /// the ones of the server connected to.
     list: Vec<crate::Offered>,
+    /// The cases the solidcore side may be asked for from a server: the server's as it
+    /// offered them, else the bundled (published) ones. A case shown with any other script
+    /// (edited, new, or the user's own) is compared only where solidcore runs here.
+    comparable: Vec<crate::Offered>,
+    /// The script editor (row PF5766), and the script it last ran for the case where that is
+    /// not the one offered.
+    editor: crate::editor::Editor,
+    running: Option<Arc<str>>,
     #[cfg(not(target_arch = "wasm32"))]
     remote: Remote,
     case: usize,
@@ -163,6 +171,12 @@ impl App {
         let pin_ctx = cc.egui_ctx.clone();
         let mut app = Self {
             list: crate::offered(),
+            comparable: crate::CASES
+                .iter()
+                .map(|&(n, s)| (n.into(), s.into()))
+                .collect(),
+            editor: crate::editor::Editor::default(),
+            running: None,
             #[cfg(not(target_arch = "wasm32"))]
             remote: Remote {
                 text: crate::server::default_server().unwrap_or_default(),
@@ -238,6 +252,10 @@ impl App {
     fn choose(&mut self, i: usize) {
         self.case = i;
         self.fit = true;
+        self.running = None;
+        if let Some((name, source)) = self.list.get(i) {
+            self.editor.show(name, source);
+        }
         let source = self.list.get(i).map(|c| c.1.clone());
         match load(source.as_deref().unwrap_or(""), &Point::new()) {
             Ok(c) => {
@@ -258,12 +276,149 @@ impl App {
         Request {
             seq: self.seq,
             case: self.case,
-            source: self
-                .list
-                .get(self.case)
-                .map_or_else(|| "".into(), |c| c.1.clone()),
+            source: self.source(),
             point: self.point.clone(),
             mode: self.mode,
+        }
+    }
+
+    /// The script the case runs: the editor's last run, else the one offered.
+    fn source(&self) -> Arc<str> {
+        self.running.clone().unwrap_or_else(|| {
+            self.list
+                .get(self.case)
+                .map_or_else(|| "".into(), |c| c.1.clone())
+        })
+    }
+
+    /// The name of the case shown.
+    fn name(&self) -> Arc<str> {
+        self.list
+            .get(self.case)
+            .map_or_else(|| "".into(), |c| c.0.clone())
+    }
+
+    /// Whether the case shown runs a script a server may compare: one of
+    /// [`Self::comparable`], unedited.
+    fn comparable(&self) -> bool {
+        crate::editor::published(&self.comparable, &self.name(), &self.source())
+    }
+
+    /// What is shown, as a bundle records it; row PF5896 (test points) records its points
+    /// from here too.
+    pub fn entry(&self) -> crate::editor::Entry {
+        crate::editor::Entry {
+            name: self.name().to_string(),
+            source: self.source(),
+            point: self.point.clone(),
+            mode: self.mode,
+        }
+    }
+
+    /// Runs the editor's text as the case's script: marked on its line where it does not
+    /// load (the body shown stays), else the sliders made anew from its declarations, each
+    /// keeping its value where still admitted, and the case built.
+    fn run_script(&mut self) {
+        let text: Arc<str> = self.editor.text.as_str().into();
+        let loaded = load(&text, &Point::new()).and_then(|c| {
+            let point = crate::editor::kept_point(&c.params, &self.point);
+            load(&text, &point).map(|c| (c, point))
+        });
+        match loaded {
+            Err(e) => self.editor.mark = Some(e.into()),
+            Ok((c, point)) => {
+                self.editor.mark = None;
+                self.params = c.params;
+                self.about = c.about;
+                self.point = point;
+                let offered = self.list.get(self.case).map(|c| c.1.clone());
+                self.running = (offered.as_deref() != Some(&*text)).then_some(text);
+                self.edit(false);
+            }
+        }
+    }
+
+    /// Does what the editor asked.
+    fn edit_script(&mut self, act: &crate::editor::Action) {
+        use crate::editor::Action;
+        match act {
+            Action::Run => self.run_script(),
+            Action::Revert => {
+                if let Some((name, source)) = self.list.get(self.case).cloned() {
+                    self.editor.show(&name, &source);
+                    self.run_script();
+                }
+            }
+            Action::New => {
+                let mut name = "new_case".to_string();
+                let mut n = 1;
+                while self.list.iter().any(|(c, _)| **c == *name) {
+                    n += 1;
+                    name = format!("new_case_{n}");
+                }
+                self.list
+                    .push((name.into(), crate::editor::NEW_CASE.into()));
+                self.choose(self.list.len() - 1);
+                self.edit(false);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::Save(name) => self.save_as(name),
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::Export => {
+                let dir = crate::editor::user_dir().map(|d| {
+                    d.parent()
+                        .map_or_else(|| d.clone(), |p| p.join("lab-export"))
+                });
+                self.editor.note = Some(
+                    match dir.map(|d| crate::editor::export(&d, &self.entry())) {
+                        Some(Ok(path)) => (
+                            format!(
+                                "exported to {} (copy it to the drop folder)",
+                                path.display()
+                            ),
+                            false,
+                        ),
+                        Some(Err(e)) => (format!("not exported: {e}"), true),
+                        None => (
+                            "not exported: no folder beside the program".to_string(),
+                            true,
+                        ),
+                    },
+                );
+            }
+            #[cfg(target_arch = "wasm32")]
+            Action::Save(_) | Action::Export => {}
+        }
+    }
+
+    /// Saves the editor's text as `name` in the user's cases folder (never over a published
+    /// case or, connected, a server's), offers it and runs it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_as(&mut self, name: &str) {
+        let taken = crate::CASES
+            .iter()
+            .map(|c| c.0)
+            .chain(self.comparable.iter().map(|c| &*c.0));
+        let saved = crate::editor::user_dir()
+            .ok_or_else(|| "no cases folder beside the program".to_string())
+            .and_then(|d| crate::editor::save(&d, name, &self.editor.text, taken));
+        match saved {
+            Err(e) => self.editor.note = Some((format!("not saved: {e}"), true)),
+            Ok(path) => {
+                self.editor.note = Some((format!("saved to {}", path.display()), false));
+                let entry: crate::Offered = (name.into(), self.editor.text.as_str().into());
+                let i = if let Some(i) = self.list.iter().position(|(c, _)| **c == *name) {
+                    if let Some(e) = self.list.get_mut(i) {
+                        *e = entry;
+                    }
+                    i
+                } else {
+                    self.list.push(entry);
+                    self.list.len() - 1
+                };
+                self.case = i;
+                self.run_script();
+            }
         }
     }
 
@@ -304,6 +459,11 @@ impl App {
     /// The current point or mode changed: a new request, built at once (row PF5901); `held`
     /// while a slider is still dragged (the user has not stopped adjusting).
     fn edit(&mut self, held: bool) {
+        // a script that fails at this point is marked on its line (loading does no kernel
+        // work); the build reports the same refusal
+        if self.editor.open {
+            self.editor.mark = load(&self.source(), &self.point).err().map(Into::into);
+        }
         self.seq += 1;
         self.asked = self.now;
         self.timings.clear();
@@ -357,12 +517,15 @@ impl App {
         if !self.beside {
             return;
         }
-        let (name, source) = self
-            .list
-            .get(self.case)
-            .cloned()
-            .unwrap_or_else(|| ("".into(), "".into()));
+        let (name, source) = (self.name(), self.source());
         let ask = self.pairing.ask(self.seq);
+        // an edited, new or user's own script is never sent to a server: compared only
+        // where solidcore runs here (row PF5766)
+        if !self.comparable() && !crate::pin::local_only() {
+            self.pairing
+                .take(ask, Err(crate::pin::NOT_FOR_EDITED.to_string()));
+            return;
+        }
         self.pins.ask(ask, &name, &source, &self.point, self.mode);
     }
 
@@ -563,6 +726,7 @@ impl App {
                     Ok(list) => {
                         crate::server::set_connected(Some(root.clone()));
                         self.remote.connected = Some(root);
+                        self.comparable.clone_from(&list);
                         self.offer(list);
                     }
                     Err(why) => self.remote.note = why,
@@ -590,6 +754,10 @@ impl App {
                 if self.remote.connected.is_some() && ui.button("Built-in cases").clicked() {
                     crate::server::set_connected(None);
                     self.remote.connected = None;
+                    self.comparable = crate::CASES
+                        .iter()
+                        .map(|&(n, s)| (n.into(), s.into()))
+                        .collect();
                     self.offer(crate::offered());
                 }
             }
@@ -627,6 +795,11 @@ impl App {
             self.edit(false);
         }
         ui.label(RichText::new(&self.about).small());
+        ui.checkbox(&mut self.editor.open, "script editor")
+            .on_hover_text("the case's Rhai script beside the body: edit, run, save as");
+        if self.running.is_some() {
+            ui.label(RichText::new("running an edited script").small().italics());
+        }
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("mode");
@@ -1185,6 +1358,9 @@ impl App {
             "solidcore (the pin)".to_string(),
             Color32::from_rgb(20, 20, 26),
         )];
+        if !self.comparable() && crate::pin::local_only() {
+            lines.push(("local only (edited script)".to_string(), grey));
+        }
         if self.pairing.waiting() {
             lines.push(("solidcore running...".to_string(), grey));
         }
@@ -1495,6 +1671,23 @@ impl eframe::App for App {
             .default_size(280.0)
             .min_size(260.0)
             .show(ui, |ui| self.left(ui));
+        if self.editor.open {
+            let edited = self.running.is_some();
+            let mut act = None;
+            egui::Panel::left("script")
+                .default_size(380.0)
+                .min_size(260.0)
+                .show(ui, |ui| act = self.editor.ui(ui, self.now, edited));
+            if let Some(a) = act {
+                self.edit_script(&a);
+            }
+            if let Some(due) = self.editor.pending() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        (due - self.now).max(0.0),
+                    ));
+            }
+        }
         egui::Panel::right("report")
             .default_size(340.0)
             .min_size(320.0)

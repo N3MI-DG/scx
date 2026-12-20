@@ -573,6 +573,26 @@ pub fn source() -> Option<Source> {
     crate::server::current().map(Source::Server)
 }
 
+/// Whether the solidcore side is computed here rather than by a server: natively with
+/// `SCX_LAB_PIN` ([`Source::Program`]). Only then is an edited script compared (row PF5766):
+/// the server compares its own copies of the published cases only, and is never handed an
+/// arbitrary script. (Row PF5889's in-process solidcore joins here when it lands.)
+#[must_use]
+pub fn local_only() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        matches!(source(), Some(Source::Program(_)))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
+/// Why an edited script has no solidcore side where it would come from a server.
+pub const NOT_FOR_EDITED: &str =
+    "not available for edited scripts (the server compares published cases only)";
+
 #[cfg(not(target_arch = "wasm32"))]
 fn run_native(
     asks: &std::sync::mpsc::Receiver<Ask>,

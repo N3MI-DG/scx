@@ -27,6 +27,8 @@ pub struct Ask {
     pub mode: Mode,
     /// The parameters' values.
     pub point: Point,
+    /// The script to run in place of the bundled case's: an edited one (row PF5766).
+    pub source: Option<String>,
 }
 
 /// What the worker says once it listens: a message posted to it before that is lost (its
@@ -108,6 +110,9 @@ fn tagged(tag: &str, a: &Ask) -> String {
             Value::Text(t) => _ = writeln!(s, "t\t{}\t{}", esc(k), esc(t)),
         }
     }
+    if let Some(src) = &a.source {
+        _ = writeln!(s, "s\t{}", esc(src));
+    }
     s
 }
 
@@ -129,13 +134,15 @@ fn ask_tagged(want: &str, text: &str) -> Option<Ask> {
     };
     (*tag == want).then_some(())?;
     let mut point = Point::new();
+    let mut source = None;
     for l in lines {
         let f: Vec<&str> = l.split('\t').collect();
         match f.as_slice() {
-            ["n", k, x] => point.insert(unesc(k), Value::Num(num_of(x)?)),
-            ["t", k, t] => point.insert(unesc(k), Value::Text(unesc(t))),
+            ["n", k, x] => _ = point.insert(unesc(k), Value::Num(num_of(x)?)),
+            ["t", k, t] => _ = point.insert(unesc(k), Value::Text(unesc(t))),
+            ["s", t] if source.is_none() => source = Some(unesc(t)),
             _ => return None,
-        };
+        }
     }
     Some(Ask {
         seq: seq.parse().ok()?,
@@ -143,6 +150,7 @@ fn ask_tagged(want: &str, text: &str) -> Option<Ask> {
         case: case.parse().ok()?,
         mode: Mode::named(mode)?,
         point,
+        source,
     })
 }
 
@@ -543,8 +551,15 @@ mod tests {
             case: 1,
             mode: Mode::Prove,
             point,
+            source: None,
         };
-        assert_eq!(ask_of(&ask_text(&a)), Some(a));
+        assert_eq!(ask_of(&ask_text(&a)), Some(a.clone()));
+        // an edited script, its tabs, backslashes and line ends kept (row PF5766)
+        let edited = Ask {
+            source: Some("describe(\"x\", \"a\\tb\");\r\n\tshow(1);\n".into()),
+            ..a
+        };
+        assert_eq!(build_of(&build_text(&edited)), Some(edited));
         let mut surfaces = std::collections::BTreeMap::new();
         surfaces.insert("sphere".to_string(), 1);
         let r = ModeReport {
