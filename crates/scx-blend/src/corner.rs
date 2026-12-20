@@ -404,7 +404,10 @@ pub enum CornerRoute {
     /// `PF2442`): the pin's convex N x N corner (`FilletCornerKind::ConvexNByN`, of one
     /// convexity whichever it is; `fillet_corner::topology::make_convex_nxn_corner_topology`
     /// and `create_corner_patch_default_with`'s three-sided patch), one face between the
-    /// three rails' crossings ([`crate::mixed::convex_nxn`]).
+    /// three rails' crossings ([`crate::mixed::convex_nxn`]). Also more than four ball rounds
+    /// of both convexities, every edge at the vertex blended and no face's corner there
+    /// concave (row `PF5933`, [`mixed_convex_nxn`]): the same corner, its patch the pin's
+    /// n-sided one through the rails' crossings ([`crate::mixed::convex_nxn::fill`]).
     ConvexNxN,
     /// A swept turn asked ([`TurnChoice::Swept`]) where it is not built, by why (row
     /// `PT8b`): refused as [`InsertError::TurnRefused`](crate::InsertError::TurnRefused).
@@ -1489,6 +1492,14 @@ fn auto_route(
         CornerKind::Meet { bend: None } if smooth_mixed(body, plan, asks, corner) => {
             via(CornerEvent::Setback, SetbackWhy::Section)
         }
+        // every edge rounded, of both convexities, no face's corner concave, more than four:
+        // the pin's convex N x N corner and its n-sided patch, in one pass (row PF5933); on
+        // NURBS faces, put on their planes first
+        CornerKind::Mixed | CornerKind::Meet { bend: None }
+            if let Some(route) = mixed_convex_nxn(body, plan, asks, corner) =>
+        {
+            route
+        }
         // concave rounds first, then the convex ones on that body (row BL11)
         CornerKind::Mixed | CornerKind::Meet { bend: None } => {
             CornerRoute::Built(CornerEvent::Mixed)
@@ -1591,6 +1602,94 @@ pub(crate) fn concave_nxn(plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bo
     ) && corner.others().is_empty()
         && corner.blended().len() >= 3
         && !all_chords(plan, asks, corner.blended())
+}
+
+/// The route of `corner` where it is the pin's convex N x N corner of both convexities whose
+/// patch is its n-sided one (row `PF5933`): every edge at the vertex blended, more than four,
+/// by ball rounds along lines between plane faces, rounds of both convexities, and no face's
+/// corner at the vertex concave: [`CornerRoute::ConvexNxN`]. The pin's
+/// `SmFilletCorner::Create` makes every corner whose edges are all blended (three or more,
+/// not its 4 x 3) the concave N x N corner only where `find_concave_edgeuses` finds a face
+/// whose corner between two of them is concave (`check_face_complimentary_corner_concavity`,
+/// its angle past a half turn by more than [`CONCAVITY_LIMIT_DEG`]), else the convex N x N
+/// corner, whichever the edges' convexities; with more than four edges its default patch is
+/// `corner_blend_n`'s n-sided patch ([`crate::mixed::convex_nxn::fill`]). Where a face is a
+/// NURBS surface (the pin reads a planar one as its plane, `plane_of`) the corner goes to
+/// the setback as not planar, which puts proved planes on their planes and routes the corner
+/// again ([`crate::flat::flattens`]). `None` for any other corner: three or four such edges
+/// (the pin's three-sided and Coons patches) keep the routes below. Work: topology, one cross
+/// product per face.
+pub(crate) fn mixed_convex_nxn(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Option<CornerRoute> {
+    let v = corner.vertex();
+    let blended = corner.blended();
+    if !matches!(
+        corner.kind(),
+        CornerKind::Mixed | CornerKind::Meet { bend: None }
+    ) || !corner.others().is_empty()
+        || blended.len() <= 4
+        || !blended.iter().all(|&e| ball_round(plan, asks, e))
+        || !blended.iter().all(|&e| line_away(body, e, v).is_some())
+    {
+        return None;
+    }
+    let bends: Vec<Option<Bend>> = blended.iter().map(|&e| bend_of(plan, e)).collect();
+    if !bends.contains(&Some(Bend::Convex)) || !bends.contains(&Some(Bend::Concave)) {
+        return None;
+    }
+    let mut faces: Vec<FaceId> = Vec::with_capacity(blended.len());
+    for &e in blended {
+        for fin in body.edge(e)?.fins() {
+            if !faces.contains(&fin.face) {
+                faces.push(fin.face);
+            }
+        }
+    }
+    if faces.len() != blended.len() {
+        return None;
+    }
+    if faces.iter().any(|&f| {
+        body.face(f)
+            .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+    }) {
+        return Some(CornerRoute::ViaSetback {
+            event: CornerEvent::Mixed,
+            why: SetbackWhy::NotPlanar,
+            fallback: None,
+        });
+    }
+    faces
+        .iter()
+        .all(|&f| concave_plane_corner(body, f, v) == Some(false))
+        .then_some(CornerRoute::ConvexNxN)
+}
+
+/// Whether plane `face`'s corner at `v` is concave as the pin's
+/// `check_face_complimentary_corner_concavity` reads it: the loop arriving at `v` and leaving
+/// it turns right by more than [`CONCAVITY_LIMIT_DEG`] about the face's normal (the angle's
+/// sine read in radians, as the pin compares it), as [`reflex_at`] reads the loop. `None` for
+/// a face that is no plane, or whose loop passes `v` other than once.
+fn concave_plane_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
+    let f = body.face(face)?;
+    let Surface::Plane(p) = f.surface() else {
+        return None;
+    };
+    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let mut found = None;
+    for u in f.uses().filter(|u| u.end().id() == v) {
+        if found.is_some() {
+            return None;
+        }
+        let arrive = -crate::runout::leaving(body, u.edge().id(), v)?;
+        let leave = crate::runout::leaving(body, u.next().edge().id(), v)?;
+        let turn = arrive.cross(leave).dot(n);
+        found = Some(turn < -CONCAVITY_LIMIT_DEG.to_radians());
+    }
+    found
 }
 
 /// The sine of the pin's fillet tangency, 10 degrees (`edge_refusals::DEFAULT_TANGENCY`),

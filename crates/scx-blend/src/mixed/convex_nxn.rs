@@ -37,11 +37,13 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::{Curve, Curve2, Line2};
+use scx_make::PatchSide;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::ExactRound;
 use scx_surface::{Surface, pcurve_of};
 
@@ -51,8 +53,14 @@ use super::round::{round_patch, to_curve, u_of};
 use super::tangent_sides::tangent_to_sides;
 use super::three_two::{oriented, rib_on_patch};
 use super::{MixedError, Solved, run_faces, trim_to};
-use crate::corner::{At, CornerError, CornerFace, SidesFrom, ends_at, face_at};
-use crate::{BlendFace, FaceEnd, Plan, Rib};
+use crate::corner::{
+    At, BlendOptions, CornerError, CornerFace, EdgeSetback, SidesFrom, ends_at, face_at, line_away,
+    setbacks,
+};
+use crate::fill::{CornerFill, FillError, section_neighbour};
+use crate::law_hole::{hole_fill, point_spring};
+use crate::setback::{HoleError, HoleSection, SetbackHole, loop_order, section};
+use crate::{BlendAsk, BlendFace, Corner, FaceEnd, Plan, Rib};
 
 /// The step of the convex N x N corner that refuses ([`MixedError::ConvexNxN`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,4 +396,128 @@ impl scx_brep::Located for ConvexNxNStep {
             Self::Faces | Self::NoRoom | Self::Patch { .. } => Vec::new(),
         }
     }
+}
+
+/// Whether the convex N x N corner `corner` takes the pin's n-sided patch: more than four
+/// sides. The pin's default corner patch (`create_corner_patch_default_with`, then
+/// `BSplineSurface::create_corner_blend`) is three-sided for three edges ([`corner`]), a
+/// Coons patch for four and `corner_blend_n`'s n-sided patch for more ([`fill`]).
+pub(crate) fn n_sided(corner: &Corner) -> bool {
+    corner.blended().len() > 4
+}
+
+/// The hole of the convex N x N corner `corner` of more than four ball rounds between planes
+/// (row `PF5933`, [`crate::corner::mixed_convex_nxn`]), as the pin's regular topology makes it
+/// (`make_convex_nxn_corner_topology` without a setback): on each face the rails of the two
+/// rounds beside it cross (its `RailXRail` vertex), and each round ends on its cross-section
+/// rib between its two crossings. Where both crossings of every round lie at one distance
+/// along its edge, that rib is the round's section there, the arc of its ball, and the corner
+/// is the setback hole of every round set back to its least ([`crate::corner::setbacks`]),
+/// each spring a point ([`SpringForm::Point`]): the hole the fill machinery of the vertex
+/// blend (row `BL14d`) takes. The pin's rib between crossings at different distances (drafted
+/// faces) is no section; that hole is refused ([`HoleError::RibOffSection`]).
+///
+/// Work: the corner's closed-form setbacks; one arc per round.
+///
+/// # Errors
+///
+/// [`HoleError::Setback`] as [`crate::corner::setbacks`]; [`HoleError::NoLoop`] where the
+/// faces close in no one loop; [`HoleError::RibOffSection`] as above;
+/// [`HoleError::NoCentre`] for a section with no ball.
+pub(crate) fn hole(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> Result<SetbackHole, HoleError> {
+    let v = corner.vertex();
+    let bad_loop = HoleError::NoLoop { vertex: v };
+    let tol = body.resolution().approx().mm();
+    let at = body.vertex(v).ok_or(bad_loop)?.point();
+    let mut sets: Vec<(EdgeSetback, Vec3)> = Vec::with_capacity(corner.blended().len());
+    for s in setbacks(body, plan, asks, corner, opts)? {
+        let (a, _) = line_away(body, s.edge, v).ok_or(HoleError::NoCentre { edge: s.edge })?;
+        // each rail is a line along the edge: its end at the least, where it meets the rail
+        // beside it on one of its faces
+        let back = a * (s.chosen.mm() - s.least.mm());
+        let [p, q] = s.section;
+        sets.push((
+            EdgeSetback {
+                chosen: s.least,
+                section: [p - back, q - back],
+                ..s
+            },
+            a,
+        ));
+    }
+    let plain: Vec<EdgeSetback> = sets.iter().map(|x| x.0).collect();
+    let order = loop_order(v, &plain)?;
+    let end_on = |s: &EdgeSetback, f: FaceId| {
+        s.faces
+            .iter()
+            .zip(s.section)
+            .find_map(|(x, p)| (*x == f).then_some(p))
+            .ok_or(bad_loop)
+    };
+    let n = order.len();
+    let mut out = SetbackHole {
+        vertex: v,
+        setbacks: Vec::with_capacity(n),
+        sections: Vec::with_capacity(n),
+        springs: Vec::with_capacity(n),
+    };
+    for k in 0..n {
+        let (i, next_face) = *order.get(k).ok_or(bad_loop)?;
+        let (_, prev_face) = *order.get((k + n - 1) % n).ok_or(bad_loop)?;
+        let (j, _) = *order.get((k + 1) % n).ok_or(bad_loop)?;
+        let (si, ai) = *sets.get(i).ok_or(bad_loop)?;
+        let (sj, _) = *sets.get(j).ok_or(bad_loop)?;
+        let (p_prev, p) = (end_on(&si, prev_face)?, end_on(&sj, next_face)?);
+        let mine = end_on(&si, next_face)?;
+        // both rounds' rails end at their crossing on the face: the pin's RailXRail vertex
+        if mine.distance(p) > tol || mine.distance(p).is_nan() {
+            return Err(HoleError::RibOffSection { edge: si.edge });
+        }
+        let foot = at + ai * si.chosen.mm();
+        out.sections.push(section(
+            si.edge,
+            ai,
+            foot,
+            [p_prev, mine],
+            [prev_face, next_face],
+        )?);
+        out.springs
+            .push(point_spring(next_face, [si.edge, sj.edge], mine)?);
+        out.setbacks.push(si);
+    }
+    Ok(out)
+}
+
+/// The convex N x N corner of more than four rounds filled ([`hole`]): the pin's n-sided
+/// patch over the rounds' sections, each beside its round's cylinder ([`hole_fill`]).
+///
+/// # Errors
+///
+/// [`FillError::Hole`] as [`hole`]; [`FillError::Patch`] as [`scx_make::n_sided_tangent`].
+pub(crate) fn fill(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<CornerFill, FillError> {
+    let hole = hole(body, plan, asks, corner, opts)?;
+    let side = |s: &HoleSection| {
+        Ok((
+            PatchSide::new(s.curve.clone(), s.over),
+            section_neighbour(s)?,
+        ))
+    };
+    // the setback fill's n-sided patch carries its sides' proved bounds whether or not each
+    // is proved tangent (`setback_fill`), as here
+    let (fill, _) = hole_fill(body, hole, side, budget, stop)?;
+    Ok(fill)
 }

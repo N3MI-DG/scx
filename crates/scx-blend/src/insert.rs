@@ -11106,6 +11106,17 @@ fn once(
         }
     })
     .map_err(|e| match (two, plane) {
+        // the convex N x N corner's rib off its section (row PF5933) is that corner's own
+        _ if matches!(
+            e,
+            InsertError::Fill {
+                cause: FillError::Hole(crate::setback::HoleError::RibOffSection { .. }),
+                ..
+            }
+        ) =>
+        {
+            e
+        }
         (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
             vertex,
             cause: Box::new(e),
@@ -11435,6 +11446,16 @@ fn once_routed(
                 })?;
             fills.push((*vertex, fill));
         }
+        // the pin's convex N x N corner of more than four rounds (row PF5933): its n-sided
+        // patch over the rounds' sections, set back to the rails' crossings
+        if *route == CornerRoute::ConvexNxN && crate::mixed::convex_nxn::n_sided(c) {
+            let fill = crate::mixed::convex_nxn::fill(body, plan, asks, c, opts, budget, cx.stop)
+                .map_err(|cause| InsertError::Fill {
+                vertex: *vertex,
+                cause,
+            })?;
+            fills.push((*vertex, fill));
+        }
     }
     let res = Resolution::new(tolerance * 2.0).ok_or(InsertError::Full)?;
     let rolls = match rolled {
@@ -11658,7 +11679,8 @@ fn once_routed(
             }
             // the pin's convex N x N corner of a chord among rounds (row PF2442): its
             // three-sided patch
-            CornerRoute::ConvexNxN => {
+            // (more than four rounds: the n-sided patch's setback, below)
+            CornerRoute::ConvexNxN if !fills.iter().any(|(at, _)| at == v) => {
                 budget.charge(1)?;
                 let solved =
                     crate::mixed::convex_nxn::corner(body, plan, &mut all, *v, tolerance, res)
