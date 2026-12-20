@@ -337,6 +337,14 @@ pub enum HoleError {
         /// The edge.
         edge: EdgeId,
     },
+    /// At the pin's convex N x N corner of more than four rounds (row `PF5933`): the round's
+    /// rails cross the rails beside it at different distances along its edge (drafted
+    /// faces), so its end between the two crossings is no section of it, which this hole
+    /// does not take.
+    RibOffSection {
+        /// The round's edge.
+        edge: EdgeId,
+    },
 }
 
 impl HoleError {
@@ -389,6 +397,10 @@ impl fmt::Display for HoleError {
             Self::Seam { .. } => write!(
                 f,
                 "the edge at the join is no seam its spring crosses at its middle"
+            ),
+            Self::RibOffSection { .. } => write!(
+                f,
+                "the round's rails cross the rails beside it at different distances along it"
             ),
         }
     }
@@ -1238,7 +1250,7 @@ fn chord(
 
 /// The section of round `edge` (direction `a` away from the vertex) at `foot` on the edge,
 /// between its rail ends `ends` on `faces`: its ball's arc.
-fn section(
+pub(crate) fn section(
     edge: EdgeId,
     a: Vec3,
     foot: Point3,
@@ -1615,7 +1627,8 @@ impl scx_brep::Located for HoleError {
             Self::SharpEdge { edge }
             | Self::NotCircle { edge }
             | Self::NoCentre { edge }
-            | Self::Seam { edge } => edge.loci(),
+            | Self::Seam { edge }
+            | Self::RibOffSection { edge } => edge.loci(),
             Self::NoLoop { vertex } => vertex.loci(),
             Self::Pinched { face } | Self::Spring { face, .. } => face.loci(),
         }
