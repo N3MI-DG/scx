@@ -18374,3 +18374,17 @@ The pin moves from SolidCraft 6b3886e7c2 to 64e7045992, whose `solidcore/` is th
 **solidcore's tests.** 119 `#[test]` functions added or changed under `solidcore/` (108 added, 11 changed), and 224 in SolidCraft outside it (172 app, 28 mixed, 24 kernel) (coord sc-test-inventory, repin-c19 row, `delta-repin-c19.tsv`).
 
 **Ports.** #33809 (scx-num `Extent2d::is_point_on_boundary`: a side counts only within the other axis's span; docs/12 `point-outside-box-called-inside` narrows to tolerances as large as the coordinates). Geometry tests from #34561 (a small block away from the origin keeps its thin cavity) and #35127 (a shaft's v-groove cut by a Boolean, deleted, gives the shaft), which scx builds; #33867 and #33383, ignored on PF5956 and PF5957. Slice 3: #33811 (scx-nurbs-surface `NurbsSurface::joined` merges differing knots across before it joins; docs/12 `surface-join-ignores-second-knots-across` is fixed in the pin), #33473 (scx-offset `passed_features` also proves a planar face of lines past the drafted plane vertex by vertex, so a draft past a bottom chamfer swallows it) and #31971's right angle (scx-surface `ruling_angle` takes up to 90 degrees, 1e-12 past it taken as it).
+
+## repin-c20 as built (pin da0f968e06, 12-20)
+
+The pin moves from SolidCraft 64e7045992 to da0f968e06, whose `solidcore/` is the public mirror at 0c742e1ddb (tree 4fb4c5b2a3). Eighteen first-parent PRs touch `solidcore/` in the range.
+
+**Rows.** PF6033 #33346 (a floor round whose corner rail is under the resolution and on the axis builds as the pole), PF6034 #34221 (a capsule with a flat side keeps its open dome's rim), PF6035 #32745 (the T-spline cage library, X); PF4750 takes #35146's rational offset field and #33993's live offset field.
+
+**Re-record and cases.** `sync-pin-cases --pin` copies no new case. Re-recording moves every suite's header to the new pin; two fillet volumes move by one unit in the last place (`fillets_bt` 23551 plate, `fillets_pin_tests` pt-50ddeb6c9720905f) and no other answer changes.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 55 bodies changed (9 ported rows turn partial: #34147 seams, #33346 rail_below_resolution and torus_fillet_geom_parts_of, #35154 keep_features_on, #35315 rib_of and tangent_end_rib_with, #34863 blend_running_out and Prism::of, #35370 boundary; the rest take a note), 84 new rows `unmapped`, 1 newly stale.
+
+**solidcore's tests.** 74 `#[test]` functions added or changed under `solidcore/` (42 added, 32 changed), and 228 in SolidCraft outside it (204 app, 15 mixed, 9 kernel) (coord sc-test-inventory, repin-c20 row, `delta-repin-c20.tsv`).
+
+**scx already has** #35154 (faces pair by `Near` over the reach: scx-bodyq wall.rs), #30631 (a cylinder's nearest point is closed form), #30637 (scx-repair sew pairs within the asked gap), #33292 (scx-surface `fit_pcurve` certifies each span); their tests are ported in repin-c20-2. App-only: #33855 (wording), #33937, #33934 (cad-geom helpers of app features), #32745 (PF6035).
