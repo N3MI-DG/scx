@@ -6,7 +6,15 @@ use scx_field::{
 };
 fn main() -> Result<(), scx_field::Error> {
     let mode = std::env::args().nth(1);
-    let g = if mode.as_deref() == Some("--scalar") {
+    let g = if mode.as_deref() == Some("--graph") {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .take(8 << 20)
+            .read_to_end(&mut bytes)
+            .map_err(|_| scx_field::Error::Invalid)?;
+        Graph::from_bytes(&bytes)?
+    } else if mode.as_deref() == Some("--scalar") {
         use scx_field::Node::{Abs, Add, Constant, Cos, Div, Mul, Neg, Sin, Sqrt, Sub, X, Y, Z};
         // min(sqrt(x) / y + sin(z) * cos(z) - abs(-z) + y*y, 2)
         Graph {

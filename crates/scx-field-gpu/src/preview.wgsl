@@ -14,14 +14,18 @@ fn checked_add(a: f32, b: f32) -> f32 {
 
 fn checked_mul(a: f32, b: f32) -> f32 {
     if (abs(b) > 1.0 && abs(a) > 3.4e38f / abs(b)) { return reject_sample(); }
-    return a * b;
+    let product = a * b;
+    if (a != 0.0 && b != 0.0 && abs(product) < 1.17549435e-38f) { return reject_sample(); }
+    return product;
 }
 
 fn checked_div(a: f32, b: f32) -> f32 {
     let magnitude = abs(b);
     if (magnitude < 1.17549435e-38f) { return reject_sample(); }
     if (magnitude < 1.0 && abs(a) > magnitude * 3.4e38f) { return reject_sample(); }
-    return a / b;
+    let quotient = a / b;
+    if (a != 0.0 && abs(quotient) < 1.17549435e-38f) { return reject_sample(); }
+    return quotient;
 }
 
 fn checked_sqrt(a: f32) -> f32 {

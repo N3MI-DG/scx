@@ -113,7 +113,8 @@ def main():
                for x, y, z in points]
         measure(preview, packed, ref, 2e-5)
         # A min/max must not mask an undefined intermediate result.
-        for point in [(-1, 1, 0), (1, 0, 0), (1, 1, 4), (1, 1e25, 0), (1e25, 1e-30, 0)]:
+        for point in [(-1, 1, 0), (1, 0, 0), (1, 1, 4), (1, 1e25, 0),
+                      (1e25, 1e-30, 0), (1, 1e-22, 0), (-1e-40, 1, 0)]:
             try:
                 preview.sample(array("f", (*point, 0)))
             except Unsupported:
