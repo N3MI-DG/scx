@@ -140769,3 +140769,128 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   1244.597051042682 to 1e-12).
 - sampled: none. retries: none. slow-downs: none measured (one pass over the stages' whole circles before the
   build, a scan of the child regions' segments per event a circle passes).
+
+
+
+## PF5873 as built (12-19, area-parallel-law-1): a parallel profile twists and scales about the start tangent
+
+- The pin (6b3886e7c2, SolidCraft `kernel-solidcore/src/sweep_path.rs::controlled_stations`): every orientation's
+  twist and scale act about the path's start tangent `t0` through the first station; the parallel frames are the
+  identity, and `crossing_check` reads the plane as drawn (5 degrees). scx turned and sized a parallel profile about
+  its own normal, so a 2 x 2 square tilted 20 degrees, end scale 0.5, up a line of 10 ended at `10 +- 0.171`, the pin's
+  at `10 +- 0.342`. Ported: one law for every orientation.
+- `controlled_stations` (axis) -> `scx_surface::PathMotion` (the `axis` field gone: the start tangent for every carry;
+  `Carry::Parallel { normal }` keeps the drawn normal for the record, which the definition no longer reads) and
+  `scx_make::sweep::placement_at` (axis `t0` for a tilted profile under laws in any orientation; the parallel
+  crossing test reads the drawn plane, as `crossing_check`). `scx_make::tilted_by_laws` now takes parallel profiles.
+- Fold bound: `scx_make::law_lean` takes `(spin, along)`, `along` a lower bound on `t . t0` over the path. A parallel
+  carry has no frame, so the tangent's own Jacobian term is `k^2 c tau + k t_perp . R n_perp >= k^2 c tau - k sigma
+  sqrt(1 - tau^2)`: `m(k) = c tau - sigma (sqrt(1 - tau^2) + r |k'|) / k - sigma r |theta'|` (1 and the old bound for
+  the frame-carried orientations). Exact walls: `tau` from `PathMotion::tangent_along(t0)` (closed form). Skin:
+  `scx_paths::path_sweep::least_along` (lines exact, arcs' sinusoid in closed form, a span's from its control
+  points' differences, a positive combination for positive weights; `-1` where one points back). A parallel profile
+  leans by 1 (its sections turn about no arc's axis); the skin halves its circles under an end scale (affine images).
+  The pin has no fold test.
+- Test: `sc_b16_sweep::a_tilted_parallel_profile_turns_and_sizes_about_the_path_s_start`: line 10 (scale 0.5; quarter
+  turn; both) and 45 degrees of a bend of radius 20 (scale 0.5; quarter turn), both entry points, exact walls, Full
+  clean, vertices to 1e-9 (the pin's eight), volume closed form / Simpson to 1e-9, pin 21.926161151671195,
+  37.58770482406656, 21.92616114704443, 26.706497297441032, 49.379191762891764; on a line the same vertices as the
+  perpendicular carry. `procedural::path::tests::parallel_and_upright_carries_place_points_by_their_laws` extended.
+- sampled: none. retries: none. slow-downs: one extra `PathMotion::new` probe (closed-form `tangent_along`) per tilted
+  parallel sweep under laws on the exact walls; the skin's `least_along` is one pass over the segments. Not measured.
+- Round 2 (t2 zzIC):
+  - One axis everywhere. `placement_at` turns every profile under laws about `t0`, even one within `G1_TANGENTS`
+    of facing it, so the caps meet the walls. `tilted_by_laws` also counts a tilt whose sideways reach exceeds the
+    zone (`|n x t0| * reach > zone`). A square of 10000 tilted by 9e-9 is the case.
+  - Old records keep their meaning. Carry tag 1 (`parallel`) still reads as twisted and scaled about the drawn
+    normal, through the legacy `Carry::ParallelAboutNormal`; no sweep makes it. The PF5873 law writes tag 3
+    (`parallel_start`). `FORMAT_VERSION` is 22. The fixture `scx-record/tests/data/path_v21_parallel_scaled.*` was
+    written on main 6ebee207f8.
+  - The span bound encloses each `w_i X_j - w_j X_i` before normalising: `two_prod` per component, `gamma(3)` reach.
+    A pair proved zero is skipped; an unresolved one declines the bound (-1).
+  - Tests:
+    - `sc_b16_sweep::the_laws_act_about_the_start_tangent_however_little_the_profile_leans`: squares of 1e4 and 1,
+      tilts of 9e-9 and 1.1e-8, both normal signs, Parallel and Perpendicular.
+    - `scx-record` `a_parallel_carry_written_before_pf5873_keeps_its_meaning`.
+    - `path_sweep::tests` (t2's 1e12 counterexample).
+- Round 3 (t2 zzIM):
+  - Fold gate. `tilted_by_laws`' cutoffs decide only placement and circles. Every lean the laws act on
+    (`scx_make::leans_under_laws`: `|n x t0| > 0`) is held to `law_lean`'s margin, on the exact walls and the skin.
+    Test: `sc_b16_sweep::a_lean_under_the_cutoffs_is_still_held_to_the_fold_bound` (t2's holed 1200 square, 9e-9,
+    scale 0.001 up 0.001; both entries, both orientations, refused `LawFault::Crossing`).
+  - Span bound. Control points are taken to a common power of two first (exactly, or declined); the length is read
+    over its largest part; a zero is proved only with exact residuals. Test: `path_sweep::tests::
+    a_span_s_bound_holds_under_a_common_weight` (weights 2^-269 and others).
+  - Arc read. A whole turn or more takes the sinusoid's least; under one, at most four steps. Test:
+    `path_sweep::tests::an_arc_s_bound_needs_no_walk_round_its_turns` (angle 2^56).
+- Round 3b (bounded, not refused; built before the bound took every lean):
+  - A span's least `t . d` is read over its halves where its control differences do not resolve it (de Casteljau
+    at 1/2, each half's points within a tracked radius, at most 8 halvings, 256 pieces). An S-bend whose middle
+    difference lies square to `t0` is bounded about `1 / sqrt 2`.
+  - A frame kept upright along a span: its spin is bounded by the span's proved greatest curvature (module `bend`)
+    and the span's least sine to the frame's direction (round 4 replaced 3b's `span_most_along`, which could read
+    too small a spin). The check runs after the curvature is proved (`Walk::held_upright`); a tilted one stays
+    refused, as under PF5849.
+  - (Withdrawn in round 4.) 3b let a lean within the unit vectors' rounding (`|n x t0| <= gamma(8)`) skip the
+    bound; t2 zzIX showed a real wall crossing under it.
+  - Tests: `sc_b16_sweep::a_profile_kept_upright_along_a_span_is_bounded_not_refused` (volume `A L (1 + e + e^2) /
+    3`, end corners), `a_parallel_profile_along_an_s_bend_span_is_bounded_not_refused` (Cavalieri volume, end
+    corners), `a_lean_within_rounding_builds_where_its_margin_holds` (renamed in round 4); `path_sweep::tests`
+    (halves).
+- Round 4 (t2 zzIX):
+  - Every lean with `|n x t0| > 0` is held to the fold bound again; only an exactly square plane skips it. Test:
+    `sc_b16_sweep::a_lean_of_rounding_is_held_to_the_fold_bound_too` (t2's zzIM square hole at `h = 2^17` on a plane
+    tilted `2^-51`, end scale `2^-19`: both entries, Parallel and Perpendicular, refused `LawFault::Crossing`).
+  - Upright spin along a span reads `kappa / sine (1 + gamma(2))`, the sine bounded from below directly
+    (`path_sweep::span_least_sine`: `|t x a| |e| >= t . (a x e)`, `e = chord x a`, read through `pairs_along` on
+    each piece, the rounded `a x e` within `gamma(6) |a| |e|`), not through a cosine near one. Tests:
+    `path_sweep::tests::a_span_s_least_sine_to_a_direction_is_bounded` (t2's quadratic, sine 5.66e-11: bounded
+    above 0 and below every sampled sine), `sc_b16_sweep::a_profile_kept_upright_nearly_along_its_span_is_bounded`
+    (least sines 1e-9 and 1e-10: builds Full clean, volume `4 cos g L (1 + e + e^2) / 3`).
+  - Parallel's tangent term is also read signed: `J / k^2 >= c tau* (1 - 1/k) + (across - swing - held) / k`, with
+    `across` the least `t . facing`, `swing = sigma |t_perp| min(|theta|, 2)`, `held = sigma r |k'|`, `tau* = 1`
+    below `k = 1` and the least `t . t0` above; the margin is the larger of this and the unsigned reading, less
+    `sigma r |theta'|`. A profile leaning with the turn is bounded rather than refused. Test:
+    `sc_b16_sweep::a_parallel_profile_leaning_with_the_turn_is_bounded_signed` (2x2 square tilted 10 deg, end
+    0.9, twist 5 deg, arc R20 of pi/2 and pi/2 - 0.1: builds Full clean on both entries, volume by Simpson of the
+    section integral to 1e-6; tilted -10 deg it is refused).
+  - Rebased on main's helix segment (PF5848): the skin's least `t . d` reads a helix as an arc's sinusoid over
+    `hypot(rho, rise)` plus its rise's constant part. Test: `path_sweep::tests::
+    a_helix_s_bound_is_its_sinusoid_and_its_rise`.
+- Round 5 (t2 zzJQ):
+  - The helix and arc bound took `r0 = w - k (k . w)` as exactly square to `k`. On a tilted axis its rounded
+    part along `k` grows with the centre's distance along the axis, and it entered the sine coefficient: about
+    8e-11 at a centre 1e6 out, enough to flip a `law_lean` decision. The skin's `least_along` now reads its
+    coefficients off the evaluator's own crosses, `k x r0` and `k x (k x r0)`, which drop that part. It
+    subtracts their reach from the exact geometry and from the evaluator (`Turn`: `gamma(64) |w|`, the rise's
+    `gamma(16) |rise|`, and `h` between `h - h_reach` and its read). `Walk::spin` reads an arc's or a helix's
+    `|a . T|` and curvature over the same radius range. On the exact walls, `PathMotion::tangent_along` widens
+    each screw read by the radial's part along the axis, `|radial . n| |n . d| / c`: the points carry it and
+    the frame's tangent drops it. `along.rs::spin`'s helix (PF5882) is not touched.
+  - Tests: `path_sweep::tests::a_helix_s_bound_holds_on_a_tilted_axis_however_far_its_centre` (t2's helix, `C` 0,
+    16, 1000, 1e6 and 1e9, both turns and both rises, at or under the closed form's least and within
+    `1e-12 + 1e-13 C` of it); `a_helix_s_margin_holds_on_a_tilted_axis_however_far_its_centre` (t2's `law_lean` case, refused
+    `Crossing` at every `C`); `procedural::path::tests::the_tangent_along_holds_on_a_tilted_axis_however_far_its_centre`.
+- Round 6 (t2 zzKF):
+  - On the exact walls, `tangent_range` read a screw's sine coefficient as `-radial . d`, and its widening vanished
+    for `d` square to the axis. Along `z` at a centre 1e9 out, the arc read -0.9999999999999858 against its end's
+    -1, and an upright frame held to `z` was let through. It now reads the unit tangent off the double cross over
+    `c_perp = hypot(|n x radial|, rise)`. It is widened to hold the frame's unit tangent (`frames.rs`), the
+    definition's tangent over `c` (`(c - c_perp) / c_perp` of the read), the points' derivative (`|radial . n|
+    |n . d| / c`), and the rounding of the crosses and `c_perp`.
+  - `Turn::slack` is a quotient of lengths: `(E + (|N . d| / h) e) / (h - e)`. 5's `size * eh` read a helix and
+    its copy scaled by 1e8 differently.
+  - Tests: `procedural::path::tests::the_tangent_along_holds_square_to_a_tilted_axis_however_far_its_centre`
+    (arcs at `C` 0, 1e9 and 1e6 with `r` 1e-3, helices rising 1 and -1, at or under the end's tangent;
+    `Carry::Upright { along: Z }` refused `Law` on every arc), and
+    `path_sweep::tests::a_helix_s_bound_is_the_same_at_every_size` (t2's `S` = 1 and 1e8: the same read, within
+    1e-6 under 1/2, both let through by `law_lean`).
+- Round 7 (t2 zzKR):
+  - The definition reaches a screw leg's angle `(station - start) / c`, where the next station is the rounded sum
+    `start + length` (`frames.rs`; the last station is the path's length). That can run past `length / c`.
+    `tangent_range` now reads both the nominal end and the reached one, and takes the turning points over the
+    longer interval. This predates PF5873.
+  - Tests: `procedural::path::tests::the_tangent_along_holds_to_the_angle_the_stations_reach` (line `2^24` then an
+    arc reaching `pi / 2`: `t . x` at or under -1, the upright frame held to `x` refused `Law`), and
+    `..._parallel` (line 5000 then a unit arc of 1.3, which reaches 1.300000000000182: the bound is at or under
+    its `t . y`).

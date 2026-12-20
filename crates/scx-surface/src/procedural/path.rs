@@ -17,7 +17,9 @@
 //! proportion to the arc length (`MK7b`'s law): a point's part along `t0` is kept, as the
 //! stations' law (`scx_make::sweep`) and the pin's `controlled_stations` keep it, so a
 //! profile drawn tilted from the start keeps its lean (PF5849); one square to the start has
-//! no such part. A parallel profile turns and scales about its normal in place of `t0`.
+//! no such part. A parallel profile (`R` the identity) turns and scales about `t0` too, as
+//! the pin's `controlled_stations` takes every orientation (PF5873): drawn tilted from the
+//! start, its sections leave its plane's direction under a twist or an end scale.
 //! `place` is the identity until the surface is transformed.
 //!
 //! `P` and `R` are `MK7a`'s closed forms, written once more over any [`Trig`] scalar: on a
@@ -81,9 +83,19 @@ use crate::frames::{Path, Piece, Rotation};
 pub enum Carry {
     /// By the path's rotation-minimising frame, the twist about the start tangent.
     Minimising,
-    /// Not at all: the profile only moves, its twist about `normal`, the unit normal of the
-    /// plane it is drawn in (either way round).
+    /// Not at all: the profile only moves, twisted and scaled about the start tangent as every
+    /// carry is (PF5873). `normal`, the unit normal of the plane it is drawn in (either way
+    /// round), names that plane (the record keeps it); the definition does not read it.
     Parallel {
+        /// The profile plane's unit normal.
+        normal: UnitVec3,
+    },
+    /// As [`Carry::Parallel`], but twisted and scaled about `normal` (turned to point the way
+    /// the path leaves it) in place of the start tangent: the parallel carry's law before
+    /// PF5873: compatibility support, so that a record written then (`scx-record`'s `parallel`
+    /// carry tag) reads back, and saves again, as the motion it was. No sweep builder makes
+    /// it, though [`PathMotion::carried`] takes it and the record writes it.
+    ParallelAboutNormal {
         /// The profile plane's unit normal.
         normal: UnitVec3,
     },
@@ -101,17 +113,18 @@ pub enum Carry {
 pub struct PathMotion {
     path: Path,
     carry: Carry,
-    /// The twist's axis: the start tangent, or a parallel profile's normal turned to point
-    /// the way the path leaves it.
-    axis: UnitVec3,
     /// An upright carry's frame at the start, `[t0, r0, t0 x r0]` (unused otherwise).
     upright0: [Vec3; 3],
+    /// The twist's and the scale's axis: the start tangent, but a
+    /// [`Carry::ParallelAboutNormal`]'s normal.
+    axis: UnitVec3,
     twist: f64,
     end_scale: f64,
     /// The resolution the net is fitted for: within its net goal (row PF3083).
     res: Resolution,
     legs: Vec<Leg>,
     start: Point3,
+    /// The start tangent: the twist's and the scale's axis for every carry made now (PF5873).
     tangent: UnitVec3,
     span: Extent1d,
     flip: bool,
@@ -179,8 +192,9 @@ impl PathMotion {
         Self::carried(path, Carry::Minimising, twist, end_scale, res)
     }
 
-    /// [`PathMotion::new`] with the profile carried by `carry`: a parallel profile twisted
-    /// about its plane's normal, an upright one carried by the frame its direction fixes.
+    /// [`PathMotion::new`] with the profile carried by `carry`: a parallel profile only
+    /// moved (still twisted and scaled about the start tangent), an upright one carried by
+    /// the frame its direction fixes.
     ///
     /// # Errors
     ///
@@ -243,30 +257,30 @@ impl PathMotion {
         }
         let (start, tangent) = first.ok_or(ProceduralError::NotFinite)?;
         let span = Extent1d::new(0.0, path.length()).ok_or(ProceduralError::NotFinite)?;
-        let (axis, upright0) = match carry {
-            Carry::Minimising => (tangent, [Vec3::ZERO; 3]),
-            Carry::Parallel { normal } => {
-                let axis = if normal.dot(*tangent) < 0.0 {
-                    -normal
-                } else {
-                    normal
-                };
-                (axis, [Vec3::ZERO; 3])
+        // the twist and the scale act about the start tangent for every carry, a parallel
+        // one's too, as the pin's `controlled_stations` takes every orientation (PF5873)
+        let upright0 = match carry {
+            Carry::Minimising | Carry::Parallel { .. } | Carry::ParallelAboutNormal { .. } => {
+                [Vec3::ZERO; 3]
             }
             Carry::Upright { along } => {
                 let [(lo, _), (hi, _)] = tangent_range(&legs, along.as_vec());
                 if !(lo > -1.0 && hi < 1.0) {
                     return Err(ProceduralError::Law);
                 }
-                let f0 = upright_frame(tangent.as_vec(), along.as_vec());
-                (tangent, f0)
+                upright_frame(tangent.as_vec(), along.as_vec())
             }
+        };
+        let axis = match carry {
+            Carry::ParallelAboutNormal { normal } if normal.dot(*tangent) < 0.0 => -normal,
+            Carry::ParallelAboutNormal { normal } => normal,
+            _ => tangent,
         };
         Ok(Self {
             path,
             carry,
-            axis,
             upright0,
+            axis,
             twist,
             end_scale,
             // perf: fitted within the net goal (a third of the zone, row PF3083), not the
@@ -296,8 +310,9 @@ impl PathMotion {
 
     /// The least and the most `t . d` over the path, each with the arc length it is at, `t`
     /// the path's unit tangent and `d` the given vector, in closed form piece by piece (a line's constant; an arc's or helix's a
-    /// sinusoid in its angle, read at its ends and its turning points inside), to `f64`
-    /// rounding. A parallel profile is crossed by the least angle where the least of
+    /// sinusoid in its angle, read at its ends and its turning points inside), each read
+    /// widened to hold the frame's unit tangent, the definition's and the points' derivative
+    /// with their rounding (PF5873 t2 zzKF). A parallel profile is crossed by the least angle where the least of
     /// `t . n` is past its sine; an upright one stays off its direction by the least sine
     /// where `1 - max(|t . d|)^2` is past its square.
     #[must_use]
@@ -305,8 +320,8 @@ impl PathMotion {
         tangent_range(&self.legs, d)
     }
 
-    /// The twist about the start tangent by the end (radians); a parallel profile's about
-    /// its plane's normal.
+    /// The twist by the end (radians): about the start tangent for every carry but
+    /// [`Carry::ParallelAboutNormal`], whose twist is about its oriented normal.
     #[must_use]
     pub const fn twist(&self) -> f64 {
         self.twist
@@ -457,7 +472,7 @@ impl PathMotion {
                 Form::Line { from, dir } => {
                     let w = match self.carry {
                         Carry::Minimising => apply(&leg.before, w),
-                        Carry::Parallel { .. } => w,
+                        Carry::Parallel { .. } | Carry::ParallelAboutNormal { .. } => w,
                         Carry::Upright { along } => upright(&self.upright0, dir, along, w),
                     };
                     // from + dir s + mend (1 - s / l) + w at s = u - start
@@ -483,7 +498,7 @@ impl PathMotion {
                     }
                     let w = match self.carry {
                         Carry::Minimising => apply(&leg.before, w),
-                        Carry::Parallel { .. } => w,
+                        Carry::Parallel { .. } | Carry::ParallelAboutNormal { .. } => w,
                         Carry::Upright { along } => {
                             if along.as_vec().cross(axis).length() > gamma(4) {
                                 return None;
@@ -493,7 +508,9 @@ impl PathMotion {
                     };
                     // the parallel carry moves `g` by the arc's point only: the circle of
                     // `radial` about `foot + w`; the others turn `radial + w` about the axis
-                    let (centre, arm) = if let Carry::Parallel { .. } = self.carry {
+                    let (centre, arm) = if let Carry::Parallel { .. }
+                    | Carry::ParallelAboutNormal { .. } = self.carry
+                    {
                         (foot + w, radial)
                     } else {
                         let r = radial + w;
@@ -631,7 +648,7 @@ impl PathMotion {
                 let w = match self.carry {
                     // Carried to the leg's start; a line turns it no further.
                     Carry::Minimising => apply(&leg.before, w),
-                    Carry::Parallel { .. } => w,
+                    Carry::Parallel { .. } | Carry::ParallelAboutNormal { .. } => w,
                     Carry::Upright { along } => upright(&self.upright0, dir.map(l), along, w),
                 };
                 from.map(l) + dir.map(l) * s + mend + w
@@ -660,7 +677,7 @@ impl PathMotion {
                             rotate(t, ss, cs, w)
                         }
                     }
-                    Carry::Parallel { .. } => w,
+                    Carry::Parallel { .. } | Carry::ParallelAboutNormal { .. } => w,
                     Carry::Upright { along } => upright(&self.upright0, t, along, w),
                 };
                 p + mend + w
@@ -696,21 +713,22 @@ fn upright<T: Trig>(f0: &[Vec3; 3], t: Vec3<T>, d: UnitVec3, w: Vec3<T>) -> Vec3
 }
 
 /// The least and most `t . d` over `legs` with their arc lengths (as
-/// [`PathMotion::tangent_along`]).
+/// [`PathMotion::tangent_along`]), a screw's read off its unit tangent and widened to hold
+/// each reading of it with its rounding.
 fn tangent_range(legs: &[Leg], d: Vec3) -> [(f64, f64); 2] {
     let mut lo = (f64::INFINITY, 0.0);
     let mut hi = (f64::NEG_INFINITY, 0.0);
-    let mut take = |v: f64, at: f64| {
-        if v < lo.0 {
-            lo = (v, at);
+    let mut take = |v: f64, at: f64, gap: f64| {
+        if v - gap < lo.0 {
+            lo = (v - gap, at);
         }
-        if v > hi.0 {
-            hi = (v, at);
+        if v + gap > hi.0 {
+            hi = (v + gap, at);
         }
     };
     for leg in legs {
         match leg.form {
-            Form::Line { dir, .. } => take(dir.dot(d), leg.start),
+            Form::Line { dir, .. } => take(dir.dot(d), leg.start, 0.0),
             Form::Screw {
                 axis,
                 radial,
@@ -718,18 +736,48 @@ fn tangent_range(legs: &[Leg], d: Vec3) -> [(f64, f64); 2] {
                 c,
                 ..
             } => {
-                // t(phi) . d = (A cos phi + B sin phi + C) / c, n x r(phi) = (n x r0) cos phi
-                // - r0 sin phi for r0 square to n.
-                let a = axis.cross(radial).dot(d);
-                let b = -radial.dot(d);
+                // The unit tangent `(n x r(phi) + n rise) / c_perp`, `n x r(phi) = (n x r0) cos
+                // phi + (n x (n x r0)) sin phi`, read off the double cross (PF5873 t2 zzJQ,
+                // zzKF): `r0`'s rounded part along `n` (of the order of `u` times the centre's
+                // distance along a tilted axis) drops out of the crosses, and `c_perp =
+                // hypot(|n x r0|, rise)` is the transverse radius's. Three readings stand
+                // within `gap` of it: the frame's unit tangent (`frames.rs`, the same crosses
+                // normalised), the definition's `(n x r + n rise) / c` (`c` taken with the
+                // part along `n`: the same numerator over a larger length, `(c - c_perp) /
+                // c_perp` of the read away), and the points' derivative, which carries the
+                // part along `n` (`|r0 . n| |n . d| / c` more); and every read's own
+                // rounding, the crosses' and `c_perp`'s, within `gamma(10)` of `(2 |r0| +
+                // |rise|) |d| / c_perp`.
+                let nr = axis.cross(radial);
+                let a = nr.dot(d);
+                let b = axis.cross(nr).dot(d);
                 let k = rise * axis.dot(d);
+                let c_perp = fmath::hypot(nr.length(), rise);
+                if c_perp.is_nan() || c_perp <= 0.0 {
+                    take(-d.length(), leg.start, f64::INFINITY);
+                    continue;
+                }
                 let at = |phi: f64| {
                     let (s, co) = fmath::sin_cos(phi);
-                    (a * co + b * s + k) / c
+                    (a * co + b * s + k) / c_perp
                 };
-                let end = leg.length / c;
-                take(at(0.0), leg.start);
-                take(at(end), leg.start + leg.length);
+                let size = (a.abs() + b.abs() + k.abs()) / c_perp;
+                let dl = d.length();
+                let gap = ((radial.dot(axis) * axis.dot(d)).abs() / c
+                    + (c - c_perp).abs() / c_perp * size
+                    + gamma(10) * (2.0 * radial.length() + rise.abs()) * dl / c_perp
+                    + gamma(4) * size)
+                    * (1.0 + gamma(4));
+                // The angle the definition reaches: its next station is the rounded sum
+                // `start + length` (`frames.rs`, the last the path's length), from which it
+                // takes `start` again, which may run past `length` (t2 zzKR: a long line
+                // then an arc read past its quarter turn); the nominal end where the sum
+                // rounds down. Both ends are read, the turning points over the longer.
+                let station = (leg.start + leg.length) - leg.start;
+                let end = leg.length.max(station) / c;
+                take(at(0.0), leg.start, gap);
+                take(at(leg.length / c), leg.start + leg.length, gap);
+                take(at(end), leg.start + leg.length, gap);
                 // The turning points: phi = atan2(b, a) + j pi.
                 let first = fmath::atan2(b, a);
                 let turns = (end / PI).ceil();
@@ -737,7 +785,7 @@ fn tangent_range(legs: &[Leg], d: Vec3) -> [(f64, f64); 2] {
                 while j <= turns + 1.0 {
                     let phi = first + j * PI;
                     if phi > 0.0 && phi < end {
-                        take(at(phi), leg.start + phi * c);
+                        take(at(phi), leg.start + phi * c, gap);
                     }
                     j += 1.0;
                 }

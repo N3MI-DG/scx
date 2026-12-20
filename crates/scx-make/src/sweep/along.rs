@@ -4,9 +4,12 @@
 //! in proportion to the arc length, its walls faces on the procedural path sweep
 //! ([`scx_surface::PathMotion`], research 77 `PK3b`, carried by [`scx_surface::Carry`]).
 //!
-//! - **Orientation.** A parallel profile only moves ([`Carry::Parallel`]): its sections lie
-//!   in parallel planes the path crosses one way by at least the least angle, so no two
-//!   meet and no arc's axis bounds it; it need only start on the path, its plane facing
+//! - **Orientation.** A parallel profile only moves ([`Carry::Parallel`]), twisted and
+//!   sized about the start tangent (PF5873): with no twist or scale, or drawn square to the
+//!   start, its sections lie in parallel planes the path crosses one way by at least the
+//!   least angle, so no two meet; leaning under the laws its sections leave its plane's
+//!   direction, and [`super::law_lean`] holds its walls to the least `t . t0` over the path.
+//!   No arc's axis bounds it; it need only start on the path, its plane facing
 //!   either way (facing back, each wall's generator runs with its loop, so the walls'
 //!   natural normals still face out). An upright one ([`Carry::Upright`]) stands square to
 //!   the path as a perpendicular one does, turned in its plane by the direction. The
@@ -245,10 +248,16 @@ pub(super) fn build(
     };
     // A profile tilted from the start under a twist or an end scale is carried from where
     // it lies, keeping its lean, the laws turning and sizing it about the start's tangent
-    // (PF5849; the pin's `controlled_stations`, as `scx_paths`' skin carries it, PF3565).
+    // (PF5849; the pin's `controlled_stations`, as `scx_paths`' skin carries it, PF3565); a
+    // parallel one too (PF5873), which needs no tilt test to start.
+    let far = farthest(profile.outer()) + offset;
     let tilted = !oblique
-        && tilt > G1_TANGENTS
-        && super::tilted_by_laws(plane.z().as_vec(), first.tangent.as_vec(), shape);
+        && super::tilted_by_laws(
+            plane.z().as_vec(),
+            first.tangent.as_vec(),
+            shape,
+            (far, zone),
+        );
     if !(oblique || (offset <= zone && (tilt <= G1_TANGENTS || tilted))) {
         return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
     }
@@ -281,23 +290,45 @@ pub(super) fn build(
     };
     let joins = stored_joins(profile, joins, pinched.is_some())?;
 
-    // A parallel profile's sections lie in parallel planes the path crosses one way, so no
-    // two meet; one square to the path turns about an arc's axis, which it must not reach.
+    // A parallel profile's sections, without laws or square to `t0`, lie in parallel planes
+    // the path crosses one way, so no two meet; one square to the path turns about an arc's
+    // axis, which it must not reach.
     // A tilted one's walls cross each section one way while its reach, leaned by the laws
     // (`law_lean`, which also refuses a twist or a scale that folds them on a line), keeps
-    // off every arc's axis, as the skin's bend rule reads it (PF3565).
+    // off every arc's axis, as the skin's bend rule reads it (PF3565). A tilted parallel
+    // one's sections turn about no axis: `law_lean` holds its walls to the least `t . t0`
+    // over the path, read in closed form (PF5873).
+    // Any lean the laws act on, within the cutoffs too, is held to the fold bound (t2 zzIM):
+    // only a tilted profile takes its lean as its reach.
     let outer = profile.outer();
-    let reach = if tilted {
-        let r = farthest(outer) + offset;
-        let lean = super::law_lean(
+    let t0 = first.tangent.as_vec();
+    let leans =
+        !oblique && offset <= zone && super::leans_under_laws(plane.z().as_vec(), t0, shape);
+    let lean = if tilted || leans {
+        // a parallel one's least `t . t0` and least `t . n` (`n` facing along `t0`) over
+        // the path, in closed form, less their rounding
+        let (along, across) = if parallel {
+            let probe = PathMotion::new(path.clone(), 0.0, 1.0, res).map_err(procedural)?;
+            let n = plane.z().as_vec();
+            let facing = if n.dot(t0) < 0.0 { -n } else { n };
+            let least = |d: Vec3| probe.tangent_along(d)[0].0 - gamma(8);
+            (least(t0), least(facing))
+        } else {
+            (1.0, 1.0)
+        };
+        super::law_lean(
             plane.z().as_vec(),
-            first.tangent.as_vec(),
+            t0,
             shape,
-            r,
+            far,
             path.length(),
-            spin(path, shape, res)?,
-        )?;
-        Reach::Every(r * lean)
+            (spin(path, shape, res)?, along, across),
+        )?
+    } else {
+        1.0
+    };
+    let reach = if tilted {
+        Reach::Every(far * lean)
     } else {
         Reach::of(shape, outer, &lift, (at, placed), zone)
     };
@@ -305,7 +336,6 @@ pub(super) fn build(
 
     // A path of lines along one line (every joint on the start's line, within the zone):
     // a whole circle centred on it keeps its wall exactly (`Round`, KC-4).
-    let t0 = first.tangent.as_vec();
     let off_line = |q: Point3| {
         let w = q - first.at;
         (w - t0 * t0.dot(w)).length()

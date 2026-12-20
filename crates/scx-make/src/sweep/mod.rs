@@ -571,24 +571,19 @@ fn law(
         normal
     };
     // The twist and the scale act about the path where it leaves the profile, its start
-    // tangent, whatever plane the profile was drawn in (PF3565, SolidCraft's
-    // `controlled_stations`, solidcraft#12337): for a profile square to the start (within the
-    // tangents' tolerance) that is its normal, read as before, as it is with no twist or
-    // scale to act; a parallel profile keeps its plane, so it turns about its normal.
+    // tangent, whatever plane the profile was drawn in and whatever the orientation (PF3565,
+    // PF5873, SolidCraft's `controlled_stations`, solidcraft#12337), however little the
+    // profile leans: the procedural walls (`PathMotion`) take the same axis, so the caps and
+    // the walls meet. With no twist or scale to act the map is the identity about any axis.
     let parallel = matches!(shape.orientation, Orientation::Parallel { .. });
-    let acts = shape.twist != 0.0 || shape.end_scale != 1.0;
-    let tilted = (facing.as_vec() - t0.as_vec()).length() > crate::frames::G1_TANGENTS;
-    let axis = if !parallel && acts && tilted {
-        t0
-    } else {
-        facing
-    };
+    let axis = t0;
     let t = st.tangent;
     let turn: [Vec3; 3] = match shape.orientation {
         Orientation::Perpendicular => st.turn.0,
         Orientation::Parallel { least_crossing } => {
-            // the angle between the tangent and the plane is asin(t . axis)
-            if t.dot(*axis) <= fmath::sin(least_crossing) {
+            // the angle between the tangent and the drawn plane is asin(t . facing) (the
+            // pin's `crossing_check` reads the plane as drawn)
+            if t.dot(*facing) <= fmath::sin(least_crossing) {
                 return Err(refused(LawFault::Crossing { stop }));
             }
             Rotation::IDENTITY.0
@@ -635,26 +630,51 @@ fn law(
 
 /// Whether the laws of `shape` carry a profile drawn in the plane of unit normal `normal`
 /// tilted from the path's start tangent `t0` (unit), keeping its lean (PF3565, PF5849; the
-/// pin's `controlled_stations`, solidcraft#12337): the plane past [`G1_TANGENTS`] from
-/// square to the start, facing either way, yet crossing the path (`|n . t0|` past its
-/// rounding, `gamma(8)`; a plane holding the tangent sweeps nothing and stays
-/// `Refusal::Placement`), turned or sized by a finite twist or a positive end scale, and
-/// not parallel (a parallel profile keeps its plane whatever its tilt). The twist turns
-/// and the scale sizes it about `t0`, as at the stations ([`placement_at`]).
+/// pin's `controlled_stations`, solidcraft#12337): the plane leaning from square to the
+/// start, facing either way, yet crossing the path (`|n . t0|` past its rounding,
+/// `gamma(8)`; a plane holding the tangent sweeps nothing and stays `Refusal::Placement`),
+/// turned or sized by a finite twist or a positive end scale, in any orientation: a
+/// parallel profile too is turned and sized about `t0` (PF5873), so its sections leave its
+/// plane's direction. The twist turns and the scale sizes it about `t0`, as at the stations
+/// ([`placement_at`]) and on the walls, however little it leans.
+///
+/// Leaning is the plane past [`G1_TANGENTS`] from square, or its profile's part along
+/// `t0` past the zone: `|n x t0| reach > zone`, `reach` the profile's farthest point from
+/// the path's start (PF5873, t2 zzIC: a 10000-wide square 9e-9 off square stands 9e-5 along
+/// the path). A lean under both is within the zone of square at the start, so the profile
+/// is placed and its circles kept as for a square one; it is not a fold bound (t2 zzIM: a
+/// small height times the scale's rate over its least is not small). Every lean the laws
+/// act on is held to [`law_lean`]'s margin, by [`leans_under_laws`].
 ///
 /// [`G1_TANGENTS`]: crate::frames::G1_TANGENTS
 #[must_use]
-pub fn tilted_by_laws(normal: Vec3, t0: Vec3, shape: &Shape) -> bool {
+pub fn tilted_by_laws(normal: Vec3, t0: Vec3, shape: &Shape, (reach, zone): (f64, f64)) -> bool {
     let c = normal.dot(t0);
     let facing = if c < 0.0 { -normal } else { normal };
+    let leans = (facing - t0).length() > crate::frames::G1_TANGENTS
+        || normal.cross(t0).length() * reach > zone;
+    leans && leans_under_laws(normal, t0, shape)
+}
+
+/// Whether the laws of `shape` turn or size a profile drawn in the plane of unit normal
+/// `normal` about the start tangent `t0` (unit) off its plane at all: any lean (`|n x t0|`
+/// not zero; only an exactly square plane is let by) under a finite twist or a positive
+/// end scale, the plane crossing the path (`|n . t0|` past its rounding, `gamma(8)`). Each
+/// such profile's walls are held to [`law_lean`]'s margin however little it leans, within
+/// [`tilted_by_laws`]'s cutoffs too (PF5873, t2 zzIM: a square of 600 with a hole of 200,
+/// 9e-9 off square, scaled to 0.001 up a line of 0.001, has its outer wall cross its
+/// hole's: the Jacobian `k c (k + 999 q y)` changes sign). A lean of the unit vectors' own
+/// rounding is no exception (t2 zzIX: the same square at `2^17` with its hole, `2^-51` off
+/// square, scaled to `2^-19` up `2^-16`, crosses too): the margin decides it.
+#[must_use]
+pub fn leans_under_laws(normal: Vec3, t0: Vec3, shape: &Shape) -> bool {
     let (twist, end) = (shape.twist, shape.end_scale);
-    (facing - t0).length() > crate::frames::G1_TANGENTS
-        && c.abs() > scx_num::certified::gamma(8)
+    normal.cross(t0).length() > 0.0
+        && normal.dot(t0).abs() > scx_num::certified::gamma(8)
         && (twist != 0.0 || end != 1.0)
         && twist.is_finite()
         && end.is_finite()
         && end > 0.0
-        && !matches!(shape.orientation, Orientation::Parallel { .. })
 }
 
 /// A bound on how fast a frame kept upright to a direction spins about the path's tangent
@@ -716,6 +736,22 @@ pub fn frame_spin(most: f64, kappa: f64) -> f64 {
 /// charged with the twist's rate: `spin`, a bound on `|a . T| kappa / beta` over the path
 /// ([`frame_spin`]), adds to `|theta'|` in `m`. Zero for the other frames.
 ///
+/// A parallel profile (PF5873) has no frame (`F = I`, no third term) but the tangent `t(s)`
+/// leaves `t0`, so the first term is `t . R w = k^2 c tau + k t_perp . R n_perp`, `tau =
+/// t . t0` and `t_perp` its part square to `t0`, at least `k^2 c tau - k sigma sqrt(1 -
+/// tau^2)`. `along` is a lower bound on `tau` over the path (1 for the frame-carried
+/// orientations, whose frame takes `t0` to `t`), and `m(k) = c along - sigma (sqrt(1 -
+/// along^2) + r |k'|) / k - sigma r |theta'|`: still least at the least `k`, and `c` where
+/// the path runs straight on. That spends the tangent's part off `t0` against the walls
+/// even where it helps (t2 zzIX: a square tilted 10 degrees up a quarter turn of radius 20
+/// leaning its way, `tau` reaching 0, was refused). So the term is read signed too: with `n`
+/// the plane's normal facing along `t0` and `n_perp = n - c t0`, `t . R w / k^2 = c tau (1 -
+/// 1 / k) + (t . n) / k + t . (R - I) n_perp / k`, `t . n` at least `across` (a lower bound
+/// over the path, the parallel crossing's) and the twist's swing at most `sigma |t_perp|
+/// min(|twist|, 2)`, `tau` at its most below `k = 1` and its least above. Each reading is
+/// a lower bound; the margin takes the greater. Its sections do not turn about an arc's
+/// axis, so the caller reads only the fold bound, not the lean.
+///
 /// # Errors
 ///
 /// [`Refusal::Law`] [`LawFault::Crossing`] where `m` at the least scale is not positive,
@@ -726,21 +762,56 @@ pub fn law_lean(
     shape: &Shape,
     r: f64,
     length: f64,
-    spin: f64,
+    (spin, along, across): (f64, f64, f64),
 ) -> Result<f64, MakeError> {
     let c = normal.dot(t0).abs();
     let sigma = normal.cross(t0).length();
     let (twist, end) = (shape.twist, shape.end_scale);
     let (turn, grow) = (twist.abs() / length + spin, (end - 1.0).abs() / length);
     let (least, most) = (end.min(1.0), end.max(1.0));
-    let margin = |k: f64| c - sigma * r * (turn + grow / k);
-    let low = margin(least);
+    // the tangent's own term: `c` where it stays `t0`, less its part leaving it (parallel)
+    // (a bound not a number stays one, and refuses)
+    let tau = if along > 1.0 { 1.0 } else { along };
+    let (ahead, aside) = if tau == 1.0 {
+        (c, 0.0)
+    } else {
+        (c * tau, sigma * (1.0 - tau * tau).max(0.0).sqrt())
+    };
+    let held = sigma * r * grow;
+    // read unsigned: the tangent's part off `t0` taken against the walls, least at the
+    // least scale
+    let unsigned = ahead - (aside + held) / least;
+    // read signed (parallel, t2 zzIX): `t . R w / k^2 = c tau (1 - 1/k) + (t . n) / k + t .
+    // (R - I) n_perp / k`, `t . n` at least `across` and the twist's swing of `n_perp` at
+    // most `sigma |t_perp| min(|twist|, 2)`; `A + B / k` on each side of `k = 1` (`tau` at
+    // its most, 1, below it, at its least above), so least at the ends of each side
+    let signed = if tau == 1.0 || across.is_nan() {
+        f64::NEG_INFINITY
+    } else {
+        let off = if tau >= 0.0 {
+            (1.0 - tau * tau).max(0.0).sqrt()
+        } else {
+            1.0
+        };
+        let swing = sigma * off * twist.abs().min(2.0);
+        let at = |k: f64, tau_at: f64| c * tau_at * (1.0 - 1.0 / k) + (across - swing - held) / k;
+        let mut low = f64::INFINITY;
+        if least < 1.0 {
+            low = low.min(at(least, 1.0)).min(at(most.min(1.0), 1.0));
+        }
+        if most > 1.0 {
+            low = low.min(at(least.max(1.0), tau)).min(at(most, tau));
+        }
+        low
+    };
+    let low = unsigned.max(signed) - sigma * r * turn;
     if low.is_nan() || low <= 0.0 {
         // the first fraction where `m(k)` is not positive: at the start when the twist's
-        // term alone is not, else where `k` falls to `sigma r |k'| / (c - sigma r theta')`
-        let spare = c - sigma * r * turn;
-        let at = if spare > 0.0 && end < 1.0 {
-            ((1.0 - sigma * r * grow / spare) / (1.0 - end)).clamp(0.0, 1.0)
+        // term alone is not, else where `k` falls to `(aside + sigma r |k'|) / (ahead -
+        // sigma r theta')`
+        let spare = ahead - sigma * r * turn;
+        let at = if spare > 0.0 && end < 1.0 && aside < spare {
+            ((1.0 - (aside + sigma * r * grow) / spare) / (1.0 - end)).clamp(0.0, 1.0)
         } else {
             0.0
         };
