@@ -1681,8 +1681,10 @@ pub fn settle(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Vec<War
 
 /// [`settle`]'s records alone, for an operation whose result has no report or that adds its
 /// Sampled warnings only where a retry ran: `None` where no note was made since `mark` and no
-/// operation run inside this one settled one (nothing is read), else the warnings of the notes
-/// a body with no edge could not record (empty otherwise). The Sampled and Decided notes
+/// operation run inside this one settled one (nothing is read), else the warnings of the
+/// obligations left unplaced (empty otherwise): a note on a body with no edge, a deferral with
+/// no entity left that owes nothing, or a deferral a decision joined over and could not place
+/// again ([`Brep::owe`](crate::Brep)). The Sampled and Decided notes
 /// nested operations settled since `mark` are added to the body's [`Brep::noted`].
 pub fn record_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Option<Vec<Warning>> {
     recorded(body, scratch, mark, false)
@@ -1726,10 +1728,11 @@ fn recorded(
             body.note(n.basis);
             continue;
         }
-        if !body.owe(n.at, n.basis) {
+        // the obligation left unplaced: the note's own, or a deferral its decision displaced
+        if let Err(left) = body.owe(n.at, n.basis) {
             out.push(Warning {
                 entity: Entity::Region(crate::RegionId::OUTSIDE),
-                kind: match n.basis {
+                kind: match left {
                     Basis::Deferred { owed } => WarningKind::Deferred { owed },
                     Basis::Decided { owed } => WarningKind::Decided { owed },
                     Basis::Measured

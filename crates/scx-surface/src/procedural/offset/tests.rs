@@ -463,7 +463,7 @@ fn a_near_cusp_is_unproven() {
         s.clone(),
         near,
         ([over, over], &WholeBox),
-        (AIM, Proofs::Prove),
+        (AIM, AIM, Proofs::Prove),
         1 << 10,
         &mut budget,
         &Stop::new(),
@@ -2349,6 +2349,214 @@ fn a_nets_offset_reads_its_points_on_the_patches() {
         let got = source.eval_f64(p.x, p.y);
         for (k, w) in [want.x, want.y, want.z].into_iter().enumerate() {
             assert!((got[k] - w).abs() < 1e-12, "{p:?} {k}: {got:?} {want:?}");
+        }
+    }
+}
+
+/// The loft of the pin's #33805 tests: through five elliptical sections (station, half width,
+/// half height, rise), the half ellipse from keel to crown on `rows` points round the section
+/// (degree 12) by the five stations (degree 4), its `u` knots `u_knots`.
+fn elliptic_loft(rows: usize, u_knots: Vec<f64>) -> Surface {
+    let stations = [
+        (-100.0, 300.0, 355.0, 0.0),
+        (250.0, 330.0, 370.0, 20.0),
+        (600.0, 360.0, 400.0, 60.0),
+        (950.0, 320.0, 360.0, 10.0),
+        (1100.0, 290.0, 330.0, 0.0),
+    ];
+    #[allow(clippy::cast_precision_loss)]
+    let last = (rows - 1) as f64;
+    let points: Vec<[f64; 3]> = (0..rows)
+        .flat_map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let th = -core::f64::consts::FRAC_PI_2 + core::f64::consts::PI * i as f64 / last;
+            stations.iter().map(move |&(x, a, b, c)| {
+                [
+                    x,
+                    a * scx_num::fmath::sin(th),
+                    b * scx_num::fmath::cos(th) + c,
+                ]
+            })
+        })
+        .collect();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(12, u_knots).unwrap(),
+            KnotVector::new(4, [vec![0.0; 5], vec![1.0; 5]].concat()).unwrap(),
+            Net::new(rows, 5, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ))
+}
+
+/// The degree (12, 4) loft on 24 × 5 points whose two spans join `C1` (an interior knot of
+/// multiplicity 11), of the pin's `a_fast_offset_net_is_sampled_and_agrees_with_the_certified_one`.
+fn c1_loft() -> Surface {
+    elliptic_loft(24, [vec![0.0; 13], vec![0.5; 11], vec![1.0; 13]].concat())
+}
+
+fn loft_offset(base: &Surface, d: f64, aim: f64, proofs: Proofs) -> Offset {
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    Offset::regular_on(
+        base.clone(),
+        Length::from_mm(d),
+        whole,
+        (whole, &WholeBox),
+        (aim, proofs),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+/// PF5835 (the pin's #33805 `offset_fit_tolerance`): the coarsest aim of a runaway fit is the
+/// aim, but never finer than a ten-thousandth of the distance, up to 250 body tolerances.
+#[test]
+fn a_runaway_fit_s_floor_is_a_ten_thousandth_of_its_distance_up_to_250_zones() {
+    // 1.2 mm at the default aim, in the 1e-5 zone: a ten-thousandth of 1.2
+    assert_eq!(fit_floor(5e-6, -1.2, 1e-5), 1.2e-4);
+    // a file's 1e-7 zone: 250 of it
+    assert_eq!(fit_floor(5e-8, 1.2, 1e-7), 250.0 * 1e-7);
+    // never finer than the aim
+    assert_eq!(fit_floor(1e-3, 1.2, 1e-5), 1e-3);
+    assert_eq!(fit_floor(5e-6, 0.0, 1e-5), 5e-6);
+}
+
+/// PF5835 (the pin's #33805 retry, opted into): the uneven ring offset by 0.5 asked within
+/// 1e-8 runs past its knot budget (256 a direction). Asked strictly ([`Offset::new`],
+/// [`Offset::regular_on`]: the ceiling the aim) it keeps the aim, certified (the seam test
+/// above); where the operation allows the floor of its 1e-5 zone ([`Offset::regular_within`])
+/// it is fitted again there, certified within it, and its seam still closes.
+#[test]
+fn a_runaway_fit_is_fitted_again_at_its_floor_only_where_allowed() {
+    let over = boxed(0.0, 0.0, 4.0, 1.0);
+    let (d, aim) = (0.5, 1e-8);
+    let fit = |coarsest: f64| {
+        Offset::regular_within(
+            uneven_ring(),
+            Length::from_mm(d),
+            over,
+            (over, &WholeBox),
+            (aim, coarsest, Proofs::Prove),
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let strict = fit(aim);
+    assert_eq!(strict.aim(), aim);
+    assert!(strict.proof().is_certified() && strict.bound() <= aim);
+    let floor = fit_floor(aim, d, 1e-5);
+    let allowed = fit(floor);
+    assert_eq!(allowed.aim(), floor);
+    assert!(allowed.proof().is_certified(), "{:?}", allowed.proof());
+    assert!(
+        aim < allowed.bound() && allowed.bound() <= floor,
+        "{}",
+        allowed.bound()
+    );
+    let knots = |o: &Offset| o.net().knots(ParamAxis::U).len();
+    assert!(knots(&allowed) < knots(&strict));
+    assert!(allowed.net().clone().with_period(ParamAxis::U).is_ok());
+}
+
+/// The pin's `a_fast_offset_net_is_sampled_and_agrees_with_the_certified_one` (#33805): under
+/// Sample the net standing for the offset is the pin's sampled fit (deferred, owing
+/// `OffsetFit`), under Prove the certified one. On the `C1`-joined degree (12, 4) loft offset by
+/// -1.2 at 1e-4, the certified net's bound is proved within its aim, the sampled one states
+/// within its own, and the two nets agree within the sum of their bounds at 41 × 41 points.
+#[test]
+fn a_fast_offset_net_is_sampled_and_agrees_with_the_certified_one() {
+    let base = c1_loft();
+    let (d, aim) = (-1.2, 1e-4);
+    let proved = loft_offset(&base, d, aim, Proofs::Prove);
+    let sampled = loft_offset(&base, d, aim, Proofs::Sample);
+    assert_eq!(proved.proof(), OffsetProof::Certified);
+    assert!(matches!(sampled.proof(), OffsetProof::Deferred { .. }));
+    assert!(
+        proved.bound() <= proved.aim() && sampled.bound() <= sampled.aim(),
+        "{} {}",
+        proved.bound(),
+        sampled.bound()
+    );
+    let mut gap: f64 = 0.0;
+    for i in 0..=40 {
+        for j in 0..=40 {
+            let uv = [f64::from(i) / 40.0, f64::from(j) / 40.0];
+            let a = proved.net().point(uv, [Approach::Above; 2]).unwrap();
+            let b = sampled.net().point(uv, [Approach::Above; 2]).unwrap();
+            let g = a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f64>();
+            gap = gap.max(g.sqrt());
+        }
+    }
+    assert!(
+        gap <= proved.bound() + sampled.bound(),
+        "the nets are {gap} apart"
+    );
+}
+
+/// PF5835 (#33805): the loft's offset by -1.2 sampled at the default aim (5e-6) runs past its
+/// knot budget (256 a direction: 515 points round the section in the pin's fit to the file's
+/// tolerance, 519 knots here). Where the operation allows the floor of its 1e-5 zone it is
+/// fitted again there, a ten-thousandth of the distance, and states within it.
+#[test]
+fn a_runaway_sampled_offset_fit_is_fitted_to_its_distance_s_tolerance() {
+    let base = c1_loft();
+    let aim = 5e-6;
+    let floor = fit_floor(aim, -1.2, 1e-5);
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    let sampled = Offset::regular_within(
+        base,
+        Length::from_mm(-1.2),
+        whole,
+        (whole, &WholeBox),
+        (aim, floor, Proofs::Sample),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(sampled.aim(), floor);
+    assert!(sampled.bound() <= sampled.aim(), "{}", sampled.bound());
+    let knots = |o: &Offset| [ParamAxis::U, ParamAxis::V].map(|a| o.net().knots(a).len());
+    let [ku, kv] = knots(&sampled);
+    assert!(ku <= 2 * 256 && kv <= 256, "{ku} x {kv} knots");
+}
+
+/// The pin's `a_base_patch_on_its_sample_grid_is_its_points_one_by_one` (#35100): a net base's
+/// points and normals read on a 7 × 7 grid of every patch at once
+/// (`fast::Patches::grid_point_normals`, each direction's Bernstein values once a parameter,
+/// row PF4513) are its point-by-point ones (`point_normal`), bit for bit, on the rational
+/// quarter cylinder (r 10, 20 high) and the two-span parabola.
+#[test]
+fn a_base_patch_on_its_sample_grid_is_its_points_one_by_one() {
+    for s in [quarter_cylinder(), parabola(true)] {
+        let Surface::Nurbs(n) = &s else {
+            panic!("a net base")
+        };
+        let patches = fast::Patches::of(n).unwrap();
+        let breaks = |a: ParamAxis| {
+            let mut k = n.knots(a).to_vec();
+            k.dedup();
+            k
+        };
+        let (bu, bv) = (breaks(ParamAxis::U), breaks(ParamAxis::V));
+        for (u0, u1, v0, v1) in bu
+            .windows(2)
+            .flat_map(|u| bv.windows(2).map(move |v| (u[0], u[1], v[0], v[1])))
+        {
+            let us: Vec<f64> = (0..7)
+                .map(|i| u0 + (u1 - u0) * (f64::from(i) + 0.5) / 7.0)
+                .collect();
+            let vs: Vec<f64> = (0..7)
+                .map(|j| v0 + (v1 - v0) * (f64::from(j) + 0.5) / 7.0)
+                .collect();
+            let grid = patches.grid_point_normals(&us, &vs);
+            assert_eq!(grid.len(), 49);
+            for (k, at) in grid.iter().enumerate() {
+                let one = patches.point_normal(us[k / 7], vs[k % 7]);
+                assert!(at.is_some() && *at == one, "{at:?} {one:?}");
+            }
         }
     }
 }

@@ -118,6 +118,10 @@ impl Cx<'_> { pub const fn proves(&self) -> bool; pub fn defer(&mut self, owed: 
 - **Join order:** `Basis::join` gives Sampled over Deferred over everything else. A value read
   from a Deferred one is Deferred; one that also carries parity debt stays Sampled (the debt
   outlives the caller's choice). Of two Deferred, the lesser kind is kept, for determinism.
+  The join is for values read from records; a note settled on a result (`Brep::owe`) is not
+  joined over a record that already owes a proof (row PF4462, reviews 1218zzHT, 1220zzIT): a
+  retry's note goes where nothing is owed, so it never erases a skipped proof, and a decision
+  that must go on its entity places a deferral it joins over again, or `op::settle` warns of it.
 - `Basis::owed()` keeps meaning "the Sampled debt". `Basis::deferred()` gives a Deferred kind,
   and `Basis::owes()` either, for a reader that only asks "is this a proved bound?". Readers
   that today drop a record that is not a bound (a transform, a deform) treat Deferred as they
@@ -297,14 +301,16 @@ findings, and what was done with each:
   and was not chosen only because the four memo callers today are queries that never defer;
   an F2 slice whose fill defers may take it instead.
 - **Sampled absorbs Deferred.** By the join order a Deferred entity that also owes parity
-  debt is Sampled, and `op::deferred` no longer lists it; a retry note (`Brep::owe`) makes a
-  Deferred edge Sampled too. Accepted as ruled in the plan: certifying a Sampled entity
+  debt is Sampled, and `op::deferred` no longer lists it. A retry note (`Brep::owe`) no longer
+  makes a Deferred edge Sampled: it goes where nothing is owed (row PF4462). Accepted as ruled in the plan: certifying a Sampled entity
   re-runs its construction under Prove, which runs the skipped proof too. F4's `prove` must
   therefore also treat Sampled entities built under Defer as unproved; recorded for F4.
 - **Readers of `.owed()`.** Readers that keep a record that is not a bound (a transform, a
   deform's scale and widen) now keep Deferred too (`Basis::owes`). Readers that place a retry
-  or Sampled note (`Brep::owe`'s `free`, the boolean's imprint and `record_pair`) treat a
-  Deferred edge as free, which is the join order above. scx-blend's `pass_on` (a merged
+  or Sampled note (the boolean's imprint and `record_pair`) treat a Deferred edge as free, which
+  is the join order above; `Brep::owe` does not (row PF4462): a retry or deferral goes only
+  where nothing is owed, and a decision joined over a deferral places it again or names it
+  back to be warned of. scx-blend's `pass_on` (a merged
   vertex) passes only Sampled; a Deferred vertex merged into a Certified one loses its mark.
   No vertex is Deferred before F2, so that is left to the blend site's slice (named in the
   hand-back).
