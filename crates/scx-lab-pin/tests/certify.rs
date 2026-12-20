@@ -59,7 +59,7 @@ fn sample_runs_the_pin_uncertified_and_prove_certified() {
 /// The program (the server route and a private build run it): the same, by `--mode`.
 #[test]
 fn the_program_runs_the_pin_as_its_mode_does() {
-    let (_, file) = script("sphere_box_fillet");
+    let (_, file) = script("sphere_box");
     for (mode, certified) in [("sample", false), ("prove", true)] {
         let out = Command::new(env!("CARGO_BIN_EXE_scx-lab-pin"))
             .args(["run", &file, "--mode", mode])

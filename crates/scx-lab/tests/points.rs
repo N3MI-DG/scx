@@ -35,11 +35,10 @@ const THREADS: usize = 4;
 /// The published cases whose points are owed their NURBS twins (PF5997): cases and points
 /// published after the twins were first recorded. Every other case's points each have theirs;
 /// remove a case from here once `scx-lab-pin points twins` has added them.
-const TWINS_OWED: [&str; 8] = [
+const TWINS_OWED: [&str; 7] = [
     "box_sphere_cap",
     "disc_rim_overflow",
     "six_edge_vertex",
-    "sphere_box_corner",
     "tapered_stadium",
     "torus_box_corner",
     "torus_groove_rim",

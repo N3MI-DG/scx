@@ -2706,7 +2706,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 
 **A box standing out of the top of a ball, united with it: solidcore puts a vertex in the middle of two of the four arcs the box's sides meet the sphere in, where nothing meets them; scx splits the foot only where the sphere's seam crosses it.**
 
-- Input: row `PF5740` (case-lab `sphere_box_fillet`, `face_mid`, no blend): a sphere of radius 10 about the origin (poles on z, seam the meridian through +x) united with a 6 x 4 box square to x, from inside the sphere to z = 13.
+- Input: row `PF5740` (case-lab `sphere_box`, formerly `sphere_box_fillet`; point `union_only`, at `face_mid`'s sizes with no blend): a sphere of radius 10 about the origin (poles on z, seam the meridian through +x) united with a 6 x 4 box square to x, from inside the sphere to z = 13.
 - Truth: each side of the box meets the sphere in one arc of one circle, between the same two faces from corner to corner; the only other vertex on the foot is where the sphere's seam meets it, in the middle of the +x side's arc. So 6 faces, 14 edges with a curve (4 top, 4 upright, 5 on the foot, the seam down to the south pole) and 10 vertices (4 top corners, 4 foot corners, the seam's crossing, the pole). The volume is the sphere's and the box's columns above it, a single integral (`sphere_box_seam_corner.rs` `union_truth`): 4266.0756815949.
 - solidcore (bbb1e5b47b, every upstream fix on): 6 faces, 16 edges, 12 vertices, `check(All)` valid, the volume to 2e-12: the arcs of the +y and -x sides are each split at their middle, (0, 2, 9.798) and (-3, 0, 9.539), each piece between the same two faces as the other.
 - scx: 6 faces, 14 edges with a curve and the south pole's collapsed edge, 10 vertices, the same volume, Full clean.
@@ -5020,7 +5020,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 ### `sphere-seam-near-box-corner-round-refused`
 
 **solidcore refuses to round the junction of a box standing out of a sphere wherever the sphere's seam meets the junction at one of the box's corners (`NotSolidBecause(PointersInvalid)`) or on a face near a corner (`NoRoom`); the same solid turned so the seam meets the middle of a face, or misses the junction, it builds. The solid does not depend on where the seam lies. scx builds all of them at one volume.**
-- Input: row `PF5718` (case-lab `sphere_box_fillet`): a sphere of radius 10 about the origin (poles on z, seam the meridian through +x) united with a `w` by `d` box from 1 below the junction's lowest point to 3 above the sphere's top, turned about z so the seam runs through its corner `(w/2, d/2)` (`corner`) or crosses its +x face 90% of the way to a corner (`face_near_corner`); the junction loop rounded (`blend(.., Blend::Round, .., Corners::Filled)` in a pin probe).
+- Input: row `PF5718` (case-lab `sphere_box`, formerly `sphere_box_fillet`; points `corner` and `face_near_corner`): a sphere of radius 10 about the origin (poles on z, seam the meridian through +x) united with a `w` by `d` box from 1 below the junction's lowest point to 3 above the sphere's top, turned about z so the seam runs through its corner `(w/2, d/2)` (`corner`) or crosses its +x face 90% of the way to a corner (`face_near_corner`); the junction loop rounded (`blend(.., Blend::Round, .., Corners::Filled)` in a pin probe).
 - Truth: the volume of the same box square to x, which the pin and scx build alike: 4268.3279692979 for 6 x 4 with a round of 1, 4242.1762111694 for 2 x 8 with 0.5 (the seam is a parametrisation only); the closed form of the rounds as tori mitred at the box's corners gives the same to 3e-10 (`sphere_box_seam_corner.rs` `mitred_truth`, row `PF5740`).
 - solidcore (pin bbb1e5b47b): 6 x 4, round 1: `corner` `NotSolidBecause(PointersInvalid)`, `face_near_corner` `NoRoom`. Over the case's grid and wide sweeps (112 points): `corner` refused at 12 points (10 `PointersInvalid`, 2 x 2 boxes `NotSolidBecause(Invalid)`), `face_near_corner` at 11 (`NoRoom`), at every one of which `face_mid` builds.
 - scx: every one of them built, Full clean, within 2e-12 of the `face_mid` volume at the same size, in both modes.
@@ -5204,4 +5204,22 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 040be9a512, every upstream fix on, `solidcore_ops::shell` probe): refused `OffsetRefused { why: EdgeVanishes }` at 1.9, 2 + 1e-5 and 2.1; at 30 degrees it builds 1.9 to the truth.
 - scx (PF6018): the truth at 1 and 1.9, Full clean, past 2 mm refused (`NoSolid`), as at 30 degrees.
 - Row: none for the pin (scx right where it builds). Evidence: `shell_walls_cross::a_tube_with_a_slanted_open_top_builds_and_its_crossing_is_refused`.
+
+### `pin-sphere-box-all-edges-volume-moves-with-seam`
+
+**solidcore's round of every edge of a square box standing out of a sphere gives a different volume, or refuses, as the same solid is turned about the vertical axis or the sphere's poles are laid horizontal: the solid and the edges rounded are the same each time, only where the sphere's seam and poles lie changes.**
+- Input (case-lab `sphere_box`, from point `edges_all`): a sphere of radius 10 about the origin united with a 10 x 10 box centred on the vertical axis, from 2 below the junction's lowest point to 5 above the sphere's top (`w 10, d 10, rise 5, sink 2`), and in one blend of radius 3 the junction loop, the box's 4 upright edges and its 4 top edges (`edges all, fillet 3`, the point `edges_all` at angle 0). Varied: the box's turn `angle` about z and the sphere's `poles` (vertical: seam the meridian through +x, the top pole inside the box; horizontal: poles on y, the seam in z = 0, below the junction). The sphere is symmetric about z and the box square, so every variant is the same solid with the same edges picked.
+- Truth: one volume for all of them; not derived yet (open). The variants show at most one of the pin's answers can be right.
+- solidcore (pin 040be9a512, Sample, `scx-lab-pin run`): angle 0 or 90, poles vertical: 4682.994 (29 faces); angle 0, poles horizontal: 4682.790047 (28 faces); angle 30, poles horizontal: 4682.761707 (28 faces); angle 30, poles vertical: `BlendFailed`. The spread is 0.23 mm3, about 5e-5 of the volume.
+- scx: refuses each variant (angle 0/90 or 30 poles vertical: `blend_corner_solve`, row PF5932; poles horizontal at angle 0 or 30: `blend_finish`), so it gives no comparison yet.
+- Row: none for the pin (an invariance failure recorded for when scx builds the point; the absolute volume is owed a derivation). Picture coord/pictures/lab-sphere-box/turned_all.png (angle 30, poles horizontal).
 - Seen: pin 040be9a512.
+
+### `pin-sphere-box-upright-chamfer-refused`
+
+**solidcore refuses to chamfer the 4 upright edges of a square box standing out of a sphere (`BlendFailed`) on the analytic faces, and builds the same chamfer, at the closed form, when the faces are first converted to NURBS.**
+- Input (case-lab `sphere_box`, point `edges_vertical_chamfer`): a sphere of radius 10 about the origin united with a 10 x 10 box centred on the vertical axis, from 2 below the junction's lowest point to z = 15, its 4 upright edges (each ending on the sphere) chamfered with equal distances 3 in one blend.
+- Truth: the union less 4 corner prisms (right triangles with legs 3) cut below by the sphere: 4000 pi / 3 + the integral of (15 - sqrt(100 - x^2 - y^2)) over the box's square, less 4 times that integral over a corner triangle = 4655.0350413645 (composite Simpson, the same sum giving the union's 4777.8243577680 and, at 6 x 4 with chamfer 1, 4259.0490084866, both kernels' answer there).
+- solidcore (pin 040be9a512, Sample): `BlendFailed` at the chamfer; with the case lab's `nurbs on` it builds 4655.035041363494, 10 faces.
+- scx: 4655.035041363874, 10 faces, valid (Sample); with nurbs on it refuses `geom_rib_needs_general` (row PF6102).
+- Row: none for the pin. Seen: pin 040be9a512.

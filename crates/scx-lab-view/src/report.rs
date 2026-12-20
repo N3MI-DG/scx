@@ -669,7 +669,7 @@ mod tests {
             ..Settings::default()
         };
         capture(
-            "sphere_box_fillet",
+            "sphere_box",
             "let w = 1;\n",
             &point,
             Mode::Sample,
@@ -688,7 +688,7 @@ mod tests {
         let j = Json::parse(&body(&c, &description).line()).unwrap_or(Json::Null);
         let text = |k: &str| j.get(k).and_then(Json::text).map(str::to_string);
         assert_eq!(text("kind").as_deref(), Some("lab-report"));
-        assert_eq!(text("case").as_deref(), Some("sphere_box_fillet"));
+        assert_eq!(text("case").as_deref(), Some("sphere_box"));
         assert_eq!(text("mark"), Some(crate::pin::script_mark("let w = 1;\n")));
         assert_eq!(text("mode").as_deref(), Some("sample"));
         assert_eq!(j.get("scope"), Some(&Json::Null));
