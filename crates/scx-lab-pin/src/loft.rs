@@ -1,79 +1,101 @@
 // Written for solidcorex. Apache-2.0.
-//! The lab's loft (PF6126, [`scx_lab::loft`]) on the pin: each profile's pieces
-//! ([`scx_lab::taper::Profile::pieces`], the same points scx gets) as `solidcore_ops::sweep::Curve`s
-//! placed by their section's frame, lofted by `solidcore_ops::sweep::loft_leaving` (degree 1:
-//! two sections, capped; SolidCraft's pin route) with each end's angle (radians) and strength,
-//! or by `solidcore_ops::sweep::loft` where both ends are free, as SolidCraft's pin route
-//! chooses. Built in world coordinates: the caller's placement is the identity.
+//! The lab's loft (PF6126, [`scx_lab::loft`]) on the pin, by SolidCraft's pin route: each
+//! profile's pieces ([`scx_lab::taper::Profile::pieces`], the same points scx gets) as the
+//! segments of a section on its frame's plane, the sections matched as the loft's walls are
+//! built through them (`solidcore_ops::sweep::match_loft_sections`: a circle against a square
+//! is cut at the square's corners), each matched segment placed as a sweep curve
+//! (`solidcore_ops::sweep::Curve::from_seg2`) and the sections lofted by
+//! `solidcore_ops::sweep::loft_leaving` (degree 1: two sections, capped) with each end's angle
+//! (radians) and strength, or by `solidcore_ops::sweep::loft` where both ends are free.
+//! Sections the pin cannot match are refused (SolidCraft then re-splits them evenly; the lab
+//! does not). Built in world coordinates: the caller's placement is the identity.
 
 use scx_lab::loft::Loft;
 use scx_lab::taper::{Piece, Profile};
 use scx_num::frame::Frame;
-use scx_num::vector3d::Point3;
 use solidcore_ops as ops;
 use solidcore_ops::Body;
-use solidcore_ops::sweep::{Curve, LoftLeave};
+use solidcore_ops::sweep::{Curve, LoftLeave, LoftSection};
+use solidcore_record::vec::{Vec2, Vec3};
+use solidcore_record::{Plane, Seg2};
 
-/// The pin's curves of `profile` in `frame`'s `x, y` plane, `None` where
+/// The most segments a matched section may have: SolidCraft's.
+const MAX_SEGS: usize = 20_000;
+
+/// The pin's segments of `profile` in its plane's coordinates, `None` where
 /// [`Profile::pieces`] makes none.
-fn curves(profile: &Profile, frame: &Frame) -> Option<Vec<Curve>> {
-    let p3 = |p: [f64; 2]| frame.to_world(Point3::new(p[0], p[1], 0.0)).to_array();
-    let (x, z) = (frame.x().as_vec().to_array(), frame.z().as_vec().to_array());
-    let neg = |v: [f64; 3]| [-v[0], -v[1], -v[2]];
-    let arc = |centre: [f64; 2], radius: f64, axis: [f64; 3], start: f64, end: f64| Curve::Arc {
-        center: p3(centre),
-        axis,
-        reference: x,
-        radius,
-        start,
-        end,
-    };
+fn segments(profile: &Profile) -> Option<Vec<Seg2>> {
+    let v = |p: [f64; 2]| Vec2::new(p[0], p[1]);
     Some(
         profile
             .pieces()?
             .into_iter()
             .map(|piece| match piece {
-                Piece::Line { start, end } => Curve::Line {
-                    start: p3(start),
-                    end: p3(end),
+                Piece::Line { start, end } => Seg2::Line {
+                    a: v(start),
+                    b: v(end),
                 },
+                // clockwise arcs run to a smaller angle: a negative sweep
                 Piece::Arc {
                     centre,
                     radius,
                     from,
                     to,
-                    clockwise: false,
                     ..
-                } => arc(centre, radius, z, from, to),
-                // clockwise: the same arc about -z, its angles negated
-                Piece::Arc {
-                    centre,
+                } => Seg2::Arc {
+                    center: v(centre),
                     radius,
-                    from,
-                    to,
-                    clockwise: true,
-                    ..
-                } => arc(centre, radius, neg(z), -from, -to),
-                Piece::Circle { centre, radius } => {
-                    arc(centre, radius, z, 0.0, 2.0 * core::f64::consts::PI)
-                }
+                    start: from,
+                    sweep: to - from,
+                },
+                Piece::Circle { centre, radius } => Seg2::Arc {
+                    center: v(centre),
+                    radius,
+                    start: 0.0,
+                    sweep: 2.0 * core::f64::consts::PI,
+                },
             })
             .collect(),
     )
+}
+
+/// `frame`'s `x, y` plane as the pin's record.
+fn plane(frame: &Frame) -> Plane {
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    Plane {
+        origin: v(frame.origin().to_array()),
+        x: v(frame.x().as_vec().to_array()),
+        y: v(frame.y().as_vec().to_array()),
+    }
 }
 
 /// `l` built on the pin in world coordinates.
 ///
 /// # Errors
 ///
-/// [`ops::Error::Argument`] for a degenerate frame or a profile that makes no region; the
-/// pin's loft's error.
+/// [`ops::Error::Argument`] for a degenerate frame, a profile that makes no region or sections
+/// the pin does not match; the pin's loft's error.
 pub fn make(l: &Loft) -> ops::Result<Body> {
-    let mut sections = Vec::with_capacity(2);
+    let mut given = Vec::with_capacity(2);
     for (at, profile) in l.at.iter().zip(&l.profiles) {
         let f = scx_lab::run::frame(at).ok_or(ops::Error::Argument)?;
-        sections.push(curves(profile, &f).ok_or(ops::Error::Argument)?);
+        given.push(LoftSection {
+            plane: plane(&f),
+            segs: segments(profile).ok_or(ops::Error::Argument)?,
+        });
     }
+    let matched = ops::sweep::match_loft_sections(&given, MAX_SEGS)?.ok_or(ops::Error::Argument)?;
+    let sections = given
+        .iter()
+        .zip(&matched)
+        .map(|(g, m)| {
+            m.segs
+                .iter()
+                .map(|s| Curve::from_seg2(s, &g.plane))
+                .collect::<Option<Vec<Curve>>>()
+                .ok_or(ops::Error::Argument)
+        })
+        .collect::<ops::Result<Vec<_>>>()?;
     if l.is_free() {
         return ops::sweep::loft(&sections, 1, true);
     }
