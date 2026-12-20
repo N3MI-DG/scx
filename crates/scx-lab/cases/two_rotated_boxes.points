@@ -263,7 +263,7 @@ point chamfer_convex_nurbs
   expect match
 
 point round_both
-  note All 64 edges rounded 1: both refuse (scx trace_undecided, the pin NotSolidBecause); expected to build.
+  note All 64 edges rounded 1: both refuse (scx blend_setback_fill, the pin NotSolidBecause); expected to build.
   row PF5994
   mode sample
   param blend round
@@ -273,10 +273,10 @@ point round_both
   param s 1.0
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":3,"outcome":"trace_undecided","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_setback_fill","node":3,"outcome":"blend_setback_fill","rank":0,"volume":null}
 
 point round_both_nurbs
-  note NURBS twin of round_both: All 64 edges rounded 1: both refuse (scx trace_undecided, the pin NotSolidBecause); expected to build.
+  note NURBS twin of round_both: All 64 edges rounded 1: both refuse (scx blend_setback_fill, the pin NotSolidBecause); expected to build.
   mode sample
   param blend round
   param edges both

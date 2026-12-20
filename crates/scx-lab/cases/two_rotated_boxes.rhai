@@ -32,7 +32,7 @@
 // crossings at the edges' middles; neither class's share is derived, a local section check per
 // class is owed on PF6111); NURBS on it refuses
 // blend_via_setback; its chamfer refuses blend_corner; the pin refuses both
-// (CornerUnsupported). Both, at off 0, s 1: scx refuses the round (trace_undecided, NURBS on
+// (CornerUnsupported). Both, at off 0, s 1: scx refuses the round (blend_setback_fill, NURBS on
 // blend_via_setback) and the chamfer (blend_corner); the pin refuses them (NotSolidBecause,
 // BlendFailed).
 // Known: PF5992 (a near-miss crossing, off -2.96e-5: the blend built but the check refuses
