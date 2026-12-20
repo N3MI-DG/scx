@@ -69,3 +69,27 @@ additional query budget splitting those cells along successive axes, up to
 48 bisections along each path. It removes an uncertainty only when the
 subcells prove the same strict sign everywhere. Unknown, exhausted and
 non-splittable cases remain visible. This step preserves preview triangles.
+
+## Triangle contacts and orientation
+
+`Mesh::self_contact(pair_budget)` uses a deterministic sweep along X.
+The budget counts pairs whose closed X intervals overlap. It can be
+quadratic for dense data. The sweep needs linear extra storage and sorts
+the faces before the budget applies. Exact SCX orientation predicates
+test the remaining candidate pairs, including collinear and coplanar
+contacts. A common indexed vertex or edge is allowed. Extra contact,
+even between adjacent triangles, returns a pair of zero-based face
+indices. Treat an exhausted budget, unresolved cells, degenerate triangles
+or any query error as insufficient evidence.
+
+`Mesh::shell_orientations(pair_budget)` additionally requires closed links
+and computes each connected component's winding from the exact sign of
+its signed volume. An inward shell might bound a cavity. Neither this
+sign nor a clean contact audit proves shell nesting, correspondence to
+field signs or uniqueness of roots on cell edges. Keep solid conversion
+disabled without independent evidence for those claims.
+
+For an exported SCX preview with plain positive OBJ triangle indices run
+`cargo run --release -p scx-field-mesh --example audit_obj -- preview.obj`.
+This reads geometry only. OBJ comments do not reconstruct unresolved
+cells or any other source field evidence.

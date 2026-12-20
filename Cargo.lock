@@ -478,6 +478,7 @@ name = "scx-field-mesh"
 version = "0.1.0"
 dependencies = [
  "scx-field",
+ "scx-num",
 ]
 
 [[package]]

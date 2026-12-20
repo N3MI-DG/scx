@@ -12,6 +12,7 @@
 
 mod audit;
 mod bounded;
+pub mod embedding;
 pub use bounded::{BoundedMesh, mesh_with_bounds};
 
 use scx_field::{Aabb, Error, Field, Vec3};
