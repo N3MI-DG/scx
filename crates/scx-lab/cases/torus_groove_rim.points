@@ -13,7 +13,7 @@ point unblended
   expect match
 
 point rims_chamfer
-  note The design: both rims chamfered 1. The pin builds; scx refuses (blend_corner_solve).
+  note The design: both rims chamfered 1. scx once refused (blend_corner_solve); by r18 it builds 37 faces like the pin, Full check clean (warned: sampled sites owed), but 0.83 mm3 (1.5e-4) below the pin's volume. Which volume is right is not checked yet: unverified under PF5934.
   row PF5934
   mode sample
   param blend chamfer
@@ -23,7 +23,7 @@ point rims_chamfer
   param s 1.0
   pin {"area":2040.8001443019364,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5570.447046077724}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  scx {"area":2040.4452819090377,"edges":103,"faces":37,"outcome":"warned","rank":3,"vertices":68,"volume":5569.615788716592}
 
 point rims_round
   note Both rims rounded 1: both build 37 faces, 8e-6 mm3 apart.

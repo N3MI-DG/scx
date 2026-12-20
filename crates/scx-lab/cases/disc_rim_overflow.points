@@ -28,8 +28,7 @@ point roll_past
   param overflow roll_past
   param r 22.0
   pin {"area":18669.657294253157,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":126185.50208300518}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect match
 
 point keep_edges
   note The same round keeping the bottom rim (keep_edges): scx builds 126673.16 mm3; the pin builds the same body as under roll_past (it does not take the option here).

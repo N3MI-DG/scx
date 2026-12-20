@@ -55,5 +55,4 @@ point tangent_walls_round
   param rb 1.0
   param size 0.1
   pin {"area":57.871634535977876,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":7,"volume":25.613043910894}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect match
