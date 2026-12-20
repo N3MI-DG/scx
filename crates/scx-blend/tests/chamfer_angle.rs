@@ -821,3 +821,80 @@ fn a_cube_holed_along_each_axis_takes_a_round_of_every_edge() {
     let removed = before - vol(&out);
     assert!((removed - 19.73339).abs() < 0.02, "{removed}");
 }
+
+// ---------------------------------------------------------------- the pin's #33383 tests
+
+/// The pin's #33383 `a_hemisphere_s_rim_chamfered_to_its_centre_is_a_cone_to_its_apex`: the
+/// hemisphere of radius 5 (the base disc on z = 0) has its rim chamfered 5 back along the base,
+/// its radius, so the chamfer runs to the base's centre: the cone from the foot on the ball to
+/// its apex at the centre, the base taken whole. The foot is a turn `t` up the meridian from
+/// the rim: the distance along the ball over 5 (ruling D59: an arc, where the pin measures the
+/// chord), or the asked angle to the base where the chamfer is set by one. The body is the
+/// sector of the ball above the cone, `2 pi R^3 / 3 (1 - sin t)`: two faces, the sphere and
+/// the cone.
+#[test]
+#[ignore = "PF5957: scx refuses StandsStill for the rim chamfered to its centre; the pin builds the cone to its apex (#33383)"]
+fn a_hemisphere_s_rim_chamfered_to_its_centre_is_a_cone_to_its_apex() {
+    let body = hemisphere();
+    let rim = circle(&body, 5.0, 0.0);
+    let base = face_of(&body, rim[0], |s| matches!(s, Surface::Plane(_)));
+    let cap = face_of(&body, rim[0], |s| matches!(s, Surface::Sphere(_)));
+    let ask = |c: Chamfer| {
+        [BlendAsk {
+            edges: rim.clone(),
+            size: Size::Chamfer(c),
+            section: Section::Chord,
+        }]
+    };
+    let cases = [
+        ("equal 5", ask(Chamfer::Equal(mm(5.0))), 1.0),
+        (
+            "5 along the base, 3 down the ball",
+            ask(Chamfer::Distances {
+                first: mm(5.0),
+                second: mm(3.0),
+                along: base,
+            }),
+            0.6,
+        ),
+        (
+            "3 down the ball, 5 along the base",
+            ask(Chamfer::Distances {
+                first: mm(3.0),
+                second: mm(5.0),
+                along: cap,
+            }),
+            0.6,
+        ),
+        (
+            "5 along the base at 30 degrees",
+            ask(Chamfer::DistanceAngle {
+                distance: mm(5.0),
+                angle: 30f64.to_radians(),
+                along: base,
+            }),
+            PI / 6.0,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (what, asks, t) in cases {
+        let got = match run(&body, &asks) {
+            Ok(b) => b,
+            Err(e) => {
+                failures.push(format!("{what}: {e}"));
+                continue;
+            }
+        };
+        let want = 2.0 / 3.0 * PI * 125.0 * (1.0 - fmath::sin_cos(t).0);
+        let v = vol(&got);
+        let kinds: Vec<_> = got.faces().map(|f| f.surface().clone()).collect();
+        let cone = kinds.iter().any(|s| matches!(s, Surface::Cone(_)));
+        let ball = kinds.iter().any(|s| matches!(s, Surface::Sphere(_)));
+        if (v - want).abs() > 1e-9 * want || kinds.len() != 2 || !cone || !ball {
+            failures.push(format!("{what}: volume {v}, not {want}; faces {kinds:?}"));
+            continue;
+        }
+        let _ = built(&body, &asks);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -165,6 +165,20 @@ fn a_shaft_v_groove_deleted_gives_the_shaft() {
     healed(&b, &g, PI * 25.0 * 20.0);
 }
 
+/// #35127: the same V groove cut by a boolean, a turned triangle taken from a plain shaft. The
+/// pin's rims came out of its boolean as fitted splines and its ring closure refused them; scx's
+/// boolean meets the coaxial cylinder and cones on exact circles. The groove's two cones deleted
+/// close with the shaft's cylinder run on across them.
+#[test]
+fn a_shaft_v_groove_cut_by_a_boolean_deleted_gives_the_shaft() {
+    let shaft = turned(polygon(&[[0.0, 0.0], [5.0, 0.0], [5.0, 20.0], [0.0, 20.0]]));
+    let cutter = turned(polygon(&[[3.0, 10.0], [7.0, 6.0], [7.0, 14.0]]));
+    let b = minus(&shaft, &cutter);
+    let g = faces_in(&b, [-5.0, -5.0, 8.0], [5.0, 5.0, 12.0]);
+    assert_eq!(g.len(), 2);
+    healed(&b, &g, PI * 25.0 * 20.0);
+}
+
 #[test]
 fn a_shaft_round_groove_deleted_gives_the_shaft() {
     let b = turned(vec![
