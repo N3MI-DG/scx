@@ -1,3 +1,4 @@
+// Written for solidcorex.
 //! Binary v1. All integers and IEEE-754 floats are little-endian. The header
 //! consists of SCXF, version byte, u32 count, u32 root. Each node begins with
 //! a tag followed by the fields in declaration order. No payload executes.
@@ -127,5 +128,28 @@ impl Reader<'_> {
     }
     fn vec(&mut self) -> Result<Vec3, Error> {
         Ok([self.number()?, self.number()?, self.number()?])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_external_reference() -> Result<(), Error> {
+        // A fixed wire vector catches symmetric encoder/decoder regressions.
+        // Keep full-width IDs, including values beyond JS Number precision.
+        let wire =
+            b"SCXF\x01\x01\0\0\0\0\0\0\0\x07\x01\0\0\0\0\0\0\x80\xff\xff\xff\xff\xff\xff\xff\xff";
+        let graph = Graph::from_bytes(wire)?;
+        assert_eq!(
+            graph.nodes,
+            [Node::External {
+                id: (1u64 << 63) + 1,
+                revision: u64::MAX
+            }]
+        );
+        assert_eq!(graph.to_bytes()?, wire);
+        Ok(())
     }
 }

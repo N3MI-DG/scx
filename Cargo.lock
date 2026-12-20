@@ -454,6 +454,9 @@ dependencies = [
 [[package]]
 name = "scx-field"
 version = "0.1.0"
+dependencies = [
+ "scx-num",
+]
 
 [[package]]
 name = "scx-field-eval"
