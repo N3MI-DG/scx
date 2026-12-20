@@ -1003,6 +1003,7 @@ impl PinRunner {
             case,
             mode,
             point: point.clone(),
+            source: None,
         };
         match worker.send(crate::wire::pin_text(&ask), &self.wake) {
             Ok(()) => *busy = Some(seq),
