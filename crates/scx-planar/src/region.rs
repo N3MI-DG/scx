@@ -602,6 +602,21 @@ impl Region {
         }
         let ip = IP::exact(p);
         let res = Iv::exact(r);
+        // perf: a lone whole circle reads its seam distance and radial band once. The answer is
+        // the loop's below: `point_apart` of a whole circle is the seam test and `radial_far`,
+        // and `winding` of a circle is the sign of `radius^2 - |p - centre|^2`.
+        if let [s @ Segment::Circle { centre, radius, .. }] = self.outer.segments.as_slice()
+            && self.holes.is_empty()
+        {
+            return match crate::contact::circle_position(ip, s.start(), *centre, *radius, res) {
+                None => Ok(Place::Boundary),
+                Some(Verdict::Yes) => Ok(Place::Inside),
+                Some(Verdict::No) => Ok(Place::Outside),
+                Some(Verdict::Undecided) => Err(PlanarError::Undecided {
+                    in_loop: LoopId::Outer,
+                }),
+            };
+        }
         let all = core::iter::once(&self.outer).chain(&self.holes);
         for l in all {
             for s in &l.segments {
