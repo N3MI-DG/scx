@@ -31,8 +31,7 @@ point roll_past
   expect match
 
 point keep_edges
-  note The same round keeping the bottom rim (keep_edges): scx builds 126673.16 mm3; the pin builds the same body as under roll_past (it does not take the option here).
-  row PF5931
+  note keep_edges, r 22: the ball tangent to the top and through the bottom rim (centre rho 50 - sqrt 480, z -2) turned whole, less the bite: 126673.163685949 (the disc by slices, the bite by its lens at each, Gauss in the arc's angle, converged to 5e-8; docs/12 open-arc-round-past-its-wall-status-1001). The pin builds its roll_past body, 126185.502083, here.
   mode sample
   param R 50.0
   param at -8.34
@@ -43,8 +42,7 @@ point keep_edges
   param overflow keep_edges
   param r 22.0
   pin {"area":18669.657294253157,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":126185.50208300518}
-  expect known
-  scx {"area":18732.125727302588,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":126673.16368594933}
+  expect truth 126673.163685949 tol 0.000001 bug open-arc-round-past-its-wall-status-1001
 
 point plain_disc
   note No bite (b 0), roll_past: the closed form of tests/ext.rs, 127674.838506 mm3.
