@@ -105,3 +105,21 @@ n = Ints("n")[0]
 groups = n / 64 + If(n % 64 == 0, 0, 1)
 prove("dispatch coverage and tail", [0 <= n, n <= 65536],
       And(groups <= 1024, n <= 64 * groups, 64 * groups < n + 64), "QF_LIA")
+
+# Host preflight for nonempty requests. A saturated u64 limit is the
+# unlimited sentinel. A previously overdrawn budget refuses the first item.
+used, limit, requested, cost = Ints("used limit requested cost")
+maximum = 2**64 - 1
+host = [0 <= used, used <= maximum, 0 <= limit, limit <= maximum,
+        1 <= requested, requested <= maximum, 1 <= cost, cost < 2**32]
+remaining = If(used <= limit, limit - used, 0)
+attempts = If(requested <= remaining / cost, requested, remaining / cost + 1)
+# min(requested, saturating_add(q,1)) is identical since requested <= MAX.
+total = used + attempts * cost
+recorded = If(total <= maximum, total, maximum)
+prove("host admission and u64 saturation", host,
+      (recorded <= limit) == Or(limit == maximum, used + requested * cost <= limit),
+      "QF_NIA")
+prove("first refused point in logical order", host + [recorded > limit],
+      And(attempts >= 1, attempts <= requested,
+          Or(attempts == 1, used + (attempts-1)*cost <= limit)), "QF_NIA")
