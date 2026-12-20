@@ -691,7 +691,8 @@ mod tests {
         assert_eq!(pin_body_of(&m), Some((12, line)));
         assert_eq!(compared_of(&m), None);
         assert_eq!(failed_of(&m), None);
-        let (took, rest) = untimed(&timed_text(0.25, &m));
+        let timed = timed_text(0.25, &m);
+        let (took, rest) = untimed(&timed);
         assert_eq!(took, Some(0.25));
         assert_eq!(pin_body_of(rest), Some((12, line)));
         let compared = compared_text(12, "{}", "{}");

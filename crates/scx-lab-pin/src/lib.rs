@@ -709,7 +709,7 @@ impl SideBySide {
                 (self.pin.outcome.rank > 0)
                     .then(|| self.pin.validity.as_ref().is_some_and(|v| v.failures == 0)),
             );
-        let mut j = Json::obj()
+        let j = Json::obj()
             .with("case", self.scx.case.name.as_str())
             .with("params", point_json(&self.scx.case.point))
             .with("mode", mode)

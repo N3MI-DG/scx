@@ -1340,9 +1340,7 @@ fn run_child(
         if let Some(o) = output {
             let _ = o.join();
         }
-        errors
-            .map(|e| e.join().unwrap_or_default())
-            .unwrap_or_default()
+        errors.map_or_else(String::new, |e| e.join().unwrap_or_default())
     };
     // a program's comparison, read as it came; a server's answer, its text whole
     let mut read = Lines {
