@@ -18,10 +18,11 @@ pub fn check(source: BrepSolid, preview: &dyn Field, radius: f64, gap: f64) -> R
         assert!((d - (z.abs() - 0.5)).abs() < 1e-7);
     }
     let stock = Solid::from_graph(mount::drilled_stock(None)?)?;
-    let direct = stock.difference(motor.offset(gap)?)?;
+    let direct = stock.difference(motor.offset_in(&refs, gap)?)?;
     std::fs::write("target/native-saddle.field", direct.graph().to_bytes()?).unwrap();
     let reopened = Solid::reopen(&std::fs::read("target/native-saddle.field").unwrap())?;
     assert_eq!(direct, reopened);
+    assert_eq!(reopened.clearance_lower_bound(&refs, CASE, 1)?, Some(gap));
     assert!(matches!(
         reopened.bind(&mount::holes()?),
         Err(Error::Missing)
@@ -65,7 +66,7 @@ pub fn check(source: BrepSolid, preview: &dyn Field, radius: f64, gap: f64) -> R
         Err(Error::Missing)
     );
     let stock = Solid::from_graph(mount::drilled_stock(None)?)?;
-    let updated = stock.difference(new_motor.offset(gap + 0.1)?)?;
+    let updated = stock.difference(new_motor.offset_in(&refs, gap + 0.1)?)?;
     assert!((updated.bind(&refs)?.sample([0., Y, -r])? - 0.1).abs() < 1e-7);
     Ok(())
 }

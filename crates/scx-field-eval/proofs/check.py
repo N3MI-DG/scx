@@ -75,3 +75,16 @@ height = 3*chord*(1-u*u)/50
 prove("wing chord", section, enclosed(chord,20,100))
 prove("wing section", section+[Abs(z)<=height],
       And(enclosed(x,65*t,65*t+chord),Abs(z)<=6))
+prove("separated pair", box + [Or(a>0,c>0)], Not(And(x<=0,y<=0)))
+prove("overlap witness", box + [b<0,d<0], And(x<0,y<0))
+m = Reals("m")[0]
+prove("subdivision covers parent", box+[a<m,m<b],
+      Or(enclosed(x,a,m),enclosed(x,m,b)))
+prove("partition volume", [a<=m,m<=b,c>=0,d>=0],
+      (m-a)*c*d+(b-m)*c*d==(b-a)*c*d)
+distance, gap, stock = Reals("distance gap stock")
+prove("raw distance cut", [upper(stock, gap-distance)<=0], distance>=gap)
+implied = [Or(x>0,distance>=a), Or(y>0,distance>=b)]
+prove("clearance union", implied+[lower(x,y)<=0], distance>=lower(a,b))
+prove("clearance intersection", implied+[upper(x,y)<=0], distance>=upper(a,b))
+prove("clearance retained after cut", implied+[upper(x,-y)<=0], distance>=a)

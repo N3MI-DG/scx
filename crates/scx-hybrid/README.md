@@ -24,7 +24,7 @@ Use `Solid::from_graph` for a formula or primitive and
 
 ```rust
 let motor = registry.insert_brep(26, 1, imported)?;
-let saddle = Solid::from_graph(stock)?.difference(motor.offset(0.25)?)?;
+let saddle = Solid::from_graph(stock)?.difference(motor.offset_in(&registry, 0.25)?)?;
 let bytes = saddle.graph().to_bytes()?;
 let restored = Solid::reopen(&bytes)?;
 let field = restored.bind(&registry)?;
@@ -62,3 +62,15 @@ cargo run -p scx-hybrid --example preview_obj -- /tmp/wing.scxf /tmp/wing.obj -5
 ```
 
 The OBJ contains derived triangles only. The graph remains authoritative.
+
+## Clearance in the mathematical definition
+
+With a raw distance source, `offset_in` checks the binding before
+subtracting a scalar level. `clearance_lower_bound` can recognize an
+untransformed cut and propagate the guarantee through later Boolean
+operations. For the direct motor saddle, a nonpositive result requires
+both inclusion in the stock and distance to the registered motor at
+least equal to the requested gap. The demo checks that this implication
+survives reopening. See [the proof assumptions](../scx-field-eval/proofs/README.md).
+An empty part can also satisfy it. Establish material, frame, correct
+registration, import accuracy and geometric tolerances separately.
