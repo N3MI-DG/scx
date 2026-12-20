@@ -114,6 +114,25 @@ pub fn cases_of(body: &str) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+/// The test points files (PF5896) a server's case list carries: each case's optional
+/// `points` text (at most 256 KiB), by the case's name. A case with none, or a list with no
+/// such field (an older server), gives none: the viewer then has no points for it.
+#[must_use]
+pub fn points_of(body: &str) -> crate::PointsText {
+    let Ok(j) = Json::parse(body.trim()) else {
+        return crate::PointsText::new();
+    };
+    j.get("cases")
+        .map_or_default(Json::items)
+        .iter()
+        .filter_map(|c| {
+            let name = c.get("name").and_then(Json::text)?;
+            let text = c.get("points").and_then(Json::text)?;
+            (case_name_ok(name) && text.len() <= 256 << 10).then(|| (name.to_string(), text.into()))
+        })
+        .collect()
+}
+
 /// A server's root from the text naming it: its first line, trimmed, `https://` (or
 /// `http://` too where `plain_http`: an override for a local server, never the default) and
 /// plain URL characters only (it goes to curl as one argument; never a shell).
@@ -254,19 +273,23 @@ mod native {
     }
 
     /// Connects to the server at `root`: checks the API version it speaks and takes the cases
-    /// it holds ([`super::cases_of`]: all of them or none).
+    /// it holds ([`super::cases_of`]: all of them or none), with their test points where it has them.
     ///
     /// # Errors
     ///
     /// Where the server does not answer, speaks another API version or sends no case list
     /// this viewer takes.
-    pub fn connect(root: &str) -> Result<Vec<crate::Offered>, String> {
+    pub fn connect(root: &str) -> Result<(Vec<crate::Offered>, crate::PointsText), String> {
         super::version_of(&get(root, "version")?)?;
-        let cases = super::cases_of(&get(root, "cases")?)?;
-        Ok(cases
-            .into_iter()
-            .map(|(n, s)| (n.into(), s.into()))
-            .collect())
+        let body = get(root, "cases")?;
+        let cases = super::cases_of(&body)?;
+        Ok((
+            cases
+                .into_iter()
+                .map(|(n, s)| (n.into(), s.into()))
+                .collect(),
+            super::points_of(&body),
+        ))
     }
 }
 
@@ -300,6 +323,28 @@ mod tests {
             .with("api", api)
             .with("cases", Json::Arr(cases))
             .line()
+    }
+
+    #[test]
+    fn a_servers_test_points_come_with_its_cases_where_it_has_them() {
+        let list = |points: Option<&str>| {
+            let mut a = Json::obj().with("name", "a").with("script", "x");
+            if let Some(p) = points {
+                a = a.with("points", p);
+            }
+            let b = Json::obj().with("name", "b").with("script", "y");
+            Json::obj()
+                .with("api", 1_i64)
+                .with("cases", Json::Arr(vec![a, b]))
+                .line()
+        };
+        let got = points_of(&list(Some("points 1\n")));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got.get("a").map(|t| &**t), Some("points 1\n"));
+        // an older server (no field), a field too big and a case with a bad name give none
+        assert!(points_of(&list(None)).is_empty());
+        assert!(points_of(&list(Some(&"x".repeat((256 << 10) + 1)))).is_empty());
+        assert!(points_of("<html>").is_empty());
     }
 
     #[test]

@@ -9,6 +9,9 @@
 //!   shown shape, judges the expectations and ranks the outcome.
 //! - [`pin`] records an approved body (scx-record's text record) and compares a rebuild
 //!   with it, edge by edge, within the two bodies' resolutions.
+//! - [`points`] reads a case's committed test points (`cases/NAME.points`: whole points of its
+//!   parameter space, each with the pin's recorded answer and what scx is expected to do) and
+//!   judges scx at each (PF5896).
 //! - [`sweep`] runs a declared grid, records pins and rebuilds them.
 //! - [`json`] writes the results: keys sorted, floats shortest, no clock.
 //!
@@ -21,6 +24,7 @@ pub mod edges;
 pub mod gap;
 pub mod json;
 pub mod pin;
+pub mod points;
 pub mod run;
 pub mod script;
 pub mod sweep;

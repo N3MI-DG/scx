@@ -58,6 +58,7 @@
 //! bodies      only when asked: {scx, pin}, each scx-record's text record (the ids the diff names)
 //! ```
 
+pub mod points;
 pub mod side;
 
 use scx_brep::Brep;
