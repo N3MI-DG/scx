@@ -566,6 +566,15 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 | `bench-compile` | on main only, on one 32 vCPU Blacksmith runner: with the pin checked out, clippy `-D warnings` on every target of `scx-bench` and `scx-pin-record` (their own workspaces, by `--manifest-path`) and the bench crate's lib tests (section 8.1), then that the copied test inputs still match the pin |
 
 
+**Case-lab test points.** Each published case's `cases/NAME.points` (format in
+`crates/scx-lab/src/points.rs`) names whole points of its parameter space with the pin's recorded
+answer and what scx must do there: `match` the pin, be `ahead` of it (the pin refuses or is
+invalid), build a derived `truth` the pin misses (`expect truth V tol T bug SLUG`: the volume from
+a derivation written in the point's note, the pin's miss in docs/12; the pin's distance is
+reported, never failed, and its reaching V is reported so the entry can be retired; PF6093), or a
+`known` failure owned by a row. CI's lab job checks them all; `scx-lab points adopt` records a
+fixed known failure as `match` or `ahead` and never rewrites a truth's V or T.
+
 **Lanes.** The case lab (`crates/scx-lab`) and its viewer (`crates/scx-lab-view`) are workspaces of
 their own that the kernel never depends on, so a change only to them does not run the kernel's
 jobs. `gate`'s lane step lists the paths the change touches against the main it was made on (a

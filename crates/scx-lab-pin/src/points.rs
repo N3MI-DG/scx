@@ -4,7 +4,9 @@
 //! made from what both kernels do.
 //!
 //! `scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA` rebuilds each point on the
-//! pinned solidcore and rewrites its pin answer and the file's pin commit (after a repin);
+//! pinned solidcore and rewrites its pin answer and the file's pin commit (after a repin),
+//! saying for each `truth` point (PF6093) how far the pin's new answer is from the truth, and
+//! when it reaches it, that its docs/12 entry can be retired;
 //! `scx-lab-pin points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx]
 //! [--signature S] [--mode M] --pin SHA` appends a point at the values (the rest at their
 //! defaults), its expectation what scx does against the pin's answer;
@@ -86,6 +88,7 @@ pub fn refresh(
                 "changed"
             }
         ));
+        lines.extend(truth_line(p, &answer));
         p.pin = answer.clone();
         runs.insert(p.name.clone(), (answer, reach, body));
     }
@@ -110,6 +113,26 @@ pub fn refresh(
         }
     }
     Ok((out, lines, stands))
+}
+
+/// A truth point's line at refresh (PF6093): the pin's new answer against the truth, and the
+/// time to retire its docs/12 entry once it reaches it (reported, never failed). `None` for a
+/// point of another expectation.
+#[must_use]
+pub fn truth_line(p: &TestPoint, pin: &Answer) -> Option<String> {
+    let Expect::Truth(t) = &p.expect else {
+        return None;
+    };
+    Some(format!(
+        "{} the pin {}{}",
+        p.name,
+        t.standing(pin),
+        if t.reaches(pin) {
+            format!(": it reaches the truth now; retire docs/12 {}", t.bug)
+        } else {
+            format!(" (docs/12 {} stands)", t.bug)
+        }
+    ))
 }
 
 /// A new point at `values`, built on both kernels.
@@ -303,10 +326,22 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
         )
     };
     let row = owner("expect");
-    let expect = match &t.agreement {
-        Agreement::Match => Expect::Match,
-        Agreement::Ahead => Expect::Ahead,
-        Agreement::Differ(w) => {
+    let expect = match (&base.expect, &t.agreement) {
+        // the twin is the same solid: the same derived truth, where scx builds it there too
+        (Expect::Truth(truth), _) if truth.reaches(&t.scx[1]) => base.expect.clone(),
+        // scx off the truth at the twin is its failure, whatever the pin does there
+        (Expect::Truth(truth), _) => {
+            if row.is_none() {
+                return Err(no_owner(
+                    "expect",
+                    &format!("scx {} at the twin", truth.standing(&t.scx[1])),
+                ));
+            }
+            Expect::Known(t.scx[1].clone())
+        }
+        (_, Agreement::Match) => Expect::Match,
+        (_, Agreement::Ahead) => Expect::Ahead,
+        (_, Agreement::Differ(w)) => {
             if row.is_none() {
                 return Err(no_owner("expect", w));
             }
@@ -409,4 +444,103 @@ pub fn twins(
         runs.push(t);
     }
     Ok((out, runs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Owners, TwinRun, truth_line, twin_point};
+    use scx_lab::Point;
+    use scx_lab::case::Value;
+    use scx_lab::points::{Agreement, Answer, Expect, TestPoint, Truth};
+    use scx_lab::run::Mode;
+
+    fn clean(volume: f64) -> Answer {
+        Answer {
+            rank: 4,
+            outcome: "clean".to_string(),
+            not_made: None,
+            volume: Some(volume),
+            area: Some(100.0),
+            counts: Some([6, 12, 8]),
+        }
+    }
+
+    fn truth_point() -> TestPoint {
+        let values: Point = [
+            ("d".to_string(), Value::Num(4.0)),
+            ("nurbs".to_string(), Value::Text("off".to_string())),
+        ]
+        .into();
+        TestPoint {
+            name: "rim".to_string(),
+            note: "a note".to_string(),
+            row: None,
+            signature: None,
+            mode: Mode::Sample,
+            values,
+            pin: clean(22859.578987),
+            expect: Expect::Truth(Truth {
+                volume: 22845.320087,
+                tol: 2e-4,
+                bug: "chamfer-held-at-feet-short-on-a-round".to_string(),
+            }),
+            twin_known: Vec::new(),
+            equivalence: None,
+        }
+    }
+
+    fn twin(scx_on: f64) -> TwinRun {
+        TwinRun {
+            name: "rim_nurbs".to_string(),
+            base: "rim".to_string(),
+            scx: [clean(22845.32018), clean(scx_on)],
+            pin: [clean(22859.578987), clean(22859.578987)],
+            scx_gate: Vec::new(),
+            pin_gate: Vec::new(),
+            agreement: Agreement::Differ("volume".to_string()),
+        }
+    }
+
+    #[test]
+    fn a_refresh_reports_the_pins_distance_from_a_truth_and_when_it_reaches_it() {
+        let p = truth_point();
+        let off = truth_line(&p, &clean(22859.578987)).unwrap_or_default();
+        assert!(off.contains("rim the pin off by +14.258"), "{off}");
+        assert!(
+            off.contains("chamfer-held-at-feet-short-on-a-round stands"),
+            "{off}"
+        );
+        let at = truth_line(&p, &clean(22845.32)).unwrap_or_default();
+        assert!(
+            at.contains("reaches the truth now; retire docs/12 chamfer-held"),
+            "{at}"
+        );
+        let other = TestPoint {
+            expect: Expect::Match,
+            ..truth_point()
+        };
+        assert_eq!(truth_line(&other, &clean(1.0)), None);
+    }
+
+    #[test]
+    fn a_truth_points_twin_keeps_the_truth_only_where_scx_builds_it_there() {
+        let base = truth_point();
+        let owners = Owners::new();
+        // scx at the truth at the twin too: the same truth, whatever the pin does
+        let t = twin_point(&base, &twin(22845.32005), &owners);
+        assert_eq!(t.map(|p| p.expect), Ok(base.expect.clone()));
+        // scx off it at the twin: a failure that needs its row
+        let r = twin_point(&base, &twin(22850.0), &owners);
+        assert!(r.is_err_and(|e| e.contains("give its owner")));
+        let mut owners = Owners::new();
+        owners.insert(
+            ("rim_nurbs".to_string(), "expect".to_string()),
+            "PF6093".to_string(),
+        );
+        let k = twin_point(&base, &twin(22850.0), &owners);
+        assert_eq!(
+            k.map(|p| (p.expect, p.row)),
+            Ok((Expect::Known(clean(22850.0)), Some("PF6093".to_string())))
+        );
+    }
 }

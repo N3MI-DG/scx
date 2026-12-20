@@ -136,7 +136,7 @@ pub struct PointSnap {
     pub values: BTreeMap<String, String>,
     /// The row it stands for.
     pub row: Option<String>,
-    /// What is expected of scx: "match", "ahead" or "known".
+    /// What is expected of scx: "match", "ahead", "known" or "truth" (PF6093).
     pub expect: String,
     /// scx's result, where it was run.
     pub scx: Option<Outcome>,
@@ -882,6 +882,9 @@ fn case_diff(b: &CaseSnap, c: &CaseSnap, results: bool, what: &mut Vec<String>) 
                     let why = match (q.expect.as_str(), p.expect.as_str()) {
                         ("known", "match") => " (fixed: scx now matches the pin)",
                         ("known", "ahead") => " (fixed: scx now builds where the pin does not)",
+                        ("known", "truth") => {
+                            " (fixed: scx now builds the derived truth the pin misses)"
+                        }
                         (_, "known") => " (a known failure)",
                         _ => "",
                     };
@@ -1268,6 +1271,7 @@ fn expect_words(e: &str) -> &str {
         "match" => "match the pin",
         "ahead" => "build where the pin does not",
         "known" => "fail (a known failure)",
+        "truth" => "build the derived truth (the pin misses it, docs/12)",
         e => e,
     }
 }
