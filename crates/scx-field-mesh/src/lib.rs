@@ -10,6 +10,8 @@
 #![forbid(unsafe_code)]
 
 mod audit;
+mod bounded;
+pub use bounded::{BoundedMesh, mesh_with_bounds};
 
 use scx_field::{Aabb, Error, Field, Vec3};
 use std::collections::BTreeMap;
@@ -62,6 +64,7 @@ struct Builder<'a> {
     field: &'a dyn Field,
     settings: Settings,
     result: Mesh,
+    reverse: Option<f64>,
     rings: BTreeMap<(Grid, usize), Ring>,
 }
 
@@ -95,6 +98,15 @@ fn corner(i: usize, b: Aabb) -> Vec3 {
 
 /// Pass bounds with positive clearance around the whole surface.
 pub fn mesh(field: &dyn Field, bounds: Aabb, settings: Settings) -> Result<Mesh, MeshError> {
+    Ok(extract(field, bounds, settings, false)?.0)
+}
+
+fn extract(
+    field: &dyn Field,
+    bounds: Aabb,
+    settings: Settings,
+    measure: bool,
+) -> Result<(Mesh, Option<f64>), MeshError> {
     let span = sub(bounds.max, bounds.min);
     if !(settings.tolerance.is_finite()
         && settings.tolerance > 0.0
@@ -116,6 +128,7 @@ pub fn mesh(field: &dyn Field, bounds: Aabb, settings: Settings) -> Result<Mesh,
         field,
         settings,
         result: Mesh::default(),
+        reverse: measure.then_some(0.),
         rings: BTreeMap::new(),
     };
     builder.visit(bounds, [0; 3], depth)?;
@@ -129,7 +142,7 @@ pub fn mesh(field: &dyn Field, bounds: Aabb, settings: Settings) -> Result<Mesh,
             [[a, c, b], [a, d, c]]
         });
     }
-    Ok(builder.result)
+    Ok((builder.result, builder.reverse))
 }
 
 impl Builder<'_> {
@@ -244,7 +257,19 @@ impl Builder<'_> {
                 hits.push(ring.hit);
             }
         }
-        self.result.vertices.push(fit(self.field, b, &hits)?);
+        let point = fit(self.field, b, &hits)?;
+        if let Some(reverse) = &mut self.reverse {
+            if !point
+                .into_iter()
+                .zip(b.min)
+                .zip(b.max)
+                .all(|((x, lo), hi)| lo <= x && x <= hi)
+            {
+                return Err(MeshError::Precision);
+            }
+            *reverse = reverse.max(bounded::diagonal(b)?);
+        }
+        self.result.vertices.push(point);
         Ok(())
     }
 }

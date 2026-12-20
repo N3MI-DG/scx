@@ -278,3 +278,53 @@ fn refining_a_shell_recovers_both_sheets() -> Result<(), MeshError> {
     ));
     Ok(())
 }
+
+#[test]
+fn two_way_sphere_coverage() -> Result<(), MeshError> {
+    let f = Sphere {
+        center: [0.; 3],
+        radius: 1.,
+    };
+    let m = mesh_with_bounds(&f, SPACE, DEFAULT)?;
+    assert_eq!(m.domain(), SPACE);
+    assert!(m.mesh().is_closed_preview());
+    assert!(m.mesh_to_surface_bound() < DEFAULT.tolerance);
+    let diagonal = 3.0_f64.sqrt() * 3. / 16.;
+    assert!(m.surface_to_mesh_bound() >= diagonal);
+    assert!(m.surface_to_mesh_bound() < DEFAULT.tolerance);
+    let mut edited = m.into_mesh();
+    edited.vertices.push([0.; 3]);
+    assert!(!edited.is_closed_preview());
+    Ok(())
+}
+
+#[test]
+fn hidden_surface_has_no_coverage_evidence() {
+    let f = Sphere {
+        center: [0.; 3],
+        radius: 1.,
+    };
+    assert!(matches!(
+        mesh_with_bounds(
+            &f,
+            SPACE,
+            Settings {
+                tolerance: 6.,
+                ..DEFAULT
+            }
+        ),
+        Err(MeshError::Field(Error::Unknown))
+    ));
+}
+
+#[test]
+fn diagonal_avoids_squared_overflow_and_underflow() -> Result<(), MeshError> {
+    for s in [1e-240, 1e240] {
+        let d = bounded::diagonal(Aabb {
+            min: [0.; 3],
+            max: [3. * s, 4. * s, 0.],
+        })?;
+        assert!(d >= 5. * s && d < 5.001 * s);
+    }
+    Ok(())
+}
