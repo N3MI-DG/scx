@@ -2276,6 +2276,11 @@ fn corner_styles_checked(
     }
     for c in plan.corners() {
         let vertex = c.vertex();
+        // picks of different styles carried to one corner (row PF5961): refused here, where
+        // the dispute reaches a corner a pass builds
+        if let Some(styles) = disputed_at(opts, vertex) {
+            return Err(disputed_refusal(vertex, styles));
+        }
         if opts.corner_style(vertex) == auto {
             continue;
         }
@@ -3884,7 +3889,7 @@ fn full_round_in_turns(
         rules.extend(caps.iter().map(|&edge| EdgeTurn::new(edge, turn, group)));
     }
     // the corners the first turn made at a corner of `body` keep its style (row PF5961)
-    let inherited = Inherited::new(opts, &first.done.changes, |v| asked_ends(at, &turn, v))?;
+    let inherited = Inherited::new(opts, &first.done.changes);
     let then = BlendOptions {
         edge_turns: rules,
         ..inherited.opts.clone()
@@ -8078,8 +8083,7 @@ fn overflow_first(
         (done.body, done.changes, done.report.work)
     } else {
         // the corners the lead made at a corner of `body` keep its style (row PF5961)
-        let inherited =
-            Inherited::new(opts, &done.changes, |v| asked_ends(&done.body, &second, v))?;
+        let inherited = Inherited::new(opts, &done.changes);
         let opts = BlendOptions {
             edge_turns: turns,
             ..inherited.opts.clone()
@@ -9151,47 +9155,43 @@ fn saddle_ahead(
 }
 
 /// The user's corner picks carried into a later pass of one blend (row `PF5961`, Brett D85,
-/// D90; t2 1220zzJP): [`Inherited::opts`] for the pass, and which vertex of the earlier pass's
-/// body each carried pick came from, to name a refusal by the vertices the caller picked.
+/// D90; t2 1220zzJP, 1220zzKE): [`Inherited::opts`] for the pass, and which vertex of the
+/// earlier pass's body each carried choice came from, to name a refusal by the vertices the
+/// caller picked.
+///
+/// A vertex the pass made of picked vertices of different styles carries every one of those
+/// choices, each with where it came from: a pending dispute, applied nowhere. It is carried on
+/// through every pass after as single choices are, refused once where it reaches a corner a
+/// pass builds ([`disputed_at`], read by [`corner_styles_checked`] on that pass's plan), and
+/// dropped where its lineage ends at no corner.
 struct Inherited {
     opts: BlendOptions,
-    from: Vec<(VertexId, VertexId)>,
+    from: Vec<(VertexId, VertexId, crate::CornerChoice)>,
 }
 
 impl Inherited {
-    /// `opts` for a later pass of one blend, on the body an earlier pass made with `changes`,
-    /// whose asks end at a vertex `ends` times. A corner style is the user's at a corner of
-    /// the body as given, never the blend's own read again at a vertex the user never had.
-    /// Only explicit picks ([`BlendOptions::corner_at`], those carried before included) are
+    /// `opts` for a later pass of one blend, on the body an earlier pass made with `changes`.
+    /// A corner style is the user's at a corner of the body as given, never the blend's own
+    /// read again at a vertex the user never had. Only explicit picks
+    /// ([`BlendOptions::corner_at`], those carried before and pending disputes included) are
     /// carried, each to every vertex the pass made of its vertex: the vertex kept, its pieces,
     /// a vertex made at it ([`Origin::Vertex`]), a survivor that took it in or took in a
     /// vertex made at it. A vertex with no pick among its sources takes the blend's own
     /// style; with one choice among them (one pick or several agreeing, `Auto` or one equal to
-    /// the blend's own alike), that choice, kept explicit for the passes after. Decided from
-    /// the lineage before the pass, nothing tried twice.
-    ///
-    /// # Errors
-    ///
-    /// [`InsertError::CornerPick`] with [`CornerPickWhy::Disputed`] where picks of different
-    /// styles reach one vertex where two or more of the pass's asked edges end (a corner of
-    /// the pass), naming the two picked vertices; picks that meet at a vertex no corner
-    /// reads are left alone.
-    fn new(
-        opts: &BlendOptions,
-        changes: &Changes,
-        ends: impl Fn(VertexId) -> usize,
-    ) -> Result<Self, InsertError> {
+    /// the blend's own alike), that choice, kept explicit for the passes after; with several,
+    /// each of them, a pending dispute. Decided from the lineage before the pass, nothing
+    /// tried twice, nothing refused here.
+    fn new(opts: &BlendOptions, changes: &Changes) -> Self {
         let vertices = &changes.vertices;
         // each vertex the pass made of a picked vertex, with that pick's vertex and choice
         let mut reach: Vec<(VertexId, VertexId, crate::CornerChoice)> = Vec::new();
         for (k, pick) in opts.corner_at.iter().enumerate() {
-            // a vertex listed again (a pick carried twice) is read once, its last entry
-            // (as [`BlendOptions::corner_style`])
+            // a choice listed again at its vertex is read once
             if opts
                 .corner_at
                 .iter()
-                .skip(k + 1)
-                .any(|p| p.vertex == pick.vertex)
+                .take(k)
+                .any(|p| p.vertex == pick.vertex && p.corner == pick.corner)
             {
                 continue;
             }
@@ -9201,51 +9201,46 @@ impl Inherited {
                 .filter(|m| m.taken.contains(&Origin::Vertex(pick.vertex)))
                 .map(|m| m.survivor);
             for to in vertices.kept(pick.vertex).into_iter().chain(taken_in) {
-                if !reach.iter().any(|&(t, f, _)| t == to && f == pick.vertex) {
+                if !reach
+                    .iter()
+                    .any(|&(t, f, c)| t == to && f == pick.vertex && c == pick.corner)
+                {
                     reach.push((to, pick.vertex, pick.corner));
                 }
             }
         }
+        // by vertex, then by the vertex each choice came from: a dispute names its choices in
+        // the order of their vertices
         reach.sort_by_key(|&(to, from, _)| (to, from));
-        let mut corner_at = Vec::new();
+        let mut corner_at: Vec<crate::CornerAt> = Vec::new();
         let mut from = Vec::new();
-        for group in reach.chunk_by(|a, b| a.0 == b.0) {
-            let Some(&(to, first, corner)) = group.first() else {
-                continue;
-            };
-            if let Some(&(_, other, other_corner)) = group.iter().find(|x| x.2 != corner) {
-                if ends(to) >= 2 {
-                    return Err(InsertError::CornerPick {
-                        vertex: first,
-                        why: CornerPickWhy::Disputed {
-                            corner,
-                            other,
-                            other_corner,
-                        },
-                    });
-                }
+        for (to, source, corner) in reach {
+            if corner_at
+                .iter()
+                .any(|c| c.vertex == to && c.corner == corner)
+            {
                 continue;
             }
             corner_at.push(crate::CornerAt { vertex: to, corner });
-            from.push((to, first));
+            from.push((to, source, corner));
         }
-        Ok(Self {
+        Self {
             opts: BlendOptions {
                 corner_at,
                 ..opts.clone()
             },
             from,
-        })
+        }
     }
 
     /// `refused`, a later pass's refusal of disputed picks, named by the vertices of the
-    /// earlier pass's body the picks were carried from.
+    /// earlier pass's body each choice was carried from.
     fn as_given(&self, refused: InsertError) -> InsertError {
-        let back = |v: VertexId| {
+        let back = |v: VertexId, corner: crate::CornerChoice| {
             self.from
                 .iter()
-                .find(|&&(to, _)| to == v)
-                .map_or(v, |&(_, f)| f)
+                .find(|&&(to, _, c)| to == v && c == corner)
+                .map_or(v, |&(_, f, _)| f)
         };
         match refused {
             InsertError::CornerPick {
@@ -9257,10 +9252,10 @@ impl Inherited {
                         other_corner,
                     },
             } => InsertError::CornerPick {
-                vertex: back(vertex),
+                vertex: back(vertex, corner),
                 why: CornerPickWhy::Disputed {
                     corner,
-                    other: back(other),
+                    other: back(other, other_corner),
                     other_corner,
                 },
             },
@@ -9269,16 +9264,38 @@ impl Inherited {
     }
 }
 
-/// The number of `asks`' edges (each once) that end at `v` on `body`.
-fn asked_ends(body: &Brep, asks: &[BlendAsk], v: VertexId) -> usize {
-    let mut here: Vec<EdgeId> = asks
+/// The first two different styles carried to `v` (row `PF5961`): a pending dispute of picks
+/// a pass made one vertex of ([`Inherited`]); `None` where `v` has one style or none. The
+/// blend's input never lists a vertex twice ([`CornerPickWhy::Twice`]), so only a carried
+/// dispute does.
+fn disputed_at(
+    opts: &BlendOptions,
+    v: VertexId,
+) -> Option<(crate::CornerChoice, crate::CornerChoice)> {
+    let mut here = opts
+        .corner_at
         .iter()
-        .flat_map(|a| a.edges.iter().copied())
-        .filter(|&e| body.edge(e).is_some_and(|x| x.ends().contains(&v)))
-        .collect();
-    here.sort_unstable();
-    here.dedup();
-    here.len()
+        .filter(|c| c.vertex == v)
+        .map(|c| c.corner);
+    let first = here.next()?;
+    here.find(|&c| c != first).map(|other| (first, other))
+}
+
+/// The refusal of the pending dispute `styles` at the corner `vertex` of a pass: named by
+/// that vertex for both choices, which each pass's [`Inherited::as_given`] maps back to the
+/// vertex the choice was carried from.
+fn disputed_refusal(
+    vertex: VertexId,
+    (corner, other_corner): (crate::CornerChoice, crate::CornerChoice),
+) -> InsertError {
+    InsertError::CornerPick {
+        vertex,
+        why: CornerPickWhy::Disputed {
+            corner,
+            other: vertex,
+            other_corner,
+        },
+    }
 }
 
 /// Row `PF2160`, the pin's `mixed_saddle_passes` (solidcore-ops `blend.rs`, #26824): where
@@ -9448,8 +9465,7 @@ fn saddle_first(
     let (out, changes, work) = if second.is_empty() {
         (done.body, done.changes, done.report.work)
     } else {
-        let inherited =
-            Inherited::new(opts, &done.changes, |v| asked_ends(&done.body, &second, v))?;
+        let inherited = Inherited::new(opts, &done.changes);
         let opts = BlendOptions {
             edge_turns: turns,
             ..inherited.opts.clone()
@@ -24848,6 +24864,11 @@ impl scx_brep::Located for InsertError {
             }
             Self::RimCone { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::Corner { vertex, kind } => [vertex.loci(), kind.loci()].concat(),
+            // both picked vertices of a disputed corner (row PF5961)
+            Self::CornerPick {
+                vertex,
+                why: CornerPickWhy::Disputed { other, .. },
+            } => [vertex.loci(), other.loci()].concat(),
             Self::FaceClosesToPoint { vertex }
             | Self::Crowded { vertex }
             | Self::WrapSeam { vertex }
@@ -25086,7 +25107,7 @@ impl scx_brep::Located for SwallowedWhy {
 mod tests {
     use core::f64::consts::PI;
 
-    // ---- the user's corner picks carried into a later pass (row PF5961, t2 1220zzJP) ----
+    // ---- the user's corner picks carried into later passes (row PF5961, t2 1220zzJP, KE) ----
 
     use crate::CornerChoice::{Auto, RollingBall, Setback};
     use scx_brep::Origins;
@@ -25112,7 +25133,8 @@ mod tests {
         }
     }
 
-    /// Changes where each `(made, from)` is a new vertex made at the vertices `from`.
+    /// Changes where each `(made, from)` is a new vertex made at the vertices `from`, which
+    /// are gone.
     fn made(list: &[(u32, &[u32])]) -> Changes {
         let mut c = Changes::default();
         c.vertices.created = list
@@ -25124,23 +25146,41 @@ mod tests {
                 )
             })
             .collect();
+        c.vertices.removed = list
+            .iter()
+            .flat_map(|&(_, from)| from.iter().map(|&f| v(f)))
+            .collect();
+        c.vertices.removed.sort_unstable();
+        c.vertices.removed.dedup();
         c
     }
 
-    /// The style each vertex of `at` takes in the later pass, with every vertex a corner of
-    /// it (`ends` 2) or none (`ends` 0).
-    fn styles(
+    /// The style at `at` after the passes `passes` (each pass's changes, in order), read as a
+    /// corner of the last pass reads it: a pending dispute is refused there, named by the
+    /// vertices picked on the body as given (each pass's `as_given`, last first).
+    fn at_corner(
         opts: &super::BlendOptions,
-        changes: &Changes,
-        ends: usize,
-        at: &[u32],
-    ) -> Result<Vec<crate::CornerChoice>, super::InsertError> {
-        let got = super::Inherited::new(opts, changes, |_| ends)?;
-        Ok(at.iter().map(|&x| got.opts.corner_style(v(x))).collect())
+        passes: &[Changes],
+        at: u32,
+    ) -> Result<crate::CornerChoice, super::InsertError> {
+        let mut levels: Vec<super::Inherited> = Vec::new();
+        let mut now = opts.clone();
+        for changes in passes {
+            let next = super::Inherited::new(&now, changes);
+            now = next.opts.clone();
+            levels.push(next);
+        }
+        match super::disputed_at(&now, v(at)) {
+            Some(styles) => Err(levels
+                .iter()
+                .rev()
+                .fold(super::disputed_refusal(v(at), styles), |e, l| l.as_given(e))),
+            None => Ok(now.corner_style(v(at))),
+        }
     }
 
     fn disputed(
-        e: Result<Vec<crate::CornerChoice>, super::InsertError>,
+        e: Result<crate::CornerChoice, super::InsertError>,
     ) -> (
         super::VertexId,
         crate::CornerChoice,
@@ -25166,14 +25206,11 @@ mod tests {
     /// the blend's own style.
     #[test]
     fn a_pick_reaches_the_vertex_made_of_it_whatever_the_order() {
-        let changes = made(&[(10, &[1, 2]), (11, &[3])]);
+        let pass = [made(&[(10, &[1, 2]), (11, &[3])])];
         for pick in [1, 2] {
             let opts = picked(RollingBall, &[(pick, Auto)]);
-            assert_eq!(
-                styles(&opts, &changes, 2, &[10, 11]).unwrap(),
-                [Auto, RollingBall],
-                "pick at {pick}"
-            );
+            assert_eq!(at_corner(&opts, &pass, 10).unwrap(), Auto, "pick at {pick}");
+            assert_eq!(at_corner(&opts, &pass, 11).unwrap(), RollingBall);
         }
     }
 
@@ -25181,63 +25218,121 @@ mod tests {
     /// kept explicit (so it disputes a different pick in a later pass).
     #[test]
     fn agreeing_picks_and_a_pick_equal_to_the_blends_carry() {
-        let changes = made(&[(10, &[1, 2])]);
+        let pass = [made(&[(10, &[1, 2])])];
         let agree = picked(RollingBall, &[(1, Auto), (2, Auto)]);
-        assert_eq!(styles(&agree, &changes, 2, &[10]).unwrap(), [Auto]);
+        assert_eq!(at_corner(&agree, &pass, 10).unwrap(), Auto);
         let same = picked(RollingBall, &[(1, RollingBall)]);
-        let got = super::Inherited::new(&same, &changes, |_| 2).unwrap();
-        assert!(
-            got.opts
-                .corner_at
-                .iter()
-                .any(|c| c.vertex == v(10) && c.corner == RollingBall)
+        let got = super::Inherited::new(&same, &pass[0]);
+        assert_eq!(
+            got.opts.corner_at,
+            [crate::CornerAt {
+                vertex: v(10),
+                corner: RollingBall
+            }]
+        );
+        let then = [made(&[(10, &[1]), (11, &[2])]), made(&[(20, &[10, 11])])];
+        let both = picked(RollingBall, &[(1, RollingBall), (2, Auto)]);
+        assert_eq!(
+            disputed(at_corner(&both, &then, 20)),
+            (v(1), RollingBall, v(2), Auto)
         );
     }
 
-    /// Picks of different styles reaching one corner of the later pass are refused once,
-    /// naming both picked vertices and choices, in either order and whatever the blend's own
-    /// style; where the vertex they meet at is no corner of the pass they are left alone.
+    /// Picks of different styles made one corner are refused there, naming both picked
+    /// vertices and choices, in the order of the vertices and whatever the blend's own style.
     #[test]
     fn disputed_picks_at_a_corner_are_refused_naming_both() {
-        let changes = made(&[(10, &[1, 2])]);
+        let pass = [made(&[(10, &[1, 2])])];
         let a = picked(RollingBall, &[(1, Auto), (2, RollingBall)]);
         assert_eq!(
-            disputed(styles(&a, &changes, 2, &[10])),
+            disputed(at_corner(&a, &pass, 10)),
             (v(1), Auto, v(2), RollingBall)
         );
-        let b = picked(Auto, &[(1, Setback), (2, RollingBall)]);
+        let b = picked(Auto, &[(2, Setback), (1, RollingBall)]);
         assert_eq!(
-            disputed(styles(&b, &changes, 2, &[10])),
-            (v(1), Setback, v(2), RollingBall)
+            disputed(at_corner(&b, &pass, 10)),
+            (v(1), RollingBall, v(2), Setback)
         );
-        assert_eq!(styles(&a, &changes, 1, &[10]).unwrap(), [RollingBall]);
         let code = super::CornerPickWhy::Disputed {
             corner: Auto,
             other: v(2),
             other_corner: RollingBall,
         };
         assert_eq!(code.code(), "blend_corner_pick_disputed");
+        let refused = super::InsertError::CornerPick {
+            vertex: v(1),
+            why: code,
+        };
+        assert_eq!(
+            scx_brep::Located::loci(&refused),
+            [
+                scx_brep::Located::loci(&v(1)),
+                scx_brep::Located::loci(&v(2))
+            ]
+            .concat()
+        );
+    }
+
+    /// t2 1220zzKE: picks of different styles made one vertex that is no corner of its pass
+    /// are not refused there and not applied either; carried on to a vertex a later pass
+    /// builds a corner at, they are refused there exactly as made one corner in one step,
+    /// named by the vertices picked on the body as given, never read as the blend's style.
+    #[test]
+    fn a_dispute_at_a_vertex_no_corner_reads_is_carried_to_the_corner_it_reaches() {
+        let opts = picked(RollingBall, &[(1, Auto), (2, Setback)]);
+        let one_step = disputed(at_corner(&opts, &[made(&[(20, &[1, 2])])], 20));
+        assert_eq!(one_step, (v(1), Auto, v(2), Setback));
+        // the merge at 10 is a construction vertex of the first pass (no corner of it read
+        // there, whatever its asked edges), then 20 is made of 10 alone, and of 10 with an
+        // unpicked vertex
+        for second in [made(&[(20, &[10])]), made(&[(20, &[10, 3])])] {
+            let two_steps = [made(&[(10, &[1, 2])]), second];
+            assert_eq!(disputed(at_corner(&opts, &two_steps, 20)), one_step);
+        }
+        // a vertex at 10 itself is no style of either pick while it stays pending
+        let pending = super::Inherited::new(&opts, &made(&[(10, &[1, 2])]));
+        assert_eq!(
+            super::disputed_at(&pending.opts, v(10)),
+            Some((Auto, Setback))
+        );
+    }
+
+    /// A pending dispute whose lineage ends at no corner is dropped: a later pass that keeps
+    /// nothing of its vertex carries nothing, and the other vertices keep their own styles.
+    #[test]
+    fn a_dispute_whose_lineage_ends_unused_is_dropped() {
+        let opts = picked(RollingBall, &[(1, Auto), (2, Setback), (3, Auto)]);
+        let mut gone = made(&[(30, &[3])]);
+        gone.vertices.removed.push(v(10));
+        gone.vertices.removed.sort_unstable();
+        let passes = [made(&[(10, &[1, 2])]), gone];
+        let mut levels = super::Inherited::new(&opts, &passes[0]);
+        levels = super::Inherited::new(&levels.opts, &passes[1]);
+        assert_eq!(
+            levels.opts.corner_at,
+            [crate::CornerAt {
+                vertex: v(30),
+                corner: Auto
+            }]
+        );
+        assert_eq!(at_corner(&opts, &passes, 30).unwrap(), Auto);
+        assert_eq!(at_corner(&opts, &passes, 31).unwrap(), RollingBall);
     }
 
     /// A second pass's child: picks carried into one pass carry again into the next, and a
     /// dispute found there is named by the vertices picked on the body as given.
     #[test]
     fn a_pick_carries_to_the_second_generation_and_a_dispute_names_the_given_vertices() {
-        let first = picked(RollingBall, &[(1, Auto), (2, Setback)]);
-        let one = super::Inherited::new(&first, &made(&[(10, &[1]), (11, &[2])]), |_| 2).unwrap();
-        let next = made(&[(20, &[10]), (21, &[10, 11])]);
-        assert_eq!(styles(&one.opts, &next, 0, &[20]).unwrap(), [Auto]);
-        let refused = disputed(styles(&one.opts, &next, 2, &[21]));
-        assert_eq!(refused, (v(10), Auto, v(11), Setback));
-        let named = one.as_given(super::InsertError::CornerPick {
-            vertex: refused.0,
-            why: super::CornerPickWhy::Disputed {
-                corner: refused.1,
-                other: refused.2,
-                other_corner: refused.3,
-            },
-        });
-        assert_eq!(disputed(Err(named)), (v(1), Auto, v(2), Setback));
+        let opts = picked(RollingBall, &[(1, Auto), (2, Setback)]);
+        let passes = [
+            made(&[(10, &[1]), (11, &[2])]),
+            made(&[(20, &[10]), (21, &[10, 11])]),
+        ];
+        assert_eq!(at_corner(&opts, &passes, 20).unwrap(), Auto);
+        assert_eq!(
+            disputed(at_corner(&opts, &passes, 21)),
+            (v(1), Auto, v(2), Setback)
+        );
     }
 
     /// A survivor that took in a picked vertex (or a vertex made at it), and the pieces of a
@@ -25262,10 +25357,10 @@ mod tests {
             from: v(1),
             pieces: vec![v(1), v(7)],
         }];
-        assert_eq!(
-            styles(&opts, &changes, 2, &[5, 6, 7, 8]).unwrap(),
-            [Auto, Auto, Auto, RollingBall]
-        );
+        let pass = [changes];
+        for (x, style) in [(5, Auto), (6, Auto), (7, Auto), (8, RollingBall)] {
+            assert_eq!(at_corner(&opts, &pass, x).unwrap(), style, "{x}");
+        }
     }
 
     /// Row `PF5638` (t2 1218zzB9b, weighted regression): t2's bilinear net on U knots

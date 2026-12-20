@@ -140784,11 +140784,13 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   the vertex kept, its split pieces, a vertex created at it, a merge survivor that absorbed it; plus a survivor
   whose `taken` names it). A vertex with no pick among its sources takes the blend's own style; one choice among
   them (one pick, several agreeing, `Auto` or a pick equal to the blend's own alike) is carried as an explicit
-  `CornerAt`, so it stays explicit in the passes after. Picks of different styles reaching one vertex where two or
-  more of the pass's asked edges end are refused once: `InsertError::CornerPick { why:
-  CornerPickWhy::Disputed { corner, other, other_corner } }` (`blend_corner_pick_disputed`); where they meet at a
-  vertex no corner of the pass reads they are left alone. The refusal is mapped back through each pass
-  (`Inherited::as_given`) to the vertices picked on the body as given. `overflow_first`'s `as_main` and
+  `CornerAt`, so it stays explicit in the passes after. Picks of different styles made one vertex (r3, t2
+  1220zzKE) are a pending dispute: every choice is carried with its source, refused nowhere at the pass that made
+  it, carried on through later passes as single choices are, refused once where it reaches a corner a pass plans
+  (`disputed_at`, read first in `corner_styles_checked`, before any route reads a style): `InsertError::CornerPick
+  { why: CornerPickWhy::Disputed { corner, other, other_corner } }` (`blend_corner_pick_disputed`); dropped where
+  its lineage ends at no corner. Each pass's `Inherited::as_given` maps the refusal back, choice by choice, to the
+  vertices picked on the body as given; the location report names both. `overflow_first`'s `as_main` and
   `full_round_in_turns`' catch-all pass a `CornerPick` refusal through instead of replacing it. Applied at
   `saddle_first`, `overflow_first`, `full_round_in_turns`; decided up front from the lineage, nothing retried.
   The pin has no corner style (beyond-pin feature, D65, D66, D85, D90); its route for this corner is the same saddle
@@ -140801,6 +140803,8 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - Unit tests (insert.rs): `a_pick_reaches_the_vertex_made_of_it_whatever_the_order`,
   `agreeing_picks_and_a_pick_equal_to_the_blends_carry`, `disputed_picks_at_a_corner_are_refused_naming_both`,
   `a_pick_carries_to_the_second_generation_and_a_dispute_names_the_given_vertices`,
+  `a_dispute_at_a_vertex_no_corner_reads_is_carried_to_the_corner_it_reaches` (t2 KE's two-step merge, alone and
+  with an unpicked vertex, against the one-step merge), `a_dispute_whose_lineage_ends_unused_is_dropped`,
   `merges_and_splits_keep_the_pick` (synthetic lineage; no end-to-end blend with disputed picks was found).
 - sampled: none. retries: none. slow-downs: none (one pass over the picks and the vertex changes per later pass).
 - Not audited (PF6023): the other internal passes (`carry_swallowed`, `on_edited` and the roll-over passes, `flattened`,
