@@ -140617,3 +140617,26 @@ Brett D85 (12-19): an explicit corner style that cannot build refuses; only Auto
   blend. The blend-wide `corner` leaves such vertices alone (rounded loops keep working); `Auto` picks never refuse.
   Test: corner_style `a_pick_with_nothing_to_style_is_refused_by_name` (three chords and one round's end at the cube
   corner; both styles picked refuse; Auto and both blend-wide styles build Auto's body to the bit).
+## PF6009 as built (12-20, area-holed-uv-1): a face's point test sums the winding over every lift
+- Case (lab-nurbs-2): `crossed_bores` rb 4 lean 90 r 1 round, bore A's wall (cylinder r 6, period `12 pi` in u):
+  its outer loop runs over `u` in `-12 pi..0` and both of bore B's rounded holes are drawn a period over, in
+  `0..12 pi`. The sample (-1.0415, -5.9089, -1.6667) lies in bore B (`x^2 + z^2 = 3.86 < 16`); its lift 27.15 is in
+  hole 2, its lift -10.55 in the outer loop. `Boundary::side_kept` took the first lift whose winding number was
+  the region's and answered `Inside` (6 of 473 lab samples at rb 4, 14 of 449 at rb 5.5).
+- Built: `Tree::winding_of_lifts` (scx-brep `boundary.rs`) sums the plane winding numbers about every lift of
+  the point (or cell) the hull reaches and compares the sum with `w_in`: on the closed surface a loop's region is
+  the union of its lifts, so the winding number there is that sum. One law for every caller (`Face::contains_uv`,
+  `FaceRecord::contains_uv`, `side_of_cell`, `CellSides`): Boolean classification, sampling, meshing, the lab's
+  shape check. `Near` where any lift meets a piece, `None` where a lift is undecided; a cell's domain-end `edge`
+  keeps its old reading. A lift wholly off the hull is skipped (winding 0, `// perf:`).
+- Pin route: solidcore-kernel `query/face/p2.rs` `point_classify_with_topology` (#23204) shifts the point by one
+  period into the face's uv box and classifies that one lift; it relies on SMLib charting holes in the outer
+  loop's window and would miss a hole drawn a period over as main did. Not ported (scx's own boundary tree,
+  ledger `replaced`); no pin answer differs on the pin's own bodies, so no docs/12 entry.
+- Tests: scx-brep `boundary::tests::a_hole_across_the_seam_is_out_of_the_face_on_both_sides` (a band once round a
+  cylinder with a hole about the seam, a period over, a period under and away from it; points 1e-6 inside and
+  outside the rim and well in/out, at three lifts, against the closed form),
+  `a_cell_in_a_hole_across_the_seam_is_outside`; scx-blend `crossed_bores_hole` (the case built from plain
+  values, the sample and a 72 x 37 grid round A against `x^2 + z^2`).
+- sampled: none. retries: none. slow-downs: every lift the hull reaches is walked (main stopped at the first lift
+  inside); lifts off the hull are skipped, so a face spanning one period walks one or two. Not measured.
