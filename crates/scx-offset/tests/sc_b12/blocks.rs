@@ -131,7 +131,8 @@ fn a_closed_shell_keeps_a_cavity_two_zones_thick() {
 
 /// The pin's `a_closed_shell_keeps_a_thin_cavity_across_scales_and_away_from_origin`
 /// (#32672): blocks of 0.6 x 0.4 x 0.25, 60000 x 40000 x 25000, and 60 x 40 x 25 at
-/// (100000, -200000, 50000) shelled closed to a cavity 2e-5 thick keep it.
+/// (100000, -200000, 50000), and (#34561) 0.6 x 0.4 x 0.25 at (100, -70, 30), shelled closed to a
+/// cavity 2e-5 thick keep it.
 #[test]
 fn a_closed_shell_keeps_a_thin_cavity_across_scales_and_away_from_origin() {
     let half_gap = 0.00001;
@@ -142,6 +143,12 @@ fn a_closed_shell_keeps_a_thin_cavity_across_scales_and_away_from_origin() {
             [100_000.0, -200_000.0, 50_000.0],
             [60.0, 40.0, 25.0],
             "far block",
+        ),
+        // #34561 (solidcraft#32125, from the #32672 review): the small block away from the origin.
+        (
+            [100.0, -70.0, 30.0],
+            [0.6, 0.4, 0.25],
+            "small block away from the origin",
         ),
     ] {
         let body = block(corner, [a, b, c]);
