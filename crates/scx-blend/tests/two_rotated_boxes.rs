@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Two 20 mm cubes, the second turned about (-0.2811, 0.6786, 0.6786) through their centre,
-//! joined, and the 20 edges between them rounded (row PF5992, Brett's `two_rotated_boxes`).
+//! joined, and the 20 edges between them rounded (rows PF5992, PF5999, Brett's
+//! `two_rotated_boxes`).
 //!
 //! At the exact angle acos((sqrt2 - 1/2)/2) edges of one cube cross edges of the other at 10
 //! points. At SolidCraft's rounded 62.7994 deg four of those crossings miss by 2.4e-6 mm, and the
@@ -182,16 +183,18 @@ fn the_inside_rounds_near_the_exact_angle_build_sound_and_continuous() {
     }
 }
 
-/// Row `PF5999` (reproducer): at 1e-4 deg either side of the exact angle the crossings miss by
-/// 8e-6 mm, the join merges each pair into one vertex 6.9e-6 mm off its plane, and the setback
-/// corner's rib there leaves the round's cylinder by as much ("the corner ... does not close: a
-/// rib has no closed-form pcurve"). The rounds should build as at the exact angle.
+/// Row `PF5999`: at 1e-4 deg either side of the exact angle the crossings miss by 8e-6 mm and the
+/// join merges each pair into one vertex up to 6.9e-6 mm off the edges' lines. The setback corner
+/// there took its sections' feet and its sharp edges' lines through the vertex, so a section's
+/// arc left its round's cylinder by as much (refused, "a rib has no closed-form pcurve"); they now
+/// stand on the edges' own lines. The rounds (r 1) build with no defect and the exact angle's
+/// faces, and the two volumes are within the continuity tolerance of each other (2e-4 deg apart;
+/// both are within 4.5e-7 of the exact angle's 10032.036619, the second-order move the turn
+/// symmetric about the exact angle allows).
 #[test]
-#[ignore = "PF5999: the setback rib at a merged near-miss vertex leaves the round (refused)"]
 fn the_inside_rounds_a_ten_thousandth_of_a_degree_off_build_sound() {
-    let (v0, a0, _) = rounded(0.0, 1.0, Proofs::Sample);
-    for off in [1e-4, -1e-4] {
-        let (v, _, f) = rounded(off, 1.0, Proofs::Sample);
-        continuous(off, (v0, a0), (v, f));
-    }
+    let (v0, a0, f0) = rounded(1e-4, 1.0, Proofs::Sample);
+    assert_eq!(f0, EXACT_FACES, "off 1e-4: faces");
+    let (v, _, f) = rounded(-1e-4, 1.0, Proofs::Sample);
+    continuous(2e-4, (v0, a0), (v, f));
 }

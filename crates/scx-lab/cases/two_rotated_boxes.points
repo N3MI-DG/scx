@@ -152,7 +152,7 @@ point round_1_typed_angle_nurbs
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
 
 point round_1_off_1e_4
-  note Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx refuses blend_corner_solve (PF5999: the merged crossing sits 6.9e-6 off the plane, the rib leaves the round's cylinder); the pin refuses too; expected to build.
+  note Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx builds (PF5999, the setback sections on the edges' lines), 180 faces, the exact angle's volume to 5e-7.
   row PF5999
   mode sample
   param blend round
@@ -160,11 +160,10 @@ point round_1_off_1e_4
   param off 0.0001
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  expect ahead
 
 point round_1_off_1e_4_nurbs
-  note NURBS twin of round_1_off_1e_4: Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx refuses blend_corner_solve; expected to build.
+  note NURBS twin of round_1_off_1e_4: Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx builds (PF5999, the setback sections on the edges' lines), 180 faces, the exact angle's volume to 5e-7. The twin refuses blend_via_setback (PF6017).
   mode sample
   param blend round
   param nurbs on
@@ -172,6 +171,8 @@ point round_1_off_1e_4_nurbs
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect match
+  twin scx PF6017 verdict right=analytic
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
 
 point round_1_off_1e_3
   note Rounded 1, turned 1e-3 deg (the crossings apart, 32 faces): scx refuses blend_unrolled (PF6000); the pin refuses too; expected to build.

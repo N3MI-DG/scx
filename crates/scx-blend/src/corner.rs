@@ -5390,6 +5390,22 @@ pub(crate) fn line_away(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, sc
     Some((if along > 0.0 { dir } else { dir * -1.0 }, edge))
 }
 
+/// The point `d` along line edge `e` away from its end `v`, on the edge's own line: the
+/// vertex's foot on the line, moved `d` along it ([`line_away`]). A tolerant vertex lies off
+/// the line within its accuracy (a join that merged two crossings missing each other by less
+/// than its resolution leaves one vertex up to that far from each edge, row `PF5999`); the
+/// round's surface is about the line, so its sections and rail ends stand on the line, not on
+/// the vertex.
+pub(crate) fn along_line(body: &Brep, e: EdgeId, v: VertexId, d: f64) -> Option<Point3> {
+    let (dir, edge) = line_away(body, e, v)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let (o, _) = crate::flat::line_of(curve, *interval, body.resolution().approx().mm())?;
+    let at = body.vertex(v)?.point();
+    Some(o + dir * ((at - o).dot(dir) + d))
+}
+
 /// The edge of `face` other than `e` that ends at `v`.
 fn beside(body: &Brep, face: FaceId, e: EdgeId, v: VertexId) -> Result<EdgeId, SetbackError> {
     let bad = SetbackError::FaceCorner { face };
@@ -5429,10 +5445,9 @@ pub fn setbacks(
     }
     let v = corner.vertex();
     let blended = corner.blended();
-    let at = body
-        .vertex(v)
-        .map(scx_brep::Vertex::point)
-        .ok_or(SetbackError::NoVertex { vertex: v })?;
+    if body.vertex(v).is_none() {
+        return Err(SetbackError::NoVertex { vertex: v });
+    }
     let mut out = Vec::with_capacity(blended.len());
     for &e in blended {
         let Clearing {
@@ -5473,7 +5488,8 @@ pub fn setbacks(
                 default_within(e, default, largest, r, least)?
             }
         };
-        let foot = at + a * chosen;
+        // on the edge's line, which the round's surface is about (row PF5999)
+        let foot = along_line(body, e, v, chosen).ok_or(SetbackError::NotLine { edge: e })?;
         let [p0, p1] = [0, 1].map(|k| {
             let [al, be] = mine.line.get(k).copied().unwrap_or([0.0; 2]);
             foot + into.get(k).copied().unwrap_or(a) * (al + be * chosen)
