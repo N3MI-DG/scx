@@ -912,3 +912,163 @@ fn a_draft_off_xy_keeps_plane_and_cone_walls_and_the_closed_form_volume() {
         }
     }
 }
+
+/// PF5996: the waist, the stadium of circles radius `r` about `(0, 0)` and `(l, 0)` without its
+/// discs: the lines `y = -r` and `y = r` and the near halves of both circles, clockwise (the
+/// region outside them). Each line leaves its arc tangent to it, at a cusp whose region is the
+/// horn between them (SolidCraft's tapered stadium drawn as three regions, the middle one).
+fn waist(r: f64, l: f64) -> Region {
+    region(
+        vec![
+            Segment::line(p(0.0, -r), p(l, -r)),
+            Segment::arc(p(l, 0.0), p(l, -r), p(l, r), Sense::Reversed),
+            Segment::line(p(l, r), p(0.0, r)),
+            Segment::arc(p(0.0, 0.0), p(0.0, r), p(0.0, -r), Sense::Reversed),
+        ],
+        vec![],
+    )
+}
+
+/// The waist's volume from 0 to `h` with its walls moving in by `z t`. At `z` the lines are at
+/// `±w`, `w = r - z t`, and the circles' radius is `rho = r + z t`; the section is the strip
+/// `l × 2w` less the two discs' parts in it, each `∫_{-w}^{w} sqrt(rho^2 - y^2) dy = w q +
+/// rho^2 asin(w / rho)`, with `q = sqrt(rho^2 - w^2) = sqrt(4 r t z)` (the cusp moved to `x = q`
+/// off each centre). With `z = s^2` the integrand is smooth in `s` (`asin(w / rho) = π/2 -
+/// atan(q / w)`, `q = 2 s sqrt(r t)`), so [`integral`] is exact to rounding over `s`.
+fn waist_volume(r: f64, l: f64, h: f64, t: f64) -> f64 {
+    let area = |s: f64| {
+        let z = s * s;
+        let (w, rho, q) = (r - z * t, r + z * t, 2.0 * s * (r * t).sqrt());
+        2.0 * l * w - 2.0 * (w * q + rho * rho * (FRAC_PI_2 - fmath::atan2(q, w)))
+    };
+    integral(h.sqrt(), |s| area(s) * 2.0 * s)
+}
+
+/// PF5996: the waist drafted inward. Each wall leans about its own edge and the line's plane
+/// meets the arc's cone along a parabola (`x^2 = 4 r t z` in the plane) that starts at the
+/// cusp, so the solid is the waist's section at every height: six faces, Full clean, the
+/// volume of [`waist_volume`] (lab-tapered-1's 2424.851 at 5° over 10). The cusp's two moved
+/// carriers meet on both sides of it; the vertex takes the side inside the horn (the planar
+/// offset's `meet_kind`), where it used to take the side the rounding gave, the walls crossing
+/// (`FacesCross`, `LoopsCross`, 2313.07). Undrafted it is the prism, `(2 r l - π r^2) h`.
+#[test]
+fn a_waists_cusp_corners_taper_inward_to_its_section() {
+    let (r, l, h) = (10.0, 30.0, 10.0);
+    for deg in [5.0, 0.5, 20.0] {
+        let (b, f) = built(&waist(r, l), &plain(), [0.0, h], deg, Corner::Extend);
+        full_clean(&b);
+        assert_eq!(b.faces().len(), 6, "{deg}");
+        assert!(f.corners.is_empty() && f.ends.len() == 1, "{deg}");
+        let t = fmath::tan(deg.to_radians());
+        let want = waist_volume(r, l, h, t);
+        close(volume(&b, Point3::new(15.0, 0.0, 5.0)), want, 1e-9);
+        if deg == 5.0 {
+            close(want, 2424.850979364753, 1e-12);
+        }
+    }
+    let (b, _) = built(&waist(r, l), &plain(), [0.0, h], 0.0, Corner::Extend);
+    full_clean(&b);
+    close(
+        volume(&b, Point3::ORIGIN),
+        (2.0 * r * l - PI * r * r) * h,
+        1e-12,
+    );
+}
+
+/// PF5996: the waist drafted outward. The lines move out and the circles in, so at each cusp
+/// the continued carriers part at once: `Extend` refuses at the cusp at height 0 (as the
+/// horn's tip, [`a_horn_drafted_outward_is_rounded_at_its_tip_or_refused_there`]); `Round`
+/// fills each cusp with a half turn, and the section is the waist's outer offset,
+/// `A0 + P0 d + π d^2` (Steiner: the outline's turning is one whole turn, the arcs' `-2π`
+/// and four cusps' `+4π`), `P0 = 2 l + 2 π r`.
+#[test]
+fn a_waists_cusp_corners_drafted_outward_round_or_refuse() {
+    let (r, l, h) = (10.0, 30.0, 10.0);
+    let deg = -5.0_f64;
+    match taper(&waist(r, l), &plain(), [0.0, h], deg, Corner::Extend) {
+        Err(TaperError::Unsupported(TaperUnsupported::CornerParts { at, point, .. })) => {
+            assert_eq!(at.mm(), 0.0);
+            assert!(
+                point.x.abs() < 1e-9 || (point.x - l).abs() < 1e-9,
+                "{point:?}"
+            );
+            assert!((point.y.abs() - r).abs() < 1e-9, "{point:?}");
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    let (b, _) = built(&waist(r, l), &plain(), [0.0, h], deg, Corner::Round);
+    full_clean(&b);
+    let t = fmath::tan(deg.abs().to_radians());
+    let (a0, p0) = (2.0 * r * l - PI * r * r, 2.0 * l + 2.0 * PI * r);
+    let want = a0 * h + p0 * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0;
+    close(volume(&b, Point3::new(15.0, 0.0, 5.0)), want, 1e-9);
+}
+
+/// PF5996, SolidCraft's tapered stadium drawn as its three regions (lab-tapered-1's `pieces`,
+/// offset 0, rise 10): the waist 10 high and both discs 20 high, each tapered inward 5° and
+/// joined. The discs' frusta lean in and the waist's arc walls lean out, so the union keeps a
+/// groove between them that closes at the base: its volume is the waist's and both frusta's,
+/// `π H/3 (R^2 + R ρ + ρ^2)`, `ρ = R - H t` (12920.640115).
+#[test]
+fn the_stadium_as_three_tapered_regions_joins_to_its_closed_form() {
+    let (r, l, h, high) = (10.0, 30.0, 10.0, 20.0);
+    let deg = 5.0_f64;
+    let doc = Document::default();
+    let mut body = built(&waist(r, l), &plain(), [0.0, h], deg, Corner::Extend).0;
+    for c in [0.0, l] {
+        let disc = region(vec![Segment::circle(p(c, 0.0), r, Sense::Forward)], vec![]);
+        let (cone, _) = built(&disc, &plain(), [0.0, high], deg, Corner::Extend);
+        body = scx_boolean::boolean(
+            &body,
+            &cone,
+            scx_boolean::BooleanOp::Union,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+    }
+    full_clean(&body);
+    let t = fmath::tan(deg.to_radians());
+    let rho = r - high * t;
+    let frustum = PI * high / 3.0 * (r * r + r * rho + rho * rho);
+    let want = waist_volume(r, l, h, t) + 2.0 * frustum;
+    close(want, 12920.640114777258, 1e-12);
+    close(volume(&body, Point3::new(15.0, 0.0, 5.0)), want, 1e-9);
+}
+
+/// PF5996: a square of side 20 with a round hole of radius 4 at its centre, drafted 30° inward
+/// over 10: the hole grows until it touches the four sides at `z0 = 6 / (2t)`, the section
+/// parts into four corner pieces, each two lines meeting an arc at cusps, and those close to
+/// apexes at `zc` (where `sqrt 2 (10 - z t) = 4 + z t`). The hole's wall is one face whatever
+/// the circle's seam: seamed off the touch points it is seamed again at the first of them, so
+/// its seam runs from rim to rim. Volume by the section, `(20 - 2zt)^2 - π ρ^2` and past `z0`
+/// plus the four segments of the disc beyond the sides (an independent Simpson sum gives
+/// 1037.98986409475).
+#[test]
+fn a_round_hole_grown_to_touch_its_square_parts_it_at_cusps_wherever_its_seam() {
+    let sq = polygon(&[p(0.0, 0.0), p(20.0, 0.0), p(20.0, 20.0), p(0.0, 20.0)]);
+    let t = fmath::tan(30f64.to_radians());
+    let area = |z: f64| {
+        let (half, rho) = (10.0 - z * t, 4.0 + z * t);
+        let seg = if rho > half {
+            rho * rho * fmath::acos(half / rho) - half * (rho * rho - half * half).sqrt()
+        } else {
+            0.0
+        };
+        4.0 * half * half - PI * rho * rho + 4.0 * seg
+    };
+    let z0 = 6.0 / (2.0 * t);
+    let zc = (10.0 * 2f64.sqrt() - 4.0) / ((2f64.sqrt() + 1.0) * t);
+    // past `z0` the segments grow as `(z - z0)^(3/2)`: with `z = z0 + u^2` the sum is smooth
+    let want = integral(z0, area) + integral((zc - z0).sqrt(), |u| area(z0 + u * u) * 2.0 * u);
+    close(want, 1037.98986409475, 1e-11);
+    for deg in [0.0, 10.0, 45.0, 200.0] {
+        let hole = vec![seamed_circle(p(10.0, 10.0), 4.0, deg, Sense::Reversed)];
+        let r = region(sq.clone(), vec![hole]);
+        let (b, f) = built(&r, &plain(), [0.0, 10.0], 30.0, Corner::Extend);
+        full_clean(&b);
+        assert_eq!(counts(&b), (6, 22, 17), "{deg}");
+        assert!(f.ends.is_empty(), "{deg}");
+        close(volume(&b, Point3::new(10.0, 10.0, 3.0)), want, 1e-9);
+    }
+}

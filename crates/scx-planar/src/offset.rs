@@ -665,7 +665,12 @@ impl Offset {
             } else if !gap || corner == Corner::Extend || (corner == Corner::Tangent && cusp) {
                 // A cusp under `Tangent` has two parallel straight pieces, which never meet:
                 // its carriers are read as `Extend`'s, whose parting at once is the event.
-                let kind = meet_kind(&self.piece_car(left), &car_b, p);
+                let kind = meet_kind(
+                    &self.piece_car(left),
+                    &car_b,
+                    p,
+                    cusp.then_some((t_out, gap)),
+                );
                 self.push_vert(left, next(self), p, kind);
             } else if corner == Corner::Round {
                 let ins = next(self);
@@ -1909,11 +1914,25 @@ fn meet_parts(a: &Carrier, b: &Carrier, d: f64) -> Option<(V, f64, V)> {
 }
 
 /// The vertex of two carriers meeting at the joint `p`: on the branch through `p`.
-fn meet_kind(a: &Carrier, b: &Carrier, p: V) -> Vert {
+///
+/// At a cusp (`cusp` holds `b`'s tangent `t` there and whether the corner opens a gap) the
+/// carriers touch at `p`: both branches start there, `p - m` is rounding, and the branch is
+/// read from the corner instead (PF5996). Near the tip both pieces run along `t`, so any wedge
+/// between them lies that way. Where the moved pieces overlap (no gap) the wedge's tip moves
+/// into it, along `t`; where they part (a gap the carriers extend across) it moves back,
+/// along `-t`. The meet moves by `sqrt(h2)` along `±u`, so the branch is the sign of `u`
+/// on that direction.
+fn meet_kind(a: &Carrier, b: &Carrier, p: V, cusp: Option<(V, bool)>) -> Vert {
     match meet_parts(a, b, 0.0) {
-        Some((m, _, u)) => Vert::Meet {
-            sgn: if p.sub(m).dot(u) < 0.0 { -1.0 } else { 1.0 },
-        },
+        Some((m, _, u)) => {
+            let lean = match cusp {
+                Some((t, gap)) => u.dot(if gap { t.scale(-1.0) } else { t }),
+                None => p.sub(m).dot(u),
+            };
+            Vert::Meet {
+                sgn: if lean < 0.0 { -1.0 } else { 1.0 },
+            }
+        }
         None => Vert::LineLine,
     }
 }
