@@ -10,7 +10,8 @@ import sys
 from wgpu.utils import get_default_device
 
 from check import measure
-from host import Preview
+from host import Budget, Preview
+from indirect import QueuedPreview
 
 # Reuse the CPU example's wire protocol without adding a Rust dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scx-field-eval" / "examples"))
@@ -38,6 +39,7 @@ def main():
     parser.add_argument("graph", type=Path)
     parser.add_argument("preview")
     parser.add_argument("query")
+    parser.add_argument("--queued", action="store_true", help="also verify the indirect queue")
     args = parser.parse_args()
     with args.graph.open("rb") as graph:
         shader = check_output([args.preview, "--graph"], stdin=graph, text=True)
@@ -77,6 +79,13 @@ def main():
     if ordered != full.read():
         raise RuntimeError("chunking changed preview results")
     print("Cancellation and ordered retry passed")
+    if args.queued:
+        queued = QueuedPreview(device, shader)
+        budget = Budget(len(points) * preview.work_per_point)
+        result = queued.sample(packed, budget=budget)
+        if result != ordered or budget.used != budget.limit:
+            raise RuntimeError("indirect wing dispatch disagrees with direct results or work")
+        print(f"Indirect wing preview matches all {len(result)} samples, {budget.used} units")
 
 
 if __name__ == "__main__":
