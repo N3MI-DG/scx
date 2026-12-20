@@ -115,3 +115,33 @@ fn a_comparison_the_worker_cannot_run_fails_with_its_number() {
     );
     assert!(local_line("not a script (", &Point::new(), Mode::Sample).is_err());
 }
+
+/// Row PF5972: the worker compares the script the ask carries, not the bundled case of its
+/// index. An edit to a bundled case (here its script replaced by another case's) is answered
+/// with that script's line, which differs from the bundled case's; a script under a name the
+/// worker does not bundle (no index) is compared too.
+#[test]
+fn the_worker_compares_the_edited_script_it_is_sent() {
+    let [(bundled_name, bundled), (_, other), ..] = CASES else {
+        panic!("two bundled cases needed");
+    };
+    let edited = format!("{other}\n// edited\n");
+    let want = local_line(&edited, &Point::new(), Mode::Sample).unwrap();
+    let bundled_line = local_line(bundled, &Point::new(), Mode::Sample).unwrap();
+    assert_ne!(want, bundled_line, "{bundled_name}");
+    for (seq, case) in [(11, 0), (12, usize::MAX)] {
+        let ask = Ask {
+            seq,
+            scope: Scope::Feature,
+            case,
+            mode: Mode::Sample,
+            point: Point::new(),
+            source: Some(edited.clone()),
+        };
+        let answer = serve(&pin_text(&ask));
+        let (got_seq, line, _) =
+            compared_of(&answer).unwrap_or_else(|| panic!("case {case}: {answer:.200}"));
+        assert_eq!(got_seq, seq);
+        assert_eq!(line, want, "case {case}");
+    }
+}
