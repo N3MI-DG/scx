@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod work;
+pub use work::{BatchError, SampleWork};
 mod builder;
 pub use builder::GraphBuilder;
 mod codec;

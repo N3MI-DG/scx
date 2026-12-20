@@ -25,9 +25,10 @@ struct Lanes {
 }
 
 impl Evaluator<'_> {
-    pub(super) fn ordered_batch(
+    pub(super) fn ordered_batch<P: Copy>(
         &self,
-        ps: &[Vec3],
+        ps: &[P],
+        xyz: impl Fn(P) -> Vec3,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<f64>, Error> {
         let mut out = Vec::with_capacity(ps.len());
@@ -37,13 +38,13 @@ impl Evaluator<'_> {
         if ps.len() >= WIDTH && self.packed {
             let (chunks, tail) = ps.as_chunks::<WIDTH>();
             for chunk in chunks {
-                match self.packet(*chunk, &mut lanes, cancel) {
+                match self.packet(chunk.map(&xyz), &mut lanes, cancel) {
                     Ok(v) => out.extend(v),
                     Err(Error::Limit) => return Err(Error::Limit),
                     // A later invalid input must never mask an earlier overflow.
                     Err(_) => {
                         for &p in chunk {
-                            out.push(self.evaluate(p, false, &mut scalar, cancel)?.v);
+                            out.push(self.evaluate(xyz(p), false, &mut scalar, cancel)?.v);
                         }
                     }
                 }
@@ -51,7 +52,7 @@ impl Evaluator<'_> {
             remaining = tail;
         }
         for &p in remaining {
-            out.push(self.evaluate(p, false, &mut scalar, cancel)?.v);
+            out.push(self.evaluate(xyz(p), false, &mut scalar, cancel)?.v);
         }
         Ok(out)
     }
