@@ -146,6 +146,8 @@ pub enum Node {
         /// The radius or chamfer distance.
         size: f64,
     },
+    /// A tapered extrusion of a profile ([`crate::taper`]).
+    Tapered(crate::taper::Tapered),
 }
 
 /// Which edges of its body a blend takes, chosen by the faces they bound.
@@ -322,7 +324,12 @@ impl Case {
                 continue;
             }
             match self.nodes.get(n) {
-                Some(Node::Cylinder { .. } | Node::Sphere { .. } | Node::Block { .. }) => {
+                Some(
+                    Node::Cylinder { .. }
+                    | Node::Sphere { .. }
+                    | Node::Block { .. }
+                    | Node::Tapered(_),
+                ) => {
                     out.insert(n);
                 }
                 Some(Node::Boolean { a, b, .. }) => todo.extend([*a, *b]),

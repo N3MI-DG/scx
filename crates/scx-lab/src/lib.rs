@@ -31,6 +31,7 @@ pub mod run;
 pub mod script;
 pub mod split;
 pub mod sweep;
+pub mod taper;
 
 pub use case::{Case, Point, Value};
 pub use run::{Mode, PointReport};

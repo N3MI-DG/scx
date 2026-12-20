@@ -271,6 +271,7 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
     e.register_type_with_name::<Shape>("Shape")
         .register_type_with_name::<Joint>("Joint")
         .register_type_with_name::<Place>("Frame");
+    crate::taper::register(&mut e);
 
     // Maths: scx's own, the same bits on every platform.
     e.register_fn("sin", fmath::sin)
@@ -408,6 +409,23 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(s.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(Node::Block { at, size }))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "tapered",
+        move |at: Place,
+              profile: crate::taper::Profile,
+              height: Dynamic,
+              draft: Dynamic|
+              -> Fallible<Shape> {
+            let node = Node::Tapered(crate::taper::Tapered {
+                at,
+                profile,
+                height: finite(num(&height, "height")?, "height")?,
+                draft: finite(num(&draft, "draft")?, "draft")?,
+            });
+            Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
         },
     );
     for (name, op) in [

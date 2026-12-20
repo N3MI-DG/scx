@@ -609,6 +609,10 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 .map(|m| Made::new(m.body, i))
                 .map_err(|e| not_made!(i, e, no_entities))
         }
+        Some(Node::Tapered(t)) => {
+            let f = frame(&t.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
+            crate::taper::build(t, i, &f, cx).map(|b| Made::new(b, i))
+        }
         Some(Node::Boolean { op, a, b }) => {
             let nodes = [*a, *b];
             let (a, b) = (get(*a)?, get(*b)?);
