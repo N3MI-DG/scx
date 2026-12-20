@@ -288,6 +288,37 @@ fn a_hole_wall_to_another_radius() {
     }
 }
 
+/// The two ends use interior parameters of the cutter's seam. Losing
+/// its interval used to leave an unbounded face on a successful edit.
+#[test]
+fn replacing_a_translated_bore_keeps_the_trimmed_seam() {
+    let b = block().body;
+    let axis = Frame::new(Point3::new(5., 5., -5.), Vec3::Z, Vec3::X).unwrap();
+    let drill = with_cx(|cx| {
+        scx_make::cylinder(&axis, mm(1.5), mm(20.), cx)
+            .unwrap()
+            .body
+    });
+    let cut = with_cx(|cx| {
+        scx_boolean::boolean(&b, &drill, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let wall = cut
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let moved = wall
+        .surface()
+        .transformed(&scx_num::math::Affine::translation(Vec3::X * 2.))
+        .unwrap()
+        .0;
+    let out = replace(&cut, &[(wall.id(), moved)]).unwrap();
+    let check = with_cx(|cx| scx_check::check(&out.body, cx, Scope::Full).unwrap());
+    assert!(check.is_clean() && check.class == Class::Solid);
+    close(vol(&out.body), 1000. - 10. * PI * 1.5 * 1.5);
+}
+
 #[test]
 fn cylinder_cap_moved() {
     let m = cylinder();
