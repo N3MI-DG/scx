@@ -202,7 +202,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`distance-to-skew-box-assumes-square`](#distance-to-skew-box-assumes-square): the distance from a point to a skewed box is wrong.
 - [`axis-of-two-close-boxes-lost`](#axis-of-two-close-boxes-lost): the axis between two nearby boxes is always +z when they are close.
 - [`perspective-box-called-disjoint`](#perspective-box-called-disjoint): a box seen in perspective is said to be off-screen when it is not.
-- [`point-outside-box-called-inside`](#point-outside-box-called-inside): a point outside a 2-D box on one axis is accepted if it is on the edge of the other.
 - [`box-sentinels-lose-far-coordinates`](#box-sentinels-lose-far-coordinates): boxes and domains beyond a built-in "large number" are wrong.
 - [`fin-top-round-refused-between-sizes-it-builds`](#fin-top-round-refused-between-sizes-it-builds): a fin top's round on a tube is refused as too large at 0.93, naming 0.8577 as the largest that fits, though 0.9 and 0.95 build to the closed form.
 - [`band-cut-foreign-sections`](#band-cut-foreign-sections): the check that a blend would cut the part in pieces refuses a chamfer from ball sections far off its edge, on its faces' extensions.
@@ -2104,17 +2103,6 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Evidence: `pin_defects::pb_project`, `pb_project_disjoint`.
 - Seen: current pin.
 
-### `point-outside-box-called-inside`
-
-**A point outside a 2-D box on one axis is accepted if it is on the edge of the other.**
-
-- Input: a point beyond the box in x, with y on the box's boundary.
-- Truth: outside.
-- solidcore: inside to tolerance, and mapped into the domain.
-- scx: outside.
-- Evidence: `pin_defects::e2_point_tol`, `e2_point_map_to_domain`; research 83 §10.
-- Seen: current pin.
-
 ### `box-sentinels-lose-far-coordinates`
 
 **Boxes and domains beyond a built-in "large number" are wrong.**
@@ -3387,6 +3375,7 @@ Found by us or held by our tests, and fixed at or before the current pin. Kept s
 | A capsule opened at its dome, when the dome is one face, shelled wrong | #25032 | research 74 §90 |
 | A cone united with a rod turned -1e-5 on its ruling through both its ends, cut 1e-3 or 2e-3 off the ruling away from the touch, gave no body (truth: the cone and rod past the cut) | by 1dd23931a8, not bisected (now refused `LoopLeftOpen`) | research 88, "PF3945 + PF3976 as built" |
 | Joining two surfaces whose knots across the joint differed moved the second one off itself | #33811 | scx-nurbs-surface `knot_removal.rs` `a_join_keeps_both_pieces_when_their_knots_across_differ`; research 88, "surface port slice 3 as built" |
+| A point outside a 2-D box on one axis was on the boundary, and inversion mapped it into the domain, if it was on the line of a side of the other axis | #33809 | scx-num `extent_truth.rs` `a_point_on_a_sides_line_past_the_side_is_not_on_the_boundary`; research 83 §10 |
 
 The fixes were checked only as being in the pin's history. Our own reproductions of the `issues-as-filed` ones have not been run again.
 

@@ -1118,7 +1118,6 @@ holds!(e2_pair_tol, e2_pair_tol_law, |a: R, b: R, t: f64| xe2(a)
 diff!(
     e2_point_tol,
     recorded,
-    pin_defect = crate::pin_defects::e2_point_tol,
     |a: R, p: P, t: f64| m::e2(a).map(|e| {
         let p = m::p2(p);
         (
@@ -1166,7 +1165,6 @@ holds!(e2_left_eval, e2_left_eval_law, |a: R, x: f64| xe2(a)
 diff!(
     e2_point_map_to_domain,
     recorded,
-    pin_defect = crate::pin_defects::e2_point_map_to_domain,
     |a: R, p: P, b: R, sw: bool| {
         let order = if sw {
             m::extent2d::ParamOrder::Swapped
