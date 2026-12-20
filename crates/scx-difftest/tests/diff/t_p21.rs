@@ -993,6 +993,14 @@ fn kind(n: &str) -> Option<Kind> {
 fn product_x(ex: &x::Exchange, n: &mut PinUnits) -> Result<(String, bool), bool> {
     let ps = x::product::read(ex).map_err(|e| format!("{e:?}").contains("Units("))?;
     let mut text = format!("{ps:?}");
+    // The formation's id (the revision) is scx's own field (PF6089): the pin's definition has
+    // none, so it is left out of the text compared.
+    for d in &ps.definitions {
+        text = text.replace(
+            &format!("formation: {}, revision: {:?}, ", d.formation, d.revision),
+            &format!("formation: {}, ", d.formation),
+        );
+    }
     let mut comparable = true;
     for r in &ps.representations {
         let v = pin_view(&r.units, n);
