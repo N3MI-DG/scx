@@ -101,6 +101,19 @@ pub enum ImportWarning {
         /// topology ([`ImportedBody::representation`](crate::ImportedBody)).
         representation: Option<u64>,
     },
+    /// A context's length unit names an SI prefix STEP does not define; it is read as no
+    /// prefix (the pin's `units::length_unit_note`, #34933, which says so in its warnings).
+    UnknownPrefix {
+        /// The representation (entity id) whose context it is; `None` for the file's unlisted
+        /// topology.
+        representation: Option<u64>,
+        /// The length unit (entity id).
+        unit: u64,
+        /// The prefix as written, without its dots; `None` where it is not an enumeration.
+        prefix: Option<String>,
+        /// The millimetres per file unit lengths are read as.
+        mm: f64,
+    },
     /// Part of the assembly was not walked and is left out, the rest read (the pin's kernel
     /// walk, which warns and goes on): a use of a part that cycles back to itself
     /// (`EntityCause::Cycle`) or nests past `MAX_ASSEMBLY_DEPTH` (`Limit::TooDeep`), on the
@@ -148,6 +161,23 @@ impl core::fmt::Display for ImportWarning {
             } => f.write_str(
                 "the file's geometry context states several uncertainties; the largest was taken",
             ),
+            Self::UnknownPrefix {
+                representation,
+                unit,
+                prefix,
+                mm,
+            } => {
+                if let Some(r) = representation {
+                    write!(f, "representation #{r}: ")?;
+                }
+                let shown = prefix
+                    .as_ref()
+                    .map_or_else(|| "that is not a name".to_owned(), |p| format!(".{p}."));
+                write!(
+                    f,
+                    "length unit #{unit} has the SI prefix {shown}, which STEP does not define, so it is read as no prefix ({mm} mm per unit)"
+                )
+            }
             Self::AssemblyLeftOut(e) => {
                 write!(f, "assembly: some components were left out: {e}")
             }

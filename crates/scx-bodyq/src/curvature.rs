@@ -21,7 +21,7 @@
 use scx_brep::{Brep, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::above;
-use scx_num::fmath::{atan2, hypot, sin_cos};
+use scx_num::fmath::{atan2, sin_cos};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -125,7 +125,11 @@ pub fn principal_curvatures(
         -(s0 * t0 * suu.dot(n) + (s0 * t1 + s1 * t0) * suv.dot(n) + s1 * t1 * svv.dot(n))
     };
     let (a, b, d) = (bend(e1, e1), bend(e1, e2), bend(e2, e2));
-    let (mean, r) = (0.5 * (a + d), hypot(0.5 * (a - d), b));
+    // the values from the forms (one value at an umbilic, #35102); -II, so the mean turns
+    let (mean, r) =
+        scx_surface::principal_mean_and_gap([e, ff, g], [suu.dot(n), suv.dot(n), svv.dot(n)])
+            .ok_or(singular)?;
+    let mean = -mean;
     let (k1, k2) = (mean + r, mean - r);
     let (s, c) = sin_cos(0.5 * atan2(2.0 * b, a - d));
     let (d1, d2) = (e1 * c + e2 * s, e2 * c - e1 * s);

@@ -189,3 +189,25 @@ fn pipe_transport_keeps_the_planar_limit_proper_without_changing_its_initial_see
         .is_err()
     );
 }
+
+/// Pin #35400 (`transport_just_short_of_reversing_is_the_exact_turn`): `+Z` turned by
+/// `pi - eps` about `+Y` onto `b = (sin eps, 0, -cos eps)` takes `+X` to `(b_z, 0, -b_x)` and
+/// leaves `+Y`, so `u = (X + Y) / sqrt 2` goes to `((b_z, 0, -b_x) + Y) / sqrt 2`. With
+/// `1 + a . b ~ eps^2 / 2` down to `1e-10` the plain sum kept ~6 digits (off by ~1e-6); the
+/// rotation is exact to rounding.
+#[test]
+fn transport_just_short_of_reversing_is_the_exact_turn() {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let u = Vec3::new(s, s, 0.0);
+    let mut worst = 0.0_f64;
+    for i in 0..200 {
+        let eps = 1.5e-5 + f64::from(i) * 1.3e-7;
+        let b = unit(Vec3::new(fmath::sin(eps), 0.0, -fmath::cos(eps))).unwrap();
+        assert!(Vec3::Z.dot(b) >= -1.0 + 1e-10, "{eps}");
+        let carried = transport(u, Vec3::Z, b).unwrap();
+        let expected = unit(Vec3::new(s * b.z, s, -s * b.x)).unwrap();
+        worst = worst.max((carried - expected).length());
+        assert!(carried.dot(b).abs() < 1e-15, "{eps}: {carried:?}");
+    }
+    assert!(worst < 1e-12, "worst {worst:e}");
+}

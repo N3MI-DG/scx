@@ -201,6 +201,40 @@ fn several_uncertainties_take_the_largest_and_say_so() {
     );
 }
 
+/// Pin #34933 (`a_length_unit_the_file_leaves_unreadable_is_noted`, SolidCraft
+/// `a_length_unit_the_file_cannot_state_is_named_in_the_warnings`): a length unit whose SI prefix
+/// STEP does not define is read as no prefix (a metre, 1000 mm) and the import says so, naming
+/// the unit and the prefix; a defined prefix or none says nothing.
+#[test]
+fn a_length_unit_with_a_prefix_step_does_not_define_is_named_in_the_warnings() {
+    let read_with = |unit: &str| {
+        let data = format!("#1={unit};{RAD}{}{}", context("#1,#2", ""), cube());
+        read(&exchange(AP214, &data), &ReadOptions::default()).unwrap()
+    };
+    for unit in [
+        "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))",
+        "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.))",
+    ] {
+        assert_eq!(read_with(unit).report.warnings, vec![], "{unit}");
+    }
+    let got = read_with("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.WIBBLE.,.METRE.))");
+    assert_eq!(got.bodies[0].context.units.len, 1000.0);
+    assert_eq!(
+        got.report.warnings,
+        vec![ImportWarning::UnknownPrefix {
+            representation: Some(50),
+            unit: 1,
+            prefix: Some("WIBBLE".to_owned()),
+            mm: 1000.0,
+        }]
+    );
+    let said = got.report.warnings[0].to_string();
+    assert!(
+        said.contains("#50") && said.contains(".WIBBLE.") && said.contains("1000 mm per unit"),
+        "{said}"
+    );
+}
+
 #[test]
 fn missing_units_are_refused() {
     // No context entity at all, a context listing no units, and one listing only a length.

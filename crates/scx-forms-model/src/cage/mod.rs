@@ -633,8 +633,9 @@ pub fn ruled_strip(seam: &[[f64; 4]], delta: Vec3) -> Result<Vec<[f64; 4]>> {
 /// The pin's slack on a reversal: tangents whose dot is below `-1 + 1e-10` turn back.
 const REVERSAL: f64 = 1e-10;
 
-/// Carry `u` from tangent `a` to tangent `b` by the least rotation taking `a` to `b`, then
-/// make it unit and perpendicular to `b` (the pin's `form_pipe::sweep::transport`, shared by
+/// Carry `u` from tangent `a` to tangent `b` by the least rotation taking `a` to `b`
+/// (`u + k x u + k x (k x u) / (1 + a . b)`, `k = a x b`, the denominator as
+/// `|k|^2 / (1 - a . b)` past a quarter turn), then make it unit and perpendicular to `b` (the pin's `form_pipe::sweep::transport`, shared by
 /// the primitive pipe here and scx-forms' pipe sweep).
 ///
 /// # Errors
@@ -648,7 +649,15 @@ pub fn transport(u: Vec3, a: Vec3, b: Vec3) -> Result<Vec3> {
         return Err(bad("pipe path reverses direction"));
     }
     let axis = a.cross(b);
-    let rotated = u + axis.cross(u) + axis.cross(axis.cross(u)) / (1.0 + dot);
+    // 1 + a . b, written as |a x b|^2 / (1 - a . b) past a quarter turn (equal for unit
+    // tangents), so a tangent just short of reversing keeps its digits and the turn stays a
+    // rotation to rounding (the pin's cad_geom::frame::transport, #35400)
+    let k = if dot < 0.0 {
+        axis.length_squared() / (1.0 - dot)
+    } else {
+        1.0 + dot
+    };
+    let rotated = u + axis.cross(u) + axis.cross(axis.cross(u)) / k;
     unit(rotated - b * rotated.dot(b))
         .ok_or_else(|| bad("pipe frame lost a perpendicular direction"))
 }
