@@ -18,6 +18,25 @@ point face_mid
   pin {"area":1320.6980562880838,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297904}
   expect match
 
+point face_mid_nurbs
+  note NURBS twin of face_mid: The default: box square to x, the seam crossing the middle of its +x face (the old cross = face_mid).
+  mode sample
+  param angle 0.0
+  param blend round
+  param d 4.0
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1320.6980562880838,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297904}
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs; the nurbs-on body also cuts four extra faces on the box's planes (raw 15 against 11), row PF6007 against the NURBS route
+
 point face_near_corner
   note The seam crossing the +x face 90% of the way to a corner (the old cross = face_near_corner, at the default sizes); the pin refuses the round with NoRoom, scx builds it.
   mode sample
@@ -34,6 +53,25 @@ point face_near_corner
   param w 6.0
   pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
+
+point face_near_corner_nurbs
+  note NURBS twin of face_near_corner: The seam crossing the +x face 90% of the way to a corner (the old cross = face_near_corner, at the default sizes); the pin refuses the round with NoRoom, scx builds it.
+  mode sample
+  param angle 329.03624346792645
+  param blend round
+  param d 4.0
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
+  expect match
+  twin scx PF6060 verdict right=analytic
+  equivalence required the round exists whatever the faces' kind: scx builds it from the analytic faces, and built the twin until the zzKW chart fix closed the sphere's image periodically (its uv box 5 ulps past a turn), where the round's corner trace at the seam stops (Untraced); the pin refuses both
 
 point corner
   note The seam running exactly through a vertical corner edge (the old cross = corner, at the default sizes); the pin refuses the round with Status, scx builds it.
@@ -52,6 +90,25 @@ point corner
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect ahead
 
+point corner_nurbs
+  note NURBS twin of corner: The seam running exactly through a vertical corner edge (the old cross = corner, at the default sizes); the pin refuses the round with Status, scx builds it.
+  mode sample
+  param angle 326.30993247402023
+  param blend round
+  param d 4.0
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
+  expect match
+  twin scx PF6005 verdict right=analytic
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+
 point clear
   note Poles horizontal: the seam below the junction loop, no pole near the box (the old cross = clear).
   mode sample
@@ -67,6 +124,23 @@ point clear
   param top_fillet 0.5
   param w 6.0
   pin {"area":1320.698115498088,"edges":33,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":4268.327969297904}
+  expect match
+
+point clear_nurbs
+  note NURBS twin of clear: Poles horizontal: the seam below the junction loop, no pole near the box (the old cross = clear).
+  mode sample
+  param angle 0.0
+  param blend round
+  param d 4.0
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles horizontal
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1320.6981154981272,"edges":33,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":4268.327969297905}
   expect match
 
 point union_only
@@ -86,6 +160,23 @@ point union_only
   pin {"area":1324.626779597456,"edges":16,"faces":6,"outcome":"valid","rank":4,"vertices":12,"volume":4266.075681594872}
   expect match
 
+point union_only_nurbs
+  note NURBS twin of union_only: The union alone, no round: the sphere and the box, a plane and a sphere meeting.
+  mode sample
+  param angle 0.0
+  param blend none
+  param d 4.0
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1324.6267686125532,"edges":14,"faces":6,"outcome":"valid","rank":4,"vertices":10,"volume":4266.0756815948735}
+  expect match
+
 point small_square_corner
   note A square 4 mm box turned so the seam runs through a corner, round 0.5 (the lab's gate point).
   mode sample
@@ -102,6 +193,27 @@ point small_square_corner
   param w 4.0
   pin {"area":1306.8971395972137,"edges":29,"faces":13,"outcome":"valid","rank":4,"vertices":18,"volume":4239.461955509205}
   expect match
+
+point small_square_corner_nurbs
+  note NURBS twin of small_square_corner: A square 4 mm box turned so the seam runs through a corner, round 0.5 (the lab's gate point).
+  row PF6004
+  mode sample
+  param angle 315.0
+  param blend round
+  param d 4.0
+  param fillet 0.5
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 4.0
+  pin {"area":1306.8971398097503,"edges":29,"faces":13,"outcome":"valid","rank":4,"vertices":18,"volume":4239.461955487893}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":3,"outcome":"blend_mitre","rank":0,"volume":null}
+  twin scx PF6004 verdict right=analytic
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
 
 point seam_in_turn_round
   note A 2 mm square box barely out, round 1.5: the seam's joint split lies in a Turn corner's round and scx refuses blend_via_setback; the pin refuses too (TooLarge), the truth builds.
@@ -122,6 +234,23 @@ point seam_in_turn_round
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
 
+point seam_in_turn_round_nurbs
+  note NURBS twin of seam_in_turn_round: A 2 mm square box barely out, round 1.5: the seam's joint split lies in a Turn corner's round and scx refuses blend_via_setback; the pin refuses too (TooLarge), the truth builds.
+  mode sample
+  param angle 0.0
+  param blend round
+  param d 2.0
+  param fillet 1.5
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 0.5
+  param sink 1.0
+  param top_fillet 0.5
+  param w 2.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+
 point face_mid_prove
   note The default under Prove: every bound proved, the same answer as Sample.
   mode prove
@@ -138,3 +267,22 @@ point face_mid_prove
   param w 6.0
   pin {"area":1320.6980562880838,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297904}
   expect match
+
+point face_mid_prove_nurbs
+  note NURBS twin of face_mid_prove: The default under Prove: every bound proved, the same answer as Sample.
+  mode prove
+  param angle 0.0
+  param blend round
+  param d 4.0
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1320.6980562880838,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297904}
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs; the nurbs-on body also cuts four extra faces on the box's planes (raw 15 against 11), row PF6007 against the NURBS route

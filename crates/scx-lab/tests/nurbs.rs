@@ -178,3 +178,32 @@ fn fillet_top_rounds_the_four_edges_of_the_boxs_top() {
         .is_err()
     );
 }
+
+/// The shape comparison reads geometry, not kinds: a body and its NURBS twin are the same
+/// shape; a body and one 1e-3 mm larger are not.
+#[test]
+fn the_shape_comparison_holds_a_twin_and_fails_a_moved_face() {
+    let body = |w: &str| {
+        let case = load(SPHERE_BOX, &at(&[("blend", "none"), ("w", w)]))
+            .unwrap_or_else(|e| unreachable!("{}", e.message));
+        scx_lab::run::shown_body(&case, Mode::Sample).unwrap_or_else(|e| unreachable!("{e:?}"))
+    };
+    let a = body("6.0");
+    let twin = scx_bodyq::nurbs_twin(&a, &[]).unwrap_or_else(|e| unreachable!("{e}"));
+    let same = scx_lab::deviation::deviation(&a, &twin.body);
+    assert!(same.same(), "{}", same.json().line());
+    assert!(
+        same.sides
+            .iter()
+            .all(|s| s.samples > 0 && s.unmeasured == 0)
+    );
+    // each face of the body lands on its own image (ids kept by the twin)
+    for (f, near) in &same.sides[0].faces {
+        assert!(near.contains(f), "face {f} landed on {near:?}");
+    }
+    let moved = scx_lab::deviation::deviation(&a, &body("6.001"));
+    assert!(!moved.same(), "{}", moved.json().line());
+    let worst = moved.worst().unwrap_or(0.0);
+    // the box's side moves 5e-4 mm (half the width's change)
+    assert!((4e-4..=6e-4).contains(&worst), "{worst}");
+}
