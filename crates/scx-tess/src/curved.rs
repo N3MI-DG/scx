@@ -1425,9 +1425,44 @@ fn display_scale(
     }
 }
 
+/// A display's partial triangulation cache, independent of surface kind.
+/// The inputs here are the actual chart points, after scaling and warping.
+#[derive(Default)]
+pub(crate) struct Interior {
+    pub(crate) allowance: usize,
+    pub(crate) prior: Option<std::sync::Arc<crate::cdt::InsertionCache>>,
+    pub(crate) made: Option<std::sync::Arc<crate::cdt::InsertionCache>>,
+}
+
+impl Interior {
+    pub(crate) fn initial(
+        &mut self,
+        xy: &[Point2],
+        segments: &[[u32; 2]],
+        lenient: Lenient,
+        budget: &mut Budget,
+    ) -> Result<Triangulation, CdtError> {
+        // Small repeated patches have their own single-seed shortcut.
+        if !(513..=self.allowance).contains(&xy.len()) || lenient == Lenient::Yes {
+            return Triangulation::new(xy, segments, lenient, budget);
+        }
+        let mut data = self.prior.take().unwrap_or_default();
+        let built = Triangulation::new_cached(
+            xy,
+            segments,
+            lenient,
+            budget,
+            std::sync::Arc::make_mut(&mut data),
+        )?;
+        self.made = Some(data);
+        Ok(built)
+    }
+}
+
 /// One face's points, kept from face to face.
 #[derive(Default)]
 pub(crate) struct Points {
+    pub(crate) interior: Interior,
     /// Area thresholds that reproduce a flat display's refinement walk.
     pub(crate) flat_areas: Option<crate::face::FlatAreas>,
     pub(crate) structured: Option<Structured>,
@@ -1606,7 +1641,9 @@ impl Points {
         // repeat, so unrelated faces need no copy of the triangulation.
         const MAX_SEED: usize = 512;
         if self.xy.len() > MAX_SEED || self.segments.len() > MAX_SEED {
-            return Triangulation::new(&self.xy, &self.segments, self.lenient, budget);
+            return self
+                .interior
+                .initial(&self.xy, &self.segments, self.lenient, budget);
         }
         let seed = self.seed.get_or_insert_default();
         let same =
