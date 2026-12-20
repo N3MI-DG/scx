@@ -157,7 +157,13 @@ pub(super) fn neg(v: (f64, f64)) -> (f64, f64) {
 #[inline(always)]
 fn sin_quadrant(x: f64, quarters: i32, n: i32, y: (f64, f64)) -> f64 {
     let q = (n + quarters) & 3;
-    let (hi, lo) = if q & 1 == 0 { fast_sin(y) } else { fast_cos(y) };
+    let pair = if q & 1 == 0 { fast_sin(y) } else { fast_cos(y) };
+    round_quadrant(x, quarters, q, y, pair)
+}
+
+/// Round the chosen approximation, keeping the quadrant for the slow path.
+#[inline]
+fn round_quadrant(x: f64, quarters: i32, q: i32, y: (f64, f64), (hi, lo): (f64, f64)) -> f64 {
     if dd::rounds_to_hi(hi, lo, FAST_TEST) {
         return if q >= 2 { -hi } else { hi };
     }
@@ -277,8 +283,20 @@ pub(super) fn sin_cos(x: f64) -> (f64, f64) {
     if x.abs() < TINY {
         return (x, 1.0);
     }
-    let (n, y) = reduce(x);
-    (sin_quadrant(x, 0, n, y), sin_quadrant(x, 1, n, y))
+    // Already in the central quadrant, where reduction subtracts zero.
+    let (n, y) = if x.abs() < core::f64::consts::FRAC_PI_4 {
+        (0, (x, 0.0))
+    } else {
+        reduce(x)
+    };
+    // Evaluate both kernels together so they share the table lookup and
+    // short series. Each result still has its own rounding test and fallback.
+    let (s, c) = (fast_sin(y), fast_cos(y));
+    let (a, b) = if n & 1 == 0 { (s, c) } else { (c, s) };
+    (
+        round_quadrant(x, 0, n, y, a),
+        round_quadrant(x, 1, (n + 1) & 3, y, b),
+    )
 }
 
 /// `tan(x)`: `sin y / cos y` or `-cos y / sin y` by the fast kernel when its test passes
@@ -330,9 +348,10 @@ mod tests {
     use super::*;
     use crate::hash::Rng;
 
-    /// `cos`, `sin` and `tan` against their slow paths alone, bit for bit.
+    /// `cos`, `sin`, `sin_cos` and `tan` against their slow paths alone, bit for bit.
     fn check(x: f64, st: &mut Stats) {
-        for (quarters, got) in [(1, cos(x)), (0, sin(x))] {
+        let (s, c) = sin_cos(x);
+        for (quarters, got, paired) in [(1, cos(x), c), (0, sin(x), s)] {
             let want = if !x.is_finite() {
                 f64::NAN
             } else if x.abs() < TINY {
@@ -341,6 +360,11 @@ mod tests {
                 let (n, y) = reduce(x);
                 slow(x, quarters, (n + quarters) & 3, y)
             };
+            assert_eq!(
+                paired.to_bits(),
+                want.to_bits(),
+                "sin_cos({x:e}), shift {quarters}"
+            );
             assert_eq!(
                 got.to_bits(),
                 want.to_bits(),
