@@ -315,6 +315,8 @@ fn a_sphere_net_thickened_to_nearly_its_centre_refuses_its_vanishing_rims() {
 /// with a degenerate edge, or refused while finishing). It is not sent to the meridian route,
 /// which reads a collapse only: there the seam's corner is merged within the zone, and the
 /// solid built is Full clean but 7.0e-4 over the closed form (698.8967299 for 698.8960262).
+/// The tube is deleted only once it is gone (by exactly the radius); a positive tube left
+/// below `aim / 10` is refused the same way.
 #[test]
 fn a_cup_thickened_to_nearly_its_bends_radius_refuses_its_vanishing_seam() {
     let (c, r, top) = (4.0, 2.0, 10.0);
@@ -336,9 +338,22 @@ fn a_cup_thickened_to_nearly_its_bends_radius_refuses_its_vanishing_seam() {
     let t = 1.999_992_8;
     let made = thick(&sheet, how(t)).unwrap();
     close(clean_volume(&made), truth(t));
-    for t in [1.999_993, 1.999_994] {
+    // Either side of `aim / 10` (5e-7) of tube left: still a positive tube, its seam no edge,
+    // refused. Deleting it as a collapse moved the wall in by half the residual along its
+    // whole length (t2 1220zzKA: by 1.99999951, 698.897711626837, 7.05e-8 over).
+    for t in [
+        1.999_993,
+        1.999_994,
+        1.999_999_49,
+        1.999_999_51,
+        1.999_999_7,
+    ] {
         topology_changes(thick(&sheet, how(t)), &format!("by {t}"));
     }
+    // By exactly the radius the tube is gone: the meridian route's closed form (t2 1220zzKA:
+    // 698.8977855171008 against 698.8977855171007).
+    let made = thick(&sheet, how(2.0)).unwrap();
+    close(clean_volume(&made), truth(2.0));
 }
 
 /// The least budget limit within which `thicken` of `sheet` by `how` builds (a bisection: a
