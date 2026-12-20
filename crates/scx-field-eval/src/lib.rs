@@ -1,3 +1,4 @@
+// Written for solidcorex.
 //! Reference CPU evaluator for SCX field graphs.
 //!
 //! Compilation visits only reachable nodes. A shared child is evaluated once
@@ -5,7 +6,9 @@
 //! Bounds describe field values, not necessarily Euclidean distance.
 #![forbid(unsafe_code)]
 
+mod lanes;
 use scx_field::{Aabb, BoxField, Error, Field, Graph, Id, Interval, Node, Provider, Sphere, Vec3};
+use scx_num::interval::Ivl;
 use std::collections::BTreeMap;
 
 const MAX_OPS: usize = 131_072;
@@ -35,6 +38,7 @@ struct Frame {
 
 /// A reusable plan. The provider is queried by revision at evaluation time.
 pub struct Evaluator<'a> {
+    packed: bool,
     tape: Vec<(usize, Instruction)>,
     frames: Vec<Frame>,
     provider: Option<&'a dyn Provider>,
@@ -122,6 +126,9 @@ impl<'a> Evaluator<'a> {
             tape.push((frame, instruction));
         }
         Ok(Self {
+            packed: !tape
+                .iter()
+                .any(|(_, op)| matches!(op, Instruction::External(..))),
             tape,
             frames,
             provider,
@@ -209,10 +216,37 @@ impl<'a> Evaluator<'a> {
         if ps.len() > MAX_BATCH {
             return Err(Error::Limit);
         }
-        let mut scratch = Scratch::default();
-        ps.iter()
-            .map(|&p| self.evaluate(p, false, &mut scratch, &cancel).map(|x| x.v))
-            .collect()
+        self.ordered_batch(ps, &cancel)
+    }
+
+    /// Indices of closed cells that might contain the specified level.
+    /// Retain unknown or unsupported regions. Missing revisions, invalid
+    /// data and resource exhaustion invalidate the entire result.
+    pub fn candidate_cells(&self, cells: &[Aabb], level: f64) -> Result<Vec<usize>, Error> {
+        if !level.is_finite() {
+            return Err(Error::Invalid);
+        }
+        if cells.len() > MAX_BATCH {
+            return Err(Error::Limit);
+        }
+        // An unsupported enclosure can short-circuit bounds before it sees
+        // a later stale binding. Check all reachable references up front.
+        if !self.packed {
+            for (_, op) in &self.tape {
+                if matches!(op, Instruction::External(..)) {
+                    self.leaf(op)?;
+                }
+            }
+        }
+        let mut candidates = Vec::new();
+        for (i, &cell) in cells.iter().enumerate() {
+            match self.bounds(cell) {
+                Ok(range) if range.lo > level || range.hi < level => {}
+                Ok(_) | Err(Error::Unknown | Error::Unsupported) => candidates.push(i),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(candidates)
     }
 }
 
@@ -277,16 +311,13 @@ fn pullback(f: &Frame, b: Aabb) -> Result<Aabb, Error> {
         .zip(&mut out.max)
         .zip(transpose(f.rotation))
     {
+        let mut sum = Ivl::from(0.);
         for (((a, b), offset), c) in b.min.into_iter().zip(b.max).zip(f.translation).zip(col) {
-            if c == 0. {
-                continue;
-            }
-            let lo = (a - offset).next_down();
-            let hi = (b - offset).next_up();
-            let (l, h) = if c < 0. { (hi, lo) } else { (lo, hi) };
-            *min = (*min + (c * l).next_down()).next_down();
-            *max = (*max + (c * h).next_up()).next_up();
+            let shifted = Ivl::new(a, b).sub_ulp(Ivl::from(offset));
+            sum = sum.add_ulp(shifted.mul_ulp(Ivl::from(c)));
         }
+        *min = sum.lo;
+        *max = sum.hi;
     }
     out.validate().map_err(|_| Error::Unknown)?;
     Ok(out)

@@ -1,3 +1,4 @@
+// Written for solidcorex.
 //! Run with cargo run --release -p scx-field-eval --example bench
 //! Includes allocation of output buffers, excludes compilation and input generation.
 use scx_field::{Error, Field, Graph, Node};
