@@ -200,9 +200,9 @@ pub struct App {
     hover: Option<Hover>,
     gpu: bool,
     /// The Report action (PF5894): its courier, the open report (the capture as it was when
-    /// the window opened, and the draft), what the last send said, the statuses listed.
+    /// the window opened, and the description), what the last send said, the statuses listed.
     courier: crate::report::Courier,
-    reporting: Option<(crate::report::Capture, crate::report::Draft)>,
+    reporting: Option<(crate::report::Capture, String)>,
     report_note: String,
     statuses: Option<Result<Vec<crate::report::Status>, String>>,
 }
@@ -734,13 +734,43 @@ impl App {
         }
     }
 
+    /// The viewer's settings as they stand now, for a report: each one that changes what is
+    /// built or seen, besides the parameters and the mode.
+    fn settings(&self) -> crate::report::Settings {
+        crate::report::Settings {
+            test_point: self
+                .test_points
+                .current(&self.point, self.mode)
+                .and_then(|i| self.test_points.list().get(i))
+                .map(|p| p.name.clone()),
+            // set only while the script run differs from the case's as offered
+            edited_script: self.running.as_deref().map(str::to_string),
+            beside: self.beside,
+            pin_view: self.pin_source.label().to_string(),
+            pin_check: self.pin_check,
+            faces: self.faces,
+            edges: self.edges,
+            faces_show: self.view.mode.label().to_string(),
+            normals: self.view.normals,
+            picked: self
+                .pick
+                .zip(self.scene())
+                .map(|(p, s)| details(s, &s.verts, p)),
+            pin_picked: self.pin_pick.map(|p| self.pin_details(p)),
+            camera: self.camera,
+            gpu: self.gpu,
+        }
+    }
+
     /// Opens the Report window on the current case as it stands now.
     fn open_report(&mut self) {
-        let (name, source) = self
+        let (name, offered) = self
             .list
             .get(self.case)
             .cloned()
             .unwrap_or_else(|| ("".into(), "".into()));
+        // the script that built what is shown: an edited one where it runs
+        let source = self.running.clone().unwrap_or(offered);
         let scx_failed = self
             .check_failed
             .as_ref()
@@ -764,20 +794,20 @@ impl App {
             &source,
             &self.point,
             self.mode,
+            self.settings(),
             self.report.as_ref().map(|(s, r)| (*s, &**r)),
             scx_failed,
             comparison,
             &self.timings,
         );
-        let draft = crate::report::Draft::for_point(&self.point);
-        self.reporting = Some((capture, draft));
+        self.reporting = Some((capture, String::new()));
         self.report_note.clear();
         self.courier.list();
     }
 
     /// The Report window, while a report is open.
     fn report_window(&mut self, ctx: &egui::Context) {
-        let Some((capture, draft)) = &mut self.reporting else {
+        let Some((capture, description)) = &mut self.reporting else {
             return;
         };
         let mut open = true;
@@ -787,11 +817,11 @@ impl App {
             .open(&mut open)
             .default_width(460.0)
             .show(ctx, |ui| {
-                report_form(ui, capture, draft);
+                report_form(ui, capture, description);
                 ui.horizontal(|ui| {
                     send = ui
                         .add_enabled(
-                            !draft.description.trim().is_empty(),
+                            !description.trim().is_empty(),
                             egui::Button::new("Send report"),
                         )
                         .on_hover_text("to the lab server's report inbox, for triage")
@@ -806,7 +836,7 @@ impl App {
                 statuses(ui, self.statuses.as_ref());
             });
         if send {
-            let body = crate::report::body(capture, draft).line();
+            let body = crate::report::body(capture, description).line();
             self.report_note = "sending...".to_string();
             self.courier.send(body);
         }
@@ -823,7 +853,7 @@ impl App {
             crate::report::Errand::Sent(Ok(id)) => {
                 self.report_note = format!("sent: report {id}");
                 if let Some((_, d)) = &mut self.reporting {
-                    d.description.clear();
+                    d.clear();
                 }
                 self.courier.list();
             }
@@ -2627,73 +2657,32 @@ impl eframe::App for App {
     }
 }
 
-/// The Report window's form: what was captured (read-only), the description and which
-/// parameters matter.
-fn report_form(ui: &mut egui::Ui, c: &crate::report::Capture, d: &mut crate::report::Draft) {
-    ui.label(format!(
-        "{} (script {}), {}, {}, release {}",
-        c.case,
-        c.mark,
-        c.mode.name(),
-        c.scope.map_or("not checked", check_name),
-        RELEASE
-    ));
-    let side = |key: &str| {
-        let n = c.comparison.get(key);
-        let t = |k: &str| {
-            n.and_then(|n| n.get(k))
-                .and_then(scx_lab::json::Json::text)
-                .unwrap_or("")
-                .to_string()
-        };
-        match n {
-            Some(_) => format!("{} {}", t("outcome"), t("not_made")),
-            None => c
-                .comparison
-                .get("error")
-                .and_then(scx_lab::json::Json::text)
-                .unwrap_or("no comparison")
-                .to_string(),
-        }
-    };
-    ui.label(format!("scx: {}", side("scx")));
-    ui.label(format!("solidcore: {}", side("pin")));
-    if let Some(s) = c
-        .comparison
-        .get("standing")
-        .and_then(scx_lab::json::Json::text)
-    {
-        ui.label(format!("standing: {s}"));
-    }
-    if let Some(f) = &c.scx_failed {
-        ui.colored_label(Color32::LIGHT_RED, f);
-    }
-    ui.label(RichText::new("What is wrong?").strong());
+/// The Report window's form: the description, then every value the report carries
+/// (read-only: all are always sent).
+fn report_form(ui: &mut egui::Ui, c: &crate::report::Capture, description: &mut String) {
+    ui.label(RichText::new("What did you see?").strong());
     ui.add(
-        egui::TextEdit::multiline(&mut d.description)
-            .hint_text("what you expected and what you see")
+        egui::TextEdit::multiline(description)
+            .hint_text("what you expected, what you see, and how the values bear on it")
             .char_limit(crate::report::DESCRIPTION_MOST)
             .desired_rows(4)
             .desired_width(f32::INFINITY),
     );
-    ui.label(RichText::new("Parameters that matter (optional range note)").strong());
-    egui::Grid::new("matter").num_columns(2).show(ui, |ui| {
-        for (k, (on, note)) in &mut d.matter {
-            let v = c.point.get(k).map_or_else(String::new, |v| match v {
-                Value::Num(x) => x.to_string(),
-                Value::Text(t) => t.clone(),
-            });
-            ui.checkbox(on, format!("{k} = {v}"));
-            ui.add_enabled(
-                *on,
-                egui::TextEdit::singleline(note)
-                    .hint_text("e.g. fails from 2.5 up")
-                    .char_limit(crate::report::NOTE_MOST)
-                    .desired_width(200.0),
-            );
-            ui.end_row();
-        }
-    });
+    if let Some(f) = &c.scx_failed {
+        ui.colored_label(Color32::LIGHT_RED, f);
+    }
+    egui::CollapsingHeader::new(RichText::new("Sent with it: every value as set").strong())
+        .default_open(true)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("report values")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    for line in crate::report::summary(c) {
+                        ui.label(RichText::new(line).small().monospace());
+                    }
+                });
+        });
 }
 
 /// The reports' statuses as the server listed them.
