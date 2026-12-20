@@ -3,10 +3,13 @@
 //! NURBS surfaces from given curves (`ruled`, `coons`, `n_sided`), and the skin's form of a
 //! circle's arc for the loft ([`skin_form`]).
 
-use scx_curve::{Circle, Curve, CurveError, Ellipse};
+use core::f64::consts::FRAC_PI_2;
+
+use scx_curve::{Circle, Curve, CurveError, Ellipse, INNER_POLE_ZONE};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::vector3d::Point3;
 use scx_nurbs::conic::DEFAULT_ANGLE_TOL;
 use scx_nurbs::{CircularArc, ConicDegree, KnotVector, NurbsCurve, NurbsError};
 
@@ -29,6 +32,164 @@ pub(crate) fn exact_form(curve: &Curve, interval: Extent1d) -> Result<NurbsCurve
         CurveError::Nurbs(e) if !matches!(curve, Curve::Nurbs(_)) => FormFault::Nurbs(e),
         _ => FormFault::Interval,
     })
+}
+
+/// The most an end span may turn and still be taken into its neighbour by
+/// [`without_end_slivers`], in radians. A span whose control points lie within
+/// [`INNER_POLE_ZONE`] on a circle of radius `r` turns about `INNER_POLE_ZONE / r` (a chord
+/// `c` subtends `2 asin(c / 2r)`): `1e-3` takes in such slivers on circles of radius
+/// somewhat above 1 micrometre (at exactly 1 micrometre a full-zone chord turns slightly
+/// more), and leaves a smaller circle's spans, whose control points can all be that close at
+/// any turn, as they are.
+const SLIVER_TURN: f64 = 1e-3;
+
+/// `form`, the exact form of `circle`'s arc over `over` ([`exact_form`]: rational quadratic
+/// spans on the quarter grid of its frame), with an end span that is a sliver taken into the
+/// span beside it (row `PF5992`: a corner fill's round section 90 degrees and 8e-6 of a degree,
+/// where two cubes' edges cross 2.4e-6 mm apart, left a span of 1.45e-7 mm that the curve check
+/// reads as an inner pole on every edge the fill built from it). For the n-sided patch's circle
+/// sides only ([`crate::patch`]): a consumer that pairs its sides' parameters (`ruled`,
+/// `coons`) keeps the quarter grid's form.
+///
+/// An end span is a sliver when its control points all lie within [`INNER_POLE_ZONE`] of its
+/// first (a candidate filter after the check's inner pole test, which also skips point-sized
+/// curves and can leave a comparison undecided) and it turns at most [`SLIVER_TURN`]. Each
+/// span's turn is read from the arc's own directed interval: its joints are the multiples of a
+/// quarter turn inside `over`, in order, so a merge never takes the arc's complement. The
+/// merged span, turning at most a quarter and two slivers (far below a half turn), is the one
+/// rational quadratic arc between the two spans' outer ends: its ends are the arc's points as
+/// given, its middle point is where their tangents meet (the circle's point at the middle
+/// angle, at `1 / cos h` of the radius for the half turn `h`), its weight `cos h sqrt(w0 w1)`
+/// (the invariant `w_mid^2 / (w0 w1) = cos^2 h` of a circular arc). Any form that does not
+/// read so (one span, joints that do not match the quarters, a turn past the bound) is
+/// returned as it is.
+pub(crate) fn without_end_slivers(
+    form: NurbsCurve<3>,
+    circle: &Circle,
+    over: Extent1d,
+) -> NurbsCurve<3> {
+    merged_slivers(&form, circle, over).unwrap_or(form)
+}
+
+/// [`without_end_slivers`]' merged form, `None` where it keeps `form`.
+fn merged_slivers(form: &NurbsCurve<3>, circle: &Circle, over: Extent1d) -> Option<NurbsCurve<3>> {
+    let mut knots: Vec<f64> = form.knots().to_vec();
+    knots.dedup();
+    let spans = knots.len().checked_sub(1)?;
+    let mut weights = form.weights()?.to_vec();
+    if form.degree() != 2 || spans < 2 || form.points().len() != 2 * spans + 1 {
+        return None;
+    }
+    let (t0, t1) = (over.min(), over.max());
+    // the span ends on the circle's parameter: the quarters inside the arc, in order; where
+    // the grid took one within its slack of an end into the end's span, that end's quarter
+    // (at most the form's joints and the two end quarters the grid can take in; a parameter so
+    // large that the quarter index or its quarter stops advancing is not read)
+    let cap = spans + 1;
+    let mut quarters: Vec<f64> = Vec::new();
+    let mut k = (t0 / FRAC_PI_2).floor() + 1.0;
+    loop {
+        let q = k * FRAC_PI_2;
+        if q.is_nan() || q >= t1 {
+            break;
+        }
+        let advances = k + 1.0 > k && quarters.last().is_none_or(|&p| q > p);
+        if quarters.len() >= cap || q <= t0 || !advances {
+            return None;
+        }
+        quarters.push(q);
+        k += 1.0;
+    }
+    while quarters.len() > spans - 1 {
+        let (first, last) = (*quarters.first()?, *quarters.last()?);
+        if first - t0 <= t1 - last {
+            quarters.remove(0);
+        } else {
+            quarters.pop();
+        }
+    }
+    if quarters.len() != spans - 1 {
+        return None;
+    }
+    let mut ends: Vec<f64> = core::iter::once(t0)
+        .chain(quarters)
+        .chain(core::iter::once(t1))
+        .collect();
+    if !ends.windows(2).all(|w| matches!(w, [a, b] if a < b)) {
+        return None;
+    }
+    let mut points: Vec<Point3> = form
+        .points()
+        .iter()
+        .map(|&q| Point3::from_array(q))
+        .collect();
+    // each span end's point is the circle's at its parameter, or this is not the form read
+    let scale = 1.0 + circle.radius().mm() + circle.frame().origin().to_vec().length();
+    for (i, &t) in ends.iter().enumerate() {
+        if points.get(2 * i)?.distance(circle.point(t)) > 1e-9 * scale {
+            return None;
+        }
+    }
+    let sliver = |pts: &[Point3], turn: f64| {
+        turn > 0.0
+            && turn <= SLIVER_TURN
+            && pts
+                .split_first()
+                .is_some_and(|(&p0, rest)| rest.iter().all(|q| q.distance(p0) <= INNER_POLE_ZONE))
+    };
+    let o = circle.frame().origin();
+    let turn = |ends: &[f64], a: usize| Some(*ends.get(a + 1)? - *ends.get(a)?);
+    // the arc from `ends[a]` to `ends[b]` (control points `2a`, `2b`) as one span
+    let merged = |weights: &[f64], ends: &[f64], a: usize, b: usize| {
+        let (ta, tb) = (*ends.get(a)?, *ends.get(b)?);
+        let h = 0.5 * (tb - ta);
+        if !(h > 0.0 && h <= 0.5 * (FRAC_PI_2 + 2.0 * SLIVER_TURN)) {
+            return None;
+        }
+        let c = fmath::cos(h);
+        let mid = o + (circle.point(ta + h) - o) * (1.0 / c);
+        let (wa, wb) = (*weights.get(2 * a)?, *weights.get(2 * b)?);
+        Some((mid, c * (wa * wb).sqrt()))
+    };
+    let mut changed = false;
+    // the last span, then the first
+    let n = ends.len();
+    let m = points.len();
+    if sliver(points.get(m - 3..)?, turn(&ends, n - 2)?)
+        && let Some((mid, wm)) = merged(&weights, &ends, n - 3, n - 1)
+    {
+        points.splice(m - 4..m - 1, [mid]);
+        weights.splice(m - 4..m - 1, [wm]);
+        knots.remove(knots.len() - 2);
+        ends.remove(n - 2);
+        changed = true;
+    }
+    if ends.len() > 2
+        && sliver(points.get(..3)?, turn(&ends, 0)?)
+        && let Some((mid, wm)) = merged(&weights, &ends, 0, 2)
+    {
+        points.splice(1..4, [mid]);
+        weights.splice(1..4, [wm]);
+        knots.remove(1);
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    let (&lo, &hi) = (knots.first()?, knots.last()?);
+    let inner = knots.get(1..knots.len() - 1)?;
+    let full: Vec<f64> = [lo; 3]
+        .into_iter()
+        .chain(inner.iter().flat_map(|&k| [k, k]))
+        .chain([hi; 3])
+        .collect();
+    let k = KnotVector::new(2, full).ok()?;
+    NurbsCurve::new(
+        k,
+        points.iter().map(|p| p.to_array()).collect(),
+        Some(weights),
+    )
+    .ok()
 }
 
 /// The pin's skin form of `curve` over `interval`: a circle's arc as the circle's own NURBS
@@ -258,6 +419,155 @@ mod tests {
                 let (xa, yb) = (x / a, y / b);
                 let g = xa * xa - yb * yb - 1.0;
                 assert!(x > 0.0 && g.abs() <= 1e-12, "{g} at {u} over [{t0}, {t1}]");
+            }
+        }
+    }
+
+    /// The circle of radius `r` about `frame` in `sense`, and its arc over `[t0, t1]` in the
+    /// n-sided patch's section form ([`without_end_slivers`]) with that form's span count.
+    fn section(r: f64, sense: Sense, t0: f64, t1: f64) -> (Circle, Extent1d, NurbsCurve<3>) {
+        let frame = Frame::new(
+            Point3::new(4.0, 19.6, 21.0),
+            Vec3::new(-0.7, -0.7, 0.1),
+            Vec3::new(0.7, -0.7, 0.0),
+        )
+        .unwrap();
+        let c = Circle::new(frame, Length::from_mm(r), sense).unwrap();
+        let over = Extent1d::new(t0, t1).unwrap();
+        let form = exact_form(&Curve::Circle(c), over).unwrap();
+        (c, over, without_end_slivers(form, &c, over))
+    }
+
+    fn spans(form: &NurbsCurve<3>) -> usize {
+        let mut joints = form.knots().to_vec();
+        joints.dedup();
+        joints.len() - 1
+    }
+
+    /// Row `PF5992`: a circle's arc a sliver past a quarter joint at either end or both (1.45e-7
+    /// of a radian, a round's section where two cubes' edges cross 2.4e-6 mm apart), and a half
+    /// turn and three quarters with slivers at both ends, take each sliver into the span beside
+    /// it: no span is a sliver, the ends are the arc's, every station lies on the circle, and the
+    /// form runs the arc asked for in its direction (its stations' angles rise from `t0` to `t1`
+    /// and the middle span's middle is the arc's, not its complement's). An arc of exactly a
+    /// quarter keeps its one span.
+    #[test]
+    fn an_arc_a_sliver_past_a_quarter_takes_the_sliver_into_one_span() {
+        let eps = 1.453e-7;
+        let q = FRAC_PI_2;
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for (t0, t1, want) in [
+                (0.0, q, 1),
+                (0.0, q + eps, 1),
+                (-eps, q, 1),
+                (-eps, q + eps, 1),
+                (0.0, 3.0 * q + eps, 3),
+                (-eps, 2.0 * q + eps, 2),
+                (-eps, 3.0 * q + eps, 3),
+            ] {
+                let (c, _, form) = section(1.0, sense, t0, t1);
+                assert_eq!(spans(&form), want, "[{t0}, {t1}]");
+                let d = form.domain();
+                let at = |u: f64| Point3::from_array(form.point(u, Approach::Above).unwrap());
+                assert!(
+                    at(d.min()).distance(c.point(t0)) <= 1e-12,
+                    "start of [{t0}, {t1}]"
+                );
+                assert!(
+                    at(d.max()).distance(c.point(t1)) <= 1e-12,
+                    "end of [{t0}, {t1}]"
+                );
+                let frame = c.frame();
+                // the angle in the circle's own parameter, unwrapped from `t0`
+                let mut last = t0;
+                for i in 0..=512 {
+                    let u = d.min() + d.length() * f64::from(i) / 512.0;
+                    let v = at(u) - frame.origin();
+                    let (x, y) = (v.dot(frame.x().as_vec()), v.dot(frame.y().as_vec()));
+                    assert!(
+                        (v.length() - 1.0).abs() <= 1e-12
+                            && v.dot(frame.z().as_vec()).abs() <= 1e-12,
+                        "off the circle at {u} over [{t0}, {t1}]"
+                    );
+                    let raw = fmath::atan2(y, x) * sense.sign();
+                    let turns = ((last - raw) / core::f64::consts::TAU).round();
+                    let t = raw + turns * core::f64::consts::TAU;
+                    assert!(
+                        t >= last - 1e-9 && t <= t1 + 1e-9,
+                        "backwards at {u} over [{t0}, {t1}]"
+                    );
+                    last = t;
+                }
+                assert!((last - t1).abs() <= 1e-9, "[{t0}, {t1}] ends at {last}");
+                for span in form.points().windows(3).step_by(2) {
+                    let p0 = Point3::from_array(span[0]);
+                    assert!(
+                        span.iter()
+                            .any(|q| Point3::from_array(*q).distance(p0) > INNER_POLE_ZONE),
+                        "a sliver span over [{t0}, {t1}]"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Review of row `PF5992`: on a circle so small that whole quarter spans have their control
+    /// points within the inner pole zone (radius 8.5e-7 mm over `[pi/2 - 1, pi + 1]`, 9e-7 mm
+    /// over a half turn), the spans are not slivers by their turn, and the form is the quarter
+    /// grid's as it is: no merge takes an arc past half a turn or its complement.
+    #[test]
+    fn a_tiny_circle_s_whole_spans_are_not_slivers() {
+        let q = FRAC_PI_2;
+        for (r, d) in [(8.5e-7, 1.0), (9e-7, 0.5 * q)] {
+            let (c, over, form) = section(r, Sense::Forward, q - d, 2.0 * q + d);
+            let exact = exact_form(&Curve::Circle(c), over).unwrap();
+            assert_eq!(form, exact, "radius {r}");
+            assert_eq!(spans(&form), 3, "radius {r}");
+        }
+    }
+
+    /// Review of row `PF5992`: the shared exact form, read by the constructors that pair their
+    /// sides' parameters (`ruled`), keeps an arc a sliver past a quarter on the quarter grid: an
+    /// ellipse (0.1, 100) mm over `[0, pi/2 + 8e-6]` keeps its two spans, the second its sliver.
+    #[test]
+    fn the_shared_exact_form_keeps_a_sliver_span() {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let e = Ellipse::new(
+            frame,
+            Length::from_mm(0.1),
+            Length::from_mm(100.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let over = Extent1d::new(0.0, FRAC_PI_2 + 8e-6).unwrap();
+        assert_eq!(spans(&exact_form(&Curve::Ellipse(e), over).unwrap()), 2);
+        let c = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let over = Extent1d::new(0.0, FRAC_PI_2 + 1.453e-7).unwrap();
+        assert_eq!(spans(&exact_form(&Curve::Circle(c), over).unwrap()), 2);
+    }
+
+    /// Review of row `PF5992`: an arc whose parameter is so large (about 1.4e16, either sign)
+    /// that the quarter index stops advancing, six radians wide, is not read and keeps its
+    /// form; the reading ends.
+    #[test]
+    fn an_arc_at_a_parameter_past_the_quarter_index_keeps_its_form() {
+        let c = Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        for (t0, t1) in [
+            (14_148_475_504_056_876.0, 14_148_475_504_056_882.0),
+            (-14_148_475_504_056_882.0, -14_148_475_504_056_876.0),
+        ] {
+            let over = Extent1d::new(t0, t1).unwrap();
+            if let Ok(form) = exact_form(&Curve::Circle(c), over) {
+                assert_eq!(
+                    without_end_slivers(form.clone(), &c, over),
+                    form,
+                    "[{t0}, {t1}]"
+                );
             }
         }
     }

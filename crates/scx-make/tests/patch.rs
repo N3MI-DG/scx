@@ -798,3 +798,24 @@ fn a_parabola_side_patches_exactly() {
     let pin = 11.285_589_371_911_552;
     assert!((got - pin).abs() < 1e-9 * pin, "{got} vs the pin's {pin}");
 }
+
+/// Review of row `PF5992`: a three-sided patch whose first side is a circle's arc six radians
+/// wide at a parameter about 1.4e16 (either sign), where the quarter index stops advancing,
+/// is answered: the circle side's sliver reading ends and keeps its form.
+#[test]
+fn a_circle_side_at_a_parameter_past_the_quarter_index_is_answered() {
+    let c = Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+    for (t0, t1) in [
+        (14_148_475_504_056_876.0, 14_148_475_504_056_882.0),
+        (-14_148_475_504_056_882.0, -14_148_475_504_056_876.0),
+    ] {
+        let (a, b) = (c.point(t0), c.point(t1));
+        let apex = Point3::new(0.0, 0.0, 1.0);
+        let sides = [
+            PatchSide::new(Curve::Circle(c), Extent1d::new(t0, t1).unwrap()),
+            line(b, apex),
+            line(apex, a),
+        ];
+        let _ = make_n(&sides);
+    }
+}
