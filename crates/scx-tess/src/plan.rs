@@ -86,8 +86,18 @@ pub fn display_plan(
     } else {
         Quality::Proved
     };
-    let (mesh, mut stats, captured) =
-        plan_run(body, spec, &[], &[], capture, quality, proofs, budget, stop)?;
+    let (mesh, mut stats, captured) = plan_run(
+        body,
+        spec,
+        &[],
+        &[],
+        capture,
+        quality,
+        proofs,
+        None,
+        budget,
+        stop,
+    )?;
     if quality == Quality::Sampled {
         stats.deferred_sag = sampled_faces(body, &mesh);
     }
