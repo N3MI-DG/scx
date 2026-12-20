@@ -485,3 +485,24 @@ fn joins_keep_the_lowest_member_across_gaps() {
         assert_eq!(set.root(f), a);
     }
 }
+
+#[test]
+fn merged_vertices_match_the_point_list_in_any_order() {
+    use scx_brep::VertexId;
+    let ascending: Vec<_> = (0..64).map(|i| i / 2).collect();
+    let descending: Vec<_> = ascending.iter().rev().copied().collect();
+    for ids in [
+        &ascending[..],
+        &descending[..],
+        &[][..],
+        &[8, 8, 20, 33],
+        &[33, 1, 8, 8, 20, 0],
+        &[u32::MAX - 1, 8, 0, 8],
+    ] {
+        let points: Vec<_> = ids.iter().copied().map(VertexId::from_raw).collect();
+        let met = super::Met::new(&points);
+        for id in (0..35).chain([u32::MAX - 2, u32::MAX - 1]) {
+            assert_eq!(met.merged(VertexId::from_raw(id)), ids.contains(&id));
+        }
+    }
+}
