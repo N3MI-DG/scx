@@ -222,7 +222,14 @@ pub(super) fn over(
     let mut belt = BTreeSet::new();
     for rim in &rims {
         if !belt.is_disjoint(&rim.faces) || !recognise(b, rim, cx, &mut budget)? {
-            return Ok(None);
+            // A declined proof still charged the caller. Give the
+            // original request only what remains, counting the proof once.
+            let spent = budget.used();
+            let mut result = cx.metered(&mut budget, |cx| {
+                super::ordinary(b, std::slice::from_ref(ask), opts, cx)
+            })?;
+            result.done.report.work = result.done.report.work.saturating_add(spent);
+            return Ok(Some(result));
         }
         belt.extend(rim.faces.iter().copied());
     }
@@ -332,6 +339,8 @@ pub(super) fn over(
     }
     for m in &mut last.made {
         if let Some(e) = answers.get(&m.face).and_then(|v| v.first()) {
+            // The per-cap requests are internal to one public ask.
+            m.ask = 0;
             m.edge = *e;
             first.made.push(m.clone());
         }

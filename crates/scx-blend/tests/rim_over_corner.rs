@@ -283,6 +283,7 @@ fn round_between_two_rims_keeps_each_cap_and_its_arc() {
             let sharp = roll(&b, &[ask(raw, 6.)]).done.body;
             let made = roll(&rim, &[ask(picks.clone(), 6.)]);
             check(&made.done.body, &rims(&sharp));
+            assert!(made.made.iter().all(|m| m.ask() == 0));
             for id in picks {
                 assert!(
                     made.made
@@ -349,4 +350,52 @@ fn between_unequal_radii_the_larger_rim_stays_in_the_first_pass() {
         );
         check(&got, &round(&first, low(&first), 1.));
     }
+}
+
+/// The upper rim is complete, the lower one is interrupted. The
+/// ordinary construction must share its allowance with recognition.
+#[test]
+fn an_interrupted_second_rim_keeps_the_first_proof_in_the_budget() {
+    let b = channel();
+    let d = Document::default();
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..Default::default()
+    };
+    let roll = |b: &Brep, edges| {
+        blend_with(b, &[ask(edges, 2.)], &opts, &mut PlainCx::new().cx(&d))
+            .unwrap()
+            .done
+            .body
+    };
+    let upper = roll(&b, top(&b));
+    let lower = upper
+        .edges()
+        .filter(|e| {
+            let (a, b) = (e.start().point(), e.end().point());
+            a.z.abs() < 1e-7 && b.z.abs() < 1e-7 && (a.y.abs() > 1e-6 || b.y.abs() > 1e-6)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let rim = roll(&upper, lower);
+    let p = Point3::new;
+    let (a, b) = (p(24., 24., 2.), p(24., 24., 18.));
+    let request = [ask(
+        vec![
+            edge(&rim, a, b),
+            edge(&rim, a, p(22., 22., 0.)),
+            edge(&rim, b, p(22., 22., 20.)),
+        ],
+        2.,
+    )];
+    let run = |pc: &mut PlainCx| blend_with(&rim, &request, &opts, &mut pc.cx(&d));
+    let mut pc = PlainCx::new();
+    let cost = run(&mut pc).unwrap().done.report.work;
+    assert_eq!(cost, pc.charged());
+    assert!(cost > 0);
+    assert!(run(&mut PlainCx::with_budget(cost)).is_ok());
+    assert!(matches!(
+        run(&mut PlainCx::with_budget(cost - 1)),
+        Err(scx_blend::InsertError::Exhausted(_))
+    ));
 }
