@@ -337,6 +337,33 @@ fn the_bands_hold_at_their_boundaries_on_a_dyadic_zone() {
     }
 }
 
+/// zzKK 2a: the band edges read exactly. The dyadic box opened at its top, 4 x 60 x 10 on a
+/// zone `Z = 2^-16`, its `x = 0` face moved to `-d` (`d = 2^-72`; its far face stays at 4):
+/// at `w = 2 + Z / 2` its signed width is `-Z + d`, strictly inside gone, not crossed. Moved
+/// to `+d` instead, at `w = 2 - Z / 2` its width is `Z - d`, again gone, not a cavity at the
+/// zone. Each is the body returned with the walls' warnings, never a refusal.
+#[test]
+fn a_width_a_hair_inside_a_band_edge_is_read_inside() {
+    let zone: f64 = 1.0 / 65536.0; // 2^-16
+    let d = 1.0 / 4_722_366_482_869_645_213_696.0; // 2^-72
+    for (x, w) in [(-d, 2.0 + zone / 2.0), (d, 2.0 - zone / 2.0)] {
+        let b = with_zone(zone, |cx| {
+            scx_make::block(&at([x, 0.0, 0.0]), [mm(4.0), mm(60.0), mm(10.0)], cx)
+                .unwrap()
+                .body
+        });
+        let top = face_at(&b, [2.0, 30.0, 10.0]);
+        let case = format!("box from x {x:e} wall {w}");
+        let made = with_zone(zone, |cx| shell(&b, &[top], mm(-w), Join::Extend, cx));
+        gone(
+            &case,
+            &b,
+            &[top],
+            &made.unwrap_or_else(|e| panic!("{case}: {e:?}")),
+        );
+    }
+}
+
 /// A rod's cavity gone names the rod's wall (rows PF3289, PF3418): `CavityGone` on the wall
 /// face with none open, `PickNotHonoured { ShellCavityGone }` on each opening, unlike the
 /// meeting walls' `ShellWallsMeet` (zzJN: warning identity). A rod of radius 2 shelled 2.
