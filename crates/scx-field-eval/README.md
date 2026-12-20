@@ -7,9 +7,9 @@ are spatial derivatives in the parent frame, with `Unknown` at ambiguous
 Boolean ties and primitive singularities. No parameter derivatives are inferred.
 
 `batch_cancellable` accepts up to 1,048,576 points, preserves input order,
-and discards partial results on cancellation. Primitive and Boolean graphs process eight
+and discards partial results on cancellation. Primitive, Boolean and scalar expression graphs process eight
 points per packet with independent binary64 arithmetic. LLVM may vectorize
-this code without unsafe intrinsics. Scalar expressions, external providers and short tails run
+this code without unsafe intrinsics. External providers and short tails run
 in scalar order. Failed packets retry in scalar order to report the earliest
 error. The cancellation callback should observe a flag, since poll counts
 depend on the execution path. Cancellation cannot interrupt a provider call.
@@ -86,3 +86,6 @@ sweeps. Study::set updates every compiled instance across coordinate
 frames and the source graph. Store the winning graph before the next
 iteration. The optimizer and any aerodynamic solver can live in a separate
 application. See [PROTOCOL.md](PROTOCOL.md) for a binary point query worker.
+
+See the [machine-checked obligations](proofs/README.md) and the
+[wing batch measurements](PERFORMANCE.md) for assumptions and scope.

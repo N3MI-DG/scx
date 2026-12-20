@@ -118,7 +118,13 @@ impl Evaluator<'_> {
                     }
                     a
                 }
-                Instruction::External(..) | Instruction::Scalar(..) => {
+                Instruction::Scalar(op, i, j) => {
+                    let read = |k| at(&scratch.values, k);
+                    let a = i.map(read).transpose()?.unwrap_or([0.; WIDTH]);
+                    let b = j.map(read).transpose()?.unwrap_or([0.; WIDTH]);
+                    op.values(at(&scratch.points, *frame)?, a, b)
+                }
+                Instruction::External(..) => {
                     return Err(Error::Unsupported);
                 }
             };

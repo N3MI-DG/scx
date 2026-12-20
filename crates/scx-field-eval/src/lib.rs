@@ -155,9 +155,9 @@ impl<'a> Evaluator<'a> {
         }
         Ok((
             Self {
-                packed: !tape.iter().any(|(_, op)| {
-                    matches!(op, Instruction::External(..) | Instruction::Scalar(..))
-                }),
+                packed: !tape
+                    .iter()
+                    .any(|(_, op)| matches!(op, Instruction::External(..))),
                 tape,
                 frames,
                 provider,
@@ -209,9 +209,13 @@ impl<'a> Evaluator<'a> {
                 return Err(Error::Limit);
             }
             let result = match *ins {
-                Instruction::Scalar(op, i, j) => {
-                    op.eval(at(&scratch.points, *frame)?, &scratch.values, i, j)?
-                }
+                Instruction::Scalar(op, i, j) => op.eval(
+                    at(&scratch.points, *frame)?,
+                    &scratch.values,
+                    i,
+                    j,
+                    gradients,
+                )?,
                 Instruction::Boolean(op, a, b) => {
                     merge(op, at(&scratch.values, a)?, at(&scratch.values, b)?)
                 }

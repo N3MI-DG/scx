@@ -40,14 +40,41 @@ impl Scalar {
         })
     }
 
+    // Both callers check every result for finiteness before storing it.
+    // Consequently division by zero and negative square roots abort even
+    // when a later min/max would hide a nonfinite intermediate.
+    #[inline]
+    pub(super) fn values<const N: usize>(
+        self,
+        points: [Vec3; N],
+        a: [f64; N],
+        b: [f64; N],
+    ) -> [f64; N] {
+        match self {
+            Self::X => points.map(|[x, _, _]| x),
+            Self::Y => points.map(|[_, y, _]| y),
+            Self::Z => points.map(|[_, _, z]| z),
+            Self::Constant(c) => [c; N],
+            Self::Add => combine(a, b, |x, y| x + y),
+            Self::Sub => combine(a, b, |x, y| x - y),
+            Self::Mul => combine(a, b, |x, y| x * y),
+            Self::Div => combine(a, b, |x, y| x / y),
+            Self::Neg => a.map(|x| -x),
+            Self::Abs => a.map(f64::abs),
+            Self::Sqrt => a.map(f64::sqrt),
+            Self::Sin => trig_packet(a, fmath::sin),
+            Self::Cos => trig_packet(a, fmath::cos),
+        }
+    }
+
     pub(super) fn eval(
         self,
         p: Vec3,
         values: &[Value],
         i: Option<usize>,
         j: Option<usize>,
+        gradients: bool,
     ) -> Result<Value, Error> {
-        let [x, y, z] = p;
         let zero = Value {
             v: 0.,
             grad: Ok([0.; 3]),
@@ -55,32 +82,36 @@ impl Scalar {
         let a = i.map(|k| at(values, k)).transpose()?.unwrap_or(zero);
         let b = j.map(|k| at(values, k)).transpose()?.unwrap_or(zero);
         let (u, v) = (a.v, b.v);
+        let [value] = self.values([p], [u], [v]);
+        if !gradients {
+            return Ok(Value {
+                v: value,
+                grad: Err(Error::Unknown),
+            });
+        }
         let pair = |f: fn(f64, f64, f64, f64) -> f64| -> Result<Vec3, Error> {
             let [l, m, n] = a.grad?;
             let [r, s, t] = b.grad?;
             Ok([f(l, r, u, v), f(m, s, u, v), f(n, t, u, v)])
         };
         let scale = |k: f64| a.grad.map(|g| g.map(|w| k * w));
-        let (v, grad) = match self {
-            Self::X => (x, Ok([1., 0., 0.])),
-            Self::Y => (y, Ok([0., 1., 0.])),
-            Self::Z => (z, Ok([0., 0., 1.])),
-            Self::Constant(c) => (c, zero.grad),
-            Self::Add => (u + v, pair(|l, r, _, _| l + r)),
-            Self::Sub => (u - v, pair(|l, r, _, _| l - r)),
-            Self::Mul => (u * v, pair(|l, r, u, v| l * v + r * u)),
-            Self::Div if v == 0. => return Err(Error::Unknown),
-            Self::Div => (u / v, pair(|l, r, u, v| (l - r * (u / v)) / v)),
-            Self::Neg => (-u, scale(-1.)),
-            Self::Abs if u == 0. => (0., Err(Error::Unknown)),
-            Self::Abs => (u.abs(), scale(u.signum())),
-            Self::Sqrt if u < 0. => return Err(Error::Unknown),
-            Self::Sqrt if u == 0. => (u.sqrt(), Err(Error::Unknown)),
-            Self::Sqrt => (u.sqrt(), scale(0.5 / u.sqrt())),
-            Self::Sin => (fmath::sin(u), scale(fmath::cos(u))),
-            Self::Cos => (fmath::cos(u), scale(-fmath::sin(u))),
+        let grad = match self {
+            Self::X => Ok([1., 0., 0.]),
+            Self::Y => Ok([0., 1., 0.]),
+            Self::Z => Ok([0., 0., 1.]),
+            Self::Constant(_) => zero.grad,
+            Self::Add => pair(|l, r, _, _| l + r),
+            Self::Sub => pair(|l, r, _, _| l - r),
+            Self::Mul => pair(|l, r, u, v| l * v + r * u),
+            Self::Div => pair(|l, r, u, v| (l - r * (u / v)) / v),
+            Self::Neg => scale(-1.),
+            Self::Abs | Self::Sqrt if u == 0. => Err(Error::Unknown),
+            Self::Abs => scale(u.signum()),
+            Self::Sqrt => scale(0.5 / value),
+            Self::Sin => scale(fmath::cos(u)),
+            Self::Cos => scale(-fmath::sin(u)),
         };
-        Ok(Value { v, grad })
+        Ok(Value { v: value, grad })
     }
 
     pub(super) fn range(
@@ -126,4 +157,24 @@ impl Scalar {
         };
         Ok(Interval { lo: r.lo, hi: r.hi })
     }
+}
+
+#[inline]
+fn combine<const N: usize>(mut a: [f64; N], b: [f64; N], f: impl Fn(f64, f64) -> f64) -> [f64; N] {
+    for (x, y) in a.iter_mut().zip(b) {
+        *x = f(*x, y);
+    }
+    a
+}
+
+// Adjacent points often share a section angle. Compare bits to preserve
+// negative zero in sin, and never retain results across parameter edits.
+#[inline]
+fn trig_packet<const N: usize>(a: [f64; N], f: impl Fn(f64) -> f64) -> [f64; N] {
+    if let Some(&x) = a.first()
+        && a.iter().all(|y| y.to_bits() == x.to_bits())
+    {
+        return [f(x); N];
+    }
+    a.map(f)
 }

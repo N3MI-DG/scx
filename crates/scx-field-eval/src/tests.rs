@@ -270,7 +270,7 @@ fn expression_chain_rule_and_scalar_batches() -> Result<(), Error> {
         Add(8, 12),
     ]);
     let e = Evaluator::new(&g, None)?;
-    assert!(!e.packed);
+    assert!(e.packed);
     assert_eq!(e.sample([2., 0., 0.])?, 2.);
     assert_eq!(e.gradient([2., 0., 0.])?, [1.5, 1., 0.]);
     assert_eq!(e.gradient([0.; 3]), Err(Error::Unknown));
@@ -297,6 +297,34 @@ fn expression_domain_errors_prevent_pruning() -> Result<(), Error> {
         assert_eq!(e.sample(p), Err(Error::Unknown));
         assert_eq!(e.bounds(b), Err(Error::Unknown));
         assert_eq!(e.candidate_cells(&[b], 5.)?, [0]);
+    }
+    Ok(())
+}
+
+#[test]
+fn packet_expression_rejects_hidden_domain_failures() -> Result<(), Error> {
+    for (bad, x) in [
+        (Node::Div(1, 0), 0.),
+        (Node::Sqrt(0), -1.),
+        (Node::Mul(0, 0), f64::MAX),
+    ] {
+        let g = graph(vec![Node::X, Node::Constant(1.), bad, Node::Union(1, 2)]);
+        let e = Evaluator::new(&g, None)?;
+        let mut points = [[1.; 3]; 8];
+        points[6] = [x; 3];
+        assert_eq!(e.batch(&points), Err(Error::Unknown));
+        assert_eq!(e.gradient([x; 3]), Err(Error::Unknown));
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_angle_packet_respects_signed_zero() -> Result<(), Error> {
+    let e = Evaluator::new(&graph(vec![Node::X, Node::Sin(0)]), None)?;
+    let mut ps = [[-0.; 3]; 16];
+    ps[10] = [0.; 3];
+    for (&p, v) in ps.iter().zip(e.batch(&ps)?) {
+        assert_eq!(e.sample(p)?.to_bits(), v.to_bits());
     }
     Ok(())
 }

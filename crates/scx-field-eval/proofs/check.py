@@ -1,0 +1,77 @@
+"""Negate each obligation. Accept only UNSAT, never timeout or unknown."""
+from z3 import (And, Or, Not, If, Abs, SolverFor, Float64, BitVecs, BitVecVal,
+                fpBVToFP, fpIsInf, fpIsNaN, fpIsZero, fpLT, Reals, unsat)
+
+
+def prove(name, assumptions, claim, logic="QF_NRA"):
+    solver = SolverFor(logic)
+    solver.set(timeout=30000)
+    solver.add(*assumptions, Not(claim))
+    outcome = solver.check()
+    if outcome != unsat:
+        reason = solver.reason_unknown() if str(outcome) == "unknown" else solver.model()
+        raise RuntimeError(f"{name} failed: {reason}")
+    print("UNSAT", name)
+
+
+# Exact bit model of the IEEE successor operation for finite arguments.
+# Both signed zeroes must map to the smallest positive subnormal.
+bits, other = BitVecs("bits other", 64)
+x64, y64 = [fpBVToFP(v, Float64()) for v in (bits, other)]
+finite = [Not(fpIsNaN(x64)), Not(fpIsInf(x64))]
+for up in (True, False):
+    sign = BitVecVal(0 if up else 1 << 63, 64)
+    # Reverse the sign bit before and after the successor for next_down.
+    raw = bits ^ sign
+    step = If(fpIsZero(x64), BitVecVal(1, 64), If(raw < 0, raw - 1, raw + 1))
+    neighbour = fpBVToFP(step ^ sign, Float64())
+    low, high = (x64, neighbour) if up else (neighbour, x64)
+    prove("successor" if up else "predecessor", finite,
+          And(fpLT(low, high), Not(And(fpLT(low, y64), fpLT(y64, high)))), "QF_FP")
+
+# A nearest rounding cannot lie farther from the exact result than either
+# finite neighbour. This also handles exact halfway cases, regardless of tie.
+l, r, h, exact = Reals("l r h exact")
+prove("nearest enclosure", [l < r, r < h,
+      (exact-r)**2 <= (exact-l)**2, (exact-r)**2 <= (exact-h)**2],
+      And(l <= exact, exact <= h))
+
+a, b, c, d, x, y = Reals("a b c d x y")
+box = [a <= x, x <= b, c <= y, y <= d]
+def enclosed(value, lo, hi):
+    return And(lo <= value, value <= hi)
+
+
+def hull(value, corners):
+    return And(Or(*[p <= value for p in corners]), Or(*[p >= value for p in corners]))
+
+
+def lower(v, w):
+    return If(v <= w, v, w)
+
+
+def upper(v, w):
+    return If(v >= w, v, w)
+
+
+prove("add", box, enclosed(x+y, a+c, b+d))
+prove("subtract", box, enclosed(x-y, a-d, b-c))
+prove("multiply", box, hull(x*y, [a*c, a*d, b*c, b*d]))
+prove("divide", box + [Or(c > 0, d < 0)], hull(x/y, [a/c, a/d, b/c, b/d]))
+prove("union", box, enclosed(lower(x,y), lower(a,c), lower(b,d)))
+prove("intersection", box, enclosed(upper(x,y), upper(a,c), upper(b,d)))
+prove("difference", box, enclosed(upper(x,-y), upper(a,-d), upper(b,-c)))
+prove("absolute", box, enclosed(Abs(x), upper(0,upper(a,-b)), upper(-a,b)))
+prove("square", box, enclosed(x*x, upper(0,upper(a,-b))**2, upper(-a,b)**2))
+prove("sqrt monotonicity", [a>=0,b>=0,a*a<=b*b],a<=b)
+prove("strict cell pruning", box+[Or(a>0,b<0)], x!=0)
+prove("strict interior", box+[b<0], x<0)
+
+# Wing station for the zero-twist winner. Derive the section inequalities
+# directly from the normalized coordinate and show their exact extent.
+t, chord, u, z = Reals("t chord u z")
+section = [0<=t,t<=1,chord==100-80*t, u*chord==2*(x-65*t)-chord]
+height = 3*chord*(1-u*u)/50
+prove("wing chord", section, enclosed(chord,20,100))
+prove("wing section", section+[Abs(z)<=height],
+      And(enclosed(x,65*t,65*t+chord),Abs(z)<=6))
