@@ -241,7 +241,7 @@ point rim_round_2_nurbs
   expect match
 
 point rim_round_2_3
-  note The whole rim rounded 2.3, the largest the sweep builds: at y = 25 the ball clears the bottom by 0.149 (a ball fits to 2.5). Both build; truth from an independent rolling-ball section integral (hole-rim-range-1).
+  note The whole rim rounded 2.3, the largest the sweep builds (the envelope folds at 2.3036, PF6117): both build the truth 23062.731629476 mm3 (a flux integral, t2 zzLJ; a rolling-ball section integral agrees to 2e-3).
   mode sample
   param R 10.0
   param d 2.3
@@ -252,7 +252,7 @@ point rim_round_2_3
   expect match
 
 point rim_round_2_3_nurbs
-  note NURBS twin of rim_round_2_3: The whole rim rounded 2.3, the largest the sweep builds: at y = 25 the ball clears the bottom by 0.149 (a ball fits to 2.5). Both build; truth from an independent rolling-ball section integral (hole-rim-range-1).
+  note NURBS twin of rim_round_2_3: The whole rim rounded 2.3, the largest the sweep builds (the envelope folds at 2.3036, PF6117): both build the truth 23062.731629476 mm3 (a flux integral, t2 zzLJ; a rolling-ball section integral agrees to 2e-3).
   mode sample
   param R 10.0
   param d 2.3
@@ -263,7 +263,8 @@ point rim_round_2_3_nurbs
   expect match
 
 point rim_round_2_4
-  note Round 2.4: a ball of 2.4 fits between the wall and the round (to 2.5) but dips below the bottom; the pin refuses TooLarge and scx trace_ball_folds from 2.31 (beyond the pin, row requested by hole-rim-range-1).
+  note Round 2.4 at the defaults: two-point contact holds to 2.5, but the regular envelope folds at 2.3036 (the centre curve's curvature radius b h / a equals d) and the ball dips below the bottom past 2.3205; whether a trimmed envelope builds is open (PF6117). Both refuse: the pin TooLarge, scx trace_ball_folds.
+  row PF6117
   mode sample
   param R 10.0
   param d 2.4
@@ -274,7 +275,8 @@ point rim_round_2_4
   expect match
 
 point rim_round_2_4_nurbs
-  note NURBS twin of rim_round_2_4: Round 2.4: a ball of 2.4 fits between the wall and the round (to 2.5) but dips below the bottom; the pin refuses TooLarge and scx trace_ball_folds from 2.31 (beyond the pin, row requested by hole-rim-range-1).
+  note NURBS twin of rim_round_2_4 (round 2.4; the expected outcome is open, PF6117): the pin refuses TooLarge as with the analytic form; scx fails with a defect, blend_flatten at node 8, not the analytic form's refusal (PF6115).
+  row PF6115
   mode sample
   param R 10.0
   param d 2.4
@@ -282,10 +284,12 @@ point rim_round_2_4_nurbs
   param nurbs on
   param second round
   pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
 
 point past_break_out
-  note Chamfer 10.5, past the break-out at 10 pi / 3: the chain at y = 25 ends at the round's lower end, so no foot exists there and the chamfer is refused (the pin NoRoom; scx blend_unrolled RunsOff, which it reports unsupported: a typed too-large refusal is requested by hole-rim-range-1).
+  note Chamfer 10.5, past the break-out at 10 pi / 3 = 10.471976: at y = 25 the chain ends at the round's lower end, so no foot exists and a refusal of the size is expected. The pin refuses NoRoom; scx refuses blend_unrolled (RunsOff), reported unsupported where a typed too-large refusal is due (PF6116).
+  row PF6116
   mode sample
   param R 10.0
   param d 10.5
@@ -296,7 +300,8 @@ point past_break_out
   expect match
 
 point past_break_out_nurbs
-  note NURBS twin of past_break_out: Chamfer 10.5, past the break-out at 10 pi / 3: the chain at y = 25 ends at the round's lower end, so no foot exists there and the chamfer is refused (the pin NoRoom; scx blend_unrolled RunsOff, which it reports unsupported: a typed too-large refusal is requested by hole-rim-range-1).
+  note NURBS twin of past_break_out (chamfer 10.5, past the break-out; a refusal of the size is expected): the pin refuses BlendFailed; scx fails with a defect, blend_flatten at node 8 (PF6115).
+  row PF6115
   mode sample
   param R 10.0
   param d 10.5
@@ -304,10 +309,12 @@ point past_break_out_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
 
 point left_face_past_end
-  note R 8, chamfer 11.6: past the chain's end at y = 25 (8 (pi/2 - asin(3/8)) down the round + 2 down the left face = 11.491): refused by both.
+  note R 8, chamfer 11.6: past the chain's end at y = 25 (8 (pi/2 - asin(3/8)) down the round + 2 down the left face = 11.491196), so a refusal of the size is expected. The pin refuses NoRoom; scx refuses blend_unrolled, reported unsupported where a typed too-large refusal is due (PF6116).
+  row PF6116
   mode sample
   param R 8.0
   param d 11.6
@@ -318,7 +325,8 @@ point left_face_past_end
   expect match
 
 point left_face_past_end_nurbs
-  note NURBS twin of left_face_past_end: R 8, chamfer 11.6: past the chain's end at y = 25 (8 (pi/2 - asin(3/8)) down the round + 2 down the left face = 11.491): refused by both.
+  note NURBS twin of left_face_past_end (R 8, chamfer 11.6, past the chain's end; a refusal of the size is expected): the pin refuses BlendFailed; scx fails with a defect, blend_flatten at node 8 (PF6115).
+  row PF6115
   mode sample
   param R 8.0
   param d 11.6
@@ -326,10 +334,12 @@ point left_face_past_end_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
 
 point chamfer_large_12
-  note hx 20 (the hole on the top plane), chamfer 12: a cone through the bottom, room to 20 (the front edge); both refuse TooLarge (beyond the pin, row requested by hole-rim-range-1).
+  note hx 20 (the hole on the top plane), chamfer 12: expected to build (each section has room: the front and back 20, the left one at y = 25 runs 5 on the flat top then 7 down the round, D59). Both refuse TooLarge (beyond the pin, PF6119); known so that a valid body reports as a fix.
+  row PF6119
   mode sample
   param R 10.0
   param d 12.0
@@ -337,10 +347,12 @@ point chamfer_large_12
   param nurbs off
   param second chamfer
   pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point chamfer_large_12_nurbs
-  note NURBS twin of chamfer_large_12: hx 20 (the hole on the top plane), chamfer 12: a cone through the bottom, room to 20 (the front edge); both refuse TooLarge (beyond the pin, row requested by hole-rim-range-1).
+  note NURBS twin of chamfer_large_12 (hx 20, chamfer 12, expected to build, PF6119): the pin refuses TooLarge; scx fails with a defect, blend_flatten at node 8 (PF6115).
+  row PF6115
   mode sample
   param R 10.0
   param d 12.0
@@ -348,4 +360,5 @@ point chamfer_large_12_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
