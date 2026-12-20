@@ -140957,3 +140957,27 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   `UNKNOWN`/`ANY` as given, a child of an assembly whose root has none), `name_is_never_the_part_number`. The
   legacy-file case (an old file's name-as-id read as no part number) is SolidCraft's reader: not portable here.
 - sampled: none. retries: none. slow-downs: none (four more entities per part with a part number).
+
+## PF6090 as built (12-20)
+
+- Pin: `solidcore::nurbs::offset_field` (#33514, #33534) and `solidcore_ops::surface_cvs::field::{offset_field,
+  field_of_moves, field_face}`: an Edit Face offset field is a displacement spline over the face's parameter box,
+  made from point moves on the face's own net with locked sides held to G0/G1/G2. Applying it raises the field and
+  the face to common degrees, merges their knots and adds the nets (a rational face moves its points instead), so
+  it follows the face through an upstream change of the net. If a side of the face moved, the net must be the one
+  the field was made on, and the moved sides' edges are followed by the neighbours as Edit Face Points does.
+- scx: `scx_nurbs_surface::offset_field::{OffsetField, Lock, Locks, FieldError, moved_sides}` (kernel) and
+  `scx_local::{field_of_moves, field_face}` (op, `scx_local::cvs::field`). `field_face` reuses `edit_net` (the
+  face's own, exact or Coons form) and `follow_and_splice`, so a plane takes the moved edge in its plane, a seam
+  ties, and an edge leaving a plane is the existing `LeavesPlane` refusal. New refusals: `NetRefusal::Field`
+  (`FieldError`: held by a lock, outside the net, not finite, other net, shape) and `NetUnsupported::NetChanged`.
+  `moved_sides` compares the face's sides at degree+1 stations per span, which decides a polynomial side exactly
+  up to rounding (not sampled).
+- Tests: `scx-nurbs-surface/src/offset_field_tests.rs` (the pin's six kernel tests) and
+  `scx-local/tests/sc_edit_face.rs` (SolidCraft `cmd::edit_face::tests` restated: inner point, follows an upstream
+  change, field on a changed net, cylinder to frustum with its cap following, box top raised plus the lifted rim
+  refused, locks and stray moves refused). The turned component and named occurrence cases are SolidCraft's frame
+  and pick handling: not portable here. Not ported: the pin's wavy-wall and round-to-chamfer ops tests (blend
+  dependencies).
+- sampled: none. retries: none. slow-downs: none (op instructions:u, release, best of 3: can widened at its top
+  4.30M against the pin's 271M, box top raised 1.51M against 58M).

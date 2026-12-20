@@ -85,17 +85,20 @@ use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::net_edit::{
     Falloff, Index, NetEditError, Picks, Seam, SeamMismatch, net_weights, seam_twins, tied,
 };
+use scx_nurbs_surface::offset_field::FieldError;
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 
 mod edit;
+mod field;
 
 pub use edit::{
     EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited, FaceEdited,
     FaceRebuild, NetShape, edit_faces,
 };
+pub use field::{field_face, field_of_moves};
 
 /// A face's control net as an edit reads it: its surface and the side of its box each edge
 /// it uses runs along (the pin's `NetFace`).
@@ -228,6 +231,9 @@ pub enum NetRefusal {
         /// millimetres ([`scx_brep::OrientationCause::Inward`]).
         volume: f64,
     },
+    /// An offset field ([`field_of_moves`], [`field_face`]) the net refuses: a move past the
+    /// net, not finite or held by a lock; a rational net other than the field's.
+    Field(FieldError),
 }
 
 /// A control-net edit this method does not make yet.
@@ -331,6 +337,9 @@ pub enum NetUnsupported {
         /// Why.
         cause: scx_bodyq::BodyqError,
     },
+    /// An offset field ([`field_face`]) that moves a side of a face whose net is not the
+    /// one the field was made on: the points that move are named by the net.
+    NetChanged(FaceId),
 }
 
 impl fmt::Display for NetUnsupported {
@@ -385,6 +394,10 @@ impl fmt::Display for NetUnsupported {
             Self::Continuity { edge, cause } => {
                 write!(f, "edge {edge}: its continuity could not be read: {cause}")
             }
+            Self::NetChanged(face) => write!(
+                f,
+                "{face}: the edit moves a side of a face whose net changed since it was made"
+            ),
         }
     }
 }
@@ -1770,7 +1783,8 @@ impl scx_brep::Located for NetRefusal {
             | Self::Rebuild
             | Self::TooLarge { .. }
             | Self::TooManySamples { .. }
-            | Self::InsideOut { .. } => Vec::new(),
+            | Self::InsideOut { .. }
+            | Self::Field(..) => Vec::new(),
         }
     }
 }
@@ -1778,7 +1792,7 @@ impl scx_brep::Located for NetRefusal {
 impl scx_brep::Located for NetUnsupported {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::NotNurbs(c0) | Self::Holes(c0) => c0.loci(),
+            Self::NotNurbs(c0) | Self::Holes(c0) | Self::NetChanged(c0) => c0.loci(),
             Self::Editable { face, .. }
             | Self::Periodic { face, .. }
             | Self::Unclamped { face, .. }

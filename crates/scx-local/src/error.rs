@@ -17,6 +17,7 @@ use scx_curve::CurveError;
 use scx_make::{EditableError, MakeError};
 use scx_num::error::ErrorKind;
 use scx_nurbs_surface::net_edit::NetEditError;
+use scx_nurbs_surface::offset_field::FieldError;
 use scx_surface::{OffsetError, SurfaceError};
 
 use crate::cvs::{NetRefusal, NetUnsupported};
@@ -186,6 +187,8 @@ pub enum LocalDefect {
     Editable(EditableError),
     /// A side's corner could not be read on a valid body ([`scx_bodyq::past_corner`]).
     Corner(BodyqError),
+    /// An offset field's sum the surface refused for its own reason ([`crate::field_face`]).
+    Field(FieldError),
 }
 
 impl LocalError {
@@ -457,6 +460,9 @@ impl fmt::Display for LocalError {
                 order_name(Some(*before)),
                 order_name(*after)
             ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::Field(e))) => {
+                write!(f, "edit face refused: {e}")
+            }
             Self::Refused(LocalRefusal::Net(NetRefusal::InsideOut { volume })) => write!(
                 f,
                 "edit refused: the body would be inside out (its shell encloses {volume} cubic mm \
@@ -510,6 +516,7 @@ impl fmt::Display for LocalDefect {
             Self::Editable(e) => write!(f, "the face's exact form: {e}"),
             Self::Corner(e) => write!(f, "a side's corner could not be read: {e}"),
             Self::Reverse(e) => write!(f, "a region inside out could not be turned: {e}"),
+            Self::Field(e) => write!(f, "an offset field's sum was refused: {e}"),
         }
     }
 }
@@ -1001,7 +1008,8 @@ impl scx_brep::Located for LocalDefect {
             | Self::Surface(..)
             | Self::NoBox
             | Self::Offset(..)
-            | Self::NetEdit(..) => Vec::new(),
+            | Self::NetEdit(..)
+            | Self::Field(..) => Vec::new(),
         }
     }
 }
