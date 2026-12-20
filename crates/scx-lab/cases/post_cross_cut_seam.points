@@ -98,8 +98,8 @@ point seam_180_nurbs
   expect match
 
 point chamfer_1
-  note The cut's edges chamfered 1: scx builds 4348.689498 mm3 at every seam (PF5981); the pin builds 4335.947164 here, its volume following the seam from 0 to 75 degrees (docs/12 chamfer-wedge-at-link-middle).
-  row PF5981
+  note The cut's edges chamfered 1: scx builds 4348.689498 mm3 at every seam (since PF5981); the pin builds 4335.947164 here, its volume following the seam from 0 to 75 degrees (docs/12 chamfer-wedge-at-link-middle). Known until the lab can expect a derived truth (PF6093).
+  row PF6093
   mode sample
   param blend chamfer
   param nurbs off
@@ -112,8 +112,8 @@ point chamfer_1
   scx {"area":1661.0468405820536,"edges":12,"faces":6,"outcome":"warned","rank":3,"vertices":8,"volume":4348.689497965782}
 
 point chamfer_1_nurbs
-  note NURBS twin of chamfer_1: The cut's edges chamfered 1: scx builds 4348.689498 mm3 at every seam (PF5981); the pin builds 4335.947164 here, its volume following the seam from 0 to 75 degrees (docs/12 chamfer-wedge-at-link-middle).
-  row PF5981
+  note NURBS twin of chamfer_1: scx builds 4349.721036 mm3 with nurbs on, 1.03 above its analytic 4348.689498 (PF6008: the chamfer over NURBS sets its feet back); the pin builds 4336.954732 (docs/12 chamfer-wedge-at-link-middle).
+  row PF6008
   mode sample
   param blend chamfer
   param nurbs on

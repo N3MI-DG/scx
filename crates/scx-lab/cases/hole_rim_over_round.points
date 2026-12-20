@@ -94,8 +94,8 @@ point rim_chamfer_1_nurbs
   expect match
 
 point rim_chamfer_4
-  note Chamfer 4: both build, the pin 14.3 mm3 above scx and with one face more (its own setback law where the rim crosses the round's tangent line).
-  row PF5366
+  note Chamfer 4: both build; scx holds each foot 4 along its face's section (ruling D59, PF5366), the pin its stationwise setback law (docs/12), 14.3 mm3 above scx with one face more. Known until the lab can expect a truth (PF6093); the d 4 truth is not yet derived.
+  row PF6093
   mode sample
   param R 10.0
   param d 4.0
@@ -107,8 +107,8 @@ point rim_chamfer_4
   scx {"area":6807.451438503426,"edges":22,"faces":9,"outcome":"warned","rank":3,"vertices":14,"volume":22845.320179904917}
 
 point rim_chamfer_4_nurbs
-  note NURBS twin of rim_chamfer_4: Chamfer 4: both build, the pin 14.3 mm3 above scx and with one face more (its own setback law where the rim crosses the round's tangent line).
-  row PF5366
+  note NURBS twin of rim_chamfer_4: Chamfer 4: both build; scx holds each foot 4 along its face's section (ruling D59, PF5366), the pin its stationwise setback law (docs/12), 14.3 mm3 above scx with one face more. Known until the lab can expect a truth (PF6093); the d 4 truth is not yet derived.
+  row PF6093
   mode sample
   param R 10.0
   param d 4.0
@@ -120,8 +120,8 @@ point rim_chamfer_4_nurbs
   scx {"area":6807.451411819012,"edges":23,"faces":9,"outcome":"warned","rank":3,"vertices":15,"volume":22845.320179904993}
 
 point rim_chamfer
-  note The default, chamfer 8: scx builds PF5366's truth 21698.958397 mm3; the pin builds 21705.536770 to its own setback law.
-  row PF5366
+  note The default, chamfer 8: scx builds the truth 21698.958397 mm3 (docs/12, ruling D59, PF5366); the pin builds 21705.536770 to its own setback law. Known until the lab can expect a truth (PF6093).
+  row PF6093
   mode sample
   param R 10.0
   param d 8.0
@@ -133,8 +133,8 @@ point rim_chamfer
   scx {"area":6724.940648865535,"edges":22,"faces":9,"outcome":"warned","rank":3,"vertices":14,"volume":21698.95839694739}
 
 point rim_chamfer_nurbs
-  note NURBS twin of rim_chamfer: The default, chamfer 8: scx builds PF5366's truth 21698.958397 mm3; the pin builds 21705.536770 to its own setback law.
-  row PF5366
+  note NURBS twin of rim_chamfer: The default, chamfer 8: scx builds the truth 21698.958397 mm3 (docs/12, ruling D59, PF5366); the pin builds 21705.536770 to its own setback law. Known until the lab can expect a truth (PF6093).
+  row PF6093
   mode sample
   param R 10.0
   param d 8.0
@@ -173,8 +173,8 @@ point through_9_nurbs
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
 
 point through_10
-  note Chamfer 10: expected 20749.4388 mm3 (PF5366's truth); both refuse.
-  row PF5366
+  note Chamfer 10: expected 20749.4388 mm3 (docs/12 truth); both refuse (scx: PF5548, the wall rail leaves the bottom circle tangentially).
+  row PF5548
   mode sample
   param R 10.0
   param d 10.0
@@ -185,7 +185,7 @@ point through_10
   expect match
 
 point through_10_nurbs
-  note NURBS twin of through_10: Chamfer 10: expected 20749.4388 mm3 (PF5366's truth); both refuse.
+  note NURBS twin of through_10: Chamfer 10: expected 20749.4388 mm3 (docs/12 truth); both refuse (scx: PF5548, the wall rail leaves the bottom circle tangentially).
   mode sample
   param R 10.0
   param d 10.0
@@ -196,8 +196,8 @@ point through_10_nurbs
   expect match
 
 point through_max
-  note Chamfer 10 pi / 3, the foot at the round's lower end: expected 20503.439849 mm3 (PF5366's truth); both refuse.
-  row PF5366
+  note Chamfer 10 pi / 3, the foot at the round's lower end: expected 20503.439849 mm3 (PF5366's truth); both refuse (beyond the pin: PF6095).
+  row PF6095
   mode sample
   param R 10.0
   param d 10.471975511965976
@@ -208,7 +208,7 @@ point through_max
   expect match
 
 point through_max_nurbs
-  note NURBS twin of through_max: Chamfer 10 pi / 3, the foot at the round's lower end: expected 20503.439849 mm3 (PF5366's truth); both refuse.
+  note NURBS twin of through_max: Chamfer 10 pi / 3, the foot at the round's lower end: expected 20503.439849 mm3 (PF5366's truth); both refuse (beyond the pin: PF6095).
   mode sample
   param R 10.0
   param d 10.471975511965976

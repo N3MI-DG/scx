@@ -106,7 +106,7 @@ point round_0_5_nurbs
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
 
 point round_1_off_1e_6
-  note Rounded 1, turned 1e-6 deg: built (volume continuous with off 0) but the check refuses InnerPoles on the 4 near-miss edges; expected to build.
+  note Rounded 1, turned 1e-6 deg: builds since PF5992 (the near-miss rounds' arc forms merged, no inner poles), volume continuous with off 0; the pin refuses.
   row PF5992
   mode sample
   param blend round
@@ -129,7 +129,7 @@ point round_1_off_1e_6_nurbs
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
 
 point round_1_typed_angle
-  note Rounded 1 at the typed angle: built but the check refuses InnerPoles; expected to build.
+  note Rounded 1 at the typed angle: builds since PF5992 (the near-miss rounds' arc forms merged, no inner poles); the pin refuses.
   row PF5992
   mode sample
   param blend round
@@ -152,8 +152,8 @@ point round_1_typed_angle_nurbs
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
 
 point round_1_off_1e_4
-  note Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx refuses blend_corner_solve; expected to build.
-  row PF5992
+  note Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx refuses blend_corner_solve (PF5999: the merged crossing sits 6.9e-6 off the plane, the rib leaves the round's cylinder); the pin refuses too; expected to build.
+  row PF5999
   mode sample
   param blend round
   param nurbs off
@@ -174,8 +174,8 @@ point round_1_off_1e_4_nurbs
   expect match
 
 point round_1_off_1e_3
-  note Rounded 1, turned 1e-3 deg (the crossings apart, 32 faces): scx refuses blend_unrolled; expected to build.
-  row PF5992
+  note Rounded 1, turned 1e-3 deg (the crossings apart, 32 faces): scx refuses blend_unrolled (PF6000); the pin refuses too; expected to build.
+  row PF6000
   mode sample
   param blend round
   param nurbs off
