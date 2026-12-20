@@ -75,7 +75,13 @@ pub fn missing_text(name: &str) -> String {
     let shown: String = name
         .chars()
         .take(64)
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '?' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '?'
+            }
+        })
         .collect();
     format!("{shown} is a local edit, not available here")
 }
@@ -186,7 +192,12 @@ mod tests {
 
     #[test]
     fn a_link_names_the_case_shown_and_a_copys_name_reads_back() {
-        let f = fragment("sphere_box_fillet_2", &Point::new(), Mode::Prove, View::default());
+        let f = fragment(
+            "sphere_box_fillet_2",
+            &Point::new(),
+            Mode::Prove,
+            View::default(),
+        );
         assert_eq!(f, "#case=sphere_box_fillet_2&mode=prove");
         let (case, point, mode) = parse(&f);
         assert_eq!(case.as_deref(), Some("sphere_box_fillet_2"));

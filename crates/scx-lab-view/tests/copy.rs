@@ -101,7 +101,10 @@ fn a_copy_starts_with_the_test_points_of_its_case_and_writes_its_own_files() {
     files.sort();
     assert_eq!(
         files,
-        [format!("{}.points", made.name), format!("{}.rhai", made.name)]
+        [
+            format!("{}.points", made.name),
+            format!("{}.rhai", made.name)
+        ]
     );
     assert_eq!(
         std::fs::read_to_string(dir.join(format!("{}.points", made.name))).ok(),
