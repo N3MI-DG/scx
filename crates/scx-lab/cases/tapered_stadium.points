@@ -240,8 +240,8 @@ point fillet1_exact
   expect match
 
 point pieces
-  note PF5990: Extrude2's three profiles tapered each on its own. Closed form 12920.64 (offset 0). scx now builds it Full clean at 12920.640115, 12 faces, but differs from the case's 8 faces (unverified; was invalid, 12808.86); the pin refuses (DraftCornerRefused). SolidCraft merges the profiles (13358.568705, 8 faces), so the design is construction merged.
-  row PF5990
+  note Extrude2's three profiles tapered each on its own. Closed form 12920.640115 (offset 0): scx builds it Full clean there since PF5996, 12 faces, but the case's face gate (8) is for construction merged, so it reads differs (PF6094: derive the pieces count, gate it); the pin refuses (DraftCornerRefused).
+  row PF6094
   mode sample
   param blend none
   param cones through
