@@ -7,9 +7,9 @@ are spatial derivatives in the parent frame, with `Unknown` at ambiguous
 Boolean ties and primitive singularities. No parameter derivatives are inferred.
 
 `batch_cancellable` accepts up to 1,048,576 points, preserves input order,
-and discards partial results on cancellation. Pure graphs process eight
+and discards partial results on cancellation. Primitive and Boolean graphs process eight
 points per packet with independent binary64 arithmetic. LLVM may vectorize
-this code without unsafe intrinsics. External providers and short tails run
+this code without unsafe intrinsics. Scalar expressions, external providers and short tails run
 in scalar order. Failed packets retry in scalar order to report the earliest
 error. The cancellation callback should observe a flag, since poll counts
 depend on the execution path. Cancellation cannot interrupt a provider call.
@@ -50,3 +50,39 @@ performance gates.
 The original batch used a scalar tape with reusable scratch. Current scalar
 calls allocate scratch per point. The benchmark includes output allocation
 for batches and omits input generation and graph compilation for both.
+
+## Clipped delta wing design sweep
+
+Run the CPU example with a fresh output path. Omit the path to screen only.
+
+```sh
+cargo test -p scx-field-eval --example wing
+cargo run --release -p scx-field-eval --example wing -- /tmp/best-wing.scxf
+```
+
+The example compiles one graph and evaluates 27 designs using three leading-edge setbacks, three tip
+chords and three tip twist angles. Each symmetric parabolic section has a
+12% thickness ratio. The chord tapers linearly from 100 mm at the root over
+each 80 mm half-span. Twist varies linearly about mid-chord. The graph
+stores a signed field in millimetres with no distance guarantee.
+
+Two attachment points must be inside and an exclusion point outside.
+Survivors are ranked by analytic volume deviation from 56,000 mm³.
+Ties favour the larger local section margin at the attachment, then
+the first candidate. A separate volume estimate uses 12,000 midpoint
+samples on the positive half-span and reflection symmetry. The exported SCXF file holds the selected graph.
+These are sampled geometric checks only. They establish neither whole-part
+clearance nor aerodynamic or structural performance.
+
+Integrating the parabolic section yields area equal to two thirds of the
+thickness ratio times chord squared. Integrating again along the span gives
+an independent volume check. At fixed taper the exact volume is unchanged
+by sweep or twist, so differences in their sampled volumes reflect grid
+error. One run selected 65 mm setback, 20 mm tip chord and zero tip
+twist, estimating 52,800 mm³ against 52,906.67 mm³ analytically.
+
+Use Study::new with the IDs of reachable constant nodes for parameter
+sweeps. Study::set updates every compiled instance across coordinate
+frames and the source graph. Store the winning graph before the next
+iteration. The optimizer and any aerodynamic solver can live in a separate
+application. See [PROTOCOL.md](PROTOCOL.md) for a binary point query worker.
