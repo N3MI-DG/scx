@@ -432,6 +432,7 @@ mod tiny_arc_chamfer;
 mod toilet_rim_chamfer;
 mod too_large;
 mod torus_ball_corner;
+mod torus_box_corner;
 mod torus_corner;
 mod torus_groove_rim_chamfer;
 mod torus_pair_turn;

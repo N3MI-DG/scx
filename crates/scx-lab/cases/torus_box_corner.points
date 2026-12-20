@@ -14,19 +14,19 @@ point curves
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
 point corner_1
-  note The corner of three rounds, r 1: scx builds a body its check refuses; the pin refuses (NotSolidBecause).
+  note The corner of three rounds, r 1: both build valid bodies (the crease fixed, row PF5935), but scx's is 1.2 mm3 (1.6e-4) above the pin's, the corner fills set back differently (edges 0.59 apart).
   row PF5935
   mode sample
   param edges corner
   param half 16.0
   param nurbs off
   param r 1.0
-  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":5,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  pin {"area":3784.1322795635824,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7545.050634169997}
   expect known
-  scx {"area":3784.163185072532,"edges":63,"faces":27,"outcome":"invalid","rank":1,"vertices":36,"volume":7546.3387646610445}
+  scx {"area":3784.1697054962065,"edges":63,"faces":27,"outcome":"warned","rank":3,"vertices":36,"volume":7546.250212322601}
 
 point corner_half
-  note The corner, r 0.5: scx's body fails its check; the pin builds, 0.067 mm3 below.
+  note The corner, r 0.5: the same body on both (scx's crease fixed, row PF5935).
   row PF5935
   mode sample
   param edges corner
@@ -34,8 +34,7 @@ point corner_half
   param nurbs off
   param r 0.5
   pin {"area":3836.2197397942914,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7579.967353435823}
-  expect known
-  scx {"area":3836.225007855201,"edges":63,"faces":27,"outcome":"invalid","rank":1,"vertices":36,"volume":7580.034161500318}
+  expect match
 
 point unblended
   note The torus less the box, no round: the same body on both.

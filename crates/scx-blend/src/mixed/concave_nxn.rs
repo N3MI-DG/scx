@@ -1532,6 +1532,14 @@ pub(crate) fn pin_fill(
 /// mean of the two ribbons' ([`algebra::coons_mean`]).
 fn homogeneous(sides: [&Crv; 4], fields: &[Crv]) -> Result<Srf, MixedStep> {
     let [c0, c1, d0, d1] = sides;
+    let (c0, c1, d0, d1) = (
+        weights_c1(c0)?,
+        weights_c1(c1)?,
+        weights_c1(d0)?,
+        weights_c1(d1)?,
+    );
+    let (c0, c1, d0, d1) = (&c0, &c1, &d0, &d1);
+    let sides = [c0, c1, d0, d1];
     let ends = [(d0, d1, 0.0), (d0, d1, 1.0), (c0, c1, 0.0), (c0, c1, 1.0)];
     let mut ribbons = Vec::with_capacity(4);
     for ((side, f), (from, to, at)) in sides.into_iter().zip(fields).zip(ends) {
@@ -1562,6 +1570,92 @@ fn homogeneous(sides: [&Crv; 4], fields: &[Crv]) -> Result<Srf, MixedStep> {
         return Err(MixedStep::Table);
     };
     algebra::coons_mean([c0, c1, d0, d1], [r0, r1, r2, r3])
+}
+
+/// `c` in a homogeneous form that is C1 across its breaks wherever the curve is (row
+/// `PF5935`): the same curve, by the same parameter, times a positive piecewise linear `s(t)`,
+/// 1 at both ends, whose slope turns at each break `t_k` by `-s(t_k) J_k / w(t_k)`, `J_k` the
+/// jump of the weight's derivative there.
+///
+/// A rational side in pieces, each normalised on its own (a net round's section in two
+/// rational arcs, weight 1 at the join and its derivative there `+-0.61`), is C1 in space
+/// but only C0 homogeneously: its homogeneous derivative jumps by `J_k (p, 1)`, along the
+/// point. The homogeneous fill mixes that jump with the other sides' homogeneous terms, whose
+/// points differ, so inside the patch the jump no longer lies along the point and the face
+/// creases across the break (`Flaw::Crease`, a torus less a box with its corner rounded).
+/// Times `s`, the jump of the homogeneous derivative is `(s J_k / w + s'(t_k+) - s'(t_k-)) w (p,
+/// 1)`, zero by `s`'s turn. `s` is 1 at the ends, so the corners keep their homogeneous points,
+/// and changes neither the curve nor its parameter; a side with no jump is returned as it is.
+///
+/// # Errors
+///
+/// [`MixedStep::Table`] for a curve with a weight not positive at a break, or an `s` not
+/// positive at one.
+fn weights_c1(c: &Crv) -> Result<Crv, MixedStep> {
+    let d = algebra::deriv(c)?;
+    // each interior break's jump of the weight's derivative over the weight: (t_k, rho_k)
+    let mut jumps = Vec::new();
+    for k in 1..c.seg.len() {
+        let (Some(&t), Some(left), Some(right), Some(at)) = (
+            c.brk.get(k),
+            d.seg.get(k - 1).and_then(|b| b.last()),
+            d.seg.get(k).and_then(|b| b.first()),
+            c.seg.get(k).and_then(|b| b.first()),
+        ) else {
+            return Err(MixedStep::Table);
+        };
+        if at[3] <= 0.0 {
+            return Err(MixedStep::Table);
+        }
+        let rho = (right[3] - left[3]) / at[3];
+        if rho != 0.0 {
+            jumps.push((t, rho));
+        }
+    }
+    if jumps.is_empty() {
+        return Ok(c.clone());
+    }
+    let (Some(&t0), Some(&t1)) = (c.brk.first(), c.brk.last()) else {
+        return Err(MixedStep::Table);
+    };
+    // s(t) = 1 + s0 (t - t0) + sum_k j_k (t - t_k)+ with j_k = -s(t_k) rho_k, each value affine
+    // in the start slope s0: (a, b) for a + b s0
+    let mut turns: Vec<(f64, [f64; 2])> = Vec::with_capacity(jumps.len());
+    let at = |t: f64, turns: &[(f64, [f64; 2])]| -> [f64; 2] {
+        turns.iter().fold([1.0, t - t0], |[a, b], (tk, [ja, jb])| {
+            let past = (t - tk).max(0.0);
+            [a + ja * past, b + jb * past]
+        })
+    };
+    for &(t, rho) in &jumps {
+        let [a, b] = at(t, &turns);
+        turns.push((t, [-a * rho, -b * rho]));
+    }
+    // s(t1) = 1
+    let [a, b] = at(t1, &turns);
+    let s0 = (1.0 - a) / b;
+    if !s0.is_finite() {
+        return Err(MixedStep::Table);
+    }
+    let value = |t: f64| {
+        let [a, b] = at(t, &turns);
+        a + b * s0
+    };
+    let mut s = Crv {
+        brk: c.brk.clone(),
+        seg: Vec::with_capacity(c.seg.len()),
+    };
+    for w in c.brk.windows(2) {
+        let &[lo, hi] = w else {
+            return Err(MixedStep::Table);
+        };
+        let (slo, shi) = (value(lo), value(hi));
+        if !(slo > 0.0 && shi > 0.0) {
+            return Err(MixedStep::Table);
+        }
+        s.seg.push(vec![[slo, 0.0, 0.0, 0.0], [shi, 0.0, 0.0, 0.0]]);
+    }
+    algebra::times(&s, c)
 }
 
 /// The Euclidean derivative of a rational curve or surface at the homogeneous point `h`
