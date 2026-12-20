@@ -1042,7 +1042,10 @@ impl App {
                     RichText::new(match current {
                         Some(i) => format!(
                             "point: {}",
-                            self.test_points.list().get(i).map_or("", |p| p.name.as_str())
+                            self.test_points
+                                .list()
+                                .get(i)
+                                .map_or("", |p| p.name.as_str())
                         ),
                         None => "custom".to_string(),
                     })
