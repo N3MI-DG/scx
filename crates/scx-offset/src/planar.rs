@@ -1421,6 +1421,23 @@ fn cross2(a: Vec2, b: Vec2) -> f64 {
     a.x * b.y - a.y * b.x
 }
 
+/// The first vertex within `tol`, or a new one, and how far the point moved.
+/// A component alone can rule out a match. Keep the rounded length for
+/// the decision at the boundary and the distance recorded by the join.
+fn vertex(verts: &mut Vec<Point2>, p: Point2, tol: f64) -> (usize, f64) {
+    for (i, &q) in verts.iter().enumerate() {
+        let d = q - p;
+        if d.x.abs() <= tol && d.y.abs() <= tol {
+            let by = d.length();
+            if by <= tol {
+                return (i, by);
+            }
+        }
+    }
+    verts.push(p);
+    (verts.len() - 1, 0.0)
+}
+
 /// The pieces of an arrangement and the farthest a point of it moved in the joining.
 struct Arranged {
     pieces: Vec<[Point2; 2]>,
@@ -1456,19 +1473,6 @@ fn arrange(
         .filter(|s| (s[1] - s[0]).length() > tol)
         .collect();
     let mut verts: Vec<Point2> = Vec::new();
-    // the vertex `p` is taken as, and how far it moves to it
-    let mut vid = |p: Point2| -> (usize, f64) {
-        if let Some(found) = verts
-            .iter()
-            .enumerate()
-            .map(|(i, &q)| (i, (q - p).length()))
-            .find(|&(_, by)| by <= tol)
-        {
-            return found;
-        }
-        verts.push(p);
-        (verts.len() - 1, 0.0)
-    };
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     // each segment's direction and length, read once for all the segments it is set against
     let dirs: Vec<(Vec2, f64)> = segs
@@ -1521,7 +1525,8 @@ fn arrange(
             if (t - last) * rl > tol || t == 1.0 {
                 let (p, q) = (a + r * last, a + r * t);
                 if (q - p).length() > tol {
-                    let ((vp, bp), (vq, bq)) = (vid(p), vid(q));
+                    let ((vp, bp), (vq, bq)) =
+                        (vertex(&mut verts, p, tol), vertex(&mut verts, q, tol));
                     moved = moved.max(bp).max(bq);
                     if vp != vq {
                         pairs.push((vp.min(vq), vp.max(vq)));
@@ -1589,11 +1594,12 @@ fn sampled(
                 let p = &c.pts;
                 let n = p.len();
                 (0..n).map(move |i| {
-                    seg_distance(
+                    from_segment(
                         q,
                         get(p, i, Point2::new(0.0, 0.0)),
                         get(p, (i + 1) % n, Point2::new(0.0, 0.0)),
                     )
+                    .length()
                 })
             })
             .fold(f64::INFINITY, f64::min)
@@ -1605,8 +1611,15 @@ fn sampled(
             .iter()
             .enumerate()
             .filter(|&(j, _)| j != k)
-            .map(|(_, s)| seg_distance(at, s[0], s[1]))
-            .fold(len, f64::min);
+            .fold(len, |best, (_, s)| {
+                let d = from_segment(at, s[0], s[1]);
+                // A correctly rounded hypot is at least either component.
+                if d.x.abs() >= best || d.y.abs() >= best {
+                    best
+                } else {
+                    best.min(d.length())
+                }
+            });
         for part in [0.25, 0.125] {
             let delta = part * near;
             let (l, r) = (at + left * delta, at - left * delta);
@@ -1655,8 +1668,8 @@ impl Cover {
     }
 }
 
-/// The distance from `q` to the segment `a b`.
-fn seg_distance(q: Point2, a: Point2, b: Point2) -> f64 {
+/// The vector from the nearest point of segment `a b` to `q`.
+fn from_segment(q: Point2, a: Point2, b: Point2) -> Vec2 {
     let r = b - a;
     let l2 = r.dot(r);
     let t = if l2 > 0.0 {
@@ -1664,7 +1677,7 @@ fn seg_distance(q: Point2, a: Point2, b: Point2) -> f64 {
     } else {
         0.0
     };
-    (q - (a + r * t)).length()
+    q - (a + r * t)
 }
 
 /// The winding number of the polygon about `q` (Sunday's crossing rule; edges half-open).
@@ -1722,13 +1735,7 @@ fn chain(
 ) -> Result<Option<Vec<Loops2>>, OffsetError> {
     spend(budget, stop, kept.len() * kept.len())?;
     let mut verts: Vec<Point2> = Vec::new();
-    let mut vid = |p: Point2| -> usize {
-        if let Some(i) = verts.iter().position(|&q| (q - p).length() <= tol) {
-            return i;
-        }
-        verts.push(p);
-        verts.len() - 1
-    };
+    let mut vid = |p| vertex(&mut verts, p, tol).0;
     let edges: Vec<(usize, usize, Point2)> =
         kept.iter().map(|&(a, b, s)| (vid(a), vid(b), s)).collect();
     let v = |i: usize| get(&verts, i, Point2::new(0.0, 0.0));
@@ -2433,6 +2440,21 @@ mod tests {
         assert!(bound <= grown * r * (1.0 + 1e-12), "{bound}");
         // a corner lifted by `r` sweeps the tetrahedron over its triangle (corners 0, 2, 3)
         assert!(bound >= 0.5 * r / 3.0);
+    }
+
+    /// The box alone would take the first point. The next is exactly
+    /// on the circle and takes precedence over a closer, later point.
+    #[test]
+    fn joining_takes_the_first_vertex_within_the_circle() {
+        let p = Point2::new;
+        let mut verts = vec![p(4.0, 4.0), p(3.0, 4.0), p(0.0, 1.0)];
+        let (id, by) = vertex(&mut verts, p(0.0, 0.0), 5.0);
+        assert_eq!(id, 1);
+        assert_eq!(by.to_bits(), 5.0_f64.to_bits());
+        let (id, by) = vertex(&mut verts, p(9.0, 4.0), 5.0);
+        assert_eq!(id, 0);
+        assert_eq!(by.to_bits(), 5.0_f64.to_bits());
+        assert_eq!(verts.len(), 3);
     }
 
     /// The arrangement reports the farthest it moved a point joining ends within `tol`: ends
