@@ -654,14 +654,15 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let start = edit.charged();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
     let total = edit.charged() - start;
-    assert_eq!(made.report.work, total);
+    let report = &made.report;
+    assert_eq!(report.work, total);
     assert!(total > prior);
     // Projections can need headroom beyond the reported work. Verify
     // the local edit fits, even one unit below the combined spend.
     let only = total - 1;
     let mut alone = PlainCx::with_budget(only);
     let local = scx_local::move_faces(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
-    assert_eq!(local.report.work + prior, total);
+    assert_eq!(report, &local.report.plus_work(prior));
     let mut tight = PlainCx::with_budget(only);
     assert!(matches!(
         bare(&cut, &[id], request, &mut tight.cx(&doc)),
