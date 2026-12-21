@@ -719,7 +719,7 @@ fn gated(
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
     };
     let refused = if matches!(offsetting, Offsetting::Faces) {
-        let Err(e) = gate(&done.body, cx) else {
+        let Err(e) = gate_keeping_contacts(body, &done.body, cx) else {
             return Ok(Gated::passed(done));
         };
         // A hole grown out through a non-neighbour is the filled body less the
@@ -1562,6 +1562,20 @@ pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     gated_pairs(body, Asked::All, cx)
 }
 
+/// [`gate`] on the faces' offset `body` of `input`, where a crossing the search finds between
+/// two faces is a change of topology unless it is a contact `input` already records between
+/// them, kept as it was ([`contact_kept`], t2 1221zzPK on PF6232). The crossing candidates
+/// are all searched as [`gate`] searches them; only the verdict reconciles them with the
+/// recorded contacts.
+pub(crate) fn gate_keeping_contacts(
+    input: &Brep,
+    body: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    loops_hold(body)?;
+    pairs_asked_kept(body, Asked::All, Some(input), cx)
+}
+
 /// [`gate`] on a body whose faces `kept` are carried over unchanged (surface and loops) from
 /// an input already known to have no two faces passing through each other: every face's loops
 /// are read, but a pair of two kept faces is not asked whether it crosses, since neither
@@ -1638,6 +1652,17 @@ fn loops_hold(body: &Brep) -> Result<(), OffsetError> {
 /// verdict is marked; the pin has no such gate (it checks the moved body at level 2, which
 /// samples its trims). Prove and Defer, and every other body, ask them proved, as before.
 fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+    pairs_asked_kept(body, asked, None, cx)
+}
+
+/// [`pairs_asked`], a crossing found between two faces read against the contacts `input`
+/// records where it is given ([`contact_kept`]).
+fn pairs_asked_kept(
+    body: &Brep,
+    asked: Asked<'_>,
+    input: Option<&Brep>,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
     // perf: SD106 (PF1677): with the pairs met at stations left out, #24797 y 45's shells build
     // at 21.5x the pin's op (3170 G against 148 G instructions), most of it this gate's other
     // pairs (a round's offset against a blend part's, about 50 s each).
@@ -1692,7 +1717,130 @@ fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
             _ => OffsetError::Exhausted,
         })?;
     let found = cx.settle(found, None);
-    faces_verdict(&found.list, &found.undecided)
+    let list: Vec<Finding> = found
+        .list
+        .iter()
+        .filter(|f| match (input, f) {
+            (Some(input), Finding::FacesCross { a, b, witness, .. }) => {
+                !contact_kept(input, body, *a, *b, *witness)
+            }
+            _ => true,
+        })
+        .copied()
+        .collect();
+    faces_verdict(&list, &found.undecided)
+}
+
+/// Whether the crossing of faces `a` and `b` of `result` the gate found at `witness` is the
+/// contact `input` records between them, kept as it was (t2 1221zzPK on PF6232: option B,
+/// limited to preserving an existing contact). A contact made under the reach that read a
+/// lens of two parallel walls as one touch (PF1179, before the zone rule) is read by the
+/// zone rule as two crossings; where the offset leaves it as it was, it is not a change of
+/// topology. Read from the stored common edge, not by a switch of the depth rule, so a new
+/// contact keeps the zone rule. It is kept only where all of these hold:
+///
+/// - the same pair: an edge of `result` with one fin on each of `a` and `b` and no other, and
+///   the same edge of `input` between the same two faces, on the same curve, over an interval
+///   holding the result's (the contact's extent kept or trimmed, never grown), with a
+///   recorded reach;
+/// - unchanged local geometry: each face's surface the same as in `input` (a moved pin, an
+///   offset wall, is a new contact);
+/// - the contact a lens of two cylinders whose axes are parallel, the edge a line along them
+///   within the recorded reach of both walls, and the lens's depth within twice it (each
+///   wall within it of the lens's middle), with the rounding of reading it;
+/// - no new intersection outside the recorded neighbourhood: `witness` lies where both walls
+///   stand within the recorded reach (the band about the lens where the walls are held to
+///   touch, about `sqrt(r * reach)` wide), within the edge's extent widened by the reach.
+///
+/// Two faces of one body with no common edge, or one whose geometry moved, are asked by the
+/// zone rule as any new pair is. A common transport (both faces moved alike) is not read
+/// here: such a pair is asked as new.
+fn contact_kept(input: &Brep, result: &Brep, a: FaceId, b: FaceId, witness: Point3) -> bool {
+    let same = |f: FaceId| match (result.face(f), input.face(f)) {
+        (Some(r), Some(i)) => (r.surface() == i.surface()).then(|| r.surface().clone()),
+        _ => None,
+    };
+    let (Some(Surface::Cylinder(ca)), Some(Surface::Cylinder(cb))) = (same(a), same(b)) else {
+        return false;
+    };
+    let on_pair = |e: &scx_brep::Edge<'_>| {
+        let mut faces: Vec<FaceId> = e.fins().map(|fin| fin.face).collect();
+        faces.sort_unstable();
+        faces == [a.min(b), a.max(b)]
+    };
+    let eps = f64::EPSILON;
+    for e in result.edges().filter(|e| on_pair(e)) {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let Some(was) = input.edge(e.id()).filter(|w| on_pair(w)) else {
+            continue;
+        };
+        let EdgeShape::Curve {
+            curve: was_curve,
+            interval: was_interval,
+        } = was.shape()
+        else {
+            continue;
+        };
+        let Some(reach) = was.accuracy().map(|r| r.acc.length().mm()) else {
+            continue;
+        };
+        let (Curve::Line(line), true) = (curve, curve == was_curve) else {
+            continue;
+        };
+        if interval.min() < was_interval.min() || interval.max() > was_interval.max() {
+            continue;
+        }
+        let (fa, fb) = (ca.frame(), cb.frame());
+        let (za, zb) = (fa.z().as_vec(), fb.z().as_vec());
+        let dir = line.direction();
+        let n = dir.length();
+        if n.is_nan() || n <= 0.0 {
+            continue;
+        }
+        let dir = dir * (1.0 / n);
+        if za.cross(zb).length() > 4.0 * eps || za.cross(dir).length() > 4.0 * eps {
+            continue;
+        }
+        let (r1, r2) = (ca.radius().mm(), cb.radius().mm());
+        let across = |p: Point3, o: Point3| {
+            let v = p - o;
+            (v - za * v.dot(za)).length()
+        };
+        let (oa, ob) = (fa.origin(), fb.origin());
+        let d = across(ob, oa);
+        let p = line.origin();
+        let scale = r1
+            + r2
+            + d
+            + [oa, ob, p, witness]
+                .iter()
+                .map(|q| q.to_vec().length())
+                .fold(0.0, f64::max);
+        let err = 32.0 * eps * scale;
+        let depth = (r1 + r2 - d).min(d - (r1 - r2).abs());
+        // The edge as recorded stands its reach off one wall (a boolean's line of the lens
+        // held within it), so it is read within the reach and the rounding of reading it.
+        let on_walls =
+            (across(p, oa) - r1).abs() <= reach + err && (across(p, ob) - r2).abs() <= reach + err;
+        if !(on_walls && depth <= 2.0 * reach + err) || d <= 0.0 {
+            continue;
+        }
+        // The recorded neighbourhood: along the edge's interval, where both walls stand
+        // within the reach the edge records (the band either side of the lens where the
+        // walls are held to touch).
+        let w = witness - p;
+        let t = w.dot(dir);
+        let lo = interval.min().min(interval.max());
+        let hi = interval.max().max(interval.min());
+        let held = (across(witness, oa) - r1).abs() <= reach + err
+            && (across(witness, ob) - r2).abs() <= reach + err;
+        if held && t >= lo - reach - err && t <= hi + reach + err {
+            return true;
+        }
+    }
+    false
 }
 
 /// The sampled arm of the decision site `GateLiftSampled` (row PF4905): the only way the
@@ -2145,6 +2293,91 @@ mod tests {
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
+    }
+
+    /// t2 1221zzPK: [`contact_kept`] reads a crossing as a kept contact only between two
+    /// faces the body records a contact between. Two pins of radius 0.07 overlapping by 1e-5
+    /// under a block, united at 1e-4 (one touch edge between their walls): at the lens's
+    /// crossing their walls are the kept contact; a pin's wall and the block's side, two
+    /// faces of the same body with no common edge, are not, wherever the witness; nor are the
+    /// walls where a result moved one of them.
+    #[test]
+    fn a_contact_is_kept_only_between_the_faces_that_record_it() {
+        use scx_brep::Document;
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_num::budget::Stop;
+        use scx_num::frame::Frame;
+        use scx_num::units::Resolution;
+        let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-4)).unwrap());
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let at = |o: [f64; 3]| {
+            Frame::new(
+                Point3::new(o[0], o[1], o[2]),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap()
+        };
+        let (r, o) = (0.07, 1e-5);
+        let y = r - o / 2.0;
+        let mm = Length::from_mm;
+        let block = scx_make::block(&at([-2.0, -2.0, 0.0]), [4.0, 4.0, 1.0].map(mm), &mut cx)
+            .unwrap()
+            .body;
+        let pin = |s: f64, cx: &mut Cx<'_>| {
+            scx_make::cylinder(&at([1.5, s * y, -2.0 * r]), mm(r), mm(2.0 * r), cx)
+                .unwrap()
+                .body
+        };
+        let (one, two) = (pin(-1.0, &mut cx), pin(1.0, &mut cx));
+        let union = |a: &Brep, b: &Brep, cx: &mut Cx<'_>| {
+            scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Union, cx)
+                .unwrap()
+                .body
+        };
+        let b = union(&block, &one, &mut cx);
+        let body = union(&b, &two, &mut cx);
+        let walls: Vec<FaceId> = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .map(Face::id)
+            .collect();
+        let [a, c] = walls[..] else {
+            panic!("{walls:?}");
+        };
+        let side = body
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().cross(Vec3::new(1.0, 0.0, 0.0)).length() < 1e-12)
+            })
+            .unwrap()
+            .id();
+        // A point of the lens's crossing: half its chord off the pins' midline, at mid-height.
+        let half = (r * r - y * y).sqrt();
+        let witness = Point3::new(1.5 + half, 0.0, -r);
+        assert!(contact_kept(&body, &body, a, c, witness));
+        assert!(!contact_kept(&body, &body, a, side, witness));
+        assert!(!contact_kept(&body, &body, side, c, witness));
+        // A witness away from the lens, past the reach: a new intersection.
+        assert!(!contact_kept(
+            &body,
+            &body,
+            a,
+            c,
+            Point3::new(1.5, 0.0, -r + 0.5)
+        ));
+        // The walls of another body (one pin moved 2e-5 deeper) do not keep this one's contact.
+        let deeper = |s: f64, cx: &mut Cx<'_>| {
+            scx_make::cylinder(&at([1.5, s * (y - 1e-5), -2.0 * r]), mm(r), mm(2.0 * r), cx)
+                .unwrap()
+                .body
+        };
+        let d1 = deeper(-1.0, &mut cx);
+        let b2 = union(&block, &d1, &mut cx);
+        let other = union(&b2, &two, &mut cx);
+        assert!(!contact_kept(&body, &other, a, c, witness));
     }
 
     #[test]
