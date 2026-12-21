@@ -92,7 +92,7 @@ stores a signed field in millimetres with no distance guarantee.
 Two attachment points must be inside and an exclusion point outside.
 Survivors are ranked by analytic volume deviation from 56,000 mm³.
 Ties favour the larger local section margin at the attachment, then
-the first candidate. A separate volume estimate uses 12,000 midpoint
+the first candidate. A separate volume estimate uses 24,000 midpoint
 samples on the positive half-span and reflection symmetry. The exported SCXF file holds the selected graph.
 These are sampled geometric checks only. They establish neither whole-part
 clearance nor aerodynamic or structural performance.
