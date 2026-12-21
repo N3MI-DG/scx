@@ -996,7 +996,13 @@ fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceE
 /// Whether a chamfer held at every station on edge `e` is held from the edge (rows `PF4992`,
 /// `PF5145`, [`scx_surface::blend::Size::Chords`]) rather than by the pin's station-wise law
 /// ([`scx_surface::blend::Size::Setbacks`], #30528), chosen up front from the faces' bend in
-/// the plane square to the edge at its reading `r` (the link's middle).
+/// the plane square to the edge at its reading `r` (the link's middle) and at its quarters.
+///
+/// A face may bend in the section away from the middle only: a rod cut by a leaning plane is
+/// straight in the section at its rim's top and bottom and bends most at its sides (row
+/// `PF6269`), so read at the middle alone the law would follow the seam, which places the
+/// middle (0.016 short of D59 at 45 degrees with the seam at the rim's lowest point). Faces
+/// both planes never bend, and are not read again.
 ///
 /// The pin's law measures the setbacks in the tangent planes at its feet, back from where those
 /// planes meet. Where both faces are straight in the section that is the edge, and the two laws
@@ -1009,9 +1015,43 @@ fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceE
 ///
 /// # Errors
 ///
-/// As [`bends_at`].
-pub(crate) fn held_from_edge(body: &Brep, e: EdgeId, r: &Reading) -> Result<bool, TraceError> {
-    Ok(bends_at(body, e, r)?.is_some_and(|(_, k)| k.iter().any(|x| x.abs() > STRAIGHT)))
+/// As [`bends_at`] at the middle; the budget's or a stop at the quarters.
+pub(crate) fn held_from_edge(
+    body: &Brep,
+    e: EdgeId,
+    r: &Reading,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let bends = |r: &Reading| -> Result<bool, TraceError> {
+        Ok(bends_at(body, e, r)?.is_some_and(|(_, k)| k.iter().any(|x| x.abs() > STRAIGHT)))
+    };
+    if bends(r)? {
+        return Ok(true);
+    }
+    let planes = r.faces.iter().all(|f| {
+        body.face(*f)
+            .is_some_and(|face| matches!(face.surface(), Surface::Plane(_)))
+    });
+    let Ok((_, [a, b])) = crate::chain::curve_of(body, e) else {
+        return Ok(false);
+    };
+    if planes {
+        return Ok(false);
+    }
+    for t in [0.75 * a + 0.25 * b, 0.25 * a + 0.75 * b] {
+        match crate::chain::read(body, e, t, budget, stop) {
+            // a quarter whose faces do not read keeps the middle's answer
+            Ok(q) => {
+                if bends(&q).unwrap_or(false) {
+                    return Ok(true);
+                }
+            }
+            Err(cause @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(cause),
+            Err(_) => {}
+        }
+    }
+    Ok(false)
 }
 
 /// `v`, given in a reading's face order, with the face `first` names first (and back).

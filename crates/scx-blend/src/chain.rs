@@ -1388,10 +1388,11 @@ pub(crate) fn measure_chain(
             }
         }
     }
-    // read once per chain from the links' readings (row PF5145)
+    // read once per chain from the links' readings and their quarters (rows PF5145, PF6269)
     let chain_bends = links.iter().zip(&own).any(|(link, (reading, _))| {
         reading.as_ref().is_ok_and(|r| {
-            crate::chamfer_section::held_from_edge(body, link.edge(), r).unwrap_or(false)
+            crate::chamfer_section::held_from_edge(body, link.edge(), r, budget, stop)
+                .unwrap_or(false)
         })
     });
     let chain_bend = match (chain_bends, conflict) {

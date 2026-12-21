@@ -5331,7 +5331,7 @@ fn run<R: Reach>(
         };
         let from_edge = m.chain_bend != crate::chain::ChainBend::Straight
             && (spined.iter().any(|s| *s)
-                || crate::chamfer_section::held_from_edge(body, e, middle)?);
+                || crate::chamfer_section::held_from_edge(body, e, middle, budget, stop)?);
         size = if from_edge {
             DefSize::Chords(held)
         } else {
