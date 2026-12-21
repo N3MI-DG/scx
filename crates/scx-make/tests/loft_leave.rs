@@ -642,6 +642,12 @@ fn squares_on_turned_planes_join_as_the_pins_match_and_skin_join_them() {
 /// at their middles (radius `(100 + sag²) / 2 sag`), counter-clockwise from `(-10, -10)`: its
 /// corners close to `90° - 4 atan(sag / 10)`, 0.825° at sag 4.1 and 0.042° at 4.14.
 fn concave_square(z: f64, sag: f64) -> Section {
+    concave_square_cut(z, sag, false)
+}
+
+/// [`concave_square`], each side cut at its middle with `split`: the same curve, with a
+/// smooth vertex in the middle of each arc.
+fn concave_square_cut(z: f64, sag: f64, split: bool) -> Section {
     let turn = |k: usize, x: f64, y: f64| match k {
         0 => Point2::new(x, y),
         1 => Point2::new(-y, x),
@@ -649,17 +655,51 @@ fn concave_square(z: f64, sag: f64) -> Section {
         _ => Point2::new(y, -x),
     };
     let radius = (100.0 + sag * sag) / (2.0 * sag);
+    let ends: &[[f64; 2]] = if split {
+        &[[-10.0, -10.0], [0.0, -10.0 + sag], [10.0, -10.0]]
+    } else {
+        &[[-10.0, -10.0], [10.0, -10.0]]
+    };
     let sides = (0..4)
-        .map(|k| {
-            Segment::arc(
-                turn(k, 0.0, -10.0 + sag - radius),
-                turn(k, -10.0, -10.0),
-                turn(k, 10.0, -10.0),
-                Sense::Reversed,
-            )
+        .flat_map(|k| {
+            ends.windows(2).map(move |e| {
+                Segment::arc(
+                    turn(k, 0.0, -10.0 + sag - radius),
+                    turn(k, e[0][0], e[0][1]),
+                    turn(k, e[1][0], e[1][1]),
+                    Sense::Reversed,
+                )
+            })
         })
         .collect();
     Section::new(level(z), sides)
+}
+
+/// PF6127 (Brett 12-21: keep the pin's answer; `bug:loft-changes-at-a-smooth-split`): a
+/// smooth vertex in the middle of a section's side changes the loft. The concave square (sag
+/// 2) lofted to a circle r 5 at z 20 is the pin's own solid each way, the four sides whole or
+/// each cut at its middle: left free, 3539.690248 whole (the ruled skin of the exact arcs,
+/// integrated apart from both kernels to 3539.690247847) and 3548.631142 cut; leaving at 15°
+/// and arriving at 30°, 5278.116014 whole and 5105.367867 cut. scx is the pin's to every
+/// digit but on the last, 6.5e-6 above it (held to 1e-5).
+#[test]
+fn a_smooth_split_in_a_section_changes_the_loft_as_the_pins_does() {
+    let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
+    for (split, faces, pin_free, pin, within) in [
+        (false, 6, 3_539.690_248, 5_278.116_014, 1e-9),
+        (true, 10, 3_548.631_142, 5_105.367_867, 1e-5),
+    ] {
+        let sections = [concave_square_cut(0.0, 2.0, split), circle(20.0, 5.0)];
+        assert_near(vol(&free(&sections)), pin_free, "left free");
+        let b = leaving(&sections, ends).unwrap().body;
+        assert_eq!(b.faces().count(), faces, "split {split}");
+        assert_valid(&b);
+        let v = vol(&b);
+        assert!(
+            (v - pin).abs() <= within * pin,
+            "split {split}: {v} vs {pin}"
+        );
+    }
 }
 
 /// PF6329: at a corner the turned walls of its two sides meet along one line, which closes
