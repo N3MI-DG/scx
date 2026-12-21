@@ -7,8 +7,8 @@
   },
   "candidate": {
     "id": "saddle",
-    "revision": "r1",
-    "sha256": "8f1922a837e4e0950fe5613f314c2aced921804a0487b0455f3c5e32949404cd"
+    "revision": "r2",
+    "sha256": "be9172b8734db82231b2967b958c0a059974f18e6124771df70c3bdd7852e380"
   },
   "measurements": [
     {
@@ -19,8 +19,8 @@
       "method": "saddle-v1",
       "source": {
         "id": "saddle",
-        "revision": "r1",
-        "sha256": "8f1922a837e4e0950fe5613f314c2aced921804a0487b0455f3c5e32949404cd"
+        "revision": "r2",
+        "sha256": "be9172b8734db82231b2967b958c0a059974f18e6124771df70c3bdd7852e380"
       }
     },
     {
@@ -31,8 +31,8 @@
       "method": "saddle-v1",
       "source": {
         "id": "saddle",
-        "revision": "r1",
-        "sha256": "8f1922a837e4e0950fe5613f314c2aced921804a0487b0455f3c5e32949404cd"
+        "revision": "r2",
+        "sha256": "be9172b8734db82231b2967b958c0a059974f18e6124771df70c3bdd7852e380"
       }
     },
     {
@@ -43,8 +43,8 @@
       "method": "saddle-v1",
       "source": {
         "id": "saddle",
-        "revision": "r1",
-        "sha256": "8f1922a837e4e0950fe5613f314c2aced921804a0487b0455f3c5e32949404cd"
+        "revision": "r2",
+        "sha256": "be9172b8734db82231b2967b958c0a059974f18e6124771df70c3bdd7852e380"
       }
     },
     {
@@ -55,8 +55,8 @@
       "method": "saddle-v1",
       "source": {
         "id": "saddle",
-        "revision": "r1",
-        "sha256": "8f1922a837e4e0950fe5613f314c2aced921804a0487b0455f3c5e32949404cd"
+        "revision": "r2",
+        "sha256": "be9172b8734db82231b2967b958c0a059974f18e6124771df70c3bdd7852e380"
       }
     }
   ]
