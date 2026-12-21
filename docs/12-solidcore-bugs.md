@@ -5389,11 +5389,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 ### `prism-fill-run-out-fit-unchecked`
 
-**solidcore's prism fill, asked a run-out, advises a face size (the convex height, the concave depth) sized without the run-out, which the retry then refuses.**
+**solidcore's prism fill advises a face size (the convex height, the concave depth) sized from that face alone, without the run-out or the other face, which the retry then refuses.**
 - Input (scx-planar `tests/fill.rs` `a_run_out_fill_advises_only_a_size_that_builds_with_it`; t2 1221zzPN): toes (0, 0) and (10, 0), walls straight down 10, depth normal (0, 1), a convex face of height 6, run-out 12 (or 10.01).
+- Input 2, no run-out (`a_fit_for_one_face_is_offered_only_where_the_fill_builds_with_the_other`; t2 1221zzQC): the same section, both faces convex height 6: the second face is refused with fit 5 from its own chord, and at 5 the face at 6 is refused. A flat face with the second at 6 is the control: fit 5 builds.
 - Truth: the convex face's limit is the half chord 5, but at 5 each run-out still meets the face outside its own toe's half, so no size of the face builds with that run-out: no fit. A run-out within the zone is invalid before any size.
 - solidcore (pin 3be001b3ab, #35311): `ConvexFaceTooHigh` with fit 5 (the face's limits are checked before the run-out); the retry at 5 is refused `BlendedToesOffChord` with no fit. At a run-out of the zone, fit 5, then `RunOutWithinZone` on the retry.
-- scx (repin-c23-2): the zone is checked first; a fit advised with a run-out is kept only where the face at that size builds with it, else none.
+- scx (repin-c23-2): the zone is checked first; every advised fit is kept only where the fill at that size builds, with the other face and any run-out as asked, else the refusal stands with no fit (input 2 too).
 - Row: PF6276 (tier X). Seen: pin 3be001b3ab.
 
 ### `prism-fill-run-out-half-face-refusal`

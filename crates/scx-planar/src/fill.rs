@@ -57,9 +57,11 @@
 //! ([`FillFailure::BlendedToesOffChord`], no fit) where a run-out meets the face outside its own
 //! toe's half, or an arc side turns a quarter circle or more in `o`. The half-face rule is
 //! the pin's, kept for parity: it refuses some asymmetric curved faces whose run-outs meet the
-//! face in order (docs/12). A run-out within the zone is invalid before any size is advised;
-//! a fit advised for a face's size is kept only where the face at that size builds with the
-//! run-out (the pin offers it unchecked, docs/12).
+//! face in order (docs/12). A run-out within the zone is invalid before any size is advised.
+//!
+//! **Fits.** A refusal's fit (a face's height or depth) is sized for that face alone; it is
+//! kept only where the fill at that size builds, with the other face and any run-out as
+//! asked, else the refusal stands with no fit (the pin offers it unchecked, docs/12).
 //!
 //! **Depth `s`.** From the deeper toe along `-depth_normal` where given (the fill's bottom
 //! square to it), else from the chord. The rest of the channel stays empty, and the second
@@ -516,9 +518,10 @@ pub fn fill(
         return Err(invalid(FillInvalid::RunOutWithinZone));
     }
     match build(section, options, zone, res) {
-        // the size advice is made without the run-out: kept only where the face at the fit
-        // builds with it (t2 1221zzPN; the pin offers it unchecked, docs/12)
-        Err(FillError::Refused { why, fit: Some(f) }) if options.run_out.is_some() => {
+        // a size is advised for one face, read alone: kept only where the fill at that size
+        // builds, with the other face and any run-out as asked (t2 1221zzPN, zzQC; the pin
+        // offers it unchecked, docs/12)
+        Err(FillError::Refused { why, fit: Some(f) }) => {
             let builds = with_fit(options, why, f)
                 .is_some_and(|retry| build(section, &retry, zone, res).is_ok());
             Err(refused(why, builds.then_some(f)))

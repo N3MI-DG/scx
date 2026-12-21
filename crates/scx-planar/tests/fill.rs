@@ -869,8 +869,7 @@ fn a_run_out_past_half_the_face_or_on_blended_toes_is_refused() {
 /// the advice is sized without the run-out, and the pin offers it unchecked). In the
 /// rectangle a convex face of height 6 is past its half chord: with a run-out of 12 or 10.01
 /// the face at 5 still has its run-outs off the chord, so no fit; with a run-out of 1 the fit
-/// 5 is kept and builds. A concave face too deep the same. (A face too shallow is refused
-/// only under a floor far below the default zone, where it is built flat instead.)
+/// 5 is kept and builds. A concave face too deep the same.
 #[test]
 fn a_run_out_fill_advises_only_a_size_that_builds_with_it() {
     let check = |face: Contour, o: f64| {
@@ -905,6 +904,68 @@ fn a_run_out_fill_advises_only_a_size_that_builds_with_it() {
     for o in [12.0, 1.0] {
         check(Contour::Concave { depth: 6.0 }, o);
     }
+}
+
+/// A fit is checked on plain fills too (t2 1221zzQC): the second face's size is advised from
+/// its own chord, but a fill with both faces convex 6 in the rectangle refuses the face at 6
+/// when the second is lowered to 5, so with or without a run-out no fit is offered and the
+/// refusal stands. With a flat face the second face's fit 5 is offered and builds.
+#[test]
+fn a_fit_for_one_face_is_offered_only_where_the_fill_builds_with_the_other() {
+    let convex = Contour::Convex { height: 6.0 };
+    for o in [None, Some(1.0)] {
+        let asked = FillOptions {
+            run_out: o,
+            ..opts(convex, Some(convex), None)
+        };
+        let err = fill(&rect(10.0), &asked, res()).unwrap_err();
+        assert!(
+            matches!(err, FillError::Refused { fit: None, .. }),
+            "{o:?}: {err:?}"
+        );
+    }
+    let asked = opts(Contour::Flat, Some(convex), None);
+    assert_eq!(
+        fill(&rect(10.0), &asked, res()).unwrap_err(),
+        FillError::Refused {
+            why: FillFailure::ConvexFaceTooHigh {
+                side: FillSide::Second,
+                height: 6.0
+            },
+            fit: Some(5.0)
+        }
+    );
+    let sized = opts(Contour::Flat, Some(Contour::Convex { height: 5.0 }), None);
+    assert!(fill(&rect(10.0), &sized, res()).is_ok());
+}
+
+/// A face too shallow for its chord advises the floor, checked like any fit (t2 1221zzQC): in
+/// a channel 1000 wide and deep a convex face 2e-5 high with a run-out of 1 is under its
+/// floor (about 1.25e-4), and the floor builds.
+#[test]
+fn a_face_too_shallow_advises_a_floor_that_builds() {
+    let wide = Channel {
+        left: vec![line(p(0.0, 0.0), p(0.0, -1000.0))],
+        right: vec![line(p(1000.0, 0.0), p(1000.0, -1000.0))],
+        depth_normal: Some(Vec2::new(0.0, 1.0)),
+    };
+    let asked = FillOptions {
+        run_out: Some(1.0),
+        ..opts(Contour::Convex { height: 2e-5 }, None, None)
+    };
+    let FillError::Refused {
+        why: FillFailure::FaceTooShallow { .. },
+        fit: Some(f),
+    } = fill(&wide, &asked, res()).unwrap_err()
+    else {
+        panic!("not refused as too shallow with a fit")
+    };
+    assert!((f - 1.25e-4).abs() < 1e-9, "{f}");
+    let sized = FillOptions {
+        face: Contour::Convex { height: f },
+        ..asked
+    };
+    assert!(fill(&wide, &sized, res()).is_ok());
 }
 
 /// A run-out at or below the zone is invalid input, checked before a face's size: also with a
