@@ -15,9 +15,8 @@ this audit is the measurement Brett asked for.
   `Cx::promotes`.
 - Flag on: each gated site answers "not analytic". The general route runs, or the operation
   refuses with its existing typed error where it has none. No new fallback, retry or route.
-- Flag off: byte-identical. Each gate is one `bool` test ahead of the existing test (no
-  measurable cost: a branch on a field already in cache, beside a recognition that costs
-  thousands of instructions).
+- Flag off: byte-identical. Each gate is one `bool` test ahead of the existing test (not
+  timed).
 - The lab: `scx-lab` `run::build_all` runs the converted final node under
   `settings.with_geometry_promotion_disabled(true)`, the nodes before it (built analytic) as
   before. The run's `nurbs` JSON carries `"promotion": "disabled"` (scx) or `"on"` (the pin,
@@ -44,9 +43,11 @@ this audit is the measurement Brett asked for.
 | boolean result pass (PF4669 `CopyAndAddAnalytics`) | scx-boolean build.rs `build` -> analytics.rs `add` | result faces keep their nets |
 | boolean flat-NURBS merge (PF687) | scx-boolean build.rs `merge` (`Plane::holds(net)`) | the edge between a flat net and the other operand's plane stays; faces stay apart |
 | thicken input reading (PF5878) | scx-offset thicken.rs `metered_thicken` (`with_analytics`) | the sheet is thickened as given |
+| interference's undecided path | scx-boolean interference.rs `interference` -> `decide` -> `shared` -> `intersection_has_material` -> `build` | the caller's `Cx::promotes` reaches the build, so the PF4669 pass is skipped there too (it can spend the budget, fail or replace geometry); the proof mode stays `Proofs::Prove` |
+| on-edge strip end reading (PF4669 match) | scx-blend on_edge.rs `cut_strip` (`analytic_reading`, :1575 at 8a3e276fce; match :1700-1709) | no reading: the cuts' Booleans keep the end's net, so the strip's faces are found on the end's own surface (the end-incidence test on the original surface is kept) |
 
-Not gated on purpose: scx-boolean interference.rs `intersection_has_material` (reads only
-whether material is left, has no context and proves under `Proofs::Prove` whatever the caller's).
+The default reaches every site as before. The audit below is not complete: sites in it still
+marked (a) and not in this table may promote with the flag on.
 
 ## The full table
 

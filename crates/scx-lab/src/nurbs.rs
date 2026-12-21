@@ -17,11 +17,12 @@
 //!   in [`Converted::inexact`], and such curves counted in [`Converted::curves_left`]
 //!   (scx-lab-pin).
 //!
-//! The final operation then runs on scx with geometry promotion disabled (PF6194,
-//! [`scx_brep::op::Settings::disable_geometry_promotion`]): an operation does not prove a
-//! converted face a plane, or a curve a line, mid-operation and take the analytic route, so
-//! the twin exercises the NURBS routes. The pin has no such switch: its operations recognise
-//! as they always do. [`Conversion::promotion`] says which ran.
+//! The final operation then runs on scx with geometry promotion disabled requested (PF6194,
+//! [`scx_brep::op::Settings::disable_geometry_promotion`]): at the sites gated so far an
+//! operation does not prove a converted face a plane, or a curve a line, mid-operation and
+//! take the analytic route. The audit is not complete (research 112), so a twin may still
+//! promote at a site not yet gated. The pin has no such switch: its operations recognise as
+//! they always do. [`Conversion::promotion`] is the setting requested.
 //!
 //! The same JSON on both sides: `nurbs: {node, exact, error, promotion, inputs: [...]}`.
 
@@ -81,9 +82,10 @@ pub struct Conversion {
     pub inputs: Vec<Converted>,
     /// Why the conversion failed, where it did (the final operation is then not made).
     pub error: Option<String>,
-    /// Whether the final operation ran with geometry promotion (its mid-operation recognition
-    /// of NURBS geometry as analytic): `false` on scx, which disables it for the twin
-    /// (PF6194); `true` on the pin, which has no switch.
+    /// The geometry promotion setting the final operation was run with (its mid-operation
+    /// recognition of NURBS geometry as analytic): `false` on scx, which requests it disabled
+    /// for the twin (PF6194; only the sites gated so far honour it); `true` on the pin, which
+    /// has no switch. JSON `promotion`: the requested setting, `"on"` or `"disabled"`.
     pub promotion: bool,
 }
 

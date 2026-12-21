@@ -374,11 +374,13 @@ pub struct Settings {
     /// Whether operations skip **geometry promotion** (row `PF6194`): the mid-operation test
     /// that general geometry (a NURBS or fitted face, curve or net) is really analytic (a
     /// plane, a line, an extrusion) and the switch to the analytic route that follows. Off
-    /// (`false`, the default) keeps every such test. On, each promotion site answers "not
+    /// (`false`, the default) keeps every such test. On, each site gated so far answers "not
     /// analytic": the general route runs, or the operation refuses with its own typed error
-    /// where it has none. Tests on the stored kind (`Surface::Plane`), planes an operation
-    /// builds from its own data, and import or display recognition are not promotion and run
-    /// either way. The case lab sets it on its NURBS twins, so they exercise NURBS routes.
+    /// where it has none. The audit of the sites is not complete (research 112 lists those
+    /// gated and those still to review), so with it on some operations may still promote.
+    /// Tests on the stored kind (`Surface::Plane`), planes an operation builds from its own
+    /// data, and import or display recognition are not promotion and run either way. The case
+    /// lab requests it on its NURBS twins, so they run the NURBS routes where a site is gated.
     pub disable_geometry_promotion: bool,
 }
 

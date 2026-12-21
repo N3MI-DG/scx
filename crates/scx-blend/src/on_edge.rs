@@ -1572,12 +1572,18 @@ pub(crate) fn cut_strip(
         .iter()
         .filter(|(c, _)| matches!(c.reach, Reach::Within(_)))
     {
-        let read = match analytic_reading(&c.by, res, budget, cx.stop) {
-            Ok(r) => r,
-            Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
-            Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
-            // not read: the strip's faces on the end cannot be told, so it is not kept
-            Err(_) => return Ok(None),
+        // With geometry promotion disabled (PF6194) the cuts' Booleans keep the end's net,
+        // so its faces are found on the end's own surface and no reading is made.
+        let read = if cx.promotes() {
+            match analytic_reading(&c.by, res, budget, cx.stop) {
+                Ok(r) => r,
+                Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
+                Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
+                // not read: the strip's faces on the end cannot be told, so it is not kept
+                Err(_) => return Ok(None),
+            }
+        } else {
+            None
         };
         ends_by.push((&c.by, read));
     }

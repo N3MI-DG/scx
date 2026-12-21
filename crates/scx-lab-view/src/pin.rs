@@ -76,7 +76,7 @@ pub fn nurbs_text(j: Option<&Json>) -> Option<String> {
     };
     // scx runs the twin with geometry promotion disabled (PF6194); the pin has no switch
     let promotion = match text(j.get("promotion")).as_deref() {
-        Some("disabled") => "; geometry promotion disabled",
+        Some("disabled") => "; geometry promotion disabled (requested)",
         Some("on") => "; geometry promotion on",
         _ => "",
     };
