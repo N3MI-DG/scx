@@ -195,7 +195,7 @@ fn reach(surface: &Surface) -> f64 {
         Surface::Cone(k) => k.frame(),
         Surface::Sphere(k) => k.frame(),
         Surface::Torus(k) => k.frame(),
-        Surface::Nurbs(_) | Surface::Procedural(_) => {
+        _ => {
             return net_under(surface).map_or(f64::INFINITY, |n| {
                 n.points()
                     .points()
