@@ -34,9 +34,11 @@
 
 use std::collections::BTreeSet;
 
+use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId};
 use scx_local::{Drafted, LocalError};
+use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
@@ -44,8 +46,8 @@ use scx_surface::{Plane, Surface};
 
 use crate::blends::turned_with_blends;
 use crate::blends::{turned_blends, turned_rounds};
-use crate::error::OffsetError;
-use crate::passed::passed_features;
+use crate::error::{OffsetDefect, OffsetError};
+use crate::passed::{CutIn, passed_features};
 use crate::pockets::{Pocket, closed_pockets, draft_without_pockets};
 use crate::standing::{over_round, reached, refused, without};
 
@@ -172,7 +174,7 @@ fn pocketed(
     };
     let mark = cx.scratch.owed_mark();
     let first = match drafted(body, faces, neutral, pull, angle, cx) {
-        Err(e) if !pockets.is_empty() && !is_stop(&e) => e,
+        Err(e) if !pockets.is_empty() && !ends(&e) => e,
         made => return made,
     };
     // The first try's notes go with it.
@@ -183,7 +185,7 @@ fn pocketed(
             cx.scratch.owe(Owed::PinRetry, None);
             Ok(done)
         }
-        Err(e) if is_stop(&e) => Err(OffsetError::Stopped),
+        Err(e) if ends(&e) => Err(e),
         // Not filled, or the draft or cut without it failed: the first refusal stands.
         Ok(None) | Err(_) => {
             drop(cx.scratch.take_owed(mark));
@@ -192,12 +194,23 @@ fn pocketed(
     }
 }
 
-/// Whether `e` is the stop flag's, from the draft or a stage under it.
-fn is_stop(e: &OffsetError) -> bool {
+/// Whether `e` ends the draft whatever route is tried next: the stop flag's, from the draft
+/// or a stage under it, or the budget spent.
+fn ends(e: &OffsetError) -> bool {
     matches!(
         e,
-        OffsetError::Stopped | OffsetError::Local(LocalError::Stopped)
+        OffsetError::Stopped | OffsetError::Local(LocalError::Stopped) | OffsetError::Exhausted
     )
+}
+
+/// A query error of [`passed_features`] as the draft's: a stop, a spent budget, or a defect
+/// (the scan propagates nothing else).
+fn scan_error(e: BodyqError) -> OffsetError {
+    match e {
+        BodyqError::Cancelled => OffsetError::Stopped,
+        BodyqError::Exhausted { .. } => OffsetError::Exhausted,
+        e => OffsetError::Defect(OffsetDefect::Query(e)),
+    }
 }
 
 /// [`drafted`] with what stands on a plane beside a following round, where the round made
@@ -248,7 +261,10 @@ fn reached_off(
 /// [`drafted`] with the first feature the draft passes whole ([`passed_features`]) taken off
 /// first and left off (the pin's `move_onto_past`); `None` where no feature is passed, and
 /// where one is but does not come off or the draft without it fails, owing
-/// [`Owed::PinRetry`] (RD69): the caller drafts as before.
+/// [`Owed::PinRetry`] (RD69): the caller drafts as before. A feature taken off on the pin's
+/// sector read rather than a proof ([`CutIn::PinRead`]) owes [`Owed::PinRetry`] on the result
+/// too. A stop or a spent budget, in a scan or after, ends the draft: never a feature taken
+/// off on it, never the fallback.
 fn past(
     body: &Brep,
     faces: &[FaceId],
@@ -261,39 +277,60 @@ fn past(
     let Ok(surfaces) = scx_local::draft_surfaces(body, faces, neutral, pull, angle) else {
         return Ok(None);
     };
+    // One metered balance for both scans, the removal and the draft without the feature;
+    // the scans' proofs are noted on the operation's charge here, the rest by `metered`.
+    let mut budget = cx.budget();
+    let scan = |excluded: &[FaceId], budget: &mut Budget, cx: &mut Cx<'_>| {
+        let before = budget.used();
+        let found = passed_features(body, &surfaces, excluded, budget, cx.stop);
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
+        found.map_err(scan_error)
+    };
     // With no face passed the blends need not be read: leaving faces out finds no more.
-    if passed_features(body, &surfaces, &[]).is_empty() {
+    let first = scan(&[], &mut budget, cx)?;
+    if first.is_empty() {
         return Ok(None);
     }
     // The blends that follow are made again, never passed (the pin's #26102); where they are
     // not read, the pass is skipped and the draft reports why.
-    let excluded = match turned_blends(body, faces, cx) {
+    let excluded = match cx.metered(&mut budget, |cx| turned_blends(body, faces, cx)) {
         Ok(b) => b,
-        Err(OffsetError::Stopped) => return Err(OffsetError::Stopped),
+        Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
         Err(_) => return Ok(None),
     };
-    let passed = passed_features(body, &surfaces, &excluded);
-    let Some(feature) = passed.first() else {
+    let passed = if excluded.is_empty() {
+        first
+    } else {
+        scan(&excluded, &mut budget, cx)?
+    };
+    let Some((feature, read)) = passed.first() else {
         return Ok(None);
     };
     let mark = cx.scratch.owed_mark();
-    let tried = scx_local::delete_faces(body, feature, cx)
-        .map_err(OffsetError::Local)
-        .and_then(|removed| {
-            // It came off when it left fewer faces and every drafted face.
-            if removed.body.faces().len() >= body.faces().len()
-                || faces.iter().any(|&f| removed.body.face(f).is_none())
-            {
-                return Ok(None);
-            }
-            let made = drafted(&removed.body, faces, neutral, pull, angle, cx)?;
-            Ok(Some(removed.kind().then(made)))
-        });
+    let tried = cx.metered(&mut budget, |cx| {
+        scx_local::delete_faces(body, feature, cx)
+            .map_err(OffsetError::Local)
+            .and_then(|removed| {
+                // It came off when it left fewer faces and every drafted face.
+                if removed.body.faces().len() >= body.faces().len()
+                    || faces.iter().any(|&f| removed.body.face(f).is_none())
+                {
+                    return Ok(None);
+                }
+                let made = drafted(&removed.body, faces, neutral, pull, angle, cx)?;
+                Ok(Some(removed.kind().then(made)))
+            })
+    });
     match tried {
-        Ok(Some(done)) => Ok(Some(done)),
-        Err(OffsetError::Stopped | OffsetError::Local(LocalError::Stopped)) => {
-            Err(OffsetError::Stopped)
+        Ok(Some(done)) => {
+            // Taken off on the pin's sector read, not a proof (RD row to be assigned).
+            if *read == CutIn::PinRead {
+                cx.scratch.owe(Owed::PinRetry, None);
+            }
+            Ok(Some(done))
         }
+        Err(e) if ends(&e) => Err(e),
         // Not taken off, or the draft without it failed: the draft as before, the pin's own
         // retry (RD69).
         Ok(None) | Err(_) => {

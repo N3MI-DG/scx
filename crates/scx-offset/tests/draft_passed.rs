@@ -297,9 +297,11 @@ fn a_draft_past_a_bottom_chamfer_swallows_it() {
 /// (pulled up). Drafted, the side is the plane x = 20 - z tan a (positive `a` leans it in), so
 /// the block is 4000 - 1000 tan a, and the boss runs from its end to the side's new plane:
 /// over its disc, 23 - (20 - z tan a), 16 pi (3 + 5 tan a) (the disc's centroid at z = 5).
-/// Every angle keeps the side's plane inside the block across the disc (z from 1 to 9).
-/// Leaning in, the boss lies wholly beyond the side's new plane, as a notch the draft passes
-/// would, but it stands out of the side (their edge is concave), so it stays: 8 faces.
+/// The removed wedge is 20 x 10^2 tan a / 2. The boss's length over the disc (z from 1 to 9)
+/// is 3 + z tan a, positive at every angle here, -10 degrees too (3 - 9 tan 10 > 0), where
+/// the side leans out past x = 20 and adds the wedge instead. Leaning in, the boss lies
+/// wholly beyond the side's new plane, as a notch the draft passes would, but it stands out
+/// of the side (their edge is concave), so it stays: 8 faces, one clean solid.
 #[test]
 fn a_boss_on_a_drafted_side_stays_and_runs_on_to_the_side() {
     let d = Document::default();
@@ -337,6 +339,10 @@ fn a_boss_on_a_drafted_side_stays_and_runs_on_to_the_side() {
         let v = vol(&got);
         assert!((v - want).abs() < 1e-9 * want, "{degrees}: {v} vs {want}");
         assert_eq!(got.faces().len(), 8, "{degrees}: the boss is kept");
-        assert_eq!(class(&got), Class::Solid, "{degrees}");
+        let report = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+        assert!(
+            report.is_clean() && report.class == Class::Solid,
+            "{degrees}: {report:?}"
+        );
     }
 }
