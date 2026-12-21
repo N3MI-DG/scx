@@ -105,7 +105,7 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{CurveBound, Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
     Blend, BlendNet, ExactRound, Leader, LuneClip, LuneClipError, LuneSide, NetError, NetFit,
-    RailError, Section, SpanEnd, Spine, StationError, StationSides, Support, ValleyLune,
+    RailError, RailSpan, Section, SpanEnd, Spine, StationError, StationSides, Support, ValleyLune,
     span_lifted,
 };
 use scx_surface::{
@@ -4265,11 +4265,18 @@ fn build_face(
     // the ends decided to run on past before the net (rows PF953, PF1008): the net is
     // built once, over the run as far as the pin's trace reaches
     let (mut run_ahead, mut wide) = (run.clone(), along);
+    // the net is kept to each end's planned end past the end faces' cut ([`planned_until`])
+    let inner = run.blend().spine().point(along.mid());
     for (end, on) in ahead.into_iter().enumerate() {
         if !on {
             continue;
         }
-        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, budget, stop)? {
+        let planes = ends
+            .get(end)
+            .map(|e| end_planes(body, e))
+            .unwrap_or_default();
+        let planned = (planes.as_slice(), inner);
+        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
             (run_ahead, wide) = (r, over);
         } else {
             // the run's spans already run on past the rails' ends: a smooth vertex's cap
@@ -4280,7 +4287,7 @@ fn build_face(
             // span). The net covers them as far as they keep both feet in their supports'
             // grown domains (row PF1992, [`spans_on`]); spans that end at the rails' ends
             // leave it as it is
-            wide = spans_on(run, wide, along, end);
+            wide = spans_on(run, wide, along, end, planned);
         }
     }
     // a lens end (row PF997) is the run's own end at the join the trace ran on to: the face
@@ -4879,6 +4886,7 @@ fn run_on(
     run: &Run,
     wide: Extent1d,
     end: usize,
+    planned: (&[Frame], Point3),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Run, Extent1d)>, GeomError> {
@@ -4898,6 +4906,12 @@ fn run_on(
         let to = on
             .room()
             .and_then(|room| room.spans_until(on.spans(), from, end));
+        // the net kept to the planned end, however far the search reached
+        let to = kept_to(
+            to,
+            planned_until(on.blend(), on.spans(), from, end, planned.0, planned.1),
+            end,
+        );
         let over = match to {
             Some(to) if end == 0 => Extent1d::new(to.min(wide.min()), wide.max()),
             Some(to) => Extent1d::new(wide.min(), to.max(wide.max())),
@@ -4911,12 +4925,22 @@ fn run_on(
 /// inside their supports' grown domains and within the run's own limits there
 /// ([`crate::trace::Run::room`], row PF1992): the same rule as the march past an open end, so
 /// the net's room does not depend on whether the trace already reached it (t2 1221zzQZ).
-fn spans_on(run: &Run, wide: Extent1d, along: Extent1d, end: usize) -> Extent1d {
+fn spans_on(
+    run: &Run,
+    wide: Extent1d,
+    along: Extent1d,
+    end: usize,
+    planned: (&[Frame], Point3),
+) -> Extent1d {
     let Some(room) = run.room() else {
         return wide;
     };
     let from = if end == 0 { along.min() } else { along.max() };
-    let Some(to) = room.spans_until(run.spans(), from, end) else {
+    let Some(to) = kept_to(
+        room.spans_until(run.spans(), from, end),
+        planned_until(run.blend(), run.spans(), from, end, planned.0, planned.1),
+        end,
+    ) else {
         return wide;
     };
     let over = if end == 0 {
@@ -4925,6 +4949,100 @@ fn spans_on(run: &Run, wide: Extent1d, along: Extent1d, end: usize) -> Extent1d 
         Extent1d::new(wide.min(), to.max(wide.max()))
     };
     over.unwrap_or(wide)
+}
+
+/// The planes of the end faces that cut the net at `end` past its rails' ends: an end face
+/// cut (`Cut`, `OnPlane`) or a chain of them (`Cuts`). Empty where the end is cut by none,
+/// or where any of them is not a plane (the net is then kept to its room alone).
+fn end_planes(body: &Brep, end: &EndAt) -> Vec<Frame> {
+    let faces: Vec<FaceId> = match end {
+        EndAt::Cut(_, f) | EndAt::OnPlane(_, f) => vec![*f],
+        EndAt::Cuts(_, chain) => chain.faces().to_vec(),
+        _ => Vec::new(),
+    };
+    let planes: Option<Vec<Frame>> = faces
+        .iter()
+        .map(|&f| match body.face(f).map(|face| face.surface()) {
+            Some(Surface::Plane(p)) => Some(*p.frame()),
+            _ => None,
+        })
+        .collect();
+    planes.unwrap_or_default()
+}
+
+/// The planned end of the net kept past `from` at `end` (0 or 1): the far end of the first of
+/// `spans` (in traversal order away from `from`) whose end station's section lies wholly past
+/// every one of `planes` (the side away from `inner`, a point of the run inside its ends), so
+/// the end faces' cut of the net lies inside it. A port of the pin's planned end
+/// (`fillet_executive/session/support_plan.rs`, `fillet_solver/p5/planned.rs`): the rails' ends
+/// on the end face and the bound, the farthest station the cutting plane reaches on a
+/// section, the net built a section past it (`LastPieceEnd::of_end`, the bound moved on by a
+/// radius). The pin's trace searches over the supports' grown domains but keeps only the net to
+/// that end (t2 1221zzRL, search vs keep). The section at a station lies within its chord `w`
+/// of either foot (a round's arc is at most a half turn, inside the circle on its chord; a
+/// chamfer is its chord), so both feet past each plane by more than `w` hold it past. `None`
+/// where `planes` is empty or no span's end is past.
+fn planned_until(
+    blend: &Blend,
+    spans: &[RailSpan],
+    from: f64,
+    end: usize,
+    planes: &[Frame],
+    inner: Point3,
+) -> Option<f64> {
+    if planes.is_empty() {
+        return None;
+    }
+    let sign = if end == 0 { -1.0 } else { 1.0 };
+    // each plane's normal oriented away from the run's inside
+    let outs: Vec<(Point3, Vec3)> = planes
+        .iter()
+        .map(|f| {
+            let z = f.z().as_vec();
+            let n = if z.dot(inner - f.origin()) > 0.0 {
+                -z
+            } else {
+                z
+            };
+            (f.origin(), n)
+        })
+        .collect();
+    let [s0, s1] = blend.supports();
+    let ordered: Vec<&RailSpan> = if end == 0 {
+        spans.iter().rev().collect()
+    } else {
+        spans.iter().collect()
+    };
+    for span in ordered {
+        let [a, b] = span.t();
+        let far = if end == 0 { a } else { b };
+        if (far - from) * sign <= 0.0 {
+            continue;
+        }
+        let [c0, c1] = span.controls();
+        let pick = |c: [Point2; 4]| if end == 0 { c[0] } else { c[3] };
+        let (p, q) = (s0.surface().point(pick(c0)), s1.surface().point(pick(c1)));
+        let w = (q - p).length();
+        let past = outs
+            .iter()
+            .all(|&(o, n)| (p - o).dot(n) > w && (q - o).dot(n) > w);
+        if past {
+            return Some(far);
+        }
+    }
+    None
+}
+
+/// The nearer to `along` at `end` of the room's extent `room` and the planned end `planned`
+/// ([`planned_until`]): the trace's search may reach farther, the net kept stops at the
+/// planned end.
+fn kept_to(room: Option<f64>, planned: Option<f64>, end: usize) -> Option<f64> {
+    match (room, planned) {
+        (Some(r), Some(p)) => Some(if end == 0 { r.max(p) } else { r.min(p) }),
+        (r, None) => r,
+        // nothing admitted past `along`: nothing kept
+        (None, Some(_)) => None,
+    }
 }
 
 /// A net built once over a run's span, with what its faces read off it ([`Ctx::shared_net`]).
@@ -11515,7 +11633,7 @@ fn rail_past(
         .iter()
         .flat_map(|s| [(s, 0_usize), (s, 1)])
         .min_by(|a, b| {
-            let d = |(s, i): &(&scx_surface::blend::RailSpan, usize)| {
+            let d = |(s, i): &(&RailSpan, usize)| {
                 (s.t().get(*i).copied().unwrap_or(f64::INFINITY) - t_m).abs()
             };
             d(a).total_cmp(&d(b))

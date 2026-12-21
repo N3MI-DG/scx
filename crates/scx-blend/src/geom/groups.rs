@@ -850,10 +850,24 @@ fn group(
         if !on {
             continue;
         }
-        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, budget, stop)? {
+        // the planned end of the member whose end the group's is ([`super::planned_until`])
+        let planes = members
+            .iter()
+            .find(|(_, (r, _), _)| {
+                if end == 0 {
+                    r.along.min() <= along.min()
+                } else {
+                    r.along.max() >= along.max()
+                }
+            })
+            .and_then(|(_, (r, _), _)| r.ends.get(end))
+            .map(|e| super::end_planes(body, e))
+            .unwrap_or_default();
+        let planned = (planes.as_slice(), jr.run.blend().spine().point(along.mid()));
+        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
             (run_ahead, wide) = (r, over);
         } else {
-            wide = spans_on(&jr.run, wide, along, end);
+            wide = spans_on(&jr.run, wide, along, end, planned);
         }
     }
     let on = Ctx {
