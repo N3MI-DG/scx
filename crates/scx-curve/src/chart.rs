@@ -628,7 +628,17 @@ impl OnChart {
         let mut z = [zero; TERMS];
         let at = |v: Vec3<T>, a: Vec3| v.x * l(a.x) + v.y * l(a.y) + v.z * l(a.z);
         let p0 = c.point.to_vec();
-        [x[0], y[0], z[0]] = local.unwrap_or_else(|| [at(p0, f.x), at(p0, f.y), at(p0, f.z)]);
+        let boxed = [at(p0, f.x), at(p0, f.y), at(p0, f.z)];
+        // The frame's own enclosure is met with the box's: each holds the curve, and the
+        // hull of a long range (a whole circle's corners at r·√2) can be wider than the box in
+        // a coordinate the box keeps tight.
+        [x[0], y[0], z[0]] = match local {
+            None => boxed,
+            Some([ox, oy, oz]) => {
+                let [bx, by, bz] = boxed;
+                [meet(ox, bx), meet(oy, by), meet(oz, bz)]
+            }
+        };
         let mut fact = 1.0;
         for (k, d) in c.d.iter().enumerate() {
             fact *= (k + 1) as f64;
@@ -1070,6 +1080,18 @@ fn leaving_sign<T: Trig>(s: &[T], side: Approach) -> Leaving {
     }
     Leaving::Stays
 }
+
+/// The common part of two enclosures of one value, `a` where they do not meet (rounding
+/// only: each holds the value).
+fn meet<T: Trig>(a: T, b: T) -> T {
+    let ((al, ah), (bl, bh)) = (a.ends(), b.ends());
+    if al.max(bl) <= ah.min(bh) {
+        a.clip(bl, bh)
+    } else {
+        a
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
