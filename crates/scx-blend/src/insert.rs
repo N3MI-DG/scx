@@ -3413,11 +3413,12 @@ fn blend_clean(
         return blend_off(off, opts, 0, cx);
     }
     // an open round beside a cylinder whose seam its End or band may reach: the seam turned
-    // into the widest gap the round's edges leave first, and put back after (pin #24782; a
-    // chain of more than one edge too, row PF6107); not on the Roll-over's second pass (the
-    // pin's `roll_over == RollOverStep::No`)
+    // into the widest gap the round's edges leave first, and put back after on each face
+    // where the blend left its edges as the turn did, else left turned (pin #24782; one
+    // unbranched chain of one radius too, row PF6107); not on the Roll-over's second pass
+    // (the pin's `roll_over == RollOverStep::No`)
     // perf: PF6107: on a chain the test reads each asked edge's faces' loops once; where a
-    // cylinder's seam is off the middle of the gap, a turn and a turn back
+    // cylinder's seam is off the middle of the gap, a turn and an attempt to turn it back
     if pass == Entry::Asked
         && let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx)
     {
@@ -3484,8 +3485,9 @@ fn blend_off_by(
     ))
 }
 
-/// [`blend_off`] of a single open round on its turned body, each turned seam put back
-/// after ([`crate::seam_pieces::seams_back`]), blended by `by`.
+/// [`blend_off`] of an open round on its turned body, blended by `by`; after it each turned
+/// seam is put back where [`crate::seam_pieces::seams_back`] finds it may be (face by face:
+/// one whose edges the blend moved stays turned), the body as blended where none is.
 fn blend_turned_back(
     off: crate::seam_pieces::Off,
     turned: &[scx_brep::seam::Turned],
@@ -8051,7 +8053,7 @@ fn blend_metered(
 /// asked edge ending smoothly into an edge of theirs ([`crate::plan::plan_after`]).
 ///
 /// A lead of one open round takes the single open round's seam turn
-/// ([`crate::seam_pieces::off_open_round`], put back after; row `PF1972`), as the pin's
+/// ([`crate::seam_pieces::off_open_round`], put back after where it may be; row `PF1972`), as the pin's
 /// one-edge `together` pass is its ordinary `pass`.
 ///
 /// A round mitred to a lead round at a face's concave corner goes first with it, through
