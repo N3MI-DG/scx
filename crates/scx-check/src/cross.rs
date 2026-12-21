@@ -1768,7 +1768,9 @@ fn pair<'n, 'b: 'n>(
     // within the allowance of that face's boundary, so no crossing.
     let accs_mm = accs.map(|acc| acc.length().mm());
     let faces = [a, b];
-    if ruling::near_trim(a, b, &shared, allowed, budget).is_some() {
+    let near = ruling::near_trim(a, b, &shared, allowed, budget, stop);
+    stop.check().map_err(|_| CheckError::Cancelled)?;
+    if near.is_some() {
         return Ok(());
     }
     let fits = |k: usize, strip, room| {

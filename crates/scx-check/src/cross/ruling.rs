@@ -41,6 +41,7 @@ pub(super) fn near_trim(
     shared: &[EdgeId],
     allowed: f64,
     budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
 ) -> Option<()> {
     let &[id] = shared else { return None };
     let (wall, c, patch, net) = match (a.surface(), b.surface()) {
@@ -66,6 +67,7 @@ pub(super) fn near_trim(
     let origin = o.map(Ivl::from);
     let signed = |p: Point3<Ivl>| (p - origin).dot(n.map(Ivl::from)) / norm;
     for u in wall.uses() {
+        stop.check().ok()?;
         if u.edge().id() == id {
             continue;
         }
@@ -97,6 +99,7 @@ pub(super) fn near_trim(
     // use, including the shared trim. The gap enters twice, once
     // for the height range and once to reach the edge in space.
     for u in wall.uses() {
+        stop.check().ok()?;
         let scx_brep::UseGeom::Pcurve {
             curve: q,
             interval: on,
@@ -121,7 +124,10 @@ pub(super) fn near_trim(
             (on.min(), on.max()),
             cap,
             cap,
-            budget,
+            || {
+                stop.check().ok()?;
+                budget.charge(1).ok()
+            },
         )?);
     }
     for (way, reach) in [(1., low), (-1., high)] {

@@ -1350,8 +1350,10 @@ fn laid_along<'a>(
         // and the face's points lie a pad further.
         let acc = padded(acc, pad);
         let acc = if acc > zone {
-            image_gap(surface, pcurve, curve, (t0, t1), zone, acc, budget)
-                .map_or(acc, |g| g.min(acc))
+            image_gap(surface, pcurve, curve, (t0, t1), zone, acc, || {
+                budget.charge(1).ok()
+            })
+            .map_or(acc, |g| g.min(acc))
         } else {
             acc
         };
@@ -2097,9 +2099,9 @@ pub(super) fn image_gap(
     span: (f64, f64),
     zone: f64,
     cap: f64,
-    budget: &mut Budget,
+    tick: impl FnMut() -> Option<()>,
 ) -> Option<f64> {
-    gap_by(surface, pcurve, curve, span, cap, budget, |at_m, term| {
+    gap_by(surface, pcurve, curve, span, cap, tick, |at_m, term| {
         term <= zone.max(at_m)
     })
 }
@@ -2116,9 +2118,15 @@ fn image_gap_under(
     budget: &mut Budget,
 ) -> Option<f64> {
     let up = 1.0 + 16.0 * f64::EPSILON;
-    gap_by(surface, pcurve, curve, span, cap, budget, |at_m, term| {
-        (at_m + term) * up < cap
-    })
+    gap_by(
+        surface,
+        pcurve,
+        curve,
+        span,
+        cap,
+        || budget.charge(1).ok(),
+        |at_m, term| (at_m + term) * up < cap,
+    )
 }
 
 /// `x` grown by a procedural net's bound `pad` (module doc, "Procedural nets"), rounded up;
@@ -2232,7 +2240,7 @@ fn gap_by(
     curve: &Curve,
     (t0, t1): (f64, f64),
     cap: f64,
-    budget: &mut Budget,
+    mut tick: impl FnMut() -> Option<()>,
     settled: impl Fn(f64, f64) -> bool,
 ) -> Option<f64> {
     let up = 1.0 + 16.0 * f64::EPSILON;
@@ -2250,7 +2258,7 @@ fn gap_by(
         })
         .collect();
     while let Some((a, b)) = todo.pop() {
-        budget.charge(1).ok()?;
+        tick()?;
         let m = 0.5 * (a + b);
         let (c, s) = (curve.point(m), surface.point(pcurve.point(m)));
         // The rounding of the two evaluations, far past what they leave.
@@ -3602,6 +3610,31 @@ mod tests {
                 .unwrap_or_else(|_| unreachable!()),
         );
         ([cylinder(14.0), cylinder(14.0 + apart)], pcurve, edge)
+    }
+
+    #[test]
+    fn interrupted_measurement_never_certifies_a_partial_gap() {
+        use scx_num::{budget::Stop, frame::Frame, vector2d::Vec2, vector3d::Point3};
+        let surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let line = Curve::Line(
+            scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap_or_else(|_| unreachable!()),
+        );
+        let uv = Curve2::Line(
+            scx_curve::Line2::new(Point2::new(0., 0.), Vec2::new(1., 0.))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let gap = image_gap(&surface, &uv, &line, (0., 1.), 1e-5, 1e-5, || {
+            stop.check().ok()?;
+            budget.charge(1).ok()?;
+            if budget.used() == 2 {
+                stop.set();
+            }
+            Some(())
+        });
+        assert_eq!(budget.used(), 2);
+        assert!(gap.is_none());
     }
 
     /// Two faces recorded at the allowance on their edge (row PF2436): no band at their

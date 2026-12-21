@@ -314,7 +314,9 @@ pub(super) fn boundary_within(
         // recorded accuracy leaves no room, over its stretch in the strip, as the bands
         // measure theirs (row PF1483).
         let measured =
-            super::band::image_gap(face.surface(), pcurve, curve, (t0, t1), zone, room, budget);
+            super::band::image_gap(face.surface(), pcurve, curve, (t0, t1), zone, room, || {
+                budget.charge(1).ok()
+            });
         if !measured.is_some_and(|g| g <= room) {
             return false;
         }
