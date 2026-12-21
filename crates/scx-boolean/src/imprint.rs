@@ -1765,38 +1765,33 @@ impl Build<'_> {
                 .fold(0.0, f64::max);
             let bound = Aim::bound_at(within, scale, surface, zone / 64.0);
             let straddles = |b: Bracket, at: f64| b.lower() <= at && b.upper() > at;
-            let closed = cylinder_gap(&curve, &interval, surface);
-            let (gap, carried) = if let Some(g) = closed {
-                (Some(g), false)
-            } else {
-                match curve_surface_gap_then(
-                    &curve,
-                    &interval,
-                    surface,
-                    aim,
-                    bound.unwrap_or(Aim::Against(within)),
-                    |b| straddles(b, within) || (bound.is_some() && straddles(b, zone)),
-                    budget,
-                    stop,
-                ) {
-                    // Both brackets hold the gap, so their common part does: the carried one is
-                    // the first bracket that met `then`, which may have been met on the way, before
-                    // `first` was, and be the wider at an end.
-                    Ok((first, Some(then))) => (
-                        Bracket::new(
-                            first.lower().max(then.lower()),
-                            first.upper().min(then.upper()),
-                        ),
-                        bound.is_some(),
+            let (gap, carried) = match curve_surface_gap_then(
+                &curve,
+                &interval,
+                surface,
+                aim,
+                bound.unwrap_or(Aim::Against(within)),
+                |b| straddles(b, within) || (bound.is_some() && straddles(b, zone)),
+                budget,
+                stop,
+            ) {
+                // Both brackets hold the gap, so their common part does: the carried one is
+                // the first bracket that met `then`, which may have been met on the way, before
+                // `first` was, and be the wider at an end.
+                Ok((first, Some(then))) => (
+                    Bracket::new(
+                        first.lower().max(then.lower()),
+                        first.upper().min(then.upper()),
                     ),
-                    Ok((first, None)) => (Some(first), false),
-                    Err(GapError::Undecided {
-                        why: Short::Stopped,
-                        ..
-                    }) => return Err(BooleanError::Cancelled),
-                    Err(GapError::Undecided { reached, .. }) => (Some(reached), false),
-                    Err(_) => (None, false),
-                }
+                    bound.is_some(),
+                ),
+                Ok((first, None)) => (Some(first), false),
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                Err(GapError::Undecided { reached, .. }) => (Some(reached), false),
+                Err(_) => (None, false),
             };
             // The writer's `miss` is one sample, rounded: a few units in the last place past
             // the coincidence it cannot tell which side the edge lies (`PF1022`: two straight
@@ -3786,85 +3781,6 @@ fn walls_within(surf: [&Surface; 2], uv: [Point2; 2], reach: f64) -> bool {
         .add_ulp(d(a0.y, a1.y, b0.y, b1.y))
         .add_ulp(d(a0.z, a1.z, b0.z, b1.z));
     sq.is_finite() && sq.hi <= scx_num::interval::round_down(reach * reach)
-}
-
-/// The gap of `curve` over `interval` from the cylinder `surface`, in closed form, where the
-/// curve is a line along the cylinder's axis or a circle square to it (both exactly, in
-/// floats): `None` for any other pair. Chosen up front from the kinds, so the search
-/// ([`curve_surface_gap_then`]) answers every other pair; not a retry.
-///
-/// PF6232: two cylinders overlapping by the zone (acid-4 stage 4, the lens kept by the 12-12
-/// depth rule) leave one's seam and its rims' arcs inside the lens lying within the
-/// coincidence of the other's wall, `1.0000000003e-5` off it under a reach of
-/// `1.0000000146e-5`: the search's interval enclosure, `3e-13` wide at that scale, cannot
-/// tell the two apart (`Short::Precision`), where the closed form's rounding is `3e-14`.
-///
-/// In the cylinder's axes a line along the axis stands `|p - c|` from it, `p` its point and
-/// `c` the axis's, both square to the axis; a circle of radius `rho` about `q` square to the
-/// axis, `D` off it, has its points `|D e + rho u|` from it (`e` the unit from the axis to
-/// `q`, `u` the circle's own unit), least `|D - rho|` and most `D + rho` where `u` is `-e`
-/// or `e`, and in between monotone in `e . u`: over an arc, the gap's sup is at an end or at
-/// one of those two points within it. Each distance is a difference and a dot product with
-/// the axis (a unit in the last place of the difference `v`, three more), a length (three
-/// more) and a radius's difference (one of `r` and the distance), the axes unit and square
-/// within a few units: within `gamma(12) (|v| + r)`; an end the curve evaluates is placed
-/// within `gamma(4)` of its size and the circle's radius besides.
-fn cylinder_gap(curve: &Curve, interval: &Extent1d, surface: &Surface) -> Option<Bracket> {
-    let Surface::Cylinder(cyl) = surface else {
-        return None;
-    };
-    let f = cyl.frame();
-    let (o, z) = (f.origin(), f.z().as_vec());
-    let r = cyl.radius().mm();
-    // `p`'s offset square to the axis.
-    let square = |p: Point3| {
-        let v = p - o;
-        v - z * v.dot(z)
-    };
-    let parallel = |w: Vec3| w.cross(z) == Vec3::ZERO;
-    let size = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
-    // The distance of a point given `p` from the wall, and its rounding past the point's own.
-    let gap = |p: Point3| {
-        let v = p - o;
-        ((square(p).length() - r).abs(), gamma(12) * (v.length() + r))
-    };
-    let (mut far, mut err) = (0.0_f64, 0.0_f64);
-    let mut take = |(g, e): (f64, f64), own: f64| {
-        far = far.max(g);
-        err = err.max(e + own);
-    };
-    let rho = match curve {
-        Curve::Line(l) if parallel(l.direction()) => 0.0,
-        Curve::Circle(c) if parallel(c.frame().z().as_vec()) => c.radius().mm(),
-        _ => return None,
-    };
-    // Each end as the curve places it: a line's origin and run, a circle's centre and two
-    // radii's turns, each rounded by a few units in the last place of the point's size.
-    for t in [interval.min(), interval.max()] {
-        let p = curve.point(t);
-        take(gap(p), gamma(4) * (size(p) + rho));
-    }
-    if let Curve::Circle(c) = curve {
-        let q = c.frame().origin();
-        let e = square(q);
-        let d = e.length();
-        if d > 0.0 {
-            let (x, y) = (c.frame().x().as_vec(), c.frame().y().as_vec());
-            let turn = c.sense().sign();
-            for (sign, at) in [(1.0, d + rho), (-1.0, (d - rho).abs())] {
-                let u = e * sign;
-                let phi = atan2(u.dot(y), u.dot(x)) * turn;
-                let k = ((interval.min() - phi) / TAU).ceil();
-                if phi + k * TAU <= interval.max() {
-                    take(
-                        ((at - r).abs(), gamma(12) * ((q - o).length() + rho + r)),
-                        0.0,
-                    );
-                }
-            }
-        }
-    }
-    Bracket::new((far - err).max(0.0), far + err)
 }
 
 /// The coincidence of the draft's `edge` with `operand`'s face `f`, widened by the gap its

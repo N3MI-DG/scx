@@ -1975,12 +1975,52 @@ fn a_near_aim_at_zero_is_against() {
     );
 }
 
+/// Row PF6232: a circle square to a cylinder's axis, off it, is read in closed form: over a
+/// whole turn its gap is the larger of `|D + rho - r|` and `|D - rho - r|`, `D` its centre's
+/// distance from the axis, to a few units of the last place; over an arc holding neither
+/// extreme, the larger of its ends' (each `|rho(t) - r|`, `rho(t)` the end's distance from
+/// the axis). The two cylinders of acid-4 stage 4 (radius 3, axes `6 - 1e-5` apart): the
+/// first's rim, over the arc inside the second, stands at most `1e-5` from the second's wall.
+#[test]
+fn a_circle_square_to_a_cylinder_is_read_in_closed_form() {
+    let f = tilted();
+    let (r, e) = (2.0, 0.3);
+    let c = circle(&f, (e, 0.1, 0.0), r);
+    let s = cylinder(f, r + 0.05);
+    let d = fmath::hypot(e, 0.1);
+    let truth = (r + d - (r + 0.05)).abs().max((r - d - (r + 0.05)).abs());
+    holds_within(gap(&c, over(0.0, TAU), &s), truth, 1e-13);
+    // An arc of a quarter turn holding neither extreme (at the centre's angle and half a
+    // turn on): its ends' larger gap.
+    let at = fmath::atan2(0.1, e);
+    let (t0, t1) = (at + 0.3, at + 0.3 + FRAC_PI_2);
+    let end = |t: f64| {
+        let (sn, cs) = fmath::sin_cos(t);
+        (fmath::hypot(e + r * cs, 0.1 + r * sn) - (r + 0.05)).abs()
+    };
+    holds_within(gap(&c, over(t0, t1), &s), end(t0).max(end(t1)), 1e-13);
+    // Acid-4 stage 4: the rim of a cylinder of radius 3 about the origin, its arc inside the
+    // second's wall, whose axis stands `6 - 1e-5` off along x.
+    let w = Frame::WORLD;
+    let rim = circle(&w, (0.0, 0.0, 0.0), 3.0);
+    let other = cylinder(
+        frame_at(Point3::new(6.0 - 1e-5, 0.0, 0.0), *w.z(), *w.x()),
+        3.0,
+    );
+    let half = fmath::acos((6.0 - 1e-5) / 6.0);
+    let b = gap(&rim, over(-half, half), &other);
+    assert!(b.upper() < 1e-5 + 1e-13 && b.width() < 1e-13, "{b:?}");
+}
+
 #[test]
 fn a_budget_run_out_is_undecided_with_the_bracket_reached() {
     let f = tilted();
     let (r, e) = (2.0, 0.3);
     let c = circle(&f, (e, 0.1, 0.0), r);
-    let s = cylinder(f, r + 0.05);
+    // A ball, not a cylinder: a circle square to a cylinder's axis is read in closed form
+    // (row PF6232), not searched. In the plane through its centre the ball's distance is the
+    // cylinder's.
+    let s = sphere(f, r + 0.05);
     // rho runs to r + |(e, 0.1)| at its largest.
     let truth = (r + fmath::hypot(e, 0.1) - (r + 0.05))
         .abs()

@@ -90,7 +90,7 @@ pub(super) fn pair(
     {
         return answer;
     }
-    if let Some(answer) = parallel_walls(ra, rb, clip, tol, zone) {
+    if let Some(answer) = parallel_walls(ra, rb, clip, tol) {
         if matches!(answer, Closed::General) {
             return equal_slopes((a, ae), [ra, rb], clip, tol);
         }
@@ -168,7 +168,7 @@ impl Parallel {
         // (up to `delta`) is the leaning readings' (`leaning_touch`), not added here (a
         // tilt's reach bounds it loosely, by `b`'s whole extent, and would read a lean of
         // 1e-6 under a 3e-6 lens as crossing).
-        let depth = Depth {
+        let depth = Depth::Zone {
             zone,
             moved: gamma(8) * (rb.axes.o - ra.axes.o).length(),
         };
@@ -445,7 +445,6 @@ fn parallel_walls(
     rb: &Revolution,
     clip: &Clip<'_>,
     tol: f64,
-    zone: f64,
 ) -> Option<Closed<Intersection>> {
     let ((r1, k1), (r2, k2)) = (wall(ra.form)?, wall(rb.form)?);
     if k1 == 0.0 && k2 == 0.0 {
@@ -504,13 +503,8 @@ fn parallel_walls(
     let slack = (tol + delta) * sec;
     let mut touches = Vec::with_capacity(2);
     for h in [low, high] {
-        // The cut's circles as `Parallel::of` places them (`centre` within `gamma(8) |v|`),
-        // their radii each rounded by two units of their terms, at this end's height.
-        let depth = Depth {
-            zone,
-            moved: delta
-                + gamma(8) * ((rb.axes.o - ra.axes.o).length() + (k1.abs() + k2.abs()) * h.abs()),
-        };
+        // The reach, not the zone ([`Depth::Reach`]): a lens the zone deep at one end only
+        // tapers to nothing within the extent, a crossing of no length there.
         match circles(
             Point2::ORIGIN,
             radius_a(h),
@@ -518,7 +512,7 @@ fn parallel_walls(
             radius_b(h),
             tol,
             slack,
-            depth,
+            Depth::Reach,
         ) {
             Some(Meet::Points(found)) => match found.as_slice() {
                 [] => {}

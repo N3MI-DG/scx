@@ -228,12 +228,8 @@ fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64, depth: Depth) -> Opt
 
 /// Whether two meridians are one within `tol` ([`meet`]'s [`Meet::Coincident`]).
 fn one_within(m1: &Meridian, m2: &Meridian, tol: f64) -> bool {
-    // Only coincidence is asked: no lens is read, so its depth's zone is immaterial.
-    let depth = Depth {
-        zone: 0.0,
-        moved: 0.0,
-    };
-    matches!(meet(m1, m2, tol, tol, depth), Some(Meet::Coincident))
+    // Only coincidence is asked: no lens is read, so its depth rule is immaterial.
+    matches!(meet(m1, m2, tol, tol, Depth::Reach), Some(Meet::Coincident))
 }
 
 /// Two lines: one over the heights both extents share, or crossing at a point.
@@ -358,23 +354,36 @@ pub(super) fn line_circle(
 /// past the zone it never makes a crossing a touch (two cylinders overlapping by the zone,
 /// acid-4 stage 4, are one solid).
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Depth {
-    /// The document's zone (its resolution).
-    pub(super) zone: f64,
-    /// How far the circles as given may stand from the surfaces' own cuts: the rounding of
-    /// placing them in the plane, and a snap's move of the meridians.
-    pub(super) moved: f64,
+pub(super) enum Depth {
+    /// Under the document's zone, proved.
+    Zone {
+        /// The document's zone (its resolution).
+        zone: f64,
+        /// How far the circles as given may stand from the surfaces' own cuts: the rounding
+        /// of placing them in the plane, and a snap's move of the meridians.
+        moved: f64,
+    },
+    /// Within the search reach the caller's `tol` carries, as before PF6232: the sloped
+    /// walls of [`parallel_walls`](super::quadric), whose lens tapers to the zone at an end
+    /// of their common extent (a tool's foot on a cone's wall the zone in), where the zone's
+    /// crossing would be a point of no extent the general intersector cannot trace. Its own
+    /// row, with the other `<= tol` depth predicates.
+    Reach,
 }
 
 impl Depth {
     /// Whether a lens computed `depth` deep, from circles whose radii, centres' distance and
-    /// centres' distances from the plane's origin sum to `scale`, is proved thinner than the
-    /// zone. The depth is `r1 + r2 - d` or `d - |r1 - r2|`, `d` the length of the centres'
-    /// difference: the difference rounds each coordinate by a unit in the last place of the
-    /// centres' sizes, the length by three more of `d`, and the sum by two of its terms, all
-    /// within `gamma(8)` of `scale`. `moved` is added whole.
-    pub(super) fn under(self, depth: f64, scale: f64) -> bool {
-        depth + gamma(8) * scale + self.moved < self.zone
+    /// centres' distances from the plane's origin sum to `scale`, reads as one touch: for
+    /// [`Depth::Zone`] where it is proved thinner than the zone. The depth is `r1 + r2 - d`
+    /// or `d - |r1 - r2|`, `d` the length of the centres' difference: the difference rounds
+    /// each coordinate by a unit in the last place of the centres' sizes, the length by
+    /// three more of `d`, and the sum by two of its terms, all within `gamma(8)` of `scale`.
+    /// `moved` is added whole. For [`Depth::Reach`], where it is within `tol`.
+    pub(super) fn under(self, depth: f64, scale: f64, tol: f64) -> bool {
+        match self {
+            Self::Zone { zone, moved } => depth + gamma(8) * scale + moved < zone,
+            Self::Reach => depth <= tol,
+        }
     }
 }
 
@@ -436,10 +445,10 @@ pub(super) fn circles(
     // ([`Depth`]); at the zone or deeper, or where its bound straddles the zone, the two
     // crossings stand.
     let scale = r1 + r2 + d + c1.to_vec().length() + c2.to_vec().length();
-    if out <= inn && depth.under(out, scale) {
+    if out <= inn && depth.under(out, scale, tol) {
         return touch(0.5 * (d + r1 - r2));
     }
-    if depth.under(inn, scale) {
+    if depth.under(inn, scale, tol) {
         return touch(if r1 >= r2 {
             0.5 * (r1 + d + r2)
         } else {
@@ -773,7 +782,7 @@ pub(super) fn coaxial_lens(
     };
     let [ma, mb] = on.meridians;
     // The meridians as `shared` places them, the snap moving `b`'s by up to `delta`.
-    let depth = Depth {
+    let depth = Depth::Zone {
         zone,
         moved: on.delta,
     };

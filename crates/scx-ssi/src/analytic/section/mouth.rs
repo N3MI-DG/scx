@@ -529,7 +529,7 @@ pub(in crate::analytic) fn cylinders(
     let depth = out.min(inn);
     // A touch: a gap under the zone, or a lens proved thinner than it (`Depth`, the depth
     // rule `circles` reads by); a lens at the zone or deeper is two crossings, no mouth.
-    if !(depth > -zone && lens.under(depth, r_s + r_l + 2.0 * d)) {
+    if !(depth > -zone && lens.under(depth, r_s + r_l + 2.0 * d, tol)) {
         return None;
     }
     // The larger's circle moved towards the smaller by the zone less the tilt's reach.
