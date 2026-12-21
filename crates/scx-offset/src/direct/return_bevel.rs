@@ -18,6 +18,13 @@ struct Patch {
     closes: bool,
 }
 
+/// Allow just roundoff at contact. Bound the displacement along
+/// either rail and the remaining width, even on very oblique sides.
+fn closes_at(d: f64, limit: f64, da: f64, dc: f64, zone: f64) -> bool {
+    let speed = scx_num::fmath::hypot(da.abs().max(dc.abs()), 1.).max(da - dc);
+    d >= limit || (limit - d <= EPS * limit && (limit - d) * speed <= zone * 1e-6)
+}
+
 fn plan(b: &Brep, id: FaceId, p: Point3, n: Vec3, d: f64) -> Option<Patch> {
     let zone = b.resolution().zone().mm();
     let face = b.face(id)?;
@@ -109,7 +116,12 @@ fn plan(b: &Brep, id: FaceId, p: Point3, n: Vec3, d: f64) -> Option<Patch> {
     // clipped rectangle changes topology at a sphere tangency to
     // its interior, a rail, or a corner. Squared distance along each
     // of those trajectories is a convex quadratic in the offset.
-    if d < limit - zone {
+    // Between events the same four stationary planes bound the
+    // rectangle and its arcs stay on the same sphere. Retrimming
+    // those supports thus sweeps exactly the prism minus the ball.
+    // Choose once, before constructing either result.
+    let closes = closes_at(d, limit, da, dc, zone);
+    if !closes {
         let q = frame.to_local(ball.0.origin());
         let r = ball.1.mm();
         let mut event = false;
@@ -162,7 +174,6 @@ fn plan(b: &Brep, id: FaceId, p: Point3, n: Vec3, d: f64) -> Option<Patch> {
             }
         }
     }
-    let closes = d >= limit - zone;
     let x = if closes { limit } else { d };
     let mut points = vec![Point2::new(0., a), Point2::new(x, a + x * da)];
     if !closes {
@@ -242,4 +253,20 @@ pub(super) fn restore(
     made = super::support_chart(made, id, request, cx)?;
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     Ok(Some(made))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::closes_at;
+
+    #[test]
+    fn a_small_normal_gap_can_leave_a_wide_bevel() {
+        let zone = 1e-5;
+        let closes = |d| closes_at(d, 1., 40., -0.5, zone);
+        assert!(!closes(1. - zone / 2.));
+        assert!(closes(1. - f64::EPSILON));
+        assert!(closes(1.));
+        assert!(closes(2.));
+        assert!(!closes_at(1. - f64::EPSILON, 1., 1e6, -0.5, zone));
+    }
 }

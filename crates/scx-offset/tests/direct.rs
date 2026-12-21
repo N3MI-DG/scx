@@ -832,6 +832,57 @@ fn the_turned_end_shares_one_budget_with_its_crossing_check() {
     assert!(run(&mut PlainCx::with_budget(used - 1)).is_err());
 }
 
+fn recess_block(cx: &mut Cx<'_>) -> Brep {
+    scx_make::block(
+        &frame(-10.5, -11.75, -10.),
+        [mm(21.), mm(23.5), mm(20.)],
+        cx,
+    )
+    .unwrap()
+    .body
+}
+
+fn bevel_id(body: &Brep) -> FaceId {
+    body.faces()
+        .find(|f| {
+            let Surface::Plane(p) = f.surface() else {
+                return false;
+            };
+            let n = p.frame().z().as_vec();
+            n.x.abs() > 0.1 && n.y.abs() > 0.1
+        })
+        .unwrap()
+        .id()
+}
+
+fn bevel(stock: &Brep, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let edge = stock
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                (p.x - 10.5).abs() < 1e-8 && (p.y - 11.75).abs() < 1e-8
+            })
+        })
+        .unwrap();
+    let body = scx_blend::blend(
+        stock,
+        &[BlendAsk {
+            edges: vec![edge.id()],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body
+    .compact()
+    .0;
+    let id = bevel_id(&body);
+    (body, id)
+}
+
 /// The arc of a cut-out can cross the advancing rail between its endpoints.
 /// Compare against cutting the recess after advancing the bevel instead.
 #[test]
@@ -839,50 +890,7 @@ fn an_inward_bevel_opens_round_recesses_on_its_neighbours() {
     let d = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&d);
-    let b = scx_make::block(
-        &frame(-10.5, -11.75, -10.),
-        [mm(21.), mm(23.5), mm(20.)],
-        cx,
-    )
-    .unwrap()
-    .body;
-    let bevel = |stock: &Brep, cx: &mut Cx<'_>| {
-        let edge = stock
-            .edges()
-            .find(|e| {
-                [e.start(), e.end()].iter().all(|v| {
-                    let p = v.point();
-                    (p.x - 10.5).abs() < 1e-8 && (p.y - 11.75).abs() < 1e-8
-                })
-            })
-            .unwrap();
-        let body = scx_blend::blend(
-            stock,
-            &[BlendAsk {
-                edges: vec![edge.id()],
-                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
-                section: Section::Chord,
-            }],
-            cx,
-        )
-        .unwrap()
-        .done
-        .body
-        .compact()
-        .0;
-        let id = body
-            .faces()
-            .find(|f| {
-                let Surface::Plane(p) = f.surface() else {
-                    return false;
-                };
-                let n = p.frame().z().as_vec();
-                n.x.abs() > 0.1 && n.y.abs() > 0.1
-            })
-            .unwrap()
-            .id();
-        (body, id)
-    };
+    let b = recess_block(cx);
     let (plain, lid) = bevel(&b, cx);
     for (tool, delta, pieces) in [
         (
@@ -1047,6 +1055,72 @@ fn an_inward_bevel_opens_round_recesses_on_its_neighbours() {
                 }
             }
             assert!((valid(&got.body, cx) - expected).abs() < 1e-6);
+        }
+    }
+}
+
+/// A return can remove the seam of the spherical wall. Its two
+/// poles then survive as separate point loops on the same face.
+#[test]
+fn the_return_preserves_the_volume_of_the_spherical_recess() {
+    use scx_brep::op::{NoTrace, Settings};
+    use scx_num::cert::Proofs;
+    use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
+
+    let doc = Document::default();
+    let stop = Stop::new();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let settings = Settings::new().with_proofs(proofs);
+        let mut scratch = Scratch::new();
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let b = recess_block(cx);
+        let (plain, lid) = bevel(&b, cx);
+        let ball = scx_make::sphere(&frame(4., 9.5, -2.), mm(5.), cx)
+            .unwrap()
+            .body;
+        let cut = |a: &Brep, cx: &mut Cx<'_>| {
+            scx_boolean::boolean(a, &ball, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        };
+        let stock = cut(&plain, cx);
+        let id = bevel_id(&stock);
+        let into = direct::move_faces(&stock, &[id], Motion::Offset(mm(-2.)), cx).unwrap();
+        let next = into.changes.faces.kept(id)[0];
+        let contact = 2. + FRAC_1_SQRT_2;
+        for by in [0.05, 1.2, 1.6, 1.8, 2.2, 2.7, contact, 2.9] {
+            let reference = if by >= contact {
+                cut(&b, cx)
+            } else {
+                let plain_step =
+                    direct::move_faces(&plain, &[lid], Motion::Offset(mm(by - 2.)), cx).unwrap();
+                cut(&plain_step.body, cx)
+            };
+            let back = direct::move_faces(&into.body, &[next], Motion::Offset(mm(by)), cx).unwrap();
+            let got = valid(&back.body, cx);
+            let want = valid(&reference, cx);
+            assert!((got - want).abs() < 1e-6, "{by}: {got} vs {want}");
+            for y in [9.5, 13.] {
+                let point = Point3::new(4., y, -2.);
+                let class =
+                    scx_bodyq::classify_point(&back.body, point, &mut Budget::unlimited(), &stop)
+                        .unwrap();
+                assert_eq!(
+                    class,
+                    scx_bodyq::PointClass::In(scx_brep::RegionId::OUTSIDE)
+                );
+            }
+            if by == 1.8 {
+                // Only the y side clips the ball, leaving an exterior cap of height 2.75.
+                let exact =
+                    9870. - 10. * scx_num::fmath::powi(1. + 0.2 * SQRT_2, 2) - 4. * PI * 125. / 3.
+                        + PI * 2.75 * 2.75 * (5. - 2.75 / 3.);
+                assert!((got - exact).abs() < 1e-6);
+                let bound =
+                    scx_mass::enclose_volume(&back.body, 1e-3, &mut Budget::unlimited(), &stop)
+                        .unwrap();
+                assert!(bound.holds(exact) && bound.width() <= 1e-3, "{bound:?}");
+            }
         }
     }
 }
