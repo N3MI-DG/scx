@@ -2436,7 +2436,9 @@ fn rail_x(
     };
     let faces = [a0.face, a1.face, b1.face];
     // a point inside each round's ball at the guess's station: its two rails' midpoint, on
-    // the side of both its supports the ball stands on
+    // the side of both its supports the ball stands on; B's side of the shared support is
+    // read on B's own face there (another chart where the support is split) and must agree
+    // with A's in space ([`rail_x::ball_foot`])
     let chord = |[r0, r1]: [&FaceRail; 2], near: Point3, budget: &mut Budget| {
         let (t, _) = rail_foot(r0, near, budget, stop)?;
         Ok::<_, CornerError>(r0.curve.point(t) + (r1.curve.point(t) - r0.curve.point(t)) * 0.5)
@@ -2451,9 +2453,10 @@ fn rail_x(
         rail_x::ball_foot(
             n.body,
             faces,
+            b0.face,
             r,
             (near, toward),
-            [in_a, in_a, in_b],
+            [in_a, in_b],
             budget,
             stop,
         )

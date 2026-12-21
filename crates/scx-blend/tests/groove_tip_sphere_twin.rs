@@ -95,21 +95,69 @@ fn rims(body: &Brep) -> Vec<EdgeId> {
         .collect()
 }
 
-fn vol(b: &Brep) -> f64 {
+/// The volume to a relative 1e-10, far under the tolerances asked of it (2.4e-7 relative).
+fn vol(b: &Brep, at: &str) -> f64 {
     volume(
         b,
-        RelAccuracy::new(1e-12).unwrap(),
+        RelAccuracy::new(1e-10).unwrap(),
         &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
-    .unwrap()
+    .unwrap_or_else(|e| panic!("{at} volume: {e:?}"))
     .value
 }
 
+fn class_at(b: &Brep, p: Point3) -> PointClass {
+    scx_bodyq::classify_point(b, p, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// `p` strictly in the solid (not on its boundary).
 fn solid_at(b: &Brep, p: Point3) -> bool {
-    let c = scx_bodyq::classify_point(b, p, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    matches!(c, PointClass::In(r) if r != RegionId::OUTSIDE)
+    matches!(class_at(b, p), PointClass::In(r) if r != RegionId::OUTSIDE)
+}
+
+/// `p` strictly outside the solid (not on its boundary).
+fn empty_at(b: &Brep, p: Point3) -> bool {
+    matches!(class_at(b, p), PointClass::In(r) if r == RegionId::OUTSIDE)
+}
+
+/// The NURBS twin of `body`, its sphere face converted: no face left a sphere, and one a
+/// NURBS patch where the sphere was.
+fn twin_of(body: &Brep) -> Brep {
+    let sphere = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    assert!(matches!(
+        twin.face(sphere).unwrap().surface(),
+        Surface::Nurbs(_)
+    ));
+    assert!(
+        twin.faces()
+            .all(|f| !matches!(f.surface(), Surface::Sphere(_)))
+    );
+    twin
+}
+
+/// `asks` on `body` under `proofs`: built and Full-clean.
+fn blended(body: &Brep, asks: &[BlendAsk], proofs: Proofs, at: &str) -> Brep {
+    let out = with_cx(proofs, |cx| {
+        blend_with(body, asks, &BlendOptions::default(), cx)
+            .unwrap_or_else(|e| panic!("{at}: {e}"))
+            .done
+            .body
+    });
+    let found = with_cx(proofs, |cx| {
+        scx_check::check(&out, cx, Scope::Full).unwrap()
+    });
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{at}: {found:?}"
+    );
+    out
 }
 
 #[test]
@@ -119,26 +167,14 @@ fn a_groove_tip_s_rounds_meet_on_the_sphere_s_nurbs_twin() {
         let edges = rims(&body);
         // the two rims, the one on +x split by the sphere's seam (the meridian through +x)
         assert_eq!(edges.len(), 3, "{proofs:?}");
-        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let twin = twin_of(&body);
         let asks = [BlendAsk {
             edges,
             size: Size::Radius(mm(0.3)),
             section: Section::Circle,
         }];
-        let out = with_cx(proofs, |cx| {
-            blend_with(&twin, &asks, &BlendOptions::default(), cx)
-                .unwrap_or_else(|e| panic!("{proofs:?}: {e}"))
-                .done
-                .body
-        });
-        let found = with_cx(proofs, |cx| {
-            scx_check::check(&out, cx, Scope::Full).unwrap()
-        });
-        assert!(
-            found.list.is_empty() && found.undecided.is_empty(),
-            "{proofs:?}: {found:?}"
-        );
-        let v = vol(&out);
+        let out = blended(&twin, &asks, proofs, &format!("{proofs:?}"));
+        let v = vol(&out, &format!("{proofs:?}"));
         assert!((v - 4_163.664_083_836_528).abs() <= 1e-3, "{proofs:?}: {v}");
         // the contact: at each tip the rounds' rails meet on the sphere, in the groove's
         // plane of symmetry, outside the groove's own tip (|y| > 6), not on the mirrored
@@ -160,9 +196,50 @@ fn a_groove_tip_s_rounds_meet_on_the_sphere_s_nurbs_twin() {
                 "{proofs:?}: {x:?}"
             );
             assert!(
-                !solid_at(&out, Point3::new(0.0, sign * 5.9, 8.05)),
+                empty_at(&out, Point3::new(0.0, sign * 5.9, 8.05)),
                 "{proofs:?}: {x:?}"
             );
         }
+    }
+}
+
+/// Control (t2 1221zzMM): the two rims rounded with unequal radii, 0.3 on the rim of the wall
+/// leaning to -x and 0.4 on the other. Two such rounds hold no one ball (the pin's X is solved
+/// for one radius only), so the mitre ends where the rails cross. The twin is the same solid as
+/// the sphere's, so its round agrees with the sphere's within what two builds may differ by:
+/// as above, 2 x 1e-5 x the rounds' area (now under 2 x 2 pi x 8.3 x pi/2 x 0.4 < 66): 1.4e-3.
+#[test]
+fn unequal_groove_rim_rounds_on_the_twin_agree_with_the_sphere_s() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let body = grooved(proofs);
+        let edges = rims(&body);
+        // the rim on the wall rising over -x: its plane, through the line x = 0, z = 8, has
+        // normal +-(sin, 0, cos) 45 degrees, n.x n.z > 0 (the other wall's < 0)
+        let (west, east): (Vec<EdgeId>, Vec<EdgeId>) = edges.into_iter().partition(|&e| {
+            body.edge(e)
+                .unwrap()
+                .fins()
+                .any(|f| match body.face(f.face).unwrap().surface() {
+                    Surface::Plane(p) => {
+                        let n = p.frame().z().as_vec();
+                        n.x * n.z > 0.0
+                    }
+                    _ => false,
+                })
+        });
+        assert!(!west.is_empty() && !east.is_empty(), "{proofs:?}");
+        let asks = [(west, 0.3), (east, 0.4)].map(|(edges, r)| BlendAsk {
+            edges,
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        });
+        let at = format!("{proofs:?}");
+        let (a_sphere, a_twin) = (format!("sphere {at}"), format!("twin {at}"));
+        let on_sphere = vol(&blended(&body, &asks, proofs, &a_sphere), &a_sphere);
+        let on_twin = vol(&blended(&twin_of(&body), &asks, proofs, &a_twin), &a_twin);
+        assert!(
+            (on_twin - on_sphere).abs() <= 1.4e-3,
+            "{at}: {on_twin} vs {on_sphere}"
+        );
     }
 }
