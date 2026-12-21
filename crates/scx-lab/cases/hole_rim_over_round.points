@@ -416,7 +416,7 @@ point chamfer_9_9_nurbs
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
 
 point chamfer_10_2
-  note Chamfer 10.2 (report 4a7dfb07): expected to build at 20645.426405 mm3 (PF5366's section integral, Richardson of n 20 / 40); scx in Sample builds that volume but its check finds the round link's face folds (SurfaceFlaw Folds), outside the face: the chamfer's foot on the wall turns back under the bottom; the pin refuses NoRoom.
+  note Chamfer 10.2 (report 4a7dfb07): expected to build at 20645.426405 mm3 (PF5366's section integral, Richardson of n 20 / 40); scx builds it Full clean at that volume in both modes (PF6214: each held face carries its section from the bottom up only; before, the round link's surface folded below the bottom, outside the face); the pin refuses NoRoom.
   row PF6214
   mode sample
   param R 10.0
@@ -425,8 +425,7 @@ point chamfer_10_2
   param nurbs off
   param second chamfer
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":6585.681150060305,"edges":22,"faces":9,"outcome":"invalid","rank":1,"vertices":14,"volume":20645.42638746141}
+  expect ahead
 
 point chamfer_10_2_nurbs
   note NURBS twin of chamfer_10_2 (chamfer 10.2, expected to build): the pin refuses BlendFailed; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
@@ -440,11 +439,11 @@ point chamfer_10_2_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6115 verdict right=undecided
+  twin scx PF6115 verdict right=analytic
   equivalence required the shape exists on either input: the chamfer is expected to build from the NURBS images as from the analytic faces, so a refusal of the images is no answer
 
 point chamfer_10_4
-  note Chamfer 10.4 (report 4a7dfb07): expected to build at 20541.038213 mm3 (PF5366's section integral, Richardson of n 20 / 40); scx in Sample builds that volume but its check finds the round link's face folds (SurfaceFlaw Folds), outside the face; the pin refuses NoRoom.
+  note Chamfer 10.4 (report 4a7dfb07): expected to build at 20541.038213 mm3 (PF5366's section integral, Richardson of n 20 / 40); scx builds it Full clean at that volume in both modes (PF6214: each held face carries its section from the bottom up only; before, the round link's surface folded below the bottom, outside the face); the pin refuses NoRoom.
   row PF6214
   mode sample
   param R 10.0
@@ -453,8 +452,7 @@ point chamfer_10_4
   param nurbs off
   param second chamfer
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":6558.001163152462,"edges":22,"faces":9,"outcome":"invalid","rank":1,"vertices":14,"volume":20541.03818951517}
+  expect ahead
 
 point chamfer_10_4_nurbs
   note NURBS twin of chamfer_10_4 (chamfer 10.4, expected to build): the pin refuses BlendFailed; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
@@ -468,5 +466,5 @@ point chamfer_10_4_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6115 verdict right=undecided
+  twin scx PF6115 verdict right=analytic
   equivalence required the shape exists on either input: the chamfer is expected to build from the NURBS images as from the analytic faces, so a refusal of the images is no answer
