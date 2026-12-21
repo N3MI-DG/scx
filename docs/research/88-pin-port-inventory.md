@@ -141035,3 +141035,46 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   walls to 1e-9). Lab points offset_1e_5 and offset_1e_3 adopted (known -> match).
 - sampled: none. retries: none. slow-downs: none measured (a closed form replaces one SSI section per
   line-circle joint).
+
+## PF6138 as built (12-20)
+
+- Case: Brett's `cylinder_out_of_nowhere` (block 100 x 40 x 40, notch y 0..10, z 20..40), Fillet1 on the lip's two
+  outer edges past 10: refused naming 9.99 (the faces' fit, `fit::largest_size_on_its_faces`, less the pin's fit
+  margin, `plan::FIT_MARGIN`, #24528), though 10 (min(t, h/2), the half-round nose) builds on both kernels.
+- scx: `fit::Sized::Fit` carries a `fit::Bound`. `UsedUp` where every face bounding at the least size is a used-up
+  strip (`fit::strip_used_up`): the ball of a radius or chord (not `FitKind::Scale`, whose factor is not in mm) rolls
+  unrolled between two planes about an exact `Curve::Line`; the face's one loop is the blended edge, one far edge (the
+  only edge sized on it, an exact line whose direction is parallel to the edge's within `EFF_ZERO`) and two side
+  edges, each joining an end of the blended edge to an end of the far one. The rail at the bound then lies on the far
+  edge from side to side and the face goes whole. Decided from the geometry, no trial build. Revised after t2's
+  1221zzMO hold: the first cut accepted any parallel-within-accuracy edges, so a far wall of two edges meeting at a
+  ridge 9e-6 off straight was named at 10 and built an edge along the two-edge chain (`EdgeAlongChain`). Revised
+  again after t2's 1221zzNE hold: a direction within `EFF_ZERO` still drifts in place over a long edge (25,000,000 mm
+  at a sine of 8e-13 moved the far edge two zones, and the 10 named was refused), so the ends must show it too
+  (`fit::translated`, after t2's 1221zzNU hold): the far edge must be the blended edge exactly translated, each side
+  edge's far end less its blended end the same vector at both ends, compared exactly (`eft::two_sum` of the cross
+  sums); else open. A first cut allowed `gamma(16)` of the largest coordinate, and a drift under it (2e-8 over
+  25,000,000 mm, 1e-6 over 1,000,000,000 mm) read as none: named 10.000000000000004, then refused past the end face.
+  Rounded rotated strips may now stay open (9.99, builds); exactly translated rotated ones (3-4-5) are used up.
+  `insert.rs::LeastFit::offer` names a used-up bound itself and an open one less the margin, as before; the other
+  `offer` sites (rolled ends, reaching fit, corners) stay open. `fit_search::candidate_under` is unchanged: a refusal
+  naming its bound leaves no candidate under it (`None`, tested). `insert.rs::folds_past_fit` (the
+  `fit-named-below-a-rollover` exception) probes the bound itself plus one margin, carried from `LeastFit` apart from
+  the size shown (`faces_fit_bounded`); the first cut probed the shown size plus two margins, so a used-up strip 2
+  wide before a rim of 2.03 probed 2.02, past the 2.015 rollover window, and named 2.00 though 2.01 builds (t2
+  1221zzNE). As before, the probe is no proof that no shorter window builds.
+- Bounds that moved (each named size builds, tested): the lip 9.99 -> 10; L bracket inside bend 34.99 -> 35
+  (`edge_contact`, `sc_sides`); stepped bar's floor 2.99 -> 3 (`rails_off_faces`); window chamfer 2.99 -> 3
+  (`sc_blend_fit`); L sheet round and chamfer 9.99 -> 10 (`sheet_l_fit`); strip before a rim 1.99 -> 2
+  (`tangent_rollover`); top before a tangent round 6.99 -> 7 (`tangent_round_fit`).
+- Pin: unchanged (names the bound less its margin): docs/12 `pin-fit-named-under-a-used-up-face`.
+- tests: `tests/fit_exact_bound.rs` (lip names 10 and builds at the closed form; the drag limit and the search
+  over built sizes stop at 10; open-bound controls, a far wall with a ridge 5 off and one 9e-6 / 5e-6 off straight
+  under Prove and Sample, named confirmed built or not, name 9.99, Full-clean; a lip over a lower step, a convex
+  far edge, names 10 and is Full-clean; t2's 25,000,000 mm strip drifting 0.00002 or 2e-8, and a 1,000,000,000 mm one
+  drifting 1e-6, name 9.99, held 10 wide names 10, turned 3-4-5 names 10, turned 30 degrees names a size that
+  builds, each Full-clean; `tangent_rollover` strip 2 before a rim of 2.03 names no size, 2.01 builds Full-clean at the
+  closed form). Each changed test now checks Full-clean at the size named.
+- sampled: none. retries: none. slow-downs: six exact sums per strip face sized on a planar ball's faces (not
+  measured: no build or search added). splits: none (one law: a bound is named less the margin unless it is
+  shown used up). forgone: none.
