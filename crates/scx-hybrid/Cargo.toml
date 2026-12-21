@@ -17,6 +17,7 @@ scx-brep = { path = "../scx-brep" }
 
 [dev-dependencies]
 scx-make = { path = "../scx-make" }
+scx-planar = { path = "../scx-planar" }
 
 [lints]
 workspace = true
