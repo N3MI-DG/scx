@@ -1021,16 +1021,18 @@ struct Piece<'a> {
 /// on the seam's side of the axis, farther than `reach` (so is all the segment, being
 /// convex). Anything else is [`Meets::Unresolved`].
 ///
-/// **A known ruling** (a line, or a spline whose control points stand off the line by no
-/// more than the rounding of their coordinates): where the edge crosses the ruling's
-/// half-plane ([`scx_brep::seam::crossings_off_ends`]: certified plane counts, each crossing
+/// **A known ruling** (a line or a spline whose hull, a line's own ends, stands off the
+/// chord by no more than the rounding of its coordinates): where the edge crosses the ruling's
+/// half-plane, taken through the chord itself and the radial direction at its middle (the
+/// chord may lean across the ruling's own plane within `reach`)
+/// ([`scx_brep::seam::crossings_off_ends`]: certified plane counts, each crossing
 /// proved single, an end of the edge on the plane taken as its own), and where its ends lie.
 /// An end of both is a shared vertex and allowed; a crossing or an end on the seam's span
 /// anywhere else is [`Meets::At`] (a crossing near an end of the seam the edge does not end
 /// at runs through the seam's vertex: no proper meeting either). A line lying along the
 /// seam overlaps it unless it reaches no farther than a shared end.
 ///
-/// **An approximate seam** (control points off the line by `dev` past rounding): a single
+/// **An approximate seam** (hull points off the chord by `dev` past rounding): a single
 /// plane no longer tells the edge's sides of the seam (an edge can stay on one side of the
 /// plane and cross the bowed seam twice, t2 1221zzPU). An end of the edge on the seam's span
 /// is still [`Meets::At`]; otherwise the edge is [`Meets::Clear`] only where it is proved
@@ -1059,11 +1061,6 @@ fn meets(
         let t = along(p);
         t >= -s_reach && t <= 1.0 + s_reach && off_line(p) <= reach
     };
-    // the seam on the segment between its ends over its whole interval, else nothing is
-    // established (an edge used twice by the face is no ruling by that alone)
-    let Some(dev) = ruling_deviation(seam_curve, seam_iv, origin, dir, reach) else {
-        return Meets::Unresolved;
-    };
     // the ruling half-plane: through the axis and the seam's middle
     let mid = line_point(origin, dir, 0.5);
     let (o, z) = (axis.origin(), axis.z().as_vec());
@@ -1072,16 +1069,33 @@ fn meets(
         return Meets::Unresolved;
     };
     let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
-    let plane = |p: Point3| (p - o).dot(y).abs() <= reach;
+    // the seam on the segment between its ends over its whole interval, else nothing is
+    // established (an edge used twice by the face is no ruling by that alone)
+    let Some(straight) = ruling_deviation(seam_curve, seam_iv, origin, dir, reach) else {
+        return Meets::Unresolved;
+    };
+    let dev = straight.dev;
+    let on_ruling = |p: Point3| (p - o).dot(y).abs() <= reach;
     // the segment in the ruling's half-plane: both ends on the plane and on the seam's side
     // of the axis, farther than `reach`
     if seam
         .ends
         .iter()
-        .any(|&p| !plane(p) || (p - o).dot(x) <= reach)
+        .any(|&p| !on_ruling(p) || (p - o).dot(x) <= reach)
     {
         return Meets::Unresolved;
     }
+    // the plane the decision reads: through the seam's own chord and the radial direction at
+    // its middle (the chord within `reach` of the ruling's plane, but it may cross that plane
+    // at an angle, and an edge on one side of it can cross the seam, t2 1221zzQX), its x side
+    // the seam's side of the axis
+    let own_mid = straight.from + straight.chord * 0.5;
+    let Some(at) = scx_num::frame::Frame::new(o + z * (own_mid - o).dot(z), straight.chord, radial)
+    else {
+        return Meets::Unresolved;
+    };
+    let (oo, yy) = (at.origin(), at.y().as_vec());
+    let plane = |p: Point3| (p - oo).dot(yy).abs() <= reach;
     // an end on the seam's span that is no vertex of the seam
     for (&p, &at_seam) in edge.ends.iter().zip(&shared) {
         if !at_seam && on_span(p) {
@@ -1093,12 +1107,16 @@ fn meets(
         return Meets::Clear;
     };
     // a known ruling's deviation is the rounding of its stored coordinates
-    let rounding = 4.0 * f64::EPSILON * (origin - Point3::ORIGIN).length().max(dir.length());
+    let rounding = 4.0
+        * f64::EPSILON
+        * (straight.from - Point3::ORIGIN)
+            .length()
+            .max(straight.chord.length());
     if dev > rounding {
         let w = dev + reach;
-        let outside = |at: Point3| curve.plane_crossings(interval, at, y) == Some(0);
-        let start = (curve.point(interval.min()) - o).dot(y).abs();
-        return if start > w && outside(o + y * w) && outside(o - y * w) {
+        let outside = |p: Point3| curve.plane_crossings(interval, p, yy) == Some(0);
+        let start = (curve.point(interval.min()) - oo).dot(yy).abs();
+        return if start > w && outside(oo + yy * w) && outside(oo - yy * w) {
             Meets::Clear
         } else {
             Meets::Unresolved
@@ -1121,7 +1139,7 @@ fn meets(
         plane(curve.point(interval.min())),
         plane(curve.point(interval.max())),
     ];
-    let Some(found) = scx_brep::seam::crossings_off_ends(curve, interval, &frame, reach, end_on)
+    let Some(found) = scx_brep::seam::crossings_off_ends(curve, interval, &at, reach, end_on)
     else {
         return Meets::Unresolved;
     };
@@ -1139,28 +1157,27 @@ fn meets(
     Meets::Clear
 }
 
-/// How far `curve` over `over` stands off the segment from `origin` to `origin + dir`, proved
-/// over all of it: 0 for a line (its ends on the segment's line, as the seam's ends are), or
-/// for a NURBS curve whose interval is inside its domain, with positive weights, the largest
-/// distance of a control point from the line, each control point between the segment's ends
-/// along it (the curve lies in its control points' hull, so within that distance of the line
-/// and nowhere past the ends). `None` where a control point stands farther than `reach` off,
-/// or past an end by more than `reach`, or for anything else.
+/// The seam `curve` over `over` as a straight piece: its own chord (its points at the ends
+/// of `over`) and how far it stands off that chord, proved over all of it, where it lies
+/// near the segment from `origin` to `origin + dir` (its vertices' chord). The points whose
+/// hull holds the curve are a line's two ends over `over`, or a NURBS curve's control points
+/// where `over` is inside its domain and its weights are positive; the deviation is their
+/// largest distance from the own chord (the distance from a line is convex). `None` where
+/// one of them stands farther than `reach` off the vertices' line, or past an end of the
+/// segment by more than `reach` (so nothing reaches past the span), or for anything else.
 fn ruling_deviation(
     curve: &scx_curve::Curve,
     over: scx_num::extent1d::Extent1d,
     origin: Point3,
     dir: Vec3,
     reach: f64,
-) -> Option<f64> {
+) -> Option<Straight> {
     let per = dir.length_squared();
     let along = |p: Point3| (p - origin).dot(dir) / per;
     let off = |p: Point3| (line_point(origin, dir, along(p)) - p).length();
     let s_reach = reach / per.sqrt();
-    match curve {
-        scx_curve::Curve::Line(_) => (off(curve.point(over.min())) <= reach
-            && off(curve.point(over.max())) <= reach)
-            .then_some(0.0),
+    let hull: Vec<Point3> = match curve {
+        scx_curve::Curve::Line(_) => vec![curve.point(over.min()), curve.point(over.max())],
         scx_curve::Curve::Nurbs(n) => {
             let domain = n.domain();
             if over.min() < domain.min()
@@ -1169,19 +1186,38 @@ fn ruling_deviation(
             {
                 return None;
             }
-            let mut dev = 0.0_f64;
-            for &[x, y, z] in n.points() {
-                let p = Point3::new(x, y, z);
-                let (d, t) = (off(p), along(p));
-                if d > reach || t < -s_reach || t > 1.0 + s_reach {
-                    return None;
-                }
-                dev = dev.max(d);
-            }
-            Some(dev)
+            n.points()
+                .iter()
+                .map(|&[x, y, z]| Point3::new(x, y, z))
+                .collect()
         }
-        _ => None,
+        _ => return None,
+    };
+    let (from, to) = (curve.point(over.min()), curve.point(over.max()));
+    let chord = to - from;
+    let cc = chord.length_squared();
+    if !cc.is_normal() {
+        return None;
     }
+    let mut dev = 0.0_f64;
+    for p in hull {
+        let t = along(p);
+        if off(p) > reach || t < -s_reach || t > 1.0 + s_reach {
+            return None;
+        }
+        let own = (p - from).dot(chord) / cc;
+        dev = dev.max((line_point(from, chord, own) - p).length());
+    }
+    Some(Straight { from, chord, dev })
+}
+
+/// A seam read as a straight piece ([`ruling_deviation`]): its own chord from `from` along
+/// `chord`, and how far all of it stands off that chord.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Straight {
+    from: Point3,
+    chord: Vec3,
+    dev: f64,
 }
 
 /// The point at parameter `t` of the line through `origin` along `dir`.
@@ -2992,6 +3028,11 @@ mod tests {
     /// (the four polynomials' Bernstein coefficients, the first three divided by the fourth):
     /// t2 1221zzPU's curves.
     fn on_unit_cylinder(u: [f64; 3]) -> scx_curve::Curve {
+        on_cylinder(1.0, 0.01, u)
+    }
+
+    /// As [`on_unit_cylinder`] on the cylinder of radius `r` about z, `z = h s`.
+    fn on_cylinder(r: f64, h: f64, u: [f64; 3]) -> scx_curve::Curve {
         let uu = times(&u, &u);
         let pad = |mut v: Vec<f64>| {
             v.resize(6, 0.0);
@@ -3000,7 +3041,7 @@ mod tests {
         let x = pad(vec![1.0 - uu[0], -uu[1], -uu[2], -uu[3], -uu[4]]);
         let y = pad(u.iter().map(|c| 2.0 * c).collect());
         let w = pad(vec![1.0 + uu[0], uu[1], uu[2], uu[3], uu[4]]);
-        let z = pad(times(&[0.0, 0.01], &w[..5]));
+        let z = pad(times(&[0.0, h], &w[..5]));
         // power to Bernstein, degree 5: b_i = sum over j <= i of C(i, j) / C(5, j) a_j
         let choose = |n: usize, k: usize| -> f64 {
             (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
@@ -3012,7 +3053,7 @@ mod tests {
         };
         let (bx, by, bz, bw) = (bern(&x), bern(&y), bern(&z), bern(&w));
         let points = (0..6)
-            .map(|i| [bx[i] / bw[i], by[i] / bw[i], bz[i] / bw[i]])
+            .map(|i| [r * bx[i] / bw[i], r * by[i] / bw[i], bz[i] / bw[i]])
             .collect();
         bezier(points, Some(bw))
     }
@@ -3046,28 +3087,41 @@ mod tests {
             "{mid:?}"
         );
         assert!(bowed.point(0.25).y.abs() > 0.1);
-        assert_eq!(ruling_deviation(&bowed, unit, origin, dir, reach), None);
         assert_eq!(
-            ruling_deviation(&cubic(0.0, 2.0), unit, origin, dir, reach),
+            ruling_deviation(&bowed, unit, origin, dir, reach).map(|s| s.dev),
+            None
+        );
+        assert_eq!(
+            ruling_deviation(&cubic(0.0, 2.0), unit, origin, dir, reach).map(|s| s.dev),
             Some(0.0)
         );
         // a control point above the top: the hull reaches past the end
         assert_eq!(
-            ruling_deviation(&cubic(0.0, 7.0), unit, origin, dir, reach),
+            ruling_deviation(&cubic(0.0, 7.0), unit, origin, dir, reach).map(|s| s.dev),
             None
         );
         let past = scx_num::extent1d::Extent1d::new(0.0, 1.5).unwrap();
         assert_eq!(
-            ruling_deviation(&cubic(0.0, 2.0), past, origin, dir, reach),
+            ruling_deviation(&cubic(0.0, 2.0), past, origin, dir, reach).map(|s| s.dev),
             None
         );
         let linear = bezier(vec![[1.0, 0.0, 0.0], [1.0, 0.0, 6.0]], None);
         assert_eq!(
-            ruling_deviation(&linear, unit, origin, dir, reach),
+            ruling_deviation(&linear, unit, origin, dir, reach).map(|s| s.dev),
             Some(0.0)
         );
+        // a line whose own ends stand off the vertices' chord: read on its own ends
+        let off: scx_curve::Curve = scx_curve::Line::new(origin + Vec3::new(0.0, 2e-6, 0.0), dir)
+            .unwrap()
+            .into();
+        let got = ruling_deviation(&off, unit, origin, dir, reach).unwrap();
+        assert!(got.dev.abs() < 1e-15, "{got:?}");
+        assert!((got.from - origin - Vec3::new(0.0, 2e-6, 0.0)).length() < 1e-15);
         let line: scx_curve::Curve = scx_curve::Line::new(origin, dir).unwrap().into();
-        assert_eq!(ruling_deviation(&line, unit, origin, dir, reach), Some(0.0));
+        assert_eq!(
+            ruling_deviation(&line, unit, origin, dir, reach).map(|s| s.dev),
+            Some(0.0)
+        );
     }
 
     /// t2 1221zzPU's pair on the unit cylinder about z, reach 1e-5, four distinct ends: the
@@ -3146,6 +3200,47 @@ mod tests {
                 clear,
                 [false, false],
                 reach
+            ),
+            Meets::Clear
+        );
+    }
+
+    /// t2 1221zzQX's pair on the cylinder of radius 512 about z, `z = s`, reach 1e-5, four
+    /// distinct ends: the seam `u = k (2 s - 1)`, `k` 8e-9, straight along its own chord to
+    /// rounding but crossing the ruling's plane at an angle (its ends at y = -/+8.192e-6),
+    /// and the rail `u = k / 4 + 0.4 (s - 0.75)^2`, which keeps to y > 0 yet crosses the seam
+    /// twice, near s 0.74993 and 0.75007. The decision plane runs through the seam's own chord,
+    /// so the pair is met (or unresolved), never clear. The same rail against the true ruling
+    /// `u = 0` is clear.
+    #[test]
+    fn a_seam_leaning_across_the_ruling_plane_is_read_on_its_chord() {
+        let axis = Frame::WORLD;
+        let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let reach = 1e-5;
+        let k = 8e-9;
+        let seam = on_cylinder(512.0, 1.0, [-k, 2.0 * k, 0.0]);
+        let rail = on_cylinder(512.0, 1.0, [0.225 + k / 4.0, -0.6, 0.4]);
+        for s in [0.749_929_309_319_052_9, 0.750_070_730_680_947_1] {
+            let (p, q) = (seam.point(s), rail.point(s));
+            assert!((p - q).length() < 1e-11, "s {s}: {p:?} {q:?}");
+        }
+        assert!(rail.point(0.75).y > 0.0 && rail.point(0.75).y < seam.point(0.75).y);
+        let got = meets(
+            &axis,
+            piece_of(&seam, unit),
+            piece_of(&rail, unit),
+            [false, false],
+            reach,
+        );
+        assert!(matches!(got, Meets::At(_) | Meets::Unresolved), "{got:?}");
+        let ruling = on_cylinder(512.0, 1.0, [0.0, 0.0, 0.0]);
+        assert_eq!(
+            meets(
+                &axis,
+                piece_of(&ruling, unit),
+                piece_of(&rail, unit),
+                [false, false],
+                reach,
             ),
             Meets::Clear
         );
