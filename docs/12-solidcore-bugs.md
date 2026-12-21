@@ -5394,7 +5394,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the convex face's limit is the half chord 5, but at 5 each run-out still meets the face outside its own toe's half, so no size of the face builds with that run-out: no fit. A run-out within the zone is invalid before any size.
 - solidcore (pin 3be001b3ab, #35311): `ConvexFaceTooHigh` with fit 5 (the face's limits are checked before the run-out); the retry at 5 is refused `BlendedToesOffChord` with no fit. At a run-out of the zone, fit 5, then `RunOutWithinZone` on the retry.
 - scx (repin-c23-2): the zone is checked first; a fit advised with a run-out is kept only where the face at that size builds with it, else none.
-- Row: to come (X, asked of the coordinator). Seen: pin 3be001b3ab.
+- Row: PF6276 (tier X). Seen: pin 3be001b3ab.
 
 ### `prism-fill-run-out-half-face-refusal`
 
@@ -5403,4 +5403,4 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the run-outs touch the face at x 5.072021608 and 5.659247882, both interior and in order; the fill with them is a region of area 60.718571300 (t2's probe with the half rule replaced by "both contacts interior and ordered", the side checks kept).
 - solidcore (pin 3be001b3ab, #35311): `BlendedToesOffChord`, no fit (the half-face rule; exact for a flat face, where a middle needs width > 2 o, conservative for an asymmetric curved one).
 - scx (repin-c23-2): the same, kept for parity. A general rule checks each contact's directed order, tangency, clearance and the retained span.
-- Row: to come (X, asked of the coordinator). Seen: pin 3be001b3ab.
+- Row: PF6277 (tier X). Seen: pin 3be001b3ab.
