@@ -1368,7 +1368,7 @@ Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decis
 
 - Class: `decision`
 - Proof deferred: the certified lift of each such use (`pcurve_edge_gap` to a quarter of the zone), which scx has under Prove; a re-run under `Proofs::Prove` decides it (seam pin alone -0.2: about 47G instructions op only under Prove against about 2.2G under Sample).
-- Sites: 1: `scx-offset/src/join.rs (pairs_asked_kept)`
+- Sites: 1: `scx-offset/src/join.rs (check_pairs)`
 
 ### `OwnEdgeCross`
 

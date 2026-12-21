@@ -141545,3 +141545,14 @@ bytes again after the read did not show it: the loss was stable.
   and a far claim there run without a budget (the public signature has none), bounded by STEPS per solve.
 - splits: `curved_setbacks`' far claim still reads 0 for a far corner on a free-form face (`claim`), where the general
   route solves it; the gap is in the quadric route (row asked).
+- setback-general-3 (12-21): `general::far_claim` decides up front that the far corner is a ring (`curved::ring_bend`
+  and `ring_parts`, as `curved::far_ring`); other far corners claim as beside quadrics (0), so a plan corner of one
+  round no longer refuses the near corner `NotRing`. t2 1221zzSC: the public queries report what they owe
+  (`EdgeSetback::owed`, new `LeastSetback { length, owed }` from `least_setback` and `vertex_least_setback`:
+  `Some(CrossingNewton)` on the general route in Prove and Sample alike, `None` from the closed forms); the crossing
+  and section solves read points from the vertex, held to `1e-13` (residual) and `1e-9` (nearer foot) of the corner's
+  size (largest radius, at least 1) plus `ROUNDING = 64 eps` of the vertex's distance from the origin (was `1e-13` and
+  `1e-9` of the larger of the size and the vertex's coordinates: 1e-4 and 1 mm at 1e9). Tests:
+  curved_setback.rs `a_slanted_flat_s_round_ends_oblique_and_is_refused` (`NoSection { Oblique }` on the ellipse);
+  sphere_box_seam_corner.rs `a_corner_rule_holds_whichever_seam_piece_it_was_asked_on` now expects the fill's
+  `HoleError::Spring { why: General }` (the setbacks there are found; the springs are the missing piece).
