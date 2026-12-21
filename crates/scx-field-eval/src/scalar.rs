@@ -1,6 +1,6 @@
 // Written for solidcorex.
 //! Scalar operations on local coordinates, spatial derivatives and enclosures.
-use super::{Aabb, Error, Interval, Ivl, Node, Value, Vec3, at};
+use super::{Aabb, Error, GradientError, Id, Interval, Ivl, Node, Value, Vec3, at};
 use scx_num::{fmath, trig::Trig};
 
 #[derive(Clone, Copy)]
@@ -69,6 +69,7 @@ impl Scalar {
 
     pub(super) fn eval(
         self,
+        id: Id,
         p: Vec3,
         values: &[Value],
         i: Option<usize>,
@@ -86,10 +87,10 @@ impl Scalar {
         if !gradients {
             return Ok(Value {
                 v: value,
-                grad: Err(Error::Unknown),
+                grad: Err(GradientError::unknown(id)),
             });
         }
-        let pair = |f: fn(f64, f64, f64, f64) -> f64| -> Result<Vec3, Error> {
+        let pair = |f: fn(f64, f64, f64, f64) -> f64| -> Result<Vec3, GradientError> {
             let [l, m, n] = a.grad?;
             let [r, s, t] = b.grad?;
             Ok([f(l, r, u, v), f(m, s, u, v), f(n, t, u, v)])
@@ -105,7 +106,7 @@ impl Scalar {
             Self::Mul => pair(|l, r, u, v| l * v + r * u),
             Self::Div => pair(|l, r, u, v| (l - r * (u / v)) / v),
             Self::Neg => scale(-1.),
-            Self::Abs | Self::Sqrt if u == 0. => Err(Error::Unknown),
+            Self::Abs | Self::Sqrt if u == 0. => Err(GradientError::unknown(id)),
             Self::Abs => scale(u.signum()),
             Self::Sqrt => scale(0.5 / value),
             Self::Sin => scale(fmath::cos(u)),
