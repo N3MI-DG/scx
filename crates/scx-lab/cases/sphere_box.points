@@ -1,5 +1,5 @@
 points 1
-pin 040be9a512
+pin 201c9b5c48
 
 point face_mid
   note The default: box square to x, the seam crossing the middle of its +x face (the old cross = face_mid). The pin's 13 faces are one more than its own clear (12) at the same volume: the seam's vertex parts the +x round (a pin bug in the face count, docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces).
@@ -16,7 +16,7 @@ point face_mid
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980562880838,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297904}
+  pin {"area":1320.6980603709628,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297908}
   expect match
 
 point face_mid_nurbs
@@ -34,7 +34,7 @@ point face_mid_nurbs
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980562880838,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297904}
+  pin {"area":1320.6980603709628,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297908}
   expect match
   twin scx PF6041 patches right=both
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs; the nurbs-on body also cuts four extra faces on the box's planes (raw 15 against 11), row PF6007 against the NURBS route
@@ -130,7 +130,7 @@ point clear
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.698115498088,"edges":33,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":4268.327969297904}
+  pin {"area":1320.6981189600606,"edges":33,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":4268.327969297908}
   expect match
 
 point clear_nurbs
@@ -148,7 +148,7 @@ point clear_nurbs
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6981154981272,"edges":33,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":4268.327969297905}
+  pin {"area":1320.698118981629,"edges":33,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":4268.3279692979095}
   expect match
 
 point union_only
@@ -394,7 +394,7 @@ point edges_both
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1472.2947689957525,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.16874666682}
+  pin {"area":1472.2941574405306,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.171148230707}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
@@ -414,7 +414,7 @@ point edges_both_nurbs
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1472.2945662479053,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.168747236049}
+  pin {"area":1472.2939546944087,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.171148788819}
   expect known
   scx {"area":1472.0460074292985,"edges":45,"faces":19,"outcome":"warned","rank":3,"vertices":27,"volume":4736.127721199544}
   twin scx PF6099 verdict right=undecided
@@ -436,7 +436,7 @@ point edges_all
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1423.4186587983681,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.991748296806}
+  pin {"area":1423.418047243129,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.9941498607595}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
@@ -456,7 +456,7 @@ point edges_all_nurbs
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1423.4186591793468,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.991748865919}
+  pin {"area":1423.4180476258327,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.9941504187545}
   expect known
   scx {"area":1423.1673873487655,"edges":57,"faces":27,"outcome":"warned","rank":3,"vertices":31,"volume":4676.948236549783}
   twin scx PF6099 verdict right=undecided
@@ -478,7 +478,7 @@ point edges_both_small
   param sink 2.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1376.38397791902,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.93362514915}
+  pin {"area":1376.3840733223424,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933583196024}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
@@ -497,9 +497,10 @@ point edges_both_small_nurbs
   param sink 2.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1376.3839098489907,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933623821109}
+  pin {"area":1376.3840370382495,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933567905189}
   expect match
   twin scx PF5932 verdict right=undecided
+  twin pin pin-sphere-box-mixed-corner-not-rolled shape right=undecided
   equivalence required the shape exists on either input: the pin builds the same body both ways; scx refuses the analytic input (blend_corner_solve, PF5932) and builds the NURBS images 0.0157 mm3 under the pin (inside the lab measure gap) with 19 faces against 21
 
 point chamfer_vertical
@@ -573,7 +574,7 @@ point chamfer_junction_nurbs
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1319.2446573514771,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4275.195693522078}
+  pin {"area":1319.2446573514771,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4275.195693522075}
   expect match
   twin scx PF6101 verdict right=undecided
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
@@ -674,7 +675,7 @@ point seam_band_short
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980471194818,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297901}
+  pin {"area":1320.698050625418,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297905}
   expect match
 
 point seam_band_short_nurbs
@@ -714,7 +715,7 @@ point seam_band_past
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980535899181,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297903}
+  pin {"area":1320.6980570959051,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
   expect match
 
 point seam_band_past_nurbs
@@ -1147,3 +1148,45 @@ point seam_turned_fillet2_nurbs
   twin scx PF6209 verdict right=analytic
   twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
+
+point edges_all_seam_corner
+  note Brett's report 59771d78: 6 mm square box turned 45, the seam through an upright edge, every edge rounded 1. Truth: box edges rounded first, the junction rolled round them (both kernels' two-step body; an independent integral): 4302.054064896564, 26 faces. The pin builds 4302.304999884272, the seam corner a sharp V notch (bug:pin-sphere-box-mixed-corner-not-rolled); scx refuses.
+  row PF6218
+  mode sample
+  param angle 45.0
+  param blend round
+  param d 6.0
+  param edges all
+  param fillet 1.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1321.8237392116132,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4302.304999884272}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_end_faces","node":3,"outcome":"blend_end_faces","rank":0,"volume":null}
+
+point edges_all_seam_corner_nurbs
+  note NURBS twin of edges_all_seam_corner: Brett's report 59771d78: 6 mm square box turned 45, the seam through an upright edge, every edge rounded 1. Truth: box edges rounded first, the junction rolled round them (both kernels' two-step body; an independent integral): 4302.054064896564, 26 faces. The pin builds 4302.304999884272, the seam corner a sharp V notch (bug:pin-sphere-box-mixed-corner-not-r...
+  row PF6099
+  mode sample
+  param angle 45.0
+  param blend round
+  param d 6.0
+  param edges all
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1321.8237653145661,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4302.304984656824}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":3,"outcome":"blend_overflow","rank":0,"volume":null}
+  twin pin pin-sphere-box-mixed-corner-not-rolled shape right=undecided
+  equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways; the pin builds its notched seam corner both ways, 2.3e-4 mm apart, and scx refuses both (blend_end_faces off, blend_overflow on)
