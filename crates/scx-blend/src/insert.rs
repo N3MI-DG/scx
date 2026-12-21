@@ -11755,18 +11755,21 @@ fn once_routed(
                         },
                     };
                     match cause {
+                        // a hole BL14g does not take, and a corner on faces neither closed form
+                        // takes whose springs are not built yet (row PF6266): refused as the
+                        // route refused it, as when its setbacks were not found either
                         FillError::Hole(h)
-                            if h.row() == Some("BL14g") && h.kind() == ErrorKind::Unsupported =>
+                            if (h.row() == Some("BL14g") && h.kind() == ErrorKind::Unsupported)
+                                || matches!(
+                                    h,
+                                    crate::setback::HoleError::Spring {
+                                        why: crate::setback::SpringWhy::General,
+                                        ..
+                                    }
+                                ) =>
                         {
                             via
                         }
-                        // a corner on faces neither closed form takes, whose springs are not
-                        // built yet (row PF6266): refused as the route refused it, as when its
-                        // setbacks were not found either
-                        FillError::Hole(crate::setback::HoleError::Spring {
-                            why: crate::setback::SpringWhy::General,
-                            ..
-                        }) => via,
                         FillError::BelowG2 { .. }
                         | FillError::UnlikeSections { .. }
                         | FillError::TangentOnly { .. } => via,
