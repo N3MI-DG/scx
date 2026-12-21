@@ -274,6 +274,15 @@ pub enum LoftRefusal {
         /// Which end.
         end: End,
     },
+    /// The angle turns a corner of an end section along one of the corner's sides: the
+    /// wall there leaves the section within the flat-corner angle of the side's tangent (the
+    /// surface check's half degree, [`scx_surface::partials_flat`]), so it has no normal at
+    /// the corner. Near a cusp the corner's two turned walls meet along a line that closes
+    /// onto the sides.
+    LeaveAlongSide {
+        /// Which end.
+        end: End,
+    },
     /// The walls of a loft with an angle or a strength at an end are not proved free of
     /// zero normals: they may fold.
     LeaveFolds {
@@ -756,6 +765,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::LeaveBesideSquare) => "loft_end_leave_beside_square",
             Self::Refused(LoftRefusal::LeaveOffPlane { .. }) => "loft_end_angle_off_plane",
             Self::Refused(LoftRefusal::LeaveTurnedFlat { .. }) => "loft_end_turned_flat",
+            Self::Refused(LoftRefusal::LeaveAlongSide { .. }) => "loft_end_along_side",
             Self::Refused(LoftRefusal::LeaveFolds { .. }) => "loft_end_folds",
             Self::Refused(LoftRefusal::LeaveDegree { .. }) => "loft_end_degree",
             Self::Refused(LoftRefusal::LeaveNotPlain) => "loft_end_leave_not_plain",
@@ -977,6 +987,11 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::LeaveTurnedFlat { end }) => write!(
                 f,
                 "the {} section's angle turns the loft into the section's plane",
+                end.name()
+            ),
+            Self::Refused(LoftRefusal::LeaveAlongSide { end }) => write!(
+                f,
+                "the {} section's angle turns a corner of it along one of its sides, so the loft's wall has no normal there: lower the angle or blunt the corner",
                 end.name()
             ),
             Self::Refused(LoftRefusal::LeaveFolds { first, last }) => {

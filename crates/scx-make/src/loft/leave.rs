@@ -23,8 +23,11 @@
 //! `H = L·n`. At a corner (two pieces meeting there with tangents [`smooth`] does not join) it
 //! is `h n + q`, `h` the mean of the two pieces' turned heights `h_i = H cos a − α_i sin a` and
 //! `q` in the plane with `q·N_i = h (α_i cos a + H sin a) / h_i`: both walls' tangent planes
-//! there turn by exactly `a`. The homogeneous derivative is `w L' + P l_w` with `l_w` kept,
-//! then scaled by the strength.
+//! there turn by exactly `a`. Near a cusp that direction closes onto the sides; within the
+//! surface check's flat-corner angle of one, the wall's partials at the corner are the check's
+//! flat corner (no normal) and the end is refused ([`LoftRefusal::LeaveAlongSide`], row
+//! `PF6329`; the pin refuses such a skin as not proved regular). The homogeneous derivative is
+//! `w L' + P l_w` with `l_w` kept, then scaled by the strength.
 //!
 //! The skin is cubic across the sections, at today's parameters. At angle 0 and strength 1 on
 //! both ends it is today's skin to rounding (today's skin lies in the space of the conditioned
@@ -41,6 +44,7 @@ use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, Regularity};
+use scx_surface::partials_flat;
 
 use super::build::LoftEnd;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
@@ -164,7 +168,8 @@ pub(super) fn plain_only(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
 /// # Errors
 ///
 /// [`LoftRefusal::LeaveOffPlane`], [`LoftRefusal::LeaveTurnedFlat`] for an angle the section
-/// cannot take, [`LoftRefusal::LeaveFolds`] for a skin not proved regular; those of the skin.
+/// cannot take, [`LoftRefusal::LeaveAlongSide`] for one that turns a corner along a side,
+/// [`LoftRefusal::LeaveFolds`] for a skin not proved regular; those of the skin.
 pub(super) fn left(
     wires: &CompatibleCurves<3>,
     v: &[f64],
@@ -558,7 +563,15 @@ fn turned_field(
                         mean * (a2 * cos + h * sin) / h2,
                     );
                     let beta = (r2 - r1 * n1.dot(n2)) / across;
-                    n * mean + n1 * r1 + m * beta
+                    let shared = n * mean + n1 * r1 + m * beta;
+                    // Near a cusp the two turned walls meet along a line that closes onto the
+                    // sides (`beta` grows as `1 / across`): within the surface check's
+                    // flat-corner angle of either side the wall has no normal at the corner
+                    // (`S_u` there is that side's tangent, `S_v` this direction).
+                    if partials_flat(a, shared) || partials_flat(b, shared) {
+                        return Err(LoftError::Refused(LoftRefusal::LeaveAlongSide { end }));
+                    }
+                    shared
                 }
             }
             (a, b) => inside(ll, b.or(a).ok_or_else(off)?),
