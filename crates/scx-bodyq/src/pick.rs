@@ -23,7 +23,9 @@
 //! edges' (a ray not crossing a trimmed plane or a curved face's trim comes nearest on its
 //! boundary), or, for a sphere, cylinder, cone or torus, the dip of the distance to the
 //! surface inside the ray's crossing of the surface offset by the aperture (an offset of each
-//! of those is a surface of the same kind).
+//! of those is a surface of the same kind). A ray that crosses a sphere or cylinder only outside
+//! the face has no such dip: its nearest approach is its boundary edges' or one of its own ends',
+//! the nearest of them.
 //!
 //! **Not covered.** A ray running parallel to a face at a standoff within the aperture, with
 //! no crossing, is picked at its boundary edge's nearest approach (where it leaves the face),
@@ -298,11 +300,15 @@ fn face_hits(
     }
     // No crossing inside the face: the ray's dips toward the surface itself, else its nearest
     // approach to the boundary. A line meets a sphere or a cylinder at most twice and lies
-    // inside it between, so a ray that crosses it comes nearest it only at those crossings,
-    // which lie outside the face, or at its ends: only its ends are looked at.
+    // inside it between, so a ray that crosses it comes nearest the surface only at those
+    // crossings, which lie outside the face, or at its own ends. Outside the crossings' trim the
+    // face is nearest at its boundary or at one of the ray's ends, whichever is nearer.
+    // perf: the dip search is skipped for these kinds; a cone or torus face keeps it.
     let convex = matches!(face.surface(), Surface::Sphere(_) | Surface::Cylinder(_));
+    let mut best: Option<(f64, f64, Point3)> = None;
     let dips = if crossed && convex {
-        ends_by_face(face, ray, reach, budget, stop)?
+        best = nearer_end(face, ray, reach, budget, stop)?;
+        Vec::new()
     } else {
         dip_toward_surface(body, face, ray, reach, budget, stop)?
     };
@@ -315,7 +321,6 @@ fn face_hits(
         }));
         return Ok(());
     }
-    let mut best: Option<(f64, f64, Point3)> = None;
     let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     for u in face.uses() {
         let edge = u.edge();
@@ -461,23 +466,26 @@ fn square_to(d: Vec3) -> Vec<Vec3> {
         .collect()
 }
 
-/// The ray's ends within `reach` of `face` (on its region): each with its depth, its distance and
-/// its foot.
-fn ends_by_face(
+/// The nearer to `face` of the ray's ends within `reach` of it (their feet on its region), the
+/// origin where they tie: its depth, its distance and its foot.
+fn nearer_end(
     face: Face<'_>,
     ray: &Ray,
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<(f64, f64, Point3)>, BodyqError> {
-    let mut out = Vec::new();
+) -> Result<Option<(f64, f64, Point3)>, BodyqError> {
+    let mut best: Option<(f64, f64, Point3)> = None;
     for t in [0.0, ray.len] {
         let foot = face_foot(face, ray.at(t), budget, stop)?;
-        if foot.side != Some(UvSide::Outside) && foot.distance <= reach {
-            out.push((t, foot.distance, foot.point));
+        if foot.side != Some(UvSide::Outside)
+            && foot.distance <= reach
+            && best.is_none_or(|(_, d, _)| foot.distance < d)
+        {
+            best = Some((t, foot.distance, foot.point));
         }
     }
-    Ok(out)
+    Ok(best)
 }
 
 /// The ray's nearest approaches to a sphere, cylinder, cone or torus face's own surface, where
