@@ -211,3 +211,34 @@ fn the_unmoved_cavity_is_clean() {
     let (b, _) = moved_void(|_, _| Affine::IDENTITY);
     assert!(found(&b, Scope::Full).is_clean());
 }
+
+#[test]
+fn checking_a_nurbs_void_still_finds_contacts_on_its_rim() {
+    for (turn, count) in [(edge_up(), 4), (corner_up(), 3)] {
+        let (body, void) = raised(turn, 3.);
+        let mut draft = body.clone().into_draft();
+        for id in &void {
+            let face = body.face(*id).unwrap();
+            let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+            draft.face_mut(*id).unwrap().surface =
+                scx_surface::Surface::Nurbs(std::sync::Arc::new(net));
+        }
+        let b = draft
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0;
+        let f = found(&b, Scope::Full);
+        let contacts = |f: &Findings| {
+            touches(f)
+                .into_iter()
+                .map(|(a, b, _)| (a, b))
+                .collect::<BTreeSet<_>>()
+        };
+        let expected = contacts(&found(&body, Scope::Full));
+        assert_eq!(expected.len(), count);
+        assert!(f.undecided.is_empty(), "{:?}", f.undecided);
+        assert_eq!(f.list.len(), count);
+        assert_eq!(contacts(&f), expected);
+    }
+}
