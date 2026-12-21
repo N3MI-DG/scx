@@ -22,6 +22,7 @@
 use core::fmt;
 
 use scx_num::error::ErrorKind;
+use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 
 /// Highest degree of a [`Bezier`].
@@ -371,6 +372,95 @@ impl Seg2 {
     pub const fn is_line_or_arc(&self) -> bool {
         matches!(self, Self::Line { .. } | Self::Arc { .. })
     }
+
+    /// The point at `t` of the way (0 the start, 1 the end), in the segment's own parameter:
+    /// an arc's by angle, a conic's by its weighted controls. `None` when it is not finite.
+    #[must_use]
+    pub fn point(&self, t: f64) -> Option<Point2> {
+        let u = 1.0 - t;
+        let p = match *self {
+            Self::Line { a, b } => a.lerp(b, t),
+            Self::Arc {
+                centre,
+                radius,
+                start,
+                sweep,
+            } => return arc_point(centre, radius, start + sweep * t),
+            Self::Conic { a, apex, b, w } => {
+                let [ka, k, kb] = [u * u, 2.0 * w * u * t, t * t];
+                let d = ka + k + kb;
+                Point2::new(
+                    (a.x * ka + apex.x * k + b.x * kb) / d,
+                    (a.y * ka + apex.y * k + b.y * kb) / d,
+                )
+            }
+            Self::Cubic { p0, p1, p2, p3 } => end_of_part(&[p0, p1, p2, p3], t)?,
+            Self::Bezier(ref b) => end_of_part(b.controls(), t)?,
+        };
+        finite2(p).then_some(p)
+    }
+
+    /// The segment with its start moved to `q`: a line's or a curve's end control, or the angle
+    /// an arc starts at, turned the least way (its circle and its end are kept, so `q` is on
+    /// its circle).
+    #[must_use]
+    pub fn with_start(&self, q: Point2) -> Self {
+        self.reversed().with_end(q).reversed()
+    }
+
+    /// The segment with its end moved to `q`, as [`Seg2::with_start`] moves its start.
+    #[must_use]
+    pub fn with_end(&self, q: Point2) -> Self {
+        use core::f64::consts::{PI, TAU};
+        match *self {
+            Self::Line { a, .. } => Self::Line { a, b: q },
+            Self::Arc {
+                centre,
+                radius,
+                start,
+                sweep,
+            } => {
+                let turn = (q - centre).angle() - (start + sweep);
+                Self::Arc {
+                    centre,
+                    radius,
+                    start,
+                    sweep: sweep + ((turn + PI).rem_euclid(TAU) - PI),
+                }
+            }
+            Self::Cubic { p0, p1, p2, .. } => Self::Cubic { p0, p1, p2, p3: q },
+            Self::Conic { a, apex, w, .. } => Self::Conic { a, apex, b: q, w },
+            Self::Bezier(b) => Self::Bezier(b.with_end(q)),
+        }
+    }
+
+    /// A box round every point of the segment: a line's ends, an arc's whole circle, the
+    /// controls of a cubic, a Bézier or a conic of weight 0 or more (each point is a mix of them
+    /// with weights that are not negative). `None` when one of those is not finite, or for a
+    /// conic of another weight.
+    #[must_use]
+    pub fn hull(&self) -> Option<Extent2d> {
+        let of = |points: &[Point2]| {
+            let finite = points.iter().all(|&p| finite2(p));
+            finite.then(|| Extent2d::hull(points.iter().copied()))?
+        };
+        match *self {
+            Self::Line { a, b } => of(&[a, b]),
+            Self::Arc { centre, radius, .. } => {
+                let r = Vec2::new(radius.abs(), radius.abs());
+                of(&[centre - r, centre + r])
+            }
+            Self::Cubic { p0, p1, p2, p3 } => of(&[p0, p1, p2, p3]),
+            Self::Conic { a, apex, b, w } if w >= 0.0 && w.is_finite() => of(&[a, apex, b]),
+            Self::Conic { .. } => None,
+            Self::Bezier(ref b) => of(b.controls()),
+        }
+    }
+}
+
+/// The point at `t` on the Bézier with control points `pts`.
+fn end_of_part(pts: &[Point2], t: f64) -> Option<Point2> {
+    sub_bezier(pts, 0.0, t).last().copied()
 }
 
 fn arc_point(centre: Point2, radius: f64, angle: f64) -> Option<Point2> {
@@ -631,7 +721,32 @@ fn span_max_along(span: &[H2], dx: f64, dy: f64, eps: f64) -> Result<f64, Profil
     }
 }
 
+/// How far [`Loop2::reach`] grows its box for the round-off of computed points, relative to
+/// 1 mm and the largest coordinate (the pin's).
+const REACH_ROUND_OFF: f64 = 1e-9;
+
 impl Loop2 {
+    /// The box round the segments' [`Seg2::hull`]s, grown by `pad` and by 1e-9 of (1 + its
+    /// largest coordinate) for the round-off of the points: every point [`Seg2::point`] computes
+    /// for `t` in 0 to 1 lies in it, at least `pad` from its sides. `None` for no segment, a
+    /// segment without a hull, a `pad` below 0 or not finite, or a box that is not finite.
+    #[must_use]
+    pub fn reach(&self, pad: f64) -> Option<Extent2d> {
+        if !(pad.is_finite() && pad >= 0.0) {
+            return None;
+        }
+        let mut hull = Hull2d::EMPTY;
+        for s in &self.segs {
+            hull.add_extent(s.hull()?);
+        }
+        let area = hull.finish()?;
+        let (lo, hi) = (area.min(), area.max());
+        let far = [lo.x, lo.y, hi.x, hi.y]
+            .into_iter()
+            .fold(0.0, |m: f64, v| m.max(v.abs()));
+        area.expanded(pad + REACH_ROUND_OFF * (1.0 + far))
+    }
+
     /// Its extent along the unit direction `d`: the least and the greatest `d . p` over its
     /// points (the pin's `Region2::extent_along` of the outer loop; its holes lie inside it).
     /// Lines and arcs exactly; conics and Béziers to within `eps` ([`Seg2::max_along`]).

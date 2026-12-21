@@ -279,6 +279,26 @@ pub fn plane_from_normal(origin: Point3, normal: Vec3) -> Result<Frame> {
     frame(origin, normal, x)
 }
 
+/// The sketch plane through `origin` with normal `normal` (made unit), its axes by the app's
+/// rule (SolidCraft's `PlaneGeom::from_normal`): a level plane (within about 26 degrees,
+/// `|z · normal| > 0.9`) has sketch x along world X, any other has it level, along `Z × normal`,
+/// so sketch y runs uphill. [`plane_from_normal`] takes the kernel's own axes.
+///
+/// # Errors
+///
+/// [`DatumError::NoDirection`] when `normal` has no length; [`DatumError::NotFinite`] for a
+/// coordinate not finite.
+pub fn sketch_plane(origin: Point3, normal: Vec3) -> Result<Frame> {
+    check_finite(&[origin], &[normal])?;
+    let normal = unit_or_no_direction(normal)?;
+    let hint = if normal.z.abs() > 0.9 {
+        Vec3::X
+    } else {
+        Vec3::Z.cross(*normal)
+    };
+    Frame::new(origin, *normal, hint).ok_or(DatumError::NoDirection)
+}
+
 /// The plane through `origin` with normal `normal` and x axis `x` made square to it: `x` is
 /// projected off the normal, then made unit.
 ///

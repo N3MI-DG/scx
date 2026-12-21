@@ -62,6 +62,7 @@ mod sc_d10_clip;
 mod sc_region_boolean;
 mod segment_curve;
 mod segment_piece;
+mod sketch_geom;
 mod sketch_projection;
 mod slab_fill;
 mod spline;

@@ -35,7 +35,9 @@
 //! [`endpoint_incidence`] indexes edge ends for degree-two walks (#25630); [`footprint`]
 //! decides whether a path runs through a profile's inside; [`polyline`]
 //! thins a 3-D stroke and [`segment_band`] finds where a trace touches an eraser's band (the
-//! pin's `geom::polyline` and `geom::segment_band`, #23588).
+//! pin's `geom::polyline` and `geom::segment_band`, #23588). [`flat_face`] (a flat face's
+//! outline, flush on another or carried onto a plane) and [`plane_gap`] (a shape's distance from
+//! an endless plane) are SolidCraft's `cad_geom::plane_geom` (PF5069).
 
 pub mod align_321;
 pub mod ball;
@@ -43,9 +45,11 @@ pub mod cylinder_circle;
 pub mod datum;
 pub mod endpoint_incidence;
 pub mod fit;
+pub mod flat_face;
 pub mod footprint;
 pub mod line;
 pub mod plane;
+pub mod plane_gap;
 pub mod polygon;
 pub mod polyline;
 pub mod segment_band;

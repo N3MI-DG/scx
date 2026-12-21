@@ -141371,3 +141371,37 @@ A saved-model check proves that a face of one body lies on a face of another who
   1e-9 of (30, 0, 20), `Tangent`; the plane 2e-5 in, twice the default zone, two `Crossing`s at
   y = +-sqrt(2Rd - d^2) within 1e-9).
 - sampled: none. retries: none. slow-downs: none (a test).
+
+
+## PF5069 as built (12-22): cad-geom slice S3, `sketch` and `plane_geom` (research 107)
+
+SolidCraft's `cad_geom::{sketch, plane_geom}` at the pin 784a872481 onto scx types. No solidcore
+or new external dependency; determinism by plain f64 and `fmath`.
+
+- `scx_planar::sketch_geom` (new): the line, circle and gap maths a sketch's dimensions and
+  tools read. Shapes that differ from the pin's: a direction is a `UnitVec2`, a circle a
+  `Circle`; the pin's `(inside, far)` pair, whose fourth value repeats the third, is the
+  three-valued `CircleEdge`; `loop_ends_onto_line` takes and gives a `Loop2`, and a loop with an
+  end that is not finite is left as it is.
+- `scx_algo::geom::flat_face` (new): `FlatOutline`, `flush_gap`, `face_onto_plane`,
+  `looks_the_same_way` (the pin's `matches_oriented_face`). Normals are `UnitVec3`, so the pin's
+  zero-normal refusals cannot be asked.
+- `scx_algo::geom::plane_gap` (new): `Endless` (a plane without end), its gap to triangles and
+  points (typed `PlaneGapError`), and the closest-point searches. The pin's `lowest_point` and
+  `point_on_both` give whatever one search reached; they are private here, and what leaves is a
+  point checked against its level (1e-6) or the plane (1e-7).
+- `scx_algo::geom::datum::sketch_plane`: the app's axis rule (level planes keep world X, others
+  a level x along Z × n). `scx_planar::wire3d::Plane3::from_normal` held a copy and now calls it.
+- `scx_num`: `Frame::turned`, `Neg for UnitVec2`. `scx_profile`: `Seg2::{point, with_start,
+  with_end, hull}`, `Loop2::reach`.
+- Replaced by what scx had: segment ends, reversal, tangents, polylines and bounds
+  (`Seg2`, `Segment`), plane maps (`Frame`), ray against plane (`line_plane_intersect`).
+- A direction shorter than 1e-9 but over scx's zero is one here (`Vec2::normalized`); the pin has
+  none under 1e-9.
+- Ledger: the 86 `cad_geom::{sketch, plane_geom}::*` keys flipped from APP.
+- tests: scx-planar `sketch_geom.rs`, scx-algo `plane_shapes.rs` and `plane_gap` unit tests,
+  scx-profile `points.rs`: every pin test of the two modules but the ones scx's types rule out
+  (zero normals) or an existing test covers (weighted plane points); new ones for
+  `closed_arc_circle` and a conic's end on an axis, which the two modules do not test.
+- sampled: none. retries: none new; `lowest_in`, `meet_in` and `farthest_in` keep the pin's nine
+  search starts (box middle, then corners), each answer checked. slow-downs: none.

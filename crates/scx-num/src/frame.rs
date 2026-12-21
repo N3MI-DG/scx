@@ -341,6 +341,14 @@ impl Frame {
         origin.is_finite().then_some(Self { origin, ..*self })
     }
 
+    /// The frame turned by `angle` radians about its z axis, x towards y: the origin and z
+    /// kept. `None` for an angle that is not finite.
+    #[must_use]
+    pub fn turned(&self, angle: f64) -> Option<Self> {
+        let to = UnitVec2::from_angle(angle)?;
+        Self::new(self.origin, *self.z, *self.x * to.x + *self.y() * to.y)
+    }
+
     /// The map from frame coordinates to world coordinates: the X, Y and Z axes to x, y and
     /// z, the origin to [`Frame::origin`].
     #[must_use]
