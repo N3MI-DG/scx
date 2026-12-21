@@ -422,6 +422,19 @@ fn closing_a_bevel_preserves_an_oblique_sphere_trim() {
 
 #[test]
 fn a_bevel_ending_on_a_sphere_keeps_the_other_planar_component() {
+    check_sphere_end(6.);
+}
+
+#[test]
+fn the_reach_can_lie_in_the_concavity_of_another_planar_component() {
+    // At the sharp edge the ball cuts a chord of length 2h. As the
+    // chord shrinks, the bounding boxes on the top plane overlap.
+    for h in [0.6, 0.3, 0.01] {
+        check_sphere_end(11.5 - (49_f64 - 1.75 * 1.75 - h * h).sqrt());
+    }
+}
+
+fn check_sphere_end(center_x: f64) {
     let d = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&d);
@@ -432,7 +445,7 @@ fn a_bevel_ending_on_a_sphere_keeps_the_other_planar_component() {
     )
     .unwrap()
     .body;
-    let ball = scx_make::sphere(&frame(6., 5., 8.), mm(7.), cx)
+    let ball = scx_make::sphere(&frame(center_x, 5., 8.), mm(7.), cx)
         .unwrap()
         .body;
     let stock = scx_boolean::boolean(&b, &ball, scx_boolean::BooleanOp::Subtract, cx)
@@ -444,7 +457,7 @@ fn a_bevel_ending_on_a_sphere_keeps_the_other_planar_component() {
         .find(|e| {
             [e.start(), e.end()].iter().all(|v| {
                 let p = v.point();
-                (p.z - 9.75).abs() < 1e-8 && (p.x - 11.5).abs() < 1e-8 && p.y > 8.
+                (p.z - 9.75).abs() < 1e-8 && (p.x - 11.5).abs() < 1e-8 && p.y > 5.
             })
         })
         .unwrap();

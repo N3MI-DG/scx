@@ -1591,6 +1591,7 @@ fn plan(
             } else if net_apart(work, f, &reached, touch)?
                 || flat_apart(body, f, &added.pieces, &faces, zone, work.tol)
                 || rim_apart(body, f, held, &hull, zone, work.tol).unwrap_or(false)
+                || outside_trim(work, f, held, &hull)?
             {
                 clear.insert(f);
             }
@@ -2405,6 +2406,45 @@ fn rim_apart(
     let rim = edges_box(body, frame, &uses).ok()?;
     let grow = face.accuracy().map_or(0., |a| a.length().mm()) + zone;
     Some(rim.expanded(grow)?.are_disjoint(&extent, tol))
+}
+
+/// No single separating axis need exist for a concave planar trim.
+/// The projection of the reach lies in the rectangle enclosing its
+/// eight projected corners. Only accept a proof for the entire cell,
+/// including the accuracy of the rim and the distance allowance.
+fn outside_trim(
+    work: &mut Work<'_, '_>,
+    f: FaceId,
+    held: Held,
+    hull: &Extent3d,
+) -> Result<bool, LocalError> {
+    let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
+    let Surface::Plane(plane) = face.surface() else {
+        return Ok(false);
+    };
+    for _ in face.uses() {
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        if work.budget.charge(1).is_err() {
+            return Ok(false);
+        }
+    }
+    let grow =
+        face.rim_accuracy().map_or(0., |a| a.length().mm()) + work.res.zone().mm() + work.tol;
+    let mut bounds: Option<Extent2d> = None;
+    for p in held.corners(hull) {
+        let Some(point) = Extent3d::hull([p]) else {
+            return Ok(false);
+        };
+        let [u, v] = plane.foot_over(&point, grow);
+        let Some(b) = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi) else {
+            return Ok(false);
+        };
+        bounds = Some(bounds.map_or(b, |r| r.union(b)));
+    }
+    let outside =
+        bounds.and_then(|cell| face.side_of_cell(cell)) == Some(scx_brep::UvSide::Outside);
+    work.stop.check().map_err(|_| LocalError::Stopped)?;
+    Ok(outside)
 }
 
 /// Whether face `f` is a whole sphere (each edge collapsed or a seam of `f` alone) that
