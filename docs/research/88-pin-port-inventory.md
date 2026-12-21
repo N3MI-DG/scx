@@ -141041,21 +141041,26 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - Case: Brett's `cylinder_out_of_nowhere` (block 100 x 40 x 40, notch y 0..10, z 20..40), Fillet1 on the lip's two
   outer edges past 10: refused naming 9.99 (the faces' fit, `fit::largest_size_on_its_faces`, less the pin's fit
   margin, `plan::FIT_MARGIN`, #24528), though 10 (min(t, h/2), the half-round nose) builds on both kernels.
-- scx: `fit::Sized::Fit` carries a `fit::Bound`. `UsedUp` where, at the least size, every face bounding there is
-  reached along its whole far boundary at once: the ball rolls unrolled between two planes about a straight edge (its
-  size through a point is then the same at every point of a line parallel to the edge) and every edge of the face
-  sized is such a parallel line of one size within the edge's accuracy. Decided from the geometry, no trial build.
-  `insert.rs::LeastFit::offer` names a used-up bound itself and an open one (reached at a point) less the margin, as
-  before; the other `offer` sites (rolled ends, reaching fit, corners) stay open. `fit_search::candidate_under`
-  is unchanged: a refusal naming its bound leaves no candidate under it (`None`, tested).
+- scx: `fit::Sized::Fit` carries a `fit::Bound`. `UsedUp` where every face bounding at the least size is a used-up
+  strip (`fit::strip_used_up`): the ball of a radius or chord (not `FitKind::Scale`, whose factor is not in mm) rolls
+  unrolled between two planes about an exact `Curve::Line`; the face's one loop is the blended edge, one far edge (the
+  only edge sized on it, an exact line whose direction is parallel to the edge's within `EFF_ZERO`) and two side
+  edges, each joining an end of the blended edge to an end of the far one. The rail at the bound then lies on the far
+  edge from side to side and the face goes whole. Decided from the geometry, no trial build. Revised after t2's
+  1221zzMO hold: the first cut accepted any parallel-within-accuracy edges, so a far wall of two edges meeting at a
+  ridge 9e-6 off straight was named at 10 and built an edge along the two-edge chain (`EdgeAlongChain`).
+  `insert.rs::LeastFit::offer` names a used-up bound itself and an open one less the margin, as before; the other
+  `offer` sites (rolled ends, reaching fit, corners) stay open. `fit_search::candidate_under` is unchanged: a refusal
+  naming its bound leaves no candidate under it (`None`, tested).
 - Bounds that moved (each named size builds, tested): the lip 9.99 -> 10; L bracket inside bend 34.99 -> 35
   (`edge_contact`, `sc_sides`); stepped bar's floor 2.99 -> 3 (`rails_off_faces`); window chamfer 2.99 -> 3
   (`sc_blend_fit`); L sheet round and chamfer 9.99 -> 10 (`sheet_l_fit`); strip before a rim 1.99 -> 2
   (`tangent_rollover`); top before a tangent round 6.99 -> 7 (`tangent_round_fit`).
 - Pin: unchanged (names the bound less its margin): docs/12 `pin-fit-named-under-a-used-up-face`.
 - tests: `tests/fit_exact_bound.rs` (lip names 10 and builds at the closed form; the drag limit and the search
-  over built sizes stop at 10; open-bound control, a far wall with a ridge, names 9.99; a lip over a lower step,
-  a convex far edge, names 10 and builds).
+  over built sizes stop at 10; open-bound controls, a far wall with a ridge 5 off and one 9e-6 / 5e-6 off straight
+  under Prove and Sample, named confirmed built or not, name 9.99, Full-clean; a lip over a lower step, a convex
+  far edge, names 10 and is Full-clean). Each changed test now checks Full-clean at the size named.
 - sampled: none. retries: none. slow-downs: one more `line_within` per edge sized on a planar ball's faces (not
   measured: no build or search added). splits: none (one law: a bound is named less the margin unless it is
   shown used up). forgone: none.
