@@ -9474,8 +9474,17 @@ fn saddle_first(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
-    let Some(saddle) = corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)? else {
-        return Ok(None);
+    // the pin's saddle corners of three plane rounds, else the convex rounds ending on a
+    // concave chain (row PF6218, `corner::saddle::rolled`): two kinds of corner the plan
+    // decides, never one tried after the other refused
+    let saddle = match corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)? {
+        Some(saddle) => saddle,
+        None => {
+            match corner::saddle::rolled(body, plan, asks, opts, cx.promotes(), budget, cx.stop)? {
+                Some(rolled) => rolled,
+                None => return Ok(None),
+            }
+        }
     };
     // the asks split by edge: the odd edges first, each part keeping its ask's size and section
     let part = |odd: bool| -> (Vec<BlendAsk>, Vec<usize>) {
@@ -9556,8 +9565,15 @@ fn saddle_first(
             // round of radius R meets that plane in a circle arc from wall to wall, tangent to
             // both, at R cot(theta) from the vertex along each pair edge; the corner was taken
             // only where both pair edges outrun that setback (and every other corner's on them)
-            // by ten tolerances, so each keeps a piece ending on the arc. A miss is scx's own
-            // defect, hence `Full`, not a room refusal.
+            // by ten tolerances, so each keeps a piece ending on the arc. A convex round ending
+            // on a concave chain (`corner::saddle::rolled`, row PF6218) is a line between two
+            // faces each proved a plane over the whole face (`flat::proved_plane`, a plane or a
+            // NURBS image within the resolution), its round leaving each side along a line at
+            // R cot(phi / 2) off it, and was taken only where each pair edge's far end lies past
+            // every such line on it by ten tolerances (a short link the round swallows whole
+            // leaves the plan on the one pass), so each keeps a piece ending on the arc on the
+            // curved floor as well.
+            // A miss is scx's own defect, hence `Full`, not a room refusal.
             let Some(ask) = second
                 .iter()
                 .position(|a| pieces[0].iter().any(|e| a.edges.contains(e)))

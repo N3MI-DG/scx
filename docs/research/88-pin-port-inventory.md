@@ -141186,3 +141186,56 @@ A saved-model check proves that a face of one body lies on a face of another who
 - Cases: case lab `disc_rim_overflow` keep_edges r 22 at R 42 (Brett's report 1777b642), R 43.909 (the horn boundary R = r + sqrt(r^2 - (r-h)^2)), R 44, and r 30 at R 50, each with and without the bite, at the closed forms (scx-lab `tests/ext.rs` `spindle_kept_rounds_have_their_closed_forms`); circle_bite `a_rim_rounded_past_the_wall_and_the_axis_runs_onto_the_bottom` now runs both laws (roll past at the pin's 26233.375233737712, kept at 26294.581145073924).
 - Supersedes PF5959's KeepEdges switch (review 1221zzPB, t2 ruling A): on the bitten disc the kept round holds on both sides of r 25.27864045 (a ring torus below, a spindle's apple band above; only the torus's form changes there), and r 30 keeps the rim at 114144.152095 where PF5959 rolled past; RollPast keeps 105557.409331. `EdgeRolledPast` stays where the outline takes no ball (none decided, or its arc reaches the axis). The spindle constructor is PF5959's `SpindleRound::new` and `is_round` reading, shared. Prove on the bitten spindle cases leaves one face pair undecided (PF6173, L).
 - sampled: none new. retries: none. slow-downs: a bitten spindle round costs about 7x the ring one in the lab's work units (Sample 211642 at R 42 vs 31219 at R 44); it refused before, the pin does not build it (it rolls past).
+
+## PF6218 / PF5932 / PF6099 as built (12-21, area-sphere-box-all-1): a convex round ending on a concave chain, rounded first
+
+- Cases: case-lab `sphere_box` with every box edge rounded in one blend (`edges both`, `edges all`): Brett's report
+  59771d78 (`edges_all_seam_corner`, the 6 mm square box turned 45 degrees so the sphere's seam runs through an
+  upright edge, radius 1), and `edges_both`, `edges_all`, `edges_both_small` (row PF5932), and their NURBS twins
+  (row PF6099). scx refused (`blend_corner_solve` at turn 0, `blend_end_faces` at 45); the pin builds each with its
+  concave N x N patch, too full (docs/12 `pin-sphere-box-mixed-corner-not-rolled`).
+- One cause: at each corner where an upright (convex) round meets the junction (concave) round, scx took the pin's
+  concave N x N corner (row PF1712), whose patch it cannot solve off planes, and whose answer is wrong there anyway.
+- Truth: every edge rounded at its radius is the box's edges rounded first and the junction then rolled round
+  them, the closing of the sphere and the opened box: 4302.054064896564 (6 mm, radius 1, any turn),
+  4675.087043517724 (10 mm, radius 3, `edges_all`), 4734.264041871 (`edges_both`), 4376.818077141
+  (`edges_both_small`). Derived by integrating the junction round's parametric band (docs/12); the pin's own
+  two-step build agrees to 1e-11 and scx's to 1e-6.
+- scx: `corner::saddle::rolled` takes such corners into the saddle passes' two passes (`insert::saddle_first`, the
+  pin's `mixed_saddle_passes` shape): every convex asked edge first, then the concave ones with the arc each convex
+  round leaves on the floor (`saddle_arc`, an arc split by a seam included). A corner qualifies, read from the
+  geometry so a face and its NURBS image answer alike: three asked ball rounds, one convex and two concave of one
+  radius (the convex radius may differ); the vertex's other edges only seams; the convex edge a line between two
+  sides each proved a plane over its whole face (`flat::proved_plane`: a plane, or a NURBS image within the
+  resolution of one); the floor (the pair's shared face) bending both ways at the vertex, each principal curvature
+  resolved (|k| r^2 / 2 past twice the tolerance, so a plane's NURBS image reading 1e-17 is flat) and the lesser
+  past 1e-3 of the greater (t2 1221zzQA); every Mixed corner of the plan one. With geometry promotion disabled
+  (`cx.promotes()` false, row PF6194; t2 1221zzQO) the convex edge must be a stored line and each side a stored
+  plane, checked before any edge or side is recognized: a NURBS image is not read as one, and the corner keeps the
+  one pass. Room: the convex round leaves each side along a line at R cot(phi/2)
+  off the convex edge's line, and each pair edge's far end must lie past every such line on it by ten tolerances
+  (a short link the round would swallow whole leaves the plan on the one pass), which is what keeps the second
+  pass's bridge (`InsertError::Full` on a miss stays scx's own defect).
+- Not taken: unequal pair radii (no one ball rolls; the blend refuses alike in either ask order); a floor flat one
+  way: a plane, where the pin's patch is the ball's sweep (row PF2308, `mixed_saddle::d_shape_corners_are_exact_tori`),
+  and a cylinder, where the two differ (the mirrored ring moved 1.77, pin test pt-8d024e2f5657e09f 1e-3, when rolled
+  there; judged under PF6243), both forms alike. On three planes the pin's saddle corners keep
+  `corner::saddle::saddle`. Not a pin port: the pin's patch is wrong here; route-tradeoffs line 12-21 PF6218.
+- Tests: `scx-blend/tests/sphere_box_every_edge.rs`: the 6 mm box every edge rounded 1 at turns 0 and 45, analytic
+  Prove and Sample within 1e-9 of the volume (2.1e-7 off), its NURBS twin (Sample) within 1e-8 (1.2e-5 off), all
+  under the physical ceiling 2e-5 x area; the 10 mm box radius 3 with and without its top edges within 1e-9; every
+  junction round point about the turned box's corners has its ball (centre at R + 1 from the sphere's and at 2 from
+  the upright round's axis or 1 off a side) to 1e-7, both forms; two junction radii refuse alike in either order; a
+  seam link inside the setback (turn 45 - 1e-3 rad) refuses alike under both proofs, the same structured error,
+  not `Full` and not a defect (BL16, the overflow chain of more than one edge; left to a row); unit test
+  `corner::saddle::tests::a_floor_bends_both_ways_alike_in_either_form`: a tilted plane, a cylinder and a sphere,
+  each exact and as its NURBS image, read alike.
+- Prove on the NURBS twin refuses at turn 45 (BL16, a rail's leaves not certified; row PF6275, open); Sample builds
+  the truth.
+- Promotion disabled (the lab's NURBS twins, `the_twin_with_promotion_disabled_keeps_the_one_pass`): the twins keep
+  the one pass, not the truth (row PF6099, open, owned): Brett's point builds 4302.153948 at turn 0 (0.0999 over)
+  and refuses at 45 (`Overflow`, the seam's chain unsettled; lab `blend_overflow`); lab `edges_both_nurbs`
+  4736.125 and `edges_all_nurbs` 4676.948 (1.86 over each, known), `edges_both_small_nurbs` 4376.918 (0.0999
+  over); each with a `twin scx PF6099 ... right=analytic` line. The analytic points and the default-mode twin
+  tests build the truth.
+- sampled: none new. retries: none. slow-downs: none (two passes where scx refused before).
