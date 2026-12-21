@@ -148,3 +148,64 @@ fn an_arc_starting_a_hair_before_the_top_touches_at_its_start() {
     assert!((hits[0].0 - FRAC_PI_2).abs() < 1e-9, "{hits:?}");
     assert_eq!(hits[0].3, Contact::Tangent, "{hits:?}");
 }
+
+/// A cylinder's rim touching a plane square to its radius: SolidCraft's rim of radius 30 at
+/// height 20, its seam at the odd angle its cylinders take (0.6131 rad) or at the touch itself,
+/// against the plane x = 30, which the rim touches at (30, 0, 20) exactly (the centre stands
+/// the radius from the plane). The plane meets the rim once, a touch, at that point; moved in
+/// by d = 2e-5 mm, twice the default zone, it crosses the rim twice, at x = 30 - d and
+/// y = +-sqrt(2 R d - d^2) (PF6342). The app's zone throughout ([`Resolution::DEFAULT`]).
+#[test]
+fn a_rim_touching_a_plane_meets_it_once_at_the_touch_wherever_its_seam_is() {
+    let r = 30.0;
+    let se = Extent2d::from_bounds(-1e3, -1e3, 1e3, 1e3).unwrap();
+    let hits = |seam: f64, d: f64| -> Vec<(Point3, Contact)> {
+        let x = Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0);
+        let rim = Frame::new(Point3::new(0.0, 0.0, 20.0), Vec3::Z, x).unwrap();
+        let rim: Curve = Circle::new(rim, Length::from_mm(r), Sense::Forward)
+            .unwrap()
+            .into();
+        let plane: Surface =
+            Plane::new(Frame::new(Point3::new(r - d, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap()).into();
+        intersect_curve(
+            &rim,
+            &Extent1d::new(0.0, TAU).unwrap(),
+            &plane,
+            &se,
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|h| match h {
+            CurveSurfaceHit::Point { point, contact, .. } => (point, contact),
+            other @ CurveSurfaceHit::Overlap { .. } => panic!("{other:?}"),
+        })
+        .collect()
+    };
+    for seam in [0.6131, 0.0] {
+        let touch = hits(seam, 0.0);
+        assert_eq!(touch.len(), 1, "seam {seam}: {touch:?}");
+        assert!(
+            (touch[0].0 - Point3::new(r, 0.0, 20.0)).length() < 1e-9,
+            "seam {seam}: {touch:?}"
+        );
+        assert_eq!(touch[0].1, Contact::Tangent, "seam {seam}: {touch:?}");
+
+        let d = 2e-5;
+        let y = (2.0 * r * d - d * d).sqrt();
+        let mut cross = hits(seam, d);
+        assert_eq!(cross.len(), 2, "seam {seam}: {cross:?}");
+        cross.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+        for ((p, contact), want) in cross.iter().zip([-y, y]) {
+            assert!(
+                (p.x - (r - d)).abs() < 1e-9
+                    && (p.y - want).abs() < 1e-9
+                    && (p.z - 20.0).abs() < 1e-9,
+                "seam {seam}: {cross:?}"
+            );
+            assert_eq!(*contact, Contact::Crossing, "seam {seam}: {cross:?}");
+        }
+    }
+}
