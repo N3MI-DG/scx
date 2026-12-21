@@ -5087,6 +5087,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin bbb1e5b47b): 4239.4624324833 (+1.149e-3), 13 faces, 29 edges, 18 vertices, `check(All)` valid; with all upstream fixes on (the case lab's pin runner) 4239.461956 (+6.7e-4), 13/29/18, valid. On the sweeps, every `corner` point it builds (8, rounds of 0.5) is off: -7.35e-4 (2 x 8, 8 x 2), -9.15e-4 (14 x 2), +8.61e-4 (8 x 8).
 - scx: 4239.461283779326, 10 faces, 22 edges, 13 vertices (the box's top and sides, the sphere, four tori mitred at the corners, the seam ending at the mitre), Full clean; within 1.1e-10 of the truth at every sweep point.
 - Row: none (scx right). Evidence: scx-blend `tests/sphere_box_seam_corner.rs` `a_sphere_seam_through_a_square_box_corner_meets_the_mitre`; coord picture `PF5718/corner-4x4.png`.
+- solidcore (pin 784a872481, the case lab's pin runner, Prove, 12-21 CI): the 4 x 4 box, round 0.5 now builds at the truth (volume within 5.3e-11 of scx's), 13 faces, 31 edges, 19 vertices, the shape the same as scx's split at the seam (`same_shape_split`): the volume is fixed upstream; the seam's extra faces stay (`pin-sphere-seam-adds-a-blend-face`). The case lab's `small_square_corner` expects the truth (row PF5975).
 - Seen: pin bbb1e5b47b.
 
 ### `coil-groove-rim-chamfer-tapered-setback`

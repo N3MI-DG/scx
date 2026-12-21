@@ -188,7 +188,7 @@ point union_only_nurbs
   expect match
 
 point small_square_corner
-  note A square 4 mm box turned so the seam runs through a corner, round 0.5 (the lab's gate point).
+  note A square 4 mm box turned so the seam runs through a corner, round 0.5 (the lab's gate point). Truth 4239.4612837793: the same box square to x (the seam does not change the solid), four tori mitred at the upright edges, by quadrature (scx-blend sphere_box_seam_corner.rs mitred_truth). The pin at 201c9b5c48 was 6.7e-4 over it (PF5975).
   mode sample
   param angle 315.0
   param blend round
@@ -203,7 +203,7 @@ point small_square_corner
   param top_fillet 0.5
   param w 4.0
   pin {"area":1306.8971395972137,"edges":29,"faces":13,"outcome":"valid","rank":4,"vertices":18,"volume":4239.461955509205}
-  expect match
+  expect truth 4239.4612837793 tol 0.000001 bug sphere-seam-at-box-corner-round-volume
 
 point small_square_corner_nurbs
   note NURBS twin of small_square_corner: A square 4 mm box turned so the seam runs through a corner, round 0.5 (the lab's gate point).

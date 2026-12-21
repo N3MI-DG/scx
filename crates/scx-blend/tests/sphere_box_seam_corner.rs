@@ -73,6 +73,19 @@ fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
+/// [`with_cx`] with geometry promotion disabled (row `PF6194`).
+fn with_cx_unpromoted<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true),
+        Scratch::new(),
+        Stop::new(),
+    );
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
 /// The sphere united with the `w` by `d` box, turned by `turn` radians about z.
 fn joined(w: f64, d: f64, turn: f64, proofs: Proofs) -> Brep {
     with_cx(proofs, |cx| {
@@ -198,6 +211,51 @@ fn a_sphere_seam_through_a_square_box_corner_meets_the_mitre() {
         // on a square box the mitre's plane is the seam's: no rail is split
         assert_eq!(counts, [10, 22, 13], "{proofs:?}");
         same_solid(vol(&out), 4_239.461_283_779_3);
+    }
+}
+
+/// The case lab's default point (6 x 4 box square to x, round 1) on its NURBS twin, rounded
+/// with geometry promotion disabled (row `PF6194`, as the lab runs its twins): no face is read
+/// as the plane or sphere it is, so the round takes the NURBS route (no torus in the result).
+/// The twin is the same point set, so the round is the analytic body's: Full-clean at the
+/// mitred truth in both modes, within what two builds may differ by ([`same_solid`]). Row
+/// `PF5974`: Sample on the twin was 1.43e-5 under the truth (3.4e-9 of it, about 1e-8 mm
+/// over the 1320 mm2 surface), Prove 1e-11; the face count (15 against 10) is row `PF6007`.
+#[test]
+fn the_default_round_on_the_nurbs_twin_is_the_analytic_round() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let analytic = joined(6.0, 4.0, 0.0, proofs);
+        let edges = junction(&analytic);
+        let body = scx_bodyq::nurbs_twin(&analytic, &[]).unwrap().body;
+        assert!(
+            body.faces()
+                .all(|f| matches!(f.surface(), Surface::Nurbs(_))),
+            "{proofs:?}: the twin has an analytic face"
+        );
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        }];
+        let out = with_cx_unpromoted(proofs, |cx| {
+            blend_with(&body, &asks, &BlendOptions::default(), cx)
+                .unwrap_or_else(|e| panic!("{proofs:?}: {e}"))
+                .done
+                .body
+        });
+        let found = with_cx_unpromoted(proofs, |cx| {
+            scx_check::check(&out, cx, Scope::Full).unwrap()
+        });
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{proofs:?}: {found:?}"
+        );
+        assert!(
+            out.faces()
+                .all(|f| !matches!(f.surface(), Surface::Torus(_))),
+            "{proofs:?}: a round was promoted to its torus"
+        );
+        same_solid(vol(&out), 4_268.327_969_297_9);
     }
 }
 
