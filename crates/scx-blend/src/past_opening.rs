@@ -753,18 +753,19 @@ fn plan(body: &Brep, edges: &[EdgeId], radius: f64, cx: &mut Cx<'_>) -> Step<Vec
     Ok((!plans.is_empty()).then_some(plans))
 }
 
-/// Whether a blend's refusal `e` is a rail passing over its end face
-/// ([`crate::GeomError::PassesOverEndFace`]: the rail never meets the end face's surface, so
-/// the round runs on past it): the judgement that chooses [`round_over_opening`] where its
-/// plan applies (row PF6211).
-pub(crate) fn passes_over(e: &InsertError) -> bool {
-    matches!(
-        e,
+/// The traced edge and end face of a blend's refusal `e` where it is a rail passing over
+/// its end face ([`crate::GeomError::PassesOverEndFace`]: the rail never meets the end
+/// face's surface, so the round runs on past it): the geometric witness that chooses
+/// [`round_over_opening`] where that face is the wall its plan names (row PF6211); `None`
+/// for any other refusal.
+pub(crate) fn passes_over(e: &InsertError) -> Option<(EdgeId, FaceId)> {
+    match e {
         InsertError::Geom {
-            cause: crate::GeomError::PassesOverEndFace { .. },
+            cause: crate::GeomError::PassesOverEndFace { edge, face, .. },
             ..
-        }
-    )
+        } => Some((*edge, *face)),
+        _ => None,
+    }
 }
 
 /// The plan at the chain's end vertex `v` on its edge `e` where the end face is the wall of
@@ -899,14 +900,21 @@ fn plan_over_at(
 }
 
 /// Where the rounds of `radius` along `edges` end on the wall of an opening cut through the
-/// part ([`plan_over_at`]), one plan per such wall; `None` where no end does, or the chain is
-/// not a run of sharp edges of one convexity.
+/// part ([`plan_over_at`]), one plan per such wall; `None` where no end does, the chain is
+/// not a run of sharp edges of one convexity, or the refusal's witness `failed` (its traced
+/// edge and end face) is not one of them: the traced edge not picked, or no end of the
+/// picked run holding it planned on that face. The witness binds the route to the end that
+/// refused, not to an opening elsewhere on the picks.
 fn plan_over(
     body: &Brep,
     edges: &[EdgeId],
     radius: f64,
+    failed: (EdgeId, FaceId),
     cx: &mut Cx<'_>,
 ) -> Step<Vec<PastOpening>> {
+    if !edges.contains(&failed.0) {
+        return Ok(None);
+    }
     let Some(ext) = body.bounding_box() else {
         return Ok(None);
     };
@@ -941,18 +949,42 @@ fn plan_over(
     }
     cx.scratch.note_charged(budget.used());
     let both = bend == Some(Bend::Convex);
+    let run = run_of(body, edges, failed.0);
     let mut plans: Vec<PastOpening> = Vec::new();
+    let mut witnessed = false;
     for (v, n, e) in seen_at {
         if n != 1 {
             continue;
         }
-        if let Some(p) = plan_over_at(body, e, v, radius, size * FIND, size, both, cx)
-            && !plans.iter().any(|q| q.wall == p.wall)
-        {
-            plans.push(p);
+        if let Some(p) = plan_over_at(body, e, v, radius, size * FIND, size, both, cx) {
+            witnessed |= p.wall == failed.1 && run.contains(&e);
+            if !plans.iter().any(|q| q.wall == p.wall) {
+                plans.push(p);
+            }
         }
     }
-    Ok((!plans.is_empty()).then_some(plans))
+    Ok(witnessed.then_some(plans))
+}
+
+/// The picked `edges` joined to `from` through shared vertices: the run (chain) holding it.
+fn run_of(body: &Brep, edges: &[EdgeId], from: EdgeId) -> Vec<EdgeId> {
+    let ends = |e: EdgeId| body.edge(e).map_or_else(Vec::new, |x| x.ends().to_vec());
+    let mut run = vec![from];
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for &e in edges {
+            if run.contains(&e) {
+                continue;
+            }
+            let ev = ends(e);
+            if run.iter().any(|&r| ends(r).iter().any(|v| ev.contains(v))) {
+                run.push(e);
+                grew = true;
+            }
+        }
+    }
+    run
 }
 
 /// `a` with `b` by `how`: `None` where the Boolean refuses.
@@ -1321,7 +1353,7 @@ pub(crate) fn round_past_opening(
     let Some(plans) = plan(body, &picked, radius, cx)? else {
         return Ok(None);
     };
-    let Some(columns) = columns(body, &plans, false, cx)? else {
+    let Columns::Made(columns) = columns(body, &plans, false, cx)? else {
         return Ok(None);
     };
     let made = Made {
@@ -1349,8 +1381,13 @@ pub(crate) enum Over {
 /// as a rail passing over its end face ([`passes_over`]) where that face is the wall of an
 /// opening cut through the part, a cylinder the part lies outside ([`plan_over`], row
 /// PF6211): the blend on the part before the opening was cut, the opening then cut through
-/// it, as the module says, the column the wall's whole cylinder through the part. The judgement chooses the route: where the plan
-/// applies the route's answer stands ([`Over::Planned`]).
+/// it, as the module says, the column the wall's whole cylinder through the part. The
+/// judgement chooses the route: where the plan applies the route's answer stands
+/// ([`Over::Planned`]). The plan is bound to the refusal's
+/// witness `failed` (its traced edge and end face, [`plan_over`]); a plan whose geometry does
+/// not fit ([`Columns::Inapplicable`]) leaves the refusal to the other routes, while a step
+/// that gives nothing once planned ([`Columns::Failed`]) or a blend refused on the filled part
+/// is the route's answer.
 ///
 /// # Errors
 ///
@@ -1359,6 +1396,7 @@ pub(crate) fn round_over_opening(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    failed: (EdgeId, FaceId),
     cx: &mut Cx<'_>,
 ) -> Result<Over, InsertError> {
     let mark = cx.scratch.owed_mark();
@@ -1369,11 +1407,16 @@ pub(crate) fn round_over_opening(
     if picked.is_empty() {
         return Ok(Over::NotPlanned);
     }
-    let Some(plans) = plan_over(body, &picked, reach, cx)? else {
+    let Some(plans) = plan_over(body, &picked, reach, failed, cx)? else {
         return Ok(Over::NotPlanned);
     };
-    let Some(columns) = columns(body, &plans, true, cx)? else {
-        return Ok(Over::NotPlanned);
+    // the plan's own geometry decides whether the route applies; once it does, a step that
+    // gives nothing is the route's answer (the refusal stands), not a way back to the
+    // remaining routes
+    let columns = match columns(body, &plans, true, cx)? {
+        Columns::Made(c) => c,
+        Columns::Inapplicable => return Ok(Over::NotPlanned),
+        Columns::Failed => return Ok(Over::Planned(None)),
     };
     let made = Made {
         size,
@@ -1401,22 +1444,45 @@ struct Column {
     tool: Brep,
 }
 
-/// The column, fills and cut of each plan; `None` where a step gives nothing, or where the end
-/// does not lie on the opening's wall (a step past it is not in the opening). With `apart`,
-/// also `None` where a fill meets the part's material: the faces carried on over the opening
-/// then do not bound what the opening took (a blind opening's floor, whose material lies
-/// under it), so the part before the cut is not theirs.
-fn columns(body: &Brep, plans: &[PastOpening], apart: bool, cx: &mut Cx<'_>) -> Step<Vec<Column>> {
+/// What [`columns`] gives.
+enum Columns {
+    /// The column, fills and cut of each plan.
+    Made(Vec<Column>),
+    /// The plans' geometry does not fit the route: an end not on its opening's wall (a step
+    /// past it not in the opening, both classes decided), or with `apart` a fill proven to
+    /// meet the part's material.
+    Inapplicable,
+    /// A step gave nothing: a prism, a support's cut, a Boolean or a class not decided.
+    Failed,
+}
+
+/// The column, fills and cut of each plan ([`Columns`]). With `apart`, a fill that meets the
+/// part's material makes the plans inapplicable: the faces carried on over the opening then
+/// do not bound what the opening took (a blind opening's floor, whose material lies under
+/// it), so the part before the cut is not theirs.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn columns(
+    body: &Brep,
+    plans: &[PastOpening],
+    apart: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Columns, InsertError> {
     let mut out = Vec::with_capacity(plans.len());
     for p in plans {
         let Some(col) = column(p, cx)? else {
-            return Ok(None);
+            return Ok(Columns::Failed);
         };
         // the end lies on the opening's wall: a step past it is in the opening
-        if class(body, p.beyond, cx)? != Some(OUTSIDE)
-            || !matches!(class(&col, p.beyond, cx)?, Some(PointClass::In(r)) if r != RegionId::OUTSIDE)
-        {
-            return Ok(None);
+        let (Some(in_body), Some(in_col)) =
+            (class(body, p.beyond, cx)?, class(&col, p.beyond, cx)?)
+        else {
+            return Ok(Columns::Failed);
+        };
+        if in_body != OUTSIDE || !matches!(in_col, PointClass::In(r) if r != RegionId::OUTSIDE) {
+            return Ok(Columns::Inapplicable);
         }
         let mut fills = Vec::with_capacity(2);
         let groups: Vec<Vec<Support>> = if p.both {
@@ -1429,23 +1495,23 @@ fn columns(body: &Brep, plans: &[PastOpening], apart: bool, cx: &mut Cx<'_>) -> 
             // within the round's face(s), below the part's top over the opening
             for s in group.into_iter().chain(p.lids.iter().copied()) {
                 let Some(under) = within(&fill, s, cx)? else {
-                    return Ok(None);
+                    return Ok(Columns::Failed);
                 };
                 fill = under;
             }
             if apart {
                 // perf: PF6211: one Boolean per fill, on this route only
                 let Some(meet) = op(&fill, body, BooleanOp::Intersect, cx)? else {
-                    return Ok(None);
+                    return Ok(Columns::Failed);
                 };
                 if meet.body.faces().len() > 0 {
-                    return Ok(None);
+                    return Ok(Columns::Inapplicable);
                 }
             }
             fills.push(fill);
         }
         let Some(tool) = op(&col, body, BooleanOp::Subtract, cx)? else {
-            return Ok(None);
+            return Ok(Columns::Failed);
         };
         out.push(Column {
             col,
@@ -1453,7 +1519,7 @@ fn columns(body: &Brep, plans: &[PastOpening], apart: bool, cx: &mut Cx<'_>) -> 
             tool: tool.body,
         });
     }
-    Ok(Some(out))
+    Ok(Columns::Made(out))
 }
 
 /// What [`built`] builds from.
@@ -1703,6 +1769,7 @@ mod tests {
     use scx_num::budget::Stop;
     use scx_num::cert::{Basis, Proofs, Recorded};
     use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
     use scx_num::frame::Sense;
     use scx_num::units::{Accuracy, Resolution};
     use scx_nurbs::{KnotVector, NurbsCurve};
@@ -1927,5 +1994,162 @@ mod tests {
         let (heal, notes) = healed(&b, b.resolution(), Proofs::Prove);
         assert!(heal.done.is_none());
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    /// Runs `f` under a fresh operation context (Sample).
+    fn in_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+
+    /// The case lab's bitten disc (row PF6211): radius 80, thickness 40, less a through
+    /// cylinder of radius 20 about the rim point at -30 degrees, and with `slot` a through slot
+    /// 16 wide from radius 60 out at 180 degrees (flat walls). Its top rim's edges, the bite's
+    /// wall and the top face.
+    fn bitten_disc(slot: bool) -> (Brep, Vec<EdgeId>, FaceId, FaceId) {
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let mm = Length::from_mm;
+        in_cx(|cx| {
+            let f = Frame::new(Point3::ORIGIN, z, x).unwrap();
+            let cyl = scx_make::cylinder(&f, mm(80.0), mm(80.0), cx).unwrap().body;
+            let bf = Frame::new(Point3::new(-160.0, -160.0, -1.0), z, x).unwrap();
+            let slab = scx_make::block(&bf, [mm(320.0), mm(320.0), mm(41.0)], cx)
+                .unwrap()
+                .body;
+            let disc = boolean(&cyl, &slab, BooleanOp::Intersect, cx).unwrap().body;
+            let a = (-30.0_f64).to_radians();
+            let c = Point3::new(80.0 * fmath::cos(a), 80.0 * fmath::sin(a), -1.0);
+            let bite = scx_make::cylinder(&Frame::new(c, z, x).unwrap(), mm(20.0), mm(42.0), cx)
+                .unwrap()
+                .body;
+            let mut body = boolean(&disc, &bite, BooleanOp::Subtract, cx).unwrap().body;
+            if slot {
+                let sf = Frame::new(Point3::new(-90.0, -8.0, -1.0), z, x).unwrap();
+                let tool = scx_make::block(&sf, [mm(30.0), mm(16.0), mm(42.0)], cx)
+                    .unwrap()
+                    .body;
+                body = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
+            }
+            let wall = body
+                .faces()
+                .map(scx_brep::Face::id)
+                .find(|&f| {
+                    matches!(Quadric::of(&body, f), Some(Quadric::Cone { radius, .. }) if (radius - 20.0).abs() < 1e-6)
+                })
+                .unwrap();
+            let rims: Vec<EdgeId> = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&e| {
+                    let m = edge_middle(&body, e).unwrap();
+                    (m.z - 40.0).abs() < 1e-6 && (fmath::hypot(m.x, m.y) - 80.0).abs() < 1e-6
+                })
+                .collect();
+            let top = faces_of(&body, rims[0])
+                .into_iter()
+                .find(|&f| {
+                    f != wall && matches!(Quadric::of(&body, f), Some(Quadric::Plane { .. }))
+                })
+                .unwrap();
+            (body, rims, wall, top)
+        })
+    }
+
+    /// The route is bound to the refusal's witness (row PF6211, t2's review): the traced
+    /// edge picked and its end planned on the named face. A witness naming another face, or
+    /// an edge not picked, plans nothing.
+    #[test]
+    fn the_over_route_is_bound_to_the_refusals_edge_and_face() {
+        let (body, rims, wall, top) = bitten_disc(false);
+        let rim = rims[0];
+        in_cx(|cx| {
+            let planned = plan_over(&body, &[rim], 26.0, (rim, wall), cx).unwrap();
+            assert_eq!(planned.map(|p| p.len()), Some(1));
+            assert!(
+                plan_over(&body, &[rim], 26.0, (rim, top), cx)
+                    .unwrap()
+                    .is_none()
+            );
+            let other = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .find(|&e| e != rim)
+                .unwrap();
+            assert!(
+                plan_over(&body, &[rim], 26.0, (other, wall), cx)
+                    .unwrap()
+                    .is_none()
+            );
+        });
+    }
+
+    /// A refusal at a slot's flat wall with the eligible bite at the picks' other ends (row
+    /// PF6211, t2's review): the slot's witness plans nothing, though the bite would plan, in
+    /// both pick orders; the bite's witness plans the bite alone.
+    #[test]
+    fn a_slots_refusal_is_not_taken_for_the_bites_plan() {
+        let (body, rims, wall, top) = bitten_disc(true);
+        let [r0, r1] = rims[..] else {
+            panic!("{rims:?}");
+        };
+        let ends: Vec<VertexId> = body.edge(r0).unwrap().ends().to_vec();
+        let side = faces_of(&body, r0).into_iter().find(|&f| f != top).unwrap();
+        let slot_wall = ends
+            .iter()
+            .flat_map(|&v| faces_at(&body, v))
+            .find(|&f| f != wall && f != top && f != side)
+            .unwrap();
+        assert!(matches!(
+            Quadric::of(&body, slot_wall),
+            Some(Quadric::Plane { .. })
+        ));
+        in_cx(|cx| {
+            for picks in [[r0, r1], [r1, r0]] {
+                for traced in picks {
+                    assert!(
+                        plan_over(&body, &picks, 26.0, (traced, slot_wall), cx)
+                            .unwrap()
+                            .is_none()
+                    );
+                    let bite = plan_over(&body, &picks, 26.0, (traced, wall), cx)
+                        .unwrap()
+                        .unwrap();
+                    assert!(bite.iter().all(|p| p.wall == wall), "{picks:?}");
+                }
+            }
+        });
+    }
+
+    /// Once planned, a step that gives nothing is the route's failure, not its inapplicability
+    /// (row PF6211, t2's review): a column of no height (the prism refused: the failed-tool
+    /// control) fails; an end whose step past it is not in the opening does not apply; the
+    /// plan as made gives its column, fills and cut.
+    #[test]
+    fn a_failed_step_is_not_an_inapplicable_plan() {
+        let (body, rims, wall, _) = bitten_disc(false);
+        let rim = rims[0];
+        in_cx(|cx| {
+            let plans = plan_over(&body, &[rim], 26.0, (rim, wall), cx)
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(columns(&body, &plans, true, cx).unwrap(), Columns::Made(c) if c.len() == 1)
+            );
+            let mut flat = plans.clone();
+            flat[0].levels = [flat[0].levels[0]; 2];
+            assert!(matches!(
+                columns(&body, &flat, true, cx).unwrap(),
+                Columns::Failed
+            ));
+            let mut away = plans;
+            away[0].beyond = Point3::new(0.0, 0.0, 20.0);
+            assert!(matches!(
+                columns(&body, &away, true, cx).unwrap(),
+                Columns::Inapplicable
+            ));
+        });
     }
 }

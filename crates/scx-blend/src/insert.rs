@@ -3604,13 +3604,14 @@ fn blend_uncut(
             // a rail passing over its end face where that face is the wall of an opening cut
             // through the part (row PF6211; the pin refuses it TooLarge, docs/12
             // round-over-opening-refused): the blend on the part before the opening was cut,
-            // the opening then cut through it, chosen by the judgement where its plan applies;
-            // where that route builds nothing the judgement's refusal is the answer
+            // the opening then cut through it, chosen by the refusal's witness where its traced
+            // edge's end face is that opening's wall; once chosen, where the route builds
+            // nothing the refusal is the answer
             // perf: PF6211: on such a refusal only, a read of the chain's ends' faces; where an
             // end is planned, the fill's Booleans, the round on the filled part and the cut
-            if crate::past_opening::passes_over(&refused)
+            if let Some(failed) = crate::past_opening::passes_over(&refused)
                 && let crate::past_opening::Over::Planned(made) =
-                    crate::past_opening::round_over_opening(body, asks, opts, cx)?
+                    crate::past_opening::round_over_opening(body, asks, opts, failed, cx)?
             {
                 return made.map(|m| *m).ok_or(refused);
             }
