@@ -17,6 +17,8 @@ use scx_num::{
 use scx_offset::direct;
 use scx_surface::{Surface, blend::Section};
 
+mod post;
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
@@ -2500,55 +2502,7 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
     let d = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&d);
-    let b = scx_make::block(
-        &frame(-11.5, -11.375, -9.25),
-        [mm(23.), mm(22.75), mm(18.5)],
-        cx,
-    )
-    .unwrap()
-    .body;
-    let post = scx_make::cylinder(&frame(-11., 3., -1.5), mm(7.), mm(13.), cx)
-        .unwrap()
-        .body;
-    let stock = scx_boolean::boolean(&b, &post, scx_boolean::BooleanOp::Union, cx)
-        .unwrap()
-        .body;
-    let edge = stock
-        .edges()
-        .find(|e| {
-            [e.start(), e.end()].iter().all(|v| {
-                let p = v.point();
-                (p.x + 11.5).abs() < 1e-8 && p.y > 9.9 && p.y < 10.
-            })
-        })
-        .unwrap();
-    let cut = scx_blend::blend(
-        &stock,
-        &[BlendAsk {
-            edges: vec![edge.id()],
-            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
-            section: Section::Chord,
-        }],
-        cx,
-    )
-    .unwrap()
-    .done
-    .body
-    .compact()
-    .0;
-    let bevel = |b: &Brep| {
-        b.faces()
-            .find(|f| {
-                let Surface::Plane(p) = f.surface() else {
-                    return false;
-                };
-                let n = p.frame().z().as_vec();
-                n.x.abs() > 0.1 && n.y.abs() > 0.1
-            })
-            .unwrap()
-            .id()
-    };
-    let id = bevel(&cut);
+    let (cut, id) = post::bevelled(cx);
 
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.51).unwrap();
     let mirror = Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap();

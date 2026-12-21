@@ -116,8 +116,19 @@ pub(crate) fn stage<T, K>(
     op: impl FnOnce(&mut Cx<'_>) -> Result<T, OffsetError>,
     report: impl FnOnce(&T) -> Option<&scx_brep::op::Report<K>>,
 ) -> Result<T, OffsetError> {
+    use scx_local::{LocalDefect, LocalError};
+
     let before = budget.used();
-    let out = cx.metered(budget, op)?;
+    // A projection inside a local edit can hit the reduced allowance
+    // before the edit returns a report. Keep the stop distinct from a
+    // geometric defect, just as when charging the report below.
+    let out = cx.metered(budget, op).map_err(|e| match e {
+        OffsetError::Local(LocalError::Defect(
+            LocalDefect::Surface(scx_surface::SurfaceError::Exhausted(_))
+            | LocalDefect::Curve(scx_curve::CurveError::Exhausted(_)),
+        )) => OffsetError::Exhausted,
+        other => other,
+    })?;
     // Borrow the full report. The caller retains the step for Done::then,
     // including its warnings, skipped items and accuracy raises.
     let work = report(&out).map_or(0, |r| r.work);
@@ -614,4 +625,47 @@ fn rigid(m: Motion) -> Option<Affine> {
         } => Some(Affine::translation(shift) * Affine::rotation(point, axis.as_vec(), angle).ok()?),
         Motion::Offset(_) => None,
     }
+}
+
+#[cfg(test)]
+#[path = "../tests/direct/post.rs"]
+mod post;
+
+/// Inspect the report before evaluate replaces it with the scratch delta.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_declined_strip_is_charged_before_the_local_edit() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::units::Length;
+
+    let doc = Document::default();
+    let (cut, id) = post::bevelled(&mut PlainCx::new().cx(&doc));
+    let small = Motion::Offset(Length::from_mm(0.2571546823684345 / 2.));
+    let request = Request::Motion(small);
+    let mut scan = PlainCx::new();
+    assert!(
+        step_bevel::travel(&cut, id, request, None, &mut scan.cx(&doc))
+            .unwrap()
+            .is_none()
+    );
+    let prior = scan.charged();
+    assert!(prior > 0);
+    let mut edit = PlainCx::new();
+    let start = edit.charged();
+    let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
+    let total = edit.charged() - start;
+    let report = &made.report;
+    assert_eq!(report.work, total);
+    assert!(total > prior);
+    // Projections can need headroom beyond the reported work. Verify
+    // the local edit fits, even one unit below the combined spend.
+    let only = total - 1;
+    let mut alone = PlainCx::with_budget(only);
+    let local = scx_local::move_faces(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
+    assert_eq!(report, &local.report.plus_work(prior));
+    let mut tight = PlainCx::with_budget(only);
+    assert!(matches!(
+        bare(&cut, &[id], request, &mut tight.cx(&doc)),
+        Err(OffsetError::Exhausted)
+    ));
 }
