@@ -5254,3 +5254,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 9915.139950 (104.484885 taken off, 4.154472 more than the cubes apart over the 10 crossings: a mean of 0.415447 each, not a per-crossing value), 220 faces (40 plane, 44 cylinder, 16 sphere, 120 NURBS), Full clean under Sample (owed BandSectionSolve, PointClass, RoomCross); Prove's check leaves 112 undecided (PF6112); the NURBS twin refuses `blend_via_setback` (PF6111).
 - Row: none for the pin's refusal. Evidence: crates/scx-lab/cases/two_rotated_boxes.points `round_convex`.
 - Seen: pin 040be9a512.
+
+### `round-past-rod-end-refused`
+
+**solidcore refuses the round where a leaning boss meets a rod near the rod's end, when the joint stays short of the rod's end disc but the round's rail on the rod runs over the disc's rim (`TooLarge`); the round run on and cut by the disc's plane is the answer.**
+- Input (case-lab `two_cylinders`, points `round_past_rod_end*`; scx-blend `tests/lean_boss_round_past_rod_end.rs`): rod `a` radius 1, length 6 along `x`, centred on the origin (end disc on `x = 3`), united with boss `b` radius 0.49 from the origin leaning from `x` towards `z`; the joint rounded 0.1. The band where the joint stays short of `x = 3` and the rod's rail runs past it: rb 0.49 lean 27.35-30.78, rb 0.25 22.97-26.42, rb 0.75 32.16-35.56.
+- Truth (derived apart from both kernels): the union is `6 pi` plus `b` outside `a` (Gauss over `b`'s disc); the round adds the air it fills on `x <= 3`, by the divergence theorem with the field `(x - 3, 0, 0)` over `b`'s strip under the round and the ball's sweep, the spine in closed form from the two offset cylinders (the same sum gives the pin's built lean 90 round to 6e-11 and its lean 31 round to 7e-11). rb 0.49: lean 29 20.420138542976, lean 30.5 20.420525683889, lean 30.7 20.420119700954.
+- solidcore (pin 040be9a512, case lab, nurbs off and on): `TooLarge` at lean 29, 30.5 and 30.7.
+- scx (PF6104): where only the rod's rail runs past the plane (rb 0.49 lean 30.31-30.78) it builds the truth to 4e-12, Full clean, one face more than the union, Prove and Sample (`crease_ring`: the crease on the disc's plane outside the rim, across the round's seam). Where both rails run past (lean 29, the report) it still refuses (PF6104, the crease from the rod's rail to the boss's).
+- Row: PF6104 (scx). Seen: pin 040be9a512.
