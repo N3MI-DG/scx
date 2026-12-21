@@ -136,6 +136,121 @@ fn box_sphere_cap_rounded_arcs_have_the_closed_form_area_and_volume() {
     assert!((a - area).abs() <= 1e-6, "{a} {area}");
 }
 
+/// Adaptive Simpson over `[a, b]` to `tol`, on 64 panels: the integrands below have kinks where one bound
+/// takes over from another, which a fixed rule converges on only as `h^2`.
+fn adaptive(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64) -> f64 {
+    fn step(
+        f: &dyn Fn(f64) -> f64,
+        ab: (f64, f64),
+        fs: (f64, f64, f64),
+        tol: f64,
+        depth: u32,
+    ) -> f64 {
+        let ((a, b), (fa, fm, fb)) = (ab, fs);
+        let m = (a + b) / 2.0;
+        let (l, r) = (f((a + m) / 2.0), f((m + b) / 2.0));
+        let whole = (b - a) / 6.0 * (fa + 4.0 * fm + fb);
+        let halves = (b - a) / 12.0 * (fa + 4.0 * l + 2.0 * fm + 4.0 * r + fb);
+        if depth == 0 || (halves - whole).abs() <= 15.0 * tol {
+            return halves + (halves - whole) / 15.0;
+        }
+        step(f, (a, m), (fa, l, fm), tol / 2.0, depth - 1)
+            + step(f, (m, b), (fm, r, fb), tol / 2.0, depth - 1)
+    }
+    // 64 panels first, so a part of the range the integrand is nonzero on is not missed by
+    // the first five samples
+    let n = 64;
+    (0..n)
+        .map(|i| {
+            let (p, q) = (
+                a + (b - a) * f64::from(i) / f64::from(n),
+                a + (b - a) * f64::from(i + 1) / f64::from(n),
+            );
+            step(
+                f,
+                (p, q),
+                (f(p), f((p + q) / 2.0), f(q)),
+                tol / f64::from(n),
+                40,
+            )
+        })
+        .sum()
+}
+
+/// `box_sphere_cap`'s 24 arcs chamfered `d` with each foot at `turn(d)` radians round the
+/// sphere's great circle from the edge (the plane's foot `d` from it): what the body keeps.
+///
+/// The arc on `z = a` is a circle of radius `rho = sqrt(R^2 - a^2)` about the z axis, so the
+/// plane square to it is a meridian plane, where the sphere is a great circle: every station
+/// has the same section, and the chamfer is the cone about the axis through the plane's foot
+/// `(rho - d, a)` and the sphere's `(R sin t1, R cos t1)`, `t1 = acos(a/R) + turn(d)`. The
+/// face's wedge `W_z` (between the plane, the sphere and the cone) is cut by the body: over
+/// the square `|x|, |y| <= a` it spans `z` from the cone to the plane or the sphere, so
+/// `V = integral of r l(r) Phi(r) dr`, `Phi(r) = 2 pi - 8 acos(a/r)` the circle's angle in the
+/// square. Two arcs meeting at a sharp cube edge, e.g. at `(a, rho', a)`, take the same
+/// material near it: the two wedges' common part `O` is the integral over `(x, y)` of the `z`
+/// in `W_z` with `x` above the other cone (`sqrt(y^2 + z^2)` past the radius where that cone is
+/// at height `x`). No point lies in three wedges: each keeps within `a - z2` (0.77) of its face, and a point with
+/// all three coordinates past `z2` is outside the ball.
+/// The body keeps the cube and ball in common less `6 V - 24 O`.
+fn box_sphere_cap_chamfered(d: f64, turn: impl Fn(f64) -> f64) -> f64 {
+    let (a, big_r) = (10.0_f64, 15.0_f64);
+    let pi = core::f64::consts::PI;
+    let rho = (big_r * big_r - a * a).sqrt();
+    let t1 = fmath::acos(a / big_r) + turn(d);
+    let (r1, r2, z2) = (rho - d, big_r * fmath::sin(t1), big_r * fmath::cos(t1));
+    let slope = (a - z2) / (r2 - r1);
+    let cone = move |r: f64| a - (r - r1) * slope;
+    let top = move |rr: f64| a.min((big_r * big_r - rr).max(0.0).sqrt());
+    let ring = |r: f64| r * (top(r * r) - cone(r)).max(0.0) * (2.0 * pi - 8.0 * fmath::acos(a / r));
+    let wedge = simpson(ring, r1, rho, 20_000) + simpson(ring, rho, r2, 20_000);
+    let column = |x: f64, y: f64| {
+        let rz2 = x * x + y * y;
+        let mut low = cone(rz2.sqrt());
+        let past = r1 + (a - x) / slope;
+        if past > y {
+            low = low.max((past * past - y * y).sqrt());
+        }
+        (top(rz2) - low).max(0.0)
+    };
+    let common = adaptive(
+        &|y| adaptive(&|x| column(x, y), z2, a, 1e-13),
+        0.0,
+        a,
+        1e-11,
+    );
+    // the cube and the ball in common (box_sphere_cap_unblended_is_the_ball_less_six_caps)
+    let h = big_r - a;
+    let lens = |x: f64| {
+        let c2 = big_r * big_r - x * x;
+        let c = c2.sqrt();
+        c2 * pi / 2.0 - (a * (c2 - a * a).max(0.0).sqrt() + c2 * fmath::asin((a / c).min(1.0)))
+    };
+    let body = 4.0 / 3.0 * pi * big_r * big_r * big_r - 6.0 * pi * h * h * (3.0 * big_r - h) / 3.0
+        + 12.0 * simpson(lens, a, rho, 200_000);
+    body - (6.0 * wedge - 24.0 * common)
+}
+
+/// G, the 24 arcs chamfered 1 (row PF5987): each foot 1 along its face's section square to the
+/// arc (Brett's ruling D59), so 1/15 rad round the sphere: 7838.941131178 by adaptive
+/// Gauss-Kronrod to 1e-10 (`bsc2.py`, PF5987; these Simpson figures within 3e-8 of it). scx
+/// builds it to 1e-9. The pin's 7838.932004104 is the chord law, each sphere foot the straight
+/// 1 from the edge (`2 asin(1/30)` round), to 1e-9 by the same integrals: docs/12
+/// `chamfer-section-chord-setback`, which differs on purpose.
+#[test]
+fn box_sphere_cap_chamfered_arcs_have_the_d59_volume() {
+    let along = box_sphere_cap_chamfered(1.0, |d| d / 15.0);
+    let chord = box_sphere_cap_chamfered(1.0, |d| 2.0 * fmath::asin(d / 30.0));
+    assert!((along - 7_838.941_131_178).abs() <= 1e-7, "{along}");
+    assert!(
+        (chord - 7_838.932_004_104).abs() <= 1e-7,
+        "the pin's chord law: {chord}"
+    );
+    let (v, faces) = built(BOX_SPHERE_CAP, &[("blend", text("chamfer"))]);
+    assert!((v - along).abs() <= 1e-6, "{v} {along}");
+    assert_eq!(faces, 38);
+}
+
 const HOLE_RIM_OVER_ROUND: &str = include_str!("../cases/hole_rim_over_round.rhai");
 
 /// H, `hole_rim_over_round` with no second blend: the block 50 x 50 x 10 less the round of its
