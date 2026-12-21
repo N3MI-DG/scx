@@ -219,8 +219,7 @@ point small_square_corner_nurbs
   expect match
 
 point seam_in_turn_round
-  note A 2 mm square box barely out, round 1.5: the seam's joint split lies in a Turn corner's round and scx refuses blend_via_setback; the pin refuses too (TooLarge), the truth builds. Since PF6154 the seam is turned to the foot's corner first (no joint split): scx refuses blend_corner_solve, as it does with the seam away (poles horizontal), so the refusal no longer depends on the seam.
-  row PF5763
+  note A 2 mm square box barely out, round 1.5: the round would rise past the box's top. The pin refuses (TooLarge). scx builds it by the crease trim, every fill capped by the top continued (PF6346, PF5763): truth 4193.7294817081, the mitred tori capped by the top, by quadrature to 1e-10.
   mode sample
   param angle 0.0
   param blend round
@@ -235,8 +234,7 @@ point seam_in_turn_round
   param top_fillet 0.5
   param w 2.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  expect truth 4193.7294817081 tol 0.000001 bug sphere-box-capped-foot-round-refused
 
 point seam_in_turn_round_nurbs
   note NURBS twin of seam_in_turn_round: A 2 mm square box barely out, round 1.5: the seam's joint split lies in a Turn corner's round and scx refuses blend_via_setback; the pin refuses too (TooLarge), the truth builds.

@@ -142548,3 +142548,30 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+
+## PF6346 / PF5763 as built (12-21, area-corner-overflow-2): foot rounds capped by a low box's top
+
+- Case: a sphere and a box standing 0.5 above its top, the junction rounded past about 0.62 (2 mm wide box): the
+  long sides' rails rise past the box's top edge where the sphere is highest and come back down before the
+  corners. The trace runs on the side's surface end to end, so the plan had no overflow; the insert's routed path
+  refused the corner (`CornerSolve` `Apart`, gap 2.3 to 3.3).
+- Pin route: `rails_fit::concave_blend_walls_past` (p5/rails_fit.rs) takes the walled leave as a fill, the wall
+  the top continued; the corners are built on the continued faces and `trim_at_creases` cuts by the top's plane.
+  scx counterpart: the crease trim's concave turned fill (`fill_walls`, row PF2225) now reads arcs
+  (`Continued::arc_behind`, closed form over the arc; the edges at an arc's ends are the turn's), entered up front
+  by `crease::walled_fill` (no overflow in the plan, every chain concave, some rail past a wall; its refusal is the
+  answer). The corner of two tori of different axes is the existing `crossed` turn (PF5936: `(W1 n F2+) u (W2 n
+  F1+) u (W1 n W2)`), its common part now kept behind both rounds' walls (`behind_walls`). `end_cut` no longer
+  counts a face's seam ending at the vertex as a corner edge (the sphere's seam through a box corner).
+- Truth: the mitred tori (`mitred_truth`) with every fill capped by the top's plane, quadrature split at the kinks
+  to 1e-10. scx matches within 1e-9 in Prove and Sample, Full clean: 2 x 8 at 0.7, 0.8, 1, 1.2, 1.5 (the pin builds
+  0.7 to 1 at the same volumes, refuses 1.2 and 1.5 `TooLarge`), 2 x 2 at 0.7, 1, 1.5 (the pin refuses; docs/12
+  `sphere-box-capped-foot-round-refused`). 2 x 8 at 0.6 keeps the insert's 10/27/18 body; rise 4 at 1 and 1.5
+  unchanged (10/27/18).
+- Tests: scx-blend `sphere_box_seam_corner.rs` `a_foot_round_over_a_low_box_s_top_is_capped_by_the_top`,
+  `a_foot_round_under_a_low_box_s_top_keeps_the_insert_s_body`; case-lab `sphere_box` point `seam_in_turn_round`
+  now a truth point.
+- sampled: none new (the crossed corner's Booleans as before). retries: none (the route is chosen before anything
+  is built). slow-downs: `walled_fill` reads every link's section once on concave plans with no overflow (a closed
+  form per rim edge); not measured.

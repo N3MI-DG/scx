@@ -154,6 +154,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`step-units-guessed`](#step-units-guessed): a STEP file with missing, conflicting or odd units is read at the wrong size without a word.
 - [`step-offset-past-curvature`](#step-offset-past-curvature): a STEP offset surface that passes its basis's centre of curvature, and so folds, is read as a surface.
+- [`sphere-box-capped-foot-round-refused`](#sphere-box-capped-foot-round-refused): a box just above a sphere, its foot round wide enough to be capped by the box's top over most of a side, is refused (`TooLarge`); a little narrower it builds.
 - [`sphere-seam-loop-read-as-slit`](#sphere-seam-loop-read-as-slit): a ball less a cap, its sphere face's seam written pole to pole as a loop of its own beside the cap's hole, is read as the cap.
 - [`part21-grammar-accepted-or-garbled`](#part21-grammar-accepted-or-garbled): the STEP text reader accepts text the grammar forbids, and garbles some it allows.
 - [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
@@ -5189,6 +5190,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx right). Evidence: scx-blend `tests/sphere_box_seam_corner.rs` `a_sphere_seam_through_a_square_box_corner_meets_the_mitre`; coord picture `PF5718/corner-4x4.png`.
 - solidcore (pin 784a872481, the case lab's pin runner, Prove, 12-21 CI): the 4 x 4 box, round 0.5 now builds at the truth (volume within 5.3e-11 of scx's), 13 faces, 31 edges, 19 vertices, the shape the same as scx's split at the seam (`same_shape_split`): the volume is fixed upstream; the seam's extra faces stay (`pin-sphere-seam-adds-a-blend-face`). The case lab's `small_square_corner` expects the truth (row PF5975).
 - Seen: pin bbb1e5b47b.
+
+### `sphere-box-capped-foot-round-refused`
+
+**solidcore refuses (`TooLarge`) the foot round of a box standing just above a sphere where the round is wide enough that its fill, capped by the box's top continued, rises to the top over most of the box's side; the same round a little narrower it builds, capped the same way.**
+- Input: row `PF5763` (case-lab `sphere_box`, point `seam_in_turn_round`): a sphere of radius 10 about the origin united with a `w` by `d` box square to x from 1 below the junction's lowest point to 0.5 above the sphere's top, its junction rounded `r`. E.g. 2 x 2 with 0.7, 1 or 1.5; 2 x 8 with 1.2 or 1.5.
+- Truth: the rounds as tori mitred at the box's upright edges (`sphere_box_seam_corner.rs` `mitred_truth`) with every fill capped by the top's plane continued, by quadrature split at every kink to 1e-10: 2 x 2: 4191.6046702365 (0.7), 4192.2828559735 (1), 4193.7294817081 (1.5); 2 x 8: 4205.3252202179 (1.2), 4207.1803085637 (1.5). The same construction gives the pin's own volumes where it builds (2 x 8 at 0.7, 0.8, 1: 4202.8560186930, 4203.2704930850, 4204.2268319327, row `PF6346`).
+- solidcore (pin 784a872481, the case lab's pin runner, Sample): `TooLarge` at each of these points.
+- scx: builds each at the truth (within 1e-9), Full clean, in Prove and Sample: the crease trim's walled fill (row `PF6346`).
+- Row: none (scx right). Evidence: scx-blend `tests/sphere_box_seam_corner.rs` `a_foot_round_over_a_low_box_s_top_is_capped_by_the_top`.
+- Seen: pin 784a872481.
 
 ### `coil-groove-rim-chamfer-tapered-setback`
 
