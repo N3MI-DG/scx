@@ -1554,7 +1554,7 @@ fn prepare(
     }
     // two circular rounds of unequal radii at a turn ([`crossed`]): their common part past
     // the corner, once for the two
-    let mut pieces: Vec<(usize, usize, Brep)> = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
     for (i, r) in rounds.iter().enumerate() {
         for (k, c) in ends_cuts.get(i).into_iter().flatten().enumerate() {
             let Some(rb) = c.and_then(|c| c.crossing) else {
@@ -1611,6 +1611,12 @@ fn prepare(
     })
 }
 
+/// A part of a [`Tool`] and the round each of its faces belongs to ([`Tool::faces`]).
+type Part = (Brep, BTreeMap<FaceId, (usize, bool)>);
+
+/// A corner piece and the two rounds (indices) whose turn it fills ([`corner_piece`]).
+type Piece = (usize, usize, Brep);
+
 /// What the crease trim takes from the body in one Boolean (row `PF6256`): one round's region,
 /// or the regions of the rounds the corner pieces of their turns join ([`corner_piece`]) with
 /// those pieces, united first. A piece lies across both its rounds' regions, so it is neither
@@ -1666,7 +1672,7 @@ impl Tool {
 fn tools_of(
     rounds: &[Round],
     regions: Vec<(Brep, FaceId)>,
-    pieces: Vec<(usize, usize, Brep)>,
+    pieces: Vec<Piece>,
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Tool>, InsertError> {
@@ -1689,18 +1695,16 @@ fn tools_of(
     let edge = |k: usize| rounds.get(k).map(|r| r.edge);
     let mut tools: Vec<Tool> = Vec::new();
     let mut regions: Vec<Option<(Brep, FaceId)>> = regions.into_iter().map(Some).collect();
-    let mut pieces: Vec<Option<(usize, usize, Brep)>> = pieces.into_iter().map(Some).collect();
+    let mut pieces: Vec<Option<Piece>> = pieces.into_iter().map(Some).collect();
     for k in 0..regions.len() {
         if root(&set, k) != k {
             continue;
         }
-        let mut members: Vec<usize> = (0..regions.len())
-            .filter(|m| root(&set, *m) == k)
-            .collect();
+        let mut members: Vec<usize> = (0..regions.len()).filter(|m| root(&set, *m) == k).collect();
         // the body's order of the edges, not the plan's
         let mut by_edge = members.clone();
         by_edge.sort_by_key(|m| edge(*m));
-        let mut mine: Vec<Option<(usize, usize, Brep)>> = pieces
+        let mut mine: Vec<Option<Piece>> = pieces
             .iter_mut()
             .filter(|p| p.as_ref().is_some_and(|(i, _, _)| root(&set, *i) == k))
             .map(Option::take)
@@ -1713,7 +1717,7 @@ fn tools_of(
         });
         // a piece's face on either round's surface is that round's; its other faces belong
         // to the round of the lower edge
-        let piece = |(i, j, p): (usize, usize, Brep)| {
+        let piece = |(i, j, p): Piece| {
             let (low, high) = if edge(i) <= edge(j) { (i, j) } else { (j, i) };
             let on = |m: usize, s: &Surface| rounds.get(m).is_some_and(|r| on_round(r, s, tol));
             let faces = p
@@ -1735,7 +1739,7 @@ fn tools_of(
         // each region in the body's order of the edges, after the pieces that join it to the
         // regions before it: a region meets the rest through its pieces, so each union is of
         // a piece and the region it lies against
-        let mut parts: Vec<(Brep, BTreeMap<FaceId, (usize, bool)>)> = Vec::new();
+        let mut parts: Vec<Part> = Vec::new();
         let mut taken: Vec<usize> = Vec::new();
         for &m in &by_edge {
             for slot in &mut mine {
@@ -1772,11 +1776,11 @@ fn tools_of(
 /// The union of two parts of a [`Tool`], each face of it given the round of the face it came
 /// from (a round face where any of them is one; the lower index between two rounds).
 fn united(
-    (a, of_a): (Brep, BTreeMap<FaceId, (usize, bool)>),
-    (b, of_b): (Brep, BTreeMap<FaceId, (usize, bool)>),
+    (a, of_a): Part,
+    (b, of_b): Part,
     chain: usize,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, BTreeMap<FaceId, (usize, bool)>), InsertError> {
+) -> Result<Part, InsertError> {
     let done = boolean(&a, &b, BooleanOp::Union, cx).map_err(|e| InsertError::Crease {
         chain,
         cause: CreaseError::Boolean(e),
@@ -1794,7 +1798,7 @@ fn united(
         }
     }
     for (f, origins) in &done.changes.faces.created {
-        for o in origins.iter() {
+        for o in origins {
             if let Origin::Operand(op, Entity::Face(g)) = *o
                 && op.raw() == 1
                 && let Some(owner) = of_b.get(&g)
@@ -2050,34 +2054,27 @@ fn take(
                     ok
                 })
                 .collect();
-            let off = |ok: Option<Vec<FaceId>>| {
-                let mut ok = ok?;
-                ok.extend(&others);
-                changed_off(body, (&at, changes.as_ref()), &ok, &done.changes)
-            };
+            let step = (&at, changes.as_ref());
             // the strayed and run-past checks read the faces `done.changes` names on this
             // step's input `at`, a face an earlier step split or made from one of `body`'s
             // traced back to it through the steps so far (row PF5598, as
             // [`crate::room::opened`])
             if r.turned.is_some()
-                && let Some(face) = off(Some(stray_ok(body, plan, r, walls)))
+                && let Some(face) = strayed(body, step, plan, r, walls, &done.changes, &others)
             {
                 return Err(refuse(RollWhy::Blocked { face }));
             }
             // a run-on that changed a face farther off answers the refusal it had before
+            let ran = pasts.map(|p| p.map(|(g, _)| g));
             if let Some(v) = ran_on
-                && off(past_ok(body, plan, r, &pasts.map(|p| p.map(|(g, _)| g)))).is_some()
+                && ran_past(body, step, plan, r, &ran, &done.changes, &others).is_some()
             {
                 return Err(refuse(RollWhy::Cap { vertex: v }));
             }
             // a region run off a face across its cliff that changed a face farther off: the
             // roll's refusal (row BL16-rest)
-            if let Some(face) = off(past_ok(
-                body,
-                plan,
-                r,
-                &cliffs_of.get(i).copied().unwrap_or([None; 2]),
-            )) {
+            let cliffs = cliffs_of.get(i).copied().unwrap_or([None; 2]);
+            if let Some(face) = ran_past(body, step, plan, r, &cliffs, &done.changes, &others) {
                 return Err(refuse(RollWhy::Blocked { face }));
             }
             // a convex region that opened other air (a closed hollow, or past a sealed
@@ -2140,8 +2137,7 @@ fn take(
                 let Some(r) = rounds.get(k) else {
                     continue;
                 };
-                if let Some(strip) = strip_below_resolution(body, &at, (w, round), r, budget, cx)?
-                {
+                if let Some(strip) = strip_below_resolution(body, &at, (w, round), r, budget, cx)? {
                     return Err(refuse(RollWhy::StripBelowResolution {
                         edge: r.edge,
                         strip,
@@ -5450,7 +5446,8 @@ fn section_reach(r: &Round, w: Vec3, x0: Vec3) -> [f64; 2] {
 /// of a whole turn runs over ([`openings`]), or a face at one of the edge's ends. Its region turns through the material about
 /// the axis, so it may reach another feature there (a second hole, a boss), whose faces the
 /// trim does not certify. `step` is the step's input and the edit to it from `body`, on which
-/// `changes` is read ([`changed_off`]); the face named is `body`'s.
+/// `changes` is read ([`changed_off`]); the face named is `body`'s. `also`: faces other
+/// regions taken in the same Boolean may change (row PF6256, [`Tool`]).
 fn strayed(
     body: &Brep,
     step: (&Brep, Option<&Changes>),
@@ -5458,8 +5455,11 @@ fn strayed(
     r: &Round,
     walls: &[FillWall],
     changes: &Changes,
+    also: &[FaceId],
 ) -> Option<FaceId> {
-    changed_off(body, step, &stray_ok(body, plan, r, walls), changes)
+    let mut ok = stray_ok(body, plan, r, walls);
+    ok.extend(also);
+    changed_off(body, step, &ok, changes)
 }
 
 /// The faces of `body` [`strayed`] lets `r`'s region change.
@@ -5561,8 +5561,10 @@ fn ran_past(
     r: &Round,
     pasts: &[Option<FaceId>; 2],
     changes: &Changes,
+    also: &[FaceId],
 ) -> Option<FaceId> {
-    let ok = past_ok(body, plan, r, pasts)?;
+    let mut ok = past_ok(body, plan, r, pasts)?;
+    ok.extend(also);
     changed_off(body, step, &ok, changes)
 }
 
@@ -8001,7 +8003,11 @@ fn own_tools(mut c: Changes, table: &[Owned]) -> (Changes, BTreeSet<FaceId>) {
             .index()
             .checked_sub(1)
             .and_then(|i| table.get(i))
-            .and_then(|t| round(op, f).or(t.others.get(&f).copied()).or(t.edge))
+            .and_then(|t| {
+                round(op, f)
+                    .or_else(|| t.others.get(&f).copied())
+                    .or(t.edge)
+            })
             .map_or(Origin::Free, Origin::Edge),
         o => map(&o),
     };
@@ -8456,14 +8462,17 @@ mod tests {
     fn a_stray_into_a_face_an_earlier_step_split_is_seen() {
         let (body, r, plan, ceiling, (at, so_far), step) = split_then_notched();
         assert_eq!(
-            strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &step),
+            strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &step, &[]),
             Some(ceiling)
         );
-        assert_eq!(strayed(&body, (&body, None), &plan, &r, &[], &step), None);
+        assert_eq!(
+            strayed(&body, (&body, None), &plan, &r, &[], &step, &[]),
+            None
+        );
         // a notch in the top by the edge, after the same earlier step: the round's own face
         let (_, own) = minus(&at, &cuboid([5.0, -1.0, 14.0], [2.0, 3.0, 2.0]));
         assert_eq!(
-            strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &own),
+            strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &own, &[]),
             None
         );
     }
@@ -8476,15 +8485,23 @@ mod tests {
         let (body, r, plan, ceiling, (at, so_far), step) = split_then_notched();
         let pasts = [Some(flat_at(&body, 0, 40.0)), None];
         assert_eq!(
-            ran_past(&body, (&at, Some(&so_far)), &plan, &r, &pasts, &step),
+            ran_past(&body, (&at, Some(&so_far)), &plan, &r, &pasts, &step, &[]),
             Some(ceiling)
         );
         assert_eq!(
-            ran_past(&body, (&body, None), &plan, &r, &pasts, &step),
+            ran_past(&body, (&body, None), &plan, &r, &pasts, &step, &[]),
             None
         );
         assert_eq!(
-            ran_past(&body, (&at, Some(&so_far)), &plan, &r, &[None; 2], &step),
+            ran_past(
+                &body,
+                (&at, Some(&so_far)),
+                &plan,
+                &r,
+                &[None; 2],
+                &step,
+                &[]
+            ),
             None
         );
     }
@@ -8585,23 +8602,23 @@ mod tests {
             let pasts = [Some(flat_at(&body, 0, x_end)), None];
             let direct = notch(&body, x_notch);
             assert_eq!(
-                strayed(&body, (&body, None), &plan, &r, &[], &direct),
+                strayed(&body, (&body, None), &plan, &r, &[], &direct, &[]),
                 Some(named)
             );
             assert_eq!(
-                ran_past(&body, (&body, None), &plan, &r, &pasts, &direct),
+                ran_past(&body, (&body, None), &plan, &r, &pasts, &direct, &[]),
                 Some(named)
             );
             let step = notch(&at, x_notch);
             // the notch changed the joined face, which stands for both
             assert_eq!(touched(&step).collect::<Vec<_>>(), vec![survivor]);
             assert_eq!(
-                strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &step),
+                strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &step, &[]),
                 Some(named),
                 "edge at x = {x_edge}"
             );
             assert_eq!(
-                ran_past(&body, (&at, Some(&so_far)), &plan, &r, &pasts, &step),
+                ran_past(&body, (&at, Some(&so_far)), &plan, &r, &pasts, &step, &[]),
                 Some(named),
                 "edge at x = {x_edge}"
             );
@@ -8669,11 +8686,11 @@ mod tests {
         let (r, plan) = round_through(&body, Point3::new(25.0, 1.0, 0.0), feet);
         let pasts = [Some(flat_at(&body, 0, 30.0)), None];
         assert_eq!(
-            strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &step),
+            strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &step, &[]),
             Some(left)
         );
         assert_eq!(
-            ran_past(&body, (&at, Some(&so_far)), &plan, &r, &pasts, &step),
+            ran_past(&body, (&at, Some(&so_far)), &plan, &r, &pasts, &step, &[]),
             Some(left)
         );
         assert!(changed_on((&at, Some(&so_far)), left, &step));

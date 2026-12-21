@@ -73,10 +73,7 @@ fn body_in(big: f64, rot: fn(Vec3) -> Vec3, pole: [Vec3; 2]) -> Brep {
     )
     .unwrap()
     .body;
-    let notch = block(
-        &at([5.0, 10.0, -1.0], Vec3::Z, Vec3::X),
-        [10.0, 11.0, 11.0],
-    );
+    let notch = block(&at([5.0, 10.0, -1.0], Vec3::Z, Vec3::X), [10.0, 11.0, 11.0]);
     let wedge = op(&cube, &half, BooleanOp::Intersect);
     op(
         &op(&wedge, &ball, BooleanOp::Subtract),
@@ -191,7 +188,11 @@ fn rounds_of(b: &Brep, every: bool, r: f64, faces: usize, pin: f64, first: &mut 
     for order in orders {
         let out = blended(b, order.clone(), r, Section::Circle)
             .unwrap_or_else(|e| panic!("r {r}, picks {order:?}: {e:?}"));
-        assert_eq!(out.done.body.faces().count(), faces, "r {r}, picks {order:?}");
+        assert_eq!(
+            out.done.body.faces().count(),
+            faces,
+            "r {r}, picks {order:?}"
+        );
         let v = clean_volume(&out.done.body);
         assert!(
             (v - pin).abs() <= 1e-3,
@@ -253,7 +254,10 @@ fn rounds_of_2_answer_the_same_in_any_order() {
         match (&got, &*same) {
             (Ok((f, v)), Ok((g, w))) => {
                 assert_eq!(f, g, "picks {order:?}");
-                assert!((v - w).abs() <= 1e-9 * w, "picks {order:?}: {v} against {w}");
+                assert!(
+                    (v - w).abs() <= 1e-9 * w,
+                    "picks {order:?}: {v} against {w}"
+                );
             }
             _ => assert_eq!(&got, same, "picks {order:?}"),
         }
