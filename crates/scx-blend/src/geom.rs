@@ -257,6 +257,21 @@ fn ruled_normals(piece: &Surface, u: f64, v: [f64; 2], side: Approach) -> Option
     ruling_normals([j0.point(), j1.point()], [su0, su1])
 }
 
+/// Row `PF6113` (t2 1221zzRB): an upper bound on a vector's length, its components scaled by
+/// the largest first so no square underflows (a ratio's square lost below the smallest normal
+/// f64 is far inside the rounding up); infinite where not finite.
+fn length_up(v: Vec3) -> f64 {
+    let m = v.x.abs().max(v.y.abs()).max(v.z.abs());
+    if !m.is_finite() {
+        return f64::INFINITY;
+    }
+    if m == 0.0 {
+        return 0.0;
+    }
+    let (x, y, z) = (v.x / m, v.y / m, v.z / m);
+    m * (x * x + y * y + z * z).sqrt() * (1.0 + 4.0 * f64::EPSILON)
+}
+
 /// Row `PF6113` (t2 1221zzQH, 1221zzQT): whether two affine normal fields along one ruling,
 /// `near` and `far` (each `(1 - t) n0 + t n1`, `t` in `[0, 1]`, each end within its `r` of
 /// the exact one), turn by at most `allowed` radians everywhere on it, proved for every pair
@@ -285,10 +300,17 @@ fn turn_within(
     if !(allowed >= 0.0 && scale.is_finite() && rn < n_least && rf < f_least) {
         return Ok(false);
     }
+    // t2 1221zzRB: a scale whose squares underflow (the normals' lengths, or the coefficients'
+    // rounding against them) is not resolved: no turn is claimed from it
+    let floor = f64::MIN_POSITIVE;
+    let rounding = 64.0 * f64::EPSILON * scale;
+    if !(n_least * n_least >= floor && f_least * f_least >= floor && rounding * rounding >= floor) {
+        return Ok(false);
+    }
     // the rounding of a coefficient and of its halvings, against the products' size, and the
     // enclosures' reach into the dot and the cross
     let reach = (n_most * rf + f_most * rn + rn * rf) * (1.0 + 8.0 * f64::EPSILON);
-    let err = 64.0 * f64::EPSILON * scale + reach;
+    let err = rounding + reach;
     if !err.is_finite() {
         return Ok(false);
     }
@@ -303,7 +325,7 @@ fn turn_within(
         budget.charge(1)?;
         // the span's ends are the fields' own values there
         for (dk, ck) in [(d[0], c[0]), (d[2], c[2])] {
-            if !(dk > err) || ck.length() > allowed * dk + err {
+            if !(dk > err) || length_up(ck) > allowed * dk + err {
                 return Ok(false);
             }
         }
@@ -315,7 +337,7 @@ fn turn_within(
             .fold(Vec3::new(0.0_f64, 0.0, 0.0), |m: Vec3, v| {
                 Vec3::new(m.x.max(v.x), m.y.max(v.y), m.z.max(v.z))
             });
-        let side = most.length() + err;
+        let side = length_up(most) + err;
         if least > 0.0 && side <= allowed * least {
             continue;
         }
@@ -12877,6 +12899,25 @@ mod tests {
             assert!(!turn_within(near, far, allowed, &mut budget).unwrap());
             let bare = |e: RulingNormals| RulingNormals { r: 0.0, ..e };
             assert!(turn_within(bare(near), bare(far), allowed, &mut budget).unwrap());
+        }
+        // t2 1221zzRB: `U = (0, s, 0)`, `V = (-1e-5 s, s, 0)` on a 1 mm ruling turn by
+        // atan(1e-5), twice the tolerance, at every scale `s`: kept at 1, and at 2^-266, where
+        // the cross's square underflows, too
+        let rows = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)];
+        for (s, resolved) in [(1.0, true), (f64::from_bits((1023 - 266) << 52), false)] {
+            let (u, v) = (Vec3::new(0.0, s, 0.0), Vec3::new(-1e-5 * s, s, 0.0));
+            let near = ruling_normals(rows, [u, u]).unwrap();
+            let far = ruling_normals(rows, [v, v]).unwrap();
+            let allowed = 5e-6 / near.len.max(far.len) * (1.0 - 4.0 * f64::EPSILON);
+            assert!(
+                !turn_within(near, far, allowed, &mut budget).unwrap(),
+                "s = {s:e}"
+            );
+            // a turn of half the tolerance clears where the scale is resolved, and only there
+            let w = Vec3::new(-2.5e-6 * s, s, 0.0);
+            let half = ruling_normals(rows, [w, w]).unwrap();
+            let cleared = turn_within(near, half, allowed, &mut budget).unwrap();
+            assert_eq!(cleared, resolved, "s = {s:e}");
         }
     }
 }
