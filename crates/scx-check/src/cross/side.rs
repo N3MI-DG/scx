@@ -161,6 +161,129 @@ pub(super) fn meets_near_sides_only(
                 })
             })
         }))
+        || (pad == 0.0
+            && SIDES.into_iter().any(|side| {
+                if !rows_may_clear(n, rough.as_deref(), side, 2, true) {
+                    return false;
+                }
+                let Some(distance) = tangent_reach(n, &heights, side, allowed) else {
+                    return false;
+                };
+                let room = Ivl::from(allowed).sub_ulp(Ivl::from(distance)).lo;
+                room >= 0.0 && fits(k, n.domain(), room)
+            }))
+}
+
+// A tangent rim can run into a pole. Its last column and both tangent
+// rows may all dip below the plane by rounding. Instead of dividing by
+// that column's height, bound travel to the rim in space.
+//
+// Read from the rim. N_i are the bases in this direction, F_i their
+// tails. F_i is nondecreasing away from the rim. On the first span of length
+// b, F_1 <= p t/b and F_2 >= t^2/(b c), where c reaches the second knot.
+// Indeed de Boor on 0,0,1,... gives 0,t/c,1,... after one step,
+// then all entries at least (t/b)(t/c). By monotonicity beyond b,
+// F_1^2 <= (p^2 c/b) F_2 everywhere.
+//
+// Shift every control height up by D so all are positive. At a common
+// point the basis-weighted mean of those shifted heights equals D. In each
+// column bound the first control displacement from the rim by A, and
+// each far displacement by the running maximum B_i over far rows.
+// Choose K,L so every far height covers A^2/K and B_i^2/L.
+// For the entire path back to the rim, the A contribution is at most
+// sqrt((p^2 c/b) K D) by Cauchy-Schwarz, the B contribution at most
+// sqrt(L D) since B_i is nondecreasing in i. A trim can interrupt the path,
+// so allow twice their sum to reach its first boundary.
+fn tangent_reach(n: &NurbsSurface<3>, heights: &[Ivl], side: Side, allowed: f64) -> Option<f64> {
+    let Side { way, axis, high } = side;
+    if n.period(ParamAxis::U).is_some()
+        || n.period(ParamAxis::V).is_some()
+        || n.weights()
+            .is_some_and(|w| w.points().iter().any(|&v| v != 1.))
+    {
+        return None;
+    }
+    let kv = n.knot_vector(axis);
+    let p = kv.degree();
+    if p < 2 || !kv.is_clamped() || kv.check_continuous().is_err() {
+        return None;
+    }
+    let mirrored;
+    let t = if high {
+        mirrored = kv.negated();
+        mirrored.knots()
+    } else {
+        kv.knots()
+    };
+    let a = Ivl::from(*t.get(p)?);
+    let b = Ivl::from(*t.get(p + 1)?) - a;
+    let c = Ivl::from(*t.get(p + 2)?) - a;
+    if b.lo <= 0. {
+        return None;
+    }
+    let p = Ivl::from(f64::from(u32::try_from(p).ok()?));
+    let factor = p * p * c / b;
+    if !factor.is_finite() {
+        return None;
+    }
+    let net = n.weighted_points().unwrap_or_else(|| n.points());
+    let (rows, cols) = match axis {
+        ParamAxis::U => (net.nrows(), net.ncols()),
+        ParamAxis::V => (net.ncols(), net.nrows()),
+    };
+    let lower = |x: &Ivl| if way > 0. { x.lo } else { -x.hi };
+    let least = heights.iter().map(lower).fold(f64::INFINITY, f64::min);
+    if least >= 0. || !least.is_finite() {
+        return None;
+    }
+    let lift = Ivl::from(-2. * least);
+    if !lift.is_finite() {
+        return None;
+    }
+    // A conservative early exit when even one term would exceed the room.
+    let cap = Ivl::from(allowed);
+    let limit = (cap * cap / lift).hi;
+    let (mut k, mut l) = (0f64, 0f64);
+    for j in 0..cols {
+        let index = |i: usize| {
+            let i = if high { rows - 1 - i } else { i };
+            match axis {
+                ParamAxis::U => i * cols + j,
+                ParamAxis::V => j * rows + i,
+            }
+        };
+        let point = |i| {
+            net.points()
+                .get(index(i))
+                .map(|&[x, y, z]| Point3::new(x, y, z).map(Ivl::from))
+        };
+        let base = point(0)?;
+        let first = (point(1)? - base).norm();
+        if !first.is_finite() {
+            return None;
+        }
+        let mut far = 0f64;
+        for i in 2..rows {
+            let h = Ivl::from(lower(heights.get(index(i))?)) + lift;
+            if h.lo <= 0. {
+                return None;
+            }
+            let delta = (point(i)? - base).norm().hi;
+            if !delta.is_finite() {
+                return None;
+            }
+            far = far.max(delta);
+            let d = Ivl::from(far);
+            k = k.max((first * first / h).hi);
+            l = l.max((d * d / h).hi);
+            if k > limit || l > limit || !k.is_finite() || !l.is_finite() {
+                return None;
+            }
+        }
+    }
+    let dist = (factor * Ivl::from(k) * lift).sqrt() + (Ivl::from(l) * lift).sqrt();
+    let out = (Ivl::from(2.) * dist).hi;
+    out.is_finite().then_some(out)
 }
 
 // A tangent side (two near rows) ending on another side (one
@@ -1022,6 +1145,55 @@ mod tests {
                 ));
             }
             assert!(!meets(&patch(0.1, reverse, false), &floor()));
+        }
+    }
+
+    #[test]
+    fn a_tangent_rim_ending_at_a_pole_can_dip_at_the_corner() {
+        let k = || KnotVector::new(3, vec![0., 0., 0., 0., 0.125, 0.5, 1., 1., 1., 1.]).unwrap();
+        for reverse in [false, true] {
+            for transpose in [false, true] {
+                let patch = |depth: f64| {
+                    let mut pts = Vec::new();
+                    for i in 0..6 {
+                        for j in 0..6 {
+                            let (u, v) = if transpose { (j, i) } else { (i, j) };
+                            let (u, v) = if reverse { (5 - u, 5 - v) } else { (u, v) };
+                            let x = f64::from(u * v);
+                            let z = if u <= 1 || v == 0 {
+                                3. - depth
+                            } else {
+                                3. + x * 0.1
+                            };
+                            pts.push([x, f64::from(v), z]);
+                        }
+                    }
+                    Surface::Nurbs(Arc::new(
+                        NurbsSurface::new(k(), k(), Net::new(6, 6, pts).unwrap(), None).unwrap(),
+                    ))
+                };
+                let net = patch(4e-15);
+                for (a, b) in [(&net, &floor()), (&floor(), &net)] {
+                    assert!(meets(a, b));
+                    assert!(!meets_near_sides_only(
+                        a,
+                        b,
+                        [unit(), unit()],
+                        NO_PADS,
+                        ALLOWED,
+                        |_, _, _| false
+                    ));
+                    assert!(!meets_near_sides_only(
+                        a,
+                        b,
+                        [unit(), unit()],
+                        [1e-12; 2],
+                        ALLOWED,
+                        |_, _, _| true
+                    ));
+                }
+                assert!(!meets(&patch(0.01), &floor()));
+            }
         }
     }
 
