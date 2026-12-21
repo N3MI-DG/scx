@@ -2683,8 +2683,10 @@ impl Joint<'_> {
     /// other foot strictly on the side the other face leaves the root on. The other ruling, the
     /// far wall `2R` across, lies beyond the chord: an arc of at most half a circle (the
     /// overhang and concave bounds are under `c / 2`) stays within its chord of the foot, so a
-    /// chord under `2R` keeps it short of that wall. The pin's `FootBlend::ruling_clear`
-    /// (#35311), whole; its `1e-9` margins are the pin's.
+    /// chord under `2R` keeps it short of that wall (the inequalities strict). Beyond the pin,
+    /// the station's section is checked radial (its tangent square to the axis and to the
+    /// root's radial line), else `None`. The pin's `FootBlend::ruling_clear` (#35311); its
+    /// `1e-9` margins are the pin's.
     fn ruling_clear(&self, s: &Station, i: usize, cylinder: &Cylinder) -> Option<bool> {
         let (side, across) = (self.supports.get(i)?, self.supports.get(1 - i)?);
         if !matches!(across.surface, Surface::Plane(_)) {
@@ -2711,6 +2713,15 @@ impl Joint<'_> {
             off - axis * off.dot(axis)
         };
         let (at_foot, at_root) = (radial(foot), radial(s.root));
+        // the station's plane holds the axis: the joint's tangent square to the axis and to
+        // the root's radial line, within the pin's margin; else the read is left unresolved
+        // (t2 1221zzPO: an approximate leader's section need not be radial)
+        let (t_len, r_len) = (s.tangent.length(), at_root.length());
+        let radial_section = s.tangent.dot(axis).abs() <= 1e-9 * t_len
+            && s.tangent.dot(at_root).abs() <= 1e-9 * t_len * r_len;
+        if !radial_section {
+            return None;
+        }
         // the foot on the root's ruling, not the far wall's
         let same_ruling = at_foot.dot(at_root) > 0.0;
         // the foot's ruling: the other foot strictly on the bead's side of it (a NaN is not)

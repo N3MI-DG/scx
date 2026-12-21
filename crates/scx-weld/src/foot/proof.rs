@@ -647,6 +647,53 @@ impl Joint<'_> {
         self.side_work(i, law, &solved, budget, cx)
     }
 
+    /// Both sides' pieces over `a..b` on one partition of the joint, for the consumers that
+    /// read the two feet of a piece together (the sagitta's bound, the toes' going on): each
+    /// side's [`Joint::side_pieces`] with a whole stretch tried as one ([`LONG_PIECE`], one
+    /// side's alone: a plane) cut as [`Joint::cut_stretch`] cuts it, which is the same on both
+    /// sides (the smaller leg of both and the roots' distance). The pieces paired end to end,
+    /// or `None` where a toe is not made or the two partitions' parameters differ (the pin's
+    /// `part_bound_over` cuts both feet together; t2 1221zzPO).
+    pub(super) fn paired_pieces(
+        &self,
+        law: LegLaw,
+        a: f64,
+        b: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Vec<[[Toe; 2]; 2]>>, BeadError> {
+        let mut sides: [Vec<WorkPiece>; 2] = [Vec::new(), Vec::new()];
+        for (i, cut) in sides.iter_mut().enumerate() {
+            let Ok((work, _)) = self.side_pieces(i, law, a, b, budget, cx)? else {
+                return Ok(None);
+            };
+            // side_work's list runs last to first
+            for (from, to, depth) in work.into_iter().rev() {
+                if depth != LONG_PIECE {
+                    cut.push((from, to, depth));
+                    continue;
+                }
+                let Ok(pieces) = self.cut_stretch(i, law, from, to, budget, cx)? else {
+                    return Ok(None);
+                };
+                cut.extend(pieces);
+            }
+        }
+        let [one, two] = sides;
+        if one.len() != two.len() {
+            return Ok(None);
+        }
+        let mut paired = Vec::with_capacity(one.len());
+        // last to first, as the consumers pop them
+        for (&(a1, b1, _), &(a2, b2, _)) in one.iter().zip(&two).rev() {
+            if a1.t != a2.t || b1.t != b2.t {
+                return Ok(None);
+            }
+            paired.push([[a1, a2], [b1, b2]]);
+        }
+        Ok(Some(paired))
+    }
+
     /// Side `i`'s pieces between its toes `solved`: each stretch cut into pieces no longer
     /// than [`PIECE_OF_LEG`] of the smaller leg under `law` at either end, their ends side
     /// `i`'s own toes, each at its leg under `law`.
