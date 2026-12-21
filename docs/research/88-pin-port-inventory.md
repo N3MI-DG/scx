@@ -141783,3 +141783,30 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+
+
+## PF6345 as built (12-22, area-rational-box-1): a patch whose weights differ by a hundred is boxed by its control points
+
+- Case: the side faces of the PF6329 loft under the PF6128 prototype H (degree (2, 3), one Bezier patch each) at sag 4.12
+  and 4.125: weights 0.707 to 87 and up. `Surface::box_over` gave `None`, so the volume was refused
+  (`MassUnsupported::NoBox`) and Full left the faces' pairs undecided.
+- Cause: `enclose::nurbs` needs the interval form of every patch. Over the whole patch the form's weight function encloses
+  to `[-18.3, 130.4]` (sag 4.12), not proved positive, and six bisections do not settle every part. The control hull, exact
+  and already taken, was dropped with it.
+- Fix: the box is the meet of the two enclosures, and either stands alone where the other has none. Every weight acting on
+  the box is checked positive before the hull is used (the convex-hull property), so it is as sound as before.
+- Pin (784a872481): a face's box is its net's (`query::face::p1::surface_box`), and a part's is the box of the control
+  points of the net split at the part's sides (`nurbs_srf::srf_piece_box`), the latter only for positive weights. It has
+  no interval form here, so no such refusal.
+- After: H at 4.12 has volume 3945.612543 and is Full clean. H at 4.125 has volume 3944.145904, but Full still leaves the
+  four side pairs undecided (`SsiRefused`, `Unresolved`). That is not a box: the intersector's survey
+  (`loops::Survey::split`) halves a pair of pieces down to its floor about 3e-6 from the sides' shared corner. P is
+  unchanged at 4.1 to 4.125.
+- Not covered: the other readers of the interval form (normals, ranges along a direction, jets) still have none over such
+  a patch where bisection does not settle it.
+- Test: scx-surface `enclose::tests::a_patch_with_weights_far_apart_is_boxed_by_its_net`.
+- sampled: none. retries: none by scx's reading (the hull is taken before the forms and met with them, not tried after
+  them), stated because the shape is close to one. slow-downs: none
+  on a box main builds (`box_over` of a torus's 16-patch net, instructions, main against this: whole 26.8k and 26.8k,
+  within one patch 5.1k and 5.1k). A patch that was refused spends the same bisections as before and is then boxed.
+  A box per patch from its own control points was tried and dropped: 57.2k on the same net.

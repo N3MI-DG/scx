@@ -1688,8 +1688,10 @@ fn net_range_along(n: &NurbsSurface<3>, d: [Ivl; 3], uv: Extent2d) -> Option<Ivl
     })
 }
 
-/// A NURBS surface's box: each knot-span patch of the box enclosed on its piece, met with
-/// the control hull where it holds; the hull alone past [`MAX_PATCHES`].
+/// A NURBS surface's box: the meet of two enclosures, the union of the box's knot-span
+/// patches each enclosed on its piece, and the control hull. Either stands alone where the
+/// other has none: a box past the domain has no control hull, and a patch whose weights the
+/// form cannot prove positive has no form. The hull alone past [`MAX_PATCHES`].
 fn nurbs(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Extent3d> {
     if let Some(d) = nurbs_domain(n)
         && let Periods::Over(b) = over_periods(d, uv, |e| nurbs(n, e), Extent3d::union)
@@ -1706,16 +1708,25 @@ fn nurbs(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Extent3d> {
     {
         return Some(h);
     }
-    let mut out: Option<Extent3d> = None;
-    for &(u0, u1, su) in &us {
-        for &(v0, v1, sv) in &vs {
-            let b = patch(n, [su, sv], [Ivl::new(u0, u1), Ivl::new(v0, v1)], BISECT)?;
-            out = Some(out.map_or(b, |o| o.union(b)));
+    let forms = || -> Option<Extent3d> {
+        let mut out: Option<Extent3d> = None;
+        for &(u0, u1, su) in &us {
+            for &(v0, v1, sv) in &vs {
+                let b = patch(n, [su, sv], [Ivl::new(u0, u1), Ivl::new(v0, v1)], BISECT)?;
+                out = Some(out.map_or(b, |o| o.union(b)));
+            }
         }
+        out
+    };
+    match (forms(), hull) {
+        // Both hold the surface, so they meet; were rounding to part them, the enclosure stands.
+        (Some(f), Some(h)) => Some(f.intersect(h).unwrap_or(f)),
+        // The form cannot prove a weight function positive over a patch whose weights differ
+        // by a hundred (a near-cusp loft end, PF6345: weights 0.71 to 87 enclose to
+        // [-18, 130]); the control points bound the surface there as everywhere.
+        // perf: such a patch spends its bisections before its form is given up.
+        (f, h) => f.or(h),
     }
-    let out = out?;
-    // Both hold the surface, so they meet; were rounding to part them, the enclosure stands.
-    Some(hull.and_then(|h| out.intersect(h)).unwrap_or(out))
 }
 
 /// `[lo, hi]` cut at the distinct knots strictly inside it, each part with the span whose
@@ -2586,6 +2597,68 @@ mod tests {
             a.size().x <= whole.size().x && whole.size().x <= 1.12 * a.size().x,
             "{whole:?} against {a:?}"
         );
+    }
+
+    /// A rational Bezier patch whose weights differ by over a hundred (the side of a loft
+    /// leaving a near-cusp corner, PF6345: arcs across, weights 0.71 to 87 along) is boxed:
+    /// the interval form cannot prove its weight function positive over the patch, but the
+    /// control points acting on it bound it (the convex-hull property).
+    /// The box is finite, holds dense samples and lies in the control points' box.
+    #[test]
+    fn a_patch_with_weights_far_apart_is_boxed_by_its_net() {
+        use scx_nurbs_surface::Net;
+        let knots =
+            |p: usize, k: &[f64]| KnotVector::new(p, k.to_vec()).unwrap_or_else(|e| panic!("{e}"));
+        // rows along u (the arc: ends, then its apex), each along v (the leave's cubic)
+        let pts = vec![
+            [-10.0, -10.0, 0.0],
+            [-13.6776, -13.6776, 0.0739],
+            [-3.5840, -3.5840, 19.9512],
+            [-3.5355, -3.5355, 20.0],
+            [0.0, -0.0754, 0.0],
+            [0.0, -0.1208, 0.0667],
+            [0.0, -7.0862, 19.9201],
+            [0.0, -7.0711, 20.0],
+            [10.0, -10.0, 0.0],
+            [13.6776, -13.6776, 0.0739],
+            [3.5840, -3.5840, 19.9512],
+            [3.5355, -3.5355, 20.0],
+        ];
+        let w = vec![
+            1.0, 87.1616, 87.1616, 1.0, 0.7098, 61.8643, 61.6334, 0.71, 1.0, 87.1616, 87.1616, 1.0,
+        ];
+        let n = NurbsSurface::new(
+            knots(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            knots(3, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
+            Net::new(3, 4, pts.clone()).unwrap_or_else(|e| panic!("{e}")),
+            Some(Net::new(3, 4, w).unwrap_or_else(|e| panic!("{e}"))),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let whole = [Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0)];
+        assert!(
+            matches!(
+                n.partials_over_piece::<0>([2, 3], whole, About::Middle),
+                Err(NurbsSurfaceError::Enclosure(
+                    EnclosureCause::WeightsNotPositive { .. }
+                ))
+            ),
+            "the form proves this patch: the case no longer needs the net"
+        );
+        let s: Surface = Arc::new(n).into();
+        let net = Extent3d::hull(pts.iter().map(|p| Point3::new(p[0], p[1], p[2])))
+            .unwrap_or_else(|| panic!("net box"));
+        for e in [
+            uv(0.0, 0.0, 1.0, 1.0),
+            uv(0.0, 0.0, 0.5, 0.1),
+            uv(0.3, 0.2, 0.9, 0.95),
+        ] {
+            let b = holds(&s, e);
+            assert!(
+                b.min().x.is_finite() && b.max().z.is_finite(),
+                "{b:?} over {e:?}"
+            );
+            assert!(b.is_contained_by(&net, 1e-12), "{b:?} past {net:?}");
+        }
     }
 
     /// A NURBS torus's pieces are its knot-span patches, each holding its own part of the
