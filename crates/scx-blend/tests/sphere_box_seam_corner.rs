@@ -345,6 +345,36 @@ fn a_mitre_ending_where_a_seam_was_carried_is_decided() {
     }
 }
 
+/// Row PF5954 (case-lab sweep of `sphere_box`'s `angle`): the 6 x 4 box turned so the seam
+/// meets the junction loop a degree from each of the box's two other corners, `(-w/2, -d/2)`
+/// at `pi - atan2(d, w)` and `(w/2, -d/2)` at `pi + atan2(d, w)` (the case's 145.31 to
+/// 147.31 and 212.69 to 214.69 degrees). The box is the same solid half a turn on, but its
+/// faces come in another order. Up to PF6154, scx refused the round there in Sample
+/// (`blend_via_setback`, angles 144.26 to 148.29 and 211.86 to 215.89): the section the seam's
+/// vertex put across one side's round ended past the box's upright edge. The pin builds 13
+/// faces at the same volume (docs/12 pin-sphere-seam-adds-a-blend-face). The seam is now turned
+/// to the corner first: the corner's 10 faces, 27 edges, 18 vertices, the same solid as the box
+/// square to x, in both modes.
+#[test]
+fn a_sphere_seam_beside_the_box_s_other_corners_rounds_in_both_modes() {
+    let (w, d) = (6.0, 4.0);
+    let corner = fmath::atan2(d, w);
+    let one = 1.0_f64.to_radians();
+    // one placement in each band (a degree short of the one corner, past the other): the
+    // bands build alike across their width (row PF5954: 428 placements, every one 10 faces)
+    for turn in [
+        std::f64::consts::PI - corner - one,
+        std::f64::consts::PI + corner + one,
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (out, counts) = rounded(w, d, turn, 1.0, proofs);
+            let at = format!("turn {} degrees, {proofs:?}", turn.to_degrees());
+            assert_eq!(counts, [10, 27, 18], "{at}");
+            same_solid(vol(&out), 4_268.327_969_297_9);
+        }
+    }
+}
+
 /// Adaptive Gauss-Kronrod (7, 15) quadrature of `f` over `[a, b]` to `tol`.
 fn integral(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64) -> f64 {
     const XK: [f64; 7] = [
