@@ -1,3 +1,4 @@
+# Written for solidcorex. Apache-2.0.
 """Compare direct and indirect WebGPU dispatch on every available adapter."""
 from array import array
 from concurrent.futures import CancelledError

@@ -1,3 +1,4 @@
+# Written for solidcorex. Apache-2.0.
 """Produce an SCXF v2 graph and exercise a persistent Rust worker."""
 
 from pathlib import Path

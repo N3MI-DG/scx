@@ -1,3 +1,4 @@
+# Written for solidcorex. Apache-2.0.
 """Cross-check 1,001 parameter edits on the reference wing with one Rust process."""
 from itertools import product
 from math import sin, cos, isclose

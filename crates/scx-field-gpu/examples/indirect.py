@@ -1,3 +1,4 @@
+# Written for solidcorex. Apache-2.0.
 """Optional WebGPU control for fixed-cost field evaluation in logical order."""
 from array import array
 from concurrent.futures import CancelledError

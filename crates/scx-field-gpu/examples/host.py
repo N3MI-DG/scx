@@ -1,3 +1,4 @@
+# Written for solidcorex. Apache-2.0.
 """Optional wgpu-py host for scx-field-gpu; no device initialization on import."""
 from array import array
 from concurrent.futures import CancelledError

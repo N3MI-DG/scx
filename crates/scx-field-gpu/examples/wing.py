@@ -1,3 +1,4 @@
+# Written for solidcorex. Apache-2.0.
 """Compare SCXF wing preview with the SCX Rust query worker."""
 from argparse import ArgumentParser
 from array import array

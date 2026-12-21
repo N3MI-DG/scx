@@ -407,3 +407,189 @@ fn rigid_queries_use_the_stored_transpose_even_at_roundoff() -> Result<(), Error
     assert!(range.lo > 0. && range.lo <= 1. && range.hi >= 1.);
     Ok(())
 }
+
+// Review probe (zzJB 2, zzOC): a provider's hard gradient failure survives
+// every Boolean in either operand order with fixed node storage, on both
+// sides of each tie, on the plain and the metered path; a provider that sees
+// the stop during its search never publishes a value or an undecided answer.
+#[test]
+fn provider_failures_survive_either_order_and_a_stop() -> Result<(), Error> {
+    use scx_num::vector3d::Point3;
+    struct Asset {
+        gradient: Result<Vec3, Error>,
+        stop_on_sample: bool,
+    }
+    impl Provider for Asset {
+        fn resolve(&self, id: u64, revision: u64) -> Result<&dyn Field, Error> {
+            match (id, revision) {
+                (7, 1) => Ok(self),
+                _ => Err(Error::Missing),
+            }
+        }
+    }
+    impl Field for Asset {
+        fn sample(&self, _: Vec3) -> Result<f64, Error> {
+            Ok(2.)
+        }
+        fn gradient(&self, _: Vec3) -> Result<Vec3, Error> {
+            self.gradient
+        }
+        fn sample_with(&self, _: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+            scx_field::charge(budget, stop, 1)?;
+            if self.stop_on_sample {
+                stop.set();
+            }
+            Ok(2.)
+        }
+        fn gradient_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
+            scx_field::charge(budget, stop, 1)?;
+            self.gradient(p)
+        }
+    }
+    // Sphere of radius 5 (node 0), provider 2 (node 1). Union and
+    // intersection tie at x = 7, difference (either order) at x = 3; the
+    // points cross both sides of every tie.
+    let sphere = Node::Sphere {
+        center: [0.; 3],
+        radius: 5.,
+    };
+    let external = Node::External { id: 7, revision: 1 };
+    let points = [2., 3., 4., 6., 7., 8.].map(|x| [x, 0., 0.]);
+    let ops: [fn(Id, Id) -> Node; 3] = [Node::Union, Node::Intersection, Node::Difference];
+    for op in ops {
+        for (a, b) in [(0, 1), (1, 0)] {
+            let g = graph(vec![sphere, external, op(a, b)]);
+            for error in [
+                Error::Limit,
+                Error::Cancelled,
+                Error::Defect,
+                Error::Refused,
+            ] {
+                let asset = Asset {
+                    gradient: Err(error),
+                    stop_on_sample: false,
+                };
+                let e = Evaluator::new(&g, Some(&asset))?;
+                for p in points {
+                    assert_eq!(e.gradient(p), Err(error), "{:?} {p:?}", op(a, b));
+                    let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
+                    let got = e.gradient_at(Point3::new(p[0], p[1], p[2]), &mut budget, &stop);
+                    assert_eq!(got.map_err(|q| q.cause), Err(error), "{:?} {p:?}", op(a, b));
+                }
+            }
+            let asset = Asset {
+                gradient: Ok([1., 0., 0.]),
+                stop_on_sample: true,
+            };
+            let e = Evaluator::new(&g, Some(&asset))?;
+            for p in points {
+                let p = Point3::new(p[0], p[1], p[2]);
+                let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
+                let got = e.value_at(p, &mut budget, &stop).map_err(|q| q.cause);
+                assert_eq!(got, Err(Error::Cancelled), "{:?} {p:?}", op(a, b));
+                let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
+                let got = e.gradient_at(p, &mut budget, &stop).map_err(|q| q.cause);
+                assert_eq!(got, Err(Error::Cancelled), "{:?} {p:?}", op(a, b));
+            }
+        }
+    }
+    Ok(())
+}
+
+// Review probe (zzOC): a missing revision fails pruning even where the frame
+// pullback overflows to Unknown; a live provider there keeps the cell.
+#[test]
+fn stale_reference_fails_pruning_past_an_overflowing_pullback() -> Result<(), Error> {
+    struct Gone;
+    impl Provider for Gone {
+        fn resolve(&self, _: u64, _: u64) -> Result<&dyn Field, Error> {
+            Err(Error::Missing)
+        }
+    }
+    struct Live;
+    impl Provider for Live {
+        fn resolve(&self, id: u64, revision: u64) -> Result<&dyn Field, Error> {
+            match (id, revision) {
+                (7, 1) => Ok(self),
+                _ => Err(Error::Missing),
+            }
+        }
+    }
+    impl Field for Live {
+        fn sample(&self, _: Vec3) -> Result<f64, Error> {
+            Ok(0.)
+        }
+    }
+    let g = graph(vec![
+        Node::External { id: 7, revision: 1 },
+        Node::Rigid {
+            child: 0,
+            rotation: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            translation: [-1e308, 0., 0.],
+        },
+    ]);
+    let cell = |x: f64| {
+        [Aabb {
+            min: [x, 0., 0.],
+            max: [x, 0., 0.],
+        }]
+    };
+    let gone = Evaluator::new(&g, Some(&Gone))?;
+    let live = Evaluator::new(&g, Some(&Live))?;
+    for x in [0., 1e308] {
+        assert_eq!(
+            gone.candidate_cells(&cell(x), 0.),
+            Err(Error::Missing),
+            "{x}"
+        );
+        let (mut budget, stop) = (Budget::new(200), Stop::new());
+        let got = gone.candidate_cells_with_budget(&cell(x), 0., &mut budget, &stop);
+        assert_eq!(got, Err(Error::Missing), "{x}");
+    }
+    // Control: the pullback of x = 1e308 overflows, so the live cell stays.
+    assert_eq!(live.candidate_cells(&cell(1e308), 0.), Ok(vec![0]));
+    let (mut budget, stop) = (Budget::new(200), Stop::new());
+    let got = live.candidate_cells_with_budget(&cell(1e308), 0., &mut budget, &stop);
+    assert_eq!(got, Ok(vec![0]));
+    Ok(())
+}
+
+// Review probe (zzJB rigid): R = diag(1 + 4e-13, 1, 1) is not a rigid motion
+// and is refused at compile; a placement inside the kernel's axis tolerance
+// keeps the documented pullback child(R^T (p - t)), and its bounds enclose it.
+#[test]
+fn rigid_rejects_a_scaled_axis_and_bounds_hold_the_pullback() -> Result<(), Error> {
+    let scaled = graph(vec![
+        Node::Sphere {
+            center: [0.; 3],
+            radius: 1.,
+        },
+        Node::Rigid {
+            child: 0,
+            rotation: [[1. + 4e-13, 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            translation: [0.; 3],
+        },
+    ]);
+    assert_eq!(Evaluator::new(&scaled, None).err(), Some(Error::Invalid));
+    let s = 1. + 2. * f64::EPSILON;
+    let near = graph(vec![
+        Node::Sphere {
+            center: [0.; 3],
+            radius: 1.,
+        },
+        Node::Rigid {
+            child: 0,
+            rotation: [[s, 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            translation: [0.; 3],
+        },
+    ]);
+    let e = Evaluator::new(&near, None)?;
+    for p in [[s, 0., 0.], [1., 0., 0.], [1e6, 0., 0.]] {
+        let v = e.sample(p)?;
+        let r = e.bounds(Aabb { min: p, max: p })?;
+        assert!(r.lo <= v && v <= r.hi, "{p:?}: {v} not in {r:?}");
+        let cells = e.candidate_cells(&[Aabb { min: p, max: p }], v)?;
+        assert_eq!(cells, [0], "{p:?}");
+    }
+    Ok(())
+}

@@ -1,3 +1,4 @@
+# Written for solidcorex. Apache-2.0.
 """Run with WGSL from the preview example on stdin. Requires wgpu-py."""
 from argparse import ArgumentParser
 from array import array

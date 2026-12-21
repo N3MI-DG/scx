@@ -1,3 +1,4 @@
+# Written for solidcorex. Apache-2.0.
 """Test admission without a device. Device tests are in check.py."""
 from array import array
 from concurrent.futures import CancelledError

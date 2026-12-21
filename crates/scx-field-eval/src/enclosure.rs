@@ -1,6 +1,8 @@
 // Written for solidcorex.
 //! Conservative field bounds with shared accounting.
-use super::{Aabb, Error, Evaluator, Frame, Instruction, Interval, Ivl, Meter, Op, at, transpose};
+use super::{
+    Aabb, Error, Evaluator, Field, Frame, Instruction, Interval, Ivl, Meter, Op, at, transpose,
+};
 
 // Enclose the pullback R^T (p-t) in local coordinates. Each subtraction,
 // multiplication and addition widens by one ULP under ordinary binary64
@@ -29,22 +31,40 @@ fn pullback(f: &Frame, b: Aabb) -> Result<Aabb, Error> {
 }
 
 impl Evaluator<'_> {
-    // Resolve and evaluate every reachable provider before any soft failure
-    // can short-circuit an enclosing Boolean. Never prune using a stale asset.
-    fn external_ranges(&self, boxes: &[Aabb], meter: &mut Meter) -> Result<Vec<Interval>, Error> {
-        let mut results = Vec::new();
-        let mut uncertain = None;
-        if self.packed {
-            return Ok(results);
-        }
-        for (frame, ins, _) in &self.tape {
+    // Resolve every reachable external reference (the tape holds only
+    // reachable nodes) before any frame enclosure: a stale or missing binding
+    // fails the whole query even where a pullback overflows to Unknown.
+    pub(super) fn resolve_externals(&self, meter: &Meter) -> Result<Vec<&dyn Field>, Error> {
+        let mut fields = Vec::new();
+        for (_, ins, _) in &self.tape {
             if let Some((_, stop)) = meter {
                 stop.check().map_err(|_| Error::Cancelled)?;
             }
-            if !matches!(ins, Instruction::External(..)) {
-                continue;
+            if matches!(ins, Instruction::External(..)) {
+                fields.push(self.leaf(ins)?);
             }
-            let field = self.leaf(ins)?;
+        }
+        Ok(fields)
+    }
+
+    // Evaluate every resolved provider before any soft failure can
+    // short-circuit an enclosing Boolean. Never prune using a stale asset.
+    fn external_ranges(
+        &self,
+        fields: &[&dyn Field],
+        boxes: &[Aabb],
+        meter: &mut Meter,
+    ) -> Result<Vec<Interval>, Error> {
+        let mut results = Vec::new();
+        let mut uncertain = None;
+        let externals = self
+            .tape
+            .iter()
+            .filter(|(_, ins, _)| matches!(ins, Instruction::External(..)));
+        for ((frame, _, _), field) in externals.zip(fields) {
+            if let Some((_, stop)) = meter {
+                stop.check().map_err(|_| Error::Cancelled)?;
+            }
             let cell = at(boxes, *frame)?;
             let range = match meter {
                 Some((budget, stop)) => field.bounds_with(cell, budget, stop),
@@ -69,6 +89,7 @@ impl Evaluator<'_> {
         if let Some((budget, stop)) = &mut meter {
             scx_field::charge(budget, stop, self.tape.len() as u64)?;
         }
+        let fields = self.resolve_externals(&meter)?;
         let mut boxes = Vec::with_capacity(self.frames.len() + 1);
         boxes.push(b);
         for f in &self.frames {
@@ -77,7 +98,9 @@ impl Evaluator<'_> {
             }
             boxes.push(pullback(f, at(&boxes, f.parent)?)?);
         }
-        let mut external = self.external_ranges(&boxes, &mut meter)?.into_iter();
+        let mut external = self
+            .external_ranges(&fields, &boxes, &mut meter)?
+            .into_iter();
         let mut ranges = Vec::<Interval>::with_capacity(self.tape.len());
         for (frame, ins, _) in &self.tape {
             if let Some((_, stop)) = &meter {

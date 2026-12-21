@@ -1,3 +1,4 @@
+# Written for solidcorex. Apache-2.0.
 """Negate each obligation. Accept only UNSAT, never timeout or unknown."""
 from z3 import (And, Or, Not, If, Abs, SolverFor, Float64, BitVecs, BitVecVal,
                 fpBVToFP, fpIsInf, fpIsNaN, fpIsZero, fpLT, Ints, Reals, unsat)

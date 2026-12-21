@@ -1,3 +1,4 @@
+# Written for solidcorex. Apache-2.0.
 """Same-host scalar, packed CPU and WebGPU crossover for box minus sphere."""
 from argparse import ArgumentParser
 from array import array
