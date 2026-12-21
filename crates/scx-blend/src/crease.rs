@@ -1573,7 +1573,9 @@ fn prepare(
             let (Some(ob), Some(o)) = (ob, rounds.get(j)) else {
                 return Err(refuse(RollWhy::NotMirror { vertex: v }));
             };
-            if j < i {
+            // once for the two, read from the round of the lower edge: the body's order, not
+            // the plan's (row PF6256)
+            if o.edge < r.edge {
                 continue;
             }
             budget.charge(1)?;
