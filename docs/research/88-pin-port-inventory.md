@@ -141011,3 +141011,27 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - sampled: none. retries: none. pin-shape: none. splits: none.
 - slow-downs: under KeepEdges an open arc the keep route declined reads the outline (`touch`) a second time in
   `rolled` (`// perf:` there); not measured.
+
+## PF5937 as built (12-20, area-stadium-taper-1): a line leaving a circle near its tangent point drafts
+
+- Case: `tapered_stadium` with the right-hand line starting `offset` along itself past circle a's tangent point
+  (a corner of `offset / R` radians). scx refused at 1e-5 and 1e-3 (SeamMissing, node 0), built at 1e-6 and
+  7.46e-5 by the rounding of the section's parabola test; the pin builds all (8 faces, 18 edges).
+- Cause: the line's wall leans by the draft as the cone's generators do, so the plane is parallel to a generator
+  and the seam is a parabola. Near the tangent point the plane is within the tolerance of the cone over a strip
+  about the tangent generator, and `section_by_plane` took that generator for the touch (or, by the sign of a
+  rounded `e`, a hyperbola too long for its precision): the joint lies off it by the offset.
+- scx: `scx_taper::extrude` `Build::line_circle_seam` writes every line-circle joint's seam from the joint's
+  own motion: `s^2 = rho^2 - a^2 = A + B h` (linear in `h` since both move by `t h`), the parabola of focal
+  `|B| / (4 |w|)` along the wall's rise `w`, each end's parameter from its height. A focal at or below
+  `EFF_ZERO` (`Parabola::new`'s floor: offsets below about 2e-5 here) is written as its chord, within the
+  parabola's sagitta `(s1 - s0)^2 / (4 |s1 + s0|)` (2.5e-9 mm at 1e-5), refused above the tolerance.
+  Circle-circle joints keep the radical-plane section. Not a pin port: the pin rules NURBS walls between the
+  profile and its offset (`create_taper_extrude_with_refusal`); scx's exact-conic route is kept and fixed.
+- Truth: the tangent stadium less the sliver the line cuts off, `L o^2 h / (4 R)` (7.5e-6 mm3 at 1e-3);
+  scx and the pin agree with it to 1e-9 at every lab offset.
+- Tests: `scx-taper/tests/extrude.rs` `a_line_leaving_a_circle_off_its_tangent_point_drafts_at_any_offset`
+  (a `D` at offsets 0 to 1e-2: 6 faces, Full clean, volume to 1e-11 of the section's integral, seam on both
+  walls to 1e-9). Lab points offset_1e_5 and offset_1e_3 adopted (known -> match).
+- sampled: none. retries: none. slow-downs: none measured (a closed form replaces one SSI section per
+  line-circle joint).
