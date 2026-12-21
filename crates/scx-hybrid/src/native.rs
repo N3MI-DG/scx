@@ -38,7 +38,7 @@ pub struct Witness {
 pub struct BrepSolid {
     body: Brep,
     faces: Vec<FaceId>,
-    query_budget: u64,
+    legacy_limit: Option<u64>,
     bounds: Aabb,
     primitive: Option<Primitive>,
 }
@@ -58,11 +58,25 @@ fn kernel_error(kind: ErrorKind) -> Error {
 }
 
 impl BrepSolid {
+    /// Compatibility constructor. Like [`Self::metered_only`], but permit
+    /// standalone calls. Each unmetered point or witness query gets its own
+    /// `query_budget`. Calls with a caller's budget never use this limit.
+    pub fn new(body: Brep, query_budget: u64) -> Result<Self, Error> {
+        let mut solid = Self::metered_only(body)?;
+        solid.legacy_limit = Some(query_budget);
+        Ok(solid)
+    }
+
     /// Accept a validated closed solid, including one read by `scx-step`.
     /// Reject unbounded solids, sheets, wires and standalone points. Recheck
     /// orientation if it was skipped on import. The caller is still responsible
     /// for geometric validity, including absence of self-intersections.
-    pub fn new(body: Brep, query_budget: u64) -> Result<Self, Error> {
+    ///
+    /// Require caller-owned work and cancellation for all distance, normal,
+    /// enclosure and closest-point queries. Their unmetered equivalents
+    /// return [`Error::Refused`], including through registered field nodes.
+    /// Snapshot construction and access to stored geometry are separate.
+    pub fn metered_only(body: Brep) -> Result<Self, Error> {
         if body.faces().len() == 0
             || body
                 .shells()
@@ -87,7 +101,7 @@ impl BrepSolid {
             primitive: Primitive::recognize(&body),
             body,
             faces,
-            query_budget,
+            legacy_limit: None,
             bounds,
         })
     }
@@ -104,12 +118,22 @@ impl BrepSolid {
         self.bounds
     }
 
-    /// Find a boundary witness even if the global minimum is uncertain.
-    pub fn closest(&self, p: Point3) -> Result<Witness, Error> {
-        self.closest_with(p, &mut Budget::new(self.query_budget), &Stop::new())
+    // Only legacy point calls on snapshots explicitly created with a private
+    // limit may open a new search. Never fall back here from a metered query.
+    fn legacy_query<T>(
+        &self,
+        query: impl FnOnce(&mut Budget, &Stop) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let limit = self.legacy_limit.ok_or(Error::Refused)?;
+        query(&mut Budget::new(limit), &Stop::new())
     }
 
-    /// As [`Self::closest`], with caller-managed cancellation and work.
+    /// Compatibility form of [`Self::closest_with`]. Requires [`Self::new`].
+    pub fn closest(&self, p: Point3) -> Result<Witness, Error> {
+        self.legacy_query(|budget, stop| self.closest_with(p, budget, stop))
+    }
+
+    /// Find a boundary witness even if the global minimum is uncertain.
     pub fn closest_with(
         &self,
         p: Point3,
@@ -232,7 +256,7 @@ impl NativeSolid for BrepSolid {
         Some(self)
     }
     fn signed_distance(&self, p: Vec3) -> Result<f64, Error> {
-        self.query(p, &mut Budget::new(self.query_budget), &Stop::new())
+        self.legacy_query(|budget, stop| self.query(p, budget, stop))
     }
 
     fn signed_distance_with(
@@ -245,7 +269,7 @@ impl NativeSolid for BrepSolid {
     }
 
     fn normal(&self, p: Vec3) -> Result<Vec3, Error> {
-        self.normal_with(p, &mut Budget::new(self.query_budget), &Stop::new())
+        self.legacy_query(|budget, stop| self.normal_with(p, budget, stop))
     }
 
     fn normal_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
@@ -263,10 +287,17 @@ impl NativeSolid for BrepSolid {
         stop: &Stop,
     ) -> Result<Interval, Error> {
         scx_field::charge(budget, stop, 1)?;
-        self.distance_range(cell)
+        self.enclosure(cell)
     }
 
     fn distance_range(&self, cell: Aabb) -> Result<Interval, Error> {
+        self.legacy_limit.ok_or(Error::Refused)?;
+        self.enclosure(cell)
+    }
+}
+
+impl BrepSolid {
+    fn enclosure(&self, cell: Aabb) -> Result<Interval, Error> {
         cell.validate()?;
         if let Some(shape) = &self.primitive {
             let range = shape.bounds(cell)?;

@@ -3,6 +3,7 @@
 use scx_field::{Error, Field, Graph, GraphBuilder, Node, Vec3};
 use scx_field_eval::Evaluator;
 use scx_hybrid::{Cylinder, NativeSolid, Registry};
+use scx_num::budget::{Budget, Stop};
 
 pub const Y: f64 = -2.7;
 // Within this single-asset fixture every clearance defines a separate keep-out.
@@ -74,18 +75,20 @@ pub fn check_samples(
     field: &dyn Field,
     radius: f64,
     gap: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<usize, Error> {
     let mut checked = 0;
     for y in [Y - 2., Y, Y + 2.] {
         for i in 1..16 {
-            let (s, c) = (f64::from(i) * std::f64::consts::PI / 16.).sin_cos();
+            let (s, c) = scx_num::fmath::sin_cos(f64::from(i) * std::f64::consts::PI / 16.);
             let point = |r: f64| -> Vec3 { [r * c, y, -r * s] };
             let p = point(radius + gap);
-            let d = motor.signed_distance(p)?;
+            let d = motor.signed_distance_with(p, budget, stop)?;
             if (d - gap).abs() > 1e-7
-                || field.sample(p)?.abs() > 1e-7
-                || field.sample(point(radius + gap - 0.01))? <= 0.
-                || field.sample(point(radius + gap + 0.01))? >= 0.
+                || field.sample_with(p, budget, stop)?.abs() > 1e-7
+                || field.sample_with(point(radius + gap - 0.01), budget, stop)? <= 0.
+                || field.sample_with(point(radius + gap + 0.01), budget, stop)? >= 0.
             {
                 return Err(Error::Invalid);
             }
@@ -93,7 +96,9 @@ pub fn check_samples(
         }
     }
     for x in [-7., 7.] {
-        if field.sample([x, Y, -3.])? <= 0. || field.sample([x + 1., Y, -3.])? >= 0. {
+        if field.sample_with([x, Y, -3.], budget, stop)? <= 0.
+            || field.sample_with([x + 1., Y, -3.], budget, stop)? >= 0.
+        {
             return Err(Error::Invalid);
         }
     }

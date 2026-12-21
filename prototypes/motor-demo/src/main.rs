@@ -45,7 +45,7 @@ fn main() {
         .max_by(f64::total_cmp)
         .unwrap();
     assert!((radius - 4.25).abs() < 1e-8, "unexpected motor case radius");
-    let source = BrepSolid::new(part.body, 1_000_000).unwrap();
+    let source = BrepSolid::metered_only(part.body).unwrap();
     let gap = std::env::args()
         .nth(2)
         .unwrap_or_else(|| "0.25".to_owned())

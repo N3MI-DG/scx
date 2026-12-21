@@ -45,7 +45,10 @@ pub fn check(source: BrepSolid, preview: &dyn Field, radius: f64, gap: f64) -> R
     ));
     let field = reopened.bind(&refs)?;
     let original = refs.brep(CASE, 1)?;
-    assert_eq!(mount::check_samples(original, preview, radius, gap)?, 45);
+    assert_eq!(
+        mount::check_samples(original, preview, radius, gap, &mut budget, &stop)?,
+        45
+    );
 
     // Independently known nominal case radius, without the preview proxy.
     let r = 4.25 + gap;
@@ -70,15 +73,19 @@ pub fn check(source: BrepSolid, preview: &dyn Field, radius: f64, gap: f64) -> R
 
     // Simulate re-import at a new revision. Existing bytes must not silently
     // pick up a new binding even if the snapshot is geometrically identical.
-    let replacement = BrepSolid::new(original.body().clone(), 1_000_000)?;
+    let replacement = BrepSolid::metered_only(original.body().clone())?;
     let new_motor = refs.insert_brep(CASE, 2, replacement)?;
     assert!(matches!(refs.brep(CASE, 1), Err(Error::Missing)));
     assert_eq!(
-        reopened.bind(&refs).and_then(|f| f.sample([0., Y, -r])),
+        reopened
+            .bind(&refs)
+            .and_then(|f| f.sample_with([0., Y, -r], &mut budget, &stop)),
         Err(Error::Missing)
     );
     assert_eq!(
-        reopened.bind(&refs).and_then(|f| f.bounds(crossing)),
+        reopened
+            .bind(&refs)
+            .and_then(|f| f.bounds_with(crossing, &mut budget, &stop)),
         Err(Error::Missing)
     );
     let stock = Solid::from_graph(mount::drilled_stock(None)?)?;

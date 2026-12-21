@@ -4,7 +4,9 @@ Bind a graph's external ID and revision to a closed solid. The registry owns an 
 
 ## Native queries
 
-Pass the validated finished body from the modeller or STEP reader to `native::BrepSolid::new`. The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
+Pass the validated finished body from the modeller or STEP reader to `native::BrepSolid::metered_only`. Use `closest_with`, `signed_distance_with` and `inside_keepout_with` for shared work. The standalone query names below apply to compatibility snapshots created with `BrepSolid::new`.
+
+The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 
 - `body()` retains the original B-rep topology. `closest()` reports a boundary witness and its entity. An inexact witness gives an upper estimate only. Multiple points can minimize distance, so a selected witness does not guarantee a unique gradient.
 - `signed_distance()` requires a global numerical minimum and an unambiguous region. A point in the coincidence band with nonzero distance returns `Unknown`. For a capped cylinder, a surface foot beyond the wall's full axial extent excludes any interior wall minimum. The already searched trim edges suffice there. Other unresolved curved faces still return `Unknown`.
@@ -24,9 +26,16 @@ candidate face, each face visited during minimum verification and the
 classification step, plus the work charged by SCX's own solvers. A query
 near the coincidence band can spend both analytic and search work.
 A metered derivative rechecks the signed sample with the same budget.
-Only standalone unmetered calls use the default query limit supplied
-to `BrepSolid::new`. Third-party adapters must explicitly support metered
-queries or they return `Unsupported`.
+
+`BrepSolid::metered_only(body)` refuses unmetered point, normal, enclosure
+and closest-point queries with `Error::Refused`. This also applies to
+`Field::sample` on a plan that reaches that snapshot. Use `closest_with`
+for a witness and `signed_distance_with` for a native scalar query.
+The compatibility constructor `BrepSolid::new(body, query_budget)` still
+allows standalone calls. Each legacy point or witness query starts a fresh
+counter and stop token, so its limit cannot cap a whole batch or preview.
+Third-party adapters must explicitly support metered queries or they return
+`Unsupported`.
 
 `Registry::inside_keepout_with`, `Solid::preview_with_budget` and
 `Ray::isolate_with_budget` share these limits through field evaluation.
@@ -52,10 +61,10 @@ let saddle = Solid::from_graph(stock)?.difference(motor.offset_in(&registry, 0.2
 let bytes = saddle.graph().to_bytes()?;
 let restored = Solid::reopen(&bytes)?;
 let field = restored.bind(&registry)?;
-let sample = field.sample([0., -2.7, -6.])?;
+let sample = field.sample_with([0., -2.7, -6.], budget, stop)?;
 ```
 
-Import the scx_field::Field trait for sample, gradient, bounds and batch.
+Import `scx_field::Field` and supply `budget: &mut Budget` and `stop: &Stop`.
 Bind checks only references reachable from the root. Use
 `solid.rebind(&registry, id, old, new)` to advance all reachable instances
 of one asset to a newer registered raw source. This produces a new graph
