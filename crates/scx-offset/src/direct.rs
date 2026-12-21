@@ -657,8 +657,16 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
             .unwrap()
             .is_none()
     );
+    let strip = scan.charged();
+    assert!(strip > 0);
+    // The recess route scans the same face next and declines it too.
+    assert!(
+        end::recess(&cut, id, request, None, &mut scan.cx(&doc))
+            .unwrap()
+            .is_none()
+    );
     let prior = scan.charged();
-    assert!(prior > 0);
+    assert!(prior > strip);
     let mut edit = PlainCx::new();
     let start = edit.charged();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
