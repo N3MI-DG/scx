@@ -209,7 +209,7 @@ impl Side<'_> {
             turn(suv.cross(sv) + su.cross(svv)),
         ];
         Some(Station {
-            p: j.point() - self.origin,
+            p: j.point() - self.origin.to_vec(),
             d: [su, sv],
             n: n * self.out,
             dn,
