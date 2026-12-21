@@ -37,7 +37,7 @@ point design_nurbs
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge, once PF6133 builds it)
 
 point f2_10
-  note Nose, Fillet2 10 (the nose radius): both refuse (the continued cylinder ends at y = t + R). Intended the ledge, 135278.759595.
+  note Nose, Fillet2 10 (the nose radius): scx the ledge since PF6133/PF6134 (135278.759595, the closed form); the pin refuses (the continued cylinder ends at y = t + R).
   row PF6134
   mode sample
   param fillet1 full
@@ -49,12 +49,11 @@ point f2_10
   param nurbs off
   param t 10.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":4,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect ahead
 
 point f2_10_nurbs
-  note NURBS twin of f2_10: the final operation's inputs exact NURBS first. scx geom_rib_trace, the pin BlendFailed. Should build f2_10's intended body, 135278.759595 (the ledge).
-  row PF6134
+  note NURBS twin of f2_10: the final operation's inputs exact NURBS first. scx geom_rib_trace where nurbs off builds the ledge (PF6272: the ledge cap's tangent class takes only an analytic cylinder nose), the pin BlendFailed. Should build f2_10's intended body, 135278.759595 (the ledge).
+  row PF6272
   mode sample
   param fillet1 full
   param fillet1_r 5.0
@@ -67,9 +66,11 @@ point f2_10_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"geom_rib_trace","node":4,"outcome":"geom_rib_trace","rank":0,"volume":null}
+  twin scx PF6272 verdict right=analytic
+  equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point f2_12
-  note Nose, Fillet2 12: both refuse. Intended the ledge, 135089.909979.
+  note Nose, Fillet2 12: scx the ledge since PF6133/PF6134 (135089.909979, the closed form); the pin refuses.
   row PF6134
   mode sample
   param fillet1 full
@@ -81,12 +82,11 @@ point f2_12
   param nurbs off
   param t 10.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":4,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect ahead
 
 point f2_12_nurbs
-  note NURBS twin of f2_12: the final operation's inputs exact NURBS first. scx geom_run_out, the pin BlendFailed. Should build f2_12's intended body, 135089.909979 (the ledge).
-  row PF6134
+  note NURBS twin of f2_12: the final operation's inputs exact NURBS first. scx geom_run_out where nurbs off builds the ledge (PF6272: the ledge cap's tangent class takes only an analytic cylinder nose), the pin BlendFailed. Should build f2_12's intended body, 135089.909979 (the ledge).
+  row PF6272
   mode sample
   param fillet1 full
   param fillet1_r 5.0
@@ -99,9 +99,11 @@ point f2_12_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"geom_run_out","node":4,"outcome":"geom_run_out","rank":0,"volume":null}
+  twin scx PF6272 verdict right=analytic
+  equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point f2_20
-  note Nose, Fillet2 20: both refuse. Intended the ledge, 133991.148575.
+  note Nose, Fillet2 20: scx the ledge since PF6133/PF6134 (133991.148575, the closed form); the pin refuses.
   row PF6134
   mode sample
   param fillet1 full
@@ -113,12 +115,11 @@ point f2_20
   param nurbs off
   param t 10.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":4,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect ahead
 
 point f2_20_nurbs
-  note NURBS twin of f2_20: the final operation's inputs exact NURBS first. scx geom_passes_over_end_face, the pin BlendFailed. Should build f2_20's intended body, 133991.148575 (the ledge).
-  row PF6134
+  note NURBS twin of f2_20: the final operation's inputs exact NURBS first. scx geom_passes_over_end_face where nurbs off builds the ledge (PF6272: the ledge cap's tangent class takes only an analytic cylinder nose), the pin BlendFailed. Should build f2_20's intended body, 133991.148575 (the ledge).
+  row PF6272
   mode sample
   param fillet1 full
   param fillet1_r 5.0
@@ -131,6 +132,8 @@ point f2_20_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"refused","name":"geom_passes_over_end_face","node":4,"outcome":"geom_passes_over_end_face","rank":0,"volume":null}
+  twin scx PF6272 verdict right=analytic
+  equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point f2_30
   note Nose, Fillet2 30 (the end cap's whole width): both refuse. Intended the ledge, 131845.130209.
@@ -339,7 +342,7 @@ point nose_alone_nurbs
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round as itself (PF6041), not because either body differs
 
 point f2_9_5
-  note Nose, Fillet2 9.5: scx the cylinder cap (135312.589279), the pin refuses (Vertex Computation Failure). Intended the ledge, 135320.606953.
+  note Nose, Fillet2 9.5: scx the ledge since PF6133 (135320.606953, the closed form), the pin refuses (Vertex Computation Failure).
   row PF6133
   mode sample
   param fillet1 full
@@ -351,8 +354,7 @@ point f2_9_5
   param nurbs off
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":17776.20956642883,"edges":22,"faces":9,"outcome":"warned","rank":3,"vertices":15,"volume":135312.5892787198}
+  expect ahead
 
 point f2_9_5_nurbs
   note NURBS twin of f2_9_5: the final operation's inputs exact NURBS first. scx blend_finish, the pin BlendFailed. Should build f2_9_5's intended body, 135320.606953 (the ledge).

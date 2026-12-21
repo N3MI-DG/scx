@@ -4,8 +4,8 @@
 //! 100 x 40 x 40 less a notch y 0..t, z h..40; Fillet1 rounds the lip's two outer edges,
 //! removing `2 k r1^2` per unit length (k = 1 - pi/4); Fillet2 rounds the end cap / notch wall
 //! edge over its height `40 - h`, ending on a flat ledge at z = h, removing `(40 - h) k r2^2`.
-//! The default point (the nose, Fillet2 9) is not here: both kernels cap it with the nose
-//! cylinder continued (known PF6133, intended 135360.308292653).
+//! On the nose (Fillet1 full) scx ends Fillet2 on the ledge too since PF6133/PF6134; the pin
+//! caps it with the nose cylinder continued (Fillet2 9) or refuses (9.5 and up).
 
 use scx_lab::case::Value;
 use scx_lab::run::{Mode, ModeReport, run};
@@ -123,6 +123,19 @@ fn the_round_ends_on_the_ledge_where_the_lip_top_survives() {
             (ledge(10.0, 20.0, 10.0, r2) - want).abs() < 1e-6,
             "{r2}: {} against {want}",
             ledge(10.0, 20.0, 10.0, r2)
+        );
+    }
+}
+
+/// On the nose (Fillet1 full = h/2 = t) Fillet2 ends on the flat ledge at z = h, the same law
+/// as where the lip's top survives (PF6133/PF6134): the design's 9 and the points `f2_9_5`,
+/// `f2_10`, `f2_12` and `f2_20`.
+#[test]
+fn the_nose_round_ends_on_the_ledge() {
+    for r2 in [9.0, 9.5, 10.0, 12.0, 20.0] {
+        volume_near(
+            &[("fillet1", text("full")), ("fillet2_r", Value::Num(r2))],
+            ledge(10.0, 20.0, 10.0, r2),
         );
     }
 }
