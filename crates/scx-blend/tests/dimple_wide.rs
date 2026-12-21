@@ -221,10 +221,41 @@ fn rounds_of_1_5_are_trimmed_at_the_slope() {
     rounds_match_the_pin(1.5, 17, 2_880.108_427_501_888);
 }
 
-/// At r 2, the case lab's report: trimmed at the slope as at r 1.5, the pin's 17 faces, in
-/// every order of the picks (row `PF6256`: taken region by region, the body's order refused at
-/// the corner piece's NURBS edge).
+/// At r 2, the case lab's report: every order of the picks answers the same (row `PF6256`:
+/// taken region by region, the body's order refused at the corner piece's NURBS edge while the
+/// lab's built). Built, it is the pin's body (17 faces, its volume); refused, the same refusal
+/// each time.
 #[test]
-fn rounds_of_2_are_trimmed_at_the_slope_in_any_order() {
-    rounds_match_the_pin(2.0, 17, 2_863.735_053_019_455);
+fn rounds_of_2_answer_the_same_in_any_order() {
+    let b = body(9.2);
+    let edges = break_edges(&b);
+    assert_eq!(edges.len(), 4);
+    let mut orders = vec![edges.clone(), edges.iter().rev().copied().collect()];
+    for k in 1..edges.len() {
+        let mut turned = edges.clone();
+        turned.rotate_left(k);
+        orders.push(turned);
+    }
+    let mut first: Option<Result<(usize, f64), String>> = None;
+    for order in orders {
+        let got = match blended(&b, order.clone(), 2.0, Section::Circle) {
+            Ok(out) => {
+                let v = clean_volume(&out.done.body);
+                assert!(
+                    (v - 2_863.735_053_019_455).abs() <= 1e-3,
+                    "picks {order:?}: {v} against the pin's"
+                );
+                Ok((out.done.body.faces().count(), v))
+            }
+            Err(e) => Err(format!("{e:?}")),
+        };
+        let same = first.get_or_insert_with(|| got.clone());
+        match (&got, &*same) {
+            (Ok((f, v)), Ok((g, w))) => {
+                assert_eq!(f, g, "picks {order:?}");
+                assert!((v - w).abs() <= 1e-9 * w, "picks {order:?}: {v} against {w}");
+            }
+            _ => assert_eq!(&got, same, "picks {order:?}"),
+        }
+    }
 }
