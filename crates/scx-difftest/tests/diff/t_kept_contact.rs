@@ -12,7 +12,8 @@
 //! held to the input's to 2e-10 (the input counts the lens in each pin, held as a touch
 //! within its vertices' accuracy, and the result keeps it so), and the incidence is read too: the walls still pinch at both
 //! ends, the moved end on the moved bottom, whose loop passes it twice. The Full check of
-//! the result is its own and finds no more than the input's (the known end pinch, docs/12).
+//! the result is its own: it finds the walls crossing on both bodies (the rig's case line is
+//! `check-fails`, t2 1221zzQS), and the result's findings are the input's one to one.
 //! The controls keep the zone rule: a pin moved (its wall 1e-5 out, the lens deepened) is a
 //! new contact; a wall and the block's side, two faces of the body with no recorded contact,
 //! are not kept; nor are the walls at a witness outside the recorded extent.
@@ -27,7 +28,7 @@ use super::pin_record::tree;
 use super::t_booleans::records;
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, VertexId};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::acos;
@@ -133,17 +134,26 @@ fn on_lens(z: f64) -> Point3 {
     Point3::new(1.5 + (R * R - Y * Y).sqrt(), 0.0, z)
 }
 
-/// The Full check's findings of `b`, by kind, in order.
-fn findings(b: &Brep) -> (Class, Vec<String>) {
+/// The Full check's findings of `b`, each as its kind and the entities it is at, sorted;
+/// and the face pairs it finds crossing.
+fn findings(b: &Brep) -> (Class, Vec<String>, Vec<(FaceId, FaceId)>) {
     with_cx(|cx| {
         let r = scx_check::check(b, cx, Scope::Full).unwrap();
-        let mut kinds: Vec<String> = r
+        let mut found: Vec<String> = r
             .list
             .iter()
-            .map(|f| format!("{:?}", core::mem::discriminant(f)))
+            .map(|f| format!("{:?} at {:?}", core::mem::discriminant(f), f.sites()))
             .collect();
-        kinds.sort();
-        (r.class, kinds)
+        found.sort();
+        let crossing = r
+            .list
+            .iter()
+            .filter_map(|f| match f {
+                Finding::FacesCross { a, b, .. } => Some((*a, *b)),
+                _ => None,
+            })
+            .collect();
+        (r.class, found, crossing)
     })
 }
 
@@ -206,18 +216,17 @@ fn the_recorded_pinch_is_kept_through_the_offset_of_its_bottom() {
             input.face(f).unwrap().surface()
         );
     }
-    // The Full check is the result's own, and finds no more than the input's.
-    let (class_in, found_in) = findings(&input);
-    let (class_out, found_out) = findings(&out);
+    // The Full check is the result's own (t2 1221zzQS: the gate's exception does not reach
+    // it). Both bodies cross between the pins' walls and nowhere else, and the result's
+    // findings are the input's one to one, by kind and by the entities each is at: no fault
+    // traded for another.
+    let (class_in, found_in, cross_in) = findings(&input);
+    let (class_out, found_out, cross_out) = findings(&out);
+    let walls_pair = (pair[0].min(pair[1]), pair[0].max(pair[1]));
+    assert_eq!(cross_in, vec![walls_pair], "{found_in:?}");
+    assert_eq!(cross_out, vec![walls_pair], "{found_out:?}");
     assert_eq!(class_out, class_in);
-    assert!(
-        found_out.iter().all(|k| found_in.contains(k)),
-        "{found_out:?} past {found_in:?}"
-    );
-    assert!(
-        found_out.len() <= found_in.len(),
-        "{found_out:?} past {found_in:?}"
-    );
+    assert_eq!(found_out, found_in);
 }
 
 #[test]
