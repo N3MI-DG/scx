@@ -1,9 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The lab's loft (PF6126, [`scx_lab::loft`]) on the pin, by SolidCraft's pin route: each
 //! profile's pieces ([`scx_lab::taper::Profile::pieces`], the same points scx gets) as the
-//! segments of a section on its frame's plane, the sections matched as the loft's walls are
-//! built through them (`solidcore_ops::sweep::match_loft_sections`: a circle against a square
-//! is cut at the square's corners), each matched segment placed as a sweep curve
+//! segments of a section on its frame's plane, the halves of a split side one drawn curve, the
+//! sections matched as the loft's walls are built through them
+//! (`solidcore_ops::sweep::match_loft_section_runs`: a circle against a square is cut at the
+//! square's corners, a smooth vertex inside a drawn curve pairs with no feature), each matched segment placed as a sweep curve
 //! (`solidcore_ops::sweep::Curve::from_seg2`) and the sections lofted by
 //! `solidcore_ops::sweep::loft_leaving` (degree 1: two sections, capped) with each end's angle
 //! (radians) and strength, or by `solidcore_ops::sweep::loft` where both ends are free.
@@ -59,6 +60,47 @@ fn segments(profile: &Profile) -> Option<Vec<Seg2>> {
     )
 }
 
+/// Which of `segs` go on the drawn curve of the one before (segment 0 on the last's): an arc
+/// on the circle of the arc before, or a line on the line before, as the halves of a split side
+/// are (one side drawn, cut where the sketch's inner square touches it).
+fn joins(segs: &[Seg2]) -> Vec<bool> {
+    const SAME: f64 = 1e-9;
+    let n = segs.len();
+    (0..n)
+        .map(|i| {
+            let (Some(a), Some(b)) = (segs.get((i + n - 1) % n), segs.get(i)) else {
+                return false;
+            };
+            match (a, b) {
+                _ if n < 2 => false,
+                (
+                    Seg2::Arc {
+                        center: c0,
+                        radius: r0,
+                        ..
+                    },
+                    Seg2::Arc {
+                        center: c1,
+                        radius: r1,
+                        ..
+                    },
+                ) => {
+                    (c0.x - c1.x).abs() <= SAME * r0
+                        && (c0.y - c1.y).abs() <= SAME * r0
+                        && (r0 - r1).abs() <= SAME * r0
+                }
+                (Seg2::Line { a: p, b: q }, Seg2::Line { a: q1, b: r }) => {
+                    let (u, v) = ([q.x - p.x, q.y - p.y], [r.x - q1.x, r.y - q1.y]);
+                    let cross = u[0] * v[1] - u[1] * v[0];
+                    let dot = u[0] * v[0] + u[1] * v[1];
+                    dot > 0.0 && cross.abs() <= SAME * dot
+                }
+                _ => false,
+            }
+        })
+        .collect()
+}
+
 /// `frame`'s `x, y` plane as the pin's record.
 fn plane(frame: &Frame) -> Plane {
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
@@ -84,7 +126,13 @@ pub fn make(l: &Loft) -> ops::Result<Body> {
             segs: segments(profile).ok_or(ops::Error::Argument)?,
         });
     }
-    let matched = ops::sweep::match_loft_sections(&given, MAX_SEGS)?.ok_or(ops::Error::Argument)?;
+    let joins: Vec<Vec<bool>> = given.iter().map(|g| joins(&g.segs)).collect();
+    let ops::sweep::LoftMatched::Matched(matched) =
+        ops::sweep::match_loft_section_runs(&given, &joins, &[], &[], MAX_SEGS)?
+    else {
+        return Err(ops::Error::Argument);
+    };
+    let matched = matched.sections;
     let sections = given
         .iter()
         .zip(&matched)
