@@ -20,9 +20,9 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Corner, CurvedFace, FillMade, HoleError, SectionForm, SetBack,
-    SetbackError, Size, SpringForm, SpringWhy, least_setback, plan, setback_fill, setback_hole,
-    setbacks,
+    BlendAsk, BlendOptions, Corner, CrossingMiss, CurvedFace, FillMade, HoleError, SectionForm,
+    SetBack, SetbackError, Size, SpringForm, SpringWhy, least_setback, plan, setback_fill,
+    setback_hole, setbacks,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, Scratch};
@@ -772,6 +772,66 @@ fn d_prism_setbacks_on_its_nurbs_twins_are_the_quadrics() {
                 other => panic!("{label}: the hole gave {other:?}"),
             }
         }
+    }
+}
+
+/// Row `PF6266` (slice 2, t2 review zzPR): an oblique end, refused. The disc of radius 10, 10
+/// high, less the half-space past the plane through `(4, 0, 0)` leaning 20 degrees off upright
+/// (`x = 4 - z tan 20°`): at the top corner, where the top, the slanted flat and the cylinder
+/// meet, the slanted edge (an arc of an ellipse) and the top's arc are rounded 1 and the top's
+/// chord is left sharp, so the corner is solved on its faces ([`setbacks`]' general route,
+/// beside quadrics with an edge left sharp). Along the ellipse the flat's normal has a part
+/// about the cylinder's axis, so the ball's foot on the cylinder is turned off the edge's
+/// point about the axis and its path (square to both feet's normals) leaves the edge's tangent:
+/// its contact circle at the setback is not in the plane square to the edge, which this route
+/// does not build (`CrossingMiss::Oblique`, naming the ellipse), rather than an end section
+/// read in the wrong plane.
+#[test]
+fn a_slanted_flat_s_round_ends_oblique_and_is_refused() {
+    let (sin, cos) = fmath::sin_cos(20_f64.to_radians());
+    let along = Vec3::new(cos, 0.0, sin);
+    let lean = Vec3::new(-sin, 0.0, cos);
+    let disc = with_cx(|cx| scx_make::cylinder(&up(p(0.0, 0.0, 0.0)), mm(10.0), mm(10.0), cx))
+        .unwrap()
+        .body;
+    let from = p(4.0, -50.0, 0.0) - lean * 50.0;
+    let cut = with_cx(|cx| {
+        scx_make::block(
+            &Frame::new(from, lean, along).unwrap(),
+            [mm(50.0), mm(100.0), mm(100.0)],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| boolean(&disc, &cut, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let flat_x = |z: f64| 4.0 - z * sin / cos;
+    let on_disc = |x: f64, z: f64| p(x, (100.0 - x * x).sqrt(), z);
+    let top = on_disc(flat_x(10.0), 10.0);
+    let ellipse = edge_at(&body, on_disc(flat_x(9.0), 9.0));
+    let theta = fmath::atan2(top.y, top.x) + 0.1;
+    let arc = edge_at(
+        &body,
+        p(10.0 * fmath::cos(theta), 10.0 * fmath::sin(theta), 10.0),
+    );
+    let asks = [ask(ellipse, 1.0), ask(arc, 1.0)];
+    let plan = plan(
+        &body,
+        &asks,
+        Document::default().resolution().approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let corner = corner_at(&plan, &body, vertex_at(&body, top));
+    match setbacks(&body, &plan, &asks, corner, &BlendOptions::default()) {
+        Err(SetbackError::NoSection {
+            edge,
+            why: CrossingMiss::Oblique,
+        }) => assert_eq!(edge, ellipse),
+        other => panic!("the slanted corner gave {other:?}"),
     }
 }
 
