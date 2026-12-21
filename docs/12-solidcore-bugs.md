@@ -319,6 +319,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
 - [`open-arc-round-past-its-wall-status-1001`](#open-arc-round-past-its-wall-status-1001): a round on an open circular arc, bigger than the wall below it, is refused where the round run whole and cut by the arc's end faces is a valid solid.
 - [`lone-sector-thickened-toward-its-axis-refused`](#lone-sector-thickened-toward-its-axis-refused): a lone cylinder sector thickened toward its axis by nearly its radius is refused, though its sector solid is well defined.
+- [`tangent-chain-open-shell-edge-vanishes`](#tangent-chain-open-shell-edge-vanishes): a torus-and-ball part with a rounded and a chamfered valley, shelled open at its bottom cap, round and torus (the cap's tangent chain), is refused.
+- [`open-tube-shell-keeps-cap-wall-wrong`](#open-tube-shell-keeps-cap-wall-wrong): a torus-and-ball part shelled open at its bottom cap and its torus builds a valid body far too big for the one wall left.
 
 ## Wrong solids
 
@@ -5296,3 +5298,21 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 040be9a512, SolidCraft at the pin): refused, "it builds at a radius of 9.99 mm" (the bound less its fit margin, #24528, kept as for an open bound); 10 builds.
 - scx (PF6138): refused naming 10 (`fit::Bound::UsedUp`: the ball rolls between two planes about an exact line and the face is a strip of one loop, the blended edge, one exact parallel far line, the far edge the blended edge exactly translated, and two side edges joining their ends), which builds Full-clean at the closed form. A far edge drifting over 25,000,000 mm (two zones, or 2e-8) stays open (9.99). A far boundary of two edges (a ridge in the far wall, even 9e-6 off straight) stays open and is named 9.99.
 - Row: none for the pin (conservative, not wrong). Seen: pin 040be9a512.
+
+### `tangent-chain-open-shell-edge-vanishes`
+
+**solidcore refuses the shell of a torus-and-ball part opened at its bottom cap, the round of its lower valley and its torus (SolidCraft's Shell with Tangent Chain on, picked on the cap), `EdgeVanishes`; the shell of the top cap and the chamfer is the answer.**
+- Input (Brett's design `case_27_torus_shell`, variant `open_botcap`, re-made from plain values; scx-offset `tests/torus_shell.rs`): a torus about z (major 10, minor 9) united with the ball of radius 10 at its centre, the lower valley (rho 5.95, z -8.037257) rounded 2, the upper chamfered 1 (setbacks along each face, D59), shelled 2 inward open at the bottom cap, the round and the torus.
+- Truth (derived apart from both kernels): only the top cap and the chamfer keep walls; the cavity runs round the meridian on the opened faces up to where the chamfer's offset line, run on, meets the tube of minor 9 (rho 17.104433, z 5.525128), then on that line and the ball of radius 8. Green's theorem round the meridian with exact arcs: 1938.584512593, the body z 5.525128..10.
+- solidcore (pin 201c9b5c48, fixes on): refused, `OffsetRefused { why: EdgeVanishes }`.
+- scx (main 141e0ea663): 1938.584513, 5 faces, Full clean (the design run on SolidCraft g1116 gives the same 1938.584513).
+- Row: none (scx right). Seen: pin 201c9b5c48.
+
+### `open-tube-shell-keeps-cap-wall-wrong`
+
+**solidcore builds a valid but wrong body for a torus-and-ball part shelled open at its bottom cap and its torus: 2909.286502, where the one wall left holds 174.903183.**
+- Input (scx-offset `tests/torus_shell.rs`): the torus about z (major 10, minor 9) united with the ball of radius 10 at its centre, both valleys sharp, shelled 2 inward open at the bottom cap (the ball below the lower valley) and the torus.
+- Truth (derived apart from both kernels): only the top cap keeps a wall, the ball's band between radii 8 and 10 above the tube of minor 9 (which meets the ball of radius 8 at rho 4.15, z 6.839408). Green's theorem round the meridian with exact arcs: 174.903182641.
+- solidcore (pin 201c9b5c48, fixes on): 2909.286502, valid (Full check).
+- scx (main 141e0ea663): 174.903183, 3 faces, Full clean.
+- Row: none (scx right). Seen: pin 201c9b5c48.
