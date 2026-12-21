@@ -1955,22 +1955,26 @@ enum Reach {
     Misses,
 }
 
-/// A double-double `a + b`.
+/// A double-double `a + b`. The renormalisation is a full [`two_sum`](scx_num::eft::two_sum),
+/// not `fast_two_sum`: where the high terms cancel, the low sum may outweigh `s`, and no
+/// ordering of the two is assumed.
 fn dd_add(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     let (s, e) = scx_num::eft::two_sum(a.0, b.0);
-    scx_num::eft::fast_two_sum(s, e + a.1 + b.1)
+    scx_num::eft::two_sum(s, e + a.1 + b.1)
 }
 
-/// A double-double `a * b`, `b` a double.
+/// A double-double `a * b`, `b` a double, renormalised by `two_sum` as [`dd_add`].
 fn dd_mul(a: (f64, f64), b: f64) -> (f64, f64) {
     let (p, e) = scx_num::eft::two_prod(a.0, b);
-    scx_num::eft::fast_two_sum(p, e + a.1 * b)
+    scx_num::eft::two_sum(p, e + a.1 * b)
 }
 
 /// How far `par`'s stored point at `t` lies from `p`, enclosed: each coordinate of
 /// `V + F t^2 x + 2 F t y - p` from the stored binary64 frame, focal, `t` and `p` in
-/// double-double (each step off by at most `2^-104` of its magnitude, `16 * 2^-104` of the
-/// terms' sum allowed), then the distance bounded both ways. [`Reach::Fits`] when the upper
+/// double-double (each step off by at most `2^-104` of its magnitude; `16 * 2^-104`, with
+/// `2^-104` as `EPSILON^2`, of the sum of the terms' magnitudes allowed per coordinate, plus
+/// `EPSILON` of the residual for its final rounding to a double), then the distance bounded
+/// both ways. [`Reach::Fits`] when the upper
 /// bound is within `zone`, [`Reach::Misses`] when the lower is beyond `zone + budget`,
 /// [`Reach::Unresolved`] between, or for any non-finite number.
 fn stored_reach(par: &Parabola, t: f64, p: Point3, zone: f64, budget: f64) -> Reach {
@@ -1985,7 +1989,8 @@ fn stored_reach(par: &Parabola, t: f64, p: Point3, zone: f64, budget: f64) -> Re
     let ft = scx_num::eft::two_prod(f, t);
     let ft2 = dd_mul(ft, t);
     let ft1 = (2.0 * sy * ft.0, 2.0 * sy * ft.1);
-    let unit = f64::EPSILON * f64::EPSILON / 4.0;
+    // 2^-104 (EPSILON^2), above a double-double step's relative error
+    let unit = f64::EPSILON * f64::EPSILON;
     let mut hi = 0.0;
     let mut lo = 0.0;
     for (vi, xi, yi, pi) in [
