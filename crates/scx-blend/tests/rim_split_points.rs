@@ -351,8 +351,8 @@ fn a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends() {
 /// section turned once about the axis. The volume is held to the exact cone's 1e-6 wherever
 /// the body does not owe [`Owed::HeldRevolutionFit`]: the net fitted through the held
 /// stations leaves it 8.16e-5 over (the same at every seam and in both modes), the fit owed
-/// until the held revolution's net is exact (row PF6261), so a body owing it has its edges
-/// recorded so and no volume asserted.
+/// until the held revolution's net is exact (row PF6261). Prove's body notes it; Sample's
+/// net carries the trace's decisions instead and is Prove's net, its volume Prove's to 1e-9.
 #[test]
 fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
     let want = 10_388.132_431_5;
@@ -382,7 +382,9 @@ fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
             .map(scx_brep::Edge::id)
             .collect();
         assert!(!rim.is_empty());
-        for proofs in [Proofs::Sample, Proofs::Prove] {
+        // Prove's volume and whether its body owes the held revolution's fit
+        let mut proved: Option<(f64, bool)> = None;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
             let ask = BlendAsk {
                 edges: rim.clone(),
                 size: Size::Chamfer(Chamfer::Equal(mm(3.8))),
@@ -400,20 +402,26 @@ fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
                 "turn {turn} {proofs:?}: {:?}",
                 report.list.first()
             );
-            let owes = out.noted().iter().any(|b| b.owed() == Some(Owed::HeldRevolutionFit))
-                || out.edges().any(|e| {
-                    e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::HeldRevolutionFit)
-                });
-            if !owes {
-                let got = vol(&out);
-                assert!(
+            let owes = out.noted().iter().any(|b| b.owed() == Some(Owed::HeldRevolutionFit));
+            let got = vol(&out);
+            match (proofs, proved) {
+                // under Sample the trace's decisions mark the net instead (a re-run under
+                // Prove rebuilds it): its body is Prove's, the same net
+                (Proofs::Sample, Some((v, true))) => {
+                    assert!(
+                        (got - v).abs() < 1e-9,
+                        "turn {turn}: Sample {got} against Prove {v}"
+                    );
+                }
+                _ if owes => {}
+                _ => assert!(
                     (got - want).abs() < 1e-6,
-                    "turn {turn} {proofs:?}: {got} against {want}, owing {:?} noted {:?}",
-                    out.edges()
-                        .filter_map(|e| e.accuracy().and_then(|r| r.basis.owed()))
-                        .collect::<std::collections::BTreeSet<_>>(),
+                    "turn {turn} {proofs:?}: {got} against {want}, noted {:?}",
                     out.noted()
-                );
+                ),
+            }
+            if proofs == Proofs::Prove {
+                proved = Some((got, owes));
             }
         }
     }
