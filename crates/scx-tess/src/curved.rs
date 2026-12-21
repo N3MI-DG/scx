@@ -1014,6 +1014,46 @@ pub(crate) fn folds(n: Vec3, m: Vec3) -> bool {
 /// `13 eps M L`.
 const ON_LINE: f64 = 80.0 * f64::EPSILON;
 
+/// How far apart two pcurves may read one point of a cylinder, as a share of the lengths they
+/// are read at ([`Near`]): 32 units of roundoff, as [`paired_rims`] reads two rims' pcurves at
+/// the seam.
+const WELD_NOISE: f64 = 32.0 * f64::EPSILON;
+
+/// When two readings of one mesh index are one place of the face's chart though their last bits
+/// differ ([`Points::weld`]). One index says one point in space, not one place in `uv`: a cut's
+/// two sides and a pole's line share theirs. Only a chart known to give each point once a turn
+/// tells the two apart, so this is made for a cylinder alone: any other surface, a closed net
+/// that reports no period among them, joins equal readings only.
+#[derive(Clone, Copy)]
+struct Near {
+    /// A turn of `u`, a length as `v` is.
+    turn: f64,
+    /// The resolution's zone.
+    zone: f64,
+}
+
+impl Near {
+    fn of(surface: &Surface, zone: f64) -> Option<Self> {
+        if !matches!(surface, Surface::Cylinder(_)) {
+            return None;
+        }
+        let turn = surface.domain().u.period()?;
+        (turn > 0.0 && WELD_NOISE * turn <= zone && zone.is_finite()).then_some(Self { turn, zone })
+    }
+
+    /// Whether `p` and `q`, readings of one mesh index, are one place. In `u` they may differ by
+    /// the rounding of one turn, whatever turn they are on, so readings on two turns (a seam's)
+    /// never join, wherever the chart starts; in `v`, which does not repeat, by the rounding of
+    /// their own heights. Readings whose rounding passes the resolution's zone, or is not
+    /// finite, join only when equal.
+    fn joins(self, p: Point2, q: Point2) -> bool {
+        let rise = WELD_NOISE * p.y.abs().max(q.y.abs()).max(self.turn);
+        rise <= self.zone
+            && (p.x - q.x).abs() <= WELD_NOISE * self.turn
+            && (p.y - q.y).abs() <= rise
+    }
+}
+
 /// The most times [`refine`] mends a face's folds before it gives up.
 const UNFOLDS: usize = 16;
 
@@ -1876,31 +1916,63 @@ impl Points {
     }
 
     /// Makes each boundary point repeated at another place of the loops (the same mesh index at
-    /// the same `uv`: two loops touching at a vertex they share, or a slit a loop runs out along
-    /// and back) one point, which the segments and loops name in each place: the triangulation
-    /// takes two points at one place as one (the pin's `closed_boundary` welding, which joins
-    /// nodes at one `(u, v)`). A seam's two uses, a period apart in `uv`, and a pole's copies
-    /// along its line stay apart. Only points of one mesh index are compared, so a repeat
-    /// costs one sort of the boundary.
-    fn weld(&mut self) -> Option<()> {
-        let key = |q: &Point2| [(q.x + 0.0).to_bits(), (q.y + 0.0).to_bits()];
+    /// the same `uv`: two loops touching at a vertex they share, a loop passing a vertex twice,
+    /// or a slit a loop runs out along and back) one point, which the segments and loops name in
+    /// each place: the triangulation takes two points at one place as one (the pin's
+    /// `closed_boundary` welding, which joins nodes at one `(u, v)`). A seam's two uses, a
+    /// period apart in `uv`, and a pole's copies along its line stay apart.
+    ///
+    /// Where `near` is given, readings it joins are one place too: a loop passing a vertex twice
+    /// on the same side of a cylinder's seam reads it off two pcurves, whose ends can differ in
+    /// their last bits (row PF6325: the lower cylinder of two with tangent walls, its loop
+    /// leaving and meeting its seam at the tangent point; read apart, the loop crossed itself
+    /// and the face was not drawn). Each reading is held against the one kept, never against
+    /// one already joined to it, so a chain of near readings does not carry a join past the
+    /// bound. One turn of a cylinder holds a point once, so a run's readings in order need only
+    /// the last one kept: a repeat costs one sort of the boundary, however many there are.
+    fn weld(&mut self, near: Option<Near>) -> Option<()> {
+        // The order of the numbers, equal only for equal ones (-0 is 0).
+        let ordered = |x: f64| {
+            let b = (x + 0.0).to_bits();
+            if b >> 63 == 0 { b | 1 << 63 } else { !b }
+        };
         self.keys.clear();
         for ((k, m), q) in (0u32..).zip(&self.mesh).zip(&self.uv) {
             if let Some(m) = m {
-                self.keys.push((*m, key(q), k));
+                self.keys.push((*m, [ordered(q.x), ordered(q.y)], k));
             }
         }
         self.keys.sort_unstable();
         let mut alias: Option<Vec<u32>> = None;
-        for w in self.keys.windows(2) {
-            if let [(ma, qa, ka), (mb, qb, kb)] = *w
-                && ma == mb
-                && qa == qb
-            {
-                let a = alias.get_or_insert_with(|| (0..).take(self.uv.len()).collect());
-                // The first of a run of repeats is kept, every later one named by it.
-                let first = *a.get(ka as usize)?;
-                *a.get_mut(kb as usize)? = first;
+        // The indices both ends of one side have, read once a join is found: joined, the side
+        // would have no length.
+        let mut sides: Option<Vec<u32>> = None;
+        for run in self.keys.chunk_by(|a, b| a.0 == b.0) {
+            let mut kept: Option<(u32, Point2)> = None;
+            for place in run.chunk_by(|a, b| a.1 == b.1) {
+                let &(m, _, first) = place.first()?;
+                let q = *self.uv.get(first as usize)?;
+                let pole = self.pole.get(first as usize).copied().unwrap_or(false);
+                let joined = near.zip(kept).and_then(|(near, (k, p))| {
+                    let shared = || {
+                        let of = |i: u32| self.mesh.get(i as usize).copied().flatten();
+                        self.segments
+                            .iter()
+                            .filter_map(|&[a, b]| of(a).filter(|_| of(a) == of(b)))
+                            .collect()
+                    };
+                    (!pole && near.joins(p, q) && !sides.get_or_insert_with(shared).contains(&m))
+                        .then_some(k)
+                });
+                // The first reading of a place is kept, or the one it joins.
+                let to = joined.unwrap_or(first);
+                for &(_, _, k) in place.iter().filter(|p| p.2 != to) {
+                    let a = alias.get_or_insert_with(|| (0..).take(self.uv.len()).collect());
+                    *a.get_mut(k as usize)? = to;
+                }
+                if joined.is_none() && !pole {
+                    kept = Some((first, q));
+                }
             }
         }
         let Some(alias) = alias else {
@@ -2340,7 +2412,7 @@ pub(crate) fn curved_face(
         pole_read.get_or_init(|| ());
         (rules.u.angle(b.x) - rules.u.angle(a.x)).abs() / pole_step
     };
-    let chord = gather(mesh, lines, face, s, &pole_steps)?;
+    let chord = gather(mesh, lines, face, s, rules.zone, &pole_steps)?;
     close_sphere_chart(mesh, face, rules, s, budget, stop)?;
 
     // The box, and the scale that makes `uv` about isometric at its centre.
@@ -2579,13 +2651,14 @@ fn corner(
 }
 
 /// Gathers `face`'s boundary into `s`: each loop's ring of points (a pole's line cut into
-/// `pole_steps(from, to)` steps, rounded up), its segments, and the poles marked. Returns the
-/// largest chord of the edges' polylines.
+/// `pole_steps(from, to)` steps, rounded up), its segments, and the poles marked; `zone` is the
+/// resolution's. Returns the largest chord of the edges' polylines.
 pub(crate) fn gather(
     mesh: &Mesh,
     lines: &Lines<'_>,
     face: Face<'_>,
     s: &mut Points,
+    zone: f64,
     pole_steps: &dyn Fn(Point2, Point2) -> f64,
 ) -> Result<Length, TessError> {
     let id = face.id();
@@ -2747,7 +2820,7 @@ pub(crate) fn gather(
             *p = true;
         }
     }
-    s.weld().ok_or_else(lost)?;
+    s.weld(Near::of(face.surface(), zone)).ok_or_else(lost)?;
 
     Ok(chord)
 }
@@ -6756,7 +6829,7 @@ mod tests {
                 second: 7
             })
         );
-        s.weld().unwrap();
+        s.weld(None).unwrap();
         assert_eq!(s.uv.len(), 9);
         let rings: Vec<Vec<u32>> = s.loops().map(<[u32]>::to_vec).collect();
         assert_eq!(rings, vec![vec![0, 1, 2, 3], vec![4, 5, 6], vec![6, 7, 8]]);
@@ -6767,6 +6840,227 @@ mod tests {
             "the triangles follow both holes through their shared vertex"
         );
         assert!((area - 14.0).abs() < 1e-12, "area {area}");
+    }
+
+    /// Row PF6325: one loop passing a vertex twice on the same side of the seam (the lower
+    /// cylinder of two with tangent walls: down its seam to the tangent point, round the round's
+    /// foot and back to it, on down the seam), the second reading off another pcurve and a few
+    /// units of roundoff off the first. Read apart, the foot's last side crosses the seam's next
+    /// one; welded, the triangles follow the loop through its pinch and cover the face.
+    #[test]
+    fn a_loop_passing_a_vertex_twice_read_apart_by_roundoff_is_one_point() {
+        // The square [0, 4] x [0, 4], its left side the seam; the foot a triangle standing on
+        // the seam's point (0, 2), out to (2, 1) and (2, 3).
+        let pinch = [0.0, 2.0];
+        let again = [5.551_115_123_125_783e-16, 2.0 - 4.0 * f64::EPSILON];
+        let lp = vec![
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [0.0, 4.0],
+            again,
+            [2.0, 3.0],
+            [2.0, 1.0],
+            pinch,
+        ];
+        let mut s = gathered(&[lp]);
+        // both readings are the one vertex
+        s.mesh[4] = s.mesh[7];
+        assert_eq!(
+            triangulate(&s.uv, &s.segments, &mut Budget::unlimited()),
+            Err(CdtError::Crossing)
+        );
+        s.weld(turn_of(8.0)).unwrap();
+        assert_eq!(s.uv.len(), 7);
+        let tris = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
+        let (ok, area) = closed(&s, &tris);
+        assert!(ok, "the triangles follow the loop through its pinch");
+        // the square less the foot (base 2 on x = 2, apex on the seam)
+        assert!((area - 14.0).abs() < 1e-12, "area {area}");
+    }
+
+    /// The evidence of a cylinder whose turn is `turn` long, at the default resolution.
+    fn turn_of(turn: f64) -> Option<Near> {
+        let r = Length::from_mm(turn / TAU);
+        let c = Cylinder::new(Frame::WORLD, r, Sense::Forward).unwrap();
+        let near = Near::of(&c.into(), 1e-6);
+        assert!(near.is_some());
+        near
+    }
+
+    /// Two readings of one vertex a resolution apart (1e-9 of a 4-wide boundary, far past the
+    /// pcurves' rounding) are two places, as a seam's two uses are: not welded.
+    #[test]
+    fn readings_of_one_vertex_apart_past_roundoff_stay_apart() {
+        let mut s = gathered(&[vec![
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [1e-9, 2e-9],
+            [0.0, 4.0],
+        ]]);
+        s.mesh[3] = s.mesh[0];
+        let before = (s.uv.clone(), s.segments.clone());
+        s.weld(turn_of(8.0)).unwrap();
+        assert_eq!((s.uv.clone(), s.segments.clone()), before);
+    }
+
+    /// A closed wall's one loop over `[a, a + 1] x [0, 1]`, a turn of `u` wide: the lower rim
+    /// up, the upper one back, the cut's two sides one mesh index at each rim.
+    fn wall(a: f64) -> Points {
+        let u = [0.0, 0.25, 0.5, 0.75, 1.0].map(|x| a + x);
+        let up = u.iter().map(|&x| [x, 0.0]);
+        let back = u.iter().rev().map(|&x| [x, 1.0]);
+        let mut s = gathered(&[up.chain(back).collect()]);
+        s.mesh = [0, 1, 2, 3, 0, 4, 5, 6, 7, 4].map(Some).to_vec();
+        s
+    }
+
+    /// A seam's two sides stay apart wherever the chart starts: at `2^48` every station is
+    /// exact, but 32 units of roundoff of `u` itself are longer than the turn. A closed net
+    /// that reports no period gives no evidence of a turn, so only its equal readings join; a
+    /// cylinder's bound is of its turn, not of where its readings lie.
+    #[test]
+    fn a_seam_translated_far_along_its_chart_keeps_both_sides() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        for a in [0.0, 281_474_976_710_656.0] {
+            let ku = [
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ];
+            let ku = KnotVector::new(2, ku.iter().map(|k| a + k).collect()).unwrap();
+            let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let round = [
+                [1.0, 0.0],
+                [1.0, 1.0],
+                [0.0, 1.0],
+                [-1.0, 1.0],
+                [-1.0, 0.0],
+                [-1.0, -1.0],
+                [0.0, -1.0],
+                [1.0, -1.0],
+                [1.0, 0.0],
+            ];
+            let net = round.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]]);
+            let net = Net::new(9, 2, net.collect()).unwrap();
+            let w = (0..18).map(|i| {
+                if i / 2 % 2 == 0 {
+                    1.0
+                } else {
+                    core::f64::consts::FRAC_1_SQRT_2
+                }
+            });
+            let w = Net::new(9, 2, w.collect()).unwrap();
+            let closed_net: Surface = NurbsSurface::new(ku, kv, net, Some(w)).unwrap().into();
+            for near in [Near::of(&closed_net, 1e-6), turn_of(1.0)] {
+                let mut s = wall(a);
+                let before = (s.uv.clone(), s.segments.clone());
+                s.weld(near).unwrap();
+                assert_eq!((s.uv.clone(), s.segments.clone()), before);
+                let twice: f64 = s
+                    .segments
+                    .iter()
+                    .map(|&[i, j]| (s.uv[i as usize], s.uv[j as usize]))
+                    .map(|(p, q)| (p.x - a) * q.y - (q.x - a) * p.y)
+                    .sum();
+                assert_eq!(twice, 2.0);
+            }
+            assert!(Near::of(&closed_net, 1e-6).is_none());
+        }
+    }
+
+    /// Readings of one index `0`, `24 eps` and `48 eps` along a turn 1 long: the second is the
+    /// first's place, the third is `48 eps` off the reading kept, past the `32 eps` allowed, and
+    /// stays, though it is near the second. The order they are gathered in does not matter.
+    #[test]
+    fn a_chain_of_near_readings_joins_only_the_one_kept() {
+        let e = f64::EPSILON;
+        for [x, y, z] in [[0.0, 24.0, 48.0], [48.0, 24.0, 0.0], [24.0, 0.0, 48.0]] {
+            let mut s = gathered(&[vec![
+                [x * e, 0.5],
+                [0.5, 0.0],
+                [y * e, 0.5],
+                [0.5, 0.5],
+                [z * e, 0.5],
+                [0.5, 1.0],
+            ]]);
+            s.mesh[2] = s.mesh[0];
+            s.mesh[4] = s.mesh[0];
+            s.weld(turn_of(1.0)).unwrap();
+            let mut left: Vec<f64> = s.uv.iter().map(|q| q.x / e).filter(|x| *x < 99.0).collect();
+            left.sort_by(f64::total_cmp);
+            assert_eq!(left, [0.0, 48.0]);
+        }
+    }
+
+    /// Two readings of a pole at one place of its line are one point, near ones two, whatever
+    /// evidence the surface gives.
+    #[test]
+    fn a_poles_equal_readings_join_and_its_near_ones_do_not() {
+        for near in [None, turn_of(1.0)] {
+            let mut s = gathered(&[vec![
+                [0.25, 0.0],
+                [1.0, 0.0],
+                [0.25, 0.0],
+                [1.0, 1.0],
+                [0.25 + 4.0 * f64::EPSILON, 0.0],
+                [0.0, 1.0],
+            ]]);
+            s.mesh[4] = s.mesh[0];
+            for k in [0, 2, 4] {
+                s.pole[k] = true;
+            }
+            s.weld(near).unwrap();
+            assert_eq!(s.uv.len(), 5);
+            assert_eq!(s.order, [0, 1, 0, 2, 3, 4]);
+        }
+    }
+
+    /// No scale that is not finite, or whose rounding passes the resolution, joins readings
+    /// that differ; a side whose two ends are one index is not joined away.
+    #[test]
+    fn near_readings_join_only_on_a_scale_the_resolution_holds() {
+        let wide = Cylinder::new(Frame::WORLD, Length::from_mm(1e9), Sense::Forward).unwrap();
+        assert!(Near::of(&wide.into(), 1e-6).is_none());
+        let unit = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        for zone in [f64::NAN, f64::INFINITY, 0.0] {
+            assert!(Near::of(&unit.into(), zone).is_none());
+        }
+        let near = turn_of(1.0).unwrap();
+        let p = Point2::new;
+        assert!(near.joins(p(0.0, 1e3), p(0.0, 1e3 + 1e-12)));
+        // 32 units of roundoff of 2^48 are 2 mm.
+        let far = 281_474_976_710_656.0;
+        assert!(!near.joins(p(0.0, far), p(0.0, far + 1.0)));
+        for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert!(!near.joins(p(0.0, bad), p(0.0, 1.0)));
+            assert!(!near.joins(p(0.0, bad), p(0.0, bad)));
+            assert!(!near.joins(p(bad, 0.0), p(1.0, 0.0)));
+        }
+        let mut s = gathered(&[vec![
+            [0.0, 0.0],
+            [f64::EPSILON, 0.0],
+            [0.5, 0.0],
+            [0.5, 1.0],
+        ]]);
+        s.mesh[1] = s.mesh[0];
+        s.weld(Some(near)).unwrap();
+        assert_eq!(s.uv.len(), 4);
+    }
+
+    /// A vertex read very many times is held against one reading each time, not against every
+    /// other: 200 000 readings, equal, near and a turn apart by turns, leave one place a turn.
+    #[test]
+    fn a_vertex_read_very_many_times_leaves_one_place_a_turn() {
+        let n = 200_000u32;
+        let mut s = Points::default();
+        for k in 0..n {
+            let near = f64::from(k % 5) * f64::EPSILON;
+            let q = Point2::new(f64::from(k % 2) + near, 0.5);
+            s.push(q, Point3::new(0.0, 0.0, 0.0), Some(0), false);
+        }
+        s.weld(turn_of(1.0)).unwrap();
+        assert_eq!(s.uv.len(), 2);
     }
 
     /// The pin's `a_slit_in_a_trimmed_face_has_the_face_on_both_sides`: a loop runs up a slit
@@ -6785,7 +7079,7 @@ mod tests {
         lp.extend((2..4).rev().map(|k| [3.0, f64::from(k)]));
         let n = lp.len();
         let mut s = gathered(&[lp]);
-        s.weld().unwrap();
+        s.weld(None).unwrap();
         // The slit's three points below the top, and the top's, are each one point.
         assert_eq!(s.uv.len(), n - 3);
         assert_eq!(s.loops().next().map(<[u32]>::len), Some(n));
@@ -6804,7 +7098,7 @@ mod tests {
         s.mesh[1] = s.mesh[0];
         s.mesh[2] = s.mesh[3];
         let before = (s.uv.clone(), s.segments.clone());
-        s.weld().unwrap();
+        s.weld(turn_of(1.0)).unwrap();
         assert_eq!((s.uv.clone(), s.segments.clone()), before);
     }
 
