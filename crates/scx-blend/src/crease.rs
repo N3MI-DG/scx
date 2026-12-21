@@ -136,7 +136,7 @@
 //! edge together (a cusp, no wedge), a round's ball of the asked size is the trace's cusp seed
 //! ([`crate::trace`]'s `in_cusp`), and a chamfer's offsets are those whose feet are its
 //! distances along the faces from the edge (row `PF5657`, `crate::chamfer_section::knife_at`);
-//! either is placed off the plane on the wall's axis side and outside its circle ([`walled`]);
+//! either is placed off the plane on the wall's axis side and outside its circle ([`walled_fill`]);
 //! `W` is then the wall's section as above.
 //!
 //! **Certified.** Every surface is exact: the planes, and the run's cylinder (a turned
@@ -736,6 +736,101 @@ pub(crate) fn meet(
     take(body, plan, asks, ready, budget, cx).map(Some)
 }
 
+/// Concave turned rounds whose rail runs off a plane square to the axis across a convex rim
+/// partway along an arc and back onto it (row PF6346: a box standing on a sphere, its foot
+/// rounds' rails over the box's top edge where the sphere rises highest under it, the pin's
+/// `concave_blend_walls_past`): the trace runs from end to end on the face's surface, so the
+/// plan has no overflow, but the rail leaves the face between the arc's ends ([`fill_walls`]
+/// reads it in closed form from the face's own rims). The route is the crease trim's, decided
+/// here up front from the plan and the sections, before anything is built: every chain
+/// concave, every edge the trim's, and some round's rail past a wall. Its refusals are the
+/// answer (no fallback to the insert's routed path). `None` where no rail reaches a wall, or
+/// a section is not the trim's: the insert then answers as before.
+///
+/// # Errors
+///
+/// As [`crease`].
+pub(crate) fn walled_fill(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Creased>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    if !plan.overflows().is_empty()
+        || plan
+            .chains()
+            .iter()
+            .any(|planned| planned.bend() != Bend::Concave)
+        || !crease_shaped(body, plan, tol)
+    {
+        return Ok(None);
+    }
+    let Some(overflow) = walled_off(body, plan, asks, tol, budget, cx)? else {
+        return Ok(None);
+    };
+    let ready = prepare(body, plan, asks, overflow, Entry::Overflow, budget, cx)?;
+    take(body, plan, asks, ready, budget, cx).map(Some)
+}
+
+/// The first turned arc of `plan` whose rail runs past a wall between its ends ([`walled_fill`]),
+/// as the [`Overflow::Off`] of its face; `None` where none does or a section is not read.
+fn walled_off(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    tol: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Overflow>, InsertError> {
+    let mut flats = Flats::default();
+    for (chain, planned) in plan.chains().iter().enumerate() {
+        let Some(ask) = asks.get(planned.ask()) else {
+            return Ok(None);
+        };
+        for link in planned.chain().links() {
+            budget.charge(1)?;
+            let edge = link.edge();
+            let section = section(
+                body,
+                chain,
+                planned.ask(),
+                ask,
+                edge,
+                false,
+                &mut flats,
+                budget,
+                cx,
+            )?;
+            let Ok(r) = section else {
+                return Ok(None);
+            };
+            if r.turned.is_none_or(|t| t.whole) {
+                continue;
+            }
+            let Some(walls) = fill_walls(body, &r, tol) else {
+                continue;
+            };
+            // the face the rail runs off: the plane whose rims the walls stand on
+            let face = r.faces.iter().copied().find(|f| {
+                walls.iter().any(|w| {
+                    body.face(w.face).is_some_and(|g| {
+                        g.uses().any(|u| {
+                            body.edge(u.record().edge)
+                                .is_some_and(|e| e.fins().any(|x| x.face == *f))
+                        })
+                    })
+                })
+            });
+            if let Some(face) = face {
+                return Ok(Some(Overflow::Off { chain, edge, face }));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The first of two [`EndKind::RunsOut`] ends of different chains on one planar end face
 /// ([`meet`]) whose regions there are not proved apart by more than `gap` ([`apart_on`], row
 /// PF3369) and are not the two halves of a full round ([`full_round_halves`], row PF5201), as
@@ -1320,6 +1415,11 @@ fn cut_rounds(
             rounds.push(r);
         }
     }
+    // turned arcs with no wall among them (row PF6346): no rail runs past a rim, refused as
+    // before
+    if fill && rounds.iter().any(|r| r.turned.is_some()) && walls_of.iter().all(Vec::is_empty) {
+        return Err(refuse(RollWhy::Concave));
+    }
     // a law's round is taken alone and away (row `PF1092`): its region is not compared with
     // another's, mitred, or added
     // (a net of one size is added as a circular round's region is, row PF5189)
@@ -1621,15 +1721,37 @@ fn prepare(
             budget.charge(1)?;
             // the cut's point is the vertex ([`crossed`])
             let at = c.map_or(r.start, |c| c.at);
+            let crease = |cause| InsertError::Crease {
+                chain: r.chain,
+                cause,
+            };
             let piece = match corner_piece((r, rb), (o, ob), at, body, budget, cx) {
                 Ok(Ok(p)) => p,
                 Ok(Err(why)) => return Err(refuse(why)),
-                Err(cause) => {
-                    return Err(InsertError::Crease {
-                        chain: r.chain,
-                        cause,
-                    });
+                Err(cause) => return Err(crease(cause)),
+            };
+            // a concave turn's common part is kept behind both rounds' walls, as each
+            // round's own region is (row PF6346: every fill capped by the wall continued)
+            let walls: Vec<FillWall> = [i, j]
+                .iter()
+                .filter_map(|x| walls_of.get(*x))
+                .flatten()
+                .copied()
+                .collect();
+            let piece = match (r.turned, walls.is_empty()) {
+                (Some(t), false) => {
+                    let out = unit(at - t.centre - t.axis * (at - t.centre).dot(t.axis));
+                    let size = rb.reach + ob.reach + t.radius;
+                    let Some(x0) = out else {
+                        return Err(refuse(RollWhy::Concave));
+                    };
+                    match behind_walls(piece, &walls, (at, t.axis, x0), 4.0 * size + 1.0, cx) {
+                        Ok(Ok(p)) => p,
+                        Ok(Err(why)) => return Err(refuse(why)),
+                        Err(cause) => return Err(crease(cause)),
+                    }
                 }
+                _ => piece,
             };
             if let (Some(chain), Some(rc), Some(oc)) = (near, ends_cuts.get(i), ends_cuts.get(j)) {
                 budget.charge(1)?;
@@ -3487,7 +3609,7 @@ fn two_walls(w: [Wall; 2], into: [Vec3; 2], offsets: [f64; 2]) -> Option<([Vec3;
     Some(([foot(&wa)?, foot(&wb)?], c))
 }
 
-/// The radius of the round on a plane and the wall `w` ([`walled`]) whose feet lie `width`
+/// The radius of the round on a plane and the wall `w` ([`walled_fill`]) whose feet lie `width`
 /// apart (the pin's chord-width round, its feet on the supports themselves): the feet's
 /// distance grows with the radius, so the root is bisected between 0 and the first
 /// doubling past it, to adjacent floats. `None` where no ball that fits reaches it.
@@ -3769,7 +3891,17 @@ fn end_cut(
     let Some(vx) = body.vertex(v) else {
         return Err(RollWhy::Crowded { vertex: v });
     };
-    let mut es: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+    // a face's seam ending at the vertex (one face on both sides) is no corner's edge: the
+    // face runs on smoothly across it (row PF6346: a sphere's seam through a box's corner)
+    let mut es: Vec<EdgeId> = vx
+        .edges()
+        .filter(|e| {
+            let mut faces = e.fins().map(|f| f.face);
+            let first = faces.next();
+            first.is_none() || faces.any(|f| Some(f) != first)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
     es.sort_unstable();
     es.dedup();
     // an end on two end faces at a vertex of four edges, cut by one of them alone (row
@@ -7516,6 +7648,28 @@ impl Continued {
         }
     }
 
+    /// [`Self::behind`] for the arc of that circle from `from` (a point on it) turned
+    /// right-handed about `axis` through `sweep`, centre `c`: a plane's farthest point over
+    /// the arc read in closed form (its ends, and the circle's farthest point where the arc
+    /// holds it); a cone's read on the whole circle (sufficient).
+    fn arc_behind(&self, c: Point3, from: Point3, axis: Vec3, sweep: f64, tol: f64) -> bool {
+        let w = from - c;
+        let rho = w.length();
+        let Self::Plane { at, normal } = *self else {
+            return self.behind(c, rho, axis, tol);
+        };
+        // the arc's height over the plane at `a`: k + p cos a + q sin a
+        let k = (c - at).dot(normal);
+        let (p, q) = (w.dot(normal), axis.cross(w).dot(normal));
+        let at_angle = |a: f64| k + p * fmath::cos(a) + q * fmath::sin(a);
+        let mut most = at_angle(0.0).max(at_angle(sweep));
+        let peak = fmath::atan2(q, p).rem_euclid(core::f64::consts::TAU);
+        if peak <= sweep {
+            most = most.max(k + fmath::hypot(p, q));
+        }
+        most <= -tol
+    }
+
     /// Whether the wall stands square to a face square to `axis`: a plane holding `axis`, a
     /// cylinder or cone about a line along it.
     fn square(&self, axis: Vec3) -> bool {
@@ -7549,6 +7703,16 @@ fn fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
         let c = t.centre + t.axis * (q - t.centre).dot(t.axis);
         (c, (q - c).length())
     };
+    // an arc's rail and edge are read between the arc's ends only (row PF6346): the rail's
+    // arc, and the edge's, turned through the sweep from the edge's start
+    let behind = |w: &Continued, q: Point3| {
+        if t.whole {
+            let (c, rho) = circle(q);
+            w.behind(c, rho, t.axis, tol)
+        } else {
+            w.arc_behind(circle(q).0, q, t.axis, t.sweep, tol)
+        }
+    };
     let mut walls: Vec<FillWall> = Vec::new();
     for (k, f) in r.faces.iter().enumerate() {
         let face = body.face(*f)?;
@@ -7558,31 +7722,44 @@ fn fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
         if Vec3::from(p.frame().z()).cross(t.axis).length() > crate::fill_past_rim::SQUARE {
             continue;
         }
-        let (rail_c, rail_r) = circle(r.start + r.feet.get(k).copied()?);
+        let rail = r.start + r.feet.get(k).copied()?;
         for u in face.uses() {
             let e = u.record().edge;
             if e == r.edge {
                 continue;
             }
-            for g in body.edge(e)?.fins().map(|x| x.face) {
+            // an arc's: an edge of the face at either of the arc's ends is that end's (the
+            // turn or end face there cuts the region, [`end_cut`]), not a wall the rail
+            // runs past (row PF6346: a box's upright edge where two foot rounds turn)
+            let edge = body.edge(e)?;
+            if !t.whole
+                && [edge.start().id(), edge.end().id()]
+                    .iter()
+                    .any(|v| r.ends.contains(v))
+            {
+                continue;
+            }
+            for g in edge.fins().map(|x| x.face) {
                 if g == *f || walls.iter().any(|w| w.face == g) {
                     continue;
                 }
                 // a plane, or a cylinder or cone along the axis (the pin's #31695, #32764);
                 // any other face across: the rail must stay clear of its edge (not read)
                 let wall = Continued::of(body, g, t.axis);
-                if wall.is_some_and(|w| w.behind(rail_c, rail_r, t.axis, tol)) {
+                if wall.is_some_and(|w| behind(&w, rail)) {
                     continue;
                 }
                 let wall = wall?;
-                if !wall.square(t.axis) || !wall.behind(t.centre, t.radius, t.axis, tol) {
+                if !wall.square(t.axis) || !behind(&wall, r.start) {
                     return None;
                 }
                 walls.push(FillWall { wall, face: g });
             }
         }
     }
-    (!walls.is_empty()).then_some(walls)
+    // an arc whose rail stays on its face between its ends has no wall: its region is turned
+    // as any other's, beside a round of the plan that has (row PF6346)
+    (!walls.is_empty() || !t.whole).then_some(walls)
 }
 
 /// Row `PF4458`: the walls that trim a concave line round whose rail runs off its face
@@ -7949,33 +8126,13 @@ fn turned_region(
             }
         });
     }
-    let Some(mut w_body) = joined else {
+    let Some(w_body) = joined else {
         return Err(CreaseError::NoRound);
     };
-    // each wall a concave round is kept behind ([`fill_walls`]): a box on a plane's inner
-    // side, a cylinder or cone continued past the region's height on a cylinder's or cone's
-    // (the pin's #31695, #32764)
-    for wall in walls {
-        match wall.wall {
-            Continued::Plane { at, normal } => {
-                let n = -normal;
-                let Some(e1) = unit(t.axis.cross(n)).or_else(|| unit(x0.cross(n))) else {
-                    return Ok(Err(RollWhy::Concave));
-                };
-                let foot = t.centre - n * (t.centre - at).dot(n);
-                w_body = keep_side(&w_body, foot, n, e1, big, cx)?;
-            }
-            Continued::Cone {
-                origin,
-                axis,
-                radius,
-                tan,
-                inside,
-            } => {
-                w_body = keep_in_cone(&w_body, t.centre, origin, axis, (radius, tan), inside, cx)?;
-            }
-        }
-    }
+    let mut w_body = match behind_walls(w_body, walls, (t.centre, t.axis, x0), big, cx)? {
+        Ok(w) => w,
+        Err(why) => return Ok(Err(why)),
+    };
     // an end on a wall along the axis ([`turned_end_wall`]): less the solid it bounds
     for e in cuts
         .iter()
@@ -8048,6 +8205,41 @@ fn turned_region(
         return Err(CreaseError::NoRound);
     };
     Ok(Ok((w_body, id)))
+}
+
+/// `w` kept behind each wall a concave round is kept behind ([`fill_walls`]): a box on a
+/// plane's inner side, a cylinder or cone continued past the region's height on a cylinder's
+/// or cone's (the pin's #31695, #32764). `frame` is the round's centre and axis and the
+/// section's direction out from the axis, which place each plane's box; `big` its size.
+fn behind_walls(
+    mut w: Brep,
+    walls: &[FillWall],
+    (centre, axis, x0): (Point3, Vec3, Vec3),
+    big: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Check<Brep>, CreaseError> {
+    for wall in walls {
+        match wall.wall {
+            Continued::Plane { at, normal } => {
+                let n = -normal;
+                let Some(e1) = unit(axis.cross(n)).or_else(|| unit(x0.cross(n))) else {
+                    return Ok(Err(RollWhy::Concave));
+                };
+                let foot = centre - n * (centre - at).dot(n);
+                w = keep_side(&w, foot, n, e1, big, cx)?;
+            }
+            Continued::Cone {
+                origin,
+                axis: a,
+                radius,
+                tan,
+                inside,
+            } => {
+                w = keep_in_cone(&w, centre, origin, a, (radius, tan), inside, cx)?;
+            }
+        }
+    }
+    Ok(Ok(w))
 }
 
 /// Whether `s` is `r`'s round: its cylinder, or its chord's plane.

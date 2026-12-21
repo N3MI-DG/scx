@@ -11422,6 +11422,16 @@ fn once(
         }
         rolled = rolls;
     }
+    // concave turned rounds whose rails run off their face over a rim partway along an arc
+    // and back (row PF6346): the crease trim's route, decided once from the sections, its
+    // refusal the answer; otherwise the routed path, as before
+    if two.is_none()
+        && built
+        && let Some(made) = crate::crease::walled_fill(body, plan, asks, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     // two rounds whose rails run out on one planar end face from either side (row PF978):
     // the body less each region, the crease trim's route decided here once by the meeting
     // ends, its refusal the answer (row PF1219); otherwise the routed path, as before
