@@ -276,7 +276,8 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
 /// Row PF6113 (t2 1221zzNF design A) splits F20's chamfer at its spine joints' sections, so
 /// F21's picks end at the ribs' vertices (E128, 0.144, is E134's rail past the rib): F21 is
 /// refused first as too large, naming 0.203 its own build at that size shows to build
-/// (`TooLarge` on edge 130); with the rails' pieces past the ribs it names no size.
+/// (`TooLarge` on edge 130), and the picks at that size build; with the rails' pieces past
+/// the ribs it names no size.
 #[test]
 fn f21_under_sample_refuses_as_too_large_at_the_chamfers_ribs() {
     let b = f20(&before_f20());
@@ -285,6 +286,22 @@ fn f21_under_sample_refuses_as_too_large_at_the_chamfers_ribs() {
         Err(scx_blend::InsertError::TooLarge { edge, fits, .. }) => {
             assert_eq!(edge, EdgeId::from_raw(130));
             assert!((fits - 0.203_018).abs() < 1e-6, "{fits}");
+            // t2 1221zzQH: the size named builds on the same picks
+            let ask = BlendAsk {
+                edges: F21_PICKS.iter().map(|p| edge_near(&b, *p)).collect(),
+                size: Size::Radius(Length::from_mm(fits)),
+                section: Section::Circle,
+            };
+            let doc = Document::default();
+            let mut settings = Settings::new();
+            settings.proofs = Proofs::Sample;
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let built = blend_with(&b, &[ask], &BlendOptions::default(), &mut cx)
+                .unwrap_or_else(|e| panic!("F21 at {fits}: {e} {e:?}"))
+                .done
+                .body;
+            assert!(vol(&built) < vol(&b), "{fits}");
         }
         Err(e) => panic!("{e} {e:?}"),
     }

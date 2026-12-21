@@ -125,48 +125,162 @@ use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
 /// must lie from its rail's corner to be apart from it; nearer, the two coincide.
 const COINCIDE: f64 = 10.0;
 
-/// Row `PF6113`: the stations across a held chamfer's joint section its two pieces' normals
-/// are compared at, ends included.
-const JOINT_TURN_STATIONS: u32 = 8;
+/// Row `PF6113` (t2 1221zzQH): how many times [`turn_within`] halves the ruling before it
+/// leaves a joint's rib in place.
+const TURN_DEPTH: u32 = 12;
 
 /// Where a held chamfer's joint section lies against the face's end sections
 /// ([`joint_at_corner`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JointAtCorner {
-    /// Neither foot is at a rail's corner: the section is clear of the ends, split there.
+    /// Neither foot is at its rail's corner: the section is clear of the ends, split there.
     Apart,
     /// Each foot is at its own rail's corner at the same end: the end's section is the
     /// joint's, the boundary already.
     AtEnd,
-    /// One foot is at a corner and its mate is not (or the two are at different ends or one
-    /// rail): neither.
+    /// One foot is at its rail's corner and its mate is not, or the two are at different
+    /// ends: neither.
     OneFoot,
+    /// A foot's own rail is not told (the two rails at one `v`), or its rail's two corners
+    /// lie within twice the reach of each other, so which end a foot is at is not told.
+    Ambiguous,
 }
 
-/// Row `PF6113` (t2 1221zzOZ): the joint section's `feet` (each on its own rail) against the
-/// two `rails`' corners, within `near`. A foot within `near` of a rail's corner lies on that
-/// rail (the rails are a chamfer's width apart, far past `near`), so each foot is matched to
-/// its own rail's corner: the section is the end's only where both are at their rails' corners
-/// at the same end.
-fn joint_at_corner(feet: [Point3; 2], rails: &[FaceRail; 2], near: f64) -> JointAtCorner {
-    // the (rail, end) whose corner a foot lies within `near` of, nearest first
-    let at = |q: Point3| {
-        let mut found = None::<(f64, usize, usize)>;
-        for (r, rail) in rails.iter().enumerate() {
-            for (j, v) in [rail.over.min(), rail.over.max()].into_iter().enumerate() {
-                let d = (rail.curve.point(v) - q).length();
-                if d <= near && found.is_none_or(|(least, ..)| d < least) {
-                    found = Some((d, r, j));
-                }
-            }
-        }
-        found.map(|(_, r, j)| (r, j))
+/// Row `PF6113` (t2 1221zzOZ, 1221zzQH): the joint section's `feet` (at the net's `v` ends,
+/// `own` the index of each one's rail, kept from the rails' `v` on the net) against their own
+/// rails' corners, within `near`: the section is the end's only where both are at their rails'
+/// corners at the same end.
+fn joint_at_corner(
+    feet: [Point3; 2],
+    rails: &[FaceRail; 2],
+    own: [Option<usize>; 2],
+    near: f64,
+) -> JointAtCorner {
+    let [Some(r0), Some(r1)] = own else {
+        return JointAtCorner::Ambiguous;
     };
-    match feet.map(at) {
+    if r0 == r1 {
+        return JointAtCorner::Ambiguous;
+    }
+    // the end of its own rail whose corner the foot lies within `near` of
+    let mut ends = [None; 2];
+    for ((slot, q), r) in ends.iter_mut().zip(feet).zip([r0, r1]) {
+        let Some(rail) = rails.get(r) else {
+            return JointAtCorner::Ambiguous;
+        };
+        let corners = [rail.over.min(), rail.over.max()].map(|v| rail.curve.point(v));
+        let [c0, c1] = corners;
+        if (c0 - c1).length() <= 2.0 * near {
+            return JointAtCorner::Ambiguous;
+        }
+        *slot = corners.iter().position(|&c| (c - q).length() <= near);
+    }
+    match ends {
         [None, None] => JointAtCorner::Apart,
-        [Some((r0, j0)), Some((r1, j1))] if r0 != r1 && j0 == j1 => JointAtCorner::AtEnd,
+        [Some(j0), Some(j1)] if j0 == j1 => JointAtCorner::AtEnd,
         _ => JointAtCorner::OneFoot,
     }
+}
+
+/// Row `PF6113` (t2 1221zzQH): a D59 chord piece's normal across its ruling at `u` (on the
+/// side `side` of a joint there), between the net's rows `v`: the net is degree 1 in `v`
+/// with unit weights (`Layout::Chord`), `S(u, v) = A(u) + t D(u)`, so `S_u` is affine in
+/// `t` and the unnormalised normal `S_u x D` is `(1 - t) n0 + t n1`. Returns `[n0, n1]` and
+/// the ruling's length `|D|`; `None` where the jets are not read or the piece does not read
+/// as so ruled (its `S_v` at either row, or its `S_u` midway, off the affine form beyond
+/// rounding), so no turn is claimed from it.
+fn ruled_normals(piece: &Surface, u: f64, v: [f64; 2], side: Approach) -> Option<([Vec3; 2], f64)> {
+    let [v0, v1] = v;
+    let dv = v1 - v0;
+    if !(dv > 0.0) {
+        return None;
+    }
+    let jet = |v: f64, across: Approach| piece.jet::<1>(Point2::new(u, v), [side, across]);
+    let (j0, j1) = (jet(v0, Approach::Above), jet(v1, Approach::Below));
+    let mid = jet(0.5 * (v0 + v1), Approach::Above);
+    let d = j1.point() - j0.point();
+    let (su0, su1, sv0, sv1, sum) = (
+        j0.get(1, 0)?,
+        j1.get(1, 0)?,
+        j0.get(0, 1)?,
+        j1.get(0, 1)?,
+        mid.get(1, 0)?,
+    );
+    let len = d.length();
+    let scale = len + su0.length() + su1.length();
+    let off = |a: Vec3, b: Vec3| (a - b).length() > 1e-9 * scale;
+    if !len.is_finite() || off(sv0 * dv, d) || off(sv1 * dv, d) || off(sum, (su0 + su1) * 0.5) {
+        return None;
+    }
+    Some(([su0.cross(d), su1.cross(d)], len))
+}
+
+/// Row `PF6113` (t2 1221zzQH): whether two affine normal fields along one ruling, `near` and
+/// `far` (each `(1 - t) n0 + t n1`, `t` in `[0, 1]`), turn by at most `allowed` radians
+/// everywhere on it, proved. Their dot and cross are quadratic in `t`, so each is enclosed by
+/// its Bernstein coefficients on a span, halved while a span is not decided (at most
+/// [`TURN_DEPTH`] times): a span holds where the dot is positive and the cross's length at
+/// most `allowed` times the dot (`tan` of the turn at most `allowed`, so the turn is too),
+/// with the coefficients' rounding taken against it. `false` where a span's end turns past
+/// it, the dot is not positive, or a span is undecided at the depth: a turn not ruled out.
+fn turn_within(
+    near: [Vec3; 2],
+    far: [Vec3; 2],
+    allowed: f64,
+    budget: &mut Budget,
+) -> Result<bool, Exhausted> {
+    let [n0, n1] = near;
+    let [f0, f1] = far;
+    let scale = n0.length().max(n1.length()) * f0.length().max(f1.length());
+    if !(allowed >= 0.0 && scale.is_finite() && scale > 0.0) {
+        return Ok(false);
+    }
+    // the rounding of a coefficient and of its halvings, against the products' size
+    let err = 64.0 * f64::EPSILON * scale;
+    let dot = [n0.dot(f0), 0.5 * (n0.dot(f1) + n1.dot(f0)), n1.dot(f1)];
+    let cross = [
+        n0.cross(f0),
+        (n0.cross(f1) + n1.cross(f0)) * 0.5,
+        n1.cross(f1),
+    ];
+    let mut spans = vec![(dot, cross, 0_u32)];
+    while let Some((d, c, depth)) = spans.pop() {
+        budget.charge(1)?;
+        // the span's ends are the fields' own values there
+        for (dk, ck) in [(d[0], c[0]), (d[2], c[2])] {
+            if !(dk > err) || ck.length() > allowed * dk + err {
+                return Ok(false);
+            }
+        }
+        let least = d[0].min(d[1]).min(d[2]) - err;
+        // each component's largest coefficient bounds it on the span (the convex hull)
+        let most = c
+            .iter()
+            .map(|v| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs()))
+            .fold(Vec3::new(0.0_f64, 0.0, 0.0), |m: Vec3, v| {
+                Vec3::new(m.x.max(v.x), m.y.max(v.y), m.z.max(v.z))
+            });
+        let reach = most.length() + err;
+        if least > 0.0 && reach <= allowed * least {
+            continue;
+        }
+        if depth >= TURN_DEPTH {
+            return Ok(false);
+        }
+        let mid = (d[0] + 2.0 * d[1] + d[2]) * 0.25;
+        let cm = (c[0] + c[1] * 2.0 + c[2]) * 0.25;
+        spans.push((
+            [d[0], 0.5 * (d[0] + d[1]), mid],
+            [c[0], (c[0] + c[1]) * 0.5, cm],
+            depth + 1,
+        ));
+        spans.push((
+            [mid, 0.5 * (d[1] + d[2]), d[2]],
+            [cm, (c[1] + c[2]) * 0.5, c[2]],
+            depth + 1,
+        ));
+    }
+    Ok(true)
 }
 
 /// The stations an analytic rail is checked at against the traced one.
@@ -1293,7 +1407,8 @@ pub enum GeomError {
     /// A held chamfer's spine joint whose section meets the face's end section at one rail's
     /// corner only (row PF6113, t2 1221zzOZ): one foot within `COINCIDE` tolerances of its own
     /// rail's corner, the other apart from its rail's same corner. The section is neither the
-    /// end's boundary nor clear of it, and a rib sharing that corner's vertex is not built.
+    /// end's boundary nor clear of it, and a rib sharing that corner's vertex is not built. So
+    /// too where which rail or which end a foot is at is not told (t2 1221zzQH).
     JointAtOneFoot {
         /// The traced edge.
         edge: EdgeId,
@@ -9437,6 +9552,8 @@ impl Ctx<'_> {
         let (vmin, vmax) = (d.y_interval().min(), d.y_interval().max());
         let traced = net_bound.map(|b| b + self.run.bound());
         let mut rails = Vec::with_capacity(2);
+        // each rail's `v` on the net (row PF6113: a joint section's foot at that `v` is on it)
+        let mut rail_vs = Vec::with_capacity(2);
         let sides = self
             .blend
             .supports()
@@ -9458,6 +9575,7 @@ impl Ctx<'_> {
             let foot = s.surface().point(s.rail().point(t));
             let near = |v: f64| (surface.point(Point2::new(leader.u(t), v)) - foot).length();
             let v = if near(vmin) <= near(vmax) { vmin } else { vmax };
+            rail_vs.push(v);
             let (curve, copied, on_blend) = if let Leader::Arcs(arcs) = leader {
                 // on a revolution net the rail is its foot on the net turned about the axis:
                 // the spine's coaxial copy by the spine's own parameter, exactly (the net's
@@ -9760,10 +9878,21 @@ impl Ctx<'_> {
                 }
                 let rib = section(t, budget)?;
                 let feet = [rib.over.min(), rib.over.max()].map(|v| rib.curve.point(v));
-                match joint_at_corner(feet, &rails, COINCIDE * self.tol) {
+                // each foot's own rail: the one at the section's `v` there (t2 1221zzQH)
+                let own = [rib.over.min(), rib.over.max()].map(|v| {
+                    let at: Vec<usize> = (rail_vs.iter().enumerate())
+                        .filter(|&(_, &r)| r == v)
+                        .map(|(k, _)| k)
+                        .collect();
+                    match at.as_slice() {
+                        &[k] => Some(k),
+                        _ => None,
+                    }
+                });
+                match joint_at_corner(feet, &rails, own, COINCIDE * self.tol) {
                     JointAtCorner::Apart => {}
                     JointAtCorner::AtEnd => continue,
-                    JointAtCorner::OneFoot => {
+                    JointAtCorner::OneFoot | JointAtCorner::Ambiguous => {
                         return Err(GeomError::JointAtOneFoot { edge: e, at: t });
                     }
                 }
@@ -9781,9 +9910,11 @@ impl Ctx<'_> {
         } else {
             self.joint_pieces(&surface, &cuts, budget)?
         };
-        // t2 1221zzOZ: a joint whose two pieces meet with the same normals across its section
-        // to within the tolerance (their turn over the section's length) is a representation
-        // joint only, the surface not turning there: it splits nothing
+        // t2 1221zzOZ, 1221zzQH: a joint whose two pieces meet with one normal across its
+        // whole section to within the tolerance (their turn over the section's length) is a
+        // representation joint only, the surface not turning there: it splits nothing. Proved
+        // over the whole ruling ([`ruled_normals`], [`turn_within`]); on any doubt the rib
+        // stays.
         if !pieces.is_empty() {
             let mut kept = Vec::with_capacity(joints.len());
             for (k, ((vertex, rib), &t)) in joints.into_iter().zip(&cuts).enumerate() {
@@ -9791,24 +9922,17 @@ impl Ctx<'_> {
                     return Err(GeomError::Orient { edge: e });
                 };
                 let u = leader.u(t);
-                let over = rib.over;
-                let mut turn = 0.0_f64;
-                for i in 0..=JOINT_TURN_STATIONS {
-                    budget.charge(1)?;
-                    let v =
-                        over.min() + over.length() * f64::from(i) / f64::from(JOINT_TURN_STATIONS);
-                    let at = Point2::new(u, v);
-                    let (Some(a), Some(b)) = (
-                        near.normal(at, [Approach::Below, Approach::Above]),
-                        far.normal(at, [Approach::Above, Approach::Above]),
-                    ) else {
-                        return Err(GeomError::Orient { edge: e });
-                    };
-                    turn = turn.max(a.as_vec().angle_between(b.as_vec()).unwrap_or(0.0));
-                }
-                let feet = [over.min(), over.max()].map(|v| rib.curve.point(v));
-                let [p, q] = feet;
-                if turn * (p - q).length() > self.tol {
+                let (lo, hi) = (rib.over.min(), rib.over.max());
+                let smooth = match (
+                    ruled_normals(near, u, [lo, hi], Approach::Below),
+                    ruled_normals(far, u, [lo, hi], Approach::Above),
+                ) {
+                    (Some((n, len)), Some((f, _))) if len > 0.0 => {
+                        turn_within(n, f, self.tol / len, budget)?
+                    }
+                    _ => false,
+                };
+                if !smooth {
                     kept.push(((vertex, rib), t));
                 }
             }
@@ -12575,6 +12699,7 @@ mod tests {
             joint_at_corner(
                 [Point3::new(x0, 0.0, 0.0), Point3::new(x1, 0.2, 0.0)],
                 &rails,
+                [Some(0), Some(1)],
                 near,
             )
         };
@@ -12592,10 +12717,70 @@ mod tests {
         assert_eq!(at(10.0, 9.0), JointAtCorner::OneFoot);
         // each foot at a corner of a different end: neither section
         assert_eq!(at(0.0, 10.0), JointAtCorner::OneFoot);
-        // both feet at one rail's corner (the mate off its own rail): neither
+        // the mate near the first rail's corner, not its own: neither
         assert_eq!(
-            joint_at_corner([Point3::ORIGIN, Point3::new(0.0, 1e-5, 0.0)], &rails, near),
+            joint_at_corner(
+                [Point3::ORIGIN, Point3::new(0.0, 1e-5, 0.0)],
+                &rails,
+                [Some(0), Some(1)],
+                near
+            ),
             JointAtCorner::OneFoot
         );
+        // a foot's own rail not told, or the two feet on one rail: ambiguous
+        let feet = [Point3::ORIGIN, Point3::new(0.0, 0.2, 0.0)];
+        assert_eq!(
+            joint_at_corner(feet, &rails, [Some(0), None], near),
+            JointAtCorner::Ambiguous
+        );
+        assert_eq!(
+            joint_at_corner(feet, &rails, [Some(1), Some(1)], near),
+            JointAtCorner::Ambiguous
+        );
+        // a rail whose corners' reaches overlap: which end is not told
+        let mut short = [rail(0.0), rail(0.2)];
+        short[0].over = Extent1d::new(0.0, 1.5 * near).unwrap();
+        assert_eq!(
+            joint_at_corner(feet, &short, [Some(0), Some(1)], near),
+            JointAtCorner::Ambiguous
+        );
+    }
+
+    /// Row PF6113 (t2 1221zzQH): the turn between two pieces' affine normal fields along a
+    /// ruling is bounded over the whole ruling, not read at stations. t2's narrow peak: on a 1
+    /// mm ruling the fields `(1, k w)` and `(a + (1 - a) w, k w)` (a = 1/1024, k = 5.5e-6) turn
+    /// by at most 4.775e-6 at the ninths' stations `w = i/8` but by 5.167e-6 at `w = 1/33`,
+    /// past a 5e-6 tolerance: the rib stays. A smooth join, and a turn of 1e-6 everywhere,
+    /// clear it; a turn of 1e-5 does not.
+    #[test]
+    fn a_joints_turn_is_bounded_over_its_whole_ruling() {
+        use super::turn_within;
+        let (a, k) = (1.0 / 1024.0, 5.5e-6);
+        let near = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, k, 0.0)];
+        let far = [Vec3::new(a, 0.0, 0.0), Vec3::new(1.0, k, 0.0)];
+        let allowed = 5e-6;
+        // the stations alone would clear it
+        let at = |w: f64| {
+            let (p, q) = (
+                Vec3::new(1.0, k * w, 0.0),
+                Vec3::new(a + (1.0 - a) * w, k * w, 0.0),
+            );
+            p.angle_between(q).unwrap()
+        };
+        assert!((0..=8).all(|i| at(f64::from(i) / 8.0) < allowed));
+        assert!(at(1.0 / 33.0) > allowed);
+        let mut budget = Budget::unlimited();
+        assert!(!turn_within(near, far, allowed, &mut budget).unwrap());
+        // a smooth join, and each field turned rigidly about the ruling
+        assert!(turn_within(near, near, allowed, &mut budget).unwrap());
+        let turned = |angle: f64| {
+            let (c, s) = (scx_num::fmath::cos(angle), scx_num::fmath::sin(angle));
+            near.map(|n| Vec3::new(c * n.x - s * n.y, s * n.x + c * n.y, n.z))
+        };
+        assert!(turn_within(near, turned(1e-6), allowed, &mut budget).unwrap());
+        assert!(!turn_within(near, turned(1e-5), allowed, &mut budget).unwrap());
+        // opposed normals are no smooth join
+        let opposed = near.map(|n| n * -1.0);
+        assert!(!turn_within(near, opposed, allowed, &mut budget).unwrap());
     }
 }
