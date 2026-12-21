@@ -1592,7 +1592,7 @@ fn prepare(
             pieces.push((i, j, piece));
         }
     }
-    let tools = tools(&rounds, regions, pieces, tol, cx)?;
+    let tools = tools_of(&rounds, regions, pieces, tol, cx)?;
     Ok(Ready {
         overflow,
         rounds,
@@ -1659,7 +1659,7 @@ impl Tool {
 /// a region no piece joins alone, as before; every set of regions the pieces join (two rounds
 /// are joined by the piece of their turn) united with its pieces, in the body's order of the
 /// rounds' edges, so the union does not follow the order the edges were picked in.
-fn tools(
+fn tools_of(
     rounds: &[Round],
     regions: Vec<(Brep, FaceId)>,
     pieces: Vec<(usize, usize, Brep)>,
@@ -1918,7 +1918,7 @@ fn take(
     let Ready {
         overflow,
         rounds,
-        regions,
+        tools,
         cuts_of,
         cliffs_of,
         besides_of,
