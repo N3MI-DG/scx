@@ -152,10 +152,10 @@ pub(super) fn meets_near_sides_only(
     }) || (pad == 0.0
         && SIDES.into_iter().any(|side| {
             [false, true].into_iter().any(|end| {
-                let Some(both) = corner_strips(s, n, &heights, side, end) else {
+                let Some(both) = corner_strips(s, n, &heights, side, end, allowed) else {
                     return false;
                 };
-                both.into_iter().all(|(distance, strip)| {
+                both.into_iter().flatten().all(|(distance, strip)| {
                     let room = Ivl::from(allowed).sub_ulp(Ivl::from(distance)).lo;
                     room >= 0.0 && fits(k, strip, room)
                 })
@@ -301,7 +301,8 @@ fn corner_strips(
     heights: &[Ivl],
     side: Side,
     end_high: bool,
-) -> Option<[(f64, Extent2d); 2]> {
+    allowed: f64,
+) -> Option<[Option<(f64, Extent2d)>; 2]> {
     let (a, b, other) = match side.axis {
         ParamAxis::U => (n.points().nrows(), n.points().ncols(), ParamAxis::V),
         ParamAxis::V => (n.points().ncols(), n.points().nrows(), ParamAxis::U),
@@ -325,9 +326,8 @@ fn corner_strips(
         let h = if side.way > 0.0 { x.lo } else { -x.hi };
         h.is_finite().then_some(h)
     };
-    if height(0, end)? < 0.0 || height(1, end)? < 0.0 {
-        return None;
-    }
+    let shared = height(0, end)?.min(height(1, end)?);
+    let mut deepest = (-shared).max(0.);
     let mut least = f64::INFINITY;
     let mut ratio = 0.0f64;
     let mut dip = 0.0f64;
@@ -349,9 +349,14 @@ fn corner_strips(
         }
         least = least.min(half);
         let d = 0.0f64.max(-height(0, j)?).max(-height(1, j)?);
+        deepest = deepest.max(d);
         if d > 0.0 {
             ratio = ratio.max(Ivl::from(d).div_ulp(Ivl::from(half)).hi);
         }
+    }
+    if shared < 0. {
+        let reach = joint_reach(s, n, side, end_high, least, deepest.max(dip), allowed)?;
+        return Some([Some((reach, n.domain())), None]);
     }
     let strip = |axis, high, q, far, near| {
         let kv = n.knot_vector(axis);
@@ -374,9 +379,79 @@ fn corner_strips(
         strip_reach(s, n, axis, high, bounds)
     };
     Some([
-        strip(side.axis, side.high, 2, 1.0, ratio)?,
-        strip(other, end_high, 1, least, dip)?,
+        Some(strip(side.axis, side.high, 2, 1.0, ratio)?),
+        Some(strip(other, end_high, 1, least, dip)?),
     ])
+}
+
+// Where even the shared corner dips, neither strip alone need clear
+// the plane. With every far control at least m above, and all others
+// at worst d below (homogeneous heights), the signed numerator is
+// at least m F_2(u) F_1(v) - d. Each tail F_q is nondecreasing.
+//
+// On a first span, integrate a speed bound from its rim. Outside
+// that reach F_q is at least its value at the resulting cut. In the
+// first u span use the v speed there (it can vanish at the pole).
+// Beyond that span use the global v bound and F_2 at the span end.
+// Thus any zero can reach a rim or an intervening trim within reach.
+fn joint_reach(
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    side: Side,
+    end: bool,
+    m: f64,
+    d: f64,
+    allowed: f64,
+) -> Option<f64> {
+    let axis = side.axis;
+    let other = match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    };
+    // A choice of method. Leave over half the allowance for trim error.
+    let reach = (Ivl::from(allowed) * Ivl::from(0.375)).lo;
+    let tail = |dir, reverse, q, domain: Extent2d| {
+        let kv = n.knot_vector(dir);
+        let p = kv.degree();
+        if p < q || !kv.is_clamped() || kv.check_continuous().is_err() {
+            return None;
+        }
+        let mirrored;
+        let t = if reverse {
+            mirrored = kv.negated();
+            mirrored.knots()
+        } else {
+            kv.knots()
+        };
+        let start = Ivl::from(*t.get(p)?);
+        let last = *t.get(p + 1)?;
+        let span = if reverse {
+            Extent1d::new(-last, -start.lo)?
+        } else {
+            Extent1d::new(start.lo, last)?
+        };
+        let (strip, axis) = match dir {
+            ParamAxis::U => (Extent2d::from_intervals(span, domain.y_interval()), 0),
+            ParamAxis::V => (Extent2d::from_intervals(domain.x_interval(), span), 1),
+        };
+        let speed = *super::band::speeds(s, strip)?.get(axis)?;
+        if speed <= 0. {
+            return None;
+        }
+        let x = (start + Ivl::from(reach) / Ivl::from(speed)).lo.min(last);
+        if x <= start.lo {
+            return None;
+        }
+        let basis = first_span_basis(t, p, x)?;
+        let at_end = first_span_basis(t, p, last)?;
+        let mass = |b: &[Ivl]| Some(b.get(q..)?.iter().fold(Ivl::from(0.), |sum, &v| sum + v));
+        Some((mass(&basis)?, mass(&at_end)?, strip))
+    };
+    let (f, whole, strip) = tail(axis, side.high, 2, n.domain())?;
+    let (near, _, _) = tail(other, end, 1, strip)?;
+    let (far, _, _) = tail(other, end, 1, n.domain())?;
+    let good = |x: Ivl| x.lo > 0. && (Ivl::from(m) * x).lo > d;
+    (good(f * near) && good(whole * far)).then_some(reach)
 }
 
 /// A NURBS face standing on the plane of one of its own rim rows, the other face beyond that
@@ -1148,6 +1223,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn both_rims_can_dip_when_the_end_narrows_into_a_pole() {
+        let k = || KnotVector::new(3, vec![0., 0., 0., 0., 0.125, 0.5, 1., 1., 1., 1.]).unwrap();
+        for reverse in [false, true] {
+            for transpose in [false, true] {
+                let patch = |depth: f64| {
+                    let mut pts = Vec::new();
+                    for i in 0..6 {
+                        for j in 0..6 {
+                            let (u, v) = if transpose { (j, i) } else { (i, j) };
+                            let (u, v) = if reverse { (5 - u, 5 - v) } else { (u, v) };
+                            let z = if u <= 1 || v == 0 {
+                                3. - depth
+                            } else {
+                                3. + 0.01 * f64::from(u * v)
+                            };
+                            pts.push([0.1 * f64::from(u), 0.01 * f64::from(u * v), z]);
+                        }
+                    }
+                    Surface::Nurbs(Arc::new(
+                        NurbsSurface::new(k(), k(), Net::new(6, 6, pts).unwrap(), None).unwrap(),
+                    ))
+                };
+                let net = patch(4e-15);
+                for (a, b) in [(&net, &floor()), (&floor(), &net)] {
+                    assert!(meets(a, b));
+                    assert!(!meets_near_sides_only(
+                        a,
+                        b,
+                        [unit(), unit()],
+                        NO_PADS,
+                        ALLOWED,
+                        |_, _, _| false
+                    ));
+                    assert!(!meets_near_sides_only(
+                        a,
+                        b,
+                        [unit(), unit()],
+                        [1e-12; 2],
+                        ALLOWED,
+                        |_, _, _| true
+                    ));
+                }
+                assert!(!meets(&patch(0.01), &floor()));
+            }
+        }
+    }
     #[test]
     fn a_tangent_rim_ending_at_a_pole_can_dip_at_the_corner() {
         let k = || KnotVector::new(3, vec![0., 0., 0., 0., 0.125, 0.5, 1., 1., 1., 1.]).unwrap();
