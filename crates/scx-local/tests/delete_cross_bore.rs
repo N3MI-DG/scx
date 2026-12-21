@@ -43,6 +43,12 @@ fn crossed() -> Brep {
 
 /// The block less the bore and a hole of radius `r` from `from` along `dir`.
 fn crossed_by(from: [f64; 3], dir: Vec3, r: f64) -> Brep {
+    crossed_seams(from, dir, r, [(Vec3::Z, Vec3::X), (dir, Vec3::Y)])
+}
+
+/// [`crossed_by`] with the bore's and the hole's axis and seam directions given.
+fn crossed_seams(from: [f64; 3], dir: Vec3, r: f64, on: [(Vec3, Vec3); 2]) -> Brep {
+    let [(bore_z, bore_x), (hole_z, hole_x)] = on;
     let at =
         |o: [f64; 3], z: Vec3, x: Vec3| Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
     let block = with_cx(|cx| scx_make::block(&Frame::WORLD, [60.0, 40.0, 20.0].map(mm), cx))
@@ -50,7 +56,11 @@ fn crossed_by(from: [f64; 3], dir: Vec3, r: f64) -> Brep {
         .body;
     let bore = with_cx(|cx| {
         scx_make::cylinder(
-            &at([30.0, 20.0, -1.0], Vec3::Z, Vec3::X),
+            &at(
+                [30.0, 20.0, if bore_z.z > 0.0 { -1.0 } else { 21.0 }],
+                bore_z,
+                bore_x,
+            ),
             mm(4.0),
             mm(22.0),
             cx,
@@ -58,7 +68,17 @@ fn crossed_by(from: [f64; 3], dir: Vec3, r: f64) -> Brep {
     })
     .unwrap()
     .body;
-    let cross = with_cx(|cx| scx_make::cylinder(&at(from, dir, Vec3::Y), mm(r), mm(70.0), cx))
+    // From its far end where its axis runs against `dir`.
+    let from = if hole_z.dot(dir) > 0.0 {
+        from
+    } else {
+        [
+            from[0] + 70.0 * dir.x,
+            from[1] + 70.0 * dir.y,
+            from[2] + 70.0 * dir.z,
+        ]
+    };
+    let cross = with_cx(|cx| scx_make::cylinder(&at(from, hole_z, hole_x), mm(r), mm(70.0), cx))
         .unwrap()
         .body;
     let b = with_cx(|cx| boolean(&block, &bore, BooleanOp::Subtract, cx))
@@ -117,12 +137,7 @@ fn a_crossed_bore_deletes_within_a_reach_that_covers_the_gap() {
     let lean = Vec3::new(60.0 / 61.0, 0.0, 11.0 / 61.0);
     for (from, dir, r, gap) in [
         ([-1.0, 20.0, 10.0], Vec3::X, 2.0, 8.0),
-        (
-            [-1.0, 22.5, 10.0],
-            Vec3::X,
-            1.0,
-            2.0 * scx_num::fmath::sqrt(13.75),
-        ),
+        ([-1.0, 22.5, 10.0], Vec3::X, 1.0, 2.0 * 13.75_f64.sqrt()),
         ([-1.0, 20.0, 4.3], lean, 2.0, 8.0 * 61.0 / 60.0),
     ] {
         let b = crossed_by(from, dir, r);
@@ -154,4 +169,60 @@ fn a_crossed_bore_deletes_within_a_reach_that_covers_the_gap() {
         // One face with no reach grows without bound and closes the gap alone.
         assert!(rel(vol(&within(&[(f, 0.1)]).unwrap().body), plain) <= 1e-12);
     }
+}
+
+/// The hole's axis either way, so either of its two walls comes first, and each cylinder's seam
+/// turned about its axis: the bore's through the mouths (which it splits) and clear of them, the
+/// hole's anywhere on them. One answer.
+#[test]
+fn a_crossed_bore_deletes_alike_whatever_its_frames() {
+    let want = 48_000.0 - PI * 4.0 * 60.0;
+    let tilt = Vec3::new(0.0, 0.6, 0.8);
+    for bore in [
+        (Vec3::Z, Vec3::X),
+        (Vec3::Z, Vec3::Y),
+        (-Vec3::Z, Vec3::X),
+        (-Vec3::Z, Vec3::new(0.96, 0.28, 0.0)),
+    ] {
+        for hole in [
+            (Vec3::X, Vec3::Y),
+            (Vec3::X, tilt),
+            (-Vec3::X, Vec3::Z),
+            (-Vec3::X, tilt),
+        ] {
+            let b = crossed_seams([-1.0, 20.0, 10.0], Vec3::X, 2.0, [bore, hole]);
+            let out = with_cx(|cx| delete_faces(&b, &walls(&b, 4.0), cx))
+                .unwrap_or_else(|e| panic!("{bore:?} {hole:?}: {e}"))
+                .body;
+            assert_eq!(class(&out), Class::Solid);
+            assert_eq!((out.faces().count(), walls(&out, 2.0).len()), (7, 1));
+            let v = vol(&out);
+            assert!(rel(v, want) <= 1e-9, "{bore:?} {hole:?}: {v} != {want}");
+        }
+    }
+}
+
+/// A limit on the top, which only covers the bore's rim, or on a side the deletion does not
+/// touch, is met: neither grows past its own outer edge.
+#[test]
+fn a_crossed_bore_keeps_a_reach_on_a_face_that_only_covers_its_rim() {
+    let b = crossed();
+    let planes = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)));
+    let reach: BTreeMap<_, _> = planes.map(|f| (f.id(), mm(0.1))).collect();
+    let bore = walls(&b, 4.0);
+    let out = with_cx(|cx| delete_faces_within(&b, &bore, &reach, cx))
+        .unwrap()
+        .body;
+    assert!(rel(vol(&out), 48_000.0 - PI * 4.0 * 60.0) <= 1e-9);
+}
+
+/// A hole that only grazes the bore (r 2, its axis 3 off): the two walls it leaves in the block
+/// join beside the bore, so no mouth goes round the hole, and the gap is refused as it was.
+#[test]
+fn a_hole_that_grazes_a_bore_is_no_tube_through_it() {
+    let b = crossed_by([-1.0, 23.0, 10.0], Vec3::X, 2.0);
+    let e = with_cx(|cx| delete_faces(&b, &walls(&b, 4.0), cx)).unwrap_err();
+    assert!(matches!(e, LocalError::Unsupported(_)), "{e:?}");
 }

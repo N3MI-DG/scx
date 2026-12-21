@@ -12,63 +12,62 @@
 //!
 //! **The closure.** Each whole loop is dropped: its face runs on over it. The hole's wall runs
 //! on through the gap between its mouths: the first face's mouth gives way to the seam carried
-//! across the gap (a line between the two mouths' seam vertices, on one ruling), the second
-//! face's mouth run the same way round the axis as the first face's mouth ran, and the seam back;
-//! the second face's mouth edges stay as the edges the two faces share, and the heal makes them
-//! one face.
+//! across the gap, the second face's mouth edges, and the seam back. Those edges stay, shared by
+//! the two faces, so the first face uses each against the way the second does, both read the way
+//! out ([`Bound`]); the heal makes the two one face.
 //!
 //! **The reach** (`PT39`). The two faces of the hole's wall are one surface, so any split of the
 //! gap between their mouths closes it, as a ring's two supports on one surface do
 //! ([`crate::reach`]): where a face has a reach, the two together must cover the longest gap
 //! along a ruling ([`longest_gap`]). The dropped loops grow nothing and meet any reach.
 //!
-//! **What is decided, not tried.** The cycles' kinds are read off the gap: a cycle that is
-//! neither, a pair that is not on one surface, a mouth that is not one run round from a seam
-//! vertex, or seam vertices off one ruling, leave the gap to the routes after this one.
+//! **What is decided, not tried**, before the plan is touched. The cycles' kinds are read off the
+//! gap. The two mouths are then shown to be the two ends of one tube:
+//! - each goes once round the axis, by the change of `u` along its pcurves, which are
+//!   continuous on the turn unrolled ([`round`]), and the two go opposite ways, read the way out;
+//! - each stands between the two uses of its own face's seam, and both seams run along one
+//!   ruling: every point of each, so both its ends, and in the order first seam, gap, second
+//!   seam. The first face's whole seam becomes the line of that ruling.
+//!
+//! Anything else leaves the gap to the routes after this one.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, EdgeShape, EdgeUse, FaceId, FaceRecord, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeUse, FaceId, FaceRecord, UseGeom, VertexId};
 use scx_curve::{Curve, Line};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
-use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Point3;
 use scx_surface::{Cylinder, Surface};
 
 use super::{
-    Bound, Ins, Plan, Reach, gap_box, loop_cover, nth, one_surface, out_reversed, whole_loop,
+    Bound, Ins, Plan, Reach, bound_use, gap_box, loop_cover, nth, on_axis, one_surface,
+    out_reversed, span, whole_loop,
 };
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{Work, absent};
 
-/// A mouth: the face, its loop, the positions of its run in the loop's order, and the vertex
-/// the run starts and ends at.
+/// A mouth: a run of one face's loop from a vertex on the face's seam round to it again.
 struct Mouth {
     face: FaceId,
     lp: usize,
-    run: Vec<usize>,
+    /// The run, read the way out.
+    run: Vec<Bound>,
+    /// The vertex the run starts and ends at.
     at: VertexId,
+    /// The seam, and its other end.
+    seam: EdgeId,
+    end: VertexId,
 }
 
-/// The use's start and end vertices, read along its sense.
-fn ends_of(body: &Brep, u: &EdgeUse) -> Result<[VertexId; 2], LocalError> {
-    let [a, b] = body
-        .edge(u.edge)
-        .ok_or_else(|| absent(u.edge.into()))?
-        .ends();
-    Ok(if u.sense == Sense::Forward {
-        [a, b]
-    } else {
-        [b, a]
-    })
-}
-
-/// The cycle `c` as a mouth: one run of its face's loop, in the loop's order, starting and
-/// ending at one vertex; `None` where it is not.
-fn mouth(body: &Brep, c: &[Bound]) -> Result<Option<Mouth>, LocalError> {
+/// The cycle `c` as a mouth: one run of its face's loop, starting and ending at one vertex,
+/// between the two uses of one edge along a ruling of the face's cylinder; `None` where it is
+/// not.
+fn mouth(work: &Work<'_, '_>, c: &[Bound]) -> Result<Option<Mouth>, LocalError> {
+    let body = work.body;
     let b = *nth(c, 0)?;
     if !c.iter().all(|x| x.face == b.face && x.lp == b.lp) {
         return Ok(None);
@@ -80,74 +79,82 @@ fn mouth(body: &Brep, c: &[Bound]) -> Result<Option<Mouth>, LocalError> {
     let uses = &rec.loops.get(b.lp).ok_or(LocalDefect::Boundary)?.uses;
     let n = uses.len();
     let taken: BTreeSet<usize> = c.iter().map(|x| x.pos).collect();
-    if taken.len() >= n {
+    let starts: Vec<usize> = taken
+        .iter()
+        .copied()
+        .filter(|p| !taken.contains(&((p + n - 1) % n)))
+        .collect();
+    // One run, in the loop's order from `start` to `last`.
+    let [start] = starts[..] else {
         return Ok(None);
-    }
-    // The run starts where the use before it is not taken.
-    let Some(start) = (0..n).find(|&p| taken.contains(&p) && !taken.contains(&((p + n - 1) % n)))
+    };
+    let last = (start + taken.len() - 1) % n;
+    let (Some(before), Some(after)) = (uses.get((start + n - 1) % n), uses.get((last + 1) % n))
     else {
         return Ok(None);
     };
-    let run: Vec<usize> = (0..taken.len()).map(|k| (start + k) % n).collect();
-    if !run.iter().all(|p| taken.contains(p)) {
+    if before.edge != after.edge || before.sense == after.sense {
         return Ok(None);
     }
-    let first = uses.get(*nth(&run, 0)?).ok_or(LocalDefect::Boundary)?;
-    let last = uses
-        .get(*run.last().ok_or(LocalDefect::Boundary)?)
-        .ok_or(LocalDefect::Boundary)?;
-    let (from, to) = (ends_of(body, first)?[0], ends_of(body, last)?[1]);
-    Ok((from == to).then_some(Mouth {
+    // The run read the way out, which is against the loop on a face with its material in front.
+    let head = if out_reversed(body, b.face)? {
+        last
+    } else {
+        start
+    };
+    let mut run = c.to_vec();
+    run.rotate_left(c.iter().position(|x| x.pos == head).unwrap_or(0));
+    let at = nth(&run, 0)?.from;
+    if run.last().ok_or(LocalDefect::Boundary)?.to != at {
+        return Ok(None);
+    }
+    let seam = body
+        .edge(before.edge)
+        .ok_or_else(|| absent(before.edge.into()))?;
+    let end = match seam.ends() {
+        [a, b] if a == at && b != at => b,
+        [a, b] if b == at && a != at => a,
+        _ => return Ok(None),
+    };
+    // Along a ruling: `u`, an arc's length round the cylinder, keeps still.
+    for u in [before, after] {
+        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+            return Ok(None);
+        };
+        let over = curve.enclose_over(interval.min(), interval.max());
+        if span(over.x)?.length() > work.tol {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Mouth {
         face: b.face,
         lp: b.lp,
         run,
-        at: from,
+        at,
+        seam: before.edge,
+        end,
     }))
 }
 
-/// Points read along each edge of a run to follow it round the axis: steps under a quarter
-/// turn for an edge that goes once round.
-const STEPS: u32 = 16;
-
-/// How far the uses at `run` of `uses` turn about the axis through `o` along `k` (radians,
-/// right-handed), run in turn: a mouth goes once round, `+-2 pi`.
-fn winding(
-    body: &Brep,
-    uses: &[EdgeUse],
-    run: &[usize],
-    o: Point3,
-    k: Vec3,
-) -> Result<f64, LocalError> {
-    let mut points: Vec<Point3> = Vec::new();
-    for &p in run {
-        let u = uses.get(p).ok_or(LocalDefect::Boundary)?;
-        let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
-        let EdgeShape::Curve { curve, interval } = edge.shape() else {
-            continue;
-        };
-        let (a, b) = (interval.min(), interval.max());
-        for i in 0..=STEPS {
-            let s = f64::from(i) / f64::from(STEPS);
-            let t = if u.sense == Sense::Forward {
-                a + (b - a) * s
-            } else {
-                b - (b - a) * s
-            };
-            points.push(curve.point(t));
-        }
-    }
-    let across = |q: Point3| {
-        let r = q - o;
-        r - k * r.dot(k)
+/// Which way `run` goes round the axis of its face's cylinder `wall`, read the way out:
+/// `Some(1.0)` once with `u`, `Some(-1.0)` once against it, `None` where it does not go once
+/// round. A use's pcurve is continuous on the turn unrolled, over the whole edge, so its ends'
+/// `u` say how far the edge goes whatever its speed; the run is closed, so the sum is a whole
+/// number of turns but for rounding.
+fn round(body: &Brep, run: &[Bound], wall: &Cylinder) -> Result<Option<f64>, LocalError> {
+    let ParamDomain::Periodic { period, .. } = wall.domain().u else {
+        return Ok(None);
     };
-    let mut turn = 0.0;
-    for w in points.windows(2) {
-        if let [p, q] = w {
-            let (a, b) = (across(*p), across(*q));
-            turn += fmath::atan2(a.cross(b).dot(k), a.dot(b));
+    let mut along = 0.0;
+    for b in run {
+        let EdgeUse { geom, sense, .. } = bound_use(body, b)?;
+        if let UseGeom::Pcurve { curve, interval } = geom {
+            let d = curve.point(interval.max()).x - curve.point(interval.min()).x;
+            along += if sense == Sense::Forward { d } else { -d };
         }
     }
-    Ok(turn)
+    let turns = along / period;
+    Ok(((turns.abs() - 1.0).abs() < 0.25).then(|| turns.signum()))
 }
 
 /// An upper bound of the longest run of a ruling of `wall` between its mouths on the deleted
@@ -179,7 +186,7 @@ fn longest_gap(work: &Work<'_, '_>, faces: &[FaceId], wall: &Cylinder) -> Result
     let sin = n.length();
     let off = ((o - bore.frame().origin()).dot(n) / sin).abs();
     let (r, near) = (bore.radius().mm(), (off - wall.radius().mm()).max(0.0));
-    let chord = 2.0 * fmath::sqrt(r * r - near * near) / sin;
+    let chord = 2.0 * (r * r - near * near).sqrt() / sin;
     Ok(if chord.is_finite() {
         chord.min(boxed)
     } else {
@@ -220,51 +227,49 @@ pub(super) fn close(
     let [c0, c1] = mouths[..] else {
         return Ok(None);
     };
-    let (Some(m0), Some(m1)) = (mouth(body, c0)?, mouth(body, c1)?) else {
+    let (Some(m0), Some(m1)) = (mouth(work, c0)?, mouth(work, c1)?) else {
         return Ok(None);
     };
     if m0.face == m1.face || !one_surface(work, m0.face, m1.face)? {
         return Ok(None);
     }
-    // The seam carried across: on one ruling of the wall, its two seam vertices on it.
-    let Some(Surface::Cylinder(wall)) = body.face(m0.face).map(|f| f.surface().clone()) else {
+    let surface = |f: FaceId| body.face(f).map(|f| f.surface().clone());
+    let (Some(Surface::Cylinder(wall)), Some(Surface::Cylinder(other))) =
+        (surface(m0.face), surface(m1.face))
+    else {
         return Ok(None);
     };
+    // Each mouth once round, and the two opposite ways about one axis: the ends of one tube.
+    let (Some(w0), Some(w1)) = (round(body, &m0.run, &wall)?, round(body, &m1.run, &other)?) else {
+        return Ok(None);
+    };
+    let flipped = on_axis(wall.frame(), other.frame()) == Some(true);
+    if (w0 == w1) != flipped {
+        return Ok(None);
+    }
+    // The two seams on one ruling, the gap between them: both ends of each.
     let point = |v: VertexId| {
         body.vertex(v)
             .map(scx_brep::Vertex::point)
             .ok_or_else(|| absent(v.into()))
     };
-    let (p0, p1) = (point(m0.at)?, point(m1.at)?);
-    let along = p1 - p0;
     let axis = wall.frame().z().as_vec();
-    if along.cross(axis).length() > work.tol {
+    let on = [m0.end, m0.at, m1.at, m1.end];
+    let mut heights = Vec::with_capacity(on.len());
+    let foot = point(m0.end)?;
+    for v in on {
+        let d = point(v)? - foot;
+        if d.cross(axis).length() > work.tol {
+            return Ok(None);
+        }
+        heights.push(d.dot(axis));
+    }
+    if !(heights.is_sorted_by(|a, b| a < b) || heights.is_sorted_by(|a, b| a > b)) {
         return Ok(None);
     }
-    // The near face's seam, on either side of its mouth: one edge, used up and back.
-    let near = &body
-        .face(m0.face)
-        .ok_or_else(|| absent(m0.face.into()))?
-        .record()
-        .loops;
-    let near = &near.get(m0.lp).ok_or(LocalDefect::Boundary)?.uses;
-    let n = near.len();
-    let first = *nth(&m0.run, 0)?;
-    let last = *m0.run.last().ok_or(LocalDefect::Boundary)?;
-    let (Some(before), Some(after)) = (near.get((first + n - 1) % n), near.get((last + 1) % n))
-    else {
-        return Ok(None);
-    };
-    if before.edge != after.edge || before.sense == after.sense {
-        return Ok(None);
-    }
-    let seam = before.edge;
+    let seam = m0.seam;
     let ends = body.edge(seam).ok_or_else(|| absent(seam.into()))?.ends();
-    let moved = ends.map(|v| if v == m0.at { m1.at } else { v });
-    if moved == ends {
-        return Ok(None);
-    }
-    let [a, b] = moved.map(point);
+    let [a, b] = ends.map(|v| point(if v == m0.at { m1.at } else { v }));
     let Ok(line) = Line::through(a?, b?) else {
         return Ok(None);
     };
@@ -296,47 +301,23 @@ pub(super) fn close(
     let Some(patch) = patch else {
         return Ok(None);
     };
-    // The near face's seam runs on to the far mouth's seam vertex, and the far mouth takes the
-    // near one's place, run the same way round the axis as the near mouth ran (the faces'
-    // frames may run round it opposite ways, so it is read off the edges).
+    // The near face's seam runs on to the far mouth's seam vertex.
     for b in &whole {
         plan.drops.entry(b.face).or_default().insert(b.lp);
     }
     plan.spokes.insert(seam, (Curve::Line(line), interval));
     plan.merges.insert(m0.at, m1.at);
-    let far = &body
-        .face(m1.face)
-        .ok_or_else(|| absent(m1.face.into()))?
-        .record()
-        .loops;
-    let far = &far.get(m1.lp).ok_or(LocalDefect::Boundary)?.uses;
-    let (o, k) = (wall.frame().origin(), axis);
-    let w0 = winding(body, near, &m0.run, o, k)?;
-    let w1 = winding(body, far, &m1.run, o, k)?;
-    // The far mouth as the near face's record runs it: as the far face's record runs it where
-    // that goes round the same way as the near mouth, else reversed. A plan's loops are read the
-    // way out ([`Bound`]): a face whose material lies in front of its natural normal reads them
-    // reversed, so its edit is given reversed again.
-    let record_same = (w0 > 0.0) == (w1 > 0.0);
-    let same = record_same != out_reversed(body, m0.face)?;
-    let order: Vec<usize> = if same {
-        m1.run.clone()
-    } else {
-        m1.run.iter().rev().copied().collect()
-    };
-    let mut list: Vec<(Ins, Sense)> = Vec::new();
-    for p in order {
-        let u = far.get(p).ok_or(LocalDefect::Boundary)?;
-        list.push((
-            Ins::Old(u.edge),
-            if same { u.sense } else { u.sense.reversed() },
-        ));
-        plan.kept.insert(u.edge);
+    // The far mouth in the near one's place: each edge against the far face's use of it.
+    let mut list: Vec<(Ins, Sense)> = Vec::with_capacity(m1.run.len());
+    for b in m1.run.iter().rev() {
+        let edge = bound_use(body, b)?.edge;
+        list.push((Ins::Old(edge), b.sense.reversed()));
+        plan.kept.insert(edge);
     }
     plan.touched.insert(m0.face);
     let ed = plan.edits.entry((m0.face, m0.lp)).or_default();
-    ed.out.extend(m0.run.iter().copied());
-    ed.new.entry(first).or_default().extend(list);
+    ed.out.extend(m0.run.iter().map(|b| b.pos));
+    ed.new.entry(nth(&m0.run, 0)?.pos).or_default().extend(list);
     plan.fuse.push((m0.face, m1.face));
     Ok(Some(Reach::whole(patch)))
 }
