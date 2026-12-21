@@ -18402,3 +18402,17 @@ The pin moves from SolidCraft da0f968e06 to 040be9a512, whose `solidcore/` is th
 **Tests.** 27 `#[test]` functions added or changed under `solidcore/` (24 added, 3 changed), and 161 in SolidCraft outside it (123 app, 7 mixed, 31 kernel) (coord sc-test-inventory, repin-c21 row, `delta-repin-c21.tsv`).
 
 **No port.** #34954 memoises a sphere span's certificate inside the pin's span-image check; scx's surface intersection has no such step to memoise.
+
+## repin-c22 as built (pin 201c9b5c48, 12-21)
+
+The pin moves from SolidCraft 040be9a512 to 201c9b5c48, whose `solidcore/` is the public mirror at 79abadee2b (tree 07e2b5cd8a). Eleven first-parent PRs touch `solidcore/` in the range.
+
+**Rows.** PF6161 #35150 (a round rolls onto a sharp edge that is neither a line nor a circle: the pin sweeps a pipe along it, a sampled fit), PF6162 #30638 (IGES faces that write one shared edge with different parameters sew: scx-iges matches a shared edge by its middle parameter's point), PF6163 (SolidCraft mixed tests of app PRs). #35296 (an equal-area G2 round's volume read on its definition) is folded into PF4099.
+
+**Re-record and cases.** `scx-pin-record`'s `record --all` against the new pin changes no recorded answer: the 45 `*_pin.txt` files take the new pin and driver header only, and `sync-pin-cases` leaves the cases as they were.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 33 bodies changed (10 ported rows turn partial: #33990 passed_features, #35150 roll_rail_over, carried_rolled, edge_support, finish, onto_edge_roll, edge_pipe_support, #33787 corner, #33583 face_section, #35296 gn_row_terms_over; `edge_interval_maximum` keeps `ported`, its change a cancel poll and the kernel argument only; the rest take a note), 36 new rows `unmapped`, none newly stale.
+
+**Tests.** 38 `#[test]` functions added or changed under `solidcore/` (21 added, 17 changed, the changed ones a new fit or kernel argument only), and 87 in SolidCraft outside it (47 app, 22 mixed, 18 kernel) (coord sc-test-inventory, repin-c22 row, `delta-repin-c22.tsv`).
+
+**No port.** #34385 (a top turned over a boss tangent to its wall meets the tangent line): scx-offset `a_top_turned_over_a_boss_tangent_inside_its_side_keeps_their_vertex` builds the pin's fixture to its closed form. #33743 reads a round's net in f64 before the crease sampler, the same answers faster; scx runs the one sampler (`scx_bodyq::crease_turns`). #35466 changes the pin's trim-tolerance goldens only.
