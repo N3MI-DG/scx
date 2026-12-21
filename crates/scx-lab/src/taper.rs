@@ -7,9 +7,13 @@
 //! two arcs broken at `a` and `b` degrees, `a < b < a + 360`, PF6036), `stadium(a, b, r)` /
 //! `stadium(a, b, r, offset)`, `waist(a, b, r[, offset])` (the stadium without its discs,
 //! PF5990) (centres `[x, y]` in the frame's plane), `polygon([[x, y],
-//! ...])` (a rectangle or any simple polygon, either sense) or `arcs(corners, sags[, #{ split,
+//! ...])` (a rectangle or any simple polygon, either sense), `arcs(corners, sags[, #{ split,
 //! start, cw }])` (a polygon whose sides are circular arcs dipping in by each side's sag,
-//! PF6126: [`arcs_pieces`]) and extrudes it with
+//! PF6126: [`arcs_pieces`]), `arc_polygon([[x, y], ...], through)` (the polygon closed by the
+//! three-point arc from its last corner through `through` to its first, as SolidCraft's sketch
+//! closes lines with an arc) or `spline_polygon([[x, y], ...], [[x, y], ...])` (the polygon
+//! closed by the natural cubic spline from its last corner through the points to its first,
+//! SolidCraft's fit spline) and extrudes it with
 //! `tapered(frame, profile, height, draft)`: `draft` degrees, positive narrowing the section
 //! upward (both kernels sign it so; SolidCraft's taper field writes the same narrowing as a
 //! negative angle). A disc's draft makes a frustum, a cone's wall about the frame's z axis
@@ -98,6 +102,27 @@ pub enum Profile {
         /// The outline clockwise: the pieces in reverse order, each reversed.
         cw: bool,
     },
+    /// The polygon through `corners` in order, closed back to the first by an arc instead of
+    /// a line: the arc of the circle through the last corner, `through` and the first, from
+    /// the last corner through `through` to the first (SolidCraft's three-point arc closing a
+    /// sketch's lines).
+    ArcPolygon {
+        /// The corners, two or more.
+        corners: Vec<[f64; 2]>,
+        /// A point the closing arc passes through, between the last corner and the first.
+        through: [f64; 2],
+    },
+    /// The polygon through `corners` in order, closed back to the first by a fitted spline
+    /// instead of a line: the natural cubic spline (`scx_planar::spline::fit_beziers`, open)
+    /// from the last corner through `through` in order to the first, SolidCraft's fit spline
+    /// closing a sketch's lines.
+    SplinePolygon {
+        /// The corners, two or more.
+        corners: Vec<[f64; 2]>,
+        /// The points the closing spline passes through, one or more, between the last corner
+        /// and the first.
+        through: Vec<[f64; 2]>,
+    },
 }
 
 /// One piece of a profile's outline, counter-clockwise.
@@ -128,6 +153,17 @@ pub enum Piece {
         to: f64,
         /// Whether the arc runs clockwise.
         clockwise: bool,
+    },
+    /// A cubic Bezier from `start` to `end` with inner controls `c1` and `c2`.
+    Cubic {
+        /// Its start.
+        start: [f64; 2],
+        /// The control after the start.
+        c1: [f64; 2],
+        /// The control before the end.
+        c2: [f64; 2],
+        /// Its end.
+        end: [f64; 2],
     },
     /// A whole counter-clockwise circle, its seam at angle 0.
     Circle {
@@ -307,6 +343,12 @@ impl Piece {
                 to: from,
                 clockwise: !clockwise,
             },
+            Self::Cubic { start, c1, c2, end } => Self::Cubic {
+                start: end,
+                c1: c2,
+                c2: c1,
+                end: start,
+            },
             Self::Circle { .. } => self,
         }
     }
@@ -331,9 +373,179 @@ impl Piece {
                 let t = |a: f64| [-sign * fmath::sin(a), sign * fmath::cos(a)];
                 Some([t(from), t(to)])
             }
+            // a Bezier's end tangents run along its first and last control legs (the next
+            // control where a leg has no length)
+            Self::Cubic { start, c1, c2, end } => {
+                let unit = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+                    let d = if p == q {
+                        [r[0] - p[0], r[1] - p[1]]
+                    } else {
+                        [q[0] - p[0], q[1] - p[1]]
+                    };
+                    let l = fmath::hypot(d[0], d[1]);
+                    [d[0] / l, d[1] / l]
+                };
+                let back = unit(end, c2, c1);
+                Some([unit(start, c1, c2), [-back[0], -back[1]]])
+            }
             Self::Circle { .. } => None,
         }
     }
+}
+
+/// The pieces of a [`Profile::SplinePolygon`], counter-clockwise; `None` for fewer than two
+/// corners or no point to pass through, two equal neighbours, a spline the fit refuses, or no
+/// area (the sense is the polygon's through the corners and the spline's points).
+fn spline_polygon(corners: &[[f64; 2]], through: &[[f64; 2]]) -> Option<Vec<Piece>> {
+    let (&first, &last) = (corners.first()?, corners.last()?);
+    let fitted: Vec<[f64; 2]> = core::iter::once(last)
+        .chain(through.iter().copied())
+        .chain(core::iter::once(first))
+        .collect();
+    let outline: Vec<[f64; 2]> = corners.iter().chain(through).copied().collect();
+    let next = |ps: &[[f64; 2]]| ps.iter().zip(ps.iter().skip(1)).any(|(p, q)| p == q);
+    if corners.len() < 2 || through.is_empty() || next(corners) || next(&fitted) {
+        return None;
+    }
+    // signed area local to the last corner, so it does not depend on the sketch's origin
+    let twice_area: f64 = outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .map(|(p, q)| (p[0] - last[0]) * (q[1] - last[1]) - (q[0] - last[0]) * (p[1] - last[1]))
+        .sum();
+    if twice_area == 0.0 || !twice_area.is_finite() {
+        return None;
+    }
+    let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
+    let xy = |q: Point2| [q.x, q.y];
+    let points: Vec<Point2> = fitted.iter().map(|&q| p(q)).collect();
+    let fit = scx_planar::spline::fit_beziers(&points, scx_planar::spline::Closure::Open).ok()?;
+    let mut pieces: Vec<Piece> = corners
+        .iter()
+        .zip(corners.iter().skip(1))
+        .map(|(&start, &end)| Piece::Line { start, end })
+        .collect();
+    let cubics = fit.iter().map(|&[a, c1, c2, b]| Piece::Cubic {
+        start: xy(a),
+        c1: xy(c1),
+        c2: xy(c2),
+        end: xy(b),
+    });
+    if twice_area > 0.0 {
+        pieces.extend(cubics);
+        return Some(pieces);
+    }
+    // clockwise as given: the same outline run backwards, each piece reversed
+    Some(
+        pieces
+            .into_iter()
+            .chain(cubics)
+            .rev()
+            .map(Piece::reversed)
+            .collect(),
+    )
+}
+
+/// The pieces of a [`Profile::ArcPolygon`], counter-clockwise; `None` for fewer than two
+/// corners, two equal neighbours, a closing arc whose three points lie on a line, or no area.
+fn arc_polygon(corners: &[[f64; 2]], through: [f64; 2]) -> Option<Vec<Piece>> {
+    let (&first, &last) = (corners.first()?, corners.last()?);
+    if corners.len() < 2
+        || corners
+            .iter()
+            .zip(corners.iter().skip(1))
+            .any(|(p, q)| p == q)
+    {
+        return None;
+    }
+    // the circle through last, through and first, worked in coordinates local to `last` so
+    // the determinant, the centre and the area do not depend on where the sketch's origin is
+    let (a, b, c) = (last, through, first);
+    let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
+    let (uu, vv) = (u[0] * u[0] + u[1] * u[1], v[0] * v[0] + v[1] * v[1]);
+    let d = 2.0 * (u[0] * v[1] - u[1] * v[0]);
+    let length = uu.max(vv).sqrt();
+    if d.is_nan() || d.abs() <= 1e-12 * length * length || a == c {
+        return None;
+    }
+    let local = [(v[1] * uu - u[1] * vv) / d, (u[0] * vv - v[0] * uu) / d];
+    let centre = [a[0] + local[0], a[1] + local[1]];
+    let radius = fmath::hypot(local[0], local[1]);
+    // the arc turns counter-clockwise when last -> through -> first does (d > 0)
+    let ccw = d > 0.0;
+    let turn = 2.0 * core::f64::consts::PI;
+    let at = |q: [f64; 2]| fmath::atan2(q[1] - local[1], q[0] - local[0]);
+    let (from, mut to, mut mid) = (at([0.0, 0.0]), at(v), at(u));
+    if ccw && to <= from {
+        to += turn;
+    } else if !ccw && to >= from {
+        to -= turn;
+    }
+    if ccw && mid <= from {
+        mid += turn;
+    } else if !ccw && mid >= from {
+        mid -= turn;
+    }
+    // every one of the three points on the arc returned (its centre, radius and angles, which
+    // the pin rebuilds it from): on the circle to rounding at the points' own size, `through`
+    // strictly between the ends
+    let size = [a, b, c]
+        .iter()
+        .map(|q| q[0].abs().max(q[1].abs()))
+        .fold(0.0_f64, f64::max);
+    let slack = 1e-9 * radius + 16.0 * f64::EPSILON * size;
+    let on_circle = [a, b, c]
+        .iter()
+        .all(|q| (fmath::hypot(q[0] - centre[0], q[1] - centre[1]) - radius).abs() <= slack);
+    let between = if ccw {
+        from < mid && mid < to
+    } else {
+        to < mid && mid < from
+    };
+    if !(on_circle && between) {
+        return None;
+    }
+    // the outline's signed area, local to `last`: the polygon's (closed by the chord) and the
+    // arc's segment
+    let twice_poly: f64 = corners
+        .iter()
+        .zip(corners.iter().cycle().skip(1))
+        .map(|(p, q)| (p[0] - a[0]) * (q[1] - a[1]) - (q[0] - a[0]) * (p[1] - a[1]))
+        .sum();
+    let theta = (to - from).abs();
+    let segment = radius * radius * (theta - fmath::sin(theta));
+    let twice_area = twice_poly + if ccw { segment } else { -segment };
+    if twice_area == 0.0 || !twice_area.is_finite() {
+        return None;
+    }
+    let arc = |start, end, from, to, clockwise| Piece::Arc {
+        centre,
+        radius,
+        start,
+        end,
+        from,
+        to,
+        clockwise,
+    };
+    let mut pieces: Vec<Piece> = corners
+        .iter()
+        .zip(corners.iter().skip(1))
+        .map(|(&start, &end)| Piece::Line { start, end })
+        .collect();
+    if twice_area > 0.0 {
+        pieces.push(arc(last, first, from, to, !ccw));
+        return Some(pieces);
+    }
+    // clockwise as given: the same outline run backwards, the arc first -> last
+    let mut rev: Vec<Piece> = vec![arc(first, last, to, from, ccw)];
+    rev.extend(
+        corners
+            .iter()
+            .zip(corners.iter().skip(1))
+            .rev()
+            .map(|(&end, &start)| Piece::Line { start, end }),
+    );
+    Some(rev)
 }
 
 impl Profile {
@@ -377,6 +589,8 @@ impl Profile {
                     .all(|p| matches!(p, Piece::Line { start, end } if start != end))
                     .then_some(pieces)
             }
+            Self::ArcPolygon { corners, through } => arc_polygon(corners, *through),
+            Self::SplinePolygon { corners, through } => spline_polygon(corners, through),
             &Self::Disc {
                 centre,
                 radius,
@@ -508,6 +722,9 @@ impl Profile {
                             Sense::Forward
                         },
                     ),
+                    Piece::Cubic { start, c1, c2, end } => {
+                        Segment::cubic(p(start), p(c1), p(c2), p(end))
+                    }
                     Piece::Circle { centre, radius } => {
                         Segment::circle(p(centre), radius, Sense::Forward)
                     }
@@ -576,7 +793,7 @@ fn checked(p: Profile, what: &str) -> Fallible<Profile> {
         Ok(p)
     } else {
         Err(format!(
-            "{what}: makes no region (radius above 0, centres apart, offset in [0, radius); a polygon of 3 or more distinct corners enclosing area)"
+            "{what}: makes no region (radius above 0, centres apart, offset in [0, radius); a polygon of 3 or more distinct corners enclosing area; an arc polygon of 2 or more, its arc not straight; a spline polygon of 2 or more and a point to pass through)"
         )
         .into())
     }
@@ -633,7 +850,7 @@ fn arcs(corners: &Array, sags: &Array, how: &rhai::Map) -> Fallible<Profile> {
     }
 }
 
-/// Registers the profiles' script functions, `disc`, `stadium`, `waist`, `polygon` and `arcs` (module docs), and the
+/// Registers the profiles' script functions, `disc`, `stadium`, `waist`, `polygon`, `arcs`, `arc_polygon` and `spline_polygon` (module docs), and the
 /// `Profile` type. `tapered` itself is registered with the other shapes (`script`).
 pub(crate) fn register(e: &mut Engine) {
     e.register_type_with_name::<Profile>("Profile");
@@ -674,6 +891,45 @@ pub(crate) fn register(e: &mut Engine) {
     e.register_fn("arcs", |corners: Array, sags: Array, how: rhai::Map| {
         arcs(&corners, &sags, &how)
     });
+    e.register_fn(
+        "arc_polygon",
+        |corners: Array, through: Array| -> Fallible<Profile> {
+            let corners = corners
+                .iter()
+                .map(|c| {
+                    c.read_lock::<Array>()
+                        .ok_or_else(|| -> Box<EvalAltResult> {
+                            "arc_polygon corner: not [x, y]".into()
+                        })
+                        .and_then(|a| point(&a, "arc_polygon corner"))
+                })
+                .collect::<Fallible<Vec<_>>>()?;
+            let through = point(&through, "arc_polygon through")?;
+            checked(Profile::ArcPolygon { corners, through }, "arc_polygon")
+        },
+    );
+    e.register_fn(
+        "spline_polygon",
+        |corners: Array, through: Array| -> Fallible<Profile> {
+            let list = |a: &Array, what: &str| {
+                a.iter()
+                    .map(|c| {
+                        c.read_lock::<Array>()
+                            .ok_or_else(|| -> Box<EvalAltResult> {
+                                format!("{what}: not [x, y]").into()
+                            })
+                            .and_then(|q| point(&q, what))
+                    })
+                    .collect::<Fallible<Vec<_>>>()
+            };
+            let corners = list(&corners, "spline_polygon corner")?;
+            let through = list(&through, "spline_polygon point")?;
+            checked(
+                Profile::SplinePolygon { corners, through },
+                "spline_polygon",
+            )
+        },
+    );
     for name in ["stadium", "waist"] {
         let make = move |a: &Array, b: &Array, r: &Dynamic, offset: f64| -> Fallible<Profile> {
             let ends = [point(a, "stadium end")?, point(b, "stadium end")?];

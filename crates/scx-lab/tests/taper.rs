@@ -410,3 +410,258 @@ fn fillet1_on_the_raised_halves_keeps_the_break_on_its_generator_at_any_offset()
         }
     }
 }
+
+/// The arc polygon (`cylinder_out_of_nowhere`'s one-face nose): lines closed by a three-point
+/// arc. The D of a 30 x 40 rectangle and a half disc r 10 on its left side, its area
+/// `1200 + 50 pi`, both as given and run backwards; the arc one piece, counter-clockwise on a
+/// bulge (convex) and clockwise on a bite (concave); three points on a line make no region.
+#[test]
+fn an_arc_polygon_closes_its_lines_with_a_three_point_arc() {
+    let script = r#"
+        describe("block", "a D extruded");
+        let turn = choice("turn", "ccw", ["ccw", "cw", "bite"]);
+        let f = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let p = if turn == "ccw" {
+            arc_polygon([[10.0, 0.0], [40.0, 0.0], [40.0, 40.0], [10.0, 40.0], [10.0, 20.0]], [0.0, 10.0])
+        } else if turn == "cw" {
+            arc_polygon([[10.0, 20.0], [10.0, 40.0], [40.0, 40.0], [40.0, 0.0], [10.0, 0.0]], [0.0, 10.0])
+        } else {
+            arc_polygon([[10.0, 0.0], [40.0, 0.0], [40.0, 40.0], [10.0, 40.0], [10.0, 20.0]], [20.0, 10.0])
+        };
+        let d = tapered(f, p, 2.0, 0.0);
+        expect(d, #{ check: "clean" });
+        show(d);
+    "#;
+    for (turn, area) in [
+        ("ccw", 1200.0 + 50.0 * PI),
+        ("cw", 1200.0 + 50.0 * PI),
+        ("bite", 1200.0 - 50.0 * PI),
+    ] {
+        let m = sample(script, &at(&[("turn", Value::Text(turn.into()))]));
+        volume_near(&m, area * 2.0);
+        assert_eq!(m.surfaces.get("cylinder"), Some(&1), "{turn}: {m:?}");
+    }
+    let d = Profile::ArcPolygon {
+        corners: vec![
+            [10.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 40.0],
+            [10.0, 40.0],
+            [10.0, 20.0],
+        ],
+        through: [0.0, 10.0],
+    };
+    let pieces = d.pieces().unwrap();
+    assert_eq!(pieces.len(), 5);
+    let Some(&Piece::Arc {
+        centre,
+        radius,
+        from,
+        to,
+        clockwise,
+        ..
+    }) = pieces.last()
+    else {
+        panic!("{pieces:?}");
+    };
+    assert!(!clockwise && (to - from - PI).abs() < 1e-12, "{from} {to}");
+    assert!((centre[0] - 10.0).abs() < 1e-12 && (centre[1] - 10.0).abs() < 1e-12);
+    assert!((radius - 10.0).abs() < 1e-12);
+    let straight = Profile::ArcPolygon {
+        corners: vec![[10.0, 0.0], [40.0, 0.0], [40.0, 40.0], [10.0, 40.0]],
+        through: [10.0, 20.0],
+    };
+    assert!(straight.pieces().is_none());
+}
+
+/// The arc polygon's circle does not depend on where the sketch's origin is (t2 zzMQ): the D
+/// translated by (3e7, 3e7) keeps its semicircle, centre and radius; run backwards it is the
+/// same outline; and three points near (1e6, 1e6) give an arc whose ends both lie on the
+/// circle its centre, radius and angles describe (the pin rebuilds the arc from those).
+#[test]
+fn an_arc_polygon_is_the_same_wherever_it_is_drawn() {
+    let arc_of = |p: &Profile| -> ([f64; 2], f64, f64, f64, [f64; 2], [f64; 2]) {
+        let pieces = p.pieces().unwrap();
+        let arcs: Vec<_> = pieces
+            .iter()
+            .filter_map(|q| match *q {
+                Piece::Arc {
+                    centre,
+                    radius,
+                    from,
+                    to,
+                    start,
+                    end,
+                    ..
+                } => Some((centre, radius, from, to, start, end)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(arcs.len(), 1, "{pieces:?}");
+        arcs[0]
+    };
+    let d = |o: f64, reversed: bool| {
+        let mut corners = vec![
+            [10.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 40.0],
+            [10.0, 40.0],
+            [10.0, 20.0],
+        ];
+        let through = [0.0 + o, 10.0 + o];
+        if reversed {
+            // the same outline from the arc's other end: corners backwards, the arc 0 -> 20
+            corners.reverse();
+        }
+        for c in &mut corners {
+            *c = [c[0] + o, c[1] + o];
+        }
+        Profile::ArcPolygon { corners, through }
+    };
+    for o in [0.0, 30_000_000.0] {
+        for reversed in [false, true] {
+            let (centre, radius, from, to, start, end) = arc_of(&d(o, reversed));
+            assert!(
+                (centre[0] - (10.0 + o)).abs() < 1e-6 && (centre[1] - (10.0 + o)).abs() < 1e-6,
+                "{o} {reversed}: {centre:?}"
+            );
+            assert!((radius - 10.0).abs() < 1e-6, "{o} {reversed}: {radius}");
+            assert!(
+                ((to - from).abs() - PI).abs() < 1e-6,
+                "{o} {reversed}: {from} {to}"
+            );
+            for q in [start, end] {
+                let r = fmath::hypot(q[0] - centre[0], q[1] - centre[1]);
+                assert!((r - radius).abs() < 1e-6, "{o} {reversed}: {q:?} {r}");
+            }
+        }
+    }
+    let near = Profile::ArcPolygon {
+        corners: vec![[1_000_001.1, 1_000_000.0], [1_000_001.1, 1_000_002.2]],
+        through: [1_000_000.0, 1_000_001.1],
+    };
+    let (centre, radius, from, to, start, end) = arc_of(&near);
+    // the arc runs from the last corner to the first; the pin's ends, rebuilt from the
+    // centre, radius and angles, are scx's ends to well inside a zone (1e-5)
+    for (t, q) in [(from, start), (to, end)] {
+        let r = fmath::hypot(q[0] - centre[0], q[1] - centre[1]);
+        assert!((r - radius).abs() < 1e-9, "{q:?}: {r} against {radius}");
+        let p = [
+            centre[0] + radius * fmath::cos(t),
+            centre[1] + radius * fmath::sin(t),
+        ];
+        let gap = fmath::hypot(p[0] - q[0], p[1] - q[1]);
+        assert!(gap < 1e-9, "{t}: {p:?} against {q:?}");
+    }
+}
+
+/// Twice the signed area `profile`'s pieces enclose (lines and cubics only): `∮ x dy - y dx`,
+/// on a cubic a polynomial of degree 5 in its parameter, so three Gauss points give it exactly.
+fn twice_area(pieces: &[Piece]) -> f64 {
+    let gauss = [
+        (0.5 - 0.5 * f64::sqrt(0.6), 5.0 / 18.0),
+        (0.5, 8.0 / 18.0),
+        (0.5 + 0.5 * f64::sqrt(0.6), 5.0 / 18.0),
+    ];
+    pieces
+        .iter()
+        .map(|p| match *p {
+            Piece::Line { start: a, end: b } => a[0] * b[1] - b[0] * a[1],
+            Piece::Cubic { start, c1, c2, end } => gauss
+                .iter()
+                .map(|&(s, w)| {
+                    let r = 1.0 - s;
+                    let (b0, b1, b2, b3) = (r * r * r, 3.0 * r * r * s, 3.0 * r * s * s, s * s * s);
+                    let (d0, d1, d2) = (3.0 * r * r, 6.0 * r * s, 3.0 * s * s);
+                    let at = |i: usize| b0 * start[i] + b1 * c1[i] + b2 * c2[i] + b3 * end[i];
+                    let rate = |i: usize| {
+                        d0 * (c1[i] - start[i]) + d1 * (c2[i] - c1[i]) + d2 * (end[i] - c2[i])
+                    };
+                    w * (at(0) * rate(1) - at(1) * rate(0))
+                })
+                .sum(),
+            _ => panic!("{p:?}"),
+        })
+        .sum()
+}
+
+/// The spline polygon (`cylinder_out_of_nowhere`'s fitted-spline nose): lines closed by the
+/// natural cubic spline through the points. Through three points of a half disc r 10 on the
+/// D's left side: one cubic per gap, from the last corner to the first; run backwards the
+/// same outline; the extruded volume is the pieces' own area (Green's theorem) times the
+/// height; no point to pass through makes no region.
+#[test]
+fn a_spline_polygon_closes_its_lines_with_a_fitted_spline() {
+    let script = r#"
+        describe("block", "a spline D extruded");
+        let turn = choice("turn", "ccw", ["ccw", "cw"]);
+        let f = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let r = sqrt(50.0);
+        let pts = [[10.0 - r, 10.0 + r], [0.0, 10.0], [10.0 - r, 10.0 - r]];
+        let p = if turn == "ccw" {
+            spline_polygon([[10.0, 0.0], [40.0, 0.0], [40.0, 40.0], [10.0, 40.0], [10.0, 20.0]], pts)
+        } else {
+            spline_polygon([[10.0, 20.0], [10.0, 40.0], [40.0, 40.0], [40.0, 0.0], [10.0, 0.0]],
+                           [pts[2], pts[1], pts[0]])
+        };
+        let d = tapered(f, p, 2.0, 0.0);
+        expect(d, #{ check: "clean" });
+        show(d);
+    "#;
+    let r = f64::sqrt(50.0);
+    let pts = vec![[10.0 - r, 10.0 + r], [0.0, 10.0], [10.0 - r, 10.0 - r]];
+    let d = Profile::SplinePolygon {
+        corners: vec![
+            [10.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 40.0],
+            [10.0, 40.0],
+            [10.0, 20.0],
+        ],
+        through: pts.clone(),
+    };
+    let pieces = d.pieces().unwrap();
+    assert_eq!(pieces.len(), 4 + 4, "{pieces:?}");
+    let Some(&Piece::Cubic { start, .. }) = pieces.get(4) else {
+        panic!("{pieces:?}");
+    };
+    let Some(&Piece::Cubic { end, .. }) = pieces.last() else {
+        panic!("{pieces:?}");
+    };
+    assert_eq!((start, end), ([10.0, 20.0], [10.0, 0.0]));
+    let area = twice_area(&pieces) / 2.0;
+    // the independent target (t2 1221zzOJ): the five points have equal chords, so in unit
+    // span coordinates the natural second derivatives solve M0 = M4 = 0,
+    // M(i-1) + 4 Mi + M(i+1) = 6 (P(i-1) - 2 Pi + P(i+1)); x dy integrated about (10, 10) with
+    // the rectangle gives 1354.361548887079 mm2
+    let expected = (15_970.0 + 2_115.0 * f64::sqrt(2.0)) / 14.0;
+    assert!((area - expected).abs() < 1e-9, "area {area}");
+    // sanity only: a little inside the D of the arc polygon (1200 + 50 pi), never equal to it
+    let d_area = 1200.0 + 50.0 * PI;
+    assert!(area < d_area && area > 0.99 * d_area, "area {area}");
+    for turn in ["ccw", "cw"] {
+        let m = sample(script, &at(&[("turn", Value::Text(turn.into()))]));
+        volume_near(&m, area * 2.0);
+    }
+    let backwards = Profile::SplinePolygon {
+        corners: vec![
+            [10.0, 20.0],
+            [10.0, 40.0],
+            [40.0, 40.0],
+            [40.0, 0.0],
+            [10.0, 0.0],
+        ],
+        through: pts.into_iter().rev().collect(),
+    };
+    let back = backwards.pieces().unwrap();
+    let back_area = twice_area(&back) / 2.0;
+    assert!(
+        (back_area - expected).abs() < 1e-9,
+        "reversed area {back_area}"
+    );
+    let bare = Profile::SplinePolygon {
+        corners: vec![[10.0, 0.0], [40.0, 0.0], [40.0, 40.0], [10.0, 40.0]],
+        through: vec![],
+    };
+    assert!(bare.pieces().is_none());
+}
