@@ -5,10 +5,27 @@
 use scx_brep::{EdgeId, EdgeShape, Face};
 use scx_curve::Curve;
 use scx_num::{
+    budget::{Budget, Stop},
     interval::Ivl,
     vector3d::{Point3, Vec3},
 };
 use scx_surface::Surface;
+
+// The scan and the general intersector spend one pair share. A miss
+// still pays for every visited span, hull and gap subdivision. The
+// optional proof alone cannot distinguish a miss from a refused tick.
+pub(super) fn scan(
+    budget: &mut Budget,
+    stop: &Stop,
+    proof: impl FnOnce(&mut Budget) -> Option<()>,
+) -> Result<bool, super::Halt> {
+    let found = proof(budget).is_some();
+    stop.check().map_err(|_| super::Halt::Cancelled)?;
+    if budget.used() > budget.limit() {
+        return Err(super::Halt::Exhausted);
+    }
+    Ok(found)
+}
 
 /// Bound travel along a generator. For plane normal n and ruling
 /// direction z the absolute rate per unit length is
@@ -37,8 +54,8 @@ pub(super) fn near_trim(
     b: Face<'_>,
     shared: &[EdgeId],
     allowed: f64,
-    budget: &mut scx_num::budget::Budget,
-    stop: &scx_num::budget::Stop,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<()> {
     let &[id] = shared else { return None };
     let (wall, c, patch, net) = match (a.surface(), b.surface()) {
@@ -201,6 +218,41 @@ pub(super) fn near_trim(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_late_miss_leaves_only_the_balance_for_intersection() {
+        let mut budget = Budget::new(11);
+        assert!(budget.charge(2).is_ok());
+        let proved = scan(&mut budget, &Stop::new(), |share| {
+            for _ in 0..7 {
+                share.charge(1).ok()?;
+            }
+            None
+        });
+        assert!(matches!(proved, Ok(false)));
+        assert_eq!(budget.used(), 9);
+        assert!(budget.charge(2).is_ok());
+        assert!(budget.charge(1).is_err());
+    }
+
+    #[test]
+    fn a_refused_tick_ends_the_pair_and_cancellation_keeps_spent_work() {
+        let stop = Stop::new();
+        let mut budget = Budget::new(2);
+        let result = scan(&mut budget, &stop, |share| {
+            share.charge(2).ok()?;
+            share.charge(1).ok()
+        });
+        assert!(matches!(result, Err(super::super::Halt::Exhausted)));
+        let mut budget = Budget::new(3);
+        let result = scan(&mut budget, &stop, |share| {
+            share.charge(2).ok()?;
+            stop.set();
+            None
+        });
+        assert!(matches!(result, Err(super::super::Halt::Cancelled)));
+        assert_eq!(budget.used(), 2);
+    }
+
     #[test]
     fn travel_includes_both_sides_and_the_slope() {
         let n = Vec3::new(3., 0., 4.);

@@ -1769,17 +1769,12 @@ fn pair<'n, 'b: 'n>(
     // within the allowance of that face's boundary, so no crossing.
     let accs_mm = accs.map(|acc| acc.length().mm());
     let faces = [a, b];
-    // Like the crease proof, a failed shortcut must leave the full
-    // share for the general intersector. A cancelled call has no fallback.
-    let mut own = Budget::new(budget.remaining());
-    let near = ruling::near_trim(a, b, &shared, allowed, &mut own, stop);
-    let stopped = stop.check();
-    if near.is_some() || stopped.is_err() {
-        budget.record(own.used().min(own.limit()));
-    }
-    stopped.map_err(|_| CheckError::Cancelled)?;
-    if near.is_some() {
-        return Ok(());
+    match ruling::scan(budget, stop, |share| {
+        ruling::near_trim(a, b, &shared, allowed, share, stop)
+    }) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(reason) => return halt(reason, open, out),
     }
     let fits = |k: usize, strip, room| {
         let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
