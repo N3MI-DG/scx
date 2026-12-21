@@ -290,8 +290,8 @@ fn each_part_is_timed_by_the_callers_clock_and_never_reaches_the_point() {
 
 /// PF5926: the sphere-box round, where the pin cuts the rounds scx keeps whole (the pin
 /// writes each rolling-ball round as NURBS pieces, three of the four cut in two; scx one
-/// torus a side, the +x side cut by the sphere's seam). The face lists differ (11 against
-/// 13 faces) but, faces joined across split edges, the ten patches agree, the pin's NURBS
+/// torus a side, whole since PF6154 turns the sphere's seam to the chain's corner). The face
+/// lists differ (10 against 13 faces) but, faces joined across split edges, the ten patches agree, the pin's NURBS
 /// rounds are recognised as scx's tori, and every crease piece is proved within reach (the
 /// pin's corner edges within their stated tolerance): the same shape, split otherwise.
 #[test]
@@ -305,7 +305,7 @@ fn the_sphere_box_round_is_the_same_shape_split_otherwise() {
     );
     let shape = s.shape.as_ref().unwrap().as_ref().unwrap();
     assert!(shape.same() && shape.split_differs());
-    assert_eq!(shape.layouts.map(|l| l.faces), [11, 13]);
+    assert_eq!(shape.layouts.map(|l| l.faces), [10, 13]);
     assert_eq!(shape.layouts.map(|l| l.patches), [10, 10]);
     assert_eq!(shape.lone_patches, [0, 0]);
     assert_eq!(shape.pieces[0], shape.pieces[1]);
