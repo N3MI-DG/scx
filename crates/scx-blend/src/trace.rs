@@ -11258,6 +11258,16 @@ impl<'a> Tracer<'a> {
                     leg.out = true;
                     break;
                 }
+                // row PF1992: a run on past a net's open end (its grown domains set,
+                // [`past_end`]) that stalls keeps the spans it traced, as the pin's trace past
+                // an `extend_before`/`extend_after` end keeps the fillet traced up to where its
+                // solver stopped (`c4_trace`, `fillet_solver/p4.rs`, the branch for a trace that
+                // did not reach a surface boundary); the pin's cusp recovery past the stop is
+                // not ported
+                if here.grown.is_some() && !leg.spans.is_empty() {
+                    leg.stall = Some([cur.t(), h]);
+                    break;
+                }
                 return Err(TraceError::Stalled {
                     edge: here.edge,
                     t: cur.t(),
