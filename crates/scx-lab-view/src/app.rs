@@ -1490,7 +1490,7 @@ impl App {
                 (Range::Choice(options), Value::Text(s)) if is_switch(options) => {
                     let mut on = s == "on";
                     let label = if p.name == scx_lab::case::NURBS {
-                        "nurbs: inputs of the final operation as NURBS"
+                        "nurbs: inputs of the final operation as NURBS (geometry promotion disabled where gated)"
                     } else {
                         p.name.as_str()
                     };

@@ -200,6 +200,11 @@ pub fn report_text(seq: u64, scope: Scope, r: &ModeReport) -> String {
             .as_deref()
             .map_or_else(|| "-".to_string(), |e| format!("+{}", esc(e)));
         _ = writeln!(s, "nurbs\t{}\t{error}", c.node);
+        // the twin ran with geometry promotion disabled (PF6194); a report without the line
+        // (written before the switch) ran with it
+        if !c.promotion {
+            _ = writeln!(s, "nurbs_promotion_disabled");
+        }
         for i in &c.inputs {
             _ = writeln!(
                 s,
@@ -277,8 +282,10 @@ pub fn report_of(text: &str) -> Option<(u64, Scope, ModeReport)> {
                     node: node.parse().ok()?,
                     inputs: Vec::new(),
                     error: error.strip_prefix('+').map(unesc),
+                    promotion: true,
                 });
             }
+            ["nurbs_promotion_disabled"] => r.nurbs.as_mut()?.promotion = false,
             [
                 "nurbs_input",
                 node,
@@ -944,6 +951,7 @@ mod tests {
                     curves_left: 15,
                 }],
                 error: Some("-node 2: x".into()),
+                promotion: false,
             }),
         };
         let back = report_of(&report_text(9, Scope::Full, &r));
