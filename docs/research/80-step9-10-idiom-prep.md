@@ -18430,3 +18430,15 @@ The pin moves from SolidCraft 201c9b5c48 to 3be001b3ab, whose `solidcore/` is th
 **Tests.** 38 `#[test]` functions under `solidcore/` (29 added, 8 changed, 1 removed; 23 of them cad-geom layout, app-only), and 648 in SolidCraft outside it (341 app, 283 mixed, 24 kernel) (coord sc-test-inventory, repin-c23 row, `delta-repin-c23.tsv`).
 
 **No port.** `cylinder_rim_falls` (the pin decides a rim on a cylinder from its axis, a speed path: an imported I-beam web's holes took minutes piece by piece): scx's edge convexity proves a round hole's rim as any other, and `faces_tell_their_holes_from_bosses_and_ends` takes the pin's round hole and stud lines. The 22 profiling scopes.
+
+## repin-c24 as built (pin 784a872481, 12-21)
+
+The pin moves from SolidCraft 3be001b3ab to 784a872481, whose `solidcore/` is the public mirror at ed5186d873 (tree b013afb310). 27 first-parent PRs touch `solidcore/` in the range (+15154/-352).
+
+**Rows.** PF6304 (S, #33954 midsurface ray pruning), PF6305 (S, #34131 crossing faces check), PF6306 (#30218), PF6307 (#33449), PF6308 (#34981), PF6309 (#33673), PF6310 (#33359), PF6311 (#33068), PF6312 (#35330), PF6313 (#34975), PF6314 (#32974), PF6315 (#30423), PF6316 (#35153), PF6317 (#33562), PF6318 (#34293), PF6319 (#33901), PF6320 (#35498), PF6321 (SolidCraft tests of app PRs, the sc-port batch). App-only: #30541, #33073, #33040, #33455 (cad-geom); doc-only: #32815. Ported here as tests (repin-c24-2): #33888, #34747, #35763.
+
+**Re-record and cases.** `scx-pin-record`'s `record --all` against the new pin: the `*_pin.txt` files take the new pin header; answers changed in `fillets_pin` (24512 round end now built, #34975; 24 new 29970 cone-rim-bore cases, #30423), `fillets_bt_pin` (4047 chamfers at 6 and 9.99 degrees now built), `taper_pin` (`v-notch-splits`: the drafted notch's two parts, #33901), and last-bit volume changes in `booleans_pin`, `booleans_pin_tests_pin` and `fillets_pin_tests_pin`. `sync-pin-cases` adds the 24 #30423 kernel cases and the changed 24512 case.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 76 bodies changed (20 ported rows turn partial, 7 partial, 39 replaced and 7 not-needed rows noted), 131 rows added unmapped, none gone.
+
+**Tests.** 91 `#[test]` functions under `solidcore/` (75 added, 14 changed, 2 removed) and 349 in SolidCraft outside it (264 app, 43 mixed, 42 kernel) (coord sc-test-inventory, repin-c24 row, `delta-repin-c24.tsv`).
