@@ -61,8 +61,8 @@ point plain_disc
   expect match
 
 point keep_edges_30
-  note keep_edges with r 30: the pin builds, scx refuses (blend_unrolled).
-  row PF5931
+  note keep_edges with r 30: the ball through the bottom rim would cross the axis (a spindle torus), so the round rolls past, as the pin builds it (PF5959).
+  row PF5959
   mode sample
   param R 50.0
   param at -8.34
@@ -73,8 +73,7 @@ point keep_edges_30
   param overflow keep_edges
   param r 30.0
   pin {"area":16877.481470715004,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":105557.40933118829}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect match
 
 point small_round
   note r 5, within the wall: both build the same body.

@@ -662,8 +662,16 @@ pub enum NamedFit {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EdgeOverflow {
-    /// The ball touches the far edge and stays tangent to the other face: the edge is kept
-    /// and the round ends on the body's outline (an exact cylinder or torus).
+    /// Prefer the outline: where the outline takes the round (one ball touching the far edge
+    /// and tangent to the other face, cutting neither, its round an exact cylinder or a torus
+    /// clear of the round's axis: the pin's `fillet_outline`), the edge is kept and the round
+    /// ends on the body's outline. Where it does not, the round rolls past the edge as under
+    /// [`EdgeOverflow::RollPast`] and the edge is gone: a preference, not a promise. On an
+    /// open circular arc rolled past so, the pick is named by a
+    /// [`NotHonoured::EdgeRolledPast`](scx_brep::op::NotHonoured::EdgeRolledPast) warning and
+    /// its faces are [`MadeBlend::Rolled`](crate::MadeBlend::Rolled) (row `PF5959`; on the
+    /// bitten disc of `tests/circle_bite.rs` the switch is at `r 25.27864045`, where the kept
+    /// ball's torus would reach the axis).
     #[default]
     KeepEdges,
     /// The round is built on the face continued past its far edge and trimmed at its crease

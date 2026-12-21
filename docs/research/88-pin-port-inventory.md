@@ -140981,3 +140981,33 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   dependencies).
 - sampled: none. retries: none. slow-downs: none (op instructions:u, release, best of 3: can widened at its top
   4.30M against the pin's 271M, box top raised 1.51M against 58M).
+
+## PF5959 as built (12-20, area-bitten-disc-1): the bitten disc rolled past with a spindle round
+
+- Case: the disc r 50, z 0..20, bitten by r 10 on its rim (case lab `disc_rim_overflow`, the peer's
+  `A_disc_bite_r30_roll_past` and `_keep_edges`), the top arc rounded r 30. The ball's centre (20, -10) is nearer the
+  axis than its radius: the round is a spindle torus's apple band. scx refused both laws (`blend_unrolled`); the pin
+  builds 105557.40933118832 under both (its outline takes no open arc and rolls past).
+- RollPast (`outline.rs` `rolled`): the open-arc turn now takes a spindle's apple band (the ball's centre off the axis;
+  the arc from F out to X runs away from the axis, so off it). `scx_make::revolve` already turns such an arc as the exact
+  revolution of the arc (its NURBS generator); `on_edge::is_round` now reads that revolution
+  (`Revolution::spindle_within`, the apple, centre/axis/radii as the ball's) as `ExactRound::Spindle`, built by the new
+  `SpindleRound::new` (scx-surface, sense read from the face's normal against the tube's centre).
+- KeepEdges (`rolled`): a round rolls past wherever the outline does not take it (`touch`, the port of the pin's
+  `fillet_outline` whole), not only where `decide` finds no ball. The pin's outline gives a decided ball up when its
+  torus would reach the axis (`fillet_outline.rs` "a turned ball clear of the axis (its round a ring torus)", ported in
+  `touch`) and then rolls past; scx now does the same, so KeepEdges at r 26..30 on the bitten disc rolls past.
+- Result: 105557.40933118825 (pin 105557.40933118832, quadrature 105557.409335), 4 faces, Full clean, both laws.
+- Not done: a bite centred on the turn's seam ((50, 0), r 30) builds at the derived volume (1e-15) but the Full check
+  leaves the top plane / spindle band pair undecided (SsiRefused Unresolved): suggested row (T/Q).
+- forgone: the keep law (ball through the bottom rim) as a spindle band past r 25.27864045 (= 70 - sqrt(2000), where
+  the kept ball's centre circle 50 - sqrt(40 r - 400) reaches r; r 30: 114144.152095 kept vs 105557.409331 rolled);
+  the pin and scx's outline both give it up there. Suggested row (X), a guaranteed rim-keeping mode for the owner.
+- Review 1220zzLM: KeepEdges is documented as an outline preference (`EdgeOverflow::KeepEdges`), and an open arc it
+  rolls past is named by `NotHonoured::EdgeRolledPast` on the pick (its faces `MadeBlend::Rolled`). The test
+  `keep_edges_keeps_the_rim_up_to_the_kept_torus_reaching_the_axis` brackets the switch at +-0.02: kept below (the
+  bottom circle r 50, `OnEdge`, keep-law volume), rolled above (`Rolled`, the warning, rolled-past volume); the limits
+  there are 120913.35 and 118009.10 (the result jumps).
+- sampled: none. retries: none. pin-shape: none. splits: none.
+- slow-downs: under KeepEdges an open arc the keep route declined reads the outline (`touch`) a second time in
+  `rolled` (`// perf:` there); not measured.

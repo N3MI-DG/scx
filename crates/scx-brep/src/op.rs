@@ -1201,6 +1201,12 @@ pub enum NotHonoured {
     /// zero or less included: no round is left, the edge it rounded is left sharp (row
     /// `PF3512`, the owner's 12-12 sub-resolution ruling; the pin refuses it, `Collapses`).
     RoundCollapses,
+    /// The pick (a lone round asked to keep its face's far edge,
+    /// `EdgeOverflow::KeepEdges`) is rolled past that edge instead: no ball through the edge
+    /// is taken by the outline there (none touches it, or the one that does would sweep a
+    /// torus reaching the round's axis, the pin's `fillet_outline` ring-torus test), so the
+    /// round rolls past it as under `RollPast` and the edge is gone (row `PF5959`).
+    EdgeRolledPast,
     /// A setback asked along the pick (a blended edge) at `vertex`, where its round runs on
     /// into another round of the same size and section with no corner between them (a join
     /// of one chain, smooth or ending on a cliff): there is no corner to set back (row

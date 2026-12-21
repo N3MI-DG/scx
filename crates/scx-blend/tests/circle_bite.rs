@@ -27,9 +27,12 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, EdgeOverflow, InsertError, MadeBlend, Size, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx};
+use scx_brep::op::{NotHonoured, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -403,18 +406,26 @@ fn rolls_past_under(at: [f64; 2], b: f64, r: f64, law: EdgeOverflow) {
         "{at:?} b {b} r {r}: {v} != {want}"
     );
     assert_eq!(out.faces().count(), 4, "{at:?} b {b} r {r}");
-    let torus = out
+    // the round: the torus `(50 - r, r)`, a spindle torus's apple band past `r 25` (row `PF5959`)
+    let (major, minor) = out
         .faces()
         .find_map(|f| match f.surface() {
-            Surface::Torus(t) => Some(*t),
+            Surface::Torus(t) => Some((t.major().mm(), t.minor().mm())),
+            Surface::Procedural(p) => match p.definition() {
+                scx_surface::Definition::Revolution(rev) => rev
+                    .spindle()
+                    .filter(|v| v.generator_part() == Some(scx_surface::TorusPart::Apple))
+                    .map(|v| (v.major().mm(), v.minor().mm())),
+                _ => None,
+            },
             _ => None,
         })
-        .unwrap();
+        .unwrap_or_else(|| panic!("{at:?} b {b} r {r}: no round"));
     assert!(
-        (torus.major().mm() - (50.0 - r)).abs() <= 1e-9,
-        "{at:?} b {b} r {r}"
+        (major - (50.0 - r)).abs() <= 1e-9,
+        "{at:?} b {b} r {r}: {major}"
     );
-    assert!((torus.minor().mm() - r).abs() <= 1e-9, "{at:?} b {b} r {r}");
+    assert!((minor - r).abs() <= 1e-9, "{at:?} b {b} r {r}: {minor}");
 }
 
 /// Row `PF5931` (a regression report of `PF4981`, the peer's `A_disc_bite_r22_roll_past`): the
@@ -442,6 +453,127 @@ fn rounds_rolled_past_the_wall_build_at_the_derived_volume() {
         [0.0, 50.0],
     ] {
         rolls_past(at, 10.0, 22.0);
+    }
+}
+
+/// Row `PF5959` (the peer's `A_disc_bite_r30_roll_past` and `A_disc_bite_r30_keep_edges`, the
+/// case lab's `disc_rim_overflow` at `r 30`): the ball's centre `(20, -10)` is nearer the axis
+/// than its radius, so the round is a spindle torus's apple band (its arc from the top at
+/// `rho 20` down to the bottom at `20 + sqrt(800)`, off the axis). Under both laws it rolls
+/// past at the derived volume (under `KeepEdges` the ball through the bottom rim, centre
+/// `(50 - sqrt(800), -10)`, is decided, but its torus would reach the axis, so the outline's
+/// ring-torus test gives it up, as the pin's does, and the round rolls past): the pin's
+/// 105557.40933118832 and the peer's quadrature 105557.409335 (`expect/disc.py`, R50 H20 b10
+/// r30). Also a bite `r 5` (the peer's `b5`) and `r 26`.
+#[test]
+fn a_round_whose_ball_crosses_the_axis_rolls_past_as_a_spindle_band() {
+    let want = rolled_truth(30.0, 10.0, fmath::hypot(BITE[0], BITE[1]));
+    assert!((want - 105_557.409_335).abs() <= 1e-5, "{want}");
+    for law in [EdgeOverflow::RollPast, EdgeOverflow::KeepEdges] {
+        rolls_past_under(BITE, 10.0, 30.0, law);
+    }
+    rolls_past(BITE, 5.0, 30.0);
+    // just past the horn torus, under both laws: KeepEdges' ball through the bottom rim
+    // (centre `rho 50 - sqrt(640)`, 24.70 < 26) would cross the axis, so the outline gives the
+    // round up and it rolls past, as the pin's does
+    for law in [EdgeOverflow::RollPast, EdgeOverflow::KeepEdges] {
+        rolls_past_under(BITE, 10.0, 26.0, law);
+    }
+}
+
+/// Row `PF5959` (review 1220zzLM): `KeepEdges` either side of `r 25.27864045`, where the kept
+/// ball's centre circle `50 - sqrt(40 r - 400)` equals `r` (`r = 70 - sqrt(2000)`, the root of
+/// `r^2 - 140 r + 2900`). Below it the outline keeps the bottom rim (a ring torus, an on-edge round,
+/// the circle `r 50` on the bottom kept, at the keep law's volume); above it the kept ball's
+/// torus would reach the axis, so the round rolls past (a rolled round, the bottom's outer
+/// circle at `50 - r + sqrt(r^2 - (20 - r)^2)`, the pick named `EdgeRolledPast`, at the
+/// rolled-past volume). The limits there (review's quadrature): 120913.35 kept, 118009.10
+/// rolled: the result jumps as the round passes the switch.
+#[test]
+fn keep_edges_keeps_the_rim_up_to_the_kept_torus_reaching_the_axis() {
+    let switch = 70.0 - 2000.0_f64.sqrt();
+    assert!((switch - 25.278_640_45).abs() <= 1e-8, "{switch}");
+    let d = fmath::hypot(BITE[0], BITE[1]);
+    assert!(
+        (truth(switch) - 120_913.35).abs() <= 0.01,
+        "{}",
+        truth(switch)
+    );
+    assert!(
+        (rolled_truth(switch, 10.0, d) - 118_009.10).abs() <= 0.01,
+        "{}",
+        rolled_truth(switch, 10.0, d)
+    );
+    let body = part(&[BITE]);
+    let e = top_arc(&body, PI);
+    for (r, kept) in [(switch - 0.02, true), (switch + 0.02, false)] {
+        let asks = [BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        let opts = BlendOptions {
+            edge_overflow: EdgeOverflow::KeepEdges,
+            ..BlendOptions::default()
+        };
+        let got = with_cx(|cx| blend_with(&body, &asks, &opts, cx))
+            .unwrap_or_else(|x| panic!("r {r}: {x}"));
+        let out = &got.done.body;
+        let report = with_cx(|cx| scx_check::check(out, cx, Scope::Full)).unwrap();
+        assert_eq!(report.class, Class::Solid, "r {r}: {report:?}");
+        assert!(
+            report.list.is_empty() && report.undecided.is_empty(),
+            "r {r}: {report:?}"
+        );
+        // the blend kind of every face made
+        assert!(!got.made.is_empty(), "r {r}");
+        for m in &got.made {
+            assert_eq!(
+                matches!(m.blend(), MadeBlend::OnEdge(_)),
+                kept,
+                "r {r}: {:?}",
+                m.blend()
+            );
+            assert_eq!(matches!(m.blend(), MadeBlend::Rolled(_)), !kept, "r {r}");
+        }
+        // the rim that survives: the bottom's outer circle
+        let outer = out
+            .edges()
+            .filter_map(|x| match x.shape() {
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(c),
+                    ..
+                } if c.frame().origin().z.abs() <= 1e-9
+                    && c.frame().origin().x.abs() <= 1e-9
+                    && c.frame().origin().y.abs() <= 1e-9 =>
+                {
+                    Some(c.radius().mm())
+                }
+                _ => None,
+            })
+            .fold(0.0_f64, f64::max);
+        let rim = if kept {
+            50.0
+        } else {
+            50.0 - r + (r * r - (20.0 - r) * (20.0 - r)).sqrt()
+        };
+        assert!((outer - rim).abs() <= 1e-9, "r {r}: {outer} != {rim}");
+        let named = got.done.report.warnings.iter().any(|w| {
+            w.kind
+                == WarningKind::PickNotHonoured {
+                    why: NotHonoured::EdgeRolledPast,
+                }
+        });
+        assert_eq!(named, !kept, "r {r}: {:?}", got.done.report.warnings);
+        let (v, want) = (
+            vol(out),
+            if kept {
+                truth(r)
+            } else {
+                rolled_truth(r, 10.0, d)
+            },
+        );
+        assert!((v - want).abs() <= 1e-9 * want, "r {r}: {v} != {want}");
     }
 }
 
