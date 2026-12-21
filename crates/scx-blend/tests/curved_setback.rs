@@ -31,6 +31,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -456,8 +457,12 @@ fn d_prism_least_setback_is_its_rounds_largest_least() {
             &mut Budget::unlimited(),
             &Stop::new(),
         )
-        .unwrap()
-        .mm();
+        .unwrap();
+        assert_eq!(
+            got.owed, None,
+            "at {o}: the quadrics' closed form owes nothing"
+        );
+        let got = got.length.mm();
         assert!(want > 0.0 && got == want, "at {o}: {got} != {want}");
     }
 }
@@ -504,6 +509,7 @@ fn vertex_at(body: &Brep, q: Point3) -> scx_brep::VertexId {
 fn least_at(body: &Brep, q: Point3, r: f64) -> f64 {
     with_cx(|cx| scx_blend::vertex_least_setback(body, vertex_at(body, q), mm(r), cx))
         .unwrap()
+        .length
         .mm()
 }
 
@@ -663,15 +669,26 @@ fn d_prism_least_on_its_nurbs_twins_is_the_quadrics() {
                 &Stop::new(),
             )
             .unwrap_or_else(|e| panic!("{label} at {o}: {e:?}"))
-            .mm()
         };
         let want = least(&prism.body, "quadrics");
+        assert_eq!(
+            want.owed, None,
+            "at {o}: the quadrics' closed form owes nothing"
+        );
+        let want = want.length.mm();
         let tol = Document::default().resolution().approx().mm();
         for refine in [false, true] {
             let got = least(
                 &refined_twin(&prism.body, refine),
                 if refine { "refined" } else { "twin" },
             );
+            // solved on the nets: a sampled crossing, reported as such (t2 review 1221zzSC)
+            assert_eq!(
+                got.owed,
+                Some(Owed::CrossingNewton),
+                "at {o}, refined {refine}"
+            );
+            let got = got.length.mm();
             assert!(
                 want > 0.0 && (got - want).abs() <= 2e-3 * tol,
                 "at {o}, refined {refine}: {got} on the nets, {want} on the quadrics"
@@ -738,6 +755,11 @@ fn d_prism_setbacks_on_its_nurbs_twins_are_the_quadrics() {
                     );
                 }
                 assert_eq!(g.faces, w.faces, "{label}");
+                assert_eq!(
+                    (w.owed, g.owed),
+                    (None, Some(Owed::CrossingNewton)),
+                    "{label}"
+                );
                 for (a, b) in g.section.iter().zip(&w.section) {
                     assert!(
                         (*a - *b).length() <= 4e-3 * tol + 1e-9 * (1.0 + o.abs()),

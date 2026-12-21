@@ -25,6 +25,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Scope, Undecided};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
@@ -243,7 +244,7 @@ fn the_inside_rounds_a_ten_thousandth_of_a_degree_off_build_sound() {
 /// route chosen (geometry promotion is a blend's, not the least's).
 #[test]
 fn the_convex_crossings_least_on_the_nurbs_twin_is_the_planes() {
-    use scx_blend::least_setback;
+    use scx_blend::{LeastSetback, least_setback};
     use scx_num::budget::{Budget, Stop};
     let body = joined(exact_deg());
     let inside: Vec<_> = INSIDE.iter().map(|p| edge_at(&body, *p)).collect();
@@ -261,15 +262,13 @@ fn the_convex_crossings_least_on_the_nurbs_twin_is_the_planes() {
     let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap();
     assert_eq!(twin.rewritten.len(), 40, "every face a NURBS image");
     let tol = Document::default().resolution().approx();
-    let leasts = |b: &Brep| -> Vec<f64> {
+    let leasts = |b: &Brep| -> Vec<LeastSetback> {
         let plan = scx_blend::plan(b, &asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
         plan.corners()
             .iter()
             .filter(|c| c.others().len() == 4)
             .map(|c| {
-                least_setback(b, &plan, &asks, c, &mut Budget::unlimited(), &Stop::new())
-                    .unwrap()
-                    .mm()
+                least_setback(b, &plan, &asks, c, &mut Budget::unlimited(), &Stop::new()).unwrap()
             })
             .collect()
     };
@@ -277,6 +276,9 @@ fn the_convex_crossings_least_on_the_nurbs_twin_is_the_planes() {
     assert_eq!(planes.len(), 10, "the 10 crossings");
     assert_eq!(nets.len(), 10);
     for (a, b) in planes.iter().zip(&nets) {
+        // the closed form owes nothing; the crossings solved on the nets say what they owe
+        assert_eq!((a.owed, b.owed), (None, Some(Owed::CrossingNewton)));
+        let (a, b) = (&a.length.mm(), &b.length.mm());
         assert!(
             *a > 0.0 && (a - b).abs() <= 2e-3 * tol.mm(),
             "{a} on the planes, {b} on the nets"

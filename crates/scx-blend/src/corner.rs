@@ -5397,6 +5397,21 @@ pub struct EdgeSetback {
     pub faces: [FaceId; 2],
     /// The rail ends at the chosen distance, on each support: the hole's corners there.
     pub section: [Point3; 2],
+    /// The proof owed for `least` and `section`: `None` from a closed form (between planes,
+    /// beside quadrics), [`Owed::CrossingNewton`] where they were solved on the faces
+    /// themselves (row `PF6266`, a pending site: Prove and Sample take the same solve and
+    /// report it alike), so a caller can tell a sampled setback from a proved one.
+    pub owed: Option<Owed>,
+}
+
+/// The least setback at a corner ([`least_setback`], [`vertex_least_setback`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LeastSetback {
+    /// The largest of the corner's rounds' leasts.
+    pub length: Length,
+    /// The proof owed for it, as [`EdgeSetback::owed`]: `None` from a closed form,
+    /// [`Owed::CrossingNewton`] where the crossings were solved on the faces themselves.
+    pub owed: Option<Owed>,
 }
 
 /// Why [`setbacks`] gives no distances.
@@ -5784,6 +5799,7 @@ pub fn setbacks(
             chosen: Length::from_mm(chosen),
             faces,
             section: [p0, p1],
+            owed: None,
         });
     }
     Ok(out)
@@ -5800,7 +5816,8 @@ pub fn setbacks(
 /// closed form takes (a NURBS face, a torus, a quadric beside an edge left sharp), chosen
 /// from the faces' surfaces before anything is solved: the rails' crossings solved on the
 /// faces themselves (`curved::general`, row `PF6266`; the pin refuses these corners), on
-/// `budget` and polling `stop`.
+/// `budget` and polling `stop`; that least reports the proof it owes
+/// ([`Owed::CrossingNewton`], [`LeastSetback::owed`]) in either proof mode.
 ///
 /// # Errors
 ///
@@ -5816,15 +5833,22 @@ pub fn least_setback(
     corner: &Corner,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Length, SetbackError> {
+) -> Result<LeastSetback, SetbackError> {
+    let largest = |least: Vec<f64>| Length::from_mm(least.into_iter().fold(0.0, f64::max));
     // on faces no closed form takes (a NURBS face, a torus, a quadric beside a sharp edge):
     // solved on the faces themselves (row PF6266), chosen from the faces' surfaces
     if curved::general::takes(body, plan, corner) {
         let least = curved::general::least(body, plan, asks, corner, budget, stop)?;
-        return Ok(Length::from_mm(least.into_iter().fold(0.0, f64::max)));
+        return Ok(LeastSetback {
+            length: largest(least),
+            owed: Some(curved::general::OWED),
+        });
     }
     if let Some(least) = curved::curved_least(body, plan, asks, corner) {
-        return Ok(Length::from_mm(least.into_iter().fold(0.0, f64::max)));
+        return Ok(LeastSetback {
+            length: largest(least),
+            owed: None,
+        });
     }
     let v = corner.vertex();
     let blended = corner.blended();
@@ -5832,7 +5856,10 @@ pub fn least_setback(
     for &e in blended {
         least = least.max(clearing(body, plan, asks, blended, e, v)?.least);
     }
-    Ok(Length::from_mm(least))
+    Ok(LeastSetback {
+        length: Length::from_mm(least),
+        owed: None,
+    })
 }
 
 /// The least setback a corner of rounds of `radius` along every edge at `vertex` takes
@@ -5850,7 +5877,7 @@ pub fn vertex_least_setback(
     vertex: VertexId,
     radius: Length,
     cx: &mut Cx<'_>,
-) -> Result<Length, LeastSetbackError> {
+) -> Result<LeastSetback, LeastSetbackError> {
     let not_meet = LeastSetbackError::NotMeet { vertex };
     let edges: Vec<EdgeId> = body
         .edges()

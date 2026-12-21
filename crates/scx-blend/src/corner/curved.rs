@@ -893,6 +893,7 @@ pub(crate) fn curved_setbacks(
                 chosen: Length::from_mm(chosen),
                 faces: [s0.id, s1.id],
                 section: feet.map(|p| ring.at + p),
+                owed: None,
             },
             radius: r,
             centre: ring.at + centre,

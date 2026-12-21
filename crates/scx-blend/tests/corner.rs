@@ -43,6 +43,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -984,7 +985,7 @@ fn vertex_least(body: &Brep, q: Point3, r: f64) -> Result<f64, LeastSetbackError
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    vertex_least_setback(body, vertex_id(body, q), mm(r), &mut cx).map(Length::mm)
+    vertex_least_setback(body, vertex_id(body, q), mm(r), &mut cx).map(|l| l.length.mm())
 }
 
 /// The pin app's least setback (`fillet_least_setback`'s test): rounds of 5 at a box corner,
@@ -1031,8 +1032,9 @@ fn the_least_setback_at_a_box_corner_is_the_radius() {
         &mut Budget::unlimited(),
         &Stop::new(),
     )
-    .unwrap()
-    .mm();
+    .unwrap();
+    assert_eq!(least.owed, None, "the planes' closed form owes nothing");
+    let least = least.length.mm();
     let sets = setbacks(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
     close(least, sets.iter().map(|s| s.least.mm()).fold(0.0, f64::max));
     close(least, r);
@@ -1083,6 +1085,21 @@ fn the_least_setback_on_nurbs_twins_is_the_planes_closed_form() {
     {
         let refine = false;
         let twin = crate::curved_setback::refined_twin(&body, refine);
+        // solved on the nets: a sampled crossing, reported as such in either proof mode
+        // (t2 review 1221zzSC); the block itself, by the planes' closed form, owes nothing
+        for (b, owed) in [(&body, None), (&twin, Some(Owed::CrossingNewton))] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let doc = Document::default();
+                let (settings, mut scratch, stop) = (
+                    Settings::new().with_proofs(proofs),
+                    Scratch::new(),
+                    Stop::new(),
+                );
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let least = vertex_least_setback(b, vertex_id(b, far), mm(1.0), &mut cx).unwrap();
+                assert_eq!(least.owed, owed, "{proofs:?}");
+            }
+        }
         for r in [1.0, 2.5] {
             let got = vertex_least(&twin, far, r)
                 .unwrap_or_else(|e| panic!("block, refined {refine}: {e:?}"));

@@ -47,6 +47,14 @@
 //! pending site: Prove takes the same solve). Newton finds a crossing, and a section, on the
 //! branch it starts on, from the vertex; that no other crossing lies nearer the vertex is not
 //! proved, and a foot inside a surface's domain is not checked against the face's trim.
+//! Every least and setback found here says so on the result (`EdgeSetback::owed`,
+//! `LeastSetback::owed`), in either proof mode, so the public queries never give a sampled
+//! length as a proved one (t2 review 1221zzSC).
+//!
+//! **Where.** Points are read from the corner's vertex (local coordinates), and each check
+//! allows the corner's own size's share plus the rounding of points at the vertex's distance
+//! from the origin ([`ROUNDING`]), so a corner far from the origin is held as tightly as one
+//! near it, less only arithmetic's own bound.
 //!
 //! **What is refused.** A corner whose edges and faces are not a ring
 //! ([`SetbackError::NotRing`]); a crossing Newton does not find or a check above fails
@@ -57,6 +65,7 @@
 
 use scx_brep::{Brep, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::matrix::Matrix;
 use scx_num::units::Length;
@@ -71,6 +80,19 @@ use crate::corner::{
     BlendOptions, CrossingMiss, EdgeSetback, ROOM_MARGIN, SetbackError, default_within,
 };
 use crate::{Bend, BlendAsk, Corner, CornerKind, Plan};
+
+/// The proof every least and section solved here owes (module docs, **What is owed**): a
+/// pending site, so Prove takes the same solve and reports it as Sample does
+/// ([`crate::EdgeSetback::owed`], [`crate::LeastSetback::owed`]).
+pub(crate) const OWED: Owed = Owed::CrossingNewton;
+
+/// Rounding allowed in a residual or a distance read at points of magnitude `reach`: a
+/// surface's point is evaluated to a few ulps per operation of a rational de Boor
+/// evaluation (under 16 at the degrees a body holds), and a residual sums six such
+/// components, each a difference of two: 64 ulps of `reach` bound it. It is the only part of
+/// a check that grows with the corner's distance from the origin; the rest is held to the
+/// corner's own size (t2 review 1221zzSC).
+const ROUNDING: f64 = 64.0 * f64::EPSILON;
 
 /// The kinds of the faces at `corner`, read from their planned surfaces ([`takes`]).
 #[derive(Debug, Clone, Copy)]
@@ -136,10 +158,12 @@ struct Side<'a> {
     surface: &'a Surface,
     out: f64,
     seed: Point2,
+    /// The corner's vertex, the origin of its stations' points.
+    origin: Point3,
 }
 
-/// A surface's point, partials and unit normal out of the material, and the normal's
-/// partials, at a parameter.
+/// A surface's point (from the corner's vertex: local coordinates), partials and unit
+/// normal out of the material, and the normal's partials, at a parameter.
 struct Station {
     p: Vec3,
     d: [Vec3; 2],
@@ -185,7 +209,7 @@ impl Side<'_> {
             turn(suv.cross(sv) + su.cross(svv)),
         ];
         Some(Station {
-            p: j.point(),
+            p: j.point() - self.origin,
             d: [su, sv],
             n: n * self.out,
             dn,
@@ -241,7 +265,9 @@ fn from_surface(e: SurfaceError, face: FaceId) -> SetbackError {
 
 /// The corner's ring on its faces ([`net`]): its rounds and faces, each face's surface and
 /// the vertex's certified foot on it, `1` at a convex corner and `-1` at a concave one, the
-/// body's tolerance and the corner's size.
+/// body's tolerance, the corner's size (its rounds' largest radius, at least 1: where it is,
+/// not how far from the origin) and the rounding allowed at its distance from the origin
+/// ([`ROUNDING`]).
 struct Net<'a> {
     vertex: VertexId,
     parts: super::Parts,
@@ -249,6 +275,7 @@ struct Net<'a> {
     s: f64,
     tol: f64,
     size: f64,
+    slack: f64,
 }
 
 /// `corner`'s ring on its faces, each face seeded by the vertex's certified foot on it.
@@ -310,11 +337,12 @@ fn net_of<'a>(
             surface,
             out,
             seed,
+            origin: at,
         });
     }
     let tol = body.resolution().approx().mm();
-    let scale = parts.rounds.iter().fold(1.0_f64, |m, r| m.max(r.radius));
-    let size = scale.max(at.x.abs()).max(at.y.abs()).max(at.z.abs());
+    let size = parts.rounds.iter().fold(1.0_f64, |m, r| m.max(r.radius));
+    let slack = ROUNDING * (size + at.x.abs().max(at.y.abs()).max(at.z.abs()));
     Ok(Net {
         vertex: v,
         parts,
@@ -322,6 +350,7 @@ fn net_of<'a>(
         s,
         tol,
         size,
+        slack,
     })
 }
 
@@ -356,9 +385,11 @@ impl Net<'_> {
             s,
             tol,
             size,
+            slack,
             ..
         } = self;
-        let (s, tol, size) = (*s, *tol, *size);
+        let (s, tol, size, slack) = (*s, *tol, *size, *slack);
+        let at = parts.at;
         let not_ring = SetbackError::NotRing {
             vertex: self.vertex,
         };
@@ -412,7 +443,7 @@ impl Net<'_> {
                 let (cb, db) = pb.centre(sb);
                 let (ra3, rb3) = (ci_a - ca, ci_b - cb);
                 let f = [ra3.x, ra3.y, ra3.z, rb3.x, rb3.y, rb3.z];
-                if f.iter().map(|x| x.abs()).sum::<f64>() <= 1e-13 * size {
+                if f.iter().map(|x| x.abs()).sum::<f64>() <= 1e-13 * size + slack {
                     found = Some((ci_a, ci_b));
                     break;
                 }
@@ -454,7 +485,7 @@ impl Net<'_> {
                 let j = r.curve.jet::<1>(r.start(), side);
                 let [d] = j.d;
                 let d = if r.forward { d } else { -d };
-                r.radius > 0.0 && (Point3::ORIGIN + c - j.point).dot(d) > 0.0
+                r.radius > 0.0 && (at + c - j.point).dot(d) > 0.0
             };
             let counts = [ahead(ra, ca), ahead(rb, cb)];
             if counts == [false; 2] {
@@ -473,7 +504,7 @@ impl Net<'_> {
                 if !counts {
                     continue;
                 }
-                let point = Point3::ORIGIN + c;
+                let point = at + c;
                 for f in faces {
                     let near = f
                         .surface
@@ -481,7 +512,7 @@ impl Net<'_> {
                         .map_err(|e| from_surface(e, f.id))?
                         .foot()
                         .distance;
-                    if !(near >= r - 1e-9 * size) {
+                    if !(near >= r - (1e-9 * size + slack)) {
                         return Err(miss(CrossingMiss::NearerFoot));
                     }
                 }
@@ -491,7 +522,7 @@ impl Net<'_> {
                     continue;
                 }
                 let d = r
-                    .along(Point3::ORIGIN + c, tol)
+                    .along(at + c, tol)
                     .ok_or_else(|| miss(CrossingMiss::NoStation))?;
                 let slot = least.get_mut(k).ok_or(not_ring)?;
                 *slot = slot.max(d);
@@ -577,6 +608,7 @@ pub(crate) fn setbacks(
             chosen: Length::from_mm(chosen),
             faces: [face(f0)?, face(f1)?],
             section,
+            owed: Some(OWED),
         });
     }
     Ok(out)
@@ -684,7 +716,8 @@ impl Net<'_> {
                 x.get(2 * i + 1).copied().unwrap_or(f64::NAN),
             )
         };
-        let target = point - Point3::ORIGIN;
+        let at = self.parts.at;
+        let target = point - at;
         let mut found = None;
         for _ in 0..STEPS {
             budget.charge(1).map_err(SetbackError::Exhausted)?;
@@ -695,7 +728,7 @@ impl Net<'_> {
             let (c1, dc1) = p1.centre(sr);
             let gap = c0 - c1;
             let f = [gap.x, gap.y, gap.z, (c0 - target).dot(along)];
-            if f.iter().map(|x| x.abs()).sum::<f64>() <= 1e-13 * self.size {
+            if f.iter().map(|x| x.abs()).sum::<f64>() <= 1e-13 * self.size + self.slack {
                 found = Some((c0, p0, p1));
                 break;
             }
@@ -722,7 +755,7 @@ impl Net<'_> {
         if !(s0.holds(uv(&x, 0), self.tol) && s1.holds(uv(&x, 1), self.tol)) {
             return Err(miss(CrossingMiss::OffDomain));
         }
-        let centre = Point3::ORIGIN + c;
+        let centre = at + c;
         for side in [s0, s1] {
             let near = side
                 .surface
@@ -730,7 +763,7 @@ impl Net<'_> {
                 .map_err(|err| surface_miss(err, miss(CrossingMiss::NoFoot)))?
                 .foot()
                 .distance;
-            if !(near >= round.radius - 1e-9 * self.size) {
+            if !(near >= round.radius - (1e-9 * self.size + self.slack)) {
                 return Err(miss(CrossingMiss::NearerFoot));
             }
         }
@@ -740,6 +773,6 @@ impl Net<'_> {
         if !(round.radius * path.cross(along).length() <= self.tol * path.length()) {
             return Err(miss(CrossingMiss::Oblique));
         }
-        Ok([Point3::ORIGIN + p0.p, Point3::ORIGIN + p1.p])
+        Ok([at + p0.p, at + p1.p])
     }
 }

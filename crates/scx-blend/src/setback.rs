@@ -893,6 +893,7 @@ fn join_hole(
             chosen: Length::from_mm(s),
             faces: r.faces,
             section: r.into.map(|i| foot + i * r.rail),
+            owed: None,
         }
     };
     let (xa, xb) = (set(&ra, sa), set(&rb, sb));
