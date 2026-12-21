@@ -3497,8 +3497,19 @@ pub(crate) const FLUSH: f64 = 1e-9;
 /// `blend_corner::end`'s End at a vertex its round runs out at, built at the vertex: a round
 /// past the vertex would leave the material through that face). `None` where an end face
 /// cuts it, no cap closes it, or no face is flush with the cap: the round runs on past the
-/// vertex there until it leaves the material, which no cap builds.
+/// vertex there until it leaves the material, which no cap builds. A curved end face tangent
+/// to that plane along a support's side edge is capped there first, whatever end face cuts it
+/// ([`crate::free_cap::on_tangent_plane`], row `PF6133`).
 pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
+    // a curved end face tangent to the cap's plane along a support's side edge (row PF6133):
+    // the ledge there, its class read from the end's geometry before any end face's cut;
+    // one of that class whose cap is not proved has no cap here, and the trace refuses it
+    // by its end face (`geom`'s run-out end, `GeomError::EndPlane`)
+    match crate::free_cap::on_tangent_plane(body, plan, v, e) {
+        Ok(Some(cap)) => return Some(cap),
+        Err(_) => return None,
+        Ok(None) => {}
+    }
     if crate::runout::plain_end_face(body, plan, v, e).is_some() {
         return None;
     }
