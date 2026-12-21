@@ -509,57 +509,97 @@ fn the_split_is_trimmed_back_to_the_rail_and_keeps_its_id() {
 /// Row `PF953` (B): from about 0.85 on the rail that rolled on over the split leaves the
 /// cove's lower face too, over its smooth edge with the slanted front. The round is planned
 /// on over the split to the free end, and the end is cut by the chain round the vertex less
-/// the cove: the top and the front. Volumes: the pin's, and for the chamfer of 1 an integral
-/// computed apart from both kernels. Faces, edges and vertices: those of the smaller sizes
+/// the cove: the top and the front. Faces, edges and vertices: those of the smaller sizes
 /// above, the pin's (row `PF2402`: the round runs on over the split of one surface whole).
+/// Each size is its own test (t2 1221zzQZ), so a failure at one does not hide the others.
 ///
 /// This is the test of the up-front run-on at a Cuts end with a face beyond (`geom.rs`
 /// `Ready::ahead`, row `PF953`): the branch fires in these blends, and with it switched off
 /// each blend is refused `EndFaces` (`Crossing` of the split's edge and the front's), which
-/// the `unwrap` below would fail on (checked by switching it off, 12-07).
-#[test]
-fn a_blend_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
-    // the size, whether a round, and the volumes it is checked against
-    let rows: [(f64, bool, &[f64]); 4] = [
-        (1.0, false, &[33_229.355_110_949_524, 33_229.355_111_091_5]),
-        (1.2, false, &[33_228.302_221_946_62]),
-        (1.0, true, &[33_230.798_149_784_99]),
-        (1.2, true, &[33_230.334_535_455_66]),
-    ];
+/// the `unwrap` below would fail on (checked by switching it off, 12-07). The chamfer of 1's
+/// net is run on to the run's own limit (row PF5697): half the traced span stopped it 0.0056
+/// short of where the front's top edge crosses it.
+fn runs_past_its_whole_cylinder(d: f64, rounded: bool, truths: &[f64], at: &[[f64; 3]]) {
     let part = part();
     for map in [Map::IDENTITY, turned(), mirrored()] {
         let body = moved(&part, &map).unwrap();
-        for (d, rounded, truths) in rows {
-            let size = if rounded { round(d) } else { chamfer(d) };
-            let asks = end_ask(&part, size);
-            let out = with_cx(|cx| blend(&body, &asks, cx)).unwrap().done.body;
-            if map == Map::IDENTITY || d == 1.2 {
-                sound(&out);
-            }
-            let shown = format!("{} {:?}", map.name, asks[0].size);
-            let counts = [
-                out.faces().count(),
-                out.edges().count(),
-                out.vertices().count(),
-            ];
-            assert_eq!(counts, [16, 38, 24], "{shown}");
-            // the round within what its faces claim (the resolution times the area the blend
-            // made: row PF968's marched curves moved the round of 1 by 4.5e-7 from the pin's,
-            // row PF1009); the chamfer within what the kernel claims of its faces and edges
-            let (v, off) = if rounded {
-                let zone = out.resolution().zone().mm();
-                (vol(&out), zone * super::roll_on::new_area(&body, &out))
-            } else {
-                vol_within_claim(&out, &body, map.affine.apply(TURN))
-            };
-            for truth in truths {
-                assert!(
-                    (v - truth).abs() <= off,
-                    "{shown}: {v} against {truth}, {off:e}"
-                );
-            }
+        let size = if rounded { round(d) } else { chamfer(d) };
+        let asks = end_ask(&part, size);
+        let out = with_cx(|cx| blend(&body, &asks, cx)).unwrap().done.body;
+        if map == Map::IDENTITY || d == 1.2 {
+            sound(&out);
+        }
+        let shown = format!("{} {:?}", map.name, asks[0].size);
+        let counts = [
+            out.faces().count(),
+            out.edges().count(),
+            out.vertices().count(),
+        ];
+        assert_eq!(counts, [16, 38, 24], "{shown}");
+        // the placement: each given point (the identity's) is a vertex of the blend, within
+        // the resolution's zone
+        let zone = out.resolution().zone().mm();
+        for p in at {
+            let p = map.affine.apply(Point3::new(p[0], p[1], p[2]));
+            let off = out
+                .vertices()
+                .map(|v| (v.point() - p).length())
+                .fold(f64::INFINITY, f64::min);
+            assert!(off <= zone, "{shown}: no vertex at {p:?} ({off:e})");
+        }
+        // the round within what its faces claim (the resolution times the area the blend
+        // made: row PF968's marched curves moved the round of 1 by 4.5e-7 from the pin's,
+        // row PF1009); the chamfer within what the kernel claims of its faces and edges
+        let (v, off) = if rounded {
+            (vol(&out), zone * super::roll_on::new_area(&body, &out))
+        } else {
+            vol_within_claim(&out, &body, map.affine.apply(TURN))
+        };
+        for truth in truths {
+            assert!(
+                (v - truth).abs() <= off,
+                "{shown}: {v} against {truth}, {off:e}"
+            );
         }
     }
+}
+
+/// The chamfer of 1, its feet held along each support's section (D59, D70=B): the volume
+/// t2 integrated apart from both kernels (1221zzQZ: the uncut 33231.90354678006 less the
+/// curved link 0.825009751, the transition 0.495617275 and the straight remainder
+/// 1.480878841). Its placement, t2's too: the cuts meet on the front's top edge at
+/// (-5.429644278, 27.675889305, 14), the slope's rail leaves at (-3.984916389, 29, 14) and
+/// the cove's at (-5.257616546, 28.105958636, 13.513905771). Historical, under the pin's
+/// constant offsets: the pin's 33229.355110949524 and the integral 33229.3551110915.
+#[test]
+fn a_chamfer_of_1_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
+    let at = [
+        [-5.429_644_278, 27.675_889_305, 14.0],
+        [-3.984_916_389, 29.0, 14.0],
+        [-5.257_616_546, 28.105_958_636, 13.513_905_771],
+    ];
+    runs_past_its_whole_cylinder(1.0, false, &[33_229.102_041], &at);
+}
+
+/// The chamfer of 1.2: t2's held integral 33227.884017 (1221zzQZ: 1.224246663,
+/// 0.854818052 and 1.940465530 removed) is a prediction only, until the trace's traversal
+/// and trim are checked; scx refuses it (`Unrolled Off` on the cove's upper face, why
+/// `Chain`). Historical, under the pin's constant offsets: the pin's 33228.30222194662.
+#[test]
+fn a_chamfer_of_1_2_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
+    runs_past_its_whole_cylinder(1.2, false, &[33_227.884_017], &[]);
+}
+
+/// The round of 1: the pin's volume.
+#[test]
+fn a_round_of_1_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
+    runs_past_its_whole_cylinder(1.0, true, &[33_230.798_149_784_99], &[]);
+}
+
+/// The round of 1.2: the pin's volume.
+#[test]
+fn a_round_of_1_2_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
+    runs_past_its_whole_cylinder(1.2, true, &[33_230.334_535_455_66], &[]);
 }
 
 /// Only an edge that splits one surface is taken out. With a front under the step on a
