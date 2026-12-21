@@ -4653,7 +4653,8 @@ fn build_led(
         done.iter().map(|s| (s.t, s.rows.as_slice())),
     )?;
     Ok(BlendNet {
-        blend: blend.clone(),
+        // what its supports stand for is proved wherever its own rails run (row PF6347)
+        blend: blend.stood_over(along),
         along,
         tolerance,
         fit: NetFit::Exact,

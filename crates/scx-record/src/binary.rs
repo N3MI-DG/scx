@@ -9,6 +9,8 @@
 //! iostream, with sticky state bits to test and `clear()`, and `Option` per extracted field;
 //! here each read returns `Result` and is chained with `?`.
 
+use scx_num::units::Resolution;
+
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::Tag;
 use crate::wire::{Magic, Sink, Source};
@@ -78,13 +80,25 @@ impl Sink for Writer {
 pub struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
+    resolution: Resolution,
 }
 
 impl<'a> Reader<'a> {
     /// A reader at the start of `bytes`.
     #[must_use]
     pub const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
+        Self {
+            bytes,
+            pos: 0,
+            resolution: Resolution::DEFAULT,
+        }
+    }
+
+    /// The same reader, reading into a model of `resolution` ([`Source::resolution`]).
+    #[must_use]
+    pub const fn into_model(mut self, resolution: Resolution) -> Self {
+        self.resolution = resolution;
+        self
     }
 
     /// The next `N` bytes, or [`ReadCause::Truncated`] at the field's start.
@@ -107,6 +121,10 @@ impl Source for Reader<'_> {
 
     fn remaining(&self) -> usize {
         self.bytes.len().saturating_sub(self.pos)
+    }
+
+    fn resolution(&self) -> Resolution {
+        self.resolution
     }
 
     fn magic(&mut self, magic: Magic) -> Result<(), ReadError> {

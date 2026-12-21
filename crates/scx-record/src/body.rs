@@ -122,7 +122,12 @@ pub fn write_text(body: &Brep) -> Result<String, WriteError> {
 /// constructor's cause), when a table is over `limits`, or when the body does not finish
 /// ([`ReadCause::Invalid`], with the [`FinishCause`](scx_brep::FinishCause)).
 pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, ReadError> {
-    take_body(Reader::new(bytes), bytes.len(), *doc, limits)
+    take_body(
+        Reader::new(bytes).into_model(doc.resolution()),
+        bytes.len(),
+        *doc,
+        limits,
+    )
 }
 
 /// The body a text record holds, finished in `doc`.
@@ -131,7 +136,12 @@ pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, Read
 ///
 /// As [`decode`].
 pub fn read_text(text: &str, doc: &Document, limits: Limits) -> Result<Brep, ReadError> {
-    take_body(TextReader::new(text), text.len(), *doc, limits)
+    take_body(
+        TextReader::new(text).into_model(doc.resolution()),
+        text.len(),
+        *doc,
+        limits,
+    )
 }
 
 // ---- tags --------------------------------------------------------------------------------

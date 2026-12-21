@@ -16,6 +16,8 @@
 
 use core::fmt::{self, Write as _};
 
+use scx_num::units::Resolution;
+
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::Tag;
 use crate::wire::{Magic, Sink, Source};
@@ -118,6 +120,7 @@ pub struct TextReader<'a> {
     text: &'a str,
     pos: usize,
     sep: u8,
+    resolution: Resolution,
 }
 
 impl<'a> TextReader<'a> {
@@ -128,7 +131,15 @@ impl<'a> TextReader<'a> {
             text,
             pos: 0,
             sep: b' ',
+            resolution: Resolution::DEFAULT,
         }
+    }
+
+    /// The same reader, reading into a model of `resolution` ([`Source::resolution`]).
+    #[must_use]
+    pub const fn into_model(mut self, resolution: Resolution) -> Self {
+        self.resolution = resolution;
+        self
     }
 
     /// The next word and its offset: past its separator (unless it is the first), up to the
@@ -208,6 +219,10 @@ impl Source for TextReader<'_> {
 
     fn remaining(&self) -> usize {
         self.text.len().saturating_sub(self.pos)
+    }
+
+    fn resolution(&self) -> Resolution {
+        self.resolution
     }
 
     fn magic(&mut self, magic: Magic) -> Result<(), ReadError> {

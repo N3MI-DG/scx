@@ -86,7 +86,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use crate::balance::{Balance, scaled};
 
-use crate::certificate::{Analytic, Local, Placed, Proof, prove};
+use crate::certificate::{Analytic, Local, Placed, Proof, on_analytic, prove};
 use crate::common::Axes;
 use crate::cone::Cone;
 use crate::cylinder::Cylinder;
@@ -94,6 +94,7 @@ use crate::error::SurfaceError;
 use crate::nurbs_invert::up;
 use crate::plane::Plane;
 use crate::sphere::Sphere;
+use crate::stand_in::StandInError;
 use crate::surface::Surface;
 use crate::torus::Torus;
 
@@ -1459,6 +1460,44 @@ pub fn normals_oppose(
             owed: side.owed,
         }),
     )
+}
+
+/// Whether the NURBS `surface` over `over` is proved to be the analytic `exact` within
+/// `accuracy`: every point within it ([`crate::certificate::on_analytic`], on the net
+/// [`recognize`] reads, its weights levelled) and the normals on `exact`'s own side over the
+/// whole box ([`normals_oppose`]). What [`recognize`] proves of a candidate it found, of one it
+/// is given ([`crate::StandIn::proved`]).
+///
+/// # Errors
+///
+/// [`StandInError::NotWithin`] or [`StandInError::Side`] where one is not proved, and
+/// [`recognize`]'s refusals ([`StandInError::Surface`]).
+pub(crate) fn on_quadric(
+    surface: &Surface,
+    exact: &Surface,
+    over: &Extent2d,
+    accuracy: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), StandInError> {
+    let kind = Analytic::of(exact).ok_or(StandInError::NotAnalytic)?;
+    let restricted = surface.restrict(*over)?;
+    let Surface::Nurbs(n) = &restricted else {
+        return Err(StandInError::NoStandIn);
+    };
+    let n = level(n).unwrap_or_else(|| n.clone());
+    if !matches!(
+        on_analytic(&n, &kind, accuracy, budget, stop)?,
+        Proof::Proved { .. }
+    ) {
+        return Err(StandInError::NotWithin {
+            accuracy: accuracy.length(),
+        });
+    }
+    match normals_oppose(exact, &Surface::Nurbs(n), over, budget, stop)? {
+        Some(NormalSide { opposed: false, .. }) => Ok(()),
+        _ => Err(StandInError::Side),
+    }
 }
 
 /// `built`'s surface (with what the proof left unread), reversed where the given surface's

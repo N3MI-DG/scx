@@ -13,7 +13,7 @@ use scx_curve::CurveError;
 use scx_num::error::ErrorKind;
 use scx_num::frame::FrameError;
 use scx_surface::blend::{BlendError, LawError, NetError, SectionError};
-use scx_surface::{ProceduralError, SurfaceError};
+use scx_surface::{ProceduralError, StandInError, SurfaceError};
 
 /// Bytes or text that did not read: where, and why.
 #[derive(Debug, Clone, PartialEq)]
@@ -185,6 +185,14 @@ pub enum ReadCause {
     /// the same face, so the bytes do not tell which was written. Refused in a record of any
     /// version, so a cache replays the operation. [`ErrorKind::Refused`].
     FirstLeadOnly,
+    /// A support is said to stand for an analytic surface it is not proved to be over the scope
+    /// recorded, within the accuracy recorded and the one of the model read into (row
+    /// `PF6347`): [`StandIn::proved`]'s cause. The blend's exact class would be read from the
+    /// claimed surface, so the record is refused, not read without the claim, and a cache
+    /// replays the operation.
+    ///
+    /// [`StandIn::proved`]: scx_surface::StandIn::proved
+    StandIn(Box<StandInError>),
     /// A recorded accuracy is negative: no [`Accuracy`] holds it. [`ErrorKind::Refused`].
     ///
     /// [`Accuracy`]: scx_num::units::Accuracy
@@ -235,6 +243,7 @@ impl ReadCause {
             | Self::BadReads { .. }
             | Self::Path(_) => ErrorKind::Refused,
             Self::Invalid(e) => e.kind(),
+            Self::StandIn(e) => e.kind(),
             Self::Frame(e) => e.kind(),
             Self::Curve(e) => e.kind(),
             Self::Surface(e) => e.kind(),
@@ -279,6 +288,7 @@ impl ReadCause {
             Self::BadInterval => "bad_interval",
             Self::UnledChords => "unled_chords",
             Self::FirstLeadOnly => "first_lead_only",
+            Self::StandIn(_) => "bad_stand_in",
             Self::BadAccuracy => "bad_accuracy",
             Self::BadRemoved => "bad_removed",
             Self::BadReads { .. } => "bad_reads",
@@ -322,6 +332,9 @@ impl fmt::Display for ReadCause {
             Self::UnledChords => {
                 f.write_str("a held chamfer of format version 20 recorded no support's lead")
             }
+            Self::StandIn(_) => f.write_str(
+                "a blend's support is not proved to be the analytic surface it stands for",
+            ),
             Self::FirstLeadOnly => f.write_str(
                 "a led support of format version 21 to 23 recorded its first lead alone",
             ),
@@ -344,6 +357,7 @@ impl std::error::Error for ReadCause {
             Self::Curve(e) => Some(&**e),
             Self::Surface(e) => Some(&**e),
             Self::NotCertified { cause, .. } => Some(&**cause),
+            Self::StandIn(e) => Some(&**e),
             Self::Blend(e) => Some(&**e),
             Self::Path(e) => Some(&**e),
             Self::Section(e) => Some(&**e),
@@ -488,6 +502,7 @@ impl scx_brep::Located for ReadCause {
             | Self::BadInterval
             | Self::UnledChords
             | Self::FirstLeadOnly
+            | Self::StandIn(..)
             | Self::BadAccuracy
             | Self::BadRemoved
             | Self::BadReads { .. }

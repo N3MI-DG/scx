@@ -10,6 +10,8 @@
 //! empty), so a count larger than the input left is [`Truncated`](ReadCause::Truncated)
 //! before anything is allocated.
 
+use scx_num::units::Resolution;
+
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::{SlotKind, Tag};
 
@@ -96,7 +98,14 @@ use crate::tag::{SlotKind, Tag};
 ///   so a support of theirs with a lead is refused (`ReadCause::FirstLeadOnly`) rather than
 ///   read as another definition; so are the two tags in a record of any version. A support
 ///   with no lead reads as before.
-pub const FORMAT_VERSION: u16 = 24;
+/// - 25: records the analytic surface a support stands for (row PF6347: a NURBS or procedural
+///   support the plan proved a quadric, `Support::standing_for`, an input of the blend's exact
+///   class) and the scope it was proved over (a uv box and an accuracy), after the rail, behind
+///   the side tags 6 to 9 (`front_standing`, `back_standing`, `front_leads_standing`,
+///   `back_leads_standing`; a led one's list follows it). The claim is proved again on read
+///   (`ReadCause::StandIn`). Earlier versions wrote none, so their layout is the same, and a
+///   support of theirs reads standing for nothing.
+pub const FORMAT_VERSION: u16 = 25;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.
@@ -249,6 +258,10 @@ pub trait Source {
     fn at(&self) -> usize;
     /// The bytes left.
     fn remaining(&self) -> usize;
+    /// The resolution of the model the record is read into: a claim the record makes of how
+    /// near two shapes lie is proved again within its tolerances, not the writer's.
+    /// [`Resolution::DEFAULT`] where the reader was given none.
+    fn resolution(&self) -> Resolution;
     /// Read `magic`, refusing anything else ([`ReadCause::BadMagic`]).
     fn magic(&mut self, magic: Magic) -> Result<(), ReadError>;
     /// Read a byte.
