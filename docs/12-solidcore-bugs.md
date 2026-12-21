@@ -298,6 +298,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Suspected**
 
 - [`loft-changes-at-a-smooth-split`](#loft-changes-at-a-smooth-split): a smooth vertex in the middle of a section's side changes a loft, most with an end angle, on solidcore and scx alike.
+- [`round-refused-just-before-two-rounds-meet`](#round-refused-just-before-two-rounds-meet): two rounds of one blend that nearly meet across a thin band are refused while the band is still wider than the resolution.
 - [`oblique-g2-corner-weight`](#oblique-g2-corner-weight): a curvature-continuous corner where the edges meet at different angles may be slightly off.
 - [`tray-fillet-volume-low`](#tray-fillet-volume-low): a filleted tray may lose 1.4e-4 of its volume.
 - [`rotating-sweep-silhouette`](#rotating-sweep-silhouette): the outline of a body sweeping along a turning path may be wrong.
@@ -579,6 +580,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Corpus cases whose own figures take the chord, retruthed to the arc with each case's own method (scx-difftest t_fillets `TRUTHS`, t_rig `RETRUTHED`): `11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line` 11931.109252931 (pin 11931.110913375), `cov-fillet-section-chamfer-pipe-on-plate-2` 40264.329916673 (40264.491342786), `851-chamfer-knife-edge-tip-5` 9581.529590180 (9581.494715888), the two `851-chamfer-knife-edge-tip-2-*` 9590.759754488 (9590.759395004, within their default tolerance), the `32020-chamfer-ball-pocket-ends-meet-*` four 10388.132431497 (10386.427870671, twice), 10422.752332572 (10421.486103370) and 68733.535027141 (68720.181283406); the pin test `both_flat_face_rims_of_a_large_half_torus_blend_to_their_closed_forms` on the Ø1000 / Ø1 ring 1225.728817669 (1225.725394122). Eighteen of the pin's own blend tests' calls (`fillets_pin_tests`) differ from the pin by the same law, each `DIFFERS` with this slug; the half tori (2353399.329923568 and 2353399329.923568 besides the small ring), the end disc's two (11931.109252931) and the half capsule (641.876437819) hold arc truths there.
 - Case (row `PF6225`, 12-21, brep-bench `chamfer/half-round-groove-knife-edges`): the block (0, 0, 0) to (10, 10, 30) less the cylinder of radius 5 about x = 5, z = 30 along y, its two knife edges (z = 30 at x = 0 and x = 10, wall tangent to the groove) chamfered 3 equal. The case asks for the straight distance ("measured in a straight line from the edge"): the groove foot turned 2 asin(3/10) from the wall, at x = 0.9, z = 30 - 0.3 sqrt(91), V = 2973 - 15 sqrt(91) + 500 asin(3/10) - 125 pi = 2589.556365096. The pin (201c9b5c48, `blend_with` Chamfer 3 on both edges) builds 2589.556365096 (its check `All` valid): the chord. D59: the groove foot 3 round the arc, turned 0.6 rad, at (5 - 5 cos 0.6, 30 - 5 sin 0.6) = (0.873, 27.177); per knife edge the triangle (0, 27), (0, 30), foot less the circle's segment, V = 3000 - 125 pi + 150 cos 0.6 - 250 sin 0.6 = 2589.940642189; scx 2589.94 (the peer's brep-bench run, scx 3cb77b0c). scx has no size for the straight setback (the pin's `ChamferSize::Chord`, not ported; `Chamfer::Offsets` holds offsets from the faces, not setbacks).
 - A sphere's arcs on a cube (row `PF5987`, case lab `box_sphere_cap` point `arcs_chamfer`, 12-21): the cube `[-10, 10]^3` met with the ball of radius 15, the 24 arcs where the faces meet the sphere chamfered 1. Each arc's sections are its meridian planes, so the chamfer is a cone about the face's axis through the plane's foot (radius `sqrt 125 - 1`) and the sphere's; two cones meeting at a cube edge share their wedges' common part. Truth (D59, the foot 1/15 rad round the great circle) 7838.941131178 by integrals of the wedges cut by the cube less their 24 common parts (adaptive Gauss-Kronrod to 1e-10; `crates/scx-lab/tests/ext.rs` `box_sphere_cap_chamfered_arcs_have_the_d59_volume` by Simpson within 3e-8); scx 7838.941131178 (to 1e-9); the pin 7838.932004104, the chord law's figure by the same integrals to 1e-9.
+- Case (row `PF6361`, 12-21, case lab `torus_groove_rim` points `junction_chamfer_1` and `junction_chamfer_1_005`): a 20 mm cube met with a cylinder of radius 11, less the torus 12 / 5 on z, joined with the ball of radius 10; the upper circle where ball and torus meet (rho 9.125, z 4.090767) chamfered. Truth (D59; the section's area moment by Green's theorem, arcs of both circles): 1 adds 30.109640 to the base 6545.677824, so 6575.787464; the largest size is the torus band's arc at the cube-face middles, 1.0054365, and 1.005 is 6576.098945. solidcore (pin 784a872481): 6575.856036, the chord law's figure (+30.178212); it builds 1.003 and refuses 1.004 (`TooLarge`), as its chord runs out at 1.0037434. scx: 6575.787464 and 6576.098945; 1.006 refused.
 - Rows: `PF5783`, `PF2094`.
 - Seen: pin a04dce878a.
 
@@ -2804,6 +2806,16 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 - Row: PF6390 (tier X) is the later design: an incidental smooth split leaves the shape alone. It has to settle the free skin as well as the leave.
 - Evidence: `scx-make/tests/loft_leave.rs::a_smooth_split_in_a_section_changes_the_loft_as_the_pins_does`.
 - Seen: SolidCraft's solidcore of 12-20 (the volumes); the rule read in the source at pin 784a872481.
+
+### `round-refused-just-before-two-rounds-meet`
+
+**One round on a groove's rim and on the junction beside it is refused just before the two rounds meet, while the band between them is still wider than the resolution.**
+
+- Input: the case lab's `torus_groove_rim` point `with_rim_round_0_6687` (row `PF6361`): a 20 mm cube met with a cylinder of radius 11, less the torus 12 / 5 on z, joined with the ball of radius 10; the groove's upper rim and the upper circle where ball and torus meet, rounded 0.6687 in one blend.
+- Truth: the size fits. The two rounds' contacts on the torus meet at the cube-face middles at 0.6687369 (from the two rolling balls' centres in the section there); at 0.6687 a band 5.7e-5 mm wide is left, over the resolution 1e-5. There is no independent volume, so the entry stands here.
+- solidcore (pin 784a872481): builds 0.5, 0.6, 0.65, 0.66 and 0.668 (31 faces, within 7e-6 mm3 of scx), and refuses 0.6687 (`NotSolidBecause`). With every input as NURBS it builds 0.6687 (6546.722417).
+- scx: 6546.722416 (31 faces); refuses 0.669, naming 0.668737 as the largest.
+- Row: none (scx builds it). Seen: pin 784a872481.
 
 ### `parameter-line-knot-meeting-sliver`
 

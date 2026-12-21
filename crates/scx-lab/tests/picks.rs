@@ -15,6 +15,13 @@ fn at(pairs: &[(&str, Value)]) -> Point {
         .collect()
 }
 
+/// `torus_groove_rim` with the design's sphere (rs 10), no rim blend, and `more`.
+fn sphere_values<'a>(more: &[(&'a str, Value)]) -> Vec<(&'a str, Value)> {
+    let mut v = vec![("rs", Value::Num(10.0)), ("blend", text("none"))];
+    v.extend(more.iter().cloned());
+    v
+}
+
 fn text(s: &str) -> Value {
     Value::Text(s.to_string())
 }
@@ -504,7 +511,7 @@ fn torus_groove_rim_sphere_junctions_meet_the_closed_forms() {
     let (on_sphere, on_tube) = (fmath::atan2(z_j, rho_j), fmath::atan2(z_j, rho_j - c));
     // the lens: the sphere's segment beyond rho_j and the tube's short of it
     let seg = |r: f64, h: f64| r * r * fmath::acos(h / r) - h * (r * r - h * h).sqrt();
-    let moment = |r: f64, h: f64| 2.0 / 3.0 * (r * r - h * h).powf(1.5);
+    let moment = |r: f64, h: f64| 2.0 / 3.0 * fmath::powf(r * r - h * h, 1.5);
     let lens = 2.0 * PI * (moment(rs, rho_j) + c * seg(rt, c - rho_j) - moment(rt, c - rho_j));
     let groove = 5_626.283_252_893_34; // the case without the sphere: points `unblended`, both kernels
     let base = groove + lens;
@@ -541,11 +548,6 @@ fn torus_groove_rim_sphere_junctions_meet_the_closed_forms() {
     };
     assert!((round_adds(1.0) - 9.465_827).abs() < 1e-6);
     assert!((chamfer_adds(1.0) - 30.109_640).abs() < 1e-6);
-    let sphere = |more: &[(&str, Value)]| {
-        let mut v = vec![("rs", Value::Num(10.0)), ("blend", text("none"))];
-        v.extend(more.iter().cloned());
-        v
-    };
     for (more, want) in [
         (vec![], base),
         (vec![("jblend", text("round"))], base + round_adds(1.0)),
@@ -562,7 +564,7 @@ fn torus_groove_rim_sphere_junctions_meet_the_closed_forms() {
             base + chamfer_adds(1.0),
         ),
     ] {
-        let m = sample(name, &sphere(&more));
+        let m = sample(name, &sphere_values(&more));
         let (Some(volume), Some(area)) = (m.volume.map(|v| v.0), m.area.map(|a| a.0)) else {
             panic!("{more:?}: not made: {:?}", m.not_made);
         };
@@ -577,7 +579,7 @@ fn torus_groove_rim_sphere_junctions_meet_the_closed_forms() {
     let path = format!("{}/cases/{name}.rhai", env!("CARGO_MANIFEST_DIR"));
     let source = std::fs::read_to_string(path).unwrap_or_default();
     let took = |more: &[(&str, Value)]| {
-        let case = load(&source, &at(&sphere(more))).unwrap_or_else(|e| panic!("{e}"));
+        let case = load(&source, &at(&sphere_values(more))).unwrap_or_else(|e| panic!("{e}"));
         let node = case
             .nodes
             .iter()
