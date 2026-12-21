@@ -694,8 +694,8 @@ point seam_band_short_nurbs
   param w 6.0
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect match
-  twin pin PF6153 verdict right=analytic
   twin scx PF6154 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
 
 point seam_band_past
@@ -734,6 +734,6 @@ point seam_band_past_nurbs
   param w 6.0
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect match
-  twin pin PF6153 verdict right=analytic
   twin scx PF6154 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
