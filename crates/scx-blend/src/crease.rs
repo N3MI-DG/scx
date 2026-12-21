@@ -1264,11 +1264,13 @@ fn cut_rounds(
                 Ok(r) => r,
                 Err(why) => return Err(refuse(why)),
             };
-            // a leave past its planar end face on a sphere taken about an axis other than its
-            // frame's (row PF6220): not the crease trim's, which takes such a wall only for a
-            // rail leaving between its ends (the pin's cliff overflow); the leave runs out at
-            // its end face, as the pin's corner ends it there
-            if beyond && let Some(face) = sphere_off_frame(body, &r, tol) {
+            // a leave past its planar end face of a turned round on a sphere wall (row PF6220):
+            // not the crease trim's, which takes a sphere wall only for a rail leaving between
+            // its ends (the pin's cliff overflow); the leave runs out at its end face, as the
+            // pin's corner ends it there. Read from the wall alone, whatever axis the sphere's
+            // frame is stored about (t2 1221zzPH: the same wall in another frame answers the
+            // same)
+            if beyond && let Some(face) = sphere_wall(body, &r) {
                 return Err(refuse(RollWhy::NotPlane { face }));
             }
             if r.turned.is_some() {
@@ -3554,14 +3556,14 @@ fn centre_on_axis(t: &Turned, o: Point3, tol: f64) -> bool {
     across.length() <= tol
 }
 
-/// The support of the turned round `r` that is a sphere wall whose frame's z axis is not the
-/// round's axis (row PF6220: taken by [`meridian`] about any line through its centre).
-fn sphere_off_frame(body: &Brep, r: &Round, tol: f64) -> Option<FaceId> {
-    let t = r.turned?;
+/// The support of the turned round `r` that is a sphere wall (row PF6220: taken by
+/// [`meridian`] about any line through its centre), whatever its frame.
+fn sphere_wall(body: &Brep, r: &Round) -> Option<FaceId> {
+    r.turned?;
     r.walls.iter().flatten().find_map(|w| {
         let f = *r.faces.get(w.k)?;
         match body.face(f)?.surface() {
-            Surface::Sphere(sp) if !on_axis(&t, sp.frame(), tol) => Some(f),
+            Surface::Sphere(_) => Some(f),
             _ => None,
         }
     })
