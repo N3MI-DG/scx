@@ -12,7 +12,7 @@
 describe("groove_tip_in_sphere", "A V-groove in a sphere whose rims meet in tips; the rims chamfered or rounded");
 
 let zA    = param("zA", 8.0, #{ min: 6.0, max: 9.5, unit: "mm" });
-let half  = param("half", 45.0, #{ min: 5.0, max: 60.0, unit: "deg" });
+let half  = param("half", 45.0, #{ min: 5.0, max: 45.0, unit: "deg" });
 let s     = param("s", 0.3, #{ min: 0.05, max: 1.5, unit: "mm" });
 let rims  = choice("rims", "both", ["both", "one"]);
 let blend = choice("blend", "chamfer", ["none", "chamfer", "round"]);

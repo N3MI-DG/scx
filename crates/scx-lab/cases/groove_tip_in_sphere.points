@@ -188,3 +188,34 @@ point deep_round_nurbs
   expect match
   twin scx PF6041 patches right=both
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+
+point chamfer_runs_round
+  note The report's groove (5 degree walls, zA 6.15), both rims chamfered 1.5: past s* 1.408929 each rim's bevel runs on round the ball and closes on itself (ruling D95, F), warned ChamferRanRound where the rail closes; truth 4109.790782 mm3 (zzME). The pin ends the bevels where its box cuts them, 4150.268738 (docs/12). Known until the lab can expect a derived truth (PF6093).
+  row PF6093
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param nurbs off
+  param rims both
+  param s 1.5
+  param zA 6.15
+  pin {"area":1311.9125556451613,"edges":29,"faces":11,"outcome":"valid","rank":4,"vertices":20,"volume":4150.268738421524}
+  expect known
+  scx {"area":1321.6937263561506,"edges":10,"faces":6,"outcome":"warned","rank":3,"vertices":6,"volume":4109.790782098208}
+
+point chamfer_runs_round_nurbs
+  note NURBS twin of chamfer_runs_round: The report's groove (5 degree walls, zA 6.15), both rims chamfered 1.5: past s* 1.408929 each rim's bevel runs on round the ball and closes on itself (ruling D95, F), warned ChamferRanRound where the rail closes; truth 4109.790782 mm3 (zzME). The pin ends the bevels where its box cuts them, 4150.268738 (docs/12). Known until the lab can expect a derived truth (...
+  row PF6004
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param nurbs on
+  param rims both
+  param s 1.5
+  param zA 6.15
+  pin {"area":1310.4249232298334,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":4146.619238347626}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":5,"outcome":"blend_too_large","rank":0,"volume":null}
+  twin scx PF6004 verdict right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx builds it from the analytic faces (the closing-groove route takes analytic faces only), so a refusal of the images is no answer; the pin's own move is an observation (docs/12)

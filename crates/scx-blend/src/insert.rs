@@ -590,6 +590,15 @@ pub enum InsertError {
         /// Why.
         cause: crate::RimConeError,
     },
+    /// The equal chamfer of both rims of a closing groove, built as the cut by the rims'
+    /// removals each kept on its side of the walls' bisector (row `PF6109`,
+    /// [`crate::groove_tip`]), was not cut.
+    GrooveTip {
+        /// A tip of the groove.
+        vertex: VertexId,
+        /// Why.
+        cause: crate::GrooveTipError,
+    },
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
     /// a smooth end with no plane cap (`BL10`), or an end the geometry left to the corner step at a
@@ -1135,6 +1144,7 @@ impl InsertError {
             | Self::ClosedTurn { cause, .. } => cause.kind(),
             Self::Touching { cause, .. } => cause.kind(),
             Self::RimCone { cause, .. } => cause.kind(),
+            Self::GrooveTip { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -1173,6 +1183,7 @@ impl InsertError {
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
+            Self::GrooveTip { .. } => "blend_groove_tip",
             Self::Corner { .. } => "blend_corner",
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
@@ -1476,6 +1487,10 @@ impl fmt::Display for InsertError {
                 "the closed edge meeting itself at an angle is not split in two: {cause} (row PF1930)"
             ),
             Self::RimCone { cause, .. } => write!(f, "{cause}"),
+            Self::GrooveTip { cause, .. } => write!(
+                f,
+                "the chamfer of the closing groove's two rims is not cut: {cause} (row PF6109)"
+            ),
             Self::Touching { cause, .. } => write!(
                 f,
                 "two flat faces only touch at this corner, and the round between them, which the edges' rounds end on, is not cut ahead of them: {cause} (row PF2082)"
@@ -3510,6 +3525,17 @@ fn blend_uncut(
     // perf: a read of the topology and the faces' kinds on every equal chamfer (no
     // evaluation); where it applies, a revolve, two Booleans and a volume (PF2588)
     if let Some(made) = crate::rim_cone::chamfer_by_cone(body, asks, opts, cx)? {
+        return Ok(made);
+    }
+    // an equal chamfer of both rims of a closing groove (two planar walls meeting in a
+    // concave root, cutting a sphere): each rim's section run on round its circle, kept on its
+    // side of the walls' bisector, the union cut (row `PF6109`, ruling D95 F pending,
+    // [`crate::groove_tip`]); decided from the geometry before the build, for every such
+    // groove; on any other edge it does not apply
+    // perf: PF6109, topology only on any other chamfer; where it applies, two revolves, two
+    // blocks, four Booleans and the strip's soundness (PF6219: the records walked, the
+    // strip's faces paired)
+    if let Some(made) = crate::groove_tip::chamfer_closing_groove(body, asks, opts, cx)? {
         return Ok(made);
     }
     if let Some(made) = crossing_ends_in_turns(body, asks, opts, cx)? {
@@ -25050,6 +25076,7 @@ impl scx_brep::Located for InsertError {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
             }
             Self::RimCone { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::GrooveTip { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::Corner { vertex, kind } => [vertex.loci(), kind.loci()].concat(),
             // both picked vertices of a disputed corner (row PF5961)
             Self::CornerPick {
@@ -25185,6 +25212,7 @@ impl InsertError {
             Self::Flatten { vertex, .. }
             | Self::Fans { vertex, .. }
             | Self::Touching { vertex, .. }
+            | Self::GrooveTip { vertex, .. }
             | Self::TurnRefused { vertex, .. }
             | Self::EndFaces { vertex, .. }
             | Self::Fill { vertex, .. }
