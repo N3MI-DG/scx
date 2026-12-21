@@ -22,6 +22,18 @@
 //! patches past the surface's own have been examined (each of those is examined whole, however
 //! many: the pin's #33464); past that the answer is [`Regularity::NotCertified`].
 //!
+//! **One side of a plane (row PF6265, beyond the pin).** A patch the squared forms do not
+//! prove whole is also proved when one direction `d` has every Bernstein coefficient of
+//! `d . N'`, less its running error bound, above 0: the tensor Bernstein basis is nonnegative
+//! and sums to 1 over the closed patch, its sides and corners included, so `d . N' > 0` and
+//! `N'` vanishes nowhere there. Each patch may take its own direction. `X'^2` has coefficients
+//! far below its values wherever `N'` turns across the patch (the corner cells of a loft
+//! leaving a near-cusp square, PF6128), so the squared test needs many quarters, or more
+//! than the budget, where one projection proves the patch whole. The directions are chosen
+//! up front from `N'` at the patch's corners (a choice of certificate, not a retry): each
+//! axis with the sign of their unit sum along it, then that sum itself (`Forms::separated`).
+//! A patch neither test proves is quartered as before, both forms split, not formed again.
+//!
 //! **Beside a pole.** On a smooth pole's band ([`crate::PoleFactor`]) `N'` vanishes on the
 //! side, so the patch there is read from the factor: with `H = (P_x, P_y, λ Z)` the factor's
 //! numerators in its frame (`R = H / W`), `W^3 m~ = λ N'_H + W (λ_v H_u x H + λ_u H x H_v)`,
@@ -71,10 +83,12 @@ fn positive(x: f64) -> bool {
     x > 0.0
 }
 
-/// The forms of one patch at distance 0: `x2 = X'^2` and `q0 = X'^4`.
+/// The forms of one patch at distance 0: `x2 = X'^2` and `q0 = X'^4`, and `n = N'` (`M`
+/// beside a pole) for the projection test.
 struct Forms {
     q0: Bounded,
     x2: Bounded,
+    n: Bounded3,
 }
 
 impl Forms {
@@ -84,7 +98,7 @@ impl Forms {
         let n = reduced_normal(&p, w.as_ref())?;
         let x2 = n.dot(&n).ok()?;
         let q0 = x2.mul(&x2).ok()?;
-        Some(Self { q0, x2 })
+        Some(Self { q0, x2, n })
     }
 
     /// The forms of a patch on `pole`'s band from the factor's form over it, `M` for `N'`
@@ -123,11 +137,17 @@ impl Forms {
         let m = n.mul_each(&lam).ok()?.add(&turn.scale(g)).ok()?;
         let x2 = m.dot(&m).ok()?;
         let q0 = x2.mul(&x2).ok()?;
-        Some(Self { q0, x2 })
+        Some(Self { q0, x2, n: m })
+    }
+
+    /// `N'` vanishes nowhere on the patch: from the squared forms, else from one direction
+    /// (module docs).
+    fn certified(&self) -> bool {
+        self.squared_certified() || self.separated()
     }
 
     /// `X'^2 > 0` and `X'^4 > 0` over the whole patch, from their coefficients.
-    fn certified(&self) -> bool {
+    fn squared_certified(&self) -> bool {
         if !(self.q0.is_finite() && self.x2.is_finite()) {
             return false;
         }
@@ -136,6 +156,62 @@ impl Forms {
         }
         let q0_min = self.q0.f.min_coefficient() - self.q0.err;
         q0_min > gamma(8) * q0_min.abs() + f64::MIN_POSITIVE
+    }
+
+    /// `d . N' > 0` over the whole patch for one direction `d` (module docs). The candidate
+    /// is `g`, the sum of `N'` at the patch's four corners (its corner coefficients), each
+    /// scaled to unit length: the bisector of the normals a turning patch spans. First each
+    /// axis with `g`'s sign along it (every coefficient of that component past its bound: an
+    /// axis that separates has all its coefficients of one sign, the corners' too, and `g`'s
+    /// is theirs), then `g` itself, `g . N'` formed with its rounding counted.
+    fn separated(&self) -> bool {
+        let n = &self.n;
+        if !(n.x.is_finite() && n.y.is_finite() && n.z.is_finite()) {
+            return false;
+        }
+        let (cx, cy, cz) = (
+            n.x.f.coefficients(),
+            n.y.f.coefficients(),
+            n.z.f.coefficients(),
+        );
+        let (du, dv) = n.x.f.degrees();
+        let mut g = [0.0_f64; 3];
+        for i in [0, dv, du * (dv + 1), du * (dv + 1) + dv] {
+            let (Some(&x), Some(&y), Some(&z)) = (cx.get(i), cy.get(i), cz.get(i)) else {
+                return false;
+            };
+            let size = x.abs().max(y.abs()).max(z.abs());
+            if size > 0.0 {
+                let (x, y, z) = (x / size, y / size, z / size);
+                let length = (x * x + y * y + z * z).sqrt();
+                g = [g[0] + x / length, g[1] + y / length, g[2] + z / length];
+            }
+        }
+        // `s f > 0` over the patch, from `f`'s coefficients and bound
+        let one_side = |f: &Bounded, s: f64| {
+            if s > 0.0 {
+                positive(f.f.min_coefficient() - f.err)
+            } else if s < 0.0 {
+                positive(-(f.f.max_coefficient() + f.err))
+            } else {
+                false
+            }
+        };
+        if [&n.x, &n.y, &n.z]
+            .into_iter()
+            .zip(g)
+            .any(|(f, s)| one_side(f, s))
+        {
+            return true;
+        }
+        if !g.iter().all(|x| x.is_finite()) {
+            return false;
+        }
+        let [dx, dy, dz] = g;
+        n.x.scale(dx)
+            .add_scaled(&n.y, dy)
+            .and_then(|p| p.add_scaled(&n.z, dz))
+            .is_ok_and(|p| p.is_finite() && one_side(&p, 1.0))
     }
 
     /// `X'^4` at the patch's middle.
@@ -147,6 +223,7 @@ impl Forms {
         let r = |u: Half, v: Half| Self {
             q0: self.q0.quarter(u, v),
             x2: self.x2.quarter(u, v),
+            n: self.n.map(|f| f.quarter(u, v)),
         };
         [
             r(Half::Lower, Half::Lower),
@@ -832,6 +909,83 @@ mod tests {
         )
         .unwrap();
         let s = NurbsSurface::new(k.clone(), k, net, None).unwrap();
+        assert_eq!(
+            s.certify_regular(&Stop::new()).unwrap(),
+            Regularity::NotCertified
+        );
+    }
+
+    /// A strip swept along `z` from the parabola leaving the origin along `a` and arriving
+    /// along `b` (its tangent `(1 - u) a + u b`), each point moved by `at`.
+    fn strip(a: [f64; 2], b: [f64; 2], at: impl Fn([f64; 3]) -> [f64; 3]) -> NurbsSurface<3> {
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let c1 = [0.5 * a[0], 0.5 * a[1]];
+        let c2 = [c1[0] + 0.5 * b[0], c1[1] + 0.5 * b[1]];
+        let pts = [[0.0, 0.0], c1, c2]
+            .into_iter()
+            .flat_map(|[x, y]| [at([x, y, 0.0]), at([x, y, 1.0])])
+            .collect();
+        NurbsSurface::new(ku, kv, Net::new(3, 2, pts).unwrap(), None).unwrap()
+    }
+
+    /// The forms of the surface's only Bezier patch.
+    fn only_patch(s: &NurbsSurface<3>) -> Forms {
+        let patches = s.bernstein_patches().unwrap();
+        let [(_, form)] = patches.as_slice() else {
+            panic!("one patch");
+        };
+        Forms::new(form.coordinates(), form.weight()).unwrap()
+    }
+
+    /// Row PF6265: the strip whose section leaves along `a = (1, e)` and arrives along
+    /// `b = (-2, e)`, turning through all but about `3e/2` of a half turn, is regular: its
+    /// normal `(e, 3u - 1, 0)` is never 0 (least length `e`, at `u = 1/3`). `X'^2` has the
+    /// coefficient `a . b = e^2 - 2 < 0` at its middle, and a piece straddling `u = 1/3` is
+    /// positive only once it is about `e` wide: at `e = 1e-3` the squared forms alone ran out
+    /// of patches ([`Regularity::NotCertified`] before this row). `N'_x = e > 0` proves the
+    /// patch whole. Turned about a skew axis (each component of the normal then changes sign;
+    /// the bisector of the corner normals separates) and moved far from the origin, it still
+    /// does.
+    #[test]
+    fn a_turning_strip_is_proved_from_one_direction() {
+        let e = 1e-3;
+        let s = strip([1.0, e], [-2.0, e], |p| p);
+        let forms = only_patch(&s);
+        assert!(!forms.squared_certified());
+        assert!(forms.separated());
+        assert_eq!(
+            s.certify_regular(&Stop::new()).unwrap(),
+            Regularity::Regular
+        );
+        // a turn about `(1, 2, 3) / |.|` by 0.7 radians, then a move by `(1e3, -2e3, 5e2)`
+        let (k, t) = ([1.0, 2.0, 3.0].map(|x: f64| x / 14.0_f64.sqrt()), 0.7_f64);
+        let turned = |p: [f64; 3]| {
+            let (c, sn) = (t.cos(), t.sin());
+            let kp = k[0] * p[0] + k[1] * p[1] + k[2] * p[2];
+            let x = [
+                k[1] * p[2] - k[2] * p[1],
+                k[2] * p[0] - k[0] * p[2],
+                k[0] * p[1] - k[1] * p[0],
+            ];
+            let r: [f64; 3] =
+                core::array::from_fn(|i| p[i] * c + x[i] * sn + k[i] * kp * (1.0 - c));
+            [r[0] + 1e3, r[1] - 2e3, r[2] + 5e2]
+        };
+        let s = strip([1.0, e], [-2.0, e], turned);
+        assert!(only_patch(&s).separated());
+        assert_eq!(
+            s.certify_regular(&Stop::new()).unwrap(),
+            Regularity::Regular
+        );
+    }
+
+    /// A strip whose section turns back on itself (`b = -a`) has a cusp along `u = 1/2`
+    /// (`N' = 0` there): no direction separates it and it is not certified.
+    #[test]
+    fn a_strip_with_a_cusp_is_not_certified() {
+        let s = strip([1.0, 0.0], [-1.0, 0.0], |p| p);
+        assert!(!only_patch(&s).separated());
         assert_eq!(
             s.certify_regular(&Stop::new()).unwrap(),
             Regularity::NotCertified
