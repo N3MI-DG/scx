@@ -997,6 +997,22 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
             panic!()
         };
         let n = map.apply_vec(Vec3::new(-0.7560295290462419, 0.654537509398902, 0.));
+        // A shorter step does search for a strip but never reaches
+        // the stationary corner. The local retrim inherits that cost.
+        let small = Motion::Offset(mm(hit / 2.));
+        let plan = direct::prepare(&solid, &[id], cx).unwrap();
+        for prepared in [false, true] {
+            let start = cx.scratch.charged();
+            let out = if prepared {
+                plan.apply(small, cx)
+            } else {
+                direct::move_faces(&solid, &[id], small, cx)
+            }
+            .unwrap();
+            assert_eq!(out.report.work, cx.scratch.charged() - start);
+            let volume = valid(&out.body, cx);
+            assert!(volume > before && volume < 10788.987927373824);
+        }
         for (by, want) in [
             (hit, 10788.987927373824),
             (0.5, 10794.901414851553),

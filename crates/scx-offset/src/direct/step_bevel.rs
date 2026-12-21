@@ -513,6 +513,16 @@ mod tests {
         ));
         assert_eq!(budget.used(), 6);
         assert_eq!(budget.used(), check.charged());
+        // Six faces plus their uses leave room for eleven of the
+        // twelve edges. Even a block has to inspect the last edge.
+        let mut budget = scx_num::budget::Budget::new(41);
+        let mut check = PlainCx::new();
+        assert!(matches!(
+            crate::join::gate_in(&body, &mut check.cx(&doc), &mut budget),
+            Err(OffsetError::Exhausted)
+        ));
+        assert_eq!(budget.used(), 42);
+        assert_eq!(budget.used(), check.charged());
         let mut stopped = PlainCx::new();
         let mut cx = stopped.cx(&doc);
         cx.stop.set();

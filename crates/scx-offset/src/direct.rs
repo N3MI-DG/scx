@@ -219,6 +219,12 @@ fn bare(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     let mut remaining = cx.budget();
+    // A search that declines is absent from the following route's
+    // report but has already reduced the allowance for that route.
+    let include = |mut done: Done<Moved>, prior| {
+        done.report.work = done.report.work.saturating_add(prior);
+        done
+    };
     // Choose from the input surfaces. Never retry a refused construction.
     let mut shift = match request {
         Request::Motion(Motion::Translate(v)) => Some(v),
@@ -248,20 +254,23 @@ fn bare(
         })? {
             return Ok(own(made));
         }
+        let prior = remaining.used();
         if let Some(new @ Surface::Plane(_)) = target.as_ref()
             && let Some(made) = cx.metered(&mut remaining, |cx| end::trim(body, *id, new, cx))?
         {
-            return Ok(own(made));
+            return Ok(include(own(made), prior));
         }
     }
+    let prior = remaining.used();
     if let Some(v) = shift
         && v.is_finite()
         && v.length() > 0.
         && let Some(made) =
             cx.metered(&mut remaining, |cx| feature::translate(body, faces, v, cx))?
     {
-        return Ok(own(made));
+        return Ok(include(own(made), prior));
     }
+    let prior = remaining.used();
     stage(
         cx,
         &mut remaining,
@@ -274,6 +283,7 @@ fn bare(
         },
         |d| Some(&d.report),
     )
+    .map(|made| include(made, prior))
 }
 
 /// Replacement faces already name their original supports. The tool
