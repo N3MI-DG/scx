@@ -254,11 +254,11 @@ fn each_part_is_timed_by_the_callers_clock_and_never_reaches_the_point() {
     assert_eq!(
         timed.timing,
         Timing {
-            scx: scx_lab::run::Timing {
+            scx: Some(scx_lab::run::Timing {
                 build: 1.0,
                 measure: 1.0,
                 check: 1.0,
-            },
+            }),
             pin: PinTiming {
                 build: 1.0,
                 check: 1.0,
@@ -271,7 +271,18 @@ fn each_part_is_timed_by_the_callers_clock_and_never_reaches_the_point() {
             scx_check_of_pin: 0.0,
         }
     );
-    assert_eq!(still.timing, Timing::default());
+    // the program's comparison builds scx itself: its stages are there, at nought
+    assert_eq!(
+        still.timing,
+        Timing {
+            scx: Some(scx_lab::run::Timing {
+                build: 0.0,
+                measure: 0.0,
+                check: 0.0,
+            }),
+            ..Timing::default()
+        }
+    );
     let j = timed.timing_json();
     assert_eq!(j.get("pin_record_s").and_then(Json::num), Some(1.0));
     assert_eq!(j.get("compare_s").and_then(Json::num), Some(1.0));

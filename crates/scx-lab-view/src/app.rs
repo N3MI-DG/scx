@@ -189,6 +189,12 @@ pub struct App {
     timings: Vec<(String, f64)>,
     /// What scx's stages took where they ran, for the newest request (the details panel).
     scx_times: crate::pin::ScxTimes,
+    /// scx's side of the newest request for the comparison (lab-one-build-1): pending, its
+    /// Feature report and body, or why there is none; and the comparison awaiting it.
+    gate: crate::pin::PinGate,
+    /// The Full button pressed while the Feature check ran: Full starts once Feature is in,
+    /// so the button's timing never changes the comparison's side (t2 1220zzLI).
+    full_queued: bool,
     camera: Camera,
     fit: bool,
     faces: bool,
@@ -306,6 +312,8 @@ impl App {
             now: 0.0,
             asked: 0.0,
             scx_times: crate::pin::ScxTimes::default(),
+            gate: crate::pin::PinGate::default(),
+            full_queued: false,
             timings: Vec::new(),
             camera: Camera::framing([0.0; 3], 10.0),
             fit: true,
@@ -414,12 +422,6 @@ impl App {
         self.list
             .get(self.case)
             .map_or_else(|| "".into(), |c| c.0.clone())
-    }
-
-    /// Whether the case shown runs a script a server may compare: one of
-    /// [`Self::comparable`], unedited.
-    fn comparable(&self) -> bool {
-        crate::editor::published(&self.comparable, &self.name(), &self.source())
     }
 
     /// What is shown, as a bundle records it; row PF5896 (test points) records its points
@@ -586,9 +588,9 @@ impl App {
     }
 
     /// Whether the Full check may be asked: the newest request is built (its Shown taken, so
-    /// its automatic Feature check is already asked and the Full one cancels it, never the
-    /// reverse) and its script loaded, its operation made or not; and no Full check is shown
-    /// or running for it (t2 1218zzFB).
+    /// its automatic Feature check is already asked; a Full one asked while it runs waits for
+    /// it, [`Self::ask_full`]) and its script loaded, its operation made or not; and no Full
+    /// check is shown, running or queued for it (t2 1218zzFB, 1220zzLI).
     fn full_askable(&self) -> bool {
         !self.building
             && self
@@ -597,6 +599,7 @@ impl App {
                 .is_some_and(|b| b.seq == self.seq && b.case.is_ok())
             && !matches!(self.report, Some((Scope::Full, _)))
             && self.checking != Some(Scope::Full)
+            && !self.full_queued
     }
 
     /// Asks for the Full check of what is shown (the button): the face pairs too.
@@ -604,6 +607,17 @@ impl App {
         if !self.full_askable() {
             return;
         }
+        // queued behind the Feature check running: that one is the comparison's side
+        if self.checking == Some(Scope::Feature) {
+            self.full_queued = true;
+            return;
+        }
+        self.start_full();
+    }
+
+    /// Starts the Full check of what is shown.
+    fn start_full(&mut self) {
+        self.full_queued = false;
         self.asked = self.now;
         self.timings.clear();
         self.check_failed = None;
@@ -631,6 +645,8 @@ impl App {
         self.asked = self.now;
         self.timings.clear();
         self.scx_times = crate::pin::ScxTimes::default();
+        self.gate.input(self.seq);
+        self.full_queued = false;
         self.building = true;
         self.report = None;
         self.checking = None;
@@ -676,22 +692,45 @@ impl App {
         }
     }
 
-    /// Asks the solidcore side for the newest request, when it is shown.
+    /// Asks the solidcore side for the newest request: at once where scx's side (its Feature
+    /// report and body) is in, else once it comes ([`Self::send_pin`]); the comparison runs
+    /// only the pin, scx's body being this viewer's one build (lab-one-build-1).
     fn ask_pin(&mut self) {
         if !self.beside {
             return;
         }
-        let (name, source) = (self.name(), self.source());
         let ask = self.pairing.ask(self.seq);
-        // an edited, new or user's own script is never sent to a server: compared only
-        // where solidcore runs here (row PF5766)
-        if !self.comparable() && !crate::pin::local_only() {
-            self.pairing
-                .take(ask, Err(crate::pin::NOT_FOR_EDITED.to_string()));
-            return;
+        let step = self.gate.ask(ask);
+        self.pin_step(step);
+    }
+
+    /// scx's side of request `seq` settled: the comparison awaiting it runs or is answered.
+    fn settle(&mut self, seq: u64, side: Result<crate::pin::ScxSide, String>) {
+        let step = self.gate.settle(seq, side);
+        self.pin_step(step);
+    }
+
+    /// Does what the comparison's gate said: runs the comparison with scx's side as it was
+    /// built (its key checked against this input there), or answers why it cannot run.
+    fn pin_step(&mut self, step: Option<crate::pin::PinStep>) {
+        match step {
+            Some(crate::pin::PinStep::Compare(ask, scx)) => {
+                let (name, source) = (self.name(), self.source());
+                self.pins.ask(
+                    ask,
+                    &name,
+                    &source,
+                    &self.point,
+                    self.mode,
+                    *scx,
+                    self.pin_check,
+                );
+            }
+            Some(crate::pin::PinStep::Refuse(ask, why)) => {
+                self.pairing.take(ask, Err(why));
+            }
+            None => {}
         }
-        self.pins
-            .ask(ask, &name, &source, &self.point, self.mode, self.pin_check);
     }
 
     /// The comparison to show: the newest request's, once its body is on screen too.
@@ -1057,11 +1096,34 @@ impl App {
                 seq,
                 scope,
                 report,
-                took,
+                body,
+                timing,
+                key,
             } if seq == self.seq => {
+                let check = timing.map(|t| t.check);
                 match scope {
-                    Scope::Full => self.scx_times.full_check = took,
-                    _ => self.scx_times.feature_check = took,
+                    Scope::Full => {
+                        self.scx_times.full_check = check;
+                        self.scx_times.full_rebuild = timing.map(|t| t.build).filter(|b| *b > 0.0);
+                    }
+                    _ => self.scx_times.feature_check = check,
+                }
+                if self.scx_times.measure.is_none() {
+                    self.scx_times.measure = timing.map(|t| t.measure);
+                }
+                // the Feature report and its body, with the identity of the build they came
+                // from, are scx's side of the comparison (Full never is: it waits for Feature)
+                if scope == Scope::Feature {
+                    let side = match (key, body) {
+                        (Some(key), Some(body)) => Ok(crate::pin::ScxSide {
+                            key,
+                            report: (*report).clone(),
+                            check: scope,
+                            body,
+                        }),
+                        _ => Err("the check carried no body or build identity".to_string()),
+                    };
+                    self.settle(seq, side);
                 }
                 if self.checking == Some(scope) {
                     self.checking = None;
@@ -1073,16 +1135,27 @@ impl App {
                 ) {
                     self.report = Some((scope, report));
                 }
+                // timed before a queued Full check restarts the clock (t2 1221zzMJ)
                 self.timed(match scope {
                     Scope::Full => "full_check",
                     _ => "feature_check",
                 });
+                if scope == Scope::Feature && self.full_queued {
+                    self.start_full();
+                }
             }
             Done::Failed { seq, scope, why } if seq == self.seq => {
                 if self.checking == Some(scope) {
                     self.checking = None;
                 }
+                // no scx side: the comparison awaiting it, or asked later, is answered so
+                if scope == Scope::Feature {
+                    self.settle(seq, Err(format!("scx's check did not run: {why}")));
+                }
                 self.check_failed = Some((scope, why));
+                if scope == Scope::Feature && self.full_queued {
+                    self.start_full();
+                }
             }
             _ => {}
         }
@@ -1094,10 +1167,14 @@ impl App {
         let current = b.seq == self.seq;
         if current {
             self.building = false;
-            if b.case.is_ok() {
-                self.checking = Some(Scope::Feature);
-                let req = self.request();
-                self.runner.check(req, Scope::Feature);
+            match &b.case {
+                Ok(_) => {
+                    self.checking = Some(Scope::Feature);
+                    let req = self.request();
+                    self.runner.check(req, Scope::Feature);
+                }
+                // nothing to check: the comparison is answered at once
+                Err(e) => self.settle(b.seq, Err(format!("case refused: {e}"))),
             }
         }
         // only the current value's body frames a pending fit: an older one (another case's)
@@ -1108,7 +1185,8 @@ impl App {
         }
         self.pick = None;
         if current {
-            self.scx_times.build = b.took;
+            self.scx_times.build = b.times.map(|t| t[0]);
+            self.scx_times.mesh = b.times.map(|t| t[1]);
         }
         self.built = Some(b);
         self.built_point = point.filter(|_| !current);
@@ -1224,9 +1302,11 @@ impl App {
             }
         });
         if let Some(root) = &self.remote.connected {
-            ui.label(RichText::new(format!("cases and comparisons from {root}")).small());
+            ui.label(
+                RichText::new(format!("cases from {root}; comparisons computed here")).small(),
+            );
         } else {
-            ui.label(RichText::new("built-in cases; comparisons from the server").small());
+            ui.label(RichText::new("built-in cases; comparisons computed here").small());
         }
         if !self.remote.note.is_empty() {
             ui.colored_label(Color32::LIGHT_RED, &self.remote.note);
@@ -1378,6 +1458,7 @@ impl App {
             self.act(actions);
             if !self.beside {
                 self.pairing.hide();
+                self.gate.hide();
                 self.mark_scx();
                 self.upload();
             }
@@ -2276,9 +2357,6 @@ impl App {
             format!("solidcore (the pin): {}", self.pin_source.label()),
             Color32::from_rgb(20, 20, 26),
         )];
-        if !self.comparable() && crate::pin::local_only() {
-            lines.push(("local only (edited script)".to_string(), grey));
-        }
         if self.pairing.waiting() {
             lines.push((self.pin_running(), grey));
         }

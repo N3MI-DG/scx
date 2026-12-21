@@ -1174,9 +1174,147 @@ pub fn run_mode_timed(
     stop: &Stop,
     clock: &dyn Fn() -> f64,
 ) -> (ModeReport, Option<Brep>, Timing) {
-    let t0 = clock();
-    let mut scratch = Scratch::new();
-    let (built, conversion) = build_all(case, mode, &mut scratch, stop);
+    Build::new(case, mode, stop, clock).report(case, scope, stop, clock)
+}
+
+/// A case's nodes built under one mode, once (lab-one-build-1, Brett 12-20): the viewer shows
+/// the shown body from it at once ([`Build::shown`]), then reports on the same build at any
+/// scope ([`Build::report`]: Feature after each edit, Full on the button), and the pin
+/// comparison takes that report and body rather than building again. [`run_mode_timed`] is
+/// the two in a row, so a report made this way is the one it gives.
+pub struct Build {
+    mode: Mode,
+    built: Built,
+    conversion: Option<Conversion>,
+    /// The build's scratch, kept for the reports: their work is charged on top of the build's,
+    /// as one run charges it (a memo hit charges as the recompute, so a second report's work
+    /// is the first's).
+    scratch: Scratch,
+    /// The build's seconds on the caller's clock.
+    seconds: f64,
+    /// The work the build charged.
+    charged: u64,
+}
+
+impl std::fmt::Debug for Build {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Build")
+            .field("mode", &self.mode)
+            .field("nodes", &self.built.len())
+            .field("seconds", &self.seconds)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The builds ([`Build::new`]) this process has made: a test's count of how often a case was
+/// built (the viewer builds scx once per input, its comparison none).
+static BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many builds ([`Build::new`], and so [`run_mode_timed`]) this process has made.
+#[must_use]
+pub fn builds_made() -> u64 {
+    BUILDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Build {
+    /// Builds every node `case`'s shown shape and expectations need under `mode`, polling
+    /// `stop`, timed by `clock`.
+    #[must_use]
+    pub fn new(case: &Case, mode: Mode, stop: &Stop, clock: &dyn Fn() -> f64) -> Self {
+        BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let t0 = clock();
+        let mut scratch = Scratch::new();
+        let (built, conversion) = build_all(case, mode, &mut scratch, stop);
+        Self {
+            mode,
+            built,
+            conversion,
+            charged: scratch.charged(),
+            scratch,
+            seconds: clock() - t0,
+        }
+    }
+
+    /// The mode it was built under.
+    #[must_use]
+    pub const fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The build's seconds on the clock it was given.
+    #[must_use]
+    pub const fn seconds(&self) -> f64 {
+        self.seconds
+    }
+
+    /// The shown shape's body and its faces' origins, as [`shown_made_until`] gives them for
+    /// `case` with its expectations set aside: the first failure among the nodes the shown
+    /// shape needs, else its body (an expectation's own failure does not hide it).
+    ///
+    /// # Errors
+    ///
+    /// The first shape the shown one needs that was not made.
+    pub fn shown(
+        &self,
+        case: &Case,
+    ) -> Result<(&Brep, BTreeMap<FaceId, BTreeSet<usize>>), NotMade> {
+        let shown = case.shown().ok_or_else(|| lab_refusal(0, "lab_no_shape"))?;
+        let mut alone = case.clone();
+        alone.expects.clear();
+        let need = needed(&alone);
+        if let Some(Some(Err(e))) = self
+            .built
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| need.contains(i))
+            .map(|(_, b)| b)
+            .find(|b| matches!(b, Some(Err(_))))
+        {
+            return Err(e.clone());
+        }
+        match self.built.get(shown) {
+            Some(Some(Ok(m))) => {
+                let tags = m
+                    .tags
+                    .iter()
+                    .map(|(f, o)| (*f, o.iter().map(|o| o.node).collect()))
+                    .collect();
+                Ok((&m.body, tags))
+            }
+            Some(Some(Err(e))) => Err(e.clone()),
+            _ => Err(lab_refusal(shown, "lab_operand_unbuilt")),
+        }
+    }
+
+    /// The lab's report of `case` (the one built) at `scope`: the shown body's counts, kinds,
+    /// volume and area, its check and the expectations', polling `stop`; with the shown body
+    /// where the report is made, and the parts timed by `clock` (the build's own seconds as
+    /// [`Timing::build`]).
+    #[must_use]
+    pub fn report(
+        &mut self,
+        case: &Case,
+        scope: Scope,
+        stop: &Stop,
+        clock: &dyn Fn() -> f64,
+    ) -> (ModeReport, Option<Brep>, Timing) {
+        report_on(self, case, scope, stop, clock)
+    }
+}
+
+fn report_on(
+    b: &mut Build,
+    case: &Case,
+    scope: Scope,
+    stop: &Stop,
+    clock: &dyn Fn() -> f64,
+) -> (ModeReport, Option<Brep>, Timing) {
+    let mode = b.mode;
+    let built = &b.built;
+    let conversion = b.conversion.clone();
+    let scratch = &mut b.scratch;
+    // this report's own work on top of the build's, whatever reports ran before it
+    let before = scratch.charged();
     let t1 = clock();
     let mut t2 = t1;
     let doc = scx_brep::Document::default();
@@ -1255,17 +1393,17 @@ pub fn run_mode_timed(
         report.counts = Some(counts(&m.body));
         report.surfaces = surfaces(&m.body);
         report.volume = RelAccuracy::new(VOLUME_ACCURACY).ok().and_then(|acc| {
-            scx_mass::volume(&m.body, acc, &mut scratch, &mut Budget::unlimited(), stop)
+            scx_mass::volume(&m.body, acc, scratch, &mut Budget::unlimited(), stop)
                 .ok()
                 .map(|e| (e.value, e.error))
         });
         report.area = RelAccuracy::new(VOLUME_ACCURACY).ok().and_then(|acc| {
-            scx_mass::area(&m.body, acc, &mut scratch, &mut Budget::unlimited(), stop)
+            scx_mass::area(&m.body, acc, scratch, &mut Budget::unlimited(), stop)
                 .ok()
                 .map(|e| (e.value, e.error))
         });
         t2 = clock();
-        if let Some((f, u)) = case.shown().and_then(|s| check(s, &mut scratch)) {
+        if let Some((f, u)) = case.shown().and_then(|s| check(s, scratch)) {
             report.findings = f;
             report.undecided = u;
         }
@@ -1275,7 +1413,7 @@ pub fn run_mode_timed(
         let n = e.node;
         let Some(m) = made(n) else { continue };
         if e.clean
-            && let Some((f, u)) = check(n, &mut scratch)
+            && let Some((f, u)) = check(n, scratch)
             && (!f.is_empty() || u > 0)
         {
             invalid = true;
@@ -1298,7 +1436,7 @@ pub fn run_mode_timed(
         }
     }
     let t3 = clock();
-    report.work = scratch.charged();
+    report.work = b.charged + (scratch.charged() - before);
     report.outcome = if let Some(n) = &report.not_made {
         Outcome {
             rank: 0,
@@ -1331,7 +1469,7 @@ pub fn run_mode_timed(
         .map(|m| m.body.clone())
         .filter(|_| report.not_made.is_none());
     let timing = Timing {
-        build: t1 - t0,
+        build: b.seconds,
         measure: t2 - t1,
         check: t3 - t2,
     };
