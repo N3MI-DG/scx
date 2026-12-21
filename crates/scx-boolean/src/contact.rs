@@ -2572,15 +2572,27 @@ fn between_faces(
         let Some(k) = bend_bound(face.surface(), foot.point, 2.0 * reach) else {
             return Ok(None);
         };
-        Ok(Some((foot.point, h.abs(), *n * h.signum(), k)))
+        Ok(Some((
+            foot.point,
+            clearance(face.surface(), p, h),
+            *n * h.signum(),
+            k,
+        )))
     };
     let Some((at, h, n, k)) = witness(other, budget)? else {
         return Ok(false);
     };
     // The other rim stands at least its foot's height from the pole kept as a seam
-    // crossing: clean only where that is the zone (two places closer are one), to within
-    // the rounding of the operation's copies.
-    let clear = ops.a.resolution().zone().mm() - rounding_of_copies(ops.size()).mm();
+    // crossing: clean only where that height, read low ([`clearance`]), is at least what
+    // the result's check allows two vertices to be apart and still one: the zone, or the
+    // pole's recorded accuracy where wider. No rounding of copies is spent as clearance
+    // (review zzRC: it grew with the cutter's size and admitted strips a hair narrower).
+    let acc = ops
+        .of(side)
+        .vertex(v)
+        .and_then(|x| recorded(x.accuracy()))
+        .map_or(0.0, |a| a.length().mm());
+    let clear = ops.a.resolution().zone().mm().max(acc);
     for g in ops.of(fside).faces() {
         if g.id() == other.id() {
             continue;
@@ -2606,6 +2618,29 @@ fn between_faces(
         ));
     }
     Ok(false)
+}
+
+/// PF6219: a lower bound on the height of `p` off the surface `s`, read `h` along its
+/// normal. Off a plane square to an axis, the actual coordinate offset of `p` from the
+/// plane's origin along that axis: exact where Sterbenz's lemma holds (the two coordinates
+/// within a factor of two of each other, or either zero), so a pole exactly the zone off
+/// the plane reads the zone; else `h` less its rounding (the rounding of copies at `p`), so
+/// no rounding error is read as clearance.
+fn clearance(s: &Surface, p: Point3, h: f64) -> f64 {
+    let low = h.abs() - rounding_of_copies(size_of(&[p])).mm();
+    let Surface::Plane(pl) = s else {
+        return low;
+    };
+    let (n, o) = (*pl.frame().z(), pl.frame().origin());
+    let axes = [(n.x, p.x, o.x), (n.y, p.y, o.y), (n.z, p.z, o.z)];
+    let square = axes.iter().filter(|(c, _, _)| *c == 0.0).count() == 2;
+    let Some(&(_, a, b)) = axes.iter().find(|(c, _, _)| c.abs() == 1.0) else {
+        return low;
+    };
+    let exact = a == 0.0
+        || b == 0.0
+        || (a.signum() == b.signum() && a.abs() <= 2.0 * b.abs() && b.abs() <= 2.0 * a.abs());
+    if square && exact { (a - b).abs() } else { low }
 }
 
 /// PF2882: the greatest curvature of the analytic surface `s` within `span` of its point

@@ -176,13 +176,41 @@ fn try_op(
         .map(|done| done.body)
 }
 
-/// The ball in frame `i` of [`FRAMES`] less the block `lo <= x <= hi` (y, z within 20).
-fn ball_less_strip(i: usize, lo: f64, hi: f64) -> Result<Brep, scx_boolean::BooleanError> {
+/// The ball in frame `i` of [`FRAMES`] (returned) and its cut by the block `lo <= x <= hi`,
+/// `|y|, |z| <= b`.
+fn ball_less_strip(
+    i: usize,
+    lo: f64,
+    hi: f64,
+    b: f64,
+) -> (Brep, Result<Brep, scx_boolean::BooleanError>) {
     let doc = Document::default();
-    let big = 2.0 * R;
     let (_, z, x, _) = FRAMES[i];
-    let strip = cuboid([lo, -big, -big], [hi, big, big], doc);
-    try_op(&ball(z, x, doc), &strip, BooleanOp::Subtract, doc)
+    let strip = cuboid([lo, -b, -b], [hi, b, b], doc);
+    let ball = ball(z, x, doc);
+    let cut = try_op(&ball, &strip, BooleanOp::Subtract, doc);
+    (ball, cut)
+}
+
+/// The cut refused `PoleBetweenFaces` on operand 0 (the ball) at one of its poles.
+fn assert_refused_at_a_pole(i: usize, lo: f64, hi: f64, b: f64, tag: &str) {
+    let (ball, cut) = ball_less_strip(i, lo, hi, b);
+    let (_, _, _, pole) = FRAMES[i];
+    match cut {
+        Err(scx_boolean::BooleanError::Unsupported(
+            scx_boolean::BooleanUnsupported::PoleBetweenFaces { operand, vertex },
+        )) => {
+            assert_eq!(operand.raw(), 0, "{tag}");
+            let at = ball.vertex(vertex).map(scx_brep::Vertex::point);
+            assert!(
+                at.is_some_and(|q| q.distance(pole) < 1e-9
+                    || q.distance(Point3::new(-pole.x, -pole.y, -pole.z)) < 1e-9),
+                "{tag}: refused at {at:?}, not a pole"
+            );
+        }
+        Err(e) => panic!("{tag}: {e}"),
+        Ok(b) => panic!("{tag}: built {} faces", b.faces().len()),
+    }
 }
 
 /// PF6219: at `d` one zone (1e-5), the reach, the pole stands the reach from both walls of
@@ -199,7 +227,9 @@ fn a_ball_about_z_less_a_strip_one_zone_wide_each_side_is_two_caps() {
     let doc = Document::default();
     let d = 1e-5;
     let tag = format!("ZX d {d:e}");
-    let cut = ball_less_strip(0, -d, d).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let cut = ball_less_strip(0, -d, d, 2.0 * R)
+        .1
+        .unwrap_or_else(|e| panic!("{tag}: {e}"));
     let mut cx_scratch = Scratch::new();
     let (settings, stop) = (Settings::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut cx_scratch, &stop, &NoTrace);
@@ -217,25 +247,27 @@ fn a_ball_about_z_less_a_strip_one_zone_wide_each_side_is_two_caps() {
         .map(|r| r.shells().map(|s| s.faces().count()).collect())
         .collect();
     assert_eq!(solids, [vec![2], vec![2]], "{tag}");
+    // Each pole kept once, a vertex of the `+x` rim only (the seam's crossing there).
     for pole in [Point3::new(0.0, 0.0, -R), Point3::new(0.0, 0.0, R)] {
-        for v in cut.vertices() {
-            if v.point().distance(pole) > 0.5 * d {
-                continue;
-            }
-            let caps: Vec<f64> = v
-                .edges()
-                .filter_map(|e| match e.shape() {
-                    scx_brep::EdgeShape::Curve { curve, interval } => {
-                        Some(curve.point(interval.mid()).x.signum())
-                    }
-                    scx_brep::EdgeShape::Collapsed => None,
-                })
-                .collect();
-            assert!(
-                caps.windows(2).all(|w| w[0] == w[1]),
-                "{tag}: the pole {pole:?} on both circles {caps:?}"
-            );
-        }
+        let at: Vec<_> = cut
+            .vertices()
+            .filter(|v| v.point().distance(pole) <= 0.5 * d)
+            .collect();
+        assert_eq!(at.len(), 1, "{tag}: vertices at the pole {pole:?}");
+        let rims: Vec<f64> = at[0]
+            .edges()
+            .filter_map(|e| match e.shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    Some(curve.point(interval.mid()).x.signum())
+                }
+                scx_brep::EdgeShape::Collapsed => None,
+            })
+            .collect();
+        assert!(!rims.is_empty(), "{tag}: no rim at the pole {pole:?}");
+        assert!(
+            rims.windows(2).all(|w| w[0] == w[1]),
+            "{tag}: the pole {pole:?} on both rims {rims:?}"
+        );
     }
     let (got, want) = (volume(&cut), two_caps(d));
     assert!(
@@ -255,13 +287,21 @@ fn a_ball_about_z_less_a_strip_nearer_one_wall_than_the_zone_is_refused_at_its_p
     let z = 1e-5;
     for (lo, hi) in [(-0.99, 0.99), (-0.99, 1.0), (-1.0, 0.99)] {
         let tag = format!("ZX x in [{lo}, {hi}] zones");
-        match ball_less_strip(0, lo * z, hi * z) {
-            Err(scx_boolean::BooleanError::Unsupported(
-                scx_boolean::BooleanUnsupported::PoleBetweenFaces { .. },
-            )) => {}
-            Err(e) => panic!("{tag}: {e}"),
-            Ok(b) => panic!("{tag}: built {} faces", b.faces().len()),
-        }
+        assert_refused_at_a_pole(0, lo * z, hi * z, 2.0 * R, &tag);
+    }
+}
+
+/// PF6219 review (zzRC): a hair under the zone each side, whatever the cutter's size. The
+/// clearance read once spent the rounding of copies, which grows with the operation's size:
+/// `d = z - 4e-14` with the cutter 40 wide, and `d = z - 1e-11` with it 20000 wide, built
+/// two caps whose poles stood within the zone of the other rim (not clean). The pole's
+/// offset from each wall is read exactly against the unrelaxed zone: refused at the pole.
+#[test]
+fn a_ball_about_z_less_a_strip_a_hair_under_the_zone_is_refused_whatever_the_cutter() {
+    let z = 1e-5;
+    for (d, b) in [(z - 4e-14, 20.0), (z - 1e-11, 20.0), (z - 1e-11, 10_000.0)] {
+        let tag = format!("ZX d {d:e} b {b}");
+        assert_refused_at_a_pole(0, -d, d, b, &tag);
     }
 }
 
@@ -273,10 +313,22 @@ fn a_ball_about_z_less_a_strip_nearer_one_wall_than_the_zone_is_refused_at_its_p
 #[test]
 fn a_ball_about_y_less_a_strip_one_zone_wide_each_side_is_refused_at_its_seam() {
     let d = 1e-5;
-    match ball_less_strip(1, -d, d) {
+    let (ball, cut) = ball_less_strip(1, -d, d, 2.0 * R);
+    match cut {
         Err(scx_boolean::BooleanError::Defect(scx_boolean::BooleanDefect::LooseSpan {
-            ..
-        })) => {}
+            operand,
+            edge,
+        })) => {
+            // The ball's seam: an edge from pole to pole in the plane `x = 0`.
+            assert_eq!(operand.raw(), 0, "YZ d {d:e}");
+            let seam = ball.edge(edge).expect("the edge");
+            let ends = [seam.start().point(), seam.end().point()];
+            assert!(
+                ends.iter()
+                    .all(|q| q.x.abs() < 1e-9 && (q.y.abs() - R).abs() < 1e-9),
+                "YZ d {d:e}: refused at {ends:?}, not the seam"
+            );
+        }
         Err(e) => panic!("YZ d {d:e}: {e}"),
         Ok(b) => panic!(
             "YZ d {d:e}: built {} faces (PF6281: un-ignore the target)",
