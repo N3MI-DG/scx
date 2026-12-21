@@ -961,7 +961,7 @@ mod tests {
         // a turn about `(1, 2, 3) / |.|` by 0.7 radians, then a move by `(1e3, -2e3, 5e2)`
         let (k, t) = ([1.0, 2.0, 3.0].map(|x: f64| x / 14.0_f64.sqrt()), 0.7_f64);
         let turned = |p: [f64; 3]| {
-            let (c, sn) = (t.cos(), t.sin());
+            let (c, sn) = (scx_num::fmath::cos(t), scx_num::fmath::sin(t));
             let kp = k[0] * p[0] + k[1] * p[1] + k[2] * p[2];
             let x = [
                 k[1] * p[2] - k[2] * p[1],

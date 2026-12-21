@@ -141287,3 +141287,39 @@ A saved-model check proves that a face of one body lies on a face of another who
 - sampled: none. retries: none. slow-downs: `polar` runs only where the reading was undecided (the general method
   before): at most two `spans` calls per halving, about 130 per pair; the union at `d` 1e-3 went from 5e6 units
   spent and refused (10.8 s) to 2.4 ms.
+
+## PF6265 as built (12-21, area-loft-cert-1): regularity from one direction
+
+- What: `NurbsSurface::certify_regular` (scx-nurbs-surface `fold/regular.rs`, also under `certify_unfolded`) proved a
+  Bezier patch's reduced normal `N'` nonzero only from the squared forms `X'^2 = N'.N'` and `X'^4`. It now also proves
+  a patch those miss when one direction `d` has every Bernstein coefficient of `d . N'` (its running error bound off)
+  above 0. `d` is chosen up front from `N'` at the patch's four corners: each axis with the sign of their unit sum,
+  then the sum. `N'` (the factored `M` beside a pole) is kept in `Forms` and quartered with the squared forms; a
+  patch neither proves is quartered as before under the same `MAX_REGULARITY_PATCHES` budget. Not a retry: two
+  sufficient certificates of one fact, chosen per patch; a candidate direction is not re-tried at another setting.
+- Soundness (t2 zzPQ ruling): the tensor Bernstein basis is nonnegative and sums to 1 on the closed patch, sides and
+  corners included, so every coefficient of `d . N'` above 0 gives `d . N' > 0` and `N' != 0` there. The claim is for
+  the represented Bezier data, as the squared test's (the extraction's rounding is not counted, as the pin does not).
+  The pole factor's residual stays in `M`'s bounds; the offset (`d != 0`) curvature test is unchanged.
+- Diagnosis (as t2 asked, margins logged on the 34 dumped skins of llc4): at sag 4 and 4.1 the H corner cells' `X'^2`
+  coefficients are positive past their bound (min 8.6e3 / 8.4e3, bound 0.2 / 417, max 1.8e11 / 3.4e14); the test that
+  fails is `X'^4`, whose propagated bound (7.8e10 / 2.9e17) is far above its least coefficient (7.8e7 / 7.6e7). At 4.14
+  `X'^2` has negative coefficients (-4.3e17 against a max 2.2e22). The projection proves each of those cells whole.
+- Results on the dumped skins (H at the law K, 34 skins; P, 4): every skin regular except H sag 4.142 and 4.1421, which
+  still run out of patches (t2's exact check: the signed component's smallest/largest coefficient there is about
+  2e-15, below the floating bound; forms are split, not formed again, so the floor does not fall with depth).
+  Before this row H sag 4, 4.1, 4.14, rev4, rev4.1, both two-ended asymmetric, mid4 and mid4.1 were NotCertified.
+- Pin: the pin's `certify_regular` at `d = 0` is the squared test (ported literally); it has no projection test. On the
+  unit test's strip it says NotCertified at `e = 1e-3` (docs/12 `pin-regularity-squared-form-under-certifies`).
+- Tests: scx-nurbs-surface `fold::regular::tests::a_turning_strip_is_proved_from_one_direction` (regular at its one
+  patch from the axis `N'_x = e`; turned about a skew axis and moved by (1e3, -2e3, 5e2) from the corners' bisector;
+  the squared forms alone fail at the root and, before this row, ran out of patches) and
+  `a_strip_with_a_cusp_is_not_certified` (true zero of `N'`: no direction separates, NotCertified). The existing
+  singular controls (collapsed line, bowtie, cone apex) stay NotCertified.
+- Cost (release, instructions:u, one P-core, `certify_regular` alone on the dumped skins, harness 1.35e7 off):
+  H sag 4 skin 4.44e10 (budget spent, NotCertified) -> 4.3e6 (Regular); the four P skins 1.05e8 -> 3.3e7; H sag 4.142
+  (budget spent both ways) 4.437e10 -> 4.450e10 (+0.29%: the projection tried on each patch examined, and `N'`
+  quartered with the forms).
+- sampled: none. retries: none. slow-downs: a patch that is not proved now also forms one projection (or reads three
+  components) and quarters `N'`: +0.29% on a skin that spends the whole budget; surfaces the squared test proves
+  whole are unchanged.
