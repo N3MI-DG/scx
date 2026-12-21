@@ -255,3 +255,4 @@ mod vertex_on_spline_rim;
 mod wall_of_revolved_cones;
 mod wedge;
 mod weld_cap_round;
+mod weld_round_corner;

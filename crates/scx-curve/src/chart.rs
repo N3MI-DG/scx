@@ -61,6 +61,7 @@ use crate::arcs::Arcs;
 use crate::curve::Curve;
 use crate::edit::ParamShift;
 use crate::error::{CurveError, Degenerate, Part};
+use crate::proximity::hull_points;
 
 /// A component within this fraction of the other is on the axis between two arcs: the
 /// side then picks the arc, so a break the rounded point misses by an ulp is still a break.
@@ -526,7 +527,7 @@ impl OnChart {
             point: self.curve.enclose_over(ta, tb),
             d: [],
         });
-        self.chart_jet::<Ivl, 0>(ts, c, Approach::Above, self.line_local(ts))
+        self.chart_jet::<Ivl, 0>(ts, c, Approach::Above, self.hull_local(ts))
             .point
     }
 
@@ -543,17 +544,32 @@ impl OnChart {
                 *d = *d * k;
             }
         }
-        self.chart_jet(ts, c, Approach::Above, self.line_local(ts))
+        self.chart_jet(ts, c, Approach::Above, self.hull_local(ts))
     }
 
-    /// A straight 3-D curve's coordinates in the chart's frame over the curve's parameters
-    /// `ts`, each affine in the parameter: the image of the segment itself. The box of the
-    /// segment ([`Curve::enclose_over`]) spans its whole slant in every coordinate, and an
-    /// angle read from it spans every direction the box meets: a line 1e-4 from a cylinder's
-    /// ruling across a 2 mm part took its angle a whole millimetre either side of the
-    /// ruling, so no halving the area sign is allowed decides a loop that thin (PF6091).
-    /// `None` for any other curve.
-    fn line_local(&self, ts: Ivl) -> Option<[Ivl; 3]> {
+    /// The 3-D curve's coordinates in the chart's frame over the curve's parameters `ts`,
+    /// enclosed in that frame rather than through the world box of the curve's points
+    /// ([`Curve::enclose_over`]): that box spans the curve's slant in every coordinate, and
+    /// a coordinate or angle read from it spans every direction the box meets.
+    ///
+    /// - A line: each coordinate affine in the parameter, the image of the segment itself.
+    ///   A line 1e-4 from a cylinder's ruling across a 2 mm part took its angle a whole
+    ///   millimetre either side of the ruling from the box, so no halving the area sign is
+    ///   allowed decides a loop that thin (PF6091).
+    /// - A NURBS curve: each coordinate over the range's control hull ([`hull_points`], the
+    ///   pieces' Bezier points, each within its rounding), which holds the curve. A rational
+    ///   arc in a plane square to a cylinder's axis, the plane diagonal to the world's axes,
+    ///   kept its axial coordinate within rounding of the plane's, where the box took it 0.84
+    ///   either side over a 6 mm arc and the face's uv extent search never closed (PF6293).
+    ///
+    /// `None` for any other curve, or a NURBS range with no hull (a weight not positive).
+    ///
+    /// perf: a NURBS range's hull points are read once more than its box (a blossom each),
+    /// and an allocation; only for a curve charted on a face.
+    fn hull_local(&self, ts: Ivl) -> Option<[Ivl; 3]> {
+        if let Curve::Nurbs(_) = &self.curve {
+            return self.nurbs_local(ts);
+        }
         let Curve::Line(line) = &self.curve else {
             return None;
         };
@@ -563,6 +579,29 @@ impl OnChart {
         let along = d.map(l);
         let at = |v: Vec3<Ivl>, a: Vec3| v.x * l(a.x) + v.y * l(a.y) + v.z * l(a.z);
         Some([f.x, f.y, f.z].map(|a| at(from, a) + at(along, a) * ts))
+    }
+
+    /// [`OnChart::hull_local`] for a NURBS curve: the hull of the range's control points in
+    /// the chart's frame, each point a box of its rounding.
+    fn nurbs_local(&self, ts: Ivl) -> Option<[Ivl; 3]> {
+        let (points, rounding) = hull_points(&self.curve, ts.lo, ts.hi)?;
+        let (f, o, l) = (self.chart.local(), self.chart.frame.origin(), Ivl::from);
+        let r = Ivl::new(-rounding, rounding);
+        let at = |v: Vec3<Ivl>, a: Vec3| v.x * l(a.x) + v.y * l(a.y) + v.z * l(a.z);
+        let mut out: Option<[Ivl; 3]> = None;
+        for p in points {
+            let from = Vec3::new(
+                l(p.x) - l(o.x) + r,
+                l(p.y) - l(o.y) + r,
+                l(p.z) - l(o.z) + r,
+            );
+            let here = [f.x, f.y, f.z].map(|a| at(from, a));
+            out = Some(match out {
+                None => here,
+                Some([x, y, z]) => [x.hull(here[0]), y.hull(here[1]), z.hull(here[2])],
+            });
+        }
+        out.filter(|c| c.iter().all(|x| x.lo.is_finite() && x.hi.is_finite()))
     }
 
     /// The uv and its first `D` derivatives at `t` from the 3-D curve's jet `c` at `t`, its
