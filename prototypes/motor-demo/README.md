@@ -53,6 +53,8 @@ not certify the mesh, the clearance or a watertight union.
 ## Interspace fixture
 
 The independent Interspace draft accepts the default 0.25 mm candidate.
+Candidate revision `r2` binds the `SCFG` header. The graph payload and
+contract revision `r1` are unchanged.
 Run the following from this directory after `./run.sh` with no argument.
 Set `INTERSPACE` to the path to the independently installed reference project.
 
