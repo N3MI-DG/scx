@@ -25,7 +25,7 @@ def fixture(depth):
                           0., 0., 1., offset, 0., 0.))
     nodes.extend([pack("<BII", 3, child + 1, child + 2),
                   pack("<BII", 3, child + 4, child + 3)])
-    return pack("<4sBII", b"SCXF", 2, len(nodes), len(nodes) - 1) + b"".join(nodes)
+    return pack("<4sBII", b"SCFG", 2, len(nodes), len(nodes) - 1) + b"".join(nodes)
 
 
 def main():

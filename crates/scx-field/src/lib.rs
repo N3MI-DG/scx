@@ -317,9 +317,9 @@ mod tests {
         }
         bytes.push(0);
         assert_eq!(Graph::from_bytes(&bytes), Err(Error::Invalid));
-        assert_eq!(Graph::from_bytes(b"SCXF\x03"), Err(Error::Unsupported));
+        assert_eq!(Graph::from_bytes(b"SCFG\x03"), Err(Error::Unsupported));
         assert_eq!(
-            Graph::from_bytes(b"SCXF\x01\xff\xff\xff\xff"),
+            Graph::from_bytes(b"SCFG\x01\xff\xff\xff\xff"),
             Err(Error::Limit)
         );
         Ok(())
