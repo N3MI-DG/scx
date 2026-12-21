@@ -141323,3 +141323,34 @@ A saved-model check proves that a face of one body lies on a face of another who
 - sampled: none. retries: none. slow-downs: a patch that is not proved now also forms one projection (or reads three
   components) and quarters `N'`: +0.29% on a skin that spends the whole budget; surfaces the squared test proves
   whole are unchanged.
+
+## PF6329 as built (12-21, area-loft-flat-1): a leave that turns a near-cusp corner along its side is refused
+
+- Case: the concave square (20 x 20, sides arcs sagging in by `s`, corners `90° - 4 atan(s/10)`) lofted to a circle r 5
+  at z 20, leaving 15°, arriving 30°, strength 1. At s 4.14 (corner 0.042°) P (main) builds 35496573.6 mm³ (reach
+  1495) and H (the PF6128 prototype, certified Regular since PF6265) builds a body whose volume is refused; Full flags
+  `FlatCorner` on all four side faces (and, on P, `CurveShape` on the seam edges; on H, `SsiRefused` undecided).
+- Cause: the corner rule of `turned_field` (the pin's mitre: both walls' tangent planes turn by exactly the angle)
+  gives the corner's leave `n mean + N1 r1 + m beta`, `m` along the first side, `beta ~ 1/across`, `across` the sine
+  between the sides' outward normals. As the corner closes `S_v` there runs out along the corner's bisector, almost
+  in the section's plane: at s 4.1 `S_v = (-502, -502, 19.3)`, 1.61° from `S_u` (the side's tangent); at 4.14
+  `(-10033, -10033, 19.3)`, 0.081°, inside the surface check's 0.5° (`partials_flat`, the pin's `GetFlatCorners`).
+  The skin's every section corner is then a flat corner; each of the four faces has two at its first section
+  (only the faces' natural corners are tested). H keeps P's Euclidean end derivatives (its `K t(1-t) F` term has a
+  zero Euclidean derivative at the ends), so it has the same corners. At an exact cusp the two flared planes share
+  the side's line, so the shared direction is that line: no corner rule that turns both walls by the angle avoids it.
+- H's "volume NaN" was the probe's `map_or(NAN)` over `MassUnsupported::NoBox { Face 0 }`: `body_reference` finds no
+  body box because face 0's `SurfaceBox` (`scx-surface` `enclose::nurbs`) is `None` (see the hand-off for the
+  span that fails). Not reached once the end is refused.
+- Fix: in `turned_field`'s corner arm, a corner whose turned direction is within `partials_flat` of either side's
+  tangent refuses with the new `LoftRefusal::LeaveAlongSide { end }` (`loft_end_along_side`). The test is the check's
+  own (one implementation), applied at every corner instead of only the surface's natural corners. Not a split: one
+  geometric condition for every input; a corner outside it builds exactly as before.
+- Pin (784a872481, probe `loft_leaving`, sections wound clockwise as its loops build): s 2 / 4 / 4.1 build (4766.13,
+  20138.20, 126485.11, check clean; the pin's skin start differs from scx's, so its volumes differ from scx's
+  5278.12 / 21135.14 / 125750.84); s 4.14 refused `LoftEndFolds` (its squared-form regularity test). Both refuse
+  now; scx names the corner.
+- Tests: scx-make `loft_leave::a_leave_turning_a_near_cusp_corner_along_its_side_is_refused` (s 4.14 refused at the
+  start and, mirrored, at the end; s 4.1 builds, Full clean).
+- sampled: none. retries: none. slow-downs: two angle tests per corner control point of a turned end (not measured:
+  a handful of vector products per corner beside the skin solve).
