@@ -141048,10 +141048,18 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   edges, each joining an end of the blended edge to an end of the far one. The rail at the bound then lies on the far
   edge from side to side and the face goes whole. Decided from the geometry, no trial build. Revised after t2's
   1221zzMO hold: the first cut accepted any parallel-within-accuracy edges, so a far wall of two edges meeting at a
-  ridge 9e-6 off straight was named at 10 and built an edge along the two-edge chain (`EdgeAlongChain`).
+  ridge 9e-6 off straight was named at 10 and built an edge along the two-edge chain (`EdgeAlongChain`). Revised
+  again after t2's 1221zzNE hold: a direction within `EFF_ZERO` still drifts in place over a long edge (25,000,000 mm
+  at a sine of 8e-13 moved the far edge two zones, and the 10 named was refused), so the ends must show it too
+  (`fit::held_apart`): the blended edge's far end on its line through the near end, and the far edge's two ends at
+  the same offset from that line, each to `gamma(16)` of the largest coordinate; else open.
   `insert.rs::LeastFit::offer` names a used-up bound itself and an open one less the margin, as before; the other
   `offer` sites (rolled ends, reaching fit, corners) stay open. `fit_search::candidate_under` is unchanged: a refusal
-  naming its bound leaves no candidate under it (`None`, tested).
+  naming its bound leaves no candidate under it (`None`, tested). `insert.rs::folds_past_fit` (the
+  `fit-named-below-a-rollover` exception) probes the bound itself plus one margin, carried from `LeastFit` apart from
+  the size shown (`faces_fit_bounded`); the first cut probed the shown size plus two margins, so a used-up strip 2
+  wide before a rim of 2.03 probed 2.02, past the 2.015 rollover window, and named 2.00 though 2.01 builds (t2
+  1221zzNE). As before, the probe is no proof that no shorter window builds.
 - Bounds that moved (each named size builds, tested): the lip 9.99 -> 10; L bracket inside bend 34.99 -> 35
   (`edge_contact`, `sc_sides`); stepped bar's floor 2.99 -> 3 (`rails_off_faces`); window chamfer 2.99 -> 3
   (`sc_blend_fit`); L sheet round and chamfer 9.99 -> 10 (`sheet_l_fit`); strip before a rim 1.99 -> 2
@@ -141060,7 +141068,9 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - tests: `tests/fit_exact_bound.rs` (lip names 10 and builds at the closed form; the drag limit and the search
   over built sizes stop at 10; open-bound controls, a far wall with a ridge 5 off and one 9e-6 / 5e-6 off straight
   under Prove and Sample, named confirmed built or not, name 9.99, Full-clean; a lip over a lower step, a convex
-  far edge, names 10 and is Full-clean). Each changed test now checks Full-clean at the size named.
-- sampled: none. retries: none. slow-downs: one more `line_within` per edge sized on a planar ball's faces (not
+  far edge, names 10 and is Full-clean; t2's 25,000,000 mm strip drifting 0.00002 names 9.99 and held 10 wide names
+  10, each Full-clean; `tangent_rollover` strip 2 before a rim of 2.03 names no size, 2.01 builds Full-clean at the
+  closed form). Each changed test now checks Full-clean at the size named.
+- sampled: none. retries: none. slow-downs: four vertex offsets per strip face sized on a planar ball's faces (not
   measured: no build or search added). splits: none (one law: a bound is named less the margin unless it is
   shown used up). forgone: none.

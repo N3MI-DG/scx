@@ -17,10 +17,11 @@ use core::f64::consts::PI;
 
 use scx_blend::fit_search::{FIT_CANDIDATES, FitRefusal, candidate_under, largest_that_fits};
 use scx_blend::{BlendAsk, BlendOptions, InsertError, NamedFit, Size, blend_with};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::vector3d::Point3;
 use scx_surface::blend::Section;
 
 use crate::sc::{
@@ -218,4 +219,58 @@ fn a_lip_over_a_step_rounded_past_its_top_face_names_the_face_used_up() {
         "{} vs {want}",
         vol(&built)
     );
+}
+
+/// t2's 1221zzNE strip: the lip's profile in (y, z), [(0, 0), (40, 0), (40, 40), (w, 40),
+/// (w, 20), (0, 20)], its top face `w0` wide at x = 0 and `w1` at x = 25,000,000 mm, the
+/// two rings joined corner to corner; with the lip's two outer edges.
+fn long_strip(w0: f64, w1: f64) -> (Brep, Vec<EdgeId>) {
+    const LONG: f64 = 25_000_000.0;
+    let ring = |w: f64| {
+        [
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 40.0],
+            [w, 40.0],
+            [w, 20.0],
+            [0.0, 20.0],
+        ]
+    };
+    let corners: Vec<Point3> = [(0.0, w0), (LONG, w1)]
+        .iter()
+        .flat_map(|&(x, w)| ring(w).map(|[y, z]| Point3::new(x, y, z)))
+        .collect();
+    let mut rings: Vec<Vec<usize>> = vec![(0..6).rev().collect(), (6..12).collect()];
+    rings.extend((0..6).map(|i| vec![i, (i + 1) % 6, (i + 1) % 6 + 6, i + 6]));
+    let b = scx_make::polyhedron(
+        &corners,
+        &rings,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let top = edges_at(&b, &[[LONG / 2.0, 0.0, 0.0], [LONG / 2.0, 0.0, 20.0]]);
+    (b, top)
+}
+
+/// t2's 1221zzNE reproducer: the lip 25,000,000 mm long, its top face 10 wide at one end and
+/// 10.000020 at the other. The stored directions agree to a sine of 8e-13, but the far edge
+/// moves two zones away along the length, so the round at 10 leaves a wedge: the face is not
+/// shown used up by its ends (`fit::held_apart`), the bound is open and the refusal
+/// names 9.99, clean under the full check, with the size named confirmed built or not. The
+/// control: the same strip held 10 wide is used up and named 10, which builds clean.
+#[test]
+fn a_long_lip_whose_top_face_drifts_names_the_open_bound_less_the_margin() {
+    for (w1, want) in [(10.000_020, 9.99), (10.0, 10.0)] {
+        let (b, top) = long_strip(10.0, w1);
+        sound("the long strip", &b);
+        for named_fit in [NamedFit::Built, NamedFit::Estimated] {
+            let case = format!("{w1} {named_fit:?}");
+            let named = fits(&refused(round_in(&b, &top, 10.5, Proofs::Prove, named_fit)));
+            assert!((named - want).abs() < 1e-9, "{case}: names {named}");
+            let built = round_in(&b, &top, named, Proofs::Prove, named_fit)
+                .unwrap_or_else(|e| panic!("{case} at {named}: {e:?}"));
+            sound(&case, &built);
+        }
+    }
 }

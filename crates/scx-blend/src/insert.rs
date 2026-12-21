@@ -5079,12 +5079,14 @@ fn blend_turned(
                 return Err(e);
             };
             Err(
-                match faces_fit(body, asks, cx, FitScope::OnFace { face, folds }) {
-                    Ok(Some(refused)) => match folds_past_fit(body, asks, &refused, cx) {
-                        Ok(true) => refused,
-                        Ok(false) => e,
-                        Err(stopped) => stopped,
-                    },
+                match faces_fit_bounded(body, asks, cx, FitScope::OnFace { face, folds }) {
+                    Ok(Some((refused, bound))) => {
+                        match folds_past_fit(body, asks, &refused, bound, cx) {
+                            Ok(true) => refused,
+                            Ok(false) => e,
+                            Err(stopped) => stopped,
+                        }
+                    }
                     Ok(None) => e,
                     Err(stopped) => stopped,
                 },
@@ -5547,6 +5549,17 @@ fn faces_fit(
     cx: &mut Cx<'_>,
     scope: FitScope,
 ) -> Result<Option<InsertError>, InsertError> {
+    Ok(faces_fit_bounded(body, asks, cx, scope)?.map(|(refused, _)| refused))
+}
+
+/// [`faces_fit`] with the refusal's bound itself, before any margin is taken off the size
+/// it names (row PF6138: [`folds_past_fit`] probes past the bound, not past the size shown).
+fn faces_fit_bounded(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+    scope: FitScope,
+) -> Result<Option<(InsertError, f64)>, InsertError> {
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
     // every edge's sizing read first, then the searches (sizing reads no search's answer):
@@ -5588,7 +5601,7 @@ fn faces_fit(
                 crate::fit::Sized::Withheld(below) => least.withhold(below),
             }
         }
-        Ok(least.refusal())
+        Ok(least.refused())
     })
 }
 
@@ -5681,11 +5694,17 @@ impl LeastFit {
     /// a fit withheld could lie below it (row PF5557: only a fit shown to bound explains a
     /// refusal, and the size named is the least).
     fn refusal(self) -> Option<InsertError> {
+        self.refused().map(|(refused, _)| refused)
+    }
+
+    /// [`LeastFit::refusal`] with its bound (row PF6138: the size named is the bound itself
+    /// where the face is used up, else the bound less the margin).
+    fn refused(self) -> Option<(InsertError, f64)> {
         let (fits, fit, edge, site) = self.least?;
         if self.withheld.is_some_and(|w| w < fit) {
             return None;
         }
-        Some(InsertError::too_large_at(edge, fits, Some(site)))
+        Some((InsertError::too_large_at(edge, fits, Some(site)), fit))
     }
 }
 
@@ -5867,10 +5886,10 @@ fn corners_fit(
     })
 }
 
-/// Whether `refused`'s fit on the face a round is off ([`FitScope::OnFace`]) is the largest
-/// size that builds: a round just past the bound (by the fit margin) does not roll over onto
-/// the face beyond either, as the plan reads it at that size ([`crate::plan::plan`]): its
-/// ball folds there, or its rail rolls over only partway (a trace refusal). Where the plan at
+/// Whether `refused`'s fit on the face a round is off ([`FitScope::OnFace`]), at `bound`, is
+/// the largest size that builds: a round just past the bound (by the fit margin) does not
+/// roll over onto the face beyond either, as the plan reads it at that size
+/// ([`crate::plan::plan`]): its ball folds there, or its rail rolls over only partway (a trace refusal). Where the plan at
 /// that size rolls the edge over the whole length (a round smaller than the rim beyond,
 /// past a narrow strip), sizes past the bound build and the bound names no fit: the refusal
 /// stays as it is (scx's, not the pin's: the pin names the bound there too, docs/12
@@ -5880,9 +5899,10 @@ fn folds_past_fit(
     body: &Brep,
     asks: &[BlendAsk],
     refused: &InsertError,
+    bound: f64,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let InsertError::TooLarge { edge, fits, .. } = *refused else {
+    let InsertError::TooLarge { edge, .. } = *refused else {
         return Ok(true);
     };
     let Some(k) = asks.iter().position(|a| a.edges.contains(&edge)) else {
@@ -5894,10 +5914,11 @@ fn folds_past_fit(
         return Ok(true);
     };
     let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(body, record);
-    // past the bound (`fits` plus the margin) by the margin again
+    // past the bound itself by the margin, whatever size the refusal shows (the bound less
+    // the margin where open, the bound where the face is used up: row PF6138, t2 1221zzNE)
     let mut past = asks.to_vec();
     if let Some(a) = past.get_mut(k) {
-        a.size = crate::Size::Radius(Length::from_mm(fits + 2.0 * margin));
+        a.size = crate::Size::Radius(Length::from_mm(bound + margin));
     }
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();

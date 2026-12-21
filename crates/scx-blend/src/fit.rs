@@ -1193,6 +1193,39 @@ fn exact_line(e: scx_brep::Edge<'_>) -> Option<Vec3> {
     }
 }
 
+/// The roundings of a vertex's offset from the blended line ([`held_apart`]): the difference
+/// from the line's start, its dot with the direction, the scaled direction taken off, and the
+/// difference of two such offsets, with the unit direction's own rounding.
+const OFFSET_ROUNDING: usize = 16;
+
+/// Whether the far edge `far` of a strip keeps one place against the blended line (`blended`,
+/// of unit direction `d`) from one end to the other, by the positions of their ends, not only
+/// their stored directions: the blended edge's far end lies on its line through its near end,
+/// and the far edge's two ends sit at the same offset from that line, each to the rounding of
+/// the offsets (`gamma(OFFSET_ROUNDING)` of the largest coordinate). A direction that agrees
+/// to its rounding still drifts in place over a long enough edge (t2 1221zzNE: a sine of 8e-13
+/// over 25,000,000 mm moved the far edge two zones); its ends show the drift whatever the
+/// length.
+fn held_apart(blended: scx_brep::Edge<'_>, far: scx_brep::Edge<'_>, d: Vec3) -> bool {
+    let a = blended.start().point();
+    let points = [
+        blended.end().point(),
+        far.start().point(),
+        far.end().point(),
+    ];
+    let largest = std::iter::once(a)
+        .chain(points)
+        .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
+        .fold(0.0_f64, f64::max);
+    let slack = scx_num::certified::gamma(OFFSET_ROUNDING) * largest;
+    let offset = |p: Point3| {
+        let r = p - a;
+        r - d * r.dot(d)
+    };
+    let [b, p, q] = points;
+    slack.is_finite() && offset(b).length() <= slack && (offset(p) - offset(q)).length() <= slack
+}
+
 /// Whether face `f` of a blend of `blended` (an exact line of unit direction `d`, the ball
 /// between two planes: [`largest_size_on_its_faces`]) is used up at its bound: a strip whose
 /// one loop is the blended edge, one far edge (`sized`: the only edge sized on it) and two side
@@ -1232,6 +1265,7 @@ fn strip_used_up(
     let ends = |e: scx_brep::Edge<'_>| [e.start().id(), e.end().id()];
     let (near, away) = (ends(blended), ends(far));
     parallel
+        && held_apart(blended, far, d)
         && edges
             .iter()
             .filter(|e| e.id() != blended.id() && e.id() != far.id())
