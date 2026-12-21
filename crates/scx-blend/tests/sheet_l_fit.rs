@@ -86,6 +86,12 @@ fn assert_fits_10(got: Result<Brep, InsertError>, how: &str) {
     }
 }
 
+/// The blend at the width named is clean under the full check (row PF6138, t2 1221zzMO).
+fn full_clean_sheet(b: &Brep) {
+    let report = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full).unwrap());
+    assert!(report.is_clean(), "at the width: {report:?}");
+}
+
 #[test]
 fn a_chamfer_past_an_l_sheets_width_names_the_width() {
     let b = l_sheet();
@@ -94,7 +100,7 @@ fn a_chamfer_past_an_l_sheets_width_names_the_width() {
         assert_fits_10(got, &format!("chamfer {d}"));
     }
     let at = blended(&b, Size::Chamfer(Chamfer::Equal(mm(10.0))), Section::Chord);
-    assert!(at.is_ok(), "at the width: {:?}", at.err());
+    full_clean_sheet(&at.unwrap());
 }
 
 #[test]
@@ -103,7 +109,7 @@ fn a_round_past_an_l_sheets_width_names_the_width() {
     let got = blended(&b, Size::Radius(mm(500.0)), Section::Circle);
     assert_fits_10(got, "round 500");
     let at = blended(&b, Size::Radius(mm(10.0)), Section::Circle);
-    assert!(at.is_ok(), "at the width: {:?}", at.err());
+    full_clean_sheet(&at.unwrap());
 }
 
 #[test]

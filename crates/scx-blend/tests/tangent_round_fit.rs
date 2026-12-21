@@ -141,4 +141,7 @@ fn a_round_onto_a_tangent_round_fits_where_its_rail_stays_on_the_top() {
     // the named size builds, as does one inside it
     assert_builds(*fits);
     assert_builds(6.9);
+    // clean under the full check at the size named (row PF6138, t2 1221zzMO)
+    let at = round(&b, front(&b), *fits).unwrap();
+    crate::sc::sound("at the fit", &at);
 }

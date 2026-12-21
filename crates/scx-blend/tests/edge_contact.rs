@@ -331,7 +331,7 @@ fn an_l_bracket_past_both_faces_is_refused() {
     };
     assert!((fits - 35.0).abs() < 1e-9, "{fits}");
     let at = rounded(&body, &[(vec![e], fits)]).unwrap();
-    sound(&at.done.body);
+    crate::sc::sound("at the fit", &at.done.body);
 }
 
 /// The pin's shallow boss (radius 4, 0.3 high on a plate), its foot rounded at 0.6: the

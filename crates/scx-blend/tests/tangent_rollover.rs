@@ -250,7 +250,8 @@ fn a_convex_round_past_a_strip_wider_than_the_rim_names_the_strip() {
         panic!("{err:?}");
     };
     assert!((fits - 2.0).abs() < 1e-9, "{fits}");
-    assert!(run(&rim, edge_at(&rim, 0.0, 0.0), fits).is_ok());
+    let at = run(&rim, edge_at(&rim, 0.0, 0.0), fits).unwrap();
+    crate::sc::sound("at the strip", &at.done.body);
 }
 
 /// `body` with the rim cylinder's seam turned by `by` turns (row `SE1c`): the same point

@@ -1022,21 +1022,16 @@ pub(crate) fn largest_size_on_its_faces(
     // the least size at a boundary point not shown to bound or not (row PF5557)
     let mut unresolved = f64::INFINITY;
     // row PF6138: each face's least size, and whether the face is used up at it
-    // ([`Bound::UsedUp`]). Proved only where the ball rolls unrolled between two planes about
-    // a straight edge: its size through a point is then the same at every point of a line
-    // parallel to the edge (the ball's section moves along the edge unchanged), so a face whose
-    // every edge sized is such a line, each of one size within the edge's accuracy, is reached
-    // along its whole far boundary at once at that size
+    // ([`Bound::UsedUp`], [`strip_used_up`]): proved only for a ball of a radius or a chord
+    // (one size in mm; the offsets' factor of [`FitKind::Scale`] stays open) rolling unrolled
+    // between two planes about an exact line, whose size through a point is then the same at
+    // every point of a line parallel to the edge (the ball's section moves along it unchanged)
     let accuracy = crate::chain::accuracy(body, blended);
-    let along = match blended.shape() {
-        EdgeShape::Curve { curve, interval } => crate::flat::line_of(curve, *interval, accuracy),
-        EdgeShape::Collapsed => None,
-    }
-    .filter(|_| {
-        rolled.is_none_or(|r| !r.rolls())
+    let along = exact_line(blended).filter(|_| {
+        kind != FitKind::Scale
+            && rolled.is_none_or(|r| !r.rolls())
             && ball.surfaces.iter().all(|s| matches!(s, Surface::Plane(_)))
-    })
-    .map(|(_, direction)| direction);
+    });
     let mut faces_at: Vec<(f64, bool)> = Vec::new();
     for (rail, &face) in ball.faces.iter().enumerate() {
         if only.is_some_and(|o| o != face) {
@@ -1045,10 +1040,8 @@ pub(crate) fn largest_size_on_its_faces(
         let Some(f) = body.face(face) else {
             continue;
         };
-        // this face's edges sized: their least sizes, and whether each is a line parallel to
-        // the blended edge (within its accuracy over the edge's length)
-        let mut on_face: Vec<f64> = Vec::new();
-        let mut parallel = along.is_some();
+        // this face's edges sized, with their least sizes
+        let mut on_face: Vec<(EdgeId, f64)> = Vec::new();
         // the edges the rail rolled over, and the rail's ends: the blended edge's and theirs
         let mut over: Vec<EdgeId> = Vec::new();
         let mut rail_ends: Vec<VertexId> = ends.to_vec();
@@ -1136,13 +1129,7 @@ pub(crate) fn largest_size_on_its_faces(
                 }
             };
             let (least, s) = least_along(&mut size_at, budget)?;
-            on_face.push(least);
-            parallel = parallel
-                && along.is_some_and(|d| {
-                    crate::flat::line_of(curve, *interval, accuracy).is_some_and(|(_, u)| {
-                        u.cross(d).length() * at(0.0).distance(at(1.0)) <= accuracy
-                    })
-                });
+            on_face.push((e.id(), least));
             if least.is_finite() && found.is_none_or(|(f, _)| least < f) {
                 let site = FitSite {
                     face,
@@ -1151,9 +1138,12 @@ pub(crate) fn largest_size_on_its_faces(
                 found = Some((least, site));
             }
         }
-        let face_least = on_face.iter().copied().fold(f64::INFINITY, f64::min);
+        let face_least = on_face
+            .iter()
+            .map(|(_, l)| *l)
+            .fold(f64::INFINITY, f64::min);
         if face_least.is_finite() {
-            let used_up = parallel && on_face.iter().all(|l| *l - face_least <= accuracy);
+            let used_up = along.is_some_and(|d| strip_used_up(f, blended, &on_face, d));
             faces_at.push((face_least, used_up));
         }
     }
@@ -1187,6 +1177,70 @@ pub(crate) enum Sized {
     Withheld(f64),
 }
 
+/// The unit direction of `e` where its curve is an exact line ([`Curve::Line`]; a NURBS
+/// within a tolerance of one is not taken: row PF6138, t2 1221zzMO).
+fn exact_line(e: scx_brep::Edge<'_>) -> Option<Vec3> {
+    match e.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Line(l),
+            ..
+        } => {
+            let d = l.direction();
+            let n = d.length();
+            (n > 0.0 && n.is_finite()).then(|| d / n)
+        }
+        _ => None,
+    }
+}
+
+/// Whether face `f` of a blend of `blended` (an exact line of unit direction `d`, the ball
+/// between two planes: [`largest_size_on_its_faces`]) is used up at its bound: a strip whose
+/// one loop is the blended edge, one far edge (`sized`: the only edge sized on it) and two side
+/// edges, each joining an end of the blended edge to an end of the far edge, the far edge an
+/// exact line parallel to `d` to the rounding of their stored directions (the sine between them
+/// no more than [`scx_num::math::EFF_ZERO`]). The rail at the bound then lies on
+/// the far edge from one side edge to the other: the face goes whole, its far edge, both its
+/// joins and both its ends with it. Anything else (a far boundary of several edges meeting at
+/// a vertex, a far edge drifting within the zone, a hole) is not shown used up: open (t2
+/// 1221zzMO: a ridge 9e-6 off parallel built a coincident edge at the bound).
+fn strip_used_up(
+    f: scx_brep::Face<'_>,
+    blended: scx_brep::Edge<'_>,
+    sized: &[(EdgeId, f64)],
+    d: Vec3,
+) -> bool {
+    let [(far_id, least)] = sized else {
+        return false;
+    };
+    if !least.is_finite() || f.loops().len() != 1 {
+        return false;
+    }
+    let mut edges: Vec<scx_brep::Edge<'_>> = Vec::new();
+    for u in f.uses() {
+        let e = u.edge();
+        if !edges.iter().any(|x| x.id() == e.id()) {
+            edges.push(e);
+        }
+    }
+    let Some(far) = edges.iter().copied().find(|e| e.id() == *far_id) else {
+        return false;
+    };
+    if edges.len() != 4 || !edges.iter().any(|e| e.id() == blended.id()) {
+        return false;
+    }
+    let parallel = exact_line(far).is_some_and(|u| u.cross(d).length() <= scx_num::math::EFF_ZERO);
+    let ends = |e: scx_brep::Edge<'_>| [e.start().id(), e.end().id()];
+    let (near, away) = (ends(blended), ends(far));
+    parallel
+        && edges
+            .iter()
+            .filter(|e| e.id() != blended.id() && e.id() != far.id())
+            .all(|e| {
+                let [a, b] = ends(*e);
+                (near.contains(&a) && away.contains(&b)) || (near.contains(&b) && away.contains(&a))
+            })
+}
+
 /// Whether a blend at its bound on its faces ([`Sized::Fit`]) still has every face it rolls on
 /// (row `PF6138`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1196,8 +1250,9 @@ pub(crate) enum Bound {
     /// margin, [`crate::plan::FIT_MARGIN`]).
     Open,
     /// At the bound every rail that reaches its face's boundary runs along the whole of it: the
-    /// face is used up exactly (its far edges are where the rail lies) and the blend at the
-    /// bound is the one just under it with that face gone, so the bound is named itself.
+    /// face, a strip whose one far edge is the rail's line ([`strip_used_up`]), is used up
+    /// exactly and the blend at the bound is the one just under it with that face gone, so
+    /// the bound is named itself.
     UsedUp,
 }
 

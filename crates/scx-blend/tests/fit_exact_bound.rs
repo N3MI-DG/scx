@@ -17,7 +17,10 @@ use core::f64::consts::PI;
 
 use scx_blend::fit_search::{FIT_CANDIDATES, FitRefusal, candidate_under, largest_that_fits};
 use scx_blend::{BlendAsk, BlendOptions, InsertError, NamedFit, Size, blend_with};
-use scx_brep::{Brep, EdgeId};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
 use scx_surface::blend::Section;
 
 use crate::sc::{
@@ -110,20 +113,17 @@ fn the_lip_s_drag_limit_is_its_top_face_used_up() {
     );
 }
 
-/// The same lip with the notch's wall bent in to a ridge at x = 50 (10 from the front there,
-/// 15 at the ends), its two outer edges rounded as the design's: the round of the lip's top
-/// edge reaches the wall's ridge vertex at 10, a
-/// point, leaving the top face pinched there. The bound is open: every size past it is still
-/// refused naming the fit margin under it, 9.99, which builds.
-#[test]
-fn a_lip_whose_top_face_narrows_to_a_point_names_the_open_bound_less_the_margin() {
+/// The lip with the notch's wall bent in to a ridge at x = 50, 10 from the front there and
+/// `ends` at the ends of the notch (x = -1 and 101), its two outer edges rounded as the
+/// design's.
+fn ridge_lip(ends: f64) -> (Brep, Vec<EdgeId>) {
     let notch = extrude_xy(
         polygon(&[
             [-1.0, -1.0],
             [101.0, -1.0],
-            [101.0, 15.1],
+            [101.0, ends],
             [50.0, 10.0],
-            [-1.0, 15.1],
+            [-1.0, ends],
         ]),
         vec![],
         20.0,
@@ -131,12 +131,70 @@ fn a_lip_whose_top_face_narrows_to_a_point_names_the_open_bound_less_the_margin(
     );
     let b = cut(&block([0.0; 3], [100.0, 40.0, 40.0]), &notch);
     let top = edges_at(&b, &[[25.0, 0.0, 0.0], [25.0, 0.0, 20.0]]);
+    (b, top)
+}
+
+/// `edges` of `b` rounded at `r` under `proofs`, the refusal's size confirmed built
+/// ([`NamedFit::Built`], the default) or named unbuilt ([`NamedFit::Estimated`]).
+fn round_in(
+    b: &Brep,
+    edges: &[EdgeId],
+    r: f64,
+    proofs: Proofs,
+    named_fit: NamedFit,
+) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        named_fit,
+        ..BlendOptions::default()
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &[ask], &opts, &mut cx).map(|m| m.done.body)
+}
+
+/// The ridge 15 from the front at the ends: the round of the lip's top edge reaches the
+/// wall's ridge vertex at 10, a point, leaving the top face pinched there. The bound is open:
+/// every size past it is still refused naming the fit margin under it, 9.99, which builds.
+#[test]
+fn a_lip_whose_top_face_narrows_to_a_point_names_the_open_bound_less_the_margin() {
+    let (b, top) = ridge_lip(15.1);
     for r in [10.5, 12.0] {
         let named = fits(&refused(round(&b, &top, r)));
         assert!((named - 9.99).abs() < 1e-9, "r {r}: names {named}");
     }
     let built = round(&b, &top, 9.99).unwrap_or_else(|e| panic!("at 9.99: {e:?}"));
     sound("under the ridge", &built);
+}
+
+/// t2's 1221zzMO reproducer: the ridge only 9e-6 (and 5e-6) off straight, at 10.000009 at
+/// the ends, so its two edges lie within the zone of the rail at 10 along their whole length
+/// though they meet at a vertex. A round at 10 there left an edge along the two-edge chain
+/// (`EdgeAlongChain`, 8.8e-6 apart): the far boundary is two edges, not one line the rail
+/// lies on, so the bound is open and the refusal names 9.99, clean under the full check,
+/// under Prove and Sample, with the size named confirmed built or not.
+#[test]
+fn a_lip_under_a_shallow_ridge_names_the_open_bound_less_the_margin() {
+    for ends in [10.000_009, 10.000_005] {
+        let (b, top) = ridge_lip(ends);
+        sound("the shallow ridge", &b);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for named_fit in [NamedFit::Built, NamedFit::Estimated] {
+                let case = format!("{ends} {proofs:?} {named_fit:?}");
+                let named = fits(&refused(round_in(&b, &top, 10.5, proofs, named_fit)));
+                assert!((named - 9.99).abs() < 1e-9, "{case}: names {named}");
+                let built = round_in(&b, &top, named, proofs, named_fit)
+                    .unwrap_or_else(|e| panic!("{case} at {named}: {e:?}"));
+                sound(&case, &built);
+            }
+        }
+    }
 }
 
 /// The lip on a lower step: past the lip's top face (10 wide, z 20) the part drops to z 15 at

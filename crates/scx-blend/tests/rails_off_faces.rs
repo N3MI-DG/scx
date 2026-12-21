@@ -530,7 +530,7 @@ fn a_concave_round_past_both_rims_is_refused() {
         Err(InsertError::TooLarge { fits, .. }) => {
             assert!((fits - 3.0).abs() < 1e-9, "{fits}");
             let at = round(&body, swept(&body, 7.0, 5.0), fits).unwrap();
-            assert!(solid(&at.done.body), "at the fit: not a solid");
+            crate::sc::sound("at the fit", &at.done.body);
         }
         other => panic!("{:?}", other.map(|b| vol(&b.done.body))),
     }
