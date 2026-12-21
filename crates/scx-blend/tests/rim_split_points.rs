@@ -344,15 +344,21 @@ fn a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends() {
 /// pieces and the vertex go, and the seam re-ends on the chamfer's foot. The volume is the
 /// case's closed form (the chamfer's cone less the ball, each depth's disc cut by the side,
 /// integrated over the depth), 10388.1324315 (the pin's chord setback gives 10386.4278707:
-/// docs/12 `chamfer-section-chord-setback`); the body turned the first way is checked.
+/// docs/12 `chamfer-section-chord-setback`). Every body is checked in full.
+///
+/// The chamfer is held (row PF1992), so it is built as its net (row `PF5146`), its crests
+/// capped on the net's own sections (ruled 1221zzOP (a)), and the two ends meet on one
+/// section turned once about the axis. A net within `δ` of the cone moves the volume by at
+/// most its area times `δ`: the area is below the whole frustum's, `π (8.8 + ρ) s` for the
+/// foot's radius `ρ = 5 cos 0.76` and slant `s` from the rim's offset `(8.8, 0)` to the
+/// foot `(ρ, -5 sin 0.76)`, and `δ` below the largest recorded accuracy of the body's
+/// edges (the net's rails carry its bound). The volume is within that of the closed form.
 #[test]
 fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
     let want = 10_388.132_431_5;
-    for (turn, checked) in [
-        (0.0, false),
-        (0.1_f64.to_radians(), true),
-        (-0.1_f64.to_radians(), false),
-    ] {
+    let (rho, depth) = (5.0 * fmath::cos(0.76), 5.0 * fmath::sin(0.76));
+    let area = PI * (8.8 + rho) * fmath::hypot(8.8 - rho, depth);
+    for turn in [0.0, 0.1_f64.to_radians(), -0.1_f64.to_radians()] {
         // the plate [-26, 4] x [-15, 15] x [-12, 0], turned about the ball's axis
         let (s, c) = fmath::sin_cos(turn);
         let corner = [-26.0 * c + 15.0 * s, -26.0 * s - 15.0 * c, -12.0];
@@ -379,11 +385,33 @@ fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
             .collect();
         assert!(!rim.is_empty());
         for proofs in [Proofs::Sample, Proofs::Prove] {
-            let got = blended(&part, rim.clone(), Blend::Chamfer(3.8), proofs, checked)
-                .unwrap_or_else(|e| panic!("turn {turn} {proofs:?}: {e}"));
+            let ask = BlendAsk {
+                edges: rim.clone(),
+                size: Size::Chamfer(Chamfer::Equal(mm(3.8))),
+                section: Section::Chord,
+            };
+            let out = under(proofs, |cx| {
+                blend_with(&part, &[ask], &BlendOptions::default(), cx)
+            })
+            .unwrap_or_else(|e| panic!("turn {turn} {proofs:?}: {e:?}"))
+            .done
+            .body;
+            let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
             assert!(
-                (got - want).abs() < 1e-6,
-                "turn {turn} {proofs:?}: {got} against {want}"
+                report.list.is_empty(),
+                "turn {turn} {proofs:?}: {:?}",
+                report.list.first()
+            );
+            let delta = out
+                .edges()
+                .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()))
+                .fold(0.0_f64, f64::max);
+            let near = area * delta;
+            assert!(near < 1e-2, "turn {turn} {proofs:?}: accuracy {delta}");
+            let got = vol(&out);
+            assert!(
+                (got - want).abs() <= near,
+                "turn {turn} {proofs:?}: {got} against {want} within {near}"
             );
         }
     }

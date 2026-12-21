@@ -869,6 +869,7 @@ fn group(
     for (it, (r, swapped), flip) in members {
         let Ready {
             ends,
+            caps,
             crossed,
             mixed,
             turned,
@@ -886,7 +887,8 @@ fn group(
             fills,
             ..on
         };
-        let mut face = mine.on_shared(&net, wide, along, overs, ends, Some(group), budget)?;
+        let mut face =
+            mine.on_shared(&net, wide, along, overs, (ends, caps), Some(group), budget)?;
         face.edge = it.run.edge();
         face.turned = turned;
         face.against = swapped;
