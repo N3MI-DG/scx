@@ -23,9 +23,9 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_curve::{Curve, Line};
 use scx_make::loft::{
-    End, Guides, LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, Loft, LoftEnd, LoftError, LoftFaces,
-    LoftRefusal, LoftSheet, RailNode, Section, Spiral, Wire, WireAt, loft, loft_guided, loft_rails,
-    loft_sheet, loft_spirals, loft_to_point,
+    End, Guides, LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, Loft, LoftEnd, LoftError,
+    LoftFaces, LoftRefusal, LoftSheet, RailNode, Section, Spiral, Wire, WireAt, loft, loft_guided,
+    loft_rails, loft_sheet, loft_spirals, loft_to_point,
 };
 use scx_make::{Made, MakeError, PatchSide, RailFit};
 use scx_mass::{RelAccuracy, area, volume};
@@ -685,8 +685,7 @@ fn a_leave_turning_a_near_cusp_corner_along_its_side_is_refused() {
     let open = [concave_square(0.0, 4.1), circle(20.0, 5.0)];
     let b = leaving(&open, ends).unwrap().body;
     let doc = Document::default();
-    let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
-        .unwrap();
+    let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
     assert!(
         found.list.is_empty() && found.undecided.is_empty(),
         "{:?} {:?}",
