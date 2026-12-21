@@ -310,6 +310,9 @@ fn spheres(b: &Brep) -> usize {
         .count()
 }
 
+/// The volume of the unblended R 9.2 part ([`chamfers_of`]).
+const WHOLE: f64 = 2_906.582_345_293;
+
 /// Every break curve of the R 9.2 dimple chamfered `r` (row PF6244, Brett's case-lab report):
 /// wider than the 0.65 mm bridge of sphere left between the notch's window and the dimple's rim
 /// past the short side-wall arcs, the side chamfers are off the sphere and the ceiling's and
@@ -322,13 +325,18 @@ fn spheres(b: &Brep) -> usize {
 /// along the wall, the sphere foot `r` round the sphere's meridian (`r / R` rad); the removed
 /// volume is the union of the four turned wedges, each kept on the notch's side of its two
 /// neighbours' walls, cut by the slope. Grid midpoint quadrature of that indicator (independent
-/// of both kernels) at h 0.0125 and 0.00625 mm: `removed`, with `spread` the two grids' gap and
-/// more. The pin's body takes the chord (each foot the straight `r`, `2 asin(r / 2R)` rad): the
-/// same quadrature with chord feet removes `chord_more` more, the pin's distance from scx.
-fn chamfers_of(r: f64, removed: f64, spread: f64, pin: f64, chord_more: f64) {
+/// of both kernels; the cells the slope `z = y` halves counted half) at h 0.0125 mm: `removed`.
+/// Halving h from 0.025 moved it by 0.0023 (r 1.5) and 0.0019 (r 2): the allowance is 0.003. It
+/// is taken from the unblended part's own volume, 4000 less the ball's cap below the slope and
+/// the notch's 1000, with the part they share, by a one-dimensional integral: [`WHOLE`]. The
+/// pin's body takes the chord (each foot the straight `r`, `2 asin(r / 2R)` rad): the same
+/// quadrature with chord feet removes `chord_more` more (the halving moved it by 0.0017 and
+/// 0.0014: 0.002 allowed), the pin's distance from scx.
+fn chamfers_of(r: f64, removed: f64, pin: f64, chord_more: f64) {
     let b = body(9.2);
     let whole = clean_volume(&b);
-    let truth = whole - removed;
+    assert!((whole - WHOLE).abs() <= 1e-9 * WHOLE, "{whole}");
+    let truth = WHOLE - removed;
     let edges = break_edges(&b);
     assert_eq!(edges.len(), 4);
     let mut first: Option<f64> = None;
@@ -344,11 +352,11 @@ fn chamfers_of(r: f64, removed: f64, spread: f64, pin: f64, chord_more: f64) {
         assert_eq!(spheres(got), 2, "r {r} {proofs:?}, picks {order:?}");
         let v = clean_volume(got);
         assert!(
-            (v - truth).abs() <= spread,
+            (v - truth).abs() <= 3e-3,
             "r {r} {proofs:?}, picks {order:?}: {v} against the truth {truth}"
         );
         assert!(
-            ((v - pin) - chord_more).abs() <= 1e-3,
+            ((v - pin) - chord_more).abs() <= 2e-3,
             "r {r} {proofs:?}, picks {order:?}: {v} against the pin's {pin} by the chord's law"
         );
         let same = *first.get_or_insert(v);
@@ -361,14 +369,14 @@ fn chamfers_of(r: f64, removed: f64, spread: f64, pin: f64, chord_more: f64) {
 
 #[test]
 fn chamfers_of_1_5_are_trimmed_at_the_slope() {
-    chamfers_of(1.5, 26.908_883, 0.02, 2_879.636_550_085_809, 0.029_543);
+    chamfers_of(1.5, 26.915_332, 2_879.636_550_085_809, 0.029_566);
 }
 
 /// At r 2 each side arc (1.25 long) is shorter than its chamfer is wide: the mitres at its two
 /// ends cross within the section all along it, and its region is the wedge between them.
 #[test]
 fn chamfers_of_2_are_trimmed_at_the_slope() {
-    chamfers_of(2.0, 49.066_355, 0.03, 2_857.404_669_165_269, 0.093_922);
+    chamfers_of(2.0, 49.083_008, 2_857.404_669_165_269, 0.093_980);
 }
 
 /// Below the bridge (r 1) and on the larger dimple (R 10, r 2) the side chamfers' rails stay on
