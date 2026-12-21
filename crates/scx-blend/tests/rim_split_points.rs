@@ -407,7 +407,10 @@ fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
                 let got = vol(&out);
                 assert!(
                     (got - want).abs() < 1e-6,
-                    "turn {turn} {proofs:?}: {got} against {want}"
+                    "turn {turn} {proofs:?}: {got} against {want}, owing {:?}",
+                    out.edges()
+                        .filter_map(|e| e.accuracy().and_then(|r| r.basis.owed()))
+                        .collect::<std::collections::BTreeSet<_>>()
                 );
             }
         }
