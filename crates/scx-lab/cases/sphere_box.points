@@ -737,3 +737,413 @@ point seam_band_past_nurbs
   twin scx PF6154 verdict right=analytic
   twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
+
+point seam_turned_short
+  note Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 144.26 to 148.29 at the default sizes, the seam near the box's corner (-w/2, -d/2); this point 1 degree short of it; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF5954
+  mode sample
+  param angle 145.3099324740202
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1320.6980567913345,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297908}
+  expect match
+
+point seam_turned_short_nurbs
+  note NURBS twin of seam_turned_short: Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 144.26 to 148.29 at the default sizes, the seam near the box's corner (-w/2, -d/2); this point 1 degree short of it; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF6209
+  mode sample
+  param angle 145.3099324740202
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF6209 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
+  equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
+
+point seam_turned_past
+  note Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 144.26 to 148.29 at the default sizes; this point 1 degree past the corner (-w/2, -d/2); it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF5954
+  mode sample
+  param angle 147.3099324740202
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1320.6980500368172,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297907}
+  expect match
+
+point seam_turned_past_nurbs
+  note NURBS twin of seam_turned_past: Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 144.26 to 148.29 at the default sizes; this point 1 degree past the corner (-w/2, -d/2); it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF6209
+  mode sample
+  param angle 147.3099324740202
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF6209 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
+  equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
+
+point seam_turned2_short
+  note Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 211.86 to 215.89 at the default sizes, the seam near the box's corner (w/2, -d/2); this point 1 degree short of it; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF5954
+  mode sample
+  param angle 212.6900675259798
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1320.698050625419,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
+  expect match
+
+point seam_turned2_short_nurbs
+  note NURBS twin of seam_turned2_short: Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 211.86 to 215.89 at the default sizes, the seam near the box's corner (w/2, -d/2); this point 1 degree short of it; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF6209
+  mode sample
+  param angle 212.6900675259798
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
+  expect match
+  twin scx PF6209 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
+  equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
+
+point seam_turned2_past
+  note Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 211.86 to 215.89 at the default sizes; this point 1 degree past the corner (w/2, -d/2); it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF5954
+  mode sample
+  param angle 214.6900675259798
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1320.698050625418,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
+  expect match
+
+point seam_turned2_past_nurbs
+  note NURBS twin of seam_turned2_past: Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 211.86 to 215.89 at the default sizes; this point 1 degree past the corner (w/2, -d/2); it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF6209
+  mode sample
+  param angle 214.6900675259798
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
+  expect match
+  twin scx PF6209 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
+  equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
+
+point seam_turned_w3
+  note Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 124.70 to 129.02 with w 3; this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF5954
+  mode sample
+  param angle 126.9
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 3.0
+  pin {"area":1298.2769146613725,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4227.965485498886}
+  expect match
+
+point seam_turned_w3_nurbs
+  note NURBS twin of seam_turned_w3: Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 124.70 to 129.02 with w 3; this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF6209
+  mode sample
+  param angle 126.9
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 3.0
+  pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
+  expect match
+  twin scx PF6209 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
+  equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
+
+point seam_turned_w12
+  note Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 160.08 to 162.67 with w 12 (and three more bands); this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF5954
+  mode sample
+  param angle 161.4
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 12.0
+  pin {"area":1379.7317096226632,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4370.149879210269}
+  expect match
+
+point seam_turned_w12_nurbs
+  note NURBS twin of seam_turned_w12: Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 160.08 to 162.67 with w 12 (and three more bands); this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF6209
+  mode sample
+  param angle 161.4
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 12.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF6209 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
+  equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
+
+point seam_turned_d2
+  note Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 197.19 to 199.78 with d 2 (and two more bands); this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF5954
+  mode sample
+  param angle 198.5
+  param blend round
+  param d 2.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1304.8421543172508,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4229.11998645672}
+  expect match
+
+point seam_turned_d2_nurbs
+  note NURBS twin of seam_turned_d2: Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 197.19 to 199.78 with d 2 (and two more bands); this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF6209
+  mode sample
+  param angle 198.5
+  param blend round
+  param d 2.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF6209 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
+  equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
+
+point seam_turned_d8
+  note Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 231.14 to 234.88 with d 8; this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF5954
+  mode sample
+  param angle 233.0
+  param blend round
+  param d 8.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1358.1173123896763,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4355.801083154658}
+  expect match
+
+point seam_turned_d8_nurbs
+  note NURBS twin of seam_turned_d8: Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 231.14 to 234.88 with d 8; this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF6209
+  mode sample
+  param angle 233.0
+  param blend round
+  param d 8.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF6209 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
+  equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
+
+point seam_turned_fillet05
+  note Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 325.20 to 327.21 with fillet 0.5 (and 145.13 to 147.43); this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF5954
+  mode sample
+  param angle 326.2
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 0.5
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1322.444906787304,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4266.659125783121}
+  expect match
+
+point seam_turned_fillet05_nurbs
+  note NURBS twin of seam_turned_fillet05: Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 325.20 to 327.21 with fillet 0.5 (and 145.13 to 147.43); this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF6209
+  mode sample
+  param angle 326.2
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 0.5
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF6209 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
+  equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
+
+point seam_turned_fillet2
+  note Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 142.54 to 149.73 with fillet 2 (and three more bands); this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF5954
+  mode sample
+  param angle 146.1
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 2.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1318.306158027405,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4274.480472276863}
+  expect match
+
+point seam_turned_fillet2_nurbs
+  note NURBS twin of seam_turned_fillet2: Case-lab sweep 2 of angle (PF5954): scx refused the round (blend_via_setback, Sample) across angle 142.54 to 149.73 with fillet 2 (and three more bands); this point mid-band; it builds since PF6154 (the seam turned to the corner first): the seam-free solid's 10 faces.
+  row PF6209
+  mode sample
+  param angle 146.1
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 2.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF6209 verdict right=analytic
+  twin pin PF6153 verdict right=analytic
+  equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
