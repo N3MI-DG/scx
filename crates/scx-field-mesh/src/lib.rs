@@ -169,11 +169,12 @@ fn extract(
         rings: BTreeMap::new(),
     };
     builder.visit(bounds, [0; 3], depth)?;
-    for ring in builder.rings.into_values() {
+    for ((_, axis), ring) in builder.rings {
         builder.work.step()?;
         let [Some(a), Some(b), Some(c), Some(d)] = ring.ids else {
             return Err(MeshError::IncompleteEdge);
         };
+        let [a, b, c, d] = order_ring(&builder.result.vertices, [a, b, c, d], axis)?;
         builder.result.triangles.extend(if ring.positive {
             [[a, b, c], [a, c, d]]
         } else {
@@ -182,6 +183,31 @@ fn extract(
     }
     builder.work.poll()?;
     Ok((builder.result, builder.reverse))
+}
+
+// The four cells wind counterclockwise around the primal edge. Their
+// fitted vertices can form a concave quad in the perpendicular plane.
+// Switch diagonals only when the alternate split alone has two strictly
+// positive projected areas. This local test cannot rule out contact with
+// another ring, so the independent embedding audit still matters.
+fn order_ring(vertices: &[Vec3], ids: [u32; 4], axis: usize) -> Result<[u32; 4], MeshError> {
+    use scx_num::{predicates::orient2d, vector2d::Point2};
+    let [Some(p), Some(q), Some(r), Some(s)] = ids.map(|id| {
+        vertices.get(id as usize).map(|&[x, y, z]| match axis {
+            0 => Point2::new(y, z),
+            1 => Point2::new(z, x),
+            _ => Point2::new(x, y),
+        })
+    }) else {
+        return Err(MeshError::InvalidInput);
+    };
+    let positive = |a, b, c| orient2d(a, b, c).is_gt();
+    if !(positive(p, q, r) && positive(p, r, s)) && positive(p, q, s) && positive(q, r, s) {
+        let [a, b, c, d] = ids;
+        Ok([b, c, d, a])
+    } else {
+        Ok(ids)
+    }
 }
 
 impl Builder<'_, '_> {
