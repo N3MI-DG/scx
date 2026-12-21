@@ -142563,13 +142563,21 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   by `crease::walled_fill` (no overflow in the plan, every chain concave, some rail past a wall; its refusal is the
   answer). The corner of two tori of different axes is the existing `crossed` turn (PF5936: `(W1 n F2+) u (W2 n
   F1+) u (W1 n W2)`), its common part now kept behind both rounds' walls (`behind_walls`). `end_cut` no longer
-  counts a face's seam ending at the vertex as a corner edge (the sphere's seam through a box corner).
-- Truth: the mitred tori (`mitred_truth`) with every fill capped by the top's plane, quadrature split at the kinks
+  counts a face's seam ending at the vertex (both its sides one face) as a corner edge (the sphere's seam through
+  a box corner); a sheet's free edge, one side only, still counts.
+- Truth: the mitred tori (`capped_truth`) with every fill capped by the top's plane, quadrature split at the kinks
   to 1e-10. scx matches within 1e-9 in Prove and Sample, Full clean: 2 x 8 at 0.7, 0.8, 1, 1.2, 1.5 (the pin builds
   0.7 to 1 at the same volumes, refuses 1.2 and 1.5 `TooLarge`), 2 x 2 at 0.7, 1, 1.5 (the pin refuses; docs/12
   `sphere-box-capped-foot-round-refused`). 2 x 8 at 0.6 keeps the insert's 10/27/18 body; rise 4 at 1 and 1.5
   unchanged (10/27/18).
+- The same route takes a concave chamfer whose rail rises past the rim (row `PF4255`; `PF4241` had it refused
+  `TooLarge` 0.19): the slot of `rail_touches_rim.rs`, chamfered deeper than its wall's 0.2, is capped by the block's
+  top, 14/36/24 as the pin builds at 0.201 and from 0.205 (it refuses some sizes between).
+- The NURBS twin (row `PF6388`) still refuses `blend_via_setback`: the crease trim reads planes, cylinders, cones,
+  spheres and tori, and the twin runs with geometry promotion off, so it needs the general setback route capped.
 - Tests: scx-blend `sphere_box_seam_corner.rs` `a_foot_round_over_a_low_box_s_top_is_capped_by_the_top`,
+  `a_foot_round_over_a_low_square_box_s_corners_is_capped_by_the_top` (truth `capped_truth`, derived in the test),
+  `rail_touches_rim.rs` `a_chamfer_whose_rail_crosses_the_rim_is_capped_by_the_top`,
   `a_foot_round_under_a_low_box_s_top_keeps_the_insert_s_body`; case-lab `sphere_box` point `seam_in_turn_round`
   now a truth point.
 - sampled: none new (the crossed corner's Booleans as before). retries: none (the route is chosen before anything

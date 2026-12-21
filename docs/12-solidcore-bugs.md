@@ -5195,10 +5195,10 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 **solidcore refuses (`TooLarge`) the foot round of a box standing just above a sphere where the round is wide enough that its fill, capped by the box's top continued, rises to the top over most of the box's side; the same round a little narrower it builds, capped the same way.**
 - Input: row `PF5763` (case-lab `sphere_box`, point `seam_in_turn_round`): a sphere of radius 10 about the origin united with a `w` by `d` box square to x from 1 below the junction's lowest point to 0.5 above the sphere's top, its junction rounded `r`. E.g. 2 x 2 with 0.7, 1 or 1.5; 2 x 8 with 1.2 or 1.5.
-- Truth: the rounds as tori mitred at the box's upright edges (`sphere_box_seam_corner.rs` `mitred_truth`) with every fill capped by the top's plane continued, by quadrature split at every kink to 1e-10: 2 x 2: 4191.6046702365 (0.7), 4192.2828559735 (1), 4193.7294817081 (1.5); 2 x 8: 4205.3252202179 (1.2), 4207.1803085637 (1.5). The same construction gives the pin's own volumes where it builds (2 x 8 at 0.7, 0.8, 1: 4202.8560186930, 4203.2704930850, 4204.2268319327, row `PF6346`).
+- Truth: the rounds as tori mitred at the box's upright edges (`sphere_box_seam_corner.rs` `capped_truth`) with every fill capped by the top's plane continued, by quadrature split at every kink to 1e-10: 2 x 2: 4191.6046702365 (0.7), 4192.2828559735 (1), 4193.7294817081 (1.5); 2 x 8: 4205.3252202179 (1.2), 4207.1803085637 (1.5). The same construction gives the pin's own volumes where it builds (2 x 8 at 0.7, 0.8, 1: 4202.8560186930, 4203.2704930850, 4204.2268319327, row `PF6346`).
 - solidcore: `TooLarge` at each of these points: 2 x 2 at 1.5 is the case lab's recorded pin answer; the other four are from the row's earlier pin probe (pin 784a872481) and were not run again.
 - scx: builds each at the truth (within 1e-9), Full clean, in Prove and Sample: the crease trim's walled fill (row `PF6346`).
-- Row: none (scx right). Evidence: scx-blend `tests/sphere_box_seam_corner.rs` `a_foot_round_over_a_low_box_s_top_is_capped_by_the_top`.
+- Row: none (scx right). Evidence: scx-blend `tests/sphere_box_seam_corner.rs` `a_foot_round_over_a_low_square_box_s_corners_is_capped_by_the_top`.
 - Seen: pin 784a872481.
 
 ### `coil-groove-rim-chamfer-tapered-setback`

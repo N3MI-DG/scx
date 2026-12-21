@@ -763,6 +763,20 @@ pub(crate) fn walled_fill(
             .chains()
             .iter()
             .any(|planned| planned.bend() != Bend::Concave)
+        || !plan.chains().iter().any(|p| {
+            // the walls are read past circles only: a plan of lines reads no section
+            p.chain().links().iter().any(|l| {
+                body.edge(l.edge()).is_some_and(|e| {
+                    matches!(
+                        e.shape(),
+                        EdgeShape::Curve {
+                            curve: Curve::Circle(_),
+                            ..
+                        }
+                    )
+                })
+            })
+        })
         || !crease_shaped(body, plan, tol)
     {
         return Ok(None);
