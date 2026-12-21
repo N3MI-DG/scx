@@ -2712,6 +2712,10 @@ fn ready(
             // misses its side edge on the end face, that edge nearest the rail at the vertex,
             // capped there as at a smooth vertex (row PF4311)
             Some(CornerKind::End(EndKind::RunsOut)) => {
+                // a ledge-class end (row PF6133) whose cap is not proved is refused by its end
+                // face, never cut by it instead
+                crate::free_cap::on_tangent_plane(body, plan, v, e)
+                    .map_err(|face| GeomError::EndPlane { edge: e, face })?;
                 if crate::corner::runout_cap(body, plan, v, e).is_some() {
                     true
                 } else if let Some(cap) = crate::corner::missed_side_cap(body, plan, v, e) {

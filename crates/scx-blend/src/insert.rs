@@ -12328,9 +12328,16 @@ fn open_run_outs(
             continue;
         };
         let end = usize::from(edge.start().id() != v);
-        let plane = match body.face(f).map(scx_brep::Face::surface) {
-            Some(Surface::Plane(p)) => Some(p.frame()),
-            _ => None,
+        // the end's plane: the end face's, or the ledge a round ends on in place of a curved
+        // end face (row PF6133, [`crate::free_cap::ledge_plane`]). The ledge is the end's own
+        // target: the cap puts the rail's end on it, and only its plane bound proves the end
+        // the rail's one crossing; the end face's edge, which the rail does not end on, never
+        // discharges it (t2 1221zzNX)
+        let ledge = crate::free_cap::ledge_plane(body, plan, v, *e);
+        let plane = match (ledge, body.face(f).map(scx_brep::Face::surface)) {
+            (Some(l), _) => Some(l),
+            (None, Some(Surface::Plane(p))) => Some((p.frame().origin(), p.frame().z().as_vec())),
+            (None, _) => None,
         };
         for (k, ends) in run.ends().iter().enumerate() {
             let Some(TraceEnd::RunsOut { t: reached }) = ends.get(end) else {
@@ -12354,10 +12361,24 @@ fn open_run_outs(
             for (i, (_, r)) in pieces.iter().enumerate() {
                 let over = r.over();
                 let here = (i == 0).then_some(if end == 0 { over.min() } else { over.max() });
-                let most =
-                    plane.and_then(|p| r.curve().plane_crossings(over, p.origin(), p.z().as_vec()));
-                if most.is_some_and(|n| n <= usize::from(here.is_some())) {
-                    continue;
+                let most = plane.and_then(|(o, n)| r.curve().plane_crossings(over, o, n));
+                match by_plane(ledge.is_some(), most, here.is_some()) {
+                    Some(true) => continue,
+                    Some(false) => {
+                        // open against the ledge's plane: the end's distance off it
+                        let gap = match (ledge, here) {
+                            (Some((o, n)), Some(t)) => (r.curve().point(t) - o).dot(n).abs(),
+                            _ => 0.0,
+                        };
+                        out.push(OpenRail {
+                            rail: end_rail,
+                            end,
+                            gap,
+                            owed: Owed::RailEnd,
+                        });
+                        break;
+                    }
+                    None => {}
                 }
                 let vertex = body.vertex(v);
                 let side = vertex.as_ref().and_then(|v| {
@@ -12412,6 +12433,22 @@ fn open_run_outs(
         }
     }
     Ok(out)
+}
+
+/// What the end's plane alone says of one piece of a run-out rail ([`open_run_outs`]):
+/// `Some(true)` settled, where its crossings of the plane are bounded by one on the piece
+/// holding the end (`end_piece`) and none on any other; `Some(false)` open where the plane is
+/// the ledge's (`ledge`) and the bound does not settle it, the end face's side edge being no
+/// target of that end; `None` where the side edge's proof is still asked (an end face's own
+/// plane, or none).
+fn by_plane(ledge: bool, most: Option<usize>, end_piece: bool) -> Option<bool> {
+    if most.is_some_and(|n| n <= usize::from(end_piece)) {
+        Some(true)
+    } else if ledge {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// The stretch of line or circle `curve`, a rail's side edge, from `interval` on past its end
@@ -25261,6 +25298,31 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// Row PF6133, t2 1221zzNX: a run-out end on the ledge whose end piece is settled by the
+    /// ledge's plane, and another piece whose crossings of that plane are not bounded (say it
+    /// meets `y = 8` at `x = 39.5` and misses the boss's circle by 0.0104 mm): the end stays
+    /// open, owed against the plane, never discharged by the circle's proof. An end face's own
+    /// plane still hands an unsettled piece to the side edge's proof.
+    #[test]
+    fn a_ledge_end_is_settled_by_its_plane_alone() {
+        use super::by_plane;
+        // the end piece crossing once, another not at all: settled
+        assert_eq!(by_plane(true, Some(1), true), Some(true));
+        assert_eq!(by_plane(true, Some(0), false), Some(true));
+        // the end piece settled, another unbounded or crossing: open
+        let pieces = [(Some(1), true), (None, false)];
+        let first_open = pieces
+            .iter()
+            .map(|&(most, end)| by_plane(true, most, end))
+            .find(|s| *s != Some(true));
+        assert_eq!(first_open, Some(Some(false)));
+        assert_eq!(by_plane(true, Some(1), false), Some(false));
+        assert_eq!(by_plane(true, Some(2), true), Some(false));
+        // on an end face's own plane, the side edge is still asked
+        assert_eq!(by_plane(false, None, false), None);
+        assert_eq!(by_plane(false, Some(1), true), Some(true));
+    }
 
     // ---- the user's corner picks carried into later passes (row PF5961, t2 1220zzJP, KE) ----
 

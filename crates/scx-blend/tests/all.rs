@@ -198,6 +198,7 @@ mod moved_plate_round;
 mod near_straight;
 mod neck_under_round;
 mod neighbour;
+mod nose_ledge;
 mod notch_across_seam;
 mod notch_ball_zone;
 mod notch_boss_seam;
