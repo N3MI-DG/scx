@@ -4851,8 +4851,10 @@ pub(crate) fn blend_seams(
     // `seam_pieces::tip_turns`, `across_seams`; row PF2274)
     // perf: PF2274: the test reads each asked edge's faces once (+<0.01% on a blend it
     // does not apply to); where it applies, two seam turns and joins before the blend
-    if let Some(off) = crate::seam_pieces::off_mitre_tips(body, asks, cx) {
-        let Blended { done, made, fills } = blend_run_on(&off.body, &off.asks, opts, cx)?;
+    // the caller's turn rules and setbacks at the joined edges' ends carried onto the
+    // turned body (t2 1221zzNY)
+    if let Some((off, opts)) = crate::seam_pieces::off_mitre_tips(body, asks, opts, cx) {
+        let Blended { done, made, fills } = blend_run_on(&off.body, &off.asks, &opts, cx)?;
         let changes = off.changes.then(done.changes, &done.body, |o| o);
         let report = reported(&done.body, done.report.work);
         return Ok(Blended::new(
@@ -5270,6 +5272,8 @@ pub(crate) fn ends_past_side_before_trace(
 }
 
 mod rim;
+#[cfg(test)]
+mod seam_stays;
 mod valley;
 
 mod sampled {
