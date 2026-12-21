@@ -60,6 +60,15 @@
 //! common end column to fail in the far rows of an eligible pair, and leaves
 //! the inequalities to the exact heights.
 //!
+//! **A dip at the shared corner.** If the far rows off the end column
+//! clear the plane by m and no height falls below -d, the numerator
+//! is at least `m F_2(u) F_1(v) - d`. Reserve 3/8 of the allowance for
+//! reaching either rim and the rest for fitting its trim. Beyond both
+//! reaches the product must exceed d. In the first u span use the v
+//! speed on that strip. Farther out use the global v speed and the
+//! lower bound on `F_2` at the end of the first span. Failure to prove
+//! either inequality leaves the contact for the general test.
+//!
 //! **Beyond a rim's plane** (row `PF3699`, SolidCraft's #737 and #756 fin joins: two lofted
 //! bands stacked on one oblique section, joined along it by a union). Two faces neither of
 //! which is a plane can stand the same way: a NURBS face whose rim row lies in a plane (a
@@ -206,7 +215,9 @@ pub(super) fn meets_near_sides_only(
 // Choose K,L so every far height covers A^2/K and B_i^2/L.
 // For the entire path back to the rim, the A contribution is at most
 // sqrt((p^2 c/b) K D) by Cauchy-Schwarz, the B contribution at most
-// sqrt(L D) since B_i is nondecreasing in i. A trim can interrupt the path,
+// sqrt(L D). Along the iso-line towards the rim both upper bounds
+// persist: F_1 decreases and the spline of the nondecreasing B_i
+// cannot increase in that direction. A trim can interrupt the path,
 // so allow twice their sum to reach its first boundary.
 fn tangent_reach(n: &NurbsSurface<3>, heights: &[Ivl], side: Side, allowed: f64) -> Option<f64> {
     let Side { way, axis, high } = side;
