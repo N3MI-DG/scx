@@ -166,6 +166,76 @@ pub(crate) fn piece(
     }
 }
 
+/// Row `PF6113`: the seam between the face rolled off, `off`, and the face rolled onto,
+/// `onto`, that a held chamfer's foot crosses at `foot` (row `PF5145`, D59: the foot's length
+/// runs over `off` to this seam and on over `onto`). Their one shared edge; where the faces
+/// share several (a hole through their seam cuts it, as `hole_rim_over_round`'s hole cuts the
+/// round's tangent line on the top when its rim crosses it), the one whose span holds the
+/// crossing's foot within `tol` and the edge's accuracy, the seam the foot is on. `None` where
+/// the faces share no edge. Where they share several and no one of them is found to hold the
+/// foot (none does, two do, or an inversion gives no answer, which rules no edge out) the
+/// lead the crossing needs is not known: refused for traced edge `edge`
+/// ([`TraceError::Undecided`], t2 1221zzNF).
+#[allow(clippy::too_many_arguments)]
+fn seam_at(
+    body: &Brep,
+    edge: EdgeId,
+    off: FaceId,
+    onto: FaceId,
+    foot: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, TraceError> {
+    let Some(face) = body.face(off) else {
+        return Ok(None);
+    };
+    let mut shared: Vec<EdgeId> = Vec::new();
+    for lp in face.loops() {
+        for u in lp.uses() {
+            let edge = u.edge();
+            if !shared.contains(&edge.id()) && edge.fins().any(|fin| fin.face == onto) {
+                shared.push(edge.id());
+            }
+        }
+    }
+    let (first, many) = match shared.as_slice() {
+        [] => return Ok(None),
+        [one] => return Ok(Some(*one)),
+        [first, ..] => (*first, shared.clone()),
+    };
+    let unknown = TraceError::Undecided {
+        edge,
+        boundary: first,
+    };
+    let mut found = None;
+    for id in many {
+        let x = body.edge(id).ok_or(TraceError::NoEdge { edge: id })?;
+        let scx_brep::EdgeShape::Curve { curve, interval } = x.shape() else {
+            return Err(unknown);
+        };
+        budget.charge(1)?;
+        let on = match curve.invert_within(foot, Some(interval), budget, stop) {
+            Ok(scx_curve::Inversion::Inside(f)) => {
+                f.distance <= tol + crate::chain::accuracy(body, x)
+            }
+            // off the edge's span: not the seam the foot is on
+            Ok(scx_curve::Inversion::Outside(_)) => false,
+            Err(scx_curve::CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(scx_curve::CurveError::Stopped) => return Err(TraceError::Stopped),
+            // no answer rules no edge out
+            Err(_) => return Err(unknown),
+        };
+        if on {
+            if found.is_some() {
+                return Err(unknown);
+            }
+            found = Some(id);
+        }
+    }
+    found.map(Some).ok_or(unknown)
+}
+
 /// Row `PF5769`: `next`'s station plane at its end at the join `vertex` (the point and the
 /// normal, read on its side of that end): where a roll-on's piece toward the join meets
 /// `next`'s ball, both on `next`'s supports. `None` where `next` does not end at `vertex`.
@@ -689,19 +759,21 @@ fn march_piece(
     let rolled_back = !crate::on_edge::faces_of(body, e).contains(pick(&run.faces(), swap));
     let round_s = match (size, pick(&run.faces(), swap)) {
         (Size::Chords(_), _) if rolled_back => round_s,
-        (Size::Chords(_), &off) => match crate::corner::shared_edge(body, off, at.onto) {
-            Some(seam) => {
-                let (curve, span) = curve_of(body, seam)?;
-                round_s.led_by(scx_surface::blend::RolledOff {
-                    surface: pick(own.supports(), swap).shared().clone(),
-                    seam: curve.clone(),
-                    span,
-                    seed: *pick(&before.uv(), swap),
-                    past: None,
-                })
+        (Size::Chords(_), &off) => {
+            match seam_at(body, e, off, at.onto, seam_foot, tol, budget, stop)? {
+                Some(seam) => {
+                    let (curve, span) = curve_of(body, seam)?;
+                    round_s.led_by(scx_surface::blend::RolledOff {
+                        surface: pick(own.supports(), swap).shared().clone(),
+                        seam: curve.clone(),
+                        span,
+                        seed: *pick(&before.uv(), swap),
+                        past: None,
+                    })
+                }
+                None => round_s,
             }
-            None => round_s,
-        },
+        }
         _ => round_s,
     };
     let kept_s = Support::new(

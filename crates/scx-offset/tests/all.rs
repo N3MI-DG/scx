@@ -128,6 +128,7 @@ mod relations;
 mod removed_carried;
 mod repin_c6_offset;
 mod repin_shells;
+mod rim_tangent_chamfer;
 mod round_corner_pinch;
 mod round_hole_pinch;
 mod ruled_extension;

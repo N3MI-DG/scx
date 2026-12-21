@@ -5329,6 +5329,42 @@ pub(crate) fn shared_edge(body: &Brep, f: FaceId, g: FaceId) -> Option<EdgeId> {
     found
 }
 
+/// Row `PF6113`: the edge faces `f` and `g` share through vertex `v`: their one shared edge,
+/// or where they share several (a hole through their seam cuts it in two), the one of those
+/// that ends at `v`. `Ok(None)` for no shared edge; `Err` with the first of several where none
+/// or more than one of them is at `v` (which is the seam is not known).
+pub(crate) fn shared_edge_at(
+    body: &Brep,
+    f: FaceId,
+    g: FaceId,
+    v: VertexId,
+) -> Result<Option<EdgeId>, EdgeId> {
+    let mut shared: Vec<EdgeId> = Vec::new();
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    for lp in face.loops() {
+        for u in lp.uses() {
+            let edge = u.edge();
+            if !shared.contains(&edge.id()) && edge.fins().any(|fin| fin.face == g) {
+                shared.push(edge.id());
+            }
+        }
+    }
+    let first = match shared[..] {
+        [] => return Ok(None),
+        [one] => return Ok(Some(one)),
+        [first, ..] => first,
+    };
+    let mut at = shared
+        .into_iter()
+        .filter(|&e| body.edge(e).is_some_and(|x| x.ends().contains(&v)));
+    match (at.next(), at.next()) {
+        (Some(one), None) => Ok(Some(one)),
+        _ => Err(first),
+    }
+}
+
 /// Whether `e` is a line between two plane faces (its round a cylinder).
 pub(crate) fn plane_round(body: &Brep, e: EdgeId) -> bool {
     let Some(edge) = body.edge(e) else {

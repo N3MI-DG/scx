@@ -13544,6 +13544,14 @@ struct FarSeams {
 /// One piece of a rail: its edge, end vertices and run of spine parameters.
 type Piece = (EdgeId, [VertexId; 2], Extent1d);
 
+/// Where a point lies on a face's loop ([`Insert::on_loop`]): at a vertex, or inside an edge
+/// at its parameter.
+#[derive(Debug, Clone, Copy)]
+enum OnLoop {
+    Vertex(VertexId),
+    Edge(EdgeId, f64),
+}
+
 /// One chain's rails, each its pieces in increasing spine parameter (one, except where a
 /// closed edge's rail is split at a seam).
 type Rails = Vec<[Vec<Piece>; 2]>;
@@ -14683,6 +14691,28 @@ impl Insert<'_> {
                 .map_err(|_| InsertError::Rib { vertex })?;
             new_edges.extend(ids.into_iter().skip(1));
         }
+        // row PF6113: a held chamfer's face run on past its spine's joint, split there
+        for (chain, got) in all.iter().enumerate() {
+            for (run, f) in got.iter().enumerate() {
+                if f.joints.is_empty() {
+                    continue;
+                }
+                let face = ids
+                    .get(chain)
+                    .and_then(|x| x.get(run))
+                    .copied()
+                    .ok_or(InsertError::Full)?;
+                let pieces = self.split_at_joints(face, f, &mut new_edges, budget)?;
+                let record = made.iter().find(|m| m.face == face).cloned();
+                if let Some(m) = record {
+                    for &p in pieces.iter().skip(1) {
+                        let mut m = m.clone();
+                        m.face = p;
+                        made.push(m);
+                    }
+                }
+            }
+        }
         self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
             self.draft.remove_edge(f.edge());
@@ -14716,6 +14746,249 @@ impl Insert<'_> {
         self.continued.extend(extended.iter().map(|x| x.vertex));
         self.rolls.sweep(self.draft, &self.cleared);
         Ok(())
+    }
+
+    /// Row `PF6113` (ruling D59, t2 1221zzNF): face `face`, a held chamfer's run on past its
+    /// spine's joint ([`BlendFace`]'s `joints`), split at each joint's section, so the turn of
+    /// the face's normal across that section is an edge between two faces, not a crease inside
+    /// one. The section is one new edge from rail to rail: each rail's edge is cut where the
+    /// section's end lies on it, or the section ends at a vertex the loop has there already
+    /// (the events coincide). Both pieces keep the face's surface, sides and record; the new
+    /// face is derived from `face`, the section from the joint's vertex. A section whose end
+    /// is on no edge of the face, or on two, is refused by name ([`InsertError::Loop`]), as is
+    /// a cut that would leave a piece of no length.
+    fn split_at_joints(
+        &mut self,
+        face: FaceId,
+        f: &BlendFace,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<Vec<FaceId>, InsertError> {
+        let bad = InsertError::Loop { face };
+        let mut pieces = vec![face];
+        for (vertex, rib) in &f.joints {
+            spend(budget, self.stop)?;
+            let over = rib.over();
+            let ends = [rib.curve().point(over.min()), rib.curve().point(over.max())];
+            // the piece the section crosses: the one whose loop holds both its ends
+            let mut found = None;
+            for &piece in &pieces {
+                let [Some(a), Some(b)] = [
+                    self.on_loop(piece, ends[0], budget)?,
+                    self.on_loop(piece, ends[1], budget)?,
+                ] else {
+                    continue;
+                };
+                if found.is_some() {
+                    return Err(bad);
+                }
+                found = Some((piece, [a, b]));
+            }
+            let (piece, at) = found.ok_or_else(|| bad.clone())?;
+            // each end a vertex: the loop's own where the section ends at one, else a cut
+            let mut vs = [None; 2];
+            for (slot, place) in vs.iter_mut().zip(at) {
+                *slot = Some(match place {
+                    OnLoop::Vertex(v) => v,
+                    OnLoop::Edge(e, t) => {
+                        let (v, piece) = self.draft.split_edge(e, t).map_err(|_| bad.clone())?;
+                        new_edges.push(piece);
+                        v
+                    }
+                });
+            }
+            let [Some(va), Some(vb)] = vs else {
+                return Err(bad);
+            };
+            if va == vb {
+                return Err(bad);
+            }
+            let rec = self
+                .draft
+                .face(piece)
+                .map(|x| x.record().clone())
+                .ok_or_else(|| bad.clone())?;
+            let [lp] = rec.loops.as_slice() else {
+                return Err(bad);
+            };
+            let ends_of = self.use_ends(&rec);
+            let uses_ends = ends_of.first().ok_or_else(|| bad.clone())?;
+            let after = |v: VertexId| {
+                uses_ends
+                    .iter()
+                    .position(|e| e.is_some_and(|[_, b]| b == v))
+            };
+            let (Some(ia), Some(ib)) = (after(va), after(vb)) else {
+                return Err(bad);
+            };
+            let n = lp.uses.len();
+            // the loop from `from`'s use's end round to `to`'s use's end
+            let arc = |from: usize, to: usize| -> Vec<EdgeUse> {
+                let mut out = Vec::new();
+                let mut k = (from + 1) % n;
+                loop {
+                    if let Some(u) = lp.uses.get(k) {
+                        out.push(u.clone());
+                    }
+                    if k == to {
+                        break;
+                    }
+                    k = (k + 1) % n;
+                }
+                out
+            };
+            let (from_a, from_b) = (arc(ia, ib), arc(ib, ia));
+            if from_a.is_empty() || from_b.is_empty() || from_a.len() + from_b.len() != n {
+                return Err(bad);
+            }
+            // the section's edge, from the vertex at its start to the one at its end
+            let point = |v: VertexId| self.draft.vertex(v).map(scx_brep::Vertex::point);
+            let (Some(pa), Some(pb)) = (point(va), point(vb)) else {
+                return Err(bad);
+            };
+            let [s0, s1] = ends;
+            let forward =
+                (pa - s0).length() + (pb - s1).length() <= (pa - s1).length() + (pb - s0).length();
+            let (start, end) = if forward { (va, vb) } else { (vb, va) };
+            let id = self.draft.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: rib.curve().clone(),
+                    interval: over,
+                },
+                [start, end],
+            ))?;
+            let origin = vertex.map_or(Origin::Edge(f.edge()), Origin::Vertex);
+            self.draft.derive(id, origin)?;
+            self.sampled(id, rib);
+            new_edges.push(id);
+            let image = UseGeom::Pcurve {
+                curve: rib.on_blend().clone(),
+                interval: over,
+            };
+            // the loop from `va` to `vb`, closed by the section back from `vb` to `va`
+            let back = if forward {
+                Sense::Reversed
+            } else {
+                Sense::Forward
+            };
+            let there = if forward {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            let mut first = from_a;
+            first.push(EdgeUse::new(id, back, image.clone()));
+            let mut second = from_b;
+            second.push(EdgeUse::new(id, there, image));
+            self.draft
+                .edit_face(piece, |r| r.loops = vec![LoopRecord::new(first)])
+                .ok_or_else(|| bad.clone())?;
+            let mut other = rec.clone();
+            other.loops = vec![LoopRecord::new(second)];
+            let made = self.draft.add_face(other)?;
+            self.draft.derive(made, Origin::Face(piece))?;
+            pieces.push(made);
+        }
+        // each piece on its own net, the one whose `u` holds the piece's middle
+        if pieces.len() != f.pieces.len() {
+            return Err(bad);
+        }
+        for &piece in &pieces {
+            let rec = self
+                .draft
+                .face(piece)
+                .map(|x| x.record().clone())
+                .ok_or_else(|| bad.clone())?;
+            let us: Vec<f64> = rec
+                .loops
+                .iter()
+                .flat_map(|l| &l.uses)
+                .filter_map(|u| match &u.geom {
+                    UseGeom::Pcurve { curve, interval } => Some(curve.point(interval.mid()).x),
+                    UseGeom::Point(_) => None,
+                })
+                .collect();
+            if us.is_empty() {
+                return Err(bad);
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let mid = us.iter().sum::<f64>() / us.len() as f64;
+            let mut own = f.pieces.iter().filter(|s| match s {
+                Surface::Procedural(p) => {
+                    let x = p.net().domain().x_interval();
+                    x.min() < mid && mid < x.max()
+                }
+                _ => false,
+            });
+            let (Some(surface), None) = (own.next(), own.next()) else {
+                return Err(bad);
+            };
+            let surface = surface.clone();
+            self.draft
+                .edit_face(piece, |r| r.surface = surface)
+                .ok_or_else(|| bad.clone())?;
+        }
+        Ok(pieces)
+    }
+
+    /// Where point `p` lies on face `face`'s loop: at one of its vertices within the reach,
+    /// or inside one of its edges' intervals within the reach, at the edge's parameter
+    /// there. `None` where it is on none; [`InsertError::Loop`] where it is inside two edges,
+    /// or an inversion gives no answer (a failed inversion cannot rule an edge out).
+    fn on_loop(
+        &self,
+        face: FaceId,
+        p: Point3,
+        budget: &mut Budget,
+    ) -> Result<Option<OnLoop>, InsertError> {
+        let bad = InsertError::Loop { face };
+        let rec = self
+            .draft
+            .face(face)
+            .map(|x| x.record().clone())
+            .ok_or_else(|| bad.clone())?;
+        let mut edges: Vec<EdgeId> = Vec::new();
+        for u in rec.loops.iter().flat_map(|l| &l.uses) {
+            if !edges.contains(&u.edge) {
+                edges.push(u.edge);
+            }
+        }
+        for &e in &edges {
+            let Some(x) = self.draft.edge(e) else {
+                return Err(bad);
+            };
+            for v in x.ends() {
+                if self
+                    .draft
+                    .vertex(v)
+                    .is_some_and(|w| (w.point() - p).length() <= self.reach)
+                {
+                    return Ok(Some(OnLoop::Vertex(v)));
+                }
+            }
+        }
+        let mut found = None;
+        for &e in &edges {
+            spend(budget, self.stop)?;
+            let Some(EdgeShape::Curve { curve, interval }) =
+                self.draft.edge(e).map(|x| x.geometry().shape.clone())
+            else {
+                return Err(bad);
+            };
+            match curve.invert_within(p, Some(&interval), budget, self.stop) {
+                Ok(Inversion::Inside(at)) if at.distance <= self.reach => {
+                    if found.is_some() {
+                        return Err(bad);
+                    }
+                    found = Some(OnLoop::Edge(e, at.at));
+                }
+                Ok(_) => {}
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => return Err(bad),
+            }
+        }
+        Ok(found)
     }
 
     /// Takes each use of a collapsed edge at `v` (a sphere's pole) out of a loop where the
