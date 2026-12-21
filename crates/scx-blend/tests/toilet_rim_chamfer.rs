@@ -909,3 +909,61 @@ const TRUTH_10_42: f64 = 20_530.583_381;
 /// [`the_toilet_rim_chamfer_cut_first_short_of_the_wall_height_keeps_its_sections`]'s truth,
 /// as [`TRUTH_10_42`]: removed 2250.426569 / 2250.510546, Richardson 2250.538538.
 const TRUTH_9_7: f64 = 20_903.743_223;
+
+/// Row `PF6215` (Brett's case-lab report 4a7dfb07, `hole_rim_over_round` chamfer 9.8 and 9.9,
+/// "any larger d value fails"): between 9.7 and 10 the wall's foot runs under the bottom
+/// near the round link's ends too, where the rim stands almost 10 tall, so the trace of the
+/// round link starts again at its joint with a top arc. Its law is decided up front from the
+/// faces' bend at the link's middle (the round bends in the section there: held from the
+/// edge, D59); read at the joint instead, where the round's section runs along its axis and
+/// is straight, the link was held by setbacks, its foot on the round thrown to the round's
+/// far edge (`(0, 39.4, 0)` at 9.8), and the plan refused (`blend_unrolled`). Every chamfer up
+/// to 10 keeps its foot on the round, so each builds: Full clean in both modes, 11 faces as
+/// at 9.7, at the truth of the section integrator of row `PF5366`, in the lab's order (the
+/// hole cut first) and in [`toilet`]'s.
+#[test]
+fn the_toilet_rim_chamfer_short_of_the_wall_height_by_a_little_is_built() {
+    use scx_num::cert::Proofs::{Prove, Sample};
+    let cases = [
+        (toilet_holed_first(), 9.8, TRUTH_9_8, Prove),
+        (toilet_holed_first(), 9.8, TRUTH_9_8, Sample),
+        (toilet_holed_first(), 9.9, TRUTH_9_9, Prove),
+        (toilet_holed_first(), 9.9, TRUTH_9_9, Sample),
+        (toilet(), 9.9, TRUTH_9_9, Sample),
+    ];
+    for ((b, rim), d, truth, proofs) in cases {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = blend_with(
+            &b,
+            &[BlendAsk {
+                edges: rim,
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            }],
+            &BlendOptions::default(),
+            &mut cx,
+        )
+        .unwrap()
+        .done
+        .body;
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{d} {proofs:?} {report:?}");
+        assert!(report.is_clean(), "{d} {proofs:?} {:?}", report.list);
+        let v = vol(&made);
+        assert!((v - truth).abs() < 1e-3, "{d} {proofs:?}: {v} {truth}");
+        assert_eq!(made.faces().count(), 11, "{d} {proofs:?}");
+        assert!(!held_faces(&made).is_empty(), "{d} {proofs:?}: none held");
+    }
+}
+
+/// [`the_toilet_rim_chamfer_short_of_the_wall_height_by_a_little_is_built`]'s truth at 9.8, as
+/// [`TRUTH_10_42`]: removed 2301.538014 / 2301.625260, Richardson 2301.654343.
+const TRUTH_9_8: f64 = 20_852.627_418;
+
+/// The same at 9.9: removed 2352.975388 / 2353.066011, Richardson 2353.096218.
+const TRUTH_9_9: f64 = 20_801.185_543;

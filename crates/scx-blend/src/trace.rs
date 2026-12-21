@@ -5318,10 +5318,20 @@ fn run<R: Reach>(
         // up-front choice by the faces' bend at the links' middles), on every link of the
         // chain. perf: a link whose faces are straight in the section on its own edge holds
         // the same feet by its setbacks, and keeps their closed forms (the toilet's cone); a
-        // link run on past its end along the next link's edge (PF1017) is held from that edge
+        // link run on past its end along the next link's edge (PF1017) is held from that edge.
+        // The bend is read at the link's middle whatever station the run starts from: a run
+        // started at `first` (row PT15e) may start where a bending face is straight in the
+        // section (the toilet's round at the rim's joint with the top's arcs, its section
+        // there along the round's axis), and its law would then differ from the link's other
+        // runs' (row PF6215: a 9.8 rim chamfer's round link held by setbacks, its foot on the
+        // round thrown to the round's far edge). A middle with no reading keeps the start's
+        let middle = match &m.reading {
+            Ok(mid) => mid,
+            Err(_) => &reading,
+        };
         let from_edge = m.chain_bend != crate::chain::ChainBend::Straight
             && (spined.iter().any(|s| *s)
-                || crate::chamfer_section::held_from_edge(body, e, &reading)?);
+                || crate::chamfer_section::held_from_edge(body, e, middle)?);
         size = if from_edge {
             DefSize::Chords(held)
         } else {
