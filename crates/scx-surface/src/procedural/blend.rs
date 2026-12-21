@@ -17,7 +17,12 @@
 //! `t` range then, past `[0, 1]`, and the net is the base net continued Natural past each
 //! foot it reaches over ([`SideRows::grown`], the same polynomial on the homogeneous rows),
 //! in the blend's own frame, before the flips and the placement. [`BlendNet`] is unchanged:
-//! it keeps the certified section. The bound past a foot is the pin's
+//! it keeps the certified section. A face may also stop short of a foot (row PF6214, a
+//! sheet trimmed across its section, [`BlendSurface::over_v`]): `across` is then the face's
+//! part of `[0, 1]`, and the net is the base net restricted to it by knot insertion
+//! (`to_nurbs::restrict`, the same polynomial on the same parameters, so the bound stands),
+//! past a foot on the other side continued first and then restricted. A face so restricted
+//! carries no support past its trim, and extends across or along again from the base net. The bound past a foot is the pin's
 //! `max(eps, eps G + rounding) (1 + gamma_2)`, `eps` the section's certified bound,
 //! `rounding` the continuation's ([`scx_nurbs_surface::SideExtension::extension`]) and
 //! `G = T_m(x) (max W max V) / (min W min V)` ([`growth`]), `x = |2 te - t0 - t1| / (t1 - t0)`
@@ -72,8 +77,9 @@ pub struct BlendSurface {
     base: Arc<BlendNet>,
     place: Affine,
     flip: [bool; 2],
-    /// The section's `t` range past its feet (`[0, 1]` and more), in the base net's `v`;
-    /// `None` on the section itself (module docs, "Across"). Everything that rebuilds a face
+    /// The section's `t` range past its feet (`[0, 1]` and more), or short of one or both
+    /// (the face's part of it, row PF6214), in the base net's `v`; `None` on the section
+    /// itself (module docs, "Across"). Everything that rebuilds a face
     /// from [`BlendSurface::base`], [`BlendSurface::place`] and [`BlendSurface::flip`]
     /// carries it or declines the face up front (PF1203):
     /// - the record (`scx_record::blend`) writes and reads it;
@@ -82,7 +88,8 @@ pub struct BlendSurface {
     /// - scx-offset `net::offset_net`, scx-blend `stand_in::surface_stands_for` and
     ///   `offset::folded` here read an offset's placement and flips, not a blend's: they keep
     ///   the offset's base surface whole, this field with it;
-    /// - [`BlendSurface::extended`] along the spine refuses a face with it.
+    /// - [`BlendSurface::extended`] along the spine refuses a face with it past a foot, and
+    ///   restricts the rebuilt net again on a face with it within the feet.
     across: Option<Extent1d>,
     net: Arc<NurbsSurface<3>>,
     bound: f64,
@@ -160,7 +167,7 @@ impl BlendSurface {
     ///
     /// # Errors
     ///
-    /// [`SurfaceError::NotExtendable`] across `v` for a range short of the feet, and for a
+    /// [`SurfaceError::NotExtendable`] across `v` for a range off the section, and for a
     /// section the bound does not cover (a Gⁿ, conic or two-arc one, or a net of more than
     /// one span down `v`); [`SurfaceError::NotExact`] where the continued net overflows;
     /// those of [`SideRows::of`] and [`SideRows::grown`].
@@ -172,8 +179,12 @@ impl BlendSurface {
         let source = &*self.net;
         let v = source.domain().y_interval();
         let (t0, t1) = (v.min(), v.max());
-        if !(across.min() <= t0 && t1 <= across.max()) {
-            return Err(refuse("blend section, to a range short of its feet"));
+        if !(across.min() < t1 && t0 < across.max()) {
+            return Err(refuse("blend section, to a range off its section"));
+        }
+        if t0 <= across.min() && across.max() <= t1 {
+            // within the feet: the net restricted, on the same parameters (row PF6214)
+            return Ok(Some((self.within(across)?, 0.0)));
         }
         let kv = source.knot_vector(ParamAxis::V);
         let mut ends = kv.knots().to_vec();
@@ -233,6 +244,12 @@ impl BlendSurface {
         if !(v_lo > 0.0 && v_hi.is_finite()) {
             return Ok(None);
         }
+        // a range past one foot and short of the other: the continued net restricted
+        let d = net.domain();
+        let over = d.with_y_interval(across);
+        if !over.are_same(&d) {
+            net = crate::to_nurbs::restrict(&net, &over)?;
+        }
         let mut bound = eps;
         for (te, extension) in grown {
             let x = (2.0 * te - t0 - t1).abs() / (t1 - t0);
@@ -256,6 +273,69 @@ impl BlendSurface {
             },
             rounding,
         )))
+    }
+
+    /// This unplaced face over the part `across` of its section, within the feet: its net
+    /// restricted to it ([`crate::Surface::restrict`]'s split, the same polynomial on the
+    /// same parameters), the bound unchanged (row PF6214).
+    fn within(self, across: Extent1d) -> Result<Self, SurfaceError> {
+        let d = self.net.domain();
+        if d.y_interval() == across {
+            // the whole section: the face on the section itself
+            return Ok(Self {
+                across: None,
+                ..self
+            });
+        }
+        let over = d.with_y_interval(across);
+        let net = crate::to_nurbs::restrict(&self.net, &over)?;
+        Ok(Self {
+            net: Arc::new(net),
+            across: Some(across),
+            ..self
+        })
+    }
+
+    /// This face over the part `v` of its domain's `v` (the surface's, flips included):
+    /// the section's range `across` the net is restricted to, on the same parameters, so a
+    /// face's pcurves, derivatives and seam mates read the same (row PF6214: a face trimmed
+    /// short of a foot carries no support past its trim). The face itself where `v` is its
+    /// domain's.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::OutsideDomain`] for a `v` not inside the domain's;
+    /// [`SurfaceError::EmptyExtent`] for one of no width; those of the restriction.
+    pub fn over_v(&self, v: Extent1d) -> Result<Self, SurfaceError> {
+        let have = self.net.domain().y_interval();
+        let (min, max) = (v.min(), v.max());
+        if min == max {
+            return Err(SurfaceError::EmptyExtent {
+                axis: ParamAxis::V,
+                at: min,
+            });
+        }
+        if min < have.min() || max > have.max() {
+            return Err(SurfaceError::OutsideDomain {
+                axis: ParamAxis::V,
+                min,
+                max,
+            });
+        }
+        if min == have.min() && max == have.max() {
+            return Ok(self.clone());
+        }
+        // the surface's v is the base's t, negated where flipped
+        let (lo, hi) = if self.flip[1] {
+            (-max, -min)
+        } else {
+            (min, max)
+        };
+        let across =
+            Extent1d::new(lo, hi).ok_or(SurfaceError::Procedural(ProceduralError::NotFinite))?;
+        self.across_by(across)?
+            .map(|(s, _)| s)
+            .ok_or(SurfaceError::WeightVanishes { workable: None })
     }
 
     /// This face continued past the feet to `across` instead (its placement and flips kept),
@@ -501,8 +581,13 @@ impl BlendSurface {
     /// The face with its spine run over `wide`, the surface's `u` (the net edited, only the
     /// spans it adds certified).
     fn along_to(&self, wide: Extent1d) -> Result<Self, SurfaceError> {
-        // the spine edit rebuilds the net on the section only (PF1203)
-        if self.across.is_some() {
+        // the spine edit rebuilds the net on the section only (PF1203); a face restricted
+        // within the feet is restricted again on the rebuilt net (row PF6214)
+        let section = self.base.net().domain().y_interval();
+        let within = self
+            .across
+            .filter(|r| section.min() <= r.min() && r.max() <= section.max());
+        if self.across.is_some() && within.is_none() {
             return Err(SurfaceError::NotExtendable {
                 axis: ParamAxis::U,
                 kind: "blend spine, on a face continued past its feet",
@@ -522,7 +607,7 @@ impl BlendSurface {
             .base
             .edited(along, &mut Budget::unlimited(), &Stop::new())
             .map_err(|e| SurfaceError::Procedural(ProceduralError::BlendNet(e)))?;
-        Self::placed(base, &self.place, self.flip)
+        Self::placed_across(base, &self.place, self.flip, within)
     }
 }
 

@@ -2309,3 +2309,57 @@ fn curvature_on_a_ten_row_lofted_strip_meets_every_distance() {
         meets(&e, d);
     }
 }
+
+/// Row `PF6214` (t2 1221zzPC): a blend face over part of its section
+/// ([`scx_surface::BlendSurface::over_v`], a sheet face trimmed across its section) is its
+/// net restricted on the same parameters: the same points at the same `(u, v)`, the same
+/// bound, no support past the part. Extended back across the cut it is the whole face
+/// again, and grown along its spine it keeps to its part.
+#[test]
+fn a_round_over_part_of_its_section_is_its_net_restricted_and_extends_back() {
+    let r = 2.0;
+    let (s, dom) = round(r, 0.0, 4.0);
+    let src = blend_face(&s);
+    let (v0, v1) = (dom.y_min(), dom.y_max());
+    let cut = v0 + 0.3 * (v1 - v0);
+    let part = scx_num::extent1d::Extent1d::new(cut, v1).unwrap();
+    let on = src.over_v(part).unwrap();
+    assert_eq!(on.net().domain().y_interval(), part);
+    assert_eq!(on.net().domain().x_interval(), dom.x_interval());
+    assert_eq!(on.bound(), src.bound());
+    assert!(on.across().is_some());
+    let face = Surface::Procedural(Arc::new(scx_surface::Procedural::new(on).unwrap()));
+    assert_eq!(face.domain().v, scx_num::domain::ParamDomain::Bounded(part));
+    for i in 0..=4 {
+        for j in 0..=4 {
+            let uv = Point2::new(
+                dom.x_min() + (dom.x_max() - dom.x_min()) * f64::from(i) / 4.0,
+                cut + (v1 - cut) * f64::from(j) / 4.0,
+            );
+            let (p, q) = (face.point(uv), s.point(uv));
+            assert!((p - q).length() < 1e-12, "{uv:?}: {p:?} {q:?}");
+        }
+    }
+    // extended back across the cut: the whole face, from the blend's own net
+    let back = extend(&face, dom).unwrap().surface;
+    assert_eq!(
+        blend_face(&back).net().domain().y_interval(),
+        dom.y_interval()
+    );
+    for j in 0..=4 {
+        let uv = Point2::new(1.0, v0 + (cut - v0) * f64::from(j) / 4.0);
+        let (p, q) = (back.point(uv), s.point(uv));
+        assert!((p - q).length() < 1e-12, "{uv:?}: {p:?} {q:?}");
+    }
+    // grown along the spine: still over its part, still on its cylinder
+    let long = Extent2d::from_bounds(dom.x_min(), cut, dom.x_max() + 1.0, v1).unwrap();
+    let grown = extend(&face, long).unwrap().surface;
+    let g = blend_face(&grown);
+    assert_eq!(g.net().domain().y_interval(), part);
+    assert!(g.net().domain().x_max() >= dom.x_max() + 1.0 - 1e-12);
+    let p = grown.point(Point2::new(dom.x_max() + 1.0, 0.5 * (cut + v1)));
+    assert!((hypot(p.y - r, p.z - r) - r).abs() < 1e-6, "{p:?}");
+    // a part off the section is refused
+    let off = scx_num::extent1d::Extent1d::new(v1 + 0.1, v1 + 0.2).unwrap();
+    assert!(src.over_v(off).is_err());
+}
