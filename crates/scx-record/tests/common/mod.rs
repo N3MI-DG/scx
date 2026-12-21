@@ -46,15 +46,25 @@ pub const REMOVED_SINCE: u16 = 15;
 /// the removed list.
 pub const NOTED_SINCE: u16 = 18;
 
+/// The first format version whose body record ends with whether its sides hold (PF6359),
+/// after the notes.
+pub const ORIENTED_SINCE: u16 = 26;
+
 /// The empty lists a record of version `v` lacks, as this version writes them: none, the
 /// notes' or both.
 fn lists_missing(v: u16) -> usize {
     usize::from(v < REMOVED_SINCE) + usize::from(v < NOTED_SINCE)
 }
 
+/// Whether a record of version `v` lacks the flag of its sides, after the lists.
+const fn flag_missing(v: u16) -> bool {
+    v < ORIENTED_SINCE
+}
+
 /// `bytes` as this version writes them: an earlier version's header is the one spelling a
-/// body record may change on a read and write, and a record before [`REMOVED_SINCE`] or
-/// [`NOTED_SINCE`] gains the empty lists it read as.
+/// body record may change on a read and write, and a record before [`REMOVED_SINCE`],
+/// [`NOTED_SINCE`] or [`ORIENTED_SINCE`] gains the empty lists it read as and the flag
+/// `true` (it was read with the orientation check).
 pub fn current(bytes: &[u8]) -> Vec<u8> {
     let mut out = bytes.to_vec();
     if let Some(v) = out.get_mut(4..6) {
@@ -63,6 +73,9 @@ pub fn current(bytes: &[u8]) -> Vec<u8> {
             v.copy_from_slice(&FORMAT_VERSION.to_le_bytes());
             for _ in 0..lists_missing(found) {
                 out.extend_from_slice(&0u32.to_le_bytes());
+            }
+            if flag_missing(found) {
+                out.push(1);
             }
         }
     }
@@ -73,18 +86,24 @@ pub fn current(bytes: &[u8]) -> Vec<u8> {
 pub fn current_text(text: &str) -> String {
     for v in 1..FORMAT_VERSION {
         if let Some(rest) = text.strip_prefix(&format!("SCXB {v} ")) {
-            let tail = "0\n".repeat(lists_missing(v));
+            let mut tail = "0\n".repeat(lists_missing(v));
+            if flag_missing(v) {
+                tail.push_str("true\n");
+            }
             return format!("SCXB {FORMAT_VERSION} {rest}{tail}");
         }
     }
     text.to_owned()
 }
 
-/// `bytes`, a body record of this version with no removed feature and no note, as version
-/// `v` wrote it.
+/// `bytes`, a body record of this version with no removed feature and no note whose sides
+/// hold, as version `v` wrote it.
 pub fn as_version(bytes: &[u8], v: u16) -> Vec<u8> {
     let mut out = bytes.to_vec();
     out[4..6].copy_from_slice(&v.to_le_bytes());
+    if flag_missing(v) {
+        assert_eq!(out.pop(), Some(1), "sides that hold");
+    }
     for _ in 0..lists_missing(v) {
         assert_eq!(out[out.len() - 4..], 0u32.to_le_bytes(), "an empty list");
         out.truncate(out.len() - 4);
@@ -94,10 +113,12 @@ pub fn as_version(bytes: &[u8], v: u16) -> Vec<u8> {
 
 /// As [`as_version`], for text.
 pub fn as_version_text(text: &str, v: u16) -> String {
-    let rest = text
+    let mut rest = text
         .strip_prefix(&format!("SCXB {FORMAT_VERSION} "))
         .unwrap();
-    let mut rest = rest;
+    if flag_missing(v) {
+        rest = rest.strip_suffix("true\n").unwrap();
+    }
     for _ in 0..lists_missing(v) {
         rest = rest.strip_suffix("0\n").unwrap();
     }

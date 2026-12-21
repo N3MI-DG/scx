@@ -144992,3 +144992,33 @@ one (found by PF6336's audit).
   `a_closed_nets_claim_is_proved_across_its_cut`, `a_row_within_its_rounding_is_not_a_pole`,
   `a_cones_claim_stops_short_of_its_apex` and `a_box_from_the_cut_holds_the_side_before_it`;
   scx-nurbs-surface `one_point_exactly_allows_no_rounding`.
+
+  `a_claim_is_proved_a_rounding_past_the_end`, `a_claim_stops_where_the_end_piece_turns_back` and
+  `a_closed_nets_claim_is_proved_across_its_cut`.
+
+  `a_quarter_cylinders_claim_is_proved_past_its_end` and `a_claim_is_widened_only_where_it_is_proved`.
+
+## PF6359 (oriented-decode-1) as built (12-21): whether a body's sides hold, in its record
+
+`Brep::sides_hold` (the body's `oriented` field) says whether its closed shells' sides were
+checked by `Draft::finish` or carried from such bodies; `Draft::finish_unoriented` (scx-step
+assemble, the Boolean's pinch, local replace, offset thicken, stitch orient) leaves it false, and
+the next edit of such a body is checked whole. The record did not write it, and every read
+finished through `Draft::finish`: a body finished unoriented came back claiming its sides hold,
+and one inside out (which `finish_unoriented` allows) was refused on read with
+`Invalid(Orientation)` (found by PF6347's audit).
+
+- Format version 26: after the notes' list, a `bool`, the body's `sides_hold`. A record that
+  says `true` is finished with the orientation check, so the claim is proved on read, never
+  trusted (an inside-out body whose flag says `true` is refused as before, `Invalid` with the
+  orientation cause); one that says `false` is finished by `finish_unoriented`, every other
+  check kept, and reads back making no claim, its next edit checked whole as before it was
+  written. A record before version 26 has no flag and is read with the check, as it always was.
+- Tests: scx-record `whether_the_sides_hold_round_trips` (a block, a cylinder and a holed block:
+  held, the same body finished unoriented, and its inside-out twin, every face's sides swapped;
+  both encodings to the bit, the flag as the record's last word; the twin read back is refused
+  as inside out by its next `finish`), `a_claim_that_the_sides_hold_is_proved_on_read` (the twin
+  with its flag set to `true`, and as version 25 wrote it, refused as inside out in both
+  encodings; the held body as version 25 reads holding its sides; a bad flag and a missing one
+  refused). The record tests' helpers (`as_version`, `current`) and offsets take the flag in;
+  the corruption suite's re-finish keeps an unoriented body unoriented.

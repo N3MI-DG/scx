@@ -11,12 +11,16 @@
 //!   tables, the features the body's operations left out as thinner than the resolution
 //!   ([`Brep::removed`], from version 15): each one's way out, area and volume bound, in
 //!   order; then the sampled decisions and retries its operations took ([`Brep::noted`], from
-//!   version 18), each its kind and owed proof, once.
+//!   version 18), each its kind and owed proof, once; then whether its closed shells' sides
+//!   hold ([`Brep::sides_hold`], from version 26).
 //! - **What is not.** Cells, which are rebuilt on demand; the face list of a shell and the
 //!   edges of a vertex, which views find; the resolution, which is the reader's
 //!   [`Document`]'s, as at every `finish`.
 //! - **Reading checks everything.** The tables are read whole, the input must end there,
-//!   and then the draft is finished. A body `finish` refuses is
+//!   and then the draft is finished: with the orientation check where the record says the
+//!   sides hold (so the claim is proved, never trusted), and without it
+//!   ([`Draft::finish_unoriented`]) where it says they are unknown, as the body was made; a
+//!   record before version 26 says nothing and is checked. A body `finish` refuses is
 //!   [`ReadCause::Invalid`] with its cause, so every decoded body is a valid one, and a
 //!   dangling id or a loop off its edges keeps its typed cause. No record can name a
 //!   pending curve, so bytes never reach the `MissingCurve` defect (63 D8). A removed
@@ -116,6 +120,10 @@ pub fn write_text(body: &Brep) -> Result<String, WriteError> {
 
 /// The body a binary record holds, finished in `doc`.
 ///
+/// The body may be inside out where [`Brep::sides_hold`] is false: the record made no claim of
+/// its sides, and none was checked. A caller that needs oriented sides checks that state first,
+/// and finishes the body with the check or declines it (the crate's docs, Bodies).
+///
 /// # Errors
 ///
 /// [`ReadError`] when the bytes are not a body record, when a value does not build (its
@@ -150,7 +158,8 @@ pub fn decode_written_by(
     )
 }
 
-/// The body a text record holds, finished in `doc`.
+/// The body a text record holds, finished in `doc`; as from [`decode`], its sides may be
+/// unchecked ([`Brep::sides_hold`] false).
 ///
 /// # Errors
 ///
@@ -328,7 +337,10 @@ fn put_body<S: Sink>(b: &Brep, w: &mut S) -> Result<(), WriteError> {
     w.list(b.noted(), |w, n| {
         w.line();
         put_note(w, *n)
-    })
+    })?;
+    w.line();
+    w.bool(b.sides_hold());
+    Ok(())
 }
 
 fn put_note<S: Sink>(w: &mut S, n: Basis) -> Result<(), WriteError> {
@@ -547,6 +559,13 @@ fn take_body<R: Source>(
     } else {
         Vec::new()
     };
+    // An earlier body has no flag and is checked, as it always was read.
+    let sides_hold = if version >= ORIENTED_SINCE {
+        r.line();
+        r.bool()?
+    } else {
+        true
+    };
     r.finish()?;
     // each note once: a repeat is a second spelling of the same body
     for (i, &(at, n)) in noted.iter().enumerate() {
@@ -599,7 +618,14 @@ fn take_body<R: Source>(
     for (_, n) in noted {
         d.note(n);
     }
-    match d.finish(&doc) {
+    // A claim that the sides hold is proved here, as by any `finish`; a body that makes none
+    // is checked for everything else and keeps making none.
+    let finished = if sides_hold {
+        d.finish(&doc)
+    } else {
+        d.finish_unoriented(&doc)
+    };
+    match finished {
         Ok((body, _)) => Ok(body),
         Err(unfinished) => Err(ReadError::new(
             end,
@@ -704,6 +730,9 @@ const REMOVED_SINCE: u16 = 15;
 
 /// The first format version that stores [`Brep::noted`].
 const NOTED_SINCE: u16 = 18;
+
+/// The first format version that stores [`Brep::sides_hold`].
+const ORIENTED_SINCE: u16 = 26;
 
 /// A note of [`Brep::noted`] and where it starts in the input.
 fn take_note<R: Source>(r: &mut R) -> Result<(usize, Basis), ReadError> {

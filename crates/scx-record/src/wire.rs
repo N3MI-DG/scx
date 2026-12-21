@@ -113,7 +113,13 @@ use crate::tag::{SlotKind, Tag};
 ///   `back_leads_standing`; a led one's list follows it). The claim is proved again on read
 ///   (`ReadCause::StandIn`). Earlier versions wrote none, so their layout is the same, and a
 ///   support of theirs reads standing for nothing.
-pub const FORMAT_VERSION: u16 = 25;
+/// - 26: adds whether a body's closed shells' sides hold (`Brep::sides_hold`, row PF6359):
+///   after the notes list, a `bool`. A body that claims they hold is finished with the
+///   orientation check, so the claim is proved on read; one that does not is finished
+///   without it, as [`Draft::finish_unoriented`](scx_brep::Draft::finish_unoriented) made it,
+///   and reads back claiming nothing. The third version whose body layout differs: an
+///   earlier body has no flag and is read as before, with the orientation check.
+pub const FORMAT_VERSION: u16 = 26;
 
 /// Who wrote a record, where the caller knows it. A record names its format version, not the
 /// code that wrote it, and under format version 23 the two decide different things: a support
