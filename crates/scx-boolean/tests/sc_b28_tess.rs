@@ -16,6 +16,7 @@
 use core::f64::consts::{FRAC_PI_4, PI};
 use scx_num::fmath;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use scx_boolean::BooleanOp;
 use scx_brep::{Brep, Document};
@@ -731,4 +732,101 @@ fn compact_flat_faces_and_curved_faces_to_the_chord_are_the_unshaped_mesh() {
         mesh_with(&part, &export(0.01).with_faces(modes)).0,
         mesh_with(&part, &plain).0
     );
+}
+
+/// The pin's `a_flat_spline_face_is_shaped_in_compact_mode_as_a_curved_face` (#24520): a box
+/// whose top is the bilinear spline on its plane. Compact flat faces leave that top shaped as
+/// a curved face is: the mesh is closed, of its exact volume, and no face is left short of the
+/// angle.
+#[test]
+fn a_flat_spline_face_is_shaped_in_compact_mode_as_a_curved_face() {
+    let b = cuboid([0.0; 3], [20.0, 10.0, 5.0]);
+    let top = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(pl) if pl.frame().origin().z == 5.0))
+        .unwrap();
+    let net = top.surface().to_nurbs(&top.uv_box().unwrap()).unwrap();
+    let id = top.id();
+    let mut draft = b.into_draft();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    let b = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let chord = 525f64.sqrt() * 2e-4;
+    let (m, stats) = mesh_with(&b, &export(chord).with_faces(PlanarFaces::Compact));
+    assert_eq!((stats.planar, stats.curved), (5, 1));
+    assert!(stats.unshaped.is_empty(), "{:?}", stats.unshaped);
+    assert_eq!(open_sides(&m, 1e-7), 0);
+    assert!((measure(&m).0 - 1000.0).abs() < 1e-6);
+    // Shaped: every corner of the top's triangles is at least the angle asked.
+    for t in triangles_on(&b, &m, false) {
+        let c = corners(&m, &t);
+        for i in 0..3 {
+            let (u, v) = (c[(i + 1) % 3] - c[i], c[(i + 2) % 3] - c[i]);
+            let angle = fmath::atan2(u.cross(v).length(), u.dot(v));
+            assert!(angle >= MESH_MIN_ANGLE - 1e-9, "{angle}");
+        }
+    }
+}
+
+/// How far the origin is from the triangle `t`.
+fn from_origin(t: [Point3; 3]) -> f64 {
+    let [a, b, c] = t.map(|q| q - Point3::ORIGIN);
+    let n = (b - a).cross(c - a);
+    let inside = [(a, b), (b, c), (c, a)]
+        .iter()
+        .all(|(p, q)| p.cross(*q).dot(n) >= 0.0);
+    if inside && n.length() > 0.0 {
+        return (a.dot(n) / n.length()).abs();
+    }
+    [(a, b), (b, c), (c, a)]
+        .iter()
+        .map(|(p, q)| {
+            let d = *q - *p;
+            let len2 = d.dot(d);
+            let s = if len2 > 0.0 {
+                (-p.dot(d) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (*p + d * s).length()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The pin's `a_sphere_s_pole_rings_to_the_chord_alone_take_fewer_segments` (#30363): to the
+/// chord alone fewer triangles meet each pole of a sphere than shaped, every facet is within
+/// the chord of the sphere, and the mesh is closed.
+#[test]
+fn a_sphere_s_pole_rings_to_the_chord_alone_take_fewer_segments() {
+    let b = ball([0.0; 3], 10.0);
+    let chord = 0.05;
+    let spec = export(chord);
+    let (shaped, _) = mesh_with(&b, &spec);
+    let (to_chord, _) = mesh_with(
+        &b,
+        &spec.with_faces(FaceModes {
+            planar: PlanarFaces::Shaped,
+            curved: CurvedFaces::Chord,
+        }),
+    );
+    assert_eq!(open_sides(&to_chord, 1e-7), 0);
+    let at_poles = |m: &Mesh| {
+        m.triangles
+            .iter()
+            .filter(|t| {
+                corners(m, t)
+                    .iter()
+                    .any(|q| (q.z.abs() - 10.0).abs() < 1e-9)
+            })
+            .count()
+    };
+    let (few, many) = (at_poles(&to_chord), at_poles(&shaped));
+    assert!(few > 0 && few < many, "{few} to the chord, {many} shaped");
+    for t in &to_chord.triangles {
+        let off = 10.0 - from_origin(corners(&to_chord, t));
+        assert!(off <= chord * 1.0001, "a facet {off} off the sphere");
+    }
 }
