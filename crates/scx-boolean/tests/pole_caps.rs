@@ -162,20 +162,70 @@ fn a_ball_less_a_strip_across_its_pole_is_two_caps() {
     }
 }
 
-/// PF6219: at `d` one zone (1e-5) each circle passes the pole at the zone, and the cut keeps
-/// the pole as a vertex both circles run through (frame (Z, X): two caps pinched at one
-/// vertex, `VertexNotManifold`), or refuses the non-manifold result ((Y, Z)). The truth is
-/// still two caps `2e-5` apart, the pole cut away. Owed against PF6219 with the assert kept.
+/// PF6219: at `d` one zone (1e-5), the reach, the pole stands the reach from both walls of
+/// the strip. Taken onto both, it pinched the two caps at one vertex (frame (Z, X):
+/// `VertexNotManifold`, built silently). Coincidence is not transitive: the walls are `2d`
+/// apart, more than the reach, so the pole is on neither and goes with the strip
+/// (`contact::between_faces`). The cut is two caps, Full clean, volume in closed form, each
+/// its own shell. The `+x` circle crosses the ball's seam `d` along it from the pole, one
+/// resolution: that crossing is the pole (no edge shorter than the resolution), so the pole
+/// stays a vertex of that cap's circle, the reach from the circle as built, of that cap only.
 #[test]
-#[ignore = "PF6219: at d = zone the pole is taken onto both circles (a pinch)"]
-fn a_ball_less_a_strip_one_zone_wide_each_side_is_two_caps() {
+fn a_ball_about_z_less_a_strip_one_zone_wide_each_side_is_two_caps() {
     let doc = Document::default();
     let big = 2.0 * R;
     let d = 1e-5;
-    for (name, z, x, pole) in FRAMES {
-        let tag = format!("{name} d {d:e}");
-        let strip = cuboid([-d, -big, -big], [d, big, big], doc);
-        let cut = op(&ball(z, x, doc), &strip, BooleanOp::Subtract, doc, &tag);
-        assert_two_caps(&cut, d, pole, &tag);
+    let (name, z, x, pole) = FRAMES[0];
+    let tag = format!("{name} d {d:e}");
+    let strip = cuboid([-d, -big, -big], [d, big, big], doc);
+    let cut = op(&ball(z, x, doc), &strip, BooleanOp::Subtract, doc, &tag);
+    assert_eq!(cut.faces().len(), 4, "{tag}");
+    // Shells of two faces each (a cap's sphere and plane faces; no face of the strip).
+    let shells: Vec<usize> = cut.shells().map(|s| s.faces().count()).collect();
+    assert!(
+        shells.len() >= 2 && shells.iter().all(|&n| n == 2),
+        "{tag}: {shells:?}"
+    );
+    for v in cut.vertices() {
+        // On a circle `x = d` or `x = -d` to within the reach (the pole: `d` exactly).
+        let off = (v.point().x.abs() - d).abs();
+        assert!(off <= d, "{tag}: a vertex at {:?}", v.point());
+        if v.point().distance(pole) <= 0.5 * d {
+            let caps: Vec<f64> = v
+                .edges()
+                .filter_map(|e| match e.shape() {
+                    scx_brep::EdgeShape::Curve { curve, interval } => {
+                        Some(curve.point(interval.mid()).x.signum())
+                    }
+                    scx_brep::EdgeShape::Collapsed => None,
+                })
+                .collect();
+            assert!(
+                caps.windows(2).all(|w| w[0] == w[1]),
+                "{tag}: the pole on both circles {caps:?}"
+            );
+        }
     }
+    let (got, want) = (volume(&cut), two_caps(d));
+    assert!(
+        (got - want).abs() <= 1e-9 * want,
+        "{tag}: volume {got}, want {want}"
+    );
+}
+
+/// PF6219, still owed: in the frame (Y, Z) the ball's seam (the meridian in `x = 0`) lies
+/// the reach from both walls, along its length, and is read lying on both: the cut refuses,
+/// "a lying piece ends at no merged point", located at the seam. Reading the seam on
+/// neither (as the pole) built the whole ball (the strip's circles lost): not taken.
+#[test]
+#[ignore = "PF6219: the seam lies the reach from both walls of the strip (refused, located)"]
+fn a_ball_about_y_less_a_strip_one_zone_wide_each_side_is_two_caps() {
+    let doc = Document::default();
+    let big = 2.0 * R;
+    let d = 1e-5;
+    let (name, z, x, pole) = FRAMES[1];
+    let tag = format!("{name} d {d:e}");
+    let strip = cuboid([-d, -big, -big], [d, big, big], doc);
+    let cut = op(&ball(z, x, doc), &strip, BooleanOp::Subtract, doc, &tag);
+    assert_two_caps(&cut, d, pole, &tag);
 }

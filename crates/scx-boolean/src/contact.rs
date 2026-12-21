@@ -2392,7 +2392,9 @@ fn walls_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
 /// towards `other`, pushed back onto the sphere, within `reach` of `other`, [`near_face`]),
 /// so stage 4 reads that meeting as a section of its own, as [`apart_by_own_wall`] reads a
 /// planar wall's; this only narrows. A cone's apex and a torus's pole are not smooth: not
-/// asked.
+/// asked. A pole the gap does not keep apart is still apart where it stands between `other`
+/// and a face of the same side on its far side, the two more than the reach apart
+/// ([`between_faces`], PF6219).
 ///
 /// # Errors
 ///
@@ -2484,7 +2486,7 @@ fn pole_apart(
     let left =
         h.abs() - sin * arc - arc * arc / (2.0 * r) - bend * across * across / 2.0 * (1.0 + y * y);
     if left <= rounding_of_copies(size_of(&[p])).mm() {
-        return Ok(false);
+        return between_faces(ops, side, p, other, at, reach, budget, stop);
     }
     let s = h.abs() / sin;
     // The first-order step holds only for a crossing within the arc's reading (`s / r` at
@@ -2500,6 +2502,71 @@ fn pole_apart(
     };
     let q = c + *dir * r;
     near_face(other, side.other(), q, reach, budget, stop)
+}
+
+/// PF6219: whether the pole `p`, within `reach` of `other` (its foot `at`) and not proved
+/// apart from it, stands between `other` and a second face of the same side that passes on
+/// its far side, the two faces more than `reach` apart there: a ball less a strip one zone
+/// wide across its pole (`|x| < d`, `d` the reach) has its pole `d` from both of the strip's
+/// walls. Coincidence is not transitive: the pole cannot be on two faces that are not on
+/// each other, and taken onto both it pinches the two caps at one vertex (or the result is
+/// refused non-manifold). It is on neither: it stands in the gap, and the cut takes it away
+/// with the gap (truth: two caps `2d` apart, the pole removed). Apart by more than `reach`:
+/// each foot beyond `reach` from the other along the way from it to the pole, less what
+/// either face may bend towards the other within twice the reach of its foot
+/// ([`bend_bound`]). A pole that sits on one face (no width to its side) or that the faces
+/// close about (a wedge's edge: each foot within the reach of the other face's plane) is
+/// not between them. A NURBS or procedural face has no bound read: never between.
+///
+/// # Errors
+///
+/// [`face_foot`]'s.
+// perf: one foot per analytic face of the other side whose box holds the pole within the
+// reach, only for a pole within the reach of `other` and not proved apart from it.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn between_faces(
+    ops: Operands<'_>,
+    side: Side,
+    p: Point3,
+    other: Face<'_>,
+    at: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(toward) = (p - at).normalized() else {
+        return Ok(false);
+    };
+    let Some(k) = bend_bound(other.surface(), at, 2.0 * reach) else {
+        return Ok(false);
+    };
+    for g in ops.of(side.other()).faces() {
+        if g.id() == other.id()
+            || matches!(g.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
+            || !g.bounding_box().is_some_and(|b| b.contains_point(p, reach))
+        {
+            continue;
+        }
+        let foot = face_foot(g, side.other(), p, budget, stop)?;
+        if foot.distance > reach || foot.side == Some(UvSide::Outside) {
+            continue;
+        }
+        let Some(back) = (p - foot.point).normalized() else {
+            continue;
+        };
+        if back.dot(*toward) >= 0.0 {
+            continue;
+        }
+        let Some(kg) = bend_bound(g.surface(), foot.point, 2.0 * reach) else {
+            continue;
+        };
+        let bent = (k + kg) * (2.0 * reach) * (2.0 * reach);
+        let gaps = [(foot.point - at).dot(*toward), (at - foot.point).dot(*back)];
+        if gaps.iter().all(|&gap| gap - bent > reach) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// PF2882: the greatest curvature of the analytic surface `s` within `span` of its point
@@ -3761,7 +3828,8 @@ mod pole_tests {
     use scx_num::frame::Frame;
     use scx_num::units::{Length, Resolution};
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_testkit::bodies::made::sphere;
+    use scx_surface::Surface;
+    use scx_testkit::bodies::made::{block, sphere};
 
     use super::pole_apart;
     use crate::geom::{Operands, Side};
@@ -3794,6 +3862,74 @@ mod pole_tests {
             &Stop::new(),
         )
         .unwrap()
+    }
+
+    /// PF6219: A's north pole against two walls of B, the block at `corner` of `size`, each
+    /// the plane where coordinate `axis` (0 x, 1 y) is `at` (resolution 1e-5): whether it is
+    /// read apart from each.
+    fn north_pole_by_walls(corner: Point3, size: [f64; 3], walls: [(usize, f64); 2]) -> [bool; 2] {
+        let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+        let a = ball(Point3::new(0.0, 0.0, 5.0), doc);
+        let at = Frame::new(corner, Vec3::Z, Vec3::X).unwrap();
+        let b = block(&at, size.map(Length::from_mm), &doc).unwrap().body;
+        let ops = Operands { a: &a, b: &b };
+        let pole = a
+            .vertices()
+            .find(|v| v.point().distance(Point3::new(0.0, 0.0, 10.0)) < 1e-9)
+            .expect("north pole")
+            .id();
+        let reach = ops.coincidence(None, None);
+        walls.map(|(axis, at)| {
+            let wall = b
+                .faces()
+                .find(|f| match f.surface() {
+                    Surface::Plane(pl) => {
+                        let (o, n) = (pl.frame().origin(), *pl.frame().z());
+                        let [oa, na] = [[o.x, o.y, o.z][axis], [n.x, n.y, n.z][axis]];
+                        (oa - at).abs() < 1e-12 && na.abs() > 0.5
+                    }
+                    _ => false,
+                })
+                .expect("the wall");
+            pole_apart(
+                ops,
+                Side::A,
+                pole,
+                wall,
+                None,
+                reach,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        })
+    }
+
+    /// PF6219: the strip `|x| < d`, `d` the resolution: the pole stands the reach from each
+    /// wall, the walls `2d` apart (beyond the reach): it is between them, on neither.
+    #[test]
+    fn a_pole_between_two_walls_beyond_the_reach_apart_is_apart_from_both() {
+        let d = 1e-5;
+        let got = north_pole_by_walls(
+            Point3::new(-d, -20.0, -20.0),
+            [2.0 * d, 40.0, 40.0],
+            [(0, -d), (0, d)],
+        );
+        assert_eq!(got, [true; 2]);
+    }
+
+    /// PF6219: two walls meeting at an edge by the pole (a block's corner `x, y >= -d`): the
+    /// pole is within the reach of both, but they close about it (the edge is within the
+    /// reach too), so it is between neither pair: not apart.
+    #[test]
+    fn a_pole_by_two_walls_meeting_at_an_edge_is_not_apart() {
+        let d = 1e-5;
+        let got = north_pole_by_walls(
+            Point3::new(-d, -d, -20.0),
+            [40.0, 40.0, 40.0],
+            [(0, -d), (1, -d)],
+        );
+        assert_eq!(got, [false; 2]);
     }
 
     /// PF2882: in the band of a shallow crossing (B 4e-3 aside, square to the axes) the pole
