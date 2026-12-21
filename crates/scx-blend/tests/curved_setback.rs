@@ -1043,8 +1043,15 @@ fn a_corner_a_million_kilometres_off_is_the_corner_at_the_origin() {
         let res = Document::default().resolution().approx();
         let plan =
             plan(&body, &asks, res, &mut budget, &stop).unwrap_or_else(|e| panic!("at {o}: {e:?}"));
-        let v = vertex_at(&body, p(o + 4.0, o + SQRT84, o + 10.0));
-        let corner = corner_at(&plan, &body, v);
+        let v = p(o + 4.0, o + SQRT84, o + 10.0);
+        let corner = plan
+            .corners()
+            .iter()
+            .find(|c| {
+                body.vertex(c.vertex())
+                    .is_some_and(|x| (x.point() - v).length() < tol)
+            })
+            .unwrap_or_else(|| panic!("at {o}: no corner"));
         let least = least_setback(&body, &plan, &asks, corner, &mut budget, &stop)
             .unwrap_or_else(|e| panic!("at {o}: {e:?}"));
         assert!(
