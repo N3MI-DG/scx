@@ -142581,5 +142581,6 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   `a_foot_round_under_a_low_box_s_top_keeps_the_insert_s_body`; case-lab `sphere_box` point `seam_in_turn_round`
   now a truth point.
 - sampled: none new (the crossed corner's Booleans as before). retries: none (the route is chosen before anything
-  is built). slow-downs: `walled_fill` reads every link's section once on concave plans with no overflow (a closed
-  form per rim edge); not measured.
+  is built). slow-downs: `walled_fill` reads every link's section once on concave plans with a circle edge and no
+  overflow (a closed form per rim edge): 4.2e4 of 6.9e7 instructions, +0.06%, on the 2 x 8 box at 0.6 (release, op
+  only, Sample and Prove alike); a plan of lines reads none.
