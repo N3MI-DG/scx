@@ -2326,7 +2326,8 @@ fn a_round_over_part_of_its_section_is_its_net_restricted_and_extends_back() {
     let on = src.over_v(part).unwrap();
     assert_eq!(on.net().domain().y_interval(), part);
     assert_eq!(on.net().domain().x_interval(), dom.x_interval());
-    assert_eq!(on.bound(), src.bound());
+    // the bound grown by the insertions' rounding only (t2 1221zzPY)
+    assert!(on.bound() >= src.bound() && on.bound() <= src.bound() + 1e-12);
     assert!(on.across().is_some());
     let face = Surface::Procedural(Arc::new(scx_surface::Procedural::new(on).unwrap()));
     assert_eq!(face.domain().v, scx_num::domain::ParamDomain::Bounded(part));
@@ -2362,4 +2363,27 @@ fn a_round_over_part_of_its_section_is_its_net_restricted_and_extends_back() {
     // a part off the section is refused
     let off = scx_num::extent1d::Extent1d::new(v1 + 0.1, v1 + 0.2).unwrap();
     assert!(src.over_v(off).is_err());
+}
+
+/// t2 1221zzPY: a blend face's domain is the range it says it is over, to the bit, a cut an
+/// ulp inside an end included: the chord round grown past one foot and cut an ulp short of
+/// the other ends there. A strip an ulp wide, whose restriction's rounding would leave its
+/// section's direction unresolved (the chord's two controls a rounding apart, the normal
+/// turned 45 degrees), is refused by name.
+#[test]
+fn a_blend_face_cut_an_ulp_inside_its_end_ends_there_and_an_ulp_strip_is_refused() {
+    let (s, dom) = round_of(2.0, 0.0, 4.0, scx_surface::blend::Section::Chord);
+    let src = blend_face(&s);
+    let (v0, v1) = (dom.y_min(), dom.y_max());
+    let lo = v0 - 0.25 * (v1 - v0);
+    let grown = Extent2d::from_bounds(dom.x_min(), lo, dom.x_max(), v1).unwrap();
+    let wide = extend(&s, grown).unwrap().surface;
+    let part = scx_num::extent1d::Extent1d::new(lo, v1.next_down()).unwrap();
+    let on = blend_face(&wide).over_v(part).unwrap();
+    assert_eq!(on.net().domain().y_interval(), part);
+    assert!(on.across().is_some());
+    let mid = v0 + 0.3 * (v1 - v0);
+    let strip = scx_num::extent1d::Extent1d::new(mid, mid.next_up()).unwrap();
+    let err = src.over_v(strip).unwrap_err();
+    assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
 }

@@ -1177,6 +1177,13 @@ fn a_blend_face_past_its_feet_round_trips() {
             let face =
                 BlendSurface::placed_across(net.clone(), &place, flip, Some(across)).unwrap();
             assert_eq!(face.across(), Some(across));
+            // the net ends where the range does, to the bit (t2 1221zzPY)
+            let want = if flip[1] {
+                Extent1d::new(-across.max(), -across.min()).unwrap()
+            } else {
+                across
+            };
+            assert_eq!(face.net().domain().y_interval(), want);
             assert!(face.bound().is_finite() && face.bound() >= net.bound().unwrap());
             let s = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
             face_round_trips(&s);

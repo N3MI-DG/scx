@@ -20,8 +20,10 @@
 //! it keeps the certified section. A face may also stop short of a foot (row PF6214, a
 //! sheet trimmed across its section, [`BlendSurface::over_v`]): `across` is then the face's
 //! part of `[0, 1]`, and the net is the base net restricted to it by knot insertion
-//! (`to_nurbs::restrict`, the same polynomial on the same parameters, so the bound stands),
-//! past a foot on the other side continued first and then restricted. A face so restricted
+//! (`to_nurbs::restrict`, the same polynomial on the same parameters up to the insertions'
+//! rounding, which the bound and the rounding returned carry, certified as a slice's gap is;
+//! a strip too narrow for that rounding to leave its section's direction is refused), past a
+//! foot on the other side continued first and then restricted. A face so restricted
 //! carries no support past its trim, and extends across or along again from the base net. The bound past a foot is the pin's
 //! `max(eps, eps G + rounding) (1 + gamma_2)`, `eps` the section's certified bound,
 //! `rounding` the continuation's ([`scx_nurbs_surface::SideExtension::extension`]) and
@@ -184,7 +186,7 @@ impl BlendSurface {
         }
         if t0 <= across.min() && across.max() <= t1 {
             // within the feet: the net restricted, on the same parameters (row PF6214)
-            return Ok(Some((self.within(across)?, 0.0)));
+            return self.within(across).map(Some);
         }
         let kv = source.knot_vector(ParamAxis::V);
         let mut ends = kv.knots().to_vec();
@@ -244,11 +246,15 @@ impl BlendSurface {
         if !(v_lo > 0.0 && v_hi.is_finite()) {
             return Ok(None);
         }
-        // a range past one foot and short of the other: the continued net restricted
+        // a range past one foot and short of the other: the continued net restricted, its
+        // ends compared exactly (a cut an ulp inside the end is still a cut)
         let d = net.domain();
-        let over = d.with_y_interval(across);
-        if !over.are_same(&d) {
-            net = crate::to_nurbs::restrict(&net, &over)?;
+        let mut cut_gap = 0.0_f64;
+        if d.y_interval() != across {
+            let (cut, gap) = restricted(&net, across)?;
+            net = cut;
+            cut_gap = gap;
+            rounding = rounding.max(gap);
         }
         let mut bound = eps;
         for (te, extension) in grown {
@@ -264,6 +270,7 @@ impl BlendSurface {
             let g = growth(m, x, w, (v_hi, v_lo));
             bound = bound.max(eps.max(eps * g + extension) * (1.0 + gamma(2)));
         }
+        let bound = with_gap(bound, cut_gap);
         Ok(Some((
             Self {
                 net: Arc::new(net),
@@ -275,37 +282,45 @@ impl BlendSurface {
         )))
     }
 
-    /// This unplaced face over the part `across` of its section, within the feet: its net
-    /// restricted to it ([`crate::Surface::restrict`]'s split, the same polynomial on the
-    /// same parameters), the bound unchanged (row PF6214).
-    fn within(self, across: Extent1d) -> Result<Self, SurfaceError> {
+    /// This unplaced face over the part `across` of its section, within the feet, and the
+    /// restriction's rounding: its net restricted to it ([`restricted`], the same polynomial
+    /// on the same parameters up to the insertions' rounding), the bound grown by that
+    /// rounding (row PF6214).
+    fn within(self, across: Extent1d) -> Result<(Self, f64), SurfaceError> {
         let d = self.net.domain();
         if d.y_interval() == across {
             // the whole section: the face on the section itself
-            return Ok(Self {
-                across: None,
-                ..self
-            });
+            return Ok((
+                Self {
+                    across: None,
+                    ..self
+                },
+                0.0,
+            ));
         }
-        let over = d.with_y_interval(across);
-        let net = crate::to_nurbs::restrict(&self.net, &over)?;
-        Ok(Self {
-            net: Arc::new(net),
-            across: Some(across),
-            ..self
-        })
+        let (net, gap) = restricted(&self.net, across)?;
+        Ok((
+            Self {
+                net: Arc::new(net),
+                bound: with_gap(self.bound, gap),
+                across: Some(across),
+                ..self
+            },
+            gap,
+        ))
     }
 
     /// This face over the part `v` of its domain's `v` (the surface's, flips included):
     /// the section's range `across` the net is restricted to, on the same parameters, so a
     /// face's pcurves, derivatives and seam mates read the same (row PF6214: a face trimmed
-    /// short of a foot carries no support past its trim). The face itself where `v` is its
-    /// domain's.
+    /// short of a foot carries no support past its trim), its bound grown by the
+    /// insertions' rounding ([`restricted`]). The face itself where `v` is its domain's.
     ///
     /// # Errors
     ///
     /// [`SurfaceError::OutsideDomain`] for a `v` not inside the domain's;
-    /// [`SurfaceError::EmptyExtent`] for one of no width; those of the restriction.
+    /// [`SurfaceError::EmptyExtent`] for one of no width; [`SurfaceError::NotExtendable`]
+    /// for a strip too narrow for the restriction to resolve; those of the restriction.
     pub fn over_v(&self, v: Extent1d) -> Result<Self, SurfaceError> {
         let have = self.net.domain().y_interval();
         let (min, max) = (v.min(), v.max());
@@ -608,6 +623,53 @@ impl BlendSurface {
             .edited(along, &mut Budget::unlimited(), &Stop::new())
             .map_err(|e| SurfaceError::Procedural(ProceduralError::BlendNet(e)))?;
         Self::placed_across(base, &self.place, self.flip, within)
+    }
+}
+
+/// `net` restricted across to `across` (row PF6214, t2 1221zzPY), on the same parameters,
+/// and how far the restriction lies from `net` at any of them: the knot insertions'
+/// rounding, certified as [`NurbsSurface::slice_gap`] certifies a slice (the pole factor's
+/// insertion bound over the least weight, the precedent of row PF2462). Refused where that
+/// rounding leaves the section's direction unresolved: a row of the net whose ends are apart
+/// is cut to ends within `4 gap` of each other, so the chord between them, each end within
+/// `gap` of the source's, could turn by 30 degrees or more (`asin(2 gap / chord)`), and the
+/// face's normal with it (an ill-conditioned strip, an ulp wide).
+fn restricted(
+    net: &NurbsSurface<3>,
+    across: Extent1d,
+) -> Result<(NurbsSurface<3>, f64), SurfaceError> {
+    let over = net.domain().with_y_interval(across);
+    let cut = crate::to_nurbs::restrict(net, &over)?;
+    let (_, gap) = net
+        .slice_gap(&cut)
+        .ok_or(SurfaceError::NotExact { workable: None })?;
+    let chord = |row: &[[f64; 3]]| match (row.first(), row.last()) {
+        (Some(a), Some(b)) => Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]).length(),
+        _ => 0.0,
+    };
+    let unresolved = net
+        .points()
+        .rows()
+        .zip(cut.points().rows())
+        .any(|(was, now)| {
+            let c = chord(now);
+            chord(was) > 0.0 && (c.is_nan() || c <= 4.0 * gap)
+        });
+    if unresolved {
+        return Err(SurfaceError::NotExtendable {
+            axis: ParamAxis::V,
+            kind: "blend section, a strip too narrow for its restriction to resolve",
+        });
+    }
+    Ok((cut, gap))
+}
+
+/// `bound` grown by a restriction's rounding `gap` (an unproven bound stays infinite).
+fn with_gap(bound: f64, gap: f64) -> f64 {
+    if bound.is_finite() {
+        (bound + gap) * (1.0 + gamma(2))
+    } else {
+        bound
     }
 }
 
