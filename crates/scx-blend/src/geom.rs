@@ -4277,9 +4277,9 @@ fn build_face(
             // ends, a run on the centre curve, row `PF1087`), or an end whose trace reached
             // the run's own limit there before `run_on` (row PF1906: a slot wall's round on
             // a spindle, its end face the slot's ceiling, which cuts the net past the rails'
-            // span). The net covers them as far as the pin's extension, half the run's
-            // span, as `run_on` would march it; spans that end at the rails' ends leave it
-            // as it is
+            // span). The net covers them as far as half the run's span (the pin's
+            // `surface_extension_factor`); spans that end at the rails' ends leave it as it
+            // is
             wide = spans_on(run, wide, along, end);
         }
     }
@@ -4882,7 +4882,7 @@ fn run_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Run, Extent1d)>, GeomError> {
-    let on = crate::trace::past_end(ctx.body, run, ctx.run, end, ctx.tol, budget, stop).map_err(
+    let on = crate::trace::past_end(ctx.body, run, end, ctx.tol, budget, stop).map_err(
         |cause| match cause {
             crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
             _ => GeomError::Stopped,
@@ -4900,7 +4900,7 @@ fn run_on(
 }
 
 /// `wide` run on at `end` over `run`'s own spans past it, by at most half of `along` (the
-/// pin's `surface_extension_factor`, as [`crate::trace::past_end`] marches it).
+/// pin's `surface_extension_factor`).
 fn spans_on(run: &Run, wide: Extent1d, along: Extent1d, end: usize) -> Extent1d {
     let (Some(first), Some(last)) = (run.spans().first(), run.spans().last()) else {
         return wide;
