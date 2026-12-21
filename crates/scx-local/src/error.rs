@@ -193,17 +193,33 @@ pub enum LocalDefect {
 
 impl LocalError {
     /// The kind: [`ErrorKind::Refused`], [`ErrorKind::Unsupported`], [`ErrorKind::Defect`]
-    /// or [`ErrorKind::Cancelled`]; a Boolean's own kind for [`LocalError::Boolean`].
+    /// or [`ErrorKind::Cancelled`]; [`ErrorKind::Exhausted`] where a stage's budget ran out
+    /// (a curve's or surface's [`Exhausted`](scx_num::budget::Exhausted), as a section's
+    /// short charge is carried, row PF6291); a Boolean's own kind for [`LocalError::Boolean`].
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Defect(
+                LocalDefect::Curve(CurveError::Exhausted(_))
+                | LocalDefect::Surface(SurfaceError::Exhausted(_)),
+            ) => ErrorKind::Exhausted,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Boolean(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
         }
+    }
+}
+
+impl LocalError {
+    /// Whether the operation ran out of budget or was stopped ([`ErrorKind::Exhausted`],
+    /// [`ErrorKind::Cancelled`]): an answer no retry may stand in for, as a second try would
+    /// run on a fresh budget and a refusal kept from the first would hide it (row PF6291).
+    #[must_use]
+    pub(crate) const fn spent(&self) -> bool {
+        matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
     }
 }
 

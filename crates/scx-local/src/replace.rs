@@ -147,6 +147,8 @@ mod flip;
 mod kept;
 mod nodes;
 mod reach;
+#[cfg(test)]
+mod retry_tests;
 mod saddle_end;
 mod split;
 mod step;
@@ -976,7 +978,10 @@ fn replace_placed(
             .map(|(done, touched)| (crate::seams::back(cleared, done, cx), touched)),
     };
     let (done, touched) = match first {
-        Err(refused @ (LocalError::Refused(_) | LocalError::Unsupported(_))) => {
+        // A spent budget or a stop is the answer, never retried (row PF6291).
+        Err(refused @ (LocalError::Refused(_) | LocalError::Unsupported(_)))
+            if !refused.spent() =>
+        {
             seams_turned_clear(body, with, replaced, known, cx)?.ok_or(refused)?
         }
         other => other?,
@@ -997,7 +1002,9 @@ type Parted = (Done<Replaced>, BTreeSet<FaceId>);
 /// ([`crate::seams::clear_moving`]), and the replacement run again on that body. A closed
 /// section that a moved face's seam cuts in two (a pin whose seam a ball moves across) is then
 /// found whole. `None` where no replaced face turns or the second try is refused too (the
-/// first refusal stands); a result it builds owes [`Owed::PinRetry`]. A stop is passed on.
+/// first refusal stands); a result it builds owes [`Owed::PinRetry`]. A stop or a spent
+/// budget ([`LocalError::spent`]) is passed on, never hidden behind the first refusal (row
+/// PF6291).
 /// The pin's torus arms (`clear_torus_gap_seams` round the axis, `clear_torus_rim_seams`) and
 /// its open-band cone arm are not needed (PF4897): [`crate::seams::clear`] turns every wrapping
 /// neighbour clear of its loops before the first try, and a section that closes on a point is
@@ -1016,7 +1023,7 @@ fn seams_turned_clear(
     };
     let (done, touched) = match replace_parting(&cleared.body, &aligned, known, cx) {
         Ok(made) => made,
-        Err(LocalError::Stopped) => return Err(LocalError::Stopped),
+        Err(e) if e.spent() => return Err(e),
         Err(_) => return Ok(None),
     };
     cx.scratch.owe(Owed::PinRetry, None);
@@ -1069,7 +1076,9 @@ fn replace_parting(
         return Err(refused);
     };
     match replace_parted(body, parted, with, known, cx) {
-        Err(e @ (LocalError::Refused(_) | LocalError::Stopped)) => Err(e),
+        Err(e @ LocalError::Refused(_)) => Err(e),
+        // a stop or a spent budget is the rerun's answer, never the first refusal (PF6291)
+        Err(e) if e.spent() => Err(e),
         Err(_) => Err(refused),
         held => {
             cx.scratch.owe(Owed::ScxRetry, None);
@@ -1316,6 +1325,20 @@ fn pinch_at(
     Ok(Pinch::Kept(foot))
 }
 
+/// A section of edge `edge`'s new surfaces the general method did not finish, as the
+/// replacement's error: a stop is [`LocalError::Stopped`] and a budget that ran out (a short
+/// charge in the trace or in its Sample refit) the operation's exhaustion
+/// ([`CurveError::Exhausted`], kind [`ErrorKind::Exhausted`](scx_num::error::ErrorKind)),
+/// never [`ReplaceUnsupported::Section`], which a refusal retry would take for a geometric
+/// refusal and run again on a fresh budget (row PF6291, t2's review 1221zzRU).
+pub(crate) fn section_error(edge: EdgeId, cause: SsiError) -> LocalError {
+    match cause {
+        SsiError::Stopped => LocalError::Stopped,
+        SsiError::Budget(x) => CurveError::Exhausted(x).into(),
+        cause => ReplaceUnsupported::Section { edge, cause }.into(),
+    }
+}
+
 /// One run of [`replace_open`] on the body as it is.
 fn replace_core(
     body: &Brep,
@@ -1329,6 +1352,11 @@ fn replace_core(
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut budget = cx.budget();
+    // a test's forced section error in this run ([`retry_tests`])
+    #[cfg(test)]
+    if let Some(e) = retry_tests::enter(body, &mut budget, cx.stop) {
+        return Err(e);
+    }
     let mut work = Work {
         body,
         new: BTreeMap::new(),
@@ -3898,8 +3926,7 @@ impl Work<'_, '_> {
                     NewCurve::Kept(kept::Kept::new(sure, held, only_points))
                 })
             }
-            Err(SsiError::Stopped) => Err(LocalError::Stopped),
-            Err(cause) => Err(ReplaceUnsupported::Section { edge: e, cause }.into()),
+            Err(cause) => Err(section_error(e, cause)),
         }
     }
 

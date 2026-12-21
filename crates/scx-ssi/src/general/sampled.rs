@@ -91,10 +91,15 @@ pub fn refit_keeping(
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
     // The refit runs on the call's own budget (row PF6291, one behaviour per operation): its
-    // work is bounded by the geometry alone ([`MAX_HERMITE_SPANS`], as the pin's march bounds
-    // its spans), never by a share of what the call has left, so whether a branch is refitted
-    // does not depend on the limit. A limit that cannot pay for the refit is the call's
-    // exhaustion (`SsiError::Budget`), as `march::on_share` rules for the march's own work.
+    // work is bounded by the geometry alone, never by a share of what the call has left, so
+    // whether a branch is refitted does not depend on the limit. With M =
+    // [`MAX_HERMITE_SPANS`], each charged turn of [`hermite_spans`] either halves a span
+    // (`out` + `ahead` grows by one, below M) or accepts one (moved from `ahead` to `out`,
+    // at most M), so one nonempty interval charges at most 2M - 1 turns (as the pin's march
+    // bounds its spans); kept strip spans can leave several intervals, and they all draw on
+    // this one balance. Where the old quarter share sufficed the units charged are the same.
+    // A limit that cannot pay for the refit is the call's exhaustion (`SsiError::Budget`), as
+    // `march::on_share` rules for the march's own work.
     refit_within(
         curve,
         pcurves,

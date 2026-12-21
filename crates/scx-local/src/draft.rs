@@ -94,7 +94,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, NotHonoured, Rad, Report, Undrafted, Warning, WarningKind};
 use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, UvSide, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -1692,6 +1692,8 @@ fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, 
                 return Err(DraftUnsupported::Coincident { face: d, other: g }.into());
             }
             Err(SsiError::Stopped) => return Err(LocalError::Stopped),
+            // a short charge is the draft's exhaustion, not an unsupported section (PF6291)
+            Err(SsiError::Budget(x)) => return Err(CurveError::Exhausted(x).into()),
             Err(cause) => {
                 return Err(DraftUnsupported::Section {
                     face: d,
