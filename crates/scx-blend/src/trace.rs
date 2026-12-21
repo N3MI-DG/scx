@@ -9949,6 +9949,12 @@ impl<'a> Tracer<'a> {
         if self.past.get(j).copied().unwrap_or(false) {
             return Ok(UvSide::Inside);
         }
+        self.region_side(j, uv)
+    }
+
+    /// Which side of face `j`'s own region `uv` lies, a rail continued past its face
+    /// ([`trace_past`]) included: [`UvSide::Near`] where the region cannot tell.
+    fn region_side(&self, j: usize, uv: Point2) -> Result<UvSide, TraceError> {
         // a face whose region cannot tell the point is near its boundary there
         let face = self.face(j)?;
         let cell = Extent2d::from_point(uv)
@@ -10377,16 +10383,24 @@ impl<'a> Tracer<'a> {
     /// of its section so). Past zero a foot runs back along its face as the spine runs on and
     /// its rail folds over itself: on a flat cut into a shaft the flat's rail, offset `d` from
     /// the edge in the flat, folds where `d` passes the edge's radius of curvature in the flat
-    /// (t2 1221zzOP).
+    /// (t2 1221zzOP). A foot its face's region reads outside is not (a rail continued past its
+    /// face included): there the sheet runs on past the face, to be cut back by the face beyond it, and its fold past the foot's face
+    /// is cut away with it (row PF5366's chamfer of 10.2 past the hole's wall, its wall foot
+    /// under the bottom: the chord's zero 0.2 under it, the sheet trimmed at it). Where the
+    /// region cannot tell, the foot counts.
+    /// perf: one region read per foot, only where that foot reads folded
     fn folds(&self, k: &RailKnot) -> bool {
         let t = k.t();
         let near = k.near();
-        let feet: &[Point3] = if matches!(self.blend.size(), DefSize::Chords(_)) {
-            &near.feet
-        } else {
-            &[]
+        let [f0, f1] = near.feet;
+        let [uv0, uv1] = near.uv;
+        let feet = matches!(self.blend.size(), DefSize::Chords(_))
+            .then_some([(f0, Some((0, uv0))), (f1, Some((1, uv1)))]);
+        // the centre, then a held chamfer's feet with their faces' indices and parameters
+        let on_face = |foot: Option<(usize, Point2)>| {
+            foot.is_none_or(|(j, uv)| !matches!(self.region_side(j, uv), Ok(UvSide::Outside)))
         };
-        let mut points = core::iter::once(&near.centre).chain(feet);
+        let mut points = core::iter::once((near.centre, None)).chain(feet.into_iter().flatten());
         let j = self.blend.spine().jet::<2>(t, k.side());
         if let Some(l) = self.blend.lead_at(t) {
             let dj = l.jet::<2>(t);
@@ -10400,11 +10414,11 @@ impl<'a> Tracer<'a> {
             } else {
                 perp(d1) * (1.0 / (s * n2))
             };
-            return points.any(|p| !(1.0 - (*p - j.point).dot(curv) > 0.0));
+            return points.any(|(p, at)| !(1.0 - (p - j.point).dot(curv) > 0.0) && on_face(at));
         }
         let [d1, d2] = j.d;
         let speed = d1.length_squared();
-        points.any(|p| !(speed - (*p - j.point).dot(d2) > 0.0))
+        points.any(|(p, at)| !(speed - (p - j.point).dot(d2) > 0.0) && on_face(at))
     }
 
     fn inside_edge(&self, t: f64) -> bool {
