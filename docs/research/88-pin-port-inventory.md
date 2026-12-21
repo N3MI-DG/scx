@@ -141354,3 +141354,20 @@ A saved-model check proves that a face of one body lies on a face of another who
   start and, mirrored, at the end; s 4.1 builds, Full clean).
 - sampled: none. retries: none. slow-downs: two angle tests per corner control point of a turned end (not measured:
   a handful of vector products per corner beside the skin solve).
+## PF6342 as built (12-21, area-tangent-crossing-1): a rim touching a plane is one point
+
+- Case: SolidCraft #33788 `point_where_a_round_edge_crosses_a_plane` (rim of radius 30 at height 20, seam at
+  0.6131 rad, against x = 30). The input is exactly tangent: the centre stands 30 from the plane, the radius.
+  Truth: one point, (30, 0, 20).
+- Cause (app side, no scx change): the adapter reads a curve against a plane by the zero search
+  (`Curve::property_zeros`, `Property::Plane`), whose contract gives a touch within the tolerance as a stretch
+  (`Zero::Along`) with ends where its halving lands, not centred on the touch: here t in [5.66959, 5.67036], y
+  from -0.01477 to 0.00824, middle y = -0.0033 (the adapter's reading, 3.3 times the test's 1e-3). The pin
+  answers that call through its curve/surface solve (`api_intersectors::curve_plane_section`, ledger: replaced
+  by `scx_surface::intersect::intersect_curve`), and so does scx: a circle against a plane in closed form, one
+  `Point` with `Contact::Tangent` at (30, -1.4e-14, 20) for either seam; the seam at the touch gives it once.
+- Tests: scx-surface `arcs_on_planes.rs`
+  `a_rim_touching_a_plane_meets_it_once_at_the_touch_wherever_its_seam_is` (seams 0.6131 and 0; the touch within
+  1e-9 of (30, 0, 20), `Tangent`; the plane 2e-5 in, twice the default zone, two `Crossing`s at
+  y = +-sqrt(2Rd - d^2) within 1e-9).
+- sampled: none. retries: none. slow-downs: none (a test).
