@@ -221,11 +221,15 @@ fn a_lip_over_a_step_rounded_past_its_top_face_names_the_face_used_up() {
     );
 }
 
+/// The 25,000,000 mm length of t2's 1221zzNE strips.
+const LONG: f64 = 25_000_000.0;
+
 /// t2's 1221zzNE strip: the lip's profile in (y, z), [(0, 0), (40, 0), (40, 40), (w, 40),
-/// (w, 20), (0, 20)], its top face `w0` wide at x = 0 and `w1` at x = 25,000,000 mm, the
-/// two rings joined corner to corner; with the lip's two outer edges.
-fn long_strip(w0: f64, w1: f64) -> (Brep, Vec<EdgeId>) {
-    const LONG: f64 = 25_000_000.0;
+/// (w, 20), (0, 20)], its top face `w0` wide at x = 0 and `w1` at x = `long`, the two rings
+/// joined corner to corner, then turned about z by the angle of cosine `c` and sine `s`; with
+/// the lip's two outer edges.
+fn long_strip(w0: f64, w1: f64, long: f64, [c, s]: [f64; 2]) -> (Brep, Vec<EdgeId>) {
+    let turn = |x: f64, y: f64, z: f64| [c * x - s * y, s * x + c * y, z];
     let ring = |w: f64| {
         [
             [0.0, 0.0],
@@ -236,9 +240,14 @@ fn long_strip(w0: f64, w1: f64) -> (Brep, Vec<EdgeId>) {
             [0.0, 20.0],
         ]
     };
-    let corners: Vec<Point3> = [(0.0, w0), (LONG, w1)]
+    let corners: Vec<Point3> = [(0.0, w0), (long, w1)]
         .iter()
-        .flat_map(|&(x, w)| ring(w).map(|[y, z]| Point3::new(x, y, z)))
+        .flat_map(|&(x, w)| {
+            ring(w).map(|[y, z]| {
+                let [x, y, z] = turn(x, y, z);
+                Point3::new(x, y, z)
+            })
+        })
         .collect();
     let mut rings: Vec<Vec<usize>> = vec![(0..6).rev().collect(), (6..12).collect()];
     rings.extend((0..6).map(|i| vec![i, (i + 1) % 6, (i + 1) % 6 + 6, i + 6]));
@@ -249,28 +258,65 @@ fn long_strip(w0: f64, w1: f64) -> (Brep, Vec<EdgeId>) {
     )
     .unwrap()
     .body;
-    let top = edges_at(&b, &[[LONG / 2.0, 0.0, 0.0], [LONG / 2.0, 0.0, 20.0]]);
+    let top = edges_at(
+        &b,
+        &[turn(long / 2.0, 0.0, 0.0), turn(long / 2.0, 0.0, 20.0)],
+    );
     (b, top)
 }
 
-/// t2's 1221zzNE reproducer: the lip 25,000,000 mm long, its top face 10 wide at one end and
-/// 10.000020 at the other. The stored directions agree to a sine of 8e-13, but the far edge
-/// moves two zones away along the length, so the round at 10 leaves a wedge: the face is not
-/// shown used up by its ends (`fit::held_apart`), the bound is open and the refusal
-/// names 9.99, clean under the full check, with the size named confirmed built or not. The
-/// control: the same strip held 10 wide is used up and named 10, which builds clean.
+/// The lip's two outer edges of `b` rounded at 10.5 under Prove refused naming `want` (to
+/// 1e-9, or any size if `None`), the size named confirmed built or not, each building clean
+/// under the full check.
+fn names_and_builds(case: &str, b: &Brep, top: &[EdgeId], want: Option<f64>) -> f64 {
+    sound(case, b);
+    let mut named = f64::NAN;
+    for named_fit in [NamedFit::Built, NamedFit::Estimated] {
+        let case = format!("{case} {named_fit:?}");
+        named = fits(&refused(round_in(b, top, 10.5, Proofs::Prove, named_fit)));
+        if let Some(want) = want {
+            assert!((named - want).abs() < 1e-9, "{case}: names {named}");
+        }
+        let built = round_in(b, top, named, Proofs::Prove, named_fit)
+            .unwrap_or_else(|e| panic!("{case} at {named}: {e:?}"));
+        sound(&case, &built);
+    }
+    named
+}
+
+/// t2's 1221zzNE and 1221zzNU reproducers: the lip 25,000,000 mm long (and 1,000,000,000 mm),
+/// its top face 10 wide at one end and wider at the other, by 0.00002 (two zones) or by a
+/// drift under the arithmetic's rounding of the length (2e-8, and 1e-6 over the longer strip).
+/// The stored directions agree to their rounding, but the far edge is not the blended edge
+/// translated: its ends show no constant width (`fit::translated`), the bound is open and the
+/// refusal names 9.99, which builds clean (the end face decides even the smallest drift: named
+/// 10.000000000000004, the size was refused past it). The control: the same strip held 10
+/// wide is used up and named 10, which builds clean.
 #[test]
 fn a_long_lip_whose_top_face_drifts_names_the_open_bound_less_the_margin() {
-    for (w1, want) in [(10.000_020, 9.99), (10.0, 10.0)] {
-        let (b, top) = long_strip(10.0, w1);
-        sound("the long strip", &b);
-        for named_fit in [NamedFit::Built, NamedFit::Estimated] {
-            let case = format!("{w1} {named_fit:?}");
-            let named = fits(&refused(round_in(&b, &top, 10.5, Proofs::Prove, named_fit)));
-            assert!((named - want).abs() < 1e-9, "{case}: names {named}");
-            let built = round_in(&b, &top, named, Proofs::Prove, named_fit)
-                .unwrap_or_else(|e| panic!("{case} at {named}: {e:?}"));
-            sound(&case, &built);
-        }
+    let along = [1.0, 0.0];
+    for (w1, long, want) in [
+        (10.000_020, LONG, 9.99),
+        (10.000_000_020, LONG, 9.99),
+        (10.000_001, 1_000_000_000.0, 9.99),
+        (10.0, LONG, 10.0),
+    ] {
+        let (b, top) = long_strip(10.0, w1, long, along);
+        names_and_builds(&format!("{w1} over {long}"), &b, &top, Some(want));
     }
+}
+
+/// Rotated constant-width controls: the long lip of constant width turned off the axes. Turned
+/// by the 3-4-5 angle its corners stay exact, the far edge is the blended edge exactly
+/// translated, and the face is used up at 10. Turned by 30 degrees its corners are rounded:
+/// whichever bound its ends show, the size named builds clean.
+#[test]
+fn a_long_lip_turned_off_the_axes_names_a_size_that_builds() {
+    let (b, top) = long_strip(10.0, 10.0, LONG, [0.6, 0.8]);
+    names_and_builds("turned 3-4-5", &b, &top, Some(10.0));
+    let t = PI / 6.0;
+    let (c, s) = (scx_num::fmath::cos(t), scx_num::fmath::sin(t));
+    let (b, top) = long_strip(10.0, 10.0, LONG, [c, s]);
+    let named = names_and_builds("turned 30", &b, &top, None);
+    assert!(named <= 10.0 + 1e-9, "turned 30: names {named}");
 }

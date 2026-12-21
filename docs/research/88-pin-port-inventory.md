@@ -141051,8 +141051,11 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   ridge 9e-6 off straight was named at 10 and built an edge along the two-edge chain (`EdgeAlongChain`). Revised
   again after t2's 1221zzNE hold: a direction within `EFF_ZERO` still drifts in place over a long edge (25,000,000 mm
   at a sine of 8e-13 moved the far edge two zones, and the 10 named was refused), so the ends must show it too
-  (`fit::held_apart`): the blended edge's far end on its line through the near end, and the far edge's two ends at
-  the same offset from that line, each to `gamma(16)` of the largest coordinate; else open.
+  (`fit::translated`, after t2's 1221zzNU hold): the far edge must be the blended edge exactly translated, each side
+  edge's far end less its blended end the same vector at both ends, compared exactly (`eft::two_sum` of the cross
+  sums); else open. A first cut allowed `gamma(16)` of the largest coordinate, and a drift under it (2e-8 over
+  25,000,000 mm, 1e-6 over 1,000,000,000 mm) read as none: named 10.000000000000004, then refused past the end face.
+  Rounded rotated strips may now stay open (9.99, builds); exactly translated rotated ones (3-4-5) are used up.
   `insert.rs::LeastFit::offer` names a used-up bound itself and an open one less the margin, as before; the other
   `offer` sites (rolled ends, reaching fit, corners) stay open. `fit_search::candidate_under` is unchanged: a refusal
   naming its bound leaves no candidate under it (`None`, tested). `insert.rs::folds_past_fit` (the
@@ -141068,9 +141071,10 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - tests: `tests/fit_exact_bound.rs` (lip names 10 and builds at the closed form; the drag limit and the search
   over built sizes stop at 10; open-bound controls, a far wall with a ridge 5 off and one 9e-6 / 5e-6 off straight
   under Prove and Sample, named confirmed built or not, name 9.99, Full-clean; a lip over a lower step, a convex
-  far edge, names 10 and is Full-clean; t2's 25,000,000 mm strip drifting 0.00002 names 9.99 and held 10 wide names
-  10, each Full-clean; `tangent_rollover` strip 2 before a rim of 2.03 names no size, 2.01 builds Full-clean at the
+  far edge, names 10 and is Full-clean; t2's 25,000,000 mm strip drifting 0.00002 or 2e-8, and a 1,000,000,000 mm one
+  drifting 1e-6, name 9.99, held 10 wide names 10, turned 3-4-5 names 10, turned 30 degrees names a size that
+  builds, each Full-clean; `tangent_rollover` strip 2 before a rim of 2.03 names no size, 2.01 builds Full-clean at the
   closed form). Each changed test now checks Full-clean at the size named.
-- sampled: none. retries: none. slow-downs: four vertex offsets per strip face sized on a planar ball's faces (not
+- sampled: none. retries: none. slow-downs: six exact sums per strip face sized on a planar ball's faces (not
   measured: no build or search added). splits: none (one law: a bound is named less the margin unless it is
   shown used up). forgone: none.

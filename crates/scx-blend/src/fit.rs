@@ -1193,37 +1193,25 @@ fn exact_line(e: scx_brep::Edge<'_>) -> Option<Vec3> {
     }
 }
 
-/// The roundings of a vertex's offset from the blended line ([`held_apart`]): the difference
-/// from the line's start, its dot with the direction, the scaled direction taken off, and the
-/// difference of two such offsets, with the unit direction's own rounding.
-const OFFSET_ROUNDING: usize = 16;
-
-/// Whether the far edge `far` of a strip keeps one place against the blended line (`blended`,
-/// of unit direction `d`) from one end to the other, by the positions of their ends, not only
-/// their stored directions: the blended edge's far end lies on its line through its near end,
-/// and the far edge's two ends sit at the same offset from that line, each to the rounding of
-/// the offsets (`gamma(OFFSET_ROUNDING)` of the largest coordinate). A direction that agrees
-/// to its rounding still drifts in place over a long enough edge (t2 1221zzNE: a sine of 8e-13
-/// over 25,000,000 mm moved the far edge two zones); its ends show the drift whatever the
-/// length.
-fn held_apart(blended: scx_brep::Edge<'_>, far: scx_brep::Edge<'_>, d: Vec3) -> bool {
-    let a = blended.start().point();
-    let points = [
-        blended.end().point(),
-        far.start().point(),
-        far.end().point(),
-    ];
-    let largest = std::iter::once(a)
-        .chain(points)
-        .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
-        .fold(0.0_f64, f64::max);
-    let slack = scx_num::certified::gamma(OFFSET_ROUNDING) * largest;
-    let offset = |p: Point3| {
-        let r = p - a;
-        r - d * r.dot(d)
+/// Whether the far edge of a strip is the blended edge moved by one exact translation: its two
+/// ends `sides` (each side edge's (blended end, far end), [`strip_used_up`]) differ from the
+/// blended edge's by the same vector, exactly, each coordinate compared as the exact sums
+/// `p1 + n2` and `p2 + n1` ([`scx_num::eft::two_sum`]: the rounded sum and its error agree
+/// exactly when the exact sums do). That is positive evidence the strip keeps one width from end
+/// to end. A width found equal only to a rounding bound is not: a drift under the bound reads as
+/// none (t2 1221zzNU: 2e-8 over 25,000,000 mm and 1e-6 over 1,000,000,000 mm under a bound of
+/// `gamma(16)` of the length named a size that was then refused past the end face), and a
+/// direction agreeing to its rounding still drifts in place over a long edge (t2 1221zzNE). A
+/// strip whose ends do not show it (one rotated off the axes by a rounded angle, say) stays
+/// open.
+fn translated(sides: [(Point3, Point3); 2]) -> bool {
+    let [(n1, p1), (n2, p2)] = sides;
+    let same = |a: f64, b: f64, c: f64, d: f64| {
+        let (s, e) = scx_num::eft::two_sum(a, b);
+        let (t, f) = scx_num::eft::two_sum(c, d);
+        s.is_finite() && s == t && e == f
     };
-    let [b, p, q] = points;
-    slack.is_finite() && offset(b).length() <= slack && (offset(p) - offset(q)).length() <= slack
+    same(p1.x, n2.x, p2.x, n1.x) && same(p1.y, n2.y, p2.y, n1.y) && same(p1.z, n2.z, p2.z, n1.z)
 }
 
 /// Whether face `f` of a blend of `blended` (an exact line of unit direction `d`, the ball
@@ -1235,7 +1223,9 @@ fn held_apart(blended: scx_brep::Edge<'_>, far: scx_brep::Edge<'_>, d: Vec3) -> 
 /// the far edge from one side edge to the other: the face goes whole, its far edge, both its
 /// joins and both its ends with it. Anything else (a far boundary of several edges meeting at
 /// a vertex, a far edge drifting within the zone, a hole) is not shown used up: open (t2
-/// 1221zzMO: a ridge 9e-6 off parallel built a coincident edge at the bound).
+/// 1221zzMO: a ridge 9e-6 off parallel built a coincident edge at the bound). Its ends must
+/// show the far edge the blended edge exactly translated ([`translated`]), its width the same
+/// at both ends.
 fn strip_used_up(
     f: scx_brep::Face<'_>,
     blended: scx_brep::Edge<'_>,
@@ -1264,15 +1254,30 @@ fn strip_used_up(
     let parallel = exact_line(far).is_some_and(|u| u.cross(d).length() <= scx_num::math::EFF_ZERO);
     let ends = |e: scx_brep::Edge<'_>| [e.start().id(), e.end().id()];
     let (near, away) = (ends(blended), ends(far));
-    parallel
-        && held_apart(blended, far, d)
-        && edges
-            .iter()
-            .filter(|e| e.id() != blended.id() && e.id() != far.id())
-            .all(|e| {
-                let [a, b] = ends(*e);
-                (near.contains(&a) && away.contains(&b)) || (near.contains(&b) && away.contains(&a))
-            })
+    if !parallel {
+        return false;
+    }
+    // each side edge as (its end on the blended edge, its end on the far edge)
+    let mut sides: Vec<(scx_brep::Vertex<'_>, scx_brep::Vertex<'_>)> = Vec::new();
+    for e in edges
+        .iter()
+        .filter(|e| e.id() != blended.id() && e.id() != far.id())
+    {
+        let (a, b) = (e.start(), e.end());
+        if near.contains(&a.id()) && away.contains(&b.id()) {
+            sides.push((a, b));
+        } else if near.contains(&b.id()) && away.contains(&a.id()) {
+            sides.push((b, a));
+        } else {
+            return false;
+        }
+    }
+    let [(n1, p1), (n2, p2)] = sides.as_slice() else {
+        return false;
+    };
+    n1.id() != n2.id()
+        && p1.id() != p2.id()
+        && translated([(n1.point(), p1.point()), (n2.point(), p2.point())])
 }
 
 /// Whether a blend at its bound on its faces ([`Sized::Fit`]) still has every face it rolls on
