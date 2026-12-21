@@ -8,10 +8,7 @@ use scx_num::{
     interval::Ivl,
     vector3d::{Point3, Vec3},
 };
-use scx_surface::{
-    Surface,
-    rim_plane::{hulls_in_domain, past_hulls},
-};
+use scx_surface::Surface;
 
 /// Bound travel along a generator. For plane normal n and ruling
 /// direction z the absolute rate per unit length is
@@ -53,21 +50,57 @@ pub(super) fn near_trim(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    if !matches!(curve, Curve::Nurbs(_)) || edge.fins().len() != 2 {
+    let Curve::Nurbs(trim) = curve else {
+        return None;
+    };
+    if edge.fins().len() != 2 {
         return None;
     }
-    let plane = scx_curve::plane_of::plane_of(&[(curve, *interval)], allowed).ok()??;
-    let o = plane.origin;
-    let n = plane.normal.as_vec();
+    let mut step = || {
+        stop.check().ok()?;
+        budget.charge(1).ok()
+    };
+    step()?;
+    // Three samples only propose a plane. Prove the bound using all
+    // enclosed control points, one nonempty span at a time so even a
+    // long traced trim can be interrupted.
+    let (a, b) = (interval.min(), interval.max());
+    let o = curve.point(a);
+    let chord = curve.point(b) - o;
+    let across = curve.point(a.midpoint(b)) - o;
+    let n = chord.cross(across).normalized()?.as_vec();
     wall.uv_box()?;
     let z = c.frame().z().as_vec();
-    let mut low = plane.deviation;
-    let mut high = low;
     let norm = n.map(Ivl::from).norm();
     let origin = o.map(Ivl::from);
     let signed = |p: Point3<Ivl>| (p - origin).dot(n.map(Ivl::from)) / norm;
+    let mut low = 0f64;
+    let mut high = 0f64;
+    let ks = trim.knots();
+    let mut from = a;
+    let inside = ks.get(ks.partition_point(|&u| u <= a)..ks.partition_point(|&u| u < b))?;
+    for to in inside.iter().copied().chain([b]) {
+        if to <= from {
+            continue;
+        }
+        step()?;
+        let (points, err) = curve.hull_points(from, to)?;
+        if points.is_empty() || !err.is_finite() {
+            return None;
+        }
+        let pad = Ivl::new(-err, err);
+        for p in points {
+            let h = signed(p.map(|x| Ivl::from(x) + pad));
+            if !h.is_finite() || h.hi > allowed || -h.lo > allowed {
+                return None;
+            }
+            low = low.max(-h.lo);
+            high = high.max(h.hi);
+        }
+        from = to;
+    }
     for u in wall.uses() {
-        stop.check().ok()?;
+        step()?;
         if u.edge().id() == id {
             continue;
         }
@@ -93,13 +126,39 @@ pub(super) fn near_trim(
     }
     // A wall bounded below by -low meets the net only up to the
     // net's greatest height. Reverse both signs for the upper bound.
-    let hulls = hulls_in_domain(net, &patch.uv_box()?)?;
+    // As in hulls_in_domain, a continued or wrapped net cannot
+    // be bounded by the patches in its original domain alone.
+    let uv = patch.uv_box()?;
+    let d = net.domain();
+    if !(d.min().x <= uv.min().x
+        && uv.max().x <= d.max().x
+        && d.min().y <= uv.min().y
+        && uv.max().y <= d.max().y)
+    {
+        return None;
+    }
+    let zo = origin.x * Ivl::from(n.x) + origin.y * Ivl::from(n.y) + origin.z * Ivl::from(n.z);
+    let mut above = 0f64;
+    let mut below = 0f64;
+    net.visit_hulls_over(&uv, |hull| {
+        step()?;
+        let h = (hull.range_along(n) - zo) / norm;
+        if !h.is_finite() {
+            return None;
+        }
+        above = above.max(h.hi);
+        below = below.max(-h.lo);
+        if (above > allowed || low > allowed) && (below > allowed || high > allowed) {
+            return None;
+        }
+        Some(())
+    })?;
     let mut gap = 0f64;
     // No recorded bound does not imply a zero gap. Measure every
     // use, including the shared trim. The gap enters twice, once
     // for the height range and once to reach the edge in space.
     for u in wall.uses() {
-        stop.check().ok()?;
+        step()?;
         let scx_brep::UseGeom::Pcurve {
             curve: q,
             interval: on,
@@ -124,17 +183,13 @@ pub(super) fn near_trim(
             (on.min(), on.max()),
             cap,
             cap,
-            || {
-                stop.check().ok()?;
-                budget.charge(1).ok()
-            },
+            &mut step,
         )?);
     }
-    for (way, reach) in [(1., low), (-1., high)] {
+    for (past, reach) in [(above, low), (below, high)] {
         if reach > allowed {
             continue;
         }
-        let past = past_hulls(&hulls, o, n, way)?;
         let dist = travel(n, z, past, (Ivl::from(reach) + Ivl::from(gap)).hi)?;
         if (Ivl::from(dist) + Ivl::from(gap)).hi <= allowed {
             return Some(());

@@ -755,7 +755,7 @@ pub(crate) fn run_pairs_lifted(
         };
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        pair(
+        let result = pair(
             body,
             fa,
             fb,
@@ -773,9 +773,10 @@ pub(crate) fn run_pairs_lifted(
             &mut sub,
             stop,
             &mut out,
-        )?;
-        // A share is at most what is left, so this charge fits.
+        );
+        // Also settle work done before a cancellation in this pair.
         budget.record(sub.used().min(share));
+        result?;
     }
     Ok(out)
 }
@@ -1768,8 +1769,15 @@ fn pair<'n, 'b: 'n>(
     // within the allowance of that face's boundary, so no crossing.
     let accs_mm = accs.map(|acc| acc.length().mm());
     let faces = [a, b];
-    let near = ruling::near_trim(a, b, &shared, allowed, budget, stop);
-    stop.check().map_err(|_| CheckError::Cancelled)?;
+    // Like the crease proof, a failed shortcut must leave the full
+    // share for the general intersector. A cancelled call has no fallback.
+    let mut own = Budget::new(budget.remaining());
+    let near = ruling::near_trim(a, b, &shared, allowed, &mut own, stop);
+    let stopped = stop.check();
+    if near.is_some() || stopped.is_err() {
+        budget.record(own.used().min(own.limit()));
+    }
+    stopped.map_err(|_| CheckError::Cancelled)?;
     if near.is_some() {
         return Ok(());
     }
