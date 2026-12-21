@@ -776,6 +776,16 @@ pub enum InsertError {
         /// Why its round is not carried.
         cause: Box<SwallowedWhy>,
     },
+    /// A step of the blend over the wall of an opening cut through the part (row PF6211,
+    /// chosen after the blend's refusal of a rail passing over that wall) failed with a
+    /// defect: the route's answer, never the refusal it was chosen after (t2's review
+    /// 1221zzPW).
+    OverOpening {
+        /// The opening's wall.
+        wall: FaceId,
+        /// The step's failure.
+        cause: Box<OverOpeningWhy>,
+    },
     /// A setback corner's hole or fill is refused ([`crate::setback_fill`]) other than as a
     /// [`InsertError::ViaSetback`]: a setback asked under the least, a spring with no room,
     /// or a patch not made.
@@ -1130,6 +1140,7 @@ impl InsertError {
             Self::Fill { cause, .. } => cause.kind(),
             Self::EndFaces { cause, .. } => cause.kind(),
             Self::Swallowed { cause, .. } => cause.kind(),
+            Self::OverOpening { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
             Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
             Self::BandCrossings { cause, .. } => cause.kind(),
@@ -1200,6 +1211,7 @@ impl InsertError {
             Self::WrapSeam { .. } => "blend_wrap_seam",
             Self::EndFaces { .. } => "blend_end_faces",
             Self::Swallowed { .. } => "blend_swallowed",
+            Self::OverOpening { .. } => "blend_over_opening",
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
             Self::Mitre { .. } => "blend_mitre",
@@ -1267,6 +1279,7 @@ impl InsertError {
             Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14g"),
             Self::EndFaces { .. } => Some("BL14h"),
             Self::Swallowed { .. } => Some("PF2798"),
+            Self::OverOpening { .. } => Some("PF6211"),
             Self::CornerSolve {
                 cause:
                     CornerError::SectionMitre {
@@ -1419,6 +1432,11 @@ impl fmt::Display for InsertError {
                 f,
                 "an asked edge that another round of the same blend takes away whole is not \
                  rounded (row PF2798): {cause}"
+            ),
+            Self::OverOpening { cause, .. } => write!(
+                f,
+                "the blend over the wall of an opening cut through the part did not finish \
+                 (row PF6211): {cause}"
             ),
             Self::CornerSolve {
                 at: Some(Point3 { x, y, z }),
@@ -1633,6 +1651,45 @@ impl fmt::Display for SwallowedWhy {
                     "the intersection with its round alone did not finish: {cause}"
                 )
             }
+        }
+    }
+}
+
+/// Why a step of the blend over an opening's wall failed ([`InsertError::OverOpening`], row
+/// `PF6211`).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum OverOpeningWhy {
+    /// A Boolean of the fill or the cut.
+    Boolean(BooleanError),
+    /// A column or a support's solid.
+    Make(scx_make::MakeError),
+    /// A read of the filled part.
+    Bodyq(scx_bodyq::BodyqError),
+    /// The read of an asked edge's character.
+    Plan(PlanError),
+}
+
+impl OverOpeningWhy {
+    /// What kind of failure.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Boolean(cause) => cause.kind(),
+            Self::Make(cause) => cause.kind(),
+            Self::Bodyq(cause) => cause.kind(),
+            Self::Plan(cause) => cause.kind(),
+        }
+    }
+}
+
+impl fmt::Display for OverOpeningWhy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Boolean(cause) => write!(f, "a Boolean failed: {cause}"),
+            Self::Make(cause) => write!(f, "a solid was not made: {cause}"),
+            Self::Bodyq(cause) => write!(f, "a read of the part failed: {cause}"),
+            Self::Plan(cause) => write!(f, "an asked edge was not read: {cause}"),
         }
     }
 }
@@ -3514,6 +3571,8 @@ fn blend_uncut(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // what this call's judgement charged before a route chosen after its refusal (PF6211)
+    let charged = cx.scratch.charged();
     if let Some(made) = turned_over_in_turns(body, asks, opts, cx)? {
         return Ok(made);
     }
@@ -3600,6 +3659,27 @@ fn blend_uncut(
                     cx,
                 )?;
                 return made.ok_or(refused);
+            }
+            // a rail passing over its end face where that face is the wall of an opening cut
+            // through the part (row PF6211; the pin refuses it TooLarge, docs/12
+            // round-over-opening-refused): the blend on the part before the opening was cut,
+            // the opening then cut through it, chosen by the refusal's witness where its traced
+            // edge's end face is that opening's wall; once chosen, where the route builds
+            // nothing the refusal is the answer
+            // perf: PF6211: on such a refusal only, a read of the chain's ends' faces; where an
+            // end is planned, the fill's Booleans, the round on the filled part and the cut
+            if let Some(failed) = crate::past_opening::passes_over(&refused)
+                && let crate::past_opening::Over::Planned(made) =
+                    crate::past_opening::round_over_opening(
+                        body,
+                        asks,
+                        opts,
+                        failed,
+                        cx.scratch.charged().saturating_sub(charged),
+                        cx,
+                    )?
+            {
+                return made.map(|m| *m).ok_or(refused);
             }
             if into_wall_refusal(&named)
                 && let Some(made) = crate::round_into_wall::blend_into_walls(
@@ -25114,6 +25194,7 @@ impl scx_brep::Located for InsertError {
             Self::ViaSetback { vertex, event, .. } => [vertex.loci(), event.loci()].concat(),
             Self::EndFaces { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::Swallowed { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::OverOpening { wall, .. } => wall.loci(),
             Self::Fill { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::CornerSolve { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
@@ -25184,6 +25265,7 @@ impl InsertError {
             | Self::Swallowed { edge, .. }
             | Self::Side { edge }
             | Self::TooSmall { edge, .. } => edge.loci(),
+            Self::OverOpening { wall, .. } => wall.loci(),
             Self::Crease { .. }
             | Self::KeptEdge { .. }
             | Self::Geom { .. }

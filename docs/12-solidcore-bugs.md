@@ -5430,3 +5430,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 3be001b3ab, #35311): `BlendedToesOffChord`, no fit (the half-face rule; exact for a flat face, where a middle needs width > 2 o, conservative for an asymmetric curved one).
 - scx (repin-c23-2): the same, kept for parity. A general rule checks each contact's directed order, tangency, clearance and the retained span.
 - Row: PF6277 (tier X). Seen: pin 3be001b3ab.
+
+### `round-over-opening-refused`
+
+**solidcore refuses (TooLarge) a round of a disc's top rim whose rail on the top runs past a through bite in the rim while its rail on the side is cut by the bite's wall. The input is valid: the rounded disc less the bite.**
+- Input (case lab `disc_rim_overflow`, points `rim_bite_passes_over` and `rim_bite_passes_over_small`; Brett's lab report afaaeefa, row PF6211): a disc of radius 80 and thickness 40 less a vertical through cylinder of radius 20 about the rim point at -30 degrees; the top rim rounded 26 (keep_edges; 26 < 40, no overflow). The round's top rail (radius 54) lies inside the bite's reach (radius 60), so it never meets the bite's wall.
+- Truth: the bite is vertical, so the round and the bite commute: the rounded disc less the bite. The rounded disc by Pappus (`pi R^2 h - 2 pi (R - d) r^2 (1 - pi/4)`, `d = r (5/6 - pi/4) / (1 - pi/4)`), 736620.798234555, less the bite's share, the integral over `rho` from 60 to 80 of `2 acos((rho^2 + R^2 - b^2) / (2 rho R)) height(rho) rho` (tanh-sinh, 1e-13), 18657.943844005: 717962.854390550. The same formula gives the pin's 152528.810671117 at the lab's `small_round` point.
+- solidcore (pin 201c9b5c48, Sample, nurbs off): TooLarge at the round. Every round between the bite's radius and the wall's height refuses so (R 80: r 21 to 30, bites 12 and 20, at -30 and 90; R 50, h 20, bite 10: r 12 and 15; the equal chamfer of 26 too); r 19 under the bite's 20 builds.
+- scx: main 9a3544f8bf refuses `geom_passes_over_end_face`; with PF6211 it builds the rounded disc less the bite, 717962.85439055, 5 faces, Full clean, under Sample and Prove (`crates/scx-blend/tests/round_over_opening.rs`).
+- Row: PF6211 (scx). Seen: pin 201c9b5c48.
