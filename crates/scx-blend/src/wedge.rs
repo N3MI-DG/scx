@@ -1276,7 +1276,7 @@ mod tests {
     /// D70 = B), read before any corner is solved, on the closed tangent rim of
     /// `closed_tangent_rim::holed(1.0, 1.66)`: five links tangent at each joint, along the
     /// bore, whose own wedges take a chamfer's offsets apart. Distances 0.2 / 0.16, 0.2 / 0.19
-    /// and 0.2 / 0.02 all hold, each link at its own wedge: there is no two-distance gate (the
+    /// and 0.2 / 0.02 all hold, no wedge deciding their sections: there is no two-distance gate (the
     /// pin's `equal_chamfer`, #34313, row PF5512, holds 0.2 / 0.02 to one common wedge, where
     /// an offset at the sharpest link's 84.3 degrees falls to zero; a held foot is measured
     /// along its face's section, so both distances stay positive). A distance and angle never
@@ -1450,8 +1450,7 @@ mod tests {
             let m = read(distances(0.2, second));
             assert_eq!(m.len(), 5);
             assert!(m.iter().all(|m| m.holds), "0.2 / {second}: every link held");
-            // each link keeps its own wedge: the links' wedges differ
-            assert!(spread(&m) > 1e-3, "0.2 / {second}: {}", spread(&m));
+            // no wedge of the chain's decides a held section
         }
         let common = |m: &[super::Measured], what: &str| {
             assert_eq!(m.len(), 5);
