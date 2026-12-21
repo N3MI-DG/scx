@@ -116,6 +116,7 @@ mod end_rail_rollover;
 mod end_seam;
 mod end_section;
 mod end_short_of_face;
+mod equal_area_volume;
 mod error_kinds;
 mod extrusion_round;
 mod far_box;

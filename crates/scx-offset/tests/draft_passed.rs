@@ -291,3 +291,52 @@ fn a_draft_past_a_bottom_chamfer_swallows_it() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// solidcraft#33729 (pin #33990): the block 20 x 20 x 10 with a boss r 4 standing on its side
+/// x = 20, along x out to x = 23 about (y, z) = (10, 5), the side drafted by `a` about z = 0
+/// (pulled up). Drafted, the side is the plane x = 20 - z tan a (positive `a` leans it in), so
+/// the block is 4000 - 1000 tan a, and the boss runs from its end to the side's new plane:
+/// over its disc, 23 - (20 - z tan a), 16 pi (3 + 5 tan a) (the disc's centroid at z = 5).
+/// Every angle keeps the side's plane inside the block across the disc (z from 1 to 9).
+/// Leaning in, the boss lies wholly beyond the side's new plane, as a notch the draft passes
+/// would, but it stands out of the side (their edge is concave), so it stays: 8 faces.
+#[test]
+fn a_boss_on_a_drafted_side_stays_and_runs_on_to_the_side() {
+    let d = Document::default();
+    let block = scx_make::block(
+        &Frame::WORLD,
+        [20.0, 20.0, 10.0].map(mm),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let axis = Frame::new(Point3::new(20.0, 10.0, 5.0), Vec3::X, Vec3::Y).unwrap();
+    let boss = scx_make::cylinder(&axis, mm(4.0), mm(3.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| boolean(&block, &boss, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let side = plus_x(&body);
+    for degrees in [10.0_f64, 20.0, 30.0, -10.0] {
+        let angle = degrees * DEG;
+        let got = with_cx(|cx| {
+            scx_offset::draft_faces(
+                &body,
+                &[side],
+                &Plane::new(Frame::WORLD),
+                UnitVec3::Z,
+                angle,
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("{degrees}: {e:?}"))
+        .body;
+        let t = fmath::tan(angle);
+        let want = 4000.0 - 1000.0 * t + 16.0 * PI * (3.0 + 5.0 * t);
+        let v = vol(&got);
+        assert!((v - want).abs() < 1e-9 * want, "{degrees}: {v} vs {want}");
+        assert_eq!(got.faces().len(), 8, "{degrees}: the boss is kept");
+        assert_eq!(class(&got), Class::Solid, "{degrees}");
+    }
+}
