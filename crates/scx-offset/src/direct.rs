@@ -231,7 +231,7 @@ fn bare(
     let mut made = cx.metered(&mut budget, |cx| {
         construct(body, faces, request, closes, cx)
     })?;
-    made.report.work = made.report.work.saturating_add(scan);
+    made.report = made.report.plus_work(scan);
     Ok(made)
 }
 
@@ -259,7 +259,12 @@ fn construct(
             |d| Some(&d.report),
         )?;
         cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
-        made.report.work = budget.used();
+        // The local report counts intersections. The shared meter also
+        // covers planning, fitting and the final crossing check.
+        made.report = scx_brep::op::Report {
+            work: budget.used(),
+            ..made.report
+        };
         return Ok(made.kind());
     }
     let mut shift = match request {
