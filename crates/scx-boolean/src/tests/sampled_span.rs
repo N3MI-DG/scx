@@ -15,6 +15,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Cylinder, Plane, Surface};
 
 use scx_num::cert::Owed;
+use scx_ssi::SsiError;
 use scx_ssi::analytic::Contact;
 use scx_ssi::general::{Taken, refit, sampled_deviation};
 
@@ -109,25 +110,48 @@ fn a_branch_of_many_chords_is_refitted_to_few_spans_on_the_same_ends() {
     }
 }
 
+/// One behaviour per operation (row PF6291): the refit's answer does not depend on the
+/// limit. Every limit that pays for it gives the unlimited refit, curve and work alike; a
+/// limit that cannot is the call's exhaustion, never a branch left unrefitted (the refit
+/// once took a quarter of what was left, so a limit of twice its work answered `None`).
 #[test]
-fn a_refit_out_of_budget_leaves_the_branch_refused() {
+fn a_refit_is_the_same_at_every_limit_that_pays_for_it() {
     let [a, b] = planes();
-    // Three units leave the refit a share of none (a quarter of the call's remainder): it
-    // cannot test its first span, and the branch stays refused.
     let (spike, pcurves) = branch(4096, 1e-5);
-    let mut budget = Budget::new(3);
-    let got = refit(
-        &spike,
-        &pcurves,
-        Contact::Transversal,
-        [&a, &b],
-        TOL,
-        &mut budget,
-        &Stop::new(),
-    )
-    .unwrap();
-    assert!(got.is_none());
-    assert!(budget.used() <= 3);
+    let run = |budget: &mut Budget| {
+        refit(
+            &spike,
+            &pcurves,
+            Contact::Transversal,
+            [&a, &b],
+            TOL,
+            budget,
+            &Stop::new(),
+        )
+    };
+    let mut free = Budget::unlimited();
+    let (curve, fitted, taken) = run(&mut free).unwrap().unwrap();
+    let work = free.used();
+    assert!(work > 1, "{work}");
+    for limit in [work, work + 1, 2 * work, 4 * work - 1, 100 * work] {
+        let mut budget = Budget::new(limit);
+        let (c, f, t) = run(&mut budget)
+            .unwrap_or_else(|e| panic!("{limit}: {e:?}"))
+            .unwrap_or_else(|| panic!("{limit}: not refitted"));
+        assert_eq!(
+            (c, f, t.dev, t.owed),
+            (curve.clone(), fitted.clone(), taken.dev, taken.owed)
+        );
+        assert_eq!(budget.used(), work, "{limit}");
+    }
+    for limit in [0, 1, work / 2, work - 1] {
+        let got = run(&mut Budget::new(limit));
+        assert!(
+            matches!(got, Err(SsiError::Budget(_))),
+            "{limit}: {:?}",
+            got.map(|r| r.is_some())
+        );
+    }
 }
 
 #[test]

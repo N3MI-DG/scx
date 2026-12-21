@@ -2448,11 +2448,12 @@ mod tests {
     fn the_round_over_a_bite_fits_its_budget() {
         let (body, rims, _, _) = bitten_disc(false);
         let full = blend_under(&body, &rims, 100_000_000).unwrap();
-        // (a limit near the full work may build or run out: the cut's Sample refit takes a
-        // share of what is left, scx-ssi's `refit_keeping`)
+        // One behaviour per operation (row PF6291): a limit that pays builds the same round
+        // at the same work; the cut's Sample refit once took a quarter of what was left and,
+        // at the full work's limit, was dropped (15,898 units for the cut, not 15,948).
         for limit in [full + 1, full, full - 1, full * 3 / 4, full / 2] {
             match blend_under(&body, &rims, limit) {
-                Ok(work) => assert!(work <= limit, "{limit}: {work}"),
+                Ok(work) => assert_eq!(work, full, "{limit}"),
                 Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
             }
         }
