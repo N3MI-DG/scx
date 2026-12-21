@@ -5315,30 +5315,22 @@ fn run<R: Reach>(
     {
         // where a face of the chain bends in the section the setbacks are held from the edge,
         // not from where the feet's tangent planes meet (rows PF4992, PF5145, ruling D50 b; an
-        // up-front choice by the faces' bend at the links' middles), on every link of the
-        // chain. perf: a link whose faces are straight in the section on its own edge holds
-        // the same feet by its setbacks, and keeps their closed forms (the toilet's cone); a
-        // link run on past its end along the next link's edge (PF1017) is held from that edge.
-        // The bend is read at the link's own stations (its middle, quarters and ends,
-        // [`crate::chamfer_section::held_from_edge`]) whatever station the run starts from: a
-        // run started at `first` (row PT15e) may start where a bending face is straight in the
-        // section (the toilet's round at the rim's joint with the top's arcs, its section there
-        // along the round's axis), and its law would then differ from the link's other runs'
-        // (row PF6215: a 9.8 rim chamfer's round link held by setbacks, its foot on the round
-        // thrown to the round's far edge). One straight reading among bending ones never takes
-        // the setbacks (t2 1221zzSH)
+        // up-front choice by the kinds of the links' faces and edges), on every link of the
+        // chain. perf: a link whose faces are proved straight in the section on its own edge
+        // holds the same feet by its setbacks, and keeps their closed forms (the toilet's
+        // cone); a link run on past its end along the next link's edge (PF1017) is held from
+        // that edge. The law is the link's own ([`crate::chamfer_section::held_from_edge`]),
+        // whatever station the run starts from: a run started at `first` (row PT15e) may start
+        // where a bending face is straight in the section (the toilet's round at the rim's
+        // joint with the top's arcs, its section there along the round's axis), and a law read
+        // there would differ from the link's other runs' (row PF6215: a 9.8 rim chamfer's
+        // round link held by setbacks, its foot on the round thrown to the round's far edge)
+        if let Err(cause @ (TraceError::Exhausted(_) | TraceError::Stopped)) = m.reading {
+            // a run started off the middle has not read the measurement's own yet (t2 1221zzTB)
+            return Err(cause);
+        }
         let from_edge = m.chain_bend != crate::chain::ChainBend::Straight
-            && (spined.iter().any(|s| *s)
-                || match &m.reading {
-                    Ok(middle) => {
-                        crate::chamfer_section::held_from_edge(body, e, middle, budget, stop)?
-                    }
-                    Err(cause @ (TraceError::Exhausted(_) | TraceError::Stopped)) => {
-                        return Err(*cause);
-                    }
-                    // a link whose middle does not read is not proved straight: the edge law
-                    Err(_) => true,
-                });
+            && (spined.iter().any(|s| *s) || crate::chamfer_section::held_from_edge(body, e));
         size = if from_edge {
             DefSize::Chords(held)
         } else {
