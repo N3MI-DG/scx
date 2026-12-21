@@ -673,7 +673,8 @@ enum Entry {
 struct Ready {
     overflow: Overflow,
     rounds: Vec<Round>,
-    regions: Vec<(Brep, FaceId)>,
+    /// What is taken from the body, one Boolean each ([`Tool`]).
+    tools: Vec<Tool>,
     /// The end faces each region runs on through, by round.
     cuts_of: Vec<[Option<(FaceId, VertexId)>; 2]>,
     /// The faces each region runs off across a cliff, by round (row `BL16-rest`).
@@ -1550,8 +1551,8 @@ fn prepare(
         cliffs_of.push(if cliff { r.faces.map(Some) } else { [None; 2] });
     }
     // two circular rounds of unequal radii at a turn ([`crossed`]): their common part past
-    // the corner joined to the first one's region, once
-    let mut regions = regions;
+    // the corner, once for the two
+    let mut pieces: Vec<(usize, usize, Brep)> = Vec::new();
     for (i, r) in rounds.iter().enumerate() {
         for (k, c) in ends_cuts.get(i).into_iter().flatten().enumerate() {
             let Some(rb) = c.and_then(|c| c.crossing) else {
@@ -1588,32 +1589,14 @@ fn prepare(
                     });
                 }
             };
-            let Some((w, _)) = regions.get(i) else {
-                continue;
-            };
-            let joined = boolean(w, &piece, BooleanOp::Union, cx)
-                .map_err(|e| InsertError::Crease {
-                    chain: r.chain,
-                    cause: CreaseError::Boolean(e),
-                })?
-                .body;
-            let tol = cx.doc.resolution().approx().mm();
-            let Some(round) = joined.faces().find(|f| on_round(r, f.surface(), tol)) else {
-                return Err(InsertError::Crease {
-                    chain: r.chain,
-                    cause: CreaseError::NoRound,
-                });
-            };
-            let id = round.id();
-            if let Some(slot) = regions.get_mut(i) {
-                *slot = (joined, id);
-            }
+            pieces.push((i, j, piece));
         }
     }
+    let tools = tools(&rounds, regions, pieces, tol, cx)?;
     Ok(Ready {
         overflow,
         rounds,
-        regions,
+        tools,
         cuts_of,
         cliffs_of,
         besides_of,
@@ -1622,6 +1605,187 @@ fn prepare(
         fill,
         walls_of,
     })
+}
+
+/// What the crease trim takes from the body in one Boolean (row `PF6256`): one round's region,
+/// or the regions of the rounds the corner pieces of their turns join ([`corner_piece`]) with
+/// those pieces, united first. A piece lies across both its rounds' regions, so it is neither
+/// one's: joined to one region and taken with it, the other region is then taken from a body
+/// that already carries its own round's surface along the piece (a dimple's torus round
+/// against the notch's ceiling, cut along a NURBS edge), and which region is taken first
+/// followed the order the edges were picked in. United, the rounds and pieces are one solid,
+/// taken once: the same body whatever the order.
+struct Tool {
+    /// The rounds whose regions it holds, by index, in plan order.
+    members: Vec<usize>,
+    body: Brep,
+    /// Each face of `body`: the round it belongs to (an index), and whether it is that round's
+    /// round face.
+    faces: BTreeMap<FaceId, (usize, bool)>,
+}
+
+impl Tool {
+    /// The round faces of the tool, each with its round's index.
+    fn rounds(&self) -> impl Iterator<Item = (FaceId, usize)> + '_ {
+        self.faces
+            .iter()
+            .filter(|(_, (_, round))| *round)
+            .map(|(f, (k, _))| (*f, *k))
+    }
+
+    /// The tool's faces by the edge each is made along ([`own_tools`]).
+    fn owned(&self, rounds: &[Round]) -> Owned {
+        let edge = |k: usize| rounds.get(k).map(|r| r.edge);
+        let mut owned = Owned {
+            rounds: Vec::new(),
+            others: BTreeMap::new(),
+            edge: self.members.first().and_then(|k| edge(*k)),
+        };
+        for (f, (k, round)) in &self.faces {
+            let Some(e) = edge(*k) else {
+                continue;
+            };
+            if *round {
+                owned.rounds.push((*f, e));
+            } else {
+                owned.others.insert(*f, e);
+            }
+        }
+        owned
+    }
+}
+
+/// The [`Tool`]s of the regions and corner pieces, in plan order of each one's first round:
+/// a region no piece joins alone, as before; every set of regions the pieces join (two rounds
+/// are joined by the piece of their turn) united with its pieces, in the body's order of the
+/// rounds' edges, so the union does not follow the order the edges were picked in.
+fn tools(
+    rounds: &[Round],
+    regions: Vec<(Brep, FaceId)>,
+    pieces: Vec<(usize, usize, Brep)>,
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Tool>, InsertError> {
+    // each round's set: the least index of the rounds the pieces join it to
+    let mut set: Vec<usize> = (0..regions.len()).collect();
+    let root = |set: &[usize], mut k: usize| {
+        while let Some(&up) = set.get(k)
+            && up != k
+        {
+            k = up;
+        }
+        k
+    };
+    for (i, j, _) in &pieces {
+        let (a, b) = (root(&set, *i), root(&set, *j));
+        if let Some(slot) = set.get_mut(a.max(b)) {
+            *slot = a.min(b);
+        }
+    }
+    let edge = |k: usize| rounds.get(k).map(|r| r.edge);
+    let mut tools: Vec<Tool> = Vec::new();
+    let mut regions: Vec<Option<(Brep, FaceId)>> = regions.into_iter().map(Some).collect();
+    let mut pieces: Vec<Option<(usize, usize, Brep)>> = pieces.into_iter().map(Some).collect();
+    for k in 0..regions.len() {
+        if root(&set, k) != k {
+            continue;
+        }
+        let mut members: Vec<usize> = (0..regions.len())
+            .filter(|m| root(&set, *m) == k)
+            .collect();
+        // the body's order of the edges, not the plan's
+        let mut by_edge = members.clone();
+        by_edge.sort_by_key(|m| edge(*m));
+        let mut parts: Vec<(Brep, BTreeMap<FaceId, (usize, bool)>)> = Vec::new();
+        for &m in &by_edge {
+            let Some((w, round)) = regions.get_mut(m).and_then(Option::take) else {
+                continue;
+            };
+            let faces = w.faces().map(|f| (f.id(), (m, f.id() == round))).collect();
+            parts.push((w, faces));
+        }
+        let mut mine: Vec<(usize, usize, Brep)> = pieces
+            .iter_mut()
+            .filter(|p| p.as_ref().is_some_and(|(i, _, _)| root(&set, *i) == k))
+            .filter_map(Option::take)
+            .collect();
+        mine.sort_by_key(|(i, j, _)| {
+            let (a, b) = (edge(*i), edge(*j));
+            (a.min(b), a.max(b))
+        });
+        for (i, j, p) in mine {
+            // a piece's face on either round's surface is that round's; its other faces
+            // belong to the round of the lower edge
+            let (low, high) = if edge(i) <= edge(j) { (i, j) } else { (j, i) };
+            let on = |m: usize, s: &Surface| rounds.get(m).is_some_and(|r| on_round(r, s, tol));
+            let faces = p
+                .faces()
+                .map(|f| {
+                    let s = f.surface();
+                    let owner = if on(low, s) {
+                        (low, true)
+                    } else if on(high, s) {
+                        (high, true)
+                    } else {
+                        (low, false)
+                    };
+                    (f.id(), owner)
+                })
+                .collect();
+            parts.push((p, faces));
+        }
+        let mut parts = parts.into_iter();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        let chain = rounds.get(k).map_or(0, |r| r.chain);
+        let (body, faces) = parts.try_fold(first, |a, b| united(a, b, chain, cx))?;
+        members.sort_unstable();
+        tools.push(Tool {
+            members,
+            body,
+            faces,
+        });
+    }
+    Ok(tools)
+}
+
+/// The union of two parts of a [`Tool`], each face of it given the round of the face it came
+/// from (a round face where any of them is one; the lower index between two rounds).
+fn united(
+    (a, of_a): (Brep, BTreeMap<FaceId, (usize, bool)>),
+    (b, of_b): (Brep, BTreeMap<FaceId, (usize, bool)>),
+    chain: usize,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, BTreeMap<FaceId, (usize, bool)>), InsertError> {
+    let done = boolean(&a, &b, BooleanOp::Union, cx).map_err(|e| InsertError::Crease {
+        chain,
+        cause: CreaseError::Boolean(e),
+    })?;
+    let mut faces: BTreeMap<FaceId, (usize, bool)> = BTreeMap::new();
+    let mut give = |f: FaceId, (k, round): (usize, bool)| {
+        let slot = faces.entry(f).or_insert((k, round));
+        if (round, core::cmp::Reverse(k)) > (slot.1, core::cmp::Reverse(slot.0)) {
+            *slot = (k, round);
+        }
+    };
+    for (g, owner) in &of_a {
+        for f in done.changes.faces.kept(*g) {
+            give(f, *owner);
+        }
+    }
+    for (f, origins) in &done.changes.faces.created {
+        for o in origins.iter() {
+            if let Origin::Operand(op, Entity::Face(g)) = *o
+                && op.raw() == 1
+                && let Some(owner) = of_b.get(&g)
+            {
+                give(*f, *owner);
+            }
+        }
+    }
+    faces.retain(|f, _| done.body.face(*f).is_some());
+    Ok((done.body, faces))
 }
 
 /// The tangent contacts of region `w` (its round face `round`, a blend net) with `at`, the
@@ -1798,12 +1962,14 @@ fn take(
         at = done.body;
         changes = Some(done.changes);
     }
-    let mut table = Vec::with_capacity(rounds.len());
-    for (i, (r, (w, round))) in rounds.iter().zip(&regions).enumerate() {
+    let mut table = Vec::with_capacity(tools.len());
+    for (step, tool) in tools.iter().enumerate() {
         budget.charge(1)?;
         cx.stop.check()?;
-        let pasts = cuts_of.get(i).copied().unwrap_or([None; 2]);
-        let ran_on = pasts.iter().flatten().map(|(_, v)| *v).next();
+        let Some(first) = tool.members.first().and_then(|k| rounds.get(*k)) else {
+            continue;
+        };
+        let w = &tool.body;
         // The region's rails lie on the supports, its round tangent to them there: stated
         // to the Boolean, which proves each such pair meets only along its rail and does not
         // trace it (row AR-24; PF1215, SD7: the trace of that tangent contact was most of a
@@ -1812,14 +1978,21 @@ fn take(
         // 2, 4, 9, 11; quadratic 2, 6, 11 1.41x) with the crossing facts; the rest is the
         // region's net (`to_nurbs`, about 27%), the block's edges against the round (about
         // 20%), the balls' fold proofs (about 17%) and the transverse pairs.
-        let facts = tangent_facts(body, r, w, *round, &at);
+        let facts: Incidences = tool
+            .rounds()
+            .filter_map(|(round, k)| {
+                let r = rounds.get(k)?;
+                Some(tangent_facts(body, r, w, round, &at).facts().to_vec())
+            })
+            .flatten()
+            .collect();
         // a Boolean that does not finish, run on or not, answers its own typed cause (row
         // PF1965: a run-on's was named `Cap`, which hid an `SsiPair` refusal)
         let done = match boolean_given(&at, w, op, &facts, cx) {
             Ok(done) => done,
             Err(e) => {
                 return Err(InsertError::Crease {
-                    chain: r.chain,
+                    chain: first.chain,
                     cause: CreaseError::Boolean(e),
                 });
             }
@@ -1827,75 +2000,85 @@ fn take(
         // a region that takes the whole part keeps nothing (the pin's
         // `OverflowKeepsNothing`), whatever else it cuts
         if solids(&done.body) == 0 {
-            return Err(refuse(RollWhy::KeepsNothing { edge: r.edge }));
+            return Err(refuse(RollWhy::KeepsNothing { edge: first.edge }));
         }
-        let walls = walls_of.get(i).map_or(&[][..], Vec::as_slice);
-        // the strayed and run-past checks read the faces `done.changes` names on this step's
-        // input `at`, a face an earlier step split or made from one of `body`'s traced back
-        // to it through the steps so far (row PF5598, as [`crate::room::opened`])
-        if r.turned.is_some()
-            && let Some(face) =
-                strayed(body, (&at, changes.as_ref()), plan, r, walls, &done.changes)
-        {
-            return Err(refuse(RollWhy::Blocked { face }));
-        }
-        // a run-on that changed a face farther off answers the refusal it had before
-        if let Some(v) = ran_on
-            && ran_past(
+        for &i in &tool.members {
+            let Some(r) = rounds.get(i) else {
+                continue;
+            };
+            let pasts = cuts_of.get(i).copied().unwrap_or([None; 2]);
+            let ran_on = pasts.iter().flatten().map(|(_, v)| *v).next();
+            let walls = walls_of.get(i).map_or(&[][..], Vec::as_slice);
+            // the strayed and run-past checks read the faces `done.changes` names on this
+            // step's input `at`, a face an earlier step split or made from one of `body`'s
+            // traced back to it through the steps so far (row PF5598, as
+            // [`crate::room::opened`])
+            if r.turned.is_some()
+                && let Some(face) =
+                    strayed(body, (&at, changes.as_ref()), plan, r, walls, &done.changes)
+            {
+                return Err(refuse(RollWhy::Blocked { face }));
+            }
+            // a run-on that changed a face farther off answers the refusal it had before
+            if let Some(v) = ran_on
+                && ran_past(
+                    body,
+                    (&at, changes.as_ref()),
+                    plan,
+                    r,
+                    &pasts.map(|p| p.map(|(g, _)| g)),
+                    &done.changes,
+                )
+                .is_some()
+            {
+                return Err(refuse(RollWhy::Cap { vertex: v }));
+            }
+            // a region run off a face across its cliff that changed a face farther off: the
+            // roll's refusal (row BL16-rest)
+            if let Some(face) = ran_past(
                 body,
                 (&at, changes.as_ref()),
                 plan,
                 r,
-                &pasts.map(|p| p.map(|(g, _)| g)),
+                &cliffs_of.get(i).copied().unwrap_or([None; 2]),
                 &done.changes,
-            )
-            .is_some()
-        {
-            return Err(refuse(RollWhy::Cap { vertex: v }));
-        }
-        // a region run off a face across its cliff that changed a face farther off: the
-        // roll's refusal (row BL16-rest)
-        if let Some(face) = ran_past(
-            body,
-            (&at, changes.as_ref()),
-            plan,
-            r,
-            &cliffs_of.get(i).copied().unwrap_or([None; 2]),
-            &done.changes,
-        ) {
-            return Err(refuse(RollWhy::Blocked { face }));
-        }
-        // a convex region that opened other air (a closed hollow, or past a sealed cavity's
-        // walls): refused as the room check refuses a round built on its faces (row PF5554, [`crate::room::opened`]);
-        // read on this step's input `at`, whose faces `done.changes` names (earlier steps'
-        // faces among them), the picked edge resolved there through the steps so far
-        if !fill
-            && r.turned.is_none()
-            && let Some(refused) = crate::room::opened(
-                body,
-                (&at, changes.as_ref()),
-                (r.edge, r.ask),
-                constant_circle(r),
-                &done.body,
-                &done.changes,
-            )
-        {
-            return Err(refused);
-        }
-        // a region capped on one end face alone beside a curved one, decided from that face's
-        // tangent plane at the vertex: had the round met the curved face, the Boolean would
-        // have changed it, and the end is crowded after all (row `LB54`)
-        // `g` is `body`'s, `done.changes` names faces of this step's input `at`: `g` is read
-        // there as what it went to through the steps so far (row PF5610, as [`changed_off`])
-        for (g, v) in besides_of
-            .get(i)
-            .copied()
-            .unwrap_or([None; 2])
-            .into_iter()
-            .flatten()
-        {
-            if changed_on((&at, changes.as_ref()), g, &done.changes) {
-                return Err(refuse(RollWhy::Crowded { vertex: v }));
+            ) {
+                return Err(refuse(RollWhy::Blocked { face }));
+            }
+            // a convex region that opened other air (a closed hollow, or past a sealed
+            // cavity's walls): refused as the room check refuses a round built on its faces
+            // (row PF5554, [`crate::room::opened`]); read on this step's input `at`, whose
+            // faces `done.changes` names (earlier steps' faces among them), the picked edge
+            // resolved there through the steps so far
+            if !fill
+                && r.turned.is_none()
+                && let Some(refused) = crate::room::opened(
+                    body,
+                    (&at, changes.as_ref()),
+                    (r.edge, r.ask),
+                    constant_circle(r),
+                    &done.body,
+                    &done.changes,
+                )
+            {
+                return Err(refused);
+            }
+            // a region capped on one end face alone beside a curved one, decided from that
+            // face's tangent plane at the vertex: had the round met the curved face, the
+            // Boolean would have changed it, and the end is crowded after all (row `LB54`)
+            // `g` is `body`'s, `done.changes` names faces of this step's input `at`: `g` is
+            // read there as what it went to through the steps so far (row PF5610, as
+            // [`changed_off`])
+            for (g, v) in besides_of
+                .get(i)
+                .copied()
+                .unwrap_or([None; 2])
+                .into_iter()
+                .flatten()
+            {
+                if changed_on((&at, changes.as_ref()), g, &done.changes) {
+                    return Err(refuse(RollWhy::Crowded { vertex: v }));
+                }
             }
         }
         // a concave round's region adds only its round: a face left of the region alone, not
@@ -1910,23 +2093,30 @@ fn take(
                 _ => None,
             })
             .collect();
-        if fill && lip(&done.changes, &done.body, *round, &bands) {
+        let round_faces: Vec<FaceId> = tool.rounds().map(|(f, _)| f).collect();
+        if fill && lip(&done.changes, &done.body, &round_faces, &bands) {
             return Err(refuse(RollWhy::Concave));
         }
         // what stood only on the part taken away is not left loose (row PF819); where the
         // body came apart across a strip thinner than the resolution, the strip is named with
         // the size that keeps it (row PF1290, the pin's `strip_below_resolution`, #2404)
         if solids(&done.body) > solids(&at) {
-            if let Some(strip) = strip_below_resolution(body, &at, (w, *round), r, budget, cx)? {
-                return Err(refuse(RollWhy::StripBelowResolution {
-                    edge: r.edge,
-                    strip,
-                    fits: strip_fit(body, asks, &rounds),
-                }));
+            for (round, k) in tool.rounds() {
+                let Some(r) = rounds.get(k) else {
+                    continue;
+                };
+                if let Some(strip) = strip_below_resolution(body, &at, (w, round), r, budget, cx)?
+                {
+                    return Err(refuse(RollWhy::StripBelowResolution {
+                        edge: r.edge,
+                        strip,
+                        fits: strip_fit(body, asks, &rounds),
+                    }));
+                }
             }
-            return Err(refuse(RollWhy::Loose { edge: r.edge }));
+            return Err(refuse(RollWhy::Loose { edge: first.edge }));
         }
-        let k = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        let k = u32::try_from(step + 1).unwrap_or(u32::MAX);
         let renumber = |o: Operand| {
             if o.raw() == 1 {
                 Operand::from_raw(k)
@@ -1938,10 +2128,10 @@ fn take(
             None => done.changes,
             Some(c) => c.then(done.changes, &done.body, renumber),
         });
-        table.push((*round, r.edge));
+        table.push(tool.owned(&rounds));
         at = done.body;
     }
-    let (changes, round_faces) = own(changes.unwrap_or_default(), &table);
+    let (changes, round_faces) = own_tools(changes.unwrap_or_default(), &table);
     let made = made_faces(plan, &rounds, &changes, &round_faces);
     if matches!(overflow, Overflow::End { .. })
         && let Some(face) = opened(body, &at, &rounds, &changes, &made)
@@ -2217,10 +2407,10 @@ fn opened(
         .find(|f| !own.contains(f))
 }
 
-/// Whether the union that added a concave round's region (operand 1, its round `round`) made
-/// a face of the region's alone other than the round: a side of the region the body does not
-/// cover.
-fn lip(changes: &Changes, made: &Brep, round: FaceId, bands: &[Surface]) -> bool {
+/// Whether the union that added a concave round's region (operand 1, its round faces
+/// `rounds`) made a face of the region's alone other than a round: a side of the region the
+/// body does not cover.
+fn lip(changes: &Changes, made: &Brep, rounds: &[FaceId], bands: &[Surface]) -> bool {
     changes.faces.created.iter().any(|(id, origins)| {
         if made.face(*id).is_some_and(|f| bands.contains(f.surface())) {
             return false;
@@ -2229,7 +2419,7 @@ fn lip(changes: &Changes, made: &Brep, round: FaceId, bands: &[Surface]) -> bool
             Origin::Operand(k, Entity::Face(f)) if k.raw() == 1 => Some(*f),
             _ => None,
         });
-        origins.iter().next().is_some() && theirs.all(|f| f.is_some_and(|f| f != round))
+        origins.iter().next().is_some() && theirs.all(|f| f.is_some_and(|f| !rounds.contains(&f)))
     })
 }
 
@@ -7713,14 +7903,36 @@ pub(crate) fn oriented(corners: &[Point3], rings: Vec<Vec<usize>>) -> Vec<Vec<us
 /// face its End builds for the edge's fillet). The rest of each region (its edges and
 /// vertices) is new, and the regions' coincidences are dropped (the blend has no other
 /// operand).
-pub(crate) fn own(mut c: Changes, table: &[(FaceId, EdgeId)]) -> (Changes, BTreeSet<FaceId>) {
+pub(crate) fn own(c: Changes, table: &[(FaceId, EdgeId)]) -> (Changes, BTreeSet<FaceId>) {
+    let table: Vec<Owned> = table
+        .iter()
+        .map(|&(round, e)| Owned {
+            rounds: vec![(round, e)],
+            others: BTreeMap::new(),
+            edge: Some(e),
+        })
+        .collect();
+    own_tools(c, &table)
+}
+
+/// One Boolean operand's faces by the edge each is made along ([`own_tools`]): its round faces,
+/// each its round's edge, and its other faces, each the edge of the round it belongs to
+/// (`edge` for a face not named).
+pub(crate) struct Owned {
+    rounds: Vec<(FaceId, EdgeId)>,
+    others: BTreeMap<FaceId, EdgeId>,
+    edge: Option<EdgeId>,
+}
+
+/// [`own`], operand `i + 1` given by `table[i]` with any number of rounds (row `PF6256`: a
+/// [`Tool`] that holds several regions).
+fn own_tools(mut c: Changes, table: &[Owned]) -> (Changes, BTreeSet<FaceId>) {
+    let round = |op: Operand, f: FaceId| {
+        let t = op.index().checked_sub(1).and_then(|i| table.get(i))?;
+        t.rounds.iter().find(|(g, _)| *g == f).map(|(_, e)| *e)
+    };
     let map = |o: &Origin| match *o {
-        Origin::Operand(op, Entity::Face(f)) => op
-            .index()
-            .checked_sub(1)
-            .and_then(|i| table.get(i))
-            .filter(|(round, _)| *round == f)
-            .map_or(Origin::Free, |(_, e)| Origin::Edge(*e)),
+        Origin::Operand(op, Entity::Face(f)) => round(op, f).map_or(Origin::Free, Origin::Edge),
         Origin::Operand(..) => Origin::Free,
         o => o,
     };
@@ -7733,11 +7945,12 @@ pub(crate) fn own(mut c: Changes, table: &[(FaceId, EdgeId)]) -> (Changes, BTree
     };
     // a face is made along its region's edge, whichever of the region's faces it is
     let made = |o: &Origin| match *o {
-        Origin::Operand(op, Entity::Face(_)) => op
+        Origin::Operand(op, Entity::Face(f)) => op
             .index()
             .checked_sub(1)
             .and_then(|i| table.get(i))
-            .map_or(Origin::Free, |(_, e)| Origin::Edge(*e)),
+            .and_then(|t| round(op, f).or(t.others.get(&f).copied()).or(t.edge))
+            .map_or(Origin::Free, Origin::Edge),
         o => map(&o),
     };
     // the faces that are pieces of a round, before the caps join them

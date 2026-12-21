@@ -99,13 +99,13 @@ fn break_edges(b: &Brep) -> Vec<EdgeId> {
         .collect()
 }
 
-fn blended(b: &Brep, r: f64, section: Section) -> Result<Blended, InsertError> {
+fn blended(b: &Brep, edges: Vec<EdgeId>, r: f64, section: Section) -> Result<Blended, InsertError> {
     let size = match section {
         Section::Circle => Size::Radius(mm(r)),
         _ => Size::Chamfer(scx_blend::Chamfer::Equal(mm(r))),
     };
     let asks = vec![BlendAsk {
-        edges: break_edges(b),
+        edges,
         size,
         section,
     }];
@@ -135,21 +135,41 @@ fn clean_volume(b: &Brep) -> f64 {
 }
 
 /// The rounds of every break curve of the R 9.2 dimple, `r`: built, Full clean, with `faces`
-/// faces and the pin's volume. Both kernels build the rounds as exact tori trimmed by exact
-/// planes and the sphere, so the two volumes differ only by where each puts its vertices,
-/// within the zone (1e-5 mm) over the blend faces' area (under 100 mm^2): 1e-3 mm^3, far
-/// below the 13 mm^3 the rounds remove at r 1. The pin's volumes were checked independently by
-/// grid quadrature of the turned-region model (the removed volume to ~1e-4 of itself).
+/// faces and the pin's volume, whatever the order the four edges are picked in (row `PF6256`:
+/// the body's order, reversed, and each edge first). Both kernels build the rounds as exact
+/// tori trimmed by exact planes and the sphere, so the two volumes differ only by where each
+/// puts its vertices, within the zone (1e-5 mm) over the blend faces' area (under 100 mm^2):
+/// 1e-3 mm^3, far below the 13 mm^3 the rounds remove at r 1. The pin's volumes were checked
+/// independently by grid quadrature of the turned-region model (the removed volume to ~1e-4 of
+/// itself). Every order builds the same body: the same faces, the volume to the same 1e-9 of
+/// the part's 2900 mm^3 the mass integration reaches.
 fn rounds_match_the_pin(r: f64, faces: usize, pin: f64) {
     let b = body(9.2);
-    assert_eq!(break_edges(&b).len(), 4);
-    let out = blended(&b, r, Section::Circle).unwrap();
-    assert_eq!(out.done.body.faces().count(), faces);
-    let v = clean_volume(&out.done.body);
-    assert!(
-        (v - pin).abs() <= 1e-3,
-        "r {r}: {v} against the pin's {pin}"
-    );
+    let edges = break_edges(&b);
+    assert_eq!(edges.len(), 4);
+    let reversed: Vec<EdgeId> = edges.iter().rev().copied().collect();
+    let mut orders = vec![edges.clone(), reversed];
+    for k in 1..edges.len() {
+        let mut turned = edges.clone();
+        turned.rotate_left(k);
+        orders.push(turned);
+    }
+    let mut first: Option<f64> = None;
+    for order in orders {
+        let out = blended(&b, order.clone(), r, Section::Circle)
+            .unwrap_or_else(|e| panic!("r {r}, picks {order:?}: {e:?}"));
+        assert_eq!(out.done.body.faces().count(), faces, "r {r}, picks {order:?}");
+        let v = clean_volume(&out.done.body);
+        assert!(
+            (v - pin).abs() <= 1e-3,
+            "r {r}, picks {order:?}: {v} against the pin's {pin}"
+        );
+        let same = *first.get_or_insert(v);
+        assert!(
+            (v - same).abs() <= 1e-9 * pin,
+            "r {r}, picks {order:?}: {v} against {same} in the body's order"
+        );
+    }
 }
 
 /// At r 1 the side rounds' sphere rails would leave the sphere across the rim only past the
@@ -166,4 +186,12 @@ fn rounds_of_1_run_out_before_the_rim() {
 #[test]
 fn rounds_of_1_5_are_trimmed_at_the_slope() {
     rounds_match_the_pin(1.5, 17, 2_880.108_427_501_888);
+}
+
+/// At r 2, the case lab's report: trimmed at the slope as at r 1.5, the pin's 17 faces, in
+/// every order of the picks (row `PF6256`: taken region by region, the body's order refused at
+/// the corner piece's NURBS edge).
+#[test]
+fn rounds_of_2_are_trimmed_at_the_slope_in_any_order() {
+    rounds_match_the_pin(2.0, 17, 2_863.735_053_019_455);
 }
