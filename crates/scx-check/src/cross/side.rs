@@ -48,6 +48,18 @@
 //! (on 2903 the tangent row's `H_neg` is one unit of rounding, so the reach is ~1e-8 of
 //! the allowance), and it is decided before anything is asked.
 //!
+//! **Two adjacent rims.** For a tangent side and one end column, let the two near
+//! rows in each other column j be at least `-d_j` and its far rows at least `m_j > 0`.
+//! When the two near entries of the end column are nonnegative and its far rows
+//! at least `-d_end`, reserve half of each `m_j` for the end. Outside the strip
+//! `F_2(u)/(1-F_2(u)) <= max_j 2 d_j/m_j` the other half more than covers the
+//! two near rows. Outside `F_1(v)/(1-F_1(v)) <= 2 d_end/min_j m_j` the reserve
+//! more than covers the end. Hence the numerator is strictly positive off the
+//! union, and both trim checks are needed. For a dip at the shared corner use
+//! the product bound in `joint_reach` instead. The rough filter allows one
+//! common end column to fail in the far rows of an eligible pair, and leaves
+//! the inequalities to the exact heights.
+//!
 //! **Beyond a rim's plane** (row `PF3699`, SolidCraft's #737 and #756 fin joins: two lofted
 //! bands stacked on one oblique section, joined along it by a union). Two faces neither of
 //! which is a plane can stand the same way: a NURBS face whose rim row lies in a plane (a
@@ -129,7 +141,9 @@ pub(super) fn meets_near_sides_only(
     let rough = rough_heights(at, n);
     if !SIDES.into_iter().any(|side| {
         far_rows_may_clear(n, rough.as_deref(), side)
-            || (pad == 0.0 && rows_may_clear(n, rough.as_deref(), side, 2, true))
+            || (pad == 0.0
+                && corner_shape(n, side.axis).is_some()
+                && rows_may_clear(n, rough.as_deref(), side, 2, true))
     }) {
         return false;
     }
@@ -286,15 +300,22 @@ fn tangent_reach(n: &NurbsSurface<3>, heights: &[Ivl], side: Side, allowed: f64)
     out.is_finite().then_some(out)
 }
 
-// A tangent side (two near rows) ending on another side (one
-// near column). The net can approach the plane along both at once.
-// For each other column j, let m_j > 0 bound the far rows below
-// and -d_j <= 0 the near rows. Reserve half of m_j to cover the
-// end column. The remaining half clears the tangent side once
-// F_2(u) / (1 - F_2(u)) > max_j 2 d_j / m_j. The reserve clears
-// the end column once F_1(v) / (1 - F_1(v)) > 2 d_end / min m_j,
-// since the end column's two near entries are nonnegative. Both
-// bounds hold off the union of the two strips, in either orientation.
+fn corner_shape(n: &NurbsSurface<3>, axis: ParamAxis) -> Option<(usize, usize, ParamAxis)> {
+    let (a, b, other) = match axis {
+        ParamAxis::U => (n.points().nrows(), n.points().ncols(), ParamAxis::V),
+        ParamAxis::V => (n.points().ncols(), n.points().nrows(), ParamAxis::U),
+    };
+    // Clamping alone does not make the ends physical rims. A
+    // periodic parameter can continue across either chart cut.
+    if n.period(axis).is_some() || n.period(other).is_some() {
+        return None;
+    }
+    if a < 3 || b < 2 || n.knot_vector(axis).degree() < 2 {
+        return None;
+    }
+    Some((a, b, other))
+}
+
 fn corner_strips(
     s: &Surface,
     n: &NurbsSurface<3>,
@@ -303,18 +324,7 @@ fn corner_strips(
     end_high: bool,
     allowed: f64,
 ) -> Option<[Option<(f64, Extent2d)>; 2]> {
-    let (a, b, other) = match side.axis {
-        ParamAxis::U => (n.points().nrows(), n.points().ncols(), ParamAxis::V),
-        ParamAxis::V => (n.points().ncols(), n.points().nrows(), ParamAxis::U),
-    };
-    // Clamping alone does not make the ends physical rims. A
-    // periodic parameter can continue across either chart cut.
-    if n.period(side.axis).is_some() || n.period(other).is_some() {
-        return None;
-    }
-    if a < 3 || b < 2 {
-        return None;
-    }
+    let (a, b, other) = corner_shape(n, side.axis)?;
     let end = if end_high { b - 1 } else { 0 };
     let height = |i: usize, j: usize| {
         let i = if side.high { a - 1 - i } else { i };

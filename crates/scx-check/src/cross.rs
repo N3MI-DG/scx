@@ -540,8 +540,9 @@
 //! ([`Undecided::ShellsTouch`]). The search is the crossing's, every score lifted by twice the
 //! allowance so that its threshold is the allowance; the edge distance and the short-cut in uv
 //! bound scores from above by zero at best and are not asked. A pair of faces of one shell is
-//! not asked (a skin that touches itself inside its faces is left), nor are points the rim
-//! strips keep from the general intersector.
+//! not asked. Separate shells without a shared vertex retain the complete rim in the
+//! general intersector. At a shared vertex the corner strips still bound the pinch
+//! (row PF2470) and the remaining intersection is scored against the vertex reach.
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
@@ -2000,7 +2001,9 @@ fn pair<'n, 'b: 'n>(
         let [at_a, at_b] = corner_wide.map(|w| (w, at_corners.as_slice()));
         // A rim strip can rule out a crossing, but it contains precisely
         // the edge and corner witnesses needed for shell contact.
-        let (ia_box, ib_box) = if check_contact {
+        // At an existing point joint, keep the corner strips chosen
+        // above. A tangency there belongs to the recorded vertex.
+        let (ia_box, ib_box) = if check_contact && at_corners.is_empty() {
             (ea, eb)
         } else {
             let (Some(ia_box), Some(ib_box)) = (
