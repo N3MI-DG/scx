@@ -1221,6 +1221,16 @@ fn first_leg<'a>(
         {
             Some((s, s.jet::<0>(uv, ABOVE).get(0, 0)?, uv))
         }
+        // row PF5695, as [`led_arc`] reads it: the spine's point past the seam (on the
+        // support's side of it, the seam's line met at or past its span's end) leaves the edge
+        // on `s`. Sensed towards that crossing, behind it, the section's tangent was read
+        // backwards and both feet's wedge normals with it (creased_island's roll-on piece at t
+        // 3.09, the crossing 7.8e-14 behind: clearances -0.3 for a clear chamfer of 0.3)
+        Crossing::At(x, x_uv, s_at)
+            if (x - Point3::ORIGIN - c).dot(lead_on(lead, x_uv, s_at, d)?) < 0.0 =>
+        {
+            Some((s, s.jet::<0>(uv, ABOVE).get(0, 0)?, uv))
+        }
         Crossing::At(x, x_uv, _) => match lead.before.as_deref().filter(|b| b.holds(t)) {
             None => Some((&lead.surface, x - Point3::ORIGIN, x_uv)),
             Some(earlier) => first_leg(earlier, &lead.surface, t, c, d, x_uv),

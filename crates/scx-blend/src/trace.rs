@@ -10370,8 +10370,23 @@ impl<'a> Tracer<'a> {
     /// `+-D''_perp / |D|^2` (`+` at the spine's start, `-` at its end). That
     /// is `g / |C'|^2` with the plane's own row `(P - C) . D = 0` taken as held, which a
     /// station holds to its solve: read through `C''` it is that row's residual over `s^2`.
+    ///
+    /// A chamfer held from the edge ([`DefSize::Chords`], row `PF1992`) is read at its feet as
+    /// well: its section is the chord between them, on which the test is linear in `P`, so the
+    /// chord is progressive where both feet are (the pin's `ball_is_regular` reads every point
+    /// of its section so). Past zero a foot runs back along its face as the spine runs on and
+    /// its rail folds over itself: on a flat cut into a shaft the flat's rail, offset `d` from
+    /// the edge in the flat, folds where `d` passes the edge's radius of curvature in the flat
+    /// (t2 1221zzOP).
     fn folds(&self, k: &RailKnot) -> bool {
         let t = k.t();
+        let near = k.near();
+        let feet: &[Point3] = if matches!(self.blend.size(), DefSize::Chords(_)) {
+            &near.feet
+        } else {
+            &[]
+        };
+        let mut points = core::iter::once(&near.centre).chain(feet);
         let j = self.blend.spine().jet::<2>(t, k.side());
         if let Some(l) = self.blend.lead_at(t) {
             let dj = l.jet::<2>(t);
@@ -10385,12 +10400,11 @@ impl<'a> Tracer<'a> {
             } else {
                 perp(d1) * (1.0 / (s * n2))
             };
-            let g = 1.0 - (k.near().centre - j.point).dot(curv);
-            return !(g > 0.0);
+            return points.any(|p| !(1.0 - (*p - j.point).dot(curv) > 0.0));
         }
         let [d1, d2] = j.d;
-        let g = d1.length_squared() - (k.near().centre - j.point).dot(d2);
-        !(g > 0.0)
+        let speed = d1.length_squared();
+        points.any(|p| !(speed - (*p - j.point).dot(d2) > 0.0))
     }
 
     fn inside_edge(&self, t: f64) -> bool {

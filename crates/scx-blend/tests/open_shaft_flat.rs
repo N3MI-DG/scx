@@ -25,9 +25,10 @@
 //! degrees, 0.27764, wherever the seam was made.
 //! scx builds them with 5 faces, 9 edges and 6 vertices (row `PF2703`, beyond the pin, docs/12
 //! `seam-split-blend-face`): one blend face. Larger sizes are refused by both. The pin names
-//! its fit (`TooLarge`) there; scx names the End's fit for the chamfer of 2 (at the run's
-//! wedge, below) and the round of 5.05 (rows `PF1682`, `PF1691`); the round of 4 and the
-//! chamfer of 1 it refuses by another name (coord test-gaps line).
+//! its fit (`TooLarge`) there; scx names the End's fit for the round of 5.05 (rows `PF1682`,
+//! `PF1691`) and refuses the round of 4 by another name (coord test-gaps line). Its chamfers,
+//! held from the edge (Brett's D70), are refused past the flat's least radius of curvature,
+//! where the flat's rail folds (t2 1221zzOP, below).
 
 #![allow(
     clippy::unwrap_used,
@@ -36,7 +37,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -44,6 +45,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -278,7 +280,8 @@ fn the_fits_build_wherever_the_seam_was_made() {
     }
 }
 
-/// Rounds of 4 and 5.05 and chamfers of 1 and 2 are refused, as the pin refuses them.
+/// Rounds of 4 and 5.05 and chamfers of 1 and 2 are refused, as the pin refuses them (the
+/// chamfers as their rail's fold, [`a_chamfer_past_the_flat_s_least_radius_of_curvature_folds`]).
 #[test]
 fn sizes_past_the_interior_peak_are_refused() {
     let body = shaft();
@@ -294,18 +297,16 @@ fn sizes_past_the_interior_peak_are_refused() {
     }
 }
 
-/// The chamfer of 2, an equal chamfer, rolls one ball whose radius, its offsets at the wedge
-/// it is measured at, is wider than the shaft (row `PF1682`), and the round of 5.05 is wider
-/// than it too. The pin judges each ball not enclosed by the cylinder
+/// The round of 5.05 rolls a ball wider than the shaft (row `PF1682`; the chamfer of 2 rolled
+/// one too, its offsets at the wedge, until a chamfer was held from the edge: its rail's fold
+/// refuses it now, [`a_chamfer_past_the_flat_s_least_radius_of_curvature_folds`]). The pin
+/// judges each ball not enclosed by the cylinder
 /// (`refuse_irregular_balls`), then names its second cause where smaller: the End at the
 /// bottom cap, whose rail runs past the flat's bottom edge, both of whose ends lie back on the
 /// cylinder (`max_ball_over_side_edge`, row `PF1691`). So does scx: the pin's round fit, the
-/// radius `8 cos 8 / (1 + cos 8)` less the fit margin, and the chamfer's distance that rolls a
-/// ball of that radius at the run's wedge, the peak's (row `PF2971`: its normals part by 8
-/// degrees, so the distance is the radius times tan 4 degrees; the pin's 0.9774 is read at the
-/// pieces' middles, module doc). The same wherever the shaft's seam was made: the search
-/// past the side edge reads the bottom rim whole across the seam's vertex (row `PF5460`; the
-/// pin names 0 with the seam at 180 degrees, 0.209 at 90).
+/// radius `8 cos 8 / (1 + cos 8)` less the fit margin. The same wherever the shaft's seam was
+/// made: the search past the side edge reads the bottom rim whole across the seam's vertex (row
+/// `PF5460`).
 #[test]
 fn balls_wider_than_the_shaft_name_the_end_s_fit_past_its_side_edge() {
     for seam in [0.0, 90.0, 180.0] {
@@ -316,23 +317,60 @@ fn balls_wider_than_the_shaft_name_the_end_s_fit_past_its_side_edge() {
 fn named_past_side_edge(seam: f64) {
     let body = shaft_seam(seam);
     let e = side_edge(&body);
-    for (size, pin) in [
-        // scx's seam-free fit, not the pin's 0.977_416_890_967_431_2 (module doc)
-        (
-            Size::Chamfer(Chamfer::Equal(mm(2.0))),
-            3.970_440_963_886_279_7 * fmath::tan(4_f64.to_radians()),
-        ),
-        (Size::Radius(mm(5.05)), 3.970_440_963_886_279_7),
-    ] {
-        match with_cx(|cx| blend(&body, &[ask(e, size.clone())], cx)) {
-            Err(InsertError::TooLarge { fits, .. }) => {
+    let (size, pin) = (Size::Radius(mm(5.05)), 3.970_440_963_886_279_7);
+    match with_cx(|cx| blend(&body, &[ask(e, size.clone())], cx)) {
+        Err(InsertError::TooLarge { fits, .. }) => {
+            assert!(
+                (fits - pin).abs() <= 1e-9,
+                "{size:?} seam {seam}: {fits} (pin {pin})"
+            );
+        }
+        Err(e) => panic!("{size:?} seam {seam}: {e:?}"),
+        Ok(_) => panic!("{size:?} seam {seam}: built"),
+    }
+}
+
+/// t2 1221zzOP: a chamfer held from the edge (Brett's D70) stands its foot on the flat `d` from
+/// the edge along the flat's section, square to the edge in the flat. With `s = sin 8`, `c =
+/// cos 8` and `h = (sin^2 θ + s^2 cos^2 θ)^(1/2)` that rail is `C(θ) - (d / h)(s^2 cos θ, sin θ,
+/// s c cos θ)`, the edge `C(θ) = (5 cos θ, 5 sin θ, (5 cos θ - 3) c / s)` an ellipse in the flat
+/// whose least radius of curvature, at the peak, is `5 s = 0.695865505`. Past it the rail runs
+/// back and folds over itself (for 2 its stations at +-22.25276076 degrees meet at (4.53797838,
+/// 0, 10.94328482)): the foot is not progressive there, `|C'|^2 - (F - C) . C'' <= 0`, the
+/// stations' fold test (row `BL44`) read at the chamfer's feet. A hundredth short of it the
+/// chamfer builds and checks clean; a hundredth past it, and at 1 and 2, it is refused as a fold,
+/// wherever the shaft's seam was made and in both modes.
+#[test]
+fn a_chamfer_past_the_flat_s_least_radius_of_curvature_folds() {
+    let fold = 5.0 * fmath::sin(8_f64.to_radians());
+    for seam in [0.0, 90.0, 180.0] {
+        let body = shaft_seam(seam);
+        let e = side_edge(&body);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let run = |d: f64| {
+                within(Settings::new().with_proofs(proofs), |cx| {
+                    blend(&body, &[ask(e, Size::Chamfer(Chamfer::Equal(mm(d))))], cx)
+                })
+            };
+            let out = run(0.99 * fold)
+                .unwrap_or_else(|err| panic!("seam {seam} {proofs:?}: {err:?}"))
+                .done
+                .body;
+            sound(&out);
+            assert_eq!(counts(&out), [5, 9, 6], "seam {seam} {proofs:?}");
+            for d in [1.01 * fold, 1.0, 2.0] {
+                let err = run(d).map(|_| ()).unwrap_err();
                 assert!(
-                    (fits - pin).abs() <= 1e-9,
-                    "{size:?} seam {seam}: {fits} (pin {pin})"
+                    matches!(
+                        err,
+                        InsertError::Plan(PlanError::Trace {
+                            cause: TraceError::Folds { .. },
+                            ..
+                        })
+                    ),
+                    "{d} seam {seam} {proofs:?}: {err:?}"
                 );
             }
-            Err(e) => panic!("{size:?} seam {seam}: {e:?}"),
-            Ok(_) => panic!("{size:?} seam {seam}: built"),
         }
     }
 }
