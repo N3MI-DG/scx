@@ -358,3 +358,55 @@ fn the_raised_halves_break_where_the_drafted_line_meets_the_top() {
         }
     }
 }
+
+/// PF6164: Fillet1 on the merged body with raised halves, past the 5e-4 control. Target: at
+/// o = 8e-4 and 1e-3 (5 degrees) the rounded body is clean (today 1e-3 is invalid, two
+/// faces crossing, from 9e-4 on) and the break's generator, extended down the end cone to
+/// the round, keeps both ends on Q's generator to the zone (today 1.01e-5 mm off at 8e-4,
+/// before the crossing appears; 2.6e-6 at 7.46e-5 and 15 degrees).
+#[test]
+#[ignore = "PF6164: Fillet1 on raised halves drifts off the break, then crosses faces from o = 9e-4"]
+fn fillet1_on_the_raised_halves_keeps_the_break_on_its_generator_at_any_offset() {
+    let (r0, l, h): (f64, f64, f64) = (10.0, 30.0, 10.0);
+    let d = h * fmath::tan(5.0 * PI / 180.0);
+    for o in [8e-4_f64, 1e-3] {
+        let p = [o, -((r0 - o) * (r0 + o)).sqrt()];
+        let (ux, uy) = (l - p[0], -r0 - p[1]);
+        let ul = fmath::hypot(ux, uy);
+        let u = [ux / ul, uy / ul];
+        let n = [-u[1], u[0]];
+        let c = n[0] * p[0] + n[1] * p[1];
+        let s = (u[0] * p[0] + u[1] * p[1]) * (1.0 - 2.0 * d / (r0 - c)).sqrt();
+        let q = [(c + d) * n[0] + s * u[0], (c + d) * n[1] + s * u[1]];
+        let want = fmath::atan2(q[1], q[0]);
+        let point = at(&[
+            ("rise", Value::Num(10.0)),
+            ("offset", Value::Num(o)),
+            ("cones", Value::Text("above".into())),
+            ("discs", Value::Text("halves".into())),
+            ("fillet1", Value::Text("on".into())),
+        ]);
+        let m = sample(CASE, &point);
+        assert!(m.not_made.is_none() && m.unmet.is_empty(), "{o}: {m:?}");
+        let case = load(CASE, &point).unwrap_or_default();
+        let body = shown_body(&case, Mode::Sample).unwrap();
+        let angle = |v: scx_num::vector3d::Point3| fmath::atan2(v.y, v.x);
+        let up = body
+            .edges()
+            .find(|e| {
+                let (a, b) = (e.start().point(), e.end().point());
+                let hi = if a.z > b.z { a } else { b };
+                (hi.z - (h + 10.0)).abs() < 1e-6
+                    && (angle(hi) - want).abs() < 1e-3
+                    && fmath::hypot(hi.x, hi.y) < r0
+            })
+            .unwrap_or_else(|| panic!("{o}: no break up the boss"));
+        for e in [up.start().point(), up.end().point()] {
+            let off = (angle(e) - want).abs() * fmath::hypot(e.x, e.y);
+            assert!(
+                off < 1e-5,
+                "{o}: break end {e:?} {off} mm off Q's generator"
+            );
+        }
+    }
+}
