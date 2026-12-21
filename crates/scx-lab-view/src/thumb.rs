@@ -265,10 +265,28 @@ pub fn of_case_at(
     });
     shown.case?;
     let scene = shown.scene?;
+    whole(&scene, shown.failed.as_ref())?;
+    Ok(draw(&scene, width, height))
+}
+
+/// Whether `scene` is the shown body whole, so a picture of it is the model's (12-21 review):
+/// not the inputs of an operation that failed (`failed`), not a mesh missing a face (a face
+/// the mesher refused, PF6203), not empty. Otherwise why, and the card shows a placeholder.
+///
+/// # Errors
+///
+/// Why the scene is not the whole body.
+pub fn whole(scene: &Scene, failed: Option<&(String, String)>) -> Result<(), String> {
+    if let Some((why, _)) = failed {
+        return Err(why.clone());
+    }
+    if let Some(face) = scene.unmeshed.first() {
+        return Err(format!("not drawn whole: {face}"));
+    }
     if scene.triangles.is_empty() {
         return Err("nothing to draw".to_string());
     }
-    Ok(draw(&scene, width, height))
+    Ok(())
 }
 
 /// `picture` as a QOI file ("Quite OK Image", qoiformat.org: lossless, a 14-byte header,
@@ -414,6 +432,12 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
         }
         rgba.extend_from_slice(&px);
     }
+    if run > 0 {
+        return Err("the preview runs past its picture".to_string());
+    }
+    if bytes.get(at..) != Some(&[0, 0, 0, 0, 0, 0, 0, 1][..]) {
+        return Err("the preview does not end as a QOI file ends".to_string());
+    }
     Ok(Picture {
         width,
         height,
@@ -421,34 +445,62 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
     })
 }
 
-/// The seconds one picture may take ([`within`]): one build or mesh that does not end (a
-/// `tapered_stadium` point's mesh, seen 12-21) must not hold up the pictures after it.
-pub const LIMIT: u64 = 120;
+/// The time one picture may take ([`within`]): one build or mesh that does not end (a
+/// `tapered_stadium` point's mesh, seen 12-21, PF6203) must not hold up the pictures after it.
+pub const LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// `draw`'s answer, drawn on a thread of its own, or why there is none: it panicked, or it
-/// was still drawing after `secs` seconds (then left running; it ends with the program).
+/// The most drawings left running at once ([`within`]): past it no other is started, so
+/// builds that never end cannot pile up (each holds a processor until the program ends).
+pub const MOST_LEFT: usize = 4;
+
+/// The drawings started by [`within`] and not yet ended.
+#[cfg(not(target_arch = "wasm32"))]
+static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `draw`'s answer, drawn on a thread of its own, or why there is none: it panicked, it was
+/// still drawing after `limit` (then left running: a kernel build cannot be stopped from
+/// outside; it ends with the program), or [`MOST_LEFT`] drawings are still running, so it
+/// was not started. Used by the publish's `lab-preview` only, a program of its own that
+/// ends when the pictures are written; the viewer builds no pictures.
 ///
 /// # Errors
 ///
-/// `draw`'s own error, a panic, or the time run out, as text.
+/// `draw`'s own error, a panic, the time run out, or too many left running, as text.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn within<T: Send + 'static>(
-    secs: u64,
+    limit: std::time::Duration,
     draw: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
+    use std::sync::atomic::Ordering;
+    let running = RUNNING.load(Ordering::SeqCst);
+    if running >= MOST_LEFT {
+        return Err(format!("not drawn: {running} drawings left running"));
+    }
+    RUNNING.fetch_add(1, Ordering::SeqCst);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(draw());
+        // ended (counted) before it answers, so an answer taken is a drawing ended
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw));
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        let _ = tx.send(answer);
     });
-    match rx.recv_timeout(std::time::Duration::from_secs(secs)) {
-        Ok(answer) => answer,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            Err(format!("still drawing after {secs} s, left"))
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+    match rx.recv_timeout(limit) {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
             Err("the drawing stopped (a panic)".to_string())
         }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "still drawing after {} s, left",
+            limit.as_secs_f64()
+        )),
     }
+}
+
+/// The drawings [`within`] started that have not ended.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub fn running() -> usize {
+    RUNNING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 #[cfg(test)]
@@ -482,6 +534,53 @@ mod tests {
             radius: 1.0,
             ..Scene::default()
         }
+    }
+
+    #[test]
+    fn only_a_whole_body_is_drawn() {
+        assert_eq!(whole(&one_triangle(), None), Ok(()));
+        // the inputs of a failed operation are not the model
+        let failed = (
+            "not made: node 3 blend".to_string(),
+            "showing its input".to_string(),
+        );
+        assert_eq!(
+            whole(&one_triangle(), Some(&failed)),
+            Err("not made: node 3 blend".to_string())
+        );
+        // a face the mesher refused: a fragment, not the model
+        let mut part = one_triangle();
+        part.unmeshed = vec!["face 1 not meshed: Unsupported".to_string()];
+        assert_eq!(
+            whole(&part, None),
+            Err("not drawn whole: face 1 not meshed: Unsupported".to_string())
+        );
+        assert_eq!(
+            whole(&Scene::default(), None),
+            Err("nothing to draw".to_string())
+        );
+    }
+
+    #[test]
+    fn a_point_whose_blend_fails_gets_no_picture_of_its_input() {
+        // sphere_box corner_nurbs: the blend is refused and the viewer shows its input, whose
+        // NURBS sphere face the mesher leaves out (PF6203): neither is the model
+        let (_, source) = crate::CASES
+            .iter()
+            .find(|(n, _)| *n == "sphere_box")
+            .unwrap();
+        let points = crate::bundled_points();
+        let file = crate::points::Points::load(points.get("sphere_box").map(|t| &**t));
+        let p = file
+            .list()
+            .iter()
+            .find(|p| p.name == "corner_nurbs")
+            .unwrap();
+        let got = of_case_at(source, &p.values, p.mode, POINT_WIDTH, POINT_HEIGHT);
+        assert!(
+            got.as_ref().is_err_and(|e| e.starts_with("not made")),
+            "{got:?}"
+        );
     }
 
     #[test]
@@ -533,6 +632,16 @@ mod tests {
         assert_eq!(decode(&bytes).unwrap(), p);
         assert!(decode(b"not a picture").is_err());
         assert!(decode(&bytes[..bytes.len() / 2]).is_err());
+        // its end marker cut, or more after it
+        assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+        assert!(decode(&[&bytes[..], &[0]].concat()).is_err());
+        // a run past the picture's pixels: a 1 by 1 picture with a run of 6
+        let mut long = b"qoif\0\0\0\x01\0\0\0\x01\x04\0".to_vec();
+        long.extend_from_slice(&[0xc0 | 5, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(
+            decode(&long),
+            Err("the preview runs past its picture".to_string())
+        );
         assert!(decode(&vec![0; FILE_MOST + 1]).is_err());
     }
 
@@ -548,14 +657,42 @@ mod tests {
     }
 
     #[test]
-    fn a_drawing_that_does_not_end_is_left_and_the_next_is_drawn() {
-        let (_held, never) = std::sync::mpsc::channel::<()>();
-        let stuck = within(1, move || {
-            let _ = never.recv();
-            Ok(())
-        });
-        assert_eq!(stuck, Err("still drawing after 1 s, left".to_string()));
-        assert_eq!(within(1, || Ok(7)), Ok(7));
-        assert_eq!(within::<()>(1, || Err("no".into())), Err("no".to_string()));
+    fn drawings_that_do_not_end_are_left_bounded_and_the_next_is_drawn() {
+        let short = std::time::Duration::from_millis(50);
+        // a stalled drawing, then a good one: the good one is drawn
+        let mut held = Vec::new();
+        let mut stall = || {
+            let (hold, never) = std::sync::mpsc::channel::<()>();
+            held.push(hold);
+            within(short, move || {
+                let _ = never.recv();
+                Ok(())
+            })
+        };
+        assert_eq!(stall(), Err("still drawing after 0.05 s, left".to_string()));
+        assert_eq!(within(short, || Ok(7)), Ok(7));
+        assert_eq!(
+            within::<()>(short, || Err("no".into())),
+            Err("no".to_string())
+        );
+        // stalls do not pile up: with MOST_LEFT left running, none other is started
+        for _ in 1..MOST_LEFT {
+            assert!(stall().is_err());
+        }
+        assert_eq!(running(), MOST_LEFT);
+        assert_eq!(
+            within(short, || Ok(1)),
+            Err(format!("not drawn: {MOST_LEFT} drawings left running"))
+        );
+        // once they end (released here) drawing goes on
+        drop(held);
+        let mut waited = 0;
+        while running() > 0 && waited < 200 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            waited += 1;
+        }
+        assert_eq!(within(short, || Ok(2)), Ok(2));
+        let panicked: Result<(), String> = within(short, || panic!("in a drawing"));
+        assert_eq!(panicked, Err("the drawing stopped (a panic)".to_string()));
     }
 }

@@ -10,10 +10,12 @@
 //! beside the cases for the server's case list.
 //!
 //! Each case's line on stdout gives its pictures and seconds (the publish's cost). A case or
-//! point that cannot be drawn, or is not drawn within [`thumb::LIMIT`] seconds (a build or mesh that
-//! does not end must not hold up the publish), is said on stderr and has no picture (the
-//! browser shows a placeholder or draws its own); the others are still written. Exit 2 on a usage error or a
-//! file that cannot be read or written. In the browser this program does nothing.
+//! point that cannot be drawn whole ([`thumb::whole`]: not made, or a face not meshed), or is
+//! not drawn within [`thumb::LIMIT`] (a build or mesh that does not end must not hold up the
+//! publish; at most [`thumb::MOST_LEFT`] are left running, then no more are started), is
+//! said on stderr and has no picture (the viewer shows a placeholder); the others are still
+//! written. Exit 2 on a usage error or a file that cannot be read or written. In the browser
+//! this program does nothing.
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {

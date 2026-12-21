@@ -12,9 +12,10 @@
 //! (a preview picture of the body at the point, the point's name, its expected standing
 //! `match`, `ahead` or `known PFxxxx`, and its values apart from the defaults); a click on a
 //! point (or Enter) opens the case at that point, as picking it in the list did; "Open at
-//! defaults" (or a double-click on the case's card) opens the case at its defaults; Esc goes
-//! back to the cases. The side panel's "test points" button opens the window on the case
-//! shown.
+//! defaults" opens the case at its defaults (parameters reset, the case shown included); Esc
+//! goes back to the cases. The side panel's "test points" button opens the window on the
+//! case shown. A click on a point within a double-click's time of its page opening is not
+//! taken: it is the second click of a double-click on the case (or the button), not a pick.
 //!
 //! # Previews
 //!
@@ -26,9 +27,11 @@
 //! - from the server connected to: its case list carries each case's picture, made by the
 //!   same publish ([`crate::server::previews_of`]);
 //! - otherwise (a cases folder's script, an edited copy, an older server or an unpublished
-//!   build) natively drawn on a background thread of its own, one case at a time, once per
-//!   script for the life of the program; in the browser, where a build may only run in the
-//!   worker, a placeholder.
+//!   build) a placeholder, natively too (12-21 review): a build may never end (PF6203's
+//!   meshes), and the window starts none it could not stop.
+//!
+//! A picture is only of a body built whole ([`crate::thumb::whole`]): a point whose operation
+//! failed, or whose mesh is missing a face, has a placeholder saying so, not a fragment.
 //!
 //! A point's picture is drawn the same way at its values and mode, smaller, and built in by
 //! the same publish; the server sends only the cases' pictures (a viewer of the publish has
@@ -202,19 +205,15 @@ pub fn chosen(shown: &[usize], at: Option<usize>) -> Option<usize> {
 pub enum Found {
     /// A picture file made for its script (built in, or the server's).
     File(Arc<[u8]>),
-    /// None: drawn here, in the background (natively).
-    Draw,
-    /// None, and none can be drawn here (the browser): a placeholder.
+    /// None: a placeholder (nothing is built here for a picture).
     Placeholder,
 }
 
-/// Where the preview of the script marked `mark` comes from: a file of `files` (by mark),
-/// else drawn where `can_draw`, else a placeholder.
+/// Where the preview keyed `key` comes from: a file of `files`, else a placeholder.
 #[must_use]
-pub fn found(files: &BTreeMap<String, Arc<[u8]>>, mark: &str, can_draw: bool) -> Found {
-    match files.get(mark) {
+pub fn found(files: &BTreeMap<String, Arc<[u8]>>, key: &str) -> Found {
+    match files.get(key) {
         Some(f) => Found::File(f.clone()),
-        None if can_draw => Found::Draw,
         None => Found::Placeholder,
     }
 }
@@ -326,32 +325,16 @@ pub fn base64(text: &str) -> Result<Vec<u8>, String> {
 enum Slot {
     /// Ready to draw.
     Ready(egui::TextureHandle),
-    /// Being drawn in the background.
-    Drawing,
     /// None: why (shown on the placeholder).
     None(String),
 }
 
-/// What to draw where no picture was made for it: the script, at a point under a mode, at a
-/// size; held by its key.
-#[derive(Debug, Clone)]
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the page draws none (no drawer)
-struct Ask {
-    key: String,
-    source: Arc<str>,
-    point: scx_lab::Point,
-    mode: scx_lab::Mode,
-    size: [usize; 2],
-}
-
-/// The previews: the files made (built in and the server's), the pictures made ready to
-/// draw, and natively the background drawer; all by key (a script's mark, a point's key).
-/// A file is decoded only when its card is first drawn.
+/// The previews: the files made (built in and the server's) and the pictures made ready to
+/// draw, by key (a script's mark, a point's key). A file is decoded only when its card is
+/// first drawn.
 pub struct Previews {
     files: BTreeMap<String, Arc<[u8]>>,
     slots: BTreeMap<String, Slot>,
-    #[cfg(not(target_arch = "wasm32"))]
-    drawer: Option<Drawer>,
 }
 
 impl Default for Previews {
@@ -359,101 +342,31 @@ impl Default for Previews {
         Self {
             files: built_in(),
             slots: BTreeMap::new(),
-            #[cfg(not(target_arch = "wasm32"))]
-            drawer: None,
         }
-    }
-}
-
-/// The background drawer (natively): what is asked of it is drawn one at a time, in turn, on
-/// a thread of its own, each picture sent back by its key; one still drawing after
-/// [`crate::thumb::LIMIT`] seconds is left (no picture) and the next drawn.
-#[cfg(not(target_arch = "wasm32"))]
-struct Drawer {
-    ask: std::sync::mpsc::Sender<Ask>,
-    got: std::sync::mpsc::Receiver<(String, Result<crate::thumb::Picture, String>)>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drawer {
-    fn new(ctx: egui::Context) -> Self {
-        let (ask, todo) = std::sync::mpsc::channel::<Ask>();
-        let (done, got) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for a in todo {
-                let Ask {
-                    key,
-                    source,
-                    point,
-                    mode,
-                    size,
-                } = a;
-                let picture = crate::thumb::within(crate::thumb::LIMIT, move || {
-                    crate::thumb::of_case_at(&source, &point, mode, size[0], size[1])
-                });
-                if done.send((key, picture)).is_err() {
-                    return;
-                }
-                ctx.request_repaint();
-            }
-        });
-        Self { ask, got }
     }
 }
 
 impl Previews {
-    /// Adds the picture files `files` (a server's, by key) to those held.
+    /// Adds the picture files `files` (a server's, by key) to those held; a slot made from
+    /// an older file of the same key (or its placeholder) is made again.
     pub fn add_files(&mut self, files: BTreeMap<String, Arc<[u8]>>) {
+        for key in files.keys() {
+            self.slots.remove(key);
+        }
         self.files.extend(files);
     }
 
-    /// Takes the pictures the background drawer has finished.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::unused_self))] // the page has no drawer
-    fn poll(&mut self, ctx: &egui::Context) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(d) = &self.drawer {
-            while let Ok((key, picture)) = d.got.try_recv() {
-                let slot = match picture {
-                    Ok(p) => Slot::Ready(texture(ctx, &key, &p)),
-                    Err(why) => Slot::None(why),
-                };
-                self.slots.insert(key, slot);
-            }
-        }
-        let _ = ctx;
-    }
-
-    /// The slot of `ask`, made on first asking: a file decoded, or natively the drawing asked
-    /// of the background.
-    fn slot(&mut self, ctx: &egui::Context, ask: Ask) -> &Slot {
-        let key = ask.key.clone();
-        if !self.slots.contains_key(&key) {
-            let slot = match found(&self.files, &key, cfg!(not(target_arch = "wasm32"))) {
+    /// The slot of `key`, made on first asking: its file decoded, or a placeholder.
+    fn slot(&mut self, ctx: &egui::Context, key: &str) -> &Slot {
+        self.slots
+            .entry(key.to_string())
+            .or_insert_with(|| match found(&self.files, key) {
                 Found::File(bytes) => match crate::thumb::decode(&bytes) {
-                    Ok(p) => Slot::Ready(texture(ctx, &key, &p)),
+                    Ok(p) => Slot::Ready(texture(ctx, key, &p)),
                     Err(why) => Slot::None(why),
                 },
                 Found::Placeholder => Slot::None("no preview".to_string()),
-                Found::Draw => self.draw(ctx, ask),
-            };
-            self.slots.insert(key.clone(), slot);
-        }
-        self.slots.get(&key).unwrap_or(&Slot::Drawing)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn draw(&mut self, ctx: &egui::Context, ask: Ask) -> Slot {
-        let d = self.drawer.get_or_insert_with(|| Drawer::new(ctx.clone()));
-        match d.ask.send(ask) {
-            Ok(()) => Slot::Drawing,
-            Err(_) => Slot::None("no preview (the drawer stopped)".to_string()),
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    #[allow(clippy::unused_self)] // one signature with the native one
-    fn draw(&mut self, _ctx: &egui::Context, _ask: Ask) -> Slot {
-        Slot::None("no preview".to_string())
+            })
     }
 }
 
@@ -478,6 +391,10 @@ struct Page {
     /// The point marked by the keys, and whether to bring it into sight.
     at: Option<usize>,
     reveal: bool,
+    /// The time (egui's) the page was first shown, set on that frame.
+    opened: Option<f64>,
+    /// The start of the latest press seen while the page is shown.
+    press: Option<f64>,
 }
 
 impl Page {
@@ -499,6 +416,8 @@ impl Page {
             error: file.error,
             at: current,
             reveal: current.is_some(),
+            opened: None,
+            press: None,
         }
     }
 }
@@ -520,6 +439,13 @@ pub struct Picker {
 }
 
 impl Picker {
+    /// The cases offered were replaced (a server's list, the cases folder): the case page
+    /// shown and the card marked were of the old ones, so back to the cards, none marked.
+    pub fn renewed(&mut self) {
+        self.page = None;
+        self.at = None;
+    }
+
     /// The browser opened on the case `current` (marked, and brought into sight).
     #[must_use]
     pub fn on(current: Option<usize>) -> Self {
@@ -621,7 +547,6 @@ pub fn ui(
     current_point: Option<usize>,
     previews: &mut Previews,
 ) -> Outcome {
-    previews.poll(ctx);
     let (cols, width) = columns(ctx, CARD, 5);
     let (keys_moved, enter, back) = keys(ctx, state.page.is_some());
     let mut outcome = Outcome::Open;
@@ -693,7 +618,7 @@ pub fn ui(
         }
         ui.label(
             RichText::new(
-                "a click shows a case's test points (double-click opens it at its defaults); arrows move, Enter shows, Esc closes",
+                "a click shows a case's test points (and opens it at its defaults); arrows move, Enter shows, Esc closes",
             )
             .small()
             .weak(),
@@ -713,27 +638,18 @@ pub fn ui(
                 for row in shown.chunks(cols) {
                     ui.horizontal(|ui| {
                         for &i in row {
-                            let (Some(card), Some((_, source))) = (cards.get(i), list.get(i))
-                            else {
+                            let Some(card) = cards.get(i) else {
                                 continue;
-                            };
-                            let ask = Ask {
-                                key: card.mark.clone(),
-                                source: source.clone(),
-                                point: scx_lab::Point::new(),
-                                mode: scx_lab::Mode::Sample,
-                                size: [crate::thumb::WIDTH, crate::thumb::HEIGHT],
                             };
                             let r = card_ui(
                                 ui,
+                                i,
                                 card,
-                                previews.slot(ctx, ask),
+                                previews.slot(ctx, &card.mark),
                                 current == Some(i),
                                 state.at == Some(i),
                             );
-                            if r.double_clicked() {
-                                outcome = Outcome::Chosen(i);
-                            } else if r.clicked() {
+                            if r.clicked() {
                                 open_page = Some(i);
                             }
                             if state.reveal && state.at == Some(i) {
@@ -788,9 +704,19 @@ fn page_ui(
     previews: &mut Previews,
 ) -> PageAct {
     let mut act = PageAct::Stay;
-    let (Some(card), Some((_, source))) = (cards.get(page.case), list.get(page.case)) else {
+    let (Some(card), Some(_)) = (cards.get(page.case), list.get(page.case)) else {
         return PageAct::Back;
     };
+    // a click on a point counts only if its press began a double-click's time after the
+    // page opened: the second click of a double-click on the case is not a pick
+    let now = ctx.input(|i| i.time);
+    let opened = *page.opened.get_or_insert(now);
+    let delay = ctx.options(|o| o.input_options.max_double_click_delay);
+    // egui forgets a press's start on its release, the frame a click is told: kept here
+    if let Some(t) = ctx.input(|i| i.pointer.press_start_time()) {
+        page.press = Some(t);
+    }
+    let press = page.press;
     ui.horizontal(|ui| {
         if ui
             .button("\u{2190} all cases")
@@ -839,17 +765,12 @@ fn page_ui(
                         let Some(p) = page.points.get(j) else {
                             continue;
                         };
-                        let ask = Ask {
-                            key: point_key(&mark, p),
-                            source: source.clone(),
-                            point: p.values.clone(),
-                            mode: p.mode,
-                            size: [crate::thumb::POINT_WIDTH, crate::thumb::POINT_HEIGHT],
-                        };
+                        let key = point_key(&mark, p);
                         let (status, known) = status_word(p);
                         let r = point_ui(
                             ui,
-                            previews.slot(ctx, ask),
+                            j,
+                            previews.slot(ctx, &key),
                             p,
                             &status,
                             known,
@@ -857,7 +778,7 @@ fn page_ui(
                             current_point == Some(j),
                             page.at == Some(j),
                         );
-                        if r.clicked() {
+                        if r.clicked() && !too_soon(opened, press, delay) {
                             act = PageAct::Out(Outcome::Point(page.case, j));
                         }
                         if page.reveal && page.at == Some(j) {
@@ -871,6 +792,26 @@ fn page_ui(
     act
 }
 
+/// Whether a click whose press began at `press` came too soon after a page opened at `opened`
+/// to be a pick on it: within `delay` (a double-click's), it is the second click of a
+/// double-click begun before the page was there.
+#[must_use]
+pub fn too_soon(opened: f64, press: Option<f64>, delay: f64) -> bool {
+    press.is_some_and(|t| t < opened + delay)
+}
+
+/// The id of case card `i` (its clicks).
+#[must_use]
+pub fn card_id(i: usize) -> egui::Id {
+    egui::Id::unique(("case browser card", i))
+}
+
+/// The id of the shown page's point card `j` (its clicks).
+#[must_use]
+pub fn point_id(j: usize) -> egui::Id {
+    egui::Id::unique(("case browser point", j))
+}
+
 /// Paints `slot` into `pic`: the picture, or a placeholder saying why there is none.
 fn paint_slot(p: &egui::Painter, pic: egui::Rect, slot: &Slot, visuals: &egui::Visuals) {
     match slot {
@@ -882,12 +823,9 @@ fn paint_slot(p: &egui::Painter, pic: egui::Rect, slot: &Slot, visuals: &egui::V
                 Color32::WHITE,
             );
         }
-        Slot::Drawing | Slot::None(_) => {
+        Slot::None(why) => {
             p.rect_filled(pic, 4.0, visuals.faint_bg_color);
-            let text = match slot {
-                Slot::None(why) => why.as_str(),
-                _ => "drawing the preview...",
-            };
+            let text = why.as_str();
             p.text(
                 pic.center(),
                 egui::Align2::CENTER_CENTER,
@@ -959,12 +897,14 @@ fn status_colour(status: &str, known: bool) -> Color32 {
 /// and the marks.
 fn card_ui(
     ui: &mut egui::Ui,
+    i: usize,
     card: &Card,
     slot: &Slot,
     current: bool,
     marked: bool,
 ) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(CARD, egui::Sense::click());
+    let (rect, _) = ui.allocate_exact_size(CARD, egui::Sense::hover());
+    let r = ui.interact(rect, card_id(i), egui::Sense::click());
     let visuals = ui.visuals().clone();
     let p = ui.painter_at(rect);
     frame(&p, &r, &visuals, current, marked);
@@ -1024,6 +964,7 @@ fn shown_tag(p: &egui::Painter, pic: egui::Rect, visuals: &egui::Visuals) {
 #[allow(clippy::too_many_arguments)]
 fn point_ui(
     ui: &mut egui::Ui,
+    j: usize,
     slot: &Slot,
     tp: &scx_lab::points::TestPoint,
     status: &str,
@@ -1032,7 +973,8 @@ fn point_ui(
     current: bool,
     marked: bool,
 ) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(POINT_CARD, egui::Sense::click());
+    let (rect, _) = ui.allocate_exact_size(POINT_CARD, egui::Sense::hover());
+    let r = ui.interact(rect, point_id(j), egui::Sense::click());
     let visuals = ui.visuals().clone();
     let p = ui.painter_at(rect);
     frame(&p, &r, &visuals, current, marked);
@@ -1143,14 +1085,127 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_is_a_file_of_its_script_else_drawn_natively_else_a_placeholder() {
+    fn a_preview_is_a_file_of_its_script_else_a_placeholder() {
         let file: Arc<[u8]> = Arc::from(&b"file"[..]);
         let files = BTreeMap::from([("aaaa".to_string(), file.clone())]);
-        assert_eq!(found(&files, "aaaa", true), Found::File(file.clone()));
-        assert_eq!(found(&files, "aaaa", false), Found::File(file));
+        assert_eq!(found(&files, "aaaa"), Found::File(file));
         // another script of the same case (an edit) has another mark: never the old picture
-        assert_eq!(found(&files, "bbbb", true), Found::Draw);
-        assert_eq!(found(&files, "bbbb", false), Found::Placeholder);
+        assert_eq!(found(&files, "bbbb"), Found::Placeholder);
+    }
+
+    #[test]
+    fn a_click_too_soon_after_a_page_opens_is_not_a_pick() {
+        assert!(too_soon(10.0, Some(10.1), 0.3));
+        assert!(!too_soon(10.0, Some(10.3), 0.3));
+        assert!(!too_soon(10.0, None, 0.3));
+    }
+
+    /// The browser over the bundled cases, driven by input events as a window gives them.
+    struct Driven {
+        ctx: egui::Context,
+        state: Picker,
+        list: Vec<crate::Offered>,
+        points: crate::PointsText,
+        cards: Vec<Card>,
+        previews: Previews,
+        time: f64,
+    }
+
+    impl Driven {
+        fn new() -> Self {
+            let list: Vec<crate::Offered> = crate::CASES
+                .iter()
+                .map(|&(n, s)| (n.into(), s.into()))
+                .collect();
+            let points = crate::bundled_points();
+            let cards = cards(&list, &points);
+            Self {
+                ctx: egui::Context::default(),
+                state: Picker::on(None),
+                list,
+                points,
+                cards,
+                previews: Previews::default(),
+                time: 0.0,
+            }
+        }
+
+        /// One frame `dt` seconds on, with `events`; the browser's outcome.
+        fn frame(&mut self, dt: f64, events: Vec<egui::Event>) -> Outcome {
+            self.time += dt;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 900.0),
+                )),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let mut out = Outcome::Open;
+            let ctx = self.ctx.clone();
+            let mut full = ctx.run_ui(input, |ui| {
+                out = ui_of(ui.ctx(), self);
+            });
+            // no painter here: the textures made (the pictures, the font) are let go
+            full.textures_delta.clear();
+            out
+        }
+
+        /// A press and a release at `at`, `gap` seconds apart: the outcome of each frame.
+        fn click(&mut self, at: egui::Pos2, dt: f64, gap: f64) -> [Outcome; 2] {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let a = self.frame(dt, vec![egui::Event::PointerMoved(at), button(true)]);
+            let b = self.frame(gap, vec![button(false)]);
+            [a, b]
+        }
+
+        fn centre_of(&self, id: egui::Id) -> egui::Pos2 {
+            self.ctx.read_response(id).expect("drawn").rect.center()
+        }
+    }
+
+    fn ui_of(ctx: &egui::Context, d: &mut Driven) -> Outcome {
+        ui(
+            ctx,
+            &mut d.state,
+            &d.cards,
+            &d.list,
+            &d.points,
+            None,
+            None,
+            &mut d.previews,
+        )
+    }
+
+    #[test]
+    fn a_double_click_on_a_case_shows_its_points_and_picks_none() {
+        let mut d = Driven::new();
+        for _ in 0..3 {
+            d.frame(0.1, Vec::new());
+        }
+        let case = d.list.iter().position(|c| &*c.0 == "sphere_box").unwrap();
+        let at = d.centre_of(card_id(case));
+        // a double-click: the first click shows the page, under the pointer a point's card
+        assert_eq!(d.click(at, 0.5, 0.05), [Outcome::Open, Outcome::Open]);
+        d.frame(0.01, Vec::new());
+        let under = (0..64).find(|&j| {
+            d.ctx
+                .read_response(point_id(j))
+                .is_some_and(|r| r.rect.contains(at))
+        });
+        assert!(under.is_some(), "a point's card is under the pointer");
+        // its second click lands on that point: not a pick
+        assert_eq!(d.click(at, 0.05, 0.05), [Outcome::Open, Outcome::Open]);
+        // a click there later is
+        let j = under.unwrap();
+        let at = d.centre_of(point_id(j));
+        assert_eq!(d.click(at, 1.0, 0.05)[1], Outcome::Point(case, j));
     }
 
     #[test]

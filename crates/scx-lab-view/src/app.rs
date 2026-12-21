@@ -896,15 +896,16 @@ impl App {
         let Some(state) = &mut self.picker else {
             return;
         };
-        // the cases offered changed under the open browser (a server's list came): new cards
+        // the cases offered changed under the open browser (the cases folder): new cards
         if self.cards.len() != self.list.len()
             || self
                 .cards
                 .iter()
                 .zip(&self.list)
-                .any(|(c, l)| c.name != l.0)
+                .any(|(c, l)| c.name != l.0 || c.mark != crate::pin::script_mark(&l.1))
         {
             self.cards = crate::picker::cards(&self.list, &self.test_points_text);
+            state.renewed();
         }
         let current = self.missing.is_none().then_some(self.case);
         let current_point = self.test_points.current(&self.point, self.mode);
@@ -920,12 +921,16 @@ impl App {
         ) {
             crate::picker::Outcome::Open => {}
             crate::picker::Outcome::Closed => self.picker = None,
+            // "Open at defaults": the case, every parameter at its default (the case shown
+            // too: its edits are reset, as the side panel's "defaults" does)
             crate::picker::Outcome::Chosen(i) => {
                 self.picker = None;
                 if i != self.case || self.missing.is_some() {
                     self.choose(i);
-                    self.edit(false);
+                } else {
+                    self.point = defaults(&self.params);
                 }
+                self.edit(false);
             }
             // a test point (PF6131 part 2): its case, then every parameter and the mode set to
             // the point's, as picking it in the side panel's list did
@@ -1306,6 +1311,12 @@ impl App {
         let was_missing = self.missing.is_some();
         self.list = list;
         self.test_points_text = points;
+        // an open browser's cards and case page were of the old list (its scripts, points and
+        // indices): new cards, back to them, nothing marked
+        self.cards = crate::picker::cards(&self.list, &self.test_points_text);
+        if let Some(state) = &mut self.picker {
+            state.renewed();
+        }
         let found = name.and_then(|n| self.list.iter().position(|(c, _)| *c == n));
         if found.is_none() && was_missing {
             return;
