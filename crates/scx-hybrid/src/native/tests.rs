@@ -5,7 +5,7 @@ use scx_brep::op::PlainCx;
 use scx_field::Provider;
 use scx_num::{frame::Frame, units::Length, vector3d::Vec3 as Axis};
 
-fn motor(frame: &Frame, radius: f64) -> Result<BrepSolid, Error> {
+fn motor_body(frame: &Frame, radius: f64) -> Result<Brep, Error> {
     let made = scx_make::cylinder(
         frame,
         Length::from_mm(radius),
@@ -13,7 +13,11 @@ fn motor(frame: &Frame, radius: f64) -> Result<BrepSolid, Error> {
         &mut PlainCx::new().cx(&Document::default()),
     )
     .map_err(|_| Error::Invalid)?;
-    BrepSolid::new(made.body, 100_000)
+    Ok(made.body)
+}
+
+fn motor(frame: &Frame, radius: f64) -> Result<BrepSolid, Error> {
+    BrepSolid::new(motor_body(frame, radius)?, 100_000)
 }
 
 #[test]

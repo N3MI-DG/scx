@@ -40,8 +40,7 @@ fn query_failures_retain_kernel_kind() {
 
 #[test]
 fn shared_work_through_registered_body_and_clearance() -> Result<(), Error> {
-    let mut motor = motor(&Frame::WORLD, 3.)?;
-    motor.query_budget = 0;
+    let motor = BrepSolid::new(motor_body(&Frame::WORLD, 3.)?, 0)?;
     let point = [4., 0., 2.];
     assert_eq!(motor.signed_distance(point), Err(Error::Limit));
     let mut registry = Registry::new();
@@ -102,8 +101,7 @@ fn uncertain_search_still_consumes_caller_work() -> Result<(), Error> {
 fn placed_plan_and_ray_share_native_budget() -> Result<(), Error> {
     use crate::ray::Ray;
     use scx_field::{BatchError, Field};
-    let mut src = motor(&Frame::WORLD, 3.)?;
-    src.query_budget = 0;
+    let src = BrepSolid::metered_only(motor_body(&Frame::WORLD, 3.)?)?;
     let mut registry = Registry::new();
     let solid = registry
         .insert_brep(11, 1, src)?
@@ -154,7 +152,8 @@ fn placed_plan_and_ray_share_native_budget() -> Result<(), Error> {
 fn preview_admission_reaches_native_enclosure() -> Result<(), Error> {
     use scx_field_mesh::{MeshError, Settings};
     let mut registry = Registry::new();
-    let solid = registry.insert_brep(5, 1, motor(&Frame::WORLD, 3.)?)?;
+    let src = BrepSolid::metered_only(motor_body(&Frame::WORLD, 3.)?)?;
+    let solid = registry.insert_brep(5, 1, src)?;
     let outside = Aabb {
         min: [10.; 3],
         max: [11.; 3],
@@ -178,5 +177,49 @@ fn preview_admission_reaches_native_enclosure() -> Result<(), Error> {
         solid.preview_with_budget(&registry, outside, settings, &mut budget, &stop),
         Err(MeshError::Field(Error::Cancelled))
     ));
+    Ok(())
+}
+
+#[test]
+fn metered_snapshot_refuses_private_work_through_a_bound_field() -> Result<(), Error> {
+    use scx_field::Field;
+
+    let src = BrepSolid::metered_only(motor_body(&Frame::WORLD, 3.)?)?;
+    let p = [4., 0., 2.];
+    let cell = Aabb { min: p, max: p };
+    let point = Point3::from(p);
+    assert_eq!(src.signed_distance(p), Err(Error::Refused));
+    assert_eq!(src.normal(p), Err(Error::Refused));
+    assert_eq!(src.distance_range(cell), Err(Error::Refused));
+    assert_eq!(src.closest(point), Err(Error::Refused));
+
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
+    let hit = src.closest_with(point, &mut budget, &stop)?;
+    assert!(hit.exact);
+    assert!(budget.used() > 0);
+    let mut registry = Registry::new();
+    let solid = registry.insert_brep(1, 1, src)?;
+    let plan = solid.bind(&registry)?;
+    assert_eq!(plan.sample(p), Err(Error::Refused));
+    assert_eq!(plan.gradient(p), Err(Error::Refused));
+    assert_eq!(plan.bounds(cell), Err(Error::Refused));
+    assert_eq!(plan.batch(&[p; 8]), Err(Error::Refused));
+
+    // One external instruction and one analytic distance per point.
+    let mut shared = Budget::new(4);
+    assert_eq!(plan.sample_with(p, &mut shared, &stop)?, 1.);
+    assert_eq!(
+        plan.batch_with_budget(&[point], &mut shared, &stop),
+        Ok(vec![1.])
+    );
+    assert_eq!(shared.remaining(), 0);
+    assert_eq!(plan.sample_with(p, &mut shared, &stop), Err(Error::Limit));
+    stop.set();
+    assert_eq!(
+        plan.sample_with(p, &mut shared, &stop),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(shared.used(), 5);
     Ok(())
 }

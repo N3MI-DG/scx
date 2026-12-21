@@ -104,7 +104,9 @@ pub struct Interval {
 
 /// Spatial queries. Unknown bounds must never be used to discard a cell.
 pub trait Field {
-    /// Query the scalar field.
+    /// Compatibility query without caller-managed work. A provider may
+    /// refuse it or start a separate search. Use [`Self::sample_with`] for
+    /// shared work and cancellation across a larger operation.
     fn sample(&self, p: Vec3) -> Result<f64, Error>;
     /// Return the scalar semantics guaranteed by the definition.
     fn metric(&self) -> Metric {

@@ -20,7 +20,9 @@ pub trait NativeSolid {
     fn as_brep(&self) -> Option<&native::BrepSolid> {
         None
     }
-    /// Signed distance at a local point. Only available for exact source geometry.
+    /// Standalone signed distance for exact source geometry. A snapshot may
+    /// refuse this call or apply a private limit. Use [`Self::signed_distance_with`]
+    /// for operations with a shared budget and cancellation token.
     fn signed_distance(&self, point: Vec3) -> Result<f64, Error>;
     /// Query using the caller's remaining search work. Implementors must
     /// explicitly support accounting before a metered plan can call them.
