@@ -569,7 +569,7 @@ point hx_11_chamfer_8_1_nurbs
   param second chamfer
   pin {"area":6764.516019797632,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062148}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
   twin scx PF6115 verdict right=analytic
   equivalence required the chamfer exists at its D59 truth 21619.443628 on either input: the NURBS images are the same faces, so a defect on them is no answer
 
