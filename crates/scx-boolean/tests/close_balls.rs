@@ -103,6 +103,45 @@ fn balls_a_little_apart_square_to_their_axes_are_built() {
     }
 }
 
+/// The pin's #33888 case (solidcore issue 33616): equal balls of radius 5, the second moved
+/// 3e-5 along y, square to their axes. Their poles lie 3e-5 apart, more than twice the
+/// resolution, so they are two vertices, while the circle the balls meet in runs within the
+/// resolution of both poles. The pin gave one ball back unchanged for every operation (the
+/// crescent of 2.4e-3 came back as the whole ball); it now refuses by name
+/// (`IntersectionNotImprinted`), and its test takes the closed form or that refusal. Here each
+/// operation, in either order, is the closed-form lens or a refusal, never an operand given
+/// back: a ball's volume is farther from every answer than the bound.
+#[test]
+fn balls_a_hair_apart_never_give_an_operand_back() {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let (c, d) = (Point3::new(0.0, 0.0, R), 3e-5);
+    for first_a in [true, false] {
+        for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+            let (a, b) = (ball(c, doc), ball(c + Vec3::new(0.0, d, 0.0), doc));
+            let (a, b) = if first_a { (a, b) } else { (b, a) };
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let Ok(done) = boolean(&a, &b, op, &mut cx) else {
+                continue;
+            };
+            let v = scx_mass::volume(
+                &done.body,
+                scx_mass::RelAccuracy::new(1e-12).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            let w = want(op, d);
+            assert!(
+                (v - w).abs() <= 1e-7,
+                "{op:?} (first {first_a}): {v} against {w}"
+            );
+        }
+    }
+}
+
 #[test]
 fn balls_a_little_apart_along_and_aslant_their_axes_are_built() {
     let s = 1.0 / 3f64.sqrt();

@@ -5486,3 +5486,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pins 201c9b5c48 and 3be001b3ab, the same answers; Sample and Prove): builds valid bodies, rod 25102.076770, 25096.803669, 25096.556005, 25094.602359; torus 69056.385691, 69048.892387 (20 to 40 short of F's removal); the tilted torus 69049.519527 at s 1.5 and 69051.494504 at s 1.412966.
 - scx (main f08d0fc324): refuses (`blend_mitre`; `blend_corner_solve` on the tilted NURBS twins).
 - Row: PF6109 (wrap past s*), PF6270 (scx refuses from s 1.2). Seen: pins 201c9b5c48, 3be001b3ab.
+### `pin-far-rounded-block-shell-refused`
+
+**solidcore refuses to hollow a 60 x 40 x 25 block with all twelve edges rounded 5, shelled 3 inward with no face open, far from the origin, where it builds the same part at the origin.**
+- Input (pin `solidcore-ops/tests/offset_surface.rs` `issue_32235_shell_fully_rounded_block_far_from_origin`, SolidCraft issue 32235): the block at `(100000, -200000, 50000)`, also at a hundredth scale.
+- Truth (closed form): the inner box `50 x 30 x 15` swept by a ball of radius 5 less the one swept by 2, `16200 + 2151 pi` (a hundredth: times 1e-6).
+- solidcore (pin 784a872481, #34747): the shell is still refused far out after #34747's fix to the corner ball's length test (the pin's test skips the case; #32235 stays open there). The 20 cube rounded 8, wall 2, builds at both places.
+- scx (repin-c24-2): builds the block far out at the closed-form volume to 1e-9, Full clean (scx continues a sphere by its own form, so no solved length to round): `crates/scx-offset/tests/sc_repin_c24_rounded_shell.rs` `a_fully_rounded_block_hollows_far_from_the_origin`.
+- Row: none (scx right). Seen: pin 784a872481.
