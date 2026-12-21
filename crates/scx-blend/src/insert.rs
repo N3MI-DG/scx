@@ -9777,14 +9777,22 @@ fn saddle_first(
             // faces each proved a plane over the whole face (`flat::proved_plane`, a plane or a
             // NURBS image within the resolution), its round leaving each side along a line at
             // R cot(phi / 2) off it, and was taken only where each pair edge's run (on through
-            // vertices where it meets only seams, row PF6274) has its far end past every such
+            // vertices where only a seam parts it, row PF6274) has its far end past every such
             // line on it by ten tolerances, so each run keeps a piece ending on the arc on the
             // curved floor as well.
             // A miss is scx's own defect, hence `Full`, not a room refusal.
-            let Some(ask) = second
+            // Two indices, never mixed: `build` is the second-pass ask the arc is rounded in
+            // (the one holding the run's first surviving piece, which the arc meets), `asked`
+            // the caller's ask holding the pair edge itself, read from `asks` before any ask
+            // emptied by the first pass was dropped: the arc's faces are named by that edge,
+            // so by its ask (with per-edge asks the run's piece may be another edge's)
+            let Some(build) = second
                 .iter()
                 .position(|a| pieces[0].iter().any(|e| a.edges.contains(e)))
             else {
+                return Err(InsertError::Full);
+            };
+            let Some(asked) = asks.iter().position(|a| a.edges.contains(&c.pair[0])) else {
                 return Err(InsertError::Full);
             };
             if arcs.is_empty() {
@@ -9794,7 +9802,7 @@ fn saddle_first(
                 if bridged.iter().any(|&(a, _)| a == arc) {
                     continue;
                 }
-                if let Some(a) = second.get_mut(ask) {
+                if let Some(a) = second.get_mut(build) {
                     a.edges.push(arc);
                 }
                 turns.extend(
@@ -9808,7 +9816,7 @@ fn saddle_first(
                         }),
                 );
                 bridged.push((arc, c.pair[0]));
-                origin.push((arc, c.pair[0], places.get(ask).copied().unwrap_or(ask)));
+                origin.push((arc, c.pair[0], asked));
             }
         }
     }

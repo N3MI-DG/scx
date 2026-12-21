@@ -83,9 +83,9 @@ pub(crate) struct SaddleCorner {
     pub(crate) odd: EdgeId,
     /// The pair's edges, built with the first pass's arc in the second.
     pub(crate) pair: [EdgeId; 2],
-    /// Each pair edge run on through the vertices where it meets only seams (row `PF6274`),
-    /// itself first: what the first pass leaves of the run is the pair's piece. A pair edge
-    /// alone where no seam ends on it.
+    /// Each pair edge run on through the vertices where only a seam parts its smooth curve
+    /// ([`pair_run`], row `PF6274`), itself first: what the first pass leaves of the run is the
+    /// pair's piece. A pair edge alone where no seam parts it.
     pub(crate) runs: [Vec<EdgeId>; 2],
     /// The pair's radius `r`.
     pub(crate) radius: f64,
@@ -121,10 +121,11 @@ pub(crate) struct Saddle {
 /// setback `R cot(phi / 2)` (`phi` the sides' wedge, read from the pair edges' far ends off
 /// the convex edge's line); each pair edge must reach past every such line on it (the corners
 /// at both its ends) by ten tolerances, so the first pass leaves it a piece ending on the arc.
-/// A pair edge is read with the edges it runs on into through vertices where it meets only
-/// seams (row `PF6274`: the sphere's seam ending on the junction a hair off the seam corner's
-/// turn leaves a short link inside the setback, which is no feature of the solid), its span to
-/// the run's far end; the second pass rounds what the first left of the whole run. A run that
+/// A pair edge is read with the edges it runs on into through vertices where only a seam
+/// parts its smooth curve ([`pair_run`]: never across a turn or the plan's chain break; row
+/// `PF6274`: the sphere's seam ending on the junction a hair off the seam corner's turn leaves
+/// a short link inside the setback, which is no feature of the solid), its span to the run's
+/// far end; the second pass rounds what the first left of the whole run. A run that
 /// does not reach past the setbacks leaves the plan on the pin's one pass.
 ///
 /// Taken only where every Mixed corner of the plan is one, so each pass's corners are of one
@@ -239,49 +240,12 @@ pub(crate) fn rolled(
         let Ok((dir, _)) = away(body, odd, v) else {
             return Ok(None);
         };
-        // each pair edge run on through the vertices where it meets only seams, to the
+        // each pair edge run on through the vertices where only a seam parts it, to the
         // run's far end (row PF6274)
-        let run = |first: EdgeId| -> Option<(Vec<EdgeId>, Point3)> {
-            let mut faces = faces_of(first);
-            faces.sort_unstable();
-            let mut run = vec![first];
-            let (mut from, mut cur) = (v, first);
-            loop {
-                let [s, t] = body.edge(cur)?.ends();
-                let o = if s == from { t } else { s };
-                if o == from || o == v {
-                    return None;
-                }
-                let mut next = None;
-                for x in body.vertex(o)?.edges() {
-                    let id = x.id();
-                    if id == cur || seam(id) || matches!(x.shape(), scx_brep::EdgeShape::Collapsed)
-                    {
-                        continue;
-                    }
-                    if next.replace(id).is_some() {
-                        next = None;
-                        break;
-                    }
-                }
-                let on = next.filter(|&n| {
-                    let mut f = faces_of(n);
-                    f.sort_unstable();
-                    f == faces
-                        && !run.contains(&n)
-                        && ball_round(plan, asks, n)
-                        && size(n).is_some_and(|x| same(x, r))
-                });
-                match on {
-                    Some(n) => {
-                        run.push(n);
-                        (from, cur) = (o, n);
-                    }
-                    None => return Some((run, body.vertex(o)?.point())),
-                }
-            }
-        };
-        let (Some((run_a, end_a)), Some((run_b, end_b))) = (run(a), run(b)) else {
+        let (Some((run_a, end_a)), Some((run_b, end_b))) = (
+            pair_run(body, plan, asks, v, a, r)?,
+            pair_run(body, plan, asks, v, b, r)?,
+        ) else {
             return Ok(None);
         };
         let off = |end: Point3| -> Vec3 {
@@ -368,6 +332,61 @@ pub(crate) fn rolled(
         first,
         corners: found.into_iter().map(|(c, _, _)| c).collect(),
     }))
+}
+
+/// Pair edge `first` of the corner at `v` run on from its far end through every vertex where
+/// only a seam parts its smooth curve (row `PF6274`): the step the blend's own side chains take
+/// ([`crate::chain::seam_continuation`]: a seam's vertex, or a bare vertex a turned seam left,
+/// the next edge between the same two faces running on without a turn), into an edge the
+/// plan holds in the same chain (never across the plan's chain break), asked as a ball's
+/// circular round of the pair radius `r`. The run, `first` first, and its far end's point;
+/// `None` where the run comes back to `v` or onto itself (a closed curve: no far end).
+///
+/// # Errors
+///
+/// [`InsertError::Full`] where the run-on test fails inside on edges the plan already chained
+/// by that test (scx's own defect).
+fn pair_run(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    v: VertexId,
+    first: EdgeId,
+    r: f64,
+) -> Result<Option<(Vec<EdgeId>, Point3)>, InsertError> {
+    let same = |a: f64, b: f64| (a - b).abs() <= SAME_R * a.max(b).max(1.0);
+    let chain_of = |e: EdgeId| {
+        plan.chains()
+            .iter()
+            .position(|c| c.chain().links().iter().any(|l| l.edge() == e))
+    };
+    let mut run = vec![first];
+    let (mut from, mut cur) = (v, first);
+    loop {
+        let Some(edge) = body.edge(cur) else {
+            return Ok(None);
+        };
+        let [s, t] = edge.ends();
+        let o = if s == from { t } else { s };
+        if o == from || o == v {
+            return Ok(None);
+        }
+        let next = crate::chain::seam_continuation(body, cur, o).map_err(|_| InsertError::Full)?;
+        let on = next.filter(|&n| {
+            !run.contains(&n)
+                && chain_of(n).is_some()
+                && chain_of(n) == chain_of(cur)
+                && ball_round(plan, asks, n)
+                && size_of(plan, asks, n).is_some_and(|x| same(x.mm(), r))
+        });
+        match on {
+            Some(n) => {
+                run.push(n);
+                (from, cur) = (o, n);
+            }
+            None => return Ok(body.vertex(o).map(|x| (run, x.point()))),
+        }
+    }
 }
 
 /// The principal curvatures of `surface` at `p`'s foot on it
@@ -977,6 +996,147 @@ mod tests {
         assert_eq!(planned(&b, &asks(&e, &[2.0, 2.0, 1.0])), None);
         let s = planned(&b, &asks(&e, &[2.0, 2.0, 1.5])).unwrap();
         assert_eq!(s.first, vec![e[2]]);
+    }
+
+    /// A slab whose front is one face bent along a vertical knot line at x = 10: the outline
+    /// (0, 0), (10, 0), (20, `d`), (20, 10), (0, 10) extruded 5 up, the two front planes
+    /// replaced by the one degree-1 NURBS through both (a C0 knot at the bend) and merged
+    /// across the vertical edge between them. The top's front edge is then two edges between
+    /// the same two faces (the top and the bent front), parted at a bare vertex (10, 0, 5): a
+    /// turn of atan(d / 10), or none at `d` 0. Returns the slab, the two front top edges
+    /// (from x = 0, then on from x = 10), the vertex at (0, 0, 5) and the one at the bend.
+    fn bent_front(d: f64) -> (Brep, [EdgeId; 2], VertexId, VertexId) {
+        use scx_num::vector2d::Point2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::Surface;
+        use scx_testkit::bodies::made::{Region, Segment, Span};
+        use std::sync::Arc;
+        let doc = Document::default();
+        let pts = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [20.0, d],
+            [20.0, 10.0],
+            [0.0, 10.0],
+        ];
+        let segs = (0..pts.len())
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+            })
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+        let body = made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body;
+        let near_edge = |b: &Brep, q: Point3| {
+            b.edges()
+                .find(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        (curve.point(interval.mid()) - q).length() < 1e-9
+                    }
+                    EdgeShape::Collapsed => false,
+                })
+                .unwrap()
+                .id()
+        };
+        let near_vertex = |b: &Brep, q: Point3| {
+            b.vertices()
+                .find(|v| (v.point() - q).length() < 1e-9)
+                .unwrap()
+                .id()
+        };
+        let upright = near_edge(&body, Point3::new(10.0, 0.0, 2.5));
+        let fronts: Vec<FaceId> = body.edge(upright).unwrap().fins().map(|f| f.face).collect();
+        // the one surface through both fronts: u along the outline 0 to 2, v up 0 to 5
+        let knots_u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let knots_v = KnotVector::new(1, vec![0.0, 0.0, 5.0, 5.0]).unwrap();
+        let mut points = Vec::new();
+        for [x, y] in [[0.0, 0.0], [10.0, 0.0], [20.0, d]] {
+            for z in [0.0, 5.0] {
+                points.push([x, y, z]);
+            }
+        }
+        let net =
+            NurbsSurface::new(knots_u, knots_v, Net::new(3, 2, points).unwrap(), None).unwrap();
+        let bent = Surface::Nurbs(Arc::new(net));
+        let above = [Approach::Above, Approach::Above];
+        let out = bent.normal(Point2::new(0.5, 2.5), above).unwrap().as_vec();
+        let mut draft = body.edit();
+        for f in fronts {
+            let rec = draft.face_mut(f).unwrap();
+            let was = rec
+                .surface
+                .normal(Point2::new(0.0, 0.0), above)
+                .unwrap()
+                .as_vec();
+            // the face's sides kept against the net's normal (both fronts face near -y)
+            if was.dot(out) < 0.0 {
+                rec.sides.swap(0, 1);
+            }
+            rec.surface = bent.clone();
+        }
+        draft
+            .merge_faces_across(upright, &std::collections::BTreeSet::new(), &doc)
+            .unwrap();
+        let slab = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let e = [
+            near_edge(&slab, Point3::new(5.0, 0.0, 5.0)),
+            near_edge(&slab, Point3::new(15.0, d / 2.0, 5.0)),
+        ];
+        let (start, bend) = (
+            near_vertex(&slab, Point3::new(0.0, 0.0, 5.0)),
+            near_vertex(&slab, Point3::new(10.0, 0.0, 5.0)),
+        );
+        (slab, e, start, bend)
+    }
+
+    /// Row `PF6274` (t2 1221zzRX): a pair edge's run goes on only where a seam parts its
+    /// smooth curve. On the bent front's top edge, the same two faces and one asked radius
+    /// either side of the bare vertex: at a turn (`d` 3, 16.7 degrees) the run stops there and
+    /// the step finds no continuation; with no turn (`d` 0) it runs on into the next edge.
+    #[test]
+    fn a_pair_run_stops_at_a_turn_between_the_same_two_faces() {
+        for (d, on) in [(3.0, false), (0.0, true)] {
+            let (slab, [e1, e2], start, bend) = bent_front(d);
+            let faces = |e: EdgeId| {
+                let mut f: Vec<FaceId> = slab.edge(e).unwrap().fins().map(|f| f.face).collect();
+                f.sort_unstable();
+                f
+            };
+            assert_eq!(faces(e1), faces(e2), "d {d}");
+            assert_eq!(slab.vertex(bend).unwrap().edges().count(), 2, "d {d}");
+            assert_eq!(
+                crate::chain::seam_continuation(&slab, e1, bend),
+                Ok(on.then_some(e2)),
+                "d {d}"
+            );
+            let asked = [BlendAsk {
+                edges: vec![e1, e2],
+                size: Size::Radius(Length::from_mm(1.0)),
+                section: Section::Circle,
+            }];
+            let plan = crate::plan::plan(
+                &slab,
+                &asked,
+                slab.resolution().approx(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let (run, end) = pair_run(&slab, &plan, &asked, start, e1, 1.0)
+                .unwrap()
+                .unwrap();
+            let (want, far) = if on {
+                (vec![e1, e2], Point3::new(20.0, 0.0, 5.0))
+            } else {
+                (vec![e1], Point3::new(10.0, 0.0, 5.0))
+            };
+            assert_eq!(run, want, "d {d}");
+            assert!((end - far).length() < 1e-9, "d {d}: {end:?}");
+        }
     }
 
     /// The floor's reading is one answer for a surface and its NURBS image (row `PF6218`, t2

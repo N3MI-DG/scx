@@ -141522,3 +141522,26 @@ bytes again after the read did not show it: the loss was stable.
 - Open: the NURBS twin with promotion on refuses `RibNeedsGeneral` in the rolled passes at 45 +- 1e-3 (it builds at
   45); row asked.
 - sampled: none new. retries: none. slow-downs: one walk per pair edge over its far vertices' edges (topology only).
+
+## PF6274 review fixes (12-21, area-sphere-box-45-2; t2 1221zzRX)
+
+- Face attribution: `insert::saddle_first` kept one index for two jobs. The arc is rounded in the second-pass ask
+  holding the run's first surviving piece (`build`), but its faces are named by the pair edge `c.pair[0]`, so by the
+  caller's ask holding that edge (`asked`, read from `asks` before asks the first pass emptied are dropped). With
+  each edge its own ask, the run's piece is another edge's ask: faces named edge 23 under ask 0 (edge 24 only) in
+  reverse pick order, and edge 23 under ask 10 forward at 45 + 1e-3. Now each made face names an edge of its own
+  ask and a plan chain holding it.
+- Run continuity: `corner::saddle::pair_run` replaces the same-face-pair walk. A step is
+  `chain::seam_continuation` (a seam's vertex, or a bare vertex a turned seam left, the next edge between the same
+  two faces running on without a turn), into an edge of the same plan chain, asked as a ball's circular round of the
+  pair radius. The old walk crossed a bare vertex at a genuine turn (a plane across a C0 knot of a spline floor).
+- Tests: `sphere_box_every_edge.rs` `per_edge_asks_off_the_turn_name_their_own_edges_in_either_order` (per-edge
+  asks, forward and reversed, 45 +- 1e-3, both proofs: Full-clean, within 1e-9 of the truth, 27/58/32, each made
+  face's edge in its ask and plan chain, no pick-not-honoured warning); the one-ask test now asserts 27/57/31 at the
+  turn and 27/58/32 off it; `corner::saddle` unit test `a_pair_run_stops_at_a_turn_between_the_same_two_faces` (a
+  slab's front bent at a C0 knot, the top's front edge two edges of the same two faces: the run stops at a 16.7
+  degree turn and runs on with none).
+- Lab: the twin point `edges_all_seam_short_link_nurbs` note rewritten for the NURBS run (it was the analytic note,
+  clipped).
+- sampled: none. retries: none. slow-downs: one run-on tangent test per walked step (only at vertices where a pair
+  edge is parted).

@@ -1210,7 +1210,7 @@ point edges_all_seam_short_link
   expect ahead
 
 point edges_all_seam_short_link_nurbs
-  note NURBS twin of edges_all_seam_short_link: Brett's design a hair off 45 (turn 45 - 1e-3 rad): the seam crosses a side's junction edge 6e-3 from the corner, inside the upright round's setback. scx reads the pair edge on through the seam's vertex and rolls the corner as at 45, the truth 4302.054064896564 (the solid does not depend on the turn); the pin refuses TooLarge (bug:pin-sphere-box-mixed-cor...
+  note NURBS twin of edges_all_seam_short_link (Brett's design a hair off 45, turn 45 - 1e-3 rad; every face its NURBS image), promotion disabled: no NURBS edge reads as a line nor face as a plane, so the seam corner stays on the one pass and scx refuses (blend_unrolled, PF6099); the pin builds its notched seam corner, 4302.304985 (28 faces; the truth 4302.054064896564, bug:pin-sphere-box-mixed-corner-not-rolled).
   row PF6099
   mode sample
   param angle 44.94270422048692

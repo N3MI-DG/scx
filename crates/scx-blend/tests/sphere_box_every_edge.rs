@@ -411,9 +411,9 @@ fn a_junction_of_two_radii_answers_alike_in_either_order() {
 /// link there (6e-3 mm) that the round swallows whole. The seam's vertex is no feature of the
 /// solid: the pair edge is read on through it to the next corner, so the rolled passes are
 /// taken and the solid is the seam corner's own (the truth does not depend on the turn),
-/// either side of the turn, under both proofs: the same faces as at the turn, and the same
-/// edges less vertices (at the turn the seam's foot is a vertex the rounds have anyway; off
-/// it, a vertex of its own parting one rail, an edge and a vertex more). The pin refuses it
+/// either side of the turn, under both proofs: the same faces as at the turn (27), and one edge
+/// and one vertex more (58, 32 against 57, 31: at the turn the seam's foot is a vertex the
+/// rounds have anyway; off it, a vertex of its own parting one rail). The pin refuses it
 /// (`TooLarge`, bug:pin-sphere-box-mixed-corner-not-rolled). The NURBS twin is not yet built
 /// there (the second pass's rib on the rational sphere, `RibNeedsGeneral`; promotion disabled,
 /// the one pass, row `PF6099`).
@@ -431,10 +431,8 @@ fn a_short_seam_link_inside_the_setback_rolls_as_at_the_turn() {
         true,
         Proofs::Sample,
     );
-    let count = |b: &Brep| {
-        let (f, e, v) = (b.faces().count(), b.edges().count(), b.vertices().count());
-        (f, e.checked_sub(v))
-    };
+    let count = |b: &Brep| (b.faces().count(), b.edges().count(), b.vertices().count());
+    assert_eq!(count(&at_turn), (27, 57, 31));
     for off in [-1e-3, 1e-3] {
         let b = placed(std::f64::consts::FRAC_PI_4 + off);
         for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -443,7 +441,106 @@ fn a_short_seam_link_inside_the_setback_rolls_as_at_the_turn() {
             let what = format!("off {off} {proofs:?}");
             same_solid(v, TRUTH_6, 80.0);
             near(v, TRUTH_6, ANALYTIC, &what);
-            assert_eq!(count(&out), count(&at_turn), "{what}");
+            // the turn's faces, and one edge and one vertex more: the seam's foot parts a rail
+            assert_eq!(count(&out), (27, 58, 32), "{what}");
+        }
+    }
+}
+
+/// [`a_short_seam_link_inside_the_setback_rolls_as_at_the_turn`] with each edge its own ask
+/// (row `PF6274`, t2 1221zzRX), picked in the body's order and reversed, a hair either side of
+/// the turn, under both proofs. Where the run's surviving piece is another edge's ask than the
+/// pair edge the bridge arc is named by, each made face still names an edge of its own ask and
+/// a plan chain holding that edge (the first pass's swallowed short link once named the arc's
+/// faces by the piece's ask). The faces, edges and vertices are the turn's own (27, 57, 31)
+/// with one edge and one vertex more, the seam's foot parting a rail (27, 58, 32); the volume
+/// the truth's; the swallowed link is rounded with its run, so no pick is said not honoured.
+#[test]
+fn per_edge_asks_off_the_turn_name_their_own_edges_in_either_order() {
+    use scx_brep::op::WarningKind;
+    for off in [-1e-3, 1e-3] {
+        let b = Placed {
+            w: 6.0,
+            rise: 3.0,
+            sink: 1.0,
+            turn: std::f64::consts::FRAC_PI_4 + off,
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let body = joined(&b, proofs);
+            let picked = edges(&body, &b, true);
+            for reversed in [false, true] {
+                let mut picked = picked.clone();
+                if reversed {
+                    picked.reverse();
+                }
+                let asks: Vec<BlendAsk> = picked
+                    .iter()
+                    .map(|&e| BlendAsk {
+                        edges: vec![e],
+                        size: Size::Radius(mm(1.0)),
+                        section: Section::Circle,
+                    })
+                    .collect();
+                let what = format!("off {off} {proofs:?} reversed {reversed}");
+                let got = with_cx(proofs, |cx| {
+                    blend_with(&body, &asks, &BlendOptions::default(), cx)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"))
+                });
+                let out = &got.done.body;
+                let found = with_cx(proofs, |cx| scx_check::check(out, cx, Scope::Full).unwrap());
+                assert!(
+                    found.list.is_empty() && found.undecided.is_empty(),
+                    "{what}: {found:?}"
+                );
+                near(vol(out), TRUTH_6, ANALYTIC, &what);
+                assert_eq!(
+                    (
+                        out.faces().count(),
+                        out.edges().count(),
+                        out.vertices().count()
+                    ),
+                    (27, 58, 32),
+                    "{what}"
+                );
+                let plan = scx_blend::plan(
+                    &body,
+                    &asks,
+                    body.resolution().approx(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert!(!got.made.is_empty(), "{what}");
+                for m in &got.made {
+                    assert_eq!(
+                        asks[m.ask()].edges,
+                        vec![m.edge()],
+                        "{what}: face {:?} names edge {:?} under ask {}",
+                        m.face(),
+                        m.edge(),
+                        m.ask()
+                    );
+                    let chain = plan
+                        .chains()
+                        .get(m.chain())
+                        .unwrap_or_else(|| panic!("{what}: face {:?} no chain", m.face()));
+                    assert!(
+                        chain.chain().links().iter().any(|l| l.edge() == m.edge()),
+                        "{what}: face {:?} chain {} lacks edge {:?}",
+                        m.face(),
+                        m.chain(),
+                        m.edge()
+                    );
+                }
+                let unhonoured: Vec<_> = got
+                    .done
+                    .report
+                    .warnings
+                    .iter()
+                    .filter(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. }))
+                    .collect();
+                assert!(unhonoured.is_empty(), "{what}: {unhonoured:?}");
+            }
         }
     }
 }
