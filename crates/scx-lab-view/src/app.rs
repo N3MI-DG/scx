@@ -1714,63 +1714,26 @@ impl App {
         }
     }
 
-    /// The case's test points (PF5896): name, status and row of each; picking one sets every
-    /// parameter and the mode, and editing any of them leaves it ("custom"). Whether it was
-    /// picked is read from the values, so no edit path need forget it. True when a point was
-    /// picked (the parameters changed).
-    /// The case's test points (PF5896): their number and the point shown, with its note,
-    /// signature and standing now; the points themselves are listed, with pictures, in the
-    /// case browser (PF6131 part 2), which the button opens on this case. Picking a point
-    /// there sets every parameter at once.
+    /// The case's test points (PF5896): their number and the point shown, with its standing,
+    /// note, signature and standing now; the points themselves are listed, with pictures, in
+    /// the case browser (PF6131 part 2), which the button opens on this case. Picking a point
+    /// there sets every parameter at once; editing any of them leaves it ("custom"). Whether it
+    /// was picked is read from the values, so no edit path need forget it. The block is as
+    /// tall on a point as off one (PF6326), so the sliders below never move while dragged.
     fn points_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(e) = &self.test_points.error {
             ui.colored_label(Color32::LIGHT_RED, e);
         }
-        let n = self.test_points.list().len();
-        if n == 0 {
-            return;
-        }
         let current = self.test_points.current(&self.point, self.mode);
-        ui.horizontal(|ui| {
-            if ui
-                .button(format!("test points ({n})  \u{25B8}"))
-                .on_hover_text("the case's test points, with pictures: a click opens one")
-                .clicked()
-            {
-                self.open_points(current);
-            }
-            ui.label(
-                RichText::new(match current.and_then(|i| self.test_points.list().get(i)) {
-                    Some(p) => format!("point: {}", p.name),
-                    None => "custom".to_string(),
-                })
-                .small(),
-            );
-        });
-        if let Some(p) = current.and_then(|i| self.test_points.list().get(i)) {
-            ui.label(RichText::new(format!("{}: {}", p.name, points::status_text(p))).small());
-            ui.label(RichText::new(&p.note).small());
-            if let Some(sig) = &p.signature {
-                ui.label(RichText::new(format!("signature {sig}")).small());
-            }
-            // a truth point (PF6093): the truth, each kernel's distance and who is right
-            let full = self
-                .report
-                .as_ref()
-                .filter(|(s, _)| *s == Scope::Full && !self.building)
-                .map(|(_, r)| scx_lab::points::Answer::of_scx(r));
-            for line in points::truth_lines(p, full.as_ref()).unwrap_or_default() {
-                ui.label(RichText::new(line).small());
-            }
-            // the CI's judgement is of the Full check: say so when it is that
-            match self.report.as_ref().filter(|(s, _)| *s == Scope::Full) {
-                Some((_, r)) if !self.building => {
-                    ui.label(RichText::new(format!("now: {}", points::live_text(p, r))).small());
-                }
-                _ => {
-                    ui.label(RichText::new("Full check for its standing").small());
-                }
-            }
+        let point = current.and_then(|i| self.test_points.list().get(i));
+        // the CI's judgement is of the Full check: a standing "now" only from one
+        let full = self
+            .report
+            .as_ref()
+            .filter(|(s, _)| *s == Scope::Full && !self.building)
+            .map(|(_, r)| &**r);
+        if point_block(ui, self.test_points.list().len(), point, full) {
+            self.open_points(current);
         }
     }
 
@@ -2840,6 +2803,114 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
 }
 
 /// Whether a choice is an off/on switch, drawn as a checkbox.
+/// The test-point block's lines below its button (PF6326): this many rows of small text, on a
+/// point or off one; more scroll inside it.
+const POINT_LINES: f32 = 4.0;
+
+/// The lines about the test point `p` (`None`: the values are none of the points), each in
+/// its colour: its standing, note, signature, a truth point's comparison (PF6093) and how it
+/// stands against `full`, the Full check of what was just built, where there is one.
+fn point_lines(
+    p: Option<&scx_lab::points::TestPoint>,
+    full: Option<&ModeReport>,
+) -> Vec<(String, Color32)> {
+    let Some(p) = p else {
+        return vec![(
+            "custom: these values are none of the test points; the button lists them".into(),
+            Color32::GRAY,
+        )];
+    };
+    let (word, known) = crate::picker::status_word(p);
+    let mut out = vec![(
+        format!("{}: {}", p.name, points::status_text(p)),
+        crate::picker::status_colour(&word, known),
+    )];
+    let plain = Color32::LIGHT_GRAY;
+    out.push((p.note.clone(), plain));
+    if let Some(sig) = &p.signature {
+        out.push((format!("signature {sig}"), plain));
+    }
+    let answer = full.map(scx_lab::points::Answer::of_scx);
+    for line in points::truth_lines(p, answer.as_ref()).unwrap_or_default() {
+        out.push((line, plain));
+    }
+    out.push(match full {
+        Some(r) => (format!("now: {}", points::live_text(p, r)), plain),
+        None => ("Full check for its standing".into(), plain),
+    });
+    out
+}
+
+/// The test-point block (PF5896, PF6326): the button that lists the case's `n` points, the
+/// point the values are at (`point`) with its standing as a coloured dot and word, or
+/// "custom", and below a fixed-height area of its lines (`point_lines`) that scrolls when they
+/// are more, the whole text on hover. Its height is the same on a point as off one, so
+/// dragging a slider across a point moves nothing below. Nothing for a case without points.
+/// True when the button was clicked.
+fn point_block(
+    ui: &mut egui::Ui,
+    n: usize,
+    point: Option<&scx_lab::points::TestPoint>,
+    full: Option<&ModeReport>,
+) -> bool {
+    if n == 0 {
+        return false;
+    }
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        clicked = ui
+            .button(format!("test points ({n})  \u{25B8}"))
+            .on_hover_text("the case's test points, with pictures: a click opens one")
+            .clicked();
+        let (word, colour) = point.map_or_else(
+            || ("custom".to_string(), Color32::GRAY),
+            |p| {
+                let (word, known) = crate::picker::status_word(p);
+                let colour = crate::picker::status_colour(&word, known);
+                (word, colour)
+            },
+        );
+        // the dot: filled on a point, a ring off one, the same size either way
+        let size = ui.text_style_height(&egui::TextStyle::Body);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
+        let (centre, r) = (rect.center(), size * 0.3);
+        if point.is_some() {
+            ui.painter().circle_filled(centre, r, colour);
+        } else {
+            ui.painter()
+                .circle_stroke(centre, r, egui::Stroke::new(1.5, colour));
+        }
+        let text = match point {
+            Some(p) => format!("{word}  {}", p.name),
+            None => word,
+        };
+        ui.add(egui::Label::new(RichText::new(text).small().color(colour)).truncate());
+    });
+    let lines = point_lines(point, full);
+    let row = ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y;
+    let height = POINT_LINES * row;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+    let inner = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("test point lines")
+            .auto_shrink([false, false])
+            .max_height(height)
+            .show(ui, |ui| {
+                for (text, colour) in &lines {
+                    ui.label(RichText::new(text).small().color(*colour));
+                }
+            })
+            .content_size
+            .y
+    });
+    if inner.inner > height {
+        let all: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
+        response.on_hover_text(all.join("\n"));
+    }
+    clicked
+}
+
 fn is_switch(options: &[String]) -> bool {
     matches!(options, [a, b] if a == "off" && b == "on")
 }
@@ -3013,6 +3084,55 @@ mod tests {
     #[test]
     fn the_viewer_opens_in_sample_mode() {
         assert_eq!(START_MODE, Mode::Sample);
+    }
+
+    /// The height the test-point block takes in a 300-wide panel, one headless frame.
+    fn block_height(n: usize, point: Option<&scx_lab::points::TestPoint>) -> f32 {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 800.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut height = 0.0;
+        // two frames: the first lays the fonts out
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                let top = ui.cursor().top();
+                point_block(ui, n, point, None);
+                height = ui.cursor().top() - top;
+            });
+            out.textures_delta.clear();
+        }
+        height
+    }
+
+    #[test]
+    fn the_test_point_block_is_as_tall_on_a_point_as_off_one() {
+        // PF6326 (Brett): dragging a slider across a known failure grew the block by its
+        // status, note, signature, truth and "now" lines, and every slider below jumped. Every
+        // bundled point (known failures with long notes and signatures, truth points with
+        // their comparison, matches) against "custom".
+        let off = block_height(3, None);
+        assert!(off > 0.0);
+        let mut seen = 0;
+        for (case, text) in crate::bundled_points() {
+            let points = Points::load(Some(&text));
+            for p in points.list() {
+                let on = block_height(3, Some(p));
+                assert!(
+                    (on - off).abs() < 0.01,
+                    "{case} {}: {on} on the point, {off} off it",
+                    p.name
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 10, "only {seen} bundled points");
+        // a case without points has no block
+        assert_eq!(block_height(0, None), 0.0);
     }
 
     /// The shapes `overlay` paints over a 400 x 300 view, one headless frame.

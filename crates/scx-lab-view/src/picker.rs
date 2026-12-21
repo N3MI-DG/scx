@@ -893,8 +893,9 @@ fn lines(
     }
 }
 
-/// The colour a standing is written in: a known failure orange, scx ahead blue, a match green.
-fn status_colour(status: &str, known: bool) -> Color32 {
+/// The colour a standing is written in: a known failure orange, scx ahead blue, a match green
+/// (the cards here and the test-point block beside the parameters, PF6326).
+pub(crate) fn status_colour(status: &str, known: bool) -> Color32 {
     if known {
         Color32::from_rgb(230, 150, 60)
     } else if status == "ahead" {
