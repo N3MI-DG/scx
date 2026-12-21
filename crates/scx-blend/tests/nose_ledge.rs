@@ -33,6 +33,7 @@ use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -262,4 +263,89 @@ fn controls_end_on_the_lip_s_top_plane() {
             assert_solid(&out, ledge(t, h, r1, r2), REL, &what);
         }
     }
+}
+
+/// The section the end round takes, per unit length along its edge, on an end cap `w` wide
+/// past the wall (`40 - t`): the quarter-round corner `k r²` up to `r = w`, where the rail on
+/// the cap lands on its far edge (`x = 100`, `y = 40`). Past it the round overflows the cap as
+/// a box's round wider than its face does (row `BL36c`): the ball stays tangent to the wall
+/// and runs along the cap's far edge, its centre `a = sqrt(r² - (r - w)²)` from the cap and
+/// `r` from the wall, so it takes the region between the wall, the cap and that arc,
+/// `a r - a (r - w) / 2 - r² asin(a / r) / 2` (the strip under the arc from the wall's foot to
+/// the edge). Both kernels' box at `t` 10, no first round, `r2` 35: 134969.586786.
+fn end_section(w: f64, r: f64) -> f64 {
+    if r <= w {
+        return K * r * r;
+    }
+    let a = (r * r - (r - w) * (r - w)).sqrt();
+    a * r - 0.5 * a * (r - w) - 0.5 * r * r * (a / r).asin()
+}
+
+/// The lip `t` by `h` rounded `r1` where the two rounds overlap on its front (`2 r1 > h`,
+/// `r1 <= t`): each takes its corner `k r1²` and the two share the lens between their arcs over
+/// `z` from `h - r1` to `r1`, `2 (r1 (r1 - h/2) - F(r1 - h/2))`, `F(u) = ∫₀ᵘ sqrt(r1² - s²) ds`.
+fn crease_lip_area(h: f64, r1: f64) -> f64 {
+    let u = r1 - 0.5 * h;
+    let f = 0.5 * u * (r1 * r1 - u * u).sqrt() + 0.5 * r1 * r1 * (u / r1).asin();
+    2.0 * K * r1 * r1 - 2.0 * (r1 * u - f)
+}
+
+/// The end round under `proofs`.
+fn end_round_in(
+    proofs: Proofs,
+    b: &Brep,
+    t: f64,
+    h: f64,
+    r2: f64,
+) -> Result<Brep, InsertError> {
+    let e = edge_at(b, [100.0, t, 0.5 * (h + 40.0)]);
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(r2)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(b, &[ask], &mut cx).map(|m| m.done.body)
+}
+
+/// PF6378, PF6165: the round at the end cap's whole width past the wall and past it ends on
+/// the same ledge, the one law at every size. At `r2 = 40 - t` the rail on the cap lands on its
+/// far edge; past it the round overflows the cap as a box's round does ([`end_section`]). The
+/// full nose (`t` 10, `h` 20, `r1` 10), Brett's lab report's lip (`t` 12, `h` 20, `r1` 12, the
+/// two rounds of the lip meeting in a crease on its front: 27.99 built, 28 and past refused),
+/// and the lip with no first round (the box's law, already built), each under Prove and Sample.
+#[test]
+fn the_round_at_and_past_the_cap_s_width_ends_on_the_ledge() {
+    let cases: [(f64, f64, f64, &[f64]); 3] = [
+        (10.0, 20.0, 10.0, &[29.99, 30.0, 31.0, 35.0]),
+        (12.0, 20.0, 12.0, &[27.99, 28.0, 29.0, 30.0, 35.0]),
+        (12.0, 20.0, 0.0, &[28.0, 29.0, 35.0]),
+    ];
+    for (t, h, r1, sizes) in cases {
+        let base = lip(t, h, r1);
+        let lip_area = if 2.0 * r1 > h {
+            crease_lip_area(h, r1)
+        } else {
+            2.0 * K * r1 * r1
+        };
+        let v1 = 100.0 * (1600.0 - t * (40.0 - h)) - 100.0 * lip_area;
+        assert_solid(&base, v1, REL, &format!("lip t {t} h {h} r1 {r1}"));
+        for &r2 in sizes {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("t {t} h {h} r1 {r1} r2 {r2} {proofs:?}");
+                let out = end_round_in(proofs, &base, t, h, r2)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                let want = v1 - (40.0 - h) * end_section(40.0 - t, r2);
+                assert_solid(&out, want, REL, &what);
+            }
+        }
+    }
+    // the closed forms against both kernels' box (t 10, no first round, r2 35) and the
+    // report's lip (t 12, h 20, r1 12: 129841.782851843, the closed form above checked by quadrature)
+    assert!((140_000.0 - 20.0 * end_section(30.0, 35.0) - 134_969.586_786).abs() < 1e-6);
+    let v1 = 136_000.0 - 100.0 * crease_lip_area(20.0, 12.0);
+    assert!((v1 - 129_841.782_851_843).abs() < 1e-6);
 }
