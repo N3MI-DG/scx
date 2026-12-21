@@ -45,3 +45,7 @@ fn scaled_length(v: vec3<f32>) -> f32 {
     if (scale == 0.0) { return 0.0; }
     return scale * length(v / scale);
 }
+
+fn box_value(q: vec3<f32>) -> f32 {
+    return scaled_length(max(q, vec3<f32>(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
