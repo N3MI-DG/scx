@@ -386,3 +386,38 @@ fn budget_stop_and_bad_input() {
         Err(GapError::BadAim { .. })
     ));
 }
+
+/// Degree-one NURBS: the `xy` polyline `pts` (clamped, a unit knot span per leg, `u` along
+/// it) swept along z from `z` to `z + 1` (`v` up).
+fn fence(pts: &[[f64; 2]], z: f64) -> Surface {
+    let n = pts.len();
+    let mut ku = vec![0.0];
+    ku.extend((0..n).map(|k| k as f64));
+    ku.push((n - 1) as f64);
+    let ku = KnotVector::new(1, ku).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let mut p = Vec::new();
+    for &[x, y] in pts {
+        for h in [z, z + 1.0] {
+            p.push([x, y, h]);
+        }
+    }
+    Surface::from(NurbsSurface::new(ku, kv, Net::new(n, 2, p).unwrap(), None).unwrap())
+}
+
+/// Review 1221zzPL: a leg running from one lip of an open channel to the other is `0.00025`
+/// off at its middle, far from the world origin too. The feet of its two ends lie on
+/// different lips; a foot moved to the other end of the channel's `u` is not the same point
+/// there, so the chord bound reads the corners' residuals at the feet as moved.
+#[test]
+fn a_leg_across_an_open_channel_is_found_off_far_from_the_origin() {
+    let channel = [[0.0, 0.0], [1.0, 0.0], [1.0, 0.0005], [0.0, 0.0005]];
+    for z in [0.0, 1e6] {
+        let leg = fence(&[[0.0, 0.0], [0.5, 0.0005]], z);
+        exceeds(
+            gap(&leg, cell(0.0, 0.0, 1.0, 1.0), &fence(&channel, z), 1e-5),
+            0.00025,
+            1e-5,
+        );
+    }
+}

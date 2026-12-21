@@ -647,7 +647,6 @@ impl Sheet<'_> {
     }
 
     fn feet_bound(&self, t: &Surface, (u, v): (Ivl, Ivl), h: (f64, f64), c: &[Corner; 4]) -> Bound {
-        let e = ends(c, |k| k.g);
         // The feet, each periodic direction within half a period of the first's.
         let dom = t.domain();
         let first = c[0].foot;
@@ -662,6 +661,16 @@ impl Sheet<'_> {
             )
         });
         let f = closed_ends(t, f);
+        // The corners' residuals at the feet as moved, the map the chord forms read: a foot
+        // moved across a seam may not be the same point of `t`.
+        let e = c
+            .iter()
+            .zip(&f)
+            .map(|(k, &at)| norm(sub3(k.p, point_at(t, at))).mag())
+            .fold(
+                0.0,
+                |a: f64, b| if b.is_nan() { f64::INFINITY } else { a.max(b) },
+            );
         let hull4 = |a: f64, b: f64, c: f64, d: f64| {
             Ivl::new(a.min(b).min(c.min(d)), a.max(b).max(c.max(d)))
         };
@@ -778,7 +787,10 @@ fn minus(a: [Jet2; 3], b: [Jet2; 3]) -> [Jet2; 3] {
 
 /// The largest magnitude at the corners of what `of` reads.
 fn ends(c: &[Corner; 4], of: impl Fn(&Corner) -> Ivl) -> f64 {
-    c.iter().map(|k| of(k).mag()).fold(0.0, f64::max)
+    c.iter().map(|k| of(k).mag()).fold(
+        0.0,
+        |a: f64, b| if b.is_nan() { f64::INFINITY } else { a.max(b) },
+    )
 }
 
 /// `(h_u^2 / 8 a, h_v^2 / 8 b)`, rounded up; a term with its side zero is zero.
@@ -1014,6 +1026,15 @@ fn jets_over(s: &Surface, u: Jet2, v: Jet2) -> Option<[Jet2; 3]> {
     }
     let [bu, bv] = formula_breaks(s)?;
     let (us, vs) = (parts_of(u.f, &bu)?, parts_of(v.f, &bv)?);
+    // The parts' second partials hulled bound the chord only where the surface is C1 across
+    // their breaks. An analytic kind is smooth across its arcs; a procedural surface's
+    // generator may turn a corner at a break, so a direction moving across one has no jets.
+    let moves = |j: &Jet2| j.d1.lo != 0.0 || j.d1.hi != 0.0;
+    if matches!(s, Surface::Procedural(_))
+        && ((us.len() > 1 && moves(&u)) || (vs.len() > 1 && moves(&v)))
+    {
+        return None;
+    }
     let mut out: Option<[Jet2; 3]> = None;
     for &ui in &us {
         for &vi in &vs {
