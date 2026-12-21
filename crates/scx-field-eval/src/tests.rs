@@ -554,6 +554,37 @@ fn stale_reference_fails_pruning_past_an_overflowing_pullback() -> Result<(), Er
     Ok(())
 }
 
+// PR #234 (bherbruck): a soft resolution failure on one reference cannot
+// hide a missing revision on a later one, with or without cells.
+#[test]
+fn uncertain_resolution_cannot_hide_stale_revision() -> Result<(), Error> {
+    struct Asset;
+    impl Provider for Asset {
+        fn resolve(&self, _: u64, revision: u64) -> Result<&dyn Field, Error> {
+            match revision {
+                2 => Err(Error::Unknown),
+                _ => Err(Error::Missing),
+            }
+        }
+    }
+    let g = graph(vec![
+        Node::External { id: 7, revision: 2 },
+        Node::External { id: 8, revision: 3 },
+        Node::Union(0, 1),
+    ]);
+    let plan = Evaluator::new(&g, Some(&Asset))?;
+    let cell = [Aabb {
+        min: [0.; 3],
+        max: [1.; 3],
+    }];
+    assert_eq!(plan.candidate_cells(&[], 0.), Err(Error::Missing));
+    assert_eq!(plan.candidate_cells(&cell, 0.), Err(Error::Missing));
+    let (mut budget, stop) = (Budget::new(200), Stop::new());
+    let got = plan.candidate_cells_with_budget(&cell, 0., &mut budget, &stop);
+    assert_eq!(got, Err(Error::Missing));
+    Ok(())
+}
+
 // Review probe (zzJB rigid): R = diag(1 + 4e-13, 1, 1) is not a rigid motion
 // and is refused at compile; a placement inside the kernel's axis tolerance
 // keeps the documented pullback child(R^T (p - t)), and its bounds enclose it.

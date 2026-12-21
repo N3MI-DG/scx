@@ -34,17 +34,29 @@ impl Evaluator<'_> {
     // Resolve every reachable external reference (the tape holds only
     // reachable nodes) before any frame enclosure: a stale or missing binding
     // fails the whole query even where a pullback overflows to Unknown.
+    // A soft resolution failure (Unknown, Unsupported) is held until every
+    // reference is resolved, so it cannot mask a later missing revision.
     pub(super) fn resolve_externals(&self, meter: &Meter) -> Result<Vec<&dyn Field>, Error> {
         let mut fields = Vec::new();
+        let mut uncertain = None;
         for (_, ins, _) in &self.tape {
             if let Some((_, stop)) = meter {
                 stop.check().map_err(|_| Error::Cancelled)?;
             }
             if matches!(ins, Instruction::External(..)) {
-                fields.push(self.leaf(ins)?);
+                match self.leaf(ins) {
+                    Ok(field) => fields.push(field),
+                    Err(e @ (Error::Unknown | Error::Unsupported)) => {
+                        uncertain.get_or_insert(e);
+                    }
+                    Err(e) => return Err(e),
+                }
             }
         }
-        Ok(fields)
+        match uncertain {
+            Some(e) => Err(e),
+            None => Ok(fields),
+        }
     }
 
     // Evaluate every resolved provider before any soft failure can
