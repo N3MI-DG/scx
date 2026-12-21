@@ -646,6 +646,11 @@ fn a_sampled_heal_records_the_gate_on_every_route() {
             let stop = Stop::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let out = advance(&b, id, 2., route, &mut cx);
+            assert_eq!(
+                out.report.work,
+                cx.scratch.charged(),
+                "route {route}, {proofs:?}"
+            );
             let owed = Owed::GateLiftSampled;
             let sample = proofs == Proofs::Sample;
             assert_eq!(

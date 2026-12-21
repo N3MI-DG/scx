@@ -227,7 +227,7 @@ fn bare(
     // Choose from the input surfaces. Never retry a refused construction.
     if vanish::all(body, faces, request) {
         let mut budget = cx.budget();
-        let made = stage(
+        let mut made = stage(
             cx,
             &mut budget,
             |cx| {
@@ -242,6 +242,7 @@ fn bare(
             |d| Some(&d.report),
         )?;
         cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+        made.report.work = budget.used();
         return Ok(made.kind());
     }
     let mut shift = match request {
