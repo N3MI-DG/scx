@@ -1222,6 +1222,17 @@ fn cut_rounds(
         overflow,
         Overflow::Leaves { chain, run, leave } if plan.beyond(chain, run, &leave)
     );
+    // the edge of the round whose rail leaves past its end face (row PF6220, t2 1221zzQF):
+    // the sphere-wall rule below reads that round alone, never another chain's
+    let leaving = match overflow {
+        Overflow::Leaves { chain, run, .. } if beyond => plan
+            .chains()
+            .get(chain)
+            .and_then(crate::Planned::trace)
+            .and_then(|t| t.runs().get(run))
+            .map(|r| (chain, r.edge())),
+        _ => None,
+    };
     let mut rounds = Vec::new();
     let mut flats = Flats::default();
     // every chain concave (row `BL36d`): the regions are added. Only an overflow's own
@@ -1269,8 +1280,11 @@ fn cut_rounds(
             // its ends (the pin's cliff overflow); the leave runs out at its end face, as the
             // pin's corner ends it there. Read from the wall alone, whatever axis the sphere's
             // frame is stored about (t2 1221zzPH: the same wall in another frame answers the
-            // same)
-            if beyond && let Some(face) = sphere_wall(body, &r) {
+            // same), and of the round that leaves alone (t2 1221zzQF: another round's sphere
+            // wall does not change that leave's route)
+            if leaving == Some((chain, link.edge()))
+                && let Some(face) = sphere_wall(body, &r)
+            {
                 return Err(refuse(RollWhy::NotPlane { face }));
             }
             if r.turned.is_some() {
@@ -1762,7 +1776,7 @@ fn tools_of(
             continue;
         };
         let chain = rounds.get(k).map_or(0, |r| r.chain);
-        let (body, faces) = parts.try_fold(first, |a, b| united(a, b, chain, cx))?;
+        let (body, faces) = parts.try_fold(first, |a, b| united(a, b, rounds, chain, cx))?;
         members.sort_unstable();
         tools.push(Tool {
             members,
@@ -1774,10 +1788,12 @@ fn tools_of(
 }
 
 /// The union of two parts of a [`Tool`], each face of it given the round of the face it came
-/// from (a round face where any of them is one; the lower index between two rounds).
+/// from (a round face where any of them is one; between two rounds, the one of the lower body
+/// edge, so the owner does not follow the plan's order).
 fn united(
     (a, of_a): Part,
     (b, of_b): Part,
+    rounds: &[Round],
     chain: usize,
     cx: &mut Cx<'_>,
 ) -> Result<Part, InsertError> {
@@ -1786,9 +1802,10 @@ fn united(
         cause: CreaseError::Boolean(e),
     })?;
     let mut faces: BTreeMap<FaceId, (usize, bool)> = BTreeMap::new();
+    let edge = |k: usize| rounds.get(k).map(|r| r.edge);
     let mut give = |f: FaceId, (k, round): (usize, bool)| {
         let slot = faces.entry(f).or_insert((k, round));
-        if (round, core::cmp::Reverse(k)) > (slot.1, core::cmp::Reverse(slot.0)) {
+        if (round, core::cmp::Reverse(edge(k))) > (slot.1, core::cmp::Reverse(edge(slot.0))) {
             *slot = (k, round);
         }
     };

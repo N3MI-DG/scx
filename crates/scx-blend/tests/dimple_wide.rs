@@ -13,12 +13,13 @@
 )]
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, NurbsSite, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -107,6 +108,17 @@ fn break_edges(b: &Brep) -> Vec<EdgeId> {
 }
 
 fn blended(b: &Brep, edges: Vec<EdgeId>, r: f64, section: Section) -> Result<Blended, InsertError> {
+    blended_in(Proofs::Prove, b, edges, r, section)
+}
+
+/// [`blended`] under `proofs`.
+fn blended_in(
+    proofs: Proofs,
+    b: &Brep,
+    edges: Vec<EdgeId>,
+    r: f64,
+    section: Section,
+) -> Result<Blended, InsertError> {
     let size = match section {
         Section::Circle => Size::Radius(mm(r)),
         _ => Size::Chamfer(scx_blend::Chamfer::Equal(mm(r))),
@@ -117,7 +129,8 @@ fn blended(b: &Brep, edges: Vec<EdgeId>, r: f64, section: Section) -> Result<Ble
         section,
     }];
     let doc = Document::with_resolution(b.resolution());
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     blend_with(b, &asks, &BlendOptions::default(), &mut cx)
 }
@@ -129,6 +142,7 @@ fn clean_volume(b: &Brep) -> f64 {
     let report = scx_check::check(b, &mut cx, Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     assert!(report.list.is_empty(), "{:?}", report.list);
+    assert!(report.undecided.is_empty(), "{:?}", report.undecided);
     let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());
     mass(
         b,
@@ -143,7 +157,7 @@ fn clean_volume(b: &Brep) -> f64 {
 
 /// The rounds of every break curve of the R 9.2 dimple, `r`: built, Full clean, with `faces`
 /// faces and the pin's volume, whatever the order the four edges are picked in (row `PF6256`:
-/// the body's order, reversed, and each edge first). Both kernels build the rounds as exact
+/// the six orders of [`orders_of`]). Both kernels build the rounds as exact
 /// tori trimmed by exact planes and the sphere, so the two volumes differ only by where each
 /// puts its vertices, within the zone (1e-5 mm) over the blend faces' area (under 100 mm^2):
 /// 1e-3 mm^3, far below the 13 mm^3 the rounds remove at r 1. The pin's volumes were checked
@@ -175,16 +189,11 @@ fn rounds_match_the_pin(r: f64, faces: usize, pin: f64) {
 fn rounds_of(b: &Brep, every: bool, r: f64, faces: usize, pin: f64, first: &mut Option<f64>) {
     let edges = break_edges(b);
     assert_eq!(edges.len(), 4);
-    let reversed: Vec<EdgeId> = edges.iter().rev().copied().collect();
-    let mut orders = vec![edges.clone()];
-    if every {
-        orders.push(reversed);
-    }
-    for k in (1..edges.len()).filter(|_| every) {
-        let mut turned = edges.clone();
-        turned.rotate_left(k);
-        orders.push(turned);
-    }
+    let orders = if every {
+        orders_of(&edges)
+    } else {
+        vec![edges.clone()]
+    };
     for order in orders {
         let out = blended(b, order.clone(), r, Section::Circle)
             .unwrap_or_else(|e| panic!("r {r}, picks {order:?}: {e:?}"));
@@ -222,44 +231,74 @@ fn rounds_of_1_5_are_trimmed_at_the_slope() {
     rounds_match_the_pin(1.5, 17, 2_880.108_427_501_888);
 }
 
-/// At r 2, the case lab's report: every order of the picks answers the same (row `PF6256`:
-/// taken region by region, the body's order refused at the corner piece's NURBS edge while the
-/// lab's built). Built, it is the pin's body (17 faces, its volume); refused, the same refusal
-/// each time.
-#[test]
-fn rounds_of_2_answer_the_same_in_any_order() {
-    let b = body(9.2);
-    let edges = break_edges(&b);
-    assert_eq!(edges.len(), 4);
-    let mut orders = vec![edges.clone(), edges.iter().rev().copied().collect()];
+/// Six orders of the picks `edges`: the body's, reversed, each other edge first (three
+/// rotations) and the first two swapped (not a rotation).
+fn orders_of(edges: &[EdgeId]) -> Vec<Vec<EdgeId>> {
+    let mut orders = vec![edges.to_vec(), edges.iter().rev().copied().collect()];
     for k in 1..edges.len() {
-        let mut turned = edges.clone();
+        let mut turned = edges.to_vec();
         turned.rotate_left(k);
         orders.push(turned);
     }
-    let mut first: Option<Result<(usize, f64), String>> = None;
-    for order in orders {
-        let got = match blended(&b, order.clone(), 2.0, Section::Circle) {
-            Ok(out) => {
-                let v = clean_volume(&out.done.body);
-                assert!(
-                    (v - 2_863.735_053_019_455).abs() <= 1e-3,
-                    "picks {order:?}: {v} against the pin's"
-                );
-                Ok((out.done.body.faces().count(), v))
-            }
-            Err(e) => Err(format!("{e:?}")),
-        };
-        let same = first.get_or_insert_with(|| got.clone());
-        match (&got, &*same) {
-            (Ok((f, v)), Ok((g, w))) => {
-                assert_eq!(f, g, "picks {order:?}");
-                assert!(
-                    (v - w).abs() <= 1e-9 * w,
-                    "picks {order:?}: {v} against {w}"
-                );
-            }
-            _ => assert_eq!(&got, same, "picks {order:?}"),
-        }
+    let mut swapped = edges.to_vec();
+    swapped.swap(0, 1);
+    orders.push(swapped);
+    orders
+}
+
+/// At r 2, the case lab's report, under Sample (what SolidCraft runs): the pin's 17 faces and
+/// volume, Full clean, in every order of the picks (row `PF6256`: region by region, the first
+/// picked round owned the corner piece, and one order was refused at its NURBS edge).
+#[test]
+fn rounds_of_2_are_trimmed_at_the_slope_in_any_order() {
+    let b = body(9.2);
+    let edges = break_edges(&b);
+    assert_eq!(edges.len(), 4);
+    let mut first: Option<f64> = None;
+    for order in orders_of(&edges) {
+        let out = blended_in(Proofs::Sample, &b, order.clone(), 2.0, Section::Circle)
+            .unwrap_or_else(|e| panic!("picks {order:?}: {e:?}"));
+        assert_eq!(out.done.body.faces().count(), 17, "picks {order:?}");
+        let v = clean_volume(&out.done.body);
+        assert!(
+            (v - 2_863.735_053_019_455).abs() <= 1e-3,
+            "picks {order:?}: {v} against the pin's"
+        );
+        let same = *first.get_or_insert(v);
+        assert!(
+            (v - same).abs() <= 1e-9 * same,
+            "picks {order:?}: {v} against {same}"
+        );
+    }
+}
+
+/// At r 2 under Prove the united tool's second union is refused, in every order, at the NURBS
+/// edge the side round's torus leaves on the ceiling plane, the same torus and plane coming
+/// again with the side round's region (row `PF6279`, open: scx-boolean's coincident faces
+/// along a NURBS edge). When the gap closes this becomes the Sample test's build.
+#[test]
+fn rounds_of_2_under_prove_are_refused_at_the_united_nurbs_edge() {
+    let b = body(9.2);
+    let edges = break_edges(&b);
+    for order in orders_of(&edges) {
+        let e = blended_in(Proofs::Prove, &b, order.clone(), 2.0, Section::Circle)
+            .err()
+            .unwrap_or_else(|| panic!("picks {order:?}: built; PF6279 closed, assert the build"));
+        assert!(
+            matches!(
+                &e,
+                InsertError::Crease {
+                    chain: 0,
+                    cause: scx_blend::CreaseError::Boolean(BooleanError::Unsupported(
+                        BooleanUnsupported::Nurbs {
+                            site: NurbsSite::AfterFoot,
+                            ..
+                        }
+                    )),
+                    ..
+                }
+            ),
+            "picks {order:?}: {e:?}"
+        );
     }
 }
