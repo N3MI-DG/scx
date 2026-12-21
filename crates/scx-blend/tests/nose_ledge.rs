@@ -25,7 +25,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend, blend_with};
 use scx_bodyq::PointClass;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, RegionId};
@@ -190,9 +190,8 @@ const REL: f64 = 1e-11;
 
 /// The design, and sizes of the end round up to the end cap's width past the wall: the
 /// ledge's volume, not the continued cylinder's (r2 9: 135353.911907, 6.396 mm³ less), and
-/// built where the cylinder's end refused (r2 >= 10, row PF6134). The width itself, r2 = 30,
-/// where the rail lands on the end cap's far edge, goes to the crease trim (row `BL36c`), which
-/// reads its end faces as planes and still refuses the nose there (row PF6165).
+/// built where the cylinder's end refused (r2 >= 10, row PF6134). The width itself and past it:
+/// [`the_round_at_and_past_the_cap_s_width_ends_on_the_ledge`].
 #[test]
 fn the_round_on_a_full_nose_ends_on_its_tangent_plane() {
     let nose = lip(10.0, 20.0, 10.0);
@@ -268,8 +267,8 @@ fn controls_end_on_the_lip_s_top_plane() {
 /// The section the end round takes, per unit length along its edge, on an end cap `w` wide
 /// past the wall (`40 - t`): the quarter-round corner `k r²` up to `r = w`, where the rail on
 /// the cap lands on its far edge (`x = 100`, `y = 40`). Past it the round overflows the cap as
-/// a box's round wider than its face does (row `BL36c`): the ball stays tangent to the wall
-/// and runs along the cap's far edge, its centre `a = sqrt(r² - (r - w)²)` from the cap and
+/// a box's round wider than its face does and keeps the cap's far edge (row `PF3892`): the ball
+/// stays tangent to the wall and runs along that edge, its centre `a = sqrt(r² - (r - w)²)` from the cap and
 /// `r` from the wall, so it takes the region between the wall, the cap and that arc,
 /// `a r - a (r - w) / 2 - r² asin(a / r) / 2` (the strip under the arc from the wall's foot to
 /// the edge). Both kernels' box at `t` 10, no first round, `r2` 35: 134969.586786.
@@ -291,13 +290,7 @@ fn crease_lip_area(h: f64, r1: f64) -> f64 {
 }
 
 /// The end round under `proofs`.
-fn end_round_in(
-    proofs: Proofs,
-    b: &Brep,
-    t: f64,
-    h: f64,
-    r2: f64,
-) -> Result<Brep, InsertError> {
+fn end_round_in(proofs: Proofs, b: &Brep, t: f64, h: f64, r2: f64) -> Result<Brep, InsertError> {
     let e = edge_at(b, [100.0, t, 0.5 * (h + 40.0)]);
     let ask = BlendAsk {
         edges: vec![e],
@@ -313,7 +306,7 @@ fn end_round_in(
 
 /// PF6378, PF6165: the round at the end cap's whole width past the wall and past it ends on
 /// the same ledge, the one law at every size. At `r2 = 40 - t` the rail on the cap lands on its
-/// far edge; past it the round overflows the cap as a box's round does ([`end_section`]). The
+/// far edge; past it the round keeps the cap's far edge as a box's round does ([`end_section`]). The
 /// full nose (`t` 10, `h` 20, `r1` 10), Brett's lab report's lip (`t` 12, `h` 20, `r1` 12, the
 /// two rounds of the lip meeting in a crease on its front: 27.99 built, 28 and past refused),
 /// and the lip with no first round (the box's law, already built), each under Prove and Sample.
@@ -336,8 +329,8 @@ fn the_round_at_and_past_the_cap_s_width_ends_on_the_ledge() {
         for &r2 in sizes {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let what = format!("t {t} h {h} r1 {r1} r2 {r2} {proofs:?}");
-                let out = end_round_in(proofs, &base, t, h, r2)
-                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                let out =
+                    end_round_in(proofs, &base, t, h, r2).unwrap_or_else(|e| panic!("{what}: {e}"));
                 let want = v1 - (40.0 - h) * end_section(40.0 - t, r2);
                 assert_solid(&out, want, REL, &what);
             }
@@ -348,4 +341,31 @@ fn the_round_at_and_past_the_cap_s_width_ends_on_the_ledge() {
     assert!((140_000.0 - 20.0 * end_section(30.0, 35.0) - 134_969.586_786).abs() < 1e-6);
     let v1 = 136_000.0 - 100.0 * crease_lip_area(20.0, 12.0);
     assert!((v1 - 129_841.782_851_843).abs() < 1e-6);
+}
+
+/// Rolled past the cap's far edge ([`EdgeOverflow::RollPast`]) the ball keeps its quarter-round
+/// corner on the cap continued, and the back face `y = 40` cuts it: the section taken is
+/// `∫₀ʷ (r - sqrt(r² - (r - v)²)) dv`, on the same ledge.
+#[test]
+fn a_round_rolled_past_the_cap_ends_on_the_ledge_too() {
+    let (t, h, r1, r2) = (10.0, 20.0, 10.0, 35.0_f64);
+    let base = lip(t, h, r1);
+    let ask = BlendAsk {
+        edges: vec![edge_at(&base, [100.0, t, 0.5 * (h + 40.0)])],
+        size: Size::Radius(mm(r2)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    let out = with_cx(|cx| blend_with(&base, &[ask], &opts, cx))
+        .unwrap()
+        .done
+        .body;
+    let w = 40.0 - t;
+    let under = |u: f64| 0.5 * u * (r2 * r2 - u * u).sqrt() + 0.5 * r2 * r2 * (u / r2).asin();
+    let section = r2 * w - (under(r2) - under(r2 - w));
+    let want = ledge(t, h, r1, 0.0) - (40.0 - h) * section;
+    assert_solid(&out, want, REL, "rolled past, r2 35");
 }

@@ -25,8 +25,10 @@
 //! whose arc keeps to the apple, row `PF6105`, where the pin rolls past); and the surface
 //! tangent to the ball along the rim (the face turned about it, or the wall's cylinder leaned
 //! into a cone) must turn the face's normal by less than a right angle. Only a round asked
-//! alone (one edge, one constant circular round) whose ends are cut by planes (every other
-//! face at its edge's ends planar) is taken, as the pin takes only a lone round.
+//! alone (one edge, one constant circular round) whose ends are cut by planes is taken, as the
+//! pin takes only a lone round: every other face at its edge's ends planar, or, beyond the pin
+//! (row `PF6378`), a cylinder the round ends beside on the plane tangent to it there (a lip's
+//! rounded nose, [`crate::free_cap::ledge_plane`]).
 //!
 //! **Built** as the edge roll's ball ([`crate::on_edge`], the concave twin: the ball resting on
 //! the kept face and touching a sharp edge, recorded as [`MadeBlend::OnEdge`]): the section
@@ -547,7 +549,7 @@ pub(crate) fn decided(
         return Ok(None);
     };
     budget.charge(1)?;
-    touch(body, edge, r, budget, stop)
+    touch(body, plan, edge, r, budget, stop)
 }
 
 /// The edge and radius of `plan`'s round where it is a lone constant circular convex round off
@@ -682,7 +684,7 @@ pub(crate) fn roll_past(
         return Ok(None);
     }
     budget.charge(1)?;
-    let Some(t) = rolled(body, e, r, opts.edge_overflow, budget, cx.stop)? else {
+    let Some(t) = rolled(body, plan, e, r, opts.edge_overflow, budget, cx.stop)? else {
         cx.stop.check()?;
         return Ok(None);
     };
@@ -757,6 +759,10 @@ struct Setup {
     tol: f64,
     closed: bool,
     ends: Vec<FaceId>,
+    /// At each end of a straight edge, the plane the round ends on in place of a curved end
+    /// face: the ledge's point and its normal into the round
+    /// ([`crate::free_cap::ledge_plane`]).
+    ledges: [Option<(Point3, Vec3)>; 2],
     spine: Spine,
     spine_curve: Curve,
     over: Extent1d,
@@ -781,6 +787,7 @@ struct Setup {
 #[allow(clippy::too_many_lines)]
 fn setup(
     body: &Brep,
+    plan: &Plan,
     e: EdgeId,
     r: f64,
     budget: &mut Budget,
@@ -807,8 +814,9 @@ fn setup(
     // and that face cuts it.
     let arc = matches!(curve, Curve::Circle(_));
     let mut ends: Vec<FaceId> = Vec::new();
+    let mut ledges = [None, None];
     if !closed {
-        for v in [vs, ve] {
+        for (v, ledge) in [vs, ve].into_iter().zip(&mut ledges) {
             let others: Vec<FaceId> = faces_at(body, v)
                 .into_iter()
                 .filter(|f| f != fa && f != fb)
@@ -822,7 +830,14 @@ fn setup(
                     Some(Surface::Plane(_))
                 )
             {
-                return Ok(None);
+                // a curved end face the round ends beside, on the plane tangent to it
+                // through the vertex (rows PF6133, PF6378): cut by that plane, as the free
+                // cap and the crease trim cut a round there, so the end is one law whether
+                // the round fits its face or keeps the far edge
+                *ledge = crate::free_cap::ledge_plane(body, plan, v, e);
+                if ledge.is_none() {
+                    return Ok(None);
+                }
             }
             ends.push(*g);
         }
@@ -953,6 +968,7 @@ fn setup(
         tol,
         closed,
         ends,
+        ledges,
         spine,
         spine_curve,
         over,
@@ -979,6 +995,7 @@ fn setup(
 #[allow(clippy::too_many_lines)]
 fn touch(
     body: &Brep,
+    plan: &Plan,
     e: EdgeId,
     r: f64,
     budget: &mut Budget,
@@ -988,6 +1005,7 @@ fn touch(
         tol,
         closed,
         ends,
+        ledges,
         spine,
         spine_curve,
         over,
@@ -1001,7 +1019,7 @@ fn touch(
         c2,
         ends3,
         rims,
-    }) = setup(body, e, r, budget, stop)?
+    }) = setup(body, plan, e, r, budget, stop)?
     else {
         return Ok(None);
     };
@@ -1111,8 +1129,12 @@ fn touch(
                 return Ok(None);
             };
             let mut cuts: Vec<(EndCut, f64)> = Vec::new();
-            for (g, at) in ends.iter().zip(ends3) {
-                let Some(cut) = crate::on_edge::end_cut(body, *g, at, &line, tol) else {
+            for ((g, at), ledge) in ends.iter().zip(ends3).zip(ledges) {
+                let cut = match ledge {
+                    Some((o, n)) => crate::on_edge::plane_cut(o, n),
+                    None => crate::on_edge::end_cut(body, *g, at, &line, tol),
+                };
+                let Some(cut) = cut else {
                     return Ok(None);
                 };
                 cuts.push((cut, (at - ends3[0]).dot(du)));
@@ -1174,6 +1196,7 @@ fn touch(
 #[allow(clippy::too_many_lines)]
 fn rolled(
     body: &Brep,
+    plan: &Plan,
     e: EdgeId,
     r: f64,
     law: EdgeOverflow,
@@ -1184,6 +1207,7 @@ fn rolled(
         tol,
         closed,
         ends,
+        ledges: _,
         spine,
         spine_curve,
         over,
@@ -1197,7 +1221,7 @@ fn rolled(
         c2,
         ends3: _,
         rims,
-    }) = setup(body, e, r, budget, stop)?
+    }) = setup(body, plan, e, r, budget, stop)?
     else {
         return Ok(None);
     };
@@ -1211,7 +1235,7 @@ fn rolled(
     // rolls past, as the pin's does once its outline gives the round up (row `PF5959`; a
     // decided ball whose arc stays clear of the axis is taken, a spindle too, row `PF6105`)
     // perf: the outline's reading is taken a second time here (the keep route read it first)
-    if law == EdgeOverflow::KeepEdges && touch(body, e, r, budget, stop)?.is_some() {
+    if law == EdgeOverflow::KeepEdges && touch(body, plan, e, r, budget, stop)?.is_some() {
         return Ok(None);
     }
     let Some((pe, [s0, s1], _)) = sides_at(lines, c2, r, [r0, r1], tol) else {

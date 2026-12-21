@@ -460,6 +460,24 @@ pub(crate) fn end_cut(body: &Brep, g: FaceId, at: Point3, line: &Line, tol: f64)
     Some(EndCut { by, front, reach })
 }
 
+/// The plane through `at` with normal `n`, pointing into the strip, as a cut: an end that is no
+/// face of the body (a ledge, [`crate::free_cap::ledge_plane`]). `None` where `n` has no
+/// direction.
+pub(crate) fn plane_cut(at: Point3, n: Vec3) -> Option<EndCut> {
+    let n = n.normalized()?.as_vec();
+    let axes = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let frame = Frame::toward_first(at, n, &axes)?;
+    Some(EndCut {
+        by: Surface::Plane(Plane::new(frame)),
+        front: true,
+        reach: Reach::Plane(n),
+    })
+}
+
 /// The span along unit `du` from `at` that holds `face`: its surface's certified range along
 /// `du` over the face's uv box ([`Surface::range_along`]), less `du . at`. An analytic kind
 /// is read in its own frame (moved there, `du` in its axes), so the span turns with the face:
