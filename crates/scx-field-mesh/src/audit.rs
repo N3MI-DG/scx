@@ -1,6 +1,8 @@
 // Written for solidcorex.
 //! Independent checks for generated or externally edited triangle data.
-use super::{Aabb, Error, Field, Mesh, MeshError, Vec3, Work, sub};
+use super::{
+    Aabb, Error, Field, Mesh, MeshError, Vec3, Work, embedding::noncollinear_triangle, sub,
+};
 use scx_field::Metric;
 use std::collections::BTreeMap;
 
@@ -18,9 +20,10 @@ impl Mesh {
     }
 
     /// Test for a nonempty closed oriented triangle manifold with no reported
-    /// unresolved cells. Checks indexed connectivity and rejects numerically
-    /// degenerate triangles. Does not rule out self-intersections, missed
-    /// features, reversed components or coincident sheets.
+    /// unresolved cells. Checks indexed connectivity and rejects faces with
+    /// exactly collinear vertices or a zero or nonfinite rounded normal.
+    /// Does not rule out self-intersections, missed features, reversed
+    /// components or coincident sheets.
     pub fn is_closed_preview(&self) -> bool {
         self.check_closed(&mut Work::Legacy).is_ok()
     }
@@ -46,7 +49,10 @@ impl Mesh {
             let [x, y, z] = sub(q, p);
             let [u, v, w] = sub(r, p);
             let normal = [y * w - z * v, z * u - x * w, x * v - y * u];
-            if !normal.into_iter().all(f64::is_finite) || normal == [0.; 3] {
+            if !normal.into_iter().all(f64::is_finite)
+                || normal == [0.; 3]
+                || noncollinear_triangle([p, q, r]).is_none()
+            {
                 return Err(MeshError::Field(Error::Unknown));
             }
             for (i, j, k) in [(a, b, c), (b, c, a), (c, a, b)] {
