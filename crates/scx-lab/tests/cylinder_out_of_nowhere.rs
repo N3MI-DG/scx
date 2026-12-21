@@ -152,7 +152,7 @@ fn past_the_end_cap_s_width_the_round_keeps_its_far_edge() {
             return K * r * r;
         }
         let a = (r * r - (r - w) * (r - w)).sqrt();
-        a * r - 0.5 * a * (r - w) - 0.5 * r * r * (a / r).asin()
+        a * r - 0.5 * a * (r - w) - 0.5 * r * r * fmath::asin(a / r)
     };
     for r2 in [30.0, 35.0] {
         volume_near(
@@ -162,7 +162,7 @@ fn past_the_end_cap_s_width_the_round_keeps_its_far_edge() {
     }
     let (r1, u) = (12.0_f64, 2.0_f64);
     let shared =
-        2.0 * (r1 * u - 0.5 * u * (r1 * r1 - u * u).sqrt() - 0.5 * r1 * r1 * (u / r1).asin());
+        2.0 * (r1 * u - 0.5 * u * (r1 * r1 - u * u).sqrt() - 0.5 * r1 * r1 * fmath::asin(u / r1));
     for r2 in [27.99, 28.0, 29.0, 30.0] {
         volume_near(
             &[
