@@ -21,7 +21,26 @@ potential scalar overflow and trig arguments outside ±π. It records failure
 per invocation even if a later Boolean would hide the invalid operand.
 Binding 1 stores f32 bits as u32 so a rejected sample can be written as
 0x7fc00000 without computing with NaNs. Reject non-finite outputs. Domain checks apply to rounded f32 inputs only.
-Queries use the rounded transpose pullback Rᵀ(p − t). The entire graph is checked, including unused nodes. External geometry and nonzero parameters that do not round to a normal f32 return Unsupported. Graphs larger than 256 nodes or with a subtree exceeding 2,048 expanded visits return Limit.
+Queries use the rounded transpose pullback Rᵀ(p − t). The entire graph is checked, including unused nodes. External geometry and nonzero parameters that do not round to a normal f32 return Unsupported. Graphs larger than 2,048 nodes or requiring more than 2,048 reachable
+(node, logical frame) pairs return Limit.
+
+## Graph specialization
+
+The compiler walks the reachable graph iteratively and emits one
+straight-line WGSL function shared by both dispatch paths. Each rigid
+placement has a logical child frame. Equal f32 transforms of the same
+point share a computed local point. Equal instructions on identical
+operands share a register, even across duplicate subtrees. Constants
+can therefore be shared across all frames, while coordinate reads use
+the actual local point. No reassociation or algebraic simplification is
+needed. Guarded operations still run on both sides of a Boolean and can
+only set the invocation's sticky failure flag. Sharing a repeated check
+preserves that flag.
+
+Source growth is bounded by the number of logical instructions, including
+the placements. A driver may still reject large shaders or choose its own
+inlining strategy. Compile and create the pipeline once per graph and
+reuse it for subsequent point batches.
 
 Use finite inputs close to the local origin, within f32 arithmetic range. Large translations can erase small features. For example, 100000001 mm rounds to 100000000 mm. Scaling before computing a length protects against overflow and underflow from squaring alone. The coordinate differences, transformed positions and results must still be representable. A CSG sample need not be a Euclidean distance. Report unavailable devices, rejected shaders and unsupported geometry as failures. Keep ambiguous signs undecided. Never base geometry certification on shader samples.
 
@@ -31,7 +50,8 @@ Rust hosts can use `scx_field_gpu::compile_with_work(&graph)` to obtain
 `(wgsl, work)`. Call `work.admit(point_count, &mut budget, &stop)` once
 before allocating job buffers. Each reachable node costs one unit per
 point per coordinate frame. A shared subexpression in one frame counts
-once, even when WGSL inlines it multiple times. Padding lanes cost zero.
+once. Distinct placements count separately even if their emitted code
+is shared. Padding lanes cost zero.
 This logical count matches the CPU tape. It does not predict runtime or
 provide a numerical error bound.
 
@@ -138,7 +158,45 @@ so adding them does not predict total time. Readback includes staging.
 Compare total microseconds multiplied by 1,000 and divided by point count
 against Rust ns/point. The Rust batch path also allocates its output.
 
-## Software run
+## Specialization regression
+
+Build the release preview and use the same virtual environment as above.
+
+```sh
+cargo build --locked --release -p scx-field-gpu --example preview
+bin="${CARGO_TARGET_DIR:-target}/release/examples"
+python3 -B crates/scx-field-gpu/examples/sharing.py "$bin/preview"
+python3 -B crates/scx-field-gpu/examples/sharing.py "$bin/preview" --depth 128 --queued
+```
+
+Starting from local X, each step computes `sqrt(v * v)` with two reads
+of the previous result. Three placements at −2, −2 and +2 mm are combined
+with union. Compare 65,536 samples against `min(|x+2|, |x−2|)` and check
+that full logical work is charged even for the identical placements.
+To reproduce the old compiler comparison, pass a preview executable
+built at `12a982b10` to the first Python command.
+
+On the Mesa llvmpipe software adapter described below, all three runs
+returned zero maximum absolute error on this dyadic grid. The 1,016
+ambiguous values were exact zeros. Pipeline creation is a single host
+wall-clock observation. Dispatch and full job times are warm medians.
+
+| Depth | Compiler and path | WGSL bytes | Units/point | Pipeline ms | Dispatch ms | Job ms |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 7 | Previous direct | 5,378 | 50 | 14,636 | 40.53 | 41.23 |
+| 7 | Specialized direct | 4,911 | 50 | 553 | 21.17 | 30.30 |
+| 128 | Specialized indirect | 22,899 | 776 | 3,745 | 172.73 | 162.45 |
+
+The old compiler rejects depth 128. The saved wing below went from
+6,220 to 4,706 WGSL bytes with the same 38 units per point. Specialized
+direct and queued wing results agreed at all 262,145 points, charging
+9,961,510 units per job. Maximum absolute error against CPU f64 was
+2.798e-5 field units rounded up, with 16 ambiguous signs. Competing
+builds and driver caching make the timings noisy. Independent phase
+medians can exceed the job median. These measurements establish neither
+a portable speedup nor a physical GPU crossover.
+
+## Earlier software run before specialization
 
 Only Mesa 25.0.7 llvmpipe (LLVM 19.1.7, OpenGL, CPU) was exposed on this
 Xeon Platinum 8573C VM. The rotated fixture's 32,769 points had maximum
@@ -173,7 +231,7 @@ python3 -B crates/scx-field-gpu/examples/wing.py wing.scxf "$bin/preview" "$bin/
 ```
 
 On the llvmpipe CPU adapter above, the 315-byte SCXF v2 wing produced the
-following warm timings in microseconds. CPU single-point and batched f64
+following warm timings in microseconds before specialization. CPU single-point and batched f64
 queries agreed on all 262,145 positions. The set includes three screening
 probes, nine near-surface probes and deterministic random points across and
 beyond the wing. No sign disagreement occurred outside a 0.0002 field-unit
