@@ -4971,6 +4971,8 @@ pub fn seam_angle(
     ))
 }
 
+pub use sheet::{CellPlace, Region, SheetGap, WholeCell, sheet_surface_gap};
+
 pub use sampled::{
     CurveGapSamples, EDGE_FACE_SAMPLES, TOL_GAP_GAIN, edge_face_sample_params,
     knot_span_sample_params, sampled_curve_curve_gap, sampled_curve_surface_gap,
@@ -4981,6 +4983,7 @@ mod compose;
 mod nurbs;
 mod sampled;
 mod seam;
+mod sheet;
 
 #[cfg(test)]
 mod tests;
