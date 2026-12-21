@@ -141098,12 +141098,17 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   tolerance; scx builds Hermite spans from corrected states and their exact rates, adaptively, to a budget a
   hundredth of the tolerance. The pin's cubic is what makes its area 1.36e-5 high per round
   (docs/12 `pin-round-area-high-on-box-sphere-cap`).
-- Tangent ends, chosen up front from the geometry (`Land`): where the two surfaces' second forms differ there,
-  the cut's branches leave along the null directions of `II_A - II_B` (`touch_direction`), and the last span
-  lands on the end along the branch nearer the approach (`Land::Touch`), with no close and no retry. Where they
-  osculate or the end is isolated (no direction), the march closes by its chord as before (`Land::Close`; RD53,
-  PF4046 and the arc rescue are unchanged there and only there). On the box_sphere_cap mitre the direction is
-  the common normal across (1, -1, 0) (the test oracle, review 1220zzLL).
+- Tangent ends close by their chord, as before (`Land::Close`; RD53, PF4046 and the arc rescue unchanged). PF6150
+  (12-21): a first build landed the last span along the cut's branch direction at the end (the null directions of
+  `II_A - II_B`); `hair_off_end` showed why that is wrong. At the tolerance the two surfaces stand within it of each
+  other over `sqrt(2 tol / k)` round a tangent end (~5e-3 mm there), so the cut is not resolved there: a standoff
+  under the tolerance (1e-7) splits the crossing and the exact cut passes 1.6e-3 from the end, never through it. The
+  chord within the tolerance on both surfaces is the cut there; the branch direction is a property of exact
+  surfaces only. That build refused 10 CI cases; removed.
+- Downstream of the cubics (PF6150): `in_face_box` reads a marched pcurve's points at its knots and span eighths,
+  not its poles (a cubic's poles stand off it). `notch_wall_rim`'s crossing pieces now run on their edges' curves
+  (row PF5771: `edge_carries` saw the polyline ribs' 7e-4 rad corners and refolded them), 18 faces for 20, one face
+  per link as the pin.
 - Retired: `CHORD_COS` (the polyline's corners) and the step's 0.9 degree `TURN` (now `CLOSE_TURN`, the step's
   bound before PF2117); `TURN` still governs a close's pieces and `pass_over`. Kept: heading, landing (within
   tol of the far end), progress (0.25h < step <= 2h), `Marched.gap` (now the span readings' largest), the owed
@@ -141114,8 +141119,8 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   both measures 0.033-0.043 s. Area 2290.5112081035 -> 2290.5112080131 (truth 2290.511207580: 5.2e-7 -> 4.3e-7 high),
   volume 7895.88737189 unchanged to 1e-10. At `FIT` 0.1 the area is 6.0e-6 high (fails the 1e-6 test); at 0.001,
   6.3e-8 high, volume and area 0.017 / 0.013 s. The area test stays at 1e-6 (2.3x over the measured error).
-- Census (branch CI 1): churn as expected, and NOT clean: new refusals of tangent-end and run-on ribs (handoff note
-  area-measure-cost-2). Not mergeable as is.
+- Census: branch CI 1 (Touch landing) refused tangent-end and run-on ribs; PF6150 state in the handoff note
+  area-measure-cost-2 (sc_d3_rounds boss-to-drafted-wall and hex_nut_corner sample still open).
 - sampled: the site is unchanged (`rib_march::between`, Owed RibTrace / RibTangentEnd, ScxRetry where the Close route
-  retries), Sample and Prove the same march. retries: none added; the RD53/PF4046 closes now run only on `Land::Close`.
+  retries), Sample and Prove the same march. retries: none added; the RD53/PF4046 closes run on tangent ends as before.
   slow-downs: three corrections per step instead of one (far fewer steps).

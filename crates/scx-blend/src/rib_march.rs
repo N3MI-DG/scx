@@ -9,8 +9,9 @@
 //! state to the new one, on the chord-length parameter with each end's unit tangent and
 //! each surface's parameter rates along it ([`Rate`]), stays within [`FIT`] of the tolerance
 //! of the cut, and its pcurves of it ([`Pair::span`]). The rib is the C1 cubic through the
-//! states ([`cubic_rib`]); a tangent end is landed on along the direction of the cut's branch
-//! there ([`touch_direction`]), or, where the cut has none, closed on by a chord ([`close`]).
+//! states ([`cubic_rib`]); a tangent end is closed on by a chord ([`close`]): within the
+//! tolerance of it the two surfaces stand closer than the tolerance, so the cut is not
+//! resolved there and no branch of it leads in (a hair's standoff moves the cut off the end).
 //! The pin's rib here is a cubic too (its two-point intersection fits one at its tolerance);
 //! the spans are scx's, fitted to corrected states and their rates. It answers only
 //! where the certified cut (closed form, then [`scx_ssi::general::intersect`]) does not,
@@ -34,7 +35,7 @@ use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::tol::within_contact_tol;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::Surface;
 
@@ -581,66 +582,6 @@ fn span_largest(d: [Vec3; 3]) -> f64 {
     most.sqrt() * ROOM
 }
 
-/// The direction in which the cut leaves the tangent end `end`, the one of its branches
-/// there nearer `toward` and oriented along it; `None` where the two surfaces osculate there
-/// or the end is an isolated point of the cut.
-///
-/// Where the surfaces touch, each is, to second order, its second fundamental form over the
-/// common tangent plane: the cut's branches run along the directions `x` with
-/// `II_A(x, x) = II_B(x, x)` (both forms taken on one normal), the null directions of the
-/// form `D = II_A - II_B`. That is the limit of the march's tangent `n_A x n_B` on the branch.
-fn touch_direction(pair: &Pair<'_>, end: &State, toward: Vec3) -> Option<Vec3> {
-    let [ea, eb] = end.at;
-    let n = ea.su.cross(ea.sv).normalized()?.as_vec();
-    let e1 = (toward - n * toward.dot(n)).normalized()?.as_vec();
-    let e2 = n.cross(e1);
-    // each surface's second form on `e1`, `e2`, on the common normal `n`
-    let form = |k: usize, e: Eval| -> Option<[f64; 3]> {
-        let s = pair.s.get(k)?;
-        let uv = end.uv.get(k).copied()?;
-        let j = s.jet::<2>(uv, [Approach::Above; 2]);
-        let nk = e.su.cross(e.sv);
-        let sign = if nk.dot(n) < 0.0 { -1.0 } else { 1.0 };
-        let nk = nk.normalized()?.as_vec() * sign;
-        let (l, m, nn) = (
-            j.get(2, 0)?.dot(nk),
-            j.get(1, 1)?.dot(nk),
-            j.get(0, 2)?.dot(nk),
-        );
-        let (r1, r2) = (e.rates(e1)?, e.rates(e2)?);
-        let ii =
-            |x: Point2, y: Point2| l * x.x * y.x + m * (x.x * y.y + x.y * y.x) + nn * x.y * y.y;
-        Some([ii(r1, r1), ii(r1, r2), ii(r2, r2)])
-    };
-    let (fa, fb) = (form(0, ea)?, form(1, eb)?);
-    let [a, b, c] = [fa[0] - fb[0], fa[1] - fb[1], fa[2] - fb[2]];
-    let scale = fa.iter().chain(&fb).fold(0.0_f64, |m, x| m.max(x.abs()));
-    let most = a.abs().max(b.abs()).max(c.abs());
-    if most.is_nan() || most <= EFF_ZERO_SQRT * scale {
-        return None;
-    }
-    let disc = b * b - a * c;
-    if disc.is_nan() || disc < 0.0 {
-        return None;
-    }
-    let root = disc.sqrt();
-    // the two null directions of [[a, b], [b, c]], each solved on the larger diagonal
-    let both: [Vec3; 2] = if c.abs() >= a.abs() {
-        [-1.0, 1.0].map(|sg| e1 * c + e2 * (-b + sg * root))
-    } else {
-        [-1.0, 1.0].map(|sg| e1 * (-b + sg * root) + e2 * a)
-    };
-    let pick = both
-        .into_iter()
-        .filter_map(|d| d.normalized().map(UnitVec3::as_vec))
-        .max_by(|p, q| p.dot(e1).abs().total_cmp(&q.dot(e1).abs()))?;
-    Some(if pick.dot(toward) < 0.0 {
-        pick * -1.0
-    } else {
-        pick
-    })
-}
-
 /// A march's answer: the states in order, each span's leads at its two ends, and the largest
 /// sampled distance between the rib's curves and from the cut.
 struct Rib {
@@ -699,17 +640,6 @@ impl Rib {
         }
         out.push(*self.states.last()?.uv.get(k)?);
         Some(out)
-    }
-}
-
-/// How a march lands on the tangent end `end`, reached along `toward`, chosen up front:
-/// along its branch's direction where the cut has one there ([`touch_direction`]), else by
-/// a closing chord.
-fn touch_land(pair: &Pair<'_>, end: &State, toward: Vec3) -> Land {
-    if touch_direction(pair, end, toward).is_some() {
-        Land::Touch
-    } else {
-        Land::Close
     }
 }
 
@@ -782,8 +712,7 @@ pub(crate) fn between(
             }
             let (along, strip) =
                 heading(&pair, round, &first, &last, reach).ok_or(Miss::Declined)?;
-            let land = touch_land(&pair, &last, last.p - first.p);
-            let rib = march(&pair, first, last, along, land, len, budget, stop)?;
+            let rib = march(&pair, first, last, along, Land::Close, len, budget, stop)?;
             if strip.is_some_and(|s| !s.holds(a, &rib)) {
                 return Err(Miss::Declined);
             }
@@ -797,8 +726,7 @@ pub(crate) fn between(
             }
             let (along, strip) =
                 heading(&pair, round, &last, &first, reach).ok_or(Miss::Declined)?;
-            let land = touch_land(&pair, &first, first.p - last.p);
-            let rib = march(&pair, last, first, along, land, len, budget, stop)?;
+            let rib = march(&pair, last, first, along, Land::Close, len, budget, stop)?;
             if strip.is_some_and(|s| !s.holds(a, &rib)) {
                 return Err(Miss::Declined);
             }
@@ -2487,11 +2415,11 @@ fn close_in(
 enum Land {
     /// A regular end: the last span lands on it along its tangent.
     Regular,
-    /// A tangent end where the cut's branches have directions ([`touch_direction`]): the last
-    /// span lands on it along its branch's.
-    Touch,
-    /// A tangent end where they have none (the surfaces osculate, or the end is an isolated
-    /// point of the cut): the march closes on it by a chord ([`close`]).
+    /// A tangent end: the march closes on it by a chord ([`close`]). Within the tolerance of
+    /// the end the surfaces stand within the tolerance of each other (they part as the square
+    /// of the distance), so the cut there is not resolved: a standoff below the tolerance
+    /// (`hair_off_end`) moves the exact cut off the end by up to that distance, and no branch
+    /// of it need reach the end. The chord within the tolerance on both surfaces is the cut.
     Close,
 }
 
@@ -2546,29 +2474,6 @@ fn march(
                     h = h.min(0.5 * to_end.length());
                 }
             }
-            Land::Touch if to_end.length() <= hmax && to_end.dot(t) > 0.0 => {
-                // the span onto the tangent end along its branch's direction there, the end's
-                // feet taken again from `cur`'s parameters (so a periodic one does not wrap)
-                let landed = (|| {
-                    let (ua, a) = pair.foot(0, cur.uv[0], last.p)?;
-                    let (ub, b) = pair.foot(1, cur.uv[1], last.p)?;
-                    let end = State {
-                        uv: [ua, ub],
-                        p: last.p,
-                        at: [a, b],
-                    };
-                    let d = touch_direction(pair, &end, to_end)?;
-                    let to = Rate::along(&end, d)?;
-                    let gap = pair.span(&cur, &lead, &end, &to)?;
-                    (t.dot(d) > fmath::cos(CLOSE_TURN) && gap <= fit).then_some((end, to, gap))
-                })();
-                if let Some((end, to, gap)) = landed {
-                    rib.push(end, [lead, to], gap);
-                    break;
-                }
-                // step short of it so the march does not jump the crossing of two branches
-                h = h.min(0.5 * to_end.length());
-            }
             Land::Regular if to_end.length() <= 1.5 * h && to_end.dot(t) > 0.0 => {
                 let tl = last.tangent(t).ok_or(Miss::Declined)?;
                 let d = to_end.length();
@@ -2604,13 +2509,10 @@ fn march(
             let st = pair.correct(guess, cur.p + t * h, t)?;
             // The normals may come within the tangent angle before the
             // closing chord has turned toward the cut. Where that chord
-            // still turns too far, keep stepping along the corrected cut. Toward an end
-            // landed on along its branch ([`Land::Touch`]) the march keeps stepping however
-            // close the normals come: each span is held to the cut by its fit.
-            let tn = if (land == Land::Close
+            // still turns too far, keep stepping along the corrected cut.
+            let tn = if land == Land::Close
                 && to_end.dot(t) > 0.0
-                && to_end.dot(t) <= to_end.length() * fmath::cos(CLOSE_TURN))
-                || (land == Land::Touch && to_end.dot(t) > 0.0)
+                && to_end.dot(t) <= to_end.length() * fmath::cos(CLOSE_TURN)
             {
                 st.direction(t, EFF_ZERO_SQRT)?
             } else {
@@ -3106,10 +3008,10 @@ mod tests {
     /// where both normals are `+x`: their cut through `y > 0` is
     /// `(x(z), sqrt(4 - x(z)^2), z)`, `x(z) = 1 + sqrt(1 - z^2)`, and reaches `T` at `z = 0`
     /// as a tangent end. Marched either way between `z = 0.8` and `T`, it ends exactly at
-    /// `T` along its branch's direction there ([`touch_direction`]), every state is on both
-    /// cylinders, every span within the tolerance, and it stays on the `y > 0` branch.
+    /// `T`, closed on by a chord, every state is on both cylinders, every span within the
+    /// tolerance, and it stays on the `y > 0` branch.
     #[test]
-    fn a_tangent_end_is_landed_on_along_its_branch() {
+    fn a_tangent_end_is_closed_on_by_a_chord() {
         let a = cylinder(2.0);
         let frame = Frame::new(
             Point3::new(1.0, 0.0, 0.0),
@@ -3163,15 +3065,6 @@ mod tests {
                 let (da, db) = off(p);
                 assert!(da <= TOL && db <= TOL, "span off: {da:e} {db:e}");
             }
-            // it lands on `T` along its branch: `x = 2 - z^2 / 2`, `y = sqrt 2 |z|` to second
-            // order, the direction `(0, sqrt 2, 1) / sqrt 3`
-            let at_t = if flip { m.over.min() } else { m.over.max() };
-            let d = m.curve.jet::<1>(at_t, Approach::Above).d[0];
-            let want = Vec3::new(0.0, 2.0_f64.sqrt(), 1.0) * (1.0 / 3.0_f64.sqrt());
-            assert!(
-                (d.dot(want).abs() / d.length() - 1.0).abs() <= 1e-9,
-                "{d:?}"
-            );
         }
     }
 
@@ -4177,14 +4070,13 @@ mod tests {
     /// `(10, 10, sqrt 15)`, where they leave their faces, to `P = 15 / 14 (9, 9, sqrt 34)`,
     /// where both touch the ball: a tangent end, both normals `P / 15`. The rib is the
     /// cubic through its states:
-    /// - every reading (its states and between) on both tori and on `x = y` within the fit;
-    /// - each pcurve, lifted, on the curve at the same parameter, at the states and between;
-    /// - it lands on `P` along the cut's branch there, the symmetry plane's: the common
-    ///   normal across `(1, -1, 0)` (review 1220zzLL), and the pcurves' rates there lift to
-    ///   the curve's;
+    /// - every reading (its states and between) on both tori and on `x = y`, and each pcurve,
+    ///   lifted, on the curve at the same parameter: on the marched spans within the fit,
+    ///   and, on the chord that closes on `P` ([`Land::Close`]), within the tolerance;
+    /// - it ends at `P`;
     /// - its spans are a few dozen, not the polyline's 706.
     #[test]
-    fn the_box_sphere_cap_mitre_is_a_cubic_landing_on_its_tangent_end_along_its_branch() {
+    fn the_box_sphere_cap_mitre_is_a_cubic_closing_on_its_tangent_end() {
         let q = 115.0_f64.sqrt();
         let torus = |c: Point3, axis: Vec3, x: Vec3| {
             let frame = Frame::new(c, axis, x).unwrap();
@@ -4240,43 +4132,26 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e:?}"));
             assert!(m.tangent_end && m.owed.is_none());
             let fit = FIT * tol;
-            assert!(m.gap <= fit, "{:e}", m.gap);
+            assert!(m.gap <= tol, "{:e}", m.gap);
             let knots = rib_knots(&m);
             assert!(knots.len() <= 65, "{} spans", knots.len() - 1);
-            let reads = knots
-                .windows(2)
-                .flat_map(|w| (0..8).map(move |i| w[0] + (w[1] - w[0]) * f64::from(i) / 8.0));
-            for t in reads.chain([m.over.max()]) {
-                let p = m.curve.point(t);
-                let off = tube(p, 0).max(tube(p, 1)).max((p.x - p.y).abs());
-                assert!(off <= fit, "{off:e} off the cut at {t}");
-                for (s, on) in [&a, &b].into_iter().zip(&m.on) {
-                    let lift = (s.point(on.point(t)) - p).length();
-                    assert!(lift <= fit, "{lift:e} lifted off at {t}");
+            // the close is the last span toward `P`
+            let n = knots.len() - 1;
+            for (i, w) in knots.windows(2).enumerate() {
+                let closing = if flip { i == 0 } else { i + 1 == n };
+                let most = if closing { tol } else { fit };
+                for t in (0..=8).map(|i| w[0] + (w[1] - w[0]) * f64::from(i) / 8.0) {
+                    let p = m.curve.point(t);
+                    let off = tube(p, 0).max(tube(p, 1)).max((p.x - p.y).abs());
+                    assert!(off <= most, "{off:e} off the cut at {t}");
+                    for (s, on) in [&a, &b].into_iter().zip(&m.on) {
+                        let lift = (s.point(on.point(t)) - p).length();
+                        assert!(lift <= most, "{lift:e} lifted off at {t}");
+                    }
                 }
             }
             let at_p = if flip { m.over.min() } else { m.over.max() };
             assert!(m.curve.point(at_p).distance(touch) <= 1e-9);
-            let d = m.curve.jet::<1>(at_p, Approach::Above).d[0];
-            let n = touch.to_vec() * (1.0 / 15.0);
-            let want = n
-                .cross(Vec3::new(1.0, -1.0, 0.0))
-                .normalized()
-                .unwrap()
-                .as_vec();
-            assert!(
-                (d.dot(want).abs() / d.length() - 1.0).abs() <= 1e-9,
-                "{d:?}"
-            );
-            for (s, on) in [&a, &b].into_iter().zip(&m.on) {
-                let j = on.jet::<1>(at_p, Approach::Above);
-                let su = s.jet::<1>(j.point, [Approach::Above; 2]);
-                let lifted = su.get(1, 0).unwrap() * j.d[0].x + su.get(0, 1).unwrap() * j.d[0].y;
-                assert!(
-                    (lifted - d).length() <= 1e-9 * d.length(),
-                    "{lifted:?} {d:?}"
-                );
-            }
         }
     }
 
