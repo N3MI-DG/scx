@@ -25,7 +25,7 @@ use scx_surface::{Plane, Surface, SurfaceKind};
 use scx_tess_model::{EdgeIndex, FaceIndex};
 
 use crate::boundary::{Cut, Reach, faulty, hopeful, mendable, repair};
-use crate::cdt::{CdtError, Lenient, Refine, Triangulation};
+use crate::cdt::{CdtError, Lenient, Refine};
 use crate::chart::Chart;
 pub(crate) use crate::curved::Written;
 use crate::curved::{
@@ -324,7 +324,13 @@ pub(crate) fn plan_run(
     let mut keep = vec![false; body.face_slots()];
     let grids = Grids::of_quality(body, spec, quality, proofs);
     let mut jobs = Vec::with_capacity(body.faces().len());
+    let mut prepare = cache
+        .as_deref_mut()
+        .map(|c| c.plan_grids(body, spec, &grids));
     for face in body.faces() {
+        if let Some(plan) = &mut prepare {
+            plan(face);
+        }
         let guided = guides
             .binary_search_by_key(&face.id(), FaceGuides::face)
             .ok()
@@ -347,6 +353,7 @@ pub(crate) fn plan_run(
             }),
         }
     }
+    drop(prepare);
     let kept = |keep: &[bool], f: FaceId| keep.get(f.index()).copied().unwrap_or(false);
     let wired = wire_levels_for(
         body,
@@ -591,7 +598,11 @@ fn plan_all(
                 mesh.chord_bound.truncate(c);
             };
             let mut made = parts.face(mesh, points, face.id(), budget, |mesh, points, budget| {
-                mesh_face(
+                points.interior = crate::curved::Interior::default();
+                if let Some((c, _)) = first.as_ref() {
+                    c.prepare_interior(face.id(), points);
+                }
+                let result = mesh_face(
                     mesh,
                     lines,
                     *face,
@@ -601,7 +612,11 @@ fn plan_all(
                     spec,
                     budget,
                     stop,
-                )
+                );
+                if let Some((c, _)) = first.as_mut() {
+                    c.charge_interior(points);
+                }
+                result
             });
             // The pin's last resort (`plan_or_fill`): a face whose boundary still crosses
             // itself once the edges are mended is filled leniently, and named with its first
@@ -1304,6 +1319,7 @@ fn mesh_face(
     stop: &Stop,
 ) -> Result<(), TessError> {
     points.flat_areas = None;
+    points.structured = None;
     match work {
         Work::Plane(plane, fill) => {
             let from = mesh.triangles.len();
@@ -1332,6 +1348,7 @@ fn mesh_face(
                     points.lenient,
                     (*fill, spec.chord().mm()),
                     &mut points.flat_areas,
+                    &mut points.interior,
                     budget,
                 )?;
             }
@@ -2420,36 +2437,43 @@ fn plane_face(
     lenient: Lenient,
     (fill, tol): (PlaneFill, f64),
     areas: &mut Option<FlatAreas>,
+    interior: &mut crate::curved::Interior,
     budget: &mut Budget,
 ) -> Result<(), TessError> {
     let id = face.id();
     let defect = |d: TessDefect| TessError::Defect(d);
     let chord = plane_boundary(mesh, line_of, face, plane, s)?;
 
-    let made = Triangulation::new(&s.uv, &s.segments, lenient, budget).and_then(|mut t| {
-        // The pin's flat fill, not on a lenient fill (its `lenient == Lenient::No`).
-        if fill == PlaneFill::Flat && lenient == Lenient::No {
-            let rule = Refine {
-                angle: FLAT_MIN_ANGLE.to_radians(),
-                least_area: flat_least_area(tol),
-                most: s.ring.len(),
-            };
-            let mut range = FlatAreas {
-                skipped: f64::NEG_INFINITY,
-                admitted: f64::INFINITY,
-            };
-            t.refine_kept_observing(&rule, budget, |area| {
-                if area < rule.least_area {
-                    range.skipped = range.skipped.max(area);
+    let made = interior
+        .initial(&s.uv, &s.segments, lenient, budget)
+        .and_then(|mut t| {
+            // The pin's flat fill, not on a lenient fill (its `lenient == Lenient::No`).
+            if fill == PlaneFill::Flat && lenient == Lenient::No {
+                let rule = Refine {
+                    angle: FLAT_MIN_ANGLE.to_radians(),
+                    least_area: flat_least_area(tol),
+                    most: s.ring.len(),
+                };
+                if interior.allowance == 0 {
+                    t.refine_kept(&rule, budget)?;
                 } else {
-                    range.admitted = range.admitted.min(area);
+                    let mut range = FlatAreas {
+                        skipped: f64::NEG_INFINITY,
+                        admitted: f64::INFINITY,
+                    };
+                    t.refine_kept_observing(&rule, budget, |area| {
+                        if area < rule.least_area {
+                            range.skipped = range.skipped.max(area);
+                        } else {
+                            range.admitted = range.admitted.min(area);
+                        }
+                    })?;
+                    *areas = Some(range);
                 }
-            })?;
-            *areas = Some(range);
-        }
-        let tris = t.triangles()?;
-        Ok((tris, t))
-    });
+            }
+            let tris = t.triangles()?;
+            Ok((tris, t))
+        });
     let (tris, t) = made.map_err(|f| match f {
         CdtError::Duplicate { .. } => defect(TessDefect::Duplicate {
             face: face_index(id),

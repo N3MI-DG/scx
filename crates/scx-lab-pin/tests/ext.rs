@@ -108,10 +108,21 @@ fn disc_rim_overflow_plain_disc_on_both() {
     assert!((b - 127_674.838_506).abs() <= 1e-5, "{b}");
 }
 
-/// B, `sphere_box_corner` with the vertical edges rounded: both build the same body.
+/// B, `sphere_box` with the square box's vertical edges rounded (the old `sphere_box_corner`
+/// at `edges` vertical): both build the same body.
 #[test]
-fn sphere_box_corner_vertical_edges_agree() {
-    let s = case("sphere_box_corner", &[("edges", text("vertical"))]);
+fn sphere_box_vertical_edges_agree() {
+    let s = case(
+        "sphere_box",
+        &[
+            ("w", Value::Num(10.0)),
+            ("d", Value::Num(10.0)),
+            ("rise", Value::Num(5.0)),
+            ("sink", Value::Num(2.0)),
+            ("fillet", Value::Num(3.0)),
+            ("edges", text("vertical")),
+        ],
+    );
     let (a, b) = volumes(&s);
     assert!((a - b).abs() <= 1e-9 * b, "{a} {b}");
 }
@@ -145,8 +156,9 @@ fn torus_groove_rim_rounds_agree() {
     assert!((a - b).abs() <= 1e-8 * b, "{a} {b}");
 }
 
-/// N, `torus_box_corner`, the corner of three rounds of 0.5 on a torus: the pin builds a valid
-/// body; scx's fails its check (PF5935).
+/// N, `torus_box_corner`, the corner of three rounds of 0.5 on a torus: both build valid
+/// bodies (scx's crease fixed, PF5935), which differ at the corner fill: scx's cuts the upright
+/// round at constant height, the pin's follows the rolling ball (PF5935's setback, open).
 #[test]
 fn torus_box_corner_on_both() {
     let s = case(
@@ -154,5 +166,10 @@ fn torus_box_corner_on_both() {
         &[("edges", text("corner")), ("r", Value::Num(0.5))],
     );
     assert_eq!(s.pin.outcome.name, "valid", "{}", s.json(false).line());
-    assert_eq!(s.standing, Standing::Validity);
+    assert_eq!(
+        s.standing,
+        Standing::BodiesDiffer,
+        "{}",
+        s.json(false).line()
+    );
 }

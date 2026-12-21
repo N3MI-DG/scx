@@ -448,6 +448,14 @@ fn cavity(
             Err(e) => return kept(OffsetError::Boolean(e)),
         };
     }
+    // The identity's cavity is empty: the grown pockets cover the body's inward offset, so
+    // the walls cross everywhere and no cavity stays (a cup whose floor and walls are both
+    // thinner than twice the wall, row PF6018). The shell has no cavity to cut: refused as
+    // an empty cavity is on every route (`NoSolid`), never the body returned whole, and returned,
+    // not declined (`kept`): the route after the split returns the body whole.
+    if !made.body.regions().any(scx_brep::Region::is_solid) {
+        return Err(OffsetError::NoSolid);
+    }
     Ok(Some(made))
 }
 

@@ -486,8 +486,8 @@ fn cone(z: f64, r: [f64; 2], h: f64) -> Brep {
 /// regions route an empty cavity, local evidence only (zzJN Q1; it came back whole with no
 /// warning before PF6010). Its section is a parallelogram, so the cavity a wall `t < 2`
 /// leaves is the parallelogram `sqrt 2 (4 - 2 t)` wide radially from `z = t` (closed: to
-/// `10 - t`), revolved about its centroid (Pappus). Walls crossing here still fail as a defect
-/// (the offset builds the ring inside out, row PF6018), outside this test. The same ring 3 tall
+/// `10 - t`), revolved about its centroid (Pappus). Walls crossing here are refused (row
+/// PF6018, `shell_walls_cross`; a defect before, the ring built inside out). The same ring 3 tall
 /// and closed, its ends crossing by 1 mm where its cones' walls meet, is refused too.
 #[test]
 fn a_cone_ring_whose_walls_meet_keeps_the_refusal() {

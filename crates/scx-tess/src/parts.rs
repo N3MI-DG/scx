@@ -80,8 +80,9 @@ impl At {
 /// its edges are cut (`splits`, `stations`), and the face's own notes the closure reads.
 #[derive(Clone, Debug)]
 struct Notes {
+    interior: Option<std::sync::Arc<crate::cdt::InsertionCache>>,
     flat_areas: Option<crate::face::FlatAreas>,
-    spacing: Option<crate::sampled::Spacing>,
+    structured: Option<Box<crate::curved::Structured>>,
     /// Charge to replay when crossing a display request boundary.
     work: u64,
     splits: Vec<Split>,
@@ -99,8 +100,9 @@ struct Notes {
 impl Notes {
     fn of(at: At, points: &Points, made: Result<(), TessError>) -> Option<Self> {
         Some(Self {
+            interior: points.interior.made.clone(),
             flat_areas: points.flat_areas,
-            spacing: points.spacing,
+            structured: points.structured.map(Box::new),
             work: 0,
             splits: tail(&points.splits, at.splits)?,
             stations: tail(&points.stations, at.stations)?,

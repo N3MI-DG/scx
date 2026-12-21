@@ -125,7 +125,7 @@ use std::collections::BTreeSet;
 use crate::knee::Knee;
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, CrossProof, CrossWhy, EdgeId, Entity, FaceId, Fin, ShellId, UseProof, VertexId,
+    Brep, CrossProof, CrossWhy, EdgeId, Entity, FaceId, Fin, ShellId, Since, UseProof, VertexId,
 };
 use scx_curve::{PropertyError, ShapeTest, Undecided as CurveUndecided};
 use scx_num::budget::{Budget, Stop};
@@ -1070,19 +1070,23 @@ pub fn faces_cross_new(
 /// resolutions. Decided from the records before any pair is asked.
 #[must_use]
 pub fn pairs_since(body: &Brep, base: &Brep) -> Vec<(FaceId, FaceId)> {
-    split_since(body, base).0
+    split_since(body, body.changed_since(base).as_ref(), false).0
 }
 
-/// [`pairs_since`], and the pairs of [`faces_cross`] it leaves out (two faces the edit left
-/// as they were), from one pass over the boxes. Nothing is left out when the two bodies have
-/// different resolutions.
-fn split_since(body: &Brep, base: &Brep) -> (Vec<FacePair>, Vec<FacePair>) {
-    let all = cross::pairs(body);
-    let Some(since) = body.changed_since(base) else {
-        return (all, Vec::new());
+/// A proved check only needs pairs touching a changed face. Where
+/// skipped pairs must be reported as owed, partition the full set.
+fn split_since(body: &Brep, since: Option<&Since>, owes: bool) -> (Vec<FacePair>, Vec<FacePair>) {
+    let Some(since) = since else {
+        return (cross::pairs(body), Vec::new());
     };
-    let moved: BTreeSet<FaceId> = crate::touched_faces(body, &since).into_iter().collect();
-    all.into_iter()
+    let moved = crate::touched_faces(body, since);
+    if !owes {
+        let faces = moved.into_iter().filter_map(|id| body.face(id));
+        return (cross::pairs_at(body, faces), Vec::new());
+    }
+    let moved: BTreeSet<_> = moved.into_iter().collect();
+    cross::pairs(body)
+        .into_iter()
         .partition(|(a, b)| moved.contains(a) || moved.contains(b))
 }
 
@@ -1557,9 +1561,27 @@ pub fn radius_failures(
     edges: &[EdgeId],
     cx: &mut Cx<'_>,
 ) -> Result<(Vec<(EdgeId, f64)>, Spent), CheckError> {
+    radius_failures_read(body, edges, cx).map(|(out, spent, _)| (out, spent))
+}
+
+/// The failures of [`radius_failures`], its work and whether a share was spent.
+type RadiusRead = (Vec<(EdgeId, f64)>, Spent, bool);
+
+/// [`radius_failures`], and whether an edge's reading spent its share of the budget (it lists
+/// nothing, as there): a caller that must finish the reading it selected reads that as the
+/// budget's end (row `PF6211`), not as an edge with no failure.
+///
+/// # Errors
+///
+/// As [`radius_failures`].
+pub fn radius_failures_read(
+    body: &Brep,
+    edges: &[EdgeId],
+    cx: &mut Cx<'_>,
+) -> Result<RadiusRead, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     if edges.is_empty() {
-        return Ok((Vec::new(), Spent::default()));
+        return Ok((Vec::new(), Spent::default(), false));
     }
     charged(cx, |cx, budget| {
         let mut knees = Vec::new();
@@ -1586,11 +1608,21 @@ pub fn radius_failures(
             })
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let spent_share = shaped.undecided.iter().any(|u| {
+            matches!(
+                u,
+                Undecided::CurveShape {
+                    open: ShapeOpen::Exhausted,
+                    ..
+                }
+            )
+        });
         Ok((
             out,
             Spent {
                 work: budget.used(),
             },
+            spent_share,
         ))
     })
 }
@@ -2053,11 +2085,11 @@ fn checked(
             let (pairs, unasked) = match edit {
                 _ if scope.face_pairs() => (Some(cross::pairs(body)), Vec::new()),
                 Some(Edit {
-                    base,
-                    pairs: Some(cross),
+                    pairs: Some(cross), ..
                 }) => {
-                    let (since, mut rest) = split_since(body, base);
-                    let (asked, taken) = sort_taken(body, cross, since);
+                    let changed = since.as_ref().map(|(_, records)| records);
+                    let (candidates, mut rest) = split_since(body, changed, owes);
+                    let (asked, taken) = sort_taken(body, cross, candidates);
                     // An `Inherited` pair stands on the operand's own check having passed it,
                     // which under Defer/Sample (`check_feature`) owed its pairs rather than
                     // proving them: owed here too, never taken (PF3765 review F1). `Met`

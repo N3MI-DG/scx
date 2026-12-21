@@ -5,8 +5,7 @@ box_sphere_cap
 disc_rim_overflow
 hole_rim_over_round
 six_edge_vertex
-sphere_box_corner
-sphere_box_fillet
+sphere_box
 torus_box_corner
 torus_groove_rim
 two_cylinders
@@ -17,3 +16,6 @@ groove_tip_in_sphere
 hole_tangent_wall
 two_rotated_boxes
 tapered_stadium
+concave_square_loft
+cylinder_out_of_nowhere
+slit_in_block

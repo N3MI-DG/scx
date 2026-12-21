@@ -289,11 +289,14 @@ pub fn shell(
     match made {
         // A wall already refused for its room keeps that name (it names the wall that fits):
         // the meeting walls are named only with the room test's cavity witness
-        // (`crate::meeting`), which such a wall lacks.
+        // (`crate::meeting`), which such a wall lacks. Faces the gate left undecided are no
+        // spent budget: a wall with no room is named for it (row PF6018, a box 4 x 4.0002
+        // open at its top, shelled 2.1, its turned walls passing through each other).
         Err(e)
             if t < 0.0
                 && !matches!(e, OffsetError::WallTooThin { .. })
-                && !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) =>
+                && (matches!(e, OffsetError::FacesUndecided { .. })
+                    || !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted)) =>
         {
             // Argument refusals and a defect keep their names, and so does a wall under a
             // fold's room whose continuation is undefined (a thinner wall may build).

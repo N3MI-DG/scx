@@ -492,7 +492,8 @@ fn chain_middle(draft: &scx_brep::Draft, lp: &[Stretch], fr: &Frame) -> Option<P
 /// Whether the region of plane face `f` (of `body`, the offset; frame `fr`) a clockwise chain
 /// winds round, whose middle is `p`, is the cavity's floor (fork 1b016ca's
 /// `floor_is_cavity`): the point a thousandth of the wall beyond `p`, on the side the body's
-/// outward normal at the face points to, lies inside the body offset, and on the cavity side
+/// outward normal at the face points to, lies inside the body offset, not within the wall of
+/// two closed faces of it on opposite sides (walls crossed, row PF6018), and on the cavity side
 /// of every other face of the offset whose wall it lies within (its foot on that face's
 /// surface inside the face, nearer than the wall). A face's cavity side is against the
 /// outward normal there. A point the classification cannot place (a refusal or the budget)
@@ -522,6 +523,33 @@ fn floor_is_cavity(
     };
     if !in_body {
         return Ok(false);
+    }
+    // Walls that have crossed leave no cavity: a point within the wall of two closed faces of
+    // the original that it lies on opposite sides of (its feet inside them, the ways from them
+    // more than a right angle apart) is in both walls, whatever the offset's faces say; there
+    // those faces are turned over too and bound nothing (row PF6018: a box 4 x 4.0002 open at
+    // its top, shelled 2.1, whose turned walls read as a floor and left a cavity 0.2 x 0.1998
+    // wide). One face near (an opening's side) is no crossing.
+    let mut ways: Vec<Vec3> = Vec::new();
+    for face in cavity.original.faces() {
+        if cavity.open.contains(&face.id()) {
+            continue;
+        }
+        let foot = face
+            .surface()
+            .invert(q, None, None, budget, stop)?
+            .into_foot();
+        if foot.distance >= wall
+            || face.contains_uv(foot.at) != Some(scx_brep::UvSide::Inside)
+            || foot.distance <= 0.0
+        {
+            continue;
+        }
+        let way = (q - foot.point) * (1.0 / foot.distance);
+        if ways.iter().any(|w| w.dot(way) < -0.5) {
+            return Ok(false);
+        }
+        ways.push(way);
     }
     for other in body.faces() {
         let g = other.id();

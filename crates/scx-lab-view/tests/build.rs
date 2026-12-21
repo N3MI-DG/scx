@@ -39,7 +39,7 @@ fn built(name: &str, point: Point, mode: Mode) -> (scx_lab::run::ModeReport, Sce
     let case = b
         .case
         .unwrap_or_else(|e| unreachable!("{name}: case refused: {e}"));
-    let report = check(&case, mode, Scope::Feature, &Stop::new());
+    let report = check(&case, mode, Scope::Feature, &Stop::new(), None).0;
     let scene = b
         .scene
         .unwrap_or_else(|e| unreachable!("{name}: no scene: {e}"));
@@ -69,10 +69,10 @@ fn agrees(report: &scx_lab::run::ModeReport, s: &Scene) {
 }
 
 #[test]
-fn sphere_box_fillet_is_drawn_as_built_and_picked_where_its_faces_are() {
+fn sphere_box_is_drawn_as_built_and_picked_where_its_faces_are() {
     // defaults: sphere radius 10 at the origin, box 6 x 4 with its top 3 above the sphere
     for mode in Mode::BOTH {
-        let (report, s) = built("sphere_box_fillet", Point::new(), mode);
+        let (report, s) = built("sphere_box", Point::new(), mode);
         assert!(report.not_made.is_none(), "{:?}", report.not_made);
         agrees(&report, &s);
         // Every point is within the farthest of the sphere (10) and the box's top corners
@@ -115,8 +115,8 @@ fn a_point_the_script_refuses_is_reported_and_nothing_is_drawn() {
     p.insert("no_such_parameter".into(), Value::Num(1.0));
     let b = show(&Request {
         seq: 2,
-        case: index("sphere_box_fillet"),
-        source: source("sphere_box_fillet").into(),
+        case: index("sphere_box"),
+        source: source("sphere_box").into(),
         point: p,
         mode: Mode::Sample,
     });
@@ -221,8 +221,8 @@ fn a_named_face_with_no_mesh_or_edge_with_no_segment_is_not_counted() {
 fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     use scx_lab::case::Node;
     use scx_lab_view::job::{TOOL_TINT, failed_inputs};
-    let case = load(source("sphere_box_fillet"), &Point::new())
-        .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let case =
+        load(source("sphere_box"), &Point::new()).unwrap_or_else(|e| unreachable!("{}", e.message));
     let node = |want: fn(&Node) -> bool| {
         case.nodes
             .iter()
@@ -284,7 +284,7 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
 fn the_workers_answer_is_the_feature_check_of_the_case_asked() {
     use scx_lab::run::run_mode_check;
     use scx_lab_view::job::serve;
-    use scx_lab_view::wire::{Ask, ask_text, failed_of, report_of};
+    use scx_lab_view::wire::{Ask, ask_text, checked_of, failed_of};
     let ask = Ask {
         seq: 5,
         scope: Scope::Feature,
@@ -294,7 +294,10 @@ fn the_workers_answer_is_the_feature_check_of_the_case_asked() {
         source: None,
     };
     let answer = serve(&ask_text(&ask));
-    let (seq, scope, report) = report_of(&answer).unwrap_or_else(|| unreachable!("{answer}"));
+    let checked = checked_of(&answer).unwrap_or_else(|| unreachable!("{answer:.200}"));
+    let (seq, scope, report) = (checked.seq, checked.scope, checked.report);
+    // the shown body goes with it, as a record, for the comparison (lab-one-build-1)
+    assert!(checked.body.is_some() && checked.timing.is_some());
     let case = load(source("two_cylinders"), &Point::new())
         .unwrap_or_else(|e| unreachable!("{}", e.message));
     let (direct, _) = run_mode_check(&case, Mode::Sample, Scope::Feature, &Stop::new());
@@ -374,8 +377,8 @@ fn the_live_check_runs_whatever_order_the_checks_were_queued_in() {
 #[test]
 fn the_build_workers_answer_is_the_scene_as_built() {
     use scx_lab_view::job::serve;
-    use scx_lab_view::wire::{Ask, build_text, shown_of, shown_text};
-    for name in ["sphere_box_fillet", "two_cylinders"] {
+    use scx_lab_view::wire::{Ask, build_text, shown_of, shown_text, unstaged};
+    for name in ["sphere_box", "two_cylinders"] {
         let ask = Ask {
             seq: 3,
             scope: Scope::Feature,
@@ -392,7 +395,10 @@ fn the_build_workers_answer_is_the_scene_as_built() {
             mode: Mode::Sample,
         });
         let answer = serve(&build_text(&ask));
-        let (seq, scene, failed) = shown_of(&answer).unwrap_or_else(|| unreachable!("{name}"));
+        // the build's and the mesh's seconds ahead of the body (lab-one-build-1)
+        let (times, answer) = unstaged(&answer);
+        assert!(times.is_some(), "{name}");
+        let (seq, scene, failed) = shown_of(answer).unwrap_or_else(|| unreachable!("{name}"));
         assert_eq!(seq, 3);
         assert_eq!(scene, direct.scene, "{name}");
         assert_eq!(failed, direct.failed, "{name}");
@@ -452,8 +458,8 @@ fn a_build_workers_failure_ends_only_the_build_it_names() {
 fn sphere_box(seq: u64, mode: Mode) -> Request {
     Request {
         seq,
-        case: index("sphere_box_fillet"),
-        source: source("sphere_box_fillet").into(),
+        case: index("sphere_box"),
+        source: source("sphere_box").into(),
         point: Point::new(),
         mode,
     }
@@ -506,7 +512,7 @@ fn a_cancelled_build_never_answers() {
     assert_eq!(got, [2]);
 }
 
-/// How long a cancelled build takes to free its thread (row PF5901), on `sphere_box_fillet`
+/// How long a cancelled build takes to free its thread (row PF5901), on `sphere_box`
 /// under Prove, the slow case: cancelled at fractions of its build time. A measurement, run
 /// by hand (`cargo test --release --test build -- --ignored cancel_latency --nocapture`).
 #[test]
@@ -555,7 +561,7 @@ fn cancel_latency() {
 #[test]
 fn curvature_at_the_mesh_vertices_is_the_closed_forms() {
     let mut seen = BTreeMap::<&str, usize>::new();
-    for name in ["sphere_box_fillet", "two_cylinders"] {
+    for name in ["sphere_box", "two_cylinders"] {
         let (_, s) = built(name, Point::new(), Mode::Prove);
         assert_eq!(s.bend.corners.len(), s.triangles.len(), "{name}");
         assert_eq!(s.bend.iso.len(), s.faces.len(), "{name}");
