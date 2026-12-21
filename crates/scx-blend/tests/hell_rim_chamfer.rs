@@ -141,6 +141,61 @@ fn f20_chamfers_the_rim_with_the_pins_counts_and_the_along_volume() {
     assert!((v - TRUTH_F20_VOLUME).abs() <= 2e-3, "{v}");
 }
 
+/// Row PF6113 (t2 1221zzOZ): each rail F20's ribs cut keeps one provenance across the cut.
+/// Each of the four rail pieces past a rib (0.19 or 0.14 long) is created with the same
+/// origins as the rail it continues, so a pick of the whole rail resolves to both pieces.
+#[test]
+fn f20s_rail_pieces_past_its_ribs_keep_the_rails_origins() {
+    let b = before_f20();
+    let ask = BlendAsk {
+        edges: F20_PICKS.iter().map(|p| edge_near(&b, *p)).collect(),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(5.0))),
+        section: Section::Chord,
+    };
+    let done = with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx))
+        .unwrap_or_else(|e| panic!("{e} {e:?}"))
+        .done;
+    let body = &done.body;
+    let ends = |e: EdgeId| {
+        let x = body.edge(e).unwrap();
+        [x.start().id(), x.end().id()]
+    };
+    let chord = |e: EdgeId| {
+        let [a, b] = ends(e).map(|v| body.vertex(v).unwrap().point());
+        (a - b).length()
+    };
+    // each piece past a rib, by a point inside it
+    let pieces = [
+        E148_PICK,
+        [-14.055, -13.093, 23.956],
+        [-17.840, -16.363, 28.966],
+        [-17.840, -16.363, 8.634],
+    ];
+    for at in pieces {
+        let p = edge_near(body, at);
+        assert!(chord(p) < 0.2, "{p:?}");
+        // at the rib's vertex three edges meet: the piece, the rib (7.0757) and the rail
+        let mut whole = None;
+        for v in ends(p) {
+            let others: Vec<EdgeId> = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&x| x != p && ends(x).contains(&v))
+                .collect();
+            if others.iter().any(|&x| (chord(x) - 7.0757).abs() < 1e-3) {
+                whole = others.into_iter().find(|&x| chord(x) > 15.0);
+            }
+        }
+        let w = whole.unwrap_or_else(|| panic!("{p:?}: no rail at its rib"));
+        let (ow, op) = (done.changes.edges.origins(w), done.changes.edges.origins(p));
+        assert!(
+            ow.is_some_and(|o| !o.contains(scx_brep::Origin::Free)),
+            "{w:?}: {ow:?}"
+        );
+        assert_eq!(ow, op, "{w:?} {p:?}");
+    }
+}
+
 /// F21's picks, SolidCraft's saved points.
 const F21_PICKS: [[f64; 3]; 3] = [
     [
@@ -221,7 +276,7 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
 /// Row PF6113 (t2 1221zzNF design A) splits F20's chamfer at its spine joints' sections, so
 /// F21's picks end at the ribs' vertices (E128, 0.144, is E134's rail past the rib): F21 is
 /// refused first as too large, naming 0.203 its own build at that size shows to build
-/// (`TooLarge` on edge 130).
+/// (`TooLarge` on edge 130); with the rails' pieces past the ribs it names no size.
 #[test]
 fn f21_under_sample_refuses_as_too_large_at_the_chamfers_ribs() {
     let b = f20(&before_f20());
@@ -231,6 +286,26 @@ fn f21_under_sample_refuses_as_too_large_at_the_chamfers_ribs() {
             assert_eq!(edge, EdgeId::from_raw(130));
             assert!((fits - 0.203_018).abs() < 1e-6, "{fits}");
         }
+        Err(e) => panic!("{e} {e:?}"),
+    }
+    // t2 1221zzOZ: the whole selection, F21's picks with the rails' pieces past the ribs
+    // (E128 and E148), is refused naming no size: none is shown to build
+    let mut edges: Vec<EdgeId> = F21_PICKS.iter().map(|p| edge_near(&b, *p)).collect();
+    edges.extend([[-14.055, -13.093, 23.956], E148_PICK].map(|p| edge_near(&b, p)));
+    assert_eq!(edges[3..], [EdgeId::from_raw(128), EdgeId::from_raw(148)]);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(6.1)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = Proofs::Sample;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match blend_with(&b, &[ask], &BlendOptions::default(), &mut cx) {
+        Ok(_) => panic!("F21 with its rails' pieces built"),
+        Err(scx_blend::InsertError::TooLarge { fits, .. }) => assert!(fits == 0.0, "{fits}"),
         Err(e) => panic!("{e} {e:?}"),
     }
 }

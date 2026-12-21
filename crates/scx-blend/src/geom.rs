@@ -121,9 +121,53 @@ use crate::plan::Seam;
 use crate::rib_march::{Miss, Touch};
 use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
 
-/// Row `PF6113`: how many of the blend's tolerances apart a held chamfer's joint rib must end
-/// from its face's corners to split the face there; nearer, the events coincide.
+/// Row `PF6113`: how many of the blend's tolerances apart a held chamfer's joint rib's foot
+/// must lie from its rail's corner to be apart from it; nearer, the two coincide.
 const COINCIDE: f64 = 10.0;
+
+/// Row `PF6113`: the stations across a held chamfer's joint section its two pieces' normals
+/// are compared at, ends included.
+const JOINT_TURN_STATIONS: u32 = 8;
+
+/// Where a held chamfer's joint section lies against the face's end sections
+/// ([`joint_at_corner`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JointAtCorner {
+    /// Neither foot is at a rail's corner: the section is clear of the ends, split there.
+    Apart,
+    /// Each foot is at its own rail's corner at the same end: the end's section is the
+    /// joint's, the boundary already.
+    AtEnd,
+    /// One foot is at a corner and its mate is not (or the two are at different ends or one
+    /// rail): neither.
+    OneFoot,
+}
+
+/// Row `PF6113` (t2 1221zzOZ): the joint section's `feet` (each on its own rail) against the
+/// two `rails`' corners, within `near`. A foot within `near` of a rail's corner lies on that
+/// rail (the rails are a chamfer's width apart, far past `near`), so each foot is matched to
+/// its own rail's corner: the section is the end's only where both are at their rails' corners
+/// at the same end.
+fn joint_at_corner(feet: [Point3; 2], rails: &[FaceRail; 2], near: f64) -> JointAtCorner {
+    // the (rail, end) whose corner a foot lies within `near` of, nearest first
+    let at = |q: Point3| {
+        let mut found = None::<(f64, usize, usize)>;
+        for (r, rail) in rails.iter().enumerate() {
+            for (j, v) in [rail.over.min(), rail.over.max()].into_iter().enumerate() {
+                let d = (rail.curve.point(v) - q).length();
+                if d <= near && found.is_none_or(|(least, ..)| d < least) {
+                    found = Some((d, r, j));
+                }
+            }
+        }
+        found.map(|(_, r, j)| (r, j))
+    };
+    match feet.map(at) {
+        [None, None] => JointAtCorner::Apart,
+        [Some((r0, j0)), Some((r1, j1))] if r0 != r1 && j0 == j1 => JointAtCorner::AtEnd,
+        _ => JointAtCorner::OneFoot,
+    }
+}
 
 /// The stations an analytic rail is checked at against the traced one.
 const CHECKS: usize = 9;
@@ -1246,6 +1290,16 @@ pub enum GeomError {
         /// The certified lower bound on the gap reached, where the search gave one.
         at_least: Option<f64>,
     },
+    /// A held chamfer's spine joint whose section meets the face's end section at one rail's
+    /// corner only (row PF6113, t2 1221zzOZ): one foot within `COINCIDE` tolerances of its own
+    /// rail's corner, the other apart from its rail's same corner. The section is neither the
+    /// end's boundary nor clear of it, and a rib sharing that corner's vertex is not built.
+    JointAtOneFoot {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The joint's spine parameter.
+        at: f64,
+    },
     /// A pcurve on the round or on an end face is refused.
     Pcurve {
         /// The traced edge.
@@ -1298,6 +1352,7 @@ impl GeomError {
             | Self::Station { .. }
             | Self::ValleyInCap { .. }
             | Self::RailOff { .. }
+            | Self::JointAtOneFoot { .. }
             | Self::Pcurve { .. } => ErrorKind::Unsupported,
             Self::RollOn { cause } => cause.kind(),
             Self::Valley { cause, .. } => cause.kind(),
@@ -1342,6 +1397,7 @@ impl GeomError {
             Self::Station { .. } => "geom_station",
             Self::ValleyInCap { .. } => "geom_valley_in_cap",
             Self::RailOff { .. } => "geom_rail_off",
+            Self::JointAtOneFoot { .. } => "geom_joint_at_one_foot",
             Self::Pcurve { .. } => "geom_pcurve",
             Self::RollOn { cause } => cause.name(),
             Self::Valley { cause, .. } => cause.name(),
@@ -1510,6 +1566,11 @@ impl fmt::Display for GeomError {
                     None => Ok(()),
                 }
             }
+            Self::JointAtOneFoot { at, .. } => write!(
+                f,
+                "the held chamfer's section at its spine joint {at} meets the face's end at one \
+                 rail's corner only: a rib from that corner's vertex is not built"
+            ),
             Self::Pcurve { cause, .. } => write!(f, "along the edge: {cause}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the blend geometry was stopped"),
@@ -9688,26 +9749,23 @@ impl Ctx<'_> {
                 ]),
                 scx_brep::EdgeShape::Collapsed => None,
             });
-            // the rails' ends: a joint whose rib ends within `COINCIDE` tolerances of one
-            // splits nothing (t2 1221zzNF: where the events coincide the face's end is its
-            // boundary already, and a piece between them would be a sliver)
-            let corners: Vec<Point3> = rails
-                .iter()
-                .flat_map(|r| [r.over.min(), r.over.max()].map(|t| r.curve.point(t)))
-                .collect();
-            let near = |q: Point3| {
-                corners
-                    .iter()
-                    .any(|&c| (q - c).length() <= COINCIDE * self.tol)
-            };
+            // t2 1221zzOZ: each foot is matched to its own rail's corners. A joint is the face's
+            // end section already, and splits nothing, only where both feet lie within
+            // `COINCIDE` tolerances of their rails' corners at the same end; where neither does
+            // it is split; where one does and its mate is apart the section is neither, refused
+            // (`JointAtOneFoot`), as a rib from that corner's vertex is not built.
             for t in self.blend.spine().joints() {
                 if t <= along.min() || t >= along.max() {
                     continue;
                 }
                 let rib = section(t, budget)?;
                 let feet = [rib.over.min(), rib.over.max()].map(|v| rib.curve.point(v));
-                if feet.iter().any(|&q| near(q)) {
-                    continue;
+                match joint_at_corner(feet, &rails, COINCIDE * self.tol) {
+                    JointAtCorner::Apart => {}
+                    JointAtCorner::AtEnd => continue,
+                    JointAtCorner::OneFoot => {
+                        return Err(GeomError::JointAtOneFoot { edge: e, at: t });
+                    }
                 }
                 cuts.push(t);
                 let vertex = ends
@@ -9718,11 +9776,52 @@ impl Ctx<'_> {
                 joints.push((vertex, rib));
             }
         }
-        let pieces = if joints.is_empty() {
+        let mut pieces = if joints.is_empty() {
             Vec::new()
         } else {
             self.joint_pieces(&surface, &cuts, budget)?
         };
+        // t2 1221zzOZ: a joint whose two pieces meet with the same normals across its section
+        // to within the tolerance (their turn over the section's length) is a representation
+        // joint only, the surface not turning there: it splits nothing
+        if !pieces.is_empty() {
+            let mut kept = Vec::with_capacity(joints.len());
+            for (k, ((vertex, rib), &t)) in joints.into_iter().zip(&cuts).enumerate() {
+                let (Some(near), Some(far)) = (pieces.get(k), pieces.get(k + 1)) else {
+                    return Err(GeomError::Orient { edge: e });
+                };
+                let u = leader.u(t);
+                let over = rib.over;
+                let mut turn = 0.0_f64;
+                for i in 0..=JOINT_TURN_STATIONS {
+                    budget.charge(1)?;
+                    let v =
+                        over.min() + over.length() * f64::from(i) / f64::from(JOINT_TURN_STATIONS);
+                    let at = Point2::new(u, v);
+                    let (Some(a), Some(b)) = (
+                        near.normal(at, [Approach::Below, Approach::Above]),
+                        far.normal(at, [Approach::Above, Approach::Above]),
+                    ) else {
+                        return Err(GeomError::Orient { edge: e });
+                    };
+                    turn = turn.max(a.as_vec().angle_between(b.as_vec()).unwrap_or(0.0));
+                }
+                let feet = [over.min(), over.max()].map(|v| rib.curve.point(v));
+                let [p, q] = feet;
+                if turn * (p - q).length() > self.tol {
+                    kept.push(((vertex, rib), t));
+                }
+            }
+            let (kept_joints, kept_cuts): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
+            if kept_cuts.len() != cuts.len() {
+                pieces = if kept_cuts.is_empty() {
+                    Vec::new()
+                } else {
+                    self.joint_pieces(&surface, &kept_cuts, budget)?
+                };
+            }
+            joints = kept_joints;
+        }
         // the cuts past the run's own span lie on the net run on there (row PF1008): it is
         // bounded there too, or the face is not, as a net not certified where a face keeps it
         let mut rails = rails;
@@ -11692,6 +11791,7 @@ impl scx_brep::Located for GeomError {
             | Self::Station { edge, .. }
             | Self::Valley { edge, .. }
             | Self::ValleyInCap { edge, .. }
+            | Self::JointAtOneFoot { edge, .. }
             | Self::Pcurve { edge, .. } => edge.loci(),
             Self::NoChain { .. }
             | Self::NoTrace { .. }
@@ -12447,5 +12547,55 @@ mod tests {
                 "a {a}, h {h}: one rounding step past the end"
             );
         }
+    }
+
+    /// Row PF6113 (t2 1221zzOZ): a held chamfer's joint section against its face's corners.
+    /// Two rails along x, 0.2 apart in y, over [0, 10]; each foot is matched to its own rail.
+    #[test]
+    fn a_joint_section_is_the_ends_only_where_both_feet_meet_their_rails_corners() {
+        use super::{FaceRail, JointAtCorner, joint_at_corner};
+        use scx_brep::FaceId;
+        use scx_curve::{Curve2, Line2};
+        use scx_num::vector2d::{Point2, Vec2};
+        let rail = |y: f64| FaceRail {
+            face: FaceId::from_raw(0),
+            curve: Curve::Line(Line::new(Point3::new(0.0, y, 0.0), Vec3::X).unwrap()),
+            over: Extent1d::new(0.0, 10.0).unwrap(),
+            on_blend: Curve2::Line(Line2::new(Point2::new(0.0, y), Vec2::new(1.0, 0.0)).unwrap()),
+            on_support: Curve2::Line(
+                Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
+            ),
+            closed_form: true,
+            bound: None,
+            pole: false,
+        };
+        let rails = [rail(0.0), rail(0.2)];
+        let near = 10.0 * TOL;
+        let at = |x0: f64, x1: f64| {
+            joint_at_corner(
+                [Point3::new(x0, 0.0, 0.0), Point3::new(x1, 0.2, 0.0)],
+                &rails,
+                near,
+            )
+        };
+        // true coincidence, at either end, and each foot just inside the cutoff
+        assert_eq!(at(0.0, 0.0), JointAtCorner::AtEnd);
+        assert_eq!(at(10.0, 10.0), JointAtCorner::AtEnd);
+        assert_eq!(at(0.99 * near, 0.99 * near), JointAtCorner::AtEnd);
+        // both feet just past the cutoff, and well inside the span: split there
+        assert_eq!(at(1.01 * near, 1.01 * near), JointAtCorner::Apart);
+        assert_eq!(at(5.0, 5.0), JointAtCorner::Apart);
+        // one foot at its corner, its mate apart (either rail, either side of the cutoff)
+        assert_eq!(at(0.0, 0.015), JointAtCorner::OneFoot);
+        assert_eq!(at(0.015, 0.0), JointAtCorner::OneFoot);
+        assert_eq!(at(0.99 * near, 1.01 * near), JointAtCorner::OneFoot);
+        assert_eq!(at(10.0, 9.0), JointAtCorner::OneFoot);
+        // each foot at a corner of a different end: neither section
+        assert_eq!(at(0.0, 10.0), JointAtCorner::OneFoot);
+        // both feet at one rail's corner (the mate off its own rail): neither
+        assert_eq!(
+            joint_at_corner([Point3::ORIGIN, Point3::new(0.0, 1e-5, 0.0)], &rails, near),
+            JointAtCorner::OneFoot
+        );
     }
 }
