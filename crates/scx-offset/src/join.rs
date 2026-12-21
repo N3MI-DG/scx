@@ -1576,7 +1576,7 @@ pub(crate) fn gate_new(
     copied: impl FnOnce() -> BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    loops_hold(body)?;
+    loops_hold(body, |_| Ok(()))?;
     let copied = copied();
     pairs_asked(body, Asked::New(kept, &copied), cx)
 }
@@ -1607,15 +1607,45 @@ enum Asked<'a> {
 
 /// [`gate`], asking the pairs `asked` names.
 fn gated_pairs(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    loops_hold(body)?;
+    loops_hold(body, |_| Ok(()))?;
     pairs_asked(body, asked, cx)
 }
 
+/// Check the result against the construction's remaining allowance.
+/// Charge before reconstructing each planar region, including its holes.
+pub(crate) fn gate_in(
+    body: &Brep,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<(), OffsetError> {
+    let mut charge = |units| {
+        if cx.stop.is_set() {
+            return Err(OffsetError::Stopped);
+        }
+        cx.scratch.note_charged(units);
+        budget.charge(units).map_err(|_| OffsetError::Exhausted)
+    };
+    loops_hold(body, |face| {
+        charge(1)?;
+        if matches!(face.surface(), Surface::Plane(_)) {
+            for ring in face.loops() {
+                charge(u64::try_from(ring.uses().len()).map_err(|_| OffsetError::Exhausted)?)?;
+            }
+        }
+        Ok(())
+    })?;
+    cx.metered(budget, |cx| pairs_asked(body, Asked::All, cx))
+}
+
 /// [`gate`]'s first half: every plane face's loops hold.
-fn loops_hold(body: &Brep) -> Result<(), OffsetError> {
+fn loops_hold(
+    body: &Brep,
+    mut visit: impl FnMut(Face<'_>) -> Result<(), OffsetError>,
+) -> Result<(), OffsetError> {
     let changes =
         |faces: Vec<FaceId>| OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces });
     for face in body.faces() {
+        visit(face)?;
         match plane_loops_hold(body, face.id()) {
             Loops::Hold => {}
             Loops::Touch(contact) => {

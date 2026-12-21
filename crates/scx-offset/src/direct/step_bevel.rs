@@ -54,10 +54,12 @@ fn corner<'a>(
     rail: Edge<'_>,
     axis: Vec3,
     before: bool,
+    visit: &mut impl FnMut() -> Option<()>,
 ) -> Option<(Point3, Face<'a>, Vec3)> {
     let (_, u) = outward_plane(wall)?;
     let zone = b.resolution().zone().mm();
     for run in wall.uses() {
+        visit()?;
         let e = run.edge();
         if e.id() == rail.id() || !line(e) {
             continue;
@@ -82,14 +84,17 @@ fn corner<'a>(
                 {
                     continue;
                 }
-                if a.id() == p.id()
-                    || p.edges().any(|g| {
-                        g.ends().contains(&a.id())
-                            && line(g)
-                            && g.fins().any(|f| f.face == wall.id())
-                    })
-                {
+                if a.id() == p.id() {
                     return Some((a.point(), other, v));
+                }
+                for g in p.edges() {
+                    visit()?;
+                    if g.ends().contains(&a.id())
+                        && line(g)
+                        && g.fins().any(|f| f.face == wall.id())
+                    {
+                        return Some((a.point(), other, v));
+                    }
                 }
             }
         }
@@ -97,7 +102,13 @@ fn corner<'a>(
     None
 }
 
-fn plan(b: &Brep, f: Face<'_>, n: Vec3, d: f64) -> Option<Strip> {
+fn plan(
+    b: &Brep,
+    f: Face<'_>,
+    n: Vec3,
+    d: f64,
+    visit: &mut impl FnMut() -> Option<()>,
+) -> Option<Strip> {
     let zone = b.resolution().zone().mm();
     if f.loops().len() != 1 {
         return None;
@@ -139,7 +150,7 @@ fn plan(b: &Brep, f: Face<'_>, n: Vec3, d: f64) -> Option<Strip> {
     let p = flat.start().point();
     let q = round.start().point();
     let before = (q - p).dot(u) > 0.;
-    let (o, next, v) = corner(b, wall, flat, axis, before)?;
+    let (o, next, v) = corner(b, wall, flat, axis, before, visit)?;
     let (x, y) = if before { (u, v) } else { (v, u) };
     let frame = Frame::new(o, x.cross(y), x)?;
     let (nx, ny) = (n.dot(x), n.dot(y));
@@ -155,9 +166,11 @@ fn plan(b: &Brep, f: Face<'_>, n: Vec3, d: f64) -> Option<Strip> {
     // A previous edit may have left two exact circle trims meeting
     // at a degree-two vertex. A local retrim cannot pass this split.
     let crosses = low <= zone && high >= -zone;
-    if !crosses
-        && ![round.start(), round.end()].into_iter().any(|a| {
-            a.edges().any(|e| {
+    if !crosses {
+        let mut split = false;
+        'ends: for a in [round.start(), round.end()] {
+            for e in a.edges() {
+                visit()?;
                 if !matches!(
                     e.shape(),
                     EdgeShape::Curve {
@@ -166,7 +179,7 @@ fn plan(b: &Brep, f: Face<'_>, n: Vec3, d: f64) -> Option<Strip> {
                     }
                 ) || !e.fins().any(|f| f.face == post.id())
                 {
-                    return false;
+                    continue;
                 }
                 let v = if e.start().id() == a.id() {
                     e.end()
@@ -174,22 +187,27 @@ fn plan(b: &Brep, f: Face<'_>, n: Vec3, d: f64) -> Option<Strip> {
                     e.start()
                 };
                 let t = (v.point() - o).dot(n);
-                t >= low - zone
+                if t >= low - zone
                     && t <= high + zone
-                    && v.edges().count() == 2
-                    && v.edges().all(|e| {
+                    && v.edges().take(3).count() == 2
+                    && v.edges().all(|edge| {
                         matches!(
-                            e.shape(),
+                            edge.shape(),
                             EdgeShape::Curve {
                                 curve: Curve::Circle(_),
                                 ..
                             }
                         )
                     })
-            })
-        })
-    {
-        return None;
+                {
+                    split = true;
+                    break 'ends;
+                }
+            }
+        }
+        if !split {
+            return None;
+        }
     }
     let origin = frame.to_local(c.frame().origin());
     let centre = Point2::new(origin.x, origin.y);
@@ -377,10 +395,19 @@ pub(super) fn travel(
     if !d.is_finite() || d.abs() <= b.resolution().zone().mm() {
         return Ok(None);
     }
-    let Some(strip) = plan(b, f, n, d) else {
-        return Ok(None);
-    };
     let mut budget = cx.budget();
+    // A declined search is still charged to the following route.
+    // Keep an interrupted search distinct from a geometric miss.
+    let mut interrupted = None;
+    let Some(strip) = plan(b, f, n, d, &mut || match tick(cx, &mut budget) {
+        Ok(()) => Some(()),
+        Err(e) => {
+            interrupted = Some(e);
+            None
+        }
+    }) else {
+        return interrupted.map_or(Ok(None), Err);
+    };
     if !clear(b, &strip, cx, &mut budget)? {
         return Ok(None);
     }
@@ -456,7 +483,7 @@ pub(super) fn travel(
         }
     }
     made = super::support_chart(made, id, request, cx)?;
-    cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+    crate::join::gate_in(&made.body, cx, &mut budget)?;
     // stage has already included any boolean work reported but
     // not charged to scratch. Include the final gate exactly once.
     made.report.work = budget.used();
@@ -468,6 +495,34 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use scx_brep::{Document, op::PlainCx};
+
+    #[test]
+    fn checking_the_planar_loops_spends_the_remaining_budget() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let body = scx_make::block(&Frame::WORLD, [Length::from_mm(1.); 3], &mut pc.cx(&doc))
+            .unwrap()
+            .body;
+        // A face and its four boundary uses cost five. The second
+        // face must stop before its planar region is reconstructed.
+        let mut budget = scx_num::budget::Budget::new(5);
+        let mut check = PlainCx::new();
+        assert!(matches!(
+            crate::join::gate_in(&body, &mut check.cx(&doc), &mut budget),
+            Err(OffsetError::Exhausted)
+        ));
+        assert_eq!(budget.used(), 6);
+        assert_eq!(budget.used(), check.charged());
+        let mut stopped = PlainCx::new();
+        let mut cx = stopped.cx(&doc);
+        cx.stop.set();
+        let mut budget = scx_num::budget::Budget::unlimited();
+        assert!(matches!(
+            crate::join::gate_in(&body, &mut cx, &mut budget),
+            Err(OffsetError::Stopped)
+        ));
+        assert_eq!(budget.used(), 0);
+    }
 
     #[test]
     fn a_distant_origin_can_amplify_a_small_turn() {
