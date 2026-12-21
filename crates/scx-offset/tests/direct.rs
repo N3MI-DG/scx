@@ -1003,7 +1003,9 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
             (1. / 2f64.sqrt(), 10800.399156445415),
             (0.9, 10806.025451145437),
         ] {
+            let spent = cx.scratch.charged();
             let out = direct::move_faces(&solid, &[id], Motion::Offset(mm(by)), cx).unwrap();
+            assert_eq!(out.report.work, cx.scratch.charged() - spent);
             assert!((valid(&out.body, cx) - want).abs() < 1e-6);
             no_tool(&out.changes);
             let kept = out.changes.faces.kept(id);

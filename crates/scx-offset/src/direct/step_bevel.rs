@@ -400,7 +400,6 @@ pub(super) fn travel(
     } else {
         scx_boolean::BooleanOp::Subtract
     };
-    let clearance = budget.used();
     let mut made: Done<Moved> = super::stage(
         cx,
         &mut budget,
@@ -426,7 +425,6 @@ pub(super) fn travel(
     if made.changes.faces.kept(id).len() != 1 || made.body.face(id).is_some() {
         return Err(invalid());
     }
-    let before_join = budget.used();
     if d < 0. {
         let mut draft = made.body.edit();
         let mut joined = false;
@@ -457,12 +455,11 @@ pub(super) fn travel(
             made = made.then(Done::new(body, changes, scx_brep::op::Report::empty(0)));
         }
     }
-    made.report.work = made
-        .report
-        .work
-        .saturating_add(clearance + (budget.used() - before_join));
     made = super::support_chart(made, id, request, cx)?;
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+    // stage has already included any boolean work reported but
+    // not charged to scratch. Include the final gate exactly once.
+    made.report.work = budget.used();
     Ok(Some(made))
 }
 
