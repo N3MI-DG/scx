@@ -345,6 +345,40 @@ fn the_seam_through_the_corner_is_the_same_shape_split() {
     assert!(shape.same(), "{}", shape.json().line());
 }
 
+/// A real difference at the seam's corner stays `bodies_differ` (PF6327). Point
+/// `edges_all_seam_corner` (PF6218): a 6 mm square box turned 45 degrees so the sphere's seam
+/// runs through an upright edge, every edge rounded 1 in one blend. scx builds the truth,
+/// 4302.054064896564 (an independent integral, docs/12
+/// `pin-sphere-box-mixed-corner-not-rolled`); the pin fills each of the 4 corners where an
+/// upright round meets the junction round with a patch about 0.029 mm^3 too full (4302.1696 at
+/// pin 784a872481), so the patches do not pair up and the shapes are not the same.
+///
+/// Until pin 784a872481 this test used the gate point `small_square_corner` (angle 315, round
+/// 0.5, 4 mm box), where the pin's corner on the seam was 6.7e-4 mm^3 off; the pin's #35498
+/// ("a box corner on a sphere's seam is rounded like the corners off it") now builds scx's
+/// shape there (volumes agree to 5e-11), a same shape split otherwise (`the_seam_through_the_corner_is_the_same_shape_split`).
+#[test]
+fn a_real_difference_at_the_corner_still_differs() {
+    let s = case(
+        "sphere_box",
+        &[
+            ("angle", Value::Num(45.0)),
+            ("d", Value::Num(6.0)),
+            ("w", Value::Num(6.0)),
+            ("edges", text("all")),
+            ("fillet", Value::Num(1.0)),
+        ],
+    );
+    assert_eq!(
+        s.standing,
+        Standing::BodiesDiffer,
+        "{}",
+        s.json(false).line()
+    );
+    let shape = s.shape.as_ref().unwrap().as_ref().unwrap();
+    assert!(!shape.same(), "{}", shape.json().line());
+}
+
 /// PF5895: the NURBS switch on both kernels. The sphere and the box, united with both inputs
 /// converted first (scx: `nurbs_twin`; the pin: `turn_to_nurbs`): each side reports the
 /// conversion of both inputs, every face exact, and the union's volume is the one built from
