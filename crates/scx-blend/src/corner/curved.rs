@@ -351,16 +351,24 @@ impl Round {
         }
     }
 
-    /// How far along the edge from the vertex the plane square to it holds `target`: the
-    /// pin's `along_edge`, Newton on the edge's parameter from the vertex, clamped to its
-    /// interval, at most [`STEPS`] steps, to `1e-3` of `tol`, then the arc length to there
-    /// (its bracket's middle, as wide as that). `None` where a step has no slope.
-    fn along(&self, target: Point3, tol: f64) -> Option<f64> {
+    /// The side of `t` the stretch walked from the vertex lies on: at an end or a knot the
+    /// curve is read on the edge's own side, not past it.
+    fn walked(&self, t: f64) -> Approach {
+        match (self.forward, t == self.start()) {
+            (true, true) | (false, false) => Approach::Above,
+            (true, false) | (false, true) => Approach::Below,
+        }
+    }
+
+    /// The parameter where the plane square to the edge holds `target`, by Newton from the
+    /// vertex, clamped to the edge's interval, at most [`STEPS`] steps, to `1e-3` of `tol`
+    /// (the pin's `along_edge`), and whether it settled there: the last step, before the
+    /// clamp, within that. `None` where a step has no slope.
+    fn foot(&self, target: Point3, tol: f64) -> Option<(f64, bool)> {
         let (lo, hi) = (self.interval.min(), self.interval.max());
-        let t0 = self.start();
-        let mut t = t0;
+        let mut t = self.start();
         for _ in 0..STEPS {
-            let j = self.curve.jet::<2>(t, Approach::Above);
+            let j = self.curve.jet::<2>(t, self.walked(t));
             let [d1, d2] = j.d;
             let w = target - j.point;
             let f = w.dot(d1);
@@ -371,15 +379,49 @@ impl Round {
             let step = f / df;
             t = (t - step).clamp(lo, hi);
             if !(step.abs() * d1.length() > 1e-3 * tol) {
-                break;
+                return Some((t, step.is_finite()));
             }
         }
+        Some((t, false))
+    }
+
+    /// The arc length from the vertex to `t` (its bracket's middle, `1e-3` of `tol` wide).
+    fn walk(&self, t: f64, tol: f64) -> Option<f64> {
+        let t0 = self.start();
         if t == t0 {
             return Some(0.0);
         }
         let range = Extent1d::new(t.min(t0), t.max(t0))?;
         let b = self.curve.length_bracket(range, 1e-3 * tol).ok()?;
         Some(0.5 * (b.lower + b.upper))
+    }
+
+    /// How far along the edge from the vertex the plane square to it holds `target`: the
+    /// pin's `along_edge` ([`Self::foot`]). A target past the edge's far end reads the whole
+    /// edge, as the pin's does: the closed forms' leasts and claims, which then leave the
+    /// round no room. [`Self::station`] refuses it.
+    fn along(&self, target: Point3, tol: f64) -> Option<f64> {
+        let (t, _) = self.foot(target, tol)?;
+        self.walk(t, tol)
+    }
+
+    /// [`Self::along`] for a target that has a station on the edge: Newton settled, inside
+    /// the edge's interval or at an end of it, and `target` lies in the plane square to the
+    /// edge there, to `1e-3` of `tol` and the rounding of the points read. `None` elsewhere:
+    /// past an end, where the clamp holds the parameter and the target stays off the plane.
+    fn station(&self, target: Point3, tol: f64) -> Option<f64> {
+        let (t, settled) = self.foot(target, tol)?;
+        if !settled {
+            return None;
+        }
+        let j = self.curve.jet::<1>(t, self.walked(t));
+        let [d1] = j.d;
+        let off = (target - j.point).dot(d1.normalized()?.as_vec()).abs();
+        let slack = general::ROUNDING * (target.to_vec().length() + j.point.to_vec().length());
+        if !(off <= 1e-3 * tol + slack && slack <= tol) {
+            return None;
+        }
+        self.walk(t, tol)
     }
 }
 

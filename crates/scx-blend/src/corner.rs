@@ -5533,6 +5533,18 @@ pub enum CrossingMiss {
     /// The ball's path at a round's end is not along its edge: its contact circle is not in
     /// the plane square to the edge there (an oblique end), which the section does not take.
     Oblique,
+    /// The contact normals at a round's end are the same or opposed, so the ball's path has
+    /// no direction there.
+    NoPath,
+    /// A ball's contact lies on its face's surface but off the face: past an edge, or in a
+    /// hole.
+    OffFace,
+    /// The point where a rail meets an edge left sharp lies on the edge's curve or its faces'
+    /// surfaces but not on the edge: past an end of it.
+    OffEdge,
+    /// The arithmetic cannot decide a check: what a point or a normal read there may be out
+    /// by is not under the body's resolution, or the round is no larger than it.
+    Unresolved,
 }
 
 impl CrossingMiss {
@@ -5546,6 +5558,10 @@ impl CrossingMiss {
             Self::NearerFoot => "a face comes nearer a ball than its radius",
             Self::NoStation => "a ball has no station on its edge",
             Self::Oblique => "the ball's path is not along the edge",
+            Self::NoPath => "the ball's path has no direction",
+            Self::OffFace => "a contact lies off its face",
+            Self::OffEdge => "a rail passes the end of the sharp edge",
+            Self::Unresolved => "the arithmetic cannot decide it",
         }
     }
 }
@@ -5711,9 +5727,35 @@ fn beside(body: &Brep, face: FaceId, e: EdgeId, v: VertexId) -> Result<EdgeId, S
 /// where the closed form does not hold; [`SetbackError::NoSize`] for a round the plan does
 /// not hold; [`SetbackError::TooShort`] for an asked setback under the least, and
 /// [`SetbackError::TooLong`] for one past the edge's room ([`room`]). On faces neither
-/// closed form takes, solved on the faces (row `PF6266`, as [`least_setback`]):
-/// [`SetbackError::NotRing`], [`SetbackError::NoCrossing`] and [`SetbackError::NoSection`].
+/// closed form takes, solved on the faces (row `PF6266`, as [`least_setback`]) on `budget` and
+/// polling `stop`: [`SetbackError::NotRing`], [`SetbackError::NoCrossing`],
+/// [`SetbackError::NoSection`], [`SetbackError::Exhausted`] and [`SetbackError::Stopped`].
 pub fn setbacks(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<EdgeSetback>, SetbackError> {
+    // on faces neither closed form takes (a NURBS face, a torus, a quadric beside a sharp
+    // edge): solved on the faces themselves (row PF6266), chosen from the faces' surfaces as
+    // `least_setback` chooses
+    if curved::general::takes(body, plan, corner) {
+        return curved::general::setbacks(body, plan, asks, corner, opts, budget, stop);
+    }
+    closed_setbacks(body, plan, asks, corner, opts)
+}
+
+/// [`setbacks`] in closed form, between planes or beside quadrics: what a hole reads, whose
+/// springs are built on no other face. On the faces [`setbacks`] solves on it refuses
+/// ([`SetbackError::NotPlanar`]) and solves nothing.
+///
+/// # Errors
+///
+/// As [`setbacks`], less the solve's.
+pub(crate) fn closed_setbacks(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
@@ -5723,22 +5765,6 @@ pub fn setbacks(
     // beside a curved face (#2343): its own setbacks, where the corner is in its terms
     if let Some(c) = curved::curved_setbacks(body, plan, asks, corner, opts)? {
         return Ok(c.ends.into_iter().map(|e| e.set).collect());
-    }
-    // on faces neither closed form takes (a NURBS face, a torus, a quadric beside a sharp
-    // edge): solved on the faces themselves (row PF6266), chosen from the faces' surfaces as
-    // `least_setback` chooses. perf: no budget reaches here (this signature has none); the
-    // solves are bounded (at most STEPS Newton steps a crossing and a section, and the
-    // certified inverts that seed and check them), and a stop is not polled
-    if curved::general::takes(body, plan, corner) {
-        return curved::general::setbacks(
-            body,
-            plan,
-            asks,
-            corner,
-            opts,
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        );
     }
     let v = corner.vertex();
     let blended = corner.blended();
