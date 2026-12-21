@@ -381,6 +381,67 @@ fn joint(
         .collect())
 }
 
+/// The record edges of `m` one selection `sel` of the blend node `i` picks, in record order (as
+/// on scx: `scx_lab::run`'s selection, the pin's body read by the same rules).
+fn selected(
+    case: &Case,
+    i: usize,
+    m: &Body,
+    record: &Record,
+    order: &Order,
+    sel: &Edges,
+) -> Result<Vec<usize>, NotMade> {
+    match *sel {
+        Edges::Between(a, b) => joint(m, record, order, &case.picked(a), &case.picked(b)),
+        Edges::InPlane { of, point, normal } => in_plane(
+            m,
+            record,
+            order,
+            &case.picked(Pick::Shape(of)),
+            point,
+            normal,
+        ),
+        Edges::Meeting {
+            of,
+            planes: [(pa, na), (pb, nb)],
+        } => {
+            let of = case.picked(Pick::Shape(of));
+            in_plane(m, record, order, &of, pb, nb).and_then(|b| {
+                in_plane(m, record, order, &of, pa, na)
+                    .map(|a| a.into_iter().filter(|e| b.contains(e)).collect())
+            })
+        }
+        Edges::Bent { of, bend } => {
+            return bent(m, record, order, &case.picked(Pick::Shape(of)), bend)
+                .map_err(|e| pin_error(i, &e))?
+                .map_err(|name| lab_refusal(i, name));
+        }
+        Edges::LoftSeams { of } => loft_seams(case, m, record, order, of),
+        Edges::Side {
+            ref of,
+            point,
+            normal,
+        } => {
+            let picked = selected(case, i, m, record, order, of)?;
+            // read on the pin's body opened into scx, by the one rule both sides share
+            let Ok(opened) = open(record.clone()) else {
+                return Err(lab_refusal(i, "lab_side_unread"));
+            };
+            let mut out = Vec::new();
+            for e in picked {
+                let Some(&id) = opened.index.edges.get(e) else {
+                    return Err(lab_refusal(i, "lab_side_unread"));
+                };
+                if scx_lab::case::on_side(&opened.body, id, point, normal) == Some(true) {
+                    out.push(e);
+                }
+            }
+            return Ok(out);
+        }
+    }
+    .map_err(|e| pin_error(i, &e))
+}
+
 /// The record edges of `body` bounding a face descended from `of` whose bend is `bend`, read by
 /// the lab's one reading ([`scx_lab::case::bend_of`]) on the record opened into scx ([`open`]),
 /// so the pin's body picks as scx's does. `Ok(Err(name))` names the lab refusal: the record
@@ -698,7 +759,7 @@ fn build(
         }) => {
             if from
                 .iter()
-                .any(|e| matches!(*e, Edges::Between(a, b) if case.overlaps(a, b)))
+                .any(|e| matches!(*e.base(), Edges::Between(a, b) if case.overlaps(a, b)))
             {
                 return Err(lab_refusal(i, "lab_between_overlaps"));
             }
@@ -707,38 +768,7 @@ fn build(
             // every selection's edges, in record order, once each; a selection with none refused
             let mut all = BTreeSet::new();
             for sel in from {
-                let edges = match *sel {
-                    Edges::Between(a, b) => {
-                        joint(&m, &record, &order, &case.picked(a), &case.picked(b))
-                    }
-                    Edges::InPlane { of, point, normal } => in_plane(
-                        &m,
-                        &record,
-                        &order,
-                        &case.picked(Pick::Shape(of)),
-                        point,
-                        normal,
-                    ),
-                    Edges::Meeting {
-                        of,
-                        planes: [(pa, na), (pb, nb)],
-                    } => {
-                        let of = case.picked(Pick::Shape(of));
-                        in_plane(&m, &record, &order, &of, pb, nb).and_then(|b| {
-                            in_plane(&m, &record, &order, &of, pa, na)
-                                .map(|a| a.into_iter().filter(|e| b.contains(e)).collect())
-                        })
-                    }
-                    Edges::Bent { of, bend } => {
-                        Ok(
-                            bent(&m, &record, &order, &case.picked(Pick::Shape(of)), bend)
-                                .map_err(|e| pin_error(i, &e))?
-                                .map_err(|name| lab_refusal(i, name))?,
-                        )
-                    }
-                    Edges::LoftSeams { of } => loft_seams(case, &m, &record, &order, of),
-                }
-                .map_err(|e| pin_error(i, &e))?;
+                let edges = selected(case, i, &m, &record, &order, sel)?;
                 if edges.is_empty() {
                     return Err(lab_refusal(i, "lab_no_edges"));
                 }
