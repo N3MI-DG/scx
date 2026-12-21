@@ -3414,17 +3414,17 @@ fn ready(
                 return matches!(kind, Some(CornerKind::End(_)));
             }
             Some(EndAt::Cuts(v, chain)) => {
-                // the rails end at one station and the end faces' shared edges all lie past
-                // it along the spine (row PF2359): their crossing with the round is on its
-                // continuation, which the pin's trace runs on to past the end, so the net is
-                // built over it. Rails that end apart (a skew end face) already hold the
-                // chain's crossing between their ends, on the net over the run
-                let (ta, tb) = if end == 0 { (r00, r10) } else { (r01, r11) };
+                // the end faces' shared edges all lie past the rails' ends along the spine,
+                // past the station of the rail end farther along (row PF2359; rails ending
+                // apart, row PF6231): their crossing with the round is on its continuation,
+                // which the pin's trace runs on to past the end (`extend_before` /
+                // `extend_after`; the end rib then cut by the global merge), so the net is
+                // built over it. The boss round ending on two floor rounds (rails 0.012 apart
+                // along the spine, the floor rounds' crease 0.4 past both) crosses there; the
+                // net over the run alone holds only the crease's continuation the other way
                 let spine = blend.spine();
-                let one_station = spine.point(ta).distance(spine.point(tb)) <= tol;
                 let t = if end == 0 { along.min() } else { along.max() };
                 if matches!(kind, Some(CornerKind::End(_)))
-                    && one_station
                     && chain_past(body, spine, t, end, chain, tol)
                 {
                     return true;
@@ -11295,16 +11295,18 @@ fn to_feet(b: Extent2d, feet: [Point2; 2], s: &Surface) -> Extent2d {
         .fold(b, Extent2d::union)
 }
 
-/// Whether every vertex of the marched pcurve `on` lies in the face's uv box `b`, a
-/// periodic parameter taken to the box's period (row `BL7s`), or off it by no more than
-/// `reach` in space: the vertex's point on `s` within `reach` of the point of the box's
+/// Whether the marched pcurve `on` lies in the face's uv box `b`, read at its knots and at
+/// the eighths of each span between (its points, not its poles: a cubic's poles stand off
+/// it, and at a rib end on the box's edge they stand past it, PF6100), a periodic parameter
+/// taken to the box's period (row `BL7s`), or off it by no more than `reach` in space: the
+/// point on `s` within `reach` of the point of the box's
 /// nearest uv to it (row PF2559). The caller's `reach` is the plan's tolerance plus the
 /// run's recorded bound, both carried from the trace, no factor: a rail end on the face's
 /// edge lies off it by that much at most, so its foot may sit just past the box, and the
 /// rib starts there (the cone wall's single ruling round r 1.1, 1.2 and 1.3: the rail on
 /// the cone ends 2.7e-8..9.4e-8 in v short of the torus face's box, its first vertex
 /// 5.2e-7..1.8e-6 mm off the box against a reach of 9.8e-6..1.0e-5). A rib that follows
-/// the surface on past the face (row `BL7q`) leaves the box by far more. A vertex off a
+/// the surface on past the face (row `BL7q`) leaves the box by far more. A point off a
 /// bounded surface's domain is never taken as near.
 fn in_face_box(on: &Curve2, b: &Extent2d, s: &Surface, reach: f64) -> bool {
     let Curve2::Nurbs(c) = on else {
@@ -11322,8 +11324,17 @@ fn in_face_box(on: &Curve2, b: &Extent2d, s: &Surface, reach: f64) -> bool {
         }
     };
     let mid = b.mid();
-    c.points().iter().all(|q| {
-        let q = Point2::new(q[0], q[1]);
+    let mut knots: Vec<f64> = c.knots().to_vec();
+    knots.dedup();
+    let reads = knots
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, z] => Some((*a, *z)),
+            _ => None,
+        })
+        .flat_map(|(a, z)| (0..8).map(move |i| a + (z - a) * f64::from(i) / 8.0))
+        .chain(knots.last().copied());
+    reads.map(|t| on.point(t)).all(|q| {
         if b.contains_periodic_point(q, pu, pv, slack).0 {
             return true;
         }

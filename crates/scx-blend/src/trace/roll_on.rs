@@ -1174,6 +1174,7 @@ pub(crate) fn chained(
         let Some(side) = side_across(body, boundary, from, at.onto, own, budget, stop)? else {
             return Ok(None);
         };
+        let section = join_link_section(body, runs, k, first.edge(), cur, swap, at);
         let Some(m) = march_piece(
             body,
             cur,
@@ -1188,7 +1189,7 @@ pub(crate) fn chained(
             } else {
                 KeptLeave::Stays
             },
-            None,
+            section,
             budget,
             stop,
         )?
@@ -1313,6 +1314,51 @@ pub(crate) fn chained(
         (at, boundary) = (next_at, l.edge());
     }
     Ok(None)
+}
+
+/// Row `PF6150`: the join's section for a piece of [`chained`] marched from `cur` toward the
+/// join, where the piece's faces (`cur`'s kept face and `at.onto`, in either slot order) are a
+/// link's that ends at the join: that link's station plane there ([`joined_section`], row
+/// `PF5769`), the one Join section the piece and the link both reach, as [`piece`] reads it.
+/// The run's own station plane at its moved end (row PF1001) holds its crossing's ball on the
+/// run's supports, not on the piece's: `hex_nut`'s corner piece rolled across both seams read the
+/// join's ball 1.3e-5 from the link's there once the r 1 rounds' ribs were C1 cubics.
+/// `None` where the march is not toward a join, no such link is found, or two such links name
+/// different sections (the piece then ends on the run's station plane, as before).
+fn join_link_section(
+    body: &Brep,
+    runs: &[Run],
+    k: usize,
+    first: EdgeId,
+    cur: &Run,
+    swap: usize,
+    at: Crossing,
+) -> Option<(Point3, Vec3)> {
+    if at.to != Toward::Join {
+        return None;
+    }
+    let kept = *pick(&cur.faces(), 1 - swap);
+    let faces = [kept, at.onto];
+    let mut found = None;
+    for (i, r) in runs.iter().enumerate() {
+        let [f0, f1] = r.faces();
+        if i == k
+            || r.edge() == first
+            || !(faces == [f0, f1] || faces == [f1, f0])
+            || !body
+                .edge(r.edge())
+                .is_some_and(|x| x.ends().contains(&at.vertex))
+        {
+            continue;
+        }
+        let s = joined_section(r, at.vertex)?;
+        match found {
+            None => found = Some(s),
+            Some(held) if held == s => {}
+            Some(_) => return None,
+        }
+    }
+    found
 }
 
 /// Row `PF4478`: the run of the chain's other link at the join `at.vertex` that a whole

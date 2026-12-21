@@ -141078,3 +141078,93 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - sampled: none. retries: none. slow-downs: six exact sums per strip face sized on a planar ball's faces (not
   measured: no build or search added). splits: none (one law: a bound is named less the margin unless it is
   shown used up). forgone: none.
+
+## PF6100 slice 2 as built (12-20): marched ribs are cubics
+
+- Pin: `srf_srf_intersection` / `sm_TwoPntsIntersection` (the march behind `calc_nx2_vert_fillet_x_fillet`'s
+  mitre) fits a cubic through its marched points at the approximation tolerance. scx's `rib_march::between`
+  emitted a degree-1 polyline instead (each step's pcurves a parabola), its steps held by the chord's sag and a
+  0.9 degree turn; toward a tangent end the sag was held to a tenth of the tolerance, so `box_sphere_cap`'s mitres
+  came out 706 spans each, and every outer Gauss-Kronrod piece of the round's area and volume ran per span.
+- scx now (one implementation, `rib_march::between` for every caller): each step is a cubic Hermite span on the
+  chord-length parameter, the curve's end rates the unit tangents `n_A x n_B` and each pcurve's the surface's
+  parameter rates along them (`Rate`), so curve and both pcurves share one strictly increasing parameter with
+  end derivatives scaled by each knot interval. A step is kept where the span's readings at the middle and at
+  `y^2 = 1/5` (the odd residual `(1-y^2)^2 y` is nothing halfway) stand within `FIT` x tol of the cut (a point
+  corrected across the span's tangent) and each lifted pcurve within it of the curve (`Pair::span`,
+  `span_largest`). `FIT` = `TANGENT_SAG`^2 = 0.01. The rib is the C1 cubic through the states
+  (`cubic_rib`: double knots where both sides' rates are one, triple where a close's straight piece follows).
+- ALGORITHM DIFFERS FROM THE PIN: the pin fits its cubic through its marched points at the approximation
+  tolerance; scx builds Hermite spans from corrected states and their exact rates, adaptively, to a budget a
+  hundredth of the tolerance. The pin's cubic is what makes its area 1.36e-5 high per round
+  (docs/12 `pin-round-area-high-on-box-sphere-cap`).
+- Tangent ends close by their chord, as before (`Land::Close`; RD53, PF4046 and the arc rescue unchanged). PF6150
+  (12-21): a first build landed the last span along the cut's branch direction at the end (the null directions of
+  `II_A - II_B`); `hair_off_end` showed why that is wrong. At the tolerance the two surfaces stand within it of each
+  other over `sqrt(2 tol / k)` round a tangent end (~5e-3 mm there), so the cut is not resolved there: a standoff
+  under the tolerance (1e-7) splits the crossing and the exact cut passes 1.6e-3 from the end, never through it. The
+  chord within the tolerance on both surfaces is the cut there; the branch direction is a property of exact
+  surfaces only. That build refused 10 CI cases; removed.
+- Downstream of the cubics (PF6150): `in_face_box` reads a marched pcurve's points at its knots and span eighths,
+  not its poles (a cubic's poles stand off it). `notch_wall_rim`'s crossing pieces now run on their edges' curves
+  (row PF5771: `edge_carries` saw the polyline ribs' 7e-4 rad corners and refolded them), 18 faces for 20, one face
+  per link as the pin.
+- Retired: `CHORD_COS` (the polyline's corners) and the step's 0.9 degree `TURN` (now `CLOSE_TURN`, the step's
+  bound before PF2117); `TURN` still governs a close's pieces and `pass_over`. Kept: heading, landing (within
+  tol of the far end), progress (0.25h < step <= 2h), `Marched.gap` (now the span readings' largest), the owed
+  reason, budget charges and stop semantics. The strip check (`Strip::holds`) now reads the pcurve at each
+  span's quarters as well as the states.
+- Measured (one host, release scx-lab example probe, Sample; Prove within 10 %): box_sphere_cap default build 0.080 ->
+  0.025 s, volume 0.23 -> 0.011 s, area 0.18 -> 0.009 s. The pin on the same host (scx-lab-pin --timing): build 1.1 s,
+  both measures 0.033-0.043 s. Area 2290.5112081035 -> 2290.5112080131 (truth 2290.511207580: 5.2e-7 -> 4.3e-7 high),
+  volume 7895.88737189 unchanged to 1e-10. At `FIT` 0.1 the area is 6.0e-6 high (fails the 1e-6 test); at 0.001,
+  6.3e-8 high, volume and area 0.017 / 0.013 s. The area test stays at 1e-6 (2.3x over the measured error).
+- Census: branch CI 1 (Touch landing) refused tangent-end and run-on ribs; PF6150 state in the handoff note
+  area-measure-cost-2 (sc_d3_rounds boss-to-drafted-wall and hex_nut_corner sample still open).
+- sampled: the site is unchanged (`rib_march::between`, Owed RibTrace / RibTangentEnd, ScxRetry where the Close route
+  retries), Sample and Prove the same march. retries: none added; the RD53/PF4046 closes run on tangent ends as before.
+  slow-downs: three corrections per step instead of one (far fewer steps).
+
+## PF6150 round 3 as built (12-21, area-measure-cost-2): the chained piece meets the join link's section
+
+- Cause (hex_nut corner, one_corner_rounds_under_sample, RollOn): the roll-on of run 121 across both
+  seams (row PF5535, `roll_on::chained`) marched its last piece to run 121's own station plane at the
+  join, while the short cylinder/plane link 122 starts on its own station plane at the vertex. Both
+  balls lie on the same supports, so they are one ball only where the two planes are one; with the r 1
+  rounds' ribs C1 cubics the planes tilt apart and the feet read 1.26e-5 apart (tol 5e-6), so no link
+  met the piece. On polyline ribs the two read one ball by accident.
+- Fix: `chained` passes `join_link_section` (the station of the link at the join whose faces are the
+  piece's, `joined_section`) to `march_piece`, as `roll_on::piece` already does (row PF5769): the
+  pin's one Join section (`calc_join_section`), read by both. No tolerance changed.
+- Faces 26 -> 25: the piece and link 122 (one pair of supports, a Join between them) now form a net
+  group (row PF2489) whose joined march holds (on main it declined), so insert merges them across
+  the Join rib. Volume 0.0262668779 (main 0.0262668780, truth 0.02626677); Full clean.
+  Picture: coord pictures PF6150/hex_nut_corner_join.png. The pin probe's count was 26.
+- Count files: 27 fillet progress lines bless `owed=RibTangentEnd` (was SideFaceTurn; ScxRetry for
+  851#3): same rank, pin built, no volume flag.
+- sampled: none new. retries: none new. slow-downs: none measured.
+
+## PF6231 as built (12-21, run-on-end-face-1; stacked on PF6150's area-measure-cost-2)
+- Case: sc_d3_rounds `a_boss_to_drafted_wall_round_after_the_floor_round_builds_alike_on_both_sides`. With true
+  (cubic) ribs the boss/wall round's lower end runs on past the vertex where its edge continues into the floor
+  round's 0.0175 mm wall/torus edge (`run_on_leaves`, the pin's `run_on_leaves_the_part`, reads the torus tube's
+  curvature), so the end is cut by both floor rounds (End on end face, chain of two faces meeting along their
+  crease), as the pin's End hands it to its global merge (`EndEdges::GlobalMerge`, end.rs, after the corner's
+  `extend_before`/`extend_after` past the end by `surface_extension_factor`).
+- Cause: the rails end 0.012 apart along the spine (the wall drafted 1 degree), and the net was run on past an end
+  cut by a chain (`ready`'s `ahead`, row PF2359) only where the rails end at one station. The crease lies wholly
+  past both rails' ends (it crosses the round 0.4 below them), so on the net over the run alone the crossing search
+  found only the crease's continuation upward (z 7.36), which cut_between then refused 1.09e-2 off the face.
+- Port: `ahead` runs the net on wherever every shared edge of the chain lies past the farther rail end's station
+  (`chain_past`), rails at one station or apart; the pin traces every such end past it. The crossing is then found on
+  the crease (z 6.59612, the pin's vertex to 7e-6) and the two cuts meet there.
+- Pin (201c9b5c48, every fix on) and scx, volume added (r 0.3 / 0.6, both sides): pin 0.054675440097 /
+  0.202410197451, scx 0.054675440120 / 0.202410197473; counts [20, 47, 30] on both (floored [19, 44, 28]).
+- Test: the case now asserts the counts (+1 face, +3 edges, +2 vertices, derived from the end's cuts) and the
+  pin's volumes within the test's own bound.
+- Census (scx-blend, local pre-CI): two stepped_chamfers cases refused before now build where the end's rails end
+  apart and the step's edge lies past both: the slope's edge alone chamfered 0.5 (the pin refuses, `TrimLeaks`; docs/12
+  `pin-trimleaks-slope-chamfer`) and the smooth-front variant's chamfer and round 0.5 (no pin answer). Both are
+  Full-clean solids; the tests now assert the builds.
+- sampled: none added (the run-on is the existing `trace::past_end` march). retries: none. slow-downs: the net is run
+  on past such ends now, a march of up to half the run past the end and a net over it (measured in the hand-back).
