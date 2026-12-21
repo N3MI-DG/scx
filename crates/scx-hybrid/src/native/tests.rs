@@ -279,4 +279,5 @@ fn tilted_wall_is_never_snapped_to_an_axis() -> Result<(), Error> {
     Ok(())
 }
 
+mod seat;
 mod work;

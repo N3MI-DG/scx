@@ -587,6 +587,7 @@ dependencies = [
  "scx-field-mesh",
  "scx-make",
  "scx-num",
+ "scx-planar",
 ]
 
 [[package]]
