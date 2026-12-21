@@ -689,6 +689,64 @@ pub(crate) fn by_terms(
     sampled(body, opened, t, Samples::of, cx)
 }
 
+/// `body` read as the union of the kept terms of its faces' sides (module docs) with `opened`
+/// faces open, for the inward wall `t < 0`, where every side is a plane: each term as a convex
+/// piece of planes ([`crate::reach::Piece`]), for the reach of its extended offset, measured
+/// whole (row PF6299: an L prism's legs, whose walls meet together). `None` where the reading
+/// is not proved, the body is one term (convex: `crate::reach::convex_reach` reads it) or a
+/// side is not a plane.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`] from the convexity reads and the
+/// certificate's Booleans.
+pub(crate) fn plane_pieces(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    t: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Vec<crate::reach::Piece>>, OffsetError> {
+    if !body
+        .faces()
+        .all(|f| matches!(f.surface(), Surface::Plane(_)))
+    {
+        return Ok(None);
+    }
+    let Some(Reading {
+        sides,
+        of_face,
+        joins,
+        kept,
+        ..
+    }) = read(body, opened, t, Samples::of, cx)?
+    else {
+        return Ok(None);
+    };
+    if joins == 0 {
+        return Ok(None);
+    }
+    let pieces: Option<Vec<crate::reach::Piece>> = kept
+        .iter()
+        .map(|ids| {
+            ids.iter()
+                .map(|&i| match sides.get(i) {
+                    Some(&Side::Plane { p, n }) => Some((
+                        n,
+                        p.to_vec(),
+                        of_face
+                            .iter()
+                            .filter(|&(_, &j)| j == i)
+                            .map(|(&f, _)| f)
+                            .collect(),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    Ok(pieces)
+}
+
 /// A body proved to be the union of the kept terms of its faces' sides (module docs).
 struct Reading {
     /// The sides, each once.

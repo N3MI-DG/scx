@@ -113,25 +113,142 @@ pub(crate) fn convex_reach(
     // overshoot, so the room it gives is short of the meeting, never past it). Bounds across a
     // band's edge decide nothing (`None`): the caller keeps a named refusal.
     let half = body.resolution().zone().mm() * 0.5;
-    Ok(largest(&local(body, &sited), budget)?.and_then(|o| {
-        let (lo, hi) = (&o.lo, o.hi.as_ref());
-        let hi_is =
-            |edge: f64, fits: &[Ordering]| hi.is_some_and(|h| fits.contains(&h.cmp_to(edge)));
-        if lo.cmp_to(half) != Ordering::Less {
-            Some(Reach::Solid { inner: lo.down() })
-        } else if hi_is(half, &[Ordering::Less]) && lo.cmp_to(-half) == Ordering::Greater {
-            // the band is decided exactly; its double is held under half the zone so that
-            // every reader of `short` reads the same band (zzKK 2a: `-Z/2 + d/2` read as
-            // `-Z/2` crossed the edge)
-            Some(Reach::Empty {
-                short: (-lo.down()).clamp(0.0, half.next_down()),
-            })
-        } else if hi_is(-half, &[Ordering::Less, Ordering::Equal]) {
-            Some(Reach::Empty { short: -lo.down() })
-        } else {
-            None
+    Ok(largest(&local(body, &sited), budget)?.and_then(|o| band(&o, half)))
+}
+
+/// The band an optimum of the inscribed ball's programme lies in, `half` half the zone
+/// ([`convex_reach`]); `None` where its bounds lie across a band's edge.
+fn band(o: &Optimum, half: f64) -> Option<Reach> {
+    let (lo, hi) = (&o.lo, o.hi.as_ref());
+    let hi_is = |edge: f64, fits: &[Ordering]| hi.is_some_and(|h| fits.contains(&h.cmp_to(edge)));
+    if lo.cmp_to(half) != Ordering::Less {
+        Some(Reach::Solid { inner: lo.down() })
+    } else if hi_is(half, &[Ordering::Less]) && lo.cmp_to(-half) == Ordering::Greater {
+        // the band is decided exactly; its double is held under half the zone so that
+        // every reader of `short` reads the same band (zzKK 2a: `-Z/2 + d/2` read as
+        // `-Z/2` crossed the edge)
+        Some(Reach::Empty {
+            short: (-lo.down()).clamp(0.0, half.next_down()),
+        })
+    } else if hi_is(-half, &[Ordering::Less, Ordering::Equal]) {
+        Some(Reach::Empty { short: -lo.down() })
+    } else {
+        None
+    }
+}
+
+/// A convex piece of a body of planes (a kept term of its faces' sides, `crate::terms`): each
+/// side's outward unit normal, a point on its plane, and the body's faces on it.
+pub(crate) type Piece = Vec<(Vec3, Vec3, Vec<FaceId>)>;
+
+/// How far each side of `piece` moves away from the material under `asks`: the ask of its
+/// faces, zero where none is asked (an open face stays); `None` where its faces' asks differ.
+fn moves(piece: &Piece, asks: &[(FaceId, Length)]) -> Option<Vec<f64>> {
+    piece
+        .iter()
+        .map(|(_, _, faces)| {
+            let mut d: Option<f64> = None;
+            for f in faces {
+                let at = asks
+                    .iter()
+                    .find(|(g, _)| g == f)
+                    .map_or(0.0, |(_, d)| d.mm());
+                match d {
+                    Some(e) if e != at => return None,
+                    _ => d = Some(at),
+                }
+            }
+            Some(d.unwrap_or(0.0))
+        })
+        .collect()
+}
+
+/// The reach of `asks` on `body` read as the union of the convex `pieces` (a body of planes
+/// that is no convex solid, row PF6299): its extended offset is the union of the pieces' own
+/// (each piece's sides moved, `crate::terms`), so it holds a solid where one piece's offset
+/// does, the largest inscribed ball of them all; it is empty where every piece's is, short by
+/// the least of theirs. Each piece is read as [`convex_reach`] reads a convex body, about
+/// `body`'s centre. `None` where a piece's bounds decide no band and no piece holds a solid,
+/// or its faces' asks differ.
+///
+/// # Errors
+///
+/// [`Exhausted`] when the budget runs out.
+pub(crate) fn union_reach(
+    body: &Brep,
+    pieces: &[Piece],
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+) -> Result<Option<Reach>, Exhausted> {
+    let half = body.resolution().zone().mm() * 0.5;
+    let mut solid: Option<f64> = None;
+    let mut short: Option<f64> = None;
+    let mut undecided = false;
+    for piece in pieces {
+        let Some(d) = moves(piece, asks) else {
+            return Ok(None);
+        };
+        let sited: Vec<Sited> = piece
+            .iter()
+            .zip(d)
+            .map(|(&(n, q, _), d)| (n, q, d, 1.0))
+            .collect();
+        budget.charge(sited.len() as u64)?;
+        match largest(&local(body, &sited), budget)?.and_then(|o| band(&o, half)) {
+            Some(Reach::Solid { inner }) => solid = Some(solid.map_or(inner, |s| s.max(inner))),
+            Some(Reach::Empty { short: s }) => short = Some(short.map_or(s, |m| m.min(s))),
+            None => undecided = true,
         }
-    }))
+    }
+    Ok(match (solid, short) {
+        (Some(inner), _) => Some(Reach::Solid { inner }),
+        (None, Some(short)) if !undecided => Some(Reach::Empty { short }),
+        _ => None,
+    })
+}
+
+/// The wall at which the faces of `asks` on `body`, read as the union of the convex `pieces`,
+/// meet ([`meets`] of each piece, the open faces staying): the greatest of the pieces'
+/// meetings, past which no piece's offset holds a solid (row PF6299). `None` where a piece's
+/// is not read, no face moves, or a side's faces' asks differ.
+///
+/// # Errors
+///
+/// [`Exhausted`] when the budget runs out.
+pub(crate) fn union_meets(
+    body: &Brep,
+    pieces: &[Piece],
+    asks: &[(FaceId, Length)],
+    wall: f64,
+    budget: &mut Budget,
+) -> Result<Option<f64>, Exhausted> {
+    if !(wall.is_finite() && wall > 0.0) {
+        return Ok(None);
+    }
+    let mut at: Option<f64> = None;
+    for piece in pieces {
+        let Some(d) = moves(piece, asks) else {
+            return Ok(None);
+        };
+        if d.iter().all(|&d| d >= 0.0) {
+            return Ok(None);
+        }
+        let sited: Vec<Sited> = piece
+            .iter()
+            .zip(d)
+            .map(|(&(n, q, _), d)| (n, q, 0.0, -d / wall))
+            .collect();
+        budget.charge(sited.len() as u64)?;
+        let Some(meet) = largest(&local(body, &sited), budget)?
+            .filter(|o| o.hi.is_some())
+            .map(|o| o.lo.down())
+            .filter(|lo| lo.is_finite())
+        else {
+            return Ok(None);
+        };
+        at = Some(at.map_or(meet, |a| a.max(meet)));
+    }
+    Ok(at)
 }
 
 /// A face's plane as read: its outward normal `n`, a point `q` on it, the distance `d` it

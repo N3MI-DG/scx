@@ -169,6 +169,7 @@ mod shell_gist_1207;
 mod shell_hair_round;
 mod shell_holes_through_rim;
 mod shell_keeps_splits;
+mod shell_l_extend;
 mod shell_lip_at_tangent;
 mod shell_moved_crease;
 mod shell_open_features;

@@ -14,9 +14,9 @@
 //!   it, two zones short of the walls' meeting, and that wall builds the closed form's cavity.
 //!
 //! The body comes back gone only where a certificate shows the whole cavity within the zone of
-//! gone (the convex reach's inscribed ball, the rod's and the tube's closed forms). A local
-//! contact does not (zzJN Q1, Q3): a U channel or a cone ring whose walls meet keeps the
-//! refusal, as do the controls below whose walls meet in one place while they cross by 1 mm in
+//! gone (the convex reach's inscribed ball, the rod's and the tube's closed forms, the union
+//! of a planar body's terms: the U channel, PF6299). A local contact does not (zzJN Q1, Q3):
+//! a cone ring whose walls meet keeps the refusal, as do the controls below whose walls meet in one place while they cross by 1 mm in
 //! another, or a cavity survives elsewhere.
 //!
 //! Before PF6010 the tube at 2 mm came back whole with no warning (the regions route dropped
@@ -416,11 +416,14 @@ fn channel(len: f64) -> (Brep, [FaceId; 2]) {
     (b, rims)
 }
 
-/// A U channel shelled 2: no certificate reads its cavity whole, so walls that meet keep the
-/// refusal (zzJN Q3: the meeting planar pair is local contact, not the cavity gone; the band-2
-/// answer for it is owed), and 1.9 builds.
+/// A U channel shelled 2, its rims open: its cavity is read whole, the union of its terms'
+/// moved sides (row PF6299, zzRG 3: the U is a body of planes that is no convex solid), a
+/// strip `4 - 2 t` wide everywhere, so it has every band of the box: built, gone, refused
+/// naming the room. Before PF6299 no certificate read it whole and walls that met kept the
+/// refusal (zzJN Q3: a meeting planar pair alone is local contact). The pin refuses at 2
+/// (`WallsMeetAcross`) and 2.1 (`Unsound`).
 #[test]
-fn a_u_channel_whose_walls_meet_keeps_the_refusal() {
+fn a_u_channel_whose_walls_meet_is_read_whole() {
     let (b, rims) = channel(60.0);
     let zone = b.resolution().zone().mm();
     // the U strip `4 - 2 t` wide: two legs `10 - t` tall, the floor `12 + 2 t` between them,
@@ -429,18 +432,7 @@ fn a_u_channel_whose_walls_meet_keeps_the_refusal() {
         let w = 4.0 - 2.0 * t;
         (60.0 - 2.0 * t) * (2.0 * w * (10.0 - t) + w * (12.0 + 2.0 * t))
     };
-    for (t, band) in walls(zone) {
-        let case = format!("U open wall {t}");
-        let made = shelled(&b, &rims, t);
-        if band == Band::Builds {
-            let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
-            sound(&case, &made.body);
-            let want = vol(&b) - cavity(t);
-            assert!(rel(vol(&made.body), want) < 1e-9, "{case}");
-        } else {
-            refused(&case, made);
-        }
-    }
+    bands("U open", &b, &rims, cavity, 2.0 - 2.0 * zone);
 }
 
 /// zzJN Q3's controls: walls meeting in one place are not the cavity gone. A U channel 3 long
