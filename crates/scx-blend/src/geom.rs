@@ -4967,7 +4967,8 @@ fn end_planes(body: &Brep, end: &EndAt) -> Vec<Frame> {
 /// The planned end of the net kept past `from` at `end` (0 or 1): the far end of the first of
 /// `spans` (in traversal order away from `from`) whose end station's section lies wholly past
 /// every one of `planes` (the side away from `inner`, a point of the run inside its ends), so
-/// the end faces' cut of the net lies inside it. A port of the pin's planned end
+/// the end faces' cut of the net lies inside it. scx's own design ([`crate::trace::room::EndCut`]:
+/// the pin plans only an end cut by one plane with one transfer), modelled on the pin's planned end
 /// (`fillet_executive/session/support_plan.rs`, `fillet_solver/p5/planned.rs`): the rails' ends
 /// on the end face and the bound, the farthest station the cutting plane reaches on a
 /// section, the net built a section past it (`LastPieceEnd::of_end`, the bound moved on by a

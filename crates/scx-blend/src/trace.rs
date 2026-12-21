@@ -4186,8 +4186,9 @@ struct Tracer<'a> {
     /// the march ends where a foot stands on that boundary. `None` elsewhere.
     grown: Option<room::Domains>,
     /// The planned end of a run on past a net's open end (row PF1992, [`room::EndCut`]): the
-    /// march ends at its first knot whose section lies wholly past the end faces' planes, as
-    /// the pin solves the sections past an end only up to there. `None` elsewhere.
+    /// march ends at its first knot whose section lies wholly past the end faces' planes
+    /// (scx's own design, [`room::EndCut`]: the pin plans such an end only with one transfer).
+    /// `None` elsewhere.
     planned: Option<&'a room::EndCut>,
 }
 

@@ -298,12 +298,21 @@ fn dir(end: usize) -> f64 {
 }
 
 /// The planes of the end faces that cut a net at an open end past its rails' ends, each
-/// normal turned away from the run's inside: the pin's planned end there
-/// (`fillet_executive/session/support_plan.rs`, `planned.rs`: the rails' ends on the end face,
-/// the net built one section past them, `LastPieceEnd::of_end`). The pin solves the sections
-/// past an end only up to that end, never on to its supports' grown boundary: the grown
-/// domains bound where a foot may be solved ([`Room`]), the planned end where the trace stops
-/// (t2 1221zzRL, search vs keep).
+/// normal turned away from the run's inside: where the march past the end stops, and how far
+/// the net past it is kept (the rails' ends on the end faces and one section past them).
+///
+/// scx's own design (row PF1992), not a port. Its model is the pin's planned end
+/// (`fillet_executive/session/support_plan.rs`, `planned.rs`, `LastPieceEnd::of_end`), but the
+/// pin plans only an end cut by one plane with one transfer of the side rail onto another
+/// surface (`support_plan.rs` `finish_plan`, G3 and G4, else `NoPlan::CuttingFace`); a plain
+/// Cut end with no transfer has no planned end there. Elsewhere the pin's trace past an
+/// `extend_before`/`extend_after` end runs on while its feet stay in the grown domains
+/// ([`Room`]) and keeps what it traced where its solver stops (`c4_trace`); on the touching
+/// pipes (the corpus' exact cylinders touching at a point) and the cove chamfer chain the pin's
+/// march past the end never ran (probe, row PF1992 checkpoint 11): it solved those by other
+/// routes, so no pin stop past a plain Cut end was found to port. Only plane end faces: a
+/// curved end face has no planned end in the pin, and none is made for it here (the run is
+/// kept by its room alone).
 #[derive(Clone, Debug)]
 pub(crate) struct EndCut {
     outs: Vec<(Point3, Vec3)>,
