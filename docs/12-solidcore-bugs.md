@@ -439,7 +439,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: a solid of volume 21.651562 with 9 faces, and no error.
 - scx: 22.495725, 10 faces (seven walls, the base and an end cap per part).
 - Evidence: `crates/scx-difftest/tests/diff/t_taper.rs`, case `v-notch-splits`; research 88, "make-primitives port slice 3 as built".
-- Seen: current pin.
+- Seen: pin 3be001b3ab and earlier. Fixed in the pin at #33901 (pin 784a872481): the notch's two parts are built at 22.495725 with 10 faces, the truth and scx's answer; the case's pin defect is retired (repin-c24).
 
 ### `capsule-shell-bridges-split-dome`
 
@@ -3987,7 +3987,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (1dd23931a8, recorded `fillets_bt`): refused, "the body is not a closed solid facing out: its validity check fails". At ba1011fe0d both built the truth; 10.01 and 12 degrees and the r1 round at 6 degrees still build it. Not bisected; #28605 (the stitch keeps an edge's tolerance for a loosely fitted trim) is the likeliest of the range's chamfer changes.
 - scx: builds both, Full clean, at the truth.
 - Evidence: research 80, "repin4 as built".
-- Seen: pin 1dd23931a8.
+- Seen: pin 1dd23931a8 to 3be001b3ab. Fixed in the pin by pin 784a872481 (likely #34975 or #33673; not bisected): both chamfers build again, as scx does (`fillets_bt_count.txt` blessed pin=built, repin-c24).
 
 ### `parallel-cylinders-near-touch-union-refused-off-seam`
 
