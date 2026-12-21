@@ -158,3 +158,11 @@ packet function, which emitted packed double division and square root
 instructions in this build. Timings vary with host load and test order.
 The small differences between batch variants do not establish a speedup
 from accounting.
+
+## Spatial specialization and rendering
+
+[Regional tapes](REGIONAL.md) reduce a plan over a closed box.
+The [direct preview](RENDER.md) uses them to sample a field without
+first extracting triangles.
+
+![Direct sampled wing preview](../../docs/assets/field-direct-wing.png)
