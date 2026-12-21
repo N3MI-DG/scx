@@ -1129,6 +1129,7 @@ fn heal_found_spent(
         }
         let gaps = scx_check::edge_gaps(&cur, &[cusp.edge], cx).map_err(checked)?;
         work = work.saturating_add(gaps.spent.work);
+        spent |= findings_spent(&gaps);
         let before = Before {
             trims: trim_faults(found, &[cusp.edge]),
             gaps: (gaps.list.len(), gaps.undecided.len()),
@@ -1251,6 +1252,7 @@ fn heal_found_spent(
     let read = if mended {
         refound = scx_check::shapes(&cur, &[], cx).map_err(checked)?;
         work = work.saturating_add(refound.spent.work);
+        spent |= findings_spent(&refound);
         &refound
     } else {
         found
@@ -1260,6 +1262,7 @@ fn heal_found_spent(
         let item = items.len() + k;
         let gaps = scx_check::edge_gaps(&cur, &[sharp.edge], cx).map_err(checked)?;
         work = work.saturating_add(gaps.spent.work);
+        spent |= findings_spent(&gaps);
         let before = TrimBefore {
             trims: trim_faults(read, &[sharp.edge]),
             curve: curve_faults(read, sharp.edge),

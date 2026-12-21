@@ -2024,6 +2024,14 @@ mod tests {
     /// A sheet in `z = 0` bounded by the cubic of the planar controls `xy` over `[0, 1]` and
     /// two lines back through `(0, 5)`; every record of accuracy `1e-6`.
     fn cubic_sheet(xy: [[f64; 2]; 4]) -> Brep {
+        cubic_sheet_knotted(xy, false)
+    }
+
+    /// [`cubic_sheet`], with `knotted` its edge 1 (the line from the cubic's end back to
+    /// `(0, 5)`) a clamped nonrational cubic along it, each knot `j / 128` (`j` 1 to 127)
+    /// inserted once in turn: an edge whose shape test costs more than its share of a tight
+    /// budget (t2's review 1221zzRD).
+    fn cubic_sheet_knotted(xy: [[f64; 2]; 4], knotted: bool) -> Brep {
         let [x1, y1] = xy[3];
         let corners = [
             Point3::new(xy[0][0], xy[0][1], 0.0),
@@ -2053,6 +2061,21 @@ mod tests {
             let (a, b) = (k, (k + 1) % 3);
             let curve = if k == 0 {
                 first.clone()
+            } else if k == 1 && knotted {
+                let (p, q) = (corners[a], corners[b]);
+                let points: Vec<[f64; 3]> = (0..4)
+                    .map(|i| {
+                        let t = f64::from(i) / 3.0;
+                        let m = p + (q - p) * t;
+                        [m.x, m.y, m.z]
+                    })
+                    .collect();
+                let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+                let mut c = NurbsCurve::new(knots, points, None).unwrap();
+                for j in 1..128 {
+                    c = c.insert_knot(f64::from(j) / 128.0, 1).unwrap();
+                }
+                Curve::Nurbs(Arc::new(c))
             } else {
                 Curve::Line(Line::new(corners[a], corners[b] - corners[a]).unwrap())
             };
@@ -2570,5 +2593,35 @@ mod tests {
             matches!(heal_cusps_kept(&b, &found, &mut cx), Ok(h) if h.spent)
         });
         assert!(spent, "no limit spends a check of the heal");
+    }
+
+    /// t2's review 1221zzRD: on the sharp sheet whose edge 1 is a 128-span cubic, the heal's
+    /// 3D edit is followed by a reading of every edge again (before the 2D edits); where edge 1
+    /// spends its share there (t2's limits 3,137 and 3,136) the heal is exhausted on the round
+    /// over an opening, never kept the cheaper; a generous limit keeps it, and every limit
+    /// keeps it within the limit or is exhausted.
+    #[test]
+    fn a_rescan_cut_short_by_the_budget_is_exhaustion() {
+        let b = cubic_sheet_knotted([[0., 0.], [5., 0.], [10., 0.], [10., 0.01]], true);
+        let full = healed_under(&b, 1_000_000, true).unwrap();
+        assert!(full.done.is_some());
+        for limit in [3_137, 3_136] {
+            assert!(
+                matches!(
+                    healed_under(&b, limit, true),
+                    Err(InsertError::Exhausted(_))
+                ),
+                "{limit}"
+            );
+        }
+        for limit in (full.work.saturating_sub(64)..=full.work + 1).chain([full.work / 2, 0]) {
+            match healed_under(&b, limit, true) {
+                Ok(heal) => {
+                    assert!(heal.done.is_some(), "{limit}: passed over");
+                    assert!(heal.work <= limit, "{limit}: {}", heal.work);
+                }
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
+            }
+        }
     }
 }
