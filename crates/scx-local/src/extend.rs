@@ -620,6 +620,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 definitions: Vec::new(),
                 reaches: BTreeMap::new(),
                 proposed: None,
+                riding: BTreeMap::new(),
                 noded: Vec::new(),
                 node_runs: Vec::new(),
                 held: crate::delete::Held::WORLD,

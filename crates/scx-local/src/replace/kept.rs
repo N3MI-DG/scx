@@ -91,7 +91,16 @@ impl<'a> Picks<'a> {
         e: EdgeId,
         choose: impl FnOnce(&[IntersectionCurve]) -> Option<Curve>,
     ) -> Result<Option<&'a IntersectionCurve>, LocalError> {
-        let Some(c) = choose(self.pieces) else {
+        self.try_pick(e, |all| Ok(choose(all)))
+    }
+
+    /// [`Self::pick`] with a `choose` that may fail: its error is passed on.
+    pub(crate) fn try_pick(
+        self,
+        e: EdgeId,
+        choose: impl FnOnce(&[IntersectionCurve]) -> Result<Option<Curve>, LocalError>,
+    ) -> Result<Option<&'a IntersectionCurve>, LocalError> {
+        let Some(c) = choose(self.pieces)? else {
             return Ok(None);
         };
         let Some(i) = self.pieces.iter().position(|p| p.curve == c) else {

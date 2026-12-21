@@ -8,8 +8,8 @@
 //! default resolution cross along two edges, a fresh lens made under the zone rule, and the
 //! same offset builds them with no exception asked; each counts the lens once, to 2e-10. A
 //! legacy touch recorded as two edges stays under the zone rule (walls that share an edge,
-//! t2 1221zzRA) and is refused by the replacement first (row PF6282). The recorded pinch itself
-//! is read on the rig's body (`t_kept_contact` in scx-difftest).
+//! t2 1221zzRA), which finds no crossing there, and the offset keeps it (row PF6282). The
+//! recorded pinch itself is read on the rig's body (`t_kept_contact` in scx-difftest).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -21,7 +21,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::acos;
+use scx_num::fmath::{acos, asin};
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
@@ -138,19 +138,97 @@ fn valid(b: &Brep) -> bool {
 }
 
 /// A legacy body's touch recorded as two edges (the pins united at 1e-4, carried into the
-/// default document), its bottom offset by 0.07: the block 1.07 tall and the pins' 0.07
-/// below it, their section the two disks less the lens once. Tracked under row PF6282: the
-/// replacement refuses it before the gate, and walls that share an edge stay under the zone
-/// rule at the gate (t2 1221zzRA), so a fix needs both, the gate's showing each generator's
-/// crossing covered. Kept apart from the recorded pinch (`t_kept_contact` in scx-difftest).
+/// default document), its bottom offset by 0.07 (row PF6282). The edges are lines between the
+/// walls at `x = 1.5 +- X`, on the near wall and `1e-4` off the far one, recorded at that
+/// accuracy; between them the walls' facing arcs are gone, so the section is the two disks
+/// less their lens once plus the two notches between the walls from their crossing at
+/// `+-h` out to the edges. The moved bottom meets each edge on its recorded run, a vertex
+/// `1e-4` off the far wall, kept at the edge's record; the walls cross only where their faces
+/// are trimmed away, so the gate's zone rule finds no crossing (t2 1221zzRA: no exemption
+/// asked). The result continues the input's section: the block 1.07 tall and that section
+/// over the pins' 0.07, to 2e-10.
 #[test]
-#[ignore = "scx-local replace refuses GapDoesNotClose on the moved bottom; PF6282"]
 fn a_recorded_edge_touch_the_offset_leaves_as_it_was_is_kept() {
     let legacy = legacy();
+    // The edges' place, read from the input: the vertex at the top of the edge at x > 1.5.
+    let (w1, w2) = (wall(&legacy, -1.0), wall(&legacy, 1.0));
+    let x = legacy
+        .vertices()
+        .filter(|v| {
+            let at: Vec<FaceId> = v.edges().flat_map(|e| e.fins().map(|f| f.face)).collect();
+            at.contains(&w1) && at.contains(&w2)
+        })
+        .map(|v| v.point().x - 1.5)
+        .fold(0.0, f64::max);
+    assert!(x > 2.7e-3 && x < 2.8e-3, "edge at {x}");
     let out = moved(&legacy, &[(bottom(&legacy), mm(0.07))]).unwrap();
     assert!(valid(&out), "not a valid solid");
-    let (got, want) = (vol(&out), want(O));
+    // No finding and nothing undecided, at the scope the import reads and in full.
+    for scope in [Scope::Import, Scope::Full] {
+        let r = with_cx(Document::default(), |cx| scx_check::check(&out, cx, scope)).unwrap();
+        assert!(r.list.is_empty(), "{scope:?}: {:?}", r.list);
+        assert!(r.undecided.is_empty(), "{scope:?}: {:?}", r.undecided);
+    }
+    // The moved bottom meets each recorded edge at x = 1.5 +- X, z = -0.07: two vertices, each
+    // on its edge's record (the edge's own accuracy, 1e-4 off the far wall: past the
+    // tolerance, within the record), and no other vertex of that plane takes a record.
+    let off = |p: Point3, s: f64| {
+        let y0 = R - O / 2.0;
+        let (dx, dy) = (p.x - 1.5, p.y - s * y0);
+        ((dx * dx + dy * dy).sqrt() - R).abs()
+    };
+    // The input's edges between the walls, recorded at the coarser accuracy.
+    let held: Vec<_> = legacy
+        .edges()
+        .filter(|e| {
+            let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            faces.contains(&w1) && faces.contains(&w2)
+        })
+        .filter_map(|e| e.accuracy().map(|r| r.acc))
+        .collect();
+    assert_eq!(held.len(), 2, "two recorded edges between the walls");
+    let mut riding = 0;
+    for v in out.vertices() {
+        let p = v.point();
+        if (p.z + 0.07).abs() > 1e-9 {
+            continue;
+        }
+        let on_edge = ((p.x - 1.5).abs() - x).abs() < 1e-6 && p.y.abs() < 1e-3;
+        let Some(rec) = v.accuracy() else {
+            assert!(!on_edge, "the vertex at {p:?} took no record");
+            continue;
+        };
+        assert!(on_edge, "the vertex at {p:?} took a record {rec:?}");
+        // The record is the input's edge's, as recorded there.
+        assert!(
+            held.contains(&rec.acc),
+            "the vertex at {p:?} keeps its edge's record: {:?} of {held:?}",
+            rec.acc
+        );
+        let acc = rec.acc.length().mm();
+        let far = off(p, -1.0).max(off(p, 1.0));
+        assert!(far > 1e-5 && far <= acc, "{far} off a wall, record {acc}");
+        riding += 1;
+    }
+    assert_eq!(riding, 2, "two vertices on the recorded edges");
+    let (got, want) = (vol(&out), notched_want(x));
     assert!((got - want).abs() <= 2e-10, "{got}, want {want}");
+    // The input itself holds that section over the pins' 0.14.
+    let was = 16.0 + 2.0 * (notched_want(x) - 16.0 * 1.07);
+    assert!(
+        (vol(&legacy) - was).abs() <= 2e-10,
+        "{}, want {was}",
+        vol(&legacy)
+    );
+}
+
+/// [`want`] with the two notches between the walls out to the edges at `+-x`: each
+/// `int_h^x (2 y0 - 2 sqrt(r^2 - t^2)) dt`, `y0 = r - o / 2`, `h` where the walls cross.
+fn notched_want(x: f64) -> f64 {
+    let y0 = R - O / 2.0;
+    let h = (R * R - y0 * y0).sqrt();
+    let f = |t: f64| 2.0 * y0 * t - (t * (R * R - t * t).sqrt() + R * R * asin(t / R));
+    want(O) + 0.07 * 2.0 * (f(x) - f(h))
 }
 
 /// The pins' section with one wall moved out `m`: a disk of `R` and one of `R + m`, their
