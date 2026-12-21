@@ -711,21 +711,37 @@ fn join<T: Ranged, const D: usize>(mut a: [T; D], b: [T; D]) -> [T; D] {
     a
 }
 
+// Keep large dual/series values behind a reference while repeating them. Otherwise
+// LLVM can expand a whole basis table into individual field stores. Keep the direct
+// repeat for small scalars, including f64 and intervals.
+#[inline(never)]
+fn repeat<T: Copy, const N: usize>(value: &T) -> [T; N] {
+    [*value; N]
+}
+
+fn filled<T: Copy, const N: usize>(value: &T) -> [T; N] {
+    if size_of::<T>() > 64 {
+        repeat(value)
+    } else {
+        [*value; N]
+    }
+}
+
 /// [`crate::basis::values_into`] over `T`, its knot differences [`Ranged::gap`].
 fn values_over<T: Ranged, const N: usize>((below, above): (&[f64], &[f64]), u: T, n: &mut [T; N]) {
     let zero = T::lift(0.0);
     // left[j-1] = u - U[span+1-j], right[j-1] = U[span+j] - u, for j in 1..=p. The knots
     // themselves are read from the window where `gap` needs them, not copied beside these,
     // so an `f64` instance, whose `gap` does not read them, keeps no second pair of arrays.
-    let mut left = [zero; N];
-    let mut right = [zero; N];
+    let mut left = filled::<_, N>(&zero);
+    let mut right = filled::<_, N>(&zero);
     for (l, &k) in left.iter_mut().zip(below.iter().rev()) {
         *l = u - T::lift(k);
     }
     for (r, &k) in right.iter_mut().zip(above) {
         *r = T::lift(k) - u;
     }
-    *n = [zero; N];
+    *n = filled::<_, N>(&zero);
     if let Some(first) = n.first_mut() {
         *first = T::lift(1.0);
     }
@@ -761,8 +777,8 @@ fn derivs_over<T: Ranged, const N: usize, const K: usize>(
     let p = above.len();
     let zero = T::lift(0.0);
     // As in `values_over`, the knots `gap` takes are read from the window, not copied.
-    let mut left = [zero; N];
-    let mut right = [zero; N];
+    let mut left = filled::<_, N>(&zero);
+    let mut right = filled::<_, N>(&zero);
     for (l, &k) in left.iter_mut().skip(1).zip(below.iter().rev()) {
         *l = u - T::lift(k);
     }
@@ -772,7 +788,11 @@ fn derivs_over<T: Ranged, const N: usize, const K: usize>(
 
     // ndu[r][j] (r <= j): the basis functions of degree j. ndu[j][r] (j > r): the knot
     // differences they divide by.
-    let mut ndu = [[zero; N]; N];
+    let mut ndu = if size_of::<T>() > 64 {
+        repeat::<_, N>(&repeat::<_, N>(&zero))
+    } else {
+        [[zero; N]; N]
+    };
     *ndu.first_mut()?.first_mut()? = T::lift(1.0);
     for j in 1..=p {
         let mut saved = zero;
@@ -790,15 +810,15 @@ fn derivs_over<T: Ranged, const N: usize, const K: usize>(
     }
     let at = |r: usize, c: usize| ndu.get(r).and_then(|row| row.get(c)).copied();
 
-    *n0 = [zero; N];
-    *nd = [[zero; N]; K];
+    *n0 = filled::<_, N>(&zero);
+    *nd = [filled::<_, N>(&zero); K];
     for (j, v) in n0.iter_mut().enumerate().take(p + 1) {
         *v = at(j, p)?;
     }
 
     let order = p.min(K);
     for r in 0..=p {
-        let mut rows = [[zero; N]; 2];
+        let mut rows = [filled::<_, N>(&zero); 2];
         let [first, second] = &mut rows;
         let (mut s1, mut s2) = (first, second);
         *s1.first_mut()? = T::lift(1.0);
