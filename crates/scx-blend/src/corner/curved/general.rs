@@ -66,7 +66,7 @@ use scx_nurbs::Approach;
 use scx_nurbs::arc_length::AtLength;
 use scx_surface::{Surface, SurfaceError};
 
-use super::{STEPS, ring_parts};
+use super::{STEPS, ring_bend, ring_parts};
 use crate::corner::{
     BlendOptions, CrossingMiss, EdgeSetback, ROOM_MARGIN, SetbackError, default_within,
 };
@@ -266,24 +266,30 @@ fn net<'a>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Net<'a>, SetbackError> {
+    let not_ring = SetbackError::NotRing {
+        vertex: corner.vertex(),
+    };
+    let bend = ring_bend(plan, corner).ok_or(not_ring)?;
+    let parts = ring_parts(body, plan, asks, corner, bend).ok_or(not_ring)?;
+    net_of(body, plan, corner, bend, parts, budget, stop)
+}
+
+/// [`net`] from the corner's bend and ring parts, found up front ([`net`], [`far_claim`]).
+///
+/// # Errors
+///
+/// As [`net`], but for the ring's shape.
+fn net_of<'a>(
+    body: &'a Brep,
+    plan: &'a Plan,
+    corner: &Corner,
+    bend: Bend,
+    parts: super::Parts,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Net<'a>, SetbackError> {
     let v = corner.vertex();
     let not_ring = SetbackError::NotRing { vertex: v };
-    let bend = match corner.kind() {
-        CornerKind::Meet { bend: Some(bend) } => bend,
-        CornerKind::Turn => {
-            let mut bends = corner
-                .blended()
-                .iter()
-                .map(|&e| super::super::bend_of(plan, e));
-            let first = bends.next().flatten().ok_or(not_ring)?;
-            if !bends.all(|b| b == Some(first)) {
-                return Err(not_ring);
-            }
-            first
-        }
-        _ => return Err(not_ring),
-    };
-    let parts = ring_parts(body, plan, asks, corner, bend).ok_or(not_ring)?;
     let s = match bend {
         Bend::Convex => 1.0,
         Bend::Concave => -1.0,
@@ -594,11 +600,16 @@ fn far_claim(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, SetbackError> {
+    // decided up front, as `super::far_ring`: a far corner on a free-form face is solved
+    // on its faces only where it is a ring (one bend, every face beside two of its edges);
+    // elsewhere its rounds' rails meet no ring and it claims as beside quadrics (none)
     if opts.asked(e, far).is_none()
         && let Some(c) = plan.corners().iter().find(|c| c.vertex() == far)
         && free_form(body, plan, c)
+        && let Some(bend) = ring_bend(plan, c)
+        && let Some(parts) = ring_parts(body, plan, asks, c, bend)
     {
-        let least = least(body, plan, asks, c, budget, stop)?;
+        let least = net_of(body, plan, c, bend, parts, budget, stop)?.least(budget, stop)?;
         let k = c.blended().iter().position(|&x| x == e);
         return Ok(k.and_then(|k| least.get(k).copied()).unwrap_or(0.0));
     }

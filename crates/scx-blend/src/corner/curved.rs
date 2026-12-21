@@ -410,19 +410,21 @@ fn ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<
 /// takes a sharp edge between planes. `None` as [`ring`], or where the rounds there are not
 /// of one convexity.
 fn far_ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Ring> {
-    let bend = match corner.kind() {
-        CornerKind::Meet { bend: Some(bend) } => bend,
+    ring_of(body, plan, asks, corner, ring_bend(plan, corner)?)
+}
+
+/// The one bend of a corner that may be a ring of rounds ([`far_ring`], [`general`]'s net):
+/// a meeting's, or a turn's whose blended edges all bend one way; `None` elsewhere.
+fn ring_bend(plan: &Plan, corner: &Corner) -> Option<Bend> {
+    match corner.kind() {
+        CornerKind::Meet { bend: Some(bend) } => Some(bend),
         CornerKind::Turn => {
             let mut bends = corner.blended().iter().map(|&e| super::bend_of(plan, e));
             let first = bends.next()??;
-            if !bends.all(|b| b == Some(first)) {
-                return None;
-            }
-            first
+            bends.all(|b| b == Some(first)).then_some(first)
         }
-        _ => return None,
-    };
-    ring_of(body, plan, asks, corner, bend)
+        _ => None,
+    }
 }
 
 /// [`ring`] and [`far_ring`]: the corner's blended edges as rounds of their asks' radii, its
