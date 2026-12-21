@@ -600,8 +600,8 @@ against the main it merges into still falls in that lane (`ci_lane.py` from main
 for a full run otherwise.
 
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
-`../sc-wt/scx-pin-3be001b3ab` holding the public mirror tangency-labs/solidcore at a commit whose tree is
-the pin's `solidcore/` tree (`8c57b2f866`). Its commit hash differs from the pin's, so the build scripts of
+`../sc-wt/scx-pin-784a872481` holding the public mirror tangency-labs/solidcore at a commit whose tree is
+the pin's `solidcore/` tree (`b013afb310`). Its commit hash differs from the pin's, so the build scripts of
 `scx-bench` and the recorder accept either the pin commit or that tree. No build of the workspace needs it
 (80 QK14: the crates that link it are their own workspaces, and the difftest reads recorded answers
 and two derived copies of pin sources). Only `bench-compile` checks it out. The derivation records in file
