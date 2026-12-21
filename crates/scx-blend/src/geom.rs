@@ -3414,17 +3414,17 @@ fn ready(
                 return matches!(kind, Some(CornerKind::End(_)));
             }
             Some(EndAt::Cuts(v, chain)) => {
-                // the rails end at one station and the end faces' shared edges all lie past
-                // it along the spine (row PF2359): their crossing with the round is on its
-                // continuation, which the pin's trace runs on to past the end, so the net is
-                // built over it. Rails that end apart (a skew end face) already hold the
-                // chain's crossing between their ends, on the net over the run
-                let (ta, tb) = if end == 0 { (r00, r10) } else { (r01, r11) };
+                // the end faces' shared edges all lie past the rails' ends along the spine,
+                // past the station of the rail end farther along (row PF2359; rails ending
+                // apart, row PF6231): their crossing with the round is on its continuation,
+                // which the pin's trace runs on to past the end (`extend_before` /
+                // `extend_after`; the end rib then cut by the global merge), so the net is
+                // built over it. The boss round ending on two floor rounds (rails 0.012 apart
+                // along the spine, the floor rounds' crease 0.4 past both) crosses there; the
+                // net over the run alone holds only the crease's continuation the other way
                 let spine = blend.spine();
-                let one_station = spine.point(ta).distance(spine.point(tb)) <= tol;
                 let t = if end == 0 { along.min() } else { along.max() };
                 if matches!(kind, Some(CornerKind::End(_)))
-                    && one_station
                     && chain_past(body, spine, t, end, chain, tol)
                 {
                     return true;

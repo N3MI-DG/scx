@@ -5296,3 +5296,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 040be9a512, SolidCraft at the pin): refused, "it builds at a radius of 9.99 mm" (the bound less its fit margin, #24528, kept as for an open bound); 10 builds.
 - scx (PF6138): refused naming 10 (`fit::Bound::UsedUp`: the ball rolls between two planes about an exact line and the face is a strip of one loop, the blended edge, one exact parallel far line, the far edge the blended edge exactly translated, and two side edges joining their ends), which builds Full-clean at the closed form. A far edge drifting over 25,000,000 mm (two zones, or 2e-8) stays open (9.99). A far boundary of two edges (a ridge in the far wall, even 9e-6 off straight) stays open and is named 9.99.
 - Row: none for the pin (conservative, not wrong). Seen: pin 040be9a512.
+### `pin-trimleaks-slope-chamfer`
+- Input: the stepped part of scx-blend's stepped_chamfers (#23831's part made in scx: a 28 wide block with a 20 wide
+  block on it, a cove of radius 5 up the front of both, a 45 degree slope in the step's corner), the slope's edge
+  where it meets the cove chamfered 0.5 alone.
+- Truth: a chamfer from the step to where it runs out along the slope's straight edge past the cove's tangent line:
+  the end at the step is cut by the step and the cove below it, past both rails' ends, where the chamfer run on
+  crosses the step's edge (the pin's own trace past the end, as its global merge cuts it). Not derived in closed
+  form; scx's body is a Full-clean solid with one face more, removing 0.532223.
+- solidcore (ba1011fe0d, 12-08; the test's record): refuses (`TrimLeaks`).
+- scx: builds as above since PF6231 (12-21); refused (`EndFaces`, a crossing on the step edge's continuation) before.
+- Row: none (the case is not a user design; the chamfer of 1 and the rounds still refuse in both).

@@ -141143,3 +141143,28 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - Count files: 27 fillet progress lines bless `owed=RibTangentEnd` (was SideFaceTurn; ScxRetry for
   851#3): same rank, pin built, no volume flag.
 - sampled: none new. retries: none new. slow-downs: none measured.
+
+## PF6231 as built (12-21, run-on-end-face-1; stacked on PF6150's area-measure-cost-2)
+- Case: sc_d3_rounds `a_boss_to_drafted_wall_round_after_the_floor_round_builds_alike_on_both_sides`. With true
+  (cubic) ribs the boss/wall round's lower end runs on past the vertex where its edge continues into the floor
+  round's 0.0175 mm wall/torus edge (`run_on_leaves`, the pin's `run_on_leaves_the_part`, reads the torus tube's
+  curvature), so the end is cut by both floor rounds (End on end face, chain of two faces meeting along their
+  crease), as the pin's End hands it to its global merge (`EndEdges::GlobalMerge`, end.rs, after the corner's
+  `extend_before`/`extend_after` past the end by `surface_extension_factor`).
+- Cause: the rails end 0.012 apart along the spine (the wall drafted 1 degree), and the net was run on past an end
+  cut by a chain (`ready`'s `ahead`, row PF2359) only where the rails end at one station. The crease lies wholly
+  past both rails' ends (it crosses the round 0.4 below them), so on the net over the run alone the crossing search
+  found only the crease's continuation upward (z 7.36), which cut_between then refused 1.09e-2 off the face.
+- Port: `ahead` runs the net on wherever every shared edge of the chain lies past the farther rail end's station
+  (`chain_past`), rails at one station or apart; the pin traces every such end past it. The crossing is then found on
+  the crease (z 6.59612, the pin's vertex to 7e-6) and the two cuts meet there.
+- Pin (201c9b5c48, every fix on) and scx, volume added (r 0.3 / 0.6, both sides): pin 0.054675440097 /
+  0.202410197451, scx 0.054675440120 / 0.202410197473; counts [20, 47, 30] on both (floored [19, 44, 28]).
+- Test: the case now asserts the counts (+1 face, +3 edges, +2 vertices, derived from the end's cuts) and the
+  pin's volumes within the test's own bound.
+- Census (scx-blend, local pre-CI): two stepped_chamfers cases refused before now build where the end's rails end
+  apart and the step's edge lies past both: the slope's edge alone chamfered 0.5 (the pin refuses, `TrimLeaks`; docs/12
+  `pin-trimleaks-slope-chamfer`) and the smooth-front variant's chamfer and round 0.5 (no pin answer). Both are
+  Full-clean solids; the tests now assert the builds.
+- sampled: none added (the run-on is the existing `trace::past_end` march). retries: none. slow-downs: the net is run
+  on past such ends now, a march of up to half the run past the end and a net over it (measured in the hand-back).
