@@ -721,6 +721,179 @@ fn near_parallel_bores_hold_a_square_frame() {
     assert!(!super::misses_boxes(&base, held, &[hull], 1e-5));
 }
 
+fn block(at: &Frame, size: [f64; 3], doc: Document) -> Brep {
+    scx_make::block(at, size.map(mm), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+fn both(a: &Brep, b: &Brep, op: scx_boolean::BooleanOp, doc: Document) -> Brep {
+    scx_boolean::boolean(a, b, op, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The gap cycles of `faces` and what [`super::close`] answers for them, the cycles taken from
+/// the `turn`th on.
+fn closed(
+    body: &Brep,
+    faces: &[scx_brep::FaceId],
+    turn: usize,
+    doc: Document,
+) -> (usize, Result<super::Reach, crate::error::LocalError>) {
+    let res = doc.resolution();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = super::planning(
+        body,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        super::Distances::Automatic,
+    );
+    work.held = Held::of(body, faces);
+    let gone: BTreeSet<_> = faces.iter().copied().collect();
+    let mut cycles = super::cycles(&super::bounds(&work, &gone).unwrap()).unwrap();
+    let n = cycles.len();
+    cycles.rotate_left(turn % n);
+    let out = super::close(
+        &mut work,
+        faces,
+        &cycles,
+        (&BTreeMap::new(), true),
+        &mut super::Plan::default(),
+        &mut PlainCx::new().cx(&doc),
+    );
+    (n, out)
+}
+
+/// A disc of radius 20 and height 30, kept where `x > 0` and `y > -5`, the four edges of its
+/// flat on `x = 0` cut back by planes: 4 along the top, the bottom and the wall `y = -5`, and
+/// along the round side as far as the cuts meet on the top's own rim. The top's rim runs on past its cut along a circle, which bows out of
+/// the box of its ends. The cut faces.
+fn cut_half_disc(at: &Frame, doc: Document) -> (Brep, Vec<scx_brep::FaceId>) {
+    use scx_boolean::BooleanOp::{Intersect, Subtract};
+    let (o, z, x) = (at.origin(), *at.z(), *at.x());
+    let y = z.cross(x);
+    let point = |a: f64, b: f64, c: f64| o + x * a + y * b + z * c;
+    let disc = scx_make::cylinder(at, mm(20.0), mm(30.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let half = Frame::new(point(0.0, -5.0, -10.0), z, x).unwrap();
+    let mut b = both(
+        &disc,
+        &block(&half, [30.0, 60.0, 50.0], doc),
+        Intersect,
+        doc,
+    );
+    // Each cut takes off the side of `n` past `p`, along `along`.
+    let side = 4.0 + 20.0 - 384.0_f64.sqrt();
+    for (p, n, along) in [
+        (point(4.0, 0.0, 30.0), z - x, y),
+        (point(4.0, 0.0, 0.0), -z - x, y),
+        (point(side, 20.0, 15.0), y - x, z),
+        (point(4.0, -5.0, 15.0), -y - x, z),
+    ] {
+        let n = n * 0.5_f64.sqrt();
+        let w = n.cross(along);
+        let corner = p - along * 60.0 - w * 60.0;
+        let tool = Frame::new(corner, n, along).unwrap();
+        b = both(&b, &block(&tool, [120.0, 120.0, 40.0], doc), Subtract, doc);
+    }
+    let cuts: Vec<_> = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let n = *p.frame().z();
+                [x, y, z].iter().all(|d| n.dot(*d).abs() < 0.9)
+            }
+            _ => false,
+        })
+        .map(Face::id)
+        .collect();
+    assert_eq!(cuts.len(), 4);
+    (b, cuts)
+}
+
+/// The rebuild's reach in pieces holds what the heal adds: every point of a grid that the body
+/// healed holds and the body cut does not lies in a piece.
+#[test]
+fn a_rebuilds_pieces_hold_what_it_adds() {
+    let turned = Frame::new(
+        Point3::new(3.0, -2.0, 5.0),
+        Vec3::new(2.0, 3.0, 6.0),
+        Vec3::new(3.0, -6.0, 2.0),
+    )
+    .unwrap();
+    for at in [upright(), turned] {
+        let doc = Document::default();
+        let (b, cuts) = cut_half_disc(&at, doc);
+        let (_, reach) = closed(&b, &cuts, 0, doc);
+        let reach = reach.unwrap();
+        assert!(reach.fine && reach.parts.len() > 1, "{:?}", reach.parts);
+        let held = Held::of(&b, &cuts);
+        let whole = crate::delete_faces(&b, &cuts, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let inside = |body: &Brep, p: Point3| {
+            let c =
+                scx_bodyq::classify_point(body, p, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            matches!(c, scx_bodyq::PointClass::In(r) if r != body.outside().id())
+        };
+        let (z, x) = (*at.z(), *at.x());
+        let y = z.cross(x);
+        let mut added = 0;
+        for i in 0..14 {
+            for j in 0..41 {
+                for k in 0..31 {
+                    let [a, b_, c] = [
+                        0.05 + 0.3 * f64::from(i),
+                        -19.93 + 0.9965 * f64::from(j),
+                        0.05 + 0.99 * f64::from(k),
+                    ];
+                    let p = at.origin() + x * a + y * b_ + z * c;
+                    if inside(&whole, p) && !inside(&b, p) {
+                        added += 1;
+                        assert!(
+                            reach.parts.iter().any(|q| held.contains(q, p, 0.0)),
+                            "({a}, {b_}, {c}) is in no piece"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(added > 500, "{added}");
+    }
+}
+
+/// A boss's side, its one rim round the block's top a hole and its other its own top's outer
+/// loop: refused for one cause whichever of the two comes first.
+#[test]
+fn mixed_whole_loops_answer_alike_in_any_order() {
+    let doc = Document::default();
+    let at = Frame::new(Point3::new(-20.0, -20.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+    let boss = scx_make::cylinder(&upright(), mm(5.0), mm(8.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let b = both(
+        &block(&at, [40.0, 40.0, 10.0], doc),
+        &boss,
+        scx_boolean::BooleanOp::Union,
+        doc,
+    );
+    let side: Vec<_> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(Face::id)
+        .collect();
+    let said = [0, 1].map(|turn| {
+        let (n, out) = closed(&b, &side, turn, doc);
+        assert_eq!(n, 2);
+        format!("{:?}", out.err().unwrap())
+    });
+    assert!(said[0].contains("NotEnclosed"), "{}", said[0]);
+    assert_eq!(said[0], said[1]);
+}
+
 #[test]
 fn a_closed_nonperiodic_section_has_two_runs_across_the_cut() {
     use scx_nurbs::{KnotVector, NurbsCurve};

@@ -2692,44 +2692,8 @@ impl Reach {
         }
     }
 
-    /// A reach in `parts`, each read with the deleted faces' boxes it meets; one box over them
-    /// all where a neighbour is not `ruled`.
-    fn pieces(parts: Vec<Extent3d>, ruled: bool) -> Self {
-        if !ruled {
-            return Self::whole_of(parts);
-        }
-        Self {
-            parts,
-            split: true,
-            fine: false,
-            core: None,
-            pieces: Vec::new(),
-            band: None,
-        }
-    }
-
-    /// One box over `parts`.
-    fn whole_of(parts: Vec<Extent3d>) -> Self {
-        let hull = parts.iter().copied().reduce(Extent3d::union);
-        match hull {
-            Some(b) => Self::whole(b),
-            None => Self {
-                parts,
-                split: false,
-                fine: false,
-                core: None,
-                pieces: Vec::new(),
-                band: None,
-            },
-        }
-    }
-
-    /// A reach in `parts` that hold the deleted faces too, each read alone; one box over them
-    /// all where a neighbour is not `ruled`.
-    fn fine(parts: Vec<Extent3d>, ruled: bool) -> Self {
-        if !ruled {
-            return Self::whole_of(parts);
-        }
+    /// A reach in `parts` that hold the deleted faces too, each read alone.
+    fn fine(parts: Vec<Extent3d>) -> Self {
         Self {
             parts,
             split: true,
@@ -3254,52 +3218,55 @@ fn close(
     cx: &mut Cx<'_>,
 ) -> Result<Reach, LocalError> {
     let body = work.body;
+    // Whether a face that must grow has a limit the caller holds it to. The rebuild and the
+    // extended closure measure no growth, so neither may close such a gap on its new terms.
+    let limited = strict && cycles.iter().flatten().any(|b| reach.contains_key(&b.face));
     if cycles.iter().all(|c| whole_loop(body, c)) {
+        // Every loop's sense first: no answer here hangs on the order the cycles come in.
+        let mut outer = Vec::with_capacity(cycles.len());
+        for c in cycles {
+            outer.push(outer_loop(body, *nth(c, 0)?)?);
+        }
+        if outer.contains(&true) {
+            if !outer.contains(&false) {
+                // Every cycle an outer loop (each a plane's, [`rebuild`]): new loops for all.
+                if let Some(reach) = rebuild::close(work, faces, cycles, limited, plan)? {
+                    return Ok(reach);
+                }
+                // The whole outer loops of several faces that meet nowhere across the gap
+                // (discs a ball's face holds apart, off a cube's corners and edges): their
+                // surfaces extended and cut by each other close it ([`extended`]).
+                if cycles.len() > 1
+                    && !limited
+                    && distinct_faces(cycles)
+                    && let Some(reach) = extended::close(work, faces, &cycles.concat(), plan, cx)?
+                {
+                    return Ok(reach);
+                }
+            }
+            // The whole outer loop of one plane: the pin's patch for it is that plane
+            // grown less the face, open off the loop (PF1566,
+            // `single_face_cyl_on_box_w_fillet_3`: a boss's top disc).
+            let mut why = NoClosure::OuterBoundary;
+            for (c, _) in cycles.iter().zip(&outer).filter(|(_, o)| **o) {
+                if prism::lone_plane(body, c)? {
+                    why = NoClosure::NotEnclosed;
+                }
+            }
+            return Err(DeleteRefusal::GapDoesNotClose {
+                faces: faces.to_vec(),
+                why,
+            }
+            .into());
+        }
         let mut patch: Option<Extent3d> = None;
-        for (i, c) in cycles.iter().enumerate() {
+        for c in cycles {
             let b = *nth(c, 0)?;
             let rec = body
                 .face(b.face)
                 .ok_or_else(|| absent(b.face.into()))?
                 .record();
             let lp = rec.loops.get(b.lp).ok_or(LocalDefect::Boundary)?;
-            let alone = FaceRecord::new(rec.surface.clone(), rec.sides, vec![lp.clone()]);
-            match alone.is_bounded_region() {
-                Some(false) => {}
-                Some(true) => {
-                    // Every cycle an outer loop (each a plane's, [`rebuild`]): new loops for all.
-                    if i == 0
-                        && let Some(reach) = rebuild::close(work, faces, cycles, plan)?
-                    {
-                        return Ok(reach);
-                    }
-                    // The whole outer loops of several faces that meet nowhere across the gap
-                    // (discs a ball's face holds apart, off a cube's corners and edges): their
-                    // surfaces extended and cut by each other close it ([`extended`]).
-                    if i == 0
-                        && cycles.len() > 1
-                        && distinct_faces(cycles)
-                        && let Some(reach) =
-                            extended::close(work, faces, &cycles.concat(), plan, cx)?
-                    {
-                        return Ok(reach);
-                    }
-                    // The whole outer loop of one plane: the pin's patch for it is that plane
-                    // grown less the face, open off the loop (PF1566,
-                    // `single_face_cyl_on_box_w_fillet_3`: a boss's top disc).
-                    let why = if prism::lone_plane(body, c)? {
-                        NoClosure::NotEnclosed
-                    } else {
-                        NoClosure::OuterBoundary
-                    };
-                    return Err(DeleteRefusal::GapDoesNotClose {
-                        faces: faces.to_vec(),
-                        why,
-                    }
-                    .into());
-                }
-                None => return Err(DeleteUnsupported::LoopSense { face: b.face }.into()),
-            }
             if !plan.drops.entry(b.face).or_default().insert(b.lp) {
                 return Err(DeleteUnsupported::Interacting {
                     face: *nth(faces, 0)?,
@@ -3359,7 +3326,7 @@ fn close(
     }
     // Neighbours joined round a cycle by kept edges, every round between two of them ([`rebuild`]).
     if cycles.len() > 1
-        && let Some(reach) = rebuild::close(work, faces, cycles, plan)?
+        && let Some(reach) = rebuild::close(work, faces, cycles, limited, plan)?
     {
         return Ok(reach);
     }
@@ -5056,6 +5023,19 @@ fn whole_loop(body: &Brep, bounds: &[Bound]) -> bool {
     bounds.iter().all(|x| x.face == b.face && x.lp == b.lp) && uses == Some(bounds.len())
 }
 
+/// Whether `b`'s loop, alone on its face's surface, bounds a region: an outer loop, against a
+/// hole its face covers when run on over it.
+fn outer_loop(body: &Brep, b: Bound) -> Result<bool, LocalError> {
+    let rec = body
+        .face(b.face)
+        .ok_or_else(|| absent(b.face.into()))?
+        .record();
+    let lp = rec.loops.get(b.lp).ok_or(LocalDefect::Boundary)?;
+    FaceRecord::new(rec.surface.clone(), rec.sides, vec![lp.clone()])
+        .is_bounded_region()
+        .ok_or_else(|| DeleteUnsupported::LoopSense { face: b.face }.into())
+}
+
 /// Whether each of `cycles` lies on a face of its own.
 fn distinct_faces(cycles: &[Vec<Bound>]) -> bool {
     let mut seen = BTreeSet::new();
@@ -5443,14 +5423,11 @@ fn collapse_runs(
         }
     };
 
-    // Into the plan. The reach in pieces: the junctions' places, each spoke's added parts and
-    // each new edge, each read with the deleted faces' boxes it meets (a spoke grown at both
-    // ends by two pieces' corners reaches each end alone, not the run between).
-    let mut parts = vec![
-        work.held
-            .hull(cand.places.values().copied())
-            .ok_or(LocalDefect::NoBox)?,
-    ];
+    // Into the plan.
+    let mut patch = work
+        .held
+        .hull(cand.places.values().copied())
+        .ok_or(LocalDefect::NoBox)?;
     for (j, s) in &cand.survivor {
         if j != s {
             plan.merges.insert(*j, *s);
@@ -5507,7 +5484,7 @@ fn collapse_runs(
             None => ivl,
         };
         for (lo, hi, part) in growth(work, &curve, near, *old)? {
-            parts.push(part);
+            patch = patch.union(part);
             grown.push((e, curve.clone(), lo, hi));
         }
         plan.spokes.insert(e, (curve, ivl));
@@ -5536,13 +5513,24 @@ fn collapse_runs(
         }
     }
     for new in &cand.edges {
-        parts.push(new.write(work.held, &runs, plan)?);
+        patch = patch.union(new.write(work.held, &runs, plan)?);
     }
-    let ruled = runs.iter().all(|r| {
-        work.surface_of(r.face)
-            .is_ok_and(|s| ruled(s.exact().as_ref()))
-    });
-    Ok(Reach::pieces(parts, ruled))
+    // On planes and cylinders alone, one box over all the heal's edges and the deleted faces
+    // holds every point of what each neighbour gains (a ruling through it runs on to that
+    // part's edges both ways), so a face the box takes in is met only where its surface is
+    // ([`keeps_out`]: a shelled box's outer upright round beside its inner one).
+    let held_by_edges = riders.is_empty()
+        && runs.iter().all(|r| {
+            work.surface_of(r.face)
+                .is_ok_and(|s| matches!(s, Surface::Plane(_) | Surface::Cylinder(_)))
+        });
+    if !held_by_edges {
+        return Ok(Reach::whole(patch));
+    }
+    for &g in faces {
+        patch = patch.union(gap_box(body, work.held, g)?);
+    }
+    Ok(Reach::fine(vec![patch]))
 }
 
 /// A collapse's growth against the reach given its neighbours (`PT39`): each run face with a
