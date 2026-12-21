@@ -3,7 +3,7 @@
 //! turned back after (research 80 SE1, SE1a): [`seam_room`], [`turn_seam`], [`turn_back`].
 //!
 //! **Angles.** Every angle here is in turns about the face's axis, measured from where the
-//! face's seam is now (its frame's x axis, [`seam_frame`]) toward the frame's y axis, the
+//! face's seam is now (the x axis of [`cut_frame`]) toward the frame's y axis, the
 //! way the kind's `u` runs. A turn is a dyadic fraction `m / 2^k` of a turn, so its sine and
 //! cosine come from [`fmath::sincosd`] of an exact number of degrees: exact on the quarter
 //! lines, correctly rounded elsewhere, and the turned frame is built from that one pair.
@@ -473,27 +473,33 @@ fn turned_surface(
     face: FaceId,
 ) -> Result<Surface, SeamError> {
     let rot = Rotation::new(*frame, by);
+    if matches!(surface, Surface::Procedural(_)) {
+        let cause = |cause| SeamError::Surface { face, cause };
+        return Ok(surface.transformed(&rot.affine()).map_err(cause)?.0);
+    }
+    let to = Frame::from_axes(frame.origin(), rot.x(), frame.z().as_vec())
+        .map_err(|_| SeamError::NoAxis { face })?;
+    on_frame(surface, to, face)
+}
+
+/// `surface` on `frame`, its own turned about its axis.
+fn on_frame(surface: &Surface, frame: Frame, face: FaceId) -> Result<Surface, SeamError> {
     let err = |cause| SeamError::Surface { face, cause };
-    let new_frame = || {
-        Frame::from_axes(frame.origin(), rot.x(), frame.z().as_vec())
-            .map_err(|_| SeamError::NoAxis { face })
-    };
     Ok(match surface {
         Surface::Cylinder(c) => {
-            Surface::Cylinder(Cylinder::new(new_frame()?, c.radius(), c.sense()).map_err(err)?)
+            Surface::Cylinder(Cylinder::new(frame, c.radius(), c.sense()).map_err(err)?)
         }
-        Surface::Cone(c) => Surface::Cone(
-            Cone::new(new_frame()?, c.radius(), c.half_angle(), c.sense()).map_err(err)?,
-        ),
+        Surface::Cone(c) => {
+            Surface::Cone(Cone::new(frame, c.radius(), c.half_angle(), c.sense()).map_err(err)?)
+        }
         Surface::Sphere(s) => {
-            Surface::Sphere(Sphere::new(new_frame()?, s.radius(), s.sense()).map_err(err)?)
+            Surface::Sphere(Sphere::new(frame, s.radius(), s.sense()).map_err(err)?)
         }
         Surface::Torus(t) => Surface::Torus(if t.pole().is_some() {
-            Torus::horn(new_frame()?, t.minor(), t.sense()).map_err(err)?
+            Torus::horn(frame, t.minor(), t.sense()).map_err(err)?
         } else {
-            Torus::new(new_frame()?, t.major(), t.minor(), t.sense()).map_err(err)?
+            Torus::new(frame, t.major(), t.minor(), t.sense()).map_err(err)?
         }),
-        Surface::Procedural(_) => surface.transformed(&rot.affine()).map_err(err)?.0,
         _ => return Err(SeamError::NotClosed { face }),
     })
 }
@@ -915,6 +921,7 @@ struct FaceRead {
 
 fn read_record(
     rec: &FaceRecord,
+    face: FaceId,
     zone: f64,
     mut edge: impl FnMut(EdgeId) -> Result<(EdgeShape, [VertexId; 2], f64), SeamError>,
 ) -> Result<FaceRead, SeamError> {
@@ -933,17 +940,65 @@ fn read_record(
             uses: 1,
         });
     }
-    Ok(FaceRead {
-        surface: rec.surface.clone(),
-        edges,
-    })
+    let surface = seated(&rec.surface, &edges, face).unwrap_or_else(|| rec.surface.clone());
+    Ok(FaceRead { surface, edges })
+}
+
+/// `surface` with its frame turned about its axis to where the face is cut open, the same
+/// point set, where that is not at its `u = 0`: a face merged from pieces of one surface is
+/// left closed along whichever of their edges went last (row `PF6373`: a cone imprinted at
+/// its seam and at +-90 deg, its pieces merged again). Every angle of this module runs from
+/// the cut, so such a face is read on a frame that starts there. `None` where the cut is at
+/// `u = 0` within its reach, there is none, its pieces are not on one half-plane from the
+/// axis, or the surface is not a cylinder, a cone, a sphere or a torus.
+fn seated(surface: &Surface, edges: &[FaceEdge], face: FaceId) -> Option<Surface> {
+    let frame = match surface {
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => {
+            seam_frame(surface, face).ok()?
+        }
+        _ => return None,
+    };
+    let z = frame.z().as_vec();
+    let radial = |p: Point3| {
+        let w = p - frame.origin();
+        w - z * w.dot(z)
+    };
+    // Each cut's points off the axis: its middle first, then its ends.
+    let cuts: Vec<([Vec3; 3], f64)> = edges
+        .iter()
+        .filter_map(|e| match &e.shape {
+            EdgeShape::Curve { curve, interval }
+                if e.uses >= 2 && !about_axis(curve, &frame, e.reach) =>
+            {
+                let at = [interval.mid(), interval.min(), interval.max()];
+                Some((at.map(|t| radial(curve.point(t))), e.reach))
+            }
+            _ => None,
+        })
+        .collect();
+    let on = |x: Vec3| {
+        cuts.iter().all(|(points, reach)| {
+            points
+                .iter()
+                .all(|w| w.dot(x) >= -reach && (*w - x * w.dot(x)).length() <= *reach)
+        })
+    };
+    let &([middle, ..], reach) = cuts.first()?;
+    if middle.length() <= reach || on(frame.x().as_vec()) {
+        return None;
+    }
+    let to = Frame::new(frame.origin(), z, middle)?;
+    if !on(to.x().as_vec()) {
+        return None;
+    }
+    on_frame(surface, to, face).ok()
 }
 
 fn read_body(body: &Brep, face: FaceId) -> Result<FaceRead, SeamError> {
     let f = body.face(face).ok_or_else(|| SeamError::Absent {
         entity: face.into(),
     })?;
-    read_record(f.record(), body.resolution().zone().mm(), |id| {
+    read_record(f.record(), face, body.resolution().zone().mm(), |id| {
         let e = body
             .edge(id)
             .ok_or_else(|| SeamError::Absent { entity: id.into() })?;
@@ -959,7 +1014,7 @@ fn read_draft(draft: &Draft, face: FaceId, zone: f64) -> Result<FaceRead, SeamEr
     let f = draft.face(face).ok_or_else(|| SeamError::Absent {
         entity: face.into(),
     })?;
-    read_record(f.record(), zone, |id| {
+    read_record(f.record(), face, zone, |id| {
         let e = draft
             .edge(id)
             .ok_or_else(|| SeamError::Absent { entity: id.into() })?;
@@ -1323,6 +1378,17 @@ fn axis_refusal(surface: &Surface, face: FaceId) -> SeamError {
     }
 }
 
+/// The frame `face` of `body` is read on here: its surface's [`seam_frame`], its x axis toward
+/// where the face is cut open even where that is not the surface's `u = 0`. A band given to
+/// [`seam_room_beside`] or [`seam_room_clear_of`] is built on it.
+///
+/// # Errors
+///
+/// `Absent`, and as [`seam_frame`].
+pub fn cut_frame(body: &Brep, face: FaceId) -> Result<Frame, SeamError> {
+    seam_frame(&read_body(body, face)?.surface, face)
+}
+
 /// Where `face`'s seam can go so that it clears `region`: [`SeamRoom::Clear`] where it
 /// already sits in the middle third of the widest gap, else the dyadic turn into it. A
 /// closed B-spline's turn is in turns of its period, read from its pcurves (module docs).
@@ -1341,7 +1407,7 @@ pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom,
 }
 
 /// [`seam_room`] of [`Region::Features`], clear as well of `band`, a hull built on the face's
-/// [`seam_frame`]. The gap is the widest that is clear of both.
+/// [`cut_frame`]. The gap is the widest that is clear of both.
 ///
 /// # Errors
 ///
@@ -1351,7 +1417,7 @@ pub fn seam_room_beside(body: &Brep, face: FaceId, band: &Hull) -> Result<SeamRo
 }
 
 /// [`seam_room`] of [`Region::Loops`], clear as well of `band`, a hull built on the face's
-/// [`seam_frame`]: a stretch of the face a caller is about to cut away (a replacement's lens,
+/// [`cut_frame`]: a stretch of the face a caller is about to cut away (a replacement's lens,
 /// where a moved face passes the face's far rim). The gap is the widest that is clear of both.
 ///
 /// # Errors
@@ -2697,8 +2763,13 @@ pub fn cut_across_holes(
     let Some(f) = draft.face(face) else {
         return Ok(false);
     };
-    let was = f.surface().clone();
     let rec = f.record();
+    // Read on the frame its cut lies on, which its crossings are measured from.
+    let was = match read_draft(draft, face, zone) {
+        Ok(read) => read.surface,
+        Err(SeamError::Pending { .. } | SeamError::Absent { .. }) => return Ok(false),
+        Err(e) => return Err(e),
+    };
     if !matches!(
         was,
         Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)

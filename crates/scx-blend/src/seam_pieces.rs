@@ -64,7 +64,7 @@ use std::collections::BTreeMap;
 use scx_bodyq::PointClass;
 use scx_brep::op::Cx;
 use scx_brep::seam::{
-    Hull, Region, SeamRoom, SeamSplit, Turned, join_across_seam, seam_frame, seam_room,
+    Hull, Region, SeamRoom, SeamSplit, Turned, cut_frame, join_across_seam, seam_room,
     seam_room_beside, seam_split, turn_back, turn_seam, turn_seam_through,
 };
 use scx_brep::{
@@ -887,6 +887,8 @@ pub(crate) fn seams_clear(
         let Surface::Cylinder(cyl) = face.surface() else {
             continue;
         };
+        // on the frame its seam lies on, wherever the surface starts its angle
+        let axis = cut_frame(body, f).unwrap_or(*cyl.frame());
         let used: Vec<EdgeId> = face
             .record()
             .loops
@@ -917,7 +919,7 @@ pub(crate) fn seams_clear(
                 }
                 stop.check().map_err(|_| InsertError::Stopped)?;
                 budget.charge(1).map_err(InsertError::Exhausted)?;
-                match seam_meets(body, cyl.frame(), seam, edge, zone) {
+                match seam_meets(body, &axis, seam, edge, zone) {
                     Meets::Clear => {}
                     Meets::At(at) => {
                         return Err(InsertError::SeamCrossed {
@@ -1332,10 +1334,10 @@ fn own_seams(body: &Brep, v: VertexId) -> Vec<FaceId> {
     out
 }
 
-/// The hull on `face`'s [`seam_frame`] of the band of `asks` ([`off_crowded_ends`]).
+/// The hull on `face`'s [`cut_frame`] of the band of `asks` ([`off_crowded_ends`]).
 fn band(body: &Brep, face: FaceId, asks: &[BlendAsk]) -> Option<Hull> {
     let f = body.face(face)?;
-    let frame = seam_frame(f.surface(), face).ok()?;
+    let frame = cut_frame(body, face).ok()?;
     let uses = || f.record().loops.iter().flat_map(|l| &l.uses);
     let corners: Vec<VertexId> = uses()
         .filter_map(|u| body.edge(u.edge))

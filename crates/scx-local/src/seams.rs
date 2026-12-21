@@ -20,8 +20,8 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::seam::{
-    Hull, Region, SeamRoom, Turned, seam_frame, seam_room, seam_room_clear_of, turn_back,
-    turn_seam, turn_seam_fitting,
+    Hull, Region, SeamRoom, Turned, cut_frame, seam_frame, seam_room, seam_room_clear_of,
+    turn_back, turn_seam, turn_seam_fitting,
 };
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId};
 use scx_num::cert::Owed;
@@ -254,7 +254,7 @@ fn lens(
     cx: &Cx<'_>,
 ) -> Option<Hull> {
     let face = body.face(g)?;
-    let frame = seam_frame(face.surface(), g).ok()?;
+    let frame = cut_frame(body, g).ok()?;
     let res = body.resolution();
     let zone = res.zone().mm();
     let corners = body.bounding_box()?.corners();

@@ -837,6 +837,11 @@ fn tapered_stadium_round_ends_are_mirror_alike() {
 /// its estimated integration error of the body, or of its part in the box 9 x 7 x 5 with its
 /// lowest corner at (x0, y0, 8) where `clip` is given (one round end).
 fn stadium_round(clip: Option<(f64, f64)>, mode: Mode) -> (f64, f64) {
+    stadium_round_split("none", clip, mode)
+}
+
+/// [`stadium_round`] with each boss's cone cut as `split` says before the round.
+fn stadium_round_split(split: &str, clip: Option<(f64, f64)>, mode: Mode) -> (f64, f64) {
     let src = match clip {
         None => TAPERED_STADIUM.to_string(),
         Some((x0, y0)) => {
@@ -855,6 +860,7 @@ fn stadium_round(clip: Option<(f64, f64)>, mode: Mode) -> (f64, f64) {
         ("blend", text("round")),
         ("size", Value::Num(1.0)),
         ("rise", Value::Num(10.0)),
+        ("split", text(split)),
     ]);
     let case = load(&src, &point).unwrap_or_else(|e| unreachable!("{e}"));
     let r = run(&case, &[mode]);
@@ -1150,5 +1156,24 @@ fn tapered_stadium_round_has_the_rolling_ball_volume() {
     assert!(
         ((v - whole) - 4.0 * (e - end)).abs() <= err + 4.0 * eerr + 5.0 * REFERENCE,
         "Sample {v} end {e}"
+    );
+}
+
+/// The same round where each boss's cone is cut at its seam and along its generators at +-90
+/// deg first (row PF6373, `split = cones`): the solid is one, so both modes hold the same ideal
+/// volume. The cuts are taken out at the cusps, which left one cone cut open at a cusp a quarter
+/// turn from its surface's `u = 0`, and both modes refused `blend_rails_cross`.
+#[test]
+fn tapered_stadium_round_on_split_cones_has_the_rolling_ball_volume() {
+    const REFERENCE: f64 = 1e-9;
+    let ideal = RollingStadium::new();
+    let whole = ideal.whole();
+    let (v, err) = stadium_round_split("cones", None, Mode::Prove);
+    assert!((v - whole).abs() <= err + REFERENCE, "Prove {v} {whole}");
+    let sampled = 4.0 * scx_num::Resolution::DEFAULT.zone().mm() * ideal.rolling_area();
+    let (v, err) = stadium_round_split("cones", None, Mode::Sample);
+    assert!(
+        (v - whole).abs() <= err + REFERENCE + sampled,
+        "Sample {v} {whole}"
     );
 }

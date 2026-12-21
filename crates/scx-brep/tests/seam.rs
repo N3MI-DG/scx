@@ -11,10 +11,13 @@ use scx_brep::seam::{
 };
 use std::sync::Arc;
 
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_num::cert::{Basis, Recorded};
+use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
+use scx_surface::{Cone, Cylinder, Surface};
 use scx_testkit::bodies::{Kind, generate};
 
 const KINDS: [Kind; 4] = [Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus];
@@ -123,6 +126,82 @@ fn turn_then_turn_back_is_the_identity_per_kind() {
         }
     }
     assert!(turned_any.iter().all(|&n| n > 0), "{turned_any:?}");
+}
+
+/// `b` with closed face `f`'s surface started `degrees` from where it was: the face still cut
+/// open along the same edge, off its surface's `u = 0`.
+fn started_at(b: &Brep, f: FaceId, degrees: f64) -> Brep {
+    let (s, c) = fmath::sincosd(degrees);
+    let on = |g: &Frame| {
+        let x = g.x().as_vec() * c + g.y().as_vec() * s;
+        Frame::new(g.origin(), g.z().as_vec(), x).unwrap()
+    };
+    let moved = match b.face(f).unwrap().surface() {
+        Surface::Cylinder(c) => {
+            Surface::Cylinder(Cylinder::new(on(c.frame()), c.radius(), c.sense()).unwrap())
+        }
+        Surface::Cone(c) => {
+            Surface::Cone(Cone::new(on(c.frame()), c.radius(), c.half_angle(), c.sense()).unwrap())
+        }
+        s => panic!("{s:?}"),
+    };
+    let mut d = b.edit();
+    d.edit_face(f, |r| r.surface = moved).unwrap();
+    d.write_pcurves(f, &doc()).unwrap();
+    d.finish_checking_all(&doc()).unwrap().0
+}
+
+/// A cylinder's or a cone's face cut open off its surface's `u = 0`, as a merge of its pieces
+/// can leave it (row `PF6373`): its room, its turned seam and its surface after the turn are
+/// those of the same face whose surface starts at the cut, wherever its angle starts.
+#[test]
+fn a_seam_is_placed_and_turned_from_where_the_face_is_cut() {
+    let mut seen = [0_usize; 2];
+    for (k, kind) in [Kind::Cylinder, Kind::Cone].into_iter().enumerate() {
+        for (size, seed) in (1..=3).flat_map(|n| (0..3).map(move |s| (n, s))) {
+            let b = body(kind, seed, size);
+            for f in closed(&b) {
+                let seams: Vec<_> = b
+                    .edges()
+                    .filter(|e| e.fins().filter(|x| x.face == f).count() == 2)
+                    .map(|e| e.id())
+                    .collect();
+                let &[seam] = seams.as_slice() else { continue };
+                let Ok(room @ SeamRoom::Turn { by, gap }) = seam_room(&b, f, &Region::Loops) else {
+                    continue;
+                };
+                let mut d = b.edit();
+                if turn_seam(&mut d, f, &room, &doc()).is_err() {
+                    continue;
+                }
+                let want = d.finish_checking_all(&doc()).unwrap().0;
+                let middle = |b: &Brep| match b.edge(seam).unwrap().shape() {
+                    EdgeShape::Curve { curve, interval } => curve.point(interval.mid()),
+                    EdgeShape::Collapsed => panic!("{seam:?} is collapsed"),
+                };
+                for degrees in [37.0, 90.0, 163.0, 270.0, 341.5] {
+                    let what = format!("{} n{size} s{seed} {f:?} {degrees}", kind.name());
+                    let off = started_at(&b, f, degrees);
+                    let Ok(room @ SeamRoom::Turn { by: at, gap: g }) =
+                        seam_room(&off, f, &Region::Loops)
+                    else {
+                        panic!("{what}: no turn")
+                    };
+                    assert_eq!(at, by, "{what}");
+                    assert!((g.width() - gap.width()).abs() < 1e-9, "{what}");
+                    let mut d = off.edit();
+                    turn_seam(&mut d, f, &room, &doc()).unwrap();
+                    let got = d.finish_checking_all(&doc()).unwrap().0;
+                    assert!((middle(&got) - middle(&want)).length() < 1e-9, "{what}");
+                    let x = |b: &Brep| seam_frame(b.face(f).unwrap().surface(), f).unwrap().x();
+                    let apart = x(&got).as_vec() - x(&want).as_vec();
+                    assert!(apart.length() < 1e-9, "{what}");
+                    seen[k] += 1;
+                }
+            }
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
 }
 
 /// The axis bound (`SE1b`): a cone or sphere face whose loops meet the apex or pole is
