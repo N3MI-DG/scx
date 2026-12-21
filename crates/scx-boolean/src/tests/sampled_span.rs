@@ -116,14 +116,18 @@ fn a_branch_of_many_chords_is_refitted_to_few_spans_on_the_same_ends() {
 /// once took a quarter of what was left, so a limit of twice its work answered `None`).
 #[test]
 fn a_refit_is_the_same_at_every_limit_that_pays_for_it() {
-    let [a, b] = planes();
-    let (spike, pcurves) = branch(4096, 1e-5);
+    // The circle where `z = 0` meets a cylinder of radius 1 (the closed branch below): a
+    // refit of many spans, each one budget unit.
+    let cylinder = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let (guide, pcurves) = closed_branch(&cylinder, 1.0);
+    let wall = Surface::from(cylinder);
+    let plane = Surface::from(Plane::new(Frame::WORLD));
     let run = |budget: &mut Budget| {
         refit(
-            &spike,
+            &guide,
             &pcurves,
             Contact::Transversal,
-            [&a, &b],
+            [&plane, &wall],
             TOL,
             budget,
             &Stop::new(),
@@ -132,7 +136,7 @@ fn a_refit_is_the_same_at_every_limit_that_pays_for_it() {
     let mut free = Budget::unlimited();
     let (curve, fitted, taken) = run(&mut free).unwrap().unwrap();
     let work = free.used();
-    assert!(work > 1, "{work}");
+    assert!(work > 8, "{work}");
     for limit in [work, work + 1, 2 * work, 4 * work - 1, 100 * work] {
         let mut budget = Budget::new(limit);
         let (c, f, t) = run(&mut budget)
