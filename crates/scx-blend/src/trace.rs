@@ -6409,9 +6409,17 @@ fn run<R: Reach>(
     // is not swapped at its middle: the middle's answer goes back to `started`, which starts
     // the link at the first such station ([`started`]'s own-face pass), not swapped at an
     // earlier one. Gated as `started` reads that answer ([`probes_own_start`], t2 1218zzFY)
-    if probes_own_start(&traced, first, own_past, joins, |f| {
-        split_at_join(body, f, joins)
-    }) {
+    // row PF1992 (rebase onto PF5771): the own-face start reads whether a ball touches the
+    // link's own faces at an interior station; a held chamfer's run off its face is led from
+    // the edge over its own face onto the neighbour ([`neighbour::on_neighbour`], row PF5695 A),
+    // which reads the stations whose feet stay on the own face too. Probed under the held law,
+    // chain_beside_a_window's round link started on its own faces mid-edge and the chain's
+    // groove link ran out (Unrolled NotLine on its slope link)
+    if held_asked.is_none()
+        && probes_own_start(&traced, first, own_past, joins, |f| {
+            split_at_join(body, f, joins)
+        })
+    {
         let (_, [ta, tb]) = curve_of(body, e)?;
         for t in starts([ta, tb], joins, neighbours) {
             if t == ta || t == tb {
