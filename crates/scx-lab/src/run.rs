@@ -562,6 +562,32 @@ fn loft_seams(case: &Case, made: &Made, of: usize) -> Vec<EdgeId> {
     out.into_iter().collect()
 }
 
+/// The edges of `made` bounding only faces descended from one sweep of `of`'s primitives
+/// that the [`Edges::Swept`] selection takes ([`crate::swept::takes`]), in id order.
+fn swept_edges(
+    case: &Case,
+    made: &Made,
+    of: usize,
+    part: crate::swept::Part,
+    at: crate::swept::Where,
+) -> Result<Vec<EdgeId>, &'static str> {
+    let mut out = BTreeSet::new();
+    for n in case.primitives(of) {
+        let Some(Node::Swept(s)) = case.nodes.get(n) else {
+            continue;
+        };
+        let set = case.picked(Pick::Shape(n));
+        for e in made.body.edges() {
+            if e.fins().all(|f| picked_face(made, f.face, &set))
+                && crate::swept::takes(s, &made.body, e.id(), part, at)?
+            {
+                out.insert(e.id());
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
 /// The edges the blend node `i` takes from its input `m`, over every selection in `from`, in
 /// id order and once each: those between the faces the two sides of a `between` pick
 /// ([`joint`]), refused where the two overlap, or those of the faces in a plane
@@ -606,6 +632,9 @@ fn selected(case: &Case, i: usize, m: &Made, sel: &Edges) -> Result<Vec<EdgeId>,
         Edges::Bent { of, bend } => bent(m, &case.picked(Pick::Shape(of)), bend)
             .map_err(|_| lab_refusal(i, "lab_bend_undecided"))?,
         Edges::LoftSeams { of } => loft_seams(case, m, of),
+        Edges::Swept { of, part, at } => {
+            swept_edges(case, m, of, part, at).map_err(|name| lab_refusal(i, name))?
+        }
         Edges::Side {
             ref of,
             point,
@@ -750,6 +779,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             crate::taper::build(t, i, &f, cx).map(|b| Made::new(b, i, &[]))
         }
         Some(Node::Loft(l)) => crate::loft::build(l, i, cx).map(|b| Made::new(b, i, &[])),
+        Some(Node::Swept(s)) => crate::swept::build(s, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Boolean {
             op: Op::Imprint,
             a,
