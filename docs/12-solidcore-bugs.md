@@ -5439,3 +5439,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 201c9b5c48, Sample, nurbs off): TooLarge at the round. Every round between the bite's radius and the wall's height refuses so (R 80: r 21 to 30, bites 12 and 20, at -30 and 90; R 50, h 20, bite 10: r 12 and 15; the equal chamfer of 26 too); r 19 under the bite's 20 builds.
 - scx: main 9a3544f8bf refuses `geom_passes_over_end_face`; with PF6211 it builds the rounded disc less the bite, 717962.85439055, 5 faces, Full clean, under Sample and Prove (`crates/scx-blend/tests/round_over_opening.rs`).
 - Row: PF6211 (scx). Seen: pin 201c9b5c48.
+
+### `pin-pole-strip-two-caps-wrong`
+
+**solidcore builds an invalid body of the wrong volume for a ball less a strip two zones wide across its pole, in the frames where the pole lies in or by the strip.**
+- Input (scx-boolean `tests/pole_caps.rs`): a ball of radius 10 at the origin less the slab `|x| < 2e-5`, or the union of its two caps `x >= 2e-5` and `x <= -2e-5`; the ball about z (its pole in the strip) or about y.
+- Truth (closed form): two caps of height `h = 10 - 2e-5`, `2 pi h^2 (30 - h) / 3` = 4188.777638416.
+- solidcore (pin 201c9b5c48, fixes on): 4188.777615486 about z and 4188.777588940 about y (off by 2.3e-5 and 4.9e-5), invalid (`CheckLevel::All`), for both the cut and the union; at `|x| < 1e-3` and on an oblique axis it is right.
+- scx (PF6263): 4188.777638327 about z, 4188.777638424 about y, 4 faces, Full clean.
+- Row: none (scx right). Seen: pin 201c9b5c48.

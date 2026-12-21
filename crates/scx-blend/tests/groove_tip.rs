@@ -271,17 +271,15 @@ fn the_report_groove_runs_on_round_the_ball_past_s_star() {
 
 /// Just past s* the bevels run round, their rails `d` either side of the bisector: a strip of
 /// the two cones' material about `2 d` wide is left between the ball's two pieces, and the
-/// ball's far point (0, 0, -10) is cut away. Until row PF6219 fixes the Boolean and the
-/// intersector there, the cut is refused where it is not sound, at the place, on a ball
-/// whose parametric pole lies at or by that strip: on the tests' frame (pole (0, 0, -10), in
-/// the strip) at `d` 1e-5, one zone, the Boolean keeps the pole with both rails through it
-/// (broken there), and at 2e-5 whether the ball's two pieces cross by the pole is not
-/// decided; on the frame with its pole at (0, -10, 0), by the strip's end, not decided at
-/// either. With no pole near (the oblique frame) it builds: Full clean with manifold
-/// contacts, at the closed form's volume, and both closings warned at both sizes (D95, the
-/// zzME addendum, review 1221zzPP: the rails stand apart, `2 d` across, however thin), each
-/// on its own rail's edge (a cone to ball edge) at its own closure, opposite in `x`. Either
-/// pick order, Sample and Prove.
+/// ball's far point (0, 0, -10) is cut away. It builds on every frame of the ball, its
+/// parametric pole in the strip ((0, 0, -10)), by the strip's end ((0, -10, 0)) or far
+/// (oblique; PF6263: two pieces of one sphere by its pole read piece by piece of latitude):
+/// Full clean with manifold contacts, at the closed form's volume, and both closings warned
+/// at both sizes (D95, the zzME addendum, review 1221zzPP: the rails stand apart, `2 d`
+/// across, however thin), each on its own rail's edge (a cone to ball edge) at its own
+/// closure, opposite in `x`. Either pick order, Sample and Prove. The one exception is row
+/// PF6219, `d` one zone (1e-5) with the pole in the strip: the Boolean keeps the pole with
+/// both rails through it, and the cut is refused as broken there, never the unsound body.
 ///
 /// The volumes are review 1221zzPP's direct integration (zzME's coordinates: the right
 /// half's disc of radius `L(q)` up to `Q` and `sqrt(R^2 - (q - b)^2)` past it, each clipped at
@@ -304,7 +302,9 @@ fn just_past_s_star_the_report_groove_runs_round() {
                     let (body, _) = grooved_on(5.0, 6.15, ball.0, ball.1);
                     let (a, b) = rims(&body, left_first);
                     let got = chamfer_under(&settings, &body, [a, b].concat(), s_star + d);
-                    if ball == oblique {
+                    // PF6219 at one zone on the frame whose pole is in the strip (pole-sphere-2)
+                    let pinch = d < 1.5e-5 && ball.0 == Vec3::Z;
+                    if !pinch {
                         let done = got.unwrap_or_else(|e| panic!("{what}: {e:?}")).done;
                         sound(&done.body, &what);
                         let v = vol(&done.body);
@@ -358,13 +358,8 @@ fn just_past_s_star_the_report_groove_runs_round() {
                         );
                     };
                     match cause {
-                        GrooveTipError::Broken { at } if d < 1.5e-5 && ball.0 == Vec3::Z => {
+                        GrooveTipError::Broken { at } => {
                             assert!((at - pole(ball.0)).length() <= 1e-9, "{what}: {at:?}");
-                        }
-                        GrooveTipError::Unresolved { at: Some(at) }
-                            if !(d < 1.5e-5 && ball.0 == Vec3::Z) =>
-                        {
-                            assert!((at - pole(ball.0)).length() <= 0.1, "{what}: {at:?}");
                         }
                         _ => panic!("{what}: {cause:?}"),
                     }
