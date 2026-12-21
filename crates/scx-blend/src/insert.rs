@@ -468,6 +468,18 @@ pub struct FitSite {
 pub enum InsertError {
     /// The body was finished under another resolution than the context's document.
     OtherDocument,
+    /// The cap or an asked edge lost its unique image while rebuilding a rim.
+    RimTopology {
+        /// The cap before removing the rim.
+        face: FaceId,
+    },
+    /// Removing a round to roll it over a corner failed.
+    RimRemoval {
+        /// The cap bounded by the smaller round.
+        face: FaceId,
+        /// Why the round could not be removed.
+        cause: scx_local::LocalError,
+    },
     /// The plan is refused.
     Plan(PlanError),
     /// A rail leaves its face before its corner, and the faces' step cannot settle where:
@@ -1029,6 +1041,7 @@ impl InsertError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::OtherDocument
+            | Self::RimTopology { .. }
             | Self::BreaksThrough(_)
             | Self::BandsCross { .. }
             | Self::FaceClosesToPoint { .. }
@@ -1117,6 +1130,7 @@ impl InsertError {
             Self::SplitBack { cause, .. } => cause.kind(),
             Self::Flatten { cause, .. }
             | Self::Fans { cause, .. }
+            | Self::RimRemoval { cause, .. }
             | Self::FlatCorner { cause, .. }
             | Self::ClosedTurn { cause, .. } => cause.kind(),
             Self::Touching { cause, .. } => cause.kind(),
@@ -1151,6 +1165,8 @@ impl InsertError {
             Self::SplitBack { .. } => "blend_split_back",
             Self::Flatten { .. } => "blend_flatten",
             Self::Fans { .. } => "blend_fans",
+            Self::RimTopology { .. } => "blend_rim_topology",
+            Self::RimRemoval { .. } => "blend_rim_removal",
             Self::FlatCorner { .. } => "blend_flat_corner",
             Self::FlatCornerNoEdge { .. } => "blend_flat_corner_no_edge",
             Self::ClosedTurn { .. } => "blend_closed_turn",
@@ -1436,6 +1452,13 @@ impl fmt::Display for InsertError {
                 f,
                 "the vertex where the body touches itself is not split by its fans: {cause} (row PF1564)"
             ),
+            Self::RimTopology { .. } => write!(
+                f,
+                "the cap or a selected edge changed topology while rolling the rim"
+            ),
+            Self::RimRemoval { cause, .. } => {
+                write!(f, "the round around the cap could not be removed: {cause}")
+            }
             Self::FlatCorner { cause, .. } => write!(
                 f,
                 "the narrow flat whose two asked edges are one corner was not deleted: {cause} (row PF3962)"
@@ -1704,6 +1727,25 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// [`NamedFit::Estimated`](crate::NamedFit::Estimated) it names the estimate unbuilt (row
 /// `PF4351`, for [`crate::fit_search`]).
 pub fn blend_with(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    if let [ask] = asks
+        && ask.edges.len() > 1
+        && body.resolution() == cx.doc.resolution()
+        && opts.setbacks.is_empty()
+        && opts.edge_turns.is_empty()
+        && opts.corner_at.is_empty()
+        && let Some(result) = rim::over(body, ask, opts, cx)?
+    {
+        return Ok(result);
+    }
+    ordinary(body, asks, opts, cx)
+}
+
+fn ordinary(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -5225,6 +5267,7 @@ pub(crate) fn ends_past_side_before_trace(
     ends_past_side_fit(body, asks.get(ask), edge, radius, radius, budget, stop)
 }
 
+mod rim;
 mod valley;
 
 mod sampled {
@@ -24985,13 +25028,16 @@ impl scx_brep::Located for InsertError {
             Self::BandSample { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::BandCrossings { face, .. }
             | Self::Consumed { face, .. }
+            | Self::RimTopology { face }
             | Self::Ring { face }
             | Self::Strip { face }
             | Self::OneCurve { face }
             | Self::Loop { face }
             | Self::LoopSense { face } => face.loci(),
             Self::Side { edge } | Self::TooSmall { edge, .. } => edge.loci(),
-            Self::FlatCorner { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::RimRemoval { face, cause } | Self::FlatCorner { face, cause } => {
+                [face.loci(), cause.loci()].concat()
+            }
             Self::FlatCornerNoEdge { face, sides } => [face.loci(), sides.loci()].concat(),
             Self::Finish(c0) => c0.loci(),
             Self::Lineage(c0) => c0.loci(),
@@ -25041,9 +25087,11 @@ impl InsertError {
             | Self::SplitBack { face, .. }
             | Self::SeamAcross { face, .. }
             | Self::BandSample { face, .. }
+            | Self::RimRemoval { face, .. }
             | Self::FlatCorner { face, .. }
             | Self::BandCrossings { face, .. }
             | Self::Consumed { face, .. }
+            | Self::RimTopology { face }
             | Self::Ring { face }
             | Self::Strip { face }
             | Self::OneCurve { face }

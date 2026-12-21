@@ -190,7 +190,40 @@ fn on_step(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, others: &[EdgeId]) 
                     .any(|h| h.id() != y && is_line(h, tol) && h.fins().any(|f| coplanar(f.face)))
         })
     };
-    if !others.iter().any(|&y| runs_on(y)) {
+    // At a concave ledge a wall edge can end at the vertex, pointing
+    // away from the rail. The other spoke splits its edge and the
+    // missing span extends the wall on its own plane.
+    let extended = !others.iter().any(|&y| runs_on(y));
+    // Only extend the free end of a straight landing rail. At
+    // the opposite end the selected upright must turn the bend
+    // from concave to convex. A tangent chain continuing up a
+    // rounded step keeps its existing end treatment (PF4890).
+    let meets_upright = || {
+        let Some(rail) = body.edge(e) else {
+            return false;
+        };
+        let other = if rail.start().id() == v {
+            rail.end()
+        } else {
+            rail.start()
+        };
+        plan.corner(other.id()).is_some_and(|c| {
+            matches!(
+                c.kind(),
+                CornerKind::Mixed | CornerKind::Meet { bend: None }
+            ) && c.blended().iter().any(|&edge| {
+                corner::plane_round(body, edge) && plan_bend(plan, edge) == Some(Bend::Convex)
+            })
+        })
+    };
+    if extended
+        && (plan_bend(plan, e) != Some(Bend::Concave)
+            || !meets_upright()
+            || !corner::plane_round(body, e)
+            || !others
+                .iter()
+                .all(|&id| body.edge(id).is_some_and(|g| is_line(g, tol))))
+    {
         return None;
     }
     let along = -leaving(body, e, v)?;
@@ -200,9 +233,18 @@ fn on_step(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, others: &[EdgeId]) 
         plan,
         v,
         e,
-        corner::Next::Chained,
+        if extended {
+            corner::Next::Landing
+        } else {
+            corner::Next::Chained
+        },
         corner::CapOn::End(EndPlane { face: end, out }),
     )?;
+    if extended {
+        let span = cap.spokes.iter().any(|s| s.kind == SpokeKind::Lean);
+        let split = cap.spokes.iter().any(|s| s.kind == SpokeKind::Split);
+        return (span && split && proved(body, e, &cap)).then_some(cap);
+    }
     let mut chained = cap.spokes.iter().filter_map(|s| match s.kind {
         SpokeKind::Chain { on, .. } => Some((s.face, on)),
         _ => None,
@@ -495,6 +537,27 @@ pub(crate) fn end_plane(
     }
     let out = -leaving(body, e, v)?;
     let taus = [leaving(body, sides[0], v)?, leaving(body, sides[1], v)?];
+    // At a flush overhang the underside continues the landing's
+    // plane with the opposite normal. Cutting on both planes would
+    // run the section along the shared seam. Close on the transverse
+    // wall instead, extending its boundary up to the round.
+    if middle.len() == 1 && bend == Bend::Concave && sharp == [true, true] {
+        let first = (f0, normals[0], taus[0], outward(body, s0)?);
+        let second = (f1, normals[1], taus[1], outward(body, s1)?);
+        for ((face, n, tau, landing), (under, back, along, wall)) in
+            [(first, second), (second, first)]
+        {
+            if (n - out).length() < 64. * f64::EPSILON
+                && (along - out).length() < 64. * f64::EPSILON
+                && (back + landing).length() < 64. * f64::EPSILON
+                && (tau - wall).length() < 64. * f64::EPSILON
+                && matches!(body.face(under)?.surface(), Surface::Plane(_))
+                && matches!(body.face(face)?.surface(), Surface::Plane(_))
+            {
+                return Some(EndPlane { face, out });
+            }
+        }
+    }
     if same != [false, false] {
         return cliff_and_same((middle, ends, normals), (same, sharp), out, taus);
     }

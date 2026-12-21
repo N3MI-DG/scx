@@ -308,6 +308,16 @@ pub fn identify(
         local: BTreeMap::new(),
         tangent: BTreeMap::new(),
     };
+    let result = read_chain(&mut r, face);
+    // Charge proofs even if the chain is incomplete or a proof stopped.
+    r.cx.scratch.note_charged(r.budget.used());
+    result
+}
+
+fn read_chain(
+    r: &mut Reader<'_, '_, '_>,
+    face: FaceId,
+) -> Result<Recognised<FilletChain>, LocalError> {
     let first = r.local(face)?;
     if let Local::Not(why) = first {
         return Ok(Recognised::NotRecognised { why });
