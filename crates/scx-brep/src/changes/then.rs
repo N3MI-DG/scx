@@ -27,11 +27,16 @@ impl Changes {
     /// dropped. Splits follow from the composed origins, ordered as within one edit.
     #[must_use]
     pub fn then(self, next: Self, body: &Brep, operand: impl Fn(Operand) -> Operand) -> Self {
+        self.then_shared(next, body, &operand)
+    }
+
+    // Share the composition across callers with different renumbering closures.
+    fn then_shared(self, next: Self, body: &Brep, operand: &dyn Fn(Operand) -> Operand) -> Self {
         let first = First::of(&self);
-        let resolve = |o: Origin| first.resolve(o, &operand);
-        let mut faces = compose(self.faces, next.faces, &resolve, &operand);
-        let mut edges = compose(self.edges, next.edges, &resolve, &operand);
-        let mut vertices = compose(self.vertices, next.vertices, &resolve, &operand);
+        let resolve = |o: Origin| first.resolve(o, operand);
+        let mut faces = compose(self.faces, next.faces, &resolve, operand);
+        let mut edges = compose(self.edges, next.edges, &resolve, operand);
+        let mut vertices = compose(self.vertices, next.vertices, &resolve, operand);
         let t = body.tables();
         let vertex_start = start(&vertices);
         vertices.split = splits(
@@ -114,7 +119,7 @@ impl First {
     }
 
     /// The next edit's `origin`, in the first body's terms.
-    fn resolve(&self, origin: Origin, operand: &impl Fn(Operand) -> Operand) -> Vec<Origin> {
+    fn resolve(&self, origin: Origin, operand: &dyn Fn(Operand) -> Operand) -> Vec<Origin> {
         match origin {
             Origin::Offset(e) => self
                 .own(e)
@@ -149,7 +154,7 @@ fn compose<I: Tracked>(
     c1: EntityChanges<I>,
     c2: EntityChanges<I>,
     resolve: &impl Fn(Origin) -> Vec<Origin>,
-    operand: &impl Fn(Operand) -> Operand,
+    operand: &dyn Fn(Operand) -> Operand,
 ) -> EntityChanges<I> {
     let (f1, f2) = (fate(&c1), fate(&c2));
     let made1: BTreeMap<I, Origins> = c1.created.into_iter().collect();
