@@ -574,7 +574,9 @@ a derivation written in the point's note, the pin's miss in docs/12; the pin's d
 reported, never failed, and its reaching V is reported so the entry is reviewed (one volume does not retire an entry
 that names other cases); PF6093), or a
 `known` failure owned by a row. CI's lab job checks them all; `scx-lab points adopt` records a
-fixed known failure as `match` or `ahead` and never rewrites a truth's V or T.
+fixed known failure as `match` or `ahead` and never rewrites a truth's V or T. `scx-lab-pin
+points twins --write` (and `points add`) writes one NURBS twin per input (mode and values), never
+for an input any truth point holds, whatever other names share it: that twin is written by hand.
 
 **Lanes.** The case lab (`crates/scx-lab`) and its viewer (`crates/scx-lab-view`) are workspaces of
 their own that the kernel never depends on, so a change only to them does not run the kernel's

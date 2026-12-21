@@ -13,8 +13,11 @@
 //! `scx-lab-pin points twins CASE.rhai FILE.points [--write] [--owners FILE]` builds the NURBS
 //! twin (PF5997: the same values, `nurbs` on) of every point that has none on both kernels,
 //! prints each kernel's twin gate ([`scx_lab::points::twin_compare`]) and, with `--write`, adds
-//! the twins after their points, every mismatch owned by a row from the owners file. A `truth`
-//! point's twin is never written: it waits for review ([`truth_twin_held`]).
+//! the twins after their points, every mismatch owned by a row from the owners file. A twin
+//! belongs to an input (mode and values), not a name: one per input, and none written for an input
+//! a `truth` point holds, under whatever name: it waits for review ([`truth_twin_held`]).
+
+use std::fmt::Write as _;
 
 use scx_lab::Point;
 use scx_lab::json::Json;
@@ -412,10 +415,11 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
     })
 }
 
-/// `file` with the NURBS twin of every point whose switch is off and whose twin is not in the
-/// file yet, each placed after its point; with `write` false nothing is added. Returns the
-/// file, each written twin's run (each twin's, not writing), and why each truth point's twin
-/// was not written ([`truth_twin_held`]).
+/// `file` with the NURBS twin of every input (mode and values) whose switch is off and whose
+/// twin is not in the file yet, each placed after the first point at that input; with `write`
+/// false nothing is added. Returns the file, each input's twin run (one per input, whatever
+/// the number of names it has), and why each twin held for review was not written
+/// ([`truth_twin_held`]).
 ///
 /// # Errors
 ///
@@ -426,13 +430,39 @@ pub fn twins(
     owners: &Owners,
     write: bool,
 ) -> Result<(PointFile, Vec<TwinRun>, Vec<String>), String> {
+    twins_by(file, owners, write, |p| twin_run(source, p))
+}
+
+/// The truth point at the input `mode`, `values`, if any point there carries a truth.
+fn truth_at<'a>(file: &'a PointFile, mode: Mode, values: &Point) -> Option<(&'a str, &'a Truth)> {
+    file.points.iter().find_map(|q| match &q.expect {
+        Expect::Truth(t) if q.mode == mode && &q.values == values => Some((q.name.as_str(), t)),
+        _ => None,
+    })
+}
+
+/// [`twins`] with each twin's run from `run`. A twin belongs to its input, not to a name
+/// (review 1221zzMR): the points are grouped by canonical input (mode and every value), each
+/// input's twin run and written once, and held for review where any point at that input is
+/// a truth point, whichever name comes first.
+fn twins_by(
+    file: &PointFile,
+    owners: &Owners,
+    write: bool,
+    mut run: impl FnMut(&TestPoint) -> Result<TwinRun, String>,
+) -> Result<(PointFile, Vec<TwinRun>, Vec<String>), String> {
     let mut out = file.clone();
     let mut runs = Vec::new();
     let mut held = Vec::new();
+    let mut done: Vec<(Mode, &Point)> = Vec::new();
     for p in &file.points {
         let Some(values) = twin_values(&p.values) else {
             continue;
         };
+        if done.iter().any(|(m, v)| *m == p.mode && *v == &p.values) {
+            continue;
+        }
+        done.push((p.mode, &p.values));
         let have = file
             .points
             .iter()
@@ -440,9 +470,13 @@ pub fn twins(
         if have {
             continue;
         }
-        let t = twin_run(source, p)?;
-        if let (true, Expect::Truth(truth)) = (write, &p.expect) {
-            held.push(truth_twin_held(&t.name, truth, &t.scx[1]));
+        let t = run(p)?;
+        if write && let Some((name, truth)) = truth_at(file, p.mode, &p.values) {
+            let mut why = truth_twin_held(&t.name, truth, &t.scx[1]);
+            if name != p.name {
+                let _ = write!(why, " (its input is also truth point {name}'s)");
+            }
+            held.push(why);
             continue;
         }
         if write {
@@ -464,7 +498,7 @@ pub fn twins(
 
 #[cfg(test)]
 mod tests {
-    use super::{Owners, TwinRun, truth_line, twin_point};
+    use super::{Owners, TwinRun, truth_line, twin_point, twins_by};
     use scx_lab::Point;
     use scx_lab::case::Value;
     use scx_lab::points::{Agreement, Answer, Expect, TestPoint, Truth};
@@ -548,21 +582,29 @@ mod tests {
             "PF6093".to_string(),
         );
         // at the truth, at the pin, off both, refused: a run cannot say the truth applies
+        // refused (rank 0, not made), and a body that failed its check (rank 1) as a control
         let refused = Answer {
             outcome: "refused".to_string(),
-            rank: 1,
+            rank: 0,
             volume: None,
             area: None,
             counts: None,
             ..clean(0.0)
+        };
+        let invalid = Answer {
+            outcome: "invalid".to_string(),
+            rank: 1,
+            ..clean(22850.0)
         };
         let mut twins = vec![
             twin(22845.32005),
             twin(22859.578987),
             twin(22850.0),
             twin(0.0),
+            twin(0.0),
         ];
         twins[3].scx[1] = refused;
+        twins[4].scx[1] = invalid;
         for t in &twins {
             for o in [&Owners::new(), &owners] {
                 let r = twin_point(&base, t, o);
@@ -619,5 +661,95 @@ mod tests {
         });
         assert_eq!(judge(&e, &clean(1005.0)), Status::Holds);
         assert!(matches!(judge(&e, &clean(1000.0)), Status::Regressed(_)));
+    }
+
+    /// Review 1221zzMR: a second name for a truth point's input. `rim` (truth 1000 ± 0.001)
+    /// and `other` (an owned known) share mode and values, scx 1000 and the pin 1020 on both
+    /// representations; `plain` is an ordinary point elsewhere. In either order the input's
+    /// twin is held (never written as `other_nurbs` known at scx's 1000, which a later scx at
+    /// the pin's 1020 would turn into an adopted `match`), each input runs once, and `plain`'s
+    /// twin is still written.
+    #[test]
+    fn a_truth_inputs_twin_is_held_under_every_name_in_either_order() {
+        let mut rim = truth_point();
+        rim.expect = Expect::Truth(Truth {
+            volume: 1000.0,
+            tol: 0.001,
+            bug: "a-slug".to_string(),
+        });
+        rim.pin = clean(1020.0);
+        let other = TestPoint {
+            name: "other".to_string(),
+            row: Some("PF6093".to_string()),
+            expect: Expect::Known(clean(1000.0)),
+            ..rim.clone()
+        };
+        let mut plain = TestPoint {
+            name: "plain".to_string(),
+            expect: Expect::Match,
+            ..rim.clone()
+        };
+        plain.values.insert("d".to_string(), Value::Num(8.0));
+        let mut owners = Owners::new();
+        for n in ["rim_nurbs", "other_nurbs", "plain_nurbs"] {
+            owners.insert((n.to_string(), "expect".to_string()), "PF6093".to_string());
+        }
+        let run = |p: &TestPoint| {
+            let (s, q) = if p.name == "plain" {
+                (clean(500.0), clean(500.0))
+            } else {
+                (clean(1000.0), clean(1020.0))
+            };
+            Ok(TwinRun {
+                name: format!("{}_nurbs", p.name),
+                base: p.name.clone(),
+                scx: [s.clone(), s.clone()],
+                pin: [q.clone(), q.clone()],
+                scx_gate: Vec::new(),
+                pin_gate: Vec::new(),
+                agreement: if p.name == "plain" {
+                    Agreement::Match
+                } else {
+                    Agreement::Differ("volume".to_string())
+                },
+            })
+        };
+        for order in [
+            vec![rim.clone(), other.clone(), plain.clone()],
+            vec![other.clone(), rim.clone(), plain.clone()],
+            vec![plain.clone(), other.clone(), rim.clone()],
+        ] {
+            let names: Vec<String> = order.iter().map(|p| p.name.clone()).collect();
+            let file = PointFile {
+                pin_commit: "64e7045992".to_string(),
+                points: order,
+            };
+            let mut calls = Vec::new();
+            let (out, runs, held) = twins_by(&file, &owners, true, |p| {
+                calls.push(p.name.clone());
+                run(p)
+            })
+            .unwrap_or_else(|e| panic!("{names:?}: {e}"));
+            assert_eq!(calls.len(), 2, "{names:?}: one run per input: {calls:?}");
+            let added: Vec<&str> = out
+                .points
+                .iter()
+                .map(|p| p.name.as_str())
+                .filter(|n| n.ends_with("_nurbs"))
+                .collect();
+            assert_eq!(added, ["plain_nurbs"], "{names:?}");
+            assert_eq!(held.len(), 1, "{names:?}: {held:?}");
+            assert!(held[0].contains("waits for review"), "{held:?}");
+            if names[0] == "other" {
+                assert!(held[0].contains("also truth point rim's"), "{held:?}");
+            }
+            assert_eq!(runs.len(), 1, "{names:?}");
+            // not writing: each input reported once, nothing added, nothing held
+            let (dry, runs, held) =
+                twins_by(&file, &owners, false, run).unwrap_or_else(|e| panic!("{names:?}: {e}"));
+            assert_eq!(dry.points.len(), 3, "{names:?}");
+            assert_eq!(runs.len(), 2, "{names:?}");
+            assert!(held.is_empty(), "{names:?}");
+        }
     }
 }
