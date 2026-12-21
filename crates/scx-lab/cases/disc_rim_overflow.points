@@ -149,8 +149,7 @@ point rim_bite_passes_over
   param overflow keep_edges
   param r 26.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"geom_passes_over_end_face","node":5,"outcome":"geom_passes_over_end_face","rank":0,"volume":null}
+  expect ahead
 
 point rim_bite_passes_over_small
   note The family at the defaults' size: R 50, h 20, bite 10, round 15 (between b and h), top rail at 35 inside the bite's reach (40). Every round between b and h refuses so on both kernels (R 80: r 21 to 30, bites 12 and 20, at -30 and 90; chamfers too); r 19 under b 20 builds on both.
@@ -165,5 +164,4 @@ point rim_bite_passes_over_small
   param overflow keep_edges
   param r 15.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"geom_passes_over_end_face","node":5,"outcome":"geom_passes_over_end_face","rank":0,"volume":null}
+  expect ahead
