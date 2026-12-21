@@ -321,10 +321,12 @@ fn the_sphere_box_round_is_the_same_shape_split_otherwise() {
 }
 
 /// The gate point `small_square_corner` (angle 315), where the seam runs through the box's
-/// corner with a 0.5 mm round on a 4 mm box: the volumes differ by 7e-4 mm^3 and the patches
-/// do not agree (10 against 11), a real difference that stays `bodies_differ`.
+/// corner with a 0.5 mm round on a 4 mm box. The pin before 784a872481 was 7e-4 mm^3 over the
+/// truth there (docs/12 `sphere-seam-at-box-corner-round-volume`); since then its round is
+/// scx's (the volumes within 1e-10): the face lists still differ (the pin's 13 faces against
+/// the truth's 10, its seam parting rounds) and the shape holds (row PF5975).
 #[test]
-fn a_real_difference_at_the_corner_still_differs() {
+fn the_seam_through_the_corner_is_the_same_shape_split() {
     let s = case(
         "sphere_box",
         &[
@@ -335,12 +337,12 @@ fn a_real_difference_at_the_corner_still_differs() {
     );
     assert_eq!(
         s.standing,
-        Standing::BodiesDiffer,
+        Standing::SameShapeSplit,
         "{}",
         s.json(false).line()
     );
     let shape = s.shape.as_ref().unwrap().as_ref().unwrap();
-    assert!(!shape.same(), "{}", shape.json().line());
+    assert!(shape.same(), "{}", shape.json().line());
 }
 
 /// PF5895: the NURBS switch on both kernels. The sphere and the box, united with both inputs

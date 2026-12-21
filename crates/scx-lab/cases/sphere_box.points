@@ -188,7 +188,7 @@ point union_only_nurbs
   expect match
 
 point small_square_corner
-  note A square 4 mm box turned so the seam runs through a corner, round 0.5 (the lab's gate point). Truth 4239.4612837793: the solid does not depend on where the sphere's seam lies, so it is the same box square to x, whose rounds are four tori mitred at the box's upright edges (10 faces), its volume by quadrature over the rounds (scx-blend tests/sphere_box_seam_corner.rs mitred_truth, steps to 1e-12). The pin builds 13 faces 6.7e-4 over it (docs/12 sphere-seam-at-box-corner-round-volume, PF6153), so this point no longer expects a match with the pin (PF5975).
+  note A square 4 mm box turned so the seam runs through a corner, round 0.5 (the lab's gate point). Truth 4239.4612837793: the same box square to x (the seam does not change the solid), four tori mitred at the upright edges, by quadrature (scx-blend sphere_box_seam_corner.rs mitred_truth). The pin at 201c9b5c48 was 6.7e-4 over it (PF5975).
   mode sample
   param angle 315.0
   param blend round
