@@ -112,12 +112,18 @@ fn points_classified_with_the_face_and_normal_of_those_on_the_boundary() {
         panic!("{:?}", got[2]);
     };
     assert_eq!(face, c.faces.top);
-    assert!((normal - v(0.0, 0.0, 1.0)).length() < 1e-12, "{normal:?}");
+    assert!(
+        (normal.unwrap() - v(0.0, 0.0, 1.0)).length() < 1e-12,
+        "{normal:?}"
+    );
     let ClassifiedPoint::On { face, normal } = got[3] else {
         panic!("{:?}", got[3]);
     };
     assert_eq!(face, c.faces.sides[0]);
-    assert!((normal - v(0.0, -1.0, 0.0)).length() < 1e-12, "{normal:?}");
+    assert!(
+        (normal.unwrap() - v(0.0, -1.0, 0.0)).length() < 1e-12,
+        "{normal:?}"
+    );
     // On the rim edge between the top and the y = 0 side: the lower face, either way, or the
     // one asked for by a point on it.
     let rim = [p(5.0, 0.0, 10.0)];
@@ -139,6 +145,35 @@ fn points_classified_with_the_face_and_normal_of_those_on_the_boundary() {
         classify_with_normals(b, &rim, bottom, &mut Budget::unlimited(), &Stop::new()),
         Err(BodyqError::Refused(BodyqRefusal::NoEntity { .. }))
     ));
+}
+
+/// A cone's apex is on its wall with no normal there; the points beside it keep their answers.
+#[test]
+fn a_point_at_a_cones_apex_is_on_its_wall_with_no_normal() {
+    let mm = Length::from_mm;
+    let c = cone(
+        &Frame::WORLD,
+        [mm(3.0), mm(0.0)],
+        mm(5.0),
+        &Document::default(),
+    )
+    .unwrap();
+    let pts = [p(0.0, 0.0, 2.0), p(0.0, 0.0, 5.0), p(0.0, 0.0, 6.0)];
+    for face in [None, Some(NormalFace::Face(c.faces.wall))] {
+        let got =
+            classify_with_normals(&c.body, &pts, face, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+        assert_eq!(got[0], ClassifiedPoint::Inside, "{face:?}");
+        assert_eq!(
+            got[1],
+            ClassifiedPoint::On {
+                face: c.faces.wall,
+                normal: None
+            },
+            "{face:?}"
+        );
+        assert_eq!(got[2], ClassifiedPoint::Outside, "{face:?}");
+    }
 }
 
 #[test]
