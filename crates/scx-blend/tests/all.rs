@@ -72,6 +72,7 @@ mod concave_rim_cliff;
 mod cone_chamfer;
 mod cone_rim_beside_seam;
 mod cone_wall;
+mod conic_root_round;
 mod consumed;
 mod convex_turn_walls;
 mod corner;
